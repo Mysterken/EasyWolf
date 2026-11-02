@@ -39,7 +39,10 @@ pub mod settings;
 pub mod settings_overlay;
 pub mod settings_session;
 pub mod sideload;
+pub mod slint_launcher;
 pub mod slint_overlay;
+mod slint_platform;
+mod slint_ui;
 pub mod streaming;
 pub mod target;
 pub mod text_entry;
@@ -102,6 +105,7 @@ pub use settings::{
 };
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::SettingsSession;
+pub use slint_launcher::{ImportShown, LauncherSpot, LauncherUiEvent, PatchData, SlintLauncher};
 pub use slint_overlay::{ModalSpot, PointerPhase, SlintEvent, SlintOverlay};
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

@@ -9,22 +9,12 @@
 //! [`SlintOverlay::take_events`]. Nothing here reads a file, and the only clock is the monotonic one
 //! Slint's animations and touch kinetics run on (stepped by the host on wasm, which has none).
 
-// The thread-locals below are `const` already; on the Android target clippy asks for it anyway.
-#![allow(clippy::missing_const_for_thread_local)]
-
-#[cfg(target_arch = "wasm32")]
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::platform::software_renderer::{
-    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
-};
-use slint::platform::{
-    Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, set_platform,
-    update_timers_and_animations,
-};
+use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
+use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedString, VecModel};
 use wolf_render::Color;
 
@@ -33,18 +23,8 @@ use crate::settings::{
     SoundFontChoice, TargetFps, UiScale, VsyncMode, is_plain_file_name,
 };
 use crate::settings_overlay::{Setting, SettingsTab};
-
-#[allow(
-    clippy::all,
-    clippy::pedantic,
-    missing_docs,
-    unsafe_code,
-    unused_qualifications
-)]
-mod generated {
-    slint::include_modules!();
-}
-use generated::SettingsModal;
+use crate::slint_platform;
+use crate::slint_ui::SettingsModal;
 
 /// What a window of this size is a good deal of Slint's logical pixels: the short side over this
 /// many gives the scale factor, so the Material widgets keep a finger-sized touch target on a phone
@@ -63,7 +43,7 @@ const SCALE_RANGE: (f32, f32) = (1.0, 3.5);
 /// The scale factor of a `width` x `height` window with the player's `ui_scale`: the short side
 /// over the logical short side of its class, times the player's multiplier, kept in
 /// [`SCALE_RANGE`].
-fn scale_for(width: u32, height: u32, ui_scale: UiScale) -> f32 {
+pub(crate) fn scale_for(width: u32, height: u32, ui_scale: UiScale) -> f32 {
     if width == 0 || height == 0 {
         return SCALE_RANGE.0;
     }
@@ -104,48 +84,6 @@ pub enum PointerPhase {
     Release,
     /// Left the window, or the system took it back.
     Cancel,
-}
-
-/// When the first overlay asked for the time: Slint's clock starts there.
-#[cfg(not(target_arch = "wasm32"))]
-static START_INSTANT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-
-thread_local! {
-    /// The time Slint's animations see on a target with no monotonic clock (the browser):
-    /// advanced by [`SlintOverlay::advance`].
-    #[cfg(target_arch = "wasm32")]
-    static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-    /// The window Slint made for the component that is being created.
-    static NEW_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
-}
-
-/// The time Slint sees. Natively it is wall-clock, so the touch events of a drag carry the real
-/// time between them and a `Flickable` gets a true velocity; in the browser the host steps it.
-fn current_time() -> Duration {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let start = START_INSTANT.get_or_init(std::time::Instant::now);
-        start.elapsed()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        CLOCK.with(Cell::get)
-    }
-}
-
-/// Slint's view of the host: a software window per component, and a monotonic clock.
-struct HostPlatform;
-
-impl Platform for HostPlatform {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        NEW_WINDOW.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&window)));
-        Ok(window)
-    }
-
-    fn duration_since_start(&self) -> Duration {
-        current_time()
-    }
 }
 
 /// Everything the modal edits, as the component holds it. Two of these tell what the player
@@ -484,12 +422,9 @@ impl SlintOverlay {
     /// A modal showing `settings` on `tab`, not yet sized: call [`Self::resize`] before drawing.
     /// The first overlay of a thread installs Slint's platform for it.
     pub fn new(settings: &PlayerSettings, soundfonts: &[String], tab: SettingsTab) -> Self {
-        // Another overlay of this thread already installed it: the answer is that it is set.
-        let _ = set_platform(Box::new(HostPlatform));
+        slint_platform::install();
         let ui = SettingsModal::new().expect("the settings modal is instantiated");
-        let window = NEW_WINDOW
-            .with(|slot| slot.borrow_mut().take())
-            .expect("the platform made the modal's window");
+        let window = slint_platform::take_new_window();
         let events = Rc::new(RefCell::new(Vec::new()));
         let on = |event: SlintEvent| {
             let events = Rc::clone(&events);
@@ -604,10 +539,7 @@ impl SlintOverlay {
     /// Lets Slint's animations and timers catch up with the clock. Natively the clock is the wall
     /// clock and `step` is not needed; on wasm, which has none, it moves the clock by `step`.
     pub fn advance(&mut self, step: Duration) {
-        #[cfg(target_arch = "wasm32")]
-        CLOCK.with(|clock| clock.set(clock.get().saturating_add(step)));
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = step;
+        slint_platform::advance_clock(step);
         update_timers_and_animations();
     }
 

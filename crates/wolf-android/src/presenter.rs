@@ -17,10 +17,11 @@ use std::sync::Arc;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 use wolf_host::{
-    EngineHost, FilterMode, OverlayLayer, PortraitPosition, ScaleMode, VsyncMode, composite_onto,
+    EngineHost, FilterMode, OverlayLayer, PortraitPosition, ScaleMode, TargetFps, VsyncMode,
+    composite_onto,
 };
 
-use crate::gpu::{GpuPresenter, Outcome};
+use crate::gpu::{GpuPresenter, Outcome, set_display_frame_rate};
 use crate::hud::draw_hud;
 use crate::input::TouchTracker;
 use crate::launcher_scene::LauncherScene;
@@ -139,6 +140,9 @@ pub(crate) struct Presenter {
     filter_mode: FilterMode,
     /// How the GPU presents a frame (the player's vsync setting); the CPU path has no choice.
     vsync_mode: VsyncMode,
+    /// The refresh rate the system was last asked for on this window; `None` until the first
+    /// request, which a new window always gets.
+    target_fps: Option<TargetFps>,
 }
 
 impl Presenter {
@@ -154,6 +158,7 @@ impl Presenter {
             portrait_position: PortraitPosition::default(),
             filter_mode: FilterMode::default(),
             vsync_mode: VsyncMode::default(),
+            target_fps: None,
         };
         presenter.resize(presenter.window.inner_size());
         Ok(presenter)
@@ -182,6 +187,15 @@ impl Presenter {
         self.vsync_mode = mode;
         if let Backend::Gpu(gpu) = &mut self.backend {
             gpu.set_vsync(mode);
+        }
+    }
+
+    /// Asks the display for the player's target refresh rate: at once for a new window, then when
+    /// the target changes. Cheap enough to give on every frame.
+    pub(crate) fn set_target_fps(&mut self, target: TargetFps) {
+        if self.target_fps != Some(target) {
+            self.target_fps = Some(target);
+            set_display_frame_rate(&self.window, target);
         }
     }
 
@@ -327,13 +341,28 @@ impl Presenter {
         self.after_gpu(outcome);
     }
 
-    /// Draws the game library over the whole screen.
-    pub(crate) fn present_launcher(&mut self, scene: &LauncherScene) {
+    /// Draws the game library over the whole screen, with the settings modal over it while `layer`
+    /// has one.
+    pub(crate) fn present_launcher(
+        &mut self,
+        scene: &mut LauncherScene,
+        layer: Option<&OverlayLayer>,
+    ) {
         let outcome = match &mut self.backend {
-            Backend::Gpu(gpu) => gpu.present_launcher(scene),
+            Backend::Gpu(gpu) => gpu.present_launcher(scene, layer),
             Backend::Soft(soft) => {
                 soft.present_with(&self.window, self.size, |buffer, width, height| {
                     scene.draw(buffer, width, height);
+                    if let Some(layer) = layer {
+                        composite_onto(
+                            layer,
+                            buffer,
+                            width,
+                            height,
+                            from_surface_pixel,
+                            to_surface_pixel,
+                        );
+                    }
                 });
                 return;
             }

@@ -28,7 +28,7 @@ use wolf_host::{
 use crate::audio::AudioControl;
 use crate::importer::{ImportJob, PatchJob, patch_name_for, plan_for};
 use crate::input::{PadOptions, TouchControl, TouchTracker};
-use crate::launcher_scene::{LauncherEvent, LauncherScene, PatchRow, SavesView};
+use crate::launcher_scene::{LauncherEvent, LauncherScene, OptionRow, PatchRow, SavesView};
 use crate::library::{GameLibrary, Session};
 use crate::location::SharedFolderState;
 use crate::picker::{Picked, PickedKind, Picker};
@@ -213,6 +213,8 @@ pub struct MobileApp {
     modal_fingers: HashSet<u64>,
     /// The overlay changed and the screen has to be drawn again, whether or not a tick ran.
     overlay_dirty: bool,
+    /// The soft keyboard was raised for the library's search field.
+    launcher_ime: bool,
     /// The fingers that went down on the open diagnostic panel: it owns them until they lift.
     panel_fingers: HashMap<u64, PanelFinger>,
     /// When the app began: the monotonic clock the host's frame-rate window is measured on
@@ -377,6 +379,7 @@ impl MobileApp {
             session,
             modal_fingers: HashSet::new(),
             overlay_dirty: false,
+            launcher_ime: false,
             panel_fingers: HashMap::new(),
             epoch,
             ui_font: None,
@@ -473,7 +476,10 @@ impl MobileApp {
     fn settings_touched(&mut self, was_open: bool) {
         // "Return to Launcher" ends the game for the library; with no library to return to the
         // press only closes the modal.
-        if self.session.take_return_to_launcher() && self.library.is_some() {
+        if self.session.take_return_to_launcher()
+            && self.library.is_some()
+            && matches!(self.mode, Mode::Game)
+        {
             self.show_library();
             return;
         }
@@ -621,6 +627,7 @@ impl MobileApp {
         self.settings = Some(store);
         // A packaged game is running already: its audio and gamepad follow the file now.
         self.apply_settings();
+        self.refresh_settings();
     }
 
     /// True while the library is showing instead of a game.
@@ -710,10 +717,12 @@ impl MobileApp {
         self.audio = AudioControl::default();
         let mut scene = LauncherScene::new(games, self.screen.0, self.screen.1);
         scene.set_font(self.ui_font.clone());
+        scene.set_ui_scale(self.session.settings().ui_scale);
         self.mode = Mode::Launcher(Box::new(scene));
         self.sync_patches();
         self.sync_saves();
         self.sync_location();
+        self.refresh_settings();
         self.request_redraw();
     }
 
@@ -721,6 +730,7 @@ impl MobileApp {
     /// import's progress and end.
     fn tick_launcher(&mut self, elapsed: Duration) {
         if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_ui_scale(self.session.settings().ui_scale);
             scene.advance(elapsed);
         }
         self.poll_picker();
@@ -743,6 +753,7 @@ impl MobileApp {
                 return;
             };
             match event {
+                LauncherEvent::Launch(index) => self.start_game(index),
                 LauncherEvent::PickFolder | LauncherEvent::PickFile => {
                     if let Some(picker) = &self.picker {
                         if event == LauncherEvent::PickFolder {
@@ -866,16 +877,16 @@ impl MobileApp {
             return;
         };
         scene.set_patches_available(store.is_some());
-        let patched = scene
+        let counts = scene
             .games()
             .iter()
             .map(|game| {
-                store
-                    .as_ref()
-                    .is_some_and(|store| store.enabled_count(&game.slug) > 0)
+                store.as_ref().map_or(0, |store| {
+                    u32::try_from(store.enabled_count(&game.slug)).unwrap_or(u32::MAX)
+                })
             })
             .collect();
-        scene.set_patched(patched);
+        scene.set_patch_counts(counts);
     }
 
     /// Shows the patches of game `index` of the list.
@@ -1410,25 +1421,30 @@ impl MobileApp {
         }
     }
 
-    /// Shows the settings screen with the rows of the settings as they are now.
+    /// Opens the settings modal over the library, the one the game has.
     fn open_settings(&mut self) {
-        let rows = self.settings_rows();
-        let Mode::Launcher(scene) = &mut self.mode else {
+        if self.settings.is_none() {
+            if let Mode::Launcher(scene) = &mut self.mode {
+                scene.set_message(Some("Settings cannot be kept on this device.".to_owned()));
+            }
             return;
-        };
-        match rows {
-            Some(rows) => scene.show_settings(rows),
-            None => scene.set_message(Some("Settings cannot be kept on this device.".to_owned())),
         }
+        let was_open = self.session.is_open();
+        if !was_open {
+            self.session.toggle();
+        }
+        self.settings_touched(was_open);
     }
 
-    /// Shows the settings rows again, as a setting changed.
+    /// Gives the library screen the options the settings modal does not hold (the SoundFont file,
+    /// the shared folder), as the settings are now.
     fn refresh_settings(&mut self) {
-        let Some(rows) = self.settings_rows() else {
-            return;
-        };
+        let options = self
+            .settings_rows()
+            .map(|rows| OptionRow::from_rows(&rows))
+            .unwrap_or_default();
         if let Mode::Launcher(scene) = &mut self.mode {
-            scene.set_settings_rows(rows);
+            scene.set_options(options);
         }
     }
 
@@ -1622,6 +1638,7 @@ impl MobileApp {
         self.sync_patches();
         self.sync_saves();
         self.sync_location();
+        self.refresh_settings();
     }
 
     fn request_redraw(&self) {
@@ -1666,11 +1683,17 @@ impl MobileApp {
     /// Confirm and Cancel buttons submit and cancel it, so hiding the soft
     /// keyboard never leaves the player stuck; other touches do nothing.
     pub fn on_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
-        if let Mode::Launcher(scene) = &mut self.mode {
-            match scene.on_touch(id, phase, x, y) {
-                Some(index) => self.start_game(index),
-                None => self.run_launcher_events(),
+        if matches!(self.mode, Mode::Launcher(_)) {
+            // The settings modal covers the library while it is open; its fingers are its own.
+            if (self.session.is_open() || self.modal_fingers.contains(&id))
+                && self.settings_touch(id, phase, x, y)
+            {
+                return;
             }
+            if let Mode::Launcher(scene) = &mut self.mode {
+                scene.on_touch(id, phase, x, y);
+            }
+            self.run_launcher_events();
             return;
         }
         if self.host.text_entry.is_some() {
@@ -1831,15 +1854,8 @@ impl MobileApp {
     /// keyboard is dismissed and the player must not be stuck behind it.
     pub fn on_key(&mut self, logical: &Key, text: Option<&str>, state: ElementState, repeat: bool) {
         let back = matches!(logical, Key::Named(NamedKey::BrowserBack));
-        if let Mode::Launcher(scene) = &mut self.mode {
-            if back && state.is_pressed() && !repeat {
-                // Back closes a dialog or cancels the import first; on the bare list it leaves.
-                if scene.back() {
-                    self.run_launcher_events();
-                } else {
-                    self.exit_requested = true;
-                }
-            }
+        if matches!(self.mode, Mode::Launcher(_)) {
+            self.on_launcher_key(logical, text, state, repeat);
             return;
         }
         if self.settings_key(logical, state, repeat) {
@@ -1879,6 +1895,43 @@ impl MobileApp {
         }
     }
 
+    /// A key on the library screen. The settings modal, when open, has the keys first. Back then
+    /// closes a sheet or cancels the import, and on the bare list it leaves; the search field
+    /// takes the typed text.
+    fn on_launcher_key(
+        &mut self,
+        logical: &Key,
+        text: Option<&str>,
+        state: ElementState,
+        repeat: bool,
+    ) {
+        if self.session.is_open() && self.settings_key(logical, state, repeat) {
+            return;
+        }
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        if !state.is_pressed() {
+            return;
+        }
+        match logical {
+            Key::Named(NamedKey::BrowserBack) if !repeat => {
+                if scene.back() {
+                    self.run_launcher_events();
+                } else {
+                    self.exit_requested = true;
+                }
+            }
+            Key::Named(NamedKey::Backspace) if scene.wants_text_input() => scene.backspace(),
+            _ if scene.wants_text_input() => {
+                if let Some(text) = text.filter(|text| text.chars().all(|c| !c.is_control())) {
+                    scene.type_text(text);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// A key for the settings modal: F2 opens and closes it, and while it is open Back closes it
     /// and the arrows, Enter, Tab and Delete of a hardware keyboard edit it. True when the key was
     /// taken; a release is never taken, so no key stays held.
@@ -1908,6 +1961,14 @@ impl MobileApp {
     /// Text the input method committed. Soft keyboards send their Enter / Done
     /// action as a newline in the commit: that submits instead of typing.
     fn on_ime_commit(&mut self, text: String) {
+        if let Mode::Launcher(scene) = &mut self.mode {
+            // The search field takes the text; a newline is the keyboard's Done.
+            if scene.wants_text_input() {
+                let typed = text.replace(['\n', '\r'], "");
+                scene.type_text(&typed);
+            }
+            return;
+        }
         if !text.contains(['\n', '\r']) {
             self.host.text_entry_key(EntryKey::Text(text));
             return;
@@ -2128,7 +2189,7 @@ impl ApplicationHandler for MobileApp {
                     presenter.window.request_redraw();
                 }
             }
-            WindowEvent::RedrawRequested => match &self.mode {
+            WindowEvent::RedrawRequested => match &mut self.mode {
                 Mode::Game => {
                     let began = Instant::now();
                     self.host.render();
@@ -2141,6 +2202,7 @@ impl ApplicationHandler for MobileApp {
                             settings.filter_mode,
                         );
                         presenter.set_vsync(settings.vsync_mode);
+                        presenter.set_target_fps(settings.target_fps);
                         let (width, height) = self.screen;
                         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                         let stats = self.host.overlay_stats(detailed);
@@ -2151,7 +2213,17 @@ impl ApplicationHandler for MobileApp {
                 }
                 Mode::Launcher(scene) => {
                     if let Some(presenter) = &mut self.presenter {
-                        presenter.present_launcher(scene);
+                        presenter.set_target_fps(self.session.settings().target_fps);
+                        let (width, height) = self.screen;
+                        // The settings modal is the only thing drawn over the library.
+                        let layer = self.session.is_open().then(|| {
+                            self.session.compose(
+                                width,
+                                height,
+                                &wolf_render::overlay::HudStats::default(),
+                            )
+                        });
+                        presenter.present_launcher(scene, layer);
                     }
                 }
             },
@@ -2193,6 +2265,15 @@ impl ApplicationHandler for MobileApp {
             if let Some(opened) = report.text_entry {
                 presenter.window.set_ime_allowed(opened);
             }
+            // The library's search field raises the soft keyboard while it has the focus.
+            let typing = !self.session.is_open()
+                && matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input());
+            if typing != self.launcher_ime {
+                self.launcher_ime = typing;
+                presenter
+                    .window
+                    .set_ime_allowed(typing || self.host.text_entry.is_some());
+            }
             // The modal freezes the game, so its own changes ask for the redraw.
             // A switch that is still sliding on the open modal asks for frames as well.
             let animating = self.session.is_animating();
@@ -2211,7 +2292,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
     use wolf_core::{InputSnapshot, TextInputRequest};
-    use wolf_host::{AssetLoader, PortraitPosition, ScaleMode, TextEntry};
+    use wolf_host::{AssetLoader, LauncherSpot, PortraitPosition, ScaleMode, TextEntry};
 
     const W: u32 = 2400;
     const H: u32 = 1080;
@@ -3175,15 +3256,43 @@ mod tests {
         (app, started, scans)
     }
 
-    fn card_center(app: &MobileApp, index: usize) -> (f64, f64) {
-        let bounds = app.scene().unwrap().layout().card_bounds(index, 0.0);
-        ((bounds.0 + bounds.2) / 2.0, (bounds.1 + bounds.3) / 2.0)
+    /// The window pixel at the middle of `which` on the library screen.
+    fn spot(app: &mut MobileApp, which: LauncherSpot) -> (f64, f64) {
+        match &mut app.mode {
+            Mode::Launcher(scene) => scene.spot(which),
+            Mode::Game => panic!("the library is not showing"),
+        }
+    }
+
+    fn tap_spot(app: &mut MobileApp, which: LauncherSpot) {
+        let at = spot(app, which);
+        tap_at(app, at);
     }
 
     fn tap_card(app: &mut MobileApp, index: usize) {
-        let (x, y) = card_center(app, index);
-        app.on_touch(1, TouchPhase::Started, x, y);
-        app.on_touch(1, TouchPhase::Ended, x, y);
+        tap_spot(app, LauncherSpot::Card(index));
+    }
+
+    /// Presses card `index` and holds it past the long press: the action sheet is up and the
+    /// finger is still down, at the returned place.
+    fn hold_card(app: &mut MobileApp, index: usize) -> (f64, f64) {
+        let at = spot(app, LauncherSpot::Card(index));
+        app.on_touch(1, TouchPhase::Started, at.0, at.1);
+        // Slint's long press runs on the wall clock: tick until the sheet is up.
+        let until = Instant::now() + Duration::from_secs(5);
+        while !app.scene().unwrap().has_dialog() {
+            assert!(Instant::now() < until, "no long press");
+            tick(app);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        at
+    }
+
+    /// Long-presses card `index`, lets go and asks to remove the game: the question is up.
+    fn ask_remove(app: &mut MobileApp, index: usize) {
+        let at = hold_card(app, index);
+        app.on_touch(1, TouchPhase::Ended, at.0, at.1);
+        tap_spot(app, LauncherSpot::RemoveRow);
     }
 
     /// Runs the next `count` due ticks.
@@ -3198,7 +3307,7 @@ mod tests {
         let (mut app, started, _) = launcher(3);
         assert!(app.is_launcher());
         assert_eq!(app.scene().unwrap().games().len(), 3);
-        assert_eq!(app.scene().unwrap().layout().width, f64::from(W));
+        assert_eq!(app.scene().unwrap().size(), (W, H));
         let before = app.host().tick_count;
         let report = tick(&mut app);
         assert_eq!(report.ticks, 0);
@@ -3238,13 +3347,59 @@ mod tests {
     #[test]
     fn sliding_scrolls_the_library_without_starting_a_game() {
         let (mut app, started, _) = launcher(12);
-        let (x, y) = card_center(&app, 1);
+        let (x, y) = spot(&mut app, LauncherSpot::Card(1));
         app.on_touch(1, TouchPhase::Started, x, y);
+        app.on_touch(1, TouchPhase::Moved, x, y - 100.0);
         app.on_touch(1, TouchPhase::Moved, x, y - 400.0);
         app.on_touch(1, TouchPhase::Ended, x, y - 400.0);
         assert!(app.is_launcher());
         assert!(started.borrow().is_empty());
-        assert_eq!(app.scene().unwrap().scroll(), 400.0);
+        let (_, moved) = spot(&mut app, LauncherSpot::Card(1));
+        assert!(
+            moved < y,
+            "the cards followed the finger: {moved} against {y}"
+        );
+    }
+
+    #[test]
+    fn the_search_field_takes_the_keyboard_and_filters_the_cards() {
+        let (mut app, started, _) = launcher(6);
+        assert!(!app.scene().unwrap().wants_text_input());
+        tap_spot(&mut app, LauncherSpot::Search);
+        assert!(app.scene().unwrap().wants_text_input());
+        // The soft keyboard commits text; a newline is its Done key and types nothing.
+        app.on_ime_commit("2\n".to_owned());
+        assert_eq!(app.scene().unwrap().shown_games(), [2]);
+        let backspace = Key::Named(NamedKey::Backspace);
+        app.on_key(&backspace, None, ElementState::Pressed, false);
+        assert_eq!(app.scene().unwrap().shown_games(), [0, 1, 2, 3, 4, 5]);
+        // A hardware keyboard types too, and its Enter or Shift types nothing.
+        let three = Key::Character("3".into());
+        app.on_key(&three, Some("3"), ElementState::Pressed, false);
+        app.on_key(
+            &Key::Named(NamedKey::Shift),
+            None,
+            ElementState::Pressed,
+            false,
+        );
+        assert_eq!(app.scene().unwrap().shown_games(), [3]);
+        assert!(started.borrow().is_empty());
+        // A card of the filtered list is the game it names.
+        tap_card(&mut app, 0);
+        assert_eq!(*started.borrow(), ["game-3"]);
+    }
+
+    #[test]
+    fn text_typed_while_the_search_is_not_focused_goes_nowhere() {
+        let (mut app, ..) = launcher(6);
+        app.on_ime_commit("zzz".to_owned());
+        app.on_key(
+            &Key::Character("z".into()),
+            Some("z"),
+            ElementState::Pressed,
+            false,
+        );
+        assert_eq!(app.scene().unwrap().shown_games(), [0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -3517,13 +3672,7 @@ mod tests {
     }
 
     fn tap_add(app: &mut MobileApp) {
-        let add = app.scene().unwrap().layout().add_button();
-        tap_at(app, ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0));
-    }
-
-    fn tap_label(app: &mut MobileApp, label: &str) {
-        let at = app.scene().unwrap().button_center(label).unwrap();
-        tap_at(app, at);
+        tap_spot(app, LauncherSpot::Add);
     }
 
     /// Ticks until `done` holds, at most for twenty seconds.
@@ -3546,11 +3695,11 @@ mod tests {
             picker.shown.lock().unwrap().is_empty(),
             "the menu comes first"
         );
-        tap_label(&mut rig.app, "Game folder");
+        tap_spot(&mut rig.app, LauncherSpot::AddFolder);
         assert_eq!(*picker.shown.lock().unwrap(), ["folder"]);
 
         tap_add(&mut rig.app);
-        tap_label(&mut rig.app, "Zip or Data.wolf file");
+        tap_spot(&mut rig.app, LauncherSpot::AddFile);
         assert_eq!(*picker.shown.lock().unwrap(), ["folder", "file"]);
     }
 
@@ -3565,7 +3714,7 @@ mod tests {
         let scans_before = rig.scans.get();
         let hides_before = rig.hides.get();
         tap_add(&mut rig.app);
-        tap_label(&mut rig.app, "Game folder");
+        tap_spot(&mut rig.app, LauncherSpot::AddFolder);
         // The picker is open; nothing is copied before its answer is taken.
         assert!(rig.app.import.is_none());
         assert!(dest.entries().is_empty());
@@ -3603,7 +3752,7 @@ mod tests {
             ));
             let mut rig = rig(0, Some(picker), Some(&dest));
             tap_add(&mut rig.app);
-            tap_label(&mut rig.app, "Zip or Data.wolf file");
+            tap_spot(&mut rig.app, LauncherSpot::AddFile);
             tick_until(&mut rig.app, |app| {
                 app.import.is_none() && app.scene().is_some_and(|s| s.message().is_some())
             });
@@ -3635,7 +3784,7 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         let mut rig = rig(0, Some(picker.clone()), Some(&dest));
         tap_add(&mut rig.app);
-        tap_label(&mut rig.app, "Game folder");
+        tap_spot(&mut rig.app, LauncherSpot::AddFolder);
         tick_until(&mut rig.app, |app| {
             app.scene().is_some_and(|s| s.is_importing())
         });
@@ -3670,11 +3819,11 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         let mut rig = rig(0, Some(picker.clone()), Some(&dest));
         tap_add(&mut rig.app);
-        tap_label(&mut rig.app, "Game folder");
+        tap_spot(&mut rig.app, LauncherSpot::AddFolder);
         tick_until(&mut rig.app, |app| {
             app.scene().is_some_and(|s| s.is_importing())
         });
-        tap_label(&mut rig.app, "Cancel");
+        tap_spot(&mut rig.app, LauncherSpot::CancelImport);
         picker
             .hold
             .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -3692,7 +3841,7 @@ mod tests {
         ));
         let mut rig = rig(0, Some(picker.clone()), Some(&dest));
         tap_add(&mut rig.app);
-        tap_label(&mut rig.app, "Game folder");
+        tap_spot(&mut rig.app, LauncherSpot::AddFolder);
         tick_until(&mut rig.app, |app| {
             app.import.is_none() && app.scene().is_some_and(|s| s.message().is_some())
         });
@@ -3711,7 +3860,7 @@ mod tests {
         ));
         let mut rig = self::rig(0, Some(protected), Some(&dest));
         tap_add(&mut rig.app);
-        tap_label(&mut rig.app, "Game folder");
+        tap_spot(&mut rig.app, LauncherSpot::AddFolder);
         tick_until(&mut rig.app, |app| {
             app.import.is_none() && app.scene().is_some_and(|s| s.message().is_some())
         });
@@ -3732,7 +3881,7 @@ mod tests {
             let picker = Arc::new(FakePicker::answering(picked(kind, ""), Vec::new()));
             let mut rig = rig(0, Some(picker), Some(&dest));
             tap_add(&mut rig.app);
-            tap_label(&mut rig.app, "Zip or Data.wolf file");
+            tap_spot(&mut rig.app, LauncherSpot::AddFile);
             tick(&mut rig.app);
             assert!(rig.app.import.is_none());
             let message = rig.app.scene().unwrap().message();
@@ -3747,7 +3896,7 @@ mod tests {
     fn without_a_picker_or_a_folder_the_player_is_told() {
         let mut no_picker = rig(0, None, None);
         tap_add(&mut no_picker.app);
-        tap_label(&mut no_picker.app, "Game folder");
+        tap_spot(&mut no_picker.app, LauncherSpot::AddFolder);
         assert!(no_picker.app.scene().unwrap().message().is_some());
 
         let picker = Arc::new(FakePicker::answering(
@@ -3756,7 +3905,7 @@ mod tests {
         ));
         let mut no_folder = rig(0, Some(picker), None);
         tap_add(&mut no_folder.app);
-        tap_label(&mut no_folder.app, "Game folder");
+        tap_spot(&mut no_folder.app, LauncherSpot::AddFolder);
         tick(&mut no_folder.app);
         assert!(no_folder.app.import.is_none());
         assert!(no_folder.app.scene().unwrap().message().is_some());
@@ -3765,17 +3914,19 @@ mod tests {
     #[test]
     fn a_long_press_then_remove_deletes_the_game_and_keeps_its_saves() {
         let mut rig = rig(3, None, None);
-        let (x, y) = card_center(&rig.app, 2);
-        rig.app.on_touch(1, TouchPhase::Started, x, y);
-        // Half a second of a 60 tick-a-second launcher.
-        run_ticks(&mut rig.app, 31);
-        assert!(rig.app.scene().unwrap().has_dialog());
+        let at = hold_card(&mut rig.app, 2);
+        assert!(rig.app.scene().unwrap().has_dialog(), "the action sheet");
+        rig.app.on_touch(1, TouchPhase::Ended, at.0, at.1);
+        assert!(
+            rig.app.is_launcher(),
+            "holding is not tapping: nothing started"
+        );
+        tap_spot(&mut rig.app, LauncherSpot::RemoveRow);
         assert!(
             rig.removed.borrow().is_empty(),
             "nothing is deleted before the answer"
         );
-        rig.app.on_touch(1, TouchPhase::Ended, x, y);
-        tap_label(&mut rig.app, "Remove");
+        tap_spot(&mut rig.app, LauncherSpot::ConfirmRemove);
         assert_eq!(*rig.removed.borrow(), ["game-2"]);
         assert_eq!(rig.app.scene().unwrap().games().len(), 2);
         assert_eq!(
@@ -3786,22 +3937,35 @@ mod tests {
     }
 
     #[test]
+    fn the_card_menu_opens_the_same_action_sheet_without_a_long_press() {
+        let (mut app, started, _) = launcher(3);
+        tap_spot(&mut app, LauncherSpot::CardMenu(2));
+        assert!(app.scene().unwrap().has_dialog());
+        assert!(app.is_launcher());
+        tap_spot(&mut app, LauncherSpot::Play);
+        assert!(!app.is_launcher(), "Play Game starts it");
+        assert_eq!(*started.borrow(), ["game-2"]);
+    }
+
+    #[test]
     fn keeping_the_game_removes_nothing() {
         let mut rig = rig(3, None, None);
-        let (x, y) = card_center(&rig.app, 0);
-        rig.app.on_touch(1, TouchPhase::Started, x, y);
-        run_ticks(&mut rig.app, 31);
-        rig.app.on_touch(1, TouchPhase::Ended, x, y);
-        tap_label(&mut rig.app, "Cancel");
+        ask_remove(&mut rig.app, 0);
+        tap_spot(&mut rig.app, LauncherSpot::CancelRemove);
         assert!(rig.removed.borrow().is_empty());
         assert_eq!(rig.count.get(), 3);
         // Back closes the question too.
-        let (x, y) = card_center(&rig.app, 0);
-        rig.app.on_touch(1, TouchPhase::Started, x, y);
-        run_ticks(&mut rig.app, 31);
+        ask_remove(&mut rig.app, 0);
         rig.app.on_key(&back(), None, ElementState::Pressed, false);
-        assert!(!rig.app.scene().unwrap().has_dialog());
+        rig.app.on_key(&back(), None, ElementState::Released, false);
         assert!(!rig.app.exit_requested());
+        // And once more for the action sheet under it, if it is still up.
+        while rig.app.scene().unwrap().has_dialog() {
+            rig.app.on_key(&back(), None, ElementState::Pressed, false);
+            rig.app.on_key(&back(), None, ElementState::Released, false);
+        }
+        assert!(!rig.app.exit_requested());
+        assert!(rig.removed.borrow().is_empty());
     }
 
     /// Counts how often the system bars are hidden again.
@@ -3815,8 +3979,7 @@ mod tests {
     #[test]
     fn a_resize_to_the_same_size_between_the_two_halves_of_a_tap_keeps_the_tap() {
         let mut rig = rig(0, None, None);
-        let add = rig.app.scene().unwrap().layout().add_button();
-        let (x, y) = ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0);
+        let (x, y) = spot(&mut rig.app, LauncherSpot::Add);
         rig.app.on_touch(1, TouchPhase::Started, x, y);
         // Hiding the system bars makes the system send the same size again.
         rig.app.on_resize(PhysicalSize::new(W, H));
@@ -3835,14 +3998,13 @@ mod tests {
         // The system's echo of that rotation is ignored.
         rig.app.on_resize(PhysicalSize::new(H, W));
         assert_eq!(hidden.get(), 1);
-        assert_eq!(rig.app.scene().unwrap().layout().width, f64::from(H));
+        assert_eq!(rig.app.scene().unwrap().size(), (H, W));
     }
 
     #[test]
     fn a_real_resize_between_the_two_halves_of_a_tap_cancels_it() {
         let mut rig = rig(0, None, None);
-        let add = rig.app.scene().unwrap().layout().add_button();
-        let (x, y) = ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0);
+        let (x, y) = spot(&mut rig.app, LauncherSpot::Add);
         rig.app.on_touch(1, TouchPhase::Started, x, y);
         rig.app.on_resize(PhysicalSize::new(H, W));
         rig.app.on_touch(1, TouchPhase::Ended, x, y);
@@ -3899,74 +4061,92 @@ mod tests {
         rig
     }
 
+    /// Taps the gear: the settings modal opens over the library.
     fn open_settings(app: &mut MobileApp) {
-        let button = app.scene().unwrap().layout().settings_button();
-        tap_at(
-            app,
-            ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0),
-        );
-        assert!(app.scene().unwrap().is_settings_open());
+        tap_spot(app, LauncherSpot::Settings);
+        assert!(app.session.is_open());
     }
 
-    fn tap_row(app: &mut MobileApp, index: usize) {
-        let row = app.scene().unwrap().layout().card_bounds(index, 0.0);
-        tap_at(app, ((row.0 + row.2) / 2.0, (row.1 + row.3) / 2.0));
+    /// Opens the library options sheet (the SoundFont file, the shared folder).
+    fn open_options(app: &mut MobileApp) {
+        tap_spot(app, LauncherSpot::Options);
+        assert!(app.scene().unwrap().has_dialog());
+    }
+
+    fn option_index(app: &MobileApp, label: &str) -> Option<usize> {
+        app.scene()
+            .unwrap()
+            .options()
+            .iter()
+            .position(|option| option.label == label)
+    }
+
+    /// Taps option `label` of the options sheet, which is up.
+    fn tap_option(app: &mut MobileApp, label: &str) {
+        let at = option_index(app, label).unwrap_or_else(|| panic!("no option {label}"));
+        tap_spot(app, LauncherSpot::Option(at));
     }
 
     fn row_value(app: &MobileApp) -> String {
-        app.scene().unwrap().settings_rows()[0].value.clone()
+        app.settings_rows().unwrap()[0].value.clone()
     }
 
     /// Chooses the SoundFont the picker answers with, and waits for the copy to end.
     fn choose_soundfont(rig: &mut Rig) {
-        open_settings(&mut rig.app);
-        tap_row(&mut rig.app, 0);
-        tap_label(&mut rig.app, "Choose a file");
+        open_options(&mut rig.app);
+        tap_option(&mut rig.app, "Choose a file");
         tick_until(&mut rig.app, |app| {
             app.soundfont_job.is_none() && app.scene().is_some_and(|s| s.message().is_some())
         });
     }
 
     #[test]
-    fn the_settings_button_opens_the_screen_with_the_soundfont_row_and_back_returns() {
+    fn the_gear_opens_the_settings_modal_over_the_library_and_back_closes_it() {
         let (home, games) = (Dest::new(), Dest::new());
         let mut rig = settings_rig(None, &home, &games);
         open_settings(&mut rig.app);
-        let scene = rig.app.scene().unwrap();
-        assert_eq!(scene.settings_rows().len(), 1);
-        assert_eq!(scene.settings_rows()[0].label, "Soundfont");
-        assert_eq!(row_value(&rig.app), "Built-in (microGM)");
-        // The system key goes back to the library; on the library it leaves the app.
+        assert!(rig.app.is_launcher(), "the library stays under the modal");
+        // The system key closes the modal; on the library it leaves the app.
         rig.app.on_key(&back(), None, ElementState::Pressed, false);
-        assert!(!rig.app.scene().unwrap().is_settings_open());
+        assert!(!rig.app.session.is_open());
         assert!(!rig.app.exit_requested());
         rig.app.on_key(&back(), None, ElementState::Pressed, false);
         assert!(rig.app.exit_requested());
     }
 
     #[test]
-    fn the_back_button_of_the_screen_returns_to_the_library() {
+    fn the_open_modal_takes_the_touches_the_library_would_get() {
         let (home, games) = (Dest::new(), Dest::new());
         let mut rig = settings_rig(None, &home, &games);
+        let card = spot(&mut rig.app, LauncherSpot::Card(0));
         open_settings(&mut rig.app);
-        let back = rig.app.scene().unwrap().layout().back_button();
-        tap_at(
-            &mut rig.app,
-            ((back.0 + back.2) / 2.0, (back.1 + back.3) / 2.0),
-        );
-        assert!(!rig.app.scene().unwrap().is_settings_open());
-        assert!(rig.app.is_launcher());
+        rig.app.on_touch(1, TouchPhase::Started, card.0, card.1);
+        rig.app.on_touch(1, TouchPhase::Ended, card.0, card.1);
+        assert!(rig.app.is_launcher(), "no game started under the modal");
+    }
+
+    #[test]
+    fn the_options_sheet_offers_the_soundfont_file_and_back_closes_it() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        open_options(&mut rig.app);
+        let options = rig.app.scene().unwrap().options().to_vec();
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].label, "Choose a file");
+        assert_eq!(options[0].detail, "Soundfont: Built-in (microGM)");
+        assert_eq!(row_value(&rig.app), "Built-in (microGM)");
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(!rig.app.scene().unwrap().has_dialog());
+        assert!(!rig.app.exit_requested());
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(rig.app.exit_requested());
     }
 
     #[test]
     fn without_a_place_to_keep_settings_the_player_is_told() {
         let mut rig = rig(1, None, None);
-        let button = rig.app.scene().unwrap().layout().settings_button();
-        tap_at(
-            &mut rig.app,
-            ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0),
-        );
-        assert!(!rig.app.scene().unwrap().is_settings_open());
+        tap_spot(&mut rig.app, LauncherSpot::Settings);
+        assert!(!rig.app.session.is_open());
         assert!(rig.app.scene().unwrap().message().is_some());
     }
 
@@ -3993,18 +4173,9 @@ mod tests {
         // A SoundFont is not a game: nothing went to the library's folder.
         assert_eq!(games.entries(), Vec::<String>::new());
         assert!(rig.app.import.is_none());
-        // The progress dialog is gone and the screen is still the settings.
+        // The progress is gone, and the options now offer the built-in one.
         assert!(!rig.app.scene().unwrap().has_dialog());
-        assert!(rig.app.scene().unwrap().is_settings_open());
-        // The dialog now offers the built-in one.
-        tap_row(&mut rig.app, 0);
-        assert!(
-            rig.app
-                .scene()
-                .unwrap()
-                .button_center("Use the built-in one")
-                .is_some()
-        );
+        assert!(option_index(&rig.app, "Use the built-in one").is_some());
     }
 
     #[test]
@@ -4034,9 +4205,8 @@ mod tests {
             let (home, games) = (Dest::new(), Dest::new());
             let picker = Arc::new(FakePicker::answering(picked(kind, name), Vec::new()));
             let mut rig = settings_rig(Some(picker), &home, &games);
-            open_settings(&mut rig.app);
-            tap_row(&mut rig.app, 0);
-            tap_label(&mut rig.app, "Choose a file");
+            open_options(&mut rig.app);
+            tap_option(&mut rig.app, "Choose a file");
             tick(&mut rig.app);
             assert!(rig.app.soundfont_job.is_none(), "{kind:?}");
             let message = rig.app.scene().unwrap().message();
@@ -4062,7 +4232,7 @@ mod tests {
         ));
         let mut rig = rig(0, Some(picker.clone()), Some(&dest));
         tap_add(&mut rig.app);
-        tap_label(&mut rig.app, "Zip or Data.wolf file");
+        tap_spot(&mut rig.app, LauncherSpot::AddFile);
         tick(&mut rig.app);
         assert_eq!(*picker.shown.lock().unwrap(), ["file"]);
         let message = rig.app.scene().unwrap().message().unwrap();
@@ -4086,13 +4256,12 @@ mod tests {
             .hold
             .store(true, std::sync::atomic::Ordering::Relaxed);
         let mut rig = settings_rig(Some(picker.clone()), &home, &games);
-        open_settings(&mut rig.app);
-        tap_row(&mut rig.app, 0);
-        tap_label(&mut rig.app, "Choose a file");
+        open_options(&mut rig.app);
+        tap_option(&mut rig.app, "Choose a file");
         tick_until(&mut rig.app, |app| {
             app.scene().is_some_and(|s| s.is_importing())
         });
-        tap_label(&mut rig.app, "Cancel");
+        tap_spot(&mut rig.app, LauncherSpot::CancelImport);
         picker
             .hold
             .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -4116,16 +4285,15 @@ mod tests {
     }
 
     #[test]
-    fn back_in_the_middle_of_the_copy_asks_to_stop_it_and_stays_on_the_screen() {
+    fn back_in_the_middle_of_the_copy_asks_to_stop_it_and_stays_on_the_library() {
         let (home, games) = (Dest::new(), Dest::new());
         let picker = soundfont_picker("New.sf2", soundfont_bytes(5000));
         picker
             .hold
             .store(true, std::sync::atomic::Ordering::Relaxed);
         let mut rig = settings_rig(Some(picker.clone()), &home, &games);
-        open_settings(&mut rig.app);
-        tap_row(&mut rig.app, 0);
-        tap_label(&mut rig.app, "Choose a file");
+        open_options(&mut rig.app);
+        tap_option(&mut rig.app, "Choose a file");
         tick_until(&mut rig.app, |app| {
             app.scene().is_some_and(|s| s.is_importing())
         });
@@ -4134,7 +4302,7 @@ mod tests {
             .hold
             .store(false, std::sync::atomic::Ordering::Relaxed);
         tick_until(&mut rig.app, |app| app.soundfont_job.is_none());
-        assert!(rig.app.scene().unwrap().is_settings_open());
+        assert!(rig.app.is_launcher());
         assert!(!rig.app.exit_requested());
         assert_eq!(row_value(&rig.app), "Built-in (microGM)");
     }
@@ -4144,19 +4312,12 @@ mod tests {
         let (home, games) = (Dest::new(), Dest::new());
         let picker = soundfont_picker("Piano.sf2", soundfont_bytes(500));
         let mut rig = settings_rig(Some(picker), &home, &games);
-        open_settings(&mut rig.app);
-        tap_row(&mut rig.app, 0);
-        assert!(
-            rig.app
-                .scene()
-                .unwrap()
-                .button_center("Use the built-in one")
-                .is_none()
-        );
-        tap_label(&mut rig.app, "Cancel");
+        open_options(&mut rig.app);
+        assert!(option_index(&rig.app, "Use the built-in one").is_none());
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
         choose_soundfont(&mut rig);
-        tap_row(&mut rig.app, 0);
-        tap_label(&mut rig.app, "Use the built-in one");
+        open_options(&mut rig.app);
+        tap_option(&mut rig.app, "Use the built-in one");
         assert_eq!(row_value(&rig.app), "Built-in (microGM)");
         assert!(!home.0.join("Soundfonts/Piano.sf2").exists());
         let saved = std::fs::read_to_string(home.0.join("internal/settings.ini")).unwrap();
@@ -4165,14 +4326,8 @@ mod tests {
             rig.app.scene().unwrap().message(),
             Some("Using the built-in SoundFont.")
         );
-        tap_row(&mut rig.app, 0);
-        assert!(
-            rig.app
-                .scene()
-                .unwrap()
-                .button_center("Use the built-in one")
-                .is_none()
-        );
+        open_options(&mut rig.app);
+        assert!(option_index(&rig.app, "Use the built-in one").is_none());
     }
 
     #[test]
@@ -4185,16 +4340,9 @@ mod tests {
         )
         .unwrap();
         let mut rig = settings_rig(None, &home, &games);
-        open_settings(&mut rig.app);
         assert_eq!(row_value(&rig.app), "Built-in (microGM)");
-        tap_row(&mut rig.app, 0);
-        assert!(
-            rig.app
-                .scene()
-                .unwrap()
-                .button_center("Use the built-in one")
-                .is_none()
-        );
+        open_options(&mut rig.app);
+        assert!(option_index(&rig.app, "Use the built-in one").is_none());
     }
 
     #[test]
@@ -4204,69 +4352,54 @@ mod tests {
         let mut first = settings_rig(Some(picker), &home, &games);
         choose_soundfont(&mut first);
         drop(first);
-        let mut second = settings_rig(None, &home, &games);
-        open_settings(&mut second.app);
+        let second = settings_rig(None, &home, &games);
         assert_eq!(row_value(&second.app), "Piano.sf2 (5 KB)");
     }
 
     #[test]
-    fn a_rotation_with_the_settings_screen_open_is_not_swallowed() {
+    fn a_rotation_with_the_options_sheet_open_is_not_swallowed() {
         let (home, games) = (Dest::new(), Dest::new());
         let mut rig = settings_rig(None, &home, &games);
         let hidden = count_system_ui(&mut rig.app);
-        open_settings(&mut rig.app);
-        tap_row(&mut rig.app, 0);
+        open_options(&mut rig.app);
         // The system's echo of the same size changes nothing.
         rig.app.on_resize(PhysicalSize::new(W, H));
         assert_eq!(hidden.get(), 0);
         assert!(rig.app.scene().unwrap().has_dialog());
-        // A real rotation lays the screen out again, with the screen and its dialog kept.
+        // A real rotation lays the screen out again, with the sheet kept.
         rig.app.on_resize(PhysicalSize::new(H, W));
         assert_eq!(hidden.get(), 1);
-        let scene = rig.app.scene().unwrap();
-        assert!(scene.is_settings_open());
-        assert!(scene.has_dialog());
-        assert_eq!(scene.layout().width, f64::from(H));
-        tap_label(&mut rig.app, "Cancel");
-        let back = rig.app.scene().unwrap().layout().back_button();
-        tap_at(
-            &mut rig.app,
-            ((back.0 + back.2) / 2.0, (back.1 + back.3) / 2.0),
-        );
-        assert!(!rig.app.scene().unwrap().is_settings_open());
+        assert!(rig.app.scene().unwrap().has_dialog());
+        assert_eq!(rig.app.scene().unwrap().size(), (H, W));
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(!rig.app.scene().unwrap().has_dialog());
     }
 
     #[test]
     fn a_resize_to_the_same_size_between_the_halves_of_a_tap_on_settings_keeps_the_tap() {
         let (home, games) = (Dest::new(), Dest::new());
         let mut rig = settings_rig(None, &home, &games);
-        let button = rig.app.scene().unwrap().layout().settings_button();
-        let (x, y) = ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0);
+        let (x, y) = spot(&mut rig.app, LauncherSpot::Settings);
         rig.app.on_touch(1, TouchPhase::Started, x, y);
         rig.app.on_resize(PhysicalSize::new(W, H));
         rig.app.on_touch(1, TouchPhase::Ended, x, y);
-        assert!(rig.app.scene().unwrap().is_settings_open());
+        assert!(rig.app.session.is_open());
         // A real rotation between the halves cancels it, as for Add game.
         rig.app.on_key(&back(), None, ElementState::Pressed, false);
-        let button = rig.app.scene().unwrap().layout().settings_button();
-        let (x, y) = ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0);
+        rig.app.on_key(&back(), None, ElementState::Released, false);
+        assert!(!rig.app.session.is_open());
+        let (x, y) = spot(&mut rig.app, LauncherSpot::Settings);
         rig.app.on_touch(1, TouchPhase::Started, x, y);
         rig.app.on_resize(PhysicalSize::new(H, W));
         rig.app.on_touch(1, TouchPhase::Ended, x, y);
-        assert!(!rig.app.scene().unwrap().is_settings_open());
+        assert!(!rig.app.session.is_open());
     }
 
     #[test]
     fn every_button_is_on_the_screen_and_works_at_the_portrait_and_landscape_sizes() {
-        let inside = |b: (f64, f64, f64, f64), (w, h): (u32, u32)| {
-            b.0 >= 0.0
-                && b.1 >= 0.0
-                && b.2 <= f64::from(w)
-                && b.3 <= f64::from(h)
-                && b.0 < b.2
-                && b.1 < b.3
+        let inside = |(x, y): (f64, f64), (w, h): (u32, u32)| {
+            x > 0.0 && x < f64::from(w) && y > 0.0 && y < f64::from(h)
         };
-        let center = |b: (f64, f64, f64, f64)| ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
         for size in PORTRAIT.iter().flat_map(|&(w, h)| [(w, h), (h, w)]) {
             let (home, games) = (Dest::new(), Dest::new());
             let picker = soundfont_picker("Piano.sf2", soundfont_bytes(500));
@@ -4275,51 +4408,41 @@ mod tests {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             let mut rig = settings_rig(Some(picker.clone()), &home, &games);
             rig.app.on_resize(PhysicalSize::new(size.0, size.1));
-            let layout = *rig.app.scene().unwrap().layout();
-            // The library's header buttons.
-            for (name, b) in [
-                ("Settings", layout.settings_button()),
-                ("Add game", layout.add_button()),
+            // The library's header buttons and its first card.
+            for which in [
+                LauncherSpot::Settings,
+                LauncherSpot::Add,
+                LauncherSpot::Options,
+                LauncherSpot::Card(0),
             ] {
-                assert!(inside(b, size), "{size:?}: {name} {b:?}");
-            }
-            // Settings, then its Back, the row, the dialog and the copy's Cancel.
-            open_settings(&mut rig.app);
-            let back_button = layout.back_button();
-            assert!(inside(back_button, size), "{size:?}: Back");
-            let row = layout.card_bounds(0, 0.0);
-            assert!(inside(row, size), "{size:?}: row");
-            tap_at(&mut rig.app, center(row));
-            for label in ["Choose a file", "Cancel"] {
-                let at = rig.app.scene().unwrap().button_center(label).unwrap();
                 assert!(
-                    at.0 > 0.0
-                        && at.0 < f64::from(size.0)
-                        && at.1 > 0.0
-                        && at.1 < f64::from(size.1),
-                    "{size:?}: {label}"
+                    inside(spot(&mut rig.app, which), size),
+                    "{size:?}: {which:?}"
                 );
             }
-            tap_label(&mut rig.app, "Choose a file");
+            // The options sheet, the copy's Cancel, then the modal by the gear.
+            open_options(&mut rig.app);
+            let choose = option_index(&rig.app, "Choose a file").unwrap();
+            assert!(
+                inside(spot(&mut rig.app, LauncherSpot::Option(choose)), size),
+                "{size:?}: Choose a file"
+            );
+            tap_option(&mut rig.app, "Choose a file");
             tick_until(&mut rig.app, |app| {
                 app.scene().is_some_and(|s| s.is_importing())
             });
-            let cancel = rig.app.scene().unwrap().button_center("Cancel").unwrap();
             assert!(
-                cancel.0 > 0.0
-                    && cancel.0 < f64::from(size.0)
-                    && cancel.1 > 0.0
-                    && cancel.1 < f64::from(size.1),
+                inside(spot(&mut rig.app, LauncherSpot::CancelImport), size),
                 "{size:?}: copy Cancel"
             );
-            tap_at(&mut rig.app, cancel);
+            tap_spot(&mut rig.app, LauncherSpot::CancelImport);
             picker
                 .hold
                 .store(false, std::sync::atomic::Ordering::Relaxed);
             tick_until(&mut rig.app, |app| app.soundfont_job.is_none());
-            // Back, by the button.
-            tap_at(&mut rig.app, center(back_button));
-            assert!(!rig.app.scene().unwrap().is_settings_open(), "{size:?}");
+            open_settings(&mut rig.app);
+            rig.app.on_key(&back(), None, ElementState::Pressed, false);
+            assert!(!rig.app.session.is_open(), "{size:?}");
         }
     }
 
@@ -4368,20 +4491,10 @@ mod tests {
             self.app.scene().unwrap()
         }
 
-        /// Taps the Patches button of the first game.
+        /// Opens the first game's action sheet and taps Patch Manager.
         fn open_patches(&mut self) {
-            let scene = self.scene();
-            let card = scene.layout().card_bounds(0, 0.0);
-            let button = scene.layout().patches_button(card);
-            tap_at(
-                &mut self.app,
-                ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0),
-            );
-        }
-
-        fn tap_row(&mut self, index: usize) {
-            let b = self.scene().layout().card_bounds(index, 0.0);
-            tap_at(&mut self.app, ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0));
+            tap_spot(&mut self.app, LauncherSpot::CardMenu(0));
+            tap_spot(&mut self.app, LauncherSpot::PatchesRow);
         }
 
         /// Adds a patch of `files` by way of the picker, a folder named `name`.
@@ -4395,13 +4508,9 @@ mod tests {
                 ..FakePicker::answering(picked(PickedKind::Folder, name), files)
             });
             self.app.set_picker(picker);
-            let add = self.scene().layout().add_patch_button();
-            tap_at(
-                &mut self.app,
-                ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0),
-            );
+            tap_spot(&mut self.app, LauncherSpot::AddPatch);
             let before = self.scene().message().map(str::to_owned);
-            tap_label(&mut self.app, "Patch folder");
+            tap_spot(&mut self.app, LauncherSpot::AddPatchFolder);
             tick_until(&mut self.app, |app| {
                 app.scene().is_some_and(|s| {
                     !s.is_importing() && s.message().is_some() && s.message() != before.as_deref()
@@ -4514,8 +4623,7 @@ mod tests {
         rig.open_patches();
 
         // Move Newer down: Older wins.
-        rig.tap_row(0);
-        tap_label(&mut rig.app, "Move down");
+        tap_spot(&mut rig.app, LauncherSpot::PatchDown(0));
         assert_eq!(
             rig.rows(),
             [("Older".to_owned(), true), ("Newer".to_owned(), true)]
@@ -4524,17 +4632,15 @@ mod tests {
         rig.open_patches();
 
         // Turn Older off: Newer shows.
-        rig.tap_row(0);
-        tap_label(&mut rig.app, "Turn off");
+        tap_spot(&mut rig.app, LauncherSpot::PatchSwitch(0));
         assert_eq!(rig.rows()[0], ("Older".to_owned(), false));
         assert_eq!(rig.started_map(), Some(b"newer".to_vec()));
         rig.open_patches();
 
         // Remove Newer after the question: the base shows.
-        rig.tap_row(1);
-        tap_label(&mut rig.app, "Remove");
+        tap_spot(&mut rig.app, LauncherSpot::PatchRemove(1));
         assert_eq!(rig.rows().len(), 2, "not before it is confirmed");
-        tap_label(&mut rig.app, "Remove");
+        tap_spot(&mut rig.app, LauncherSpot::ConfirmRemovePatch);
         assert_eq!(rig.rows(), [("Older".to_owned(), false)]);
         assert!(!rig.root.0.join("Patches/fixture-game/newer").exists());
         assert!(
@@ -4553,8 +4659,7 @@ mod tests {
         rig.add_patch("Two", &[("MapData/a.mps", b"two")]);
         assert_eq!(rig.started_map(), Some(b"two".to_vec()));
         rig.open_patches();
-        // The Reset row follows the two patches.
-        rig.tap_row(2);
+        tap_spot(&mut rig.app, LauncherSpot::ResetPatches);
         assert_eq!(
             rig.rows(),
             [("Two".to_owned(), false), ("One".to_owned(), false)]
@@ -4564,8 +4669,7 @@ mod tests {
         assert_eq!(rig.store().list("fixture-game").len(), 2, "kept");
         // And back on again, by hand.
         rig.open_patches();
-        rig.tap_row(1);
-        tap_label(&mut rig.app, "Turn on");
+        tap_spot(&mut rig.app, LauncherSpot::PatchSwitch(1));
         assert_eq!(rig.started_map(), Some(b"one".to_vec()));
     }
 
@@ -4585,9 +4689,8 @@ mod tests {
             Vec::new(),
         ));
         rig.app.set_picker(picker.clone());
-        let add = rig.scene().layout().add_patch_button();
-        tap_at(&mut rig.app, ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0));
-        tap_label(&mut rig.app, "Zip file");
+        tap_spot(&mut rig.app, LauncherSpot::AddPatch);
+        tap_spot(&mut rig.app, LauncherSpot::AddPatchFile);
         tick_until(&mut rig.app, |app| {
             app.scene().is_some_and(|s| {
                 s.message()
@@ -4604,11 +4707,11 @@ mod tests {
         rig.app.set_picker(picker);
         rig.app.scene().unwrap();
         let before = rig.scene().message().map(str::to_owned);
-        tap_at(&mut rig.app, ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0));
-        tap_label(&mut rig.app, "Patch folder");
+        tap_spot(&mut rig.app, LauncherSpot::AddPatch);
+        tap_spot(&mut rig.app, LauncherSpot::AddPatchFolder);
         run_ticks(&mut rig.app, 20);
         assert_eq!(rig.scene().message().map(str::to_owned), before);
-        assert!(!rig.scene().has_dialog());
+        assert!(!rig.scene().is_importing());
     }
 
     #[test]
@@ -4625,9 +4728,8 @@ mod tests {
         });
         let hold = picker.hold.clone();
         rig.app.set_picker(picker);
-        let add = rig.scene().layout().add_patch_button();
-        tap_at(&mut rig.app, ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0));
-        tap_label(&mut rig.app, "Patch folder");
+        tap_spot(&mut rig.app, LauncherSpot::AddPatch);
+        tap_spot(&mut rig.app, LauncherSpot::AddPatchFolder);
         tick_until(&mut rig.app, |app| {
             app.scene().is_some_and(LauncherScene::is_importing)
         });
@@ -4725,21 +4827,10 @@ mod tests {
         rig.open_patches();
         rig.add_patch("English", &[("MapData/a.mps", b"p")]);
         rig.app.show_library();
-        let card = rig.scene().layout().card_bounds(0, 0.0);
-        // A long press on the card, away from the Patches button, asks to remove the game.
-        let at = (card.0 + 10.0, (card.1 + card.3) / 2.0);
-        rig.app.on_touch(1, TouchPhase::Started, at.0, at.1);
-        rig.app.scene().unwrap();
-        for _ in 0..200 {
-            tick(&mut rig.app);
-            std::thread::sleep(Duration::from_millis(5));
-            if rig.scene().has_dialog() {
-                break;
-            }
-        }
-        rig.app.on_touch(1, TouchPhase::Ended, at.0, at.1);
+        // A long press on the card, then Remove Game, asks to remove the game.
+        ask_remove(&mut rig.app, 0);
         assert!(rig.scene().has_dialog(), "the remove question");
-        tap_label(&mut rig.app, "Remove");
+        tap_spot(&mut rig.app, LauncherSpot::ConfirmRemove);
         assert!(!rig.root.0.join("Games/Fixture Game").exists());
         assert!(!rig.root.0.join("Patches/fixture-game").exists());
     }
@@ -4775,15 +4866,10 @@ mod tests {
             std::fs::read(file).ok()
         }
 
-        /// Taps the Saves button of the first game.
+        /// Opens the first game's action sheet and taps Saves Manager.
         fn open_saves(&mut self) {
-            let scene = self.scene();
-            let card = scene.layout().card_bounds(0, 0.0);
-            let button = scene.layout().saves_button(card, true);
-            tap_at(
-                &mut self.app,
-                ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0),
-            );
+            tap_spot(&mut self.app, LauncherSpot::CardMenu(0));
+            tap_spot(&mut self.app, LauncherSpot::SavesRow);
         }
 
         /// Ticks until no work shows and a message is there that was not before.
@@ -4807,8 +4893,8 @@ mod tests {
                 ..FakePicker::answering(picked(PickedKind::Folder, name), files)
             });
             self.app.set_picker(picker.clone());
-            self.tap_row(crate::launcher_scene::SAVES_ROW_IMPORT);
-            tap_label(&mut self.app, "Folder");
+            tap_spot(&mut self.app, LauncherSpot::ImportSaves);
+            tap_spot(&mut self.app, LauncherSpot::ImportFolder);
             picker
         }
 
@@ -4820,7 +4906,7 @@ mod tests {
                 ..FakePicker::default()
             });
             self.app.set_picker(picker.clone());
-            self.tap_row(crate::launcher_scene::SAVES_ROW_EXPORT);
+            tap_spot(&mut self.app, LauncherSpot::ExportSaves);
             picker
         }
     }
@@ -4931,7 +5017,7 @@ mod tests {
             ..FakePicker::default()
         });
         rig.app.set_picker(picker);
-        rig.tap_row(crate::launcher_scene::SAVES_ROW_EXPORT);
+        tap_spot(&mut rig.app, LauncherSpot::ExportSaves);
         let message = rig.finish_task(None);
         assert!(
             message.starts_with("The saves could not be exported:"),
@@ -4968,7 +5054,7 @@ mod tests {
         assert_eq!(rig.read_save("SaveData01.sav"), Some(b"mine one".to_vec()));
         assert_eq!(rig.read_save("SaveData02.sav"), None);
 
-        tap_label(&mut rig.app, "Replace");
+        tap_spot(&mut rig.app, LauncherSpot::ReplaceSaves);
         let message = rig.finish_task(None);
         assert_eq!(
             message,
@@ -4987,7 +5073,7 @@ mod tests {
         assert!(rig.scene().saves_view().can_undo);
         assert!(saves_of(&rig).has_backup("fixture-game"));
 
-        rig.tap_row(crate::launcher_scene::SAVES_ROW_UNDO);
+        tap_spot(&mut rig.app, LauncherSpot::UndoSaves);
         assert_eq!(
             rig.scene().message(),
             Some("Your previous saves are back (2 files).")
@@ -5009,12 +5095,12 @@ mod tests {
             app.scene()
                 .is_some_and(|s| s.dialog_text_for_test().starts_with("Replace"))
         });
-        tap_label(&mut rig.app, "Cancel");
+        tap_spot(&mut rig.app, LauncherSpot::KeepSaves);
         for _ in 0..10 {
             tick(&mut rig.app);
         }
         assert!(rig.app.saves_pending.is_none());
-        assert!(!rig.scene().has_dialog());
+        assert!(rig.scene().dialog_text_for_test().is_empty());
         assert_eq!(rig.read_save("SaveData01.sav"), Some(b"mine".to_vec()));
         assert!(!saves_of(&rig).has_backup("fixture-game"));
         assert!(!rig.scene().saves_view().can_undo);
@@ -5028,7 +5114,7 @@ mod tests {
         rig.pick_saves("Notes", &[("readme.txt", b"hi")]);
         let message = rig.finish_task(None);
         assert_eq!(message, "There are no saves in it.");
-        assert!(!rig.scene().has_dialog());
+        assert!(rig.scene().dialog_text_for_test().is_empty());
         assert!(rig.app.saves_pending.is_none());
         assert_eq!(rig.read_save("SaveData01.sav"), Some(b"mine".to_vec()));
 
@@ -5041,8 +5127,8 @@ mod tests {
         if let Mode::Launcher(scene) = &mut rig.app.mode {
             scene.set_message(None);
         }
-        rig.tap_row(crate::launcher_scene::SAVES_ROW_IMPORT);
-        tap_label(&mut rig.app, "Zip file");
+        tap_spot(&mut rig.app, LauncherSpot::ImportSaves);
+        tap_spot(&mut rig.app, LauncherSpot::ImportFile);
         for _ in 0..10 {
             tick(&mut rig.app);
         }
@@ -5054,8 +5140,8 @@ mod tests {
             Vec::new(),
         ));
         rig.app.set_picker(picker);
-        rig.tap_row(crate::launcher_scene::SAVES_ROW_IMPORT);
-        tap_label(&mut rig.app, "Zip file");
+        tap_spot(&mut rig.app, LauncherSpot::ImportSaves);
+        tap_spot(&mut rig.app, LauncherSpot::ImportFile);
         let message = rig.finish_task(None);
         assert_eq!(
             message,
@@ -5092,7 +5178,7 @@ mod tests {
             app.scene()
                 .is_some_and(|s| s.dialog_text_for_test().starts_with("Replace"))
         });
-        tap_label(&mut rig.app, "Replace");
+        tap_spot(&mut rig.app, LauncherSpot::ReplaceSaves);
         tick_until(&mut rig.app, |app| {
             app.scene().is_some_and(LauncherScene::is_importing)
         });
@@ -5202,18 +5288,16 @@ mod tests {
         }
 
         fn row_labels(app: &MobileApp) -> Vec<&'static str> {
-            app.scene()
+            app.settings_rows()
                 .unwrap()
-                .settings_rows()
                 .iter()
                 .map(|row| row.label)
                 .collect()
         }
 
         fn shared_row(app: &MobileApp) -> String {
-            app.scene()
+            app.settings_rows()
                 .unwrap()
-                .settings_rows()
                 .iter()
                 .find(|row| row.label == "Shared folder")
                 .map(|row| row.value.clone())
@@ -5250,13 +5334,18 @@ mod tests {
                 ),
             ] {
                 *library.state.borrow_mut() = state;
-                // Back on the library: the rows are built when the screen opens.
+                // Back on the library: the options are built when the screen shows.
                 app.show_library();
-                open_settings(&mut app);
                 assert_eq!(row_labels(&app), ["Soundfont", "Shared folder"]);
                 assert_eq!(shared_row(&app), value);
+                open_options(&mut app);
                 let before = opened(&picker);
-                tap_row(&mut app, 1);
+                if taps == 1 {
+                    tap_option(&mut app, "Shared folder");
+                } else {
+                    assert!(option_index(&app, "Shared folder").is_none(), "{value}");
+                    app.on_key(&back(), None, ElementState::Pressed, false);
+                }
                 assert_eq!(opened(&picker) - before, taps, "{value}");
                 assert!(
                     !app.scene().unwrap().has_dialog(),
@@ -5270,7 +5359,6 @@ mod tests {
             let home = Dest::new();
             let library = Shared::default();
             let (mut app, picker) = app_over(&library, &home);
-            open_settings(&mut app);
             assert_eq!(row_labels(&app), ["Soundfont"]);
             // And it asks nothing.
             app.offer_shared_folder();
@@ -5293,7 +5381,7 @@ mod tests {
             );
             assert_eq!(opened(&picker), 0, "nothing opens before the answer");
 
-            tap_label(&mut app, "Allow");
+            tap_spot(&mut app, LauncherSpot::AllowShared);
             assert_eq!(opened(&picker), 1);
             assert!(!app.scene().unwrap().has_dialog());
             let saved = std::fs::read_to_string(home.0.join("internal/settings.ini")).unwrap();
@@ -5303,7 +5391,6 @@ mod tests {
             let (mut again, picker) = app_over(&library, &home);
             again.offer_shared_folder();
             assert!(!again.scene().unwrap().has_dialog());
-            open_settings(&mut again);
             assert_eq!(shared_row(&again), "Off, tap to allow");
             assert_eq!(opened(&picker), 0);
         }
@@ -5319,7 +5406,7 @@ mod tests {
                 if use_back {
                     app.on_key(&back(), None, ElementState::Pressed, false);
                 } else {
-                    tap_label(&mut app, "Not now");
+                    tap_spot(&mut app, LauncherSpot::SkipShared);
                 }
                 run_ticks(&mut app, 2);
                 assert!(!app.scene().unwrap().has_dialog());
@@ -5329,7 +5416,6 @@ mod tests {
                 let (mut again, _) = app_over(&library, &home);
                 again.offer_shared_folder();
                 assert!(!again.scene().unwrap().has_dialog(), "back: {use_back}");
-                open_settings(&mut again);
                 assert_eq!(shared_row(&again), "Off, tap to allow");
             }
         }
@@ -5393,12 +5479,17 @@ mod tests {
             let library = Shared::default();
             *library.state.borrow_mut() = SharedFolderState::Off(SHARED_GAMES.into());
             let (mut app, _) = app_over(&library, &home);
-            open_settings(&mut app);
             assert_eq!(shared_row(&app), "Off, tap to allow");
+            open_options(&mut app);
+            assert!(option_index(&app, "Shared folder").is_some());
             *library.state.borrow_mut() = SharedFolderState::On(SHARED_GAMES.into());
             app.on_focus(true);
             assert_eq!(shared_row(&app), format!("On: {SHARED_GAMES}"));
-            assert!(app.scene().unwrap().is_settings_open(), "the screen stays");
+            assert!(app.scene().unwrap().has_dialog(), "the sheet stays");
+            assert!(
+                option_index(&app, "Shared folder").is_none(),
+                "nothing is left to allow"
+            );
         }
 
         #[test]
@@ -5453,12 +5544,10 @@ mod tests {
                 text.contains(&format!("Shared folder: {SHARED_GAMES}")),
                 "{text}"
             );
-            tap_label(&mut app, "Cancel");
+            app.on_key(&back(), None, ElementState::Pressed, false);
+            assert!(!app.scene().unwrap().has_dialog());
 
-            let (x, y) = card_center(&app, 0);
-            app.on_touch(1, TouchPhase::Started, x, y);
-            run_ticks(&mut app, 31);
-            app.on_touch(1, TouchPhase::Ended, x, y);
+            ask_remove(&mut app, 0);
             let text = app.scene().unwrap().dialog_text_for_test();
             assert!(text.contains("from shared storage"), "{text}");
             assert!(
@@ -5466,18 +5555,15 @@ mod tests {
                     .contains(&format!("{SHARED_GAMES}/SharedGame")),
                 "{text}"
             );
-            tap_label(&mut app, "Cancel");
+            tap_spot(&mut app, LauncherSpot::CancelRemove);
 
-            let (x, y) = card_center(&app, 1);
-            app.on_touch(1, TouchPhase::Started, x, y);
-            run_ticks(&mut app, 31);
-            app.on_touch(1, TouchPhase::Ended, x, y);
+            ask_remove(&mut app, 1);
             let text = app.scene().unwrap().dialog_text_for_test();
             assert!(
                 text.contains("deletes the game's files from the app"),
                 "{text}"
             );
-            tap_label(&mut app, "Cancel");
+            tap_spot(&mut app, LauncherSpot::CancelRemove);
 
             // Access off: the old words for every game, and no mention of the shared folder.
             *library.state.borrow_mut() = SharedFolderState::Off(SHARED_GAMES.into());
@@ -5513,12 +5599,8 @@ mod tests {
             app.on_resize(PhysicalSize::new(W, H));
             app.offer_shared_folder();
             assert!(!app.scene().unwrap().has_dialog());
-            open_settings(&mut app);
             assert_eq!(row_labels(&app), ["Soundfont"]);
-            assert_eq!(
-                app.scene().unwrap().settings_rows()[0].value,
-                "Built-in (microGM)"
-            );
+            assert_eq!(app.settings_rows().unwrap()[0].value, "Built-in (microGM)");
         }
 
         /// The storage build's real location over temp folders, with the access flipped by the
@@ -5565,7 +5647,7 @@ mod tests {
                 app.scene().unwrap().has_dialog(),
                 "access is off: asked once"
             );
-            tap_label(&mut app, "Not now");
+            tap_spot(&mut app, LauncherSpot::SkipShared);
 
             access.set(true);
             app.on_focus(true);
@@ -5580,7 +5662,6 @@ mod tests {
                 root.0.join("sd/EasyWolf/.nomedia").is_file(),
                 "the marker was made"
             );
-            open_settings(&mut app);
             assert_eq!(
                 shared_row(&app),
                 format!("On: {}", root.0.join("sd/EasyWolf/Games").display())

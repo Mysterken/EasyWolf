@@ -1,0 +1,1613 @@
+// crates/wolf-host/ui/launcher.slint
+//
+// The game launcher: a Material 3 dark slate library screen. `SlintLauncher`
+// (src/slint_launcher.rs) renders it with Slint's software renderer into a pixel buffer and keeps
+// its properties in step with the library; the host owns every callback.
+//
+// Layout: a top app bar (title, game count, search, settings, add), a scrolling grid of game cards
+// (1-2 columns on a phone, 2-4 on a tablet, an unfolded foldable or a landscape window), a bottom
+// strip for the import's progress and the last message, and modal sheets on top (the actions of a
+// game, its saves, its patches, adding a game, the library options, and the questions the host asks).
+//
+// Text the player's games bring (titles, patch names, messages) may be Japanese, which Slint's
+// embedded glyphs do not cover: the host hands such text over as an image it rasterized itself
+// (`Label`), and `LabelView` shows whichever it was given.
+
+import { LineEdit } from "std-widgets.slint";
+import { Spot } from "settings.slint";
+
+// Text of the player's or a game's, as the host hands it over.
+export struct Label {
+    text: string,
+    // The text drawn by the host, when Slint's own glyphs cannot show `text`.
+    art: image,
+    has-art: bool,
+}
+
+export struct GameItem {
+    // The place of the game in the library's list; the cards shown may be fewer (a search).
+    id: int,
+    title: Label,
+    // "Folder" or "Archive".
+    source-label: string,
+    // Where the game came from, for the details line.
+    path: string,
+    engine-label: string,
+    saves-count: int,
+    patches-count: int,
+    has-icon: bool,
+    icon: image,
+    // The color of the emblem a game without an icon gets.
+    accent: color,
+    // What removing it says, as a note under the question.
+    remove-note: string,
+}
+
+export struct PatchItem {
+    // The place of the patch in the game's list, the top one first.
+    id: int,
+    name: Label,
+    enabled: bool,
+    order: int,
+}
+
+// One thing the library options sheet offers.
+export struct OptionItem {
+    label: string,
+    detail: string,
+}
+
+// What the host tells the components about the window.
+export global Env {
+    // Physical pixels per logical pixel, to show a `Label`'s image at its true size.
+    in-out property <float> px-scale: 1.0;
+}
+
+global Pal {
+    out property <color> bg: #131722;
+    out property <color> surface: #1a1f2c;
+    out property <color> surface-hi: #232838;
+    out property <color> outline: #2e3548;
+    out property <color> text: #f1f5f9;
+    out property <color> muted: #94a3b8;
+    out property <color> primary: #818cf8;
+    out property <color> on-primary: #0f1220;
+    out property <color> danger: #f87171;
+    out property <color> danger-bg: #7f1d1d;
+    out property <color> ok: #34d399;
+    out property <color> ok-bg: #064e3b;
+    out property <color> scrim: #000000a6;
+}
+
+// Text or the host's image of it, one line, clipped at the right.
+component LabelView inherits Rectangle {
+    in property <Label> label;
+    in property <length> font-size: 14px;
+    in property <color> fg: Pal.text;
+    in property <int> weight: 400;
+    in property <bool> centered: false;
+    clip: true;
+    min-height: root.font-size * 1.35;
+    preferred-height: root.font-size * 1.35;
+    if !root.label.has-art: Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label.text;
+        color: root.fg;
+        font-size: root.font-size;
+        font-weight: root.weight;
+        overflow: elide;
+        vertical-alignment: center;
+        horizontal-alignment: root.centered ? center : left;
+    }
+    if root.label.has-art: Image {
+        source: root.label.art;
+        width: self.source.width * 1px / Env.px-scale;
+        height: self.source.height * 1px / Env.px-scale;
+        x: root.centered ? (parent.width - self.width) / 2 : 0px;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+// A small rounded tag.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <color> fg: Pal.muted;
+    in property <color> tint: #ffffff14;
+    height: 20px;
+    width: caption.preferred-width + 16px;
+    border-radius: 10px;
+    background: root.tint;
+    caption := Text {
+        x: 8px;
+        height: parent.height;
+        text: root.text;
+        color: root.fg;
+        font-size: 10.5px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+// A button: filled (primary), tonal, or a plain text one; destructive in red.
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    min-height: 44px;
+    border-radius: 22px;
+    background: !root.enabled ? #ffffff08 : root.primary ? (touch.pressed ? #a5b4fc : Pal.primary) : root.danger ? (touch.pressed ? #991b1b : Pal.danger-bg) : (touch.pressed ? #ffffff26 : #ffffff14);
+    animate background { duration: 120ms; }
+    Text {
+        text: root.text;
+        color: !root.enabled ? #64748b : root.primary ? Pal.on-primary : root.danger ? #fecaca : Pal.text;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A row of an action list: a label, a line under it, and a chevron.
+component ActionRow inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    min-height: 56px;
+    border-radius: 14px;
+    background: touch.pressed && root.enabled ? #ffffff1f : #ffffff0d;
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.text;
+                color: !root.enabled ? #64748b : root.danger ? Pal.danger : Pal.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if root.hint != "": Text {
+                text: root.hint;
+                color: Pal.muted;
+                font-size: 11.5px;
+                overflow: elide;
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A round icon button; the icon is the children.
+component RoundButton inherits Rectangle {
+    callback clicked();
+    in property <color> tint: #ffffff14;
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    width: 44px;
+    height: 44px;
+    border-radius: 22px;
+    background: touch.pressed ? #ffffff2e : root.tint;
+    animate background { duration: 120ms; }
+    @children
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A gear, drawn: a ring, eight teeth and a hub.
+component GearIcon inherits Rectangle {
+    width: 24px;
+    height: 24px;
+    for angle in [0, 90]: Rectangle {
+        width: 4px;
+        height: 22px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        transform-rotation: angle * 1deg;
+        border-radius: 1px;
+        background: Pal.text;
+    }
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        x: 4px;
+        y: 4px;
+        border-radius: 8px;
+        background: #2a3042;
+        border-width: 3px;
+        border-color: Pal.text;
+    }
+}
+
+// A plus sign, drawn.
+component PlusIcon inherits Rectangle {
+    in property <color> fg: Pal.on-primary;
+    width: 16px;
+    height: 16px;
+    Rectangle {
+        x: 0px;
+        y: 7px;
+        width: 16px;
+        height: 2px;
+        border-radius: 1px;
+        background: root.fg;
+    }
+    Rectangle {
+        x: 7px;
+        y: 0px;
+        width: 2px;
+        height: 16px;
+        border-radius: 1px;
+        background: root.fg;
+    }
+}
+
+// Three dots one over the other, the overflow mark of a card.
+component DotsIcon inherits Rectangle {
+    width: 4px;
+    height: 18px;
+    for i in [0, 1, 2]: Rectangle {
+        x: 0px;
+        y: i * 7px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Pal.text;
+    }
+}
+
+// A game: its cover, its title and what the library knows of it. A tap launches it; a long press
+// or the dots open its actions.
+component GameCard inherits Rectangle {
+    in property <GameItem> game;
+    callback launch();
+    callback actions();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    out property <Spot> menu-spot: { x: menu.absolute-position.x + menu.width / 2, y: menu.absolute-position.y + menu.height / 2 };
+    property <bool> long-fired: false;
+    background: touch.pressed ? Pal.surface-hi : Pal.surface;
+    animate background { duration: 140ms; }
+    border-radius: 18px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    clip: true;
+    VerticalLayout {
+        Rectangle {
+            height: 92px;
+            border-top-left-radius: 18px;
+            border-top-right-radius: 18px;
+            background: @linear-gradient(135deg, root.game.accent 0%, root.game.accent.darker(0.6) 100%);
+            if root.game.has-icon: Image {
+                source: root.game.icon;
+                image-rendering: pixelated;
+                image-fit: contain;
+                width: 60px;
+                height: 60px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            if !root.game.has-icon: Text {
+                text: "W";
+                color: #ffffffd9;
+                font-size: 44px;
+                font-weight: 800;
+                width: parent.width;
+                height: parent.height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        VerticalLayout {
+            padding: 12px;
+            padding-top: 10px;
+            spacing: 8px;
+            LabelView {
+                label: root.game.title;
+                font-size: 15px;
+                weight: 700;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Chip {
+                    text: root.game.engine-label;
+                    fg: Pal.primary;
+                    tint: #818cf826;
+                }
+                Chip {
+                    text: root.game.source-label;
+                }
+                if root.game.saves-count > 0: Chip {
+                    text: root.game.saves-count + (root.game.saves-count == 1 ? " save" : " saves");
+                    fg: Pal.ok;
+                    tint: #34d39922;
+                }
+                if root.game.patches-count > 0: Chip {
+                    text: root.game.patches-count + (root.game.patches-count == 1 ? " patch" : " patches");
+                    fg: #fbbf24;
+                    tint: #fbbf2422;
+                }
+            }
+        }
+    }
+    Timer {
+        interval: 480ms;
+        running: touch.pressed && !root.long-fired;
+        triggered => {
+            root.long-fired = true;
+            root.actions();
+        }
+    }
+    touch := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.long-fired = false;
+            }
+        }
+        clicked => {
+            if (!root.long-fired) {
+                root.launch();
+            }
+        }
+    }
+    menu := Rectangle {
+        x: parent.width - self.width - 8px;
+        y: 8px;
+        width: 40px;
+        height: 40px;
+        border-radius: 20px;
+        background: menu-touch.pressed ? #000000a0 : #00000066;
+        animate background { duration: 120ms; }
+        DotsIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        menu-touch := TouchArea {
+            clicked => {
+                root.actions();
+            }
+        }
+    }
+}
+
+// The search field: a rounded slot holding the text input.
+component SearchField inherits Rectangle {
+    in-out property <string> text;
+    out property <bool> focused: input.has-focus;
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    height: 40px;
+    input := LineEdit {
+        width: parent.width;
+        height: parent.height;
+        placeholder-text: "Search games";
+        text <=> root.text;
+    }
+}
+
+// An on/off switch.
+component Toggle inherits Rectangle {
+    in property <bool> on;
+    callback clicked();
+    width: 52px;
+    height: 44px;
+    Rectangle {
+        width: 44px;
+        height: 24px;
+        x: 4px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 12px;
+        background: root.on ? Pal.primary : #475569;
+        animate background { duration: 120ms; }
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            y: 3px;
+            x: root.on ? 23px : 3px;
+            border-radius: 9px;
+            background: root.on ? Pal.on-primary : #cbd5e1;
+            animate x { duration: 120ms; }
+        }
+    }
+    TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A small square button with a one-character label.
+component StepButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <color> fg: Pal.text;
+    callback clicked();
+    width: 44px;
+    height: 44px;
+    border-radius: 22px;
+    background: touch.pressed && root.enabled ? #ffffff2e : transparent;
+    Text {
+        text: root.text;
+        color: root.enabled ? root.fg : #475569;
+        font-size: 18px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A sheet over the window: a scrim that dismisses, and a card at the bottom (a phone) or in the
+// middle (anything wide).
+component Sheet inherits Rectangle {
+    in property <bool> open: false;
+    in property <bool> wide: false;
+    in property <length> card-width: 520px;
+    // The height the card would like; it is kept inside the window.
+    in property <length> card-height: 300px;
+    callback dismiss();
+    visible: root.open;
+    background: Pal.scrim;
+    TouchArea {
+        clicked => {
+            root.dismiss();
+        }
+    }
+    card := Rectangle {
+        width: min(root.width - 24px, root.card-width);
+        height: min(root.card-height, root.height - 24px);
+        x: (root.width - self.width) / 2;
+        y: root.wide ? (root.height - self.height) / 2 : root.height - self.height - 12px;
+        background: Pal.surface;
+        border-radius: 28px;
+        border-width: 1px;
+        border-color: Pal.outline;
+        // A press on the card is not a press on the scrim.
+        TouchArea { }
+        @children
+    }
+}
+
+// The title of a sheet, with its optional second line.
+component SheetTitle inherits VerticalLayout {
+    in property <Label> label;
+    in property <string> subtitle;
+    spacing: 2px;
+    LabelView {
+        label: root.label;
+        font-size: 19px;
+        weight: 700;
+    }
+    if root.subtitle != "": Text {
+        text: root.subtitle;
+        color: Pal.muted;
+        font-size: 12px;
+        overflow: elide;
+    }
+}
+
+export component LauncherWindow inherits Window {
+    // ----- what the host shows -----
+    in property <[GameItem]> games: [];
+    // How many games the library holds, whatever the search shows.
+    in property <int> library-count: 0;
+    in property <bool> saves-available: false;
+    in property <bool> patches-available: false;
+    // Where the games are kept, in words, while that is the shared folder.
+    in property <string> home: "";
+    in property <[OptionItem]> options: [];
+
+    in property <bool> is-importing: false;
+    in property <Label> import-title;
+    in property <string> import-status: "";
+    in property <float> import-progress: 0.0;
+
+    in property <Label> message;
+    in property <bool> has-message: false;
+    in property <bool> message-is-notice: false;
+
+    // The saves sheet.
+    in property <string> saves-summary: "";
+    in property <bool> saves-can-undo: false;
+    // The patches sheet.
+    in property <[PatchItem]> patch-items: [];
+    in property <bool> patches-any-enabled: false;
+    // The game whose saves or patches show.
+    in property <Label> sheet-title;
+
+    // The questions the host asks.
+    in property <Label> confirm-saves-title;
+    in property <string> shared-ask-text: "";
+
+    // ----- which sheet is up -----
+    // The game whose actions show, and whether they do.
+    in-out property <bool> action-open: false;
+    in-out property <GameItem> action-item;
+    // The game a removal is asked about.
+    in-out property <bool> confirm-remove-open: false;
+    in-out property <GameItem> confirm-item;
+    in-out property <bool> add-open: false;
+    in-out property <bool> options-open: false;
+    // The game whose saves sheet is up, -1 for none.
+    in-out property <int> saves-game: -1;
+    in-out property <bool> import-saves-open: false;
+    // The game whose patches sheet is up, -1 for none.
+    in-out property <int> patches-game: -1;
+    in-out property <bool> add-patch-open: false;
+    in-out property <int> confirm-remove-patch: -1;
+    in-out property <bool> confirm-saves-open: false;
+    in-out property <bool> shared-ask-open: false;
+
+    in-out property <string> search-text: "";
+    out property <bool> search-focused: search-field.focused;
+
+    // ----- callbacks to the host -----
+    callback launch-game(int);
+    callback open-settings();
+    callback add-game-folder();
+    callback add-game-file();
+    callback cancel-import();
+    callback remove-game(int);
+    callback open-saves(int);
+    callback open-patches(int);
+    callback export-saves(int);
+    callback import-saves-folder(int);
+    callback import-saves-file(int);
+    callback undo-saves(int);
+    callback add-patch-folder(int);
+    callback add-patch-file(int);
+    callback toggle-patch(int, int);
+    callback move-patch-up(int, int);
+    callback move-patch-down(int, int);
+    callback remove-patch(int, int);
+    callback reset-patches(int);
+    callback confirm-saves-import();
+    callback decline-saves-import();
+    callback allow-shared-folder();
+    callback skip-shared-folder();
+    callback option-selected(int);
+    callback dismiss-message();
+
+    // ----- layout -----
+    property <bool> wide: root.width >= 600px;
+    property <length> pad: 16px;
+    property <length> gap: 12px;
+    property <length> card-h: 176px;
+    property <length> avail: root.width - 2 * root.pad;
+    property <int> cols: root.width < 380px ? 1 : root.width < 600px ? 2 : Math.min(4, Math.max(2, Math.floor(root.avail / 200px)));
+    property <length> card-w: (root.avail - (root.cols - 1) * root.gap) / root.cols;
+    property <int> rows: Math.ceil(root.games.length / root.cols);
+    property <bool> searchable: root.library-count > 4;
+    property <length> bar-h: 64px;
+    property <length> search-h: root.searchable ? 52px : 0px;
+    // The strip at the bottom: the message and the import.
+    property <length> strip-h: (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px);
+    // The width of a patch's controls, from its right edge.
+    property <length> patch-pad: 8px;
+    property <length> patch-gap: 4px;
+
+    background: Pal.bg;
+
+    // Where the card and the dots of the game shown at `index` of the cards are, in window pixels:
+    // for a test or a front end that aims a pointer at them.
+    public function card-spot(index: int) -> Spot {
+        return {
+            x: root.pad + Math.mod(index, root.cols) * (root.card-w + root.gap) + root.card-w / 2,
+            y: root.bar-h + root.search-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.gap) + root.card-h / 2 + grid.content-y,
+        };
+    }
+    public function menu-spot(index: int) -> Spot {
+        return {
+            x: root.pad + Math.mod(index, root.cols) * (root.card-w + root.gap) + root.card-w - 28px,
+            y: root.bar-h + root.search-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.gap) + 28px + grid.content-y,
+        };
+    }
+    // The controls of patch row `index`, in window pixels: the switch, up, down and remove.
+    public function patch-remove-spot(index: int) -> Spot {
+        return { x: patch-list.absolute-position.x + patch-list.width - root.patch-pad - 22px, y: patch-list.absolute-position.y + index * 64px + 32px + patch-list.content-y };
+    }
+    public function patch-down-spot(index: int) -> Spot {
+        return { x: patch-list.absolute-position.x + patch-list.width - root.patch-pad - 44px - root.patch-gap - 22px, y: patch-list.absolute-position.y + index * 64px + 32px + patch-list.content-y };
+    }
+    public function patch-up-spot(index: int) -> Spot {
+        return { x: patch-list.absolute-position.x + patch-list.width - root.patch-pad - 2 * (44px + root.patch-gap) - 22px, y: patch-list.absolute-position.y + index * 64px + 32px + patch-list.content-y };
+    }
+    public function patch-switch-spot(index: int) -> Spot {
+        return { x: patch-list.absolute-position.x + patch-list.width - root.patch-pad - 3 * (44px + root.patch-gap) - 26px, y: patch-list.absolute-position.y + index * 64px + 32px + patch-list.content-y };
+    }
+    public function option-spot(index: int) -> Spot {
+        return { x: options-list.absolute-position.x + options-list.width / 2, y: options-list.absolute-position.y + index * 64px + 28px };
+    }
+
+    out property <Spot> settings-spot: settings-button.spot;
+    out property <Spot> add-spot: add-button.spot;
+    out property <Spot> empty-add-spot: empty-add.spot;
+    out property <Spot> options-spot: options-button.spot;
+    out property <Spot> search-spot: search-field.spot;
+    out property <Spot> play-spot: play-row.spot;
+    out property <Spot> saves-row-spot: saves-row.spot;
+    out property <Spot> patches-row-spot: patches-row.spot;
+    out property <Spot> remove-row-spot: remove-row.spot;
+    out property <Spot> add-folder-spot: add-folder-row.spot;
+    out property <Spot> add-file-spot: add-file-row.spot;
+    out property <Spot> export-spot: export-row.spot;
+    out property <Spot> import-spot: import-row.spot;
+    out property <Spot> undo-spot: undo-row.spot;
+    out property <Spot> import-folder-spot: import-folder-row.spot;
+    out property <Spot> import-file-spot: import-file-row.spot;
+    out property <Spot> confirm-remove-spot: confirm-remove-btn.spot;
+    out property <Spot> cancel-remove-spot: cancel-remove-btn.spot;
+    out property <Spot> cancel-import-spot: cancel-import-btn.spot;
+    out property <Spot> replace-saves-spot: replace-saves-btn.spot;
+    out property <Spot> keep-saves-spot: keep-saves-btn.spot;
+    out property <Spot> allow-shared-spot: allow-shared-btn.spot;
+    out property <Spot> skip-shared-spot: skip-shared-btn.spot;
+    out property <Spot> add-patch-spot: add-patch-btn.spot;
+    out property <Spot> add-patch-folder-spot: add-patch-folder-row.spot;
+    out property <Spot> add-patch-file-spot: add-patch-file-row.spot;
+    out property <Spot> reset-patches-spot: reset-patches-btn.spot;
+    out property <Spot> confirm-remove-patch-spot: confirm-remove-patch-btn.spot;
+    out property <Spot> message-spot: { x: message-strip.absolute-position.x + message-strip.width / 2, y: message-strip.absolute-position.y + message-strip.height / 2 };
+
+    // ----- the library -----
+    Rectangle {
+        // The top app bar.
+        Rectangle {
+            y: 0px;
+            width: root.width;
+            height: root.bar-h;
+            background: Pal.surface;
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 12px;
+                spacing: 10px;
+                Text {
+                    text: "EASYWolf";
+                    color: Pal.text;
+                    font-size: 20px;
+                    font-weight: 800;
+                    letter-spacing: 0.5px;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Chip {
+                        text: root.library-count == 1 ? "1 game" : root.library-count + " games";
+                        fg: Pal.primary;
+                        tint: #818cf826;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    options-button := RoundButton {
+                        visible: root.options.length > 0;
+                        width: root.options.length > 0 ? 44px : 0px;
+                        clicked => {
+                            root.options-open = true;
+                        }
+                        DotsIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    settings-button := RoundButton {
+                        clicked => {
+                            root.open-settings();
+                        }
+                        GearIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    add-button := Rectangle {
+                        out property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+                        width: add-label.preferred-width + 56px;
+                        height: 44px;
+                        border-radius: 22px;
+                        background: add-touch.pressed ? #a5b4fc : Pal.primary;
+                        animate background { duration: 120ms; }
+                        PlusIcon {
+                            x: 16px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        add-label := Text {
+                            x: 40px;
+                            height: parent.height;
+                            text: "Add Game";
+                            color: Pal.on-primary;
+                            font-size: 14px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        add-touch := TouchArea {
+                            clicked => {
+                                root.add-open = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The search row, once the library is big enough to need one.
+        Rectangle {
+            y: root.bar-h;
+            width: root.width;
+            height: root.search-h;
+            background: Pal.bg;
+            visible: root.searchable;
+            search-field := SearchField {
+                x: root.pad;
+                y: 6px;
+                width: min(parent.width - 2 * root.pad, 480px);
+                text <=> root.search-text;
+            }
+        }
+        // The body.
+        body := Rectangle {
+            y: root.bar-h + root.search-h;
+            width: root.width;
+            height: root.height - root.bar-h - root.search-h;
+            clip: true;
+            VerticalLayout {
+                visible: root.library-count == 0;
+                alignment: center;
+                spacing: 12px;
+                padding-left: 32px;
+                padding-right: 32px;
+                Rectangle {
+                    height: 96px;
+                    Rectangle {
+                        width: 96px;
+                        height: 96px;
+                        x: (parent.width - self.width) / 2;
+                        border-radius: 48px;
+                        background: @linear-gradient(135deg, #6366f1 0%, #312e81 100%);
+                        Text {
+                            text: "W";
+                            color: #ffffffd9;
+                            font-size: 52px;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Text {
+                    text: "No Games in Library";
+                    color: Pal.text;
+                    font-size: 22px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Add your WOLF RPG games as .zip, Data.wolf, or folders";
+                    color: Pal.muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.home != "": Text {
+                    text: root.home;
+                    color: Pal.muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    padding-top: 8px;
+                    empty-add := Btn {
+                        text: "+ Add Game";
+                        primary: true;
+                        width: 200px;
+                        clicked => {
+                            root.add-open = true;
+                        }
+                    }
+                }
+            }
+            if root.library-count > 0 && root.games.length == 0: Text {
+                text: "No game matches the search";
+                color: Pal.muted;
+                font-size: 15px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            grid := Flickable {
+                x: 0px;
+                y: 0px;
+                visible: root.games.length > 0;
+                width: parent.width;
+                height: parent.height - root.strip-h;
+                content-width: self.width;
+                content-height: root.gap + root.rows * (root.card-h + root.gap) + 24px;
+                for game[i] in root.games: GameCard {
+                    x: root.pad + Math.mod(i, root.cols) * (root.card-w + root.gap);
+                    y: root.gap + Math.floor(i / root.cols) * (root.card-h + root.gap);
+                    width: root.card-w;
+                    height: root.card-h;
+                    game: game;
+                    launch => {
+                        root.launch-game(game.id);
+                    }
+                    actions => {
+                        root.action-item = game;
+                        root.action-open = true;
+                    }
+                }
+            }
+            // While work runs, the library does not take touches.
+            if root.is-importing: TouchArea {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height - root.strip-h;
+            }
+            // The strip: the last message, and the import's progress.
+            VerticalLayout {
+                x: 0px;
+                width: parent.width;
+                y: parent.height - root.strip-h;
+                height: root.strip-h;
+                message-strip := Rectangle {
+                    visible: root.has-message;
+                    height: root.has-message ? 56px : 0px;
+                    background: root.message-is-notice ? Pal.ok-bg : Pal.danger-bg;
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        LabelView {
+                            label: root.message;
+                            font-size: 13px;
+                            fg: #ffffff;
+                            horizontal-stretch: 1;
+                        }
+                        Rectangle {
+                            width: 44px;
+                            Text {
+                                text: "OK";
+                                color: #ffffffcc;
+                                font-size: 13px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                clicked => {
+                                    root.dismiss-message();
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    visible: root.is-importing;
+                    height: root.is-importing ? 116px : 0px;
+                    background: Pal.surface-hi;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 8px;
+                        LabelView {
+                            label: root.import-title;
+                            font-size: 15px;
+                            weight: 700;
+                        }
+                        Rectangle {
+                            height: 8px;
+                            border-radius: 4px;
+                            background: #ffffff1a;
+                            clip: true;
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * Math.min(1.0, Math.max(0.0, root.import-progress));
+                                animate width { duration: 160ms; }
+                                background: Pal.primary;
+                                border-radius: 4px;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: root.import-status;
+                                color: Pal.muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            cancel-import-btn := Btn {
+                                text: "Cancel";
+                                width: 96px;
+                                min-height: 36px;
+                                clicked => {
+                                    root.cancel-import();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ----- the sheets -----
+    // The actions of a game.
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        open: root.action-open;
+        card-height: 20px + 46px + 8px + 4 * 64px + 12px;
+        dismiss => {
+            root.action-open = false;
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            SheetTitle {
+                label: root.action-item.title;
+                subtitle: root.action-item.source-label + " - " + root.action-item.path;
+            }
+            play-row := ActionRow {
+                text: "Play Game";
+                clicked => {
+                    root.launch-game(root.action-item.id);
+                    root.action-open = false;
+                }
+            }
+            saves-row := ActionRow {
+                visible: root.saves-available;
+                height: root.saves-available ? 56px : 0px;
+                text: "Saves Manager";
+                hint: "Export, import and undo";
+                clicked => {
+                    root.action-open = false;
+                    root.open-saves(root.action-item.id);
+                }
+            }
+            patches-row := ActionRow {
+                visible: root.patches-available;
+                height: root.patches-available ? 56px : 0px;
+                text: "Patch Manager";
+                hint: "Add, turn on or off, reorder";
+                clicked => {
+                    root.action-open = false;
+                    root.open-patches(root.action-item.id);
+                }
+            }
+            remove-row := ActionRow {
+                text: "Remove Game";
+                danger: true;
+                clicked => {
+                    root.confirm-item = root.action-item;
+                    root.action-open = false;
+                    root.confirm-remove-open = true;
+                }
+            }
+        }
+    }
+
+    // Adding a game.
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        open: root.add-open;
+        card-height: 20px + 30px + (root.home != "" ? 36px : 0px) + 3 * 64px + 12px;
+        dismiss => {
+            root.add-open = false;
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            Text {
+                text: "Add a game";
+                color: Pal.text;
+                font-size: 19px;
+                font-weight: 700;
+            }
+            if root.home != "": Text {
+                text: root.home;
+                color: Pal.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            add-folder-row := ActionRow {
+                text: "Pick Game Folder";
+                hint: "A game's own folder";
+                clicked => {
+                    root.add-open = false;
+                    root.add-game-folder();
+                }
+            }
+            add-file-row := ActionRow {
+                text: "Pick .ZIP Archive / Data.wolf";
+                hint: "A packed game";
+                clicked => {
+                    root.add-open = false;
+                    root.add-game-file();
+                }
+            }
+            Btn {
+                text: "Cancel";
+                clicked => {
+                    root.add-open = false;
+                }
+            }
+        }
+    }
+
+    // The library options: what the host offers beyond the settings.
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        open: root.options-open;
+        card-height: 20px + 30px + root.options.length * 64px + 56px + 12px;
+        dismiss => {
+            root.options-open = false;
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            Text {
+                text: "Library options";
+                color: Pal.text;
+                font-size: 19px;
+                font-weight: 700;
+            }
+            options-list := VerticalLayout {
+                spacing: 8px;
+                for option[i] in root.options: ActionRow {
+                    text: option.label;
+                    hint: option.detail;
+                    clicked => {
+                        root.options-open = false;
+                        root.option-selected(i);
+                    }
+                }
+            }
+            Btn {
+                text: "Close";
+                clicked => {
+                    root.options-open = false;
+                }
+            }
+        }
+    }
+
+    // The saves of a game.
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        open: root.saves-game >= 0;
+        card-height: 20px + 46px + 8px + 48px + 3 * 64px + 56px + 12px;
+        dismiss => {
+            root.saves-game = -1;
+            root.import-saves-open = false;
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            SheetTitle {
+                label: root.sheet-title;
+                subtitle: "Saves";
+            }
+            Text {
+                text: root.saves-summary;
+                color: Pal.muted;
+                font-size: 13px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                min-height: 40px;
+            }
+            export-row := ActionRow {
+                text: "Export saves";
+                hint: "Write them to a place you choose";
+                clicked => {
+                    root.export-saves(root.saves-game);
+                }
+            }
+            import-row := ActionRow {
+                text: "Import saves";
+                hint: "From a folder or a .zip";
+                clicked => {
+                    root.import-saves-open = true;
+                }
+            }
+            undo-row := ActionRow {
+                text: "Undo last import";
+                hint: root.saves-can-undo ? "Bring the previous saves back" : "Nothing to undo";
+                enabled: root.saves-can-undo;
+                clicked => {
+                    root.undo-saves(root.saves-game);
+                }
+            }
+            Btn {
+                text: "Close";
+                clicked => {
+                    root.saves-game = -1;
+                }
+            }
+        }
+    }
+    // How to bring saves in.
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        open: root.saves-game >= 0 && root.import-saves-open;
+        card-height: 20px + 60px + 3 * 64px + 12px;
+        dismiss => {
+            root.import-saves-open = false;
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            Text {
+                text: "Import saves";
+                color: Pal.text;
+                font-size: 19px;
+                font-weight: 700;
+            }
+            Text {
+                text: "Pick the folder or the .zip that holds the saves. Your current saves are kept as a backup.";
+                color: Pal.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            import-folder-row := ActionRow {
+                text: "Folder";
+                clicked => {
+                    root.import-saves-open = false;
+                    root.import-saves-folder(root.saves-game);
+                }
+            }
+            import-file-row := ActionRow {
+                text: "Zip file";
+                clicked => {
+                    root.import-saves-open = false;
+                    root.import-saves-file(root.saves-game);
+                }
+            }
+            Btn {
+                text: "Cancel";
+                clicked => {
+                    root.import-saves-open = false;
+                }
+            }
+        }
+    }
+
+    // The patches of a game.
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        open: root.patches-game >= 0;
+        card-height: min(root.height - 24px, 20px + 46px + 8px + 52px + 8px + max(1, root.patch-items.length) * 64px + (root.patches-any-enabled ? 52px : 0px) + 52px + 12px);
+        dismiss => {
+            root.patches-game = -1;
+            root.add-patch-open = false;
+            root.confirm-remove-patch = -1;
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                SheetTitle {
+                    horizontal-stretch: 1;
+                    label: root.sheet-title;
+                    subtitle: "Patches";
+                }
+                add-patch-btn := Btn {
+                    text: "Add patch";
+                    primary: true;
+                    width: 112px;
+                    clicked => {
+                        root.add-patch-open = true;
+                    }
+                }
+            }
+            patch-list := Flickable {
+                vertical-stretch: 1;
+                content-height: root.patch-items.length * 64px;
+                if root.patch-items.length == 0: Text {
+                    width: parent.width;
+                    text: "This game has no patches. Add one from a patch folder or a .zip file. A patch lies over the game; the game's own files are never changed.";
+                    color: Pal.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                for patch[i] in root.patch-items: Rectangle {
+                    y: i * 64px;
+                    height: 64px;
+                    width: parent.width;
+                    HorizontalLayout {
+                        padding-right: root.patch-pad;
+                        spacing: root.patch-gap;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            LabelView {
+                                label: patch.name;
+                                font-size: 14px;
+                                weight: 600;
+                            }
+                            Text {
+                                text: (patch.enabled ? "On" : "Off") + " - " + (patch.order + 1) + " of " + root.patch-items.length + (patch.order == 0 && root.patch-items.length > 1 ? " (top)" : "");
+                                color: patch.enabled ? Pal.ok : Pal.muted;
+                                font-size: 11.5px;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                on: patch.enabled;
+                                clicked => {
+                                    root.toggle-patch(root.patches-game, patch.id);
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            StepButton {
+                                text: "^";
+                                enabled: patch.order > 0;
+                                clicked => {
+                                    root.move-patch-up(root.patches-game, patch.id);
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            StepButton {
+                                text: "v";
+                                enabled: patch.order + 1 < root.patch-items.length;
+                                clicked => {
+                                    root.move-patch-down(root.patches-game, patch.id);
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            StepButton {
+                                text: "x";
+                                fg: Pal.danger;
+                                clicked => {
+                                    root.confirm-remove-patch = patch.id;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            reset-patches-btn := Btn {
+                visible: root.patches-any-enabled;
+                height: root.patches-any-enabled ? 44px : 0px;
+                text: "Reset to original";
+                clicked => {
+                    root.reset-patches(root.patches-game);
+                }
+            }
+            Btn {
+                text: "Close";
+                clicked => {
+                    root.patches-game = -1;
+                }
+            }
+        }
+    }
+    // How to add a patch.
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        open: root.patches-game >= 0 && root.add-patch-open;
+        card-height: 20px + 60px + 3 * 64px + 12px;
+        dismiss => {
+            root.add-patch-open = false;
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            Text {
+                text: "Add a patch";
+                color: Pal.text;
+                font-size: 19px;
+                font-weight: 700;
+            }
+            Text {
+                text: "A patch lies over the game; the game's own files are never changed.";
+                color: Pal.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            add-patch-folder-row := ActionRow {
+                text: "Patch folder";
+                clicked => {
+                    root.add-patch-open = false;
+                    root.add-patch-folder(root.patches-game);
+                }
+            }
+            add-patch-file-row := ActionRow {
+                text: "Zip file";
+                clicked => {
+                    root.add-patch-open = false;
+                    root.add-patch-file(root.patches-game);
+                }
+            }
+            Btn {
+                text: "Cancel";
+                clicked => {
+                    root.add-patch-open = false;
+                }
+            }
+        }
+    }
+
+    // The questions: removing a game, removing a patch, replacing saves, the shared folder.
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: true;
+        open: root.confirm-remove-open;
+        card-height: 20px + 28px + 8px + 72px + 8px + 52px + 20px;
+        dismiss => {
+            root.confirm-remove-open = false;
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Remove";
+                    color: Pal.text;
+                    font-size: 19px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                LabelView {
+                    horizontal-stretch: 1;
+                    label: root.confirm-item.title;
+                    font-size: 19px;
+                    weight: 700;
+                }
+                Text {
+                    text: "?";
+                    color: Pal.text;
+                    font-size: 19px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: root.confirm-item.remove-note;
+                color: Pal.muted;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                cancel-remove-btn := Btn {
+                    text: "Cancel";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.confirm-remove-open = false;
+                    }
+                }
+                confirm-remove-btn := Btn {
+                    text: "Remove";
+                    danger: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.confirm-remove-open = false;
+                        root.remove-game(root.confirm-item.id);
+                    }
+                }
+            }
+        }
+    }
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: true;
+        open: root.confirm-remove-patch >= 0;
+        card-height: 20px + 28px + 8px + 56px + 8px + 52px + 20px;
+        dismiss => {
+            root.confirm-remove-patch = -1;
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Remove";
+                    color: Pal.text;
+                    font-size: 19px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                LabelView {
+                    horizontal-stretch: 1;
+                    label: root.patch-items[root.confirm-remove-patch].name;
+                    font-size: 19px;
+                    weight: 700;
+                }
+                Text {
+                    text: "?";
+                    color: Pal.text;
+                    font-size: 19px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: "This deletes the patch's files from the app. The game itself is not changed.";
+                color: Pal.muted;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Btn {
+                    text: "Cancel";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.confirm-remove-patch = -1;
+                    }
+                }
+                confirm-remove-patch-btn := Btn {
+                    text: "Remove";
+                    danger: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.remove-patch(root.patches-game, root.confirm-remove-patch);
+                        root.confirm-remove-patch = -1;
+                    }
+                }
+            }
+        }
+    }
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: true;
+        open: root.confirm-saves-open;
+        card-height: 20px + 28px + 8px + 56px + 8px + 52px + 20px;
+        dismiss => {
+            root.confirm-saves-open = false;
+            root.decline-saves-import();
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            LabelView {
+                label: root.confirm-saves-title;
+                font-size: 17px;
+                weight: 700;
+            }
+            Text {
+                text: "Your current saves are kept as a backup. Undo last import brings them back.";
+                color: Pal.muted;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                keep-saves-btn := Btn {
+                    text: "Cancel";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.confirm-saves-open = false;
+                        root.decline-saves-import();
+                    }
+                }
+                replace-saves-btn := Btn {
+                    text: "Replace";
+                    primary: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.confirm-saves-open = false;
+                        root.confirm-saves-import();
+                    }
+                }
+            }
+        }
+    }
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: true;
+        open: root.shared-ask-open;
+        card-height: 20px + 28px + 8px + 96px + 8px + 52px + 20px;
+        dismiss => {
+            root.shared-ask-open = false;
+            root.skip-shared-folder();
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            Text {
+                text: "Keep your games in a shared folder?";
+                color: Pal.text;
+                font-size: 17px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.shared-ask-text;
+                color: Pal.muted;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                skip-shared-btn := Btn {
+                    text: "Not now";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.shared-ask-open = false;
+                        root.skip-shared-folder();
+                    }
+                }
+                allow-shared-btn := Btn {
+                    text: "Allow";
+                    primary: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.shared-ask-open = false;
+                        root.allow-shared-folder();
+                    }
+                }
+            }
+        }
+    }
+}

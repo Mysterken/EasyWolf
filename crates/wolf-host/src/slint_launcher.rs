@@ -1,0 +1,1509 @@
+// crates/wolf-host/src/slint_launcher.rs
+//! The game launcher drawn by Slint: the Material 3 library screen of `ui/launcher.slint`,
+//! rendered by Slint's software renderer into a pixel buffer the front end presents.
+//!
+//! Like [`crate::slint_overlay::SlintOverlay`], it owns no window, event loop or GPU context: the
+//! host gives it a size and pointer events, and takes pixels. What the player presses comes out of
+//! [`SlintLauncher::take_events`] as [`LauncherUiEvent`]s, which a front end maps to its own
+//! events; what the library knows (the games, their saves and patches, the import's progress, the
+//! last message) goes in through the setters. Nothing here reads a file, and the only clock is the
+//! monotonic one of [`crate::slint_platform`].
+//!
+//! Text from the player's games may be Japanese, which the glyphs Slint embeds do not cover: such
+//! text is rasterized here, in the UI face the front end gave ([`SlintLauncher::set_font`]) or the
+//! built-in 8x8 font, and shown as an image.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
+use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
+use slint::{
+    ComponentHandle, Image, LogicalPosition, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer,
+    SharedString, VecModel,
+};
+use wolf_render::overlay::OverlayCanvas;
+use wolf_render::{Color, Texture};
+
+use crate::settings::UiScale;
+use crate::sideload::GameDescriptor;
+use crate::slint_overlay::{PointerPhase, scale_for};
+use crate::slint_platform;
+use crate::slint_ui::{Env, GameItem, Label, LauncherWindow, OptionItem, PatchItem, Spot};
+
+/// Something the player did on the launcher that is the host's to carry out. Indices are places in
+/// the list [`SlintLauncher::set_games`] was given (and in the patch list for patches).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherUiEvent {
+    /// Start game `n`.
+    Launch(usize),
+    /// The gear: open the settings.
+    OpenSettings,
+    /// "Pick Game Folder".
+    AddGameFolder,
+    /// "Pick .ZIP Archive / Data.wolf".
+    AddGameFile,
+    /// "Cancel" on the import.
+    CancelImport,
+    /// Remove game `n` (confirmed).
+    Remove(usize),
+    /// "Saves Manager" of game `n`: the host answers with [`SlintLauncher::show_saves`].
+    OpenSaves(usize),
+    /// "Patch Manager" of game `n`: the host answers with [`SlintLauncher::show_patches`].
+    OpenPatches(usize),
+    /// "Export saves".
+    ExportSaves,
+    /// "Import saves" from a folder.
+    ImportSavesFolder,
+    /// "Import saves" from a `.zip`.
+    ImportSavesFile,
+    /// "Undo last import".
+    UndoSaves,
+    /// "Add patch" from a folder.
+    AddPatchFolder,
+    /// "Add patch" from a `.zip`.
+    AddPatchFile,
+    /// Turn patch `n` on or off.
+    TogglePatch(usize),
+    /// Move patch `n` one place up.
+    MovePatchUp(usize),
+    /// Move patch `n` one place down.
+    MovePatchDown(usize),
+    /// Remove patch `n` (confirmed).
+    RemovePatch(usize),
+    /// "Reset to original".
+    ResetPatches,
+    /// "Replace" on the question [`SlintLauncher::ask_import_saves`] put.
+    ConfirmSavesImport,
+    /// The question was answered "Cancel" or dismissed.
+    DeclineSavesImport,
+    /// "Allow" on the question [`SlintLauncher::ask_shared_folder`] put.
+    AllowSharedFolder,
+    /// "Not now", or the question was dismissed.
+    SkipSharedFolder,
+    /// Library option `n` of [`SlintLauncher::set_options`].
+    Option(usize),
+    /// The message at the bottom was dismissed.
+    DismissMessage,
+}
+
+/// A widget of the launcher a front end (or a test) can aim a pointer at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherSpot {
+    /// The gear of the app bar.
+    Settings,
+    /// "Add Game" of the app bar.
+    Add,
+    /// "Add Game" of the empty library.
+    EmptyAdd,
+    /// The library options button of the app bar.
+    Options,
+    /// The search field.
+    Search,
+    /// Card `n` of the cards shown.
+    Card(usize),
+    /// The dots of card `n`.
+    CardMenu(usize),
+    /// "Play Game" of the action sheet.
+    Play,
+    /// "Saves Manager" of the action sheet.
+    SavesRow,
+    /// "Patch Manager" of the action sheet.
+    PatchesRow,
+    /// "Remove Game" of the action sheet.
+    RemoveRow,
+    /// "Pick Game Folder" of the add sheet.
+    AddFolder,
+    /// "Pick .ZIP Archive / Data.wolf" of the add sheet.
+    AddFile,
+    /// "Remove" of the removal question.
+    ConfirmRemove,
+    /// "Cancel" of the removal question.
+    CancelRemove,
+    /// "Cancel" on the import's progress.
+    CancelImport,
+    /// "Export saves" of the saves sheet.
+    ExportSaves,
+    /// "Import saves" of the saves sheet.
+    ImportSaves,
+    /// "Undo last import" of the saves sheet.
+    UndoSaves,
+    /// "Folder" of the import sheet.
+    ImportFolder,
+    /// "Zip file" of the import sheet.
+    ImportFile,
+    /// "Replace" of the question about replacing saves.
+    ReplaceSaves,
+    /// "Cancel" of that question.
+    KeepSaves,
+    /// "Allow" of the shared folder question.
+    AllowShared,
+    /// "Not now" of the shared folder question.
+    SkipShared,
+    /// "Add patch" of the patches sheet.
+    AddPatch,
+    /// "Patch folder" of the add patch sheet.
+    AddPatchFolder,
+    /// "Zip file" of the add patch sheet.
+    AddPatchFile,
+    /// "Reset to original" of the patches sheet.
+    ResetPatches,
+    /// The switch of patch `n`.
+    PatchSwitch(usize),
+    /// "Move up" of patch `n`.
+    PatchUp(usize),
+    /// "Move down" of patch `n`.
+    PatchDown(usize),
+    /// "Remove" of patch `n`.
+    PatchRemove(usize),
+    /// "Remove" of the patch removal question.
+    ConfirmRemovePatch,
+    /// Library option `n`.
+    Option(usize),
+    /// The message at the bottom.
+    Message,
+}
+
+/// A patch of the game whose patches show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchData {
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// How far an import is, as the launcher shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportShown {
+    /// "Adding Some Game".
+    pub title: String,
+    /// What the bar shows, from 0 to 1.
+    pub fraction: f32,
+    /// "12 of 340 files, 54 of 800 MB".
+    pub status: String,
+}
+
+/// What the launcher keeps of a game to draw it again at another size.
+struct Game {
+    title: String,
+    source_label: &'static str,
+    path: String,
+    icon: Option<Image>,
+    accent: Color,
+    remove_note: String,
+    saves: u32,
+    patches: u32,
+}
+
+/// What a state of the text the launcher shows asks: the strings behind its `Label`s.
+#[derive(Default)]
+struct Texts {
+    sheet_title: String,
+    import_title: String,
+    message: String,
+    confirm_saves_title: String,
+}
+
+/// The characters Slint's embedded glyphs draw: printable ASCII.
+fn is_embedded_text(text: &str) -> bool {
+    text.chars().all(|c| (' '..='~').contains(&c))
+}
+
+/// The cell scale that draws text about as big as a Slint font of `logical` pixels at `scale`: a
+/// character of the built-in font fills its 8-pixel cell, a face is rasterized at 12 pixels a cell.
+fn cell_scale_for(logical: f32, scale: f32, has_face: bool) -> u32 {
+    let wanted = logical * scale / if has_face { 12.0 } else { 8.0 };
+    // A rounded small positive float.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let cells = wanted.round().max(1.0) as u32;
+    cells.min(16)
+}
+
+/// The most pixels wide a rasterized text is.
+const MAX_ART_WIDTH: u32 = 4096;
+
+/// `text` rasterized on one line in `color`, as a Slint image.
+fn text_art(text: &str, font: Option<&fontdue::Font>, cells: u32, color: Color) -> Image {
+    let probe = OverlayCanvas::from_slice(0, 0, &mut []).with_font(font);
+    let width = probe.text_width(text, cells).clamp(1, MAX_ART_WIDTH);
+    let height = 12 * cells;
+    let mut pixels = vec![Color::TRANSPARENT; width as usize * height as usize];
+    {
+        let mut canvas = OverlayCanvas::from_slice(width, height, &mut pixels).with_font(font);
+        // The cell is 8 x `cells`, centered in the taller row that also holds a descender.
+        let top = i32::try_from(height.saturating_sub(8 * cells) / 2).unwrap_or(0);
+        canvas.draw_text(text, 0, top, cells, color);
+    }
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+    for (target, pixel) in buffer.make_mut_slice().iter_mut().zip(&pixels) {
+        *target = Rgba8Pixel {
+            r: pixel.r,
+            g: pixel.g,
+            b: pixel.b,
+            a: pixel.a,
+        };
+    }
+    Image::from_rgba8(buffer)
+}
+
+/// A game's icon as a Slint image, `None` for bytes that are no image.
+fn icon_image(bytes: &[u8]) -> Option<Image> {
+    let texture = Texture::from_image_bytes(bytes).ok()?;
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(texture.width, texture.height);
+    for (target, pixel) in buffer.make_mut_slice().iter_mut().zip(&texture.pixels) {
+        *target = Rgba8Pixel {
+            r: pixel.r,
+            g: pixel.g,
+            b: pixel.b,
+            a: pixel.a,
+        };
+    }
+    Some(Image::from_rgba8(buffer))
+}
+
+/// The color of the emblem of a game with no icon: the same title gives the same hue.
+fn accent_for(title: &str) -> Color {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in title.bytes() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(16_777_619);
+    }
+    // A hue in degrees; a whole number far below f32's exact range.
+    #[allow(clippy::cast_precision_loss)]
+    let hue = (hash % 360) as f32;
+    let color = slint::Color::from_hsva(hue, 0.55, 0.70, 1.0);
+    Color::rgba(color.red(), color.green(), color.blue(), 255)
+}
+
+/// A small whole number as the `i32` the component's index properties hold.
+fn index(value: usize) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// A component index as a place in a list, `None` for the "none" of -1.
+fn place(value: i32) -> Option<usize> {
+    usize::try_from(value).ok()
+}
+
+/// See the [module](self).
+pub struct SlintLauncher {
+    window: Rc<MinimalSoftwareWindow>,
+    ui: LauncherWindow,
+    events: Rc<RefCell<Vec<LauncherUiEvent>>>,
+    games: Vec<Game>,
+    /// The search the cards shown follow.
+    shown_query: String,
+    patches: Vec<PatchData>,
+    texts: Texts,
+    message_is_notice: bool,
+    font: Option<Arc<fontdue::Font>>,
+    /// The last frame, premultiplied; empty until the first [`Self::resize`].
+    buffer: Vec<PremultipliedRgbaColor>,
+    size: (u32, u32),
+    scale: f32,
+    ui_scale: UiScale,
+    /// A frame is out there that the front end has not taken yet.
+    fresh: bool,
+}
+
+impl std::fmt::Debug for SlintLauncher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlintLauncher")
+            .field("size", &self.size)
+            .field("scale", &self.scale)
+            .field("games", &self.games.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for SlintLauncher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SlintLauncher {
+    /// An empty launcher, not yet sized: call [`Self::resize`] before drawing. The first Slint
+    /// component of a thread installs Slint's platform for it.
+    pub fn new() -> Self {
+        slint_platform::install();
+        // The launcher's background is opaque and the buffer is kept between draws: only what
+        // changed is drawn again.
+        slint_platform::next_window_reuses_buffer();
+        let ui = LauncherWindow::new().expect("the launcher is instantiated");
+        let window = slint_platform::take_new_window();
+        window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let launcher = Self {
+            window,
+            ui,
+            events,
+            games: Vec::new(),
+            shown_query: String::new(),
+            patches: Vec::new(),
+            texts: Texts::default(),
+            message_is_notice: false,
+            font: None,
+            buffer: Vec::new(),
+            size: (0, 0),
+            scale: 1.0,
+            ui_scale: UiScale::Normal,
+            fresh: false,
+        };
+        launcher.connect();
+        launcher
+    }
+
+    /// Wires the component's callbacks to the event queue.
+    fn connect(&self) {
+        let ui = &self.ui;
+        let push = |event: LauncherUiEvent| {
+            let events = Rc::clone(&self.events);
+            move || events.borrow_mut().push(event)
+        };
+        let with_index = |make: fn(usize) -> LauncherUiEvent| {
+            let events = Rc::clone(&self.events);
+            move |at: i32| {
+                if let Some(at) = place(at) {
+                    events.borrow_mut().push(make(at));
+                }
+            }
+        };
+        let with_patch = |make: fn(usize) -> LauncherUiEvent| {
+            let events = Rc::clone(&self.events);
+            move |_game: i32, at: i32| {
+                if let Some(at) = place(at) {
+                    events.borrow_mut().push(make(at));
+                }
+            }
+        };
+        let ignoring_game = |event: LauncherUiEvent| {
+            let events = Rc::clone(&self.events);
+            move |_game: i32| events.borrow_mut().push(event)
+        };
+        ui.on_launch_game(with_index(LauncherUiEvent::Launch));
+        ui.on_open_settings(push(LauncherUiEvent::OpenSettings));
+        ui.on_add_game_folder(push(LauncherUiEvent::AddGameFolder));
+        ui.on_add_game_file(push(LauncherUiEvent::AddGameFile));
+        ui.on_cancel_import(push(LauncherUiEvent::CancelImport));
+        ui.on_remove_game(with_index(LauncherUiEvent::Remove));
+        ui.on_open_saves(with_index(LauncherUiEvent::OpenSaves));
+        ui.on_open_patches(with_index(LauncherUiEvent::OpenPatches));
+        ui.on_export_saves(ignoring_game(LauncherUiEvent::ExportSaves));
+        ui.on_import_saves_folder(ignoring_game(LauncherUiEvent::ImportSavesFolder));
+        ui.on_import_saves_file(ignoring_game(LauncherUiEvent::ImportSavesFile));
+        ui.on_undo_saves(ignoring_game(LauncherUiEvent::UndoSaves));
+        ui.on_add_patch_folder(ignoring_game(LauncherUiEvent::AddPatchFolder));
+        ui.on_add_patch_file(ignoring_game(LauncherUiEvent::AddPatchFile));
+        ui.on_toggle_patch(with_patch(LauncherUiEvent::TogglePatch));
+        ui.on_move_patch_up(with_patch(LauncherUiEvent::MovePatchUp));
+        ui.on_move_patch_down(with_patch(LauncherUiEvent::MovePatchDown));
+        ui.on_remove_patch(with_patch(LauncherUiEvent::RemovePatch));
+        ui.on_reset_patches(ignoring_game(LauncherUiEvent::ResetPatches));
+        ui.on_confirm_saves_import(push(LauncherUiEvent::ConfirmSavesImport));
+        ui.on_decline_saves_import(push(LauncherUiEvent::DeclineSavesImport));
+        ui.on_allow_shared_folder(push(LauncherUiEvent::AllowSharedFolder));
+        ui.on_skip_shared_folder(push(LauncherUiEvent::SkipSharedFolder));
+        ui.on_option_selected(with_index(LauncherUiEvent::Option));
+        ui.on_dismiss_message(push(LauncherUiEvent::DismissMessage));
+    }
+
+    // ----- what the library shows -----
+
+    /// Draws text in `font`, a face of the device, when it must be rasterized here; `None` is the
+    /// built-in 8x8 font.
+    pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+        self.font = font;
+        self.rebuild_texts();
+    }
+
+    /// Lists `games` (with the note each removal asks, one per game), as the library changed.
+    pub fn set_games(&mut self, games: &[GameDescriptor], remove_notes: Vec<String>) {
+        let mut notes = remove_notes.into_iter();
+        let saves: Vec<u32> = self.games.iter().map(|game| game.saves).collect();
+        let patches: Vec<u32> = self.games.iter().map(|game| game.patches).collect();
+        self.games = games
+            .iter()
+            .enumerate()
+            .map(|(at, game)| Game {
+                title: game.title.clone(),
+                source_label: if game.is_archive { "Archive" } else { "Folder" },
+                path: game.source_path.display().to_string(),
+                icon: game.icon.as_deref().and_then(icon_image),
+                accent: accent_for(&game.title),
+                remove_note: notes.next().unwrap_or_default(),
+                saves: saves.get(at).copied().unwrap_or(0),
+                patches: patches.get(at).copied().unwrap_or(0),
+            })
+            .collect();
+        self.ui.set_library_count(index(self.games.len()));
+        self.rebuild_games();
+        // A sheet of a game that is gone closes.
+        let count = self.games.len();
+        if place(self.ui.get_saves_game()).is_some_and(|game| game >= count) {
+            self.ui.set_saves_game(-1);
+            self.ui.set_import_saves_open(false);
+        }
+        if place(self.ui.get_patches_game()).is_some_and(|game| game >= count) {
+            self.ui.set_patches_game(-1);
+            self.ui.set_add_patch_open(false);
+            self.ui.set_confirm_remove_patch(-1);
+        }
+        if place(self.ui.get_action_item().id).is_some_and(|game| game >= count) {
+            self.ui.set_action_open(false);
+        }
+        if place(self.ui.get_confirm_item().id).is_some_and(|game| game >= count) {
+            self.ui.set_confirm_remove_open(false);
+        }
+        self.fresh = true;
+    }
+
+    /// Tells how many saves each game has, and how many patches are on: the cards say so.
+    pub fn set_counts(&mut self, saves: &[u32], patches: &[u32]) {
+        for (at, game) in self.games.iter_mut().enumerate() {
+            game.saves = saves.get(at).copied().unwrap_or(0);
+            game.patches = patches.get(at).copied().unwrap_or(0);
+        }
+        self.rebuild_games();
+    }
+
+    /// Whether the library keeps saves: the action sheet offers the Saves Manager.
+    pub fn set_saves_available(&mut self, available: bool) {
+        self.ui.set_saves_available(available);
+    }
+
+    /// Whether the library keeps patches: the action sheet offers the Patch Manager.
+    pub fn set_patches_available(&mut self, available: bool) {
+        self.ui.set_patches_available(available);
+    }
+
+    /// Says where the games are kept, in words, while that is the shared folder (`None` for the
+    /// app's own folder): the empty library and the add sheet show it.
+    pub fn set_home(&mut self, home: Option<&str>) {
+        self.ui
+            .set_home(SharedString::from(home.unwrap_or_default()));
+    }
+
+    /// The things the library options sheet offers, as `(label, detail)`; none hides its button.
+    pub fn set_options(&mut self, options: &[(String, String)]) {
+        let items: Vec<OptionItem> = options
+            .iter()
+            .map(|(label, detail)| OptionItem {
+                label: SharedString::from(label.as_str()),
+                detail: SharedString::from(detail.as_str()),
+            })
+            .collect();
+        self.ui.set_options(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Shows the progress of work (an import), or takes it off the screen with `None`.
+    pub fn set_import(&mut self, shown: Option<&ImportShown>) {
+        match shown {
+            Some(shown) => {
+                if self.texts.import_title != shown.title {
+                    self.texts.import_title.clone_from(&shown.title);
+                    self.ui
+                        .set_import_title(self.label(&shown.title, 15.0, TEXT_COLOR));
+                }
+                self.ui.set_import_progress(shown.fraction.clamp(0.0, 1.0));
+                self.ui
+                    .set_import_status(SharedString::from(shown.status.as_str()));
+                self.ui.set_is_importing(true);
+            }
+            None => self.ui.set_is_importing(false),
+        }
+    }
+
+    /// Whether the progress of work shows.
+    pub fn is_importing(&self) -> bool {
+        self.ui.get_is_importing()
+    }
+
+    /// Shows `message` at the bottom (as good news when `notice`), or takes it away with `None`.
+    pub fn set_message(&mut self, message: Option<&str>, notice: bool) {
+        self.message_is_notice = notice;
+        self.ui.set_message_is_notice(notice);
+        match message {
+            Some(text) => {
+                self.texts.message = text.to_owned();
+                self.ui.set_message(self.label(text, 13.0, WHITE));
+                self.ui.set_has_message(true);
+            }
+            None => {
+                self.texts.message.clear();
+                self.ui.set_has_message(false);
+            }
+        }
+    }
+
+    /// Shows the saves sheet of game `game` (an index of the list) with what it says of them.
+    pub fn show_saves(&mut self, game: usize, summary: &str, can_undo: bool) {
+        self.set_sheet_title(game);
+        self.ui.set_import_saves_open(false);
+        self.ui.set_saves_summary(SharedString::from(summary));
+        self.ui.set_saves_can_undo(can_undo);
+        self.ui.set_saves_game(index(game));
+    }
+
+    /// Replaces what the saves sheet says, as the saves changed.
+    pub fn update_saves(&mut self, summary: &str, can_undo: bool) {
+        self.ui.set_saves_summary(SharedString::from(summary));
+        self.ui.set_saves_can_undo(can_undo);
+    }
+
+    /// The game whose saves sheet is up.
+    pub fn saves_game(&self) -> Option<usize> {
+        place(self.ui.get_saves_game())
+    }
+
+    /// Shows the patches sheet of game `game` with `patches`, the top one first.
+    pub fn show_patches(&mut self, game: usize, patches: &[PatchData]) {
+        self.set_sheet_title(game);
+        self.ui.set_add_patch_open(false);
+        self.ui.set_confirm_remove_patch(-1);
+        self.set_patches(patches);
+        self.ui.set_patches_game(index(game));
+    }
+
+    /// Replaces the patches the sheet lists, as one changed. A question about a patch that is
+    /// gone closes.
+    pub fn set_patches(&mut self, patches: &[PatchData]) {
+        self.patches = patches.to_vec();
+        if place(self.ui.get_confirm_remove_patch()).is_some_and(|at| at >= patches.len()) {
+            self.ui.set_confirm_remove_patch(-1);
+        }
+        self.ui
+            .set_patches_any_enabled(patches.iter().any(|patch| patch.enabled));
+        self.rebuild_patches();
+    }
+
+    /// The game whose patches sheet is up.
+    pub fn patches_game(&self) -> Option<usize> {
+        place(self.ui.get_patches_game())
+    }
+
+    /// The patches the sheet lists.
+    pub fn patches(&self) -> &[PatchData] {
+        &self.patches
+    }
+
+    /// Asks whether to replace the saves of the game with the `files` files of the pick called
+    /// `name`: the answer comes as [`LauncherUiEvent::ConfirmSavesImport`] or
+    /// [`LauncherUiEvent::DeclineSavesImport`].
+    pub fn ask_import_saves(&mut self, files: usize, name: &str) {
+        let title = format!(
+            "Replace {} {} with the saves from {name}?",
+            files,
+            if files == 1 { "file" } else { "files" }
+        );
+        self.ui
+            .set_confirm_saves_title(self.label(&title, 17.0, TEXT_COLOR));
+        self.texts.confirm_saves_title = title;
+        self.ui.set_confirm_saves_open(true);
+    }
+
+    /// Asks once whether the games may be kept in `games_dir` (the shared folder): the answer
+    /// comes as [`LauncherUiEvent::AllowSharedFolder`] or [`LauncherUiEvent::SkipSharedFolder`].
+    /// Nothing is asked over another question.
+    pub fn ask_shared_folder(&mut self, games_dir: &str) {
+        if self.has_dialog() {
+            return;
+        }
+        self.ui.set_shared_ask_text(SharedString::from(format!(
+            "EASYWolf Storage can keep your games in {games_dir} so you can copy and patch them with a file manager. Allow access?"
+        )));
+        self.ui.set_shared_ask_open(true);
+    }
+
+    /// Whether a sheet or a question is up over the library.
+    pub fn has_dialog(&self) -> bool {
+        let ui = &self.ui;
+        ui.get_action_open()
+            || ui.get_confirm_remove_open()
+            || ui.get_add_open()
+            || ui.get_options_open()
+            || ui.get_saves_game() >= 0
+            || ui.get_patches_game() >= 0
+            || ui.get_confirm_saves_open()
+            || ui.get_shared_ask_open()
+            || ui.get_is_importing()
+    }
+
+    /// The words of the question or sheet that is up, empty when none has any: what the player is
+    /// asked, the removal's note, or where the games are kept on the add sheet.
+    pub fn dialog_text(&self) -> String {
+        let ui = &self.ui;
+        if ui.get_confirm_saves_open() {
+            self.texts.confirm_saves_title.clone()
+        } else if ui.get_shared_ask_open() {
+            ui.get_shared_ask_text().to_string()
+        } else if ui.get_confirm_remove_open() {
+            ui.get_confirm_item().remove_note.to_string()
+        } else if ui.get_add_open() {
+            ui.get_home().to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    /// The Back key: closes the sheet that is up, or asks to cancel the work that runs. False
+    /// when the library shows alone, so that Back leaves the app.
+    pub fn back(&mut self) -> bool {
+        let ui = &self.ui;
+        let mut events = self.events.borrow_mut();
+        if ui.get_confirm_saves_open() {
+            ui.set_confirm_saves_open(false);
+            events.push(LauncherUiEvent::DeclineSavesImport);
+        } else if ui.get_shared_ask_open() {
+            ui.set_shared_ask_open(false);
+            events.push(LauncherUiEvent::SkipSharedFolder);
+        } else if ui.get_is_importing() {
+            events.push(LauncherUiEvent::CancelImport);
+        } else if ui.get_confirm_remove_patch() >= 0 {
+            ui.set_confirm_remove_patch(-1);
+        } else if ui.get_confirm_remove_open() {
+            ui.set_confirm_remove_open(false);
+        } else if ui.get_add_patch_open() && ui.get_patches_game() >= 0 {
+            ui.set_add_patch_open(false);
+        } else if ui.get_import_saves_open() && ui.get_saves_game() >= 0 {
+            ui.set_import_saves_open(false);
+        } else if ui.get_saves_game() >= 0 {
+            ui.set_saves_game(-1);
+        } else if ui.get_patches_game() >= 0 {
+            ui.set_patches_game(-1);
+        } else if ui.get_add_open() {
+            ui.set_add_open(false);
+        } else if ui.get_options_open() {
+            ui.set_options_open(false);
+        } else if ui.get_action_open() {
+            ui.set_action_open(false);
+        } else {
+            return false;
+        }
+        self.fresh = true;
+        true
+    }
+
+    /// What the player pressed since the last call.
+    pub fn take_events(&mut self) -> Vec<LauncherUiEvent> {
+        let events = std::mem::take(&mut *self.events.borrow_mut());
+        self.apply_search();
+        events
+    }
+
+    // ----- text -----
+
+    /// The text input of the search field has the focus: the soft keyboard should be up.
+    pub fn wants_text_input(&self) -> bool {
+        self.ui.get_search_focused()
+    }
+
+    /// Types `text` into the field that has the focus.
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.press_key(&c.to_string());
+        }
+    }
+
+    /// Deletes the character before the cursor of the field that has the focus.
+    pub fn backspace(&mut self) {
+        self.press_key("\u{8}");
+    }
+
+    fn press_key(&mut self, text: &str) {
+        let text = SharedString::from(text);
+        self.window
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        self.window
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        self.apply_search();
+    }
+
+    /// What the player typed in the search field.
+    pub fn search_text(&self) -> String {
+        self.ui.get_search_text().to_string()
+    }
+
+    /// Shows the cards the search field's text selects, when it changed.
+    fn apply_search(&mut self) {
+        let typed = self.ui.get_search_text().to_string();
+        if typed != self.shown_query {
+            self.shown_query = typed;
+            self.rebuild_games();
+        }
+    }
+
+    /// `text` as the component shows it: itself when Slint's glyphs draw it, else an image of it.
+    fn label(&self, text: &str, logical_size: f32, color: Color) -> Label {
+        if is_embedded_text(text) {
+            return Label {
+                text: SharedString::from(text),
+                art: Image::default(),
+                has_art: false,
+            };
+        }
+        let cells = cell_scale_for(logical_size, self.scale, self.font.is_some());
+        Label {
+            text: SharedString::from(text),
+            art: text_art(text, self.font.as_deref(), cells, color),
+            has_art: true,
+        }
+    }
+
+    fn set_sheet_title(&mut self, game: usize) {
+        let title = self
+            .games
+            .get(game)
+            .map(|game| game.title.clone())
+            .unwrap_or_default();
+        self.ui
+            .set_sheet_title(self.label(&title, 19.0, TEXT_COLOR));
+        self.texts.sheet_title = title;
+    }
+
+    /// The cards the search selects, in the component.
+    fn rebuild_games(&mut self) {
+        let needle = self.shown_query.to_lowercase();
+        let items: Vec<GameItem> = self
+            .games
+            .iter()
+            .enumerate()
+            .filter(|(_, game)| needle.is_empty() || game.title.to_lowercase().contains(&needle))
+            .map(|(at, game)| GameItem {
+                id: index(at),
+                title: self.label(&game.title, 15.0, TEXT_COLOR),
+                source_label: SharedString::from(game.source_label),
+                path: SharedString::from(game.path.as_str()),
+                engine_label: SharedString::from("WOLF RPG"),
+                saves_count: i32::try_from(game.saves).unwrap_or(i32::MAX),
+                patches_count: i32::try_from(game.patches).unwrap_or(i32::MAX),
+                has_icon: game.icon.is_some(),
+                icon: game.icon.clone().unwrap_or_default(),
+                accent: slint::Color::from_rgb_u8(game.accent.r, game.accent.g, game.accent.b),
+                remove_note: SharedString::from(game.remove_note.as_str()),
+            })
+            .collect();
+        self.ui.set_games(ModelRc::new(VecModel::from(items)));
+        self.fresh = true;
+    }
+
+    /// The patch rows of the sheet, in the component.
+    fn rebuild_patches(&mut self) {
+        let items: Vec<PatchItem> = self
+            .patches
+            .iter()
+            .enumerate()
+            .map(|(at, patch)| PatchItem {
+                id: index(at),
+                name: self.label(&patch.name, 14.0, TEXT_COLOR),
+                enabled: patch.enabled,
+                order: index(at),
+            })
+            .collect();
+        self.ui.set_patch_items(ModelRc::new(VecModel::from(items)));
+        self.fresh = true;
+    }
+
+    /// Rasterizes the text that needs it again, after the scale or the face changed.
+    fn rebuild_texts(&mut self) {
+        self.rebuild_games();
+        self.rebuild_patches();
+        let sheet = self.texts.sheet_title.clone();
+        self.ui
+            .set_sheet_title(self.label(&sheet, 19.0, TEXT_COLOR));
+        let import = self.texts.import_title.clone();
+        self.ui
+            .set_import_title(self.label(&import, 15.0, TEXT_COLOR));
+        let message = self.texts.message.clone();
+        self.ui.set_message(self.label(&message, 13.0, WHITE));
+        let ask = self.texts.confirm_saves_title.clone();
+        self.ui
+            .set_confirm_saves_title(self.label(&ask, 17.0, TEXT_COLOR));
+        // The cards a sheet was opened for keep the title they had; they are shown again.
+        let mut action = self.ui.get_action_item();
+        if let Some(game) = place(action.id).and_then(|at| self.games.get(at)) {
+            action.title = self.label(&game.title, 19.0, TEXT_COLOR);
+            self.ui.set_action_item(action);
+        }
+        let mut confirm = self.ui.get_confirm_item();
+        if let Some(game) = place(confirm.id).and_then(|at| self.games.get(at)) {
+            confirm.title = self.label(&game.title, 19.0, TEXT_COLOR);
+            self.ui.set_confirm_item(confirm);
+        }
+    }
+
+    // ----- window -----
+
+    /// Takes `ui_scale` as the player's interface size and, if the window has a size and the
+    /// scale it gives differs, applies it.
+    pub fn set_ui_scale(&mut self, ui_scale: UiScale) {
+        self.ui_scale = ui_scale;
+        if self.buffer.is_empty() {
+            return;
+        }
+        let scale = scale_for(self.size.0, self.size.1, ui_scale);
+        if (scale - self.scale).abs() > f32::EPSILON {
+            self.apply_scale(scale);
+        }
+    }
+
+    /// Makes `scale` the factor the launcher is laid out at, and sizes the window again: a scale
+    /// factor alone leaves the root window's logical size and the renderer's as they were.
+    fn apply_scale(&mut self, scale: f32) {
+        self.scale = scale;
+        self.ui.global::<Env>().set_px_scale(scale);
+        self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        self.window
+            .set_size(PhysicalSize::new(self.size.0, self.size.1));
+        self.rebuild_texts();
+        self.fresh = true;
+    }
+
+    /// Sets the size of the window the launcher is drawn for, in pixels. A size it already has is
+    /// left alone; a new one draws the launcher again in full.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if (width, height) == self.size && !self.buffer.is_empty() {
+            return;
+        }
+        self.size = (width, height);
+        let count = (width as usize).saturating_mul(height as usize);
+        self.buffer.clear();
+        self.buffer.resize(count, PremultipliedRgbaColor::default());
+        let scale = scale_for(width, height, self.ui_scale);
+        self.scale = scale;
+        self.ui.global::<Env>().set_px_scale(scale);
+        // The scale first: the size is turned into logical pixels with the scale the window has.
+        self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        self.window.set_size(PhysicalSize::new(width, height));
+        self.rebuild_texts();
+        // The component is shown once it has a size.
+        let _ = self.ui.show();
+        self.fresh = true;
+    }
+
+    /// The window size the launcher was last given.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Lets Slint's animations and timers (a long press, a flick) catch up with the clock.
+    /// Natively the clock is the wall clock and `step` is not needed; on wasm, which has none, it
+    /// moves the clock by `step`.
+    pub fn advance(&mut self, step: Duration) {
+        slint_platform::advance_clock(step);
+        update_timers_and_animations();
+    }
+
+    /// Whether something on the launcher is still moving (a flick, a bar), so the host should
+    /// draw again and [`Self::advance`] even without input.
+    pub fn is_animating(&self) -> bool {
+        self.window.has_active_animations()
+    }
+
+    /// Hands a pointer at window pixel `(x, y)` to the launcher. A press, a move and a release
+    /// are what a tap, a long press and a flick are made of.
+    pub fn dispatch_pointer(&mut self, x: f32, y: f32, phase: PointerPhase) {
+        // Slint stamps an event with the time it last sampled: sample it now, so the moves of a
+        // drag do not all carry one instant (a velocity over no time).
+        update_timers_and_animations();
+        let position = LogicalPosition::new(x / self.scale, y / self.scale);
+        let button = PointerEventButton::Left;
+        let event = match phase {
+            PointerPhase::Press => {
+                self.window
+                    .dispatch_event(WindowEvent::PointerMoved { position });
+                WindowEvent::PointerPressed { position, button }
+            }
+            PointerPhase::Move => WindowEvent::PointerMoved { position },
+            PointerPhase::Release => WindowEvent::PointerReleased { position, button },
+            PointerPhase::Cancel => WindowEvent::PointerExited,
+        };
+        self.window.dispatch_event(event);
+        self.apply_search();
+    }
+
+    /// Draws what changed since the last draw into the launcher's own buffer and returns whether
+    /// anything was drawn.
+    pub fn refresh(&mut self) -> bool {
+        if self.buffer.is_empty() {
+            return false;
+        }
+        self.apply_search();
+        let stride = self.size.0 as usize;
+        let buffer = &mut self.buffer;
+        let drew = self.window.draw_if_needed(|renderer| {
+            renderer.render(buffer, stride);
+        });
+        self.fresh |= drew;
+        drew
+    }
+
+    /// Whether the last frame has not been taken since it was drawn.
+    pub fn has_fresh_frame(&self) -> bool {
+        self.fresh
+    }
+
+    /// Draws the launcher if anything changed and writes the frame to `output`, row-major,
+    /// `0x00RRGGBB` per pixel, `width * height` of them (the launcher is opaque). Returns whether
+    /// anything was drawn anew; the frame in `output` is complete either way.
+    pub fn render(&mut self, output: &mut [u32], width: u32, height: u32) -> bool {
+        self.resize(width, height);
+        let drew = self.refresh();
+        self.fresh = false;
+        for (target, pixel) in output.iter_mut().zip(&self.buffer) {
+            *target =
+                u32::from(pixel.red) << 16 | u32::from(pixel.green) << 8 | u32::from(pixel.blue);
+        }
+        drew
+    }
+}
+
+/// The color of the main text, baked into the images of text rasterized here.
+const TEXT_COLOR: Color = Color::rgba(0xf1, 0xf5, 0xf9, 255);
+/// White, for the text on the message strip.
+const WHITE: Color = Color::rgba(255, 255, 255, 255);
+
+impl SlintLauncher {
+    /// The window pixel at the middle of `which`.
+    pub fn spot(&self, which: LauncherSpot) -> (i32, i32) {
+        let ui = &self.ui;
+        let spot: Spot = match which {
+            LauncherSpot::Settings => ui.get_settings_spot(),
+            LauncherSpot::Add => ui.get_add_spot(),
+            LauncherSpot::EmptyAdd => ui.get_empty_add_spot(),
+            LauncherSpot::Options => ui.get_options_spot(),
+            LauncherSpot::Search => ui.get_search_spot(),
+            LauncherSpot::Card(at) => ui.invoke_card_spot(index(at)),
+            LauncherSpot::CardMenu(at) => ui.invoke_menu_spot(index(at)),
+            LauncherSpot::Play => ui.get_play_spot(),
+            LauncherSpot::SavesRow => ui.get_saves_row_spot(),
+            LauncherSpot::PatchesRow => ui.get_patches_row_spot(),
+            LauncherSpot::RemoveRow => ui.get_remove_row_spot(),
+            LauncherSpot::AddFolder => ui.get_add_folder_spot(),
+            LauncherSpot::AddFile => ui.get_add_file_spot(),
+            LauncherSpot::ConfirmRemove => ui.get_confirm_remove_spot(),
+            LauncherSpot::CancelRemove => ui.get_cancel_remove_spot(),
+            LauncherSpot::CancelImport => ui.get_cancel_import_spot(),
+            LauncherSpot::ExportSaves => ui.get_export_spot(),
+            LauncherSpot::ImportSaves => ui.get_import_spot(),
+            LauncherSpot::UndoSaves => ui.get_undo_spot(),
+            LauncherSpot::ImportFolder => ui.get_import_folder_spot(),
+            LauncherSpot::ImportFile => ui.get_import_file_spot(),
+            LauncherSpot::ReplaceSaves => ui.get_replace_saves_spot(),
+            LauncherSpot::KeepSaves => ui.get_keep_saves_spot(),
+            LauncherSpot::AllowShared => ui.get_allow_shared_spot(),
+            LauncherSpot::SkipShared => ui.get_skip_shared_spot(),
+            LauncherSpot::AddPatch => ui.get_add_patch_spot(),
+            LauncherSpot::AddPatchFolder => ui.get_add_patch_folder_spot(),
+            LauncherSpot::AddPatchFile => ui.get_add_patch_file_spot(),
+            LauncherSpot::ResetPatches => ui.get_reset_patches_spot(),
+            LauncherSpot::PatchSwitch(at) => ui.invoke_patch_switch_spot(index(at)),
+            LauncherSpot::PatchUp(at) => ui.invoke_patch_up_spot(index(at)),
+            LauncherSpot::PatchDown(at) => ui.invoke_patch_down_spot(index(at)),
+            LauncherSpot::PatchRemove(at) => ui.invoke_patch_remove_spot(index(at)),
+            LauncherSpot::ConfirmRemovePatch => ui.get_confirm_remove_patch_spot(),
+            LauncherSpot::Option(at) => ui.invoke_option_spot(index(at)),
+            LauncherSpot::Message => ui.get_message_spot(),
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let at = |logical: f32| (logical * self.scale).round() as i32;
+        (at(spot.x), at(spot.y))
+    }
+
+    /// The cards the search selects, as the places of their games.
+    pub fn shown_games(&self) -> Vec<usize> {
+        let games = self.ui.get_games();
+        (0..slint::Model::row_count(&games))
+            .filter_map(|row| slint::Model::row_data(&games, row))
+            .filter_map(|item| place(item.id))
+            .collect()
+    }
+
+    /// The scale factor the launcher is laid out at.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    /// The folded and the unfolded screen of the Honor Magic V2, and a landscape window.
+    const SIZES: [(u32, u32); 3] = [(1060, 2376), (2156, 2344), (960, 540)];
+
+    fn descriptor(title: &str, archive: bool) -> GameDescriptor {
+        GameDescriptor {
+            title: title.to_owned(),
+            slug: title.to_lowercase().replace(' ', "-"),
+            icon: None,
+            source_path: std::path::PathBuf::from(format!("/games/{title}")),
+            is_archive: archive,
+        }
+    }
+
+    fn games(count: usize) -> Vec<GameDescriptor> {
+        (0..count)
+            .map(|at| descriptor(&format!("Game {at}"), at % 2 == 1))
+            .collect()
+    }
+
+    fn launcher(count: usize, size: (u32, u32)) -> SlintLauncher {
+        let mut launcher = SlintLauncher::new();
+        let list = games(count);
+        launcher.set_games(&list, vec![String::new(); count]);
+        launcher.set_saves_available(true);
+        launcher.set_patches_available(true);
+        launcher.resize(size.0, size.1);
+        launcher.refresh();
+        launcher
+    }
+
+    fn tap(launcher: &mut SlintLauncher, which: LauncherSpot) {
+        launcher.refresh();
+        let (x, y) = launcher.spot(which);
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (x as f32, y as f32);
+        launcher.dispatch_pointer(x, y, PointerPhase::Press);
+        launcher.dispatch_pointer(x, y, PointerPhase::Release);
+        launcher.refresh();
+    }
+
+    /// Writes the frame as a PNG when `LAUNCHER_DUMP` names a folder (a look at the layout).
+    fn dump(name: &str, launcher: &mut SlintLauncher) {
+        let Ok(folder) = std::env::var("LAUNCHER_DUMP") else {
+            return;
+        };
+        let (width, height) = launcher.size();
+        let mut frame = vec![0u32; width as usize * height as usize];
+        launcher.render(&mut frame, width, height);
+        let mut rgb = Vec::with_capacity(frame.len() * 3);
+        for pixel in frame {
+            let [_, red, green, blue] = pixel.to_be_bytes();
+            rgb.extend([red, green, blue]);
+        }
+        let file = std::fs::File::create(format!("{folder}/{name}.png")).unwrap();
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&rgb)
+            .unwrap();
+    }
+
+    #[test]
+    fn it_renders_on_every_screen_without_panicking() {
+        for size in SIZES {
+            for count in [0, 1, 3, 12] {
+                let mut launcher = launcher(count, size);
+                let mut frame = vec![0xdead_beef_u32; size.0 as usize * size.1 as usize];
+                assert!(launcher.render(&mut frame, size.0, size.1) || !launcher.has_fresh_frame());
+                // The background is the slate of the Material 3 dark theme, and opaque.
+                assert_eq!(frame[0] & 0xff00_0000, 0, "{size:?} {count}");
+                let counted = frame
+                    .iter()
+                    .filter(|&&pixel| pixel == frame[frame.len() - 1])
+                    .count();
+                assert!(counted > 0 && counted < frame.len(), "{size:?} {count}");
+                dump(
+                    &format!("library_{count}_{}x{}", size.0, size.1),
+                    &mut launcher,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_on_a_card_launches_that_game() {
+        for size in SIZES {
+            let mut launcher = launcher(3, size);
+            for at in 0..3 {
+                tap(&mut launcher, LauncherSpot::Card(at));
+                assert_eq!(
+                    launcher.take_events(),
+                    [LauncherUiEvent::Launch(at)],
+                    "{size:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_gear_and_add_game_buttons_report_themselves() {
+        let mut launcher = launcher(2, SIZES[0]);
+        tap(&mut launcher, LauncherSpot::Settings);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenSettings]);
+        tap(&mut launcher, LauncherSpot::Add);
+        assert!(launcher.has_dialog(), "the add sheet opens");
+        assert!(launcher.take_events().is_empty());
+        dump("add_sheet", &mut launcher);
+        tap(&mut launcher, LauncherSpot::AddFolder);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::AddGameFolder]);
+        assert!(!launcher.has_dialog());
+        tap(&mut launcher, LauncherSpot::Add);
+        tap(&mut launcher, LauncherSpot::AddFile);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::AddGameFile]);
+    }
+
+    #[test]
+    fn the_empty_library_offers_to_add_a_game() {
+        let mut launcher = launcher(0, SIZES[0]);
+        tap(&mut launcher, LauncherSpot::EmptyAdd);
+        assert!(launcher.has_dialog());
+        assert!(launcher.back());
+        assert!(!launcher.has_dialog());
+        assert!(!launcher.back(), "Back on the bare library leaves");
+    }
+
+    #[test]
+    fn the_dots_of_a_card_open_its_actions() {
+        let mut launcher = launcher(4, SIZES[1]);
+        tap(&mut launcher, LauncherSpot::CardMenu(2));
+        assert!(launcher.take_events().is_empty());
+        assert!(launcher.has_dialog());
+        dump("actions", &mut launcher);
+        tap(&mut launcher, LauncherSpot::Play);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(2)]);
+        tap(&mut launcher, LauncherSpot::CardMenu(1));
+        tap(&mut launcher, LauncherSpot::SavesRow);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenSaves(1)]);
+        tap(&mut launcher, LauncherSpot::CardMenu(3));
+        tap(&mut launcher, LauncherSpot::PatchesRow);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenPatches(3)]);
+    }
+
+    #[test]
+    fn removing_a_game_asks_first() {
+        let mut launcher = launcher(3, SIZES[0]);
+        tap(&mut launcher, LauncherSpot::CardMenu(1));
+        tap(&mut launcher, LauncherSpot::RemoveRow);
+        assert!(
+            launcher.take_events().is_empty(),
+            "the question comes first"
+        );
+        dump("confirm_remove", &mut launcher);
+        tap(&mut launcher, LauncherSpot::CancelRemove);
+        assert!(launcher.take_events().is_empty());
+        assert!(!launcher.has_dialog());
+        tap(&mut launcher, LauncherSpot::CardMenu(1));
+        tap(&mut launcher, LauncherSpot::RemoveRow);
+        tap(&mut launcher, LauncherSpot::ConfirmRemove);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::Remove(1)]);
+    }
+
+    #[test]
+    fn a_long_press_opens_the_actions_and_does_not_launch() {
+        let mut launcher = launcher(3, SIZES[0]);
+        launcher.refresh();
+        let (x, y) = launcher.spot(LauncherSpot::Card(0));
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (x as f32, y as f32);
+        launcher.dispatch_pointer(x, y, PointerPhase::Press);
+        std::thread::sleep(Duration::from_millis(700));
+        launcher.advance(Duration::from_millis(700));
+        launcher.dispatch_pointer(x, y, PointerPhase::Release);
+        launcher.refresh();
+        assert!(launcher.has_dialog(), "the actions are up");
+        assert!(launcher.take_events().is_empty(), "the release is no tap");
+    }
+
+    #[test]
+    fn a_drag_scrolls_the_grid_and_launches_nothing() {
+        let mut launcher = launcher(12, SIZES[2]);
+        launcher.refresh();
+        let before = launcher.spot(LauncherSpot::Card(0));
+        let (x, mut y) = (before.0 as f32, before.1 as f32);
+        launcher.dispatch_pointer(x, y, PointerPhase::Press);
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(8));
+            y -= 18.0;
+            launcher.advance(Duration::from_millis(8));
+            launcher.dispatch_pointer(x, y, PointerPhase::Move);
+        }
+        launcher.dispatch_pointer(x, y, PointerPhase::Release);
+        launcher.refresh();
+        assert!(launcher.take_events().is_empty(), "a drag is no tap");
+        let after = launcher.spot(LauncherSpot::Card(0));
+        assert!(after.1 < before.1, "{before:?} -> {after:?}");
+    }
+
+    #[test]
+    fn the_import_shows_its_progress_and_can_be_cancelled() {
+        let mut launcher = launcher(2, SIZES[0]);
+        launcher.set_import(Some(&ImportShown {
+            title: "Adding Game".to_owned(),
+            fraction: 0.4,
+            status: "12 of 340 files, 54 of 800 MB".to_owned(),
+        }));
+        launcher.refresh();
+        assert!(launcher.is_importing());
+        assert!(launcher.has_dialog());
+        dump("importing", &mut launcher);
+        // The library behind it takes no touch while it runs.
+        let (x, y) = launcher.spot(LauncherSpot::Card(0));
+        #[allow(clippy::cast_precision_loss)]
+        launcher.dispatch_pointer(x as f32, y as f32, PointerPhase::Press);
+        #[allow(clippy::cast_precision_loss)]
+        launcher.dispatch_pointer(x as f32, y as f32, PointerPhase::Release);
+        assert!(launcher.take_events().is_empty());
+        tap(&mut launcher, LauncherSpot::CancelImport);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::CancelImport]);
+        assert!(launcher.back());
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::CancelImport]);
+        launcher.set_import(None);
+        assert!(!launcher.is_importing());
+    }
+
+    #[test]
+    fn a_message_shows_and_is_dismissed() {
+        let mut launcher = launcher(2, SIZES[0]);
+        launcher.set_message(Some("Game 0: cannot start"), false);
+        launcher.refresh();
+        dump("message", &mut launcher);
+        tap(&mut launcher, LauncherSpot::Message);
+        // The "OK" lies at the right end of the strip; the middle is the text.
+        assert!(launcher.take_events().is_empty());
+        launcher.set_message(Some("Added"), true);
+        launcher.set_message(None, false);
+    }
+
+    #[test]
+    fn the_saves_sheet_exports_imports_and_undoes() {
+        let mut launcher = launcher(2, SIZES[0]);
+        launcher.show_saves(1, "3 saves, newest 2026-10-31 18:20", true);
+        launcher.refresh();
+        assert_eq!(launcher.saves_game(), Some(1));
+        dump("saves", &mut launcher);
+        tap(&mut launcher, LauncherSpot::ExportSaves);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::ExportSaves]);
+        tap(&mut launcher, LauncherSpot::UndoSaves);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::UndoSaves]);
+        tap(&mut launcher, LauncherSpot::ImportSaves);
+        assert!(launcher.take_events().is_empty(), "a choice comes first");
+        tap(&mut launcher, LauncherSpot::ImportFolder);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::ImportSavesFolder]);
+        tap(&mut launcher, LauncherSpot::ImportSaves);
+        tap(&mut launcher, LauncherSpot::ImportFile);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::ImportSavesFile]);
+        // With nothing to undo, the row is greyed and does nothing.
+        launcher.update_saves("No saves yet", false);
+        tap(&mut launcher, LauncherSpot::UndoSaves);
+        assert!(launcher.take_events().is_empty());
+        assert!(launcher.back());
+        assert_eq!(launcher.saves_game(), None);
+    }
+
+    #[test]
+    fn the_replace_question_answers_both_ways_and_back_declines() {
+        let mut launcher = launcher(2, SIZES[0]);
+        launcher.show_saves(0, "No saves yet", false);
+        launcher.ask_import_saves(3, "backup.zip");
+        launcher.refresh();
+        dump("ask_saves", &mut launcher);
+        tap(&mut launcher, LauncherSpot::ReplaceSaves);
+        assert_eq!(
+            launcher.take_events(),
+            [LauncherUiEvent::ConfirmSavesImport]
+        );
+        launcher.ask_import_saves(1, "backup.zip");
+        tap(&mut launcher, LauncherSpot::KeepSaves);
+        assert_eq!(
+            launcher.take_events(),
+            [LauncherUiEvent::DeclineSavesImport]
+        );
+        launcher.ask_import_saves(1, "backup.zip");
+        assert!(launcher.back());
+        assert_eq!(
+            launcher.take_events(),
+            [LauncherUiEvent::DeclineSavesImport]
+        );
+    }
+
+    #[test]
+    fn the_patches_sheet_lists_and_changes_patches() {
+        let mut launcher = launcher(2, SIZES[1]);
+        let patches = [
+            PatchData {
+                name: "Translation".to_owned(),
+                enabled: true,
+            },
+            PatchData {
+                name: "Fixes".to_owned(),
+                enabled: false,
+            },
+        ];
+        launcher.show_patches(1, &patches);
+        launcher.refresh();
+        assert_eq!(launcher.patches_game(), Some(1));
+        assert_eq!(launcher.patches().len(), 2);
+        dump("patches", &mut launcher);
+        tap(&mut launcher, LauncherSpot::PatchSwitch(1));
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::TogglePatch(1)]);
+        tap(&mut launcher, LauncherSpot::PatchDown(0));
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::MovePatchDown(0)]);
+        tap(&mut launcher, LauncherSpot::PatchUp(1));
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::MovePatchUp(1)]);
+        // The top patch cannot go up.
+        tap(&mut launcher, LauncherSpot::PatchUp(0));
+        assert!(launcher.take_events().is_empty());
+        tap(&mut launcher, LauncherSpot::ResetPatches);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::ResetPatches]);
+        // Removing asks first.
+        tap(&mut launcher, LauncherSpot::PatchRemove(1));
+        assert!(launcher.take_events().is_empty());
+        tap(&mut launcher, LauncherSpot::ConfirmRemovePatch);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::RemovePatch(1)]);
+        tap(&mut launcher, LauncherSpot::AddPatch);
+        tap(&mut launcher, LauncherSpot::AddPatchFolder);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::AddPatchFolder]);
+        tap(&mut launcher, LauncherSpot::AddPatch);
+        tap(&mut launcher, LauncherSpot::AddPatchFile);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::AddPatchFile]);
+        assert!(launcher.back());
+        assert_eq!(launcher.patches_game(), None);
+    }
+
+    #[test]
+    fn the_shared_folder_question_is_asked_once_over_nothing_else() {
+        let mut launcher = launcher(1, SIZES[0]);
+        launcher.ask_shared_folder("/storage/emulated/0/EASYWolf");
+        launcher.refresh();
+        dump("ask_shared", &mut launcher);
+        tap(&mut launcher, LauncherSpot::AllowShared);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::AllowSharedFolder]);
+        launcher.ask_shared_folder("/storage/emulated/0/EASYWolf");
+        tap(&mut launcher, LauncherSpot::SkipShared);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::SkipSharedFolder]);
+        tap(&mut launcher, LauncherSpot::Add);
+        launcher.ask_shared_folder("/x");
+        assert!(launcher.take_events().is_empty(), "not asked over a sheet");
+    }
+
+    #[test]
+    fn library_options_are_listed_and_chosen() {
+        let mut launcher = launcher(1, SIZES[0]);
+        launcher.set_options(&[
+            ("Choose a file".to_owned(), "Soundfont: Built-in".to_owned()),
+            ("Shared folder".to_owned(), "Off, tap to allow".to_owned()),
+        ]);
+        launcher.refresh();
+        tap(&mut launcher, LauncherSpot::Options);
+        assert!(launcher.has_dialog());
+        dump("options", &mut launcher);
+        tap(&mut launcher, LauncherSpot::Option(1));
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::Option(1)]);
+        assert!(!launcher.has_dialog());
+    }
+
+    #[test]
+    fn a_library_of_more_than_four_games_can_be_searched() {
+        let mut launcher = launcher(6, SIZES[0]);
+        assert_eq!(launcher.shown_games().len(), 6);
+        tap(&mut launcher, LauncherSpot::Search);
+        assert!(launcher.wants_text_input(), "the field has the focus");
+        launcher.type_text("game 3");
+        launcher.refresh();
+        assert_eq!(launcher.search_text(), "game 3");
+        assert_eq!(launcher.shown_games(), [3]);
+        // The card that is left starts the game it names, not the first of the list.
+        tap(&mut launcher, LauncherSpot::Card(0));
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(3)]);
+        dump("search", &mut launcher);
+        for _ in 0..6 {
+            launcher.backspace();
+        }
+        launcher.refresh();
+        assert_eq!(launcher.shown_games().len(), 6);
+    }
+
+    #[test]
+    fn a_small_library_has_no_search() {
+        let mut launcher = launcher(4, SIZES[0]);
+        launcher.refresh();
+        tap(&mut launcher, LauncherSpot::Search);
+        assert!(!launcher.wants_text_input());
+    }
+
+    #[test]
+    fn japanese_titles_are_rasterized_and_ascii_ones_are_left_to_slint() {
+        let launcher = launcher(1, SIZES[0]);
+        let ascii = launcher.label("Wolf Game 2", 15.0, TEXT_COLOR);
+        assert!(!ascii.has_art);
+        assert_eq!(ascii.text, "Wolf Game 2");
+        let japanese = launcher.label("狼の冒険", 15.0, TEXT_COLOR);
+        assert!(japanese.has_art, "Slint's glyphs do not cover it");
+        assert!(japanese.art.size().width > 0 && japanese.art.size().height > 0);
+    }
+
+    #[test]
+    fn a_japanese_game_is_listed_with_its_title_drawn() {
+        let mut launcher = SlintLauncher::new();
+        launcher.set_games(&[descriptor("狼の冒険", false)], vec![String::new()]);
+        launcher.resize(1060, 2376);
+        launcher.refresh();
+        let items = launcher.ui.get_games();
+        let item = slint::Model::row_data(&items, 0).unwrap();
+        assert!(item.title.has_art);
+        dump("japanese", &mut launcher);
+    }
+
+    #[test]
+    fn the_card_count_follows_the_width() {
+        // 1060 wide folded phone: 2 columns; unfolded: 3; landscape: 4.
+        let columns = |size: (u32, u32)| {
+            let mut launcher = launcher(12, size);
+            launcher.refresh();
+            let first = launcher.spot(LauncherSpot::Card(0)).1;
+            (0..12)
+                .take_while(|&at| launcher.spot(LauncherSpot::Card(at)).1 == first)
+                .count()
+        };
+        assert_eq!(columns(SIZES[0]), 2);
+        assert_eq!(columns(SIZES[1]), 3);
+        assert_eq!(columns(SIZES[2]), 4);
+    }
+
+    #[test]
+    fn a_second_launcher_and_a_modal_share_a_thread() {
+        let first = launcher(1, SIZES[2]);
+        let mut second = launcher(2, SIZES[2]);
+        assert!(second.refresh() || second.has_fresh_frame());
+        drop(first);
+    }
+
+    #[test]
+    fn the_same_size_is_left_alone_and_a_new_one_draws_again() {
+        let mut launcher = launcher(3, SIZES[2]);
+        let mut frame = vec![0u32; 960 * 540];
+        launcher.render(&mut frame, 960, 540);
+        assert!(!launcher.render(&mut frame, 960, 540), "nothing changed");
+        let mut tall = vec![0u32; 1060 * 2376];
+        assert!(launcher.render(&mut tall, 1060, 2376));
+        assert_eq!(launcher.size(), (1060, 2376));
+    }
+
+    #[test]
+    fn the_cards_stay_where_their_spots_are_while_an_import_runs() {
+        let mut launcher = launcher(2, SIZES[0]);
+        launcher.set_import(Some(&ImportShown {
+            title: "Adding Game".to_owned(),
+            fraction: 0.5,
+            status: String::new(),
+        }));
+        let (width, height) = launcher.size();
+        let mut frame = vec![0u32; width as usize * height as usize];
+        launcher.render(&mut frame, width, height);
+        let background = frame[width as usize * 600];
+        let (x, y) = launcher.spot(LauncherSpot::CardMenu(0));
+        let at = y as usize * width as usize + x as usize;
+        // The dots' disc is drawn there, not the empty background above a card that sank.
+        assert_ne!(frame[at - 12 * width as usize], background);
+    }
+}
