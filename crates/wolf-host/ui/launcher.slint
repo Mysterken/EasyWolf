@@ -1,20 +1,23 @@
 // crates/wolf-host/ui/launcher.slint
 //
-// The game launcher: a Material 3 dark slate library screen. `SlintLauncher`
-// (src/slint_launcher.rs) renders it with Slint's software renderer into a pixel buffer and keeps
-// its properties in step with the library; the host owns every callback.
+// The game launcher: a console-style library screen in Matte Obsidian & Pure White (the tokens are
+// in palette.slint). `SlintLauncher` (src/slint_launcher.rs) renders it with Slint's software
+// renderer into a pixel buffer and keeps its properties in step with the library; the host owns
+// every callback.
 //
-// Layout: a top app bar (title, game count, search, settings, add), a scrolling grid of game cards
-// (1-2 columns on a phone, 2-4 on a tablet, an unfolded foldable or a landscape window), a bottom
-// strip for the import's progress and the last message, and modal sheets on top (the actions of a
-// game, its saves, its patches, adding a game, the library options, and the questions the host asks).
+// Layout: a top app bar (title, game count, layout switch, search, options, settings, add), an
+// optional search row, the library as a shelf of cover cards (2 to 5 columns by width) or as a
+// compact list, a bottom strip for the import's progress, the last message and (on a wide window)
+// the controls' hints, and modal sheets on top (the actions of a game, its saves, its patches,
+// adding a game, the library options, and the questions the host asks).
 //
 // Text the player's games bring (titles, patch names, messages) may be Japanese, which Slint's
 // embedded glyphs do not cover: the host hands such text over as an image it rasterized itself
-// (`Label`), and `LabelView` shows whichever it was given.
+// (`Label`), and `LabelView` shows whichever it was given. Icons are drawn from shapes for the same
+// reason: no glyph is relied on beyond printable ASCII.
 
-import { LineEdit } from "std-widgets.slint";
 import { Spot } from "settings.slint";
+import { Pal } from "palette.slint";
 
 // Text of the player's or a game's, as the host hands it over.
 export struct Label {
@@ -37,7 +40,7 @@ export struct GameItem {
     patches-count: int,
     has-icon: bool,
     icon: image,
-    // The color of the emblem a game without an icon gets.
+    // The color of the emblem a game without an icon used to get; kept for the host's sake.
     accent: color,
     // What removing it says, as a note under the question.
     remove-note: string,
@@ -63,32 +66,18 @@ export global Env {
     in-out property <float> px-scale: 1.0;
 }
 
-global Pal {
-    out property <color> bg: #131722;
-    out property <color> surface: #1a1f2c;
-    out property <color> surface-hi: #232838;
-    out property <color> outline: #2e3548;
-    out property <color> text: #f1f5f9;
-    out property <color> muted: #94a3b8;
-    out property <color> primary: #818cf8;
-    out property <color> on-primary: #0f1220;
-    out property <color> danger: #f87171;
-    out property <color> danger-bg: #7f1d1d;
-    out property <color> ok: #34d399;
-    out property <color> ok-bg: #064e3b;
-    out property <color> scrim: #000000a6;
-}
-
-// Text or the host's image of it, one line, clipped at the right.
+// Text or the host's image of it, clipped at the right (and, for a title, at the second line).
 component LabelView inherits Rectangle {
     in property <Label> label;
     in property <length> font-size: 14px;
     in property <color> fg: Pal.text;
     in property <int> weight: 400;
     in property <bool> centered: false;
+    // Room for two lines: the text wraps and elides at the second.
+    in property <bool> two-lines: false;
     clip: true;
     min-height: root.font-size * 1.35;
-    preferred-height: root.font-size * 1.35;
+    preferred-height: root.font-size * (root.two-lines ? 2.7 : 1.35);
     if !root.label.has-art: Text {
         width: parent.width;
         height: parent.height;
@@ -97,7 +86,8 @@ component LabelView inherits Rectangle {
         font-size: root.font-size;
         font-weight: root.weight;
         overflow: elide;
-        vertical-alignment: center;
+        wrap: root.two-lines ? word-wrap : no-wrap;
+        vertical-alignment: root.two-lines ? top : center;
         horizontal-alignment: root.centered ? center : left;
     }
     if root.label.has-art: Image {
@@ -105,31 +95,31 @@ component LabelView inherits Rectangle {
         width: self.source.width * 1px / Env.px-scale;
         height: self.source.height * 1px / Env.px-scale;
         x: root.centered ? (parent.width - self.width) / 2 : 0px;
-        y: (parent.height - self.height) / 2;
+        y: root.two-lines ? 0px : (parent.height - self.height) / 2;
     }
 }
 
-// A small rounded tag.
-component Chip inherits Rectangle {
+// A small hairline tag: the number of games.
+component CountPill inherits Rectangle {
     in property <string> text;
-    in property <color> fg: Pal.muted;
-    in property <color> tint: #ffffff14;
-    height: 20px;
+    height: 22px;
     width: caption.preferred-width + 16px;
-    border-radius: 10px;
-    background: root.tint;
+    border-radius: 6px;
+    background: Pal.surface-raised;
+    border-width: 1px;
+    border-color: Pal.outline;
     caption := Text {
         x: 8px;
         height: parent.height;
         text: root.text;
-        color: root.fg;
-        font-size: 10.5px;
+        color: Pal.muted;
+        font-size: 12px;
         font-weight: 600;
         vertical-alignment: center;
     }
 }
 
-// A button: filled (primary), tonal, or a plain text one; destructive in red.
+// A button: white (primary), a hairline one, or a plain destructive one in rose.
 component Btn inherits Rectangle {
     in property <string> text;
     in property <bool> primary: false;
@@ -138,14 +128,16 @@ component Btn inherits Rectangle {
     callback clicked();
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     min-height: 44px;
-    border-radius: 22px;
-    background: !root.enabled ? #ffffff08 : root.primary ? (touch.pressed ? #a5b4fc : Pal.primary) : root.danger ? (touch.pressed ? #991b1b : Pal.danger-bg) : (touch.pressed ? #ffffff26 : #ffffff14);
+    border-radius: 8px;
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.danger ? Pal.danger-tint : Pal.outline;
+    background: !root.enabled ? Pal.surface : root.primary ? (touch.pressed ? #cbd5e1 : Pal.primary) : root.danger ? (touch.pressed ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
     animate background { duration: 120ms; }
     Text {
         text: root.text;
-        color: !root.enabled ? #64748b : root.primary ? Pal.on-primary : root.danger ? #fecaca : Pal.text;
+        color: !root.enabled ? Pal.dim : root.primary ? Pal.on-primary : root.danger ? Pal.danger : Pal.text;
         font-size: 14px;
-        font-weight: 600;
+        font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -157,17 +149,22 @@ component Btn inherits Rectangle {
     }
 }
 
-// A row of an action list: a label, a line under it, and a chevron.
+// A row of an action list: a label, a line under it. `primary` is the white call to action, `danger`
+// the rose destructive one; a hint can have a color of its own (the saves' amber).
 component ActionRow inherits Rectangle {
     in property <string> text;
     in property <string> hint;
+    in property <color> hint-color: Pal.muted;
+    in property <bool> primary: false;
     in property <bool> danger: false;
     in property <bool> enabled: true;
     callback clicked();
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     min-height: 56px;
-    border-radius: 14px;
-    background: touch.pressed && root.enabled ? #ffffff1f : #ffffff0d;
+    border-radius: 8px;
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.danger ? Pal.danger-tint : Pal.outline;
+    background: root.primary ? (touch.pressed ? #cbd5e1 : Pal.primary) : root.danger ? (touch.pressed && root.enabled ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed && root.enabled ? Pal.surface-hi : Pal.surface);
     animate background { duration: 120ms; }
     HorizontalLayout {
         padding-left: 16px;
@@ -179,14 +176,14 @@ component ActionRow inherits Rectangle {
             spacing: 2px;
             Text {
                 text: root.text;
-                color: !root.enabled ? #64748b : root.danger ? Pal.danger : Pal.text;
+                color: !root.enabled ? Pal.dim : root.primary ? Pal.on-primary : root.danger ? Pal.danger : Pal.text;
                 font-size: 15px;
-                font-weight: 600;
+                font-weight: root.primary ? 800 : 600;
                 overflow: elide;
             }
             if root.hint != "": Text {
                 text: root.hint;
-                color: Pal.muted;
+                color: root.primary ? Pal.dim : root.hint-color;
                 font-size: 11.5px;
                 overflow: elide;
             }
@@ -200,15 +197,17 @@ component ActionRow inherits Rectangle {
     }
 }
 
-// A round icon button; the icon is the children.
-component RoundButton inherits Rectangle {
+// A square icon button of the app bar; the icon is the children.
+component IconButton inherits Rectangle {
     callback clicked();
-    in property <color> tint: #ffffff14;
+    in property <bool> active: false;
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
-    width: 44px;
-    height: 44px;
-    border-radius: 22px;
-    background: touch.pressed ? #ffffff2e : root.tint;
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.active || touch.has-hover ? Pal.outline-hover : Pal.outline;
+    background: touch.pressed ? Pal.surface-hi : root.active ? Pal.primary-container : Pal.surface;
     animate background { duration: 120ms; }
     @children
     touch := TouchArea {
@@ -218,27 +217,28 @@ component RoundButton inherits Rectangle {
     }
 }
 
-// A gear, drawn: a ring, eight teeth and a hub.
+// A gear, drawn: four spokes through one centre, and a ring for the hub.
 component GearIcon inherits Rectangle {
-    width: 24px;
-    height: 24px;
-    for angle in [0, 90]: Rectangle {
-        width: 4px;
-        height: 22px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        transform-rotation: angle * 1deg;
-        border-radius: 1px;
-        background: Pal.text;
+    width: 20px;
+    height: 20px;
+    Path {
+        width: 20px;
+        height: 20px;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        stroke: Pal.text;
+        stroke-width: 3px;
+        stroke-line-cap: round;
+        commands: "M 10 1.5 L 10 18.5 M 1.5 10 L 18.5 10 M 4 4 L 16 16 M 16 4 L 4 16";
     }
     Rectangle {
-        width: 16px;
-        height: 16px;
+        width: 12px;
+        height: 12px;
         x: 4px;
         y: 4px;
-        border-radius: 8px;
-        background: #2a3042;
-        border-width: 3px;
+        border-radius: 6px;
+        background: Pal.surface;
+        border-width: 2.5px;
         border-color: Pal.text;
     }
 }
@@ -246,28 +246,29 @@ component GearIcon inherits Rectangle {
 // A plus sign, drawn.
 component PlusIcon inherits Rectangle {
     in property <color> fg: Pal.on-primary;
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
     Rectangle {
         x: 0px;
-        y: 7px;
-        width: 16px;
+        y: 6px;
+        width: 14px;
         height: 2px;
         border-radius: 1px;
         background: root.fg;
     }
     Rectangle {
-        x: 7px;
+        x: 6px;
         y: 0px;
         width: 2px;
-        height: 16px;
+        height: 14px;
         border-radius: 1px;
         background: root.fg;
     }
 }
 
-// Three dots one over the other, the overflow mark of a card.
+// Three dots one over the other, the overflow mark.
 component DotsIcon inherits Rectangle {
+    in property <color> fg: Pal.text;
     width: 4px;
     height: 18px;
     for i in [0, 1, 2]: Rectangle {
@@ -276,14 +277,212 @@ component DotsIcon inherits Rectangle {
         width: 4px;
         height: 4px;
         border-radius: 2px;
-        background: Pal.text;
+        background: root.fg;
     }
 }
 
-// A game: its cover, its title and what the library knows of it. A tap launches it; a long press
-// or the dots open its actions.
+// A magnifier, drawn: a ring and a handle.
+component SearchIcon inherits Rectangle {
+    in property <color> fg: Pal.text;
+    width: 18px;
+    height: 18px;
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        border-width: 2px;
+        border-color: root.fg;
+    }
+    Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 18;
+        viewbox-height: 18;
+        stroke: root.fg;
+        stroke-width: 2.2px;
+        stroke-line-cap: round;
+        commands: "M 11.5 11.5 L 16.5 16.5";
+    }
+}
+
+// Two squares by two: the grid view.
+component GridIcon inherits Rectangle {
+    in property <color> fg: Pal.text;
+    width: 14px;
+    height: 14px;
+    for i in [0, 1, 2, 3]: Rectangle {
+        x: Math.mod(i, 2) * 8px;
+        y: Math.floor(i / 2) * 8px;
+        width: 6px;
+        height: 6px;
+        border-radius: 1.5px;
+        background: root.fg;
+    }
+}
+
+// Three bars: the list view.
+component ListIcon inherits Rectangle {
+    in property <color> fg: Pal.text;
+    width: 14px;
+    height: 14px;
+    for i in [0, 1, 2]: Rectangle {
+        x: 0px;
+        y: i * 5.5px;
+        width: 14px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: root.fg;
+    }
+}
+
+// A cross, drawn as two lines, to clear or dismiss.
+component CrossIcon inherits Path {
+    in property <color> fg: Pal.muted;
+    width: 12px;
+    height: 12px;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: root.fg;
+    stroke-width: 1.8px;
+    stroke-line-cap: round;
+    commands: "M 1 1 L 11 11 M 11 1 L 1 11";
+}
+
+// A small controller, drawn: a body, a cross and two buttons.
+component GamepadGlyph inherits Rectangle {
+    in property <color> fg: Pal.dim;
+    width: 26px;
+    height: 16px;
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 8px;
+        border-width: 1.5px;
+        border-color: root.fg;
+    }
+    Rectangle {
+        x: 5.5px;
+        y: 7px;
+        width: 6px;
+        height: 2px;
+        background: root.fg;
+    }
+    Rectangle {
+        x: 7.5px;
+        y: 5px;
+        width: 2px;
+        height: 6px;
+        background: root.fg;
+    }
+    Rectangle {
+        x: 16.5px;
+        y: 5.5px;
+        width: 2.5px;
+        height: 2.5px;
+        border-radius: 1.25px;
+        background: root.fg;
+    }
+    Rectangle {
+        x: 20px;
+        y: 8.5px;
+        width: 2.5px;
+        height: 2.5px;
+        border-radius: 1.25px;
+        background: root.fg;
+    }
+}
+
+// The cover of a game without an icon: a recessed cartridge well with registration marks at the
+// corners and a label plate holding a controller and "SYSTEM CART".
+component CartridgeWell inherits Rectangle {
+    background: Pal.surface-well;
+    clip: true;
+    for i in [0, 1, 2, 3]: Rectangle {
+        x: Math.mod(i, 2) == 0 ? 8px : root.width - 16px;
+        y: i < 2 ? 8px : root.height - 9px;
+        width: 8px;
+        height: 1px;
+        background: Pal.outline;
+    }
+    for i in [0, 1, 2, 3]: Rectangle {
+        x: Math.mod(i, 2) == 0 ? 8px : root.width - 9px;
+        y: i < 2 ? 8px : root.height - 16px;
+        width: 1px;
+        height: 8px;
+        background: Pal.outline;
+    }
+    Rectangle {
+        width: 96px;
+        height: 58px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 6px;
+        background: #14161e;
+        border-width: 1px;
+        border-color: Pal.outline;
+        GamepadGlyph {
+            x: (parent.width - self.width) / 2;
+            y: 12px;
+        }
+        Text {
+            y: 34px;
+            width: parent.width;
+            height: 14px;
+            text: "SYSTEM CART";
+            color: Pal.dim;
+            font-size: 9px;
+            font-weight: 700;
+            letter-spacing: 0.8px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The thumbnail of a game in the list: its icon, or a small cartridge.
+component Thumb inherits Rectangle {
+    in property <GameItem> game;
+    background: Pal.surface-well;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    clip: true;
+    if root.game.has-icon: Image {
+        source: root.game.icon;
+        image-rendering: pixelated;
+        image-fit: contain;
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+    }
+    if !root.game.has-icon: Rectangle {
+        width: 20px;
+        height: 24px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 3px;
+        border-width: 1.5px;
+        border-color: Pal.dim;
+        Rectangle {
+            width: 10px;
+            height: 7px;
+            x: (parent.width - self.width) / 2 - 1.5px;
+            y: 6px;
+            border-radius: 1.5px;
+            background: Pal.dim;
+        }
+    }
+}
+
+// A game on the shelf: its cover and its title. A tap launches it; a long press or the dots open
+// its actions.
 component GameCard inherits Rectangle {
     in property <GameItem> game;
+    // The height of the title's block under the cover.
+    in property <length> title-h: 56px;
     callback launch();
     callback actions();
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
@@ -291,66 +490,41 @@ component GameCard inherits Rectangle {
     property <bool> long-fired: false;
     background: touch.pressed ? Pal.surface-hi : Pal.surface;
     animate background { duration: 140ms; }
-    border-radius: 18px;
-    border-width: 1px;
-    border-color: Pal.outline;
+    border-radius: 12px;
     clip: true;
     VerticalLayout {
-        Rectangle {
-            height: 92px;
-            border-top-left-radius: 18px;
-            border-top-right-radius: 18px;
-            background: @linear-gradient(135deg, root.game.accent 0%, root.game.accent.darker(0.6) 100%);
+        cover := Rectangle {
+            height: root.height - root.title-h;
+            background: Pal.surface-well;
             if root.game.has-icon: Image {
                 source: root.game.icon;
                 image-rendering: pixelated;
                 image-fit: contain;
-                width: 60px;
-                height: 60px;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
+                x: 16px;
+                y: 16px;
+                width: parent.width - 32px;
+                height: parent.height - 32px;
             }
-            if !root.game.has-icon: Text {
-                text: "W";
-                color: #ffffffd9;
-                font-size: 44px;
-                font-weight: 800;
+            if !root.game.has-icon: CartridgeWell {
                 width: parent.width;
                 height: parent.height;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Pal.outline;
             }
         }
         VerticalLayout {
-            padding: 12px;
+            padding-left: 12px;
+            padding-right: 12px;
             padding-top: 10px;
-            spacing: 8px;
+            padding-bottom: 8px;
             LabelView {
                 label: root.game.title;
-                font-size: 15px;
+                font-size: 14px;
                 weight: 700;
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                Chip {
-                    text: root.game.engine-label;
-                    fg: Pal.primary;
-                    tint: #818cf826;
-                }
-                Chip {
-                    text: root.game.source-label;
-                }
-                if root.game.saves-count > 0: Chip {
-                    text: root.game.saves-count + (root.game.saves-count == 1 ? " save" : " saves");
-                    fg: Pal.ok;
-                    tint: #34d39922;
-                }
-                if root.game.patches-count > 0: Chip {
-                    text: root.game.patches-count + (root.game.patches-count == 1 ? " patch" : " patches");
-                    fg: #fbbf24;
-                    tint: #fbbf2422;
-                }
+                two-lines: true;
             }
         }
     }
@@ -375,12 +549,14 @@ component GameCard inherits Rectangle {
         }
     }
     menu := Rectangle {
-        x: parent.width - self.width - 8px;
-        y: 8px;
-        width: 40px;
-        height: 40px;
-        border-radius: 20px;
-        background: menu-touch.pressed ? #000000a0 : #00000066;
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: #ffffff1a;
+        background: menu-touch.pressed ? #08090c : #08090ccc;
         animate background { duration: 120ms; }
         DotsIcon {
             x: (parent.width - self.width) / 2;
@@ -392,23 +568,207 @@ component GameCard inherits Rectangle {
             }
         }
     }
+    // The frame, over the cover: a hairline, and a white ring while the card is pressed.
+    Rectangle {
+        border-radius: 12px;
+        border-width: touch.pressed ? 2px : 1px;
+        border-color: touch.pressed ? Pal.focus-ring : Pal.outline;
+    }
 }
 
-// The search field: a rounded slot holding the text input.
+// A game in the compact list: a thumbnail, its title, what the library knows of it and the dots.
+component GameListRow inherits Rectangle {
+    in property <GameItem> game;
+    callback launch();
+    callback actions();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    out property <Spot> menu-spot: { x: menu.absolute-position.x + menu.width / 2, y: menu.absolute-position.y + menu.height / 2 };
+    property <bool> long-fired: false;
+    property <string> saves-part: root.game.saves-count > 0 ? root.game.saves-count + (root.game.saves-count == 1 ? " save" : " saves") : "";
+    property <string> patches-part: root.game.patches-count > 0 ? root.game.patches-count + (root.game.patches-count == 1 ? " patch" : " patches") : "";
+    property <string> subtitle: root.game.saves-count > 0 && root.game.patches-count > 0 ? root.saves-part + " - " + root.patches-part : root.game.saves-count + root.game.patches-count > 0 ? root.saves-part + root.patches-part : root.game.source-label;
+    background: touch.pressed ? Pal.surface-hi : Pal.surface;
+    animate background { duration: 140ms; }
+    border-radius: 8px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Thumb {
+                width: 44px;
+                height: 44px;
+                game: root.game;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            LabelView {
+                label: root.game.title;
+                font-size: 15px;
+                weight: 700;
+            }
+            Text {
+                text: root.subtitle;
+                color: Pal.muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        // The dots' own room, where the menu button sits.
+        Rectangle {
+            width: 36px;
+        }
+    }
+    Timer {
+        interval: 480ms;
+        running: touch.pressed && !root.long-fired;
+        triggered => {
+            root.long-fired = true;
+            root.actions();
+        }
+    }
+    touch := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.long-fired = false;
+            }
+        }
+        clicked => {
+            if (!root.long-fired) {
+                root.launch();
+            }
+        }
+    }
+    menu := Rectangle {
+        x: parent.width - self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        width: 36px;
+        height: 36px;
+        border-radius: 8px;
+        background: menu-touch.pressed ? Pal.surface-hi : transparent;
+        animate background { duration: 120ms; }
+        DotsIcon {
+            fg: Pal.muted;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        menu-touch := TouchArea {
+            clicked => {
+                root.actions();
+            }
+        }
+    }
+    Rectangle {
+        border-radius: 8px;
+        border-width: touch.pressed ? 2px : 1px;
+        border-color: touch.pressed ? Pal.focus-ring : Pal.outline;
+    }
+}
+
+// The search field: a recessed slot with a magnifier, the text input and a clear button.
 component SearchField inherits Rectangle {
     in-out property <string> text;
     out property <bool> focused: input.has-focus;
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    public function focus-input() {
+        input.focus();
+    }
     height: 40px;
-    input := LineEdit {
-        width: parent.width;
+    border-radius: 8px;
+    background: Pal.surface;
+    border-width: 1px;
+    border-color: input.has-focus ? Pal.outline-hover : Pal.outline;
+    SearchIcon {
+        fg: Pal.dim;
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+    }
+    if root.text == "": Text {
+        x: 40px;
         height: parent.height;
-        placeholder-text: "Search games";
+        text: "Search games";
+        color: Pal.dim;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        x: 40px;
+        width: parent.width - 40px - 40px;
+        height: parent.height;
         text <=> root.text;
+        single-line: true;
+        color: Pal.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        selection-background-color: #f8fafc40;
+        selection-foreground-color: Pal.text;
+    }
+    if root.text != "": Rectangle {
+        x: parent.width - self.width;
+        width: 40px;
+        height: parent.height;
+        CrossIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        TouchArea {
+            clicked => {
+                root.text = "";
+            }
+        }
     }
 }
 
-// An on/off switch.
+// The two views of the library in one control: a tap anywhere on it switches to the other.
+component LayoutSwitch inherits Rectangle {
+    // 0 the grid, 1 the list.
+    in property <int> mode: 0;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    width: 68px;
+    height: 36px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Pal.outline-hover : Pal.outline;
+    background: Pal.surface;
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        width: 32px;
+        height: 30px;
+        border-radius: 6px;
+        background: root.mode == 0 ? Pal.primary-container : transparent;
+        GridIcon {
+            fg: root.mode == 0 ? Pal.primary : Pal.dim;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+    Rectangle {
+        x: 34px;
+        y: 2px;
+        width: 32px;
+        height: 30px;
+        border-radius: 6px;
+        background: root.mode == 1 ? Pal.primary-container : transparent;
+        ListIcon {
+            fg: root.mode == 1 ? Pal.primary : Pal.dim;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// An on/off switch: white track with an obsidian thumb when on.
 component Toggle inherits Rectangle {
     in property <bool> on;
     callback clicked();
@@ -420,15 +780,17 @@ component Toggle inherits Rectangle {
         x: 4px;
         y: (parent.height - self.height) / 2;
         border-radius: 12px;
-        background: root.on ? Pal.primary : #475569;
+        border-width: 1px;
+        border-color: root.on ? Pal.primary : Pal.outline-hover;
+        background: root.on ? Pal.primary : Pal.surface-hi;
         animate background { duration: 120ms; }
         Rectangle {
-            width: 18px;
-            height: 18px;
-            y: 3px;
-            x: root.on ? 23px : 3px;
-            border-radius: 9px;
-            background: root.on ? Pal.on-primary : #cbd5e1;
+            width: 16px;
+            height: 16px;
+            y: 3.5px;
+            x: root.on ? 24px : 3.5px;
+            border-radius: 8px;
+            background: root.on ? Pal.on-primary : Pal.dim;
             animate x { duration: 120ms; }
         }
     }
@@ -439,29 +801,73 @@ component Toggle inherits Rectangle {
     }
 }
 
-// A small square button with a one-character label.
+// A square button with a drawn icon: 0 up, 1 down, 2 cross.
 component StepButton inherits Rectangle {
-    in property <string> text;
+    in property <int> icon: 0;
     in property <bool> enabled: true;
     in property <color> fg: Pal.text;
     callback clicked();
     width: 44px;
     height: 44px;
-    border-radius: 22px;
-    background: touch.pressed && root.enabled ? #ffffff2e : transparent;
-    Text {
-        text: root.text;
-        color: root.enabled ? root.fg : #475569;
-        font-size: 18px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    Rectangle {
+        width: 34px;
+        height: 34px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        background: touch.pressed && root.enabled ? Pal.surface-hi : transparent;
+        Path {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            stroke: root.enabled ? root.fg : Pal.outline-hover;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            commands: root.icon == 0 ? "M 1.5 8 L 6 3.5 L 10.5 8" : root.icon == 1 ? "M 1.5 4 L 6 8.5 L 10.5 4" : "M 1.5 1.5 L 10.5 10.5 M 10.5 1.5 L 1.5 10.5";
+        }
     }
     touch := TouchArea {
         enabled: root.enabled;
         clicked => {
             root.clicked();
         }
+    }
+}
+
+// One hint of the footer: a keycap and what it does.
+component Hint inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> action;
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 18px;
+            width: keycap.preferred-width + 12px;
+            border-radius: 4px;
+            background: Pal.surface-raised;
+            border-width: 1px;
+            border-color: Pal.outline;
+            keycap := Text {
+                x: 6px;
+                height: parent.height;
+                text: root.key;
+                color: Pal.muted;
+                font-size: 10.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Text {
+        text: root.action;
+        color: Pal.dim;
+        font-size: 11px;
+        vertical-alignment: center;
     }
 }
 
@@ -486,10 +892,10 @@ component Sheet inherits Rectangle {
         height: min(root.card-height, root.height - 24px);
         x: (root.width - self.width) / 2;
         y: root.wide ? (root.height - self.height) / 2 : root.height - self.height - 12px;
-        background: Pal.surface;
-        border-radius: 28px;
+        background: Pal.surface-raised;
+        border-radius: 16px;
         border-width: 1px;
-        border-color: Pal.outline;
+        border-color: Pal.outline-hover;
         // A press on the card is not a press on the scrim.
         TouchArea { }
         @children
@@ -503,13 +909,13 @@ component SheetTitle inherits VerticalLayout {
     spacing: 2px;
     LabelView {
         label: root.label;
-        font-size: 19px;
+        font-size: 18px;
         weight: 700;
     }
     if root.subtitle != "": Text {
         text: root.subtitle;
-        color: Pal.muted;
-        font-size: 12px;
+        color: Pal.dim;
+        font-size: 11.5px;
         overflow: elide;
     }
 }
@@ -546,6 +952,12 @@ export component LauncherWindow inherits Window {
     // The questions the host asks.
     in property <Label> confirm-saves-title;
     in property <string> shared-ask-text: "";
+
+    // ----- how the library shows -----
+    // 0 the shelf of covers, 1 the compact list.
+    in-out property <int> layout-mode: 0;
+    // Whether the search row is out; it opens by itself once the library has more than four games.
+    in-out property <bool> search-open: false;
 
     // ----- which sheet is up -----
     // The game whose actions show, and whether they do.
@@ -598,18 +1010,29 @@ export component LauncherWindow inherits Window {
 
     // ----- layout -----
     property <bool> wide: root.width >= 600px;
+    // The app bar gives up its count and the word "Game" when the window is a phone's.
+    property <bool> narrow: root.width < 520px;
     property <length> pad: 16px;
-    property <length> gap: 12px;
-    property <length> card-h: 176px;
     property <length> avail: root.width - 2 * root.pad;
-    property <int> cols: root.width < 380px ? 1 : root.width < 600px ? 2 : Math.min(4, Math.max(2, Math.floor(root.avail / 200px)));
-    property <length> card-w: (root.avail - (root.cols - 1) * root.gap) / root.cols;
+    property <bool> list-mode: root.layout-mode == 1;
+    // The shelf: 2 columns on a phone, 3 unfolded, 4 on a handheld or landscape, 5 on a desktop.
+    property <length> gap: root.width < 520px ? 14px : 16px;
+    property <int> cols: root.list-mode ? 1 : root.width < 340px ? 1 : root.width < 520px ? 2 : root.width < 840px ? 3 : root.width < 1160px ? 4 : 5;
+    // The width the cards share: the list stays a readable column on a wide window.
+    property <length> content-w: root.list-mode ? min(root.avail, 800px) : root.avail;
+    property <length> content-x: (root.width - root.content-w) / 2;
+    property <length> card-w: (root.content-w - (root.cols - 1) * root.gap) / root.cols;
+    property <length> title-h: 56px;
+    // A cover is 16:10, the title under it.
+    property <length> card-h: root.list-mode ? 64px : root.card-w * 0.625 + root.title-h;
+    property <length> row-gap: root.list-mode ? 8px : root.gap;
     property <int> rows: Math.ceil(root.games.length / root.cols);
-    property <bool> searchable: root.library-count > 4;
-    property <length> bar-h: 64px;
-    property <length> search-h: root.searchable ? 52px : 0px;
-    // The strip at the bottom: the message and the import.
-    property <length> strip-h: (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px);
+    property <length> bar-h: 56px;
+    property <bool> search-shown: root.search-open && root.library-count > 0;
+    property <length> search-h: root.search-shown ? 52px : 0px;
+    // The strip at the bottom: the message, the import, or else the hints of the controls.
+    property <length> footer-h: root.wide && !root.has-message && !root.is-importing && root.library-count > 0 ? 28px : 0px;
+    property <length> strip-h: (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px) + root.footer-h;
     // The width of a patch's controls, from its right edge.
     property <length> patch-pad: 8px;
     property <length> patch-gap: 4px;
@@ -617,17 +1040,17 @@ export component LauncherWindow inherits Window {
     background: Pal.bg;
 
     // Where the card and the dots of the game shown at `index` of the cards are, in window pixels:
-    // for a test or a front end that aims a pointer at them.
+    // for a test or a front end that aims a pointer at them. They hold for the shelf and the list.
     public function card-spot(index: int) -> Spot {
         return {
-            x: root.pad + Math.mod(index, root.cols) * (root.card-w + root.gap) + root.card-w / 2,
-            y: root.bar-h + root.search-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.gap) + root.card-h / 2 + grid.content-y,
+            x: root.content-x + Math.mod(index, root.cols) * (root.card-w + root.gap) + root.card-w / 2,
+            y: root.bar-h + root.search-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + root.card-h / 2 + grid.content-y,
         };
     }
     public function menu-spot(index: int) -> Spot {
         return {
-            x: root.pad + Math.mod(index, root.cols) * (root.card-w + root.gap) + root.card-w - 28px,
-            y: root.bar-h + root.search-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.gap) + 28px + grid.content-y,
+            x: root.content-x + Math.mod(index, root.cols) * (root.card-w + root.gap) + root.card-w - (root.list-mode ? 28px : 22px),
+            y: root.bar-h + root.search-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + (root.list-mode ? root.card-h / 2 : 22px) + grid.content-y,
         };
     }
     // The controls of patch row `index`, in window pixels: the switch, up, down and remove.
@@ -646,11 +1069,18 @@ export component LauncherWindow inherits Window {
     public function option-spot(index: int) -> Spot {
         return { x: options-list.absolute-position.x + options-list.width / 2, y: options-list.absolute-position.y + index * 64px + 28px };
     }
+    // Opens the search row and puts the cursor in it.
+    public function open-search() {
+        root.search-open = true;
+        search-field.focus-input();
+    }
 
     out property <Spot> settings-spot: settings-button.spot;
     out property <Spot> add-spot: add-button.spot;
     out property <Spot> empty-add-spot: empty-add.spot;
     out property <Spot> options-spot: options-button.spot;
+    out property <Spot> layout-spot: layout-toggle.spot;
+    out property <Spot> search-toggle-spot: search-toggle.spot;
     out property <Spot> search-spot: search-field.spot;
     out property <Spot> play-spot: play-row.spot;
     out property <Spot> saves-row-spot: saves-row.spot;
@@ -677,6 +1107,22 @@ export component LauncherWindow inherits Window {
     out property <Spot> confirm-remove-patch-spot: confirm-remove-patch-btn.spot;
     out property <Spot> message-spot: { x: message-strip.absolute-position.x + message-strip.width / 2, y: message-strip.absolute-position.y + message-strip.height / 2 };
 
+    // "/" opens the search from a keyboard, when no field has the keys.
+    FocusScope {
+        width: root.width;
+        height: root.height;
+        init => {
+            self.focus();
+        }
+        key-pressed(event) => {
+            if (event.text == "/" && root.library-count > 0 && !root.search-focused) {
+                root.open-search();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
     // ----- the library -----
     Rectangle {
         // The top app bar.
@@ -684,25 +1130,30 @@ export component LauncherWindow inherits Window {
             y: 0px;
             width: root.width;
             height: root.bar-h;
-            background: Pal.surface;
+            background: Pal.bg;
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Pal.outline;
+            }
             HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 12px;
-                spacing: 10px;
+                padding-left: root.narrow ? 16px : 20px;
+                padding-right: root.narrow ? 12px : 16px;
+                spacing: root.narrow ? 6px : 8px;
                 Text {
-                    text: "EASYWolf";
+                    text: "EASYWOLF";
                     color: Pal.text;
-                    font-size: 20px;
+                    font-size: 18px;
                     font-weight: 800;
-                    letter-spacing: 0.5px;
+                    letter-spacing: 1px;
                     vertical-alignment: center;
                 }
                 VerticalLayout {
                     alignment: center;
-                    Chip {
+                    CountPill {
+                        visible: !root.narrow;
+                        width: root.narrow ? 0px : self.preferred-width;
                         text: root.library-count == 1 ? "1 game" : root.library-count + " games";
-                        fg: Pal.primary;
-                        tint: #818cf826;
                     }
                 }
                 Rectangle {
@@ -710,9 +1161,41 @@ export component LauncherWindow inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    options-button := RoundButton {
+                    layout-toggle := LayoutSwitch {
+                        mode: root.layout-mode;
+                        visible: root.library-count > 0;
+                        width: root.library-count > 0 ? 68px : 0px;
+                        clicked => {
+                            root.layout-mode = root.layout-mode == 0 ? 1 : 0;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    search-toggle := IconButton {
+                        visible: root.library-count > 0;
+                        width: root.library-count > 0 ? 36px : 0px;
+                        active: root.search-shown;
+                        clicked => {
+                            if (root.search-open) {
+                                root.search-open = false;
+                                root.search-text = "";
+                            } else {
+                                root.open-search();
+                            }
+                        }
+                        SearchIcon {
+                            fg: root.search-shown ? Pal.primary : Pal.text;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    options-button := IconButton {
                         visible: root.options.length > 0;
-                        width: root.options.length > 0 ? 44px : 0px;
+                        width: root.options.length > 0 ? 36px : 0px;
                         clicked => {
                             root.options-open = true;
                         }
@@ -724,7 +1207,7 @@ export component LauncherWindow inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    settings-button := RoundButton {
+                    settings-button := IconButton {
                         clicked => {
                             root.open-settings();
                         }
@@ -738,22 +1221,22 @@ export component LauncherWindow inherits Window {
                     alignment: center;
                     add-button := Rectangle {
                         out property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
-                        width: add-label.preferred-width + 56px;
-                        height: 44px;
-                        border-radius: 22px;
-                        background: add-touch.pressed ? #a5b4fc : Pal.primary;
+                        width: add-label.preferred-width + 44px;
+                        height: 36px;
+                        border-radius: 8px;
+                        background: add-touch.pressed ? #cbd5e1 : Pal.primary;
                         animate background { duration: 120ms; }
                         PlusIcon {
-                            x: 16px;
+                            x: 13px;
                             y: (parent.height - self.height) / 2;
                         }
                         add-label := Text {
-                            x: 40px;
+                            x: 32px;
                             height: parent.height;
-                            text: "Add Game";
+                            text: root.narrow ? "Add" : "Add Game";
                             color: Pal.on-primary;
-                            font-size: 14px;
-                            font-weight: 700;
+                            font-size: 13px;
+                            font-weight: 800;
                             vertical-alignment: center;
                         }
                         add-touch := TouchArea {
@@ -765,13 +1248,13 @@ export component LauncherWindow inherits Window {
                 }
             }
         }
-        // The search row, once the library is big enough to need one.
+        // The search row.
         Rectangle {
             y: root.bar-h;
             width: root.width;
             height: root.search-h;
             background: Pal.bg;
-            visible: root.searchable;
+            visible: root.search-shown;
             search-field := SearchField {
                 x: root.pad;
                 y: 6px;
@@ -792,20 +1275,21 @@ export component LauncherWindow inherits Window {
                 padding-left: 32px;
                 padding-right: 32px;
                 Rectangle {
-                    height: 96px;
+                    height: 112px;
                     Rectangle {
-                        width: 96px;
-                        height: 96px;
+                        width: 168px;
+                        height: 112px;
                         x: (parent.width - self.width) / 2;
-                        border-radius: 48px;
-                        background: @linear-gradient(135deg, #6366f1 0%, #312e81 100%);
-                        Text {
-                            text: "W";
-                            color: #ffffffd9;
-                            font-size: 52px;
-                            font-weight: 800;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        border-radius: 12px;
+                        background: Pal.surface;
+                        border-width: 1px;
+                        border-color: Pal.outline;
+                        clip: true;
+                        CartridgeWell {
+                            x: 8px;
+                            y: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height - 16px;
                         }
                     }
                 }
@@ -825,7 +1309,7 @@ export component LauncherWindow inherits Window {
                 }
                 if root.home != "": Text {
                     text: root.home;
-                    color: Pal.muted;
+                    color: Pal.dim;
                     font-size: 12px;
                     horizontal-alignment: center;
                     wrap: word-wrap;
@@ -857,19 +1341,36 @@ export component LauncherWindow inherits Window {
                 width: parent.width;
                 height: parent.height - root.strip-h;
                 content-width: self.width;
-                content-height: root.gap + root.rows * (root.card-h + root.gap) + 24px;
-                for game[i] in root.games: GameCard {
-                    x: root.pad + Math.mod(i, root.cols) * (root.card-w + root.gap);
-                    y: root.gap + Math.floor(i / root.cols) * (root.card-h + root.gap);
+                content-height: root.gap + root.rows * (root.card-h + root.row-gap) + 24px;
+                for game[i] in root.games: Rectangle {
+                    x: root.content-x + Math.mod(i, root.cols) * (root.card-w + root.gap);
+                    y: root.gap + Math.floor(i / root.cols) * (root.card-h + root.row-gap);
                     width: root.card-w;
                     height: root.card-h;
-                    game: game;
-                    launch => {
-                        root.launch-game(game.id);
+                    if !root.list-mode: GameCard {
+                        width: parent.width;
+                        height: parent.height;
+                        game: game;
+                        title-h: root.title-h;
+                        launch => {
+                            root.launch-game(game.id);
+                        }
+                        actions => {
+                            root.action-item = game;
+                            root.action-open = true;
+                        }
                     }
-                    actions => {
-                        root.action-item = game;
-                        root.action-open = true;
+                    if root.list-mode: GameListRow {
+                        width: parent.width;
+                        height: parent.height;
+                        game: game;
+                        launch => {
+                            root.launch-game(game.id);
+                        }
+                        actions => {
+                            root.action-item = game;
+                            root.action-open = true;
+                        }
                     }
                 }
             }
@@ -880,16 +1381,22 @@ export component LauncherWindow inherits Window {
                 width: parent.width;
                 height: parent.height - root.strip-h;
             }
-            // The strip: the last message, and the import's progress.
-            VerticalLayout {
+            // The strip: the last message, the import's progress, or the hints.
+            Rectangle {
                 x: 0px;
                 width: parent.width;
                 y: parent.height - root.strip-h;
                 height: root.strip-h;
                 message-strip := Rectangle {
+                    y: 0px;
                     visible: root.has-message;
                     height: root.has-message ? 56px : 0px;
                     background: root.message-is-notice ? Pal.ok-bg : Pal.danger-bg;
+                    Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: root.message-is-notice ? Pal.ok : Pal.danger;
+                    }
                     HorizontalLayout {
                         padding-left: 20px;
                         padding-right: 8px;
@@ -919,9 +1426,15 @@ export component LauncherWindow inherits Window {
                     }
                 }
                 Rectangle {
+                    y: root.has-message ? 56px : 0px;
                     visible: root.is-importing;
                     height: root.is-importing ? 116px : 0px;
-                    background: Pal.surface-hi;
+                    background: Pal.surface-raised;
+                    Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: Pal.outline;
+                    }
                     VerticalLayout {
                         padding: 16px;
                         spacing: 8px;
@@ -931,16 +1444,16 @@ export component LauncherWindow inherits Window {
                             weight: 700;
                         }
                         Rectangle {
-                            height: 8px;
-                            border-radius: 4px;
-                            background: #ffffff1a;
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Pal.surface-hi;
                             clip: true;
                             Rectangle {
                                 x: 0px;
                                 width: parent.width * Math.min(1.0, Math.max(0.0, root.import-progress));
                                 animate width { duration: 160ms; }
                                 background: Pal.primary;
-                                border-radius: 4px;
+                                border-radius: 3px;
                             }
                         }
                         HorizontalLayout {
@@ -961,6 +1474,33 @@ export component LauncherWindow inherits Window {
                                     root.cancel-import();
                                 }
                             }
+                        }
+                    }
+                }
+                Rectangle {
+                    y: (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px);
+                    visible: root.footer-h > 0px;
+                    height: root.footer-h;
+                    background: Pal.bg;
+                    Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: Pal.outline;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 18px;
+                        Hint {
+                            key: "Tap / Enter";
+                            action: "Launch";
+                        }
+                        Hint {
+                            key: "Hold / Menu";
+                            action: "Manage";
+                        }
+                        Hint {
+                            key: "/";
+                            action: "Search";
                         }
                     }
                 }
@@ -987,7 +1527,8 @@ export component LauncherWindow inherits Window {
                 subtitle: root.action-item.source-label + " - " + root.action-item.path;
             }
             play-row := ActionRow {
-                text: "Play Game";
+                text: "Play";
+                primary: true;
                 clicked => {
                     root.launch-game(root.action-item.id);
                     root.action-open = false;
@@ -997,7 +1538,8 @@ export component LauncherWindow inherits Window {
                 visible: root.saves-available;
                 height: root.saves-available ? 56px : 0px;
                 text: "Saves Manager";
-                hint: "Export, import and undo";
+                hint: root.action-item.saves-count > 0 ? root.action-item.saves-count + (root.action-item.saves-count == 1 ? " save" : " saves") : "Export, import and undo";
+                hint-color: root.action-item.saves-count > 0 ? Pal.amber : Pal.muted;
                 clicked => {
                     root.action-open = false;
                     root.open-saves(root.action-item.id);
@@ -1014,7 +1556,7 @@ export component LauncherWindow inherits Window {
                 }
             }
             remove-row := ActionRow {
-                text: "Remove Game";
+                text: "Remove from library";
                 danger: true;
                 clicked => {
                     root.confirm-item = root.action-item;
@@ -1134,7 +1676,7 @@ export component LauncherWindow inherits Window {
             }
             Text {
                 text: root.saves-summary;
-                color: Pal.muted;
+                color: Pal.amber;
                 font-size: 13px;
                 wrap: word-wrap;
                 vertical-alignment: center;
@@ -1157,6 +1699,7 @@ export component LauncherWindow inherits Window {
             undo-row := ActionRow {
                 text: "Undo last import";
                 hint: root.saves-can-undo ? "Bring the previous saves back" : "Nothing to undo";
+                hint-color: root.saves-can-undo ? Pal.amber : Pal.dim;
                 enabled: root.saves-can-undo;
                 clicked => {
                     root.undo-saves(root.saves-game);
@@ -1263,7 +1806,16 @@ export component LauncherWindow inherits Window {
                     y: i * 64px;
                     height: 64px;
                     width: parent.width;
+                    Rectangle {
+                        y: 2px;
+                        height: parent.height - 4px;
+                        border-radius: 6px;
+                        background: Pal.surface;
+                        border-width: 1px;
+                        border-color: Pal.outline;
+                    }
                     HorizontalLayout {
+                        padding-left: 12px;
                         padding-right: root.patch-pad;
                         spacing: root.patch-gap;
                         VerticalLayout {
@@ -1277,7 +1829,7 @@ export component LauncherWindow inherits Window {
                             }
                             Text {
                                 text: (patch.enabled ? "On" : "Off") + " - " + (patch.order + 1) + " of " + root.patch-items.length + (patch.order == 0 && root.patch-items.length > 1 ? " (top)" : "");
-                                color: patch.enabled ? Pal.ok : Pal.muted;
+                                color: patch.enabled ? Pal.text : Pal.dim;
                                 font-size: 11.5px;
                             }
                         }
@@ -1293,7 +1845,7 @@ export component LauncherWindow inherits Window {
                         VerticalLayout {
                             alignment: center;
                             StepButton {
-                                text: "^";
+                                icon: 0;
                                 enabled: patch.order > 0;
                                 clicked => {
                                     root.move-patch-up(root.patches-game, patch.id);
@@ -1303,7 +1855,7 @@ export component LauncherWindow inherits Window {
                         VerticalLayout {
                             alignment: center;
                             StepButton {
-                                text: "v";
+                                icon: 1;
                                 enabled: patch.order + 1 < root.patch-items.length;
                                 clicked => {
                                     root.move-patch-down(root.patches-game, patch.id);
@@ -1313,7 +1865,7 @@ export component LauncherWindow inherits Window {
                         VerticalLayout {
                             alignment: center;
                             StepButton {
-                                text: "x";
+                                icon: 2;
                                 fg: Pal.danger;
                                 clicked => {
                                     root.confirm-remove-patch = patch.id;

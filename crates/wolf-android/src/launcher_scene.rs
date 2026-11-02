@@ -749,6 +749,38 @@ mod tests {
     }
 
     #[test]
+    fn the_layout_switch_changes_the_views_and_both_still_launch_and_open_actions() {
+        let mut scene = scene(4);
+        let shelf = (
+            scene.spot(LauncherSpot::Card(0)),
+            scene.spot(LauncherSpot::Card(1)),
+        );
+        assert_eq!(shelf.0.1, shelf.1.1, "the shelf puts two on a row");
+        tap(&mut scene, LauncherSpot::LayoutToggle);
+        assert_eq!(scene.take_event(), None, "a switch launches nothing");
+        let list = (
+            scene.spot(LauncherSpot::Card(0)),
+            scene.spot(LauncherSpot::Card(1)),
+        );
+        assert_eq!(list.0.0, list.1.0, "the list is one column");
+        assert!(list.1.1 > list.0.1, "{list:?}");
+        for at in 0..4 {
+            tap(&mut scene, LauncherSpot::Card(at));
+            assert_eq!(scene.take_event(), Some(LauncherEvent::Launch(at)));
+            tap(&mut scene, LauncherSpot::CardMenu(at));
+            assert!(scene.has_dialog(), "the dots of row {at} open the actions");
+            tap(&mut scene, LauncherSpot::Play);
+            assert_eq!(scene.take_event(), Some(LauncherEvent::Launch(at)));
+        }
+        tap(&mut scene, LauncherSpot::LayoutToggle);
+        assert_eq!(
+            scene.spot(LauncherSpot::Card(0)),
+            shelf.0,
+            "back on the shelf"
+        );
+    }
+
+    #[test]
     fn the_options_answer_with_their_own_events() {
         let rows = [
             SettingsRow {

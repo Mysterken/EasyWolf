@@ -1,5 +1,5 @@
 // crates/wolf-host/src/slint_launcher.rs
-//! The game launcher drawn by Slint: the Material 3 library screen of `ui/launcher.slint`,
+//! The game launcher drawn by Slint: the Matte Obsidian console library screen of `ui/launcher.slint`,
 //! rendered by Slint's software renderer into a pixel buffer the front end presents.
 //!
 //! Like [`crate::slint_overlay::SlintOverlay`], it owns no window, event loop or GPU context: the
@@ -98,6 +98,10 @@ pub enum LauncherSpot {
     Add,
     /// "Add Game" of the empty library.
     EmptyAdd,
+    /// The grid / list switch of the app bar.
+    LayoutToggle,
+    /// The magnifier of the app bar, which opens and closes the search row.
+    SearchToggle,
     /// The library options button of the app bar.
     Options,
     /// The search field.
@@ -164,6 +168,31 @@ pub enum LauncherSpot {
     Option(usize),
     /// The message at the bottom.
     Message,
+}
+
+/// How the library lays its games out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayoutMode {
+    /// A shelf of covers, two to five to a row.
+    #[default]
+    Grid,
+    /// One compact row to a game.
+    List,
+}
+
+impl LayoutMode {
+    /// The mode the component's `layout-mode` number stands for; anything but 1 is the shelf.
+    fn from_index(value: i32) -> Self {
+        if value == 1 { Self::List } else { Self::Grid }
+    }
+
+    /// The component's `layout-mode` number.
+    fn index(self) -> i32 {
+        match self {
+            Self::Grid => 0,
+            Self::List => 1,
+        }
+    }
 }
 
 /// A patch of the game whose patches show.
@@ -436,7 +465,14 @@ impl SlintLauncher {
                 patches: patches.get(at).copied().unwrap_or(0),
             })
             .collect();
+        let before = place(self.ui.get_library_count()).unwrap_or(0);
         self.ui.set_library_count(index(self.games.len()));
+        // The search row comes out once the library outgrows four games, and goes with the library.
+        if self.games.len() > SEARCHABLE_FROM && before <= SEARCHABLE_FROM {
+            self.ui.set_search_open(true);
+        } else if self.games.is_empty() {
+            self.ui.set_search_open(false);
+        }
         self.rebuild_games();
         // A sheet of a game that is gone closes.
         let count = self.games.len();
@@ -465,6 +501,22 @@ impl SlintLauncher {
             game.patches = patches.get(at).copied().unwrap_or(0);
         }
         self.rebuild_games();
+    }
+
+    /// How the library shows: the shelf of covers or the compact list.
+    pub fn layout_mode(&self) -> LayoutMode {
+        LayoutMode::from_index(self.ui.get_layout_mode())
+    }
+
+    /// Shows the library as `mode` (the front end restores the player's last choice with this).
+    pub fn set_layout_mode(&mut self, mode: LayoutMode) {
+        self.ui.set_layout_mode(mode.index());
+        self.fresh = true;
+    }
+
+    /// Whether the search row is out.
+    pub fn is_search_open(&self) -> bool {
+        self.ui.get_search_open()
     }
 
     /// Whether the library keeps saves: the action sheet offers the Saves Manager.
@@ -963,7 +1015,9 @@ impl SlintLauncher {
 }
 
 /// The color of the main text, baked into the images of text rasterized here.
-const TEXT_COLOR: Color = Color::rgba(0xf1, 0xf5, 0xf9, 255);
+const TEXT_COLOR: Color = Color::rgba(0xf8, 0xfa, 0xfc, 255);
+/// A library with more games than this has its search row out by itself.
+const SEARCHABLE_FROM: usize = 4;
 /// White, for the text on the message strip.
 const WHITE: Color = Color::rgba(255, 255, 255, 255);
 
@@ -975,6 +1029,8 @@ impl SlintLauncher {
             LauncherSpot::Settings => ui.get_settings_spot(),
             LauncherSpot::Add => ui.get_add_spot(),
             LauncherSpot::EmptyAdd => ui.get_empty_add_spot(),
+            LauncherSpot::LayoutToggle => ui.get_layout_spot(),
+            LauncherSpot::SearchToggle => ui.get_search_toggle_spot(),
             LauncherSpot::Options => ui.get_options_spot(),
             LauncherSpot::Search => ui.get_search_spot(),
             LauncherSpot::Card(at) => ui.invoke_card_spot(index(at)),
@@ -1468,6 +1524,194 @@ mod tests {
         assert_eq!(columns(SIZES[0]), 2);
         assert_eq!(columns(SIZES[1]), 3);
         assert_eq!(columns(SIZES[2]), 4);
+    }
+
+    #[test]
+    fn the_layout_switch_toggles_between_the_shelf_and_the_list() {
+        for size in SIZES {
+            let mut launcher = launcher(3, size);
+            assert_eq!(launcher.layout_mode(), LayoutMode::Grid);
+            tap(&mut launcher, LauncherSpot::LayoutToggle);
+            assert_eq!(launcher.layout_mode(), LayoutMode::List, "{size:?}");
+            assert!(
+                launcher.take_events().is_empty(),
+                "a switch launches nothing"
+            );
+            tap(&mut launcher, LauncherSpot::LayoutToggle);
+            assert_eq!(launcher.layout_mode(), LayoutMode::Grid, "{size:?}");
+        }
+        // The front end can restore the player's last choice.
+        let mut launcher = launcher(3, SIZES[0]);
+        launcher.set_layout_mode(LayoutMode::List);
+        assert_eq!(launcher.layout_mode(), LayoutMode::List);
+    }
+
+    #[test]
+    fn the_cards_and_their_dots_are_hit_in_both_layouts() {
+        for size in SIZES {
+            for mode in [LayoutMode::Grid, LayoutMode::List] {
+                let mut launcher = launcher(7, size);
+                launcher.set_layout_mode(mode);
+                launcher.refresh();
+                for at in 0..3 {
+                    tap(&mut launcher, LauncherSpot::Card(at));
+                    assert_eq!(
+                        launcher.take_events(),
+                        [LauncherUiEvent::Launch(at)],
+                        "{size:?} {mode:?}"
+                    );
+                    tap(&mut launcher, LauncherSpot::CardMenu(at));
+                    assert!(launcher.take_events().is_empty(), "{size:?} {mode:?}");
+                    assert!(launcher.has_dialog(), "{size:?} {mode:?}: the actions open");
+                    tap(&mut launcher, LauncherSpot::Play);
+                    assert_eq!(
+                        launcher.take_events(),
+                        [LauncherUiEvent::Launch(at)],
+                        "{size:?} {mode:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_has_one_row_to_a_line_and_the_shelf_several() {
+        let mut launcher = launcher(6, SIZES[1]);
+        launcher.refresh();
+        let shelf_first = launcher.spot(LauncherSpot::Card(0)).1;
+        assert_eq!(launcher.spot(LauncherSpot::Card(1)).1, shelf_first);
+        launcher.set_layout_mode(LayoutMode::List);
+        launcher.refresh();
+        let rows: Vec<i32> = (0..3)
+            .map(|at| launcher.spot(LauncherSpot::Card(at)).1)
+            .collect();
+        assert!(rows[0] < rows[1] && rows[1] < rows[2], "{rows:?}");
+        // Each row is 64 logical pixels high with 8 between them.
+        let step = 72.0 * launcher.scale();
+        #[allow(clippy::cast_precision_loss)]
+        let measured = (rows[1] - rows[0]) as f32;
+        assert!((measured - step).abs() <= 1.0, "{measured} vs {step}");
+    }
+
+    #[test]
+    fn the_search_row_opens_by_the_button_and_by_the_slash_key() {
+        let make_launcher = launcher;
+        let mut launcher = launcher(3, SIZES[0]);
+        assert!(!launcher.is_search_open(), "a small library starts without");
+        tap(&mut launcher, LauncherSpot::SearchToggle);
+        assert!(launcher.is_search_open());
+        assert!(launcher.wants_text_input(), "the cursor is in the field");
+        launcher.type_text("game 1");
+        launcher.refresh();
+        assert_eq!(launcher.shown_games(), [1]);
+        // Closing it clears the search, so no card stays hidden behind a field no one sees.
+        tap(&mut launcher, LauncherSpot::SearchToggle);
+        assert!(!launcher.is_search_open());
+        launcher.refresh();
+        assert_eq!(launcher.shown_games().len(), 3);
+
+        let mut second = make_launcher(3, SIZES[0]);
+        second.type_text("/");
+        second.refresh();
+        assert!(second.is_search_open(), "the slash key opens the search");
+        assert!(second.wants_text_input());
+        assert_eq!(second.search_text(), "", "the slash is not typed into it");
+    }
+
+    #[test]
+    fn a_library_that_outgrows_four_games_opens_its_search_once() {
+        let mut launcher = launcher(5, SIZES[0]);
+        assert!(launcher.is_search_open());
+        tap(&mut launcher, LauncherSpot::SearchToggle);
+        assert!(!launcher.is_search_open());
+        let list = games(6);
+        launcher.set_games(&list, vec![String::new(); 6]);
+        assert!(!launcher.is_search_open(), "a closed search stays closed");
+        launcher.set_games(&[], Vec::new());
+        assert!(!launcher.is_search_open());
+    }
+
+    /// A 32 x 32 icon: a diagonal wash, as a PNG.
+    fn icon_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 32, 32);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut data = Vec::new();
+            for y in 0..32u8 {
+                for x in 0..32u8 {
+                    data.extend([x * 8, 90 + y * 4, 200u8.saturating_sub(x * 4), 255]);
+                }
+            }
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&data)
+                .unwrap();
+        }
+        bytes
+    }
+
+    /// The views the redesign is judged by, at a phone's and an unfolded foldable's size, written
+    /// out when `LAUNCHER_DUMP` names a folder.
+    #[test]
+    fn the_console_views_are_dumped_for_a_look() {
+        if std::env::var("LAUNCHER_DUMP").is_err() {
+            return;
+        }
+        for (tag, size) in [("phone", (1080, 2400)), ("foldable", (2156, 2344))] {
+            let mut list = games(6);
+            list[0].title = "A Very Long Game Title That Wraps Onto A Second Line".to_owned();
+            list[0].icon = Some(icon_png());
+            list[2].icon = Some(icon_png());
+            let mut launcher = SlintLauncher::new();
+            launcher.set_games(&list, vec!["This only forgets the game.".to_owned(); 6]);
+            launcher.set_counts(&[3, 0, 1, 0, 0, 0], &[1, 0, 0, 0, 0, 2]);
+            launcher.set_saves_available(true);
+            launcher.set_patches_available(true);
+            launcher.set_options(&[("Choose a file".to_owned(), "Soundfont: Built-in".to_owned())]);
+            launcher.resize(size.0, size.1);
+            launcher.refresh();
+            dump(&format!("console_grid_{tag}"), &mut launcher);
+            launcher.set_layout_mode(LayoutMode::List);
+            launcher.refresh();
+            dump(&format!("console_list_{tag}"), &mut launcher);
+            launcher.set_layout_mode(LayoutMode::Grid);
+            tap(&mut launcher, LauncherSpot::CardMenu(0));
+            dump(&format!("console_actions_{tag}"), &mut launcher);
+            launcher.back();
+            launcher.show_saves(0, "3 saves, newest 2026-10-31 18:20", true);
+            launcher.refresh();
+            dump(&format!("console_saves_{tag}"), &mut launcher);
+            launcher.back();
+            launcher.show_patches(
+                5,
+                &[
+                    PatchData {
+                        name: "Translation".to_owned(),
+                        enabled: true,
+                    },
+                    PatchData {
+                        name: "Fixes".to_owned(),
+                        enabled: false,
+                    },
+                ],
+            );
+            launcher.refresh();
+            dump(&format!("console_patches_{tag}"), &mut launcher);
+            launcher.back();
+            launcher.set_message(Some("Added Game 3"), true);
+            launcher.refresh();
+            dump(&format!("console_notice_{tag}"), &mut launcher);
+            launcher.set_message(Some("Game 3: cannot start"), false);
+            launcher.refresh();
+            dump(&format!("console_error_{tag}"), &mut launcher);
+            let mut empty = SlintLauncher::new();
+            empty.resize(size.0, size.1);
+            empty.refresh();
+            dump(&format!("console_empty_{tag}"), &mut empty);
+        }
     }
 
     #[test]

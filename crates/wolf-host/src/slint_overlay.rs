@@ -771,6 +771,53 @@ mod tests {
         assert_eq!(settings, PlayerSettings::default());
     }
 
+    /// Every tab at a phone's and an unfolded foldable's size, composited over the launcher's
+    /// canvas and written out when `LAUNCHER_DUMP` names a folder (a look at the layout).
+    #[test]
+    fn the_console_settings_are_dumped_for_a_look() {
+        let Ok(folder) = std::env::var("LAUNCHER_DUMP") else {
+            return;
+        };
+        let settings = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        let sound_fonts = vec!["Built-in".to_owned(), "GeneralUser.sf2".to_owned()];
+        for (tag, (width, height)) in [("phone", (1080u32, 2400u32)), ("foldable", (2156, 2344))] {
+            for (name, tab) in [
+                ("controls", SettingsTab::Controls),
+                ("touch", SettingsTab::Touch),
+                ("display", SettingsTab::Display),
+                ("audio", SettingsTab::Audio),
+                ("developer", SettingsTab::Developer),
+            ] {
+                let mut overlay = SlintOverlay::new(&settings, &sound_fonts, tab);
+                overlay.resize(width, height);
+                let mut frame = vec![0u32; width as usize * height as usize];
+                overlay.render(&mut frame);
+                let mut rgb = Vec::with_capacity(frame.len() * 3);
+                for pixel in frame {
+                    let [alpha, red, green, blue] = pixel.to_be_bytes();
+                    let behind = [0x08u32, 0x09, 0x0c];
+                    for (channel, back) in [red, green, blue].into_iter().zip(behind) {
+                        let covered = u32::from(channel) + back * (255 - u32::from(alpha)) / 255;
+                        rgb.push(u8::try_from(covered.min(255)).unwrap());
+                    }
+                }
+                let file =
+                    std::fs::File::create(format!("{folder}/settings_{name}_{tag}.png")).unwrap();
+                let mut encoder = png::Encoder::new(file, width, height);
+                encoder.set_color(png::ColorType::Rgb);
+                encoder.set_depth(png::BitDepth::Eight);
+                encoder
+                    .write_header()
+                    .unwrap()
+                    .write_image_data(&rgb)
+                    .unwrap();
+            }
+        }
+    }
+
     #[test]
     fn the_buttons_report_what_was_pressed_once() {
         let mut overlay = overlay(&PlayerSettings::default());
