@@ -7,6 +7,7 @@
 //! memory; windows, audio devices and key events stay with each front end.
 
 pub mod assets;
+pub mod audio_volume;
 pub mod calendar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clock;
@@ -22,6 +23,7 @@ pub mod mem_budget;
 #[cfg(feature = "mem-stats")]
 pub mod mem_stats;
 pub mod opt_out;
+pub mod overlay_layer;
 pub mod pacing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod patches;
@@ -35,6 +37,7 @@ pub mod refusal;
 pub mod saves;
 pub mod settings;
 pub mod settings_overlay;
+pub mod settings_session;
 pub mod sideload;
 pub mod streaming;
 pub mod target;
@@ -51,6 +54,7 @@ pub mod zip_source;
 pub mod zip_writer;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title};
+pub use audio_volume::{VolumeHandle, Volumes};
 #[cfg(not(target_arch = "wasm32"))]
 pub use clock::InstantClock;
 pub use containers::{ContainerError, ContainerProvider, ContainerRegistry, WolfArchiveFiles};
@@ -73,6 +77,7 @@ pub use files::{
 pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
 };
+pub use overlay_layer::{LayerRect, OverlayLayer, composite_onto};
 #[cfg(not(target_arch = "wasm32"))]
 pub use patches::{
     ImportedPatch, PatchEntry, PatchError, PatchList, PatchPlan, PatchStore, display_name_for,
@@ -94,5 +99,6 @@ pub use settings::{
     FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode, Settings, SoundFontChoice,
 };
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
+pub use settings_session::SettingsSession;
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

@@ -26,10 +26,13 @@ mod launch;
 mod logger;
 mod midi;
 mod options;
+mod overlay_pass;
 mod pacing_log;
 mod pacing_session;
 mod pointer_map;
 mod scaler;
+mod settings_keys;
+mod settings_store;
 mod text_entry;
 mod tick_source;
 mod timer;
@@ -41,7 +44,7 @@ use std::path::PathBuf;
 use winit::event_loop::EventLoop;
 use wolf_host::ContainerRegistry;
 
-use app::DesktopApp;
+use app::{DesktopApp, PacingSetup, Preferences};
 use audio::DesktopAudio;
 use options::ARCHIVE_KEY_ENV;
 
@@ -267,6 +270,9 @@ pub fn run(
     } else {
         println!("  Movement:    the game's unit (whole tiles)");
     }
+    let store = settings_store::SettingsStore::new(settings_store::default_settings_path());
+    println!("  Settings:    {}", store.path().display());
+    let mut session = wolf_host::SettingsSession::new(store.load());
     let audio = DesktopAudio::new(data_dir);
     let audio = match audio_files {
         Some(files) => audio.with_files(files),
@@ -284,7 +290,7 @@ pub fn run(
         Some(source) => println!("  SoundFont:   {source}"),
         None => println!("  SoundFont:   none (MIDI music skipped)"),
     }
-    host.set_audio(Box::new(audio));
+    host.set_audio(session.wrap_audio(Box::new(audio)));
     println!("  Pacing:      {}", command.pacing.summary());
     // Held until the window closes: the resolution goes back when it drops.
     let timer = timer::TimerResolution::raise(command.pacing.timer);
@@ -296,8 +302,11 @@ pub fn run(
         icon,
         fps,
         DEFAULT_SCALE,
-        command.pacing,
-        timer_note,
+        PacingSetup {
+            options: command.pacing,
+            timer_note,
+        },
+        Preferences { session, store },
     );
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())

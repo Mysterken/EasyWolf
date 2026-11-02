@@ -12,6 +12,12 @@ pub const fn to_surface_pixel(color: Color) -> u32 {
     color.to_u32_argb() & 0x00FF_FFFF
 }
 
+/// The color of a softbuffer pixel, `0x00RRGGBB`, fully opaque.
+pub const fn from_surface_pixel(pixel: u32) -> Color {
+    let [_, r, g, b] = pixel.to_be_bytes();
+    Color::rgb(r, g, b)
+}
+
 /// How [`scale_framebuffer`] places a `src` image in a `dst` window, both in
 /// pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

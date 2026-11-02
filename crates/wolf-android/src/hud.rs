@@ -43,6 +43,8 @@ pub(crate) struct Canvas<'a> {
     pixels: &'a mut [u32],
     width: i32,
     height: i32,
+    /// What every color's alpha is multiplied by: the player's opacity setting over the default.
+    alpha: f32,
 }
 
 impl<'a> Canvas<'a> {
@@ -55,7 +57,18 @@ impl<'a> Canvas<'a> {
             pixels,
             width: w,
             height: h,
+            alpha: 1.0,
         })
+    }
+
+    /// The canvas with every color's alpha multiplied by `factor` (1.0 changes nothing).
+    pub(crate) fn with_alpha(mut self, factor: f32) -> Self {
+        self.alpha = if factor.is_finite() {
+            factor.max(0.0)
+        } else {
+            1.0
+        };
+        self
     }
 }
 
@@ -67,6 +80,13 @@ impl Canvas<'_> {
         }
         #[allow(clippy::cast_sign_loss)]
         let index = y as usize * self.width as usize + x as usize;
+        let rgba = if (self.alpha - 1.0).abs() < f32::EPSILON {
+            rgba
+        } else {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let alpha = (f32::from(rgba[3]) * self.alpha).round().min(255.0) as u8;
+            [rgba[0], rgba[1], rgba[2], alpha]
+        };
         if let Some(pixel) = self.pixels.get_mut(index) {
             *pixel = blend_pixel(*pixel, rgba);
         }
@@ -182,15 +202,16 @@ fn arm(dpad: &Circle, direction: Direction) -> (i32, i32, i32, i32) {
 }
 
 /// Draws the gamepad for `tracker`'s layout and held controls over the
-/// `width` x `height` pixels in `pixels`. Draws nothing while the gamepad is
-/// off, or if `pixels` is too short for the size.
+/// `width` x `height` pixels in `pixels`, as opaque as the player set it. Draws nothing while
+/// the gamepad is off or hidden, or if `pixels` is too short for the size.
 pub fn draw_hud(pixels: &mut [u32], width: u32, height: u32, tracker: &TouchTracker) {
-    if !tracker.is_enabled() {
+    if !tracker.shows_controls() {
         return;
     }
-    let Some(mut canvas) = Canvas::new(pixels, width, height) else {
+    let Some(canvas) = Canvas::new(pixels, width, height) else {
         return;
     };
+    let mut canvas = canvas.with_alpha(tracker.options().alpha_factor());
     draw_controls(
         &mut canvas,
         tracker.layout(),
@@ -421,5 +442,59 @@ mod tests {
         // Drawing a layout made for another size clips instead of panicking.
         let mut small = vec![BACKDROP; 100 * 50];
         draw_hud(&mut small, 100, 50, &TouchTracker::new(W, H));
+    }
+
+    #[test]
+    fn the_opacity_setting_scales_every_alpha() {
+        use crate::input::PadOptions;
+        let at_opacity = |opacity: f32| {
+            let mut t = TouchTracker::new(W, H);
+            t.set_options(PadOptions {
+                opacity,
+                ..PadOptions::default()
+            });
+            let c = t.layout().confirm;
+            let pixels = drawn(&t);
+            at(&pixels, c.x + c.radius * 0.6, c.y)
+        };
+        // The default opacity is the look the gamepad always had.
+        assert_eq!(at_opacity(0.5), blend_pixel(BACKDROP, IDLE_FILL));
+        // Fully opaque doubles the fill's alpha, a tenth is a fifth of it.
+        let alpha = |factor: f32| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let a = (f32::from(IDLE_FILL[3]) * factor).round() as u8;
+            blend_pixel(BACKDROP, [255, 255, 255, a])
+        };
+        assert_eq!(at_opacity(1.0), alpha(2.0));
+        assert_eq!(at_opacity(0.1), alpha(0.2));
+        assert!(at_opacity(1.0) > at_opacity(0.5));
+        assert!(at_opacity(0.5) > at_opacity(0.1));
+        // Alpha never passes opaque, whatever the factor.
+        let mut canvas_pixels = vec![0u32; 4];
+        let mut canvas = Canvas::new(&mut canvas_pixels, 2, 2)
+            .unwrap()
+            .with_alpha(50.0);
+        canvas.blend(0, 0, [255, 255, 255, 200]);
+        assert_eq!(canvas_pixels[0], 0x00FF_FFFF);
+        // A factor that is no number leaves the colors alone.
+        let mut canvas = Canvas::new(&mut canvas_pixels, 2, 2)
+            .unwrap()
+            .with_alpha(f32::NAN);
+        canvas.blend(1, 0, [255, 255, 255, 128]);
+        assert_eq!(canvas_pixels[1], 0x0080_8080);
+    }
+
+    #[test]
+    fn a_hidden_layout_draws_nothing() {
+        use crate::input::PadOptions;
+        use wolf_host::PadLayout;
+        for layout in [PadLayout::Minimal, PadLayout::Off] {
+            let mut t = TouchTracker::new(W, H);
+            t.set_options(PadOptions {
+                layout,
+                ..PadOptions::default()
+            });
+            assert_eq!(drawn(&t), canvas_pixels(), "{layout:?}");
+        }
     }
 }

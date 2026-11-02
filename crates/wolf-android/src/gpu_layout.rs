@@ -187,6 +187,8 @@ pub fn hud_regions(layout: &HudLayout, screen: (u32, u32)) -> [Option<PixelRect>
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HudState {
     pub layout: HudLayout,
+    /// What the standard translucency is multiplied by (the player's opacity setting).
+    pub alpha: f32,
     /// The D-pad arm that is held.
     pub dpad: Option<Direction>,
     /// Which of [`TouchControl::BUTTONS`] are held.
@@ -196,8 +198,9 @@ pub struct HudState {
 impl HudState {
     /// The gamepad as it is drawn now; `None` while it is hidden.
     pub fn of(tracker: &TouchTracker) -> Option<Self> {
-        tracker.is_enabled().then(|| Self {
+        tracker.shows_controls().then(|| Self {
             layout: *tracker.layout(),
+            alpha: tracker.options().alpha_factor(),
             dpad: tracker.dpad_direction(),
             held: TouchControl::BUTTONS.map(|control| tracker.is_held(control)),
         })
@@ -226,9 +229,11 @@ impl HudState {
             cancel: moved(self.layout.cancel),
             sub: moved(self.layout.sub),
             dash: moved(self.layout.dash),
+            visible: self.layout.visible,
         };
         let mut pixels = vec![0u32; region.area()];
-        if let Some(mut canvas) = Canvas::new(&mut pixels, region.width, region.height) {
+        if let Some(canvas) = Canvas::new(&mut pixels, region.width, region.height) {
+            let mut canvas = canvas.with_alpha(self.alpha);
             draw_controls(&mut canvas, &layout, self.dpad, |c| self.is_held(c));
         }
         // The red byte of `0x00RRGGBB`.
@@ -406,7 +411,36 @@ mod tests {
 
     /// A tracker for `screen` with some controls held.
     fn tracker(screen: (u32, u32), held: &[TouchControl]) -> TouchTracker {
+        tracker_with(screen, held, crate::input::PadOptions::default())
+    }
+
+    /// The gamepads the player can make: the standard one, a big opaque left-handed one, and a
+    /// small faint one.
+    fn pad_options() -> [crate::input::PadOptions; 3] {
+        use crate::input::PadOptions;
+        [
+            PadOptions::default(),
+            PadOptions {
+                opacity: 1.0,
+                scale: 1.4,
+                left_handed: true,
+                ..PadOptions::default()
+            },
+            PadOptions {
+                opacity: 0.1,
+                scale: 0.6,
+                ..PadOptions::default()
+            },
+        ]
+    }
+
+    fn tracker_with(
+        screen: (u32, u32),
+        held: &[TouchControl],
+        options: crate::input::PadOptions,
+    ) -> TouchTracker {
         let mut tracker = TouchTracker::new(screen.0, screen.1);
+        tracker.set_options(options);
         for (id, control) in (1u64..).zip(held) {
             let layout = *tracker.layout();
             let (x, y) = match control {
@@ -429,9 +463,12 @@ mod tests {
             &[TouchControl::Confirm, TouchControl::Dash],
             &[TouchControl::Dpad, TouchControl::Cancel, TouchControl::Sub],
         ];
-        for screen in [(2344, 2156), (2156, 2344), (1060, 2376), (2400, 1080)] {
+        for (screen, options) in [(2344, 2156), (2156, 2344), (1060, 2376), (2400, 1080)]
+            .into_iter()
+            .flat_map(|screen| pad_options().into_iter().map(move |o| (screen, o)))
+        {
             for held in states {
-                let tracker = tracker(screen, held);
+                let tracker = tracker_with(screen, held, options);
                 let mut cpu = vec![BACKDROP; screen.0 as usize * screen.1 as usize];
                 draw_hud(&mut cpu, screen.0, screen.1, &tracker);
 
@@ -476,14 +513,17 @@ mod tests {
 
     #[test]
     fn the_regions_hold_every_pixel_the_gamepad_changes() {
-        for screen in [
+        for (screen, options) in [
             (2344, 2156),
             (2156, 2344),
             (1060, 2376),
             (2400, 1080),
             (480, 640),
-        ] {
-            let tracker = tracker(
+        ]
+        .into_iter()
+        .flat_map(|screen| pad_options().into_iter().map(move |o| (screen, o)))
+        {
+            let tracker = tracker_with(
                 screen,
                 &[
                     TouchControl::Dpad,
@@ -492,6 +532,7 @@ mod tests {
                     TouchControl::Sub,
                     TouchControl::Dash,
                 ],
+                options,
             );
             let mut cpu = vec![BACKDROP; screen.0 as usize * screen.1 as usize];
             draw_hud(&mut cpu, screen.0, screen.1, &tracker);
@@ -548,6 +589,31 @@ mod tests {
         let mut hidden = tracker((2344, 2156), &[]);
         hidden.set_enabled(false);
         assert_eq!(HudState::of(&hidden), None);
+        // The player's settings are part of the state, and a hidden layout shows nothing.
+        for options in &pad_options()[1..] {
+            assert_ne!(
+                HudState::of(&idle),
+                HudState::of(&tracker_with((2344, 2156), &[], *options))
+            );
+        }
+        let mut faint = tracker((2344, 2156), &[]);
+        faint.set_options(crate::input::PadOptions {
+            opacity: 0.9,
+            ..crate::input::PadOptions::default()
+        });
+        assert_ne!(
+            HudState::of(&idle),
+            HudState::of(&faint),
+            "the opacity alone"
+        );
+        for layout in [wolf_host::PadLayout::Minimal, wolf_host::PadLayout::Off] {
+            let mut gone = tracker((2344, 2156), &[]);
+            gone.set_options(crate::input::PadOptions {
+                layout,
+                ..crate::input::PadOptions::default()
+            });
+            assert_eq!(HudState::of(&gone), None, "{layout:?}");
+        }
     }
 
     #[test]

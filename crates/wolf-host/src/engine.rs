@@ -3311,6 +3311,25 @@ impl EngineHost {
         self.perf.draw_us = duration_us(spent);
     }
 
+    /// The figures the window-resolution HUD prints ([`wolf_render::overlay::render_hud`]): the
+    /// rate the host measures, the time of a tick and of a draw, and with `with_heap` the
+    /// resident memory where the platform reports it (reading it costs a system call).
+    pub fn overlay_stats(&self, with_heap: bool) -> wolf_render::overlay::HudStats {
+        let fps = self.perf.fps;
+        wolf_render::overlay::HudStats {
+            fps,
+            frame_time_ms: if fps > 0.0 { 1000.0 / fps } else { 0.0 },
+            tick_time_us: self.perf.tick_us,
+            draw_time_us: self.perf.draw_us,
+            heap_bytes: if with_heap {
+                crate::process_memory::ProcessMemory::current()
+                    .and_then(|memory| usize::try_from(memory.rss).ok())
+            } else {
+                None
+            },
+        }
+    }
+
     /// The figures of the overlay's memory line: the process as the kernel reports it (none
     /// where it cannot be read), the decoded pictures against their budget, and the glyphs the
     /// font caches hold.

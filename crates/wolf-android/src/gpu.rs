@@ -41,6 +41,7 @@ use std::thread::{self, Thread};
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
+use wolf_host::{LayerRect, OverlayLayer};
 use wolf_render::FrameBuffer;
 
 use crate::gpu_layout::{
@@ -289,6 +290,33 @@ fn write_texture(
     );
 }
 
+/// Writes `bytes` (four per texel, rows packed) over the rectangle `rect` of the texture.
+fn write_region(queue: &wgpu::Queue, texture: &wgpu::Texture, rect: LayerRect, bytes: &[u8]) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: rect.x,
+                y: rect.y,
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * rect.width),
+            rows_per_image: Some(rect.height),
+        },
+        wgpu::Extent3d {
+            width: rect.width,
+            height: rect.height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 /// The texture format of the frame and of the launcher's screen: the bytes of
 /// softbuffer's pixels, read without conversion.
 const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -347,6 +375,23 @@ impl PicturePass {
     }
 }
 
+/// Plain alpha blending in the target's own encoding, which is what the softbuffer path
+/// computes; the target's alpha stays as it is.
+fn overlay_blend() -> wgpu::BlendState {
+    wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    }
+}
+
 /// One cluster of the gamepad: a mask texture and the quad that blends it.
 struct Patch {
     rect: PixelRect,
@@ -370,20 +415,7 @@ struct HudOverlay {
 impl HudOverlay {
     fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
         let layout = bind_group_layout(device, "hud layout", size_of::<HudUniforms>());
-        // Plain alpha blending in the target's own encoding, which is what the
-        // softbuffer path computes; the target's alpha stays as it is.
-        let blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
+        let blend = overlay_blend();
         let pipeline = quad_pipeline(
             device,
             "hud pipeline",
@@ -482,6 +514,100 @@ impl HudOverlay {
     }
 }
 
+/// The overlay layer on the GPU: the window-sized RGBA layer of [`OverlayLayer`] in a texture of
+/// its own, kept up to date by uploading only the rectangles that changed, and blended over the
+/// frame and the gamepad by one quad.
+struct LayerOverlay {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    uniforms: wgpu::Buffer,
+    /// The texture, its bind group and the screen size it was made for.
+    texture: Option<(wgpu::Texture, wgpu::BindGroup, (u32, u32))>,
+    visible: bool,
+    scratch: Vec<u8>,
+}
+
+impl LayerOverlay {
+    fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+        let layout = bind_group_layout(device, "layer layout", size_of::<HudUniforms>());
+        let pipeline = quad_pipeline(
+            device,
+            "layer pipeline",
+            include_str!("layer.wgsl"),
+            &layout,
+            target,
+            Some(overlay_blend()),
+        );
+        Self {
+            pipeline,
+            layout,
+            uniforms: uniform_buffer(device, "layer uniforms", size_of::<HudUniforms>()),
+            texture: None,
+            visible: false,
+            scratch: Vec::new(),
+        }
+    }
+
+    /// Makes the texture show `layer` on a `screen` sized screen: whole when the texture is new,
+    /// else the rectangles the layer says changed. A missing layer, or one made for another size,
+    /// shows nothing.
+    fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layer: Option<&OverlayLayer>,
+        screen: (u32, u32),
+    ) {
+        let Some(layer) =
+            layer.filter(|layer| layer.size() == screen && screen.0 > 0 && screen.1 > 0)
+        else {
+            self.visible = false;
+            return;
+        };
+        self.visible = true;
+        let fresh = self
+            .texture
+            .as_ref()
+            .is_none_or(|(_, _, size)| *size != screen);
+        if fresh {
+            let texture = create_texture(device, "overlay layer", screen, PICTURE_FORMAT);
+            let bind_group = bind_group(
+                device,
+                "overlay layer",
+                &self.layout,
+                &self.uniforms,
+                &texture,
+            );
+            self.texture = Some((texture, bind_group, screen));
+            #[allow(clippy::cast_precision_loss)]
+            let data = HudUniforms {
+                rect: [0.0, 0.0, screen.0 as f32, screen.1 as f32],
+                target_size: [screen.0 as f32, screen.1 as f32],
+                padding: [0.0; 2],
+            };
+            queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&data));
+        }
+        let Some((texture, _, _)) = &self.texture else {
+            return;
+        };
+        let whole = [LayerRect {
+            x: 0,
+            y: 0,
+            width: screen.0,
+            height: screen.1,
+        }];
+        let rects: &[LayerRect] = if fresh { &whole } else { layer.dirty() };
+        for rect in rects {
+            self.scratch.clear();
+            for row in layer.rows(*rect) {
+                self.scratch
+                    .extend(row.iter().flat_map(|c| [c.r, c.g, c.b, c.a]));
+            }
+            write_region(queue, texture, *rect, &self.scratch);
+        }
+    }
+}
+
 /// Which texture a frame shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shown {
@@ -498,6 +624,7 @@ fn record_present(
     pass: &PicturePass,
     picture: Option<&Picture>,
     hud: &HudOverlay,
+    layer: &LayerOverlay,
 ) {
     let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("present pass"),
@@ -525,6 +652,13 @@ fn record_present(
             render.draw(0..QUAD_VERTICES, 0..1);
         }
     }
+    if layer.visible
+        && let Some((_, bind_group, _)) = &layer.texture
+    {
+        render.set_pipeline(&layer.pipeline);
+        render.set_bind_group(0, bind_group, &[]);
+        render.draw(0..QUAD_VERTICES, 0..1);
+    }
 }
 
 /// Presents the engine's frame and the launcher through `wgpu`: Vulkan, else
@@ -540,6 +674,7 @@ pub struct GpuPresenter {
     configured: bool,
     pass: PicturePass,
     hud: HudOverlay,
+    layer: LayerOverlay,
     game: Option<Picture>,
     launcher: Option<Picture>,
     /// The frame, packed for upload; kept to be reused.
@@ -633,6 +768,7 @@ impl GpuPresenter {
         };
         let pass = PicturePass::new(&device, format);
         let hud = HudOverlay::new(&device, format);
+        let layer = LayerOverlay::new(&device, format);
         Ok(Self {
             surface,
             window: window.clone(),
@@ -642,6 +778,7 @@ impl GpuPresenter {
             configured: false,
             pass,
             hud,
+            layer,
             game: None,
             launcher: None,
             bytes: Vec::new(),
@@ -683,8 +820,14 @@ impl GpuPresenter {
         true
     }
 
-    /// Uploads `frame`, scales it into the screen and blends `tracker`'s gamepad over it.
-    pub fn present_game(&mut self, frame: &FrameBuffer, tracker: &TouchTracker) -> Outcome {
+    /// Uploads `frame`, scales it into the screen and blends `tracker`'s gamepad and then the
+    /// overlay `layer` over it.
+    pub fn present_game(
+        &mut self,
+        frame: &FrameBuffer,
+        tracker: &TouchTracker,
+        layer: &OverlayLayer,
+    ) -> Outcome {
         if !self.configured || frame.width == 0 || frame.height == 0 {
             return Outcome::Skipped;
         }
@@ -704,6 +847,8 @@ impl GpuPresenter {
         let screen = (self.config.width, self.config.height);
         self.hud
             .update(&self.device, &self.queue, HudState::of(tracker), screen);
+        self.layer
+            .update(&self.device, &self.queue, Some(layer), screen);
         self.draw(Shown::Game, size)
     }
 
@@ -727,6 +872,7 @@ impl GpuPresenter {
             bytemuck::cast_slice(&self.launcher_pixels),
         );
         self.hud.update(&self.device, &self.queue, None, size);
+        self.layer.update(&self.device, &self.queue, None, size);
         self.draw(Shown::Launcher, size)
     }
 
@@ -755,7 +901,14 @@ impl GpuPresenter {
                 label: Some("present encoder"),
             });
         let picture = picture.filter(|_| !uniforms.is_empty());
-        record_present(&mut encoder, &view, &self.pass, picture, &self.hud);
+        record_present(
+            &mut encoder,
+            &view,
+            &self.pass,
+            picture,
+            &self.hud,
+            &self.layer,
+        );
         self.queue.submit([encoder.finish()]);
         // Lets winit pace `RedrawRequested` by the compositor, as the CPU path does.
         self.window.pre_present_notify();
@@ -838,6 +991,14 @@ mod tests {
         assert_eq!(
             checked(include_str!("frame.wgsl")),
             size_of::<FrameUniforms>()
+        );
+    }
+
+    #[test]
+    fn the_layer_shader_is_valid_and_reads_the_uniforms_as_laid_out() {
+        assert_eq!(
+            checked(include_str!("layer.wgsl")),
+            size_of::<HudUniforms>()
         );
     }
 

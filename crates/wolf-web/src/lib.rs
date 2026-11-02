@@ -36,13 +36,16 @@ pub mod folder;
 pub mod input;
 pub mod listeners;
 pub mod logger;
+pub mod overlay;
 pub mod platform;
+pub mod preferences;
 pub mod presenter;
 pub mod sideload;
 pub mod speech;
 pub mod streaming;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -53,17 +56,24 @@ use web_sys::{
     Window,
 };
 use wolf_core::{InputSnapshot, SeededRandom, StepUnit};
-use wolf_host::{AssetLoader, ContainerRegistry, EngineHost, EntryKey, GameFiles, MemoryFiles};
+use wolf_host::{
+    AssetLoader, ContainerRegistry, EngineHost, EntryKey, GameFiles, HudMode, MemoryFiles,
+    SettingsSession,
+};
 
 use crate::audio::WebAudio;
 use crate::clock::TickClock;
-use crate::folder::{LocalStorage, WebFolder};
+use crate::folder::{LocalStorage, SaveStore, WebFolder};
 use crate::input::{
     KeyMap, composition_end_edit, either, entry_key, gamepad_snapshot, hud_key, input_event_edit,
     is_no_clip_key, mapped_point, screen_point,
 };
 use crate::listeners::Listeners;
-use crate::platform::{HAPTIC_TICKS, TAP_VIBRATION_MS, WakeLock, vibrate};
+use crate::overlay::OverlayCanvas;
+use crate::platform::{TAP_VIBRATION_MS, WakeLock, vibrate};
+use crate::preferences::{
+    PadLook, is_settings_toggle, load_settings, save_settings, settings_nav, wants_buzz,
+};
 use crate::presenter::Presenter;
 use crate::sideload::{SideloadError, Sideloaded};
 use crate::streaming::{
@@ -397,7 +407,12 @@ impl WebGame {
         };
         host.set_game_folder(Rc::new(folder));
         let web_audio = WebAudio::new(files);
-        host.set_audio(Box::new(web_audio.clone()));
+        // The player's settings: the volumes sit in front of the audio, the rest follow below.
+        let storage = LocalStorage::open();
+        let mut session = SettingsSession::new(load_settings(
+            storage.as_ref().map(|storage| storage as &dyn SaveStore),
+        ));
+        host.set_audio(session.wrap_audio(Box::new(web_audio.clone())));
         host.interactive_text_input = true;
         // Only a finger makes a tap, so a mouse never reaches the assist.
         host.tap_assist = true;
@@ -406,6 +421,8 @@ impl WebGame {
         // A tap selects the item under the finger and a second tap confirms; a drag moves the
         // selection with the finger. On in the browser; not persisted yet (P4 will).
         host.probe_taps = true;
+        // The player's choices of tap switches and the like replace the defaults above.
+        session.sync_host(&mut host, false);
         host.use_high_res_ui();
         // A new run rolls new numbers; Date.now() is whole milliseconds.
         #[allow(clippy::cast_possible_truncation)]
@@ -421,6 +438,7 @@ impl WebGame {
         let mut presenter = Presenter::new(canvas, shown.width, shown.height)?;
         presenter.present(shown)?;
         presenter.canvas().focus()?;
+        let overlay = OverlayCanvas::new(&document, presenter.canvas())?;
         let ime_input = ime_input(&document)?;
         let runner = Rc::new(RefCell::new(Runner {
             host,
@@ -440,7 +458,15 @@ impl WebGame {
             transfer_guard: TransferGuard::default(),
             wake_lock: WakeLock::default(),
             frames: 0,
+            session,
+            storage,
+            overlay,
+            modal_pointers: HashSet::new(),
+            overlay_dirty: true,
+            no_clip_held: false,
+            pad_look: None,
         }));
+        runner.borrow_mut().apply_settings();
         runner.borrow().wake_lock.request();
         if self.download_all {
             runner.borrow().download_all();
@@ -673,6 +699,20 @@ struct Runner {
     wake_lock: WakeLock,
     /// Frames run; the overlay's download progress is read every few.
     frames: u32,
+    /// The player's settings, and the modal that edits them.
+    session: SettingsSession,
+    /// Where the settings are kept, when the browser lets the page keep anything.
+    storage: Option<LocalStorage>,
+    /// The canvas the settings modal, the diagnostic HUD and the gear are shown on.
+    overlay: OverlayCanvas,
+    /// The pointers that went down on the gear or the modal: the settings own them until they lift.
+    modal_pointers: HashSet<u64>,
+    /// The overlay changed and has to be drawn again, ticks or not.
+    overlay_dirty: bool,
+    /// A Ctrl key is held: no-clip besides the developer setting.
+    no_clip_held: bool,
+    /// The gamepad as the page was last dressed.
+    pad_look: Option<PadLook>,
 }
 
 impl Runner {
@@ -754,8 +794,12 @@ impl Runner {
         // A key or touch button may have closed the box since the last frame.
         self.sync_text_entry();
         let ticks = self.clock.advance(now);
-        if ticks == 0 {
+        // The modal stands the game still; the time that passes is not caught up afterwards.
+        if ticks == 0 || self.session.freezes_game() {
             self.audio.pump();
+            if std::mem::take(&mut self.overlay_dirty) {
+                self.refresh_overlay();
+            }
             return;
         }
         self.keys.set_gamepad(poll_gamepads(&self.navigator));
@@ -769,7 +813,7 @@ impl Runner {
         // A transfer a tick held for its map starts fetching it right away.
         self.guard_transfer();
         // One short buzz for the haptic ticks of the frame, where the browser can.
-        if self.host.take_haptics() > 0 && HAPTIC_TICKS {
+        if wants_buzz(self.host.take_haptics(), self.session.settings().haptics) {
             vibrate(&self.navigator, TAP_VIBRATION_MS);
         }
         self.host.record_ticks(
@@ -788,6 +832,161 @@ impl Runner {
         ));
         if let Err(error) = self.presenter.present(self.host.presentation()) {
             web_sys::console::error_1(&error);
+        }
+        self.overlay_dirty = false;
+        self.refresh_overlay();
+    }
+
+    /// Draws the overlay again: the settings modal when it is open, else the diagnostic HUD of
+    /// the settings and the gear.
+    fn refresh_overlay(&mut self) {
+        let (width, height) = self.overlay.buffer_size();
+        let detailed = self.session.settings().hud_mode == HudMode::Detailed;
+        let stats = self.host.overlay_stats(detailed);
+        let layer = self.session.compose(width, height, &stats);
+        if let Err(error) = self.overlay.show(layer) {
+            web_sys::console::error_1(&error);
+        }
+    }
+
+    /// Puts the player's settings to work: what the host owns (volumes, tap switches, no-clip),
+    /// then the gamepad's look on the page.
+    fn apply_settings(&mut self) {
+        self.session.sync_host(&mut self.host, self.no_clip_held);
+        self.dress_pad();
+    }
+
+    /// Sets the page's gamepad to the size, opacity, side and layout of the settings: custom
+    /// properties and attributes of the root element, which the style sheet reads.
+    fn dress_pad(&mut self) {
+        let look = PadLook::from_settings(self.session.settings());
+        if self.pad_look.as_ref() == Some(&look) {
+            return;
+        }
+        if let Some(root) = self.document.document_element() {
+            if let Some(html) = root.dyn_ref::<web_sys::HtmlElement>() {
+                for (name, value) in look.properties() {
+                    let _ = html.style().set_property(name, &value);
+                }
+            }
+            let _ = root.set_attribute("data-pad-layout", look.layout_name());
+            if look.left_handed {
+                let _ = root.set_attribute("data-left-handed", "");
+            } else {
+                let _ = root.remove_attribute("data-left-handed");
+            }
+        }
+        // A gamepad that goes away takes the fingers it held with it.
+        let hid = self
+            .pad_look
+            .as_ref()
+            .is_some_and(|before| before.shows_controls() != look.shows_controls());
+        if hid {
+            self.keys.release_all();
+        }
+        self.pad_look = Some(look);
+    }
+
+    /// Writes the settings to the browser's storage when an edit is waiting. `held` is a pointer
+    /// still on the modal, which defers the write so a slider drag saves once.
+    fn save_settings(&mut self, held: bool) {
+        if !self.session.take_save(held) {
+            return;
+        }
+        if let Some(storage) = &self.storage
+            && !save_settings(storage, self.session.settings())
+        {
+            audio::warn("the settings could not be saved: the browser's storage refused them");
+        }
+    }
+
+    /// The modal opened or closed, or an edit was made: the game lets go of its keys when the
+    /// modal opens (and the page's gamepad gives way to it), the settings reach the host, and the
+    /// overlay is drawn again.
+    fn settings_touched(&mut self, was_open: bool) {
+        let open = self.session.is_open();
+        if open != was_open {
+            self.keys.release_all();
+            if let Some(root) = self.document.document_element() {
+                if open {
+                    let _ = root.set_attribute("data-settings-open", "");
+                } else {
+                    let _ = root.remove_attribute("data-settings-open");
+                }
+            }
+        }
+        self.apply_settings();
+        self.save_settings(open && !self.modal_pointers.is_empty());
+        self.overlay_dirty = true;
+    }
+
+    /// A key for the settings modal: F2 opens and closes it, and while it is open it takes every
+    /// press (the game and the developer HUD see none). True when the key was taken; a release
+    /// never is, so no key stays held.
+    fn settings_key(&mut self, code: &str, pressed: bool, repeat: bool) -> bool {
+        if !pressed {
+            return false;
+        }
+        let was_open = self.session.is_open();
+        let toggle = is_settings_toggle(code);
+        if !was_open && (!toggle || self.host.text_entry.is_some()) {
+            return false;
+        }
+        if toggle {
+            if !repeat {
+                self.session.toggle();
+                self.settings_touched(was_open);
+            }
+            return true;
+        }
+        if let Some(nav) = settings_nav(code) {
+            self.session.nav(nav);
+            self.settings_touched(was_open);
+        }
+        true
+    }
+
+    /// A pointer event for the settings: true when the settings own this pointer (it went down on
+    /// the gear or the modal), so the game never sees it.
+    fn settings_pointer(&mut self, event: &PointerEvent) -> bool {
+        let id = u64::try_from(event.pointer_id()).unwrap_or_default();
+        let client = (f64::from(event.client_x()), f64::from(event.client_y()));
+        let (x, y) = self.overlay.to_buffer(client);
+        let (width, height) = self.overlay.buffer_size();
+        match event.type_().as_str() {
+            "pointerdown" => {
+                // The primary button or a finger; the input box has the screen while it is open.
+                if event.button() != 0 || self.host.text_entry.is_some() {
+                    return false;
+                }
+                let was_open = self.session.is_open();
+                if !self.session.press(x, y, width, height) {
+                    return false;
+                }
+                // The pointer stays the settings' until it lifts, even when this press closed the
+                // modal, so the game never sees half a touch.
+                self.modal_pointers.insert(id);
+                let _ = self
+                    .presenter
+                    .canvas()
+                    .set_pointer_capture(event.pointer_id());
+                self.settings_touched(was_open);
+                true
+            }
+            "pointermove" if self.modal_pointers.contains(&id) => {
+                // A drag over a slider sets it where the pointer is.
+                if self.session.is_open() {
+                    self.session.press(x, y, width, height);
+                    self.settings_touched(true);
+                }
+                true
+            }
+            "pointerup" | "pointercancel" if self.modal_pointers.remove(&id) => {
+                let open = self.session.is_open();
+                self.settings_touched(open);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -824,6 +1023,9 @@ impl Runner {
     /// screen and which buttons it holds. The box and the touch gamepad are
     /// not the canvas, so they never reach here.
     fn pointer(&mut self, event: &PointerEvent) {
+        if self.settings_pointer(event) {
+            return;
+        }
         let rect = self.presenter.view_rect();
         let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
         let client = (f64::from(event.client_x()), f64::from(event.client_y()));
@@ -868,6 +1070,10 @@ impl Runner {
         if pressed {
             self.audio.resume();
         }
+        if self.settings_key(&event.code(), pressed, event.repeat()) {
+            event.prevent_default();
+            return;
+        }
         let typing = pressed && self.host.text_entry.is_some();
         if typing && (event.is_composing() || event.key() == "Process") {
             return;
@@ -896,7 +1102,8 @@ impl Runner {
     /// game must not see it.
     fn hud_input(&mut self, code: &str, pressed: bool, repeat: bool) -> bool {
         if is_no_clip_key(code) {
-            self.host.events.world.no_clip = pressed;
+            self.no_clip_held = pressed;
+            self.session.sync_host(&mut self.host, pressed);
             return false;
         }
         let Some(key) = hud_key(code) else {
@@ -931,6 +1138,7 @@ impl Runner {
 
     /// Leaves the page as the game found it: no key held, no input box.
     fn shut_down(&mut self) {
+        self.save_settings(false);
         self.keys.release_all();
         self.composing = false;
         self.entry_open = false;
@@ -949,7 +1157,10 @@ impl Runner {
     /// keys stuck.
     fn focus(&mut self, focused: bool) {
         if !focused {
-            self.host.events.world.no_clip = false;
+            self.no_clip_held = false;
+            self.session.sync_host(&mut self.host, false);
+            self.modal_pointers.clear();
+            self.save_settings(false);
             self.keys.release_all();
         }
         self.host.set_window_active(focused);

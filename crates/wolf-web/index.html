@@ -279,6 +279,25 @@
       display: block;
     }
 
+    /* The player's gamepad settings (the in-game settings, F2 or the gear): the game sets
+       --pad-alpha and --pad-scale on the root element, 1 each at the defaults, and the
+       data-pad-layout and data-left-handed attributes. Only the gamepad reads them. */
+    #touch-pad {
+      --pad-fill: rgb(255 255 255 / calc(0.16 * var(--pad-alpha, 1)));
+      --pad-held: rgb(255 255 255 / calc(0.42 * var(--pad-alpha, 1)));
+      --pad-edge: rgb(255 255 255 / calc(0.38 * var(--pad-alpha, 1)));
+      --pad-label: rgb(255 255 255 / calc(0.85 * var(--pad-alpha, 1)));
+      --pad-size: calc(min(38vmin, 176px) * var(--pad-scale, 1));
+    }
+
+    /* The minimal and the off layouts leave every finger to the game, and the open settings
+       modal covers the screen: no gamepad under it to take its touches. */
+    :root[data-pad-layout="minimal"] #touch-pad,
+    :root[data-pad-layout="off"] #touch-pad,
+    :root[data-settings-open] #touch-pad {
+      display: none !important;
+    }
+
     #touch-pad,
     #touch-pad * {
       touch-action: none;
@@ -327,6 +346,16 @@
     .dpad[data-dir="left"] [data-arm="left"],
     .dpad[data-dir="right"] [data-arm="right"] {
       background: var(--pad-held);
+    }
+
+    :root[data-left-handed] .dpad {
+      left: auto;
+      right: calc(var(--pad-gap) + env(safe-area-inset-right));
+    }
+
+    :root[data-left-handed] .buttons {
+      right: auto;
+      left: calc(var(--pad-gap) + env(safe-area-inset-left));
     }
 
     .buttons {
