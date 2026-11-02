@@ -3590,7 +3590,7 @@ mod tests {
     fn settings_rig(picker: Option<Arc<FakePicker>>, home: &Dest, games: &Dest) -> Rig {
         let mut rig = rig(1, picker, Some(games));
         rig.app.set_settings(
-            home.0.join("internal/settings.txt"),
+            home.0.join("internal/settings.ini"),
             home.0.join("Soundfonts"),
         );
         rig
@@ -3684,7 +3684,7 @@ mod tests {
             soundfont_bytes(5000)
         );
         assert_eq!(
-            wolf_host::Settings::load(&home.0.join("internal/settings.txt")).soundfont,
+            wolf_host::Settings::load(&home.0.join("internal/settings.ini")).soundfont,
             wolf_host::SoundFontChoice::File("Piano.sf2".into())
         );
         // A SoundFont is not a game: nothing went to the library's folder.
@@ -3715,7 +3715,7 @@ mod tests {
             Some("That file is not a SoundFont (.sf2).")
         );
         assert_eq!(row_value(&rig.app), "Built-in (microGM)");
-        assert!(!home.0.join("internal/settings.txt").exists());
+        assert!(!home.0.join("internal/settings.ini").exists());
         let left = std::fs::read_dir(home.0.join("Soundfonts")).map_or(0, Iterator::count);
         assert_eq!(left, 0, "no copy, not even a hidden one");
     }
@@ -3774,7 +3774,7 @@ mod tests {
         std::fs::write(home.0.join("Soundfonts/Old.sf2"), soundfont_bytes(10)).unwrap();
         std::fs::create_dir_all(home.0.join("internal")).unwrap();
         std::fs::write(
-            home.0.join("internal/settings.txt"),
+            home.0.join("internal/settings.ini"),
             "soundfont=file:Old.sf2\n",
         )
         .unwrap();
@@ -3807,7 +3807,7 @@ mod tests {
         names.sort();
         assert_eq!(names, ["Old.sf2"]);
         assert_eq!(
-            std::fs::read_to_string(home.0.join("internal/settings.txt")).unwrap(),
+            std::fs::read_to_string(home.0.join("internal/settings.ini")).unwrap(),
             "soundfont=file:Old.sf2\n"
         );
     }
@@ -3856,7 +3856,7 @@ mod tests {
         tap_label(&mut rig.app, "Use the built-in one");
         assert_eq!(row_value(&rig.app), "Built-in (microGM)");
         assert!(!home.0.join("Soundfonts/Piano.sf2").exists());
-        let saved = std::fs::read_to_string(home.0.join("internal/settings.txt")).unwrap();
+        let saved = std::fs::read_to_string(home.0.join("internal/settings.ini")).unwrap();
         assert!(saved.contains("soundfont=builtin\n"), "{saved}");
         assert_eq!(
             rig.app.scene().unwrap().message(),
@@ -3877,7 +3877,7 @@ mod tests {
         let (home, games) = (Dest::new(), Dest::new());
         std::fs::create_dir_all(home.0.join("internal")).unwrap();
         std::fs::write(
-            home.0.join("internal/settings.txt"),
+            home.0.join("internal/settings.ini"),
             "soundfont=file:Gone.sf2\n",
         )
         .unwrap();
@@ -4819,7 +4819,7 @@ mod tests {
             let mut app = MobileApp::launcher(Box::new(library.clone()));
             app.set_picker(picker.clone());
             app.set_settings(
-                home.0.join("internal/settings.txt"),
+                home.0.join("internal/settings.ini"),
                 home.0.join("Soundfonts"),
             );
             app.on_resize(PhysicalSize::new(W, H));
@@ -4927,7 +4927,7 @@ mod tests {
             tap_label(&mut app, "Allow");
             assert_eq!(opened(&picker), 1);
             assert!(!app.scene().unwrap().has_dialog());
-            let saved = std::fs::read_to_string(home.0.join("internal/settings.txt")).unwrap();
+            let saved = std::fs::read_to_string(home.0.join("internal/settings.ini")).unwrap();
             assert!(saved.contains("shared_folder_asked=1"), "{saved}");
 
             // A new run of the app does not ask again, and Settings keeps the row.
@@ -5138,7 +5138,7 @@ mod tests {
             };
             let mut app = MobileApp::launcher(Box::new(library));
             app.set_settings(
-                root.0.join("internal/settings.txt"),
+                root.0.join("internal/settings.ini"),
                 root.0.join("Soundfonts"),
             );
             app.on_resize(PhysicalSize::new(W, H));
@@ -5186,7 +5186,7 @@ mod tests {
 
             let mut app = MobileApp::launcher(Box::new(library));
             app.set_settings(
-                root.0.join("internal/settings.txt"),
+                root.0.join("internal/settings.ini"),
                 root.0.join("Soundfonts"),
             );
             app.on_resize(PhysicalSize::new(W, H));
@@ -5239,7 +5239,7 @@ mod tests {
         /// A game-mode app whose settings file holds `text` (none: no file yet).
         fn app_with(text: Option<&str>) -> (MobileApp, Dest) {
             let dest = Dest::new();
-            let file = dest.0.join("settings.txt");
+            let file = dest.0.join("settings.ini");
             if let Some(text) = text {
                 std::fs::write(&file, text).unwrap();
             }
@@ -5361,7 +5361,7 @@ mod tests {
         #[test]
         fn an_edit_is_written_to_the_file_and_read_back() {
             let (mut app, dest) = app_with(None);
-            let file = dest.0.join("settings.txt");
+            let file = dest.0.join("settings.ini");
             assert!(!file.exists());
             app.on_key(
                 &Key::Named(NamedKey::F2),
