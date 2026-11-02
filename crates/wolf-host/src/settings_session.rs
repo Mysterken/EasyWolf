@@ -10,11 +10,12 @@
 
 use wolf_core::AudioEngine;
 use wolf_render::overlay::{HudBounds, HudStats, OverlayCanvas, hud_bounds, render_hud};
+use wolf_render::{AudioLevels, HudTab};
 
 use crate::audio_volume::{VolumeHandle, Volumes, scaled};
 use crate::engine::EngineHost;
 use crate::overlay_layer::OverlayLayer;
-use crate::settings::{HudMode, PlayerSettings};
+use crate::settings::{HudMode, PlayerSettings, SoundFontChoice};
 use crate::settings_overlay::{SettingsNav, SettingsOverlay};
 
 /// See the [module](self).
@@ -30,6 +31,9 @@ pub struct SettingsSession {
     applied: Option<u64>,
     /// An edit has not been reported by [`Self::take_save`] yet.
     unsaved: bool,
+    /// The modal's "Diagnostic Panel" row closed it, and [`Self::sync_host`] has not opened the
+    /// panel yet.
+    diagnostic_pending: bool,
 }
 
 impl SettingsSession {
@@ -43,6 +47,7 @@ impl SettingsSession {
             revision: 0,
             applied: None,
             unsaved: false,
+            diagnostic_pending: false,
         }
     }
 
@@ -123,6 +128,7 @@ impl SettingsSession {
             .overlay
             .handle_nav(nav, &mut self.settings, &self.soundfonts);
         self.after_input(&before);
+        self.hand_over_to_diagnostic();
         taken
     }
 
@@ -140,6 +146,7 @@ impl SettingsSession {
                 &self.soundfonts,
             );
             self.after_input(&before);
+            self.hand_over_to_diagnostic();
             return taken;
         }
         if self.gear_hit(x, y, width, height) {
@@ -187,6 +194,15 @@ impl SettingsSession {
         )
     }
 
+    /// Closes the modal when its "Diagnostic Panel" row asked for the panel, leaving the opening
+    /// to the next [`Self::sync_host`].
+    fn hand_over_to_diagnostic(&mut self) {
+        if self.overlay.take_open_diagnostic() {
+            self.overlay.close();
+            self.diagnostic_pending = true;
+        }
+    }
+
     fn after_input(&mut self, before: &PlayerSettings) {
         if self.settings != *before {
             self.edited();
@@ -227,17 +243,45 @@ impl SettingsSession {
             host.tap_to_walk = self.settings.tap_to_walk;
             host.tap_interact = self.settings.tap_to_interact;
             host.tap_assist = self.settings.tap_assist;
+            host.set_audio_levels(
+                Some(AudioLevels {
+                    master: self.settings.master_volume,
+                    bgm: self.settings.bgm_volume,
+                    se: self.settings.se_volume,
+                }),
+                Some(match &self.settings.soundfont {
+                    SoundFontChoice::Builtin => "Built-in".to_owned(),
+                    SoundFontChoice::File(name) => name.clone(),
+                }),
+            );
         }
         host.events.world.no_clip = self.no_clip() || held_no_clip;
+        if std::mem::take(&mut self.diagnostic_pending) && host.hud.tab() != HudTab::Engine {
+            host.hud.toggle(HudTab::Engine);
+        }
     }
 
     /// Redraws the overlay layer for a `width` x `height` window and returns it: the modal when
     /// open, else the diagnostic HUD of the settings and the gear.
     pub fn compose(&mut self, width: u32, height: u32, stats: &HudStats) -> &OverlayLayer {
+        self.compose_with_host(width, height, stats, None)
+    }
+
+    /// Like [`Self::compose`], with the `host` whose developer diagnostic panel is drawn when it
+    /// is open and the modal is not; the panel then takes the whole window, in place of the HUD
+    /// badge and the gear.
+    pub fn compose_with_host(
+        &mut self,
+        width: u32,
+        height: u32,
+        stats: &HudStats,
+        host: Option<&EngineHost>,
+    ) -> &OverlayLayer {
         let settings = &self.settings;
         let hud_on = settings.hud_mode != HudMode::Off;
+        let diagnostic = host.filter(|host| host.hud.is_open());
         let mut regions: Vec<HudBounds> = Vec::new();
-        if self.overlay.is_open() {
+        if self.overlay.is_open() || diagnostic.is_some() {
             regions.push(HudBounds {
                 x: 0,
                 y: 0,
@@ -265,6 +309,8 @@ impl SettingsSession {
             .update(width, height, &regions, |canvas: &mut OverlayCanvas<'_>| {
                 if overlay.is_open() {
                     overlay.render(canvas, settings, soundfonts);
+                } else if let Some(host) = diagnostic {
+                    host.render_diagnostic_overlay(canvas);
                 } else {
                     render_hud(canvas, settings.hud_mode, settings.hud_corner, stats);
                     overlay.render_gear(canvas, settings.hud_corner, hud_on);
@@ -526,6 +572,127 @@ mod tests {
         let layer = session.compose(w, h, &stats);
         let covered = layer.pixels()[(h as usize / 2) * w as usize + w as usize / 2];
         assert_eq!(covered, Color::TRANSPARENT, "the backdrop is gone");
+    }
+
+    #[test]
+    fn compose_with_a_closed_panel_matches_compose() {
+        let (w, h) = (1280, 720);
+        let stats = HudStats::default();
+        let mut plain = session();
+        let expected = plain.compose(w, h, &stats).pixels().to_vec();
+        let mut with_host = session();
+        let host = host();
+        let layer = with_host.compose_with_host(w, h, &stats, Some(&host));
+        assert_eq!(layer.pixels(), expected.as_slice());
+    }
+
+    #[test]
+    fn an_open_panel_takes_the_window_in_place_of_the_hud_and_the_gear() {
+        use wolf_render::HudTab;
+        let mut session = session();
+        session.settings.hud_mode = HudMode::Minimal;
+        let mut host = host();
+        host.hud.toggle(HudTab::Engine);
+        let (w, h) = (1280, 720);
+        let stats = HudStats::default();
+        let layer = session.compose_with_host(w, h, &stats, Some(&host));
+        let [whole] = layer.drawn() else {
+            panic!("one full-window region");
+        };
+        assert_eq!((whole.width, whole.height), (w, h));
+        let corner = layer.pixels()[0];
+        assert_ne!(corner, Color::TRANSPARENT, "the backdrop dims the window");
+
+        host.hud.close();
+        let layer = session.compose_with_host(w, h, &stats, Some(&host));
+        assert_eq!(layer.drawn().len(), 2, "gear and HUD are back");
+        assert_eq!(layer.pixels()[0], Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn the_modal_wins_over_the_panel() {
+        use wolf_render::HudTab;
+        let mut session = session();
+        let mut host = host();
+        host.hud.toggle(HudTab::Engine);
+        session.toggle();
+        let (w, h) = (1280, 720);
+        let with_both = session
+            .compose_with_host(w, h, &HudStats::default(), Some(&host))
+            .pixels()
+            .to_vec();
+        let modal_alone = session
+            .compose(w, h, &HudStats::default())
+            .pixels()
+            .to_vec();
+        assert_eq!(with_both, modal_alone);
+    }
+
+    #[test]
+    fn the_developer_row_closes_the_modal_and_opens_the_panel_on_the_engine_tab() {
+        use wolf_render::HudTab;
+        let mut session = SettingsSession::new(PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        });
+        let mut host = host();
+        session.sync_host(&mut host, false);
+        session.overlay.open(SettingsTab::Developer);
+        assert!(session.nav(SettingsNav::Up), "wraps to the last row");
+        assert!(session.is_open());
+        assert!(!host.hud.is_open());
+
+        assert!(session.nav(SettingsNav::Confirm));
+        assert!(!session.is_open(), "the modal is closed at once");
+        assert!(!host.hud.is_open(), "the panel opens with the next sync");
+        session.sync_host(&mut host, false);
+        assert_eq!(host.hud.tab(), HudTab::Engine);
+
+        // The request is spent: another sync does not toggle the panel off.
+        session.sync_host(&mut host, false);
+        assert_eq!(host.hud.tab(), HudTab::Engine);
+    }
+
+    #[test]
+    fn a_press_on_the_developer_row_opens_the_panel_even_over_another_tab() {
+        use wolf_render::HudTab;
+        let (w, h) = (1280, 720);
+        let mut session = SettingsSession::new(PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        });
+        let mut host = host();
+        host.hud.toggle(HudTab::Audio);
+        session.overlay.open(SettingsTab::Developer);
+        let row = SettingsOverlay::row_bounds(w, h, 5);
+        let (x, y) = (
+            row.x + i32::try_from(row.width / 2).unwrap(),
+            row.y + i32::try_from(row.height / 2).unwrap(),
+        );
+        assert!(session.press(x, y, w, h));
+        assert!(!session.is_open());
+        session.sync_host(&mut host, false);
+        assert_eq!(host.hud.tab(), HudTab::Engine);
+    }
+
+    #[test]
+    fn the_audio_tab_gets_the_players_levels() {
+        let mut session = session();
+        session.settings.master_volume = 40;
+        let mut host = host();
+        session.sync_host(&mut host, false);
+        host.hud.toggle(wolf_render::HudTab::Audio);
+        // The same panel with other levels differs, so the levels reached it.
+        let paint = |host: &EngineHost| {
+            let mut pixels = vec![Color::TRANSPARENT; 800 * 600];
+            host.render_diagnostic_overlay(&mut OverlayCanvas::from_slice(800, 600, &mut pixels));
+            pixels
+        };
+        let first = paint(&host);
+        session.settings.master_volume = 90;
+        session.edited();
+        session.sync_host(&mut host, false);
+        assert_ne!(paint(&host), first);
     }
 
     #[test]

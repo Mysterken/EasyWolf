@@ -36,9 +36,11 @@ const RESET_LABEL: &str = "[Reset Tab to Defaults]";
 const CLOSE_LABEL: &str = "[Close]";
 const CLOSE_X_LABEL: &str = "[X]";
 const GEAR_LABEL: &str = "[=]";
+const DIAGNOSTIC_PANEL_LABEL: &str = "Diagnostic Panel";
+const OPEN_LABEL: &str = "[Open]";
 
 /// Rows every tab reserves room for, so the card keeps its size from tab to tab.
-const MAX_ROWS: u32 = 5;
+const MAX_ROWS: u32 = 6;
 /// The longest choice text the control column holds, in glyphs.
 const CHOICE_CHARS: usize = 13;
 
@@ -201,6 +203,7 @@ impl SettingsTab {
                 Setting::FastForward,
                 Setting::ShowCollision,
                 Setting::ShowEventIds,
+                Setting::DiagnosticPanel,
             ],
             Self::Developer => &[Setting::DeveloperOptions],
         }
@@ -238,6 +241,8 @@ enum Kind {
     Toggle,
     Choice,
     Slider,
+    /// Runs an action when activated and has no value of its own.
+    Button,
 }
 
 /// One editable row of the modal.
@@ -266,6 +271,8 @@ enum Setting {
     FastForward,
     ShowCollision,
     ShowEventIds,
+    /// Closes the modal and opens the developer diagnostic panel.
+    DiagnosticPanel,
 }
 
 /// The stepped range of a slider, in whole units (hundredths for the fractional settings).
@@ -375,6 +382,7 @@ impl Setting {
             | Self::BgmVolume
             | Self::SeVolume
             | Self::FastForward => Kind::Slider,
+            Self::DiagnosticPanel => Kind::Button,
         }
     }
 
@@ -403,6 +411,7 @@ impl Setting {
             Self::FastForward => "Fast-Forward Speed",
             Self::ShowCollision => "Show Collision",
             Self::ShowEventIds => "Show Event IDs",
+            Self::DiagnosticPanel => DIAGNOSTIC_PANEL_LABEL,
         }
     }
 
@@ -518,7 +527,7 @@ impl Setting {
     fn activate(self, settings: &mut PlayerSettings, soundfonts: &[String]) {
         match self.kind() {
             Kind::Toggle | Kind::Choice => self.adjust(settings, soundfonts, true),
-            Kind::Slider => {}
+            Kind::Slider | Kind::Button => {}
         }
     }
 
@@ -606,6 +615,8 @@ impl Setting {
             Self::FastForward => settings.fast_forward_speed = defaults.fast_forward_speed,
             Self::ShowCollision => settings.show_collision = defaults.show_collision,
             Self::ShowEventIds => settings.show_event_ids = defaults.show_event_ids,
+            // A button holds no setting.
+            Self::DiagnosticPanel => {}
         }
     }
 
@@ -963,6 +974,9 @@ pub struct SettingsOverlay {
     /// The slider row the last press landed on: a drag that began there keeps editing it wherever
     /// the pointer goes.
     drag_row: Option<usize>,
+    /// The Developer tab's "Diagnostic Panel" row was activated and nobody has taken the request
+    /// yet ([`Self::take_open_diagnostic`]).
+    open_diagnostic: bool,
 }
 
 impl SettingsOverlay {
@@ -995,6 +1009,12 @@ impl SettingsOverlay {
     pub fn close(&mut self) {
         self.drag_row = None;
         self.state = SettingsOverlayState::Closed;
+    }
+
+    /// True once per activation of the Developer tab's "Diagnostic Panel" row: the session then
+    /// closes the modal and opens the panel.
+    pub fn take_open_diagnostic(&mut self) -> bool {
+        std::mem::take(&mut self.open_diagnostic)
     }
 
     pub fn active_tab(&self) -> Option<SettingsTab> {
@@ -1069,6 +1089,7 @@ impl SettingsOverlay {
             SettingsNav::Confirm => {
                 if let Some(setting) = current {
                     setting.activate(settings, soundfonts);
+                    self.open_diagnostic |= setting == Setting::DiagnosticPanel;
                 }
             }
             SettingsNav::ResetDefaults => self.reset_current_tab(settings),
@@ -1132,6 +1153,7 @@ impl SettingsOverlay {
                 self.drag_row = Some(index);
             }
             click_row(&layout, row, setting, x, y, settings, soundfonts);
+            self.open_diagnostic |= setting == Setting::DiagnosticPanel;
             self.clamp_row(settings);
             return true;
         }
@@ -1392,6 +1414,8 @@ fn click_row(
                 setting.adjust(settings, soundfonts, true);
             }
         }
+        // The whole row is the button.
+        Kind::Button => {}
         Kind::Slider => {
             let track = layout.track(control);
             let slack = layout.m(2);
@@ -1451,6 +1475,12 @@ fn draw_control(
                 arrow.saturating_add(middle.saturating_sub(text_width(&text, scale)) / 2),
             );
             canvas.draw_text(&text, left, text_y, scale, TEXT);
+        }
+        Kind::Button => {
+            let left = control.x.saturating_add_unsigned(
+                control.width.saturating_sub(text_width(OPEN_LABEL, scale)),
+            );
+            canvas.draw_text(OPEN_LABEL, left, text_y, scale, ACCENT);
         }
         Kind::Slider => {
             let Some(spec) = setting.slider() else { return };
@@ -1554,7 +1584,7 @@ mod tests {
             .iter()
             .map(|tab| (tab.row_count(false), tab.row_count(true)))
             .collect();
-        assert_eq!(counts, [(5, 5), (5, 5), (4, 4), (4, 4), (1, 5)]);
+        assert_eq!(counts, [(5, 5), (5, 5), (4, 4), (4, 4), (1, 6)]);
 
         // Locked: Developer is skipped in both directions and the cycle wraps.
         assert_eq!(SettingsTab::Audio.next(false), SettingsTab::Controls);
@@ -1820,12 +1850,113 @@ mod tests {
         nav(&mut overlay, &mut settings, SettingsNav::Confirm);
         assert!(settings.developer_options);
         nav(&mut overlay, &mut settings, SettingsNav::Up);
-        assert_eq!(overlay.selected_row(), Some(4));
+        assert_eq!(overlay.selected_row(), Some(5));
 
-        // Switching it off from row 0 and resetting from row 4 both pull the row back in.
+        // Switching it off from row 0 and resetting from row 5 both pull the row back in.
         nav(&mut overlay, &mut settings, SettingsNav::ResetDefaults);
         assert!(!settings.developer_options);
         assert_eq!(overlay.selected_row(), Some(0));
+    }
+
+    #[test]
+    fn the_diagnostic_panel_row_ends_the_unlocked_developer_tab() {
+        let rows = SettingsTab::Developer.rows(true);
+        assert_eq!(rows.last().copied(), Some(Setting::DiagnosticPanel));
+        assert_eq!(Setting::DiagnosticPanel.label(), "Diagnostic Panel");
+        assert!(
+            !SettingsTab::Developer
+                .rows(false)
+                .contains(&Setting::DiagnosticPanel),
+            "locked: only the gate"
+        );
+    }
+
+    #[test]
+    fn confirming_the_diagnostic_panel_row_asks_for_the_panel_once() {
+        let mut overlay = open_on(SettingsTab::Developer);
+        let mut settings = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        assert!(!overlay.take_open_diagnostic());
+        nav(&mut overlay, &mut settings, SettingsNav::Up);
+        let before = settings.clone();
+        nav(&mut overlay, &mut settings, SettingsNav::Left);
+        nav(&mut overlay, &mut settings, SettingsNav::Right);
+        assert!(!overlay.take_open_diagnostic(), "arrows only select");
+        nav(&mut overlay, &mut settings, SettingsNav::Confirm);
+        assert!(overlay.take_open_diagnostic());
+        assert!(!overlay.take_open_diagnostic(), "taken once");
+        assert_eq!(settings, before, "the button edits no setting");
+    }
+
+    #[test]
+    fn other_developer_rows_never_ask_for_the_panel() {
+        let mut overlay = open_on(SettingsTab::Developer);
+        let mut settings = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        for _ in 0..5 {
+            nav(&mut overlay, &mut settings, SettingsNav::Confirm);
+            nav(&mut overlay, &mut settings, SettingsNav::Down);
+        }
+        assert!(!overlay.take_open_diagnostic());
+    }
+
+    #[test]
+    fn clicking_the_diagnostic_panel_row_asks_for_the_panel() {
+        let (w, h) = (1280, 720);
+        let mut settings = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        let mut overlay = open_on(SettingsTab::Developer);
+        let gate = center(SettingsOverlay::row_bounds(w, h, 0));
+        assert!(click(&mut overlay, &mut settings, gate));
+        assert!(!overlay.take_open_diagnostic(), "row 0 is the gate");
+        assert!(!settings.developer_options, "which the press flipped off");
+        settings.developer_options = true;
+
+        let button = center(SettingsOverlay::row_bounds(w, h, 5));
+        assert!(click(&mut overlay, &mut settings, button));
+        assert!(overlay.take_open_diagnostic());
+    }
+
+    #[test]
+    fn the_open_label_is_drawn_on_the_diagnostic_panel_row() {
+        let (w, h) = (1280, 720);
+        let settings = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        let mut overlay = open_on(SettingsTab::Developer);
+        let mut with_row = buffer(w, h, Color::BLACK);
+        overlay.render(
+            &mut OverlayCanvas::from_slice(w, h, &mut with_row),
+            &settings,
+            &[],
+        );
+        // Select another row to be sure the label is not just the highlight.
+        overlay.select_row(1);
+        let mut other = buffer(w, h, Color::BLACK);
+        overlay.render(
+            &mut OverlayCanvas::from_slice(w, h, &mut other),
+            &settings,
+            &[],
+        );
+        let row = SettingsOverlay::row_bounds(w, h, 5);
+        let accent_in_row = |pixels: &[Color]| {
+            let mut n = 0;
+            for y in row.y..row.y + i32::try_from(row.height).unwrap() {
+                for x in row.x..row.x + i32::try_from(row.width).unwrap() {
+                    let at = usize::try_from(y).unwrap() * w as usize + usize::try_from(x).unwrap();
+                    n += usize::from(pixels[at] == ACCENT);
+                }
+            }
+            n
+        };
+        assert!(accent_in_row(&other) > 0, "the [Open] text is accent blue");
     }
 
     #[test]

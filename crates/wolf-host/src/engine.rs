@@ -33,14 +33,14 @@ use wolf_core::{
 use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
 use wolf_render::{
-    AudioStatus, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, Color,
-    ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud,
-    FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin, Panorama,
-    PerfStats, PictureLayer, PictureOrder, PictureSlot, RenderEntity, Scene, SceneInsets, Shadow,
-    StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
-    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
-    message_window_rect, render_choices_colored, render_message, render_scene, render_scene_with,
-    render_text_entry,
+    AudioLevels, AudioStatus, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement,
+    Color, ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook, CursorPulse,
+    DiagnosticHud, FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin,
+    OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder, PictureSlot, RenderEntity,
+    Scene, SceneInsets, Shadow, StreamProgress, TapRing, Texture, TileMapView, WindowSkin,
+    WindowStyle, apply_map_zoom, apply_rule_transition, apply_screen_flash, apply_screen_tone,
+    apply_transition, event_entities, message_window_rect, render_choices_colored, render_message,
+    render_scene, render_scene_with, render_text_entry,
 };
 
 use crate::assets::{
@@ -505,9 +505,14 @@ pub struct EngineHost {
     /// end asks for them ([`Self::use_system_fonts`]).
     game_fonts: FontLibrary,
     system_fonts: Option<FontLibrary>,
-    /// The developer overlay a front end opens with its keys or gestures,
-    /// drawn over every frame while a tab is open.
+    /// The developer panel a front end opens with its keys, clicks or gestures,
+    /// drawn at window resolution over every frame while a tab is open
+    /// ([`Self::render_diagnostic_overlay`]).
     pub hud: DiagnosticHud,
+    /// The player's volume sliders and `SoundFont`, for the panel's audio tab
+    /// ([`Self::set_audio_levels`]).
+    audio_levels: Option<AudioLevels>,
+    soundfont_name: Option<String>,
     /// What the overlay shows of the timing, set by [`Self::record_ticks`]
     /// and [`Self::record_draw`].
     perf: PerfStats,
@@ -758,6 +763,8 @@ impl EngineHost {
             game_fonts: FontLibrary::new(),
             system_fonts: None,
             hud: DiagnosticHud::new(),
+            audio_levels: None,
+            soundfont_name: None,
             perf: PerfStats::default(),
             stream: None,
             perf_window: None,
@@ -3273,7 +3280,6 @@ impl EngineHost {
             self.render_windows();
             self.render_late_pictures();
         }
-        self.render_hud();
     }
 
     /// Notes that `ticks` simulation ticks took `spent` in all, `now` being
@@ -3354,19 +3360,59 @@ impl EngineHost {
         }
     }
 
-    /// The overlay over the frame shown, at the scale the windows are drawn
-    /// at; nothing while no tab is open.
-    fn render_hud(&mut self) {
+    /// Sets the volume sliders and the `SoundFont` the panel's audio tab shows; `None` for a
+    /// front end that has none.
+    pub fn set_audio_levels(&mut self, levels: Option<AudioLevels>, soundfont: Option<String>) {
+        self.audio_levels = levels;
+        self.soundfont_name = soundfont;
+    }
+
+    /// Draws the developer panel over the whole `canvas`, a window-sized overlay, from the live
+    /// state; nothing is read, allocated or written while no tab is open. The game frame
+    /// ([`Self::presentation`]) never carries the panel.
+    pub fn render_diagnostic_overlay(&self, canvas: &mut OverlayCanvas<'_>) {
         if !self.hud.is_open() {
             return;
         }
+        self.with_hud_view(|view| self.hud.render_overlay(canvas, view));
+    }
+
+    /// How many lines the open tab of the developer panel scrolls through, for
+    /// [`DiagnosticHud::handle_drag`] and [`DiagnosticHud::handle_scroll`]; 0 while closed.
+    pub fn hud_scroll_extent(&self) -> u32 {
+        if !self.hud.is_open() {
+            return 0;
+        }
+        self.with_hud_view(|view| self.hud.scroll_extent(view))
+    }
+
+    /// Applies a panel key a front end mapped; true when the panel took it, so the game must not
+    /// see it. Like [`DiagnosticHud::handle`], but the scroll keys stop at the end of the list.
+    pub fn hud_key(&mut self, key: wolf_render::HudKey) -> bool {
+        match key {
+            wolf_render::HudKey::ScrollUp if self.hud.is_open() => self.hud_scroll(-1),
+            wolf_render::HudKey::ScrollDown if self.hud.is_open() => self.hud_scroll(1),
+            _ => self.hud.handle(key),
+        }
+    }
+
+    /// A finger or pointer moved `dy` pixels down since the panel last scrolled; see
+    /// [`DiagnosticHud::handle_drag`]. True when it scrolled.
+    pub fn hud_drag(&mut self, dy: i32) -> bool {
+        let extent = self.hud_scroll_extent();
+        self.hud.handle_drag(dy, extent)
+    }
+
+    /// The mouse wheel moved `lines` lines, positive toward the end of the list; see
+    /// [`DiagnosticHud::handle_scroll`]. True while the panel is open.
+    pub fn hud_scroll(&mut self, lines: i32) -> bool {
+        let extent = self.hud_scroll_extent();
+        self.hud.handle_scroll(lines, extent)
+    }
+
+    /// Builds the panel's read-only view of the live state and hands it to `f`.
+    fn with_hud_view<R>(&self, f: impl FnOnce(&HudView<'_>) -> R) -> R {
         let memory = self.hud_memory();
-        let scale = self.ui_scale;
-        let shown = if scale > 1 {
-            &mut self.presentation
-        } else {
-            &mut self.framebuffer
-        };
         let recent: Vec<String> = self
             .faults
             .iter()
@@ -3387,13 +3433,15 @@ impl EngineHost {
                 bgm: self.mixer.bgm(),
                 bgs: self.mixer.bgs(0),
                 se_voices: self.audio.active_sounds(),
+                levels: self.audio_levels,
+                soundfont: self.soundfont_name.as_deref(),
             },
             textures: Some(&self.picture_textures),
             stream: self.stream,
             fault_count: self.faults.len(),
             recent_faults: &recent,
         };
-        self.hud.render(shown, &view, scale);
+        f(&view)
     }
 
     /// The pictures drawn after the windows ([`PictureSlot::AfterWindows`]).
@@ -6199,21 +6247,63 @@ mod tests {
         assert!(host.fonts.borrow().text_shadow());
     }
 
+    fn paint_diagnostic(host: &EngineHost, width: u32, height: u32) -> Vec<Color> {
+        let mut pixels = vec![Color::TRANSPARENT; width as usize * height as usize];
+        host.render_diagnostic_overlay(&mut OverlayCanvas::from_slice(width, height, &mut pixels));
+        pixels
+    }
+
     #[test]
-    fn the_hud_draws_over_the_frame_only_while_a_tab_is_open() {
+    fn the_panel_draws_at_window_resolution_and_leaves_the_game_frame_alone() {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
         host.render();
         let plain = host.framebuffer.clone();
-        host.hud.toggle(wolf_render::HudTab::EngineOverview);
+        let plain_presentation = host.presentation().clone();
+        let blank = vec![Color::TRANSPARENT; 640 * 480];
+        assert_eq!(paint_diagnostic(&host, 640, 480), blank, "closed: nothing");
+
+        host.hud.toggle(wolf_render::HudTab::Engine);
         host.render();
-        assert_ne!(host.framebuffer, plain, "the overlay is drawn");
-        assert_eq!(
-            host.framebuffer.get_pixel(0, 0),
-            Some(wolf_render::diagnostic_hud::BORDER)
+        assert_eq!(host.framebuffer, plain, "the game frame stays pristine");
+        assert_eq!(*host.presentation(), plain_presentation);
+        assert_ne!(
+            paint_diagnostic(&host, 640, 480),
+            blank,
+            "the overlay is drawn"
         );
+
         host.hud.close();
-        host.render();
-        assert_eq!(host.framebuffer, plain, "closing leaves no trace");
+        assert_eq!(
+            paint_diagnostic(&host, 640, 480),
+            blank,
+            "closing leaves no trace"
+        );
+    }
+
+    #[test]
+    fn the_scroll_extent_follows_the_open_tab() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        assert_eq!(host.hud_scroll_extent(), 0, "closed");
+        host.hud.toggle(wolf_render::HudTab::Engine);
+        assert!(host.hud_scroll_extent() > 0);
+        host.hud.toggle(wolf_render::HudTab::Pictures);
+        assert_eq!(host.hud_scroll_extent(), 0, "no pictures to list");
+    }
+
+    #[test]
+    fn the_audio_tab_shows_the_levels_the_front_end_set() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.hud.toggle(wolf_render::HudTab::Audio);
+        let without = paint_diagnostic(&host, 800, 600);
+        host.set_audio_levels(
+            Some(AudioLevels {
+                master: 80,
+                bgm: 70,
+                se: 60,
+            }),
+            Some("Built-in".to_owned()),
+        );
+        assert_ne!(paint_diagnostic(&host, 800, 600), without);
     }
 
     #[test]
@@ -6233,17 +6323,19 @@ mod tests {
     #[test]
     fn the_overlay_shows_the_pacing_a_front_end_measured() {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
-        host.hud.toggle(wolf_render::HudTab::EngineOverview);
-        host.render();
-        let without = host.framebuffer.clone();
+        host.hud.toggle(wolf_render::HudTab::Engine);
+        let without = paint_diagnostic(&host, 800, 600);
         host.set_pacing(Some(wolf_render::PacingHud {
             present_p95_us: 16_900,
             late_1ms: 4,
             late_4ms: 1,
             double_ticks: 2,
         }));
-        host.render();
-        assert_ne!(host.framebuffer, without, "the pacing line is drawn");
+        assert_ne!(
+            paint_diagnostic(&host, 800, 600),
+            without,
+            "the pacing line is drawn"
+        );
         assert!(host.perf.pacing.is_some());
         host.set_pacing(None);
         // Not compared to `without` pixel for pixel: the overlay's memory line shows the live

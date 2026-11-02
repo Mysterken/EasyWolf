@@ -1,10 +1,12 @@
-//! The developer diagnostic HUD: a translucent overlay of engine, picture and
-//! variable state drawn with the built-in 8 x 8 font over the finished frame.
+// crates/wolf-render/src/diagnostic_hud.rs
+//! The developer diagnostic panel: a window-resolution card of engine, picture, variable, audio
+//! and event state drawn with the built-in 8 x 8 font into an [`OverlayCanvas`].
 //!
-//! The frontends own a [`DiagnosticHud`], toggle its [`HudTab`] from their
-//! own keys or gestures, and call [`DiagnosticHud::render`] last each frame
-//! with a [`HudView`] of the state to show. With no tab open the render call
-//! returns at once: nothing is formatted, allocated or drawn.
+//! The frontends own a [`DiagnosticHud`], toggle its [`HudTab`] from their own keys, clicks or
+//! gestures, and have the host call [`DiagnosticHud::render_overlay`] each frame with a
+//! [`HudView`] of the state to show. The panel is sized by the window ([`ui_scale`]), not by the
+//! game's low-resolution framebuffer, so its text stays crisp on a 4K screen or a phone. With no
+//! tab open the render call returns at once: nothing is formatted, allocated or drawn.
 
 use std::collections::HashMap;
 
@@ -14,63 +16,144 @@ use wolf_core::variables::EventScope;
 use wolf_core::{EventRunner, Player};
 
 use crate::color::Color;
-use crate::font::{GLYPH_SIZE, draw_char_scaled};
 use crate::framebuffer::FrameBuffer;
+use crate::overlay::{HudBounds, OverlayCanvas, text_width, ui_scale};
 use crate::texture::Texture;
 
-/// The overlay's fill, `0xD0101824` (ARGB).
-pub const BACKGROUND: Color = Color::rgba(0x10, 0x18, 0x24, 0xD0);
-/// The overlay's border, `0xFF3B82F6` (ARGB).
-pub const BORDER: Color = Color::rgb(0x3B, 0x82, 0xF6);
+/// The dimming shroud over the game behind the card.
+const BACKDROP: Color = Color::rgba(0, 0, 0, 140);
+/// The card's fill (the settings modal's palette).
+pub const CARD: Color = Color::rgba(16, 24, 36, 245);
+const ACCENT: Color = Color::rgb(0x38, 0xBD, 0xF8);
+const ON_ACCENT: Color = Color::rgb(0x0B, 0x12, 0x20);
+const PILL: Color = Color::rgba(255, 255, 255, 18);
+const BUTTON: Color = Color::rgba(255, 255, 255, 24);
 const TITLE: Color = Color::rgb(0xFA, 0xCC, 0x15);
 const LABEL: Color = Color::rgb(0x94, 0xA3, 0xB8);
 const VALUE: Color = Color::WHITE;
 const WARN: Color = Color::rgb(0xF8, 0x71, 0x71);
 
-/// Width of the border in pixels.
-const BORDER_WIDTH: u32 = 2;
-/// Space between the border and the text in pixels.
-const PADDING: u32 = 4;
+// Layout metrics in units of the panel's scale pixels (one glyph pixel).
+const PAD: u32 = 6;
+/// A tab pill, the close box and a paging button.
+const CONTROL_H: u32 = 14;
+const CONTROL_GAP: u32 = 2;
+const SECTION_GAP: u32 = 4;
 /// Pixels per text row.
-const ROW_HEIGHT: u32 = GLYPH_SIZE + 1;
+const ROW_H: u32 = 10;
+const CORNER: u32 = 8;
+const PILL_CORNER: u32 = 4;
+const CLOSE_LABEL: &str = "[X]";
+const PREV_LABEL: &str = "[<]";
+const NEXT_LABEL: &str = "[>]";
+/// The widest page counter, `Page 500/500`, which the paging buttons leave room for.
+const PAGE_LABEL_CHARS: u32 = 12;
+/// The scroll limit of a key press, which does not know how long the list is.
+const SCROLL_KEY_LIMIT: u32 = 1000;
+/// A drag shorter than this many pixels is a wobble, not a scroll.
+const DRAG_THRESHOLD: i32 = 8;
+/// The most lines a single scroll event moves.
+const SCROLL_BURST: u32 = 64;
 
 /// `V[n]` and `Sys[n]` shown per page, in [`VARIABLE_COLUMNS`] columns.
 const NUMBERS_PER_PAGE: u32 = 20;
 /// `S[n]` shown per page.
 const STRINGS_PER_PAGE: u32 = 6;
 const VARIABLE_COLUMNS: usize = 4;
+/// Characters of one cell of the variable grid.
+const VARIABLE_CELL: usize = 18;
 /// Pages of the variable tab: `V[0..10000)` at [`NUMBERS_PER_PAGE`] each.
 pub const VARIABLE_PAGES: u32 = 500;
 /// Characters of a string variable or a picture's text shown.
 const SNIPPET_CHARS: usize = 40;
 
-/// What the HUD shows; one tab at a time.
+/// What the panel shows; one tab at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HudTab {
+    /// Closed.
     #[default]
     None,
-    /// `F1`: performance and engine overview.
-    EngineOverview,
+    /// `F1`: performance, map, hero, interpreters, faults, memory and pacing.
+    Engine,
     /// `F3`: the picture layer hierarchy.
-    PictureStack,
-    /// `F4` or `F9`: audio and variables.
-    VariableAudio,
+    Pictures,
+    /// `F4` or `F9`: the variable tables, a page at a time.
+    Variables,
+    /// The audio mixer: tracks, volumes and the `SoundFont`.
+    Audio,
+    /// The map's event actors, the parallel runners and the interpreter call stack.
+    Events,
 }
 
+#[allow(non_upper_case_globals)]
 impl HudTab {
-    /// The tab after this one: `None -> EngineOverview -> PictureStack ->
-    /// VariableAudio -> None` (the touch gesture).
+    /// The name this tab had before the panel grew to five.
+    pub const EngineOverview: Self = Self::Engine;
+    /// The name this tab had before the panel grew to five.
+    pub const PictureStack: Self = Self::Pictures;
+    /// The name this tab had before the audio mixer got its own tab.
+    pub const VariableAudio: Self = Self::Variables;
+
+    /// The five tabs in header order.
+    pub const ALL: [Self; 5] = [
+        Self::Engine,
+        Self::Pictures,
+        Self::Variables,
+        Self::Audio,
+        Self::Events,
+    ];
+
+    /// The tab after this one: `None -> Engine -> Pictures -> Variables -> Audio -> Events ->
+    /// None` (the touch gesture and the `Tab` key).
     pub const fn next(self) -> Self {
         match self {
-            Self::None => Self::EngineOverview,
-            Self::EngineOverview => Self::PictureStack,
-            Self::PictureStack => Self::VariableAudio,
-            Self::VariableAudio => Self::None,
+            Self::None => Self::Engine,
+            Self::Engine => Self::Pictures,
+            Self::Pictures => Self::Variables,
+            Self::Variables => Self::Audio,
+            Self::Audio => Self::Events,
+            Self::Events => Self::None,
+        }
+    }
+
+    /// The tab before this one, the reverse of [`Self::next`].
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::None => Self::Events,
+            Self::Engine => Self::None,
+            Self::Pictures => Self::Engine,
+            Self::Variables => Self::Pictures,
+            Self::Audio => Self::Variables,
+            Self::Events => Self::Audio,
+        }
+    }
+
+    /// The tab's name with its key, empty for `None`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Engine => "Engine (F1)",
+            Self::Pictures => "Pictures (F3)",
+            Self::Variables => "Variables (F4)",
+            Self::Audio => "Audio",
+            Self::Events => "Events",
+        }
+    }
+
+    /// The tab's name alone, as its pill shows it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Engine => "Engine",
+            Self::Pictures => "Pictures",
+            Self::Variables => "Variables",
+            Self::Audio => "Audio",
+            Self::Events => "Events",
         }
     }
 }
 
-/// A HUD key, as the frontends name them after their own key mapping.
+/// A panel key, as the frontends name them after their own key mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudKey {
     /// `F1`.
@@ -79,19 +162,32 @@ pub enum HudKey {
     Pictures,
     /// `F4` or `F9`.
     Variables,
+    /// The audio tab.
+    Audio,
+    /// The events tab.
+    Events,
     /// `Escape`.
     Close,
     /// `Right`, on the variable tab.
     PageNext,
     /// `Left`, on the variable tab.
     PagePrevious,
+    /// `Up`, while the panel is open.
+    ScrollUp,
+    /// `Down`, while the panel is open.
+    ScrollDown,
+    /// `Tab`, while the panel is open.
+    TabNext,
+    /// `Shift+Tab`, while the panel is open.
+    TabPrev,
 }
 
-/// The HUD's state: the open tab and the variable page.
+/// The panel's state: the open tab, the variable page and the scroll position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DiagnosticHud {
     tab: HudTab,
     page: u32,
+    scroll: u32,
 }
 
 impl DiagnosticHud {
@@ -112,89 +208,516 @@ impl DiagnosticHud {
         self.page
     }
 
-    /// Applies `key`; true when the HUD took it, so the game must not see
-    /// it: the tab keys always, `Escape` and the paging keys only while
-    /// they have something to close or turn.
+    /// How many lines the list of the open tab is scrolled past, from 0.
+    pub fn scroll(&self) -> u32 {
+        self.scroll
+    }
+
+    /// Applies `key`; true when the panel took it, so the game must not see it: the tab keys
+    /// always, the rest only while they have something to close, turn or scroll.
     pub fn handle(&mut self, key: HudKey) -> bool {
         match key {
-            HudKey::Engine => self.toggle(HudTab::EngineOverview),
-            HudKey::Pictures => self.toggle(HudTab::PictureStack),
-            HudKey::Variables => self.toggle(HudTab::VariableAudio),
+            HudKey::Engine => self.toggle(HudTab::Engine),
+            HudKey::Pictures => self.toggle(HudTab::Pictures),
+            HudKey::Variables => self.toggle(HudTab::Variables),
+            HudKey::Audio => self.toggle(HudTab::Audio),
+            HudKey::Events => self.toggle(HudTab::Events),
+            HudKey::TabNext if self.is_open() => {
+                self.cycle();
+                if !self.is_open() {
+                    self.tab = HudTab::Engine;
+                }
+            }
+            HudKey::TabPrev if self.is_open() => {
+                self.tab = self.tab.prev();
+                self.scroll = 0;
+                if !self.is_open() {
+                    self.tab = HudTab::Events;
+                }
+            }
             HudKey::Close if self.is_open() => self.close(),
-            HudKey::PageNext if self.tab == HudTab::VariableAudio => self.page_next(),
-            HudKey::PagePrevious if self.tab == HudTab::VariableAudio => self.page_previous(),
-            HudKey::Close | HudKey::PageNext | HudKey::PagePrevious => return false,
+            HudKey::PageNext if self.tab == HudTab::Variables => self.page_next(),
+            HudKey::PagePrevious if self.tab == HudTab::Variables => self.page_previous(),
+            HudKey::ScrollUp if self.is_open() => self.scroll_up(),
+            HudKey::ScrollDown if self.is_open() => self.scroll_down(SCROLL_KEY_LIMIT),
+            _ => return false,
         }
         true
     }
 
-    /// Opens `tab`, or closes the HUD when it is the one open.
+    /// Opens `tab` at the top of its list, or closes the panel when it is the one open.
     pub fn toggle(&mut self, tab: HudTab) {
-        self.tab = if self.tab == tab { HudTab::None } else { tab };
+        if self.tab == tab {
+            self.tab = HudTab::None;
+        } else {
+            self.tab = tab;
+        }
+        self.scroll = 0;
     }
 
     /// Steps to the next tab ([`HudTab::next`]).
     pub fn cycle(&mut self) {
         self.tab = self.tab.next();
+        self.scroll = 0;
     }
 
     pub fn close(&mut self) {
         self.tab = HudTab::None;
+        self.scroll = 0;
     }
 
-    /// The next page of variables, wrapping after the last; a no-op away
-    /// from the variable tab.
+    /// The next page of variables, wrapping after the last; a no-op away from the variable tab.
     pub fn page_next(&mut self) {
-        if self.tab == HudTab::VariableAudio {
+        if self.tab == HudTab::Variables {
             self.page = (self.page + 1) % VARIABLE_PAGES;
+            self.scroll = 0;
         }
     }
 
-    /// The previous page of variables, wrapping before the first; a no-op
-    /// away from the variable tab.
+    /// The previous page of variables, wrapping before the first; a no-op away from the variable
+    /// tab.
     pub fn page_previous(&mut self) {
-        if self.tab == HudTab::VariableAudio {
+        if self.tab == HudTab::Variables {
             self.page = (self.page + VARIABLE_PAGES - 1) % VARIABLE_PAGES;
+            self.scroll = 0;
         }
     }
 
-    /// Draws the open tab over `frame`, its text `scale` times larger than
-    /// 8 x 8 pixels a glyph; returns at once when none is open.
+    /// One line toward the top of the list.
+    pub fn scroll_up(&mut self) {
+        self.scroll = self.scroll.saturating_sub(1);
+    }
+
+    /// One line toward the end of a list of `max_rows` lines; the last line stays reachable.
+    pub fn scroll_down(&mut self, max_rows: u32) {
+        if self.scroll.saturating_add(1) < max_rows {
+            self.scroll += 1;
+        }
+    }
+
+    /// Hit-tests a press at window pixel `(x, y)` of a `width` x `height` window. True when the
+    /// panel took it: every press while it is open does, so the game never sees one. The close
+    /// box and a press on the backdrop close it, a tab pill opens that tab, and `[<]` / `[>]`
+    /// turn the variable page.
+    pub fn handle_click(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let layout = DiagnosticLayout::new(width, height);
+        if layout.hit_close(x, y) {
+            self.close();
+            return true;
+        }
+        if let Some(tab) = layout.hit_tab(x, y) {
+            self.toggle(tab);
+            return true;
+        }
+        if self.tab == HudTab::Variables {
+            if layout.hit_prev_page(x, y) {
+                self.page_previous();
+                return true;
+            }
+            if layout.hit_next_page(x, y) {
+                self.page_next();
+                return true;
+            }
+        }
+        if !layout.hit_card(x, y) {
+            self.close();
+        }
+        true
+    }
+
+    /// A finger or pointer moved `dy` pixels down since the last line it scrolled. Moving down
+    /// by more than a few pixels scrolls one line toward the top, moving up toward the end of a
+    /// list of `max_rows` lines. True when it scrolled; the caller then restarts the drag from
+    /// the current position so a long drag scrolls many lines.
+    pub fn handle_drag(&mut self, dy: i32, max_rows: u32) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        if dy > DRAG_THRESHOLD {
+            self.scroll_up();
+            true
+        } else if dy < -DRAG_THRESHOLD {
+            self.scroll_down(max_rows);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A mouse wheel moved `lines` lines, positive toward the end of a list of `max_rows`
+    /// lines. True when the panel is open, which keeps the wheel from reaching the game.
+    pub fn handle_scroll(&mut self, lines: i32, max_rows: u32) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        for _ in 0..lines.unsigned_abs().min(SCROLL_BURST) {
+            if lines > 0 {
+                self.scroll_down(max_rows);
+            } else {
+                self.scroll_up();
+            }
+        }
+        true
+    }
+
+    /// How many lines the open tab's list scrolls through, for [`Self::handle_drag`] and
+    /// [`Self::handle_scroll`]; 0 while closed.
+    pub fn scroll_extent(&self, view: &HudView<'_>) -> u32 {
+        if !self.is_open() {
+            return 0;
+        }
+        // The narrowest card has the most lines: an upper bound for every window.
+        let content = Content::of(self.tab, self.page, view, 0);
+        u32::try_from(content.rows.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Draws the open tab over `frame`, a low-resolution game frame, `scale` times larger than
+    /// the 8 x 8 font; returns at once when none is open. The window-resolution
+    /// [`Self::render_overlay`] is what the frontends use.
     pub fn render(&self, frame: &mut FrameBuffer, view: &HudView<'_>, scale: u32) {
         if !self.is_open() {
             return;
         }
-        let area = Area::of(frame, scale);
-        area.fill(frame);
-        let mut lines = vec![self.header()];
-        lines.push(Vec::new());
-        lines.extend(match self.tab {
-            HudTab::None => Vec::new(),
-            HudTab::EngineOverview => engine_lines(view),
-            HudTab::PictureStack => picture_lines(view),
-            HudTab::VariableAudio => variable_lines(view, self.page),
-        });
-        let capacity = area.rows();
-        for (row, line) in lines.iter().take(capacity).enumerate() {
-            area.draw_line(frame, row, line);
+        let mut canvas = OverlayCanvas::from_framebuffer(frame);
+        self.draw(&mut canvas, view, scale.max(1));
+    }
+
+    /// Draws the open tab as a card over the whole `canvas`, sized by the window; returns at
+    /// once, allocating and writing nothing, when none is open.
+    pub fn render_overlay(&self, canvas: &mut OverlayCanvas<'_>, view: &HudView<'_>) {
+        if !self.is_open() {
+            return;
+        }
+        let scale = ui_scale(canvas.width, canvas.height);
+        self.draw(canvas, view, scale);
+    }
+
+    fn draw(&self, canvas: &mut OverlayCanvas<'_>, view: &HudView<'_>, scale: u32) {
+        let layout = DiagnosticLayout::with_scale(canvas.width, canvas.height, scale);
+        let m = |n: u32| scale.saturating_mul(n);
+        let card = layout.card;
+        canvas.fill_rect(0, 0, canvas.width, canvas.height, BACKDROP);
+        canvas.fill_rounded_rect(card.x, card.y, card.width, card.height, m(CORNER), CARD);
+
+        // The close box and the tab pills.
+        draw_button(canvas, layout.close, CLOSE_LABEL, scale, LABEL, BUTTON);
+        for (tab, bounds) in layout.tabs.into_iter().flatten() {
+            let (fill, ink) = if tab == self.tab {
+                (ACCENT, ON_ACCENT)
+            } else {
+                (PILL, LABEL)
+            };
+            draw_button(canvas, bounds, tab.name(), scale, ink, fill);
+        }
+
+        let content = Content::of(self.tab, self.page, view, layout.columns());
+        let capacity = layout.rows();
+        let pinned = content.pinned.len().min(capacity);
+        let room = capacity - pinned;
+        let first = (self.scroll as usize).min(content.rows.len().saturating_sub(1));
+        let last = (first + room).min(content.rows.len());
+
+        // The toolbar: the page buttons of the variable tab, else the scroll position.
+        if self.tab == HudTab::Variables {
+            draw_button(canvas, layout.prev_page, PREV_LABEL, scale, ACCENT, BUTTON);
+            draw_button(canvas, layout.next_page, NEXT_LABEL, scale, ACCENT, BUTTON);
+            let counter = format!("Page {}/{VARIABLE_PAGES}", self.page + 1);
+            let at = layout
+                .prev_page
+                .x
+                .saturating_add_unsigned(layout.prev_page.width.saturating_add(m(CONTROL_GAP * 2)));
+            let y = centered_y(layout.prev_page, scale);
+            canvas.draw_text(&counter, at, y, scale, TITLE);
+        } else {
+            let hint = if content.rows.len() > room {
+                format!(
+                    "Lines {}-{} of {}  (wheel or drag to scroll)",
+                    first + 1,
+                    last,
+                    content.rows.len()
+                )
+            } else {
+                "Esc or [X] to close".to_owned()
+            };
+            let y = centered_y(layout.prev_page, scale);
+            canvas.draw_text(
+                &clip_to(&hint, layout.columns(), 0),
+                layout.body.x,
+                y,
+                scale,
+                LABEL,
+            );
+        }
+
+        // The body: the pinned head, then the visible part of the list.
+        let shown = content
+            .pinned
+            .iter()
+            .take(pinned)
+            .chain(content.rows.get(first..last).unwrap_or_default().iter());
+        for (row, line) in shown.enumerate() {
+            layout.draw_line(canvas, row, line);
+        }
+    }
+}
+
+/// Draws a rounded button of `fill` with `label` centered in it.
+fn draw_button(
+    canvas: &mut OverlayCanvas<'_>,
+    bounds: HudBounds,
+    label: &str,
+    scale: u32,
+    ink: Color,
+    fill: Color,
+) {
+    canvas.fill_rounded_rect(
+        bounds.x,
+        bounds.y,
+        bounds.width,
+        bounds.height,
+        scale.saturating_mul(PILL_CORNER),
+        fill,
+    );
+    let inset = bounds.width.saturating_sub(text_width(label, scale)) / 2;
+    canvas.draw_text(
+        label,
+        bounds.x.saturating_add_unsigned(inset),
+        centered_y(bounds, scale),
+        scale,
+        ink,
+    );
+}
+
+/// The top of an 8-glyph-pixel line of text centered vertically in `bounds`.
+fn centered_y(bounds: HudBounds, scale: u32) -> i32 {
+    let spare = bounds.height.saturating_sub(8u32.saturating_mul(scale));
+    bounds.y.saturating_add_unsigned(spare / 2)
+}
+
+/// `text` cut to `columns` characters, the first `skip` of them dropped.
+fn clip_to(text: &str, columns: usize, skip: usize) -> String {
+    text.chars().skip(skip).take(columns).collect()
+}
+
+/// Whether the window pixel `(x, y)` is inside `bounds`.
+fn contains(bounds: HudBounds, x: i32, y: i32) -> bool {
+    let (x, y) = (i64::from(x), i64::from(y));
+    let (left, top) = (i64::from(bounds.x), i64::from(bounds.y));
+    x >= left
+        && y >= top
+        && x < left + i64::from(bounds.width)
+        && y < top + i64::from(bounds.height)
+}
+
+/// Where everything of the open panel sits in a window; drawing and hit-testing share it, so
+/// what is drawn is what is clickable.
+#[derive(Debug, Clone, Copy)]
+struct DiagnosticLayout {
+    scale: u32,
+    card: HudBounds,
+    close: HudBounds,
+    tabs: [Option<(HudTab, HudBounds)>; 5],
+    prev_page: HudBounds,
+    next_page: HudBounds,
+    body: HudBounds,
+}
+
+impl DiagnosticLayout {
+    fn new(width: u32, height: u32) -> Self {
+        Self::with_scale(width, height, ui_scale(width, height))
+    }
+
+    fn with_scale(width: u32, height: u32, scale: u32) -> Self {
+        let scale = scale.max(1);
+        let m = |n: u32| scale.saturating_mul(n);
+        let inset = m(CORNER)
+            .max(width.min(height) / 32)
+            .min(width / 4)
+            .min(height / 4);
+        let signed = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+        let card = HudBounds {
+            x: signed(inset),
+            y: signed(inset),
+            width: width.saturating_sub(inset.saturating_mul(2)),
+            height: height.saturating_sub(inset.saturating_mul(2)),
+        };
+        let pad = m(PAD);
+        let left = card.x.saturating_add_unsigned(pad);
+        let right = card
+            .x
+            .saturating_add_unsigned(card.width.saturating_sub(pad));
+        let top = card.y.saturating_add_unsigned(pad);
+
+        let close_w = text_width(CLOSE_LABEL, scale).saturating_add(m(8));
+        let close = HudBounds {
+            x: right.saturating_sub_unsigned(close_w).max(left),
+            y: top,
+            width: close_w,
+            height: m(CONTROL_H),
+        };
+
+        // The pills wrap onto further lines when they do not fit beside the close box.
+        let limit = close.x.saturating_sub_unsigned(m(CONTROL_GAP * 2));
+        let mut tabs = [None; 5];
+        let (mut x, mut y, mut lines) = (left, top, 1u32);
+        for (slot, tab) in tabs.iter_mut().zip(HudTab::ALL) {
+            let w = text_width(tab.name(), scale).saturating_add(m(8));
+            if x > left && i64::from(x) + i64::from(w) > i64::from(limit) {
+                x = left;
+                y = y.saturating_add_unsigned(m(CONTROL_H + CONTROL_GAP));
+                lines += 1;
+            }
+            *slot = Some((
+                tab,
+                HudBounds {
+                    x,
+                    y,
+                    width: w,
+                    height: m(CONTROL_H),
+                },
+            ));
+            x = x.saturating_add_unsigned(w.saturating_add(m(CONTROL_GAP)));
+        }
+
+        let toolbar_y = top.saturating_add_unsigned(m(lines * CONTROL_H
+            + (lines - 1) * CONTROL_GAP
+            + SECTION_GAP));
+        let page_w = text_width(PREV_LABEL, scale).saturating_add(m(8));
+        let prev_page = HudBounds {
+            x: left,
+            y: toolbar_y,
+            width: page_w,
+            height: m(CONTROL_H),
+        };
+        let counter_w = text_width(&"0".repeat(PAGE_LABEL_CHARS as usize), scale);
+        let next_page = HudBounds {
+            x: left.saturating_add_unsigned(
+                page_w
+                    .saturating_add(counter_w)
+                    .saturating_add(m(CONTROL_GAP * 4)),
+            ),
+            ..prev_page
+        };
+
+        let body_y = toolbar_y.saturating_add_unsigned(m(CONTROL_H + SECTION_GAP));
+        let card_bottom = card.y.saturating_add_unsigned(card.height);
+        let body = HudBounds {
+            x: left,
+            y: body_y,
+            width: u32::try_from(i64::from(right) - i64::from(left)).unwrap_or(0),
+            height: u32::try_from(i64::from(card_bottom) - i64::from(pad) - i64::from(body_y))
+                .unwrap_or(0),
+        };
+        Self {
+            scale,
+            card,
+            close,
+            tabs,
+            prev_page,
+            next_page,
+            body,
         }
     }
 
-    /// The tab bar, the open tab in the title color.
-    fn header(&self) -> Line {
-        let tabs = [
-            (HudTab::EngineOverview, "[F1: Engine]"),
-            (HudTab::PictureStack, "[F3: Pictures]"),
-            (HudTab::VariableAudio, "[F4/F9: Variables]"),
-        ];
-        let mut line = Line::new();
-        for (tab, text) in tabs {
-            let style = if tab == self.tab { TITLE } else { LABEL };
-            line.push(Span::new(style, text));
-            line.push(Span::new(LABEL, "  "));
+    /// Text rows that fit in the body.
+    fn rows(&self) -> usize {
+        (self.body.height / self.scale.saturating_mul(ROW_H)) as usize
+    }
+
+    /// Characters that fit across the body.
+    fn columns(&self) -> usize {
+        (self.body.width / self.scale.saturating_mul(8)) as usize
+    }
+
+    fn hit_close(&self, x: i32, y: i32) -> bool {
+        contains(self.close, x, y)
+    }
+
+    fn hit_tab(&self, x: i32, y: i32) -> Option<HudTab> {
+        self.tabs
+            .into_iter()
+            .flatten()
+            .find(|(_, bounds)| contains(*bounds, x, y))
+            .map(|(tab, _)| tab)
+    }
+
+    fn hit_prev_page(&self, x: i32, y: i32) -> bool {
+        contains(self.prev_page, x, y)
+    }
+
+    fn hit_next_page(&self, x: i32, y: i32) -> bool {
+        contains(self.next_page, x, y)
+    }
+
+    fn hit_card(&self, x: i32, y: i32) -> bool {
+        contains(self.card, x, y)
+    }
+
+    /// Draws `line` on body row `row`, cut at the right edge.
+    fn draw_line(&self, canvas: &mut OverlayCanvas<'_>, row: usize, line: &Line) {
+        let step = self.scale.saturating_mul(ROW_H);
+        let y = self
+            .body
+            .y
+            .saturating_add_unsigned(u32::try_from(row).unwrap_or(u32::MAX).saturating_mul(step));
+        let mut x = self.body.x;
+        let mut room = self.columns();
+        for span in line {
+            if room == 0 {
+                return;
+            }
+            let text = clip_to(&span.text, room, 0);
+            canvas.draw_text(&text, x, y, self.scale, span.color);
+            let used = text.chars().count();
+            room -= used;
+            x = x.saturating_add_unsigned(text_width(&text, self.scale));
         }
-        line.push(Span::new(LABEL, "[Esc: Close]"));
-        line
+    }
+}
+
+/// What a tab lists: lines that stay put above the lines that scroll.
+struct Content {
+    pinned: Vec<Line>,
+    rows: Vec<Line>,
+}
+
+impl Content {
+    fn of(tab: HudTab, page: u32, view: &HudView<'_>, columns: usize) -> Self {
+        match tab {
+            HudTab::None => Self {
+                pinned: Vec::new(),
+                rows: Vec::new(),
+            },
+            HudTab::Engine => Self {
+                pinned: Vec::new(),
+                rows: engine_lines(view),
+            },
+            HudTab::Pictures => {
+                let mut lines = picture_lines(view);
+                // The count, the memory line when there is one, and the column titles.
+                let head = 2 + usize::from(view.perf.memory.is_some());
+                let rows = lines.split_off(head.min(lines.len()));
+                Self {
+                    pinned: lines,
+                    rows,
+                }
+            }
+            HudTab::Variables => Self {
+                pinned: Vec::new(),
+                rows: variable_lines(view, page, columns),
+            },
+            HudTab::Audio => Self {
+                pinned: Vec::new(),
+                rows: audio_lines(view),
+            },
+            HudTab::Events => {
+                let (pinned, rows) = event_parts(view);
+                Self { pinned, rows }
+            }
+        }
     }
 }
 
@@ -286,6 +809,14 @@ impl PacingHud {
     }
 }
 
+/// The player's volume sliders, in percent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AudioLevels {
+    pub master: u32,
+    pub bgm: u32,
+    pub se: u32,
+}
+
 /// The audio the host is playing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AudioStatus<'a> {
@@ -294,6 +825,10 @@ pub struct AudioStatus<'a> {
     pub bgs: Option<&'a BgmTrack>,
     /// Sound effect voices allocated.
     pub se_voices: usize,
+    /// The volume sliders, for a host that has them; `None` shows as `-`.
+    pub levels: Option<AudioLevels>,
+    /// The MIDI `SoundFont` in use, for a host that knows it; `None` shows as `-`.
+    pub soundfont: Option<&'a str>,
 }
 
 /// What a streamed game's background download is doing.
@@ -415,94 +950,6 @@ fn plain(color: Color, text: impl Into<String>) -> Line {
 #[cfg(test)]
 fn text_of(line: &Line) -> String {
     line.iter().map(|span| span.text.as_str()).collect()
-}
-
-/// The box the overlay covers: the upper three quarters of the frame, its
-/// border, padding and 8 x 8 glyphs each `scale` times larger.
-#[derive(Debug, Clone, Copy)]
-struct Area {
-    width: u32,
-    height: u32,
-    scale: u32,
-}
-
-impl Area {
-    fn of(frame: &FrameBuffer, scale: u32) -> Self {
-        Self {
-            width: frame.width,
-            height: frame.height / 4 * 3,
-            scale: scale.max(1),
-        }
-    }
-
-    fn border(&self) -> u32 {
-        BORDER_WIDTH * self.scale
-    }
-
-    /// Space between the frame of the box and the text.
-    fn margin(&self) -> u32 {
-        (BORDER_WIDTH + PADDING) * self.scale
-    }
-
-    fn glyph(&self) -> u32 {
-        GLYPH_SIZE * self.scale
-    }
-
-    /// Text rows that fit inside the border and padding.
-    fn rows(&self) -> usize {
-        let room = self.height.saturating_sub(2 * self.margin());
-        (room / (ROW_HEIGHT * self.scale)) as usize
-    }
-
-    fn columns(&self) -> usize {
-        let room = self.width.saturating_sub(2 * self.margin());
-        (room / self.glyph()) as usize
-    }
-
-    fn fill(&self, frame: &mut FrameBuffer) {
-        let (width, height, border) = (self.width, self.height, self.border());
-        for y in 0..height {
-            for x in 0..width {
-                let edge = x < border
-                    || y < border
-                    || x >= width.saturating_sub(border)
-                    || y >= height.saturating_sub(border);
-                let color = if edge { BORDER } else { BACKGROUND };
-                let (x, y) = (
-                    i32::try_from(x).unwrap_or(i32::MAX),
-                    i32::try_from(y).unwrap_or(i32::MAX),
-                );
-                frame.blend_pixel(x, y, color);
-            }
-        }
-    }
-
-    /// Draws `line` on text row `row`, cut at the right edge.
-    fn draw_line(&self, frame: &mut FrameBuffer, row: usize, line: &Line) {
-        let margin = self.margin();
-        let y = margin
-            + u32::try_from(row)
-                .unwrap_or(u32::MAX)
-                .saturating_mul(ROW_HEIGHT * self.scale);
-        let mut column = 0;
-        for span in line {
-            for c in span.text.chars() {
-                if column >= self.columns() {
-                    return;
-                }
-                let x = margin + u32::try_from(column).unwrap_or(0) * self.glyph();
-                draw_char_scaled(
-                    frame,
-                    i32::try_from(x).unwrap_or(i32::MAX),
-                    i32::try_from(y).unwrap_or(i32::MAX),
-                    c,
-                    self.scale,
-                    span.color,
-                );
-                column += 1;
-            }
-        }
-    }
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -749,7 +1196,10 @@ fn grid(entries: &[String], columns: usize) -> Vec<Line> {
     entries
         .chunks(columns)
         .map(|row| {
-            let cells: Vec<String> = row.iter().map(|cell| format!("{cell:<18}")).collect();
+            let cells: Vec<String> = row
+                .iter()
+                .map(|cell| format!("{cell:<VARIABLE_CELL$}"))
+                .collect();
             plain(VALUE, format!("  {}", cells.concat()))
         })
         .collect()
@@ -768,9 +1218,10 @@ fn inspected_common_event(runner: &EventRunner) -> Option<u32> {
 }
 
 /// Tab 3: audio and one page of the variable tables.
-fn variable_lines(view: &HudView<'_>, page: u32) -> Vec<Line> {
+fn variable_lines(view: &HudView<'_>, page: u32, columns: usize) -> Vec<Line> {
+    // As many of the tables' columns as the card holds, at least one.
+    let across = (columns.saturating_sub(2) / VARIABLE_CELL).clamp(1, VARIABLE_COLUMNS);
     let runner = view.runner;
-    let audio = view.audio;
     let variables = &runner.world.variables;
     let scope = EventScope {
         map_id: runner.map_id,
@@ -793,23 +1244,15 @@ fn variable_lines(view: &HudView<'_>, page: u32) -> Vec<Line> {
             .collect()
     };
     let mut lines = vec![
-        plain(TITLE, "Audio Mixer"),
-        track_line("  BGM:", audio.bgm),
-        track_line("  BGS:", audio.bgs),
-        pairs(&[("  SE Voices:", audio.se_voices.to_string())]),
-        Line::new(),
         plain(
             TITLE,
-            format!(
-                "Variables (page {}/{VARIABLE_PAGES}, Left/Right to page)",
-                page + 1
-            ),
+            format!("Variables (page {}/{VARIABLE_PAGES})", page + 1),
         ),
         plain(LABEL, "V"),
     ];
-    lines.extend(grid(&numeric("V", 2_000_000), VARIABLE_COLUMNS));
+    lines.extend(grid(&numeric("V", 2_000_000), across));
     lines.push(plain(LABEL, "Sys"));
-    lines.extend(grid(&numeric("Sys", 9_000_000), VARIABLE_COLUMNS));
+    lines.extend(grid(&numeric("Sys", 9_000_000), across));
     lines.push(plain(LABEL, "S"));
     lines.extend((strings..strings + STRINGS_PER_PAGE).map(|n| {
         plain(
@@ -823,11 +1266,115 @@ fn variable_lines(view: &HudView<'_>, page: u32) -> Vec<Line> {
             let entries: Vec<String> = (0..10usize)
                 .map(|n| format!("C[{n}]={}", runner.world.common_selves.int(id, n)))
                 .collect();
-            lines.extend(grid(&entries, VARIABLE_COLUMNS));
+            lines.extend(grid(&entries, across));
         }
         None => lines.push(plain(LABEL, "C (no common event running)")),
     }
     lines
+}
+
+/// Tab 4: the audio mixer.
+fn audio_lines(view: &HudView<'_>) -> Vec<Line> {
+    let audio = view.audio;
+    let percent = |value: Option<u32>| value.map_or_else(|| "-".to_owned(), |v| format!("{v}%"));
+    let levels = audio.levels;
+    vec![
+        plain(TITLE, "Audio Mixer"),
+        track_line("  BGM:", audio.bgm),
+        track_line("  BGS (ch 0):", audio.bgs),
+        pairs(&[("  SE Voices:", audio.se_voices.to_string())]),
+        Line::new(),
+        plain(TITLE, "Volume"),
+        pairs(&[
+            ("  Master:", percent(levels.map(|l| l.master))),
+            ("BGM:", percent(levels.map(|l| l.bgm))),
+            ("SE:", percent(levels.map(|l| l.se))),
+        ]),
+        Line::new(),
+        plain(TITLE, "MIDI"),
+        pairs(&[("  SoundFont:", audio.soundfont.unwrap_or("-").to_owned())]),
+    ]
+}
+
+/// How a facing prints in the event table.
+fn facing_name(facing: wolf_core::Direction) -> String {
+    format!("{facing:?}")
+}
+
+/// Tab 5: the lines that stay on top (the interpreters and the table's titles) and the table of
+/// the map's event actors under them, one line each.
+fn event_parts(view: &HudView<'_>) -> (Vec<Line>, Vec<Line>) {
+    let runner = view.runner;
+    let ids = |ids: Vec<u32>| {
+        if ids.is_empty() {
+            "0 active".to_owned()
+        } else {
+            let list: Vec<String> = ids.iter().map(u32::to_string).collect();
+            format!("{} active ({})", ids.len(), list.join(", "))
+        }
+    };
+    let stack = runner.interpreter.call_stack();
+    let mut pinned = vec![
+        pairs(&[
+            ("Map:", format!("ID {}", runner.map_id)),
+            ("Event actors:", runner.actors.len().to_string()),
+        ]),
+        pairs(&[(
+            "Main:",
+            if runner.interpreter.is_running() {
+                format!("Busy ({} frames)", stack.len())
+            } else {
+                "Idle".to_owned()
+            },
+        )]),
+    ];
+    pinned.extend(stack.iter().enumerate().map(|(depth, (common, pc))| {
+        let frame = match common {
+            Some(id) => format!("common event {id}"),
+            None => "map event".to_owned(),
+        };
+        plain(VALUE, format!("  #{depth} {frame} at command {pc}"))
+    }));
+    pinned.push(pairs(&[(
+        "Parallel Common Events:",
+        ids(runner.parallel.running_ids()),
+    )]));
+    pinned.push(pairs(&[(
+        "Parallel Map Events:",
+        ids(runner.parallel_events.running_ids()),
+    )]));
+    pinned.push(plain(
+        TITLE,
+        format!(
+            "{:<6}{:<12}{:<8}{:<6}{:<6}{}",
+            "ID", "Tile", "Facing", "Page", "Move", "Run"
+        ),
+    ));
+    let rows = runner
+        .actors
+        .iter()
+        .map(|actor| {
+            let id = actor
+                .event_id
+                .map_or_else(|| "Hero".to_owned(), |id| id.to_string());
+            let running = actor
+                .event_id
+                .is_some_and(|id| runner.parallel_events.is_running(id));
+            plain(
+                VALUE,
+                format!(
+                    "{:<6}{:<12}{:<8}{:<6}{:<6}{}",
+                    id,
+                    format!("({}, {})", actor.body.tile_x, actor.body.tile_y),
+                    facing_name(actor.body.facing),
+                    actor.page.map_or_else(|| "-".to_owned(), |p| p.to_string()),
+                    if actor.body.is_moving { "yes" } else { "no" },
+                    if running { "parallel" } else { "" },
+                ),
+            )
+        })
+        .collect();
+    (pinned, rows)
 }
 
 #[cfg(test)]
@@ -877,13 +1424,13 @@ mod tests {
     fn tabs_toggle_cycle_and_close() {
         let mut hud = DiagnosticHud::new();
         assert!(!hud.is_open());
-        hud.toggle(HudTab::PictureStack);
-        assert_eq!(hud.tab(), HudTab::PictureStack);
-        hud.toggle(HudTab::VariableAudio);
-        assert_eq!(hud.tab(), HudTab::VariableAudio);
-        hud.toggle(HudTab::VariableAudio);
+        hud.toggle(HudTab::Pictures);
+        assert_eq!(hud.tab(), HudTab::Pictures);
+        hud.toggle(HudTab::Variables);
+        assert_eq!(hud.tab(), HudTab::Variables);
+        hud.toggle(HudTab::Variables);
         assert_eq!(hud.tab(), HudTab::None, "the open tab toggles off");
-        let seen: Vec<HudTab> = (0..4)
+        let seen: Vec<HudTab> = (0..6)
             .map(|_| {
                 hud.cycle();
                 hud.tab()
@@ -892,15 +1439,37 @@ mod tests {
         assert_eq!(
             seen,
             [
-                HudTab::EngineOverview,
-                HudTab::PictureStack,
-                HudTab::VariableAudio,
+                HudTab::Engine,
+                HudTab::Pictures,
+                HudTab::Variables,
+                HudTab::Audio,
+                HudTab::Events,
                 HudTab::None
-            ]
+            ],
+            "the touch gesture's sequence"
         );
-        hud.toggle(HudTab::EngineOverview);
+        hud.toggle(HudTab::Engine);
         hud.close();
         assert!(!hud.is_open());
+    }
+
+    #[test]
+    fn the_old_tab_names_are_aliases() {
+        assert_eq!(HudTab::EngineOverview, HudTab::Engine);
+        assert_eq!(HudTab::PictureStack, HudTab::Pictures);
+        assert_eq!(HudTab::VariableAudio, HudTab::Variables);
+    }
+
+    #[test]
+    fn next_and_prev_are_inverses_around_the_ring() {
+        let mut tab = HudTab::None;
+        for _ in 0..6 {
+            assert_eq!(tab.next().prev(), tab);
+            tab = tab.next();
+        }
+        assert_eq!(tab, HudTab::None);
+        assert_eq!(HudTab::Engine.label(), "Engine (F1)");
+        assert_eq!(HudTab::None.label(), "");
     }
 
     #[test]
@@ -908,8 +1477,10 @@ mod tests {
         let mut hud = DiagnosticHud::new();
         assert!(!hud.handle(HudKey::Close), "nothing to close");
         assert!(!hud.handle(HudKey::PageNext), "not on the variable tab");
+        assert!(!hud.handle(HudKey::TabNext), "closed");
+        assert!(!hud.handle(HudKey::ScrollDown), "closed");
         assert!(hud.handle(HudKey::Engine));
-        assert_eq!(hud.tab(), HudTab::EngineOverview);
+        assert_eq!(hud.tab(), HudTab::Engine);
         assert!(!hud.handle(HudKey::PagePrevious));
         assert!(hud.handle(HudKey::Variables));
         assert!(hud.handle(HudKey::PageNext));
@@ -919,12 +1490,72 @@ mod tests {
     }
 
     #[test]
+    fn tab_keys_walk_the_five_tabs_and_wrap_without_closing() {
+        let mut hud = DiagnosticHud::new();
+        assert!(hud.handle(HudKey::Audio));
+        assert_eq!(hud.tab(), HudTab::Audio);
+        assert!(hud.handle(HudKey::TabNext));
+        assert_eq!(hud.tab(), HudTab::Events);
+        assert!(hud.handle(HudKey::TabNext));
+        assert_eq!(
+            hud.tab(),
+            HudTab::Engine,
+            "past the last tab, back to the first"
+        );
+        assert!(hud.handle(HudKey::TabPrev));
+        assert_eq!(hud.tab(), HudTab::Events);
+        assert!(hud.handle(HudKey::Events));
+        assert!(!hud.is_open(), "the events key toggles it off");
+    }
+
+    #[test]
+    fn scrolling_stays_inside_the_list_and_resets_with_the_tab() {
+        let mut hud = DiagnosticHud::new();
+        assert!(!hud.handle_scroll(3, 10), "closed panel takes no wheel");
+        assert!(!hud.handle_drag(-30, 10), "or drag");
+        hud.toggle(HudTab::Pictures);
+        assert!(hud.handle_scroll(3, 10));
+        assert_eq!(hud.scroll(), 3);
+        assert!(hud.handle_scroll(100, 10));
+        assert_eq!(hud.scroll(), 9, "the last line stays reachable, no further");
+        assert!(hud.handle_scroll(-100, 10));
+        assert_eq!(hud.scroll(), 0);
+        hud.scroll_down(10);
+        hud.toggle(HudTab::Events);
+        assert_eq!(hud.scroll(), 0, "a new tab starts at the top");
+        hud.scroll_down(10);
+        hud.cycle();
+        assert_eq!(hud.scroll(), 0);
+    }
+
+    #[test]
+    fn a_drag_scrolls_one_line_past_a_few_pixels_and_ignores_a_wobble() {
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Events);
+        assert!(!hud.handle_drag(8, 10), "a wobble");
+        assert!(!hud.handle_drag(-8, 10));
+        assert!(hud.handle_drag(-20, 10), "finger up: toward the end");
+        assert_eq!(hud.scroll(), 1);
+        assert!(hud.handle_drag(20, 10), "finger down: toward the top");
+        assert_eq!(hud.scroll(), 0);
+    }
+
+    #[test]
+    fn the_variable_page_resets_the_scroll() {
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Variables);
+        hud.scroll_down(10);
+        hud.page_next();
+        assert_eq!((hud.page(), hud.scroll()), (1, 0));
+    }
+
+    #[test]
     fn paging_wraps_and_only_moves_on_the_variable_tab() {
         let mut hud = DiagnosticHud::new();
-        hud.toggle(HudTab::EngineOverview);
+        hud.toggle(HudTab::Engine);
         hud.page_next();
         assert_eq!(hud.page(), 0);
-        hud.toggle(HudTab::VariableAudio);
+        hud.toggle(HudTab::Variables);
         hud.page_previous();
         assert_eq!(hud.page(), VARIABLE_PAGES - 1);
         hud.page_next();
@@ -939,25 +1570,238 @@ mod tests {
         let before = frame.clone();
         DiagnosticHud::new().render(&mut frame, &view(&runner, &player), 1);
         assert_eq!(frame, before);
+        let mut canvas = OverlayCanvas::from_framebuffer(&mut frame);
+        DiagnosticHud::new().render_overlay(&mut canvas, &view(&runner, &player));
+        assert_eq!(frame, before, "the overlay path writes nothing either");
+    }
+
+    fn window(width: u32, height: u32) -> Vec<Color> {
+        vec![Color::TRANSPARENT; width as usize * height as usize]
     }
 
     #[test]
-    fn an_open_hud_draws_its_border_and_fill_over_the_top_three_quarters() {
+    fn an_open_panel_dims_the_window_and_draws_a_rounded_card() {
         let runner = EventRunner::new();
         let player = Player::new(0, 0);
-        let mut frame = FrameBuffer::new(200, 100);
+        let (w, h) = (640, 480);
+        let mut pixels = window(w, h);
         let mut hud = DiagnosticHud::new();
-        hud.toggle(HudTab::EngineOverview);
-        hud.render(&mut frame, &view(&runner, &player), 1);
-        assert_eq!(frame.get_pixel(0, 0), Some(BORDER));
-        assert_eq!(frame.get_pixel(199, 74), Some(BORDER));
-        assert_eq!(
-            frame.get_pixel(199, 75),
-            Some(Color::BLACK),
-            "below the box"
+        hud.toggle(HudTab::Engine);
+        hud.render_overlay(
+            &mut OverlayCanvas::from_slice(w, h, &mut pixels),
+            &view(&runner, &player),
         );
-        let inside = frame.get_pixel(190, 70).expect("inside");
-        assert_eq!(inside, BACKGROUND.blend_over(Color::BLACK));
+        let at = |x: usize, y: usize| pixels[y * w as usize + x];
+        assert_eq!(
+            at(0, 0),
+            BACKDROP.blend_over(Color::TRANSPARENT),
+            "the backdrop"
+        );
+        let layout = DiagnosticLayout::new(w, h);
+        let mid = (w as usize / 2, h as usize - 40);
+        assert_eq!(
+            at(mid.0, mid.1),
+            CARD.blend_over(BACKDROP.blend_over(Color::TRANSPARENT)),
+            "the card over the backdrop"
+        );
+        let corner = at(
+            usize::try_from(layout.card.x).unwrap(),
+            usize::try_from(layout.card.y).unwrap(),
+        );
+        assert_eq!(
+            corner,
+            BACKDROP.blend_over(Color::TRANSPARENT),
+            "the corner is rounded off"
+        );
+    }
+
+    #[test]
+    fn the_panel_scales_with_the_window_not_the_frame() {
+        let small = DiagnosticLayout::new(640, 480);
+        let big = DiagnosticLayout::new(2560, 1440);
+        assert_eq!(small.scale, 1);
+        assert_eq!(big.scale, 3);
+        assert!(big.rows() > 0 && big.columns() > small.columns());
+        // The row height grows with the glyphs.
+        let rows_at = |l: &DiagnosticLayout| l.body.height / (l.scale * ROW_H);
+        assert!(rows_at(&big) > 0);
+    }
+
+    #[test]
+    fn the_layout_stays_inside_the_window_at_every_size() {
+        for (w, h) in [
+            (0, 0),
+            (1, 1),
+            (100, 80),
+            (320, 240),
+            (640, 480),
+            (1060, 2376),
+            (2344, 2156),
+            (1920, 1080),
+            (3840, 2160),
+        ] {
+            let l = DiagnosticLayout::new(w, h);
+            let right = |b: HudBounds| i64::from(b.x) + i64::from(b.width);
+            let bottom = |b: HudBounds| i64::from(b.y) + i64::from(b.height);
+            assert!(right(l.card) <= i64::from(w), "{w}x{h}");
+            assert!(bottom(l.card) <= i64::from(h), "{w}x{h}");
+            if w >= 320 {
+                assert!(right(l.close) <= right(l.card), "{w}x{h} close");
+                for (_, tab) in l.tabs.into_iter().flatten() {
+                    assert!(right(tab) <= right(l.card), "{w}x{h} tab");
+                    assert!(tab.x >= l.card.x, "{w}x{h} tab");
+                }
+                assert!(bottom(l.body) <= bottom(l.card), "{w}x{h} body");
+            }
+            // Drawing any tab into any size never panics.
+            let runner = EventRunner::new();
+            let player = Player::new(0, 0);
+            let mut pixels = window(w, h);
+            for tab in HudTab::ALL {
+                let mut hud = DiagnosticHud::new();
+                hud.toggle(tab);
+                hud.render_overlay(
+                    &mut OverlayCanvas::from_slice(w, h, &mut pixels),
+                    &view(&runner, &player),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tabs_wrap_onto_more_lines_on_a_narrow_phone() {
+        let wide = DiagnosticLayout::new(1280, 720);
+        let narrow = DiagnosticLayout::new(280, 560);
+        let lines = |l: &DiagnosticLayout| {
+            let mut ys: Vec<i32> = l.tabs.into_iter().flatten().map(|(_, b)| b.y).collect();
+            ys.dedup();
+            ys.len()
+        };
+        assert_eq!(lines(&wide), 1);
+        assert!(lines(&narrow) > 1, "five pills do not fit one 280 px line");
+        for (_, tab) in narrow.tabs.into_iter().flatten() {
+            assert!(
+                i64::from(tab.x) + i64::from(tab.width)
+                    <= i64::from(narrow.close.x) + i64::from(narrow.close.width)
+            );
+        }
+    }
+
+    fn center(bounds: HudBounds) -> (i32, i32) {
+        (
+            bounds.x + i32::try_from(bounds.width / 2).unwrap(),
+            bounds.y + i32::try_from(bounds.height / 2).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_press_while_closed_is_not_taken() {
+        let mut hud = DiagnosticHud::new();
+        assert!(!hud.handle_click(10, 10, 640, 480));
+    }
+
+    #[test]
+    fn clicking_a_tab_pill_opens_that_tab() {
+        let layout = DiagnosticLayout::new(1280, 720);
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Engine);
+        for (tab, bounds) in layout.tabs.into_iter().flatten() {
+            if tab == HudTab::Engine {
+                continue;
+            }
+            let (x, y) = center(bounds);
+            assert!(hud.handle_click(x, y, 1280, 720));
+            assert_eq!(hud.tab(), tab);
+            hud.toggle(HudTab::Engine);
+        }
+    }
+
+    #[test]
+    fn the_close_box_and_the_backdrop_close_the_panel() {
+        let layout = DiagnosticLayout::new(1280, 720);
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Pictures);
+        let (x, y) = center(layout.close);
+        assert!(hud.handle_click(x, y, 1280, 720));
+        assert!(!hud.is_open());
+
+        hud.toggle(HudTab::Pictures);
+        assert!(hud.handle_click(1, 1, 1280, 720), "the backdrop is taken");
+        assert!(!hud.is_open(), "and closes it");
+    }
+
+    #[test]
+    fn a_press_on_the_card_is_taken_and_leaves_it_open() {
+        let layout = DiagnosticLayout::new(1280, 720);
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Engine);
+        let (x, y) = center(layout.body);
+        assert!(hud.handle_click(x, y, 1280, 720));
+        assert_eq!(hud.tab(), HudTab::Engine);
+    }
+
+    #[test]
+    fn the_page_buttons_turn_the_variable_page_only_on_the_variable_tab() {
+        let layout = DiagnosticLayout::new(1280, 720);
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Engine);
+        let (px, py) = center(layout.next_page);
+        assert!(
+            hud.handle_click(px, py, 1280, 720),
+            "taken, but only a card press"
+        );
+        assert_eq!(hud.page(), 0);
+        assert!(hud.is_open());
+
+        hud.toggle(HudTab::Variables);
+        assert!(hud.handle_click(px, py, 1280, 720));
+        assert_eq!(hud.page(), 1);
+        let (bx, by) = center(layout.prev_page);
+        assert!(hud.handle_click(bx, by, 1280, 720));
+        assert!(hud.handle_click(bx, by, 1280, 720));
+        assert_eq!(hud.page(), VARIABLE_PAGES - 1, "wraps before the first");
+    }
+
+    #[test]
+    fn the_scroll_extent_counts_the_scrolling_lines_of_the_open_tab() {
+        let mut runner = EventRunner::new();
+        for id in 1..=7 {
+            show(&mut runner, id, PictureSource::File(format!("P{id}.png")));
+        }
+        let player = Player::new(0, 0);
+        let mut hud = DiagnosticHud::new();
+        assert_eq!(hud.scroll_extent(&view(&runner, &player)), 0, "closed");
+        hud.toggle(HudTab::Pictures);
+        assert_eq!(
+            hud.scroll_extent(&view(&runner, &player)),
+            7,
+            "the table, not its titles"
+        );
+    }
+
+    fn painted(hud: &DiagnosticHud, runner: &EventRunner, w: u32, h: u32) -> Vec<Color> {
+        let player = Player::new(0, 0);
+        let mut pixels = window(w, h);
+        hud.render_overlay(
+            &mut OverlayCanvas::from_slice(w, h, &mut pixels),
+            &view(runner, &player),
+        );
+        pixels
+    }
+
+    #[test]
+    fn scrolling_changes_what_the_pictures_tab_draws() {
+        let mut runner = EventRunner::new();
+        for id in 1..=40 {
+            show(&mut runner, id, PictureSource::File(format!("P{id}.png")));
+        }
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Pictures);
+        let top = painted(&hud, &runner, 640, 480);
+        hud.scroll_down(40);
+        hud.scroll_down(40);
+        let scrolled = painted(&hud, &runner, 640, 480);
+        assert_ne!(top, scrolled, "the rows moved");
     }
 
     #[test]
@@ -1201,19 +2045,19 @@ mod tests {
             .strings
             .insert(0, "Wolfarl".to_owned());
         let player = Player::new(0, 0);
-        let first = texts(&variable_lines(&view(&runner, &player), 0)).join("\n");
+        let first = texts(&variable_lines(&view(&runner, &player), 0, 80)).join("\n");
         assert!(first.contains("V[3]=-5"), "{first}");
         assert!(!first.contains("V[25]="), "{first}");
         assert!(first.contains("page 1/500"), "{first}");
         assert!(first.contains("S[0]=\"Wolfarl\""), "{first}");
         assert!(first.contains("C (no common event running)"), "{first}");
-        let second = texts(&variable_lines(&view(&runner, &player), 1)).join("\n");
+        let second = texts(&variable_lines(&view(&runner, &player), 1, 80)).join("\n");
         assert!(second.contains("V[25]=42"), "{second}");
         assert!(!second.contains("V[3]="), "{second}");
     }
 
     #[test]
-    fn the_audio_section_names_the_playing_tracks() {
+    fn the_audio_tab_names_the_playing_tracks_and_levels() {
         let runner = EventRunner::new();
         let player = Player::new(0, 0);
         let bgm = BgmTrack::from_percents("BGM/Town01.mid".to_owned(), 100, 100);
@@ -1222,10 +2066,76 @@ mod tests {
             bgm: Some(&bgm),
             bgs: None,
             se_voices: 2,
+            levels: Some(AudioLevels {
+                master: 80,
+                bgm: 70,
+                se: 60,
+            }),
+            soundfont: Some("Built-in"),
         };
-        let lines = texts(&variable_lines(&hud_view, 0));
+        let lines = texts(&audio_lines(&hud_view));
         assert!(lines[1].contains("\"BGM/Town01.mid\""), "{lines:?}");
         assert!(lines[2].contains("None"), "{lines:?}");
         assert!(lines[3].contains('2'), "{lines:?}");
+        let all = lines.join("\n");
+        assert!(all.contains("Master: 80% BGM: 70% SE: 60%"), "{all}");
+        assert!(all.contains("SoundFont: Built-in"), "{all}");
+        let bare = texts(&audio_lines(&view(&runner, &player))).join("\n");
+        assert!(bare.contains("Master: - BGM: - SE: -"), "{bare}");
+    }
+
+    #[test]
+    fn the_variable_grid_uses_as_many_columns_as_the_card_holds() {
+        let runner = EventRunner::new();
+        let player = Player::new(0, 0);
+        let shown = view(&runner, &player);
+        let cells_in_a_row = |columns: usize| {
+            let lines = texts(&variable_lines(&shown, 0, columns));
+            let first = lines.iter().find(|l| l.contains("V[0]=")).expect("a V row");
+            first.matches("V[").count()
+        };
+        assert_eq!(cells_in_a_row(120), 4, "a wide card: the four columns");
+        assert_eq!(cells_in_a_row(62), 3, "a phone");
+        assert_eq!(cells_in_a_row(30), 1, "a sliver still lists the variables");
+        assert_eq!(cells_in_a_row(0), 1);
+    }
+
+    #[test]
+    fn the_variable_tab_no_longer_carries_the_mixer() {
+        let runner = EventRunner::new();
+        let player = Player::new(0, 0);
+        let lines = texts(&variable_lines(&view(&runner, &player), 0, 80));
+        assert!(
+            !lines.iter().any(|l| l.contains("Audio Mixer")),
+            "{lines:?}"
+        );
+        assert!(lines[0].starts_with("Variables (page 1/500"), "{lines:?}");
+    }
+
+    #[test]
+    fn the_events_tab_lists_actors_and_the_parallel_runners() {
+        let mut runner = EventRunner::new();
+        let event = crate::test_support::test_event(4, 3, 5, Vec::new());
+        runner
+            .actors
+            .push(wolf_core::actor::EventActor::new(&event));
+        let player = Player::new(0, 0);
+        let (pinned, rows) = event_parts(&view(&runner, &player));
+        let pinned = texts(&pinned);
+        assert!(pinned[0].contains("Event actors: 1"), "{pinned:?}");
+        assert!(pinned[1].contains("Main: Idle"), "{pinned:?}");
+        assert!(
+            pinned
+                .iter()
+                .any(|l| l.contains("Parallel Common Events: 0 active"))
+        );
+        assert!(
+            pinned.last().is_some_and(|l| l.starts_with("ID")),
+            "{pinned:?}"
+        );
+        let rows = texts(&rows);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].starts_with('4'), "{rows:?}");
+        assert!(rows[0].contains("(3, 5)"), "{rows:?}");
     }
 }
