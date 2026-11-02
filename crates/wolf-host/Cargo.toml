@@ -28,6 +28,10 @@ fontdue = "0.9"
 # Font family lookup in game-folder and host fonts; pure Rust.
 fontdb = { version = "0.16", default-features = false, features = ["std"] }
 
+# The settings modal: declarative Material 3 UI (`ui/settings.slint`) rendered by Slint's software
+# renderer into the overlay's pixel buffer; Slint owns no window, event loop or GPU context.
+slint = { version = "1.18", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
+
 # Host fonts are read from disk (the browser has none): fontdb scans the
 # system font folders and fontconfig's configuration, in pure Rust.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -35,6 +39,10 @@ fontdb = { version = "0.16", features = ["fs", "memmap", "fontconfig"] }
 # Texture decoding runs on all cores; wasm32 has no threads and decodes in
 # sequence.
 rayon = "1.10"
+
+# The Material 3 style is chosen in `build.rs`, not by a `slint` feature.
+[build-dependencies]
+slint-build = "1.18"
 
 [dev-dependencies]
 # Synthetic `.wolf` archives for the container tests.

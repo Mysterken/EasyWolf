@@ -155,6 +155,19 @@ impl SettingsTab {
         Self::Developer,
     ];
 
+    /// The tab's place in the header, from 0.
+    pub(crate) fn index(self) -> usize {
+        Self::ORDER
+            .iter()
+            .position(|tab| *tab == self)
+            .unwrap_or_default()
+    }
+
+    /// The tab at place `index` of the header; the first tab for a place past the last.
+    pub(crate) fn from_index(index: usize) -> Self {
+        Self::ORDER.get(index).copied().unwrap_or_default()
+    }
+
     /// The tab's header text.
     pub fn name(&self) -> &'static str {
         match self {
@@ -278,7 +291,7 @@ enum Kind {
 
 /// One editable row of the modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Setting {
+pub(crate) enum Setting {
     PadLayout,
     PadOpacity,
     PadScale,
@@ -450,7 +463,7 @@ impl Setting {
     }
 
     /// The flag a toggle row edits.
-    fn flag(self, settings: &mut PlayerSettings) -> Option<&mut bool> {
+    pub(crate) fn flag(self, settings: &mut PlayerSettings) -> Option<&mut bool> {
         Some(match self {
             Self::LeftHanded => &mut settings.left_handed,
             Self::Haptics => &mut settings.haptics,
@@ -467,7 +480,7 @@ impl Setting {
         })
     }
 
-    fn flag_value(self, settings: &PlayerSettings) -> bool {
+    pub(crate) fn flag_value(self, settings: &PlayerSettings) -> bool {
         match self {
             Self::LeftHanded => settings.left_handed,
             Self::Haptics => settings.haptics,
@@ -497,7 +510,7 @@ impl Setting {
     }
 
     /// The slider's current value in its spec's units.
-    fn units(self, settings: &PlayerSettings) -> f32 {
+    pub(crate) fn units(self, settings: &PlayerSettings) -> f32 {
         match self {
             Self::PadOpacity => settings.pad_opacity * 100.0,
             Self::PadScale => settings.pad_scale * 100.0,
@@ -523,6 +536,17 @@ impl Setting {
             }
         }
         best.0
+    }
+
+    /// Sets a slider to the step nearest to `units` (a slider that is not continuous, like the
+    /// modal's, lands on the same values the built-in one does).
+    pub(crate) fn set_units(self, settings: &mut PlayerSettings, units: f32) {
+        let Some(spec) = self.slider() else { return };
+        let steps = (units - f32::from(spec.min)) / f32::from(spec.step);
+        let steps = steps.round().clamp(0.0, f32::from(spec.steps));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let index = steps as u16; // Rounded and clamped to 0..=steps just above.
+        self.set_slider_index(settings, index);
     }
 
     fn set_slider_index(self, settings: &mut PlayerSettings, index: u16) {
@@ -1080,6 +1104,28 @@ impl SettingsOverlay {
     /// the modal has closed itself.
     pub fn take_return_to_launcher(&mut self) -> bool {
         std::mem::take(&mut self.return_to_launcher)
+    }
+
+    /// Shows `tab` while the modal is open, for a modal drawn elsewhere (the Slint one) that has
+    /// switched pages itself. A closed modal stays closed.
+    pub(crate) fn follow_tab(&mut self, tab: SettingsTab) {
+        if let SettingsOverlayState::Open { tab: shown, .. } = &mut self.state
+            && *shown != tab
+        {
+            self.switch_tab(tab);
+        }
+    }
+
+    /// "Return to Launcher" was pressed on a modal drawn elsewhere: asks for the launcher and
+    /// closes, like the built-in button.
+    pub(crate) fn request_return_to_launcher(&mut self) {
+        self.return_to_launcher = true;
+        self.close();
+    }
+
+    /// The "Diagnostic Panel" button was pressed on a modal drawn elsewhere.
+    pub(crate) fn request_diagnostic(&mut self) {
+        self.open_diagnostic = true;
     }
 
     pub fn active_tab(&self) -> Option<SettingsTab> {

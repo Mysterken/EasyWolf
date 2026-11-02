@@ -9,6 +9,7 @@
 //! and draws on no window; the front end gives it input and takes pixels.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use wolf_core::AudioEngine;
 use wolf_render::overlay::{HudBounds, HudStats, OverlayCanvas, hud_bounds, render_hud};
@@ -19,6 +20,10 @@ use crate::engine::EngineHost;
 use crate::overlay_layer::OverlayLayer;
 use crate::settings::{HudMode, PlayerSettings, SoundFontChoice};
 use crate::settings_overlay::{SettingsNav, SettingsOverlay};
+use crate::slint_overlay::{ModalSpot, PointerPhase, SlintEvent, SlintOverlay};
+
+/// How far the modal's animations move on each frame that is drawn while one runs.
+const ANIMATION_STEP: Duration = Duration::from_millis(16);
 
 /// See the [module](self).
 #[derive(Debug)]
@@ -38,6 +43,10 @@ pub struct SettingsSession {
     /// The modal's "Diagnostic Panel" row closed it, and [`Self::sync_host`] has not opened the
     /// panel yet.
     diagnostic_pending: bool,
+    /// The Material modal Slint draws and takes the pointer for; it lives while the modal is open.
+    slint: Option<SlintOverlay>,
+    /// The layer holds the Slint modal's frame.
+    layer_is_slint: bool,
 }
 
 impl SettingsSession {
@@ -53,6 +62,8 @@ impl SettingsSession {
             applied: None,
             unsaved: false,
             diagnostic_pending: false,
+            slint: None,
+            layer_is_slint: false,
         }
     }
 
@@ -62,6 +73,7 @@ impl SettingsSession {
     pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
         self.font = font;
         self.layer = OverlayLayer::new();
+        self.layer_is_slint = false;
     }
 
     /// The face the overlay's text is drawn with.
@@ -151,27 +163,21 @@ impl SettingsSession {
         let taken = self
             .overlay
             .handle_nav(nav, &mut self.settings, &self.soundfonts);
+        if let (Some(slint), Some(tab)) = (&mut self.slint, self.overlay.active_tab()) {
+            slint.show(&self.settings, tab);
+        }
         self.after_input(&before);
         self.hand_over_to_diagnostic();
         taken
     }
 
     /// A press at window pixel `(x, y)` of a `width` x `height` window. True when the modal took
-    /// it. While the modal is closed a press on the gear opens it and is taken as well.
+    /// it. While the modal is closed a press on the gear opens it and is taken as well. The open
+    /// modal takes every press inside the window, since its backdrop covers it all; what the press
+    /// does (a button, a switch, a tab) is decided as the pointer is lifted, in [`Self::release`].
     pub fn press(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
         if self.is_open() {
-            let before = self.settings.clone();
-            let taken = self.overlay.handle_click(
-                x,
-                y,
-                &mut self.settings,
-                width,
-                height,
-                &self.soundfonts,
-            );
-            self.after_input(&before);
-            self.hand_over_to_diagnostic();
-            return taken;
+            return self.slint_pointer(x, y, width, height, PointerPhase::Press);
         }
         if self.gear_hit(x, y, width, height) {
             self.overlay.toggle();
@@ -181,18 +187,115 @@ impl SettingsSession {
     }
 
     /// The pointer or finger that pressed the modal moved to window pixel `(x, y)` of a `width` x
-    /// `height` window. Only a slider follows it, so a held pointer never flips a toggle or
-    /// cycles a choice. True when it set a slider; always false while the modal is closed.
+    /// `height` window: a slider follows it, a list scrolls. True when the open modal took it;
+    /// always false while the modal is closed.
     pub fn drag(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        self.slint_pointer(x, y, width, height, PointerPhase::Move)
+    }
+
+    /// The pointer or finger that pressed the modal came up at window pixel `(x, y)`: a button,
+    /// a switch or a tab is activated here. True when the open modal took it.
+    pub fn release(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        self.slint_pointer(x, y, width, height, PointerPhase::Release)
+    }
+
+    /// The pointer or finger that pressed the modal was taken back by the system: nothing it held
+    /// is activated.
+    pub fn cancel(&mut self) {
+        if self.is_open()
+            && let Some(slint) = &mut self.slint
+        {
+            let before = self.settings.clone();
+            slint.dispatch_pointer(0.0, 0.0, PointerPhase::Cancel);
+            self.take_from_slint(&before, true);
+        }
+    }
+
+    /// Hands a pointer to the open modal and carries what it edited into the settings.
+    fn slint_pointer(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        phase: PointerPhase,
+    ) -> bool {
         if !self.is_open() {
             return false;
         }
+        let inside = |v: i32, limit: u32| v >= 0 && i64::from(v) < i64::from(limit);
+        if !inside(x, width) || !inside(y, height) {
+            return false;
+        }
+        self.sync_slint();
         let before = self.settings.clone();
-        let moved = self
-            .overlay
-            .handle_drag(x, y, &mut self.settings, width, height);
-        self.after_input(&before);
-        moved
+        let Some(slint) = &mut self.slint else {
+            return false;
+        };
+        slint.resize(width, height);
+        // Pixel coordinates are far below what an `f32` holds exactly.
+        #[allow(clippy::cast_precision_loss)]
+        slint.dispatch_pointer(x as f32, y as f32, phase);
+        self.take_from_slint(&before, phase != PointerPhase::Move);
+        true
+    }
+
+    /// Brings the Slint modal in step with the overlay: made when the modal has opened, dropped
+    /// (with its frame buffer) when it has closed.
+    fn sync_slint(&mut self) {
+        match (self.overlay.active_tab(), self.slint.is_some()) {
+            (Some(tab), false) => {
+                self.slint = Some(SlintOverlay::new(&self.settings, &self.soundfonts, tab));
+                self.layer_is_slint = false;
+            }
+            (None, true) => self.slint = None,
+            _ => {}
+        }
+    }
+
+    /// Takes from the Slint modal what the player edited and pressed since the last time.
+    fn take_from_slint(&mut self, before: &PlayerSettings, settle: bool) {
+        let Some(slint) = &mut self.slint else {
+            return;
+        };
+        let tab = slint.store(&mut self.settings, settle);
+        self.overlay.follow_tab(tab);
+        for event in slint.take_events() {
+            match event {
+                SlintEvent::Close => self.overlay.close(),
+                SlintEvent::ReturnToLauncher => self.overlay.request_return_to_launcher(),
+                SlintEvent::ResetTab => {
+                    self.overlay.reset_current_tab(&mut self.settings);
+                    slint.show(
+                        &self.settings,
+                        self.overlay.active_tab().unwrap_or_default(),
+                    );
+                }
+                SlintEvent::OpenDiagnostic => self.overlay.request_diagnostic(),
+            }
+        }
+        self.after_input(before);
+        self.hand_over_to_diagnostic();
+    }
+
+    /// Where `spot` is on the open modal in a `width` x `height` window, for a front end that aims
+    /// a press at it; `None` while the modal is closed.
+    pub fn modal_spot(&mut self, width: u32, height: u32, spot: ModalSpot) -> Option<(i32, i32)> {
+        if !self.is_open() {
+            return None;
+        }
+        self.sync_slint();
+        let slint = self.slint.as_mut()?;
+        slint.resize(width, height);
+        // The scrolling pages are laid out when drawn.
+        slint.refresh();
+        Some(slint.spot(spot))
+    }
+
+    /// Whether the open modal still moves (a switch sliding, a ripple): the front end should
+    /// compose again, even with no input, until it stops.
+    pub fn is_animating(&self) -> bool {
+        self.slint.as_ref().is_some_and(SlintOverlay::is_animating)
     }
 
     /// Whether `(x, y)` is on the gear button, which only a closed modal shows.
@@ -307,6 +410,30 @@ impl SettingsSession {
         stats: &HudStats,
         host: Option<&EngineHost>,
     ) -> &OverlayLayer {
+        self.sync_slint();
+        if let Some(slint) = &mut self.slint {
+            slint.resize(width, height);
+            if slint.is_animating() {
+                slint.advance(ANIMATION_STEP);
+            }
+            slint.refresh();
+            if slint.has_fresh_frame()
+                || !self.layer_is_slint
+                || self.layer.size() != (width, height)
+            {
+                let full = HudBounds {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                };
+                self.layer
+                    .update_slice(width, height, &[full], |pixels| slint.copy_to_layer(pixels));
+            }
+            self.layer_is_slint = self.layer.size() == (width, height);
+            return &self.layer;
+        }
+        self.layer_is_slint = false;
         let settings = &self.settings;
         let hud_on = settings.hud_mode != HudMode::Off;
         let diagnostic = host.filter(|host| host.hud.is_open());
@@ -382,30 +509,53 @@ mod tests {
         EngineHost::new(crate::AssetLoader::load_from(None))
     }
 
-    /// A face with a glyph for every character of the modal's title.
-    fn title_face() -> Arc<fontdue::Font> {
+    /// A face with a glyph for every printable ASCII character.
+    fn ascii_face() -> Arc<fontdue::Font> {
         use wolf_render::test_font::{TestGlyph, synthetic_font_with};
-        let glyphs: Vec<TestGlyph> = "SETINGS"
-            .chars()
+        let glyphs: Vec<TestGlyph> = (' '..='~')
             .map(|c| TestGlyph {
                 c,
                 advance: 600,
                 bottom: 0,
             })
             .collect();
-        let bytes = synthetic_font_with("Title", &glyphs, 800);
+        let bytes = synthetic_font_with("Ascii", &glyphs, 800);
         Arc::new(fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap())
     }
 
+    /// The window of a pointer test, and a layer drawn once so the Slint modal has its size.
+    const WINDOW: (u32, u32) = (1280, 720);
+
+    /// Opens the modal's frame for `session` (it is sized and laid out by its first compose).
+    fn compose_once(session: &mut SettingsSession) {
+        session.compose(WINDOW.0, WINDOW.1, &HudStats::default());
+    }
+
+    /// A tap on the widget `spot` of the open modal: press and release at the same place.
+    fn tap(session: &mut SettingsSession, spot: ModalSpot) {
+        let (x, y) = session
+            .slint
+            .as_ref()
+            .expect("the modal is open")
+            .spot(spot);
+        assert!(session.press(x, y, WINDOW.0, WINDOW.1));
+        assert!(session.release(x, y, WINDOW.0, WINDOW.1));
+    }
+
     #[test]
-    fn the_overlay_is_drawn_in_the_face_and_back_in_the_builtin_font() {
+    fn the_hud_is_drawn_in_the_face_and_back_in_the_builtin_font() {
         let (w, h) = (960, 540);
-        let stats = HudStats::default();
-        let mut session = session();
-        session.toggle();
+        let stats = HudStats {
+            fps: 60.0,
+            ..HudStats::default()
+        };
+        let mut session = SettingsSession::new(PlayerSettings {
+            hud_mode: HudMode::Standard,
+            ..PlayerSettings::default()
+        });
         let builtin = session.compose(w, h, &stats).pixels().to_vec();
 
-        session.set_font(Some(title_face()));
+        session.set_font(Some(ascii_face()));
         assert!(session.font().is_some());
         let smooth = session.compose(w, h, &stats).pixels().to_vec();
         assert_ne!(smooth, builtin);
@@ -419,16 +569,11 @@ mod tests {
 
     #[test]
     fn the_launcher_button_closes_the_modal_and_is_taken_once() {
-        let (w, h) = (1060, 2376);
         let mut session = session();
         assert!(!session.take_return_to_launcher());
         session.toggle();
-        let button = SettingsOverlay::launcher_bounds(w, h);
-        let (x, y) = (
-            button.x + i32::try_from(button.width / 2).unwrap(),
-            button.y + i32::try_from(button.height / 2).unwrap(),
-        );
-        assert!(session.press(x, y, w, h));
+        compose_once(&mut session);
+        tap(&mut session, ModalSpot::Return);
         assert!(!session.is_open());
         assert!(session.take_return_to_launcher());
         assert!(!session.take_return_to_launcher());
@@ -451,8 +596,14 @@ mod tests {
         assert!(!session.press(5, 5, 1280, 720));
         session.toggle();
         assert!(session.nav(SettingsNav::Down));
+        compose_once(&mut session);
         assert!(session.press(5, 5, 1280, 720), "the backdrop is taken too");
-        assert!(!session.is_open(), "a press outside the card closes it");
+        assert!(
+            session.is_open(),
+            "a press only closes the modal once it is lifted"
+        );
+        assert!(session.release(5, 5, 1280, 720));
+        assert!(!session.is_open(), "a tap outside the card closes it");
     }
 
     #[test]
@@ -499,52 +650,104 @@ mod tests {
     }
 
     #[test]
-    fn a_press_on_the_modal_can_edit_the_settings() {
+    fn a_tap_on_the_modal_can_edit_the_settings() {
         let mut session = session();
-        let (w, h) = (1280, 720);
-        'sweep: for y in (0..h as i32).step_by(4) {
-            for x in (0..w as i32).step_by(4) {
-                if !session.is_open() {
-                    open_on_audio(&mut session);
-                }
-                session.press(x, y, w, h);
-                if session.settings() != &PlayerSettings::default() {
-                    break 'sweep;
-                }
-            }
-        }
-        assert!(session.settings() != &PlayerSettings::default());
+        session.toggle();
+        compose_once(&mut session);
+        tap(&mut session, ModalSpot::LeftHanded);
+        assert!(session.settings().left_handed);
         assert!(session.take_save(false));
+        tap(&mut session, ModalSpot::LeftHanded);
+        assert_eq!(session.settings(), &PlayerSettings::default());
     }
 
     #[test]
     fn a_drag_edits_a_slider_and_nothing_else() {
-        let (w, h) = (1280, 720);
+        let (w, h) = WINDOW;
         let mut session = session();
         // Closed: no drag.
         assert!(!session.drag(640, 360, w, h));
 
-        // A press flips the toggle once; the finger moving on edits nothing more.
+        // A tap flips the switch once; a finger that presses it and slides away to lift elsewhere
+        // edits nothing more.
         session.overlay.open(SettingsTab::Controls);
-        let toggle = SettingsOverlay::row_bounds(w, h, 3);
-        let (x, y) = (toggle.x + 4, toggle.y + 4);
-        assert!(session.press(x, y, w, h));
+        compose_once(&mut session);
+        tap(&mut session, ModalSpot::LeftHanded);
         assert!(session.settings().left_handed);
         assert!(session.take_save(false));
-        for step in 0..20 {
-            assert!(!session.drag(x + step, y, w, h));
+        let (x, y) = session.modal_spot(w, h, ModalSpot::LeftHanded).unwrap();
+        assert!(session.press(x, y, w, h));
+        for step in (0..=400).step_by(20) {
+            session.drag(x - step, y, w, h);
         }
+        session.release(x - 400, y, w, h);
         assert!(session.settings().left_handed);
-        assert!(!session.has_unsaved(), "a drag over a toggle is no edit");
+        assert!(!session.has_unsaved(), "sliding off a switch is no edit");
 
-        // Over a slider it follows the pointer and is an edit.
-        let slider = SettingsOverlay::row_bounds(w, h, 1);
-        let right = slider.x + i32::try_from(slider.width).unwrap();
-        assert!(session.press(slider.x + 4, slider.y + 4, w, h));
-        assert!(session.drag(right, slider.y + 4, w, h));
-        assert_eq!(session.settings().pad_opacity, 1.0);
+        // Over a slider it follows the pointer, and is an edit.
+        assert!(session.take_save(false) || !session.has_unsaved());
+        let (left, y) = session.modal_spot(w, h, ModalSpot::OpacityLeft).unwrap();
+        let (right, _) = session.modal_spot(w, h, ModalSpot::OpacityRight).unwrap();
+        assert!(session.press(left, y, w, h));
+        assert!(session.drag(right + 40, y, w, h));
+        assert_eq!(session.settings().pad_opacity, 1.0, "the ends hold");
         assert!(session.has_unsaved());
         assert!(!session.take_save(true), "a held pointer defers the save");
+        session.release(right, y, w, h);
+        assert!(session.take_save(false));
+    }
+
+    #[test]
+    fn reset_tab_puts_back_only_the_shown_tab() {
+        let mut session = SettingsSession::new(PlayerSettings {
+            left_handed: true,
+            master_volume: 40,
+            ..PlayerSettings::default()
+        });
+        session.toggle();
+        compose_once(&mut session);
+        tap(&mut session, ModalSpot::Reset);
+        assert!(session.is_open());
+        assert!(
+            !session.settings().left_handed,
+            "the Controls tab was reset"
+        );
+        assert_eq!(
+            session.settings().master_volume,
+            40,
+            "the Audio tab was not"
+        );
+        assert!(session.take_save(false));
+    }
+
+    #[test]
+    fn the_close_buttons_close_the_modal() {
+        for spot in [ModalSpot::CloseX, ModalSpot::Close] {
+            let mut session = session();
+            session.toggle();
+            compose_once(&mut session);
+            tap(&mut session, spot);
+            assert!(!session.is_open(), "{spot:?}");
+            assert!(!session.take_return_to_launcher());
+        }
+    }
+
+    #[test]
+    fn keyboard_edits_show_in_the_modal_and_a_slider_keeps_its_steps() {
+        let mut session = session();
+        open_on_audio(&mut session);
+        compose_once(&mut session);
+        session.nav(SettingsNav::Left);
+        assert_eq!(session.settings().master_volume, 95);
+        let shown = session.slint.as_ref().unwrap().shown_master_volume();
+        assert!((shown - 0.95).abs() < 1e-6);
+        // The modal is on the Audio tab; with the Developer tab locked the next tab key wraps to
+        // the first one.
+        session.nav(SettingsNav::NextTab);
+        assert_eq!(
+            session.slint.as_ref().unwrap().shown_tab(),
+            SettingsTab::Controls.index()
+        );
     }
 
     #[test]
@@ -767,9 +970,8 @@ mod tests {
     }
 
     #[test]
-    fn a_press_on_the_developer_row_opens_the_panel_even_over_another_tab() {
+    fn a_tap_on_the_developer_button_opens_the_panel_even_over_another_tab() {
         use wolf_render::HudTab;
-        let (w, h) = (1280, 720);
         let mut session = SettingsSession::new(PlayerSettings {
             developer_options: true,
             ..PlayerSettings::default()
@@ -777,12 +979,8 @@ mod tests {
         let mut host = host();
         host.hud.toggle(HudTab::Audio);
         session.overlay.open(SettingsTab::Developer);
-        let row = SettingsOverlay::row_bounds(w, h, 5);
-        let (x, y) = (
-            row.x + i32::try_from(row.width / 2).unwrap(),
-            row.y + i32::try_from(row.height / 2).unwrap(),
-        );
-        assert!(session.press(x, y, w, h));
+        compose_once(&mut session);
+        tap(&mut session, ModalSpot::Diagnostic);
         assert!(!session.is_open());
         session.sync_host(&mut host, false);
         assert_eq!(host.hud.tab(), HudTab::Engine);

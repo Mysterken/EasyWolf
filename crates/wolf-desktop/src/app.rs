@@ -551,6 +551,11 @@ impl DesktopApp {
     fn settings_mouse(&mut self, pressed: bool, size: (u32, u32)) -> bool {
         if !pressed {
             if std::mem::take(&mut self.modal_mouse) {
+                // Lifting is what activates a button, a switch or a tab.
+                if let Some((x, y)) = self.cursor {
+                    #[allow(clippy::cast_possible_truncation)]
+                    self.session.release(x as i32, y as i32, size.0, size.1);
+                }
                 let open = self.session.is_open();
                 self.settings_touched(open);
                 return true;
@@ -662,6 +667,13 @@ impl DesktopApp {
             }
             TouchPhase::Ended | TouchPhase::Cancelled if self.modal_touches.contains(&id) => {
                 self.modal_touches.retain(|touch| *touch != id);
+                if phase == TouchPhase::Ended {
+                    #[allow(clippy::cast_possible_truncation)]
+                    self.session
+                        .release(position.0 as i32, position.1 as i32, size.0, size.1);
+                } else {
+                    self.session.cancel();
+                }
                 let open = self.session.is_open();
                 self.settings_touched(open);
                 true
@@ -979,6 +991,12 @@ impl ApplicationHandler for DesktopApp {
         if self.host.should_exit {
             event_loop.exit();
             return;
+        }
+        // A switch still sliding on the open modal asks for frames.
+        if self.session.is_animating()
+            && let Some(presenter) = &self.presenter
+        {
+            presenter.window().request_redraw();
         }
         event_loop.set_control_flow(match wake {
             Some(wake) => ControlFlow::WaitUntil(wake),
@@ -1427,8 +1445,12 @@ mod tests {
         let on_gear = (f64::from(gear.x) + 3.0, f64::from(gear.y) + 3.0);
         assert!(app.settings_press(on_gear, WINDOW));
         assert!(app.session.is_open());
-        // On the open modal every press in the window is taken; one on the backdrop closes it.
-        assert!(app.settings_press((2.0, 2.0), WINDOW));
+        // On the open modal every press in the window is taken; a tap on the backdrop closes it
+        // once the button is up.
+        app.cursor = Some((2.0, 2.0));
+        assert!(app.settings_mouse(true, WINDOW));
+        assert!(app.session.is_open());
+        assert!(app.settings_mouse(false, WINDOW));
         assert!(!app.session.is_open());
     }
 
@@ -1441,12 +1463,13 @@ mod tests {
         assert!(app.settings_press((f64::from(gear.x) + 3.0, f64::from(gear.y) + 3.0), WINDOW));
         assert!(app.session.is_open());
         assert!(!app.host.should_exit);
-        let button = wolf_host::SettingsOverlay::launcher_bounds(w, h);
-        let on_button = (
-            f64::from(button.x) + f64::from(button.width) / 2.0,
-            f64::from(button.y) + f64::from(button.height) / 2.0,
-        );
-        assert!(app.settings_press(on_button, WINDOW));
+        let (x, y) = app
+            .session
+            .modal_spot(w, h, wolf_host::ModalSpot::Return)
+            .unwrap();
+        app.cursor = Some((f64::from(x), f64::from(y)));
+        assert!(app.settings_mouse(true, WINDOW));
+        assert!(app.settings_mouse(false, WINDOW));
         assert!(!app.session.is_open());
         assert!(app.host.should_exit);
     }
@@ -1537,30 +1560,30 @@ mod tests {
     #[test]
     fn a_slider_dragged_with_the_mouse_saves_once_when_it_is_let_go() {
         let mut rig = rig("drag");
-        open_tab(&mut rig.app, SettingsTab::Audio);
+        open_tab(&mut rig.app, SettingsTab::Controls);
         let app = &mut rig.app;
         assert!(!rig.path.exists());
-        // Sweep the window with the button held; some press lowers a volume.
-        app.modal_mouse = true;
-        'sweep: for y in (0..WINDOW.1).step_by(4) {
-            for x in (0..WINDOW.0).step_by(4) {
-                if !app.session.is_open() {
-                    open_tab(app, SettingsTab::Audio);
-                    app.modal_mouse = true;
-                }
-                app.settings_press((f64::from(x), f64::from(y)), WINDOW);
-                if app.session.has_unsaved() {
-                    break 'sweep;
-                }
-            }
+        let (w, h) = WINDOW;
+        let (left, y) = app
+            .session
+            .modal_spot(w, h, wolf_host::ModalSpot::OpacityLeft)
+            .unwrap();
+        let (right, _) = app
+            .session
+            .modal_spot(w, h, wolf_host::ModalSpot::OpacityRight)
+            .unwrap();
+        // The button goes down on the pad opacity slider and is dragged to its far end.
+        app.cursor = Some((f64::from(left), f64::from(y)));
+        assert!(app.settings_mouse(true, WINDOW));
+        for x in (left..=right).step_by(4) {
+            app.settings_drag((f64::from(x), f64::from(y)), WINDOW);
         }
-        assert!(app.session.has_unsaved(), "a press edited a setting");
+        assert!(app.session.has_unsaved(), "the drag edited a setting");
         assert!(
             !rig.path.exists(),
             "nothing is written while the button is held"
         );
-        app.modal_mouse = true;
-        app.cursor = Some((0.0, 0.0));
+        app.cursor = Some((f64::from(right), f64::from(y)));
         assert!(
             app.settings_mouse(false, WINDOW),
             "the release belongs to the modal"
