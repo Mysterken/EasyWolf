@@ -171,8 +171,8 @@ impl PixelRect {
 /// the halo of a held control: a border and the rounding of the pixel grid.
 const REGION_SLACK: f64 = 3.0;
 
-/// The halo of a held button reaches `radius * 1.12` from its center (`hud.rs`).
-const BUTTON_REACH: f64 = 1.12;
+/// The halo of a held button reaches `radius * 1.15` from its center (`hud.rs`).
+const BUTTON_REACH: f64 = 1.15;
 
 /// The halo of a held D-pad arm is `radius * 0.05` wide, around arms that
 /// reach `radius` from the center (`hud.rs`).
@@ -567,9 +567,11 @@ mod tests {
                         "{screen:?} {held:?}: the gamepad paints ({x}, {y}) outside its regions"
                     );
                 }
-                // Both blend in 8 bits, in a different order: a level of rounding apart.
+                // Both blend in 8 bits, in a different order, and each translucent layer (fill,
+                // rim, chevron, specular ring, hub) rounds once more: two levels of rounding apart
+                // at most.
                 assert!(
-                    worst <= 1,
+                    worst <= 2,
                     "{screen:?} {held:?}: {worst} levels apart on {differing} pixels"
                 );
             }

@@ -23,6 +23,10 @@ const HELD_BORDER: [u8; 4] = [255, 255, 255, 200];
 const GLOW: [u8; 4] = [255, 255, 255, 40];
 /// Button labels.
 const LABEL: [u8; 4] = [255, 255, 255, 170];
+/// The thin specular ring inside a button's rim that gives it a glass dome.
+const SPECULAR: [u8; 4] = [255, 255, 255, 40];
+/// The same ring on a held button, brighter as the dome catches the light.
+const SPECULAR_HELD: [u8; 4] = [255, 255, 255, 80];
 
 /// The label printed on an action button.
 fn label(control: TouchControl) -> char {
@@ -142,9 +146,26 @@ impl Canvas<'_> {
         self.fill_rect((x1 - 1, y0 + 1, x1, y1 - 1), rgba);
     }
 
+    /// Blends `rgba` at `(x, y)` with its alpha scaled by `coverage` (0 to 1), the edge pixels of
+    /// a smooth shape.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn paint(&mut self, x: i32, y: i32, rgba: [u8; 4], coverage: f64) {
+        if coverage <= 0.0 {
+            return;
+        }
+        let alpha = if coverage >= 1.0 {
+            rgba[3]
+        } else {
+            (f64::from(rgba[3]) * coverage).round() as u8
+        };
+        if alpha > 0 {
+            self.blend(x, y, [rgba[0], rgba[1], rgba[2], alpha]);
+        }
+    }
+
     /// Fills the disc of `radius` around `(cx, cy)` with a `border` ring one
     /// pixel wide when given (the ring replaces the fill's edge, not blended
-    /// over it twice).
+    /// over it twice). The rim is anti-aliased.
     fn disc(&mut self, cx: f64, cy: f64, radius: f64, fill: [u8; 4], border: Option<[u8; 4]>) {
         let reach = px(radius.ceil()) + 1;
         let (mid_x, mid_y) = (px(cx), px(cy));
@@ -152,13 +173,71 @@ impl Canvas<'_> {
             for x in mid_x - reach..=mid_x + reach {
                 // Pixel centers.
                 let d = (f64::from(x) + 0.5 - cx).hypot(f64::from(y) + 0.5 - cy);
-                if d > radius {
-                    continue;
-                }
+                let coverage = (radius - d + 0.5).clamp(0.0, 1.0);
                 match border {
-                    Some(color) if d > radius - 1.0 => self.blend(x, y, color),
-                    _ => self.blend(x, y, fill),
+                    Some(color) if d > radius - 1.0 => self.paint(x, y, color, coverage),
+                    _ => self.paint(x, y, fill, coverage),
                 }
+            }
+        }
+    }
+
+    /// Strokes the circle of `radius` around `(cx, cy)` with a line `width` pixels wide,
+    /// anti-aliased, over whatever is there.
+    fn ring(&mut self, cx: f64, cy: f64, radius: f64, width: f64, rgba: [u8; 4]) {
+        let reach = px((radius + width).ceil()) + 1;
+        let (mid_x, mid_y) = (px(cx), px(cy));
+        for y in mid_y - reach..=mid_y + reach {
+            for x in mid_x - reach..=mid_x + reach {
+                let d = (f64::from(x) + 0.5 - cx).hypot(f64::from(y) + 0.5 - cy);
+                self.paint(x, y, rgba, width / 2.0 + 0.5 - (d - radius).abs());
+            }
+        }
+    }
+
+    /// Fills the rounded rectangle `[x0, x1) x [y0, y1)` whose ends are half circles (a capsule
+    /// when it is longer than wide), with a `border` one pixel wide when given. The edge is
+    /// anti-aliased.
+    fn capsule(
+        &mut self,
+        (x0, y0, x1, y1): (i32, i32, i32, i32),
+        fill: [u8; 4],
+        border: Option<[u8; 4]>,
+    ) {
+        let (cx, cy) = (f64::from(x0 + x1) / 2.0, f64::from(y0 + y1) / 2.0);
+        let (hx, hy) = (f64::from(x1 - x0) / 2.0, f64::from(y1 - y0) / 2.0);
+        let radius = hx.min(hy);
+        for y in y0 - 1..=y1 {
+            for x in x0 - 1..=x1 {
+                let qx = (f64::from(x) + 0.5 - cx).abs() - (hx - radius);
+                let qy = (f64::from(y) + 0.5 - cy).abs() - (hy - radius);
+                let sd = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+                let coverage = (0.5 - sd).clamp(0.0, 1.0);
+                match border {
+                    Some(color) if sd > -1.0 => self.paint(x, y, color, coverage),
+                    _ => self.paint(x, y, fill, coverage),
+                }
+            }
+        }
+    }
+
+    /// Draws the segment `from`-`to` as a line `width` pixels wide, anti-aliased.
+    fn line(&mut self, from: (f64, f64), to: (f64, f64), width: f64, rgba: [u8; 4]) {
+        let reach = width / 2.0 + 1.0;
+        let (x0, x1) = (px(from.0.min(to.0) - reach), px(from.0.max(to.0) + reach));
+        let (y0, y1) = (px(from.1.min(to.1) - reach), px(from.1.max(to.1) + reach));
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length_sq = dx * dx + dy * dy;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let (sx, sy) = (f64::from(x) + 0.5 - from.0, f64::from(y) + 0.5 - from.1);
+                let t = if length_sq <= f64::EPSILON {
+                    0.0
+                } else {
+                    ((sx * dx + sy * dy) / length_sq).clamp(0.0, 1.0)
+                };
+                let d = (sx - t * dx).hypot(sy - t * dy);
+                self.paint(x, y, rgba, width / 2.0 + 0.5 - d);
             }
         }
     }
@@ -310,6 +389,16 @@ pub(crate) fn draw_controls(
     }
 }
 
+/// The unit vector a D-pad arm points along, in screen coordinates.
+fn outward(direction: Direction) -> (f64, f64) {
+    match direction {
+        Direction::Up => (0.0, -1.0),
+        Direction::Down => (0.0, 1.0),
+        Direction::Left => (-1.0, 0.0),
+        _ => (1.0, 0.0),
+    }
+}
+
 fn draw_dpad(canvas: &mut Canvas, layout: &HudLayout, held: Option<Direction>) {
     let dpad = &layout.dpad;
     let glow = px(dpad.radius * 0.05);
@@ -319,37 +408,51 @@ fn draw_dpad(canvas: &mut Canvas, layout: &HudLayout, held: Option<Direction>) {
         Direction::Left,
         Direction::Right,
     ] {
+        // A rounded capsule per arm.
         let rect = arm(dpad, direction);
         let (fill, border) = if held == Some(direction) {
             let (x0, y0, x1, y1) = rect;
-            canvas.fill_rect((x0 - glow, y0 - glow, x1 + glow, y1 + glow), GLOW);
+            canvas.capsule((x0 - glow, y0 - glow, x1 + glow, y1 + glow), GLOW, None);
             (HELD_FILL, HELD_BORDER)
         } else {
             (IDLE_FILL, IDLE_BORDER)
         };
-        canvas.fill_rect(rect, fill);
-        canvas.stroke_rect(rect, border);
+        canvas.capsule(rect, fill, Some(border));
+
+        // The chevron etched near the arm's tip, pointing outward.
+        let (ox, oy) = outward(direction);
+        let (nx, ny) = (-oy, ox);
+        let (mid_x, mid_y) = (
+            dpad.x + ox * dpad.radius * 0.78,
+            dpad.y + oy * dpad.radius * 0.78,
+        );
+        let k = dpad.radius * 0.085;
+        let tip = (mid_x + ox * k, mid_y + oy * k);
+        let wing = |side: f64| {
+            (
+                mid_x - ox * k + nx * k * 1.15 * side,
+                mid_y - oy * k + ny * k * 1.15 * side,
+            )
+        };
+        let width = (dpad.radius * 0.04).max(1.5);
+        canvas.line(tip, wing(1.0), width, border);
+        canvas.line(tip, wing(-1.0), width, border);
     }
-    // The hub where the arms meet.
+    // The hub where the arms meet: a round concavity.
     let half = dpad.radius * 0.25;
-    let hub = (
-        px(dpad.x - half),
-        px(dpad.y - half),
-        px(dpad.x + half),
-        px(dpad.y + half),
-    );
-    canvas.fill_rect(hub, IDLE_FILL);
-    canvas.stroke_rect(hub, IDLE_BORDER);
+    canvas.disc(dpad.x, dpad.y, half * 1.1, IDLE_FILL, Some(IDLE_BORDER));
 }
 
 fn draw_button(canvas: &mut Canvas, circle: Circle, label: char, held: bool) {
-    let (fill, border) = if held {
-        canvas.disc(circle.x, circle.y, circle.radius * 1.12, GLOW, None);
-        (HELD_FILL, HELD_BORDER)
+    let (fill, border, specular) = if held {
+        canvas.disc(circle.x, circle.y, circle.radius * 1.15, GLOW, None);
+        (HELD_FILL, HELD_BORDER, SPECULAR_HELD)
     } else {
-        (IDLE_FILL, IDLE_BORDER)
+        (IDLE_FILL, IDLE_BORDER, SPECULAR)
     };
     canvas.disc(circle.x, circle.y, circle.radius, fill, Some(border));
+    // The glass dome: a thin bright ring just inside the rim.
+    canvas.ring(circle.x, circle.y, circle.radius * 0.85, 1.0, specular);
     let scale = px(circle.radius / 6.0).max(1);
     canvas.glyph(px(circle.x), px(circle.y), label, scale, LABEL);
 }
@@ -473,6 +576,137 @@ mod tests {
             at(&pixels, d.x + d.radius * 0.6, d.y + d.radius * 0.6),
             BACKDROP
         );
+    }
+
+    #[test]
+    fn the_dpad_arms_are_rounded_capsules_around_a_round_hub() {
+        let t = TouchTracker::new(W, H);
+        let pixels = drawn(&t);
+        let d = t.layout().dpad;
+        let half = d.radius * 0.25;
+        // The corners of an arm's rectangle are cut away.
+        for direction in [
+            Direction::Up,
+            Direction::Down,
+            Direction::Left,
+            Direction::Right,
+        ] {
+            let (x0, y0, x1, y1) = arm(&d, direction);
+            for (cx, cy) in [(x0, y0), (x1 - 1, y0), (x0, y1 - 1), (x1 - 1, y1 - 1)] {
+                assert_eq!(
+                    at(&pixels, f64::from(cx), f64::from(cy)),
+                    BACKDROP,
+                    "{direction:?} corner ({cx}, {cy})"
+                );
+            }
+        }
+        // The hub is a disc: filled at the middle, empty at the corner of its square.
+        assert_ne!(at(&pixels, d.x, d.y), BACKDROP);
+        assert_eq!(
+            at(&pixels, d.x - half + 1.0, d.y - half + 1.0),
+            BACKDROP,
+            "the hub square's corner"
+        );
+    }
+
+    #[test]
+    fn each_dpad_arm_has_a_chevron_at_its_tip() {
+        let t = TouchTracker::new(W, H);
+        let pixels = drawn(&t);
+        let d = t.layout().dpad;
+        let plain = blend_pixel(BACKDROP, IDLE_FILL);
+        let etched = |dx: f64, dy: f64| {
+            let reach = d.radius * (0.78 + 0.085);
+            at(&pixels, d.x + dx * reach, d.y + dy * reach)
+        };
+        for (name, value) in [
+            ("up", etched(0.0, -1.0)),
+            ("down", etched(0.0, 1.0)),
+            ("left", etched(-1.0, 0.0)),
+            ("right", etched(1.0, 0.0)),
+        ] {
+            assert!(value > plain, "{name}: {value:#x} against {plain:#x}");
+        }
+    }
+
+    #[test]
+    fn a_held_arm_etches_its_chevron_in_the_held_border() {
+        let mut t = TouchTracker::new(W, H);
+        let d = t.layout().dpad;
+        let reach = d.radius * (0.78 + 0.085);
+        let idle = at(&drawn(&t), d.x + reach, d.y);
+        t.press(1, d.x + d.radius * 0.6, d.y);
+        let held = at(&drawn(&t), d.x + reach, d.y);
+        assert!(held > idle, "{held:#x} against {idle:#x}");
+    }
+
+    #[test]
+    fn buttons_have_a_specular_ring_inside_the_rim() {
+        let mut t = TouchTracker::new(W, H);
+        let c = t.layout().confirm;
+        let fill = blend_pixel(BACKDROP, IDLE_FILL);
+        let ring_value = |pixels: &[u32]| {
+            (-1..=1)
+                .map(|dx| at(pixels, c.x + c.radius * 0.85 + f64::from(dx), c.y))
+                .max()
+                .unwrap()
+        };
+        let idle = ring_value(&drawn(&t));
+        assert!(idle > fill, "the ring is brighter than the dome");
+        assert!(
+            idle < blend_pixel(fill, [255, 255, 255, 120]),
+            "but still faint"
+        );
+        t.press(1, c.x, c.y);
+        let held_pixels = drawn(&t);
+        let held_fill = blend_pixel(blend_pixel(BACKDROP, GLOW), HELD_FILL);
+        let held = ring_value(&held_pixels);
+        assert!(held > held_fill, "the held dome keeps its ring");
+        // Between the label and the ring the dome is the plain fill.
+        assert_eq!(at(&held_pixels, c.x + c.radius * 0.6, c.y), held_fill);
+    }
+
+    #[test]
+    fn the_press_halo_reaches_past_the_rim_and_stays_inside_the_reach() {
+        let mut t = TouchTracker::new(W, H);
+        let c = t.layout().confirm;
+        t.press(1, c.x, c.y);
+        let pixels = drawn(&t);
+        assert_eq!(
+            at(&pixels, c.x + c.radius * 1.1, c.y),
+            blend_pixel(BACKDROP, GLOW)
+        );
+        assert_eq!(at(&pixels, c.x + c.radius * 1.25, c.y), BACKDROP);
+    }
+
+    #[test]
+    fn smooth_shapes_blend_their_edge_pixels_by_coverage() {
+        let mut pixels = vec![0u32; 24 * 24];
+        let mut canvas = Canvas::new(&mut pixels, 24, 24).unwrap();
+        canvas.disc(10.0, 10.0, 5.3, [255, 255, 255, 255], None);
+        canvas.capsule((2, 16, 22, 22), [255, 255, 255, 255], None);
+        let at = |x: usize, y: usize| pixels[y * 24 + x] & 0xFF;
+        assert_eq!(at(10, 10), 0xFF, "inside");
+        // The disc's rim pixel center is 5.5 from the middle: 30% covered.
+        assert!((1..0xFF).contains(&at(15, 10)), "{:#x}", at(15, 10));
+        assert_eq!(at(17, 10), 0, "outside");
+        // The capsule's end is round: its corner is empty, its middle row full.
+        assert_eq!(at(2, 16), 0);
+        assert_eq!(at(12, 19), 0xFF);
+
+        // A one pixel line centered between two rows lights both about half.
+        let mut line = vec![0u32; 24 * 24];
+        Canvas::new(&mut line, 24, 24).unwrap().line(
+            (0.0, 14.0),
+            (23.0, 14.0),
+            1.0,
+            [255, 255, 255, 255],
+        );
+        for y in [13, 14] {
+            let lit = line[y * 24 + 12] & 0xFF;
+            assert!((0x40..0xC0).contains(&lit), "row {y}: {lit:#x}");
+        }
+        assert_eq!(line[10 * 24 + 12] & 0xFF, 0);
     }
 
     #[test]

@@ -123,6 +123,19 @@ impl Playing {
         self.bgs.borrow().values().for_each(set);
         self.sounds.borrow().iter().for_each(|(_, sink)| set(sink));
     }
+
+    /// Stops every sink on every channel and forgets them.
+    fn stop_all(&self) {
+        if let Some(sink) = self.bgm.borrow_mut().take() {
+            sink.stop();
+        }
+        for (_, sink) in self.bgs.borrow_mut().drain() {
+            sink.stop();
+        }
+        for (_, sink) in self.sounds.borrow_mut().drain(..) {
+            sink.stop();
+        }
+    }
 }
 
 /// An open output device.
@@ -189,10 +202,9 @@ impl AndroidAudio {
                 None
             }
         };
-        Self {
-            output,
-            ..Self::silent(files).with_soundfont(soundfont)
-        }
+        let mut audio = Self::silent(files).with_soundfont(soundfont);
+        audio.output = output;
+        audio
     }
 
     /// Resolves and decodes files but never opens a device; MIDI is skipped
@@ -209,11 +221,9 @@ impl AndroidAudio {
     }
 
     /// Synthesizes MIDI with the SoundFont at `source` (read on first use).
-    pub fn with_soundfont(self, source: Option<SoundFontSource>) -> Self {
-        Self {
-            soundfont: source.map(SoundFontLoader::new),
-            ..self
-        }
+    pub fn with_soundfont(mut self, source: Option<SoundFontSource>) -> Self {
+        self.soundfont = source.map(SoundFontLoader::new);
+        self
     }
 
     pub fn has_output(&self) -> bool {
@@ -380,6 +390,17 @@ impl AndroidAudio {
     fn warn_once(&self, key: &str, message: &str) {
         if self.reported.borrow_mut().insert(key.to_owned()) {
             log::warn!("{message}");
+        }
+    }
+}
+
+/// Dropping the engine silences it: the sinks stop at once instead of lingering in the mixer for
+/// as long as anything still holds the output stream.
+impl Drop for AndroidAudio {
+    fn drop(&mut self) {
+        if let Some(output) = &self.output {
+            output.playing.stop_all();
+            output.playing.set_paused(true);
         }
     }
 }
@@ -572,6 +593,34 @@ mod tests {
         audio.control().pause();
         audio.control().resume();
         assert!(audio.decode("SE/Nope.ogg", "SE").is_none());
+    }
+
+    #[test]
+    fn dropping_the_engine_stops_every_sink_and_empties_the_mixer_state() {
+        let playing = Rc::new(Playing::default());
+        let mut audio = AndroidAudio::silent(None);
+        let Ok(stream) = out_stream::open() else {
+            // Test runners have no sound card; the silent engine's drop is a no-op.
+            drop(audio);
+            return;
+        };
+        audio.output = Some(Output {
+            stream,
+            playing: Rc::clone(&playing),
+        });
+        drop(audio);
+        assert!(playing.bgm.borrow().is_none());
+        assert!(playing.bgs.borrow().is_empty());
+        assert!(playing.sounds.borrow().is_empty());
+    }
+
+    #[test]
+    fn dropping_a_silent_engine_is_harmless() {
+        let audio = AndroidAudio::silent(None);
+        let control = audio.control();
+        drop(audio);
+        control.pause();
+        control.resume();
     }
 
     #[test]

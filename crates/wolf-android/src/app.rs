@@ -67,6 +67,9 @@ pub struct TickReport {
     pub text_entry: Option<bool>,
 }
 
+/// The BGS channels the library screen stops when a game ends (a game plays on `0..8`).
+const BGS_CHANNELS: i32 = 8;
+
 /// How long two fingers rest on the game before it returns to the library.
 const LONG_PRESS_SECONDS: u32 = 2;
 
@@ -685,6 +688,17 @@ impl MobileApp {
         self.modal_fingers.clear();
         self.panel_fingers.clear();
         self.release_touches();
+
+        // The game's music must not outlive it: stop every sink, and let go of the volume handle
+        // that keeps the audio engine (and its output stream) alive.
+        self.host.audio.stop_bgm();
+        for channel in 0..BGS_CHANNELS {
+            self.host.audio.stop_bgs(channel);
+        }
+        self.host.audio.stop_sounds(None);
+        self.audio.pause();
+        self.session.clear_audio();
+
         self.host = idle_host();
         self.audio = AudioControl::default();
         let mut scene = LauncherScene::new(games, self.screen.0, self.screen.1);
@@ -4605,6 +4619,72 @@ mod tests {
             .filter(|name| name.starts_with('.'))
             .collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// An audio engine that records what it is asked and reports when it is dropped.
+    struct DropProbe {
+        inner: wolf_core::RecordingAudio,
+        dropped: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+
+    impl wolf_core::AudioEngine for DropProbe {
+        fn play_sound(&self, sound: &wolf_core::audio::SoundEffect) {
+            self.inner.play_sound(sound);
+        }
+        fn play_bgm(&self, bgm: &wolf_core::BgmTrack) {
+            self.inner.play_bgm(bgm);
+        }
+        fn stop_bgm(&self) {
+            self.inner.stop_bgm();
+        }
+        fn play_bgs(&self, channel: i32, bgs: &wolf_core::BgmTrack) {
+            self.inner.play_bgs(channel, bgs);
+        }
+        fn stop_bgs(&self, channel: i32) {
+            self.inner.stop_bgs(channel);
+        }
+        fn stop_sounds(&self, channel: Option<i32>) {
+            self.inner.stop_sounds(channel);
+        }
+    }
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.dropped.set(true);
+        }
+    }
+
+    #[test]
+    fn returning_to_the_library_silences_the_game_and_releases_its_audio_engine() {
+        use wolf_core::AudioEngine;
+        let mut rig = rig(1, None, None);
+        let recording = wolf_core::RecordingAudio::new();
+        let dropped = std::rc::Rc::<std::cell::Cell<bool>>::default();
+        rig.app.host.audio = Box::new(DropProbe {
+            inner: recording.clone(),
+            dropped: dropped.clone(),
+        });
+        // The session wraps the game's audio the way a started game's is, which is what held the
+        // engine alive after the game ended.
+        rig.app.install_settings();
+        let track = wolf_core::BgmTrack::from_percents("BGM/Town.ogg".to_owned(), 100, 100);
+        recording.play_bgm(&track);
+        recording.play_bgs(0, &track);
+        recording.play_bgs(7, &track);
+        assert!(!dropped.get());
+
+        rig.app.show_library();
+
+        let log = recording.log();
+        assert_eq!(log.bgm, None, "the music stopped");
+        assert!(
+            log.bgs.is_empty(),
+            "every BGS channel stopped: {:?}",
+            log.bgs
+        );
+        assert!(log.sound_stops.contains(&None), "the sound effects stopped");
+        assert!(dropped.get(), "nothing keeps the audio engine alive");
+        assert!(rig.app.scene().is_some(), "the library is showing");
     }
 
     #[test]

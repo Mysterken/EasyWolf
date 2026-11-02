@@ -60,8 +60,8 @@ pub use font_engine::{
 };
 pub use framebuffer::FrameBuffer;
 pub use overlay::{
-    FacePaint, HudBounds, HudCorner, HudMode, HudStats, OverlayCanvas, face_advance, face_text,
-    face_text_width, fps_color, hud_bounds, render_hud, text_width, ui_scale,
+    FacePaint, HudBounds, HudCorner, HudMode, HudStats, OverlayCanvas, VectorIcon, face_advance,
+    face_text, face_text_width, fps_color, hud_bounds, render_hud, text_width, ui_scale,
 };
 pub use panorama::{Panorama, render_panorama};
 pub use picture::{
