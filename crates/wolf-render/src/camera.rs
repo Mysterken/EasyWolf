@@ -41,6 +41,58 @@ impl Camera2D {
         }
     }
 
+    /// This camera with its viewport widened or heightened to the shape of a screen of
+    /// `target_aspect` (width over height), so a screen wider or taller than the game's
+    /// `nominal_width` x `nominal_height` shows more of the map instead of bars. The nominal view
+    /// stays in the middle of the new one: the extra pixels split evenly between the two sides, and
+    /// a screen of the game's own shape (or an aspect that is no positive finite number) changes
+    /// nothing. Only the viewport grows: this is not [`Self::update`], so the map's edges do not
+    /// move the nominal view.
+    pub fn with_aspect_extension(
+        &self,
+        target_aspect: f32,
+        nominal_width: u32,
+        nominal_height: u32,
+    ) -> Self {
+        let unchanged = || Self {
+            viewport_width: nominal_width,
+            viewport_height: nominal_height,
+            ..self.clone()
+        };
+        if nominal_width == 0
+            || nominal_height == 0
+            || !target_aspect.is_finite()
+            || target_aspect <= 0.0
+        {
+            return unchanged();
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let (nominal_w, nominal_h) = (nominal_width as f32, nominal_height as f32);
+        let nominal_aspect = nominal_w / nominal_h;
+        let (width, height) = if target_aspect > nominal_aspect {
+            // Wider: more columns.
+            (round_to_u32(nominal_h * target_aspect), nominal_height)
+        } else if target_aspect < nominal_aspect {
+            // Taller: more rows.
+            (nominal_width, round_to_u32(nominal_w / target_aspect))
+        } else {
+            return unchanged();
+        };
+        // Never smaller than the game's own view, whatever the rounding did.
+        let (width, height) = (width.max(nominal_width), height.max(nominal_height));
+        #[allow(clippy::cast_precision_loss)]
+        let (margin_x, margin_y) = (
+            (width - nominal_width) as f32 / 2.0,
+            (height - nominal_height) as f32 / 2.0,
+        );
+        Self {
+            viewport_width: width,
+            viewport_height: height,
+            x: self.x - margin_x.floor(),
+            y: self.y - margin_y.floor(),
+        }
+    }
+
     /// Rounds a world position to integer screen coordinates.
     pub fn world_to_screen(&self, world_x: f32, world_y: f32) -> (i32, i32) {
         (
@@ -56,6 +108,14 @@ fn follow_axis(target: f32, viewport: f32, map: f32) -> f32 {
     } else {
         (target - viewport / 2.0).clamp(0.0, map - viewport)
     }
+}
+
+/// Nearest `u32`, saturating at the type's bounds; NaN maps to 0.
+fn round_to_u32(value: f32) -> u32 {
+    // `as` from float saturates and maps NaN to 0, which is the intended clamp.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let rounded = value.round() as u32;
+    rounded
 }
 
 /// Nearest `i32`, saturating at the type's bounds; NaN maps to 0.
@@ -145,6 +205,45 @@ mod tests {
         let camera = camera_at((320.0, 240.0)).shifted((3, -12));
         assert_eq!(camera.world_to_screen(320.0, 240.0), (163, 108));
         assert_eq!(camera.shifted((0, 0)), camera);
+    }
+
+    #[test]
+    fn a_wider_screen_gets_more_columns_around_the_same_view() {
+        let nominal = camera_at((320.0, 240.0));
+        // 20:9 over a 4:3 game of 320 x 240: 240 * 20 / 9 = 533 columns.
+        let wide = nominal.with_aspect_extension(20.0 / 9.0, 320, 240);
+        assert_eq!((wide.viewport_width, wide.viewport_height), (533, 240));
+        // The nominal view stays put on the screen: 106 columns of margin on the left.
+        assert_eq!(wide.world_to_screen(160.0, 120.0), (106, 0));
+        assert_eq!(wide.y, nominal.y);
+    }
+
+    #[test]
+    fn a_taller_screen_gets_more_rows_around_the_same_view() {
+        let nominal = camera_at((320.0, 240.0));
+        // 9:16 over a 4:3 game of 320 x 240: 320 * 16 / 9 = 569 rows.
+        let tall = nominal.with_aspect_extension(9.0 / 16.0, 320, 240);
+        assert_eq!((tall.viewport_width, tall.viewport_height), (320, 569));
+        assert_eq!(tall.x, nominal.x);
+        assert_eq!(tall.world_to_screen(160.0, 120.0), (0, 164));
+    }
+
+    #[test]
+    fn the_games_own_shape_and_bad_aspects_change_nothing() {
+        let nominal = camera_at((320.0, 240.0));
+        for aspect in [4.0 / 3.0, 0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(nominal.with_aspect_extension(aspect, 320, 240), nominal);
+        }
+        assert_eq!(nominal.with_aspect_extension(2.0, 0, 240).viewport_width, 0);
+    }
+
+    #[test]
+    fn an_extension_is_never_smaller_than_the_game_and_survives_extremes() {
+        let nominal = Camera2D::new(320, 240);
+        for aspect in [1e-6, 1e6, f32::MIN_POSITIVE, f32::MAX] {
+            let extended = nominal.with_aspect_extension(aspect, 320, 240);
+            assert!(extended.viewport_width >= 320 && extended.viewport_height >= 240);
+        }
     }
 
     #[test]

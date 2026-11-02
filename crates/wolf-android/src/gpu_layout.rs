@@ -677,17 +677,16 @@ mod tests {
             ..crate::input::PadOptions::default()
         });
         assert_eq!(HudState::of(&gone), None, "an off layout shows nothing");
-        // The compact layout is drawn, smaller and fainter than the standard one.
+        // A smaller pad is drawn smaller than the standard one.
         let mut compact = tracker((2344, 2156), &[]);
         compact.set_options(crate::input::PadOptions {
-            layout: wolf_host::PadLayout::Minimal,
+            scale: 0.6,
             ..crate::input::PadOptions::default()
         });
         let (standard, compact) = (
             HudState::of(&idle).unwrap(),
-            HudState::of(&compact).expect("the compact layout is drawn"),
+            HudState::of(&compact).expect("the small pad is drawn"),
         );
-        assert!(compact.alpha < standard.alpha);
         assert!(compact.layout.dpad.radius < standard.layout.dpad.radius);
     }
 

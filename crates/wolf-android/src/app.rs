@@ -468,6 +468,12 @@ impl MobileApp {
     /// The modal opened or closed, or an edit was made: the game lets go of its fingers when the
     /// modal opens, the settings reach the host, and the screen is drawn again.
     fn settings_touched(&mut self, was_open: bool) {
+        // "Return to Launcher" ends the game for the library; with no library to return to the
+        // press only closes the modal.
+        if self.session.take_return_to_launcher() && self.library.is_some() {
+            self.show_library();
+            return;
+        }
         let open = self.session.is_open();
         if open && !was_open {
             self.release_touches();
@@ -5513,6 +5519,43 @@ mod tests {
             app.on_touch(id, TouchPhase::Ended, x, y);
         }
 
+        /// Taps the modal's "Return to Launcher" button with finger `id`.
+        fn tap_launcher_button(app: &mut MobileApp, id: u64) {
+            let button = SettingsOverlay::launcher_bounds(W, H);
+            let (x, y) = (
+                f64::from(button.x) + f64::from(button.width) / 2.0,
+                f64::from(button.y) + f64::from(button.height) / 2.0,
+            );
+            app.on_touch(id, TouchPhase::Started, x, y);
+            app.on_touch(id, TouchPhase::Ended, x, y);
+        }
+
+        #[test]
+        fn return_to_launcher_ends_the_game_for_the_rescanned_library() {
+            let (mut app, _, scans) = launcher(2);
+            tap_card(&mut app, 0);
+            assert!(!app.is_launcher());
+            tap_gear(&mut app, 1);
+            assert!(app.session.is_open());
+            tap_launcher_button(&mut app, 2);
+            assert!(app.is_launcher());
+            assert!(!app.session.is_open());
+            assert_eq!(scans.get(), 2);
+            assert!(app.scene().is_some_and(|scene| scene.games().len() == 2));
+        }
+
+        #[test]
+        fn return_to_launcher_without_a_library_only_closes_the_modal() {
+            let (mut app, _kept) = app_with(None);
+            tap_gear(&mut app, 1);
+            assert!(app.session.is_open());
+            tap_launcher_button(&mut app, 2);
+            assert!(!app.session.is_open());
+            assert!(!app.is_launcher());
+            // The request was spent: the next modal does not return anywhere either.
+            assert!(!app.session.take_return_to_launcher());
+        }
+
         #[test]
         fn the_saved_gamepad_shapes_the_controls_the_game_starts_with() {
             let (right, _kept) = app_with(None);
@@ -5539,7 +5582,7 @@ mod tests {
                 pad_opacity: 0.9,
                 pad_scale: 1.3,
                 left_handed: true,
-                pad_layout: PadLayout::Minimal,
+                pad_layout: PadLayout::Classic,
                 ..app.player_settings().clone()
             };
             app.session.adopt(wanted.clone());

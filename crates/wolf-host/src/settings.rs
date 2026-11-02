@@ -83,14 +83,30 @@ pub enum PadLayout {
     /// D-pad in the bottom-left, Confirm / Cancel / Sub / Dash in the bottom-right.
     #[default]
     Classic,
-    /// A compact, low-profile pad: the same D-pad and buttons smaller and fainter, so more of the
-    /// game shows while the touch targets stay.
-    Minimal,
     /// No on-screen controls at all (keyboard or a physical gamepad).
     Off,
 }
 
-text_enum!(PadLayout { Classic => "classic", Minimal => "minimal", Off => "off" });
+impl SettingText for PadLayout {
+    fn as_text(&self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Off => "off",
+        }
+    }
+
+    /// `minimal`, a layout older versions had, reads as [`PadLayout::Classic`].
+    fn from_text(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.eq_ignore_ascii_case("classic") || text.eq_ignore_ascii_case("minimal") {
+            Some(Self::Classic)
+        } else if text.eq_ignore_ascii_case("off") {
+            Some(Self::Off)
+        } else {
+            None
+        }
+    }
+}
 
 /// How the game screen is fitted into the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -171,6 +187,9 @@ pub struct PlayerSettings {
     pub filter_mode: FilterMode,
     pub hud_mode: HudMode,
     pub hud_corner: HudCorner,
+    /// On a screen wider or taller than the game's, the map shows past the game's own frame
+    /// instead of black bars. Default off.
+    pub extend_map: bool,
 
     // Audio.
     /// Percent, `0..=100`, default `100`.
@@ -225,6 +244,7 @@ impl Default for PlayerSettings {
             filter_mode: FilterMode::default(),
             hud_mode: HudMode::default(),
             hud_corner: HudCorner::default(),
+            extend_map: false,
             master_volume: VOLUME.2,
             bgm_volume: VOLUME.2,
             se_volume: VOLUME.2,
@@ -300,6 +320,7 @@ impl PlayerSettings {
                     settings.hud_corner =
                         HudCorner::from_text(value).unwrap_or(defaults.hud_corner);
                 }
+                "extend_map" => settings.extend_map = parse_flag(value, defaults.extend_map),
                 "master_volume" => settings.master_volume = parse_count(value, VOLUME),
                 "bgm_volume" => settings.bgm_volume = parse_count(value, VOLUME),
                 "se_volume" => settings.se_volume = parse_count(value, VOLUME),
@@ -347,6 +368,7 @@ impl PlayerSettings {
              filter_mode={}\n\
              hud_mode={}\n\
              hud_corner={}\n\
+             extend_map={}\n\
              master_volume={}\n\
              bgm_volume={}\n\
              se_volume={}\n\
@@ -370,6 +392,7 @@ impl PlayerSettings {
             self.filter_mode.as_text(),
             self.hud_mode.as_text(),
             self.hud_corner.as_text(),
+            u8::from(self.extend_map),
             self.master_volume.clamp(VOLUME.0, VOLUME.1),
             self.bgm_volume.clamp(VOLUME.0, VOLUME.1),
             self.se_volume.clamp(VOLUME.0, VOLUME.1),
@@ -584,6 +607,7 @@ mod tests {
              filter_mode=nearest\n\
              hud_mode=off\n\
              hud_corner=top_right\n\
+             extend_map=0\n\
              master_volume=100\n\
              bgm_volume=100\n\
              se_volume=100\n\
@@ -600,7 +624,7 @@ mod tests {
     /// Every setting away from its default, so a round trip proves each one is written and read.
     fn everything_changed() -> PlayerSettings {
         PlayerSettings {
-            pad_layout: PadLayout::Minimal,
+            pad_layout: PadLayout::Off,
             pad_opacity: 0.80,
             pad_scale: 1.25,
             left_handed: true,
@@ -614,6 +638,7 @@ mod tests {
             filter_mode: FilterMode::Linear,
             hud_mode: HudMode::Detailed,
             hud_corner: HudCorner::BottomLeft,
+            extend_map: true,
             master_volume: 80,
             bgm_volume: 60,
             se_volume: 40,
@@ -676,6 +701,24 @@ mod tests {
     }
 
     #[test]
+    fn the_retired_minimal_pad_layout_reads_as_classic() {
+        for text in ["minimal", "Minimal", "  MINIMAL "] {
+            let s = PlayerSettings::parse(&format!("pad_layout={text}\n"));
+            assert_eq!(s.pad_layout, PadLayout::Classic, "{text:?}");
+        }
+        let resaved = PlayerSettings::parse("pad_layout=minimal\n").to_text();
+        assert!(resaved.contains("pad_layout=classic\n"));
+    }
+
+    #[test]
+    fn extend_map_is_off_by_default_and_reads_flags() {
+        assert!(!PlayerSettings::default().extend_map);
+        assert!(PlayerSettings::parse("extend_map=true\n").extend_map);
+        assert!(PlayerSettings::parse("extend_map=1\n").extend_map);
+        assert!(!PlayerSettings::parse("extend_map=maybe\n").extend_map);
+    }
+
+    #[test]
     fn the_default_text_parses_back_to_the_defaults() {
         assert_eq!(
             PlayerSettings::parse(&default_text()),
@@ -691,11 +734,7 @@ mod tests {
 
     #[test]
     fn every_enum_value_survives_a_round_trip_and_is_written_lowercase_with_underscores() {
-        for (layout, text) in [
-            (PadLayout::Classic, "classic"),
-            (PadLayout::Minimal, "minimal"),
-            (PadLayout::Off, "off"),
-        ] {
+        for (layout, text) in [(PadLayout::Classic, "classic"), (PadLayout::Off, "off")] {
             let s = PlayerSettings {
                 pad_layout: layout,
                 ..Default::default()

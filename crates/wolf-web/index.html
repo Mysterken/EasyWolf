@@ -290,9 +290,8 @@
       --pad-size: calc(min(38vmin, 176px) * var(--pad-scale, 1));
     }
 
-    /* The minimal and the off layouts leave every finger to the game, and the open settings
+    /* The off layout leaves every finger to the game, and the open settings
        modal covers the screen: no gamepad under it to take its touches. */
-    :root[data-pad-layout="minimal"] #touch-pad,
     :root[data-pad-layout="off"] #touch-pad,
     :root[data-settings-open] #touch-pad {
       display: none !important;
