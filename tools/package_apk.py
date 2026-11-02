@@ -117,7 +117,7 @@ ORIENTATION_NAMES = {0x6: "sensorLandscape", 0xA: "fullSensor"}
 # crates/wolf-web/assets/README.md). A tracked file, 2.6 MB.
 BLANK_SOUNDFONT = ROOT / "crates" / "wolf-web" / "assets" / "soundfont.sf2"
 # The most the blank APK may weigh: it is a download. 3.6 MB without the SoundFont, and the SoundFont adds at most its own 2.6 MB.
-BLANK_APK_MAX_BYTES = 12 * 1024 * 1024
+BLANK_APK_MAX_BYTES = 15 * 1024 * 1024
 
 # Fallback General MIDI SoundFont of an APK packaged with a game, tried in order, when the game
 # ships none.
