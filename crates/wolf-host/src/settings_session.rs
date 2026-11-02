@@ -221,6 +221,12 @@ impl SettingsSession {
         }
     }
 
+    /// True once per press of the modal's "Return to Launcher" button: the front end then ends the
+    /// running game (the modal has closed itself).
+    pub fn take_return_to_launcher(&mut self) -> bool {
+        self.overlay.take_return_to_launcher()
+    }
+
     fn after_input(&mut self, before: &PlayerSettings) {
         if self.settings != *before {
             self.edited();
@@ -403,6 +409,23 @@ mod tests {
 
         session.set_font(None);
         assert_eq!(session.compose(w, h, &stats).pixels(), builtin);
+    }
+
+    #[test]
+    fn the_launcher_button_closes_the_modal_and_is_taken_once() {
+        let (w, h) = (1060, 2376);
+        let mut session = session();
+        assert!(!session.take_return_to_launcher());
+        session.toggle();
+        let button = SettingsOverlay::launcher_bounds(w, h);
+        let (x, y) = (
+            button.x + i32::try_from(button.width / 2).unwrap(),
+            button.y + i32::try_from(button.height / 2).unwrap(),
+        );
+        assert!(session.press(x, y, w, h));
+        assert!(!session.is_open());
+        assert!(session.take_return_to_launcher());
+        assert!(!session.take_return_to_launcher());
     }
 
     #[test]

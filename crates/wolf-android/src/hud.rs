@@ -569,30 +569,29 @@ mod tests {
     }
 
     #[test]
-    fn the_minimal_layout_draws_a_smaller_fainter_pad() {
+    fn a_smaller_pad_scale_draws_a_smaller_pad() {
         use crate::input::PadOptions;
-        use wolf_host::PadLayout;
         let blank = canvas_pixels();
-        let drawn_with = |layout| {
+        let drawn_with = |scale| {
             let mut t = TouchTracker::new(W, H);
             t.set_options(PadOptions {
-                layout,
+                scale,
                 ..PadOptions::default()
             });
             drawn(&t)
         };
         let touched = |pixels: &[u32]| pixels.iter().zip(&blank).filter(|(a, b)| a != b).count();
         let brightest = |pixels: &[u32]| pixels.iter().map(|p| p & 0xFF).max().unwrap_or(0);
-        let classic = drawn_with(PadLayout::Classic);
-        let minimal = drawn_with(PadLayout::Minimal);
-        assert!(touched(&minimal) > 0, "the compact pad is drawn");
+        let classic = drawn_with(1.0);
+        let small = drawn_with(0.6);
+        assert!(touched(&small) > 0, "the small pad is drawn");
         assert!(
-            touched(&minimal) < touched(&classic) / 2,
+            touched(&small) < touched(&classic) / 2,
             "{} against {}",
-            touched(&minimal),
+            touched(&small),
             touched(&classic)
         );
-        assert!(brightest(&minimal) <= brightest(&classic));
+        assert!(brightest(&small) <= brightest(&classic));
     }
 
     fn test_face() -> fontdue::Font {

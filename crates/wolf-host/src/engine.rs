@@ -407,6 +407,15 @@ pub struct EngineHost {
     pub fog_texture: Option<Texture>,
     /// The frame at the game's logical resolution.
     pub framebuffer: FrameBuffer,
+    /// The shape (width over height) of the screen the frame is shown on, while the player has
+    /// "Extend Map" on: the map is then drawn past the game's own frame ([`Self::extended_frame`]).
+    /// `None` draws nothing extra.
+    extend_aspect: Option<f32>,
+    /// The map scene drawn for [`Self::extend_aspect`], at the game's resolution; `None` when the
+    /// last frame had no use for it.
+    extended_scene: Option<FrameBuffer>,
+    /// [`Self::extended_frame`]'s frame, kept to reuse its allocation.
+    extended_output: FrameBuffer,
     /// Input applied on the next [`EngineHost::step`].
     pub input: InputSnapshot,
     pub tile_size: u32,
@@ -702,6 +711,9 @@ impl EngineHost {
             fog: FogLayer::new(),
             fog_texture: None,
             framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
+            extend_aspect: None,
+            extended_scene: None,
+            extended_output: FrameBuffer::new(0, 0),
             input: InputSnapshot::default(),
             tile_size: loaded.tile_size,
             clear_color: Color::BLACK,
@@ -3257,6 +3269,40 @@ impl EngineHost {
         self.ui_scale = scale.max(1);
     }
 
+    /// Turns "Extend Map" on for a screen of shape `aspect` (width over height), or off with `None`.
+    /// While on, a screen wider or taller than the game's draws more of the map around the game's
+    /// frame: see [`Self::extended_frame`].
+    pub fn set_extend_aspect(&mut self, aspect: Option<f32>) {
+        self.extend_aspect = aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0);
+        if self.extend_aspect.is_none() {
+            self.extended_scene = None;
+        }
+    }
+
+    /// The frame to show on a screen of the shape given to [`Self::set_extend_aspect`]: the map
+    /// scene as far as that shape reaches, and the game's own frame ([`Self::presentation`]:
+    /// pictures, windows, the transition) in the middle of it, so nothing but the map grows. `None`
+    /// when "Extend Map" is off, the screen has the game's shape, or the frame has no map scene to
+    /// extend (a frozen screen, a transition's first run, a zoomed map, which stays inside the
+    /// game's frame).
+    pub fn extended_frame(&mut self) -> Option<&FrameBuffer> {
+        let scene = self.extended_scene.as_ref()?;
+        let factor = self.ui_scale.max(1);
+        scene.upscale_into(factor, &mut self.extended_output);
+        let shown = self.presentation();
+        let left = self.extended_output.width.saturating_sub(shown.width) / 2;
+        let top = self.extended_output.height.saturating_sub(shown.height) / 2;
+        let (left, top) = (
+            i32::try_from(left).unwrap_or(i32::MAX),
+            i32::try_from(top).unwrap_or(i32::MAX),
+        );
+        // `shown` borrows `self`; the copy needs the output apart from it.
+        let mut output = std::mem::replace(&mut self.extended_output, FrameBuffer::new(0, 0));
+        output.copy_from(self.presentation(), left, top);
+        self.extended_output = output;
+        Some(&self.extended_output)
+    }
+
     /// The frame to show: the scene with the windows drawn at their
     /// resolution ([`Self::framebuffer`] itself at scale 1).
     pub fn presentation(&self) -> &FrameBuffer {
@@ -3651,6 +3697,16 @@ impl EngineHost {
             &mut self.framebuffer,
             self.events.world.screen_tone.offsets(),
         );
+        let nominal = (self.framebuffer.width, self.framebuffer.height);
+        draw_extended_scene(
+            &mut self.extended_scene,
+            self.extend_aspect.filter(|_| zoom.is_neutral()),
+            nominal,
+            &self.camera.shifted(shake),
+            &scene,
+            self.clear_color,
+            self.events.world.screen_tone.offsets(),
+        );
         // The tap's pulse is over the map, under the pictures and windows.
         if let Some(ring) = &self.tap_ring {
             ring.draw(
@@ -3806,6 +3862,35 @@ impl EngineHost {
         self.camera.x = x;
         self.camera.y = y;
     }
+}
+
+/// Draws the map scene past the game's frame for [`EngineHost::extended_frame`] into `slot`, with
+/// the camera the frame was drawn with. `aspect` is the screen's shape, `None` when "Extend Map" is
+/// off or the map is zoomed. Nothing is drawn and the last scene is dropped when there is no
+/// aspect or the screen has the game's own shape.
+fn draw_extended_scene(
+    slot: &mut Option<FrameBuffer>,
+    aspect: Option<f32>,
+    nominal: (u32, u32),
+    camera: &Camera2D,
+    scene: &Scene<'_>,
+    clear_color: Color,
+    tone: [i32; 3],
+) {
+    let extended = aspect
+        .map(|aspect| camera.with_aspect_extension(aspect, nominal.0, nominal.1))
+        .filter(|extended| (extended.viewport_width, extended.viewport_height) != nominal);
+    let Some(extended) = extended else {
+        *slot = None;
+        return;
+    };
+    let size = (extended.viewport_width, extended.viewport_height);
+    let frame = slot.get_or_insert_with(|| FrameBuffer::new(0, 0));
+    if (frame.width, frame.height) != size {
+        *frame = FrameBuffer::new(size.0, size.1);
+    }
+    render_scene(frame, &extended, scene, clear_color);
+    apply_screen_tone(frame, tone);
 }
 
 #[cfg(test)]
@@ -4290,6 +4375,64 @@ mod tests {
         host.player.warp_to(HalfPoint::of_tile(15, 10));
         host.step();
         assert_eq!((host.camera.x, host.camera.y), locked);
+    }
+
+    #[test]
+    fn extend_map_draws_more_map_around_the_games_own_frame() {
+        let mut host = host_with_a_parallel_event();
+        host.clear_color = Color::RED;
+        host.step();
+        host.render();
+        assert!(host.extended_frame().is_none(), "off by default");
+
+        // A 20:9 screen over the 320 x 240 game: 533 columns, the game's frame in the middle.
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        host.render();
+        let shown = host.presentation().clone();
+        let frame = host.extended_frame().expect("an extended frame").clone();
+        assert_eq!((frame.width, frame.height), (533, 240));
+        for y in 0..shown.height {
+            for x in 0..shown.width {
+                assert_eq!(
+                    frame.get_pixel(x + 106, y),
+                    shown.get_pixel(x, y),
+                    "({x}, {y})"
+                );
+            }
+        }
+
+        // A tall screen gets rows instead.
+        host.set_extend_aspect(Some(9.0 / 16.0));
+        host.render();
+        let tall = host.extended_frame().expect("an extended frame");
+        assert_eq!((tall.width, tall.height), (320, 569));
+
+        // Back to the game's own shape, bad shapes and off: nothing extra.
+        for aspect in [Some(4.0 / 3.0), Some(0.0), Some(f32::NAN), None] {
+            host.set_extend_aspect(aspect);
+            host.render();
+            assert!(host.extended_frame().is_none(), "{aspect:?}");
+        }
+    }
+
+    #[test]
+    fn extend_map_follows_the_ui_scale_and_leaves_a_zoomed_map_alone() {
+        let mut host = host_with_a_parallel_event();
+        host.step();
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        host.set_ui_scale(2);
+        host.render();
+        let shown = host.presentation().clone();
+        let frame = host.extended_frame().expect("an extended frame").clone();
+        assert_eq!((frame.width, frame.height), (1066, 480));
+        assert_eq!(frame.get_pixel(212, 0), shown.get_pixel(0, 0));
+        assert_eq!(frame.get_pixel(212 + 639, 479), shown.get_pixel(639, 479));
+
+        host.events.world.map_zoom.change(0, 0, 150, 0);
+        host.step();
+        host.render();
+        assert!(!host.events.world.map_zoom.is_neutral());
+        assert!(host.extended_frame().is_none(), "a zoomed map stays inside");
     }
 
     /// A host on map 7 of a 50 x 50 tile map with one parallel event (ID 7)

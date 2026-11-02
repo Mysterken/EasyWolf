@@ -88,9 +88,8 @@ impl Circle {
 /// How the player has set the gamepad: which of it shows, how big, how opaque, on which side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PadOptions {
-    /// `Classic` shows the D-pad and the buttons at full size; `Minimal` shows the same controls
-    /// smaller and fainter ([`MINIMAL_SIZE`], [`MINIMAL_ALPHA`]); `Off` shows none, so every
-    /// finger is on the game.
+    /// `Classic` shows the D-pad and the buttons; `Off` shows none, so every finger is on the
+    /// game.
     pub layout: PadLayout,
     /// `0.10..=1.00`; the default `0.50` is the look the gamepad always had.
     pub opacity: f32,
@@ -124,39 +123,25 @@ impl PadOptions {
 
     /// The factor the standard translucency is multiplied by: 1.0 at the default opacity,
     /// 2.0 at fully opaque. A value that is no number is the default.
-    /// The `Minimal` layout is fainter than that by [`MINIMAL_ALPHA`].
     pub fn alpha_factor(&self) -> f32 {
-        let opacity = if self.opacity.is_finite() {
+        if self.opacity.is_finite() {
             self.opacity.clamp(0.0, 1.0) / DEFAULT_OPACITY
         } else {
             1.0
-        };
-        match self.layout {
-            PadLayout::Minimal => opacity * MINIMAL_ALPHA,
-            PadLayout::Classic | PadLayout::Off => opacity,
         }
     }
 
     fn size_factor(&self) -> f64 {
-        let scale = if self.scale.is_finite() {
+        if self.scale.is_finite() {
             f64::from(self.scale).clamp(MIN_SCALE, MAX_SCALE)
         } else {
             1.0
-        };
-        match self.layout {
-            PadLayout::Minimal => scale * MINIMAL_SIZE,
-            PadLayout::Classic | PadLayout::Off => scale,
         }
     }
 }
 
 /// The opacity the standard look was drawn at.
 const DEFAULT_OPACITY: f32 = 0.5;
-/// The `Minimal` layout's controls, as a fraction of the size the player's scale gives.
-pub const MINIMAL_SIZE: f64 = 0.6;
-/// The `Minimal` layout's alpha, as a fraction of the one the player's opacity gives: the
-/// outlines stay visible and the game shows through.
-pub const MINIMAL_ALPHA: f32 = 0.6;
 /// The smallest and largest factor the controls are sized by.
 const MIN_SCALE: f64 = 0.3;
 const MAX_SCALE: f64 = 3.0;
@@ -1167,43 +1152,36 @@ mod tests {
     }
 
     #[test]
-    fn minimal_is_a_smaller_pad_that_can_still_be_held() {
+    fn the_pad_scale_alone_sizes_the_controls() {
         let mut t = TouchTracker::new(W, H);
-        let classic = *t.layout();
+        let standard = *t.layout();
         t.set_options(PadOptions {
-            layout: PadLayout::Minimal,
+            scale: 0.6,
             ..options()
         });
-        let minimal = *t.layout();
-        assert!(minimal.visible && t.shows_controls());
+        let small = *t.layout();
+        assert!(small.visible && t.shows_controls());
         let ratio = |small: Circle, big: Circle| small.radius / big.radius;
-        assert!((ratio(minimal.dpad, classic.dpad) - MINIMAL_SIZE).abs() < 1e-9);
-        assert!((ratio(minimal.confirm, classic.confirm) - MINIMAL_SIZE).abs() < 1e-9);
+        assert!((ratio(small.dpad, standard.dpad) - 0.6).abs() < 1e-6);
+        assert!((ratio(small.confirm, standard.confirm) - 0.6).abs() < 1e-6);
         // The clusters keep their margins from the screen's corners.
         let left_edge = |c: Circle| c.x - c.radius;
         let bottom_edge = |c: Circle| c.y + c.radius;
-        assert!((left_edge(minimal.dpad) - left_edge(classic.dpad)).abs() < 1e-9);
-        assert!((bottom_edge(minimal.dpad) - bottom_edge(classic.dpad)).abs() < 1e-9);
+        assert!((left_edge(small.dpad) - left_edge(standard.dpad)).abs() < 1e-9);
+        assert!((bottom_edge(small.dpad) - bottom_edge(standard.dpad)).abs() < 1e-9);
         assert_eq!(
-            minimal.classify(minimal.confirm.x, minimal.confirm.y),
+            small.classify(small.confirm.x, small.confirm.y),
             TouchControl::Confirm
         );
-        // The ground the classic D-pad covered beyond the small one is the game.
-        let far = classic.dpad.x + classic.dpad.radius * 0.9;
-        assert_eq!(
-            minimal.classify(far, classic.dpad.y),
-            TouchControl::GameArea
-        );
-        t.press(
-            1,
-            minimal.dpad.x + minimal.dpad.radius * 0.6,
-            minimal.dpad.y,
-        );
+        // The ground the standard D-pad covered beyond the small one is the game.
+        let far = standard.dpad.x + standard.dpad.radius * 0.9;
+        assert_eq!(small.classify(far, standard.dpad.y), TouchControl::GameArea);
+        t.press(1, small.dpad.x + small.dpad.radius * 0.6, small.dpad.y);
         assert!(t.snapshot().right && t.is_held(TouchControl::Dpad));
     }
 
     #[test]
-    fn minimal_is_fainter_than_classic_by_a_fixed_factor() {
+    fn opacity_scales_the_alpha_in_every_layout() {
         let at = |layout| {
             PadOptions {
                 layout,
@@ -1213,7 +1191,7 @@ mod tests {
             .alpha_factor()
         };
         assert_eq!(at(PadLayout::Classic), 1.6);
-        assert!((at(PadLayout::Minimal) - 1.6 * MINIMAL_ALPHA).abs() < 1e-6);
+        assert_eq!(at(PadLayout::Off), 1.6);
     }
 
     #[test]
@@ -1256,7 +1234,7 @@ mod tests {
     #[test]
     fn the_options_follow_the_player_settings() {
         let settings = PlayerSettings {
-            pad_layout: PadLayout::Minimal,
+            pad_layout: PadLayout::Off,
             pad_opacity: 0.8,
             pad_scale: 1.2,
             left_handed: true,
@@ -1265,7 +1243,7 @@ mod tests {
         assert_eq!(
             PadOptions::from_settings(&settings),
             PadOptions {
-                layout: PadLayout::Minimal,
+                layout: PadLayout::Off,
                 opacity: 0.8,
                 scale: 1.2,
                 left_handed: true,

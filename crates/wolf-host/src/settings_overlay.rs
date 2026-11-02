@@ -18,26 +18,38 @@ use crate::settings::{
 /// Width of one glyph of the overlay font, in glyph pixels.
 const GLYPH: u32 = 8;
 
-const BACKDROP: Color = Color::rgba(0, 0, 0, 140);
-const CARD: Color = Color::rgba(20, 24, 34, 245);
+const BACKDROP: Color = Color::rgba(0, 0, 0, 160);
+/// The card: a deep slate with a faint border.
+const CARD: Color = Color::rgba(15, 23, 42, 240);
+const CARD_BORDER: Color = Color::rgba(148, 163, 184, 45);
 const ACCENT: Color = Color::rgb(0x38, 0xBD, 0xF8);
-const ON_ACCENT: Color = Color::rgb(0x0B, 0x12, 0x20);
-const TEXT: Color = Color::rgb(0xE2, 0xE8, 0xF0);
+const ON_ACCENT: Color = Color::rgb(0x0F, 0x17, 0x2A);
+const TEXT: Color = Color::rgb(0xF8, 0xFA, 0xFC);
 const TEXT_DIM: Color = Color::rgb(0x94, 0xA3, 0xB8);
-const SWITCH_ON: Color = Color::rgb(0x4A, 0xDE, 0x80);
-const SWITCH_OFF: Color = Color::rgb(0x64, 0x74, 0x8B);
-const ROW_HIGHLIGHT: Color = Color::rgba(255, 255, 255, 20);
-const PILL: Color = Color::rgba(255, 255, 255, 18);
-const BUTTON: Color = Color::rgba(255, 255, 255, 24);
-const TRACK: Color = Color::rgba(255, 255, 255, 40);
-const GEAR_BACKGROUND: Color = Color::rgba(16, 24, 36, 180);
 
-const RESET_LABEL: &str = "[Reset Tab to Defaults]";
-const CLOSE_LABEL: &str = "[Close]";
-const CLOSE_X_LABEL: &str = "[X]";
-const GEAR_LABEL: &str = "[=]";
+const TOGGLE_ON_TRACK: Color = Color::rgb(0x10, 0xB9, 0x81);
+const TOGGLE_OFF_TRACK: Color = Color::rgba(255, 255, 255, 32);
+const TOGGLE_KNOB: Color = Color::rgb(0xFF, 0xFF, 0xFF);
+
+const SLIDER_TRACK: Color = Color::rgba(255, 255, 255, 28);
+const SLIDER_FILL: Color = Color::rgb(0x38, 0xBD, 0xF8);
+const SLIDER_THUMB: Color = Color::rgb(0xFF, 0xFF, 0xFF);
+const SLIDER_THUMB_BORDER: Color = Color::rgba(15, 23, 42, 110);
+
+const ROW_HIGHLIGHT: Color = Color::rgba(255, 255, 255, 14);
+const PILL: Color = Color::rgba(255, 255, 255, 16);
+const CHOICE_BG: Color = Color::rgba(255, 255, 255, 12);
+const BUTTON: Color = Color::rgba(255, 255, 255, 22);
+const BUTTON_BORDER: Color = Color::rgba(255, 255, 255, 38);
+const GEAR_BACKGROUND: Color = Color::rgba(15, 23, 42, 200);
+
+const RESET_LABEL: &str = "Reset Tab";
+const RETURN_TO_LAUNCHER_LABEL: &str = "Return to Launcher";
+const CLOSE_LABEL: &str = "Close";
+const CLOSE_X_LABEL: &str = "\u{2715}";
+const GEAR_LABEL: &str = "\u{2699}";
 const DIAGNOSTIC_PANEL_LABEL: &str = "Diagnostic Panel";
-const OPEN_LABEL: &str = "[Open]";
+const OPEN_LABEL: &str = "Open";
 
 /// Rows every tab reserves room for, so the card keeps its size from tab to tab.
 const MAX_ROWS: u32 = 6;
@@ -64,7 +76,7 @@ const WIDE_MIN: u32 = 320;
 /// The narrowest card the stacked rows are laid out in.
 const STACKED_MIN: u32 = 200;
 /// The value text beside a stacked slider's track.
-const STACK_VALUE_W: u32 = 56;
+const STACK_VALUE_W: u32 = 64;
 /// The card height with one tab line and a one-line footer: what [`modal_scale`] fits.
 const CARD_H: u32 = card_units(1, ROW_H, 1);
 /// The modal is sized from a 240 pixel baseline (the HUD uses 480), so a high-density phone
@@ -73,6 +85,12 @@ const MODAL_BASELINE: u32 = 240;
 const CTRL_W: u32 = 140;
 const TRACK_W: u32 = 80;
 const ARROW_W: u32 = 16;
+/// The toggle switch's track: its width, height and the radius of its sliding knob.
+const TOGGLE_W: u32 = 34;
+const TOGGLE_H: u32 = 16;
+const TOGGLE_KNOB_R: u32 = 6;
+/// The radius of a slider's round grab handle.
+const SLIDER_THUMB_R: u32 = 6;
 const GEAR_W: u32 = 40;
 const GEAR_H: u32 = 24;
 const GEAR_MARGIN: u32 = 12;
@@ -188,6 +206,7 @@ impl SettingsTab {
             Self::Display => &[
                 Setting::ScaleMode,
                 Setting::TextureFilter,
+                Setting::ExtendMap,
                 Setting::DiagnosticHud,
                 Setting::HudCorner,
             ],
@@ -260,6 +279,7 @@ enum Setting {
     TwoFingerCancel,
     ScaleMode,
     TextureFilter,
+    ExtendMap,
     DiagnosticHud,
     HudCorner,
     MasterVolume,
@@ -365,6 +385,7 @@ impl Setting {
             | Self::TapToWalk
             | Self::TapToInteract
             | Self::TwoFingerCancel
+            | Self::ExtendMap
             | Self::DeveloperOptions
             | Self::NoClip
             | Self::ShowCollision
@@ -400,6 +421,7 @@ impl Setting {
             Self::TwoFingerCancel => "Two-Finger Cancel",
             Self::ScaleMode => "Scale Mode",
             Self::TextureFilter => "Texture Filter",
+            Self::ExtendMap => "Extend Map",
             Self::DiagnosticHud => "Diagnostic HUD",
             Self::HudCorner => "HUD Corner",
             Self::MasterVolume => "Master Volume",
@@ -424,6 +446,7 @@ impl Setting {
             Self::TapToWalk => &mut settings.tap_to_walk,
             Self::TapToInteract => &mut settings.tap_to_interact,
             Self::TwoFingerCancel => &mut settings.two_finger_cancel,
+            Self::ExtendMap => &mut settings.extend_map,
             Self::DeveloperOptions => &mut settings.developer_options,
             Self::NoClip => &mut settings.no_clip,
             Self::ShowCollision => &mut settings.show_collision,
@@ -440,6 +463,7 @@ impl Setting {
             Self::TapToWalk => settings.tap_to_walk,
             Self::TapToInteract => settings.tap_to_interact,
             Self::TwoFingerCancel => settings.two_finger_cancel,
+            Self::ExtendMap => settings.extend_map,
             Self::DeveloperOptions => settings.developer_options,
             Self::NoClip => settings.no_clip,
             Self::ShowCollision => settings.show_collision,
@@ -536,7 +560,7 @@ impl Setting {
             Self::PadLayout => {
                 settings.pad_layout = cycle(
                     settings.pad_layout,
-                    &[PadLayout::Classic, PadLayout::Minimal, PadLayout::Off],
+                    &[PadLayout::Classic, PadLayout::Off],
                     forward,
                 );
             }
@@ -604,6 +628,7 @@ impl Setting {
             Self::TwoFingerCancel => settings.two_finger_cancel = defaults.two_finger_cancel,
             Self::ScaleMode => settings.scale_mode = defaults.scale_mode,
             Self::TextureFilter => settings.filter_mode = defaults.filter_mode,
+            Self::ExtendMap => settings.extend_map = defaults.extend_map,
             Self::DiagnosticHud => settings.hud_mode = defaults.hud_mode,
             Self::HudCorner => settings.hud_corner = defaults.hud_corner,
             Self::MasterVolume => settings.master_volume = defaults.master_volume,
@@ -625,7 +650,6 @@ impl Setting {
         let text = match self {
             Self::PadLayout => match settings.pad_layout {
                 PadLayout::Classic => "Classic",
-                PadLayout::Minimal => "Minimal",
                 PadLayout::Off => "Off",
             },
             Self::ScaleMode => match settings.scale_mode {
@@ -738,6 +762,8 @@ struct Layout {
     tabs_y: i32,
     rows_top: i32,
     reset: HudBounds,
+    /// "Return to Launcher": between Reset and Close, or on its own line when stacked.
+    launcher: HudBounds,
     close: HudBounds,
 }
 
@@ -778,7 +804,7 @@ impl Layout {
         // appears, so its line is always reserved.
         let (_, tab_lines) = flow_tabs(scale, inner_left, inner_right, 0, true);
         let row_h = if stacked { STACKED_ROW_H } else { ROW_H };
-        let footer_lines = if stacked { 2 } else { 1 };
+        let footer_lines = if stacked { 3 } else { 1 };
         let height = m(card_units(tab_lines, row_h, footer_lines));
         let top = ((i64::from(canvas_height) - i64::from(height)) / 2).max(0);
         let top = i32::try_from(top).unwrap_or(0);
@@ -802,35 +828,39 @@ impl Layout {
             tabs_y.saturating_add_unsigned(m(stacked_lines(tab_lines, TABS_H) + SECTION_GAP));
         let footer_top = rows_top.saturating_add_unsigned(m(MAX_ROWS * row_h + SECTION_GAP));
 
-        let (reset, close) = if stacked {
+        let (reset, launcher, close) = if stacked {
             let inner_w =
                 u32::try_from(i64::from(inner_right) - i64::from(inner_left)).unwrap_or(0);
-            let button = |y: i32| HudBounds {
+            let button = |line: u32| HudBounds {
                 x: inner_left,
-                y,
+                y: footer_top.saturating_add_unsigned(m(line * (FOOTER_H + LINE_GAP))),
                 width: inner_w,
                 height: m(FOOTER_H),
             };
-            (
-                button(footer_top),
-                button(footer_top.saturating_add_unsigned(m(FOOTER_H + LINE_GAP))),
-            )
+            (button(0), button(1), button(2))
         } else {
-            let reset_w = text_width(RESET_LABEL, scale).saturating_add(m(8));
-            let close_w = text_width(CLOSE_LABEL, scale).saturating_add(m(8));
+            let button_w = |label: &str| text_width(label, scale).saturating_add(m(8));
+            let (reset_w, launcher_w, close_w) = (
+                button_w(RESET_LABEL),
+                button_w(RETURN_TO_LAUNCHER_LABEL),
+                button_w(CLOSE_LABEL),
+            );
+            let reset_end = i64::from(inner_left) + i64::from(reset_w);
+            let close_start = i64::from(inner_right) - i64::from(close_w);
+            // Centered in the gap between the two, and never closer to Reset than to Close's side
+            // of the gap when the gap is too narrow for it.
+            let centered = (reset_end + close_start - i64::from(launcher_w)) / 2;
+            let launcher_x = centered.max(reset_end);
+            let at = |x: i64, width: u32| HudBounds {
+                x: i32::try_from(x).unwrap_or(0),
+                y: footer_top,
+                width,
+                height: m(FOOTER_H),
+            };
             (
-                HudBounds {
-                    x: inner_left,
-                    y: footer_top,
-                    width: reset_w,
-                    height: m(FOOTER_H),
-                },
-                HudBounds {
-                    x: inner_right.saturating_sub_unsigned(close_w),
-                    y: footer_top,
-                    width: close_w,
-                    height: m(FOOTER_H),
-                },
+                at(i64::from(inner_left), reset_w),
+                at(launcher_x, launcher_w),
+                at(close_start, close_w),
             )
         };
         Self {
@@ -844,6 +874,7 @@ impl Layout {
             tabs_y,
             rows_top,
             reset,
+            launcher,
             close,
         }
     }
@@ -977,6 +1008,9 @@ pub struct SettingsOverlay {
     /// The Developer tab's "Diagnostic Panel" row was activated and nobody has taken the request
     /// yet ([`Self::take_open_diagnostic`]).
     open_diagnostic: bool,
+    /// "Return to Launcher" was pressed and nobody has taken the request yet
+    /// ([`Self::take_return_to_launcher`]).
+    return_to_launcher: bool,
 }
 
 impl SettingsOverlay {
@@ -1015,6 +1049,12 @@ impl SettingsOverlay {
     /// closes the modal and opens the panel.
     pub fn take_open_diagnostic(&mut self) -> bool {
         std::mem::take(&mut self.open_diagnostic)
+    }
+
+    /// True once per press of "Return to Launcher": the front end then ends the running game, and
+    /// the modal has closed itself.
+    pub fn take_return_to_launcher(&mut self) -> bool {
+        std::mem::take(&mut self.return_to_launcher)
     }
 
     pub fn active_tab(&self) -> Option<SettingsTab> {
@@ -1132,6 +1172,11 @@ impl SettingsOverlay {
             self.close();
             return true;
         }
+        if contains(layout.launcher, x, y) {
+            self.return_to_launcher = true;
+            self.close();
+            return true;
+        }
         if contains(layout.reset, x, y) {
             self.reset_current_tab(settings);
             self.clamp_row(settings);
@@ -1222,7 +1267,8 @@ impl SettingsOverlay {
 
         canvas.fill_rect(0, 0, canvas.width, canvas.height, BACKDROP);
         let card = layout.card;
-        canvas.fill_rounded_rect(card.x, card.y, card.width, card.height, m(8), CARD);
+        canvas.fill_rounded_rect(card.x, card.y, card.width, card.height, m(10), CARD);
+        canvas.stroke_rounded_rect(card.x, card.y, card.width, card.height, m(10), CARD_BORDER);
 
         // Header.
         let title_x = card.x.saturating_add_unsigned(m(PAD));
@@ -1273,21 +1319,29 @@ impl SettingsOverlay {
         }
 
         // Footer.
-        for (bounds, label) in [(layout.reset, RESET_LABEL), (layout.close, CLOSE_LABEL)] {
+        for (bounds, label) in [
+            (layout.reset, RESET_LABEL),
+            (layout.launcher, RETURN_TO_LAUNCHER_LABEL),
+            (layout.close, CLOSE_LABEL),
+        ] {
             canvas.fill_rounded_rect(
                 bounds.x,
                 bounds.y,
                 bounds.width,
                 bounds.height,
-                m(4),
+                m(6),
                 BUTTON,
             );
-            // A stacked button spans the card, so its label is centered.
-            let inset = if layout.stacked {
-                bounds.width.saturating_sub(canvas.text_width(label, scale)) / 2
-            } else {
-                m(4)
-            };
+            canvas.stroke_rounded_rect(
+                bounds.x,
+                bounds.y,
+                bounds.width,
+                bounds.height,
+                m(6),
+                BUTTON_BORDER,
+            );
+            // Every button is centered on its label.
+            let inset = bounds.width.saturating_sub(canvas.text_width(label, scale)) / 2;
             canvas.draw_text(
                 label,
                 bounds.x.saturating_add_unsigned(inset),
@@ -1302,6 +1356,12 @@ impl SettingsOverlay {
     /// window, for a front end that aims a press at a row.
     pub fn row_bounds(canvas_width: u32, canvas_height: u32, index: usize) -> HudBounds {
         Layout::new(canvas_width, canvas_height).row_rect(index)
+    }
+
+    /// Bounds of the "Return to Launcher" button of the open card in a `canvas_width` x
+    /// `canvas_height` window, for a front end that aims a press at it.
+    pub fn launcher_bounds(canvas_width: u32, canvas_height: u32) -> HudBounds {
+        Layout::new(canvas_width, canvas_height).launcher
     }
 
     /// Bounds of the persistent menu gear button shown when closed, in its default top-right
@@ -1366,8 +1426,16 @@ impl SettingsOverlay {
             bounds.y,
             bounds.width,
             bounds.height,
-            scale.saturating_mul(4),
+            scale.saturating_mul(6),
             GEAR_BACKGROUND,
+        );
+        canvas.stroke_rounded_rect(
+            bounds.x,
+            bounds.y,
+            bounds.width,
+            bounds.height,
+            scale.saturating_mul(6),
+            CARD_BORDER,
         );
         let label = canvas.text_width(GEAR_LABEL, scale);
         let left = bounds
@@ -1446,18 +1514,47 @@ fn draw_control(
     match setting.kind() {
         Kind::Toggle => {
             let on = setting.flag_value(settings);
-            let (text, color) = if on {
-                ("[ ON ]", SWITCH_ON)
+            let (track_w, track_h) = (m(TOGGLE_W), m(TOGGLE_H));
+            let track_x = control
+                .x
+                .saturating_add_unsigned(control.width.saturating_sub(track_w));
+            let track_y = control
+                .y
+                .saturating_add_unsigned(control.height.saturating_sub(track_h) / 2);
+            let color = if on {
+                TOGGLE_ON_TRACK
             } else {
-                ("[ OFF ]", SWITCH_OFF)
+                TOGGLE_OFF_TRACK
             };
-            let left = control.x.saturating_add_unsigned(
-                control.width.saturating_sub(canvas.text_width(text, scale)),
+            canvas.fill_rounded_rect(track_x, track_y, track_w, track_h, track_h / 2, color);
+            // The knob rides the left end when off and the right end when on.
+            let knob_r = m(TOGGLE_KNOB_R);
+            let knob_cx = if on {
+                track_x.saturating_add_unsigned(track_w.saturating_sub(m(8)))
+            } else {
+                track_x.saturating_add_unsigned(m(8))
+            };
+            let knob_cy = track_y.saturating_add_unsigned(track_h / 2);
+            canvas.fill_rounded_rect(
+                knob_cx.saturating_sub_unsigned(knob_r),
+                knob_cy.saturating_sub_unsigned(knob_r),
+                knob_r * 2,
+                knob_r * 2,
+                knob_r,
+                TOGGLE_KNOB,
             );
-            canvas.draw_text(text, left, text_y, scale, color);
         }
         Kind::Choice => {
             let arrow = m(ARROW_W);
+            let pill_y = control.y.saturating_add_unsigned(m(1));
+            canvas.fill_rounded_rect(
+                control.x,
+                pill_y,
+                control.width,
+                control.height.saturating_sub(m(2)),
+                m(4),
+                CHOICE_BG,
+            );
             canvas.draw_text(
                 "<",
                 control.x.saturating_add_unsigned(m(4)),
@@ -1480,30 +1577,60 @@ fn draw_control(
             canvas.draw_text(&text, left, text_y, scale, TEXT);
         }
         Kind::Button => {
-            let left = control.x.saturating_add_unsigned(
-                control
-                    .width
-                    .saturating_sub(canvas.text_width(OPEN_LABEL, scale)),
-            );
+            let label_w = canvas.text_width(OPEN_LABEL, scale);
+            let pill_w = label_w.saturating_add(m(12)).min(control.width);
+            let pill_x = control
+                .x
+                .saturating_add_unsigned(control.width.saturating_sub(pill_w));
+            let pill_y = control.y.saturating_add_unsigned(m(1));
+            let pill_h = control.height.saturating_sub(m(2));
+            canvas.fill_rounded_rect(pill_x, pill_y, pill_w, pill_h, m(6), BUTTON);
+            canvas.stroke_rounded_rect(pill_x, pill_y, pill_w, pill_h, m(6), BUTTON_BORDER);
+            let left = pill_x.saturating_add_unsigned(pill_w.saturating_sub(label_w) / 2);
             canvas.draw_text(OPEN_LABEL, left, text_y, scale, ACCENT);
         }
         Kind::Slider => {
             let Some(spec) = setting.slider() else { return };
             let track = layout.track(control);
-            let bar_h = m(6);
+            let bar_h = m(4);
             let bar_y = control
                 .y
                 .saturating_add_unsigned(control.height.saturating_sub(bar_h) / 2);
-            canvas.fill_rounded_rect(track.x, bar_y, track.width, bar_h, m(2), TRACK);
+            canvas.fill_rounded_rect(track.x, bar_y, track.width, bar_h, m(2), SLIDER_TRACK);
             let filled = track
                 .width
                 .saturating_mul(u32::from(setting.slider_index(settings)))
                 / u32::from(spec.steps.max(1));
-            canvas.fill_rounded_rect(track.x, bar_y, filled, bar_h, m(2), ACCENT);
+            canvas.fill_rounded_rect(track.x, bar_y, filled, bar_h, m(2), SLIDER_FILL);
+            // The grab handle sits on the end of the fill.
+            let thumb_r = m(SLIDER_THUMB_R);
+            let thumb_x = track
+                .x
+                .saturating_add_unsigned(filled)
+                .saturating_sub_unsigned(thumb_r);
+            let thumb_y = bar_y
+                .saturating_add_unsigned(bar_h / 2)
+                .saturating_sub_unsigned(thumb_r);
+            canvas.fill_rounded_rect(
+                thumb_x,
+                thumb_y,
+                thumb_r * 2,
+                thumb_r * 2,
+                thumb_r,
+                SLIDER_THUMB,
+            );
+            canvas.stroke_rounded_rect(
+                thumb_x,
+                thumb_y,
+                thumb_r * 2,
+                thumb_r * 2,
+                thumb_r,
+                SLIDER_THUMB_BORDER,
+            );
             let text = setting.slider_text(settings);
             let left = track
                 .x
-                .saturating_add_unsigned(track.width.saturating_add(m(6)));
+                .saturating_add_unsigned(track.width.saturating_add(m(SLIDER_THUMB_R + 4)));
             canvas.draw_text(&text, left, text_y, scale, TEXT);
         }
     }
@@ -1589,7 +1716,7 @@ mod tests {
             .iter()
             .map(|tab| (tab.row_count(false), tab.row_count(true)))
             .collect();
-        assert_eq!(counts, [(5, 5), (5, 5), (4, 4), (4, 4), (1, 6)]);
+        assert_eq!(counts, [(5, 5), (5, 5), (5, 5), (4, 4), (1, 6)]);
 
         // Locked: Developer is skipped in both directions and the cycle wraps.
         assert_eq!(SettingsTab::Audio.next(false), SettingsTab::Controls);
@@ -1619,13 +1746,13 @@ mod tests {
         let mut overlay = open_on(SettingsTab::Display);
         let mut settings = PlayerSettings::default();
         assert!(nav(&mut overlay, &mut settings, SettingsNav::Up));
-        assert_eq!(overlay.selected_row(), Some(3));
+        assert_eq!(overlay.selected_row(), Some(4));
         nav(&mut overlay, &mut settings, SettingsNav::Down);
         assert_eq!(overlay.selected_row(), Some(0));
-        for _ in 0..3 {
+        for _ in 0..4 {
             nav(&mut overlay, &mut settings, SettingsNav::Down);
         }
-        assert_eq!(overlay.selected_row(), Some(3));
+        assert_eq!(overlay.selected_row(), Some(4));
     }
 
     #[test]
@@ -1774,7 +1901,7 @@ mod tests {
         nav(&mut overlay, &mut settings, SettingsNav::Right);
         assert_eq!(settings.pad_layout, PadLayout::Classic);
         nav(&mut overlay, &mut settings, SettingsNav::Confirm);
-        assert_eq!(settings.pad_layout, PadLayout::Minimal);
+        assert_eq!(settings.pad_layout, PadLayout::Off);
 
         overlay.open(SettingsTab::Display);
         nav(&mut overlay, &mut settings, SettingsNav::Left);
@@ -1784,6 +1911,11 @@ mod tests {
         assert_eq!(settings.filter_mode, FilterMode::Linear);
         nav(&mut overlay, &mut settings, SettingsNav::Right);
         assert_eq!(settings.filter_mode, FilterMode::Nearest);
+        nav(&mut overlay, &mut settings, SettingsNav::Down);
+        nav(&mut overlay, &mut settings, SettingsNav::Confirm);
+        assert!(settings.extend_map);
+        nav(&mut overlay, &mut settings, SettingsNav::Left);
+        assert!(!settings.extend_map);
         nav(&mut overlay, &mut settings, SettingsNav::Down);
         nav(&mut overlay, &mut settings, SettingsNav::Left);
         assert_eq!(settings.hud_mode, HudMode::Detailed);
@@ -1961,7 +2093,7 @@ mod tests {
             }
             n
         };
-        assert!(accent_in_row(&other) > 0, "the [Open] text is accent blue");
+        assert!(accent_in_row(&other) > 0, "the Open text is accent blue");
     }
 
     #[test]
@@ -2176,10 +2308,10 @@ mod tests {
         );
         assert_eq!(settings.pad_layout, PadLayout::Classic);
         click(&mut overlay, &mut settings, (control.x + 70, y));
-        assert_eq!(settings.pad_layout, PadLayout::Minimal);
+        assert_eq!(settings.pad_layout, PadLayout::Off);
         // The label is not a control.
         click(&mut overlay, &mut settings, (layout_row.x + 4, y));
-        assert_eq!(settings.pad_layout, PadLayout::Minimal);
+        assert_eq!(settings.pad_layout, PadLayout::Off);
     }
 
     /// Opens `tab` and presses `at`, as a finger going down.
@@ -2570,11 +2702,114 @@ mod tests {
     }
 
     #[test]
+    fn the_wide_footer_holds_reset_launcher_and_close_apart_in_that_order() {
+        for (w, h) in SIZES {
+            let layout = Layout::new(w, h);
+            if layout.stacked {
+                continue;
+            }
+            let end = |b: HudBounds| i64::from(b.x) + i64::from(b.width);
+            assert!(
+                end(layout.reset) <= i64::from(layout.launcher.x),
+                "{w}x{h} reset runs into the launcher button"
+            );
+            assert!(
+                end(layout.launcher) <= i64::from(layout.close.x),
+                "{w}x{h} launcher runs into the close button"
+            );
+            assert!(inside(layout.card, layout.launcher), "{w}x{h}");
+            assert_eq!(layout.reset.y, layout.launcher.y);
+            assert_eq!(layout.launcher.y, layout.close.y);
+        }
+    }
+
+    #[test]
+    fn clicking_return_to_launcher_closes_the_modal_and_asks_once() {
+        for (w, h) in SIZES.into_iter().chain(PHONES) {
+            let layout = Layout::new(w, h);
+            let mut settings = PlayerSettings::default();
+            let mut overlay = open_on(SettingsTab::Display);
+            assert!(!overlay.take_return_to_launcher());
+            let (x, y) = center(layout.launcher);
+            assert!(
+                overlay.handle_click(x, y, &mut settings, w, h, &[]),
+                "{w}x{h}"
+            );
+            assert!(!overlay.is_open(), "{w}x{h}");
+            assert!(overlay.take_return_to_launcher(), "{w}x{h}");
+            assert!(!overlay.take_return_to_launcher(), "{w}x{h}");
+            assert_eq!(settings, PlayerSettings::default());
+        }
+    }
+
+    #[test]
+    fn the_other_footer_buttons_never_ask_to_return() {
+        let (w, h) = (1060, 2376);
+        let layout = Layout::new(w, h);
+        let mut settings = PlayerSettings::default();
+        for button in [layout.reset, layout.close, layout.close_x] {
+            let mut overlay = open_on(SettingsTab::Audio);
+            let (x, y) = center(button);
+            overlay.handle_click(x, y, &mut settings, w, h, &[]);
+            assert!(!overlay.take_return_to_launcher());
+        }
+    }
+
+    #[test]
+    fn the_keyboard_never_asks_to_return() {
+        let mut overlay = open_on(SettingsTab::Controls);
+        let mut settings = PlayerSettings::default();
+        for input in [
+            SettingsNav::Confirm,
+            SettingsNav::Back,
+            SettingsNav::ResetDefaults,
+        ] {
+            nav(&mut overlay, &mut settings, input);
+        }
+        assert!(!overlay.take_return_to_launcher());
+    }
+
+    #[test]
+    fn the_extend_map_row_toggles_on_the_display_tab_and_resets() {
+        let (w, h) = (1060, 2376);
+        let layout = Layout::new(w, h);
+        let row = layout.row_rect(2);
+        assert_eq!(SettingsTab::Display.rows(false)[2], Setting::ExtendMap);
+        let mut settings = PlayerSettings::default();
+        let mut overlay = open_on(SettingsTab::Display);
+        let (x, y) = center(row);
+        overlay.handle_click(x, y, &mut settings, w, h, &[]);
+        assert!(settings.extend_map);
+        overlay.reset_current_tab(&mut settings);
+        assert!(!settings.extend_map);
+    }
+
+    #[test]
+    fn no_bracketed_labels_remain() {
+        for label in [
+            RESET_LABEL,
+            RETURN_TO_LAUNCHER_LABEL,
+            CLOSE_LABEL,
+            CLOSE_X_LABEL,
+            GEAR_LABEL,
+            OPEN_LABEL,
+            DIAGNOSTIC_PANEL_LABEL,
+        ] {
+            assert!(!label.contains(['[', ']']), "{label}");
+        }
+    }
+
+    #[test]
     fn stacked_footer_buttons_are_full_width_and_apart() {
         let layout = Layout::new(1060, 2376);
         assert!(layout.stacked);
         assert_eq!(layout.reset.width, layout.close.width);
-        assert!(layout.close.y >= layout.reset.y + i32::try_from(layout.reset.height).unwrap());
+        assert_eq!(layout.reset.width, layout.launcher.width);
+        let below = |upper: HudBounds, lower: HudBounds| {
+            lower.y >= upper.y + i32::try_from(upper.height).unwrap()
+        };
+        assert!(below(layout.reset, layout.launcher));
+        assert!(below(layout.launcher, layout.close));
         let mut settings = PlayerSettings {
             master_volume: 20,
             ..PlayerSettings::default()

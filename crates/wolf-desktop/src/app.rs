@@ -493,6 +493,14 @@ impl DesktopApp {
         if self.session.take_save(held && is_open) {
             self.store.save(self.session.settings());
         }
+        // "Return to Launcher": the desktop has no launcher, so the game ends and the app with it.
+        // The edits are written first, whatever a held button deferred.
+        if self.session.take_return_to_launcher() {
+            if self.session.take_save(false) {
+                self.store.save(self.session.settings());
+            }
+            self.host.should_exit = true;
+        }
         if let Some(presenter) = &self.presenter {
             presenter.window().request_redraw();
         }
@@ -1422,6 +1430,25 @@ mod tests {
         // On the open modal every press in the window is taken; one on the backdrop closes it.
         assert!(app.settings_press((2.0, 2.0), WINDOW));
         assert!(!app.session.is_open());
+    }
+
+    #[test]
+    fn return_to_launcher_ends_the_game_and_keeps_the_edits() {
+        let mut rig = rig("return-to-launcher");
+        let app = &mut rig.app;
+        let (w, h) = WINDOW;
+        let gear = app.session.gear_bounds(w, h);
+        assert!(app.settings_press((f64::from(gear.x) + 3.0, f64::from(gear.y) + 3.0), WINDOW));
+        assert!(app.session.is_open());
+        assert!(!app.host.should_exit);
+        let button = wolf_host::SettingsOverlay::launcher_bounds(w, h);
+        let on_button = (
+            f64::from(button.x) + f64::from(button.width) / 2.0,
+            f64::from(button.y) + f64::from(button.height) / 2.0,
+        );
+        assert!(app.settings_press(on_button, WINDOW));
+        assert!(!app.session.is_open());
+        assert!(app.host.should_exit);
     }
 
     #[test]

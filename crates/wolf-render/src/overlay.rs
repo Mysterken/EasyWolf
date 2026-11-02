@@ -174,6 +174,52 @@ impl<'a> OverlayCanvas<'a> {
         }
     }
 
+    /// Strokes the outline of the rectangle [`fill_rounded_rect`](Self::fill_rounded_rect) fills:
+    /// a one pixel ring along its edge, the corner anti-aliased through the color's alpha.
+    pub fn stroke_rounded_rect(
+        &mut self,
+        left: i32,
+        top: i32,
+        width: u32,
+        height: u32,
+        radius: u32,
+        color: Color,
+    ) {
+        if width < 3 || height < 3 {
+            self.fill_rounded_rect(left, top, width, height, radius, color);
+            return;
+        }
+        let radius = radius.min(width / 2).min(height / 2);
+        let Some((x0, x1)) = clip_span(left, width, self.width) else {
+            return;
+        };
+        for row in 0..height {
+            let y = top.saturating_add_unsigned(row);
+            let on_edge_row = row < radius.max(1) || row >= height - radius.max(1);
+            for x in x0..x1 {
+                // `x` is inside the clipped span, so it is not below `left`.
+                let col = x.abs_diff(left);
+                if !on_edge_row && col != 0 && col != width - 1 {
+                    continue;
+                }
+                let outer = corner_coverage(col, row, width, height, radius);
+                let inner = match (col.checked_sub(1), row.checked_sub(1)) {
+                    (Some(c), Some(r)) if c < width - 2 && r < height - 2 => {
+                        corner_coverage(c, r, width - 2, height - 2, radius.saturating_sub(1))
+                    }
+                    _ => 0,
+                };
+                let coverage = outer.saturating_sub(inner);
+                if coverage == 0 {
+                    continue;
+                }
+                let alpha = (u32::from(color.a) * coverage + SAMPLES_SQUARED / 2) / SAMPLES_SQUARED;
+                let alpha = u8::try_from(alpha).unwrap_or(u8::MAX);
+                self.blend_pixel(x, y, Color { a: alpha, ..color });
+            }
+        }
+    }
+
     /// Draws `text` on one line with its top-left at `(x, y)`.
     ///
     /// Without a [`font`](Self::font), each pixel of the 8x8 glyphs is a `scale` x `scale` square
@@ -730,6 +776,63 @@ mod tests {
             Color::WHITE,
         );
         assert_eq!(pill, capped);
+    }
+
+    #[test]
+    fn stroked_rounded_rect_draws_only_the_ring() {
+        let mut pixels = buffer(20, 12, Color::BLACK);
+        OverlayCanvas::from_slice(20, 12, &mut pixels).stroke_rounded_rect(
+            2,
+            2,
+            16,
+            8,
+            3,
+            Color::WHITE,
+        );
+        let at = |x: usize, y: usize| pixels[y * 20 + x];
+        // The straight edges are solid, the inside and the outside untouched.
+        for (x, y) in [(8, 2), (8, 9), (2, 6), (17, 6)] {
+            assert_eq!(at(x, y), Color::WHITE, "edge ({x}, {y})");
+        }
+        for (x, y) in [(10, 6), (8, 3), (3, 6), (1, 6), (8, 1), (18, 6), (2, 2)] {
+            assert_eq!(at(x, y), Color::BLACK, "off the ring ({x}, {y})");
+        }
+        // The corner arc is anti-aliased.
+        let arc = at(3, 3);
+        assert!(arc != Color::BLACK, "{arc:?}");
+    }
+
+    #[test]
+    fn stroked_rounded_rect_is_symmetric_and_tolerates_degenerate_sizes() {
+        let mut pixels = buffer(16, 16, Color::BLACK);
+        OverlayCanvas::from_slice(16, 16, &mut pixels).stroke_rounded_rect(
+            0,
+            0,
+            16,
+            16,
+            6,
+            Color::WHITE,
+        );
+        for y in 0..16usize {
+            for x in 0..16usize {
+                assert_eq!(pixels[y * 16 + x], pixels[y * 16 + (15 - x)], "({x}, {y})");
+                assert_eq!(pixels[y * 16 + x], pixels[(15 - y) * 16 + x], "({x}, {y})");
+            }
+        }
+        let mut small = buffer(8, 8, Color::BLACK);
+        let mut canvas = OverlayCanvas::from_slice(8, 8, &mut small);
+        canvas.stroke_rounded_rect(1, 1, 2, 2, 4, Color::WHITE);
+        canvas.stroke_rounded_rect(0, 0, 0, 0, 3, Color::WHITE);
+        canvas.stroke_rounded_rect(-20, -20, 10, 10, 3, Color::WHITE);
+        canvas.stroke_rounded_rect(-4, -4, 100, 100, 6, Color::WHITE);
+        canvas.stroke_rounded_rect(i32::MAX, i32::MAX, u32::MAX, u32::MAX, 3, Color::WHITE);
+    }
+
+    #[test]
+    fn the_modal_symbols_have_glyphs_of_their_own() {
+        for c in ['\u{2715}', '\u{2699}'] {
+            assert_ne!(font::glyph(c), font::glyph('?'), "{c:?}");
+        }
     }
 
     #[test]

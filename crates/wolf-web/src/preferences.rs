@@ -77,8 +77,7 @@ impl PadLook {
         }
     }
 
-    /// Whether the D-pad and the buttons show: the minimal and the off layouts leave every
-    /// finger to the game.
+    /// Whether the D-pad and the buttons show: the off layout leaves every finger to the game.
     pub fn shows_controls(&self) -> bool {
         self.layout == PadLayout::Classic
     }
@@ -95,7 +94,6 @@ impl PadLook {
     pub fn layout_name(&self) -> &'static str {
         match self.layout {
             PadLayout::Classic => "classic",
-            PadLayout::Minimal => "minimal",
             PadLayout::Off => "off",
         }
     }
@@ -141,7 +139,7 @@ mod tests {
             master_volume: 40,
             left_handed: true,
             haptics: false,
-            pad_layout: PadLayout::Minimal,
+            pad_layout: PadLayout::Off,
             ..PlayerSettings::default()
         };
         assert!(save_settings(&store, &settings));
@@ -219,7 +217,7 @@ mod tests {
             pad_opacity: 1.0,
             pad_scale: 1.5,
             left_handed: true,
-            pad_layout: PadLayout::Minimal,
+            pad_layout: PadLayout::Off,
             ..PlayerSettings::default()
         };
         let look = PadLook::from_settings(&settings);
@@ -227,7 +225,7 @@ mod tests {
         assert_eq!(look.scale, 1.5);
         assert!(look.left_handed);
         assert!(!look.shows_controls());
-        assert_eq!(look.layout_name(), "minimal");
+        assert_eq!(look.layout_name(), "off");
         assert_eq!(
             look.properties(),
             [

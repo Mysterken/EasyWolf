@@ -921,6 +921,9 @@ impl Runner {
                 }
             }
         }
+        // "Return to Launcher" has nowhere to go in a page that is the whole app: the press only
+        // closes the modal.
+        let _ = self.session.take_return_to_launcher();
         self.apply_settings();
         self.save_settings(open && !self.modal_pointers.is_empty());
         self.overlay_dirty = true;

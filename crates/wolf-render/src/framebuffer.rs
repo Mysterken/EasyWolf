@@ -46,6 +46,48 @@ impl FrameBuffer {
         self.index(x, y).and_then(|i| self.pixels.get(i)).copied()
     }
 
+    /// Copies `source` over this buffer with its top-left at `(left, top)`, replacing the pixels
+    /// it covers (alpha included); what falls outside this buffer is clipped.
+    pub fn copy_from(&mut self, source: &FrameBuffer, left: i32, top: i32) {
+        let width = source.width as usize;
+        if width == 0 || self.width == 0 {
+            return;
+        }
+        // The columns of a source row that land inside this buffer, and where the first lands.
+        let (own_width, own_height) = (i64::from(self.width), i64::from(self.height));
+        let first = (-i64::from(left)).clamp(0, i64::from(source.width));
+        let last = (own_width - i64::from(left)).clamp(0, i64::from(source.width));
+        let (Ok(first), Ok(last), Ok(column)) = (
+            usize::try_from(first),
+            usize::try_from(last),
+            usize::try_from(i64::from(left).max(0)),
+        ) else {
+            return;
+        };
+        if first >= last {
+            return;
+        }
+        for (row, line) in source
+            .pixels
+            .chunks_exact(width)
+            .take(source.height as usize)
+            .enumerate()
+        {
+            let y = i64::from(top).saturating_add(i64::try_from(row).unwrap_or(i64::MAX));
+            if y < 0 || y >= own_height {
+                continue;
+            }
+            let Ok(y) = usize::try_from(y) else { continue };
+            let start = y * self.width as usize + column;
+            if let (Some(dest), Some(src)) = (
+                self.pixels.get_mut(start..start + (last - first)),
+                line.get(first..last),
+            ) {
+                dest.copy_from_slice(src);
+            }
+        }
+    }
+
     /// Writes this buffer to `dest` enlarged `factor` times (nearest
     /// neighbor), resizing `dest` to fit and reusing its allocation.
     pub fn upscale_into(&self, factor: u32, dest: &mut FrameBuffer) {
@@ -136,6 +178,40 @@ impl FrameBuffer {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn copy_from_replaces_the_covered_pixels_and_clips_the_rest() {
+        let mut source = FrameBuffer::new(3, 2);
+        source.clear(Color::WHITE);
+        let mut dest = FrameBuffer::new(6, 4);
+        dest.copy_from(&source, 2, 1);
+        let covered: Vec<(u32, u32)> = (0..4)
+            .flat_map(|y| (0..6).map(move |x| (x, y)))
+            .filter(|&(x, y)| dest.get_pixel(x, y) == Some(Color::WHITE))
+            .collect();
+        assert_eq!(covered, [(2, 1), (3, 1), (4, 1), (2, 2), (3, 2), (4, 2)]);
+
+        // Hanging over any side clips; fully outside or empty changes nothing.
+        let mut clipped = FrameBuffer::new(4, 3);
+        clipped.copy_from(&source, -1, -1);
+        let count = |b: &FrameBuffer| b.pixels.iter().filter(|p| **p == Color::WHITE).count();
+        assert_eq!(count(&clipped), 2);
+        clipped.copy_from(&source, 3, 2);
+        assert_eq!(count(&clipped), 2 + 1);
+        let before = clipped.clone();
+        for (x, y) in [
+            (10, 0),
+            (0, 10),
+            (-10, 0),
+            (0, -10),
+            (i32::MAX, i32::MAX),
+            (i32::MIN, i32::MIN),
+        ] {
+            clipped.copy_from(&source, x, y);
+        }
+        clipped.copy_from(&FrameBuffer::new(0, 0), 0, 0);
+        assert_eq!(clipped, before);
+    }
 
     #[test]
     fn new_has_dimensions_and_black_pixels() {
