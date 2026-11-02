@@ -19,7 +19,7 @@ use wolf_host::precise_wait::SystemWaitClock;
 use wolf_host::vsync_steps::VsyncSteps;
 use wolf_host::{
     EngineHost, EntryKey, HudMode, MappedPoint, OverlayLayer, PointerInput, SettingsSession,
-    composite_onto,
+    VsyncMode, composite_onto,
 };
 use wolf_render::{HudKey, PacingHud};
 
@@ -273,6 +273,13 @@ impl PresenterBackend {
     fn set_look(&mut self, look: ScaleLook) {
         if let Self::Wgpu(presenter) = self {
             presenter.set_look(look);
+        }
+    }
+
+    /// Presents as the player's vsync setting says (the CPU path has no choice).
+    fn set_vsync(&mut self, mode: VsyncMode) {
+        if let Self::Wgpu(presenter) = self {
+            presenter.set_vsync(mode);
         }
     }
 }
@@ -936,6 +943,7 @@ impl ApplicationHandler for DesktopApp {
                 self.host.record_draw(rendered);
                 if let Some(presenter) = &mut self.presenter {
                     presenter.set_look(ScaleLook::of(&self.options, self.session.settings()));
+                    presenter.set_vsync(self.session.settings().vsync_mode);
                     let size = presenter.window().inner_size();
                     let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                     let stats = self.host.overlay_stats(detailed);

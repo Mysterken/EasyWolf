@@ -2140,6 +2140,7 @@ impl ApplicationHandler for MobileApp {
                             settings.portrait_position,
                             settings.filter_mode,
                         );
+                        presenter.set_vsync(settings.vsync_mode);
                         let (width, height) = self.screen;
                         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                         let stats = self.host.overlay_stats(detailed);

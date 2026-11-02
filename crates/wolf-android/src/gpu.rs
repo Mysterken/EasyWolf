@@ -41,7 +41,7 @@ use std::thread::{self, Thread};
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::{FilterMode, LayerRect, OverlayLayer, PortraitPosition, ScaleMode};
+use wolf_host::{FilterMode, LayerRect, OverlayLayer, PortraitPosition, ScaleMode, VsyncMode};
 use wolf_render::FrameBuffer;
 
 use crate::gpu_layout::{
@@ -813,8 +813,28 @@ pub struct GpuPresenter {
     portrait_position: PortraitPosition,
     /// How the game's frame is sampled (the player's filter mode).
     filter_mode: FilterMode,
+    /// The present modes the surface offers.
+    supported_modes: Vec<wgpu::PresentMode>,
     /// The backend, device and surface format, for the log.
     summary: String,
+}
+
+/// The present mode for the player's vsync setting on a surface that offers `supported`: the mode
+/// itself when it is offered, else the nearest one that is always there. `Mailbox` falls back to
+/// ordinary vsync, adaptive to `Fifo`, and no vsync to the automatic no-vsync pick (`Immediate`,
+/// else `Mailbox`, else `Fifo`).
+fn present_mode_for(mode: VsyncMode, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
+    let offered = |wanted| supported.contains(&wanted);
+    match mode {
+        VsyncMode::AutoVsync => AutoVsync,
+        VsyncMode::Mailbox if offered(Mailbox) => Mailbox,
+        VsyncMode::Mailbox => AutoVsync,
+        VsyncMode::FifoRelaxed if offered(FifoRelaxed) => FifoRelaxed,
+        VsyncMode::FifoRelaxed => Fifo,
+        VsyncMode::Immediate if offered(Immediate) => Immediate,
+        VsyncMode::Immediate => AutoNoVsync,
+    }
 }
 
 impl GpuPresenter {
@@ -916,6 +936,7 @@ impl GpuPresenter {
             scale_mode: ScaleMode::default(),
             portrait_position: PortraitPosition::default(),
             filter_mode: FilterMode::default(),
+            supported_modes: capabilities.present_modes,
             summary: format!(
                 "{:?} {} ({:?}), surface {:?}",
                 info.backend, info.name, info.device_type, format
@@ -940,6 +961,19 @@ impl GpuPresenter {
         self.scale_mode = scale;
         self.portrait_position = portrait;
         self.filter_mode = filter;
+    }
+
+    /// Presents as the player's vsync setting says. A change reconfigures the swapchain at once;
+    /// the same setting is free, so it can be given on every frame.
+    pub fn set_vsync(&mut self, mode: VsyncMode) {
+        let wanted = present_mode_for(mode, &self.supported_modes);
+        if wanted == self.config.present_mode {
+            return;
+        }
+        self.config.present_mode = wanted;
+        if self.configured {
+            self.surface.configure(&self.device, &self.config);
+        }
     }
 
     /// Configures the swapchain for the window's new size. A zero size leaves
@@ -1114,6 +1148,24 @@ impl GpuPresenter {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_players_vsync_setting_falls_back_to_a_mode_every_surface_has() {
+        use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
+        let all = [Fifo, FifoRelaxed, Mailbox, Immediate];
+        for (mode, expected) in [
+            (VsyncMode::AutoVsync, AutoVsync),
+            (VsyncMode::Mailbox, Mailbox),
+            (VsyncMode::FifoRelaxed, FifoRelaxed),
+            (VsyncMode::Immediate, Immediate),
+        ] {
+            assert_eq!(present_mode_for(mode, &all), expected, "{mode:?}");
+        }
+        assert_eq!(present_mode_for(VsyncMode::AutoVsync, &[Fifo]), AutoVsync);
+        assert_eq!(present_mode_for(VsyncMode::Mailbox, &[Fifo]), AutoVsync);
+        assert_eq!(present_mode_for(VsyncMode::FifoRelaxed, &[Fifo]), Fifo);
+        assert_eq!(present_mode_for(VsyncMode::Immediate, &[Fifo]), AutoNoVsync);
+    }
     use super::*;
     use pretty_assertions::assert_eq;
 
