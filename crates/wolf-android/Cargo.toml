@@ -28,6 +28,8 @@ wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
 wolf-host = { path = "../wolf-host" }
+# The device's UI face the library screen draws its text with (`wolf_host::FontLibrary::system_ui_font`).
+fontdue = "0.9"
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 softbuffer = "0.4"
 # GPU presentation (Vulkan, else OpenGL ES): the frame is uploaded as a texture and drawn scaled,
@@ -68,6 +70,8 @@ winit = { version = "0.30", default-features = false, features = [
 [dev-dependencies]
 pretty_assertions = "1.4"
 wolf-host = { path = "../wolf-host", features = ["test-support"] }
+# A synthetic font for the tests of text drawn in a face.
+wolf-render = { path = "../wolf-render", features = ["test-support"] }
 # Checks the presenter's shaders without a GPU (the version wgpu builds on).
 naga = { version = "24", features = ["wgsl-in"] }
 # Encodes the test icons.

@@ -73,6 +73,8 @@ pub struct OverlayCanvas<'a> {
     pub height: u32,
     /// Row-major, `width * height` pixels. A shorter slice only clips the bottom rows.
     pub pixels: &'a mut [Color],
+    /// The TrueType face [`Self::draw_text`] draws with; `None` draws the built-in 8x8 font only.
+    pub font: Option<&'a fontdue::Font>,
 }
 
 impl<'a> OverlayCanvas<'a> {
@@ -81,6 +83,7 @@ impl<'a> OverlayCanvas<'a> {
             width,
             height,
             pixels,
+            font: None,
         }
     }
 
@@ -89,7 +92,16 @@ impl<'a> OverlayCanvas<'a> {
             width: fb.width,
             height: fb.height,
             pixels: fb.pixels.as_mut_slice(),
+            font: None,
         }
+    }
+
+    /// The canvas drawing its text with `font` (smooth glyphs at the window's resolution); a
+    /// character the face has no glyph for, or `None`, is drawn by the built-in 8x8 font.
+    #[must_use]
+    pub fn with_font(mut self, font: Option<&'a fontdue::Font>) -> Self {
+        self.font = font;
+        self
     }
 
     /// Composites `color` over the pixel at `(x, y)`; a no-op outside the canvas.
@@ -162,20 +174,45 @@ impl<'a> OverlayCanvas<'a> {
         }
     }
 
-    /// Draws `text` on one line with its top-left at `(x, y)`, each pixel of the 8x8 glyphs a
-    /// `scale` x `scale` square (at least 1). ASCII and the Japanese characters of the built-in
-    /// font are drawn; anything else shows the font's replacement glyph. Every character is
-    /// [`text_width`]'s 8 pixels wide.
+    /// Draws `text` on one line with its top-left at `(x, y)`.
+    ///
+    /// Without a [`font`](Self::font), each pixel of the 8x8 glyphs is a `scale` x `scale` square
+    /// (at least 1); ASCII and the Japanese characters of the built-in font are drawn, anything
+    /// else shows the font's replacement glyph, and every character is [`text_width`]'s 8
+    /// pixels wide. With one, the face is rasterized at `12 * scale` pixels, so a capital is as
+    /// tall as the built-in glyph, and the characters advance by the face's own metrics
+    /// ([`Self::text_width`]); the characters it has no glyph for are drawn by the built-in font in
+    /// its 8 x `scale`-pixel cell.
     pub fn draw_text(&mut self, text: &str, x: i32, y: i32, scale: u32, color: Color) {
         let scale = scale.max(1);
-        let advance = i64::from(GLYPH_SIZE * scale);
-        let mut pen = i64::from(x);
-        for c in text.chars() {
-            if let Ok(left) = i32::try_from(pen) {
-                self.draw_glyph(c, left, y, scale, color);
+        let Some(font) = self.font else {
+            let advance = i64::from(GLYPH_SIZE * scale);
+            let mut pen = i64::from(x);
+            for c in text.chars() {
+                if let Ok(left) = i32::try_from(pen) {
+                    self.draw_glyph(c, left, y, scale, color);
+                }
+                pen += advance;
             }
-            pen += advance;
-        }
+            return;
+        };
+        face_text(font, text, x, y, scale, |paint| match paint {
+            FacePaint::Coverage { x, y, alpha } => {
+                let alpha = (u32::from(color.a) * u32::from(alpha) + 127) / 255;
+                let alpha = u8::try_from(alpha).unwrap_or(u8::MAX);
+                self.blend_pixel(x, y, Color { a: alpha, ..color });
+            }
+            FacePaint::Fallback { c, x } => self.draw_glyph(c, x, y, scale, color),
+        });
+    }
+
+    /// The width in pixels of `text` as [`Self::draw_text`] draws it at `scale`: the face's
+    /// advances when a [`font`](Self::font) is set, else the free [`text_width`].
+    pub fn text_width(&self, text: &str, scale: u32) -> u32 {
+        let Some(font) = self.font else {
+            return text_width(text, scale);
+        };
+        to_u32(face_text_width(font, text, scale).ceil())
     }
 
     fn draw_glyph(&mut self, c: char, x: i32, y: i32, scale: u32, color: Color) {
@@ -189,6 +226,124 @@ impl<'a> OverlayCanvas<'a> {
             }
         }
     }
+}
+
+/// Pixel size of a TrueType face per unit of [`ui_scale`]: a capital of an ordinary UI face at
+/// 12 pixels is about 8.5 pixels tall, the height of the built-in font's.
+const FACE_PX_PER_SCALE: u32 = 12;
+
+/// The pixel size a face is rasterized at for UI scale `scale`.
+#[allow(clippy::cast_precision_loss)]
+fn face_px(scale: u32) -> f32 {
+    FACE_PX_PER_SCALE.saturating_mul(scale.max(1)) as f32
+}
+
+/// The side of the built-in font's cell at UI scale `scale`, in pixels.
+#[allow(clippy::cast_precision_loss)]
+fn cell_px(scale: u32) -> f32 {
+    GLYPH_SIZE.saturating_mul(scale.max(1)) as f32
+}
+
+/// Whether `font` has its own glyph for `c`.
+fn has_glyph(font: &fontdue::Font, c: char) -> bool {
+    font.lookup_glyph_index(c) != 0
+}
+
+/// One mark of text laid out in a face by [`face_text`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FacePaint {
+    /// The pixel `(x, y)` is covered `alpha` / 255 by a glyph of the face.
+    Coverage { x: i32, y: i32, alpha: u8 },
+    /// The face has no glyph for `c`: the built-in 8x8 font draws it, its cell starting at `x`
+    /// (and at the line's `y`).
+    Fallback { c: char, x: i32 },
+}
+
+/// How far `c` moves the pen at UI scale `scale` in `font`: the face's advance, or the built-in
+/// font's 8-pixel cell for a character the face lacks.
+pub fn face_advance(font: &fontdue::Font, c: char, scale: u32) -> f32 {
+    if has_glyph(font, c) {
+        font.metrics(c, face_px(scale)).advance_width
+    } else {
+        cell_px(scale)
+    }
+}
+
+/// The width of `text` laid out by [`face_text`] at UI scale `scale`, in pixels.
+pub fn face_text_width(font: &fontdue::Font, text: &str, scale: u32) -> f32 {
+    text.chars().map(|c| face_advance(font, c, scale)).sum()
+}
+
+/// Lays `text` out in `font` on one line whose `scale`-cell (8 x `scale` pixels, [`ui_scale`]'s
+/// unit) has its top-left at `(x, y)`, handing each mark to `paint`. The face is rasterized at
+/// 12 pixels per unit of scale, so a capital is as tall as the built-in font's, and its ascent
+/// and descent are centered on the cell. Returns the pen's total advance.
+pub fn face_text(
+    font: &fontdue::Font,
+    text: &str,
+    x: i32,
+    y: i32,
+    scale: u32,
+    mut paint: impl FnMut(FacePaint),
+) -> f32 {
+    let (px, cell) = (face_px(scale), cell_px(scale));
+    let baseline = baseline_in_cell(font, px, cell);
+    let mut pen = x as f32;
+    for c in text.chars() {
+        let left = to_i32(pen);
+        if !has_glyph(font, c) {
+            paint(FacePaint::Fallback { c, x: left });
+            pen += cell;
+            continue;
+        }
+        let (metrics, coverage) = font.rasterize(c, px);
+        if metrics.width > 0 {
+            let glyph_left = left.saturating_add(metrics.xmin);
+            // `ymin` is the bitmap's bottom edge above the baseline.
+            let bottom = to_i32(baseline).saturating_sub(metrics.ymin);
+            let height = i32::try_from(metrics.height).unwrap_or(i32::MAX);
+            let glyph_top = y.saturating_add(bottom.saturating_sub(height));
+            for (row, line) in coverage.chunks(metrics.width).enumerate() {
+                let row_y = glyph_top.saturating_add(i32::try_from(row).unwrap_or(i32::MAX));
+                for (col, &alpha) in line.iter().enumerate() {
+                    if alpha != 0 {
+                        let col_x =
+                            glyph_left.saturating_add(i32::try_from(col).unwrap_or(i32::MAX));
+                        paint(FacePaint::Coverage {
+                            x: col_x,
+                            y: row_y,
+                            alpha,
+                        });
+                    }
+                }
+            }
+        }
+        pen += metrics.advance_width;
+    }
+    pen - x as f32
+}
+
+/// Distance from the top of a `cell`-tall line to the baseline that centers the face's ascent
+/// and descent in it; the cell's bottom for a face without line metrics.
+fn baseline_in_cell(font: &fontdue::Font, px: f32, cell: f32) -> f32 {
+    match font.horizontal_line_metrics(px) {
+        // `descent` is negative.
+        Some(line) => cell / 2.0 + (line.ascent + line.descent) / 2.0,
+        None => cell,
+    }
+}
+
+/// `value` rounded to the nearest `i32`, saturating.
+#[allow(clippy::cast_possible_truncation)]
+fn to_i32(value: f32) -> i32 {
+    // A float-to-int `as` saturates and maps NaN to 0.
+    value.round() as i32
+}
+
+/// `value` as a `u32`, saturating at both ends.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn to_u32(value: f32) -> u32 {
+    value as u32
 }
 
 /// Number of sub-samples per pixel of a rounded corner.
@@ -283,7 +438,7 @@ fn hud_lines(mode: HudMode, stats: &HudStats) -> Vec<String> {
                 ),
             ];
             if let Some(bytes) = stats.heap_bytes {
-                lines.push(format!("Heap: {}", mebibytes(bytes)));
+                lines.push(format!("RAM: {}", mebibytes(bytes)));
             }
             lines
         }
@@ -673,7 +828,7 @@ mod tests {
             [
                 "FPS: 59.9 (16.6ms)",
                 "Tick: 120us | Draw: 350us",
-                "Heap: 48.2 MiB"
+                "RAM: 48.2 MiB"
             ]
         );
         let no_heap = HudStats {
@@ -874,5 +1029,126 @@ mod tests {
         assert_eq!(large.width, small.width * 2);
         assert_eq!(large.height, small.height * 2);
         assert_eq!(large.x, small.x * 2);
+    }
+
+    fn test_face() -> fontdue::Font {
+        fontdue::Font::from_bytes(
+            crate::test_font::synthetic_font("Test Sans"),
+            fontdue::FontSettings::default(),
+        )
+        .unwrap()
+    }
+
+    fn painted(pixels: &[Color], w: u32) -> Vec<(u32, u32)> {
+        let w = w as usize;
+        pixels
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p != Color::TRANSPARENT)
+            .map(|(i, _)| (u32::try_from(i % w).unwrap(), u32::try_from(i / w).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn a_face_sets_the_advance_of_each_character() {
+        let face = test_face();
+        let mut none: Vec<Color> = Vec::new();
+        let canvas = OverlayCanvas::from_slice(0, 0, &mut none).with_font(Some(&face));
+        // Advances of 1000 units to the em at 12 pixels per scale: i 3.6, m 9.6.
+        assert_eq!(canvas.text_width("", 1), 0);
+        assert_eq!(canvas.text_width("il", 1), 8);
+        assert_eq!(canvas.text_width("m", 1), 10);
+        assert_eq!(canvas.text_width("mi", 1), 14);
+        assert_eq!(canvas.text_width("m", 2), 20);
+        // A character the face lacks takes the built-in font's 8-pixel cell.
+        assert_eq!(canvas.text_width("Z", 1), 8);
+        assert_eq!(canvas.text_width("Z", 3), 24);
+    }
+
+    #[test]
+    fn without_a_face_the_canvas_measures_like_the_free_function() {
+        let mut none: Vec<Color> = Vec::new();
+        let canvas = OverlayCanvas::from_slice(0, 0, &mut none);
+        assert_eq!(canvas.text_width("abc", 2), text_width("abc", 2));
+        let canvas = canvas.with_font(None);
+        assert_eq!(canvas.text_width("あa", 2), 32);
+    }
+
+    #[test]
+    fn a_face_draws_smooth_glyphs_inside_its_advance() {
+        let face = test_face();
+        let (w, h) = (40, 24);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        OverlayCanvas::from_slice(w, h, &mut pixels)
+            .with_font(Some(&face))
+            .draw_text("m", 4, 4, 1, Color::WHITE);
+        let ink = painted(&pixels, w);
+        assert!(!ink.is_empty());
+        let (min_x, max_x) = (
+            ink.iter().map(|p| p.0).min().unwrap(),
+            ink.iter().map(|p| p.0).max().unwrap(),
+        );
+        // The box leaves 100 units (1.2 px) at each side of the 9.6 px advance.
+        assert!(min_x >= 4 && max_x < 4 + 10, "{min_x}..={max_x}");
+        // The box's edges fall between pixels: some pixels are partly covered.
+        assert!(
+            pixels.iter().any(|p| p.a != 0 && p.a != 255),
+            "edges are anti-aliased"
+        );
+        // The face's ascent 9.6 and descent 2.4 px are centered in the 8 px cell at y = 4:
+        // the baseline is at 4 + 4 + 3.6, rounded to 12; the box is 8.4 px tall above it.
+        let (min_y, max_y) = (
+            ink.iter().map(|p| p.1).min().unwrap(),
+            ink.iter().map(|p| p.1).max().unwrap(),
+        );
+        assert_eq!((min_y, max_y), (3, 11));
+    }
+
+    #[test]
+    fn the_second_character_starts_after_the_advance_of_the_first() {
+        let face = test_face();
+        let (w, h) = (48, 24);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        OverlayCanvas::from_slice(w, h, &mut pixels)
+            .with_font(Some(&face))
+            .draw_text("mm", 0, 0, 1, Color::WHITE);
+        let columns: std::collections::BTreeSet<u32> =
+            painted(&pixels, w).into_iter().map(|p| p.0).collect();
+        // Two boxes with the 2.4 px of margin between their ink: a gap column in the middle.
+        assert!((0..20).any(|x| !columns.contains(&x) && x > 1 && x < 18));
+        assert!(columns.iter().any(|&x| x >= 12));
+    }
+
+    #[test]
+    fn a_character_the_face_lacks_is_drawn_by_the_builtin_font() {
+        let face = test_face();
+        let (w, h) = (24, 12);
+        let mut with_face = buffer(w, h, Color::TRANSPARENT);
+        OverlayCanvas::from_slice(w, h, &mut with_face)
+            .with_font(Some(&face))
+            .draw_text("Z", 2, 1, 1, Color::WHITE);
+        let mut builtin = buffer(w, h, Color::TRANSPARENT);
+        OverlayCanvas::from_slice(w, h, &mut builtin).draw_text("Z", 2, 1, 1, Color::WHITE);
+        assert!(!painted(&builtin, w).is_empty());
+        assert_eq!(with_face, builtin);
+    }
+
+    #[test]
+    fn a_face_clips_at_every_edge() {
+        let face = test_face();
+        let (w, h) = (16, 16);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels).with_font(Some(&face));
+        canvas.draw_text("mWg", -12, -3, 2, Color::WHITE);
+        canvas.draw_text("mWg", 4, 5, 3, Color::WHITE);
+        canvas.draw_text("m", i32::MAX, i32::MAX, 1, Color::WHITE);
+        canvas.draw_text("m", i32::MIN, i32::MIN, 1, Color::WHITE);
+        canvas.draw_text("Zm", i32::MAX - 3, 0, 1, Color::WHITE);
+    }
+
+    #[test]
+    fn the_detailed_hud_reports_ram() {
+        let lines = hud_lines(HudMode::Detailed, &stats());
+        assert_eq!(lines.last().map(String::as_str), Some("RAM: 48.2 MiB"));
     }
 }

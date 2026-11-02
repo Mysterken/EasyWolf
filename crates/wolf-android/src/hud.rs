@@ -3,8 +3,11 @@
 //! `0x00RRGGBB` pixels: a cross-shaped D-pad and four round buttons, white
 //! and translucent.
 
+use std::borrow::Cow;
+
 use wolf_core::Direction;
 use wolf_render::font::glyph;
+use wolf_render::overlay::{FacePaint, face_advance, face_text, face_text_width};
 
 use crate::input::{Circle, HudLayout, TouchControl, TouchTracker};
 
@@ -38,6 +41,26 @@ fn px(v: f64) -> i32 {
     v.round() as i32
 }
 
+/// `text` if it is at most `room` pixels wide in `font` at `scale`, else as many of its characters
+/// as fit with `...` after them.
+fn fit_in<'t>(font: &fontdue::Font, text: &'t str, scale: u32, room: f32) -> Cow<'t, str> {
+    if face_text_width(font, text, scale) <= room {
+        return Cow::Borrowed(text);
+    }
+    let dots = 3.0 * face_advance(font, '.', scale);
+    let mut used = dots;
+    let mut shown = String::new();
+    for c in text.chars() {
+        used += face_advance(font, c, scale);
+        if used > room {
+            break;
+        }
+        shown.push(c);
+    }
+    shown.push_str("...");
+    Cow::Owned(shown)
+}
+
 /// A pixel buffer `width` x `height`, `0x00RRGGBB`.
 pub(crate) struct Canvas<'a> {
     pixels: &'a mut [u32],
@@ -45,6 +68,8 @@ pub(crate) struct Canvas<'a> {
     height: i32,
     /// What every color's alpha is multiplied by: the player's opacity setting over the default.
     alpha: f32,
+    /// The face [`Self::text`] draws with; `None` is the built-in 8x8 font.
+    font: Option<&'a fontdue::Font>,
 }
 
 impl<'a> Canvas<'a> {
@@ -58,7 +83,15 @@ impl<'a> Canvas<'a> {
             width: w,
             height: h,
             alpha: 1.0,
+            font: None,
         })
+    }
+
+    /// The canvas drawing [`Self::text`] with `font`, a face of the device; a character it has no
+    /// glyph for, or `None`, is drawn by the built-in 8x8 font.
+    pub(crate) fn with_font(mut self, font: Option<&'a fontdue::Font>) -> Self {
+        self.font = font;
+        self
     }
 
     /// The canvas with every color's alpha multiplied by `factor` (1.0 changes nothing).
@@ -130,9 +163,10 @@ impl Canvas<'_> {
         }
     }
 
-    /// Draws `text` in the 8x8 font (Latin and Japanese), each font pixel
-    /// `scale` pixels wide, its top-left at `(x, y)`; characters that would
-    /// pass `right` are cut off, ending in `...` when `text` is cut.
+    /// Draws `text` with its top-left at `(x, y)`, `scale` being the size of a pixel of the 8x8
+    /// font: that font (Latin and Japanese) when the canvas has no face, else the face at
+    /// `12 * scale` pixels, the characters advancing by its metrics. Characters that would pass
+    /// `right` are cut off, ending in `...` when `text` is cut.
     pub(crate) fn text(
         &mut self,
         (x, y): (i32, i32),
@@ -141,6 +175,10 @@ impl Canvas<'_> {
         right: i32,
         rgba: [u8; 4],
     ) {
+        if let Some(font) = self.font {
+            self.face_text(font, (x, y), text, scale, right, rgba);
+            return;
+        }
         let cell = 8 * scale;
         let fits = usize::try_from((right - x).max(0) / cell).unwrap_or(0);
         let chars: Vec<char> = text.chars().collect();
@@ -157,6 +195,40 @@ impl Canvas<'_> {
         for (index, c) in (0i32..).zip(shown) {
             self.glyph(x + index * cell + cell / 2, y + cell / 2, c, scale, rgba);
         }
+    }
+
+    /// [`Self::text`] in `font`.
+    fn face_text(
+        &mut self,
+        font: &fontdue::Font,
+        (x, y): (i32, i32),
+        text: &str,
+        scale: i32,
+        right: i32,
+        rgba: [u8; 4],
+    ) {
+        let unit = u32::try_from(scale.max(1)).unwrap_or(1);
+        let room = (right - x).max(0) as f32;
+        let shown = fit_in(font, text, unit, room);
+        face_text(font, &shown, x, y, unit, |paint| match paint {
+            FacePaint::Coverage {
+                x: px,
+                y: py,
+                alpha,
+            } => {
+                if px < right {
+                    let covered = u32::from(rgba[3]) * u32::from(alpha) / 255;
+                    let covered = u8::try_from(covered).unwrap_or(u8::MAX);
+                    self.blend(px, py, [rgba[0], rgba[1], rgba[2], covered]);
+                }
+            }
+            FacePaint::Fallback { c, x: left } => {
+                // A bitmap glyph is drawn whole or not at all.
+                if left + 8 * scale <= right {
+                    self.glyph(left + 4 * scale, y + 4 * scale, c, scale, rgba);
+                }
+            }
+        });
     }
 
     /// Draws `c` in the 8x8 font, each font pixel `scale` pixels wide, centered on `(cx, cy)`.
@@ -485,16 +557,100 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_layout_draws_nothing() {
+    fn an_off_layout_draws_nothing() {
         use crate::input::PadOptions;
         use wolf_host::PadLayout;
-        for layout in [PadLayout::Minimal, PadLayout::Off] {
+        let mut t = TouchTracker::new(W, H);
+        t.set_options(PadOptions {
+            layout: PadLayout::Off,
+            ..PadOptions::default()
+        });
+        assert_eq!(drawn(&t), canvas_pixels());
+    }
+
+    #[test]
+    fn the_minimal_layout_draws_a_smaller_fainter_pad() {
+        use crate::input::PadOptions;
+        use wolf_host::PadLayout;
+        let blank = canvas_pixels();
+        let drawn_with = |layout| {
             let mut t = TouchTracker::new(W, H);
             t.set_options(PadOptions {
                 layout,
                 ..PadOptions::default()
             });
-            assert_eq!(drawn(&t), canvas_pixels(), "{layout:?}");
-        }
+            drawn(&t)
+        };
+        let touched = |pixels: &[u32]| pixels.iter().zip(&blank).filter(|(a, b)| a != b).count();
+        let brightest = |pixels: &[u32]| pixels.iter().map(|p| p & 0xFF).max().unwrap_or(0);
+        let classic = drawn_with(PadLayout::Classic);
+        let minimal = drawn_with(PadLayout::Minimal);
+        assert!(touched(&minimal) > 0, "the compact pad is drawn");
+        assert!(
+            touched(&minimal) < touched(&classic) / 2,
+            "{} against {}",
+            touched(&minimal),
+            touched(&classic)
+        );
+        assert!(brightest(&minimal) <= brightest(&classic));
+    }
+
+    fn test_face() -> fontdue::Font {
+        fontdue::Font::from_bytes(
+            wolf_render::test_font::synthetic_font("Test Sans"),
+            fontdue::FontSettings::default(),
+        )
+        .unwrap()
+    }
+
+    fn text_on_canvas(
+        face: Option<&fontdue::Font>,
+        text: &str,
+        scale: i32,
+        right: i32,
+    ) -> Vec<u32> {
+        let mut pixels = vec![0u32; 96 * 32];
+        let mut canvas = Canvas::new(&mut pixels, 96, 32).unwrap().with_font(face);
+        canvas.text((2, 2), text, scale, right, [255, 255, 255, 255]);
+        pixels
+    }
+
+    #[test]
+    fn a_face_draws_smooth_text() {
+        let face = test_face();
+        let smooth = text_on_canvas(Some(&face), "mi", 2, 96);
+        let blocky = text_on_canvas(None, "mi", 2, 96);
+        assert_ne!(smooth, blocky);
+        // The edges of the face's glyphs are partly covered; the bitmap font paints whole pixels.
+        let partial = |pixels: &[u32]| pixels.iter().any(|&p| p != 0 && p != 0x00FF_FFFF);
+        assert!(partial(&smooth));
+        assert!(!partial(&blocky));
+    }
+
+    #[test]
+    fn a_character_the_face_lacks_is_drawn_by_the_bitmap_font() {
+        let face = test_face();
+        assert_eq!(
+            text_on_canvas(Some(&face), "Z", 2, 96),
+            text_on_canvas(None, "Z", 2, 96)
+        );
+    }
+
+    #[test]
+    fn face_text_stops_at_the_right_edge() {
+        let face = test_face();
+        let pixels = text_on_canvas(Some(&face), "mmmm", 2, 20);
+        let beyond = (0..32usize).any(|y| (20..96usize).any(|x| pixels[y * 96 + x] != 0));
+        assert!(!beyond);
+        assert!(pixels.iter().any(|&p| p != 0), "what fits is drawn");
+    }
+
+    #[test]
+    fn text_too_wide_for_its_room_ends_in_dots() {
+        let face = test_face();
+        assert_eq!(fit_in(&face, "mi", 1, 20.0), "mi");
+        // 'm' is 9.6 pixels, the dots (no glyph in the face: the 8-pixel cell) 24 in all.
+        assert_eq!(fit_in(&face, "mmmm", 1, 35.0), "m...");
+        assert_eq!(fit_in(&face, "mmmm", 1, 10.0), "...");
     }
 }

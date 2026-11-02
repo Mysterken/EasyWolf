@@ -212,6 +212,11 @@ pub struct MobileApp {
     overlay_dirty: bool,
     /// The fingers that went down on the open diagnostic panel: it owns them until they lift.
     panel_fingers: HashMap<u64, PanelFinger>,
+    /// When the app began: the monotonic clock the host's frame-rate window is measured on
+    /// ([`EngineHost::record_ticks`]).
+    epoch: Instant,
+    /// The device's UI face the overlay and the library screen draw their text with.
+    ui_font: Option<Arc<fontdue::Font>>,
 }
 
 /// A finger on the diagnostic panel: a tap that stays put presses what is under where it
@@ -335,6 +340,7 @@ impl MobileApp {
             tap_assist: true,
             ..PlayerSettings::default()
         });
+        let epoch = Instant::now();
         let mut app = Self {
             title: TitleWatch::of(&host),
             host,
@@ -343,7 +349,7 @@ impl MobileApp {
             screen: (0, 0),
             back_held: false,
             fps,
-            timestep: FixedTimestep::new(fps, Instant::now()),
+            timestep: FixedTimestep::new(fps, epoch),
             presenter: None,
             audio: AudioControl::default(),
             mode: Mode::Game,
@@ -369,9 +375,23 @@ impl MobileApp {
             modal_fingers: HashSet::new(),
             overlay_dirty: false,
             panel_fingers: HashMap::new(),
+            epoch,
+            ui_font: None,
         };
         app.install_settings();
         app
+    }
+
+    /// Draws the app's own text (the settings modal, the HUD, the library screen) with `font`, a
+    /// face of the device ([`wolf_host::FontLibrary::system_ui_font`]); `None`, or a character the
+    /// face lacks, is the built-in 8x8 font.
+    pub fn set_ui_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+        self.session.set_font(font.clone());
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_font(font.clone());
+        }
+        self.ui_font = font;
+        self.overlay_dirty = true;
     }
 
     /// Sets what hides the system bars: `apply` runs whenever the activity
@@ -661,11 +681,9 @@ impl MobileApp {
         self.release_touches();
         self.host = idle_host();
         self.audio = AudioControl::default();
-        self.mode = Mode::Launcher(Box::new(LauncherScene::new(
-            games,
-            self.screen.0,
-            self.screen.1,
-        )));
+        let mut scene = LauncherScene::new(games, self.screen.0, self.screen.1);
+        scene.set_font(self.ui_font.clone());
+        self.mode = Mode::Launcher(Box::new(scene));
         self.sync_patches();
         self.sync_saves();
         self.sync_location();
@@ -1706,7 +1724,13 @@ impl MobileApp {
     /// default (a 96 dpi screen).
     fn feed_pointer_scale(&mut self) {
         let frame = self.host.presentation();
-        let viewport = Viewport::fit(frame.width, frame.height, self.screen.0, self.screen.1);
+        let viewport = Viewport::for_mode(
+            self.session.settings().scale_mode,
+            frame.width,
+            frame.height,
+            self.screen.0,
+            self.screen.1,
+        );
         let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
         self.pointer.set_view(&viewport.rect(), screen);
         if let Some(presenter) = &self.presenter {
@@ -1720,7 +1744,13 @@ impl MobileApp {
     /// surface is presented in (the margins around it are not the game).
     fn map_point(&self, x: f64, y: f64) -> Option<MappedPoint> {
         let frame = self.host.presentation();
-        let viewport = Viewport::fit(frame.width, frame.height, self.screen.0, self.screen.1);
+        let viewport = Viewport::for_mode(
+            self.session.settings().scale_mode,
+            frame.width,
+            frame.height,
+            self.screen.0,
+            self.screen.1,
+        );
         let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
         viewport.rect().map((x, y), screen)
     }
@@ -1891,6 +1921,10 @@ impl MobileApp {
                 text_entry: None,
             };
         }
+        // The settings are put to work on every tick, so an edit of the pad (opacity, size, side,
+        // layout) or of the host's switches shows on the very next frame, whichever way it was
+        // made. Unchanged settings cost a comparison.
+        self.apply_settings();
         // The modal stands the game still; the time that passes is not caught up afterwards.
         if self.session.freezes_game() {
             return TickReport {
@@ -1904,9 +1938,13 @@ impl MobileApp {
             // A finger resting on the game turns into a right click.
             self.pointer.advance(self.timestep.elapsed(ticks));
             self.host.input = self.input();
+            let began = Instant::now();
             for _ in 0..ticks {
                 self.host.step();
             }
+            let spent = began.elapsed();
+            self.host
+                .record_ticks(now.saturating_duration_since(self.epoch), ticks, spent);
             // The game's ExitGame ends the game, not the app, when there is a library to return to.
             if self.host.should_exit && self.library.is_some() {
                 self.show_library();
@@ -2061,8 +2099,12 @@ impl ApplicationHandler for MobileApp {
             }
             WindowEvent::RedrawRequested => match &self.mode {
                 Mode::Game => {
+                    let began = Instant::now();
                     self.host.render();
+                    self.host.record_draw(began.elapsed());
                     if let Some(presenter) = &mut self.presenter {
+                        let settings = self.session.settings();
+                        presenter.set_display(settings.scale_mode, settings.filter_mode);
                         let (width, height) = self.screen;
                         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                         let stats = self.host.overlay_stats(detailed);
@@ -5488,6 +5530,100 @@ mod tests {
                 &HudLayout::with_options(W, H, &options)
             );
             assert_ne!(left.tracker().layout(), right.tracker().layout());
+        }
+
+        #[test]
+        fn settings_changed_outside_the_modal_reach_the_pad_on_the_next_tick() {
+            let (mut app, _kept) = app_with(None);
+            let wanted = PlayerSettings {
+                pad_opacity: 0.9,
+                pad_scale: 1.3,
+                left_handed: true,
+                pad_layout: PadLayout::Minimal,
+                ..app.player_settings().clone()
+            };
+            app.session.adopt(wanted.clone());
+            // Nothing has applied them yet.
+            assert_eq!(app.tracker().options(), &PadOptions::default());
+            tick(&mut app);
+            assert_eq!(app.tracker().options(), &PadOptions::from_settings(&wanted));
+            assert_eq!(
+                app.tracker().layout(),
+                &HudLayout::with_options(W, H, &PadOptions::from_settings(&wanted))
+            );
+            assert!(app.tracker().shows_controls());
+            // And back, again by the tick alone.
+            app.session.adopt(PlayerSettings {
+                pad_layout: PadLayout::Off,
+                ..wanted
+            });
+            tick(&mut app);
+            assert!(!app.tracker().shows_controls());
+        }
+
+        #[test]
+        fn the_ticks_feed_the_frame_rate_and_the_tick_time_of_the_overlay() {
+            let (mut app, _kept) = app_with(None);
+            assert_eq!(app.host().overlay_stats(false).fps, 0.0);
+            // Longer than the host's half-second measuring window.
+            for _ in 0..(app.fps * 3 / 2) {
+                tick(&mut app);
+            }
+            let fps = app.host().overlay_stats(false).fps;
+            assert!(
+                (fps - app.fps as f32).abs() < app.fps as f32 * 0.2,
+                "{fps} fps at {} ticks per second",
+                app.fps
+            );
+        }
+
+        #[test]
+        fn the_ui_font_reaches_the_overlay_and_comes_off_again() {
+            let (mut app, _kept) = app_with(None);
+            let face = Arc::new(
+                fontdue::Font::from_bytes(
+                    wolf_render::test_font::synthetic_font("Test Sans"),
+                    fontdue::FontSettings::default(),
+                )
+                .unwrap(),
+            );
+            assert!(app.session.font().is_none());
+            app.set_ui_font(Some(face));
+            assert!(app.session.font().is_some() && app.ui_font.is_some());
+            assert!(
+                std::mem::take(&mut app.overlay_dirty),
+                "the overlay is redrawn"
+            );
+            app.set_ui_font(None);
+            assert!(app.session.font().is_none() && app.ui_font.is_none());
+        }
+
+        #[test]
+        fn the_scale_mode_decides_where_a_touch_lands_on_the_game() {
+            use wolf_host::ScaleMode;
+            let (mut app, _kept) = app_with(None);
+            app.host.render();
+            let game_width = f64::from(app.host().framebuffer.width);
+            let inside = |app: &MobileApp, x: f64, y: f64| app.map_point(x, y).unwrap().inside;
+            // The game on 2400 x 1080 by aspect: the sides are black bars.
+            assert!(!inside(&app, 100.0, 500.0));
+            let wanted = |app: &MobileApp, scale_mode| PlayerSettings {
+                scale_mode,
+                ..app.player_settings().clone()
+            };
+            let stretch = wanted(&app, ScaleMode::Stretch);
+            app.session.adopt(stretch);
+            let point = app.map_point(100.0, 500.0).unwrap();
+            assert!(point.inside, "the game fills the screen");
+            assert_eq!(
+                f64::from(point.position.0),
+                (100.0 / 2400.0 * game_width).floor()
+            );
+            // Whole multiples: 2x leaves 560 pixels at each side.
+            let integer = wanted(&app, ScaleMode::IntegerScale);
+            app.session.adopt(integer);
+            assert!(!inside(&app, 559.0, 500.0));
+            assert!(inside(&app, 560.5, 500.0));
         }
 
         #[test]

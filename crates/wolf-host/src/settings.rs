@@ -83,7 +83,8 @@ pub enum PadLayout {
     /// D-pad in the bottom-left, Confirm / Cancel / Sub / Dash in the bottom-right.
     #[default]
     Classic,
-    /// Hidden controls: tap-only navigation with a small menu gear in the top-right.
+    /// A compact, low-profile pad: the same D-pad and buttons smaller and fainter, so more of the
+    /// game shows while the touch targets stay.
     Minimal,
     /// No on-screen controls at all (keyboard or a physical gamepad).
     Off,

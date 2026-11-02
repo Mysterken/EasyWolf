@@ -41,7 +41,7 @@ use std::thread::{self, Thread};
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::{LayerRect, OverlayLayer};
+use wolf_host::{FilterMode, LayerRect, OverlayLayer, ScaleMode};
 use wolf_render::FrameBuffer;
 
 use crate::gpu_layout::{
@@ -261,6 +261,94 @@ fn bind_group(
     })
 }
 
+/// The bind group layout of a picture: [`bind_group_layout`]'s uniform buffer (binding 0) and
+/// texture (binding 1), the texture now one a sampler may filter, and the sampler (binding 2).
+fn picture_bind_group_layout(
+    device: &wgpu::Device,
+    label: &str,
+    uniform_size: usize,
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(uniform_size as u64),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+/// The sampler of a picture shown with `filter`. The shader reads it for [`FilterMode::Linear`]
+/// only; [`FilterMode::Nearest`] reads the texels directly, as the CPU blit copies them.
+fn picture_sampler(device: &wgpu::Device, filter: FilterMode) -> wgpu::Sampler {
+    let mode = match filter {
+        FilterMode::Nearest => wgpu::FilterMode::Nearest,
+        FilterMode::Linear => wgpu::FilterMode::Linear,
+    };
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("picture sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: mode,
+        min_filter: mode,
+        mipmap_filter: wgpu::FilterMode::Nearest,
+        ..Default::default()
+    })
+}
+
+fn picture_bind_group(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    texture: &wgpu::Texture,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
 /// Writes `bytes` (`bytes_per_texel` each, rows packed) over the whole texture.
 fn write_texture(
     queue: &wgpu::Queue,
@@ -334,11 +422,15 @@ struct PicturePass {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
+    /// The filter the pictures' bind groups sample with.
+    filter: FilterMode,
+    sampler: wgpu::Sampler,
 }
 
 impl PicturePass {
     fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
-        let layout = bind_group_layout(device, "picture layout", size_of::<FrameUniforms>());
+        let layout =
+            picture_bind_group_layout(device, "picture layout", size_of::<FrameUniforms>());
         let pipeline = quad_pipeline(
             device,
             "picture pipeline",
@@ -351,7 +443,20 @@ impl PicturePass {
             pipeline,
             layout,
             uniforms: uniform_buffer(device, "picture uniforms", size_of::<FrameUniforms>()),
+            filter: FilterMode::Nearest,
+            sampler: picture_sampler(device, FilterMode::Nearest),
         }
+    }
+
+    /// Samples with `filter` from now on: the sampler is made again and the pictures (whose bind
+    /// groups hold the old one) are dropped for the caller to upload again.
+    fn set_filter(&mut self, device: &wgpu::Device, filter: FilterMode) -> bool {
+        if self.filter == filter {
+            return false;
+        }
+        self.filter = filter;
+        self.sampler = picture_sampler(device, filter);
+        true
     }
 
     /// The picture in `slot`, made (or made again) to be `size`.
@@ -364,7 +469,14 @@ impl PicturePass {
     ) -> &'a Picture {
         if slot.as_ref().is_none_or(|picture| picture.size != size) {
             let texture = create_texture(device, label, size, PICTURE_FORMAT);
-            let bind_group = bind_group(device, label, &self.layout, &self.uniforms, &texture);
+            let bind_group = picture_bind_group(
+                device,
+                label,
+                &self.layout,
+                &self.uniforms,
+                &texture,
+                &self.sampler,
+            );
             *slot = Some(Picture {
                 texture,
                 bind_group,
@@ -685,6 +797,10 @@ pub struct GpuPresenter {
     lost_frames: u32,
     /// Frames in a row that failed otherwise.
     failed_frames: u32,
+    /// How the game's frame is placed on the screen (the player's scale mode).
+    scale_mode: ScaleMode,
+    /// How the game's frame is sampled (the player's filter mode).
+    filter_mode: FilterMode,
     /// The backend, device and surface format, for the log.
     summary: String,
 }
@@ -785,6 +901,8 @@ impl GpuPresenter {
             launcher_pixels: Vec::new(),
             lost_frames: 0,
             failed_frames: 0,
+            scale_mode: ScaleMode::default(),
+            filter_mode: FilterMode::default(),
             summary: format!(
                 "{:?} {} ({:?}), surface {:?}",
                 info.backend, info.name, info.device_type, format
@@ -795,6 +913,13 @@ impl GpuPresenter {
     /// The backend, the device and the surface format, for the log.
     pub fn summary(&self) -> &str {
         &self.summary
+    }
+
+    /// Shows the game's frame placed by `scale` and sampled by `filter` from the next frame on
+    /// (the library screen is always shown one to one). Cheap when nothing changed.
+    pub fn set_display(&mut self, scale: ScaleMode, filter: FilterMode) {
+        self.scale_mode = scale;
+        self.filter_mode = filter;
     }
 
     /// Configures the swapchain for the window's new size. A zero size leaves
@@ -840,6 +965,11 @@ impl GpuPresenter {
             self.launcher_pixels = Vec::new();
         }
         let size = (frame.width, frame.height);
+        // A new filter is a new sampler, which the pictures' bind groups hold: they are made again.
+        if self.pass.set_filter(&self.device, self.filter_mode) {
+            self.game = None;
+            self.launcher = None;
+        }
         let picture = self
             .pass
             .picture(&self.device, &mut self.game, "game frame", size);
@@ -879,7 +1009,12 @@ impl GpuPresenter {
     /// Clears the surface, draws the picture and then the gamepad, presents.
     fn draw(&mut self, shown: Shown, source: (u32, u32)) -> Outcome {
         let target = (self.config.width, self.config.height);
-        let uniforms = FrameUniforms::new(source, target);
+        // The library screen is drawn at the screen's size and shown as it is.
+        let (scale, filter) = match shown {
+            Shown::Game => (self.scale_mode, self.filter_mode),
+            Shown::Launcher => (ScaleMode::AspectFit, FilterMode::Nearest),
+        };
+        let uniforms = FrameUniforms::new(source, target, scale).with_filter(filter);
         self.queue
             .write_buffer(&self.pass.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let output = match self.surface.get_current_texture() {

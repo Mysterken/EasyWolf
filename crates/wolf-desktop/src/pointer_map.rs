@@ -22,6 +22,8 @@ pub enum Geometry {
     /// softbuffer: the largest whole-number scale, cropped when the window
     /// is smaller than the frame.
     Integer,
+    /// wgpu with the player's Stretch scale mode: the frame fills the window.
+    Stretch,
 }
 
 /// Where a presenter of `geometry` draws a `frame` (width, height) image in
@@ -31,6 +33,7 @@ pub fn view_rect(geometry: Geometry, window: (u32, u32), frame: (u32, u32)) -> V
         Geometry::Fractional => wgpu_presenter::view_rect(window, frame),
         Geometry::Whole => wgpu_presenter::view_rect_with(window, frame, true),
         Geometry::Integer => scaler::view_rect(frame, window),
+        Geometry::Stretch => wgpu_presenter::view_rect_stretch(window, frame),
     }
 }
 
@@ -80,5 +83,18 @@ mod tests {
         let whole = view_rect(Geometry::Whole, window, frame);
         assert_eq!((whole.left, whole.top), (180.0, 110.0));
         assert_eq!((whole.width, whole.height), (640.0, 480.0));
+    }
+
+    #[test]
+    fn stretch_fills_the_window_and_maps_its_corners_to_the_frames() {
+        let (window, frame) = ((1000, 700), (640, 480));
+        let stretch = view_rect(Geometry::Stretch, window, frame);
+        assert_eq!((stretch.left, stretch.top), (0.0, 0.0));
+        assert_eq!((stretch.width, stretch.height), (1000.0, 700.0));
+        assert_eq!(stretch.logical((0.0, 0.0), (320, 240)), Some((0, 0)));
+        assert_eq!(
+            stretch.logical((999.0, 699.0), (320, 240)),
+            Some((319, 239))
+        );
     }
 }
