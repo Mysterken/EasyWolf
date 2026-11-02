@@ -834,4 +834,64 @@ mod tests {
         assert!(second.refresh());
         drop(first);
     }
+
+    #[test]
+    fn every_spot_is_inside_the_window_in_the_wide_and_the_compact_layout() {
+        // 960x540 and 1280x720 are the wide layout (a rail), 1060x2376 and 2156x2344 the compact one.
+        for (width, height) in [(960, 540), (1280, 720), (1060, 2376), (2156, 2344)] {
+            let settings = PlayerSettings {
+                developer_options: true,
+                ..PlayerSettings::default()
+            };
+            let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Controls);
+            overlay.resize(width, height);
+            overlay.refresh();
+            let mut seen = Vec::new();
+            for which in [
+                ModalSpot::CloseX,
+                ModalSpot::Reset,
+                ModalSpot::Return,
+                ModalSpot::Close,
+                ModalSpot::LeftHanded,
+                ModalSpot::OpacityLeft,
+                ModalSpot::OpacityRight,
+                ModalSpot::Diagnostic,
+            ] {
+                let (x, y) = overlay.spot(which);
+                let inside = (0..i32::try_from(width).unwrap()).contains(&x)
+                    && (0..i32::try_from(height).unwrap()).contains(&y);
+                assert!(inside, "{which:?} at ({x}, {y}) of {width}x{height}");
+                seen.push((x, y));
+            }
+            // The buttons do not sit on one another.
+            for (a, b) in [(1, 2), (1, 3), (2, 3), (0, 3)] {
+                assert_ne!(seen[a], seen[b], "{width}x{height}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_buttons_work_in_the_compact_layout_too() {
+        let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+        overlay.resize(1060, 2376);
+        for (which, event) in [
+            (ModalSpot::Return, SlintEvent::ReturnToLauncher),
+            (ModalSpot::Reset, SlintEvent::ResetTab),
+            (ModalSpot::Close, SlintEvent::Close),
+            (ModalSpot::CloseX, SlintEvent::Close),
+        ] {
+            tap(&mut overlay, which);
+            assert_eq!(overlay.take_events(), [event], "{which:?}");
+        }
+    }
+
+    #[test]
+    fn a_switch_works_on_the_compact_layout_too() {
+        let mut settings = PlayerSettings::default();
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Controls);
+        overlay.resize(1060, 2376);
+        tap(&mut overlay, ModalSpot::LeftHanded);
+        overlay.store(&mut settings, true);
+        assert!(settings.left_handed);
+    }
 }

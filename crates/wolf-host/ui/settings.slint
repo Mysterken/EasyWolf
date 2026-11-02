@@ -3,8 +3,13 @@
 // The in-game settings modal: Material 3 widgets on a dimmed backdrop. `SlintOverlay`
 // (src/slint_overlay.rs) renders it with Slint's software renderer into the overlay's pixel buffer
 // and keeps its properties in step with `PlayerSettings`; the host owns every callback.
+//
+// The modal adapts to the width of its window: from `WIDE-FROM` up (an unfolded foldable, a
+// landscape window) a navigation rail stands at the left of the card; below it (a folded phone in
+// portrait) a capsule bar of tabs runs along the top. Each widget exists once, whatever the layout:
+// the places of the buttons are computed from the width, so the spots below hold in both.
 
-import { Button, ComboBox, ScrollView, Slider, Switch, TabWidget, Palette } from "std-widgets.slint";
+import { Button, ComboBox, ScrollView, Slider, Switch, Palette } from "std-widgets.slint";
 
 // Where a widget sits, in logical pixels of the window: for a test or a front end that aims a
 // pointer at it.
@@ -13,25 +18,151 @@ export struct Spot {
     y: length,
 }
 
-// A label on the left, its control (the children) on the right.
+// The window width, in logical pixels, from which the navigation rail replaces the capsule bar.
+global Layout {
+    out property <length> wide-from: 560px;
+}
+
+// A group of rows on one rounded surface; the rows are told apart by `Divider`s.
+component SurfaceCard inherits Rectangle {
+    background: #1e293b99;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #33415580;
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        @children
+    }
+}
+
+// The line between two rows of a card.
+component Divider inherits Rectangle {
+    height: 1px;
+    background: #33415540;
+}
+
+// A titled `SurfaceCard`.
+component Section inherits VerticalLayout {
+    in property <string> title;
+    spacing: 6px;
+    Text {
+        text: root.title;
+        color: #94a3b8;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1px;
+        overflow: elide;
+        // A little inside the card's rounded corner.
+        x: 4px;
+    }
+    SurfaceCard {
+        @children
+    }
+}
+
+// A label on the left (and a line of explanation under it), its control (the children) on the right.
 component Row inherits HorizontalLayout {
     in property <string> label;
+    in property <string> hint;
     spacing: 12px;
-    padding-top: 4px;
-    padding-bottom: 4px;
-    Text {
-        text: root.label;
-        color: #f8fafc;
-        font-size: 14px;
-        vertical-alignment: center;
-        overflow: elide;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    min-height: 44px;
+    VerticalLayout {
         horizontal-stretch: 1;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: #f8fafc;
+            font-size: 14px;
+            overflow: elide;
+        }
+        if root.hint != "": Text {
+            text: root.hint;
+            color: #94a3b8;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
     }
     @children
 }
 
-// A slider row: the label, the slider, and its value in a column of its own.
-component SliderRow inherits HorizontalLayout {
+// A choice among a few options, all in view: one tap on an option picks it, no pop-up.
+component SegmentedChoice inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> current-index;
+    background: #1e293b;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: #334155;
+    min-height: 34px;
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for option[i] in root.options: Rectangle {
+            horizontal-stretch: 1;
+            preferred-width: name.preferred-width + 20px;
+            min-width: name.preferred-width + 12px;
+            border-radius: 6px;
+            background: i == root.current-index ? #6366f1 : (touch.has-hover ? #ffffff14 : transparent);
+            animate background { duration: 120ms; }
+            name := Text {
+                text: option;
+                color: i == root.current-index ? #ffffff : (touch.has-hover ? #e2e8f0 : #94a3b8);
+                font-size: 12px;
+                font-weight: i == root.current-index ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            touch := TouchArea {
+                clicked => {
+                    root.current-index = i;
+                }
+            }
+        }
+    }
+}
+
+// A row that picks one of a few options: the options sit at the right of the label, or under it
+// when the row is too narrow for both.
+component ChoiceRow inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> options;
+    in-out property <int> current-index;
+    // The width the row has, told by whoever lays it out (the row cannot tell: its layout depends on
+    // the answer).
+    in property <length> avail;
+    property <bool> stacked: root.avail < 110px + root.options.length * 84px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: root.label;
+            color: #f8fafc;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-height: 32px;
+        }
+        if !root.stacked: SegmentedChoice {
+            options: root.options;
+            current-index <=> root.current-index;
+        }
+    }
+    if root.stacked: SegmentedChoice {
+        options: root.options;
+        current-index <=> root.current-index;
+    }
+}
+
+// A slider row: the label, the slider, and its value in a chip of a width of its own.
+component SliderTile inherits HorizontalLayout {
     in property <string> label;
     in property <string> value-text;
     in property <float> minimum;
@@ -41,9 +172,10 @@ component SliderRow inherits HorizontalLayout {
     out property <length> track-left: track.absolute-position.x;
     out property <length> track-right: track.absolute-position.x + track.width;
     out property <length> track-y: track.absolute-position.y + track.height / 2;
-    spacing: 8px;
-    padding-top: 4px;
-    padding-bottom: 4px;
+    spacing: 10px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    min-height: 44px;
     Text {
         text: root.label;
         color: #f8fafc;
@@ -52,32 +184,139 @@ component SliderRow inherits HorizontalLayout {
         overflow: elide;
         horizontal-stretch: 1;
         preferred-width: 0px;
+        min-width: 70px;
     }
     track := Slider {
         minimum: root.minimum;
         maximum: root.maximum;
         value <=> root.value;
-        horizontal-stretch: 1.2;
+        horizontal-stretch: 1.5;
         preferred-width: 0px;
-        min-width: 80px;
+        min-width: 90px;
     }
-    Text {
-        text: root.value-text;
-        color: #cbd5e1;
-        font-size: 13px;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        min-width: 52px;
+    Rectangle {
+        // A fixed width, so the row does not jitter as the number changes.
+        width: 56px;
+        height: 28px;
+        background: #0f172a;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: #334155;
+        Text {
+            text: root.value-text;
+            color: #cbd5e1;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 }
 
-// A page of rows that scrolls when the card is too short for it.
+// A page of sections that scrolls when the card is too short for it.
 component Page inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
     VerticalLayout {
-        spacing: 4px;
-        padding: 8px;
+        spacing: 14px;
+        padding: 12px;
         alignment: start;
         @children
+    }
+}
+
+// The close button: its cross is drawn as two lines, not set as a character, so it shows on every
+// target whatever fonts it has.
+component CloseButton inherits Rectangle {
+    callback clicked();
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    background: touch.pressed ? #475569 : (touch.has-hover ? #334155 : #1e293b);
+    border-width: 1px;
+    border-color: #334155;
+    animate background { duration: 120ms; }
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        stroke: #f8fafc;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        commands: "M 1 1 L 13 13 M 13 1 L 1 13";
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// One tab of the navigation.
+component TabPill inherits Rectangle {
+    in property <string> title;
+    in property <bool> active;
+    in property <bool> centered: true;
+    in property <length> inset: 16px;
+    callback clicked();
+    border-radius: 9999px;
+    background: root.active ? #6366f1 : (touch.has-hover ? #ffffff14 : transparent);
+    animate background { duration: 120ms; }
+    Text {
+        x: root.inset;
+        width: parent.width - 2 * root.inset;
+        text: root.title;
+        color: root.active ? #ffffff : #94a3b8;
+        font-size: 13px;
+        font-weight: root.active ? 700 : 500;
+        horizontal-alignment: root.centered ? center : left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The tabs: a column of pills, or a capsule bar with a pill on the active tab.
+component NavTabs inherits Rectangle {
+    in property <bool> vertical;
+    in property <[string]> titles;
+    in-out property <int> current;
+    if root.vertical: VerticalLayout {
+        spacing: 4px;
+        alignment: start;
+        for name[i] in root.titles: TabPill {
+            title: name;
+            active: i == root.current;
+            centered: false;
+            height: 40px;
+            clicked => {
+                root.current = i;
+            }
+        }
+    }
+    if !root.vertical: Rectangle {
+        background: #1e293b;
+        border-radius: 9999px;
+        border-width: 1px;
+        border-color: #334155;
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+            for name[i] in root.titles: TabPill {
+                title: name;
+                active: i == root.current;
+                inset: 4px;
+                horizontal-stretch: 1;
+                clicked => {
+                    root.current = i;
+                }
+            }
+        }
     }
 }
 
@@ -138,6 +377,17 @@ export component SettingsModal inherits Window {
     callback reset-tab-clicked();
     callback open-diagnostic-panel-clicked();
 
+    // The navigation rail instead of the capsule bar.
+    property <bool> wide: root.width >= Layout.wide-from;
+    property <[string]> tab-names: ["Controls", "Touch", "Display", "Audio", "Developer"];
+    property <[string]> tab-headings: ["Controls", "Touch", "Display & Graphics", "Audio", "Developer"];
+    // The rail's width, the height of the header and of the footer.
+    property <length> rail: 184px;
+    property <length> header: root.wide ? 60px : 108px;
+    property <length> footer: 64px;
+    // What a row of a page has: the pane, less the page's and the card's padding.
+    property <length> row-width: content.width - 2 * 12px - 2 * 12px - 8px;
+
     init => {
         Palette.color-scheme = ColorScheme.dark;
     }
@@ -153,8 +403,8 @@ export component SettingsModal inherits Window {
     }
 
     card := Rectangle {
-        width: min(parent.width * 0.92, 560px);
-        height: min(parent.height * 0.92, 520px);
+        width: root.wide ? min(parent.width * 0.96, 760px) : min(parent.width * 0.94, 560px);
+        height: root.wide ? min(parent.height * 0.92, 520px) : min(parent.height * 0.9, 680px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         background: #0f172af2;
@@ -166,264 +416,381 @@ export component SettingsModal inherits Window {
         // A press on the card is the card's, not the backdrop's.
         TouchArea { }
 
-        VerticalLayout {
-            padding: 12px;
-            spacing: 8px;
-
-            HorizontalLayout {
-                spacing: 8px;
+        // The rail: the title and the tabs.
+        if root.wide: Rectangle {
+            // Inset, with corners of its own: the card's clip does not round its children's.
+            x: 8px;
+            y: 8px;
+            width: root.rail - 8px;
+            height: parent.height - 16px;
+            background: #0b1220;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: #33415580;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 2px;
+                alignment: start;
                 Text {
-                    text: "SETTINGS";
-                    font-size: 18px;
+                    text: "EASYWolf";
+                    color: #818cf8;
+                    font-size: 11px;
                     font-weight: 700;
+                    letter-spacing: 1px;
+                    x: 8px;
+                }
+                Text {
+                    text: "Settings";
                     color: #f8fafc;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
+                    font-size: 20px;
+                    font-weight: 700;
+                    x: 8px;
                 }
-                close-x := Button {
-                    text: "✕";
-                    width: 40px;
-                    clicked => {
-                        root.close-clicked();
-                    }
+                Rectangle {
+                    height: 12px;
+                }
+                NavTabs {
+                    vertical: true;
+                    titles: root.tab-names;
+                    current <=> root.active-tab;
+                    height: 5 * 40px + 4 * 4px;
                 }
             }
+        }
 
-            TabWidget {
-                vertical-stretch: 1;
-                current-index <=> root.active-tab;
+        // The title, and the tabs as a capsule bar on a narrow window.
+        if !root.wide: Text {
+            x: 20px;
+            y: 12px;
+            height: 36px;
+            text: "SETTINGS";
+            font-size: 18px;
+            font-weight: 700;
+            color: #f8fafc;
+            vertical-alignment: center;
+        }
+        if !root.wide: NavTabs {
+            x: 12px;
+            y: 56px;
+            width: parent.width - 24px;
+            height: 40px;
+            vertical: false;
+            titles: root.tab-names;
+            current <=> root.active-tab;
+        }
+        if root.wide: Text {
+            x: root.rail + 20px;
+            y: 12px;
+            width: parent.width - root.rail - 80px;
+            height: 36px;
+            text: root.tab-headings[root.active-tab];
+            font-size: 16px;
+            font-weight: 700;
+            color: #f8fafc;
+            vertical-alignment: center;
+            overflow: elide;
+        }
 
-                Tab {
-                    title: "Controls";
-                    Page {
-                        Row {
-                            label: "Virtual Pad Layout";
-                            ComboBox {
-                                model: ["Classic", "Off"];
-                                current-index <=> root.pad-layout;
-                            }
-                        }
-                        opacity-row := SliderRow {
-                            label: "Pad Opacity";
-                            value-text: Math.round(root.pad-opacity * 100) + "%";
-                            minimum: 0.1;
-                            maximum: 1.0;
-                            value <=> root.pad-opacity;
-                        }
-                        SliderRow {
-                            label: "Pad Size";
-                            value-text: Math.round(root.pad-scale * 100) / 100 + "x";
-                            minimum: 0.6;
-                            maximum: 1.5;
-                            value <=> root.pad-scale;
-                        }
-                        Row {
-                            label: "Left-Handed";
-                            left-handed-switch := Switch {
-                                checked <=> root.left-handed;
-                            }
-                        }
-                        Row {
-                            label: "Haptics";
-                            Switch {
-                                checked <=> root.haptics;
-                            }
+        // The pages: each one is always there, and the active tab's shows.
+        content := Rectangle {
+            x: root.wide ? root.rail : 0px;
+            y: root.header;
+            width: parent.width - self.x;
+            height: parent.height - root.header - root.footer;
+
+            Page {
+                visible: root.active-tab == 0;
+                Section {
+                    title: "VIRTUAL GAMEPAD";
+                    ChoiceRow {
+                        avail: root.row-width;
+                        label: "Virtual Pad Layout";
+                        options: ["Classic", "Off"];
+                        current-index <=> root.pad-layout;
+                    }
+                    Divider { }
+                    opacity-row := SliderTile {
+                        label: "Pad Opacity";
+                        value-text: Math.round(root.pad-opacity * 100) + "%";
+                        minimum: 0.1;
+                        maximum: 1.0;
+                        value <=> root.pad-opacity;
+                    }
+                    Divider { }
+                    SliderTile {
+                        label: "Pad Size";
+                        value-text: Math.round(root.pad-scale * 100) / 100 + "x";
+                        minimum: 0.6;
+                        maximum: 1.5;
+                        value <=> root.pad-scale;
+                    }
+                    Divider { }
+                    Row {
+                        label: "Left-Handed";
+                        left-handed-switch := Switch {
+                            checked <=> root.left-handed;
                         }
                     }
                 }
-
-                Tab {
-                    title: "Touch";
-                    Page {
-                        Row {
-                            label: "Tap Assist";
-                            Switch {
-                                checked <=> root.tap-assist;
-                            }
-                        }
-                        Row {
-                            label: "Tap to Walk";
-                            Switch {
-                                checked <=> root.tap-to-walk;
-                            }
-                        }
-                        Row {
-                            label: "Tap to Interact";
-                            Switch {
-                                checked <=> root.tap-to-interact;
-                            }
-                        }
-                        SliderRow {
-                            label: "Long Press";
-                            value-text: Math.round(root.long-press-ms) + "ms";
-                            minimum: 200;
-                            maximum: 2000;
-                            value <=> root.long-press-ms;
-                        }
-                        Row {
-                            label: "Two-Finger Cancel";
-                            Switch {
-                                checked <=> root.two-finger-cancel;
-                            }
-                        }
-                    }
-                }
-
-                Tab {
-                    title: "Display";
-                    Page {
-                        Row {
-                            label: "Extend Map (Widescreen)";
-                            Switch {
-                                checked <=> root.extend-map;
-                            }
-                        }
-                        Row {
-                            label: "Scale Mode";
-                            ComboBox {
-                                model: ["Aspect Fit", "Integer Scale", "Stretch"];
-                                current-index <=> root.scale-mode;
-                            }
-                        }
-                        Row {
-                            label: "Texture Filter";
-                            ComboBox {
-                                model: ["Nearest", "Linear"];
-                                current-index <=> root.texture-filter;
-                            }
-                        }
-                        Row {
-                            label: "Diagnostic HUD";
-                            ComboBox {
-                                model: ["Off", "Minimal", "Standard", "Detailed"];
-                                current-index <=> root.hud-mode;
-                            }
-                        }
-                        Row {
-                            label: "HUD Corner";
-                            ComboBox {
-                                model: ["Top Left", "Top Right", "Bottom Left", "Bottom Right"];
-                                current-index <=> root.hud-corner;
-                            }
-                        }
-                    }
-                }
-
-                Tab {
-                    title: "Audio";
-                    Page {
-                        SliderRow {
-                            label: "Master Volume";
-                            value-text: Math.round(root.master-volume * 100) + "%";
-                            minimum: 0;
-                            maximum: 1;
-                            value <=> root.master-volume;
-                        }
-                        SliderRow {
-                            label: "BGM Volume";
-                            value-text: Math.round(root.bgm-volume * 100) + "%";
-                            minimum: 0;
-                            maximum: 1;
-                            value <=> root.bgm-volume;
-                        }
-                        SliderRow {
-                            label: "SE Volume";
-                            value-text: Math.round(root.se-volume * 100) + "%";
-                            minimum: 0;
-                            maximum: 1;
-                            value <=> root.se-volume;
-                        }
-                        Row {
-                            label: "SoundFont";
-                            ComboBox {
-                                model: root.soundfont-names;
-                                current-index <=> root.soundfont-index;
-                            }
-                        }
-                    }
-                }
-
-                Tab {
-                    title: "Developer";
-                    Page {
-                        if !root.developer-options: Text {
-                            text: "Locked. Developer options are switched on in the settings file.";
-                            color: #94a3b8;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                        }
-                        Row {
-                            visible: root.developer-options;
-                            label: "Developer Options";
-                            Switch {
-                                checked <=> root.developer-options;
-                            }
-                        }
-                        Row {
-                            visible: root.developer-options;
-                            label: "No-Clip Mode";
-                            Switch {
-                                checked <=> root.no-clip;
-                            }
-                        }
-                        SliderRow {
-                            visible: root.developer-options;
-                            label: "Fast-Forward";
-                            value-text: Math.round(root.fast-forward) + "x";
-                            minimum: 2;
-                            maximum: 10;
-                            value <=> root.fast-forward;
-                        }
-                        Row {
-                            visible: root.developer-options;
-                            label: "Show Collision";
-                            Switch {
-                                checked <=> root.show-collision;
-                            }
-                        }
-                        Row {
-                            visible: root.developer-options;
-                            label: "Show Event IDs";
-                            Switch {
-                                checked <=> root.show-event-ids;
-                            }
-                        }
-                        Row {
-                            visible: root.developer-options;
-                            label: "Diagnostic Panel";
-                            diagnostic-button := Button {
-                                text: "Open";
-                                clicked => {
-                                    root.open-diagnostic-panel-clicked();
-                                }
-                            }
+                Section {
+                    title: "FEEDBACK";
+                    Row {
+                        label: "Haptics";
+                        Switch {
+                            checked <=> root.haptics;
                         }
                     }
                 }
             }
 
-            HorizontalLayout {
-                spacing: 8px;
-                reset-button := Button {
-                    text: "Reset Tab";
-                    clicked => {
-                        root.reset-tab-clicked();
+            Page {
+                visible: root.active-tab == 1;
+                Section {
+                    title: "TAP";
+                    Row {
+                        label: "Tap Assist";
+                        Switch {
+                            checked <=> root.tap-assist;
+                        }
+                    }
+                    Divider { }
+                    Row {
+                        label: "Tap to Walk";
+                        Switch {
+                            checked <=> root.tap-to-walk;
+                        }
+                    }
+                    Divider { }
+                    Row {
+                        label: "Tap to Interact";
+                        Switch {
+                            checked <=> root.tap-to-interact;
+                        }
                     }
                 }
-                return-button := Button {
-                    text: "Return to Launcher";
-                    primary: true;
-                    horizontal-stretch: 1;
-                    clicked => {
-                        root.return-to-launcher-clicked();
+                Section {
+                    title: "GESTURES";
+                    SliderTile {
+                        label: "Long Press";
+                        value-text: Math.round(root.long-press-ms) + "ms";
+                        minimum: 200;
+                        maximum: 2000;
+                        value <=> root.long-press-ms;
+                    }
+                    Divider { }
+                    Row {
+                        label: "Two-Finger Cancel";
+                        Switch {
+                            checked <=> root.two-finger-cancel;
+                        }
                     }
                 }
-                close-button := Button {
-                    text: "Close";
-                    clicked => {
-                        root.close-clicked();
+            }
+
+            Page {
+                visible: root.active-tab == 2;
+                Section {
+                    title: "RENDERING";
+                    Row {
+                        label: "Extend Map (Widescreen)";
+                        hint: "Renders beyond 4:3 into the letterbox margins";
+                        Switch {
+                            checked <=> root.extend-map;
+                        }
+                    }
+                    Divider { }
+                    ChoiceRow {
+                        avail: root.row-width;
+                        label: "Scale Mode";
+                        options: ["Aspect Fit", "Integer", "Stretch"];
+                        current-index <=> root.scale-mode;
+                    }
+                    Divider { }
+                    ChoiceRow {
+                        avail: root.row-width;
+                        label: "Texture Filter";
+                        options: ["Nearest", "Linear"];
+                        current-index <=> root.texture-filter;
                     }
                 }
+                Section {
+                    title: "DIAGNOSTICS";
+                    ChoiceRow {
+                        avail: root.row-width;
+                        label: "Diagnostic HUD";
+                        options: ["Off", "Minimal", "Standard", "Detailed"];
+                        current-index <=> root.hud-mode;
+                    }
+                    Divider { }
+                    ChoiceRow {
+                        avail: root.row-width;
+                        label: "HUD Corner";
+                        options: ["Top Left", "Top Right", "Bottom Left", "Bottom Right"];
+                        current-index <=> root.hud-corner;
+                    }
+                }
+            }
+
+            Page {
+                visible: root.active-tab == 3;
+                Section {
+                    title: "VOLUME";
+                    SliderTile {
+                        label: "Master Volume";
+                        value-text: Math.round(root.master-volume * 100) + "%";
+                        minimum: 0;
+                        maximum: 1;
+                        value <=> root.master-volume;
+                    }
+                    Divider { }
+                    SliderTile {
+                        label: "BGM Volume";
+                        value-text: Math.round(root.bgm-volume * 100) + "%";
+                        minimum: 0;
+                        maximum: 1;
+                        value <=> root.bgm-volume;
+                    }
+                    Divider { }
+                    SliderTile {
+                        label: "SE Volume";
+                        value-text: Math.round(root.se-volume * 100) + "%";
+                        minimum: 0;
+                        maximum: 1;
+                        value <=> root.se-volume;
+                    }
+                }
+                Section {
+                    title: "MUSIC";
+                    Row {
+                        label: "SoundFont";
+                        // The names differ in length: a width of its own keeps the right edge
+                        // in line with the switches and the options above.
+                        ComboBox {
+                            model: root.soundfont-names;
+                            current-index <=> root.soundfont-index;
+                            preferred-width: 170px;
+                            min-width: 160px;
+                            max-width: 180px;
+                        }
+                    }
+                }
+            }
+
+            Page {
+                visible: root.active-tab == 4;
+                if !root.developer-options: Section {
+                    title: "LOCKED";
+                    Row {
+                        label: "Developer options are locked";
+                        hint: "They are switched on in the settings file.";
+                    }
+                }
+                Section {
+                    visible: root.developer-options;
+                    max-height: root.developer-options ? 100000px : 0px;
+                    title: "DEVELOPER";
+                    Row {
+                        label: "Developer Options";
+                        Switch {
+                            checked <=> root.developer-options;
+                        }
+                    }
+                    Divider { }
+                    Row {
+                        label: "Diagnostic Panel";
+                        diagnostic-button := Button {
+                            text: "Open";
+                            max-height: 36px;
+                            clicked => {
+                                root.open-diagnostic-panel-clicked();
+                            }
+                        }
+                    }
+                    Divider { }
+                    Row {
+                        label: "No-Clip Mode";
+                        Switch {
+                            checked <=> root.no-clip;
+                        }
+                    }
+                    Divider { }
+                    SliderTile {
+                        label: "Fast-Forward";
+                        value-text: Math.round(root.fast-forward) + "x";
+                        minimum: 2;
+                        maximum: 10;
+                        value <=> root.fast-forward;
+                    }
+                }
+                Section {
+                    visible: root.developer-options;
+                    max-height: root.developer-options ? 100000px : 0px;
+                    title: "OVERLAYS";
+                    Row {
+                        label: "Show Collision";
+                        Switch {
+                            checked <=> root.show-collision;
+                        }
+                    }
+                    Divider { }
+                    Row {
+                        label: "Show Event IDs";
+                        Switch {
+                            checked <=> root.show-event-ids;
+                        }
+                    }
+                }
+            }
+        }
+
+        // The line above the footer.
+        Rectangle {
+            x: root.wide ? root.rail : 0px;
+            y: parent.height - root.footer;
+            width: parent.width - self.x;
+            height: 1px;
+            background: #33415580;
+        }
+
+        // The buttons: along the foot of the card on a narrow window; on a wide one "Reset Tab"
+        // and "Return to Launcher" stand at the foot of the rail and "Done" at the pane's.
+        reset-button := Button {
+            text: "Reset Tab";
+            x: root.wide ? 16px : 12px;
+            y: parent.height - (root.wide ? 16px : 12px) - 40px;
+            width: root.wide ? root.rail - 32px : 96px;
+            height: 40px;
+            clicked => {
+                root.reset-tab-clicked();
+            }
+        }
+        return-button := Button {
+            text: "Return to Launcher";
+            primary: true;
+            x: root.wide ? 16px : 12px + 96px + 8px;
+            y: root.wide ? parent.height - 16px - 40px - 8px - 40px : parent.height - 12px - 40px;
+            width: root.wide ? root.rail - 32px : parent.width - 24px - 96px - 80px - 16px;
+            height: 40px;
+            clicked => {
+                root.return-to-launcher-clicked();
+            }
+        }
+        close-button := Button {
+            text: "Done";
+            x: parent.width - 12px - (root.wide ? 120px : 80px);
+            y: parent.height - 12px - 40px;
+            width: root.wide ? 120px : 80px;
+            height: 40px;
+            clicked => {
+                root.close-clicked();
+            }
+        }
+
+        close-x := CloseButton {
+            x: parent.width - 12px - self.width;
+            y: 12px;
+            clicked => {
+                root.close-clicked();
             }
         }
     }
