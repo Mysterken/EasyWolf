@@ -974,9 +974,8 @@ impl Runner {
                 true
             }
             "pointermove" if self.modal_pointers.contains(&id) => {
-                // A drag over a slider sets it where the pointer is.
-                if self.session.is_open() {
-                    self.session.press(x, y, width, height);
+                // A drag over a slider sets it where the pointer is and edits nothing else.
+                if self.session.drag(x, y, width, height) {
                     self.settings_touched(true);
                 }
                 true

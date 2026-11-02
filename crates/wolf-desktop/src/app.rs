@@ -533,8 +533,11 @@ impl DesktopApp {
 
     /// The pointer moved with the left button held on the modal: a drag over a slider.
     fn settings_drag(&mut self, position: (f64, f64), size: (u32, u32)) {
-        if self.session.is_open() {
-            self.settings_press(position, size);
+        #[allow(clippy::cast_possible_truncation)]
+        let (x, y) = (position.0 as i32, position.1 as i32);
+        if self.session.drag(x, y, size.0, size.1) {
+            let open = self.session.is_open();
+            self.settings_touched(open);
         }
     }
 

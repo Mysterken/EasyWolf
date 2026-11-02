@@ -457,10 +457,9 @@ impl MobileApp {
                 true
             }
             TouchPhase::Moved if self.modal_fingers.contains(&id) => {
-                // A drag over a slider sets it where the finger is; once the modal is closed the
-                // finger does nothing.
-                if self.session.is_open() {
-                    self.session.press(px, py, width, height);
+                // A drag over a slider sets it where the finger is and edits nothing else; once the
+                // modal is closed the finger does nothing.
+                if self.session.drag(px, py, width, height) {
                     self.settings_touched(true);
                 }
                 true
@@ -5234,7 +5233,7 @@ mod tests {
         use super::*;
         use crate::input::HudLayout;
         use pretty_assertions::assert_eq;
-        use wolf_host::PadLayout;
+        use wolf_host::{PadLayout, SettingsOverlay};
 
         /// A game-mode app whose settings file holds `text` (none: no file yet).
         fn app_with(text: Option<&str>) -> (MobileApp, Dest) {
@@ -5383,6 +5382,61 @@ mod tests {
             assert_eq!(saved.pad_layout, edited.pad_layout);
             // The gamepad follows at once.
             assert_eq!(app.tracker().options().layout, edited.pad_layout);
+        }
+
+        /// The centre of settings row `index` of the open modal.
+        fn row_center(index: usize) -> (f64, f64) {
+            let row = SettingsOverlay::row_bounds(W, H, index);
+            (
+                f64::from(row.x) + f64::from(row.width) / 2.0,
+                f64::from(row.y) + f64::from(row.height) / 2.0,
+            )
+        }
+
+        #[test]
+        fn a_finger_that_moves_over_a_toggle_or_a_choice_edits_nothing() {
+            let (mut app, _kept) = app_with(None);
+            tap_gear(&mut app, 1);
+            // The Controls tab: row 0 is a choice, row 3 a toggle.
+            let (x, y) = row_center(3);
+            app.on_touch(2, TouchPhase::Started, x, y);
+            assert!(app.player_settings().left_handed, "the press flips it once");
+            let after_press = app.player_settings().clone();
+            // The finger wobbles on the toggle (an odd number of moves, so a flip per move would
+            // show), then slides over the right arrow of the choice row.
+            for step in 0..31 {
+                app.on_touch(2, TouchPhase::Moved, x + f64::from(step), y);
+            }
+            let choice = SettingsOverlay::row_bounds(W, H, 0);
+            let cx = f64::from(choice.x) + f64::from(choice.width) - 24.0;
+            let cy = f64::from(choice.y) + f64::from(choice.height) / 2.0;
+            for step in 0..5 {
+                app.on_touch(2, TouchPhase::Moved, cx - f64::from(step), cy);
+            }
+            assert_eq!(app.player_settings(), &after_press);
+            app.on_touch(2, TouchPhase::Ended, cx, cy);
+            assert!(app.modal_fingers.is_empty());
+            assert!(app.session.is_open(), "moving never closes the modal");
+        }
+
+        #[test]
+        fn a_finger_dragged_along_a_slider_sets_it_and_a_press_does_not_repeat() {
+            let (mut app, _kept) = app_with(None);
+            tap_gear(&mut app, 1);
+            // Row 1 of the Controls tab is the pad opacity slider.
+            let row = SettingsOverlay::row_bounds(W, H, 1);
+            let (x, y) = row_center(1);
+            app.on_touch(2, TouchPhase::Started, x, y);
+            let right = f64::from(row.x) + f64::from(row.width);
+            app.on_touch(2, TouchPhase::Moved, right, y);
+            assert_eq!(app.player_settings().pad_opacity, 1.0);
+            app.on_touch(2, TouchPhase::Moved, f64::from(row.x), y);
+            assert_eq!(app.player_settings().pad_opacity, 0.1);
+            app.on_touch(2, TouchPhase::Ended, f64::from(row.x), y);
+            assert!(
+                !app.session.has_unsaved(),
+                "the edit was saved once, at lift"
+            );
         }
 
         #[test]

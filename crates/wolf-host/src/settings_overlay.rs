@@ -42,19 +42,65 @@ const MAX_ROWS: u32 = 5;
 /// The longest choice text the control column holds, in glyphs.
 const CHOICE_CHARS: usize = 13;
 
-// Layout metrics in units of `ui_scale` pixels.
-const CARD_H: u32 = 160;
+// Layout metrics in units of the modal's scale pixels (see `modal_scale`).
 const PAD: u32 = 8;
 const HEADER_H: u32 = 16;
-const TABS_H: u32 = 14;
-const ROW_H: u32 = 16;
-const FOOTER_H: u32 = 16;
+const TABS_H: u32 = 16;
+/// A row holding its label and control on one line.
+const ROW_H: u32 = 20;
+/// A row holding the label above the control, for cards too narrow for one line.
+const STACKED_ROW_H: u32 = 38;
+/// One line of a stacked row.
+const LINE_H: u32 = 18;
+const FOOTER_H: u32 = 18;
+/// Space between stacked lines (tab lines, footer buttons).
+const LINE_GAP: u32 = 2;
+const HEADER_GAP: u32 = 4;
+const SECTION_GAP: u32 = 6;
+/// The narrowest card that holds a label and its control on one line.
+const WIDE_MIN: u32 = 320;
+/// The narrowest card the stacked rows are laid out in.
+const STACKED_MIN: u32 = 200;
+/// The value text beside a stacked slider's track.
+const STACK_VALUE_W: u32 = 56;
+/// The card height with one tab line and a one-line footer: what [`modal_scale`] fits.
+const CARD_H: u32 = card_units(1, ROW_H, 1);
+/// The modal is sized from a 240 pixel baseline (the HUD uses 480), so a high-density phone
+/// screen gets large touch targets.
+const MODAL_BASELINE: u32 = 240;
 const CTRL_W: u32 = 140;
 const TRACK_W: u32 = 80;
 const ARROW_W: u32 = 16;
 const GEAR_W: u32 = 40;
 const GEAR_H: u32 = 24;
 const GEAR_MARGIN: u32 = 12;
+
+/// The height of the card in units for `tab_lines` lines of tab pills, rows of `row_h` and
+/// `footer_lines` lines of footer buttons.
+const fn card_units(tab_lines: u32, row_h: u32, footer_lines: u32) -> u32 {
+    PAD + HEADER_H
+        + HEADER_GAP
+        + stacked_lines(tab_lines, TABS_H)
+        + SECTION_GAP
+        + MAX_ROWS * row_h
+        + SECTION_GAP
+        + stacked_lines(footer_lines, FOOTER_H)
+        + PAD
+}
+
+/// The height of `lines` lines of `line_h` with the gap between them.
+const fn stacked_lines(lines: u32, line_h: u32) -> u32 {
+    lines * line_h + lines.saturating_sub(1) * LINE_GAP
+}
+
+/// The pixel size of one layout unit of the modal: the short side over 240, so a 1060 x 2376
+/// phone gets 4, but never so large that the card is taller than the window.
+fn modal_scale(canvas_width: u32, canvas_height: u32) -> u32 {
+    let short_side = canvas_width.min(canvas_height);
+    let by_short = short_side / MODAL_BASELINE;
+    let max_by_height = canvas_height / CARD_H;
+    by_short.clamp(1, max_by_height.max(1))
+}
 
 /// A page of the settings modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -630,12 +676,54 @@ fn contains(bounds: HudBounds, x: i32, y: i32) -> bool {
         && y < top + i64::from(bounds.height)
 }
 
+/// Places the header pills of the visible tabs from `left`, starting a new line whenever the next
+/// pill would end past `right`. Returns the pills and how many lines they take.
+fn flow_tabs(
+    scale: u32,
+    left: i32,
+    right: i32,
+    top: i32,
+    developer_unlocked: bool,
+) -> ([Option<(SettingsTab, HudBounds)>; 5], u32) {
+    let m = |n: u32| scale.saturating_mul(n);
+    let mut rects = [None; 5];
+    let (mut x, mut y, mut lines) = (left, top, 1);
+    let visible = SettingsTab::ORDER
+        .into_iter()
+        .filter(|tab| developer_unlocked || *tab != SettingsTab::Developer);
+    for (slot, tab) in rects.iter_mut().zip(visible) {
+        let width = text_width(tab.name(), scale).saturating_add(m(8));
+        if x > left && i64::from(x) + i64::from(width) > i64::from(right) {
+            x = left;
+            y = y.saturating_add_unsigned(m(TABS_H + LINE_GAP));
+            lines += 1;
+        }
+        *slot = Some((
+            tab,
+            HudBounds {
+                x,
+                y,
+                width,
+                height: m(TABS_H),
+            },
+        ));
+        x = x.saturating_add_unsigned(width.saturating_add(m(2)));
+    }
+    (rects, lines)
+}
+
 /// Where everything of the open modal sits in a window.
 #[derive(Debug, Clone, Copy)]
 struct Layout {
     scale: u32,
+    /// Rows hold the label above the control: the card is too narrow for one line.
+    stacked: bool,
+    /// Height of one row in units.
+    row_h: u32,
     card: HudBounds,
     close_x: HudBounds,
+    tabs_left: i32,
+    tabs_right: i32,
     tabs_y: i32,
     rows_top: i32,
     reset: HudBounds,
@@ -643,15 +731,44 @@ struct Layout {
 }
 
 impl Layout {
+    /// The layout for a window: the largest scale (at most [`modal_scale`]) at which the card is
+    /// no taller than the window and holds its rows, on one line each when the card is wide
+    /// enough and stacked when it is not. A window too small for either gets the smallest scale.
     fn new(canvas_width: u32, canvas_height: u32) -> Self {
-        let scale = ui_scale(canvas_width, canvas_height);
+        let top_scale = modal_scale(canvas_width, canvas_height);
+        for scale in (1..=top_scale).rev() {
+            for stacked in [false, true] {
+                let layout = Self::at(canvas_width, canvas_height, scale, stacked);
+                if layout.fits(canvas_height) {
+                    return layout;
+                }
+            }
+        }
+        Self::at(canvas_width, canvas_height, 1, false)
+    }
+
+    /// Whether the card is wide enough for its rows and no taller than the window.
+    fn fits(&self, canvas_height: u32) -> bool {
+        let least = if self.stacked { STACKED_MIN } else { WIDE_MIN };
+        self.card.width >= self.m(least) && self.card.height <= canvas_height
+    }
+
+    fn at(canvas_width: u32, canvas_height: u32, scale: u32, stacked: bool) -> Self {
         let m = |n: u32| scale.saturating_mul(n);
 
         let width = (canvas_width.saturating_mul(80) / 100)
             .clamp(m(320), m(560))
             .min(canvas_width.saturating_sub(m(24)));
-        let height = m(CARD_H);
         let left = i32::try_from(canvas_width.saturating_sub(width) / 2).unwrap_or(0);
+        let inner_left = left.saturating_add_unsigned(m(PAD));
+        let inner_right = left.saturating_add_unsigned(width.saturating_sub(m(PAD)));
+
+        // The tab pills wrap by width alone, and the card keeps its size when the Developer tab
+        // appears, so its line is always reserved.
+        let (_, tab_lines) = flow_tabs(scale, inner_left, inner_right, 0, true);
+        let row_h = if stacked { STACKED_ROW_H } else { ROW_H };
+        let footer_lines = if stacked { 2 } else { 1 };
+        let height = m(card_units(tab_lines, row_h, footer_lines));
         let top = ((i64::from(canvas_height) - i64::from(height)) / 2).max(0);
         let top = i32::try_from(top).unwrap_or(0);
         let card = HudBounds {
@@ -661,8 +778,6 @@ impl Layout {
             height,
         };
 
-        let inner_left = left.saturating_add_unsigned(m(PAD));
-        let inner_right = left.saturating_add_unsigned(width.saturating_sub(m(PAD)));
         let header_top = top.saturating_add_unsigned(m(PAD));
         let close_w = m(32);
         let close_x = HudBounds {
@@ -671,28 +786,50 @@ impl Layout {
             width: close_w,
             height: m(HEADER_H),
         };
-        let tabs_y = header_top.saturating_add_unsigned(m(HEADER_H + 4));
-        let rows_top = tabs_y.saturating_add_unsigned(m(TABS_H + 6));
-        let footer_top = rows_top.saturating_add_unsigned(m(MAX_ROWS * ROW_H + 6));
+        let tabs_y = header_top.saturating_add_unsigned(m(HEADER_H + HEADER_GAP));
+        let rows_top =
+            tabs_y.saturating_add_unsigned(m(stacked_lines(tab_lines, TABS_H) + SECTION_GAP));
+        let footer_top = rows_top.saturating_add_unsigned(m(MAX_ROWS * row_h + SECTION_GAP));
 
-        let reset_w = text_width(RESET_LABEL, scale).saturating_add(m(8));
-        let close_w = text_width(CLOSE_LABEL, scale).saturating_add(m(8));
-        let reset = HudBounds {
-            x: inner_left,
-            y: footer_top,
-            width: reset_w,
-            height: m(FOOTER_H),
-        };
-        let close = HudBounds {
-            x: inner_right.saturating_sub_unsigned(close_w),
-            y: footer_top,
-            width: close_w,
-            height: m(FOOTER_H),
+        let (reset, close) = if stacked {
+            let inner_w =
+                u32::try_from(i64::from(inner_right) - i64::from(inner_left)).unwrap_or(0);
+            let button = |y: i32| HudBounds {
+                x: inner_left,
+                y,
+                width: inner_w,
+                height: m(FOOTER_H),
+            };
+            (
+                button(footer_top),
+                button(footer_top.saturating_add_unsigned(m(FOOTER_H + LINE_GAP))),
+            )
+        } else {
+            let reset_w = text_width(RESET_LABEL, scale).saturating_add(m(8));
+            let close_w = text_width(CLOSE_LABEL, scale).saturating_add(m(8));
+            (
+                HudBounds {
+                    x: inner_left,
+                    y: footer_top,
+                    width: reset_w,
+                    height: m(FOOTER_H),
+                },
+                HudBounds {
+                    x: inner_right.saturating_sub_unsigned(close_w),
+                    y: footer_top,
+                    width: close_w,
+                    height: m(FOOTER_H),
+                },
+            )
         };
         Self {
             scale,
+            stacked,
+            row_h,
             card,
             close_x,
+            tabs_left: inner_left,
+            tabs_right: inner_right,
             tabs_y,
             rows_top,
             reset,
@@ -704,27 +841,17 @@ impl Layout {
         self.scale.saturating_mul(n)
     }
 
-    /// The header pills of the visible tabs, left to right.
+    /// The header pills of the visible tabs, left to right, wrapping onto a second line on a card
+    /// too narrow for them.
     fn tab_rects(&self, developer_unlocked: bool) -> [Option<(SettingsTab, HudBounds)>; 5] {
-        let mut rects = [None; 5];
-        let mut x = self.card.x.saturating_add_unsigned(self.m(PAD));
-        let visible = SettingsTab::ORDER
-            .into_iter()
-            .filter(|tab| developer_unlocked || *tab != SettingsTab::Developer);
-        for (slot, tab) in rects.iter_mut().zip(visible) {
-            let width = text_width(tab.name(), self.scale).saturating_add(self.m(8));
-            *slot = Some((
-                tab,
-                HudBounds {
-                    x,
-                    y: self.tabs_y,
-                    width,
-                    height: self.m(TABS_H),
-                },
-            ));
-            x = x.saturating_add_unsigned(width.saturating_add(self.m(2)));
-        }
-        rects
+        flow_tabs(
+            self.scale,
+            self.tabs_left,
+            self.tabs_right,
+            self.tabs_y,
+            developer_unlocked,
+        )
+        .0
     }
 
     fn row_rect(&self, index: usize) -> HudBounds {
@@ -732,17 +859,39 @@ impl Layout {
         HudBounds {
             x: self.card.x.saturating_add_unsigned(self.m(PAD)),
             y: self.rows_top.saturating_add_unsigned(
-                self.m(ROW_H)
+                self.m(self.row_h)
                     .saturating_mul(index)
                     .saturating_add(self.m(1)),
             ),
             width: self.card.width.saturating_sub(self.m(2 * PAD)),
-            height: self.m(ROW_H - 2),
+            height: self.m(self.row_h - 2),
         }
     }
 
-    /// The right-hand column of `row` that holds its control.
+    /// The part of `row` that holds its label: the whole row, or its upper line when stacked.
+    fn label(&self, row: HudBounds) -> HudBounds {
+        if self.stacked {
+            HudBounds {
+                height: self.m(LINE_H),
+                ..row
+            }
+        } else {
+            row
+        }
+    }
+
+    /// The part of `row` that holds its control: the right-hand column, or the lower line when
+    /// stacked.
     fn control(&self, row: HudBounds) -> HudBounds {
+        if self.stacked {
+            let inset = self.m(4);
+            return HudBounds {
+                x: row.x.saturating_add_unsigned(inset),
+                y: row.y.saturating_add_unsigned(self.m(LINE_H)),
+                width: row.width.saturating_sub(inset.saturating_mul(2)),
+                height: self.m(LINE_H),
+            };
+        }
         let width = self.m(CTRL_W).min(row.width);
         HudBounds {
             x: row
@@ -755,11 +904,15 @@ impl Layout {
         }
     }
 
+    /// The slider track in `control`: a fixed length, or the line less the value text when
+    /// stacked.
     fn track(&self, control: HudBounds) -> HudBounds {
-        HudBounds {
-            width: self.m(TRACK_W).min(control.width),
-            ..control
-        }
+        let width = if self.stacked {
+            control.width.saturating_sub(self.m(STACK_VALUE_W))
+        } else {
+            self.m(TRACK_W).min(control.width)
+        };
+        HudBounds { width, ..control }
     }
 
     fn gear(canvas_width: u32, canvas_height: u32, corner: GearCorner) -> HudBounds {
@@ -807,6 +960,9 @@ fn centered_y(bounds: HudBounds, scale: u32) -> i32 {
 #[derive(Debug, Clone, Default)]
 pub struct SettingsOverlay {
     state: SettingsOverlayState,
+    /// The slider row the last press landed on: a drag that began there keeps editing it wherever
+    /// the pointer goes.
+    drag_row: Option<usize>,
 }
 
 impl SettingsOverlay {
@@ -820,6 +976,7 @@ impl SettingsOverlay {
 
     /// Shows the modal on `tab`, first row selected.
     pub fn open(&mut self, tab: SettingsTab) {
+        self.drag_row = None;
         self.state = SettingsOverlayState::Open {
             tab,
             selected_row: 0,
@@ -836,6 +993,7 @@ impl SettingsOverlay {
     }
 
     pub fn close(&mut self) {
+        self.drag_row = None;
         self.state = SettingsOverlayState::Closed;
     }
 
@@ -919,9 +1077,11 @@ impl SettingsOverlay {
         true
     }
 
-    /// Hit-tests and handles a mouse / touch press at window pixel `(x, y)` on a canvas of
-    /// `canvas_width` x `canvas_height`. A drag over a slider is a stream of presses. Returns true
-    /// if consumed: any press inside the canvas is while the modal is open, since the backdrop
+    /// Hit-tests and handles a discrete mouse / touch press at window pixel `(x, y)` on a canvas
+    /// of `canvas_width` x `canvas_height`: a button, a tab, a toggle, a choice arrow, or the
+    /// first position of a slider. Call it once per press; the movement that follows goes to
+    /// [`Self::handle_drag`], which never flips a toggle or cycles a choice. Returns true if
+    /// consumed: any press inside the canvas is while the modal is open, since the backdrop
     /// covers it all (a press on the backdrop outside the card closes the modal).
     pub fn handle_click(
         &mut self,
@@ -935,6 +1095,7 @@ impl SettingsOverlay {
         let SettingsOverlayState::Open { tab, .. } = self.state else {
             return false;
         };
+        self.drag_row = None;
         let inside = |v: i32, limit: u32| v >= 0 && i64::from(v) < i64::from(limit);
         if !inside(x, canvas_width) || !inside(y, canvas_height) {
             return false;
@@ -967,10 +1128,46 @@ impl SettingsOverlay {
                 continue;
             }
             self.select_row(index);
-            click_row(&layout, row, setting, x, settings, soundfonts);
+            if setting.kind() == Kind::Slider {
+                self.drag_row = Some(index);
+            }
+            click_row(&layout, row, setting, x, y, settings, soundfonts);
             self.clamp_row(settings);
             return true;
         }
+        true
+    }
+
+    /// Handles a mouse / touch pointer that moved while held, to window pixel `(x, y)` on a canvas
+    /// of `canvas_width` x `canvas_height`. Only a slider follows it: one the press began on
+    /// (wherever the pointer has gone since, the ends holding), else the one under the pointer.
+    /// A toggle, a choice, a tab, a button or the blank card does nothing, so a finger that
+    /// wobbles or slides across them edits nothing. Returns true if a slider was set.
+    pub fn handle_drag(
+        &mut self,
+        x: i32,
+        y: i32,
+        settings: &mut PlayerSettings,
+        canvas_width: u32,
+        canvas_height: u32,
+    ) -> bool {
+        let SettingsOverlayState::Open { tab, .. } = self.state else {
+            return false;
+        };
+        let layout = Layout::new(canvas_width, canvas_height);
+        let rows = tab.rows(settings.developer_options);
+        let under_pointer = || (0..rows.len()).find(|&i| contains(layout.row_rect(i), x, y));
+        let Some(index) = self.drag_row.or_else(under_pointer) else {
+            return false;
+        };
+        let Some(setting) = rows.get(index).copied() else {
+            return false;
+        };
+        let (Kind::Slider, Some(spec)) = (setting.kind(), setting.slider()) else {
+            return false;
+        };
+        let track = layout.track(layout.control(layout.row_rect(index)));
+        setting.set_slider_index(settings, step_at(track, spec, x));
         true
     }
 
@@ -1042,7 +1239,7 @@ impl SettingsOverlay {
             if index == selected {
                 canvas.fill_rounded_rect(row.x, row.y, row.width, row.height, m(3), ROW_HIGHLIGHT);
             }
-            let text_y = centered_y(row, scale);
+            let text_y = centered_y(layout.label(row), scale);
             canvas.draw_text(
                 setting.label(),
                 row.x.saturating_add_unsigned(m(4)),
@@ -1063,14 +1260,26 @@ impl SettingsOverlay {
                 m(4),
                 BUTTON,
             );
+            // A stacked button spans the card, so its label is centered.
+            let inset = if layout.stacked {
+                bounds.width.saturating_sub(text_width(label, scale)) / 2
+            } else {
+                m(4)
+            };
             canvas.draw_text(
                 label,
-                bounds.x.saturating_add_unsigned(m(4)),
+                bounds.x.saturating_add_unsigned(inset),
                 centered_y(bounds, scale),
                 scale,
                 TEXT,
             );
         }
+    }
+
+    /// Bounds of settings row `index` of the open card in a `canvas_width` x `canvas_height`
+    /// window, for a front end that aims a press at a row.
+    pub fn row_bounds(canvas_width: u32, canvas_height: u32, index: usize) -> HudBounds {
+        Layout::new(canvas_width, canvas_height).row_rect(index)
     }
 
     /// Bounds of the persistent menu gear button shown when closed, in its default top-right
@@ -1146,21 +1355,36 @@ impl SettingsOverlay {
     }
 }
 
-/// Applies a press at column `x` inside the row `setting` occupies.
+/// The slider step nearest column `x` of `track`, the ends holding for a column past them.
+fn step_at(track: HudBounds, spec: SliderSpec, x: i32) -> u16 {
+    let along = u64::try_from(i64::from(x) - i64::from(track.x))
+        .unwrap_or(0)
+        .min(u64::from(track.width));
+    let width = u64::from(track.width.max(1));
+    let steps = u64::from(spec.steps);
+    // Round to the nearest step.
+    let index = (along * steps * 2 + width) / (2 * width);
+    u16::try_from(index).unwrap_or(spec.steps)
+}
+
+/// Applies a press at `(x, y)` inside the row `setting` occupies.
 fn click_row(
     layout: &Layout,
     row: HudBounds,
     setting: Setting,
     x: i32,
+    y: i32,
     settings: &mut PlayerSettings,
     soundfonts: &[String],
 ) {
     let control = layout.control(row);
+    // The upper line of a stacked row is its label.
+    let on_label = y < control.y;
     match setting.kind() {
         Kind::Toggle => setting.adjust(settings, soundfonts, true),
         Kind::Choice => {
             let arrow = layout.m(ARROW_W);
-            if x < control.x {
+            if on_label || x < control.x {
                 // The label: selecting the row is all it does.
             } else if x < control.x.saturating_add_unsigned(arrow) {
                 setting.adjust(settings, soundfonts, false);
@@ -1175,18 +1399,10 @@ fn click_row(
             let right = track
                 .x
                 .saturating_add_unsigned(track.width.saturating_add(slack));
-            let (Some(spec), true) = (setting.slider(), x >= left && x < right) else {
+            let (Some(spec), true) = (setting.slider(), !on_label && x >= left && x < right) else {
                 return;
             };
-            let along = u64::try_from(i64::from(x) - i64::from(track.x))
-                .unwrap_or(0)
-                .min(u64::from(track.width));
-            let width = u64::from(track.width.max(1));
-            let steps = u64::from(spec.steps);
-            // Round to the nearest step.
-            let index = (along * steps * 2 + width) / (2 * width);
-            let index = u16::try_from(index).unwrap_or(spec.steps);
-            setting.set_slider_index(settings, index);
+            setting.set_slider_index(settings, step_at(track, spec, x));
         }
     }
 }
@@ -1202,7 +1418,7 @@ fn draw_control(
     let scale = layout.scale;
     let m = |n: u32| scale.saturating_mul(n);
     let control = layout.control(row);
-    let text_y = centered_y(row, scale);
+    let text_y = centered_y(control, scale);
     match setting.kind() {
         Kind::Toggle => {
             let on = setting.flag_value(settings);
@@ -1240,9 +1456,9 @@ fn draw_control(
             let Some(spec) = setting.slider() else { return };
             let track = layout.track(control);
             let bar_h = m(6);
-            let bar_y = row
+            let bar_y = control
                 .y
-                .saturating_add_unsigned(row.height.saturating_sub(bar_h) / 2);
+                .saturating_add_unsigned(control.height.saturating_sub(bar_h) / 2);
             canvas.fill_rounded_rect(track.x, bar_y, track.width, bar_h, m(2), TRACK);
             let filled = track
                 .width
@@ -1772,16 +1988,22 @@ mod tests {
         let track = layout.track(layout.control(row));
         let y = row.y + 3;
 
+        let track_w = i32::try_from(track.width).unwrap();
+
         click(&mut overlay, &mut settings, (track.x, y));
         assert_eq!(settings.master_volume, 0);
-        click(&mut overlay, &mut settings, (track.x + 40, y));
+        click(&mut overlay, &mut settings, (track.x + track_w / 2, y));
         assert_eq!(settings.master_volume, 50);
-        click(&mut overlay, &mut settings, (track.x + 79, y));
+        click(&mut overlay, &mut settings, (track.x + track_w - 1, y));
         assert_eq!(settings.master_volume, 100);
 
         // The row under the press is selected; the label side of the row does not edit.
         let second = layout.row_rect(1);
-        click(&mut overlay, &mut settings, (track.x + 20, second.y + 3));
+        click(
+            &mut overlay,
+            &mut settings,
+            (track.x + track_w / 4, second.y + 3),
+        );
         assert_eq!(overlay.selected_row(), Some(1));
         assert_eq!(settings.bgm_volume, 25);
         click(&mut overlay, &mut settings, (second.x + 4, second.y + 3));
@@ -1822,6 +2044,455 @@ mod tests {
         // The label is not a control.
         click(&mut overlay, &mut settings, (layout_row.x + 4, y));
         assert_eq!(settings.pad_layout, PadLayout::Minimal);
+    }
+
+    /// Opens `tab` and presses `at`, as a finger going down.
+    fn press_on(
+        tab: SettingsTab,
+        settings: &mut PlayerSettings,
+        at: (i32, i32),
+    ) -> SettingsOverlay {
+        let mut overlay = open_on(tab);
+        assert!(click(&mut overlay, settings, at));
+        overlay
+    }
+
+    fn drag(
+        overlay: &mut SettingsOverlay,
+        settings: &mut PlayerSettings,
+        (x, y): (i32, i32),
+    ) -> bool {
+        overlay.handle_drag(x, y, settings, 1280, 720)
+    }
+
+    #[test]
+    fn dragging_over_a_toggle_row_never_flips_it() {
+        let layout = Layout::new(1280, 720);
+        let mut settings = PlayerSettings::default();
+        let row = layout.row_rect(3);
+        // The press flips it once; every move of the finger after it leaves it be.
+        let mut overlay = press_on(SettingsTab::Controls, &mut settings, center(row));
+        assert!(settings.left_handed);
+        let right = row.x + i32::try_from(row.width).unwrap() - 2;
+        for at in [center(row), (row.x + 2, row.y + 2), (right, row.y + 2)] {
+            assert!(!drag(&mut overlay, &mut settings, at));
+        }
+        assert!(settings.left_handed, "a drag must not flip a toggle");
+
+        // And with no press before it at all.
+        let mut settings = PlayerSettings::default();
+        let mut overlay = open_on(SettingsTab::Controls);
+        for _ in 0..5 {
+            drag(&mut overlay, &mut settings, center(row));
+        }
+        assert_eq!(settings, PlayerSettings::default());
+    }
+
+    #[test]
+    fn dragging_over_a_choice_row_never_cycles_it() {
+        let layout = Layout::new(1280, 720);
+        let mut settings = PlayerSettings::default();
+        let row = layout.row_rect(0);
+        let control = layout.control(row);
+        let y = row.y + 3;
+        let mut overlay = open_on(SettingsTab::Controls);
+        let ends = [
+            (control.x + 2, y),
+            (control.x + i32::try_from(control.width).unwrap() - 2, y),
+            center(control),
+        ];
+        for at in ends {
+            assert!(!drag(&mut overlay, &mut settings, at));
+        }
+        assert_eq!(settings.pad_layout, PlayerSettings::default().pad_layout);
+
+        // A press on the arrow cycles once; the finger sliding over the arrows after it does not.
+        assert!(click(&mut overlay, &mut settings, ends[0]));
+        let cycled = settings.pad_layout;
+        assert_ne!(cycled, PlayerSettings::default().pad_layout);
+        for at in ends {
+            drag(&mut overlay, &mut settings, at);
+        }
+        assert_eq!(settings.pad_layout, cycled);
+    }
+
+    #[test]
+    fn dragging_over_a_slider_follows_the_pointer() {
+        let layout = Layout::new(1280, 720);
+        let mut settings = PlayerSettings::default();
+        let row = layout.row_rect(0);
+        let track = layout.track(layout.control(row));
+        let track_w = i32::try_from(track.width).unwrap();
+        let y = row.y + 3;
+        let mut overlay = open_on(SettingsTab::Audio);
+
+        // No press needed: the slider under the pointer is the one.
+        assert!(drag(
+            &mut overlay,
+            &mut settings,
+            (track.x + track_w / 2, y)
+        ));
+        assert_eq!(settings.master_volume, 50);
+        assert!(drag(
+            &mut overlay,
+            &mut settings,
+            (track.x + track_w / 4, y)
+        ));
+        assert_eq!(settings.master_volume, 25);
+        // The selection does not move with a drag, only a press selects.
+        assert_eq!(overlay.selected_row(), Some(0));
+    }
+
+    #[test]
+    fn a_drag_that_began_on_a_slider_stays_on_it_and_holds_at_the_ends() {
+        let layout = Layout::new(1280, 720);
+        let mut settings = PlayerSettings::default();
+        let row = layout.row_rect(1);
+        let track = layout.track(layout.control(row));
+        let track_w = i32::try_from(track.width).unwrap();
+        let mut overlay = press_on(
+            SettingsTab::Audio,
+            &mut settings,
+            (track.x + track_w / 2, row.y + 3),
+        );
+        assert_eq!(settings.bgm_volume, 50);
+
+        // The finger leaves the row up and down and runs past both ends of the track.
+        assert!(drag(
+            &mut overlay,
+            &mut settings,
+            (track.x + track_w + 400, row.y - 200)
+        ));
+        assert_eq!(settings.bgm_volume, 100);
+        assert!(drag(
+            &mut overlay,
+            &mut settings,
+            (track.x - 400, row.y + 200)
+        ));
+        assert_eq!(settings.bgm_volume, 0);
+        assert_eq!(settings.master_volume, 100, "the other sliders are left be");
+
+        // Over a toggle row a slider drag still edits the slider alone.
+        let mut settings = PlayerSettings::default();
+        let slider = layout.row_rect(1);
+        let track = layout.track(layout.control(slider));
+        let mut overlay = press_on(
+            SettingsTab::Controls,
+            &mut settings,
+            (track.x + 1, slider.y + 3),
+        );
+        let toggle = layout.row_rect(3);
+        drag(&mut overlay, &mut settings, center(toggle));
+        assert!(!settings.left_handed);
+        assert_ne!(settings.pad_opacity, PlayerSettings::default().pad_opacity);
+    }
+
+    #[test]
+    fn a_press_elsewhere_ends_the_slider_drag() {
+        let layout = Layout::new(1280, 720);
+        let mut settings = PlayerSettings::default();
+        let row = layout.row_rect(0);
+        let track = layout.track(layout.control(row));
+        let mut overlay = press_on(SettingsTab::Audio, &mut settings, (track.x, row.y + 3));
+        // A press on a tab header latches nothing: row 0 of the new tab is not dragged.
+        let (_, audio) = layout.tab_rects(false)[3].unwrap();
+        assert!(click(&mut overlay, &mut settings, center(audio)));
+        let before = settings.clone();
+        assert!(!drag(&mut overlay, &mut settings, (track.x + 30, 5)));
+        assert_eq!(settings, before);
+    }
+
+    #[test]
+    fn dragging_over_tabs_buttons_and_blanks_does_nothing() {
+        let layout = Layout::new(1280, 720);
+        for tab in [SettingsTab::Controls, SettingsTab::Audio] {
+            let mut settings = PlayerSettings::default();
+            let mut overlay = open_on(tab);
+            let (_, header) = layout.tab_rects(false)[2].unwrap();
+            let targets = [
+                center(layout.close_x),
+                center(layout.close),
+                center(layout.reset),
+                center(header),
+                (layout.card.x + 1, layout.card.y + 1),
+                (2, 2),
+                (-5, 9000),
+            ];
+            for at in targets {
+                assert!(!drag(&mut overlay, &mut settings, at), "{tab:?} {at:?}");
+            }
+            assert_eq!(settings, PlayerSettings::default(), "{tab:?}");
+            assert_eq!(
+                overlay.active_tab(),
+                Some(tab),
+                "a drag never switches tabs"
+            );
+            assert!(overlay.is_open(), "a drag never closes the modal");
+        }
+
+        // A closed modal takes no drag.
+        let mut settings = PlayerSettings::default();
+        let mut overlay = SettingsOverlay::new();
+        assert!(!drag(&mut overlay, &mut settings, (640, 360)));
+    }
+
+    #[test]
+    fn the_modal_scales_from_a_240_pixel_baseline() {
+        // A high-density phone gets 4 where the HUD's 480 baseline gave 2.
+        assert_eq!(ui_scale(1060, 2376), 2);
+        assert_eq!(modal_scale(1060, 2376), 4);
+        assert!(Layout::new(1060, 2376).scale >= 4);
+        assert_eq!(Layout::new(2376, 1060).scale, 4);
+        assert_eq!(modal_scale(1080, 1920), 4);
+        assert_eq!(modal_scale(1280, 720), 3);
+        assert_eq!(modal_scale(3840, 2160), 9);
+        // Never so large that the card outgrows the window, and never below 1.
+        assert_eq!(modal_scale(4000, 400), 1);
+        assert_eq!(modal_scale(4000, 500), 2);
+        assert_eq!(modal_scale(4000, 1000), 4);
+        assert_eq!(modal_scale(0, 0), 1);
+        assert_eq!(modal_scale(100, 100), 1);
+        // A window too narrow for the larger scale takes the largest that holds the rows.
+        assert_eq!(Layout::new(640, 480).scale, 1);
+    }
+
+    #[test]
+    fn rows_are_comfortable_touch_targets() {
+        const { assert!(ROW_H >= 18) };
+        let layout = Layout::new(1060, 2376);
+        for index in 0..5 {
+            assert!(layout.row_rect(index).height >= layout.m(16));
+        }
+    }
+
+    const PHONES: [(u32, u32); 6] = [
+        (1060, 2376),
+        (2376, 1060),
+        (720, 1280),
+        (1080, 1920),
+        (1600, 2560),
+        (2400, 1080),
+    ];
+
+    fn inside(outer: HudBounds, inner: HudBounds) -> bool {
+        let (right, bottom) = (
+            i64::from(inner.x) + i64::from(inner.width),
+            i64::from(inner.y) + i64::from(inner.height),
+        );
+        inner.x >= outer.x
+            && inner.y >= outer.y
+            && right <= i64::from(outer.x) + i64::from(outer.width)
+            && bottom <= i64::from(outer.y) + i64::from(outer.height)
+    }
+
+    #[test]
+    fn the_card_and_everything_on_it_fit_the_window_at_every_size() {
+        let sizes = SIZES.into_iter().chain(PHONES).chain([(1920, 1080)]);
+        for (w, h) in sizes {
+            let layout = Layout::new(w, h);
+            let window = HudBounds {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            };
+            assert!(
+                inside(window, layout.card),
+                "{w}x{h} card {:?}",
+                layout.card
+            );
+            let mut parts = vec![layout.close_x, layout.reset, layout.close];
+            parts.extend(layout.tab_rects(true).into_iter().flatten().map(|(_, b)| b));
+            parts.extend((0..5).map(|i| layout.row_rect(i)));
+            for part in parts {
+                assert!(
+                    inside(layout.card, part),
+                    "{w}x{h} {part:?} leaves the card"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn labels_never_run_into_their_controls() {
+        for (w, h) in SIZES.into_iter().chain(PHONES) {
+            let layout = Layout::new(w, h);
+            // The 320 x 240 window is smaller than any card that holds a one-line row.
+            if !layout.stacked && layout.card.width < layout.m(WIDE_MIN) {
+                continue;
+            }
+            for tab in SettingsTab::ORDER {
+                for (index, setting) in tab.rows(true).iter().copied().enumerate() {
+                    let row = layout.row_rect(index);
+                    let label = layout.label(row);
+                    let control = layout.control(row);
+                    let ink = i64::from(text_width(setting.label(), layout.scale))
+                        + i64::from(layout.m(4));
+                    if layout.stacked {
+                        assert!(
+                            inside(
+                                label,
+                                HudBounds {
+                                    width: u32::try_from(ink).unwrap(),
+                                    height: 1,
+                                    ..label
+                                }
+                            ),
+                            "{w}x{h} {tab:?} {index}"
+                        );
+                        assert!(
+                            i64::from(control.y) >= i64::from(label.y) + i64::from(label.height)
+                        );
+                    } else {
+                        assert!(
+                            i64::from(row.x) + ink <= i64::from(control.x),
+                            "{w}x{h} {tab:?} row {index} label runs into its control"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_phones_get_stacked_rows_and_wrapped_tabs() {
+        let portrait = Layout::new(1060, 2376);
+        assert!(portrait.stacked);
+        assert_eq!(portrait.scale, 4);
+        let tabs: Vec<_> = portrait.tab_rects(true).into_iter().flatten().collect();
+        assert_eq!(tabs.len(), 5);
+        let lines = tabs
+            .iter()
+            .map(|(_, b)| b.y)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(lines.len(), 2, "the pills wrap onto a second line");
+        // The Developer tab appearing does not move anything else.
+        let locked: Vec<_> = portrait.tab_rects(false).into_iter().flatten().collect();
+        assert_eq!(&locked[..], &tabs[..4]);
+
+        // A wide window keeps one line per row and one for the tabs.
+        let landscape = Layout::new(2376, 1060);
+        assert!(!landscape.stacked);
+        let tabs = landscape.tab_rects(true).into_iter().flatten();
+        let lines = tabs
+            .map(|(_, b)| b.y)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(lines.len(), 1);
+    }
+
+    #[test]
+    fn stacked_rows_press_on_the_lower_line_and_select_on_the_upper() {
+        let (w, h) = (1060, 2376);
+        let layout = Layout::new(w, h);
+        assert!(layout.stacked);
+        let press =
+            |overlay: &mut SettingsOverlay, settings: &mut PlayerSettings, at: (i32, i32)| {
+                overlay.handle_click(at.0, at.1, settings, w, h, &[])
+            };
+
+        // Choice: the lower line holds the arrows; the label line only selects.
+        let mut settings = PlayerSettings::default();
+        let mut overlay = open_on(SettingsTab::Controls);
+        let row = layout.row_rect(0);
+        let control = layout.control(row);
+        press(&mut overlay, &mut settings, (control.x + 2, row.y + 2));
+        assert_eq!(settings.pad_layout, PlayerSettings::default().pad_layout);
+        press(&mut overlay, &mut settings, (control.x + 2, control.y + 2));
+        assert_eq!(settings.pad_layout, PadLayout::Off);
+        let right = control.x + i32::try_from(control.width).unwrap() - 2;
+        press(&mut overlay, &mut settings, (right, control.y + 2));
+        assert_eq!(settings.pad_layout, PadLayout::Classic);
+
+        // Toggle: anywhere on the row.
+        press(&mut overlay, &mut settings, center(layout.row_rect(3)));
+        assert!(settings.left_handed);
+
+        // Slider: the label line sets nothing, the track on the lower line does, and a drag
+        // follows the finger across the whole card width.
+        let slider = layout.row_rect(1);
+        let track = layout.track(layout.control(slider));
+        let track_w = i32::try_from(track.width).unwrap();
+        let before = settings.pad_opacity;
+        press(
+            &mut overlay,
+            &mut settings,
+            (track.x + track_w - 1, slider.y + 2),
+        );
+        assert_eq!(settings.pad_opacity, before);
+        press(
+            &mut overlay,
+            &mut settings,
+            (track.x + track_w - 1, track.y + 2),
+        );
+        assert_eq!(settings.pad_opacity, 1.0);
+        assert!(overlay.handle_drag(track.x, track.y + 2, &mut settings, w, h));
+        assert_eq!(settings.pad_opacity, 0.1, "the lowest opacity");
+        assert!(
+            i64::from(track.width) > i64::from(layout.m(TRACK_W)),
+            "the stacked track is longer"
+        );
+    }
+
+    #[test]
+    fn stacked_footer_buttons_are_full_width_and_apart() {
+        let layout = Layout::new(1060, 2376);
+        assert!(layout.stacked);
+        assert_eq!(layout.reset.width, layout.close.width);
+        assert!(layout.close.y >= layout.reset.y + i32::try_from(layout.reset.height).unwrap());
+        let mut settings = PlayerSettings {
+            master_volume: 20,
+            ..PlayerSettings::default()
+        };
+        let mut overlay = open_on(SettingsTab::Audio);
+        assert!(overlay.handle_click(
+            center(layout.reset).0,
+            center(layout.reset).1,
+            &mut settings,
+            1060,
+            2376,
+            &[]
+        ));
+        assert_eq!(settings.master_volume, 100);
+        assert!(overlay.is_open());
+        overlay.handle_click(
+            center(layout.close).0,
+            center(layout.close).1,
+            &mut settings,
+            1060,
+            2376,
+            &[],
+        );
+        assert!(!overlay.is_open());
+    }
+
+    #[test]
+    fn the_stacked_modal_draws_on_a_phone() {
+        let (w, h) = (1060, 2376);
+        let settings = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        for tab in SettingsTab::ORDER {
+            let mut pixels = buffer(w, h, Color::rgb(40, 60, 80));
+            let before = pixels.clone();
+            open_on(tab).render(
+                &mut OverlayCanvas::from_slice(w, h, &mut pixels),
+                &settings,
+                &[],
+            );
+            assert!(pixels != before, "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn row_bounds_are_the_rows_the_modal_hit_tests() {
+        let (w, h) = (1280, 720);
+        let layout = Layout::new(w, h);
+        for index in 0..5 {
+            let bounds = SettingsOverlay::row_bounds(w, h, index);
+            assert!(inside(layout.card, bounds));
+            assert_eq!(bounds, layout.row_rect(index));
+        }
     }
 
     #[test]
