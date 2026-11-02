@@ -149,6 +149,21 @@ impl SettingsSession {
         false
     }
 
+    /// The pointer or finger that pressed the modal moved to window pixel `(x, y)` of a `width` x
+    /// `height` window. Only a slider follows it, so a held pointer never flips a toggle or
+    /// cycles a choice. True when it set a slider; always false while the modal is closed.
+    pub fn drag(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let before = self.settings.clone();
+        let moved = self
+            .overlay
+            .handle_drag(x, y, &mut self.settings, width, height);
+        self.after_input(&before);
+        moved
+    }
+
     /// Whether `(x, y)` is on the gear button, which only a closed modal shows.
     pub fn gear_hit(&self, x: i32, y: i32, width: u32, height: u32) -> bool {
         !self.is_open()
@@ -367,6 +382,36 @@ mod tests {
         }
         assert!(session.settings() != &PlayerSettings::default());
         assert!(session.take_save(false));
+    }
+
+    #[test]
+    fn a_drag_edits_a_slider_and_nothing_else() {
+        let (w, h) = (1280, 720);
+        let mut session = session();
+        // Closed: no drag.
+        assert!(!session.drag(640, 360, w, h));
+
+        // A press flips the toggle once; the finger moving on edits nothing more.
+        session.overlay.open(SettingsTab::Controls);
+        let toggle = SettingsOverlay::row_bounds(w, h, 3);
+        let (x, y) = (toggle.x + 4, toggle.y + 4);
+        assert!(session.press(x, y, w, h));
+        assert!(session.settings().left_handed);
+        assert!(session.take_save(false));
+        for step in 0..20 {
+            assert!(!session.drag(x + step, y, w, h));
+        }
+        assert!(session.settings().left_handed);
+        assert!(!session.has_unsaved(), "a drag over a toggle is no edit");
+
+        // Over a slider it follows the pointer and is an edit.
+        let slider = SettingsOverlay::row_bounds(w, h, 1);
+        let right = slider.x + i32::try_from(slider.width).unwrap();
+        assert!(session.press(slider.x + 4, slider.y + 4, w, h));
+        assert!(session.drag(right, slider.y + 4, w, h));
+        assert_eq!(session.settings().pad_opacity, 1.0);
+        assert!(session.has_unsaved());
+        assert!(!session.take_save(true), "a held pointer defers the save");
     }
 
     #[test]
