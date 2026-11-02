@@ -138,6 +138,45 @@ pub enum FilterMode {
 
 text_enum!(FilterMode { Nearest => "nearest", Linear => "linear" });
 
+/// How large the settings interface and the other overlay surfaces are drawn, on top of the
+/// scale the screen size gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiScale {
+    /// 0.85x.
+    Compact,
+    /// 1.0x.
+    #[default]
+    Normal,
+    /// 1.15x.
+    Large,
+}
+
+text_enum!(UiScale { Compact => "compact", Normal => "normal", Large => "large" });
+
+impl UiScale {
+    /// The multiplier this choice puts on the screen-derived scale.
+    pub const fn multiplier(self) -> f32 {
+        match self {
+            Self::Compact => 0.85,
+            Self::Normal => 1.0,
+            Self::Large => 1.15,
+        }
+    }
+}
+
+/// Where the game screen sits on a screen that is taller than wide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PortraitPosition {
+    /// Pinned under the top edge, like a handheld console: the lower part of the screen is a
+    /// free deck for the on-screen controls.
+    #[default]
+    Top,
+    /// Centered between black bars.
+    Center,
+}
+
+text_enum!(PortraitPosition { Top => "top", Center => "center" });
+
 pub use wolf_render::overlay::{HudCorner, HudMode};
 
 text_enum!(HudMode {
@@ -190,6 +229,10 @@ pub struct PlayerSettings {
     /// On a screen wider or taller than the game's, the map shows past the game's own frame
     /// instead of black bars. Default off.
     pub extend_map: bool,
+    /// The overlay interface size on top of the screen-derived scale. Default normal.
+    pub ui_scale: UiScale,
+    /// Where the game sits on a portrait screen. Default top.
+    pub portrait_position: PortraitPosition,
 
     // Audio.
     /// Percent, `0..=100`, default `100`.
@@ -245,6 +288,8 @@ impl Default for PlayerSettings {
             hud_mode: HudMode::default(),
             hud_corner: HudCorner::default(),
             extend_map: false,
+            ui_scale: UiScale::default(),
+            portrait_position: PortraitPosition::default(),
             master_volume: VOLUME.2,
             bgm_volume: VOLUME.2,
             se_volume: VOLUME.2,
@@ -321,6 +366,13 @@ impl PlayerSettings {
                         HudCorner::from_text(value).unwrap_or(defaults.hud_corner);
                 }
                 "extend_map" => settings.extend_map = parse_flag(value, defaults.extend_map),
+                "ui_scale" => {
+                    settings.ui_scale = UiScale::from_text(value).unwrap_or(defaults.ui_scale);
+                }
+                "portrait_position" => {
+                    settings.portrait_position =
+                        PortraitPosition::from_text(value).unwrap_or(defaults.portrait_position);
+                }
                 "master_volume" => settings.master_volume = parse_count(value, VOLUME),
                 "bgm_volume" => settings.bgm_volume = parse_count(value, VOLUME),
                 "se_volume" => settings.se_volume = parse_count(value, VOLUME),
@@ -369,6 +421,8 @@ impl PlayerSettings {
              hud_mode={}\n\
              hud_corner={}\n\
              extend_map={}\n\
+             ui_scale={}\n\
+             portrait_position={}\n\
              master_volume={}\n\
              bgm_volume={}\n\
              se_volume={}\n\
@@ -393,6 +447,8 @@ impl PlayerSettings {
             self.hud_mode.as_text(),
             self.hud_corner.as_text(),
             u8::from(self.extend_map),
+            self.ui_scale.as_text(),
+            self.portrait_position.as_text(),
             self.master_volume.clamp(VOLUME.0, VOLUME.1),
             self.bgm_volume.clamp(VOLUME.0, VOLUME.1),
             self.se_volume.clamp(VOLUME.0, VOLUME.1),
@@ -608,6 +664,8 @@ mod tests {
              hud_mode=off\n\
              hud_corner=top_right\n\
              extend_map=0\n\
+             ui_scale=normal\n\
+             portrait_position=top\n\
              master_volume=100\n\
              bgm_volume=100\n\
              se_volume=100\n\
@@ -639,6 +697,8 @@ mod tests {
             hud_mode: HudMode::Detailed,
             hud_corner: HudCorner::BottomLeft,
             extend_map: true,
+            ui_scale: UiScale::Large,
+            portrait_position: PortraitPosition::Center,
             master_volume: 80,
             bgm_volume: 60,
             se_volume: 40,

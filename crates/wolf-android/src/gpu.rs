@@ -41,7 +41,7 @@ use std::thread::{self, Thread};
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::{FilterMode, LayerRect, OverlayLayer, ScaleMode};
+use wolf_host::{FilterMode, LayerRect, OverlayLayer, PortraitPosition, ScaleMode};
 use wolf_render::FrameBuffer;
 
 use crate::gpu_layout::{
@@ -809,6 +809,8 @@ pub struct GpuPresenter {
     failed_frames: u32,
     /// How the game's frame is placed on the screen (the player's scale mode).
     scale_mode: ScaleMode,
+    /// Where the game's frame sits on a portrait screen (the player's portrait position).
+    portrait_position: PortraitPosition,
     /// How the game's frame is sampled (the player's filter mode).
     filter_mode: FilterMode,
     /// The backend, device and surface format, for the log.
@@ -912,6 +914,7 @@ impl GpuPresenter {
             lost_frames: 0,
             failed_frames: 0,
             scale_mode: ScaleMode::default(),
+            portrait_position: PortraitPosition::default(),
             filter_mode: FilterMode::default(),
             summary: format!(
                 "{:?} {} ({:?}), surface {:?}",
@@ -925,10 +928,17 @@ impl GpuPresenter {
         &self.summary
     }
 
-    /// Shows the game's frame placed by `scale` and sampled by `filter` from the next frame on
-    /// (the library screen is always shown one to one). Cheap when nothing changed.
-    pub fn set_display(&mut self, scale: ScaleMode, filter: FilterMode) {
+    /// Shows the game's frame placed by `scale` (and, on a portrait screen, by `portrait`) and
+    /// sampled by `filter` from the next frame on (the library screen is always shown one to
+    /// one). Cheap when nothing changed.
+    pub fn set_display(
+        &mut self,
+        scale: ScaleMode,
+        portrait: PortraitPosition,
+        filter: FilterMode,
+    ) {
         self.scale_mode = scale;
+        self.portrait_position = portrait;
         self.filter_mode = filter;
     }
 
@@ -1020,11 +1030,15 @@ impl GpuPresenter {
     fn draw(&mut self, shown: Shown, source: (u32, u32)) -> Outcome {
         let target = (self.config.width, self.config.height);
         // The library screen is drawn at the screen's size and shown as it is.
-        let (scale, filter) = match shown {
-            Shown::Game => (self.scale_mode, self.filter_mode),
-            Shown::Launcher => (ScaleMode::AspectFit, FilterMode::Nearest),
+        let (scale, portrait, filter) = match shown {
+            Shown::Game => (self.scale_mode, self.portrait_position, self.filter_mode),
+            Shown::Launcher => (
+                ScaleMode::AspectFit,
+                PortraitPosition::Center,
+                FilterMode::Nearest,
+            ),
         };
-        let uniforms = FrameUniforms::new(source, target, scale).with_filter(filter);
+        let uniforms = FrameUniforms::new(source, target, scale, portrait).with_filter(filter);
         self.queue
             .write_buffer(&self.pass.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let output = match self.surface.get_current_texture() {

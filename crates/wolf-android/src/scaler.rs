@@ -9,7 +9,7 @@
 //! that just fits, keeping the aspect ratio. Everything outside the viewport
 //! is black.
 
-use wolf_host::{ScaleMode, ViewRect};
+use wolf_host::{PortraitPosition, ScaleMode, ViewRect};
 use wolf_render::{Color, FrameBuffer};
 
 /// Black, for the margins around the viewport.
@@ -18,6 +18,10 @@ pub const MARGIN_PIXEL: u32 = 0;
 /// The share of the screen a whole-number scale has to cover to be kept over
 /// the fractional fit, as a percentage.
 pub const MIN_INTEGER_COVERAGE: u64 = 65;
+
+/// The share of a portrait screen's height left above the game when it is pinned to the top, so
+/// the camera cut-out and the status area do not cover it.
+pub const TOP_MARGIN_SHARE: f64 = 0.02;
 
 /// Converts a color to softbuffer's pixel format, `0x00RRGGBB`: the top byte
 /// must be zero, so alpha is dropped (the frame is composited over an opaque
@@ -46,6 +50,24 @@ impl Viewport {
     /// `screen_width` x `screen_height` screen, centered. Empty if either
     /// size has a zero side.
     pub fn fit(src_width: u32, src_height: u32, screen_width: u32, screen_height: u32) -> Self {
+        Self::fit_at(
+            PortraitPosition::Center,
+            src_width,
+            src_height,
+            screen_width,
+            screen_height,
+        )
+    }
+
+    /// [`Self::fit`] with the portrait placement of the player: on a screen taller than wide,
+    /// [`PortraitPosition::Top`] pins the viewport under the top margin (see [`Self::place`]).
+    pub fn fit_at(
+        portrait: PortraitPosition,
+        src_width: u32,
+        src_height: u32,
+        screen_width: u32,
+        screen_height: u32,
+    ) -> Self {
         let empty = Self {
             x: 0,
             y: 0,
@@ -70,9 +92,31 @@ impl Viewport {
                     scaled_side(src_height, ratio, screen_height),
                 )
             });
+        Self::place(portrait, width, height, screen_width, screen_height)
+    }
+
+    /// A `width` x `height` viewport on the screen: centered on the horizontal axis, and on the
+    /// vertical one unless the screen is taller than wide and `portrait` is
+    /// [`PortraitPosition::Top`], which sets it [`TOP_MARGIN_SHARE`] of the screen's height below
+    /// the top edge (never so low that it leaves the screen). Both sizes must fit the screen.
+    fn place(
+        portrait: PortraitPosition,
+        width: u32,
+        height: u32,
+        screen_width: u32,
+        screen_height: u32,
+    ) -> Self {
+        let slack = screen_height - height;
+        let y = if screen_height > screen_width && portrait == PortraitPosition::Top {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let margin = (f64::from(screen_height) * TOP_MARGIN_SHARE).round() as u32;
+            margin.min(slack)
+        } else {
+            slack / 2
+        };
         Self {
             x: (screen_width - width) / 2,
-            y: (screen_height - height) / 2,
+            y,
             width,
             height,
         }
@@ -88,14 +132,17 @@ impl Viewport {
     ///   axes, centered in black borders; a screen smaller than the surface has no whole
     ///   multiplier and gets the fractional fit.
     /// * [`ScaleMode::Stretch`] is the whole screen, whatever the aspect ratio.
+    ///
+    /// On a screen taller than wide the first two sit where `portrait` says (top or centered).
     pub fn for_mode(
         mode: ScaleMode,
+        portrait: PortraitPosition,
         src_width: u32,
         src_height: u32,
         screen_width: u32,
         screen_height: u32,
     ) -> Self {
-        let fit = Self::fit(src_width, src_height, screen_width, screen_height);
+        let fit = Self::fit_at(portrait, src_width, src_height, screen_width, screen_height);
         if fit.width == 0 {
             return fit;
         }
@@ -113,12 +160,7 @@ impl Viewport {
                     return fit;
                 }
                 let (width, height) = (src_width * whole, src_height * whole);
-                Self {
-                    x: (screen_width - width) / 2,
-                    y: (screen_height - height) / 2,
-                    width,
-                    height,
-                }
+                Self::place(portrait, width, height, screen_width, screen_height)
             }
         }
     }
@@ -152,13 +194,21 @@ pub fn blit_framebuffer(
     dst_width: u32,
     dst_height: u32,
 ) -> Viewport {
-    blit_framebuffer_mode(ScaleMode::AspectFit, src, dst, dst_width, dst_height)
+    blit_framebuffer_mode(
+        ScaleMode::AspectFit,
+        PortraitPosition::Center,
+        src,
+        dst,
+        dst_width,
+        dst_height,
+    )
 }
 
 /// [`blit_framebuffer`] placing the frame as the player's scale `mode` says
 /// ([`Viewport::for_mode`]).
 pub fn blit_framebuffer_mode(
     mode: ScaleMode,
+    portrait: PortraitPosition,
     src: &FrameBuffer,
     dst: &mut [u32],
     dst_width: u32,
@@ -175,7 +225,7 @@ pub fn blit_framebuffer_mode(
     if src.pixels.len() < sw * sh {
         return empty;
     }
-    let viewport = Viewport::for_mode(mode, src.width, src.height, dst_width, dst_height);
+    let viewport = Viewport::for_mode(mode, portrait, src.width, src.height, dst_width, dst_height);
     if viewport.width == 0 {
         return viewport;
     }
@@ -386,7 +436,14 @@ mod tests {
     fn aspect_fit_is_the_standard_viewport() {
         for (sw, sh) in [(2400, 1080), (1080, 2400), (2344, 2156), (1920, 1440)] {
             assert_eq!(
-                Viewport::for_mode(ScaleMode::AspectFit, 640, 480, sw, sh),
+                Viewport::for_mode(
+                    ScaleMode::AspectFit,
+                    PortraitPosition::Center,
+                    640,
+                    480,
+                    sw,
+                    sh
+                ),
                 Viewport::fit(640, 480, sw, sh)
             );
         }
@@ -400,7 +457,16 @@ mod tests {
             width,
             height,
         };
-        let mode = |sw, sh| Viewport::for_mode(ScaleMode::IntegerScale, 640, 480, sw, sh);
+        let mode = |sw, sh| {
+            Viewport::for_mode(
+                ScaleMode::IntegerScale,
+                PortraitPosition::Center,
+                640,
+                480,
+                sw,
+                sh,
+            )
+        };
         // 2400 x 1080 holds 3x horizontally and 2x vertically: 2x, in black borders.
         assert_eq!(mode(2400, 1080), at(560, 60, 1280, 960));
         // A phone the standard fit would scale by 3.66 gets 3x, though it covers less.
@@ -423,10 +489,73 @@ mod tests {
     }
 
     #[test]
+    fn a_portrait_screen_pins_the_game_to_the_top_when_asked_and_centers_it_otherwise() {
+        let top = |mode, sw, sh| Viewport::for_mode(mode, PortraitPosition::Top, 640, 480, sw, sh);
+        let center =
+            |mode, sw, sh| Viewport::for_mode(mode, PortraitPosition::Center, 640, 480, sw, sh);
+        // The cover display, 1060 x 2376: 795 px high, 2 % of 2376 (48 px) under the top edge.
+        assert_eq!(top(ScaleMode::AspectFit, 1060, 2376), vp(0, 48, 1060, 795));
+        assert_eq!(
+            center(ScaleMode::AspectFit, 1060, 2376),
+            vp(0, 790, 1060, 795)
+        );
+        // Whole multiples keep x centered: 1080 x 2400 holds 1x (640 x 480).
+        assert_eq!(
+            top(ScaleMode::IntegerScale, 1080, 2400),
+            vp(220, 48, 640, 480)
+        );
+        // Every mode is centered on a landscape or square screen, and Stretch fills regardless.
+        for mode in [
+            ScaleMode::AspectFit,
+            ScaleMode::IntegerScale,
+            ScaleMode::Stretch,
+        ] {
+            for (sw, sh) in [(2400, 1080), (2344, 2156), (1000, 1000)] {
+                assert_eq!(
+                    top(mode, sw, sh),
+                    center(mode, sw, sh),
+                    "{mode:?} {sw}x{sh}"
+                );
+            }
+        }
+        assert_eq!(top(ScaleMode::Stretch, 1080, 2400), vp(0, 0, 1080, 2400));
+        // A game that nearly fills the height is never pushed off the screen by the margin.
+        let tall = Viewport::for_mode(
+            ScaleMode::AspectFit,
+            PortraitPosition::Top,
+            100,
+            200,
+            100,
+            201,
+        );
+        assert_eq!(tall, vp(0, 1, 100, 200));
+        assert!(tall.y + tall.height <= 201);
+    }
+
+    #[test]
+    fn the_top_aligned_blit_is_drawn_where_the_viewport_says() {
+        let mut dst = vec![GARBAGE; 20 * 100];
+        let v = blit_framebuffer_mode(
+            ScaleMode::AspectFit,
+            PortraitPosition::Top,
+            &quad(),
+            &mut dst,
+            20,
+            100,
+        );
+        // 2 % of 100 rows rounds to 2; the 2 x 2 frame is 20 x 20.
+        assert_eq!(v, vp(0, 2, 20, 20));
+        assert!(dst[..2 * 20].iter().all(|&p| p == M), "the margin above");
+        assert_eq!(dst[2 * 20], R);
+        assert_eq!(dst[(2 + 19) * 20 + 19], W);
+        assert!(dst[22 * 20..].iter().all(|&p| p == M), "the deck below");
+    }
+
+    #[test]
     fn stretch_fills_the_screen() {
         for (sw, sh) in [(2400, 1080), (1080, 2400), (7, 3)] {
             assert_eq!(
-                Viewport::for_mode(ScaleMode::Stretch, 640, 480, sw, sh),
+                Viewport::for_mode(ScaleMode::Stretch, PortraitPosition::Top, 640, 480, sw, sh),
                 Viewport {
                     x: 0,
                     y: 0,
@@ -445,7 +574,14 @@ mod tests {
             ScaleMode::Stretch,
         ] {
             for (src, screen) in [((0, 3), (10, 10)), ((4, 3), (0, 10)), ((4, 3), (10, 0))] {
-                let v = Viewport::for_mode(mode, src.0, src.1, screen.0, screen.1);
+                let v = Viewport::for_mode(
+                    mode,
+                    PortraitPosition::Top,
+                    src.0,
+                    src.1,
+                    screen.0,
+                    screen.1,
+                );
                 assert_eq!((v.width, v.height), (0, 0), "{mode:?}");
             }
         }
@@ -454,12 +590,26 @@ mod tests {
     #[test]
     fn a_stretched_blit_leaves_no_margin() {
         let mut dst = vec![GARBAGE; 6 * 3];
-        let v = blit_framebuffer_mode(ScaleMode::Stretch, &quad(), &mut dst, 6, 3);
+        let v = blit_framebuffer_mode(
+            ScaleMode::Stretch,
+            PortraitPosition::Top,
+            &quad(),
+            &mut dst,
+            6,
+            3,
+        );
         assert_eq!((v.x, v.y, v.width, v.height), (0, 0, 6, 3));
         assert!(!dst.contains(&GARBAGE) && !dst.contains(&MARGIN_PIXEL));
         // The aspect-fit blit of the same frame has margins at the sides.
         let mut fitted = vec![GARBAGE; 6 * 3];
-        blit_framebuffer_mode(ScaleMode::AspectFit, &quad(), &mut fitted, 6, 3);
+        blit_framebuffer_mode(
+            ScaleMode::AspectFit,
+            PortraitPosition::Center,
+            &quad(),
+            &mut fitted,
+            6,
+            3,
+        );
         assert!(fitted.contains(&MARGIN_PIXEL));
     }
 

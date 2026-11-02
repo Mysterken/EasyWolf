@@ -212,14 +212,29 @@ component SliderTile inherits HorizontalLayout {
     }
 }
 
-// A page of sections that scrolls when the card is too short for it.
-component Page inherits ScrollView {
-    horizontal-scrollbar-policy: always-off;
-    VerticalLayout {
+// A page of sections that scrolls when the card is too short for it. A Flickable takes a drag
+// anywhere on the page (between the rows too) and carries it on with momentum, which a thumb
+// expects of a touch screen; the slim bar at the right edge only shows where the page is.
+component Page inherits Flickable {
+    content-width: self.width;
+    content-height: max(content.preferred-height, self.height);
+    property <length> overflow: self.content-height - self.height;
+    property <length> thumb-height: max(28px, self.height * self.height / max(self.content-height, 1px));
+    content := VerticalLayout {
         spacing: 14px;
         padding: 12px;
         alignment: start;
         @children
+    }
+    // Pinned to the visible window: the viewport moves by -content-y, so the bar moves back.
+    Rectangle {
+        visible: root.overflow > 1px;
+        x: root.width - self.width - 3px;
+        y: -root.content-y + (root.height - root.thumb-height) * min(max(-root.content-y / max(root.overflow, 1px), 0), 1);
+        width: 3px;
+        height: root.thumb-height;
+        border-radius: 1.5px;
+        background: #94a3b866;
     }
 }
 
@@ -347,6 +362,8 @@ export component SettingsModal inherits Window {
     in-out property <int> texture-filter: 0; // 0 Nearest, 1 Linear
     in-out property <int> hud-mode: 0; // 0 Off, 1 Minimal, 2 Standard, 3 Detailed
     in-out property <int> hud-corner: 1; // 0 Top Left, 1 Top Right, 2 Bottom Left, 3 Bottom Right
+    in-out property <int> ui-scale: 1; // 0 Compact, 1 Normal, 2 Large
+    in-out property <int> portrait-position: 0; // 0 Top (Handheld), 1 Center
 
     // Audio
     in-out property <float> master-volume: 1.0;
@@ -611,6 +628,22 @@ export component SettingsModal inherits Window {
                         label: "Texture Filter";
                         options: ["Nearest", "Linear"];
                         current-index <=> root.texture-filter;
+                    }
+                    Divider { }
+                    ChoiceRow {
+                        avail: root.row-width;
+                        label: "Portrait View";
+                        options: ["Top (Handheld)", "Center"];
+                        current-index <=> root.portrait-position;
+                    }
+                }
+                Section {
+                    title: "INTERFACE";
+                    ChoiceRow {
+                        avail: root.row-width;
+                        label: "UI Scale";
+                        options: ["Compact", "Normal", "Large"];
+                        current-index <=> root.ui-scale;
                     }
                 }
                 Section {
