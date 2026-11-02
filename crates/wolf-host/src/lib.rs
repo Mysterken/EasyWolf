@@ -97,7 +97,8 @@ pub use refusal::{
     Refusal, parse_game_passphrase, refusal_of, refusal_of_with, renamed_data_beside_gamepro,
 };
 pub use settings::{
-    FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode, Settings, SoundFontChoice,
+    FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition, ScaleMode,
+    Settings, SoundFontChoice, UiScale,
 };
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::SettingsSession;

@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::{EngineHost, FilterMode, OverlayLayer, ScaleMode, composite_onto};
+use wolf_host::{
+    EngineHost, FilterMode, OverlayLayer, PortraitPosition, ScaleMode, composite_onto,
+};
 
 use crate::gpu::{GpuPresenter, Outcome};
 use crate::hud::draw_hud;
@@ -133,6 +135,7 @@ pub(crate) struct Presenter {
     /// How the player has the game's frame placed on the screen and sampled. A GPU backend
     /// follows both; the CPU path places the frame as asked and copies the nearest texel.
     scale_mode: ScaleMode,
+    portrait_position: PortraitPosition,
     filter_mode: FilterMode,
 }
 
@@ -146,19 +149,27 @@ impl Presenter {
             window,
             gpu_rebuilds: 0,
             scale_mode: ScaleMode::default(),
+            portrait_position: PortraitPosition::default(),
             filter_mode: FilterMode::default(),
         };
         presenter.resize(presenter.window.inner_size());
         Ok(presenter)
     }
 
-    /// Shows the game's frame placed by `scale` and sampled by `filter` from the next frame on
-    /// (the player's settings). Cheap enough to give on every frame.
-    pub(crate) fn set_display(&mut self, scale: ScaleMode, filter: FilterMode) {
+    /// Shows the game's frame placed by `scale` (and, on a portrait screen, by `portrait`) and
+    /// sampled by `filter` from the next frame on (the player's settings). Cheap enough to give
+    /// on every frame.
+    pub(crate) fn set_display(
+        &mut self,
+        scale: ScaleMode,
+        portrait: PortraitPosition,
+        filter: FilterMode,
+    ) {
         self.scale_mode = scale;
+        self.portrait_position = portrait;
         self.filter_mode = filter;
         if let Backend::Gpu(gpu) = &mut self.backend {
-            gpu.set_display(scale, filter);
+            gpu.set_display(scale, portrait, filter);
         }
     }
 
@@ -242,7 +253,7 @@ impl Presenter {
                 gpu.summary()
             );
             self.backend = Backend::Gpu(Box::new(gpu));
-            self.set_display(self.scale_mode, self.filter_mode);
+            self.set_display(self.scale_mode, self.portrait_position, self.filter_mode);
         } else {
             self.use_cpu();
         }
@@ -276,9 +287,16 @@ impl Presenter {
         let outcome = match &mut self.backend {
             Backend::Gpu(gpu) => gpu.present_game(host.presentation(), tracker, layer),
             Backend::Soft(soft) => {
-                let scale = self.scale_mode;
+                let (scale, portrait) = (self.scale_mode, self.portrait_position);
                 soft.present_with(&self.window, self.size, |buffer, width, height| {
-                    blit_framebuffer_mode(scale, host.presentation(), buffer, width, height);
+                    blit_framebuffer_mode(
+                        scale,
+                        portrait,
+                        host.presentation(),
+                        buffer,
+                        width,
+                        height,
+                    );
                     draw_hud(buffer, width, height, tracker);
                     composite_onto(
                         layer,

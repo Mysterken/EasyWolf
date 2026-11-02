@@ -30,7 +30,7 @@ use wolf_render::FrameBuffer;
 use crate::hud::{Canvas, draw_controls};
 use crate::input::{Circle, HudLayout, TouchControl, TouchTracker};
 use crate::scaler::Viewport;
-use wolf_host::{FilterMode, ScaleMode};
+use wolf_host::{FilterMode, PortraitPosition, ScaleMode};
 
 /// What the frame shader reads: where the frame is drawn and how big it and
 /// the target are. Matches `FrameUniforms` in `frame.wgsl`.
@@ -56,10 +56,15 @@ pub const FILTER_NEAREST: u32 = 0;
 pub const FILTER_LINEAR: u32 = 1;
 
 impl FrameUniforms {
-    /// A `source` sized frame shown on a `target` sized screen as `scale_mode` places it
-    /// ([`Viewport::for_mode`]), read without filtering.
-    pub fn new(source: (u32, u32), target: (u32, u32), scale_mode: ScaleMode) -> Self {
-        let v = Viewport::for_mode(scale_mode, source.0, source.1, target.0, target.1);
+    /// A `source` sized frame shown on a `target` sized screen as `scale_mode` and `portrait`
+    /// place it ([`Viewport::for_mode`]), read without filtering.
+    pub fn new(
+        source: (u32, u32),
+        target: (u32, u32),
+        scale_mode: ScaleMode,
+        portrait: PortraitPosition,
+    ) -> Self {
+        let v = Viewport::for_mode(scale_mode, portrait, source.0, source.1, target.0, target.1);
         Self {
             viewport: [v.x, v.y, v.width, v.height],
             source: [source.0, source.1],
@@ -279,7 +284,7 @@ pub fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::Text
 mod tests {
     use super::*;
     use crate::hud::draw_hud;
-    use crate::scaler::{blit_framebuffer, to_surface_pixel};
+    use crate::scaler::{blit_framebuffer, blit_framebuffer_mode, to_surface_pixel};
     use pretty_assertions::assert_eq;
     use wolf_render::Color;
 
@@ -314,9 +319,13 @@ mod tests {
     }
 
     /// What the frame shader puts on the screen, pixel by pixel.
-    fn shaded(frame: &FrameBuffer, screen: (u32, u32)) -> Vec<u32> {
-        let uniforms =
-            FrameUniforms::new((frame.width, frame.height), screen, ScaleMode::AspectFit);
+    fn shaded(frame: &FrameBuffer, screen: (u32, u32), portrait: PortraitPosition) -> Vec<u32> {
+        let uniforms = FrameUniforms::new(
+            (frame.width, frame.height),
+            screen,
+            ScaleMode::AspectFit,
+            portrait,
+        );
         let mut packed = Vec::new();
         pack_frame(frame, &mut packed).unwrap();
         let mut out = Vec::with_capacity(screen.0 as usize * screen.1 as usize);
@@ -342,9 +351,66 @@ mod tests {
         for screen in SCREENS {
             let mut blit = vec![0xDEAD_BEEF; screen.0 as usize * screen.1 as usize];
             let viewport = blit_framebuffer(&frame, &mut blit, screen.0, screen.1);
-            let uniforms = FrameUniforms::new((640, 480), screen, ScaleMode::AspectFit);
+            let uniforms = FrameUniforms::new(
+                (640, 480),
+                screen,
+                ScaleMode::AspectFit,
+                PortraitPosition::Center,
+            );
             assert_eq!(uniforms.viewport(), viewport, "{screen:?}");
-            assert!(shaded(&frame, screen) == blit, "{screen:?}: pixels differ");
+            assert!(
+                shaded(&frame, screen, PortraitPosition::Center) == blit,
+                "{screen:?}: pixels differ"
+            );
+        }
+    }
+
+    #[test]
+    fn the_frame_shader_shows_what_the_top_aligned_blit_shows() {
+        let frame = frame();
+        for screen in SCREENS {
+            for mode in [ScaleMode::AspectFit, ScaleMode::IntegerScale] {
+                let mut blit = vec![0xDEAD_BEEF; screen.0 as usize * screen.1 as usize];
+                let viewport = blit_framebuffer_mode(
+                    mode,
+                    PortraitPosition::Top,
+                    &frame,
+                    &mut blit,
+                    screen.0,
+                    screen.1,
+                );
+                let uniforms = FrameUniforms::new((640, 480), screen, mode, PortraitPosition::Top);
+                assert_eq!(uniforms.viewport(), viewport, "{mode:?} {screen:?}");
+                if mode == ScaleMode::AspectFit {
+                    assert!(
+                        shaded(&frame, screen, PortraitPosition::Top) == blit,
+                        "{screen:?}: pixels differ"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_portrait_screen_pins_the_frame_under_the_top_margin_and_a_landscape_one_does_not() {
+        let at = |w, h, portrait| {
+            FrameUniforms::new((640, 480), (w, h), ScaleMode::AspectFit, portrait).viewport()
+        };
+        // The cover display: 2 % of 2376 is 48 px; the frame is full width, 795 px high.
+        let top = at(1060, 2376, PortraitPosition::Top);
+        assert_eq!((top.x, top.y, top.width, top.height), (0, 48, 1060, 795));
+        assert_eq!(
+            at(1060, 2376, PortraitPosition::Center).y,
+            790,
+            "centered as before"
+        );
+        // Landscape and square-ish screens are centered whatever the choice.
+        for (w, h) in [(2400, 1080), (2344, 2156), (1920, 1440)] {
+            assert_eq!(
+                at(w, h, PortraitPosition::Top),
+                at(w, h, PortraitPosition::Center),
+                "{w}x{h}"
+            );
         }
     }
 
@@ -354,8 +420,15 @@ mod tests {
         // 65 % of the screen: 3x (1920 x 1440) covers 55 % of the inner display, so
         // it is fitted by the fraction that just fits instead: 2344 / 640 = 3.6625,
         // 2156 / 640 = 3.36875; on the outer display the fit is 1060 / 640 = 1.65625.
-        let viewport =
-            |w, h| FrameUniforms::new((640, 480), (w, h), ScaleMode::AspectFit).viewport();
+        let viewport = |w, h| {
+            FrameUniforms::new(
+                (640, 480),
+                (w, h),
+                ScaleMode::AspectFit,
+                PortraitPosition::Center,
+            )
+            .viewport()
+        };
         let at = |x, y, width, height| Viewport {
             x,
             y,
@@ -373,10 +446,32 @@ mod tests {
 
     #[test]
     fn an_empty_frame_or_screen_draws_nothing() {
-        assert!(FrameUniforms::new((0, 0), (100, 100), ScaleMode::AspectFit).is_empty());
-        assert!(FrameUniforms::new((640, 480), (0, 100), ScaleMode::AspectFit).is_empty());
+        assert!(
+            FrameUniforms::new(
+                (0, 0),
+                (100, 100),
+                ScaleMode::AspectFit,
+                PortraitPosition::Center
+            )
+            .is_empty()
+        );
+        assert!(
+            FrameUniforms::new(
+                (640, 480),
+                (0, 100),
+                ScaleMode::AspectFit,
+                PortraitPosition::Center
+            )
+            .is_empty()
+        );
         assert_eq!(
-            FrameUniforms::new((640, 480), (0, 100), ScaleMode::AspectFit).texel_at(0, 0),
+            FrameUniforms::new(
+                (640, 480),
+                (0, 100),
+                ScaleMode::AspectFit,
+                PortraitPosition::Center
+            )
+            .texel_at(0, 0),
             None
         );
     }
@@ -384,7 +479,7 @@ mod tests {
     #[test]
     fn the_scale_mode_places_the_frame() {
         let screen = (2400, 1080);
-        let place = |mode| FrameUniforms::new((640, 480), screen, mode);
+        let place = |mode| FrameUniforms::new((640, 480), screen, mode, PortraitPosition::Center);
         assert_eq!(
             place(ScaleMode::AspectFit).viewport(),
             Viewport::fit(640, 480, 2400, 1080)
@@ -407,7 +502,12 @@ mod tests {
 
     #[test]
     fn the_filter_mode_sets_only_the_filter_flag() {
-        let nearest = FrameUniforms::new((640, 480), (2400, 1080), ScaleMode::AspectFit);
+        let nearest = FrameUniforms::new(
+            (640, 480),
+            (2400, 1080),
+            ScaleMode::AspectFit,
+            PortraitPosition::Center,
+        );
         assert_eq!(nearest.filter, FILTER_NEAREST);
         let linear = nearest.with_filter(FilterMode::Linear);
         assert_eq!(linear.filter, FILTER_LINEAR);
@@ -426,7 +526,12 @@ mod tests {
         // The launcher is drawn at the screen's size, so the same shader shows it
         // untouched.
         for screen in SCREENS {
-            let uniforms = FrameUniforms::new(screen, screen, ScaleMode::AspectFit);
+            let uniforms = FrameUniforms::new(
+                screen,
+                screen,
+                ScaleMode::AspectFit,
+                PortraitPosition::Center,
+            );
             assert_eq!(
                 uniforms.viewport(),
                 Viewport::fit(screen.0, screen.1, screen.0, screen.1)

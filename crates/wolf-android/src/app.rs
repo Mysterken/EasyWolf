@@ -1751,8 +1751,10 @@ impl MobileApp {
     /// default (a 96 dpi screen).
     fn feed_pointer_scale(&mut self) {
         let frame = self.host.presentation();
+        let settings = self.session.settings();
         let viewport = Viewport::for_mode(
-            self.session.settings().scale_mode,
+            settings.scale_mode,
+            settings.portrait_position,
             frame.width,
             frame.height,
             self.screen.0,
@@ -1771,8 +1773,10 @@ impl MobileApp {
     /// surface is presented in (the margins around it are not the game).
     fn map_point(&self, x: f64, y: f64) -> Option<MappedPoint> {
         let frame = self.host.presentation();
+        let settings = self.session.settings();
         let viewport = Viewport::for_mode(
-            self.session.settings().scale_mode,
+            settings.scale_mode,
+            settings.portrait_position,
             frame.width,
             frame.height,
             self.screen.0,
@@ -2131,7 +2135,11 @@ impl ApplicationHandler for MobileApp {
                     self.host.record_draw(began.elapsed());
                     if let Some(presenter) = &mut self.presenter {
                         let settings = self.session.settings();
-                        presenter.set_display(settings.scale_mode, settings.filter_mode);
+                        presenter.set_display(
+                            settings.scale_mode,
+                            settings.portrait_position,
+                            settings.filter_mode,
+                        );
                         let (width, height) = self.screen;
                         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                         let stats = self.host.overlay_stats(detailed);
@@ -2202,7 +2210,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
     use wolf_core::{InputSnapshot, TextInputRequest};
-    use wolf_host::{AssetLoader, TextEntry};
+    use wolf_host::{AssetLoader, PortraitPosition, ScaleMode, TextEntry};
 
     const W: u32 = 2400;
     const H: u32 = 1080;
@@ -2347,11 +2355,24 @@ mod tests {
         app
     }
 
+    /// Where the game is drawn on the app's screen, as the player's settings place it.
+    fn game_view(app: &MobileApp) -> Viewport {
+        let frame = app.host().presentation();
+        let settings = app.session.settings();
+        Viewport::for_mode(
+            settings.scale_mode,
+            settings.portrait_position,
+            frame.width,
+            frame.height,
+            app.screen.0,
+            app.screen.1,
+        )
+    }
+
     /// The screen position of logical game pixel `(x, y)`'s centre, under the
     /// viewport the surface is presented in.
     fn screen_of(app: &MobileApp, (x, y): (f64, f64)) -> (f64, f64) {
-        let frame = app.host().presentation();
-        let view = Viewport::fit(frame.width, frame.height, app.screen.0, app.screen.1);
+        let view = game_view(app);
         let logical = (
             f64::from(app.host().framebuffer.width),
             f64::from(app.host().framebuffer.height),
@@ -2955,16 +2976,18 @@ mod tests {
             .fold(f64::MAX, f64::min);
             // A 4:3 and a 16:9 game.
             for (fw, fh) in [(640, 480), (1280, 720)] {
-                let view = Viewport::fit(fw, fh, w, h);
-                assert!(
-                    view.x + view.width <= w && view.y + view.height <= h,
-                    "{w}x{h}"
-                );
-                assert_eq!(view.width, w, "{w}x{h}: the game fills the width");
-                assert!(
-                    f64::from(view.y + view.height) <= controls_top,
-                    "{w}x{h}: {fw}x{fh} reaches the gamepad"
-                );
+                for portrait in [PortraitPosition::Top, PortraitPosition::Center] {
+                    let view = Viewport::for_mode(ScaleMode::AspectFit, portrait, fw, fh, w, h);
+                    assert!(
+                        view.x + view.width <= w && view.y + view.height <= h,
+                        "{w}x{h}"
+                    );
+                    assert_eq!(view.width, w, "{w}x{h}: the game fills the width");
+                    assert!(
+                        f64::from(view.y + view.height) <= controls_top,
+                        "{w}x{h}: {fw}x{fh} {portrait:?} reaches the gamepad"
+                    );
+                }
             }
         }
     }
@@ -2975,8 +2998,7 @@ mod tests {
             let mut app = app();
             app.on_resize(PhysicalSize::new(w, h));
             app.host.render();
-            let frame = app.host().presentation();
-            let view = Viewport::fit(frame.width, frame.height, w, h);
+            let view = game_view(&app);
             let fb = (
                 app.host().framebuffer.width as i32,
                 app.host().framebuffer.height as i32,
@@ -5761,6 +5783,30 @@ mod tests {
             app.session.adopt(integer);
             assert!(!inside(&app, 559.0, 500.0));
             assert!(inside(&app, 560.5, 500.0));
+        }
+
+        #[test]
+        fn the_portrait_position_decides_where_a_touch_lands_on_the_game() {
+            use wolf_host::PortraitPosition;
+            let (mut app, _kept) = app_with(None);
+            app.on_resize(PhysicalSize::new(1060, 2376));
+            app.host.render();
+            let inside = |app: &MobileApp, y: f64| app.map_point(530.0, y).unwrap().inside;
+            // Top (the default): 2 % of 2376 is 48 px of margin, then the game, 795 px high.
+            assert_eq!(
+                app.player_settings().portrait_position,
+                PortraitPosition::Top
+            );
+            assert!(!inside(&app, 40.0) && inside(&app, 50.0) && inside(&app, 840.0));
+            assert!(!inside(&app, 850.0), "the deck below is not the game");
+            let centered = PlayerSettings {
+                portrait_position: PortraitPosition::Center,
+                ..app.player_settings().clone()
+            };
+            app.session.adopt(centered);
+            assert!(!inside(&app, 50.0) && !inside(&app, 780.0));
+            assert!(inside(&app, 800.0) && inside(&app, 1580.0));
+            assert!(!inside(&app, 1590.0));
         }
 
         #[test]

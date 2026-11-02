@@ -27,8 +27,8 @@ use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedStrin
 use wolf_render::Color;
 
 use crate::settings::{
-    FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode, SoundFontChoice,
-    is_plain_file_name,
+    FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition, ScaleMode,
+    SoundFontChoice, UiScale, is_plain_file_name,
 };
 use crate::settings_overlay::{Setting, SettingsTab};
 
@@ -48,8 +48,35 @@ use generated::SettingsModal;
 /// many gives the scale factor, so the Material widgets keep a finger-sized touch target on a phone
 /// and stay readable on a desktop window.
 const LOGICAL_SHORT_SIDE: f32 = 480.0;
+/// The same for a tablet-class screen (an unfolded foldable, a tablet): near square and big, so
+/// the cards keep a tablet's proportions instead of a phone's blown up.
+const LOGICAL_TABLET_SHORT_SIDE: f32 = 720.0;
+/// The width-over-height range a screen has to lie in to be tablet-class, and the least short
+/// side, in pixels, it needs.
+const TABLET_ASPECT: (f32, f32) = (0.65, 1.45);
+const TABLET_MIN_SHORT_SIDE: u32 = 1200;
 /// The smallest and largest scale factor of the modal.
-const SCALE_RANGE: (f32, f32) = (1.0, 4.0);
+const SCALE_RANGE: (f32, f32) = (1.0, 3.5);
+
+/// The scale factor of a `width` x `height` window with the player's `ui_scale`: the short side
+/// over the logical short side of its class, times the player's multiplier, kept in
+/// [`SCALE_RANGE`].
+fn scale_for(width: u32, height: u32, ui_scale: UiScale) -> f32 {
+    if width == 0 || height == 0 {
+        return SCALE_RANGE.0;
+    }
+    // Pixel counts are far below f32's exact range.
+    #[allow(clippy::cast_precision_loss)]
+    let (short_side, aspect) = (width.min(height) as f32, width as f32 / height as f32);
+    let tablet = (TABLET_ASPECT.0..=TABLET_ASPECT.1).contains(&aspect)
+        && width.min(height) >= TABLET_MIN_SHORT_SIDE;
+    let logical = if tablet {
+        LOGICAL_TABLET_SHORT_SIDE
+    } else {
+        LOGICAL_SHORT_SIDE
+    };
+    (short_side / logical * ui_scale.multiplier()).clamp(SCALE_RANGE.0, SCALE_RANGE.1)
+}
 
 /// Something the player did on the modal that is the host's to carry out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +147,8 @@ struct Values {
     texture_filter: i32,
     hud_mode: i32,
     hud_corner: i32,
+    ui_scale: i32,
+    portrait_position: i32,
     master_volume: f32,
     bgm_volume: f32,
     se_volume: f32,
@@ -169,6 +198,8 @@ const HUD_CORNERS: [HudCorner; 4] = [
     HudCorner::BottomLeft,
     HudCorner::BottomRight,
 ];
+const UI_SCALES: [UiScale; 3] = [UiScale::Compact, UiScale::Normal, UiScale::Large];
+const PORTRAIT_POSITIONS: [PortraitPosition; 2] = [PortraitPosition::Top, PortraitPosition::Center];
 
 /// A slider's value as the component holds it: its units over this (fractions are shown for the
 /// percentages, whole numbers for the milliseconds and the multiplier).
@@ -221,6 +252,8 @@ impl Values {
             texture_filter: place(&settings.filter_mode, &FILTERS),
             hud_mode: place(&settings.hud_mode, &HUD_MODES),
             hud_corner: place(&settings.hud_corner, &HUD_CORNERS),
+            ui_scale: place(&settings.ui_scale, &UI_SCALES),
+            portrait_position: place(&settings.portrait_position, &PORTRAIT_POSITIONS),
             master_volume: slider(Setting::MasterVolume),
             bgm_volume: slider(Setting::BgmVolume),
             se_volume: slider(Setting::SeVolume),
@@ -251,6 +284,8 @@ impl Values {
             texture_filter: ui.get_texture_filter(),
             hud_mode: ui.get_hud_mode(),
             hud_corner: ui.get_hud_corner(),
+            ui_scale: ui.get_ui_scale(),
+            portrait_position: ui.get_portrait_position(),
             master_volume: ui.get_master_volume(),
             bgm_volume: ui.get_bgm_volume(),
             se_volume: ui.get_se_volume(),
@@ -289,6 +324,8 @@ impl Values {
         put!(texture_filter, set_texture_filter);
         put!(hud_mode, set_hud_mode);
         put!(hud_corner, set_hud_corner);
+        put!(ui_scale, set_ui_scale);
+        put!(portrait_position, set_portrait_position);
         put!(master_volume, set_master_volume);
         put!(bgm_volume, set_bgm_volume);
         put!(se_volume, set_se_volume);
@@ -343,6 +380,12 @@ impl Values {
         choice!(texture_filter, FILTERS, settings.filter_mode);
         choice!(hud_mode, HUD_MODES, settings.hud_mode);
         choice!(hud_corner, HUD_CORNERS, settings.hud_corner);
+        choice!(ui_scale, UI_SCALES, settings.ui_scale);
+        choice!(
+            portrait_position,
+            PORTRAIT_POSITIONS,
+            settings.portrait_position
+        );
         slider!(master_volume, Setting::MasterVolume);
         slider!(bgm_volume, Setting::BgmVolume);
         slider!(se_volume, Setting::SeVolume);
@@ -378,6 +421,8 @@ pub struct SlintOverlay {
     buffer: Vec<PremultipliedRgbaColor>,
     size: (u32, u32),
     scale: f32,
+    /// The player's interface size, which the scale follows.
+    ui_scale: UiScale,
     /// A frame is out there that the layer has not taken yet.
     fresh: bool,
 }
@@ -423,6 +468,7 @@ impl SlintOverlay {
             buffer: Vec::new(),
             size: (0, 0),
             scale: 1.0,
+            ui_scale: settings.ui_scale,
             fresh: false,
         };
         overlay.show(settings, tab);
@@ -435,6 +481,7 @@ impl SlintOverlay {
         let wanted = Values::of_settings(settings, &self.names, tab);
         wanted.show_in(&self.shown, &self.ui);
         self.shown = wanted;
+        self.follow_ui_scale(settings.ui_scale);
     }
 
     /// Carries what the player changed in the modal into `settings` and returns the tab the
@@ -448,8 +495,32 @@ impl SlintOverlay {
         self.shown = now;
         if settle {
             self.show(settings, tab);
+        } else {
+            self.follow_ui_scale(settings.ui_scale);
         }
         tab
+    }
+
+    /// Takes `ui_scale` as the player's interface size and, if the window has a size and the
+    /// scale it gives differs, applies it and draws the modal again.
+    fn follow_ui_scale(&mut self, ui_scale: UiScale) {
+        self.ui_scale = ui_scale;
+        if self.buffer.is_empty() {
+            return;
+        }
+        let scale = scale_for(self.size.0, self.size.1, ui_scale);
+        if (scale - self.scale).abs() > f32::EPSILON {
+            self.apply_scale(scale);
+        }
+    }
+
+    /// Makes `scale` the factor the modal is laid out at.
+    fn apply_scale(&mut self, scale: f32) {
+        self.scale = scale;
+        self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        self.fresh = true;
     }
 
     /// What the player pressed since the last call.
@@ -467,10 +538,7 @@ impl SlintOverlay {
         let count = (width as usize).saturating_mul(height as usize);
         self.buffer.clear();
         self.buffer.resize(count, PremultipliedRgbaColor::default());
-        // The short side is at most `u32::MAX`; the factor only needs to be about right.
-        #[allow(clippy::cast_precision_loss)]
-        let short_side = width.min(height) as f32;
-        self.scale = (short_side / LOGICAL_SHORT_SIDE).clamp(SCALE_RANGE.0, SCALE_RANGE.1);
+        self.scale = scale_for(width, height, self.ui_scale);
         self.window.set_size(PhysicalSize::new(width, height));
         self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: self.scale,
@@ -670,6 +738,8 @@ mod tests {
             filter_mode: FilterMode::Linear,
             pad_layout: PadLayout::Off,
             developer_options: true,
+            ui_scale: UiScale::Compact,
+            portrait_position: PortraitPosition::Center,
             ..PlayerSettings::default()
         };
         let mut overlay = overlay(&shown);
@@ -825,6 +895,79 @@ mod tests {
         assert!((overlay.scale - 1060.0 / LOGICAL_SHORT_SIDE).abs() < 1e-3);
         let mut tall = vec![0u32; 1060 * 2376];
         assert!(overlay.render(&mut tall));
+    }
+
+    #[test]
+    fn a_tablet_class_screen_uses_the_tablet_baseline_and_a_phone_or_desktop_keeps_the_old_one() {
+        let normal = UiScale::Normal;
+        // The unfolded foldable: 2156 / 720.
+        assert!((scale_for(2156, 2344, normal) - 2156.0 / 720.0).abs() < 1e-3);
+        // Phones (tall) and desktop windows (wide) stay on 480.
+        assert!((scale_for(1060, 2376, normal) - 1060.0 / 480.0).abs() < 1e-3);
+        assert!((scale_for(960, 540, normal) - 540.0 / 480.0).abs() < 1e-3);
+        // Near square but small: not tablet-class.
+        assert!((scale_for(1000, 1000, normal) - 1000.0 / 480.0).abs() < 1e-3);
+        // The aspect edges are inside the class, just past them is outside.
+        assert!((scale_for(1300, 2000, normal) - 1300.0 / 720.0).abs() < 1e-3);
+        assert!((scale_for(1200, 1900, normal) - 1200.0 / 480.0).abs() < 1e-3);
+        assert!((scale_for(1740, 1200, normal) - 1200.0 / 720.0).abs() < 1e-3);
+        assert!((scale_for(1750, 1200, normal) - 1200.0 / 480.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_player_multiplier_applies_and_the_result_stays_in_range() {
+        let base = scale_for(2156, 2344, UiScale::Normal);
+        assert!((scale_for(2156, 2344, UiScale::Compact) - base * 0.85).abs() < 1e-3);
+        assert!((scale_for(2156, 2344, UiScale::Large) - base * 1.15).abs() < 1e-3);
+        // Never below 1 (a tiny window) and never above 3.5 (a phone at 4x its baseline).
+        assert_eq!(scale_for(200, 100, UiScale::Compact), 1.0);
+        assert_eq!(scale_for(1800, 3000, UiScale::Large), 3.5);
+        assert_eq!(scale_for(0, 10, UiScale::Normal), 1.0);
+    }
+
+    #[test]
+    fn picking_a_ui_scale_resizes_the_modal_and_is_carried_into_the_settings() {
+        let mut settings = PlayerSettings::default();
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+        overlay.resize(1060, 2376);
+        let before = overlay.scale;
+        // The player's pick, as the component holds it.
+        overlay.ui.set_ui_scale(2);
+        overlay.store(&mut settings, true);
+        assert_eq!(settings.ui_scale, UiScale::Large);
+        assert!((overlay.scale - before * 1.15).abs() < 1e-3);
+        assert!(overlay.has_fresh_frame(), "the modal is drawn again");
+        overlay.ui.set_portrait_position(1);
+        overlay.store(&mut settings, true);
+        assert_eq!(settings.portrait_position, PortraitPosition::Center);
+        // A reset from outside is shown and the scale follows it.
+        settings.ui_scale = UiScale::Compact;
+        overlay.show(&settings, SettingsTab::Display);
+        assert!((overlay.scale - before * 0.85).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_drag_on_the_page_between_the_rows_scrolls_it() {
+        // A window short enough that the Display page does not fit the card.
+        let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Display);
+        overlay.resize(1280, 400);
+        let mut before = vec![0u32; 1280 * 400];
+        assert!(overlay.render(&mut before));
+        // A finger drags up over the page from its left padding, where no widget lies.
+        let (x, mut y) = (450.0, 280.0);
+        overlay.dispatch_pointer(x, y, PointerPhase::Press);
+        overlay.advance(Duration::from_millis(16));
+        while y > 120.0 {
+            y -= 10.0;
+            overlay.dispatch_pointer(x, y, PointerPhase::Move);
+            overlay.advance(Duration::from_millis(16));
+        }
+        overlay.dispatch_pointer(x, y, PointerPhase::Release);
+        let mut after = vec![0u32; 1280 * 400];
+        assert!(overlay.render(&mut after), "the page moved");
+        assert!(before != after);
+        // The drag was a scroll, not a press on anything.
+        assert!(overlay.take_events().is_empty());
     }
 
     #[test]
