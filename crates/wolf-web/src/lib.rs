@@ -45,7 +45,7 @@ pub mod speech;
 pub mod streaming;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -53,7 +53,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{
     CompositionEvent, Document, Event, EventTarget, Gamepad, GamepadButton, GamepadMappingType,
     HtmlCanvasElement, HtmlInputElement, InputEvent, KeyboardEvent, Navigator, PointerEvent,
-    Window,
+    WheelEvent, Window,
 };
 use wolf_core::{InputSnapshot, SeededRandom, StepUnit};
 use wolf_host::{
@@ -462,6 +462,7 @@ impl WebGame {
             storage,
             overlay,
             modal_pointers: HashSet::new(),
+            panel_pointers: HashMap::new(),
             overlay_dirty: true,
             no_clip_held: false,
             pad_look: None,
@@ -707,6 +708,9 @@ struct Runner {
     overlay: OverlayCanvas,
     /// The pointers that went down on the gear or the modal: the settings own them until they lift.
     modal_pointers: HashSet<u64>,
+    /// The pointers that went down on the open diagnostic panel, with the buffer y the last
+    /// scrolled line was measured from: the panel owns them until they lift.
+    panel_pointers: HashMap<u64, i32>,
     /// The overlay changed and has to be drawn again, ticks or not.
     overlay_dirty: bool,
     /// A Ctrl key is held: no-clip besides the developer setting.
@@ -843,7 +847,9 @@ impl Runner {
         let (width, height) = self.overlay.buffer_size();
         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
         let stats = self.host.overlay_stats(detailed);
-        let layer = self.session.compose(width, height, &stats);
+        let layer = self
+            .session
+            .compose_with_host(width, height, &stats, Some(&self.host));
         if let Err(error) = self.overlay.show(layer) {
             web_sys::console::error_1(&error);
         }
@@ -946,6 +952,65 @@ impl Runner {
         true
     }
 
+    /// A pointer event for the open diagnostic panel: true when the panel owns this pointer (it
+    /// went down while the panel was open), so the game never sees it. A press hits a tab, the
+    /// close box, a page button or the backdrop; dragging scrolls the list.
+    fn panel_pointer(&mut self, event: &PointerEvent) -> bool {
+        let id = u64::try_from(event.pointer_id()).unwrap_or_default();
+        let client = (f64::from(event.client_x()), f64::from(event.client_y()));
+        let (x, y) = self.overlay.to_buffer(client);
+        let (width, height) = self.overlay.buffer_size();
+        match event.type_().as_str() {
+            "pointerdown"
+                if event.button() == 0
+                    && self.host.hud.is_open()
+                    && !self.session.is_open()
+                    && self.host.text_entry.is_none() =>
+            {
+                self.panel_pointers.insert(id, y);
+                let _ = self
+                    .presenter
+                    .canvas()
+                    .set_pointer_capture(event.pointer_id());
+                self.host.hud.handle_click(x, y, width, height);
+                self.overlay_dirty = true;
+                true
+            }
+            "pointermove" if self.panel_pointers.contains_key(&id) => {
+                if let Some(anchor) = self.panel_pointers.get(&id).copied()
+                    && self.host.hud_drag(y - anchor)
+                {
+                    self.panel_pointers.insert(id, y);
+                    self.overlay_dirty = true;
+                }
+                true
+            }
+            "pointerup" | "pointercancel" if self.panel_pointers.remove(&id).is_some() => true,
+            _ => false,
+        }
+    }
+
+    /// The mouse wheel over the canvas: scrolls the open diagnostic panel's list, and is the
+    /// page's otherwise. True when the panel took it.
+    fn wheel(&mut self, event: &WheelEvent) -> bool {
+        if self.session.is_open() || !self.host.hud.is_open() {
+            return false;
+        }
+        // 0: pixels, 1: lines, 2: pages.
+        let lines = match event.delta_mode() {
+            0 => event.delta_y() / 20.0,
+            1 => event.delta_y(),
+            _ => event.delta_y() * 10.0,
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let lines = lines.round() as i32;
+        if lines != 0 {
+            self.host.hud_scroll(lines);
+            self.overlay_dirty = true;
+        }
+        true
+    }
+
     /// A pointer event for the settings: true when the settings own this pointer (it went down on
     /// the gear or the modal), so the game never sees it.
     fn settings_pointer(&mut self, event: &PointerEvent) -> bool {
@@ -1022,7 +1087,7 @@ impl Runner {
     /// screen and which buttons it holds. The box and the touch gamepad are
     /// not the canvas, so they never reach here.
     fn pointer(&mut self, event: &PointerEvent) {
-        if self.settings_pointer(event) {
+        if self.panel_pointer(event) || self.settings_pointer(event) {
             return;
         }
         let rect = self.presenter.view_rect();
@@ -1111,12 +1176,19 @@ impl Runner {
         if !pressed {
             return false;
         }
-        // Holding an arrow pages on; the other keys act once per press.
-        let paging = matches!(key, HudKey::PageNext | HudKey::PagePrevious);
+        // Holding an arrow pages or scrolls on; the other keys act once per press.
+        let paging = matches!(
+            key,
+            HudKey::PageNext | HudKey::PagePrevious | HudKey::ScrollUp | HudKey::ScrollDown
+        );
         if repeat && !paging {
             return key != HudKey::Close || self.host.hud.is_open();
         }
-        self.host.hud.handle(key)
+        let taken = self.host.hud_key(key);
+        if taken {
+            self.overlay_dirty = true;
+        }
+        taken
     }
 
     /// Whether the game has the keyboard: the canvas, or nothing else on
@@ -1159,6 +1231,7 @@ impl Runner {
             self.no_clip_held = false;
             self.session.sync_host(&mut self.host, false);
             self.modal_pointers.clear();
+            self.panel_pointers.clear();
             self.save_settings(false);
             self.keys.release_all();
         }
@@ -1244,6 +1317,14 @@ fn listen(
         let runner = runner.clone();
         listeners.add(&canvas, name, move |event: PointerEvent| {
             runner.borrow_mut().pointer(&event);
+        })?;
+    }
+    {
+        let runner = runner.clone();
+        listeners.add(&canvas, "wheel", move |event: WheelEvent| {
+            if runner.borrow_mut().wheel(&event) {
+                event.prevent_default();
+            }
         })?;
     }
     listeners.add(&canvas, "contextmenu", |event: Event| {

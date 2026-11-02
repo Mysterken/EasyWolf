@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, Ime, KeyEvent, MouseButton, TouchPhase, WindowEvent};
+use winit::event::{
+    ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
@@ -299,6 +301,12 @@ pub struct DesktopApp {
     modal_mouse: bool,
     /// The fingers whose touch began on the modal.
     modal_touches: Vec<u64>,
+    /// The left button went down on the diagnostic panel and has not come up: the window y the
+    /// last scrolled line was measured from.
+    panel_mouse: Option<f64>,
+    /// The finger that began on the diagnostic panel, and the window y its last scrolled line
+    /// was measured from.
+    panel_touch: Option<(u64, f64)>,
 }
 
 /// How the ticks are paced and the note about the timer that goes with it.
@@ -364,6 +372,8 @@ impl DesktopApp {
             no_clip_held: false,
             modal_mouse: false,
             modal_touches: Vec::new(),
+            panel_mouse: None,
+            panel_touch: None,
         }
     }
 }
@@ -387,12 +397,15 @@ impl DesktopApp {
         if !event.state.is_pressed() {
             return false;
         }
-        // Holding an arrow pages on; the other keys act once per press.
-        let paging = matches!(key, HudKey::PageNext | HudKey::PagePrevious);
+        // Holding an arrow pages or scrolls on; the other keys act once per press.
+        let paging = matches!(
+            key,
+            HudKey::PageNext | HudKey::PagePrevious | HudKey::ScrollUp | HudKey::ScrollDown
+        );
         if event.repeat && !paging {
             return key != HudKey::Close || self.host.hud.is_open();
         }
-        self.host.hud.handle(key)
+        self.host.hud_key(key)
     }
 
     /// A window position on the game's screen, through the way the active
@@ -541,6 +554,65 @@ impl DesktopApp {
         }
     }
 
+    /// A press at window position `position` on a window of `size` while the diagnostic panel
+    /// is open: the panel takes every one, so the game never sees it.
+    fn panel_press(&mut self, position: (f64, f64), size: (u32, u32)) -> bool {
+        #[allow(clippy::cast_possible_truncation)]
+        let (x, y) = (position.0 as i32, position.1 as i32);
+        let taken = self.host.hud.handle_click(x, y, size.0, size.1);
+        if taken && let Some(presenter) = &self.presenter {
+            presenter.window().request_redraw();
+        }
+        taken
+    }
+
+    /// The pointer or finger that pressed the panel moved to window `y`, which `anchor` was the
+    /// last line's start: scrolls a line per few pixels. Returns the anchor to keep.
+    fn panel_drag(&mut self, anchor: f64, y: f64) -> f64 {
+        #[allow(clippy::cast_possible_truncation)]
+        let dy = (y - anchor) as i32;
+        if self.host.hud_drag(dy) {
+            if let Some(presenter) = &self.presenter {
+                presenter.window().request_redraw();
+            }
+            y
+        } else {
+            anchor
+        }
+    }
+
+    /// A touch while the diagnostic panel is open: true when the panel owns this finger (it
+    /// began while the panel was open), so the game never sees it.
+    fn panel_touch(
+        &mut self,
+        id: u64,
+        phase: TouchPhase,
+        position: (f64, f64),
+        size: (u32, u32),
+    ) -> bool {
+        match phase {
+            TouchPhase::Started if self.host.hud.is_open() => {
+                self.panel_touch = Some((id, position.1));
+                self.panel_press(position, size);
+                true
+            }
+            TouchPhase::Moved if self.panel_touch.is_some_and(|(held, _)| held == id) => {
+                if let Some((_, anchor)) = self.panel_touch {
+                    let anchor = self.panel_drag(anchor, position.1);
+                    self.panel_touch = Some((id, anchor));
+                }
+                true
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled
+                if self.panel_touch.is_some_and(|(held, _)| held == id) =>
+            {
+                self.panel_touch = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// A touch for the settings, on a window of `size`: true when the settings own this finger
     /// (it began on the gear or the modal), so the game never sees it.
     fn settings_touch(
@@ -684,7 +756,9 @@ impl ApplicationHandler for DesktopApp {
             WindowEvent::CursorMoved { position, .. } => {
                 let position = (position.x, position.y);
                 self.cursor = Some(position);
-                if !self.session.is_open() {
+                if let Some(anchor) = self.panel_mouse {
+                    self.panel_mouse = Some(self.panel_drag(anchor, position.1));
+                } else if !self.session.is_open() {
                     self.pointer.cursor(self.map_point(position));
                 } else if self.modal_mouse
                     && let Some(size) = self.window_size()
@@ -695,7 +769,20 @@ impl ApplicationHandler for DesktopApp {
             WindowEvent::MouseInput { state, button, .. } => {
                 self.pacing.note_input(Instant::now());
                 let pressed = state == ElementState::Pressed;
-                if button == MouseButton::Left
+                if button == MouseButton::Left && !pressed && self.panel_mouse.take().is_some() {
+                    // The panel's press ends here.
+                } else if button == MouseButton::Left
+                    && pressed
+                    && !self.session.is_open()
+                    && self.host.hud.is_open()
+                    && let Some(position) = self.cursor
+                    && let Some(size) = self.window_size()
+                {
+                    self.panel_mouse = Some(position.1);
+                    self.panel_press(position, size);
+                } else if self.host.hud.is_open() && !self.session.is_open() {
+                    // The panel covers the window: no other button reaches the game.
+                } else if button == MouseButton::Left
                     && let Some(size) = self.window_size()
                     && self.settings_mouse(pressed, size)
                 {
@@ -707,10 +794,35 @@ impl ApplicationHandler for DesktopApp {
                     self.pointer.button(bit, pressed, at);
                 }
             }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if !self.session.is_open() && self.host.hud.is_open() {
+                    // A notch up is toward the top of the list.
+                    let lines = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => -f64::from(y),
+                        MouseScrollDelta::PixelDelta(position) => -position.y / 20.0,
+                    };
+                    #[allow(clippy::cast_possible_truncation)]
+                    let lines = lines.round() as i32;
+                    if lines != 0 {
+                        self.host.hud_scroll(lines);
+                    }
+                }
+            }
             // A touch screen: the first finger on the game is the left button,
             // or the right one after a long press.
             WindowEvent::Touch(touch) => {
                 self.pacing.note_input(Instant::now());
+                if !self.session.is_open()
+                    && let Some(size) = self.window_size()
+                    && self.panel_touch(
+                        touch.id,
+                        touch.phase,
+                        (touch.location.x, touch.location.y),
+                        size,
+                    )
+                {
+                    return;
+                }
                 if let Some(size) = self.window_size()
                     && self.settings_touch(
                         touch.id,
@@ -790,7 +902,12 @@ impl ApplicationHandler for DesktopApp {
                     let size = presenter.window().inner_size();
                     let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                     let stats = self.host.overlay_stats(detailed);
-                    self.session.compose(size.width, size.height, &stats);
+                    self.session.compose_with_host(
+                        size.width,
+                        size.height,
+                        &stats,
+                        Some(&self.host),
+                    );
                     let timing = presenter.present(&self.host, self.session.layer());
                     if timing.shown {
                         self.pacing.note_render(rendered);
@@ -1288,6 +1405,68 @@ mod tests {
         // On the open modal every press in the window is taken; one on the backdrop closes it.
         assert!(app.settings_press((2.0, 2.0), WINDOW));
         assert!(!app.session.is_open());
+    }
+
+    #[test]
+    fn the_open_panel_takes_the_presses_and_a_backdrop_press_closes_it() {
+        let mut rig = rig("panel-press");
+        let app = &mut rig.app;
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        // Inside the card: taken, still open.
+        assert!(app.panel_press((640.0, 360.0), WINDOW));
+        assert!(app.host.hud.is_open());
+        // The backdrop: taken, closed.
+        assert!(app.panel_press((1.0, 1.0), WINDOW));
+        assert!(!app.host.hud.is_open());
+        // Closed: not the panel's.
+        assert!(!app.panel_press((640.0, 360.0), WINDOW));
+    }
+
+    #[test]
+    fn a_finger_that_began_on_the_panel_scrolls_it_and_never_reaches_the_game() {
+        let mut rig = rig("panel-touch");
+        let app = &mut rig.app;
+        // Closed: nobody's finger.
+        assert!(!app.panel_touch(1, TouchPhase::Started, (640.0, 400.0), WINDOW));
+
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        assert!(app.panel_touch(2, TouchPhase::Started, (640.0, 400.0), WINDOW));
+        assert_eq!(app.host.hud.scroll(), 0);
+        // Dragging up by 20 pixels scrolls a line toward the end, and restarts from there.
+        assert!(app.panel_touch(2, TouchPhase::Moved, (640.0, 380.0), WINDOW));
+        assert_eq!(app.host.hud.scroll(), 1);
+        assert!(app.panel_touch(2, TouchPhase::Moved, (640.0, 378.0), WINDOW));
+        assert_eq!(app.host.hud.scroll(), 1, "a wobble from the new anchor");
+        // Another finger is not this one's.
+        assert!(!app.panel_touch(3, TouchPhase::Moved, (640.0, 300.0), WINDOW));
+        assert!(app.panel_touch(2, TouchPhase::Ended, (640.0, 378.0), WINDOW));
+        assert!(!app.panel_touch(2, TouchPhase::Ended, (640.0, 378.0), WINDOW));
+    }
+
+    #[test]
+    fn a_finger_that_closed_the_panel_is_still_the_panels_until_it_lifts() {
+        let mut rig = rig("panel-close-touch");
+        let app = &mut rig.app;
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        assert!(app.panel_touch(4, TouchPhase::Started, (2.0, 2.0), WINDOW));
+        assert!(!app.host.hud.is_open(), "the backdrop closed it");
+        assert!(app.panel_touch(4, TouchPhase::Moved, (30.0, 30.0), WINDOW));
+        assert!(app.panel_touch(4, TouchPhase::Ended, (30.0, 30.0), WINDOW));
+    }
+
+    #[test]
+    fn the_panel_keys_scroll_and_switch_tabs_only_while_it_is_open() {
+        let mut rig = rig("panel-keys");
+        let host = &mut rig.app.host;
+        assert!(!host.hud_key(HudKey::TabNext), "closed: the game's");
+        assert!(!host.hud_key(HudKey::ScrollDown));
+        assert!(host.hud_key(HudKey::Engine));
+        assert!(host.hud_key(HudKey::ScrollDown));
+        assert_eq!(host.hud.scroll(), 1);
+        assert!(host.hud_key(HudKey::ScrollUp));
+        assert_eq!(host.hud.scroll(), 0);
+        assert!(host.hud_key(HudKey::TabNext));
+        assert_eq!(host.hud.tab(), wolf_render::HudTab::Pictures);
     }
 
     #[test]

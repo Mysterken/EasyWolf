@@ -22,9 +22,9 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use wolf_core::InputSnapshot;
 use wolf_render::HudKey;
 
-/// The diagnostic HUD key `code` is, if it is one: `F1` the engine tab, `F3`
-/// the pictures, `F4` / `F9` the variables, `Escape` closes, and the
-/// horizontal arrows page the variables.
+/// The diagnostic panel key `code` is, if it is one: `F1` the engine tab, `F3`
+/// the pictures, `F4` / `F9` the variables, `Tab` the next tab, `Escape` closes, the
+/// horizontal arrows page the variables and the vertical ones scroll the lists.
 pub fn hud_key(code: KeyCode) -> Option<HudKey> {
     Some(match code {
         KeyCode::F1 => HudKey::Engine,
@@ -33,6 +33,9 @@ pub fn hud_key(code: KeyCode) -> Option<HudKey> {
         KeyCode::Escape => HudKey::Close,
         KeyCode::ArrowLeft => HudKey::PagePrevious,
         KeyCode::ArrowRight => HudKey::PageNext,
+        KeyCode::ArrowUp => HudKey::ScrollUp,
+        KeyCode::ArrowDown => HudKey::ScrollDown,
+        KeyCode::Tab => HudKey::TabNext,
         _ => return None,
     })
 }
@@ -124,6 +127,9 @@ mod tests {
         assert_eq!(hud_key(KeyCode::Escape), Some(HudKey::Close));
         assert_eq!(hud_key(KeyCode::ArrowLeft), Some(HudKey::PagePrevious));
         assert_eq!(hud_key(KeyCode::ArrowRight), Some(HudKey::PageNext));
+        assert_eq!(hud_key(KeyCode::ArrowUp), Some(HudKey::ScrollUp));
+        assert_eq!(hud_key(KeyCode::ArrowDown), Some(HudKey::ScrollDown));
+        assert_eq!(hud_key(KeyCode::Tab), Some(HudKey::TabNext));
         assert_eq!(hud_key(KeyCode::KeyZ), None);
         assert!(is_no_clip_key(KeyCode::ControlLeft));
         assert!(is_no_clip_key(KeyCode::ControlRight));
