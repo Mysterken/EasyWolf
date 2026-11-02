@@ -105,7 +105,9 @@ pub use settings::{
 };
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::SettingsSession;
-pub use slint_launcher::{ImportShown, LauncherSpot, LauncherUiEvent, PatchData, SlintLauncher};
+pub use slint_launcher::{
+    ImportShown, LauncherSpot, LauncherUiEvent, LayoutMode, PatchData, SlintLauncher,
+};
 pub use slint_overlay::{ModalSpot, PointerPhase, SlintEvent, SlintOverlay};
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

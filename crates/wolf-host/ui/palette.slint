@@ -1,0 +1,44 @@
+// crates/wolf-host/ui/palette.slint
+//
+// The tokens of the console look, "Matte Obsidian & Pure White", shared by the launcher and the
+// in-game settings so that opening one from the other feels like one system.
+
+export global Pal {
+    // Surfaces.
+    out property <color> bg: #08090c;
+    out property <color> surface: #121318;
+    out property <color> surface-well: #0d0e13;
+    out property <color> surface-raised: #181a20;
+    out property <color> surface-hi: #1f222a;
+
+    // Hairlines.
+    out property <color> outline: #1e2029;
+    out property <color> outline-subtle: #161821;
+    out property <color> outline-hover: #2e3240;
+    out property <color> focus-ring: #ffffff;
+
+    // Primary: crisp white, with obsidian on it.
+    out property <color> primary: #f8fafc;
+    out property <color> on-primary: #08090c;
+    out property <color> primary-container: #262936;
+    out property <color> on-primary-container: #f8fafc;
+
+    // Semantic accents, each for one meaning only: amber for saves, rose for destruction, green for
+    // good news.
+    out property <color> amber: #f59e0b;
+    out property <color> amber-tint: #f59e0b1f;
+    out property <color> danger: #f43f5e;
+    out property <color> danger-tint: #f43f5e26;
+    out property <color> danger-faint: #f43f5e1a;
+    out property <color> danger-bg: #3f0d1a;
+    out property <color> ok: #10b981;
+    out property <color> ok-bg: #064e3b;
+    out property <color> ok-tint: #10b98126;
+
+    // Text.
+    out property <color> text: #f8fafc;
+    out property <color> muted: #94a3b8;
+    out property <color> dim: #64748b;
+
+    out property <color> scrim: #000000b8;
+}
