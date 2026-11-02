@@ -14,6 +14,7 @@ pub mod font;
 pub mod font_engine;
 pub mod framebuffer;
 mod lazy_face;
+pub mod overlay;
 pub mod panorama;
 pub mod picture;
 pub mod scene;
@@ -58,6 +59,10 @@ pub use font_engine::{
     DEFAULT_BASE_FONT_SIZE, DEFAULT_THRESHOLD, FONT_SLOTS, FontEngine, PictureText,
 };
 pub use framebuffer::FrameBuffer;
+pub use overlay::{
+    HudBounds, HudCorner, HudMode, HudStats, OverlayCanvas, fps_color, hud_bounds, render_hud,
+    text_width, ui_scale,
+};
 pub use panorama::{Panorama, render_panorama};
 pub use picture::{
     InlineImages, PictureLayer, PictureOrder, PictureSlot, render_pictures, render_pictures_scaled,
