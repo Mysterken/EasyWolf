@@ -6,6 +6,8 @@
 //! typography is sized by the window ([`ui_scale`]) and not by the game's 320x240 / 640x480
 //! framebuffer.
 
+use std::f64::consts::PI;
+
 use crate::color::Color;
 use crate::font::{self, GLYPH_SIZE};
 use crate::framebuffer::FrameBuffer;
@@ -65,6 +67,25 @@ const FPS_BAD: Color = Color::rgb(0xF8, 0x71, 0x71);
 
 /// Sub-samples per axis used to anti-alias the corners of a rounded rectangle.
 const SAMPLES: i64 = 4;
+
+/// A micro-icon [`OverlayCanvas::draw_vector_icon`] draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorIcon {
+    /// A 45 degree cross.
+    Close,
+    /// An eight-toothed cog with a round hole.
+    Gear,
+    /// A house with a pitched roof and a doorway.
+    LauncherHome,
+    /// A counter-clockwise circular arrow.
+    Reset,
+    /// A left-pointing angle stroke.
+    ChevronLeft,
+    /// A right-pointing angle stroke.
+    ChevronRight,
+    /// A speaker cone with sound arcs.
+    Volume,
+}
 
 /// A drawable RGBA surface the size of the window. Every write is clipped to it.
 #[derive(Debug)]
@@ -216,6 +237,194 @@ impl<'a> OverlayCanvas<'a> {
                 let alpha = (u32::from(color.a) * coverage + SAMPLES_SQUARED / 2) / SAMPLES_SQUARED;
                 let alpha = u8::try_from(alpha).unwrap_or(u8::MAX);
                 self.blend_pixel(x, y, Color { a: alpha, ..color });
+            }
+        }
+    }
+
+    /// Draws a soft drop shadow behind the rounded rectangle `left, top, width, height`.
+    ///
+    /// The shadow is the rectangle moved down by `offset_y` (a light source above it) and blurred
+    /// over `blur_radius` pixels: full strength inside the shape, fading to nothing at the signed
+    /// distance `blur_radius` from its perimeter along a smoothstep curve. Draw the shape itself
+    /// over it. Nothing is drawn for a zero blur or a transparent color.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_shadow_rounded_rect(
+        &mut self,
+        left: i32,
+        top: i32,
+        width: u32,
+        height: u32,
+        corner_radius: u32,
+        offset_y: i32,
+        blur_radius: u32,
+        shadow_color: Color,
+    ) {
+        if blur_radius == 0 || shadow_color.a == 0 || width == 0 || height == 0 {
+            return;
+        }
+        let radius = corner_radius.min(width / 2).min(height / 2);
+        let shadow_top = top.saturating_add(offset_y);
+        let blur = i64::from(blur_radius);
+        let to_i64 = |v: u32| i64::from(v);
+        let (left64, top64) = (i64::from(left), i64::from(shadow_top));
+        let x0 = (left64 - blur).max(0);
+        let x1 = (left64 + to_i64(width) + blur).min(i64::from(self.width));
+        let y0 = (top64 - blur).max(0);
+        let y1 = (top64 + to_i64(height) + blur).min(i64::from(self.height));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        // The rectangle the corner centers span: the shape's signed distance is the distance to
+        // it less the corner radius.
+        let cx0 = left64 + to_i64(radius);
+        let cx1 = left64 + to_i64(width) - to_i64(radius);
+        let cy0 = top64 + to_i64(radius);
+        let cy1 = top64 + to_i64(height) - to_i64(radius);
+        let (r, blur_f) = (f64::from(radius), f64::from(blur_radius));
+        let alpha_at = |dist: f64| -> u8 {
+            if dist >= blur_f {
+                return 0;
+            }
+            let factor = if dist <= 0.0 {
+                1.0
+            } else {
+                smoothstep(1.0 - dist / blur_f)
+            };
+            to_u8((f64::from(shadow_color.a) * factor).round())
+        };
+
+        for y in y0..y1 {
+            let qy = (cy0 - y).max(y - cy1).max(0);
+            for x in x0..x1 {
+                let qx = (cx0 - x).max(x - cx1).max(0);
+                let dist = if qx == 0 || qy == 0 {
+                    // Straight edge: the distance is the larger offset alone.
+                    f64::from(i32::try_from(qx.max(qy)).unwrap_or(i32::MAX)) - r
+                } else {
+                    let (dx, dy) = (
+                        f64::from(i32::try_from(qx).unwrap_or(i32::MAX)),
+                        f64::from(i32::try_from(qy).unwrap_or(i32::MAX)),
+                    );
+                    dx.hypot(dy) - r
+                };
+                let alpha = alpha_at(dist);
+                if alpha > 0 {
+                    let (px, py) = (to_pixel(x), to_pixel(y));
+                    self.blend_pixel(
+                        px,
+                        py,
+                        Color {
+                            a: alpha,
+                            ..shadow_color
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Like [`fill_rounded_rect`](Self::fill_rounded_rect), the color running from `top_color` on
+    /// the first row to `bottom_color` on the last (every channel, alpha included, interpolated
+    /// linearly). The corner edge is anti-aliased through the row color's alpha.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rounded_gradient_v(
+        &mut self,
+        left: i32,
+        top: i32,
+        width: u32,
+        height: u32,
+        radius: u32,
+        top_color: Color,
+        bottom_color: Color,
+    ) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let radius = radius.min(width / 2).min(height / 2);
+        let Some((x0, x1)) = clip_span(left, width, self.width) else {
+            return;
+        };
+        let last = f32::from(u16::try_from(height.max(2) - 1).unwrap_or(u16::MAX));
+        for row in 0..height {
+            let y = top.saturating_add_unsigned(row);
+            if y < 0 || y >= to_pixel(i64::from(self.height)) {
+                continue;
+            }
+            let t = f32::from(u16::try_from(row).unwrap_or(u16::MAX)) / last;
+            let lerp =
+                |a: u8, b: u8| to_u8_f32((f32::from(a) * (1.0 - t) + f32::from(b) * t).round());
+            let row_color = Color {
+                r: lerp(top_color.r, bottom_color.r),
+                g: lerp(top_color.g, bottom_color.g),
+                b: lerp(top_color.b, bottom_color.b),
+                a: lerp(top_color.a, bottom_color.a),
+            };
+            let in_corner_band = row < radius || row >= height - radius;
+            for x in x0..x1 {
+                let coverage = if in_corner_band {
+                    // `x` is inside the clipped span, so it is not below `left`.
+                    corner_coverage(x.abs_diff(left), row, width, height, radius)
+                } else {
+                    SAMPLES_SQUARED
+                };
+                if coverage == 0 {
+                    continue;
+                }
+                let alpha =
+                    (u32::from(row_color.a) * coverage + SAMPLES_SQUARED / 2) / SAMPLES_SQUARED;
+                let alpha = u8::try_from(alpha).unwrap_or(u8::MAX);
+                self.blend_pixel(
+                    x,
+                    y,
+                    Color {
+                        a: alpha,
+                        ..row_color
+                    },
+                );
+            }
+        }
+    }
+
+    /// Draws `icon` anti-aliased, centered on `(cx, cy)` in a square of `size` pixels, in `color`
+    /// (its alpha scaling the coverage). Every shape is an analytic signed-distance function, so
+    /// the edges stay smooth at any size and density.
+    pub fn draw_vector_icon(
+        &mut self,
+        icon: VectorIcon,
+        cx: i32,
+        cy: i32,
+        size: u32,
+        color: Color,
+    ) {
+        if size == 0 || color.a == 0 {
+            return;
+        }
+        let half = f64::from(size) / 2.0;
+        let stroke = (f64::from(size) * 0.15).max(1.5);
+        let reach = i32::try_from(size / 2 + 2).unwrap_or(i32::MAX / 2);
+        for py in cy.saturating_sub(reach)..=cy.saturating_add(reach) {
+            for px in cx.saturating_sub(reach)..=cx.saturating_add(reach) {
+                if px < 0 || py < 0 {
+                    continue;
+                }
+                let lx = f64::from(px) + 0.5 - f64::from(cx);
+                let ly = f64::from(py) + 0.5 - f64::from(cy);
+                let dist = match icon {
+                    VectorIcon::Close => sd_close(lx, ly, half * 0.7, stroke),
+                    VectorIcon::Gear => sd_gear(lx, ly, half * 0.9),
+                    VectorIcon::LauncherHome => sd_home(lx, ly, half * 0.85),
+                    VectorIcon::Reset => sd_reset(lx, ly, half * 0.7, stroke),
+                    VectorIcon::ChevronLeft => sd_chevron(lx, ly, half * 0.65, stroke, true),
+                    VectorIcon::ChevronRight => sd_chevron(lx, ly, half * 0.65, stroke, false),
+                    VectorIcon::Volume => sd_volume(lx, ly, half * 0.85, stroke),
+                };
+                let coverage = (0.5 - dist).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    let a = to_u8((f64::from(color.a) * coverage).round());
+                    if a > 0 {
+                        self.blend_pixel(px, py, Color { a, ..color });
+                    }
+                }
             }
         }
     }
@@ -439,6 +648,160 @@ fn corner_coverage(col: u32, row: u32, width: u32, height: u32, radius: u32) -> 
         }
     }
     inside
+}
+
+/// `value` as a `u8`, saturating at both ends.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn to_u8(value: f64) -> u8 {
+    value as u8
+}
+
+/// `value` as a `u8`, saturating at both ends.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn to_u8_f32(value: f32) -> u8 {
+    value as u8
+}
+
+/// `value` as an `i32`, saturating at both ends.
+fn to_pixel(value: i64) -> i32 {
+    i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
+}
+
+/// The Hermite smoothstep of `t` clamped to `0..=1`.
+fn smoothstep(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Distance from `(px, py)` to the segment `a`-`b`.
+fn sd_segment(px: f64, py: f64, (ax, ay): (f64, f64), (bx, by): (f64, f64)) -> f64 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let length_sq = dx * dx + dy * dy;
+    let t = if length_sq <= f64::EPSILON {
+        0.0
+    } else {
+        (((px - ax) * dx + (py - ay) * dy) / length_sq).clamp(0.0, 1.0)
+    };
+    (px - (ax + t * dx)).hypot(py - (ay + t * dy))
+}
+
+/// Signed distance from `(px, py)` to the box centered `(cx, cy)` with half-sizes `(hx, hy)`.
+fn sd_box(px: f64, py: f64, (cx, cy): (f64, f64), (hx, hy): (f64, f64)) -> f64 {
+    let (qx, qy) = ((px - cx).abs() - hx, (py - cy).abs() - hy);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0)
+}
+
+/// Signed distance from `(px, py)` to the triangle `a`, `b`, `c` (negative inside).
+fn sd_triangle(px: f64, py: f64, a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
+    let edge = sd_segment(px, py, a, b)
+        .min(sd_segment(px, py, b, c))
+        .min(sd_segment(px, py, c, a));
+    let side = |p: (f64, f64), q: (f64, f64)| (q.0 - p.0) * (py - p.1) - (q.1 - p.1) * (px - p.0);
+    let (s0, s1, s2) = (side(a, b), side(b, c), side(c, a));
+    let inside = (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0) || (s0 <= 0.0 && s1 <= 0.0 && s2 <= 0.0);
+    if inside { -edge } else { edge }
+}
+
+/// `angle` wrapped into `(-PI, PI]`.
+fn wrap_angle(angle: f64) -> f64 {
+    let wrapped = (angle + PI).rem_euclid(2.0 * PI) - PI;
+    if wrapped <= -PI { PI } else { wrapped }
+}
+
+/// Distance from `(px, py)` to the arc of radius `radius` around the origin that spans
+/// `half_angle` either side of `center_angle`, ends included.
+fn sd_arc(px: f64, py: f64, radius: f64, center_angle: f64, half_angle: f64) -> f64 {
+    let delta = wrap_angle(py.atan2(px) - center_angle);
+    if delta.abs() <= half_angle {
+        return (px.hypot(py) - radius).abs();
+    }
+    let end = |angle: f64| (radius * angle.cos(), radius * angle.sin());
+    let (a, b) = (
+        end(center_angle - half_angle),
+        end(center_angle + half_angle),
+    );
+    (px - a.0).hypot(py - a.1).min((px - b.0).hypot(py - b.1))
+}
+
+/// The cross: two 45 degree strokes reaching `reach` from the center.
+fn sd_close(px: f64, py: f64, reach: f64, stroke: f64) -> f64 {
+    sd_segment(px, py, (-reach, -reach), (reach, reach)).min(sd_segment(
+        px,
+        py,
+        (-reach, reach),
+        (reach, -reach),
+    )) - stroke / 2.0
+}
+
+/// A chevron `reach` tall pointing left (`pointing_left`) or right.
+fn sd_chevron(px: f64, py: f64, reach: f64, stroke: f64, pointing_left: bool) -> f64 {
+    let px = if pointing_left { px } else { -px };
+    let (tip, back) = ((-reach * 0.5, 0.0), (reach * 0.5, reach));
+    sd_segment(px, py, tip, back).min(sd_segment(px, py, tip, (back.0, -back.1))) - stroke / 2.0
+}
+
+/// An eight-toothed cog of outer radius `outer` with a round hole at the middle.
+fn sd_gear(px: f64, py: f64, outer: f64) -> f64 {
+    const TEETH: f64 = 8.0;
+    /// Half the width of a tooth, as a fraction of the angle between two teeth.
+    const TOOTH_HALF: f64 = 0.17;
+    let r = px.hypot(py);
+    let turn = (py.atan2(px) / (2.0 * PI) * TEETH).rem_euclid(1.0);
+    let off_center = turn.min(1.0 - turn);
+    let lateral = (off_center - TOOTH_HALF) * (2.0 * PI * r / TEETH);
+    let tooth = (r - outer).max(lateral);
+    let body = r - outer * 0.78;
+    body.min(tooth).max(outer * 0.3 - r)
+}
+
+/// A house of half-width `h`: a pitched roof over a body with a doorway cut out.
+fn sd_home(px: f64, py: f64, h: f64) -> f64 {
+    let roof = sd_triangle(px, py, (-h, -0.05 * h), (h, -0.05 * h), (0.0, -h));
+    let body = sd_box(px, py, (0.0, 0.45 * h), (0.65 * h, 0.5 * h));
+    let door = sd_box(px, py, (0.0, 0.62 * h), (0.18 * h, 0.33 * h));
+    roof.min(body).max(-door)
+}
+
+/// A counter-clockwise circular arrow of radius `radius`: an open ring with its gap at the upper
+/// right and an arrowhead at the end of the stroke.
+fn sd_reset(px: f64, py: f64, radius: f64, stroke: f64) -> f64 {
+    let gap_center = -PI / 4.0;
+    let gap_half = 40.0_f64.to_radians();
+    let ring = sd_arc(px, py, radius, gap_center + PI, PI - gap_half) - stroke / 2.0;
+    // The stroke ends at `gap_center + gap_half`, travelling toward decreasing angles (up).
+    let end = gap_center + gap_half;
+    let (cos, sin) = (end.cos(), end.sin());
+    let at = (radius * cos, radius * sin);
+    let (along, across) = ((sin, -cos), (cos, sin));
+    let (length, width) = (stroke * 1.6, stroke * 1.25);
+    let tip = (at.0 + along.0 * length, at.1 + along.1 * length);
+    let left = (at.0 + across.0 * width, at.1 + across.1 * width);
+    let right = (at.0 - across.0 * width, at.1 - across.1 * width);
+    ring.min(sd_triangle(px, py, tip, left, right))
+}
+
+/// A speaker of half-height about `h` with two sound arcs.
+fn sd_volume(px: f64, py: f64, h: f64, stroke: f64) -> f64 {
+    let magnet = sd_box(px, py, (-0.62 * h, 0.0), (0.22 * h, 0.28 * h));
+    let cone_top = sd_triangle(
+        px,
+        py,
+        (-0.4 * h, -0.28 * h),
+        (0.1 * h, -0.7 * h),
+        (0.1 * h, 0.7 * h),
+    );
+    let cone_bottom = sd_triangle(
+        px,
+        py,
+        (-0.4 * h, -0.28 * h),
+        (0.1 * h, 0.7 * h),
+        (-0.4 * h, 0.28 * h),
+    );
+    let (ax, ay) = (px - 0.1 * h, py);
+    let half = 42.0_f64.to_radians();
+    let near = sd_arc(ax, ay, 0.45 * h, 0.0, half) - stroke / 2.0;
+    let far = sd_arc(ax, ay, 0.85 * h, 0.0, half) - stroke / 2.0;
+    magnet.min(cone_top).min(cone_bottom).min(near).min(far)
 }
 
 /// The width in pixels of `text` drawn by [`OverlayCanvas::draw_text`] at `scale`.
@@ -1247,6 +1610,275 @@ mod tests {
         canvas.draw_text("m", i32::MAX, i32::MAX, 1, Color::WHITE);
         canvas.draw_text("m", i32::MIN, i32::MIN, 1, Color::WHITE);
         canvas.draw_text("Zm", i32::MAX - 3, 0, 1, Color::WHITE);
+    }
+
+    const ICONS: [VectorIcon; 7] = [
+        VectorIcon::Close,
+        VectorIcon::Gear,
+        VectorIcon::LauncherHome,
+        VectorIcon::Reset,
+        VectorIcon::ChevronLeft,
+        VectorIcon::ChevronRight,
+        VectorIcon::Volume,
+    ];
+
+    fn alpha_at(pixels: &[Color], width: u32, x: u32, y: u32) -> u8 {
+        pixels[y as usize * width as usize + x as usize].a
+    }
+
+    fn opaque_pixels(pixels: &[Color]) -> usize {
+        pixels.iter().filter(|pixel| pixel.a > 0).count()
+    }
+
+    #[test]
+    fn a_shadow_is_full_inside_fades_outward_and_stops_at_the_blur() {
+        let (w, h) = (80, 80);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+        canvas.draw_shadow_rounded_rect(20, 20, 40, 30, 6, 4, 10, Color::rgba(0, 0, 0, 200));
+        // The shape moved down by 4: its middle is at full strength.
+        assert_eq!(alpha_at(&pixels, w, 40, 39), 200);
+        // Below the shape the shadow fades with distance, and is gone at the blur radius.
+        let below: Vec<u8> = (55..70).map(|y| alpha_at(&pixels, w, 40, y)).collect();
+        assert!(below.windows(2).all(|pair| pair[0] >= pair[1]), "{below:?}");
+        assert!(below[0] > 0 && below[0] < 200, "{below:?}");
+        assert_eq!(alpha_at(&pixels, w, 40, 64), 0);
+        assert_eq!(
+            alpha_at(&pixels, w, 40, 54),
+            200,
+            "the shape's own edge row"
+        );
+        // The offset puts more shadow under the shape than above it.
+        assert!(alpha_at(&pixels, w, 40, 52) > alpha_at(&pixels, w, 40, 18));
+    }
+
+    #[test]
+    fn a_shadow_follows_the_rounded_corner() {
+        let (w, h) = (80, 80);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+        canvas.draw_shadow_rounded_rect(20, 20, 40, 40, 12, 0, 8, Color::rgba(0, 0, 0, 255));
+        // The corner pixel of the square is outside the rounded shape; its edge midpoint is not.
+        assert!(alpha_at(&pixels, w, 20, 20) < alpha_at(&pixels, w, 20, 40));
+    }
+
+    #[test]
+    fn a_shadow_with_nothing_to_draw_draws_nothing() {
+        let (w, h) = (40, 40);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+        canvas.draw_shadow_rounded_rect(5, 5, 20, 20, 4, 2, 0, Color::rgba(0, 0, 0, 255));
+        canvas.draw_shadow_rounded_rect(5, 5, 20, 20, 4, 2, 6, Color::rgba(0, 0, 0, 0));
+        canvas.draw_shadow_rounded_rect(5, 5, 0, 20, 4, 2, 6, Color::rgba(0, 0, 0, 255));
+        canvas.draw_shadow_rounded_rect(5, 5, 20, 0, 4, 2, 6, Color::rgba(0, 0, 0, 255));
+        canvas.draw_shadow_rounded_rect(500, 500, 20, 20, 4, 2, 6, Color::rgba(0, 0, 0, 255));
+        assert_eq!(opaque_pixels(&pixels), 0);
+    }
+
+    #[test]
+    fn a_shadow_clips_to_the_canvas_at_any_position() {
+        let (w, h) = (30, 30);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+        let color = Color::rgba(0, 0, 0, 255);
+        canvas.draw_shadow_rounded_rect(-50, -50, 70, 70, 100, 9, 12, color);
+        canvas.draw_shadow_rounded_rect(
+            i32::MAX - 5,
+            i32::MIN + 5,
+            u32::MAX,
+            u32::MAX,
+            3,
+            i32::MAX,
+            4,
+            color,
+        );
+        canvas.draw_shadow_rounded_rect(i32::MIN, i32::MAX, 5, 5, 3, i32::MIN, u32::MAX, color);
+        assert!(opaque_pixels(&pixels) > 0);
+    }
+
+    #[test]
+    fn a_gradient_runs_from_the_top_color_to_the_bottom_color() {
+        let (w, h) = (20, 22);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+        let (top, bottom) = (Color::rgb(200, 100, 0), Color::rgb(0, 100, 200));
+        canvas.fill_rounded_gradient_v(0, 0, w, h, 0, top, bottom);
+        assert_eq!(pixels[10], top);
+        assert_eq!(pixels[(h as usize - 1) * w as usize + 10], bottom);
+        let middle = pixels[(h as usize / 2) * w as usize + 10];
+        assert!((90..=110).contains(&middle.r) && (90..=110).contains(&middle.b));
+        // Monotonic down a column.
+        let reds: Vec<u8> = (0..h)
+            .map(|y| pixels[y as usize * w as usize + 10].r)
+            .collect();
+        assert!(reds.windows(2).all(|pair| pair[0] >= pair[1]), "{reds:?}");
+    }
+
+    #[test]
+    fn a_gradient_interpolates_alpha_and_rounds_its_corners() {
+        let (w, h) = (30, 30);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+        canvas.fill_rounded_gradient_v(
+            0,
+            0,
+            w,
+            h,
+            10,
+            Color::rgba(255, 255, 255, 40),
+            Color::rgba(255, 255, 255, 200),
+        );
+        assert_eq!(alpha_at(&pixels, w, 15, 0), 40);
+        assert_eq!(alpha_at(&pixels, w, 15, h - 1), 200);
+        assert_eq!(alpha_at(&pixels, w, 0, 0), 0, "the corner is cut away");
+        assert!(alpha_at(&pixels, w, 0, 15) > 0);
+    }
+
+    #[test]
+    fn a_gradient_with_a_single_row_or_nothing_to_fill_is_safe() {
+        let (w, h) = (10, 10);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        let (a, b) = (Color::rgb(255, 0, 0), Color::rgb(0, 0, 255));
+        {
+            let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+            canvas.fill_rounded_gradient_v(0, 0, 0, 5, 3, a, b);
+            canvas.fill_rounded_gradient_v(0, 0, 5, 0, 3, a, b);
+            canvas.fill_rounded_gradient_v(100, 100, 5, 5, 3, a, b);
+        }
+        assert_eq!(opaque_pixels(&pixels), 0);
+        {
+            let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+            canvas.fill_rounded_gradient_v(0, 0, 5, 1, 9, a, b);
+        }
+        assert_eq!(pixels[2], a);
+        let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+        canvas.fill_rounded_gradient_v(-4, -4, 9, 9, 4, a, b);
+        canvas.fill_rounded_gradient_v(i32::MAX, i32::MAX, u32::MAX, u32::MAX, 3, a, b);
+        canvas.fill_rounded_gradient_v(i32::MIN, i32::MIN, 5, 5, 3, a, b);
+    }
+
+    #[test]
+    fn every_icon_draws_inside_its_square_and_is_anti_aliased() {
+        let size = 24;
+        let (w, h) = (60, 60);
+        for icon in ICONS {
+            let mut pixels = buffer(w, h, Color::TRANSPARENT);
+            let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+            canvas.draw_vector_icon(icon, 30, 30, size, Color::WHITE);
+            let mut partial = 0;
+            for y in 0..h {
+                for x in 0..w {
+                    let a = alpha_at(&pixels, w, x, y);
+                    if a == 0 {
+                        continue;
+                    }
+                    let (dx, dy) = (x.abs_diff(30), y.abs_diff(30));
+                    assert!(
+                        dx <= size / 2 + 1 && dy <= size / 2 + 1,
+                        "{icon:?} at ({x}, {y})"
+                    );
+                    if a < 255 {
+                        partial += 1;
+                    }
+                }
+            }
+            assert!(opaque_pixels(&pixels) > 20, "{icon:?} drew almost nothing");
+            assert!(partial > 4, "{icon:?} has hard edges");
+        }
+    }
+
+    #[test]
+    fn the_icons_are_distinct_and_scale_with_their_size() {
+        let (w, h) = (80, 80);
+        let render = |icon: VectorIcon, size: u32| {
+            let mut pixels = buffer(w, h, Color::TRANSPARENT);
+            OverlayCanvas::from_slice(w, h, &mut pixels).draw_vector_icon(
+                icon,
+                40,
+                40,
+                size,
+                Color::WHITE,
+            );
+            pixels
+        };
+        for (i, a) in ICONS.iter().enumerate() {
+            for b in &ICONS[i + 1..] {
+                assert_ne!(render(*a, 32), render(*b, 32), "{a:?} == {b:?}");
+            }
+            assert!(
+                opaque_pixels(&render(*a, 48)) > opaque_pixels(&render(*a, 16)),
+                "{a:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_chevrons_mirror_each_other_and_the_gear_has_a_hole() {
+        let (w, h) = (40, 40);
+        let render = |icon: VectorIcon| {
+            let mut pixels = buffer(w, h, Color::TRANSPARENT);
+            OverlayCanvas::from_slice(w, h, &mut pixels).draw_vector_icon(
+                icon,
+                20,
+                20,
+                24,
+                Color::WHITE,
+            );
+            pixels
+        };
+        let (left, right) = (
+            render(VectorIcon::ChevronLeft),
+            render(VectorIcon::ChevronRight),
+        );
+        for y in 0..h {
+            for x in 0..w {
+                let mirror = |px: u32| 39 - px;
+                assert_eq!(alpha_at(&left, w, x, y), alpha_at(&right, w, mirror(x), y));
+            }
+        }
+        let gear = render(VectorIcon::Gear);
+        assert_eq!(alpha_at(&gear, w, 20, 20), 0, "the center is cut out");
+        assert_eq!(alpha_at(&gear, w, 20, 14), 255, "the body is solid");
+        let close = render(VectorIcon::Close);
+        assert!(alpha_at(&close, w, 20, 20) > 0);
+        assert_eq!(
+            alpha_at(&close, w, 20, 11),
+            0,
+            "a cross has no vertical arm"
+        );
+    }
+
+    #[test]
+    fn an_icon_takes_the_color_and_scales_its_alpha() {
+        let (w, h) = (30, 30);
+        let mut pixels = buffer(w, h, Color::TRANSPARENT);
+        let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+        canvas.draw_vector_icon(VectorIcon::Close, 15, 15, 20, Color::rgba(10, 200, 30, 100));
+        let drawn: Vec<&Color> = pixels.iter().filter(|pixel| pixel.a > 0).collect();
+        assert!(!drawn.is_empty());
+        assert!(drawn.iter().all(|pixel| pixel.a <= 100));
+        assert!(
+            drawn
+                .iter()
+                .all(|pixel| (pixel.r, pixel.g, pixel.b) == (10, 200, 30))
+        );
+    }
+
+    #[test]
+    fn icons_clip_at_every_edge_and_tolerate_degenerate_input() {
+        let (w, h) = (24, 24);
+        for icon in ICONS {
+            let mut pixels = buffer(w, h, Color::TRANSPARENT);
+            let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+            for (cx, cy) in [(0, 0), (23, 23), (-8, 12), (12, -8), (40, 40)] {
+                canvas.draw_vector_icon(icon, cx, cy, 20, Color::WHITE);
+            }
+            canvas.draw_vector_icon(icon, 12, 12, 0, Color::WHITE);
+            canvas.draw_vector_icon(icon, 12, 12, 1, Color::WHITE);
+            canvas.draw_vector_icon(icon, 12, 12, 20, Color::TRANSPARENT);
+            canvas.draw_vector_icon(icon, i32::MAX, i32::MIN, 10, Color::WHITE);
+            canvas.draw_vector_icon(icon, i32::MIN, i32::MAX, 10, Color::WHITE);
+        }
     }
 
     #[test]

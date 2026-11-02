@@ -103,6 +103,12 @@ impl SettingsSession {
         self.soundfonts = soundfonts;
     }
 
+    /// Lets go of the volume handle, and with it the audio engine the handle keeps alive: after
+    /// the game it wrapped ended, nothing may hold the engine and its output stream open.
+    pub fn clear_audio(&mut self) {
+        self.volume = None;
+    }
+
     fn edited(&mut self) {
         self.revision += 1;
         self.unsaved = true;
@@ -580,6 +586,32 @@ mod tests {
         assert_eq!(recording.log().bgm_levels, vec![2.0]);
         session.sync_host(&mut host, false);
         assert_eq!(recording.log().bgm_levels.len(), 1, "applied once per edit");
+    }
+
+    #[test]
+    fn clearing_the_audio_lets_go_of_the_wrapped_engine() {
+        struct Probe(std::rc::Rc<std::cell::Cell<bool>>);
+        impl wolf_core::AudioEngine for Probe {
+            fn play_sound(&self, _: &wolf_core::audio::SoundEffect) {}
+            fn play_bgm(&self, _: &wolf_core::BgmTrack) {}
+            fn stop_bgm(&self) {}
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+
+        let dropped = std::rc::Rc::<std::cell::Cell<bool>>::default();
+        let mut session = session();
+        let audio = session.wrap_audio(Box::new(Probe(dropped.clone())));
+        drop(audio);
+        assert!(!dropped.get(), "the volume handle still holds the engine");
+        session.clear_audio();
+        assert!(dropped.get(), "the engine is gone with its handle");
+        // A second clear, or a sync with no audio, is harmless.
+        session.clear_audio();
+        session.sync_host(&mut host(), false);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! A closed overlay draws and allocates nothing.
 
 use wolf_render::Color;
-use wolf_render::overlay::{HudBounds, OverlayCanvas, text_width, ui_scale};
+use wolf_render::overlay::{HudBounds, OverlayCanvas, VectorIcon, text_width, ui_scale};
 
 use crate::settings::{
     FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode, SoundFontChoice,
@@ -19,9 +19,15 @@ use crate::settings::{
 const GLYPH: u32 = 8;
 
 const BACKDROP: Color = Color::rgba(0, 0, 0, 160);
-/// The card: a deep slate with a faint border.
-const CARD: Color = Color::rgba(15, 23, 42, 240);
-const CARD_BORDER: Color = Color::rgba(148, 163, 184, 45);
+/// The card: a slate that deepens from top to bottom, with a faint glass border, lifted off the
+/// backdrop by a soft shadow.
+const CARD_TOP: Color = Color::rgba(30, 41, 59, 245);
+const CARD_BOTTOM: Color = Color::rgba(15, 23, 42, 252);
+const CARD_BORDER: Color = Color::rgba(148, 163, 184, 55);
+const CARD_SHADOW: Color = Color::rgba(0, 0, 0, 180);
+/// The active tab pill: sky blue, a little deeper at the bottom.
+const ACCENT_TOP: Color = Color::rgb(56, 189, 248);
+const ACCENT_BOTTOM: Color = Color::rgb(14, 165, 233);
 const ACCENT: Color = Color::rgb(0x38, 0xBD, 0xF8);
 const ON_ACCENT: Color = Color::rgb(0x0F, 0x17, 0x2A);
 const TEXT: Color = Color::rgb(0xF8, 0xFA, 0xFC);
@@ -39,15 +45,16 @@ const SLIDER_THUMB_BORDER: Color = Color::rgba(15, 23, 42, 110);
 const ROW_HIGHLIGHT: Color = Color::rgba(255, 255, 255, 14);
 const PILL: Color = Color::rgba(255, 255, 255, 16);
 const CHOICE_BG: Color = Color::rgba(255, 255, 255, 12);
-const BUTTON: Color = Color::rgba(255, 255, 255, 22);
-const BUTTON_BORDER: Color = Color::rgba(255, 255, 255, 38);
-const GEAR_BACKGROUND: Color = Color::rgba(15, 23, 42, 200);
+/// A frosted button surface, brighter at the top, and its hairline border.
+const BUTTON_TOP: Color = Color::rgba(255, 255, 255, 28);
+const BUTTON_BOTTOM: Color = Color::rgba(255, 255, 255, 12);
+const BUTTON_BORDER: Color = Color::rgba(255, 255, 255, 45);
+const GEAR_BACKGROUND_TOP: Color = Color::rgba(30, 41, 59, 215);
+const GEAR_BACKGROUND_BOTTOM: Color = Color::rgba(15, 23, 42, 215);
 
 const RESET_LABEL: &str = "Reset Tab";
 const RETURN_TO_LAUNCHER_LABEL: &str = "Return to Launcher";
 const CLOSE_LABEL: &str = "Close";
-const CLOSE_X_LABEL: &str = "\u{2715}";
-const GEAR_LABEL: &str = "\u{2699}";
 const DIAGNOSTIC_PANEL_LABEL: &str = "Diagnostic Panel";
 const OPEN_LABEL: &str = "Open";
 
@@ -71,8 +78,13 @@ const FOOTER_H: u32 = 18;
 const LINE_GAP: u32 = 2;
 const HEADER_GAP: u32 = 4;
 const SECTION_GAP: u32 = 6;
-/// The narrowest card that holds a label and its control on one line.
-const WIDE_MIN: u32 = 320;
+/// The narrowest card that holds a label and its control on one line, and the footer's three
+/// icon buttons side by side.
+const WIDE_MIN: u32 = 352;
+/// The room a footer button gives its icon beside the label: the icon and the gap after it.
+const FOOTER_ICON_SLOT: u32 = 12;
+/// The side of a footer button's icon.
+const FOOTER_ICON: u32 = 9;
 /// The narrowest card the stacked rows are laid out in.
 const STACKED_MIN: u32 = 200;
 /// The value text beside a stacked slider's track.
@@ -794,7 +806,7 @@ impl Layout {
         let m = |n: u32| scale.saturating_mul(n);
 
         let width = (canvas_width.saturating_mul(80) / 100)
-            .clamp(m(320), m(560))
+            .clamp(m(WIDE_MIN), m(560))
             .min(canvas_width.saturating_sub(m(24)));
         let left = i32::try_from(canvas_width.saturating_sub(width) / 2).unwrap_or(0);
         let inner_left = left.saturating_add_unsigned(m(PAD));
@@ -839,12 +851,25 @@ impl Layout {
             };
             (button(0), button(1), button(2))
         } else {
-            let button_w = |label: &str| text_width(label, scale).saturating_add(m(8));
-            let (reset_w, launcher_w, close_w) = (
-                button_w(RESET_LABEL),
-                button_w(RETURN_TO_LAUNCHER_LABEL),
-                button_w(CLOSE_LABEL),
-            );
+            let inner_w = i64::from(inner_right) - i64::from(inner_left);
+            // A window too small for the icons beside the labels gets the labels alone.
+            let widths = |slot: u32| {
+                let button_w = |label: &str| {
+                    text_width(label, scale).saturating_add(m(8).saturating_add(slot))
+                };
+                (
+                    button_w(RESET_LABEL),
+                    button_w(RETURN_TO_LAUNCHER_LABEL),
+                    button_w(CLOSE_LABEL),
+                )
+            };
+            let with_icons = widths(m(FOOTER_ICON_SLOT));
+            let total = i64::from(with_icons.0) + i64::from(with_icons.1) + i64::from(with_icons.2);
+            let (reset_w, launcher_w, close_w) = if total <= inner_w {
+                with_icons
+            } else {
+                widths(0)
+            };
             let reset_end = i64::from(inner_left) + i64::from(reset_w);
             let close_start = i64::from(inner_right) - i64::from(close_w);
             // Centered in the gap between the two, and never closer to Reset than to Close's side
@@ -1267,29 +1292,67 @@ impl SettingsOverlay {
 
         canvas.fill_rect(0, 0, canvas.width, canvas.height, BACKDROP);
         let card = layout.card;
-        canvas.fill_rounded_rect(card.x, card.y, card.width, card.height, m(10), CARD);
-        canvas.stroke_rounded_rect(card.x, card.y, card.width, card.height, m(10), CARD_BORDER);
+        let radius = m(12);
+        canvas.draw_shadow_rounded_rect(
+            card.x,
+            card.y,
+            card.width,
+            card.height,
+            radius,
+            to_i32(m(6)),
+            m(16),
+            CARD_SHADOW,
+        );
+        canvas.fill_rounded_gradient_v(
+            card.x,
+            card.y,
+            card.width,
+            card.height,
+            radius,
+            CARD_TOP,
+            CARD_BOTTOM,
+        );
+        canvas.stroke_rounded_rect(card.x, card.y, card.width, card.height, radius, CARD_BORDER);
 
         // Header.
         let title_x = card.x.saturating_add_unsigned(m(PAD));
         let header_y = centered_y(layout.close_x, scale);
         canvas.draw_text("SETTINGS", title_x, header_y, scale, TEXT);
-        let x_label = canvas.text_width(CLOSE_X_LABEL, scale);
-        let x_left = layout
+        let close_size = m(10);
+        let close_cx = layout
             .close_x
             .x
-            .saturating_add_unsigned(layout.close_x.width.saturating_sub(x_label));
-        canvas.draw_text(CLOSE_X_LABEL, x_left, header_y, scale, TEXT_DIM);
+            .saturating_add_unsigned(layout.close_x.width.saturating_sub(close_size / 2 + m(2)));
+        let close_cy = layout
+            .close_x
+            .y
+            .saturating_add_unsigned(layout.close_x.height / 2);
+        canvas.draw_vector_icon(VectorIcon::Close, close_cx, close_cy, close_size, TEXT_DIM);
 
         // Tab bar.
         for (header, bounds) in layout.tab_rects(unlocked).into_iter().flatten() {
-            let active = header == tab;
-            let (fill, ink) = if active {
-                (ACCENT, ON_ACCENT)
+            let ink = if header == tab {
+                canvas.fill_rounded_gradient_v(
+                    bounds.x,
+                    bounds.y,
+                    bounds.width,
+                    bounds.height,
+                    m(4),
+                    ACCENT_TOP,
+                    ACCENT_BOTTOM,
+                );
+                ON_ACCENT
             } else {
-                (PILL, TEXT_DIM)
+                canvas.fill_rounded_rect(
+                    bounds.x,
+                    bounds.y,
+                    bounds.width,
+                    bounds.height,
+                    m(4),
+                    PILL,
+                );
+                TEXT_DIM
             };
-            canvas.fill_rounded_rect(bounds.x, bounds.y, bounds.width, bounds.height, m(4), fill);
             canvas.draw_text(
                 header.name(),
                 bounds.x.saturating_add_unsigned(m(4)),
@@ -1319,32 +1382,40 @@ impl SettingsOverlay {
         }
 
         // Footer.
-        for (bounds, label) in [
-            (layout.reset, RESET_LABEL),
-            (layout.launcher, RETURN_TO_LAUNCHER_LABEL),
-            (layout.close, CLOSE_LABEL),
+        for (bounds, label, icon) in [
+            (layout.reset, RESET_LABEL, VectorIcon::Reset),
+            (
+                layout.launcher,
+                RETURN_TO_LAUNCHER_LABEL,
+                VectorIcon::LauncherHome,
+            ),
+            (layout.close, CLOSE_LABEL, VectorIcon::Close),
         ] {
-            canvas.fill_rounded_rect(
-                bounds.x,
-                bounds.y,
-                bounds.width,
-                bounds.height,
-                m(6),
-                BUTTON,
-            );
-            canvas.stroke_rounded_rect(
-                bounds.x,
-                bounds.y,
-                bounds.width,
-                bounds.height,
-                m(6),
-                BUTTON_BORDER,
-            );
-            // Every button is centered on its label.
-            let inset = bounds.width.saturating_sub(canvas.text_width(label, scale)) / 2;
+            draw_button(canvas, bounds, m(6));
+            // The icon and the label are centered together on the button, or the label alone on a
+            // button too narrow for both.
+            let label_w = canvas.text_width(label, scale);
+            let room = bounds.width.saturating_sub(m(8));
+            let slot = if room >= label_w.saturating_add(m(FOOTER_ICON_SLOT)) {
+                m(FOOTER_ICON_SLOT)
+            } else {
+                0
+            };
+            let inset = bounds.width.saturating_sub(label_w.saturating_add(slot)) / 2;
+            let icon_x = bounds.x.saturating_add_unsigned(inset);
+            let icon_size = m(FOOTER_ICON);
+            if slot > 0 {
+                canvas.draw_vector_icon(
+                    icon,
+                    icon_x.saturating_add_unsigned(icon_size / 2),
+                    bounds.y.saturating_add_unsigned(bounds.height / 2),
+                    icon_size,
+                    TEXT,
+                );
+            }
             canvas.draw_text(
                 label,
-                bounds.x.saturating_add_unsigned(inset),
+                icon_x.saturating_add_unsigned(slot),
                 centered_y(bounds, scale),
                 scale,
                 TEXT,
@@ -1421,27 +1492,32 @@ impl SettingsOverlay {
         let bounds =
             Self::gear_bounds_avoiding(canvas.width, canvas.height, hud_corner, hud_active);
         let scale = ui_scale(canvas.width, canvas.height);
-        canvas.fill_rounded_rect(
+        let radius = scale.saturating_mul(6);
+        canvas.fill_rounded_gradient_v(
             bounds.x,
             bounds.y,
             bounds.width,
             bounds.height,
-            scale.saturating_mul(6),
-            GEAR_BACKGROUND,
+            radius,
+            GEAR_BACKGROUND_TOP,
+            GEAR_BACKGROUND_BOTTOM,
         );
         canvas.stroke_rounded_rect(
             bounds.x,
             bounds.y,
             bounds.width,
             bounds.height,
-            scale.saturating_mul(6),
+            radius,
             CARD_BORDER,
         );
-        let label = canvas.text_width(GEAR_LABEL, scale);
-        let left = bounds
-            .x
-            .saturating_add_unsigned(bounds.width.saturating_sub(label) / 2);
-        canvas.draw_text(GEAR_LABEL, left, centered_y(bounds, scale), scale, TEXT);
+        let size = bounds.height.saturating_mul(7) / 10;
+        canvas.draw_vector_icon(
+            VectorIcon::Gear,
+            bounds.x.saturating_add_unsigned(bounds.width / 2),
+            bounds.y.saturating_add_unsigned(bounds.height / 2),
+            size,
+            TEXT,
+        );
     }
 }
 
@@ -1497,6 +1573,33 @@ fn click_row(
             setting.set_slider_index(settings, step_at(track, spec, x));
         }
     }
+}
+
+/// Draws the frosted surface of a button at `bounds`: a gradient, brighter at the top, inside a
+/// hairline border.
+fn draw_button(canvas: &mut OverlayCanvas<'_>, bounds: HudBounds, radius: u32) {
+    canvas.fill_rounded_gradient_v(
+        bounds.x,
+        bounds.y,
+        bounds.width,
+        bounds.height,
+        radius,
+        BUTTON_TOP,
+        BUTTON_BOTTOM,
+    );
+    canvas.stroke_rounded_rect(
+        bounds.x,
+        bounds.y,
+        bounds.width,
+        bounds.height,
+        radius,
+        BUTTON_BORDER,
+    );
+}
+
+/// `value` as an `i32`, saturating.
+fn to_i32(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
 }
 
 /// Draws the right-hand control of one row.
@@ -1555,17 +1658,24 @@ fn draw_control(
                 m(4),
                 CHOICE_BG,
             );
-            canvas.draw_text(
-                "<",
-                control.x.saturating_add_unsigned(m(4)),
-                text_y,
-                scale,
+            let arrow_size = m(10);
+            let arrow_cy = control.y.saturating_add_unsigned(control.height / 2);
+            canvas.draw_vector_icon(
+                VectorIcon::ChevronLeft,
+                control.x.saturating_add_unsigned(arrow / 2),
+                arrow_cy,
+                arrow_size,
                 ACCENT,
             );
-            let right = control
-                .x
-                .saturating_add_unsigned(control.width.saturating_sub(arrow).saturating_add(m(4)));
-            canvas.draw_text(">", right, text_y, scale, ACCENT);
+            canvas.draw_vector_icon(
+                VectorIcon::ChevronRight,
+                control
+                    .x
+                    .saturating_add_unsigned(control.width.saturating_sub(arrow / 2)),
+                arrow_cy,
+                arrow_size,
+                ACCENT,
+            );
             let text = setting.choice_text(settings);
             let middle = control.width.saturating_sub(arrow.saturating_mul(2));
             let left =
@@ -1584,8 +1694,16 @@ fn draw_control(
                 .saturating_add_unsigned(control.width.saturating_sub(pill_w));
             let pill_y = control.y.saturating_add_unsigned(m(1));
             let pill_h = control.height.saturating_sub(m(2));
-            canvas.fill_rounded_rect(pill_x, pill_y, pill_w, pill_h, m(6), BUTTON);
-            canvas.stroke_rounded_rect(pill_x, pill_y, pill_w, pill_h, m(6), BUTTON_BORDER);
+            draw_button(
+                canvas,
+                HudBounds {
+                    x: pill_x,
+                    y: pill_y,
+                    width: pill_w,
+                    height: pill_h,
+                },
+                m(6),
+            );
             let left = pill_x.saturating_add_unsigned(pill_w.saturating_sub(label_w) / 2);
             canvas.draw_text(OPEN_LABEL, left, text_y, scale, ACCENT);
         }
@@ -2790,8 +2908,6 @@ mod tests {
             RESET_LABEL,
             RETURN_TO_LAUNCHER_LABEL,
             CLOSE_LABEL,
-            CLOSE_X_LABEL,
-            GEAR_LABEL,
             OPEN_LABEL,
             DIAGNOSTIC_PANEL_LABEL,
         ] {
@@ -2853,6 +2969,132 @@ mod tests {
             );
             assert!(pixels != before, "{tab:?}");
         }
+    }
+
+    fn rendered(w: u32, h: u32, back: Color) -> (Vec<Color>, Layout) {
+        let mut pixels = buffer(w, h, back);
+        open_on(SettingsTab::Controls).render(
+            &mut OverlayCanvas::from_slice(w, h, &mut pixels),
+            &PlayerSettings::default(),
+            &[],
+        );
+        (pixels, Layout::new(w, h))
+    }
+
+    fn at(pixels: &[Color], w: u32, x: i32, y: i32) -> Color {
+        pixels[usize::try_from(y).unwrap() * w as usize + usize::try_from(x).unwrap()]
+    }
+
+    fn brightness(color: Color) -> u32 {
+        u32::from(color.r) + u32::from(color.g) + u32::from(color.b)
+    }
+
+    #[test]
+    fn the_card_casts_a_shadow_that_fades_with_distance() {
+        let (w, h) = (1280, 720);
+        let (pixels, layout) = rendered(w, h, Color::WHITE);
+        let card = layout.card;
+        let mid = card.y + i32::try_from(card.height / 2).unwrap();
+        let near = brightness(at(&pixels, w, card.x - 2, mid));
+        let farther = brightness(at(
+            &pixels,
+            w,
+            card.x - i32::try_from(layout.m(10)).unwrap(),
+            mid,
+        ));
+        let outside = brightness(at(&pixels, w, 2, mid));
+        assert!(near < farther, "{near} {farther}");
+        assert!(farther < outside, "{farther} {outside}");
+    }
+
+    #[test]
+    fn the_card_deepens_from_top_to_bottom() {
+        let (w, h) = (1280, 720);
+        let (pixels, layout) = rendered(w, h, Color::BLACK);
+        let card = layout.card;
+        let x = card.x + i32::try_from(layout.m(2)).unwrap();
+        let top = at(
+            &pixels,
+            w,
+            x,
+            card.y + i32::try_from(card.height / 5).unwrap(),
+        );
+        let bottom = at(
+            &pixels,
+            w,
+            x,
+            card.y + i32::try_from(card.height * 4 / 5).unwrap(),
+        );
+        assert!(brightness(top) > brightness(bottom), "{top:?} {bottom:?}");
+    }
+
+    #[test]
+    fn the_active_tab_is_a_sky_gradient() {
+        let (w, h) = (1280, 720);
+        let (pixels, layout) = rendered(w, h, Color::BLACK);
+        let (_, tab) = layout.tab_rects(false)[0].unwrap();
+        let x = tab.x + i32::try_from(layout.m(2)).unwrap();
+        let top = at(&pixels, w, x, tab.y + i32::try_from(layout.m(4)).unwrap());
+        let bottom = at(&pixels, w, x, tab.y + i32::try_from(layout.m(12)).unwrap());
+        assert!(top.r > bottom.r && top.g > bottom.g, "{top:?} {bottom:?}");
+        assert!(top.b > 200 && bottom.b > 200, "still sky blue");
+    }
+
+    #[test]
+    fn the_footer_buttons_carry_their_icons() {
+        let (w, h) = (1280, 720);
+        let (with_icons, layout) = rendered(w, h, Color::BLACK);
+        assert!(!layout.stacked);
+        for button in [layout.reset, layout.launcher, layout.close] {
+            // Left of the label sits the icon: bright pixels where a plain button has none.
+            let left = button.x + i32::try_from(layout.m(4)).unwrap();
+            let right = left + i32::try_from(layout.m(FOOTER_ICON)).unwrap();
+            let lit = (button.y..button.y + i32::try_from(button.height).unwrap())
+                .flat_map(|y| (left..right).map(move |x| (x, y)))
+                .filter(|&(x, y)| brightness(at(&with_icons, w, x, y)) > 600)
+                .count();
+            assert!(lit > 10, "{button:?} has no icon");
+        }
+    }
+
+    #[test]
+    fn a_cramped_footer_drops_the_icons_and_keeps_the_labels_apart() {
+        let layout = Layout::new(320, 240);
+        assert!(!layout.stacked);
+        let widest = text_width(RETURN_TO_LAUNCHER_LABEL, layout.scale) + layout.m(8);
+        assert_eq!(layout.launcher.width, widest, "no icon slot");
+    }
+
+    #[test]
+    fn the_choice_arrows_are_vector_chevrons() {
+        let (w, h) = (1280, 720);
+        let settings = PlayerSettings::default();
+        let mut overlay = open_on(SettingsTab::Display);
+        overlay.select_row(0);
+        let mut pixels = buffer(w, h, Color::BLACK);
+        overlay.render(
+            &mut OverlayCanvas::from_slice(w, h, &mut pixels),
+            &settings,
+            &[],
+        );
+        let layout = Layout::new(w, h);
+        let rows = SettingsTab::Display.rows(false);
+        let index = rows
+            .iter()
+            .position(|row| row.kind() == Kind::Choice)
+            .expect("the Display tab has a choice row");
+        let control = layout.control(layout.row_rect(index));
+        let accent_near = |cx: i32| {
+            let reach = i32::try_from(layout.m(5)).unwrap();
+            let cy = control.y + i32::try_from(control.height / 2).unwrap();
+            (cy - reach..=cy + reach)
+                .flat_map(|y| (cx - reach..=cx + reach).map(move |x| (x, y)))
+                .filter(|&(x, y)| at(&pixels, w, x, y).b > 150)
+                .count()
+        };
+        let arrow = i32::try_from(layout.m(ARROW_W)).unwrap();
+        assert!(accent_near(control.x + arrow / 2) > 4);
+        assert!(accent_near(control.x + i32::try_from(control.width).unwrap() - arrow / 2) > 4);
     }
 
     #[test]
