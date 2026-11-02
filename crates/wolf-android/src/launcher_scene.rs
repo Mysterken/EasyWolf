@@ -23,10 +23,12 @@
 //! work, and a pick to import is confirmed in a dialog ([`LauncherScene::ask_import_saves`]) before
 //! anything is replaced.
 //!
-//! Text is the 8x8 bitmap font of `wolf_render::font`, which covers Latin and
-//! Japanese, so a game's own title shows as it is written.
+//! Text is the device's own UI face when the app has one ([`LauncherScene::set_font`]), else the
+//! 8x8 bitmap font of `wolf_render::font`, which covers Latin and Japanese, so a game's own title
+//! shows as it is written. A character the face lacks is drawn by the bitmap font as well.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Duration;
 
 use winit::event::TouchPhase;
@@ -590,6 +592,8 @@ pub struct LauncherScene {
     overlay: Overlay,
     events: VecDeque<LauncherEvent>,
     dirty: bool,
+    /// The face the screen's text is drawn with; `None` is the 8x8 bitmap font.
+    font: Option<Arc<fontdue::Font>>,
 }
 
 impl LauncherScene {
@@ -626,7 +630,15 @@ impl LauncherScene {
             overlay: Overlay::None,
             events: VecDeque::new(),
             dirty: true,
+            font: None,
         }
+    }
+
+    /// Draws the screen's text with `font`, a face of the device (crisp titles, authors and
+    /// buttons at the window's resolution); `None` returns to the 8x8 bitmap font.
+    pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+        self.font = font;
+        self.dirty = true;
     }
 
     /// Lists `games` instead, as the library changed. The scroll stays where it can.
@@ -1532,9 +1544,10 @@ impl LauncherScene {
     /// Draws the screen into the `width` x `height` pixels of `pixels`
     /// (drawing nothing if they are too few).
     pub fn draw(&self, pixels: &mut [u32], width: u32, height: u32) {
-        let Some(mut canvas) = Canvas::new(pixels, width, height) else {
+        let Some(canvas) = Canvas::new(pixels, width, height) else {
             return;
         };
+        let mut canvas = canvas.with_font(self.font.as_deref());
         let layout = &self.layout;
         canvas.fill_rect(
             (0, 0, px(f64::from(width)), px(f64::from(height))),
@@ -2499,6 +2512,29 @@ mod tests {
 
     fn rgb([r, g, b, _]: [u8; 4]) -> u32 {
         blend_pixel(0, [r, g, b, 255])
+    }
+
+    #[test]
+    fn a_face_redraws_the_text_and_none_gives_the_bitmap_font_back() {
+        let face = Arc::new(
+            fontdue::Font::from_bytes(
+                wolf_render::test_font::synthetic_font("Test Sans"),
+                fontdue::FontSettings::default(),
+            )
+            .unwrap(),
+        );
+        let mut scene = scene(3);
+        let bitmap = drawn(&scene);
+        assert!(scene.take_dirty());
+        scene.set_font(Some(face));
+        assert!(scene.take_dirty(), "a new face asks for a redraw");
+        let smooth = drawn(&scene);
+        assert_ne!(smooth, bitmap);
+        // The backdrop and the cards are the same; only text pixels changed.
+        let card = scene.layout().card_bounds(0, 0.0);
+        assert_eq!(at(&smooth, px(card.0) + 2, px(card.1) + 2), rgb(CARD_FILL));
+        scene.set_font(None);
+        assert_eq!(drawn(&scene), bitmap);
     }
 
     #[test]

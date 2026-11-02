@@ -8,6 +8,8 @@
 //! settings, and an edit is reported once for the front end to save. The session reads no file
 //! and draws on no window; the front end gives it input and takes pixels.
 
+use std::sync::Arc;
+
 use wolf_core::AudioEngine;
 use wolf_render::overlay::{HudBounds, HudStats, OverlayCanvas, hud_bounds, render_hud};
 use wolf_render::{AudioLevels, HudTab};
@@ -25,6 +27,8 @@ pub struct SettingsSession {
     overlay: SettingsOverlay,
     soundfonts: Vec<String>,
     layer: OverlayLayer,
+    /// The face the overlay's text is drawn with; `None` is the built-in 8 x 8 font.
+    font: Option<Arc<fontdue::Font>>,
     volume: Option<VolumeHandle>,
     /// Counts the edits, so [`Self::sync_host`] knows when to apply.
     revision: u64,
@@ -43,12 +47,26 @@ impl SettingsSession {
             overlay: SettingsOverlay::new(),
             soundfonts: Vec::new(),
             layer: OverlayLayer::new(),
+            font: None,
             volume: None,
             revision: 0,
             applied: None,
             unsaved: false,
             diagnostic_pending: false,
         }
+    }
+
+    /// Draws the overlay's text (the modal, the HUD, the gear, the developer panel's chrome) with
+    /// `font`, a face of the device; `None` returns to the built-in 8 x 8 font. The next
+    /// [`Self::compose`] redraws the whole overlay in it.
+    pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+        self.font = font;
+        self.layer = OverlayLayer::new();
+    }
+
+    /// The face the overlay's text is drawn with.
+    pub fn font(&self) -> Option<&Arc<fontdue::Font>> {
+        self.font.as_ref()
     }
 
     pub fn settings(&self) -> &PlayerSettings {
@@ -305,8 +323,12 @@ impl SettingsSession {
         }
         let overlay = &self.overlay;
         let soundfonts = &self.soundfonts;
-        self.layer
-            .update(width, height, &regions, |canvas: &mut OverlayCanvas<'_>| {
+        self.layer.update_with_font(
+            width,
+            height,
+            &regions,
+            self.font.as_deref(),
+            |canvas: &mut OverlayCanvas<'_>| {
                 if overlay.is_open() {
                     overlay.render(canvas, settings, soundfonts);
                 } else if let Some(host) = diagnostic {
@@ -315,7 +337,8 @@ impl SettingsSession {
                     render_hud(canvas, settings.hud_mode, settings.hud_corner, stats);
                     overlay.render_gear(canvas, settings.hud_corner, hud_on);
                 }
-            });
+            },
+        );
         &self.layer
     }
 
@@ -345,6 +368,41 @@ mod tests {
 
     fn host() -> EngineHost {
         EngineHost::new(crate::AssetLoader::load_from(None))
+    }
+
+    /// A face with a glyph for every character of the modal's title.
+    fn title_face() -> Arc<fontdue::Font> {
+        use wolf_render::test_font::{TestGlyph, synthetic_font_with};
+        let glyphs: Vec<TestGlyph> = "SETINGS"
+            .chars()
+            .map(|c| TestGlyph {
+                c,
+                advance: 600,
+                bottom: 0,
+            })
+            .collect();
+        let bytes = synthetic_font_with("Title", &glyphs, 800);
+        Arc::new(fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap())
+    }
+
+    #[test]
+    fn the_overlay_is_drawn_in_the_face_and_back_in_the_builtin_font() {
+        let (w, h) = (960, 540);
+        let stats = HudStats::default();
+        let mut session = session();
+        session.toggle();
+        let builtin = session.compose(w, h, &stats).pixels().to_vec();
+
+        session.set_font(Some(title_face()));
+        assert!(session.font().is_some());
+        let smooth = session.compose(w, h, &stats).pixels().to_vec();
+        assert_ne!(smooth, builtin);
+        // The face blends partly covered pixels; the 8 x 8 font paints whole squares.
+        let partial = |pixels: &[Color]| pixels.iter().any(|p| p.a != 0 && p.a != 255);
+        assert!(partial(&smooth));
+
+        session.set_font(None);
+        assert_eq!(session.compose(w, h, &stats).pixels(), builtin);
     }
 
     #[test]

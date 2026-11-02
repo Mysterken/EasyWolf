@@ -30,6 +30,7 @@ use wolf_render::FrameBuffer;
 use crate::hud::{Canvas, draw_controls};
 use crate::input::{Circle, HudLayout, TouchControl, TouchTracker};
 use crate::scaler::Viewport;
+use wolf_host::{FilterMode, ScaleMode};
 
 /// What the frame shader reads: where the frame is drawn and how big it and
 /// the target are. Matches `FrameUniforms` in `frame.wgsl`.
@@ -42,18 +43,40 @@ pub struct FrameUniforms {
     pub source: [u32; 2],
     /// The target's width and height.
     pub target: [u32; 2],
+    /// 0 reads the texel the CPU blit copies ([`FILTER_NEAREST`]), 1 samples the texture with the
+    /// bilinear filter ([`FILTER_LINEAR`]).
+    pub filter: u32,
+    /// Fills the struct to the 16-byte multiple WGSL gives a struct holding a `vec4`.
+    pub padding: [u32; 3],
 }
 
+/// [`FrameUniforms::filter`] of [`FilterMode::Nearest`].
+pub const FILTER_NEAREST: u32 = 0;
+/// [`FrameUniforms::filter`] of [`FilterMode::Linear`].
+pub const FILTER_LINEAR: u32 = 1;
+
 impl FrameUniforms {
-    /// A `source` sized frame shown on a `target` sized screen as
-    /// [`Viewport::fit`] places it.
-    pub fn new(source: (u32, u32), target: (u32, u32)) -> Self {
-        let v = Viewport::fit(source.0, source.1, target.0, target.1);
+    /// A `source` sized frame shown on a `target` sized screen as `scale_mode` places it
+    /// ([`Viewport::for_mode`]), read without filtering.
+    pub fn new(source: (u32, u32), target: (u32, u32), scale_mode: ScaleMode) -> Self {
+        let v = Viewport::for_mode(scale_mode, source.0, source.1, target.0, target.1);
         Self {
             viewport: [v.x, v.y, v.width, v.height],
             source: [source.0, source.1],
             target: [target.0, target.1],
+            filter: FILTER_NEAREST,
+            padding: [0; 3],
         }
+    }
+
+    /// The same placement with the frame sampled by `filter`.
+    #[must_use]
+    pub fn with_filter(mut self, filter: FilterMode) -> Self {
+        self.filter = match filter {
+            FilterMode::Nearest => FILTER_NEAREST,
+            FilterMode::Linear => FILTER_LINEAR,
+        };
+        self
     }
 
     /// True when the frame covers no pixel: nothing is drawn.
@@ -292,7 +315,8 @@ mod tests {
 
     /// What the frame shader puts on the screen, pixel by pixel.
     fn shaded(frame: &FrameBuffer, screen: (u32, u32)) -> Vec<u32> {
-        let uniforms = FrameUniforms::new((frame.width, frame.height), screen);
+        let uniforms =
+            FrameUniforms::new((frame.width, frame.height), screen, ScaleMode::AspectFit);
         let mut packed = Vec::new();
         pack_frame(frame, &mut packed).unwrap();
         let mut out = Vec::with_capacity(screen.0 as usize * screen.1 as usize);
@@ -318,7 +342,7 @@ mod tests {
         for screen in SCREENS {
             let mut blit = vec![0xDEAD_BEEF; screen.0 as usize * screen.1 as usize];
             let viewport = blit_framebuffer(&frame, &mut blit, screen.0, screen.1);
-            let uniforms = FrameUniforms::new((640, 480), screen);
+            let uniforms = FrameUniforms::new((640, 480), screen, ScaleMode::AspectFit);
             assert_eq!(uniforms.viewport(), viewport, "{screen:?}");
             assert!(shaded(&frame, screen) == blit, "{screen:?}: pixels differ");
         }
@@ -330,7 +354,8 @@ mod tests {
         // 65 % of the screen: 3x (1920 x 1440) covers 55 % of the inner display, so
         // it is fitted by the fraction that just fits instead: 2344 / 640 = 3.6625,
         // 2156 / 640 = 3.36875; on the outer display the fit is 1060 / 640 = 1.65625.
-        let viewport = |w, h| FrameUniforms::new((640, 480), (w, h)).viewport();
+        let viewport =
+            |w, h| FrameUniforms::new((640, 480), (w, h), ScaleMode::AspectFit).viewport();
         let at = |x, y, width, height| Viewport {
             x,
             y,
@@ -348,12 +373,52 @@ mod tests {
 
     #[test]
     fn an_empty_frame_or_screen_draws_nothing() {
-        assert!(FrameUniforms::new((0, 0), (100, 100)).is_empty());
-        assert!(FrameUniforms::new((640, 480), (0, 100)).is_empty());
+        assert!(FrameUniforms::new((0, 0), (100, 100), ScaleMode::AspectFit).is_empty());
+        assert!(FrameUniforms::new((640, 480), (0, 100), ScaleMode::AspectFit).is_empty());
         assert_eq!(
-            FrameUniforms::new((640, 480), (0, 100)).texel_at(0, 0),
+            FrameUniforms::new((640, 480), (0, 100), ScaleMode::AspectFit).texel_at(0, 0),
             None
         );
+    }
+
+    #[test]
+    fn the_scale_mode_places_the_frame() {
+        let screen = (2400, 1080);
+        let place = |mode| FrameUniforms::new((640, 480), screen, mode);
+        assert_eq!(
+            place(ScaleMode::AspectFit).viewport(),
+            Viewport::fit(640, 480, 2400, 1080)
+        );
+        // 2x in the middle of the screen, black around it.
+        let integer = place(ScaleMode::IntegerScale);
+        assert_eq!(integer.viewport.map(u64::from), [560, 60, 1280, 960]);
+        assert_eq!(integer.texel_at(559, 500), None);
+        assert_eq!(integer.texel_at(560, 60), Some((0, 0)));
+        assert_eq!(integer.texel_at(1839, 1019), Some((639, 479)));
+        // Every source pixel is the same size on the screen.
+        assert_eq!(integer.texel_at(562, 62), Some((1, 1)));
+        // The stretched frame covers the screen and its corners are the frame's.
+        let stretch = place(ScaleMode::Stretch);
+        assert_eq!(stretch.viewport, [0, 0, 2400, 1080]);
+        assert_eq!(stretch.texel_at(0, 0), Some((0, 0)));
+        assert_eq!(stretch.texel_at(2399, 1079), Some((639, 479)));
+        assert_eq!(stretch.texel_at(1200, 540), Some((320, 240)));
+    }
+
+    #[test]
+    fn the_filter_mode_sets_only_the_filter_flag() {
+        let nearest = FrameUniforms::new((640, 480), (2400, 1080), ScaleMode::AspectFit);
+        assert_eq!(nearest.filter, FILTER_NEAREST);
+        let linear = nearest.with_filter(FilterMode::Linear);
+        assert_eq!(linear.filter, FILTER_LINEAR);
+        assert_eq!(
+            FrameUniforms {
+                filter: FILTER_NEAREST,
+                ..linear
+            },
+            nearest
+        );
+        assert_eq!(linear.with_filter(FilterMode::Nearest), nearest);
     }
 
     #[test]
@@ -361,7 +426,7 @@ mod tests {
         // The launcher is drawn at the screen's size, so the same shader shows it
         // untouched.
         for screen in SCREENS {
-            let uniforms = FrameUniforms::new(screen, screen);
+            let uniforms = FrameUniforms::new(screen, screen, ScaleMode::AspectFit);
             assert_eq!(
                 uniforms.viewport(),
                 Viewport::fit(screen.0, screen.1, screen.0, screen.1)
@@ -606,14 +671,24 @@ mod tests {
             HudState::of(&faint),
             "the opacity alone"
         );
-        for layout in [wolf_host::PadLayout::Minimal, wolf_host::PadLayout::Off] {
-            let mut gone = tracker((2344, 2156), &[]);
-            gone.set_options(crate::input::PadOptions {
-                layout,
-                ..crate::input::PadOptions::default()
-            });
-            assert_eq!(HudState::of(&gone), None, "{layout:?}");
-        }
+        let mut gone = tracker((2344, 2156), &[]);
+        gone.set_options(crate::input::PadOptions {
+            layout: wolf_host::PadLayout::Off,
+            ..crate::input::PadOptions::default()
+        });
+        assert_eq!(HudState::of(&gone), None, "an off layout shows nothing");
+        // The compact layout is drawn, smaller and fainter than the standard one.
+        let mut compact = tracker((2344, 2156), &[]);
+        compact.set_options(crate::input::PadOptions {
+            layout: wolf_host::PadLayout::Minimal,
+            ..crate::input::PadOptions::default()
+        });
+        let (standard, compact) = (
+            HudState::of(&idle).unwrap(),
+            HudState::of(&compact).expect("the compact layout is drawn"),
+        );
+        assert!(compact.alpha < standard.alpha);
+        assert!(compact.layout.dpad.radius < standard.layout.dpad.radius);
     }
 
     #[test]

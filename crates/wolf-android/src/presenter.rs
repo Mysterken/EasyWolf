@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::{EngineHost, OverlayLayer, composite_onto};
+use wolf_host::{EngineHost, FilterMode, OverlayLayer, ScaleMode, composite_onto};
 
 use crate::gpu::{GpuPresenter, Outcome};
 use crate::hud::draw_hud;
 use crate::input::TouchTracker;
 use crate::launcher_scene::LauncherScene;
-use crate::scaler::{blit_framebuffer, from_surface_pixel, to_surface_pixel};
+use crate::scaler::{blit_framebuffer_mode, from_surface_pixel, to_surface_pixel};
 
 /// Why a window could not be given anything to present with.
 #[derive(Debug)]
@@ -130,6 +130,10 @@ pub(crate) struct Presenter {
     /// The size the presenter is bound to; zero until the window has one.
     pub(crate) size: PhysicalSize<u32>,
     gpu_rebuilds: u32,
+    /// How the player has the game's frame placed on the screen and sampled. A GPU backend
+    /// follows both; the CPU path places the frame as asked and copies the nearest texel.
+    scale_mode: ScaleMode,
+    filter_mode: FilterMode,
 }
 
 impl Presenter {
@@ -141,9 +145,21 @@ impl Presenter {
             size: PhysicalSize::new(0, 0),
             window,
             gpu_rebuilds: 0,
+            scale_mode: ScaleMode::default(),
+            filter_mode: FilterMode::default(),
         };
         presenter.resize(presenter.window.inner_size());
         Ok(presenter)
+    }
+
+    /// Shows the game's frame placed by `scale` and sampled by `filter` from the next frame on
+    /// (the player's settings). Cheap enough to give on every frame.
+    pub(crate) fn set_display(&mut self, scale: ScaleMode, filter: FilterMode) {
+        self.scale_mode = scale;
+        self.filter_mode = filter;
+        if let Backend::Gpu(gpu) = &mut self.backend {
+            gpu.set_display(scale, filter);
+        }
     }
 
     /// The GPU path, or the CPU path when the GPU cannot start. Logs the choice.
@@ -226,6 +242,7 @@ impl Presenter {
                 gpu.summary()
             );
             self.backend = Backend::Gpu(Box::new(gpu));
+            self.set_display(self.scale_mode, self.filter_mode);
         } else {
             self.use_cpu();
         }
@@ -259,8 +276,9 @@ impl Presenter {
         let outcome = match &mut self.backend {
             Backend::Gpu(gpu) => gpu.present_game(host.presentation(), tracker, layer),
             Backend::Soft(soft) => {
+                let scale = self.scale_mode;
                 soft.present_with(&self.window, self.size, |buffer, width, height| {
-                    blit_framebuffer(host.presentation(), buffer, width, height);
+                    blit_framebuffer_mode(scale, host.presentation(), buffer, width, height);
                     draw_hud(buffer, width, height, tracker);
                     composite_onto(
                         layer,

@@ -481,7 +481,7 @@ fn draw_button(
         scale.saturating_mul(PILL_CORNER),
         fill,
     );
-    let inset = bounds.width.saturating_sub(text_width(label, scale)) / 2;
+    let inset = bounds.width.saturating_sub(canvas.text_width(label, scale)) / 2;
     canvas.draw_text(
         label,
         bounds.x.saturating_add_unsigned(inset),
@@ -663,8 +663,15 @@ impl DiagnosticLayout {
             .body
             .y
             .saturating_add_unsigned(u32::try_from(row).unwrap_or(u32::MAX).saturating_mul(step));
-        let mut x = self.body.x;
-        let mut room = self.columns();
+        // The body is laid out in character columns (the tables pad their cells with spaces), so
+        // it keeps the fixed-width built-in font; the chrome around it uses the canvas's face.
+        let face = canvas.font.take();
+        self.draw_spans(canvas, line, self.body.x, y);
+        canvas.font = face;
+    }
+
+    fn draw_spans(&self, canvas: &mut OverlayCanvas<'_>, line: &Line, x: i32, y: i32) {
+        let (mut x, mut room) = (x, self.columns());
         for span in line {
             if room == 0 {
                 return;

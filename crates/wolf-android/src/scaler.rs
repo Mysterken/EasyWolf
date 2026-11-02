@@ -9,7 +9,7 @@
 //! that just fits, keeping the aspect ratio. Everything outside the viewport
 //! is black.
 
-use wolf_host::ViewRect;
+use wolf_host::{ScaleMode, ViewRect};
 use wolf_render::{Color, FrameBuffer};
 
 /// Black, for the margins around the viewport.
@@ -80,6 +80,49 @@ impl Viewport {
 }
 
 impl Viewport {
+    /// The viewport the player's `mode` gives a `src_width` x `src_height` surface on a
+    /// `screen_width` x `screen_height` screen. Empty if either size has a zero side.
+    ///
+    /// * [`ScaleMode::AspectFit`] is [`Self::fit`].
+    /// * [`ScaleMode::IntegerScale`] is the largest whole multiplier (1x, 2x, ...) that fits both
+    ///   axes, centered in black borders; a screen smaller than the surface has no whole
+    ///   multiplier and gets the fractional fit.
+    /// * [`ScaleMode::Stretch`] is the whole screen, whatever the aspect ratio.
+    pub fn for_mode(
+        mode: ScaleMode,
+        src_width: u32,
+        src_height: u32,
+        screen_width: u32,
+        screen_height: u32,
+    ) -> Self {
+        let fit = Self::fit(src_width, src_height, screen_width, screen_height);
+        if fit.width == 0 {
+            return fit;
+        }
+        match mode {
+            ScaleMode::AspectFit => fit,
+            ScaleMode::Stretch => Self {
+                x: 0,
+                y: 0,
+                width: screen_width,
+                height: screen_height,
+            },
+            ScaleMode::IntegerScale => {
+                let whole = (screen_width / src_width).min(screen_height / src_height);
+                if whole == 0 {
+                    return fit;
+                }
+                let (width, height) = (src_width * whole, src_height * whole);
+                Self {
+                    x: (screen_width - width) / 2,
+                    y: (screen_height - height) / 2,
+                    width,
+                    height,
+                }
+            }
+        }
+    }
+
     /// The viewport as the rectangle the pointer is mapped through.
     pub fn rect(&self) -> ViewRect {
         ViewRect::from_pixels(
@@ -109,6 +152,18 @@ pub fn blit_framebuffer(
     dst_width: u32,
     dst_height: u32,
 ) -> Viewport {
+    blit_framebuffer_mode(ScaleMode::AspectFit, src, dst, dst_width, dst_height)
+}
+
+/// [`blit_framebuffer`] placing the frame as the player's scale `mode` says
+/// ([`Viewport::for_mode`]).
+pub fn blit_framebuffer_mode(
+    mode: ScaleMode,
+    src: &FrameBuffer,
+    dst: &mut [u32],
+    dst_width: u32,
+    dst_height: u32,
+) -> Viewport {
     let (dw, dh) = (dst_width as usize, dst_height as usize);
     let empty = Viewport::fit(0, 0, 0, 0);
     let Some(dst) = dw.checked_mul(dh).and_then(|len| dst.get_mut(..len)) else {
@@ -120,7 +175,7 @@ pub fn blit_framebuffer(
     if src.pixels.len() < sw * sh {
         return empty;
     }
-    let viewport = Viewport::fit(src.width, src.height, dst_width, dst_height);
+    let viewport = Viewport::for_mode(mode, src.width, src.height, dst_width, dst_height);
     if viewport.width == 0 {
         return viewport;
     }
@@ -325,6 +380,87 @@ mod tests {
                 assert!(v.x + v.width <= sw && v.y + v.height <= sh, "{sw}x{sh}");
             }
         }
+    }
+
+    #[test]
+    fn aspect_fit_is_the_standard_viewport() {
+        for (sw, sh) in [(2400, 1080), (1080, 2400), (2344, 2156), (1920, 1440)] {
+            assert_eq!(
+                Viewport::for_mode(ScaleMode::AspectFit, 640, 480, sw, sh),
+                Viewport::fit(640, 480, sw, sh)
+            );
+        }
+    }
+
+    #[test]
+    fn integer_scale_is_the_largest_whole_multiple_centered() {
+        let at = |x, y, width, height| Viewport {
+            x,
+            y,
+            width,
+            height,
+        };
+        let mode = |sw, sh| Viewport::for_mode(ScaleMode::IntegerScale, 640, 480, sw, sh);
+        // 2400 x 1080 holds 3x horizontally and 2x vertically: 2x, in black borders.
+        assert_eq!(mode(2400, 1080), at(560, 60, 1280, 960));
+        // A phone the standard fit would scale by 3.66 gets 3x, though it covers less.
+        assert_eq!(mode(2344, 2156), at(212, 358, 1920, 1440));
+        // Exactly one multiple.
+        assert_eq!(mode(640, 480), at(0, 0, 640, 480));
+        // Other sizes land on whole pixels of the source.
+        for (sw, sh) in [(1000, 700), (1920, 1080), (3000, 2000)] {
+            let v = mode(sw, sh);
+            assert_eq!((v.width % 640, v.height % 480), (0, 0), "{sw}x{sh}");
+            assert_eq!(v.width / 640, v.height / 480);
+            assert_eq!(
+                (v.x, v.y),
+                ((sw - v.width) / 2, (sh - v.height) / 2),
+                "{sw}x{sh}"
+            );
+        }
+        // A screen smaller than the surface has no whole multiple: the fractional fit.
+        assert_eq!(mode(500, 300), Viewport::fit(640, 480, 500, 300));
+    }
+
+    #[test]
+    fn stretch_fills_the_screen() {
+        for (sw, sh) in [(2400, 1080), (1080, 2400), (7, 3)] {
+            assert_eq!(
+                Viewport::for_mode(ScaleMode::Stretch, 640, 480, sw, sh),
+                Viewport {
+                    x: 0,
+                    y: 0,
+                    width: sw,
+                    height: sh
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn every_mode_gives_an_empty_viewport_for_an_empty_size() {
+        for mode in [
+            ScaleMode::AspectFit,
+            ScaleMode::IntegerScale,
+            ScaleMode::Stretch,
+        ] {
+            for (src, screen) in [((0, 3), (10, 10)), ((4, 3), (0, 10)), ((4, 3), (10, 0))] {
+                let v = Viewport::for_mode(mode, src.0, src.1, screen.0, screen.1);
+                assert_eq!((v.width, v.height), (0, 0), "{mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stretched_blit_leaves_no_margin() {
+        let mut dst = vec![GARBAGE; 6 * 3];
+        let v = blit_framebuffer_mode(ScaleMode::Stretch, &quad(), &mut dst, 6, 3);
+        assert_eq!((v.x, v.y, v.width, v.height), (0, 0, 6, 3));
+        assert!(!dst.contains(&GARBAGE) && !dst.contains(&MARGIN_PIXEL));
+        // The aspect-fit blit of the same frame has margins at the sides.
+        let mut fitted = vec![GARBAGE; 6 * 3];
+        blit_framebuffer_mode(ScaleMode::AspectFit, &quad(), &mut fitted, 6, 3);
+        assert!(fitted.contains(&MARGIN_PIXEL));
     }
 
     #[test]

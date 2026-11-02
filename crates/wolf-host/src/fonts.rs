@@ -13,6 +13,11 @@
 //!
 //! Encrypted fonts (`*.ttf.wolfx`) and bitmap fonts (`*.fnt`) are not read.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Arc, OnceLock};
+
 use wolf_render::{FONT_SLOTS, FontEngine};
 
 use crate::files::GameFiles;
@@ -133,6 +138,57 @@ const ANDROID_FONT_DIRS: [&str; 5] = [
     "/system_ext/fonts",
 ];
 
+/// The faces the player's own UI (the settings modal, the HUD, the catalogue) is drawn with,
+/// the platform's UI font first. Android's Roboto is a few hundred kilobytes; the Noto Sans CJK
+/// collection is there for a device without Roboto, and [`UI_FONT_MAX_BYTES`] decides whether it
+/// is small enough to build.
+#[cfg(not(target_arch = "wasm32"))]
+const UI_FONT_FILES: &[&str] = &[
+    // Android.
+    "/system/fonts/Roboto-Regular.ttf",
+    "/system/fonts/NotoSansCJK-Regular.ttc",
+    "/system/fonts/DroidSans.ttf",
+    // Windows, and the C: drive a WSL or MSYS host mounts.
+    "C:\\Windows\\Fonts\\segoeui.ttf",
+    "/mnt/c/Windows/Fonts/segoeui.ttf",
+    "/c/Windows/Fonts/segoeui.ttf",
+    // macOS.
+    "/System/Library/Fonts/SFPro.ttf",
+    "/System/Library/Fonts/SFNS.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+    // Linux.
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+];
+
+/// The largest font file [`FontLibrary::system_ui_font`] builds. `fontdue` outlines every glyph of
+/// a face when it opens it (330 MiB for Android's Noto Sans CJK), which is a price the UI's
+/// handful of strings does not warrant; a larger file is passed over for the next candidate, and
+/// the built-in 8 x 8 font draws what no face covers.
+#[cfg(not(target_arch = "wasm32"))]
+const UI_FONT_MAX_BYTES: u64 = 8 << 20;
+
+/// The first of `candidates` that is a font of at most [`UI_FONT_MAX_BYTES`] and parses.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_ui_font(candidates: &[&Path]) -> Option<Arc<fontdue::Font>> {
+    candidates.iter().find_map(|path| {
+        let size = std::fs::metadata(path).ok()?.len();
+        if size > UI_FONT_MAX_BYTES {
+            return None;
+        }
+        let bytes = std::fs::read(path).ok()?;
+        if wolf_parsers::protection::is_wolfx("", &bytes) {
+            return None;
+        }
+        fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
+            .ok()
+            .map(Arc::new)
+    })
+}
+
 /// The files of a Windows font folder the games and the fallback tables
 /// name. Scanning the whole folder (hundreds of files, ~500 MB) over WSL's
 /// 9P bridge takes ~15 s, so [`FontLibrary::system`] reads only these and
@@ -242,6 +298,22 @@ impl FontLibrary {
                     library.add_known_windows_fonts(dir);
                 }
                 library
+            })
+            .clone()
+    }
+
+    /// The device's own UI face, for the player's overlay and catalogue: the first of
+    /// [`UI_FONT_FILES`] that exists (Roboto on Android, Segoe UI on Windows, `DejaVu` Sans on
+    /// Linux) and is small enough to build ([`UI_FONT_MAX_BYTES`]); `None` when the host has
+    /// none, and the UI then draws with the built-in 8 x 8 font alone. Read once per process and
+    /// shared afterwards.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn system_ui_font() -> Option<Arc<fontdue::Font>> {
+        static UI_FONT: OnceLock<Option<Arc<fontdue::Font>>> = OnceLock::new();
+        UI_FONT
+            .get_or_init(|| {
+                let candidates: Vec<&Path> = UI_FONT_FILES.iter().map(Path::new).collect();
+                load_ui_font(&candidates)
             })
             .clone()
     }
@@ -1316,6 +1388,49 @@ mod tests {
         );
         assert_eq!(engine.text_width(0, line, 24), width(&regular));
         assert_ne!(width(&semibold), width(&regular));
+    }
+
+    #[test]
+    fn the_ui_font_is_the_first_candidate_that_builds() {
+        let dir = std::env::temp_dir().join(format!("easywolf-ui-font-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (absent, junk, good) = (
+            dir.join("absent.ttf"),
+            dir.join("junk.ttf"),
+            dir.join("Roboto-Regular.ttf"),
+        );
+        std::fs::write(&junk, b"not a font").unwrap();
+        std::fs::write(&good, synthetic_font("Roboto")).unwrap();
+        let font = load_ui_font(&[absent.as_path(), junk.as_path(), good.as_path()])
+            .expect("the third candidate builds");
+        assert!(font.lookup_glyph_index('m') != 0);
+        assert!(load_ui_font(&[absent.as_path(), junk.as_path()]).is_none());
+        assert!(load_ui_font(&[]).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_font_file_too_large_to_build_is_passed_over() {
+        let dir = std::env::temp_dir().join(format!("easywolf-big-font-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (big, small) = (dir.join("big.ttf"), dir.join("small.ttf"));
+        // A valid font followed by padding past the limit: still too large to build.
+        let mut bytes = synthetic_font("Big");
+        bytes.resize(usize::try_from(UI_FONT_MAX_BYTES).unwrap() + 1, 0);
+        std::fs::write(&big, bytes).unwrap();
+        std::fs::write(&small, synthetic_font("Small")).unwrap();
+        assert!(load_ui_font(&[big.as_path()]).is_none());
+        assert!(load_ui_font(&[big.as_path(), small.as_path()]).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_host_ui_font_is_read_once_and_shared() {
+        let (first, second) = (FontLibrary::system_ui_font(), FontLibrary::system_ui_font());
+        assert_eq!(first.is_some(), second.is_some());
+        if let (Some(first), Some(second)) = (first, second) {
+            assert!(Arc::ptr_eq(&first, &second));
+        }
     }
 
     #[test]

@@ -1228,7 +1228,7 @@ impl SettingsOverlay {
         let title_x = card.x.saturating_add_unsigned(m(PAD));
         let header_y = centered_y(layout.close_x, scale);
         canvas.draw_text("SETTINGS", title_x, header_y, scale, TEXT);
-        let x_label = text_width(CLOSE_X_LABEL, scale);
+        let x_label = canvas.text_width(CLOSE_X_LABEL, scale);
         let x_left = layout
             .close_x
             .x
@@ -1284,7 +1284,7 @@ impl SettingsOverlay {
             );
             // A stacked button spans the card, so its label is centered.
             let inset = if layout.stacked {
-                bounds.width.saturating_sub(text_width(label, scale)) / 2
+                bounds.width.saturating_sub(canvas.text_width(label, scale)) / 2
             } else {
                 m(4)
             };
@@ -1369,7 +1369,7 @@ impl SettingsOverlay {
             scale.saturating_mul(4),
             GEAR_BACKGROUND,
         );
-        let label = text_width(GEAR_LABEL, scale);
+        let label = canvas.text_width(GEAR_LABEL, scale);
         let left = bounds
             .x
             .saturating_add_unsigned(bounds.width.saturating_sub(label) / 2);
@@ -1451,9 +1451,9 @@ fn draw_control(
             } else {
                 ("[ OFF ]", SWITCH_OFF)
             };
-            let left = control
-                .x
-                .saturating_add_unsigned(control.width.saturating_sub(text_width(text, scale)));
+            let left = control.x.saturating_add_unsigned(
+                control.width.saturating_sub(canvas.text_width(text, scale)),
+            );
             canvas.draw_text(text, left, text_y, scale, color);
         }
         Kind::Choice => {
@@ -1471,14 +1471,19 @@ fn draw_control(
             canvas.draw_text(">", right, text_y, scale, ACCENT);
             let text = setting.choice_text(settings);
             let middle = control.width.saturating_sub(arrow.saturating_mul(2));
-            let left = control.x.saturating_add_unsigned(
-                arrow.saturating_add(middle.saturating_sub(text_width(&text, scale)) / 2),
-            );
+            let left =
+                control
+                    .x
+                    .saturating_add_unsigned(arrow.saturating_add(
+                        middle.saturating_sub(canvas.text_width(&text, scale)) / 2,
+                    ));
             canvas.draw_text(&text, left, text_y, scale, TEXT);
         }
         Kind::Button => {
             let left = control.x.saturating_add_unsigned(
-                control.width.saturating_sub(text_width(OPEN_LABEL, scale)),
+                control
+                    .width
+                    .saturating_sub(canvas.text_width(OPEN_LABEL, scale)),
             );
             canvas.draw_text(OPEN_LABEL, left, text_y, scale, ACCENT);
         }

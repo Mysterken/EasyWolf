@@ -88,7 +88,8 @@ impl Circle {
 /// How the player has set the gamepad: which of it shows, how big, how opaque, on which side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PadOptions {
-    /// `Classic` shows the D-pad and the buttons; `Minimal` and `Off` show neither, so every
+    /// `Classic` shows the D-pad and the buttons at full size; `Minimal` shows the same controls
+    /// smaller and fainter ([`MINIMAL_SIZE`], [`MINIMAL_ALPHA`]); `Off` shows none, so every
     /// finger is on the game.
     pub layout: PadLayout,
     /// `0.10..=1.00`; the default `0.50` is the look the gamepad always had.
@@ -118,30 +119,44 @@ impl PadOptions {
 
     /// Whether the D-pad and the buttons are drawn and can be held.
     pub fn shows_controls(&self) -> bool {
-        self.layout == PadLayout::Classic
+        self.layout != PadLayout::Off
     }
 
     /// The factor the standard translucency is multiplied by: 1.0 at the default opacity,
     /// 2.0 at fully opaque. A value that is no number is the default.
+    /// The `Minimal` layout is fainter than that by [`MINIMAL_ALPHA`].
     pub fn alpha_factor(&self) -> f32 {
-        if self.opacity.is_finite() {
+        let opacity = if self.opacity.is_finite() {
             self.opacity.clamp(0.0, 1.0) / DEFAULT_OPACITY
         } else {
             1.0
+        };
+        match self.layout {
+            PadLayout::Minimal => opacity * MINIMAL_ALPHA,
+            PadLayout::Classic | PadLayout::Off => opacity,
         }
     }
 
     fn size_factor(&self) -> f64 {
-        if self.scale.is_finite() {
+        let scale = if self.scale.is_finite() {
             f64::from(self.scale).clamp(MIN_SCALE, MAX_SCALE)
         } else {
             1.0
+        };
+        match self.layout {
+            PadLayout::Minimal => scale * MINIMAL_SIZE,
+            PadLayout::Classic | PadLayout::Off => scale,
         }
     }
 }
 
 /// The opacity the standard look was drawn at.
 const DEFAULT_OPACITY: f32 = 0.5;
+/// The `Minimal` layout's controls, as a fraction of the size the player's scale gives.
+pub const MINIMAL_SIZE: f64 = 0.6;
+/// The `Minimal` layout's alpha, as a fraction of the one the player's opacity gives: the
+/// outlines stay visible and the game shows through.
+pub const MINIMAL_ALPHA: f32 = 0.6;
 /// The smallest and largest factor the controls are sized by.
 const MIN_SCALE: f64 = 0.3;
 const MAX_SCALE: f64 = 3.0;
@@ -1131,26 +1146,74 @@ mod tests {
     }
 
     #[test]
-    fn minimal_and_off_leave_every_finger_on_the_game() {
-        for layout in [PadLayout::Minimal, PadLayout::Off] {
-            let mut t = TouchTracker::new(W, H);
-            let before = *t.layout();
-            t.set_options(PadOptions {
-                layout,
-                ..options()
-            });
-            assert!(!t.layout().visible && !t.shows_controls(), "{layout:?}");
-            // Where the D-pad and the buttons were is the game.
-            for circle in [before.dpad, before.confirm, before.cancel] {
-                assert_eq!(
-                    t.layout().classify(circle.x, circle.y),
-                    TouchControl::GameArea
-                );
-            }
-            t.press(1, before.dpad.x + before.dpad.radius * 0.6, before.dpad.y);
-            assert_eq!(buttons(t.snapshot()), InputSnapshot::default());
-            assert!(!t.is_held(TouchControl::Dpad));
+    fn off_leaves_every_finger_on_the_game() {
+        let mut t = TouchTracker::new(W, H);
+        let before = *t.layout();
+        t.set_options(PadOptions {
+            layout: PadLayout::Off,
+            ..options()
+        });
+        assert!(!t.layout().visible && !t.shows_controls());
+        // Where the D-pad and the buttons were is the game.
+        for circle in [before.dpad, before.confirm, before.cancel] {
+            assert_eq!(
+                t.layout().classify(circle.x, circle.y),
+                TouchControl::GameArea
+            );
         }
+        t.press(1, before.dpad.x + before.dpad.radius * 0.6, before.dpad.y);
+        assert_eq!(buttons(t.snapshot()), InputSnapshot::default());
+        assert!(!t.is_held(TouchControl::Dpad));
+    }
+
+    #[test]
+    fn minimal_is_a_smaller_pad_that_can_still_be_held() {
+        let mut t = TouchTracker::new(W, H);
+        let classic = *t.layout();
+        t.set_options(PadOptions {
+            layout: PadLayout::Minimal,
+            ..options()
+        });
+        let minimal = *t.layout();
+        assert!(minimal.visible && t.shows_controls());
+        let ratio = |small: Circle, big: Circle| small.radius / big.radius;
+        assert!((ratio(minimal.dpad, classic.dpad) - MINIMAL_SIZE).abs() < 1e-9);
+        assert!((ratio(minimal.confirm, classic.confirm) - MINIMAL_SIZE).abs() < 1e-9);
+        // The clusters keep their margins from the screen's corners.
+        let left_edge = |c: Circle| c.x - c.radius;
+        let bottom_edge = |c: Circle| c.y + c.radius;
+        assert!((left_edge(minimal.dpad) - left_edge(classic.dpad)).abs() < 1e-9);
+        assert!((bottom_edge(minimal.dpad) - bottom_edge(classic.dpad)).abs() < 1e-9);
+        assert_eq!(
+            minimal.classify(minimal.confirm.x, minimal.confirm.y),
+            TouchControl::Confirm
+        );
+        // The ground the classic D-pad covered beyond the small one is the game.
+        let far = classic.dpad.x + classic.dpad.radius * 0.9;
+        assert_eq!(
+            minimal.classify(far, classic.dpad.y),
+            TouchControl::GameArea
+        );
+        t.press(
+            1,
+            minimal.dpad.x + minimal.dpad.radius * 0.6,
+            minimal.dpad.y,
+        );
+        assert!(t.snapshot().right && t.is_held(TouchControl::Dpad));
+    }
+
+    #[test]
+    fn minimal_is_fainter_than_classic_by_a_fixed_factor() {
+        let at = |layout| {
+            PadOptions {
+                layout,
+                opacity: 0.8,
+                ..options()
+            }
+            .alpha_factor()
+        };
+        assert_eq!(at(PadLayout::Classic), 1.6);
+        assert!((at(PadLayout::Minimal) - 1.6 * MINIMAL_ALPHA).abs() < 1e-6);
     }
 
     #[test]

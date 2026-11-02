@@ -83,6 +83,19 @@ impl OverlayLayer {
         regions: &[HudBounds],
         draw: impl FnOnce(&mut OverlayCanvas<'_>),
     ) {
+        self.update_with_font(width, height, regions, None, draw);
+    }
+
+    /// Like [`Self::update`], with `draw` writing text in `font` (see
+    /// [`OverlayCanvas::with_font`]); `None` is the built-in 8 x 8 font.
+    pub fn update_with_font(
+        &mut self,
+        width: u32,
+        height: u32,
+        regions: &[HudBounds],
+        font: Option<&fontdue::Font>,
+        draw: impl FnOnce(&mut OverlayCanvas<'_>),
+    ) {
         let count = (width as usize).saturating_mul(height as usize);
         if count == 0 || count > MAX_PIXELS {
             *self = Self::default();
@@ -104,11 +117,7 @@ impl OverlayLayer {
         for rect in &dirty {
             self.clear(*rect);
         }
-        draw(&mut OverlayCanvas::from_slice(
-            width,
-            height,
-            &mut self.pixels,
-        ));
+        draw(&mut OverlayCanvas::from_slice(width, height, &mut self.pixels).with_font(font));
         self.drawn = drawn;
         self.dirty = dirty;
     }
@@ -214,6 +223,27 @@ mod tests {
             .filter(|(_, pixel)| **pixel != Color::TRANSPARENT)
             .map(|(index, _)| (index as u32 % width, index as u32 / width))
             .collect()
+    }
+
+    #[test]
+    fn update_with_a_face_hands_it_to_the_canvas() {
+        let face = fontdue::Font::from_bytes(
+            wolf_render::test_font::synthetic_font("Face"),
+            fontdue::FontSettings::default(),
+        )
+        .unwrap();
+        let region = bounds(0, 0, 32, 16);
+        let mut layer = OverlayLayer::new();
+        layer.update_with_font(32, 16, &[region], Some(&face), |canvas| {
+            assert!(canvas.font.is_some());
+            canvas.draw_text("m", 0, 0, 1, INK);
+        });
+        let smooth = layer.pixels().to_vec();
+        layer.update(32, 16, &[region], |canvas| {
+            assert!(canvas.font.is_none());
+            canvas.draw_text("m", 0, 0, 1, INK);
+        });
+        assert_ne!(layer.pixels(), smooth);
     }
 
     #[test]

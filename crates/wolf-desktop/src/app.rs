@@ -34,7 +34,7 @@ use crate::text_entry::entry_key;
 use crate::tick_source::{
     TickChoice, TimerTicks, choose_tick_source, describe_monitor, describe_tick_source,
 };
-use crate::wgpu_presenter::{self, PresenterSettings, WgpuPresenter};
+use crate::wgpu_presenter::{self, PresenterSettings, ScaleLook, WgpuPresenter};
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
@@ -254,9 +254,25 @@ impl PresenterBackend {
     /// How this backend places the game in the window.
     fn geometry(&self) -> Geometry {
         match self {
-            Self::Wgpu(presenter) if presenter.integer_scale() => Geometry::Whole,
-            Self::Wgpu(_) => Geometry::Fractional,
+            Self::Wgpu(presenter) => {
+                let look = presenter.look();
+                if look.stretch {
+                    Geometry::Stretch
+                } else if look.integer {
+                    Geometry::Whole
+                } else {
+                    Geometry::Fractional
+                }
+            }
             Self::Softbuffer(_) => Geometry::Integer,
+        }
+    }
+
+    /// Scales the game as `look` says from the next frame on: the player's scale and filter
+    /// settings. The CPU path keeps its whole-number scale and nearest sampling.
+    fn set_look(&mut self, look: ScaleLook) {
+        if let Self::Wgpu(presenter) = self {
+            presenter.set_look(look);
         }
     }
 }
@@ -899,6 +915,7 @@ impl ApplicationHandler for DesktopApp {
                 let rendered = began.elapsed();
                 self.host.record_draw(rendered);
                 if let Some(presenter) = &mut self.presenter {
+                    presenter.set_look(ScaleLook::of(&self.options, self.session.settings()));
                     let size = presenter.window().inner_size();
                     let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                     let stats = self.host.overlay_stats(detailed);

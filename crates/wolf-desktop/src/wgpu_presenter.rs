@@ -13,7 +13,9 @@ use std::time::Instant;
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::{EngineHost, OverlayLayer, ViewRect};
+use wolf_host::{
+    EngineHost, FilterMode as PlayerFilter, OverlayLayer, PlayerSettings, ScaleMode, ViewRect,
+};
 use wolf_render::FrameBuffer;
 
 use crate::options::{PacingOptions, PresentModeChoice};
@@ -89,6 +91,25 @@ pub fn placement(viewport: (u32, u32), frame: (u32, u32), integer: bool) -> [f32
     letterbox(viewport, frame)
 }
 
+/// The whole `viewport`, whatever the aspect ratio of `frame`: `[0, 0, width, height]` in window
+/// pixels. All zero if either is empty.
+pub fn stretch(viewport: (u32, u32), frame: (u32, u32)) -> [f32; 4] {
+    if viewport.0 == 0 || viewport.1 == 0 || frame.0 == 0 || frame.1 == 0 {
+        return [0.0; 4];
+    }
+    [0.0, 0.0, viewport.0 as f32, viewport.1 as f32]
+}
+
+/// Where an image of `frame` is drawn in `viewport` when it is scaled as `look` says:
+/// [`stretch`], or [`placement`].
+pub fn placement_for(viewport: (u32, u32), frame: (u32, u32), look: ScaleLook) -> [f32; 4] {
+    if look.stretch {
+        stretch(viewport, frame)
+    } else {
+        placement(viewport, frame, look.integer)
+    }
+}
+
 /// Where [`letterbox`] draws a `frame` (width, height) image in a `window`
 /// of this many pixels, for mapping the pointer back to the frame. Empty if
 /// either is empty.
@@ -107,12 +128,36 @@ pub fn view_rect_with(window: (u32, u32), frame: (u32, u32), integer: bool) -> V
     }
 }
 
+/// Where an image of `frame` is drawn in a `window` of this many pixels when it is scaled as
+/// `look` says, for mapping the pointer back to the frame.
+pub fn view_rect_for(window: (u32, u32), frame: (u32, u32), look: ScaleLook) -> ViewRect {
+    let [left, top, width, height] = placement_for(window, frame, look).map(f64::from);
+    ViewRect {
+        left,
+        top,
+        width,
+        height,
+    }
+}
+
+/// Where a `frame` image stretched over the whole `window` is drawn: all of it. Empty if either
+/// is empty.
+pub fn view_rect_stretch(window: (u32, u32), frame: (u32, u32)) -> ViewRect {
+    let look = ScaleLook {
+        stretch: true,
+        ..ScaleLook::default()
+    };
+    view_rect_for(window, frame, look)
+}
+
 /// How the frame is scaled into the window: how it is sampled, and whether the
-/// scale is a whole number.
+/// scale is a whole number or fills the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScaleLook {
     pub filter: wgpu::FilterMode,
     pub integer: bool,
+    /// The frame fills the whole window, whatever its aspect ratio; `integer` is then moot.
+    pub stretch: bool,
 }
 
 impl Default for ScaleLook {
@@ -121,6 +166,28 @@ impl Default for ScaleLook {
         Self {
             filter: wgpu::FilterMode::Nearest,
             integer: false,
+            stretch: false,
+        }
+    }
+}
+
+impl ScaleLook {
+    /// The look the player's `settings` ask for on top of the command line's `options`: a
+    /// switch the command line turned on stays on (they are opt-in), and the settings add theirs.
+    /// `AspectFit` is the fitted image, `IntegerScale` the whole multiple, `Stretch` the whole
+    /// window; `Linear` smooths the scaling.
+    pub fn of(options: &PacingOptions, settings: &PlayerSettings) -> Self {
+        let smooth = options.scale_filter.to_wgpu() == wgpu::FilterMode::Linear
+            || settings.filter_mode == PlayerFilter::Linear;
+        let whole = options.integer_scale || settings.scale_mode == ScaleMode::IntegerScale;
+        Self {
+            filter: if smooth {
+                wgpu::FilterMode::Linear
+            } else {
+                wgpu::FilterMode::Nearest
+            },
+            integer: whole,
+            stretch: settings.scale_mode == ScaleMode::Stretch && !whole,
         }
     }
 }
@@ -142,6 +209,7 @@ impl From<&PacingOptions> for PresenterSettings {
             look: ScaleLook {
                 filter: options.scale_filter.to_wgpu(),
                 integer: options.integer_scale,
+                stretch: false,
             },
         }
     }
@@ -321,17 +389,7 @@ impl DisplayPass {
             multiview: None,
             cache: None,
         });
-        // Nearest (the default) keeps pixel art crisp; clamping stops the edges bleeding.
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("display sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: look.filter,
-            min_filter: look.filter,
-            mipmap_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
+        let sampler = Self::create_sampler(device, look.filter);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("display uniforms"),
             size: size_of::<DisplayUniforms>() as u64,
@@ -354,6 +412,36 @@ impl DisplayPass {
             look,
             rgba: Vec::new(),
         }
+    }
+
+    /// Nearest (the default) keeps pixel art crisp; clamping stops the edges bleeding.
+    fn create_sampler(device: &wgpu::Device, filter: wgpu::FilterMode) -> wgpu::Sampler {
+        device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("display sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: filter,
+            min_filter: filter,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        })
+    }
+
+    /// Scales as `look` says from the next [`Self::prepare`] on. A new filter is a new sampler,
+    /// and the bind group that holds it is made again.
+    fn set_look(&mut self, device: &wgpu::Device, look: ScaleLook) {
+        if look.filter != self.look.filter {
+            self.sampler = Self::create_sampler(device, look.filter);
+            self.bind_group = Self::create_bind_group(
+                device,
+                &self.layout,
+                &self.uniforms,
+                &self.texture,
+                &self.sampler,
+            );
+        }
+        self.look = look;
     }
 
     fn create_texture(
@@ -452,7 +540,7 @@ impl DisplayPass {
             },
         );
         let uniforms = DisplayUniforms {
-            display_rect: placement(viewport, size, self.look.integer),
+            display_rect: placement_for(viewport, size, self.look),
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         true
@@ -606,9 +694,17 @@ impl WgpuPresenter {
         self.config.present_mode
     }
 
-    /// Where the game is drawn in the window: the pointer maps through it.
-    pub fn integer_scale(&self) -> bool {
-        self.look.integer
+    /// How the game is scaled into the window: the pointer maps through where that draws it.
+    pub fn look(&self) -> ScaleLook {
+        self.look
+    }
+
+    /// Scales the game as `look` says from the next frame on (the player's settings).
+    pub fn set_look(&mut self, look: ScaleLook) {
+        if look != self.look {
+            self.display.set_look(&self.device, look);
+            self.look = look;
+        }
     }
 
     /// Reconfigures the swapchain for the new window size. A zero size
@@ -710,9 +806,10 @@ impl WgpuPresenter {
             (
                 "scaling",
                 format!(
-                    "{:?} filter, integer scale {}",
+                    "{:?} filter, integer scale {}, stretch {}",
                     self.look.filter,
-                    if self.look.integer { "on" } else { "off" }
+                    if self.look.integer { "on" } else { "off" },
+                    if self.look.stretch { "on" } else { "off" }
                 ),
             ),
         ]
@@ -880,6 +977,18 @@ mod tests {
         format: TextureFormat,
         look: ScaleLook,
     ) -> Vec<u8> {
+        let mut display = DisplayPass::new(device, format, (frame.width, frame.height), look);
+        render_pass(device, queue, &mut display, frame, format)
+    }
+
+    /// Renders `frame` through `display` into a 64 x 32 target of `format`.
+    fn render_pass(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        display: &mut DisplayPass,
+        frame: &FrameBuffer,
+        format: TextureFormat,
+    ) -> Vec<u8> {
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("test target"),
             size: wgpu::Extent3d {
@@ -900,7 +1009,6 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut display = DisplayPass::new(device, format, (frame.width, frame.height), look);
         assert!(display.prepare(device, queue, frame, (TARGET_WIDTH, TARGET_HEIGHT)));
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -1125,6 +1233,114 @@ mod tests {
     }
 
     #[test]
+    fn stretch_fills_the_window_whatever_the_frame_shape() {
+        assert_eq!(stretch((1600, 900), (640, 480)), [0.0, 0.0, 1600.0, 900.0]);
+        assert_eq!(stretch((100, 900), (640, 480)), [0.0, 0.0, 100.0, 900.0]);
+        assert_eq!(stretch((0, 900), (640, 480)), [0.0; 4]);
+        assert_eq!(stretch((1600, 900), (0, 480)), [0.0; 4]);
+        let look = ScaleLook {
+            stretch: true,
+            ..ScaleLook::default()
+        };
+        assert_eq!(
+            placement_for((1600, 900), (640, 480), look),
+            [0.0, 0.0, 1600.0, 900.0]
+        );
+        let rect = view_rect_stretch((1600, 900), (640, 480));
+        assert_eq!((rect.left, rect.top), (0.0, 0.0));
+        assert_eq!((rect.width, rect.height), (1600.0, 900.0));
+        // The corners of the window are the corners of the frame.
+        assert_eq!(rect.logical((0.0, 0.0), (640, 480)), Some((0, 0)));
+        assert_eq!(rect.logical((1599.0, 899.0), (640, 480)), Some((639, 479)));
+    }
+
+    #[test]
+    fn the_looks_without_stretch_place_as_before() {
+        let (window, frame) = ((1920, 1080), (640, 480));
+        let fit = ScaleLook::default();
+        let whole = ScaleLook {
+            integer: true,
+            ..fit
+        };
+        assert_eq!(placement_for(window, frame, fit), letterbox(window, frame));
+        assert_eq!(
+            placement_for(window, frame, whole),
+            placement(window, frame, true)
+        );
+        assert_eq!(
+            view_rect_for(window, frame, whole),
+            view_rect_with(window, frame, true)
+        );
+    }
+
+    #[test]
+    fn the_players_settings_choose_the_look() {
+        let options = PacingOptions::default();
+        let with = |scale_mode, filter_mode| PlayerSettings {
+            scale_mode,
+            filter_mode,
+            ..PlayerSettings::default()
+        };
+        let look = |scale, filter| ScaleLook::of(&options, &with(scale, filter));
+        // The defaults are the look the presenter always had.
+        assert_eq!(
+            look(ScaleMode::AspectFit, PlayerFilter::Nearest),
+            ScaleLook::default()
+        );
+        let whole = look(ScaleMode::IntegerScale, PlayerFilter::Nearest);
+        assert!(whole.integer && !whole.stretch);
+        let stretched = look(ScaleMode::Stretch, PlayerFilter::Nearest);
+        assert!(stretched.stretch && !stretched.integer);
+        assert_eq!(
+            look(ScaleMode::AspectFit, PlayerFilter::Linear).filter,
+            wgpu::FilterMode::Linear
+        );
+        assert_eq!(stretched.filter, wgpu::FilterMode::Nearest);
+    }
+
+    #[test]
+    fn a_switch_of_the_command_line_stays_on_under_the_settings() {
+        let options = PacingOptions {
+            scale_filter: crate::options::ScaleFilter::Linear,
+            integer_scale: true,
+            ..PacingOptions::default()
+        };
+        let settings = PlayerSettings {
+            scale_mode: ScaleMode::Stretch,
+            ..PlayerSettings::default()
+        };
+        let look = ScaleLook::of(&options, &settings);
+        assert_eq!(look.filter, wgpu::FilterMode::Linear);
+        assert!(look.integer && !look.stretch, "the whole multiple wins");
+    }
+
+    #[test]
+    fn a_new_filter_changes_how_the_next_frame_is_sampled() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the set_look test");
+            return;
+        };
+        let format = TextureFormat::Rgba8Unorm;
+        let mut display = DisplayPass::new(&device, format, (2, 2), ScaleLook::default());
+        let sharp = render_pass(&device, &queue, &mut display, &quad(), format);
+        assert_eq!(
+            pixel(&sharp, 31, 4),
+            [255, 0, 0, 255],
+            "nearest keeps the edge"
+        );
+        let smooth = ScaleLook {
+            filter: wgpu::FilterMode::Linear,
+            ..ScaleLook::default()
+        };
+        display.set_look(&device, smooth);
+        assert_eq!(display.look, smooth);
+        // The same pass, now with the linear sampler, blends across the edge.
+        let bytes = render_pass(&device, &queue, &mut display, &quad(), format);
+        let across = pixel(&bytes, 31, 4);
+        assert!(across[0] > 0 && across[0] < 255, "{across:?}");
+    }
+
+    #[test]
     fn linear_filtering_blends_across_a_frame_pixel_boundary() {
         let Some((device, queue)) = headless_device() else {
             eprintln!("no GPU adapter; skipping the filter test");
@@ -1132,7 +1348,7 @@ mod tests {
         };
         let linear = ScaleLook {
             filter: wgpu::FilterMode::Linear,
-            integer: false,
+            ..ScaleLook::default()
         };
         let bytes =
             render_offscreen_with(&device, &queue, &quad(), TextureFormat::Rgba8Unorm, linear);
