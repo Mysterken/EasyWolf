@@ -45,19 +45,27 @@ pub enum SoundFontChoice {
     File(String),
 }
 
+/// The text form of a unit-variant enum in the settings file. A trait, not inherent methods, so
+/// enums defined in other crates (the HUD's) can have it too.
+trait SettingText: Sized {
+    /// The value as the settings file writes it.
+    fn as_text(&self) -> &'static str;
+
+    /// The value `text` names, if it names one.
+    fn from_text(text: &str) -> Option<Self>;
+}
+
 /// Gives a unit-variant enum its text form in the settings file: lowercase words joined by
 /// underscores. Reading ignores case and surrounding blanks.
 macro_rules! text_enum {
     ($type:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
-        impl $type {
-            /// The value as the settings file writes it.
-            fn as_text(self) -> &'static str {
+        impl SettingText for $type {
+            fn as_text(&self) -> &'static str {
                 match self {
                     $(Self::$variant => $text),+
                 }
             }
 
-            /// The value `text` names, if it names one.
             fn from_text(text: &str) -> Option<Self> {
                 let text = text.trim();
                 $(if text.eq_ignore_ascii_case($text) {
@@ -113,19 +121,7 @@ pub enum FilterMode {
 
 text_enum!(FilterMode { Nearest => "nearest", Linear => "linear" });
 
-/// How much the diagnostic HUD shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HudMode {
-    /// Nothing is drawn.
-    #[default]
-    Off,
-    /// A small frames-per-second badge.
-    Minimal,
-    /// Frames per second and frame time.
-    Standard,
-    /// The tick / draw / present split and the memory in use besides.
-    Detailed,
-}
+pub use wolf_render::overlay::{HudCorner, HudMode};
 
 text_enum!(HudMode {
     Off => "off",
@@ -133,16 +129,6 @@ text_enum!(HudMode {
     Standard => "standard",
     Detailed => "detailed",
 });
-
-/// The corner of the window the diagnostic HUD sits in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HudCorner {
-    TopLeft,
-    #[default]
-    TopRight,
-    BottomLeft,
-    BottomRight,
-}
 
 text_enum!(HudCorner {
     TopLeft => "top_left",
