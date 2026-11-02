@@ -96,6 +96,21 @@ impl OverlayLayer {
         font: Option<&fontdue::Font>,
         draw: impl FnOnce(&mut OverlayCanvas<'_>),
     ) {
+        self.update_slice(width, height, regions, |pixels| {
+            draw(&mut OverlayCanvas::from_slice(width, height, pixels).with_font(font));
+        });
+    }
+
+    /// Like [`Self::update`], with `draw` given the layer's pixels themselves (row-major,
+    /// `width * height`) instead of a canvas: for a renderer that has its own idea of drawing, like
+    /// the settings modal's. It must stay inside `regions`.
+    pub fn update_slice(
+        &mut self,
+        width: u32,
+        height: u32,
+        regions: &[HudBounds],
+        draw: impl FnOnce(&mut [Color]),
+    ) {
         let count = (width as usize).saturating_mul(height as usize);
         if count == 0 || count > MAX_PIXELS {
             *self = Self::default();
@@ -117,7 +132,7 @@ impl OverlayLayer {
         for rect in &dirty {
             self.clear(*rect);
         }
-        draw(&mut OverlayCanvas::from_slice(width, height, &mut self.pixels).with_font(font));
+        draw(&mut self.pixels);
         self.drawn = drawn;
         self.dirty = dirty;
     }

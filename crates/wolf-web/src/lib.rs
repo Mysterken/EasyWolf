@@ -801,7 +801,8 @@ impl Runner {
         // The modal stands the game still; the time that passes is not caught up afterwards.
         if ticks == 0 || self.session.freezes_game() {
             self.audio.pump();
-            if std::mem::take(&mut self.overlay_dirty) {
+            // A switch still sliding on the open modal asks for frames as well.
+            if std::mem::take(&mut self.overlay_dirty) || self.session.is_animating() {
                 self.refresh_overlay();
             }
             return;
@@ -1049,6 +1050,12 @@ impl Runner {
                 true
             }
             "pointerup" | "pointercancel" if self.modal_pointers.remove(&id) => {
+                // Lifting is what activates a button, a switch or a tab.
+                if event.type_() == "pointerup" {
+                    self.session.release(x, y, width, height);
+                } else {
+                    self.session.cancel();
+                }
                 let open = self.session.is_open();
                 self.settings_touched(open);
                 true

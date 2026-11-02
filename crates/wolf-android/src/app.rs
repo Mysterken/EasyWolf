@@ -513,6 +513,13 @@ impl MobileApp {
                 true
             }
             TouchPhase::Ended | TouchPhase::Cancelled if self.modal_fingers.remove(&id) => {
+                // Lifting is what activates a button, a switch or a tab; a finger the system took
+                // back activates nothing.
+                if phase == TouchPhase::Ended {
+                    self.session.release(px, py, width, height);
+                } else {
+                    self.session.cancel();
+                }
                 let open = self.session.is_open();
                 self.settings_touched(open);
                 true
@@ -2178,7 +2185,9 @@ impl ApplicationHandler for MobileApp {
                 presenter.window.set_ime_allowed(opened);
             }
             // The modal freezes the game, so its own changes ask for the redraw.
-            if report.ticks > 0 || std::mem::take(&mut self.overlay_dirty) {
+            // A switch that is still sliding on the open modal asks for frames as well.
+            let animating = self.session.is_animating();
+            if report.ticks > 0 || std::mem::take(&mut self.overlay_dirty) || animating {
                 presenter.window.request_redraw();
             }
         }
@@ -5571,7 +5580,7 @@ mod tests {
         use super::*;
         use crate::input::HudLayout;
         use pretty_assertions::assert_eq;
-        use wolf_host::{PadLayout, SettingsOverlay};
+        use wolf_host::{ModalSpot, PadLayout};
 
         /// A game-mode app whose settings file holds `text` (none: no file yet).
         fn app_with(text: Option<&str>) -> (MobileApp, Dest) {
@@ -5599,13 +5608,18 @@ mod tests {
             app.on_touch(id, TouchPhase::Ended, x, y);
         }
 
+        /// Where `spot` of the open modal is on the screen.
+        fn spot(app: &mut MobileApp, spot: ModalSpot) -> (f64, f64) {
+            let (x, y) = app
+                .session
+                .modal_spot(W, H, spot)
+                .expect("the modal is open");
+            (f64::from(x), f64::from(y))
+        }
+
         /// Taps the modal's "Return to Launcher" button with finger `id`.
         fn tap_launcher_button(app: &mut MobileApp, id: u64) {
-            let button = SettingsOverlay::launcher_bounds(W, H);
-            let (x, y) = (
-                f64::from(button.x) + f64::from(button.width) / 2.0,
-                f64::from(button.y) + f64::from(button.height) / 2.0,
-            );
+            let (x, y) = spot(app, ModalSpot::Return);
             app.on_touch(id, TouchPhase::Started, x, y);
             app.on_touch(id, TouchPhase::Ended, x, y);
         }
@@ -5853,55 +5867,47 @@ mod tests {
             assert_eq!(app.tracker().options().layout, edited.pad_layout);
         }
 
-        /// The centre of settings row `index` of the open modal.
-        fn row_center(index: usize) -> (f64, f64) {
-            let row = SettingsOverlay::row_bounds(W, H, index);
-            (
-                f64::from(row.x) + f64::from(row.width) / 2.0,
-                f64::from(row.y) + f64::from(row.height) / 2.0,
-            )
-        }
-
         #[test]
-        fn a_finger_that_moves_over_a_toggle_or_a_choice_edits_nothing() {
+        fn a_finger_that_slides_off_a_switch_edits_nothing_and_a_tap_flips_it_once() {
             let (mut app, _kept) = app_with(None);
             tap_gear(&mut app, 1);
-            // The Controls tab: row 0 is a choice, row 3 a toggle.
-            let (x, y) = row_center(3);
+            let (x, y) = spot(&mut app, ModalSpot::LeftHanded);
+            // Pressed on the switch, the finger slides away and lifts elsewhere on the card.
             app.on_touch(2, TouchPhase::Started, x, y);
-            assert!(app.player_settings().left_handed, "the press flips it once");
-            let after_press = app.player_settings().clone();
-            // The finger wobbles on the toggle (an odd number of moves, so a flip per move would
-            // show), then slides over the right arrow of the choice row.
+            assert!(
+                !app.player_settings().left_handed,
+                "a press alone flips nothing"
+            );
             for step in 0..31 {
-                app.on_touch(2, TouchPhase::Moved, x + f64::from(step), y);
+                app.on_touch(2, TouchPhase::Moved, x - 8.0 * f64::from(step), y);
             }
-            let choice = SettingsOverlay::row_bounds(W, H, 0);
-            let cx = f64::from(choice.x) + f64::from(choice.width) - 24.0;
-            let cy = f64::from(choice.y) + f64::from(choice.height) / 2.0;
-            for step in 0..5 {
-                app.on_touch(2, TouchPhase::Moved, cx - f64::from(step), cy);
-            }
-            assert_eq!(app.player_settings(), &after_press);
-            app.on_touch(2, TouchPhase::Ended, cx, cy);
+            app.on_touch(2, TouchPhase::Ended, x - 240.0, y);
+            assert_eq!(app.player_settings(), &PlayerSettings::default());
             assert!(app.modal_fingers.is_empty());
             assert!(app.session.is_open(), "moving never closes the modal");
+            // A tap flips it once.
+            app.on_touch(3, TouchPhase::Started, x, y);
+            app.on_touch(3, TouchPhase::Ended, x, y);
+            assert!(app.player_settings().left_handed);
         }
 
         #[test]
         fn a_finger_dragged_along_a_slider_sets_it_and_a_press_does_not_repeat() {
             let (mut app, _kept) = app_with(None);
             tap_gear(&mut app, 1);
-            // Row 1 of the Controls tab is the pad opacity slider.
-            let row = SettingsOverlay::row_bounds(W, H, 1);
-            let (x, y) = row_center(1);
-            app.on_touch(2, TouchPhase::Started, x, y);
-            let right = f64::from(row.x) + f64::from(row.width);
-            app.on_touch(2, TouchPhase::Moved, right, y);
+            let (left, y) = spot(&mut app, ModalSpot::OpacityLeft);
+            let (right, _) = spot(&mut app, ModalSpot::OpacityRight);
+            app.on_touch(2, TouchPhase::Started, left, y);
+            // A finger moves in many small steps, as the touch screen reports it.
+            let mut at = left;
+            while at < right + 60.0 {
+                at += 20.0;
+                app.on_touch(2, TouchPhase::Moved, at, y);
+            }
             assert_eq!(app.player_settings().pad_opacity, 1.0);
-            app.on_touch(2, TouchPhase::Moved, f64::from(row.x), y);
+            app.on_touch(2, TouchPhase::Moved, left - 60.0, y);
             assert_eq!(app.player_settings().pad_opacity, 0.1);
-            app.on_touch(2, TouchPhase::Ended, f64::from(row.x), y);
+            app.on_touch(2, TouchPhase::Ended, left - 60.0, y);
             assert!(
                 !app.session.has_unsaved(),
                 "the edit was saved once, at lift"

@@ -1,0 +1,837 @@
+// crates/wolf-host/src/slint_overlay.rs
+//! The settings modal drawn by Slint: the Material 3 component of `ui/settings.slint`, rendered
+//! by Slint's software renderer into a pixel buffer the overlay layer takes.
+//!
+//! Slint owns no window, event loop or GPU context here. The host gives it a size, pointer events
+//! and a clock step, and takes pixels; what the player edits is carried to and from
+//! [`PlayerSettings`] by [`SlintOverlay::load`] and [`SlintOverlay::store`], and what the player
+//! presses (close, return to the launcher, reset, the diagnostic panel) comes out of
+//! [`SlintOverlay::take_events`]. Nothing here reads a file or a clock, so the same code runs on
+//! every target, wasm included.
+
+// The thread-locals below are `const` already; on the Android target clippy asks for it anyway.
+#![allow(clippy::missing_const_for_thread_local)]
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use slint::platform::software_renderer::{
+    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+};
+use slint::platform::{
+    Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, set_platform,
+    update_timers_and_animations,
+};
+use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedString, VecModel};
+use wolf_render::Color;
+
+use crate::settings::{
+    FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode, SoundFontChoice,
+    is_plain_file_name,
+};
+use crate::settings_overlay::{Setting, SettingsTab};
+
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    missing_docs,
+    unsafe_code,
+    unused_qualifications
+)]
+mod generated {
+    slint::include_modules!();
+}
+use generated::SettingsModal;
+
+/// What a window of this size is a good deal of Slint's logical pixels: the short side over this
+/// many gives the scale factor, so the Material widgets keep a finger-sized touch target on a phone
+/// and stay readable on a desktop window.
+const LOGICAL_SHORT_SIDE: f32 = 480.0;
+/// The smallest and largest scale factor of the modal.
+const SCALE_RANGE: (f32, f32) = (1.0, 4.0);
+
+/// Something the player did on the modal that is the host's to carry out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlintEvent {
+    /// The close button, "Close", or a press on the backdrop.
+    Close,
+    /// "Return to Launcher".
+    ReturnToLauncher,
+    /// "Reset Tab".
+    ResetTab,
+    /// The Developer tab's "Diagnostic Panel" button.
+    OpenDiagnostic,
+}
+
+/// The state of a pointer or finger on the modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerPhase {
+    /// Went down.
+    Press,
+    /// Moved, held or not.
+    Move,
+    /// Came up.
+    Release,
+    /// Left the window, or the system took it back.
+    Cancel,
+}
+
+thread_local! {
+    /// The time Slint's animations see: advanced by [`SlintOverlay::advance`], never read from a
+    /// clock, so a target without one (the browser) needs none.
+    static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// The window Slint made for the component that is being created.
+    static NEW_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+}
+
+/// Slint's view of the host: a software window per component, and a clock the host moves.
+struct HostPlatform;
+
+impl Platform for HostPlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        NEW_WINDOW.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&window)));
+        Ok(window)
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        CLOCK.with(Cell::get)
+    }
+}
+
+/// Everything the modal edits, as the component holds it. Two of these tell what the player
+/// changed: the one [`SlintOverlay::load`] wrote and the one read back.
+#[derive(Debug, Clone, PartialEq)]
+struct Values {
+    tab: i32,
+    pad_layout: i32,
+    pad_opacity: f32,
+    pad_scale: f32,
+    left_handed: bool,
+    haptics: bool,
+    tap_assist: bool,
+    tap_to_walk: bool,
+    tap_to_interact: bool,
+    long_press_ms: f32,
+    two_finger_cancel: bool,
+    extend_map: bool,
+    scale_mode: i32,
+    texture_filter: i32,
+    hud_mode: i32,
+    hud_corner: i32,
+    master_volume: f32,
+    bgm_volume: f32,
+    se_volume: f32,
+    soundfont: i32,
+    developer_options: bool,
+    no_clip: bool,
+    fast_forward: f32,
+    show_collision: bool,
+    show_event_ids: bool,
+}
+
+/// A small whole number as the `i32` the component's index properties hold.
+fn index(value: usize) -> i32 {
+    i32::try_from(value).unwrap_or(0)
+}
+
+/// The place of `value` in `all`, the first place when it is not there.
+fn place<T: PartialEq>(value: &T, all: &[T]) -> i32 {
+    index(
+        all.iter()
+            .position(|candidate| candidate == value)
+            .unwrap_or(0),
+    )
+}
+
+/// The element at a component index, `None` for an index outside `all`.
+fn pick<T: Copy>(at: i32, all: &[T]) -> Option<T> {
+    usize::try_from(at).ok().and_then(|at| all.get(at)).copied()
+}
+
+const PAD_LAYOUTS: [PadLayout; 2] = [PadLayout::Classic, PadLayout::Off];
+const SCALE_MODES: [ScaleMode; 3] = [
+    ScaleMode::AspectFit,
+    ScaleMode::IntegerScale,
+    ScaleMode::Stretch,
+];
+const FILTERS: [FilterMode; 2] = [FilterMode::Nearest, FilterMode::Linear];
+const HUD_MODES: [HudMode; 4] = [
+    HudMode::Off,
+    HudMode::Minimal,
+    HudMode::Standard,
+    HudMode::Detailed,
+];
+const HUD_CORNERS: [HudCorner; 4] = [
+    HudCorner::TopLeft,
+    HudCorner::TopRight,
+    HudCorner::BottomLeft,
+    HudCorner::BottomRight,
+];
+
+/// A slider's value as the component holds it: its units over this (fractions are shown for the
+/// percentages, whole numbers for the milliseconds and the multiplier).
+fn per_unit(setting: Setting) -> f32 {
+    match setting {
+        Setting::LongPress | Setting::FastForward => 1.0,
+        _ => 100.0,
+    }
+}
+
+/// The names the SoundFont choice offers: the built-in one, the usable files, and the chosen file
+/// when it is no longer among them (so the choice stays shown).
+fn soundfont_names(settings: &PlayerSettings, soundfonts: &[String]) -> Vec<String> {
+    let mut names = vec!["Built-in".to_owned()];
+    names.extend(
+        soundfonts
+            .iter()
+            .filter(|name| is_plain_file_name(name))
+            .cloned(),
+    );
+    if let SoundFontChoice::File(chosen) = &settings.soundfont
+        && !names.contains(chosen)
+    {
+        names.push(chosen.clone());
+    }
+    names
+}
+
+impl Values {
+    fn of_settings(settings: &PlayerSettings, names: &[String], tab: SettingsTab) -> Self {
+        let slider = |setting: Setting| setting.units(settings) / per_unit(setting);
+        let soundfont = match &settings.soundfont {
+            SoundFontChoice::Builtin => 0,
+            SoundFontChoice::File(chosen) => place(chosen, names),
+        };
+        Self {
+            tab: index(tab.index()),
+            pad_layout: place(&settings.pad_layout, &PAD_LAYOUTS),
+            pad_opacity: slider(Setting::PadOpacity),
+            pad_scale: slider(Setting::PadScale),
+            left_handed: settings.left_handed,
+            haptics: settings.haptics,
+            tap_assist: settings.tap_assist,
+            tap_to_walk: settings.tap_to_walk,
+            tap_to_interact: settings.tap_to_interact,
+            long_press_ms: slider(Setting::LongPress),
+            two_finger_cancel: settings.two_finger_cancel,
+            extend_map: settings.extend_map,
+            scale_mode: place(&settings.scale_mode, &SCALE_MODES),
+            texture_filter: place(&settings.filter_mode, &FILTERS),
+            hud_mode: place(&settings.hud_mode, &HUD_MODES),
+            hud_corner: place(&settings.hud_corner, &HUD_CORNERS),
+            master_volume: slider(Setting::MasterVolume),
+            bgm_volume: slider(Setting::BgmVolume),
+            se_volume: slider(Setting::SeVolume),
+            soundfont,
+            developer_options: settings.developer_options,
+            no_clip: settings.no_clip,
+            fast_forward: slider(Setting::FastForward),
+            show_collision: settings.show_collision,
+            show_event_ids: settings.show_event_ids,
+        }
+    }
+
+    fn of_ui(ui: &SettingsModal) -> Self {
+        Self {
+            tab: ui.get_active_tab(),
+            pad_layout: ui.get_pad_layout(),
+            pad_opacity: ui.get_pad_opacity(),
+            pad_scale: ui.get_pad_scale(),
+            left_handed: ui.get_left_handed(),
+            haptics: ui.get_haptics(),
+            tap_assist: ui.get_tap_assist(),
+            tap_to_walk: ui.get_tap_to_walk(),
+            tap_to_interact: ui.get_tap_to_interact(),
+            long_press_ms: ui.get_long_press_ms(),
+            two_finger_cancel: ui.get_two_finger_cancel(),
+            extend_map: ui.get_extend_map(),
+            scale_mode: ui.get_scale_mode(),
+            texture_filter: ui.get_texture_filter(),
+            hud_mode: ui.get_hud_mode(),
+            hud_corner: ui.get_hud_corner(),
+            master_volume: ui.get_master_volume(),
+            bgm_volume: ui.get_bgm_volume(),
+            se_volume: ui.get_se_volume(),
+            soundfont: ui.get_soundfont_index(),
+            developer_options: ui.get_developer_options(),
+            no_clip: ui.get_no_clip(),
+            fast_forward: ui.get_fast_forward(),
+            show_collision: ui.get_show_collision(),
+            show_event_ids: ui.get_show_event_ids(),
+        }
+    }
+
+    /// Writes into the component what differs from `shown`, the values it already holds: a
+    /// property that is left alone keeps a drag on it going.
+    fn show_in(&self, shown: &Self, ui: &SettingsModal) {
+        macro_rules! put {
+            ($field:ident, $set:ident) => {
+                if self.$field != shown.$field {
+                    ui.$set(self.$field);
+                }
+            };
+        }
+        put!(tab, set_active_tab);
+        put!(pad_layout, set_pad_layout);
+        put!(pad_opacity, set_pad_opacity);
+        put!(pad_scale, set_pad_scale);
+        put!(left_handed, set_left_handed);
+        put!(haptics, set_haptics);
+        put!(tap_assist, set_tap_assist);
+        put!(tap_to_walk, set_tap_to_walk);
+        put!(tap_to_interact, set_tap_to_interact);
+        put!(long_press_ms, set_long_press_ms);
+        put!(two_finger_cancel, set_two_finger_cancel);
+        put!(extend_map, set_extend_map);
+        put!(scale_mode, set_scale_mode);
+        put!(texture_filter, set_texture_filter);
+        put!(hud_mode, set_hud_mode);
+        put!(hud_corner, set_hud_corner);
+        put!(master_volume, set_master_volume);
+        put!(bgm_volume, set_bgm_volume);
+        put!(se_volume, set_se_volume);
+        put!(soundfont, set_soundfont_index);
+        put!(developer_options, set_developer_options);
+        put!(no_clip, set_no_clip);
+        put!(fast_forward, set_fast_forward);
+        put!(show_collision, set_show_collision);
+        put!(show_event_ids, set_show_event_ids);
+    }
+
+    /// Carries into `settings` what the player changed in the component since `loaded` was
+    /// written: only those fields, and a slider lands on the step nearest to where it was left.
+    fn edit(&self, loaded: &Self, names: &[String], settings: &mut PlayerSettings) {
+        macro_rules! flag {
+            ($field:ident, $setting:expr) => {
+                if self.$field != loaded.$field
+                    && let Some(flag) = $setting.flag(settings)
+                {
+                    *flag = self.$field;
+                }
+            };
+        }
+        macro_rules! slider {
+            ($field:ident, $setting:expr) => {
+                if self.$field != loaded.$field {
+                    $setting.set_units(settings, self.$field * per_unit($setting));
+                }
+            };
+        }
+        macro_rules! choice {
+            ($field:ident, $all:expr, $target:expr) => {
+                if self.$field != loaded.$field
+                    && let Some(value) = pick(self.$field, &$all)
+                {
+                    $target = value;
+                }
+            };
+        }
+        choice!(pad_layout, PAD_LAYOUTS, settings.pad_layout);
+        slider!(pad_opacity, Setting::PadOpacity);
+        slider!(pad_scale, Setting::PadScale);
+        flag!(left_handed, Setting::LeftHanded);
+        flag!(haptics, Setting::Haptics);
+        flag!(tap_assist, Setting::TapAssist);
+        flag!(tap_to_walk, Setting::TapToWalk);
+        flag!(tap_to_interact, Setting::TapToInteract);
+        slider!(long_press_ms, Setting::LongPress);
+        flag!(two_finger_cancel, Setting::TwoFingerCancel);
+        flag!(extend_map, Setting::ExtendMap);
+        choice!(scale_mode, SCALE_MODES, settings.scale_mode);
+        choice!(texture_filter, FILTERS, settings.filter_mode);
+        choice!(hud_mode, HUD_MODES, settings.hud_mode);
+        choice!(hud_corner, HUD_CORNERS, settings.hud_corner);
+        slider!(master_volume, Setting::MasterVolume);
+        slider!(bgm_volume, Setting::BgmVolume);
+        slider!(se_volume, Setting::SeVolume);
+        if self.soundfont != loaded.soundfont
+            && let Some(name) = usize::try_from(self.soundfont)
+                .ok()
+                .and_then(|at| names.get(at))
+        {
+            settings.soundfont = if self.soundfont == 0 {
+                SoundFontChoice::Builtin
+            } else {
+                SoundFontChoice::File(name.clone())
+            };
+        }
+        flag!(developer_options, Setting::DeveloperOptions);
+        flag!(no_clip, Setting::NoClip);
+        slider!(fast_forward, Setting::FastForward);
+        flag!(show_collision, Setting::ShowCollision);
+        flag!(show_event_ids, Setting::ShowEventIds);
+    }
+}
+
+/// See the [module](self).
+pub struct SlintOverlay {
+    window: Rc<MinimalSoftwareWindow>,
+    ui: SettingsModal,
+    events: Rc<RefCell<Vec<SlintEvent>>>,
+    /// What the component holds, as far as the host knows.
+    shown: Values,
+    /// The SoundFont names the component offers, in its order.
+    names: Vec<String>,
+    /// The last frame, premultiplied; empty until the first [`Self::resize`].
+    buffer: Vec<PremultipliedRgbaColor>,
+    size: (u32, u32),
+    scale: f32,
+    /// A frame is out there that the layer has not taken yet.
+    fresh: bool,
+}
+
+impl std::fmt::Debug for SlintOverlay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlintOverlay")
+            .field("size", &self.size)
+            .field("scale", &self.scale)
+            .field("fresh", &self.fresh)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SlintOverlay {
+    /// A modal showing `settings` on `tab`, not yet sized: call [`Self::resize`] before drawing.
+    /// The first overlay of a thread installs Slint's platform for it.
+    pub fn new(settings: &PlayerSettings, soundfonts: &[String], tab: SettingsTab) -> Self {
+        // Another overlay of this thread already installed it: the answer is that it is set.
+        let _ = set_platform(Box::new(HostPlatform));
+        let ui = SettingsModal::new().expect("the settings modal is instantiated");
+        let window = NEW_WINDOW
+            .with(|slot| slot.borrow_mut().take())
+            .expect("the platform made the modal's window");
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let on = |event: SlintEvent| {
+            let events = Rc::clone(&events);
+            move || events.borrow_mut().push(event)
+        };
+        ui.on_close_clicked(on(SlintEvent::Close));
+        ui.on_return_to_launcher_clicked(on(SlintEvent::ReturnToLauncher));
+        ui.on_reset_tab_clicked(on(SlintEvent::ResetTab));
+        ui.on_open_diagnostic_panel_clicked(on(SlintEvent::OpenDiagnostic));
+        let names = soundfont_names(settings, soundfonts);
+        let model: Vec<SharedString> = names.iter().map(SharedString::from).collect();
+        ui.set_soundfont_names(ModelRc::new(VecModel::from(model)));
+        let mut overlay = Self {
+            shown: Values::of_ui(&ui),
+            window,
+            ui,
+            events,
+            names,
+            buffer: Vec::new(),
+            size: (0, 0),
+            scale: 1.0,
+            fresh: false,
+        };
+        overlay.show(settings, tab);
+        overlay
+    }
+
+    /// Shows `settings` on `tab`: what differs from what the component holds is written into it.
+    /// Call it after the settings changed behind the modal's back (the keyboard, a reset).
+    pub fn show(&mut self, settings: &PlayerSettings, tab: SettingsTab) {
+        let wanted = Values::of_settings(settings, &self.names, tab);
+        wanted.show_in(&self.shown, &self.ui);
+        self.shown = wanted;
+    }
+
+    /// Carries what the player changed in the modal into `settings` and returns the tab the
+    /// modal shows. A slider lands on the step nearest to where it was left; `settle` then shows
+    /// the component that step. A pointer that is still held does not settle: a finger drags a
+    /// slider in moves smaller than a step, and snapping each one back would hold it still.
+    pub fn store(&mut self, settings: &mut PlayerSettings, settle: bool) -> SettingsTab {
+        let now = Values::of_ui(&self.ui);
+        now.edit(&self.shown, &self.names, settings);
+        let tab = SettingsTab::from_index(usize::try_from(now.tab).unwrap_or(0));
+        self.shown = now;
+        if settle {
+            self.show(settings, tab);
+        }
+        tab
+    }
+
+    /// What the player pressed since the last call.
+    pub fn take_events(&mut self) -> Vec<SlintEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+
+    /// Sets the size of the window the modal is drawn for, in pixels. A size it already has is
+    /// left alone; a new one draws the modal again in full.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if (width, height) == self.size && !self.buffer.is_empty() {
+            return;
+        }
+        self.size = (width, height);
+        let count = (width as usize).saturating_mul(height as usize);
+        self.buffer.clear();
+        self.buffer.resize(count, PremultipliedRgbaColor::default());
+        // The short side is at most `u32::MAX`; the factor only needs to be about right.
+        #[allow(clippy::cast_precision_loss)]
+        let short_side = width.min(height) as f32;
+        self.scale = (short_side / LOGICAL_SHORT_SIDE).clamp(SCALE_RANGE.0, SCALE_RANGE.1);
+        self.window.set_size(PhysicalSize::new(width, height));
+        self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: self.scale,
+        });
+        // The component is shown once it has a size.
+        let _ = self.ui.show();
+        self.fresh = true;
+    }
+
+    /// The window size the modal was last given.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Moves the clock Slint's animations run on by `step`.
+    pub fn advance(&mut self, step: Duration) {
+        CLOCK.with(|clock| clock.set(clock.get().saturating_add(step)));
+        update_timers_and_animations();
+    }
+
+    /// Whether something on the modal is still moving (a switch sliding, a ripple), so the host
+    /// should draw again and [`Self::advance`] even without input.
+    pub fn is_animating(&self) -> bool {
+        self.window.has_active_animations()
+    }
+
+    /// Hands a pointer at window pixel `(x, y)` to the modal. A press, a move and a release are
+    /// what a click, a drag on a slider and a scroll are made of.
+    pub fn dispatch_pointer(&mut self, x: f32, y: f32, phase: PointerPhase) {
+        let position = LogicalPosition::new(x / self.scale, y / self.scale);
+        let button = PointerEventButton::Left;
+        let event = match phase {
+            PointerPhase::Press => {
+                self.window
+                    .dispatch_event(WindowEvent::PointerMoved { position });
+                WindowEvent::PointerPressed { position, button }
+            }
+            PointerPhase::Move => WindowEvent::PointerMoved { position },
+            PointerPhase::Release => WindowEvent::PointerReleased { position, button },
+            PointerPhase::Cancel => WindowEvent::PointerExited,
+        };
+        self.window.dispatch_event(event);
+    }
+
+    /// Draws the modal if anything changed since the last draw and returns whether it did. The
+    /// frame is then available from [`Self::copy_to_layer`] and [`Self::render`].
+    pub fn refresh(&mut self) -> bool {
+        if self.buffer.is_empty() {
+            return false;
+        }
+        let stride = self.size.0 as usize;
+        let buffer = &mut self.buffer;
+        let drew = self.window.draw_if_needed(|renderer| {
+            // A new buffer is drawn over what it holds, and the backdrop is translucent.
+            buffer.fill(PremultipliedRgbaColor::default());
+            renderer.render(buffer, stride);
+        });
+        self.fresh |= drew;
+        drew
+    }
+
+    /// Draws the modal if anything changed and writes the frame to `output`, row-major, one
+    /// premultiplied `0xAARRGGBB` per pixel, `width * height` of them. Returns whether it wrote.
+    pub fn render(&mut self, output: &mut [u32]) -> bool {
+        self.refresh();
+        if !std::mem::take(&mut self.fresh) {
+            return false;
+        }
+        for (target, pixel) in output.iter_mut().zip(&self.buffer) {
+            *target = u32::from(pixel.alpha) << 24
+                | u32::from(pixel.red) << 16
+                | u32::from(pixel.green) << 8
+                | u32::from(pixel.blue);
+        }
+        true
+    }
+
+    /// Whether the last frame has not been taken since it was drawn.
+    pub fn has_fresh_frame(&self) -> bool {
+        self.fresh
+    }
+
+    /// Writes the last frame to the overlay layer's `pixels` (straight alpha) and marks it taken.
+    pub fn copy_to_layer(&mut self, pixels: &mut [Color]) {
+        self.fresh = false;
+        for (target, pixel) in pixels.iter_mut().zip(&self.buffer) {
+            *target = unpremultiply(*pixel);
+        }
+    }
+}
+
+/// A widget of the modal a front end (or a test) can aim a pointer at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalSpot {
+    /// The close button of the header.
+    CloseX,
+    /// "Reset Tab".
+    Reset,
+    /// "Return to Launcher".
+    Return,
+    /// The footer's "Close".
+    Close,
+    /// The Controls tab's Left-Handed switch.
+    LeftHanded,
+    /// The left end of the Controls tab's pad opacity slider.
+    OpacityLeft,
+    /// The right end of the pad opacity slider.
+    OpacityRight,
+    /// The Developer tab's "Diagnostic Panel" button.
+    Diagnostic,
+}
+
+impl SlintOverlay {
+    /// The window pixel at the middle of `which`, on the tab that shows it.
+    pub fn spot(&self, which: ModalSpot) -> (i32, i32) {
+        let spot = match which {
+            ModalSpot::CloseX => self.ui.get_close_x_spot(),
+            ModalSpot::Reset => self.ui.get_reset_spot(),
+            ModalSpot::Return => self.ui.get_return_spot(),
+            ModalSpot::Close => self.ui.get_close_spot(),
+            ModalSpot::LeftHanded => self.ui.get_left_handed_spot(),
+            ModalSpot::OpacityLeft => self.ui.get_opacity_left_spot(),
+            ModalSpot::OpacityRight => self.ui.get_opacity_right_spot(),
+            ModalSpot::Diagnostic => self.ui.get_diagnostic_spot(),
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let at = |logical: f32| (logical * self.scale).round() as i32;
+        (at(spot.x), at(spot.y))
+    }
+
+    /// The master volume the component holds, as a fraction.
+    #[cfg(test)]
+    pub(crate) fn shown_master_volume(&self) -> f32 {
+        self.ui.get_master_volume()
+    }
+
+    /// The place of the tab the component shows.
+    #[cfg(test)]
+    pub(crate) fn shown_tab(&self) -> usize {
+        usize::try_from(self.ui.get_active_tab()).unwrap_or(0)
+    }
+}
+
+/// The straight-alpha color of a premultiplied pixel.
+fn unpremultiply(pixel: PremultipliedRgbaColor) -> Color {
+    let alpha = u32::from(pixel.alpha);
+    if alpha == 0 {
+        return Color::TRANSPARENT;
+    }
+    let undo = |channel: u8| {
+        u8::try_from((u32::from(channel) * 255 + alpha / 2) / alpha).unwrap_or(u8::MAX)
+    };
+    Color::rgba(
+        undo(pixel.red),
+        undo(pixel.green),
+        undo(pixel.blue),
+        pixel.alpha,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    const SIZE: (u32, u32) = (960, 540);
+
+    fn overlay(settings: &PlayerSettings) -> SlintOverlay {
+        let mut overlay = SlintOverlay::new(settings, &[], SettingsTab::Controls);
+        overlay.resize(SIZE.0, SIZE.1);
+        overlay
+    }
+
+    /// Presses and lifts the pointer at the spot of `which`.
+    fn tap(overlay: &mut SlintOverlay, which: ModalSpot) {
+        overlay.refresh();
+        let (x, y) = overlay.spot(which);
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (x as f32, y as f32);
+        overlay.dispatch_pointer(x, y, PointerPhase::Press);
+        overlay.dispatch_pointer(x, y, PointerPhase::Release);
+    }
+
+    #[test]
+    fn what_is_shown_is_read_back_unchanged() {
+        let shown = PlayerSettings {
+            pad_opacity: 0.35,
+            pad_scale: 1.2,
+            long_press_ms: 650,
+            master_volume: 45,
+            bgm_volume: 0,
+            fast_forward_speed: 7,
+            left_handed: true,
+            hud_mode: HudMode::Detailed,
+            hud_corner: HudCorner::BottomLeft,
+            scale_mode: ScaleMode::Stretch,
+            filter_mode: FilterMode::Linear,
+            pad_layout: PadLayout::Off,
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        let mut overlay = overlay(&shown);
+        let mut read = PlayerSettings::default();
+        // Nothing was edited, so nothing is carried over: a value that sits between steps (an
+        // edited file) is not snapped by merely opening the modal.
+        overlay.store(&mut read, true);
+        assert_eq!(read, PlayerSettings::default());
+        let mut again = shown.clone();
+        overlay.store(&mut again, true);
+        assert_eq!(again, shown);
+    }
+
+    #[test]
+    fn the_soundfont_choice_lists_the_built_in_one_the_files_and_a_missing_choice() {
+        let settings = PlayerSettings {
+            soundfont: SoundFontChoice::File("gone.sf2".to_owned()),
+            ..PlayerSettings::default()
+        };
+        let names = soundfont_names(
+            &settings,
+            &[
+                "a.sf2".to_owned(),
+                "../escape.sf2".to_owned(),
+                "b.sf2".to_owned(),
+            ],
+        );
+        assert_eq!(names, ["Built-in", "a.sf2", "b.sf2", "gone.sf2"]);
+        let none = soundfont_names(&PlayerSettings::default(), &[]);
+        assert_eq!(none, ["Built-in"]);
+    }
+
+    #[test]
+    fn a_tap_on_a_switch_is_an_edit_and_a_second_one_undoes_it() {
+        let mut settings = PlayerSettings::default();
+        let mut overlay = overlay(&settings);
+        tap(&mut overlay, ModalSpot::LeftHanded);
+        overlay.store(&mut settings, true);
+        assert!(settings.left_handed);
+        tap(&mut overlay, ModalSpot::LeftHanded);
+        overlay.store(&mut settings, true);
+        assert_eq!(settings, PlayerSettings::default());
+    }
+
+    #[test]
+    fn the_buttons_report_what_was_pressed_once() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        for (which, event) in [
+            (ModalSpot::Return, SlintEvent::ReturnToLauncher),
+            (ModalSpot::Reset, SlintEvent::ResetTab),
+            (ModalSpot::Close, SlintEvent::Close),
+            (ModalSpot::CloseX, SlintEvent::Close),
+        ] {
+            tap(&mut overlay, which);
+            assert_eq!(overlay.take_events(), [event], "{which:?}");
+            assert!(overlay.take_events().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_press_on_the_card_is_not_a_press_on_the_backdrop() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        overlay.refresh();
+        // The middle of the card holds no widget of its own.
+        overlay.dispatch_pointer(480.0, 330.0, PointerPhase::Press);
+        overlay.dispatch_pointer(480.0, 330.0, PointerPhase::Release);
+        assert!(!overlay.take_events().contains(&SlintEvent::Close));
+        // A corner of the window is the backdrop.
+        overlay.dispatch_pointer(4.0, 4.0, PointerPhase::Press);
+        overlay.dispatch_pointer(4.0, 4.0, PointerPhase::Release);
+        assert_eq!(overlay.take_events(), [SlintEvent::Close]);
+    }
+
+    #[test]
+    fn a_slider_dragged_in_small_moves_keeps_going_and_settles_on_a_step_at_the_lift() {
+        let mut settings = PlayerSettings::default();
+        let mut overlay = overlay(&settings);
+        overlay.refresh();
+        let (left, y) = overlay.spot(ModalSpot::OpacityLeft);
+        let (right, _) = overlay.spot(ModalSpot::OpacityRight);
+        #[allow(clippy::cast_precision_loss)]
+        let (y, mut x) = (y as f32, left as f32);
+        overlay.dispatch_pointer(x, y, PointerPhase::Press);
+        #[allow(clippy::cast_precision_loss)]
+        while x < right as f32 {
+            x += 3.0;
+            overlay.dispatch_pointer(x, y, PointerPhase::Move);
+            overlay.store(&mut settings, false);
+        }
+        assert!(settings.pad_opacity > 0.9, "{}", settings.pad_opacity);
+        overlay.dispatch_pointer(x, y, PointerPhase::Release);
+        overlay.store(&mut settings, true);
+        let steps = settings.pad_opacity * 20.0;
+        assert!(
+            (steps - steps.round()).abs() < 1e-3,
+            "{}",
+            settings.pad_opacity
+        );
+        assert!((overlay.shown_master_volume() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_frame_has_a_translucent_backdrop_that_does_not_darken_with_each_draw() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        let mut frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+        assert!(overlay.render(&mut frame), "the first frame is drawn");
+        let corner = frame[0];
+        // Premultiplied 0xAARRGGBB: the backdrop is black at a partial alpha.
+        assert_eq!(corner & 0x00ff_ffff, 0);
+        let alpha = corner >> 24;
+        assert!(alpha > 0 && alpha < 255, "{alpha}");
+        assert!(
+            !overlay.render(&mut frame),
+            "nothing changed, nothing is drawn"
+        );
+
+        // A change draws again over a cleared buffer, and the backdrop is as it was.
+        tap(&mut overlay, ModalSpot::LeftHanded);
+        assert!(overlay.render(&mut frame));
+        assert_eq!(frame[0], corner);
+        // The card is nearly opaque slate; the layer form is straight alpha.
+        let mut colors = vec![Color::TRANSPARENT; frame.len()];
+        overlay.copy_to_layer(&mut colors);
+        assert_eq!(colors[0].a, u8::try_from(alpha).unwrap());
+        let middle = colors[(SIZE.1 as usize / 2) * SIZE.0 as usize + 40];
+        assert_eq!(middle.a, colors[0].a, "outside the card it is the backdrop");
+    }
+
+    #[test]
+    fn unpremultiplying_undoes_the_premultiplication() {
+        let pixel = PremultipliedRgbaColor {
+            red: 50,
+            green: 100,
+            blue: 0,
+            alpha: 128,
+        };
+        assert_eq!(unpremultiply(pixel), Color::rgba(100, 199, 0, 128));
+        assert_eq!(
+            unpremultiply(PremultipliedRgbaColor::default()),
+            Color::TRANSPARENT
+        );
+    }
+
+    #[test]
+    fn a_resize_draws_the_modal_again_and_the_scale_follows_the_short_side() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        let mut frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+        assert!(overlay.render(&mut frame));
+        overlay.resize(SIZE.0, SIZE.1);
+        assert!(!overlay.render(&mut frame), "the same size is left alone");
+        overlay.resize(1060, 2376);
+        assert_eq!(overlay.size(), (1060, 2376));
+        assert!((overlay.scale - 1060.0 / LOGICAL_SHORT_SIDE).abs() < 1e-3);
+        let mut tall = vec![0u32; 1060 * 2376];
+        assert!(overlay.render(&mut tall));
+    }
+
+    #[test]
+    fn a_second_modal_on_the_same_thread_works() {
+        let first = overlay(&PlayerSettings::default());
+        let mut second = overlay(&PlayerSettings::default());
+        assert!(second.refresh());
+        drop(first);
+    }
+}
