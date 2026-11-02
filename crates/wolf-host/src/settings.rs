@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn a_choice_survives_a_round_trip_through_the_disk() {
         let temp = TempDir::new();
-        let path = temp.0.join("settings.txt");
+        let path = temp.0.join("settings.ini");
         chosen("Piano.sf2").save(&path).unwrap();
         assert_eq!(Settings::load(&path), chosen("Piano.sf2"));
     }
@@ -923,7 +923,7 @@ mod tests {
         );
         // They are kept across a change of what this version owns, and across the disk.
         let temp = TempDir::new();
-        let path = temp.0.join("settings.txt");
+        let path = temp.0.join("settings.ini");
         let changed = Settings {
             soundfont: SoundFontChoice::Builtin,
             ..settings
@@ -939,12 +939,12 @@ mod tests {
     fn a_missing_or_empty_file_gives_the_defaults() {
         let temp = TempDir::new();
         assert_eq!(
-            Settings::load(&temp.0.join("settings.txt")),
+            Settings::load(&temp.0.join("settings.ini")),
             Settings::default()
         );
-        std::fs::write(temp.0.join("settings.txt"), b"").unwrap();
+        std::fs::write(temp.0.join("settings.ini"), b"").unwrap();
         assert_eq!(
-            Settings::load(&temp.0.join("settings.txt")),
+            Settings::load(&temp.0.join("settings.ini")),
             Settings::default()
         );
         assert_eq!(Settings::parse(""), Settings::default());
@@ -953,7 +953,7 @@ mod tests {
     #[test]
     fn a_corrupt_file_gives_the_defaults_and_never_panics() {
         let temp = TempDir::new();
-        let path = temp.0.join("settings.txt");
+        let path = temp.0.join("settings.ini");
         // Not text at all.
         std::fs::write(&path, [0xff, 0xfe, 0x00, 0x9f, b'=', 0x80]).unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
@@ -1024,7 +1024,7 @@ mod tests {
     #[test]
     fn a_hostile_name_is_dropped_when_the_file_is_saved_again() {
         let temp = TempDir::new();
-        let path = temp.0.join("settings.txt");
+        let path = temp.0.join("settings.ini");
         std::fs::write(&path, "soundfont=file:../evil.sf2\nkeep=me\n").unwrap();
         let settings = Settings::load(&path);
         assert_eq!(settings.soundfont, SoundFontChoice::Builtin);
@@ -1038,29 +1038,29 @@ mod tests {
     #[test]
     fn saving_replaces_the_file_and_leaves_no_temporary_file() {
         let temp = TempDir::new();
-        let path = temp.0.join("settings.txt");
+        let path = temp.0.join("settings.ini");
         chosen("One.sf2").save(&path).unwrap();
         chosen("Two.sf2").save(&path).unwrap();
         assert_eq!(Settings::load(&path), chosen("Two.sf2"));
-        assert_eq!(temp.names(), ["settings.txt"]);
+        assert_eq!(temp.names(), ["settings.ini"]);
     }
 
     #[test]
     fn a_save_that_fails_leaves_the_old_file_and_no_temporary_file() {
         let temp = TempDir::new();
         // Renaming a file over a folder fails.
-        let path = temp.0.join("settings.txt");
+        let path = temp.0.join("settings.ini");
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("inside"), b"x").unwrap();
         assert!(chosen("One.sf2").save(&path).is_err());
-        assert_eq!(temp.names(), ["settings.txt"]);
+        assert_eq!(temp.names(), ["settings.ini"]);
         assert!(path.join("inside").is_file());
     }
 
     #[test]
     fn saving_makes_the_folder_it_is_missing() {
         let temp = TempDir::new();
-        let path = temp.0.join("files/settings.txt");
+        let path = temp.0.join("files/settings.ini");
         chosen("One.sf2").save(&path).unwrap();
         assert_eq!(Settings::load(&path), chosen("One.sf2"));
     }

@@ -457,7 +457,7 @@ mod tests {
             picker_of(name, bytes),
             pick(name),
             temp.0.join("Soundfonts"),
-            temp.0.join("internal/settings.txt"),
+            temp.0.join("internal/settings.ini"),
             base,
         )
     }
@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(temp.names("Soundfonts"), ["Piano.sf2"], "no hidden copy");
         // The setting is on disk, where the next start reads it.
         assert_eq!(
-            Settings::load(&temp.0.join("internal/settings.txt")),
+            Settings::load(&temp.0.join("internal/settings.ini")),
             settings
         );
         let progress = job.progress();
@@ -582,7 +582,7 @@ mod tests {
         assert_eq!(settings.soundfont, SoundFontChoice::File("New.sf2".into()));
         for text in [
             settings.to_text(),
-            std::fs::read_to_string(temp.0.join("internal/settings.txt")).unwrap(),
+            std::fs::read_to_string(temp.0.join("internal/settings.ini")).unwrap(),
         ] {
             assert!(text.contains("soundfont=file:New.sf2\n"), "{text}");
             assert!(
@@ -633,7 +633,7 @@ mod tests {
             assert_eq!(error.to_string(), "That file is not a SoundFont (.sf2).");
             assert_eq!(temp.names("Soundfonts"), ["Old.sf2"], "the old copy stays");
             assert!(
-                !temp.0.join("internal/settings.txt").exists(),
+                !temp.0.join("internal/settings.ini").exists(),
                 "no setting is written"
             );
         }
@@ -651,7 +651,7 @@ mod tests {
             picker,
             pick("Big.sf2"),
             temp.0.join("Soundfonts"),
-            temp.0.join("internal/settings.txt"),
+            temp.0.join("internal/settings.ini"),
             Settings::default(),
         );
         let error = wait(&mut job).unwrap_err();
@@ -667,14 +667,14 @@ mod tests {
             "{error}"
         );
         assert_eq!(temp.names("Soundfonts"), Vec::<String>::new());
-        assert!(!temp.0.join("internal/settings.txt").exists());
+        assert!(!temp.0.join("internal/settings.ini").exists());
     }
 
     #[test]
     fn a_setting_that_cannot_be_saved_leaves_the_old_choice_and_no_copy() {
         let temp = TempDir::new();
         // A folder where the settings file should be: the rename over it fails.
-        std::fs::create_dir_all(temp.0.join("internal/settings.txt/inside")).unwrap();
+        std::fs::create_dir_all(temp.0.join("internal/settings.ini/inside")).unwrap();
         let error = wait(&mut start(
             &temp,
             "Piano.sf2",
@@ -698,7 +698,7 @@ mod tests {
             picker,
             pick("Gone.sf2"),
             temp.0.join("Soundfonts"),
-            temp.0.join("internal/settings.txt"),
+            temp.0.join("internal/settings.ini"),
             Settings::default(),
         );
         assert!(matches!(wait(&mut job), Err(SoundFontError::Failed(_))));
@@ -783,7 +783,7 @@ mod tests {
             Arc::new(SlowPicker(Arc::clone(&source))),
             pick("Slow.sf2"),
             soundfonts.clone(),
-            temp.0.join("internal/settings.txt"),
+            temp.0.join("internal/settings.ini"),
             chosen("Old.sf2"),
         );
         // Wait until a megabyte is in the hidden copy, then stop it.
@@ -802,7 +802,7 @@ mod tests {
         source.gate.store(true, Ordering::Relaxed);
         assert_eq!(wait(&mut job).unwrap_err(), SoundFontError::Cancelled);
         assert_eq!(temp.names("Soundfonts"), ["Old.sf2"]);
-        assert!(!temp.0.join("internal/settings.txt").exists());
+        assert!(!temp.0.join("internal/settings.ini").exists());
     }
 
     #[test]

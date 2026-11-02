@@ -113,7 +113,7 @@ pub fn hide_from_media_scanner(root: Option<&Path>) {
 }
 
 /// The file the player's settings are kept in, in the app's internal files folder.
-pub const SETTINGS_NAME: &str = "settings.txt";
+pub const SETTINGS_NAME: &str = "settings.ini";
 
 /// The settings file: [`SETTINGS_NAME`] in the app's internal files folder. `None` when the system
 /// gives none, and the settings are not kept.
@@ -673,7 +673,7 @@ mod tests {
         let (external, internal) = (Path::new("/ext/files"), Path::new("/int/files"));
         assert_eq!(
             settings_file(Some(internal)),
-            Some(PathBuf::from("/int/files/settings.txt"))
+            Some(PathBuf::from("/int/files/settings.ini"))
         );
         assert_eq!(settings_file(None), None);
         assert_eq!(

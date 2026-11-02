@@ -591,7 +591,7 @@ mod tests {
             with_audio: false,
             registry: Rc::default(),
             soundfonts: SoundFontPlan {
-                settings_file: Some(temp.0.join("internal/settings.txt")),
+                settings_file: Some(temp.0.join("internal/settings.ini")),
                 soundfonts_dir: Some(temp.0.join("Soundfonts")),
                 env: None,
                 app_asset: Some(asset.clone()),
@@ -626,13 +626,13 @@ mod tests {
         let game = first_game(&mut library);
         temp.write("Soundfonts/Piano.sf2", b"sf2");
         // Chosen after the library was made: the next game start sees it.
-        temp.write("internal/settings.txt", b"soundfont=file:Piano.sf2\n");
+        temp.write("internal/settings.ini", b"soundfont=file:Piano.sf2\n");
         assert_eq!(
             library.start(&game).unwrap().soundfont,
             Some(SoundFontSource::File(temp.0.join("Soundfonts/Piano.sf2")))
         );
         // Back to the built-in one.
-        temp.write("internal/settings.txt", b"soundfont=builtin\n");
+        temp.write("internal/settings.ini", b"soundfont=builtin\n");
         assert_eq!(
             library.start(&game).unwrap().soundfont,
             Some(SoundFontSource::App(asset))
@@ -644,7 +644,7 @@ mod tests {
         let temp = library();
         let (mut library, asset) = library_with_soundfonts(&temp);
         let game = first_game(&mut library);
-        temp.write("internal/settings.txt", b"soundfont=file:Gone.sf2\n");
+        temp.write("internal/settings.ini", b"soundfont=file:Gone.sf2\n");
         assert_eq!(
             library.start(&game).unwrap().soundfont,
             Some(SoundFontSource::App(asset))
@@ -673,7 +673,7 @@ mod tests {
         );
         // The player's choice still comes first.
         temp.write("Soundfonts/Piano.sf2", b"sf2");
-        temp.write("internal/settings.txt", b"soundfont=file:Piano.sf2\n");
+        temp.write("internal/settings.ini", b"soundfont=file:Piano.sf2\n");
         assert_eq!(
             library.start(&game).unwrap().soundfont,
             Some(SoundFontSource::File(temp.0.join("Soundfonts/Piano.sf2")))
@@ -1328,7 +1328,7 @@ mod tests {
             let (mut library, access) = shared_library(&temp, 34, false);
             let asset = crate::midi::tests::app_asset(vec![("soundfont.sf2", b"sf2".to_vec())]);
             library.soundfonts = SoundFontPlan {
-                settings_file: Some(temp.0.join("internal/settings.txt")),
+                settings_file: Some(temp.0.join("internal/settings.ini")),
                 soundfonts_dir: Some(temp.0.join("app/Soundfonts")),
                 env: None,
                 app_asset: Some(asset.clone()),
@@ -1371,7 +1371,7 @@ mod tests {
             );
             std::fs::remove_file(temp.0.join("app/Games/Fixture Game/own.sf2")).unwrap();
             // The player's choice beats them all.
-            temp.write("internal/settings.txt", b"soundfont=file:Piano.sf2\n");
+            temp.write("internal/settings.ini", b"soundfont=file:Piano.sf2\n");
             temp.write("app/Soundfonts/Piano.sf2", b"sf2");
             assert_eq!(
                 font_of(&mut library),

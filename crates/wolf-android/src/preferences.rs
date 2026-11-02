@@ -219,7 +219,7 @@ mod tests {
         }
 
         fn store(&self) -> SettingsStore {
-            SettingsStore::load(self.0.join("settings.txt"), self.0.join("Soundfonts"))
+            SettingsStore::load(self.0.join("settings.ini"), self.0.join("Soundfonts"))
         }
 
         fn write(&self, relative: &str, bytes: &[u8]) {
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn a_chosen_file_shows_its_name_and_size_and_offers_the_built_in_one() {
         let temp = TempDir::new();
-        temp.write("settings.txt", b"soundfont=file:Piano.sf2\n");
+        temp.write("settings.ini", b"soundfont=file:Piano.sf2\n");
         temp.write("Soundfonts/Piano.sf2", &vec![0; 2_600_000]);
         let store = temp.store();
         let chosen = store.chosen_soundfont().unwrap();
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn a_chosen_file_that_vanished_shows_the_built_in_one_again() {
         let temp = TempDir::new();
-        temp.write("settings.txt", b"soundfont=file:Gone.sf2\n");
+        temp.write("settings.ini", b"soundfont=file:Gone.sf2\n");
         let store = temp.store();
         assert_eq!(store.chosen_soundfont(), None);
         let rows = store.rows();
@@ -296,14 +296,14 @@ mod tests {
     fn a_hostile_name_in_the_file_is_the_built_in_choice() {
         let temp = TempDir::new();
         temp.write("outside.sf2", b"x");
-        temp.write("settings.txt", b"soundfont=file:../outside.sf2\n");
+        temp.write("settings.ini", b"soundfont=file:../outside.sf2\n");
         assert_eq!(temp.store().chosen_soundfont(), None);
     }
 
     #[test]
     fn going_back_to_the_built_in_one_saves_it_and_deletes_the_copy() {
         let temp = TempDir::new();
-        temp.write("settings.txt", b"soundfont=file:Piano.sf2\nfuture=1\n");
+        temp.write("settings.ini", b"soundfont=file:Piano.sf2\nfuture=1\n");
         temp.write("Soundfonts/Piano.sf2", b"sf2");
         temp.write("Soundfonts/Other.sf2", b"sf2");
         let mut store = temp.store();
@@ -315,7 +315,7 @@ mod tests {
             temp.0.join("Soundfonts/Other.sf2").exists(),
             "only its own copy"
         );
-        let saved = std::fs::read_to_string(temp.0.join("settings.txt")).unwrap();
+        let saved = std::fs::read_to_string(temp.0.join("settings.ini")).unwrap();
         assert!(saved.contains("soundfont=builtin\n"), "{saved}");
         assert!(
             saved.ends_with("future=1\n"),
@@ -330,10 +330,10 @@ mod tests {
         let temp = TempDir::new();
         temp.write("Soundfonts/Piano.sf2", b"sf2");
         // The settings are read from a file, then the file's place is taken by a folder.
-        temp.write("settings.txt", b"soundfont=file:Piano.sf2\n");
+        temp.write("settings.ini", b"soundfont=file:Piano.sf2\n");
         let mut store = temp.store();
-        std::fs::remove_file(temp.0.join("settings.txt")).unwrap();
-        std::fs::create_dir_all(temp.0.join("settings.txt/inside")).unwrap();
+        std::fs::remove_file(temp.0.join("settings.ini")).unwrap();
+        std::fs::create_dir_all(temp.0.join("settings.ini/inside")).unwrap();
         let why = store.use_builtin().unwrap_err();
         assert!(why.contains("could not be saved"), "{why}");
         assert!(
@@ -353,7 +353,7 @@ mod tests {
         temp.write("Soundfonts/Piano.sf2", b"sf2");
         let mut store = temp.store();
         let chosen = Settings::parse("soundfont=file:Piano.sf2\n");
-        chosen.save(&temp.0.join("settings.txt")).unwrap();
+        chosen.save(&temp.0.join("settings.ini")).unwrap();
         store.set(chosen);
         assert_eq!(store.rows()[0].value, "Piano.sf2 (3 B)");
         assert_eq!(temp.store().rows()[0].value, "Piano.sf2 (3 B)");
@@ -399,7 +399,7 @@ mod tests {
         temp.write("Soundfonts/Piano.sf2", b"sf2");
         let mut store = temp.store();
         let chosen = Settings::parse("soundfont=file:Piano.sf2\n");
-        chosen.save(&temp.0.join("settings.txt")).unwrap();
+        chosen.save(&temp.0.join("settings.ini")).unwrap();
         store.set(chosen);
         assert!(!store.shared_folder_asked());
         store.set_shared_folder_asked().unwrap();
