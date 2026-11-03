@@ -28,6 +28,7 @@ use std::rc::Rc;
 mod png_out;
 
 use wolf_core::picture::PictureSource;
+use wolf_core::system_info::LineSpacing;
 use wolf_core::text_codes::{ExpandedText, expand};
 use wolf_core::{
     Direction, InputSnapshot, RecordingAudio, SaveFiles, SpeechRequest, StringHost, audio::AudioLog,
@@ -255,6 +256,11 @@ const CARD_WRAP_WIDTH: u32 = MESSAGE_TEXT_WIDTH * (CARD_SCREEN.0 / 320);
 const CARD_ORIGIN: MessageOrigin = MessageOrigin { x: 20, y: 20 };
 /// System variable 125 "Font Thickness" of a new game, which cards A, C and D are drawn at.
 const CARD_DEFAULT_THICKNESS: i32 = 5;
+/// The authentic message line spacing of the native captures: `Game.dat` settings byte 11 sets
+/// system variable 158 to 6, which the `GameDat` rule turns into a 22px pitch at the 16px base font.
+const CARD_MESSAGE_SPACING: i32 = 6;
+/// The tile size (settings byte 0) the `GameDat` rule is given; the screen branch ignores it.
+const CARD_TILE_SIZE: i32 = 16;
 
 /// One of the four "Rosetta Stone" cards of the typography calibration: the text a synthetic
 /// WOLF project shows in a message window over a flat black canvas, and that the engine draws
@@ -406,9 +412,19 @@ fn calibration_card_command(args: &[String]) -> Result<(), String> {
 /// `card` drawn in the message window over a black [`CARD_SCREEN`], with the fonts as they
 /// are (the caller sets the base size and loads the faces). Fails when a card line wraps or
 /// is cut, which would shift every line below it against the authentic capture.
+/// Gives the engine the line pitch of the native captures (see [`CARD_MESSAGE_SPACING`]).
+fn set_card_line_pitch(fonts: &mut FontEngine) {
+    fonts.set_line_spacing(LineSpacing::GameDat {
+        tile: CARD_TILE_SIZE,
+        legacy: false,
+    });
+    fonts.set_message_spacing(CARD_MESSAGE_SPACING);
+}
+
 fn render_card(card: Card, fonts: &mut FontEngine) -> Result<FrameBuffer, String> {
     let lines = card.lines();
     let text = expand(&lines.join("\n"), |_, _| None);
+    set_card_line_pitch(fonts);
     fonts.set_shadow_variable(i32::from(card == Card::D));
     fonts.set_thickness_variable(CARD_DEFAULT_THICKNESS);
     let layout = DialogLayout::anchored(
@@ -1419,6 +1435,7 @@ mod card_tests {
     #[test]
     fn card_b_is_the_ten_lines_drawn_at_once_while_the_thickness_has_no_effect() {
         let mut fonts = bitmap_engine();
+        set_card_line_pitch(&mut fonts);
         let whole = draw_card(
             Card::B,
             &fonts,
@@ -1458,7 +1475,8 @@ mod card_tests {
     /// The pitch from each line of `card` to the next, in the message window on the 8-pixel
     /// font.
     fn line_pitches(card: Card) -> Vec<i32> {
-        let fonts = bitmap_engine();
+        let mut fonts = bitmap_engine();
+        set_card_line_pitch(&mut fonts);
         let text = expand(&card.lines().join("\n"), |_, _| None);
         let layout = DialogLayout::anchored(
             &fonts,
@@ -1475,8 +1493,27 @@ mod card_tests {
 
     #[test]
     fn card_c_has_three_distinct_measurable_line_pitches() {
-        // The default gap of 2 under an 8 pixel line, then `\space[4]` and `\space[8]` below.
-        assert_eq!(line_pitches(Card::C), vec![10, 12, 16]);
+        // The Game.dat gap of 6 under an 8 pixel line, then `\space[4]` and `\space[8]` below.
+        assert_eq!(line_pitches(Card::C), vec![14, 12, 16]);
+    }
+
+    #[test]
+    fn the_cards_are_laid_out_at_the_native_22_pixel_pitch_on_the_16_pixel_font() {
+        let mut fonts = FontEngine::new().with_base_size(CARD_BASE_SIZE);
+        set_card_line_pitch(&mut fonts);
+        let text = expand("ab\ncd\nef", |_, _| None);
+        let layout = DialogLayout::anchored(
+            &fonts,
+            CARD_SCREEN,
+            &text,
+            |_| None,
+            (CARD_SCALE, CARD_ORIGIN),
+        )
+        .unwrap();
+        let mut rows: Vec<i32> = layout.text.glyphs.iter().map(|g| g.y).collect();
+        rows.dedup();
+        let pitches: Vec<i32> = rows.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(pitches, vec![22, 22]);
     }
 
     #[test]
