@@ -1190,7 +1190,7 @@
         const game = new WebGame();
         const { count, soundFont } = await fill(game, source);
         settleRefusal(game);
-        if (game.title() == null) {
+        if (!game.has_game() && game.title() == null) {
           throw new Error(NO_GAME);
         }
         notify(`Opening archive… ${count} files loaded`);

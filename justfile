@@ -125,9 +125,11 @@ web-serve PORT="8080" GAME=game: (web GAME)
 [doc('Serve the browser client without a game (drop one in)')]
 web-drop PORT="8080":
     crates/wolf-web/build.sh
-    mkdir -p target/web-drop
+    mkdir -p target/web-drop/game
+    echo "[]" > target/web-drop/game/manifest.json
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/index.html" target/web-drop/index.html
     for f in sw.js manifest.webmanifest icon-192.png icon-512.png; do ln -sfn "{{justfile_directory()}}/crates/wolf-web/$f" target/web-drop/$f; done
+    ln -sfn "{{justfile_directory()}}/crates/wolf-web/icon-192.png" target/web-drop/favicon.ico
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/pkg" target/web-drop/pkg
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/assets" target/web-drop/assets
     @echo "Serving the drop page on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
