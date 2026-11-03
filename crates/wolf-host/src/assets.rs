@@ -593,6 +593,12 @@ pub fn game_title(data: &dyn GameFiles) -> Option<String> {
     Some(game.title.as_str().to_owned()).filter(|title| !title.is_empty())
 }
 
+/// Whether `data` holds a readable `Game.dat` (`BasicData/Game.dat` or `Game.dat`), whatever
+/// its title: a game may leave the title empty ([`game_title`] is then `None`).
+pub fn has_game_dat(data: &dyn GameFiles) -> bool {
+    load_game_dat(data).is_some()
+}
+
 fn load_game_dat(data: &dyn GameFiles) -> Option<WolfGameDat> {
     first_parsed(
         data,

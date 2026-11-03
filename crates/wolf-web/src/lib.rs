@@ -169,7 +169,7 @@ pub async fn stream_game_with(
     Ok(WebGame {
         fonts,
         dropped_count: index.paths().count(),
-        title: wolf_host::game_title(files.as_ref()),
+        title: game_title_of(files.as_ref()),
         dropped: Some(files),
         streaming: Some(StreamingSource {
             remote,
@@ -302,7 +302,7 @@ impl WebGame {
         self.registry.set_game_passphrase(Some(key));
         if let Some(base) = &self.dropped_base {
             let mounted = wolf_host::open_shared_memory_files_with(base.clone(), &self.registry);
-            self.title = wolf_host::game_title(mounted.as_ref());
+            self.title = game_title_of(mounted.as_ref());
             self.dropped = Some(mounted);
         } else if let Some(source) = &self.streaming {
             self.dropped = Some(wolf_host::mount_archives_with(
@@ -324,6 +324,14 @@ impl WebGame {
     /// `Game.dat` (it is not a WOLF game).
     pub fn title(&self) -> Option<String> {
         self.title.clone()
+    }
+
+    /// Whether what was loaded is a WOLF game: it holds a readable `Game.dat`,
+    /// whatever its title (a game may leave it empty, and [`Self::title`] is then
+    /// the editor's name).
+    pub fn has_game(&self) -> bool {
+        self.dropped.as_deref().is_some_and(wolf_host::has_game_dat)
+            || wolf_host::has_game_dat(&self.files)
     }
 
     /// The dropped game's icon: the bytes of an `icon.png` (a PNG) or of the
@@ -544,7 +552,7 @@ impl WebGame {
         self.dropped_count = files.len();
         let base = Rc::new(files);
         let mounted = wolf_host::open_shared_memory_files_with(base.clone(), &self.registry);
-        self.title = wolf_host::game_title(mounted.as_ref());
+        self.title = game_title_of(mounted.as_ref());
         self.dropped = Some(mounted);
         self.dropped_base = Some(base);
         self.files = MemoryFiles::new();
@@ -666,6 +674,16 @@ impl Drop for WebRunner {
 /// focus. A soft keyboard on Android drops Backspace (no event at all) on an
 /// empty field; with the sentinel in it the deletion is seen as an `input`
 /// event that leaves the field empty.
+/// The title of a game whose `Game.dat` leaves it empty: `Game.exe` shows the editor's name.
+const FALLBACK_TITLE: &str = "WOLF RPG Editor";
+
+/// The title `Game.dat` of `files` gives, else [`FALLBACK_TITLE`] when it has a `Game.dat` with
+/// an empty title; `None` when it holds no readable `Game.dat`.
+fn game_title_of(files: &dyn GameFiles) -> Option<String> {
+    wolf_host::game_title(files)
+        .or_else(|| wolf_host::has_game_dat(files).then(|| FALLBACK_TITLE.to_owned()))
+}
+
 const IME_SENTINEL: &str = "\u{200B}";
 
 /// The running game and what it is shown on.
@@ -1575,5 +1593,70 @@ mod tests {
         );
         assert_eq!(files.read("BasicData/Game.dat"), Some(vec![1]));
         assert_eq!(files.read("SE/NoSuchSound.ogg"), None);
+    }
+
+    /// A UTF-8 `Game.dat` whose title is `title` (raw bytes, null-terminated).
+    fn game_dat_titled(title: &[u8]) -> Vec<u8> {
+        fn wolf_str(bytes: &[u8]) -> Vec<u8> {
+            let mut out = u32::try_from(bytes.len()).unwrap().to_le_bytes().to_vec();
+            out.extend_from_slice(bytes);
+            out
+        }
+        let mut b = vec![0x00];
+        b.extend_from_slice(&[0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x4D]);
+        b.push(0x55);
+        b.extend(5u32.to_le_bytes());
+        b.extend([12, 0, 0, 0, 30]);
+        b.extend(4u32.to_le_bytes());
+        b.extend(wolf_str(title));
+        b.extend(wolf_str(b"\0"));
+        b.extend(wolf_str(&[0xFF, 0x80, 0x00]));
+        b.extend(wolf_str(b"Font\0"));
+        b.extend(1234u32.to_le_bytes());
+        b.extend(0u32.to_le_bytes());
+        b.extend(18u32.to_le_bytes());
+        for i in 0..16u16 {
+            b.extend(i.to_le_bytes());
+        }
+        b.extend(640u16.to_le_bytes());
+        b.extend(480u16.to_le_bytes());
+        b.extend(11u32.to_le_bytes());
+        b.extend(22u32.to_le_bytes());
+        b.extend([0xAA, 0xBB, 0xCC]);
+        b.push(0xC4);
+        b
+    }
+
+    #[test]
+    fn a_game_with_an_empty_title_is_a_game_named_after_the_editor() {
+        let mut game = WebGame::new();
+        game.take_entries(
+            vec!["Game/Data/BasicData/Game.dat".into()],
+            vec![game_dat_titled(b"\0")],
+        )
+        .unwrap();
+        assert_eq!(game.title().as_deref(), Some("WOLF RPG Editor"));
+        assert_eq!(game.has_game(), true);
+    }
+
+    #[test]
+    fn a_game_keeps_its_own_title() {
+        let mut game = WebGame::new();
+        game.take_entries(
+            vec!["Game/Data/BasicData/Game.dat".into()],
+            vec![game_dat_titled(b"Mine\0")],
+        )
+        .unwrap();
+        assert_eq!(game.title().as_deref(), Some("Mine"));
+        assert_eq!(game.has_game(), true);
+    }
+
+    #[test]
+    fn a_drop_without_a_game_has_no_title_and_no_game() {
+        let mut game = WebGame::new();
+        game.take_entries(vec!["Game/Data/BasicData/Game.dat".into()], vec![vec![0]])
+            .unwrap();
+        assert_eq!(game.title(), None);
+        assert_eq!(game.has_game(), false);
     }
 }

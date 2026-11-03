@@ -67,6 +67,9 @@ pub struct DataRoot {
 
 const GAME_DAT: &str = "BasicData/Game.dat";
 const DATA_ARCHIVE: &str = "Data.wolf";
+/// The archive of a game packed one archive per `Data` subfolder (the editor's
+/// "encrypt split by folder"): it holds `BasicData/`, beside `MapData.wolf` and the rest.
+const BASIC_DATA_ARCHIVE: &str = "BasicData.wolf";
 /// The image a game ships as its icon, beside its `Data` folder; an import
 /// stores the icon it finds under this name too.
 pub const ICON_PNG: &str = "icon.png";
@@ -75,7 +78,7 @@ const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 /// The data root of the container holding `paths` (normalized: `/`
 /// separated, no leading `/`; see [`normalize_path`]). A `BasicData/Game.dat`
 /// at any depth names it by the folder around `BasicData`; failing that a
-/// `Data.wolf` names it by its own folder; failing that the root is the
+/// `Data.wolf` or `BasicData.wolf` names it by its own folder; failing that the root is the
 /// container's. Names are compared ignoring ASCII case, so wrapper folders
 /// of any depth (`Release/Bundle/MyGame/Data/...`) are stripped. Of several
 /// candidates the one beside a `Game.exe` wins (see [`rank`]), then the
@@ -89,7 +92,9 @@ pub fn find_data_root<'a>(paths: impl IntoIterator<Item = &'a str>) -> DataRoot 
     for path in paths {
         if let Some(prefix) = prefix_before(path, GAME_DAT) {
             loose.push(prefix);
-        } else if let Some(prefix) = prefix_before(path, DATA_ARCHIVE) {
+        } else if let Some(prefix) =
+            prefix_before(path, DATA_ARCHIVE).or_else(|| prefix_before(path, BASIC_DATA_ARCHIVE))
+        {
             archive.push(prefix);
         } else if file_name(path).eq_ignore_ascii_case(GAME_EXE) {
             executables.push(dir_of(path));
@@ -351,7 +356,8 @@ pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
                 // game's: its archives, its SoundFont and the folders of loose files are.
                 let stray = kind == RootKind::Archive
                     && !relative.contains('/')
-                    && !has_extension(relative, &["wolf", "sf2"]);
+                    && !has_extension(relative, &["wolf", "sf2"])
+                    && !has_extension(relative, &FONT_EXTENSIONS);
                 if !stray {
                     copies.push((index, format!("{data_folder}{relative}")));
                 }
@@ -395,8 +401,9 @@ pub fn game_count(paths: &[String]) -> usize {
     let mut candidates: Vec<&str> = Vec::new();
     let mut executables: Vec<&str> = Vec::new();
     for path in &normalized {
-        if let Some(prefix) =
-            prefix_before(path, GAME_DAT).or_else(|| prefix_before(path, DATA_ARCHIVE))
+        if let Some(prefix) = prefix_before(path, GAME_DAT)
+            .or_else(|| prefix_before(path, DATA_ARCHIVE))
+            .or_else(|| prefix_before(path, BASIC_DATA_ARCHIVE))
         {
             candidates.push(prefix);
         } else if file_name(path).eq_ignore_ascii_case(GAME_EXE) {
@@ -1171,7 +1178,10 @@ pub fn locate_game_dir(root: &Path) -> Option<DiskGame> {
             });
         let archive = files
             .iter()
-            .find(|name| name.eq_ignore_ascii_case(DATA_ARCHIVE))
+            .find(|name| {
+                name.eq_ignore_ascii_case(DATA_ARCHIVE)
+                    || name.eq_ignore_ascii_case(BASIC_DATA_ARCHIVE)
+            })
             .map(|name| format!("{prefix}{name}"));
         let is_game = basic_data.is_some() || archive.is_some();
         found.extend(basic_data.into_iter().chain(archive));
@@ -2294,6 +2304,71 @@ mod tests {
                 "Data/Music/Organ.sf2",
                 "GM.sf2"
             ]
+        );
+    }
+
+    #[test]
+    fn a_basic_data_archive_names_the_data_root_like_a_data_wolf() {
+        let root = |list: &[&str]| find_data_root(list.iter().copied());
+        assert_eq!(
+            root(&["Data/BasicData.wolf", "Data/MapData.wolf"]),
+            DataRoot {
+                prefix: "Data/".to_owned(),
+                kind: RootKind::Archive
+            }
+        );
+        assert_eq!(
+            root(&["MyGame/Game.exe", "MyGame/Data/BasicData.wolf"]),
+            DataRoot {
+                prefix: "MyGame/Data/".to_owned(),
+                kind: RootKind::Archive
+            }
+        );
+        assert_eq!(
+            root(&["BasicData.wolf"]),
+            DataRoot {
+                prefix: String::new(),
+                kind: RootKind::Archive
+            }
+        );
+    }
+
+    #[test]
+    fn a_basic_data_archive_makes_a_game_that_is_needed_and_counted() {
+        let listing = paths(&[
+            "Game/Game.exe",
+            "Game/Data/BasicData.wolf",
+            "Game/Data/MapData.wolf",
+        ]);
+        assert_eq!(needed_entries(&listing), [0, 1, 2]);
+        assert_eq!(game_count(&listing), 1);
+        let two = paths(&["a/Data/BasicData.wolf", "b/Data/BasicData.wolf"]);
+        assert_eq!(game_count(&two), 2);
+    }
+
+    #[test]
+    fn locate_game_dir_finds_a_folder_holding_a_basic_data_archive() {
+        let temp = TempDir::new();
+        temp.write("g/MyGame/Game.exe", b"x");
+        temp.write("g/MyGame/Data/BasicData.wolf", b"x");
+        temp.write("g/MyGame/Data/MapData.wolf", b"x");
+        let found = locate_game_dir(&temp.0.join("g")).expect("a game");
+        assert_eq!(found.kind, RootKind::Archive);
+        assert_eq!(found.data_dir, temp.0.join("g/MyGame/Data"));
+    }
+
+    #[test]
+    fn fonts_beside_a_basic_data_archive_are_not_stray() {
+        let archive = paths(&[
+            "Game/Game.exe",
+            "Game/Data/BasicData.wolf",
+            "Game/Data/keifont.ttf",
+            "Game/Data/Other.OTF",
+            "Game/Data/readme.txt",
+        ]);
+        assert_eq!(
+            destinations(&archive),
+            ["BasicData.wolf", "keifont.ttf", "Other.OTF"]
         );
     }
 

@@ -57,7 +57,7 @@ pub mod zip_source;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod zip_writer;
 
-pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title};
+pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title, has_game_dat};
 pub use audio_volume::{VolumeHandle, Volumes};
 #[cfg(not(target_arch = "wasm32"))]
 pub use clock::InstantClock;
