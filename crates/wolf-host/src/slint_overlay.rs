@@ -564,10 +564,55 @@ impl SlintOverlay {
                 WindowEvent::PointerPressed { position, button }
             }
             PointerPhase::Move => WindowEvent::PointerMoved { position },
-            PointerPhase::Release => WindowEvent::PointerReleased { position, button },
+            PointerPhase::Release => {
+                self.window
+                    .dispatch_event(WindowEvent::PointerReleased { position, button });
+                // A finger that lifts leaves the glass: no pointer is left over an element, so
+                // nothing stays in the hover state a mouse would have left it in.
+                WindowEvent::PointerExited
+            }
             PointerPhase::Cancel => WindowEvent::PointerExited,
         };
         self.window.dispatch_event(event);
+    }
+
+    /// The eyebrow, title, subtitle and return label the modal shows.
+    #[cfg(test)]
+    pub(crate) fn context(&self) -> (String, String, String, String) {
+        (
+            self.ui.get_context_eyebrow().to_string(),
+            self.ui.get_context_title().to_string(),
+            self.ui.get_context_subtitle().to_string(),
+            self.ui.get_return_button_text().to_string(),
+        )
+    }
+
+    /// Says what the modal is about and what its bottom-left button does: `eyebrow` (upper case),
+    /// `title` and `subtitle` head it, and `return_label` ("Close", "Return to Launcher",
+    /// "Reset to Defaults") is on the button, which `show_return` shows. A label that is already
+    /// there is left alone, so the modal is not drawn again for nothing.
+    pub fn set_context(
+        &mut self,
+        eyebrow: &str,
+        title: &str,
+        subtitle: &str,
+        return_label: &str,
+        show_return: bool,
+    ) {
+        let differs = self.ui.get_context_eyebrow() != eyebrow
+            || self.ui.get_context_title() != title
+            || self.ui.get_context_subtitle() != subtitle
+            || self.ui.get_return_button_text() != return_label
+            || self.ui.get_show_return_button() != show_return;
+        if !differs {
+            return;
+        }
+        self.ui.set_context_eyebrow(eyebrow.into());
+        self.ui.set_context_title(title.into());
+        self.ui.set_context_subtitle(subtitle.into());
+        self.ui.set_return_button_text(return_label.into());
+        self.ui.set_show_return_button(show_return);
+        self.fresh = true;
     }
 
     /// Draws the modal if anything changed since the last draw and returns whether it did. The
@@ -816,6 +861,81 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    /// The frame the modal draws now, in full.
+    fn frame(overlay: &mut SlintOverlay) -> Vec<u32> {
+        let mut frame = vec![0u32; SIZE.0 as usize * SIZE.1 as usize];
+        overlay.render(&mut frame);
+        frame
+    }
+
+    /// Lets the animations that run finish: the clock moves by wall time off the web.
+    fn settle(overlay: &mut SlintOverlay) {
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(60));
+            overlay.advance(Duration::from_millis(60));
+            overlay.refresh();
+        }
+    }
+
+    #[test]
+    fn a_tab_and_a_choice_change_in_the_frame_they_are_drawn_in() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        overlay.refresh();
+        settle(&mut overlay);
+        // A tab and a choice switch at once: nothing is left to interpolate, so the first frame is
+        // the last and no further frame is asked for.
+        overlay.ui.set_active_tab(2);
+        overlay.ui.set_scale_mode(2);
+        overlay.ui.set_texture_filter(1);
+        assert!(overlay.refresh());
+        assert!(!overlay.is_animating());
+        std::thread::sleep(Duration::from_millis(150));
+        overlay.advance(Duration::from_millis(150));
+        assert!(!overlay.refresh(), "a second frame would still be moving");
+    }
+
+    #[test]
+    fn a_lifted_finger_leaves_no_hover_behind() {
+        let mut fresh = overlay(&PlayerSettings::default());
+        fresh.refresh();
+        settle(&mut fresh);
+        let untouched = frame(&mut fresh);
+        let mut tapped = overlay(&PlayerSettings::default());
+        tap(&mut tapped, ModalSpot::Reset);
+        assert_eq!(tapped.take_events(), [SlintEvent::ResetTab]);
+        settle(&mut tapped);
+        assert!(
+            frame(&mut tapped) == untouched,
+            "a tint stayed on the button"
+        );
+    }
+
+    #[test]
+    fn the_modal_says_what_it_is_about() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        assert_eq!(overlay.ui.get_context_eyebrow(), "EASYWOLF SYSTEM");
+        assert_eq!(overlay.ui.get_context_title(), "System Settings");
+        assert_eq!(
+            overlay.ui.get_context_subtitle(),
+            "Global defaults applied to all games"
+        );
+        assert_eq!(overlay.ui.get_return_button_text(), "Close");
+        overlay.set_context(
+            "GAME OVERRIDE",
+            "Game Settings",
+            "a v2.x Wolf game",
+            "Return to Launcher",
+            true,
+        );
+        assert_eq!(overlay.ui.get_context_eyebrow(), "GAME OVERRIDE");
+        assert_eq!(overlay.ui.get_context_title(), "Game Settings");
+        assert_eq!(overlay.ui.get_context_subtitle(), "a v2.x Wolf game");
+        assert_eq!(overlay.ui.get_return_button_text(), "Return to Launcher");
+        assert!(overlay.ui.get_show_return_button());
+        overlay.set_context("GAME OVERRIDE", "Game Settings", "a v2.x Wolf game", "", false);
+        assert!(!overlay.ui.get_show_return_button());
     }
 
     #[test]

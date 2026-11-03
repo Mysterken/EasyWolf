@@ -48,6 +48,8 @@ pub enum LauncherEvent {
     ChooseSoundFont,
     /// Go back to the SoundFont the app carries.
     UseBuiltinSoundFont,
+    /// "Game Settings" of game `n` of the list: open the settings modal on its overrides.
+    OpenGameSettings(usize),
     /// "Patch Manager" of game `n` of the list: show its patches
     /// ([`LauncherScene::show_patches`]).
     OpenPatches(usize),
@@ -494,6 +496,7 @@ impl LauncherScene {
                 LauncherUiEvent::AddGameFile => LauncherEvent::PickFile,
                 LauncherUiEvent::CancelImport => LauncherEvent::CancelImport,
                 LauncherUiEvent::Remove(at) => LauncherEvent::Remove(at),
+                LauncherUiEvent::OpenGameSettings(at) => LauncherEvent::OpenGameSettings(at),
                 LauncherUiEvent::OpenSaves(at) => LauncherEvent::OpenSaves(at),
                 LauncherUiEvent::OpenPatches(at) => LauncherEvent::OpenPatches(at),
                 LauncherUiEvent::ExportSaves => LauncherEvent::ExportSaves,

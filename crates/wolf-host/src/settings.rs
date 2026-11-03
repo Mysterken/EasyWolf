@@ -10,6 +10,7 @@
 //! not know is kept and written back as it was, so a file written by a newer app survives a run of
 //! an older one.
 
+use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -377,8 +378,16 @@ impl PlayerSettings {
     /// that makes no sense gives that setting's default, and a number out of its range is clamped
     /// into it. The last line of a known key wins.
     pub fn parse(text: &str) -> Self {
-        let mut settings = Self::default();
-        let defaults = Self::default();
+        Self::parse_over(&Self::default(), text)
+    }
+
+    /// The settings in `text` laid over `base`: a key the text does not hold, or holds with a value
+    /// that makes no sense, keeps `base`'s value. [`Self::parse`] is this over the defaults.
+    pub fn parse_over(base: &Self, text: &str) -> Self {
+        let mut settings = base.clone();
+        let defaults = base;
+        // The keys this version does not know are the text's alone: those of `base` are dropped.
+        settings.unknown.clear();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -392,8 +401,14 @@ impl PlayerSettings {
                     settings.pad_layout =
                         PadLayout::from_text(value).unwrap_or(defaults.pad_layout);
                 }
-                "pad_opacity" => settings.pad_opacity = parse_float(value, PAD_OPACITY),
-                "pad_scale" => settings.pad_scale = parse_float(value, PAD_SCALE),
+                "pad_opacity" => {
+                    settings.pad_opacity =
+                        parse_float(value, (PAD_OPACITY.0, PAD_OPACITY.1, base.pad_opacity))
+                }
+                "pad_scale" => {
+                    settings.pad_scale =
+                        parse_float(value, (PAD_SCALE.0, PAD_SCALE.1, base.pad_scale))
+                }
                 "left_handed" => settings.left_handed = parse_flag(value, defaults.left_handed),
                 "haptics" => settings.haptics = parse_flag(value, defaults.haptics),
                 "tap_assist" => settings.tap_assist = parse_flag(value, defaults.tap_assist),
@@ -401,7 +416,12 @@ impl PlayerSettings {
                 "tap_to_interact" => {
                     settings.tap_to_interact = parse_flag(value, defaults.tap_to_interact);
                 }
-                "long_press_ms" => settings.long_press_ms = parse_count(value, LONG_PRESS_MS),
+                "long_press_ms" => {
+                    settings.long_press_ms = parse_count(
+                        value,
+                        (LONG_PRESS_MS.0, LONG_PRESS_MS.1, base.long_press_ms),
+                    )
+                }
                 "two_finger_cancel" => {
                     settings.two_finger_cancel = parse_flag(value, defaults.two_finger_cancel);
                 }
@@ -436,16 +456,26 @@ impl PlayerSettings {
                     settings.vsync_mode =
                         VsyncMode::from_text(value).unwrap_or(defaults.vsync_mode);
                 }
-                "master_volume" => settings.master_volume = parse_count(value, VOLUME),
-                "bgm_volume" => settings.bgm_volume = parse_count(value, VOLUME),
-                "se_volume" => settings.se_volume = parse_count(value, VOLUME),
+                "master_volume" => {
+                    settings.master_volume =
+                        parse_count(value, (VOLUME.0, VOLUME.1, base.master_volume));
+                }
+                "bgm_volume" => {
+                    settings.bgm_volume = parse_count(value, (VOLUME.0, VOLUME.1, base.bgm_volume));
+                }
+                "se_volume" => {
+                    settings.se_volume = parse_count(value, (VOLUME.0, VOLUME.1, base.se_volume));
+                }
                 SOUNDFONT_KEY => settings.soundfont = parse_soundfont(value),
                 "developer_options" => {
                     settings.developer_options = parse_flag(value, defaults.developer_options);
                 }
                 "no_clip" => settings.no_clip = parse_flag(value, defaults.no_clip),
                 "fast_forward_speed" => {
-                    settings.fast_forward_speed = parse_count(value, FAST_FORWARD);
+                    settings.fast_forward_speed = parse_count(
+                        value,
+                        (FAST_FORWARD.0, FAST_FORWARD.1, base.fast_forward_speed),
+                    );
                 }
                 "show_collision" => {
                     settings.show_collision = parse_flag(value, defaults.show_collision);
@@ -559,6 +589,81 @@ impl PlayerSettings {
     /// The folder cannot be made or written to; the temporary file is deleted.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         write_atomically(path, self.to_text().as_bytes())
+    }
+
+    /// The per-game settings in `text`, laid over the system settings `base`: only the keys the
+    /// text holds differ from `base`. What belongs to the whole app (the shared-folder question,
+    /// the keys this version does not know) is never a game's and stays as `base` has it.
+    pub fn parse_override(base: &Self, text: &str) -> Self {
+        let mut settings = Self::parse_over(base, text);
+        settings.shared_folder_asked = base.shared_folder_asked;
+        settings.unknown.clone_from(&base.unknown);
+        settings
+    }
+
+    /// The text of a per-game settings file: only the settings that differ from the system
+    /// settings `base`, so every other one keeps following the system's when those change.
+    pub fn to_override_text(&self, base: &Self) -> String {
+        let system = base.to_text();
+        let held: HashSet<&str> = system.lines().collect();
+        let mut text = String::from("# EASYWolf Game Settings (overrides the system settings)\n");
+        let own = self.to_text();
+        for line in own.lines().filter(|line| !line.starts_with('#')) {
+            let key = line.split_once('=').map_or("", |(key, _)| key);
+            if key == SHARED_ASKED_KEY || self.unknown.iter().any(|(k, _)| k == key) {
+                continue;
+            }
+            if !held.contains(line) {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        text
+    }
+
+    /// The settings of a game: the system settings `base` with the per-game file at `path` laid
+    /// over them. `base` itself when the file is missing, unreadable or empty.
+    pub fn load_override(base: &Self, path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse_override(base, &text),
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    log::warn!(
+                        "cannot read {}: {error}; using the system settings",
+                        path.display()
+                    );
+                }
+                base.clone()
+            }
+        }
+    }
+
+    /// Writes what differs from the system settings `base` to the per-game file at `path`, in one
+    /// step like [`Self::save`]. Nothing differing deletes the file, as the game then follows the
+    /// system's settings.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written or deleted.
+    pub fn save_override(&self, base: &Self, path: &Path) -> io::Result<()> {
+        let text = self.to_override_text(base);
+        if text.lines().all(|line| line.starts_with('#')) {
+            return delete_override(path);
+        }
+        write_atomically(path, text.as_bytes())
+    }
+}
+
+/// Deletes the per-game settings file at `path`, so the game follows the system settings again.
+/// A file that is not there is already deleted.
+///
+/// # Errors
+///
+/// The file is there and cannot be deleted.
+pub fn delete_override(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -1265,5 +1370,131 @@ mod tests {
         let path = temp.0.join("files/settings.ini");
         chosen("One.sf2").save(&path).unwrap();
         assert_eq!(Settings::load(&path), chosen("One.sf2"));
+    }
+
+    fn system() -> Settings {
+        Settings {
+            scale_mode: ScaleMode::Stretch,
+            master_volume: 70,
+            shared_folder_asked: true,
+            unknown: vec![("future".to_owned(), "1".to_owned())],
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn an_override_holds_only_what_differs_from_the_system() {
+        let base = system();
+        let game = Settings {
+            filter_mode: FilterMode::Linear,
+            bgm_volume: 40,
+            ..base.clone()
+        };
+        let text = game.to_override_text(&base);
+        let keys: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split_once('=').unwrap().0)
+            .collect();
+        assert_eq!(keys, ["filter_mode", "bgm_volume"]);
+    }
+
+    #[test]
+    fn an_override_laid_over_the_system_gives_the_game_its_settings() {
+        let base = system();
+        let game = Settings {
+            filter_mode: FilterMode::Linear,
+            bgm_volume: 40,
+            ..base.clone()
+        };
+        let text = game.to_override_text(&base);
+        assert_eq!(Settings::parse_override(&base, &text), game);
+    }
+
+    #[test]
+    fn a_setting_the_override_leaves_out_follows_the_system() {
+        let game = Settings {
+            filter_mode: FilterMode::Linear,
+            ..system()
+        };
+        let text = game.to_override_text(&system());
+        let moved = Settings {
+            scale_mode: ScaleMode::IntegerScale,
+            master_volume: 10,
+            ..system()
+        };
+        let layered = Settings::parse_override(&moved, &text);
+        assert_eq!(layered.scale_mode, ScaleMode::IntegerScale);
+        assert_eq!(layered.master_volume, 10);
+        assert_eq!(layered.filter_mode, FilterMode::Linear);
+    }
+
+    #[test]
+    fn a_nonsense_value_in_an_override_keeps_the_system_value() {
+        let base = system();
+        let layered = Settings::parse_over(
+            &base,
+            "master_volume=loud\nscale_mode=sideways\npad_opacity=?\n",
+        );
+        assert_eq!(layered.master_volume, 70);
+        assert_eq!(layered.scale_mode, ScaleMode::Stretch);
+        assert_eq!(layered.pad_opacity, base.pad_opacity);
+    }
+
+    #[test]
+    fn an_override_never_carries_what_belongs_to_the_whole_app() {
+        let base = system();
+        let layered = Settings::parse_override(&base, "shared_folder_asked=0\nmystery=2\n");
+        assert_eq!(layered, base);
+        let game = Settings {
+            unknown: Vec::new(),
+            shared_folder_asked: false,
+            ..base.clone()
+        };
+        let text = game.to_override_text(&base);
+        assert!(!text.contains("shared_folder_asked"));
+        assert!(!text.contains("future"));
+    }
+
+    #[test]
+    fn parsing_over_the_defaults_is_parsing() {
+        let text = "scale_mode=stretch\nmaster_volume=33\nodd=1\n";
+        assert_eq!(
+            Settings::parse_over(&Settings::default(), text),
+            Settings::parse(text)
+        );
+    }
+
+    #[test]
+    fn saving_an_override_writes_the_differences_and_deleting_it_restores_the_system() {
+        let temp = TempDir::new();
+        let path = temp.0.join("games/one.ini");
+        let base = system();
+        let game = Settings {
+            filter_mode: FilterMode::Linear,
+            ..base.clone()
+        };
+        game.save_override(&base, &path).unwrap();
+        assert_eq!(Settings::load_override(&base, &path), game);
+        delete_override(&path).unwrap();
+        assert_eq!(Settings::load_override(&base, &path), base);
+        // Deleting what is not there is not an error.
+        delete_override(&path).unwrap();
+    }
+
+    #[test]
+    fn an_override_that_differs_in_nothing_leaves_no_file() {
+        let temp = TempDir::new();
+        let path = temp.0.join("one.ini");
+        let base = system();
+        Settings {
+            filter_mode: FilterMode::Linear,
+            ..base.clone()
+        }
+        .save_override(&base, &path)
+        .unwrap();
+        assert!(path.is_file());
+        base.save_override(&base, &path).unwrap();
+        assert!(!path.exists());
     }
 }

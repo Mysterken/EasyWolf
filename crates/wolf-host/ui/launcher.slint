@@ -988,6 +988,7 @@ export component LauncherWindow inherits Window {
     callback add-game-file();
     callback cancel-import();
     callback remove-game(int);
+    callback open-game-settings(int);
     callback open-saves(int);
     callback open-patches(int);
     callback export-saves(int);
@@ -1083,6 +1084,7 @@ export component LauncherWindow inherits Window {
     out property <Spot> search-toggle-spot: search-toggle.spot;
     out property <Spot> search-spot: search-field.spot;
     out property <Spot> play-spot: play-row.spot;
+    out property <Spot> game-settings-row-spot: game-settings-row.spot;
     out property <Spot> saves-row-spot: saves-row.spot;
     out property <Spot> patches-row-spot: patches-row.spot;
     out property <Spot> remove-row-spot: remove-row.spot;
@@ -1515,7 +1517,7 @@ export component LauncherWindow inherits Window {
         height: root.height;
         wide: root.wide;
         open: root.action-open;
-        card-height: 20px + 46px + 8px + 4 * 64px + 12px;
+        card-height: 20px + 46px + 8px + 5 * 64px + 12px;
         dismiss => {
             root.action-open = false;
         }
@@ -1532,6 +1534,14 @@ export component LauncherWindow inherits Window {
                 clicked => {
                     root.launch-game(root.action-item.id);
                     root.action-open = false;
+                }
+            }
+            game-settings-row := ActionRow {
+                text: "Game Settings";
+                hint: "Custom display, controls and audio for this game";
+                clicked => {
+                    root.action-open = false;
+                    root.open-game-settings(root.action-item.id);
                 }
             }
             saves-row := ActionRow {

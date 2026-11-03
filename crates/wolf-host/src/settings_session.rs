@@ -25,6 +25,60 @@ use crate::slint_overlay::{ModalSpot, PointerPhase, SlintEvent, SlintOverlay};
 /// How far the modal's animations move on each frame that is drawn while one runs.
 const ANIMATION_STEP: Duration = Duration::from_millis(16);
 
+/// What the modal edits: the settings every game starts from, or the overrides of one game.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SettingsContext {
+    /// The app's own settings, which every game follows unless it overrides them.
+    #[default]
+    System,
+    /// One game's overrides, laid over the system settings. `game_id` is the key the front end
+    /// keeps the game's settings under (its slug).
+    Game { title: String, game_id: String },
+}
+
+/// What the modal's bottom-left button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Footer {
+    /// Closes the modal (the system settings).
+    Close,
+    /// Ends the running game for the library (a game's settings, opened in the game).
+    ReturnToLauncher,
+    /// Drops the game's overrides (a game's settings, opened from the library).
+    ResetToDefaults,
+}
+
+impl SettingsContext {
+    fn footer(&self, in_game: bool) -> Footer {
+        match (self, in_game) {
+            (_, true) => Footer::ReturnToLauncher,
+            (Self::System, false) => Footer::Close,
+            (Self::Game { .. }, false) => Footer::ResetToDefaults,
+        }
+    }
+
+    /// The eyebrow, title and subtitle of the modal's header.
+    fn header(&self) -> (&str, &str, &str) {
+        match self {
+            Self::System => (
+                "EASYWOLF SYSTEM",
+                "System Settings",
+                "Global defaults applied to all games",
+            ),
+            Self::Game { title, .. } => ("GAME OVERRIDE", "Game Settings", title),
+        }
+    }
+}
+
+impl Footer {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Close => "Close",
+            Self::ReturnToLauncher => "Return to Launcher",
+            Self::ResetToDefaults => "Reset to Defaults",
+        }
+    }
+}
+
 /// See the [module](self).
 #[derive(Debug)]
 pub struct SettingsSession {
@@ -47,6 +101,14 @@ pub struct SettingsSession {
     slint: Option<SlintOverlay>,
     /// The layer holds the Slint modal's frame.
     layer_is_slint: bool,
+    /// What the modal edits ([`Self::set_context`]).
+    context: SettingsContext,
+    /// The modal is opened over a running game, not over the library. The default, as a front end
+    /// without a library (the desktop, the web) only ever opens it over the game.
+    in_game: bool,
+    /// The modal's "Reset to Defaults" button was pressed and [`Self::take_reset_to_defaults`]
+    /// has not told the front end yet.
+    reset_to_defaults: bool,
 }
 
 impl SettingsSession {
@@ -64,6 +126,49 @@ impl SettingsSession {
             diagnostic_pending: false,
             slint: None,
             layer_is_slint: false,
+            context: SettingsContext::System,
+            in_game: true,
+            reset_to_defaults: false,
+        }
+    }
+
+    /// Says what the modal edits and where it is opened (`in_game`: over a running game, else over
+    /// the library): the header names the context and the bottom-left button does what fits it.
+    /// The settings the session holds are the front end's to switch ([`Self::adopt`]) to the
+    /// ones of that context.
+    pub fn set_context(&mut self, context: SettingsContext, in_game: bool) {
+        self.context = context;
+        self.in_game = in_game;
+        self.push_context();
+    }
+
+    pub fn context(&self) -> &SettingsContext {
+        &self.context
+    }
+
+    /// Hands the open modal the header and the button label of the context.
+    fn push_context(&mut self) {
+        if let Some(slint) = &mut self.slint {
+            let (eyebrow, title, subtitle) = self.context.header();
+            let footer = self.context.footer(self.in_game);
+            slint.set_context(eyebrow, title, subtitle, footer.label(), true);
+        }
+    }
+
+    /// True once per press of the modal's "Reset to Defaults" button: the front end then drops
+    /// the game's overrides and hands the system settings back ([`Self::apply_defaults`]).
+    pub fn take_reset_to_defaults(&mut self) -> bool {
+        std::mem::take(&mut self.reset_to_defaults)
+    }
+
+    /// Takes `settings` as the ones the open modal shows, for a change made behind its back (the
+    /// overrides were dropped): the modal shows them at once, and nothing is reported for saving.
+    pub fn apply_defaults(&mut self, settings: PlayerSettings) {
+        self.settings = settings;
+        self.revision += 1;
+        self.unsaved = false;
+        if let (Some(slint), Some(tab)) = (&mut self.slint, self.overlay.active_tab()) {
+            slint.show(&self.settings, tab);
         }
     }
 
@@ -246,6 +351,7 @@ impl SettingsSession {
         match (self.overlay.active_tab(), self.slint.is_some()) {
             (Some(tab), false) => {
                 self.slint = Some(SlintOverlay::new(&self.settings, &self.soundfonts, tab));
+                self.push_context();
                 self.layer_is_slint = false;
             }
             (None, true) => self.slint = None,
@@ -263,7 +369,11 @@ impl SettingsSession {
         for event in slint.take_events() {
             match event {
                 SlintEvent::Close => self.overlay.close(),
-                SlintEvent::ReturnToLauncher => self.overlay.request_return_to_launcher(),
+                SlintEvent::ReturnToLauncher => match self.context.footer(self.in_game) {
+                    Footer::Close => self.overlay.close(),
+                    Footer::ReturnToLauncher => self.overlay.request_return_to_launcher(),
+                    Footer::ResetToDefaults => self.reset_to_defaults = true,
+                },
                 SlintEvent::ResetTab => {
                     self.overlay.reset_current_tab(&mut self.settings);
                     slint.show(
@@ -577,6 +687,96 @@ mod tests {
         assert!(!session.is_open());
         assert!(session.take_return_to_launcher());
         assert!(!session.take_return_to_launcher());
+    }
+
+    fn owned(texts: [&str; 4]) -> (String, String, String, String) {
+        let [a, b, c, d] = texts.map(str::to_owned);
+        (a, b, c, d)
+    }
+
+    fn mad_father() -> SettingsContext {
+        SettingsContext::Game {
+            title: "a v2.x Wolf game".to_owned(),
+            game_id: "mad-father".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_system_settings_over_the_library_have_a_close_button_that_only_closes() {
+        let mut session = session();
+        session.set_context(SettingsContext::System, false);
+        session.toggle();
+        compose_once(&mut session);
+        tap(&mut session, ModalSpot::Return);
+        assert!(!session.is_open());
+        assert!(!session.take_return_to_launcher());
+        assert!(!session.take_reset_to_defaults());
+    }
+
+    #[test]
+    fn a_games_settings_in_the_game_return_to_the_launcher() {
+        let mut session = session();
+        session.set_context(mad_father(), true);
+        session.toggle();
+        compose_once(&mut session);
+        tap(&mut session, ModalSpot::Return);
+        assert!(!session.is_open());
+        assert!(session.take_return_to_launcher());
+        assert!(!session.take_reset_to_defaults());
+    }
+
+    #[test]
+    fn a_games_settings_over_the_library_reset_and_stay_open_showing_the_defaults() {
+        let mut session = SettingsSession::new(PlayerSettings {
+            master_volume: 20,
+            ..PlayerSettings::default()
+        });
+        session.set_context(mad_father(), false);
+        session.toggle();
+        compose_once(&mut session);
+        tap(&mut session, ModalSpot::Return);
+        assert!(session.is_open());
+        assert!(!session.take_return_to_launcher());
+        assert!(session.take_reset_to_defaults());
+        assert!(!session.take_reset_to_defaults());
+        // Nothing was edited: the reset is the front end's to carry out.
+        assert!(!session.has_unsaved());
+        session.apply_defaults(PlayerSettings::default());
+        assert_eq!(session.settings().master_volume, 100);
+        assert!(!session.has_unsaved());
+        compose_once(&mut session);
+        assert_eq!(session.settings().master_volume, 100);
+    }
+
+    #[test]
+    fn the_modal_is_headed_by_its_context_from_the_first_frame() {
+        let mut session = session();
+        session.set_context(mad_father(), false);
+        assert_eq!(session.context(), &mad_father());
+        session.toggle();
+        compose_once(&mut session);
+        let slint = session.slint.as_ref().unwrap();
+        assert_eq!(
+            slint.context(),
+            owned([
+                "GAME OVERRIDE",
+                "Game Settings",
+                "a v2.x Wolf game",
+                "Reset to Defaults"
+            ])
+        );
+        // Switching while it is open changes the header at once.
+        session.set_context(SettingsContext::System, false);
+        let slint = session.slint.as_ref().unwrap();
+        assert_eq!(
+            slint.context(),
+            owned([
+                "EASYWOLF SYSTEM",
+                "System Settings",
+                "Global defaults applied to all games",
+                "Close"
+            ])
+        );
     }
 
     #[test]

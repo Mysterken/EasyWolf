@@ -14,7 +14,7 @@ use wolf_host::{
 };
 
 use crate::audio::{AndroidAudio, AudioControl};
-use crate::files::{font_files_in, saves_backup_dir, saves_dir};
+use crate::files::{font_files_in, game_settings_dir, saves_backup_dir, saves_dir};
 use crate::location::{LibraryLocation, SharedFolderState};
 use crate::midi::{SoundFontPlan, SoundFontSource};
 
@@ -75,6 +75,12 @@ pub trait GameLibrary {
     /// default has none and the app shows nothing about it.
     fn shared_folder(&self) -> SharedFolderState {
         SharedFolderState::Hidden
+    }
+
+    /// The file the settings `game` overrides are kept in; `None` when the library keeps none, and
+    /// the game follows the system settings.
+    fn settings_file(&self, _game: &GameDescriptor) -> Option<PathBuf> {
+        None
     }
 
     /// Where the patches of the games are kept; `None` when the library takes none, and the app
@@ -309,6 +315,11 @@ impl GameLibrary for DiskLibrary {
             })?;
         }
         Ok(())
+    }
+
+    fn settings_file(&self, game: &GameDescriptor) -> Option<PathBuf> {
+        let root = self.saves_root.as_ref()?;
+        Some(game_settings_dir(root).join(format!("{}.ini", game.slug)))
     }
 
     fn patches(&self) -> Option<&PatchStore> {
