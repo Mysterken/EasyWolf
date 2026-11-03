@@ -1,0 +1,151 @@
+# tools/golden_capture/scripts/typography_calibration.toml
+# Native typography calibration captures from Game.exe.
+# Displays Card A, Card B (10 thickness passes), Card C, and Card D.
+
+target = "typography_calibration"
+boot_timeout_ms = 30000
+tap_hold_ms = 100
+native_ups = 45.0
+
+# 1. Card A
+[[step]]
+wait_ms = 4000
+
+[[step]]
+checkpoint = "native_card_A"
+class = "text"
+
+# 2. Card B (Pass 1)
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_B_1"
+class = "text"
+
+# Card B (Pass 2)
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_B_2"
+class = "text"
+
+# Card B (Pass 3)
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_B_3"
+class = "text"
+
+# Card B (Pass 4)
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_B_4"
+class = "text"
+
+# Card B (Pass 5)
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_B_5"
+class = "text"
+
+# Card B (Pass 6)
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_B_6"
+class = "text"
+
+# Card B (Pass 7)
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_B_7"
+class = "text"
+
+# Card B (Pass 8)
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_B_8"
+class = "text"
+
+# Card B (Pass 9)
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_B_9"
+class = "text"
+
+# Card B (Pass 10)
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_B_10"
+class = "text"
+
+# 3. Card C
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_C"
+class = "text"
+
+# 4. Card D
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+checkpoint = "native_card_D"
+class = "text"
+
+[[step]]
+wait_ms = 500
