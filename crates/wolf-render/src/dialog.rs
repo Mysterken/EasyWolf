@@ -405,9 +405,10 @@ impl DialogLayout {
     /// wide as the message picture, as tall as the wrapped text (at least
     /// [`MIN_LINES`] lines) and at most down to the screen's bottom. Lines
     /// beyond that are dropped. Icons and images take their width and raise their line to
-    /// their height (`image_size`, see [`layout_with_images`]); other
-    /// layout codes are not applied. `None` when the screen cannot fit one
-    /// character.
+    /// their height (`image_size`, see [`layout_with_images`]); the layout codes
+    /// (`\space`, `\-`, `\m`, `\ax`, `\ay`, `\mx`, `\my`) take no room when
+    /// the lines wrap and are applied by the layout. `None` when the screen
+    /// cannot fit one character.
     pub fn new(
         fonts: &FontEngine,
         screen_width: u32,
@@ -550,8 +551,9 @@ enum Piece {
     RubyColor(i32),
     /// `\fR`, no width.
     RubySize(i32),
-    /// A code that sizes or paints the characters after it (`\f`, `\f+`,
-    /// `\E`, `\wE`, `\cE`, `\sh+`, `\cS`, `\A+` and their kin), no width.
+    /// A code that sizes, paints or spaces the characters after it (`\f`, `\f+`,
+    /// `\E`, `\wE`, `\cE`, `\sh+`, `\cS`, `\A+` and their kin, and the layout
+    /// codes `\space`, `\-`, `\m`, `\ax`, `\ay`, `\mx`, `\my`), no width.
     Style(TextSpan),
 }
 
@@ -576,9 +578,10 @@ impl Piece {
 /// (`\isize` applied), and rubies as wide as the wider of base and ruby
 /// (`\fR` applied), left aligned. A character is as wide as the font and
 /// size the codes before it chose: `\font`, `\f` and `\f+`.
-/// Icons and images that did not load and the codes other than those,
-/// `\isize`, `\cR`, `\fR` and the color, border, shadow and smoothing
-/// codes are left out.
+/// Icons and images that did not load and the format codes other than
+/// `\cR`, `\fR`, `\font` and the color, border, shadow and smoothing codes
+/// are left out. The layout codes are kept, with no width, for the layout
+/// to apply: wrapping measures the characters as if they had no effect.
 fn wrap_lines(
     fonts: &FontEngine,
     text: &ExpandedText,
@@ -649,7 +652,11 @@ fn wrap_lines(
                     percent = size;
                     pieces.push(Piece::IconSize(size));
                 }
-                TextSpan::Code(_) | TextSpan::Format(_) => {}
+                // The layout codes that move the pen or set the spacing (`\space`, `\-`,
+                // `\m`, `\ax`, `\ay`, `\mx`, `\my`) have no width here: they ride along to
+                // the layout, which applies them.
+                TextSpan::Code(_) => pieces.push(Piece::Style(span.clone())),
+                TextSpan::Format(_) => {}
             }
         }
         for row in wrap_pieces(pieces, width) {
@@ -1937,6 +1944,60 @@ mod tests {
         // A line raised by an icon pushes the next one down: 12 + 2.
         let layout = DialogLayout::new(&bitmap(), 320, 240, &text("\\i[2]\nz"), size).unwrap();
         assert_eq!(layout.text.glyphs[0].y, 14);
+    }
+
+    /// The distinct line rows of `raw` laid out by the message window on the 8-pixel font.
+    fn message_rows(raw: &str) -> Vec<i32> {
+        let layout = DialogLayout::new(&bitmap(), 320, 240, &text(raw), |_| None).unwrap();
+        let mut rows: Vec<i32> = layout.text.glyphs.iter().map(|g| g.y).collect();
+        rows.dedup();
+        rows
+    }
+
+    #[test]
+    fn a_space_override_in_a_message_sets_the_pitch_below_its_line() {
+        // The default gap is 2 under an 8 pixel line: a pitch of 10.
+        assert_eq!(message_rows("a\nb\nc\nd"), [0, 10, 20, 30]);
+        // Calibration card C: the override opens the line whose break it changes, and a
+        // later one replaces it: 1 -> 2 default, 2 -> 3 by `\space[4]`, 3 -> 4 by `\space[8]`.
+        assert_eq!(
+            message_rows("a\n\\space[4]b\n\\space[8]c\nd"),
+            [0, 10, 22, 38]
+        );
+    }
+
+    #[test]
+    fn a_space_override_survives_the_wrapping_of_its_line() {
+        let long = "y".repeat(40);
+        let plain = DialogLayout::new(&bitmap(), 320, 240, &text(&long), |_| None).unwrap();
+        let raw = format!("\\space[6]{long}\nz");
+        let spaced = DialogLayout::new(&bitmap(), 320, 240, &text(&raw), |_| None).unwrap();
+        // 36 characters fit 292 pixels: the code takes none of them.
+        assert_eq!(plain.lines, ["y".repeat(36), "y".repeat(4)]);
+        assert_eq!(
+            spaced.lines,
+            ["y".repeat(36), "y".repeat(4), "z".to_owned()]
+        );
+        let rows = |layout: &DialogLayout| {
+            let mut rows: Vec<i32> = layout.text.glyphs.iter().map(|g| g.y).collect();
+            rows.dedup();
+            rows
+        };
+        // Every break after the code adds its 6, the wrapped row's and the authored one's.
+        assert_eq!(rows(&plain), [0, 10]);
+        assert_eq!(rows(&spaced), [0, 14, 28]);
+    }
+
+    #[test]
+    fn a_pen_move_in_a_message_reaches_the_layout_without_changing_the_wrap() {
+        let layout = DialogLayout::new(&bitmap(), 320, 240, &text("a\\mx[5]b"), |_| None).unwrap();
+        let glyphs: Vec<(char, i32)> = layout.text.glyphs.iter().map(|g| (g.c, g.x)).collect();
+        assert_eq!(glyphs, [('a', 0), ('b', 13)]);
+        assert_eq!(layout.lines, ["ab"]);
+        // The 36th character is the last that fits whatever the pen moves.
+        let raw = format!("{}\\mx[50]{}", "y".repeat(35), "zz");
+        let moved = DialogLayout::new(&bitmap(), 320, 240, &text(&raw), |_| None).unwrap();
+        assert_eq!(moved.lines, ["y".repeat(35) + "z", "z".to_owned()]);
     }
 
     #[test]

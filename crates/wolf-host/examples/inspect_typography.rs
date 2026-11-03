@@ -292,14 +292,16 @@ impl Card {
             Self::B => (1..=10)
                 .map(|n| format!("Line {n}: Thickness {n} (Font Weight {})", n * 100))
                 .collect(),
+            // `\space[n]` sets the pitch below the line it is declared on.
             Self::C => vec![
                 "Line 1: Default Spacing".to_owned(),
-                "Line 2: Default Spacing".to_owned(),
-                "\\space[4]Line 3: Extra Spacing 4".to_owned(),
-                "\\space[8]Line 4: Extra Spacing 8".to_owned(),
+                "\\space[4]Line 2: Spacing 4 Below".to_owned(),
+                "\\space[8]Line 3: Spacing 8 Below".to_owned(),
+                "Line 4: Reference End".to_owned(),
             ],
             Self::D => vec![
-                "Normal | \\wE[1]Edge 1 | \\wE[3]Edge 3 | \\wE[5]Edge 5".to_owned(),
+                "Normal | \\cE[1]\\wE[1]Edge 1 | \\cE[2]\\wE[3]Edge 3 | \\cE[3]\\wE[5]Edge 5"
+                    .to_owned(),
                 "Normal | \\sh+Shadow Default | \\cS[1]Shadow Color".to_owned(),
             ],
         }
@@ -427,11 +429,12 @@ fn render_card(card: Card, fonts: &mut FontEngine) -> Result<FrameBuffer, String
         ));
     }
     let Some(steps) = card.thickness_per_line() else {
-        return Ok(draw_card(fonts, &text));
+        return Ok(draw_card(card, fonts, &text));
     };
     // One pass per thickness with every other line blank (a blank line keeps its height, so
     // the layout does not move), the passes laid over each other.
     let mut frame = FrameBuffer::new(CARD_SCREEN.0, CARD_SCREEN.1);
+    frame.clear(card_canvas(card));
     for (line, &thickness) in steps.iter().enumerate() {
         let only: Vec<String> = lines
             .iter()
@@ -445,10 +448,10 @@ fn render_card(card: Card, fonts: &mut FontEngine) -> Result<FrameBuffer, String
             })
             .collect();
         fonts.set_thickness_variable(thickness);
-        let pass = draw_card(fonts, &expand(&only.join("\n"), |_, _| None));
+        let pass = draw_card(card, fonts, &expand(&only.join("\n"), |_, _| None));
         for y in 0..CARD_SCREEN.1 {
             for x in 0..CARD_SCREEN.0 {
-                if let Some(pixel) = pass.get_pixel(x, y).filter(|&p| p != Color::BLACK) {
+                if let Some(pixel) = pass.get_pixel(x, y).filter(|&p| p != card_canvas(card)) {
                     frame.set_pixel(
                         i32::try_from(x).unwrap_or(0),
                         i32::try_from(y).unwrap_or(0),
@@ -462,10 +465,20 @@ fn render_card(card: Card, fonts: &mut FontEngine) -> Result<FrameBuffer, String
     Ok(frame)
 }
 
-/// `text` in the card's message window on a black [`CARD_SCREEN`].
-fn draw_card(fonts: &FontEngine, text: &ExpandedText) -> FrameBuffer {
+/// What `card` is drawn over: black, except card D's neutral grey, over which both the white
+/// glyphs and the default black borders and shadows differ from the canvas by the same 0.5 of
+/// luma (on black a black border would be invisible and could not be measured).
+fn card_canvas(card: Card) -> Color {
+    match card {
+        Card::D => Color::rgba(128, 128, 128, 255),
+        Card::A | Card::B | Card::C => Color::rgba(0, 0, 0, 255),
+    }
+}
+
+/// `text` of `card` in its message window over the card's canvas on a [`CARD_SCREEN`].
+fn draw_card(card: Card, fonts: &FontEngine, text: &ExpandedText) -> FrameBuffer {
     let mut frame = FrameBuffer::new(CARD_SCREEN.0, CARD_SCREEN.1);
-    frame.clear(Color::rgba(0, 0, 0, 255));
+    frame.clear(card_canvas(card));
     let skin = WindowSkin::default();
     let images = InlineImages::new();
     render_message(
@@ -1311,11 +1324,11 @@ mod card_tests {
         FontEngine::new().with_base_size(8)
     }
 
+    /// The rows of `frame` with a pixel other than its canvas (the first pixel's).
     fn inked_rows(frame: &FrameBuffer) -> Vec<u32> {
+        let canvas = frame.get_pixel(0, 0);
         (0..frame.height)
-            .filter(|&y| {
-                (0..frame.width).any(|x| frame.get_pixel(x, y).is_some_and(|p| p != Color::BLACK))
-            })
+            .filter(|&y| (0..frame.width).any(|x| frame.get_pixel(x, y) != canvas))
             .collect()
     }
 
@@ -1367,9 +1380,17 @@ mod card_tests {
         assert_eq!(Card::B.thickness_per_line(), Some((1..=10).collect()));
         let c = Card::C.lines();
         assert_eq!(c.len(), 4);
-        assert!(c[2].starts_with("\\space[4]") && c[3].starts_with("\\space[8]"));
+        // Each override sits on the line whose break below it changes.
+        assert!(!c[0].contains("\\space") && !c[3].contains("\\space"));
+        assert!(c[1].starts_with("\\space[4]") && c[2].starts_with("\\space[8]"));
         let d = Card::D.lines().join("\n");
-        for code in ["\\wE[1]", "\\wE[3]", "\\wE[5]", "\\sh+", "\\cS[1]"] {
+        for code in [
+            "\\cE[1]\\wE[1]",
+            "\\cE[2]\\wE[3]",
+            "\\cE[3]\\wE[5]",
+            "\\sh+",
+            "\\cS[1]",
+        ] {
             assert!(d.contains(code), "{code}");
         }
         for card in [Card::A, Card::C, Card::D] {
@@ -1378,11 +1399,11 @@ mod card_tests {
     }
 
     #[test]
-    fn every_card_renders_ink_on_a_black_screen() {
+    fn every_card_renders_ink_over_its_canvas() {
         for card in [Card::A, Card::B, Card::C, Card::D] {
             let frame = render_card(card, &mut bitmap_engine()).unwrap();
             assert_eq!((frame.width, frame.height), CARD_SCREEN, "{card:?}");
-            assert_eq!(frame.get_pixel(0, 0), Some(Color::BLACK), "{card:?}");
+            assert_eq!(frame.get_pixel(0, 0), Some(card_canvas(card)), "{card:?}");
             assert!(!inked_rows(&frame).is_empty(), "{card:?} drew nothing");
         }
     }
@@ -1398,8 +1419,64 @@ mod card_tests {
     #[test]
     fn card_b_is_the_ten_lines_drawn_at_once_while_the_thickness_has_no_effect() {
         let mut fonts = bitmap_engine();
-        let whole = draw_card(&fonts, &expand(&Card::B.lines().join("\n"), |_, _| None));
+        let whole = draw_card(
+            Card::B,
+            &fonts,
+            &expand(&Card::B.lines().join("\n"), |_, _| None),
+        );
         assert_eq!(render_card(Card::B, &mut fonts).unwrap(), whole);
+    }
+
+    #[test]
+    fn card_d_is_drawn_over_neutral_grey_and_the_others_over_black() {
+        assert_eq!(card_canvas(Card::D), Color::rgba(128, 128, 128, 255));
+        for card in [Card::A, Card::B, Card::C] {
+            assert_eq!(card_canvas(card), Color::rgba(0, 0, 0, 255), "{card:?}");
+        }
+    }
+
+    #[test]
+    fn card_d_borders_and_glyphs_both_differ_from_its_canvas() {
+        let frame = render_card(Card::D, &mut bitmap_engine()).unwrap();
+        let canvas = card_canvas(Card::D);
+        let pixels: Vec<Color> = (0..frame.height)
+            .flat_map(|y| (0..frame.width).map(move |x| (x, y)))
+            .filter_map(|(x, y)| frame.get_pixel(x, y))
+            .collect();
+        // Light glyph faces, and the default black borders and shadows, each as far from the
+        // grey as the other.
+        assert!(
+            pixels.iter().any(|p| p.r > canvas.r),
+            "no face lighter than the canvas"
+        );
+        assert!(
+            pixels.iter().any(|p| p.r < canvas.r),
+            "no border darker than the canvas"
+        );
+    }
+
+    /// The pitch from each line of `card` to the next, in the message window on the 8-pixel
+    /// font.
+    fn line_pitches(card: Card) -> Vec<i32> {
+        let fonts = bitmap_engine();
+        let text = expand(&card.lines().join("\n"), |_, _| None);
+        let layout = DialogLayout::anchored(
+            &fonts,
+            CARD_SCREEN,
+            &text,
+            |_| None,
+            (CARD_SCALE, CARD_ORIGIN),
+        )
+        .unwrap();
+        let mut rows: Vec<i32> = layout.text.glyphs.iter().map(|g| g.y).collect();
+        rows.dedup();
+        rows.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    #[test]
+    fn card_c_has_three_distinct_measurable_line_pitches() {
+        // The default gap of 2 under an 8 pixel line, then `\space[4]` and `\space[8]` below.
+        assert_eq!(line_pitches(Card::C), vec![10, 12, 16]);
     }
 
     #[test]
