@@ -15,7 +15,7 @@ pub const CALIBRATED_LINE_HEIGHT_OFFSET: i32 = 0;
 /// Relative error of the glyph advance, `native / engine - 1` (the calibrator's `k_advance`
 /// less one). Measured and reported by the calibrator; the layout does not apply it (the
 /// advance is confirmed).
-pub const CALIBRATED_GDI_ADVANCE_BIAS: f32 = 0.01;
+pub const CALIBRATED_GDI_ADVANCE_BIAS: f32 = 0.0;
 
 /// Stem dilation (pixels per side) indexed by system variable 125 "Font Thickness"
 /// (1..=10) minus one.
