@@ -52,11 +52,13 @@
 //! - A map whose events do not end after the transfer (an autorun loop), or leave the hero
 //!   elsewhere, is skipped by the run, not by reading its pages.
 //! - `System.sav` is Game.exe's: the engine never writes one, so each checkpoint gets a copy of the
-//!   one Game.exe wrote for the game (its `Save/`, else the catalog's, else a seed folder's), and a
-//!   game without one is warned about.
+//!   one Game.exe wrote for the game (its `Save/`, else the catalog's, else a seed folder's). A
+//!   game without one gets a synthesized `System.sav` of its build (map ID `-1`), written to each
+//!   checkpoint and to its `Save/` when that folder exists and holds none.
+//! - A packaged game (a `Data.wolf` in its folder and no `Data` folder) is mounted from its
+//!   containers, in memory; the target may be its folder or the `Data.wolf` itself.
 //!
-//! A build whose saves the engine does not write natively (a `Game.dat` whose settings are not a
-//! decoded layout) is refused, and a map the engine can only save as its own snapshot (a tileset
+//! A map the engine can only save as its own snapshot (a tileset
 //! short of the auto-tile files its build saves, 31, or 15 for the v2 game's layout `0x7D`) is
 //! skipped with its reason. Exits 1 when a checkpoint could not be written or does not read back as
 //! asked.
@@ -70,12 +72,14 @@ use wolf_core::interpreter::{
     ControlInput, OPCODE_CHOICES, OPCODE_MESSAGE, OPCODE_SAVE_LOAD, OPCODE_TRANSFER,
     TRANSFER_TARGET_HERO,
 };
-use wolf_core::save::NativeSave;
+use wolf_core::save::{NativeSave, StateLayout};
 use wolf_core::variables::EventScope;
 use wolf_core::{
     Direction, InputSnapshot, MapCollision, MemorySaves, SaveFiles, SaveWrite, TRIGGER_ACTION_KEY,
 };
-use wolf_host::{AssetLoader, EngineHost, GameFiles, LoadedGame, open_dir_files};
+use wolf_host::{
+    AssetLoader, ContainerRegistry, EngineHost, GameFiles, LoadedGame, open_dir_files_with,
+};
 use wolf_parsers::EventCommand;
 use wolf_parsers::save_cipher::{NativeSaveCipher, SaveHeaderRecord};
 use wolf_parsers::text::encode_shift_jis;
@@ -98,6 +102,8 @@ const SAVE_GOLDENS_DIR: &str = "save_goldens";
 const SLOT: i32 = 1;
 const SLOT_FILE: &str = "SaveData01.sav";
 const SYSTEM_FILE: &str = "System.sav";
+/// The packed data container of a game shipped without a `Data` folder.
+const DATA_CONTAINER: &str = "Data.wolf";
 /// A map file of this size or less holds no map (a stub the editor left).
 const STUB_MAP_BYTES: usize = 51;
 /// The most checkpoints a map gets unless `--max-per-map` says otherwise.
@@ -276,6 +282,15 @@ struct Paths {
     out: PathBuf,
 }
 
+/// Whether `path` is a game's packed `Data.wolf`.
+fn is_data_container(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(DATA_CONTAINER))
+}
+
 fn resolve(options: &Options, targets: &Path) -> Result<Paths, String> {
     let named = TARGETS
         .iter()
@@ -288,6 +303,13 @@ fn resolve(options: &Options, targets: &Path) -> Result<Paths, String> {
             let path = PathBuf::from(&options.target);
             path.is_dir().then_some(path)
         })
+        .or_else(|| {
+            // The packed data container itself names its game folder.
+            let path = PathBuf::from(&options.target);
+            is_data_container(&path)
+                .then(|| path.parent().map(Path::to_path_buf))
+                .flatten()
+        })
         .ok_or_else(|| {
             format!(
                 "{:?}: not a reference game, a folder of {} or a game folder",
@@ -295,7 +317,16 @@ fn resolve(options: &Options, targets: &Path) -> Result<Paths, String> {
                 targets.display()
             )
         })?;
-    let data = options.data.clone().unwrap_or_else(|| game.join("Data"));
+    let data = options.data.clone().unwrap_or_else(|| {
+        let loose = game.join("Data");
+        // A packaged game has no `Data` folder: its `Data.wolf` sits in the game's folder, which
+        // is then mounted whole (loose files first, the containers behind them).
+        if !loose.is_dir() && game.join(DATA_CONTAINER).is_file() {
+            game.clone()
+        } else {
+            loose
+        }
+    });
     if !data.is_dir() {
         return Err(format!("{}: not a folder (see --data)", data.display()));
     }
@@ -999,6 +1030,42 @@ fn is_promoted(out: &Path, name: &str) -> bool {
     out.join(name).join(format!("{name}.png")).is_file()
 }
 
+/// The `System.sav` a game without one starts from: a fresh base of the game's build
+/// ([`NativeSave::fresh_base`]: map ID `-1`, the hero `-2`), titled as the game, its bank sizes
+/// the system database declares, in the container its build reads. Game.exe checks the title and
+/// the version magic only, so this opens the game's save menus.
+fn synthesize_system_save(loaded: &LoadedGame) -> Result<Vec<u8>, String> {
+    let magic = loaded
+        .system_info
+        .native_save_magic
+        .ok_or("the game has no Game.dat to name its build")?;
+    let layout = StateLayout::from_magic(magic)
+        .ok_or_else(|| format!("the version magic {magic:#x} has no decoded layout"))?;
+    let banks = loaded.databases.bank_capacities();
+    let base = NativeSave::fresh_base(
+        layout,
+        &loaded.title,
+        loaded.system_info.text_encoding,
+        banks.as_ref().map(<[usize; 10]>::as_slice),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    Ok(base.with_version_magic(magic).to_bytes())
+}
+
+/// Puts a synthesized `System.sav` in the game's own `Save/`, if it has one and holds no
+/// `System.sav` there (another game's is never replaced). A failure is a warning: the
+/// checkpoints carry their own copy.
+fn install_system_save(game: &Path, bytes: &[u8]) {
+    let dir = game.join("Save");
+    let path = dir.join(SYSTEM_FILE);
+    if dir.is_dir()
+        && !path.exists()
+        && let Err(e) = std::fs::write(&path, bytes)
+    {
+        eprintln!("warning: {}: {e}", path.display());
+    }
+}
+
 fn write_checkpoint(
     out: &Path,
     name: &str,
@@ -1058,7 +1125,7 @@ fn map_stem(files: &dyn GameFiles, id: u32) -> Result<String, String> {
 
 fn run(options: &Options) -> Result<Tally, String> {
     let paths = resolve(options, Path::new(TARGETS_DIR))?;
-    let files = open_dir_files(&paths.data);
+    let files = open_dir_files_with(&paths.data, &ContainerRegistry::builtin());
     let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
     let ids = match options.map {
         Some(id) => vec![id],
@@ -1073,18 +1140,36 @@ fn run(options: &Options) -> Result<Tally, String> {
         .or_else(|| find_seed_save(&paths.game));
     let seed = seed_path.as_ref().and_then(|p| std::fs::read(p).ok());
     let system_path = find_system_save(&paths.game, &paths.out, Some(&loaded.title));
-    let system = system_path
-        .as_ref()
-        .and_then(|path| std::fs::read(path).ok());
-    match (&system_path, options.dry_run) {
-        (Some(path), false) => println!("{SYSTEM_FILE}: copied from {}", path.display()),
-        (None, false) => eprintln!(
-            "warning: no {SYSTEM_FILE} of {} was found: the checkpoints are written without one, and \
-             the title's Continue needs it (put the one Game.exe wrote in {}/Save)",
-            paths.game.display(),
-            paths.game.display()
+    let (system, system_note) = match &system_path {
+        Some(path) => (
+            std::fs::read(path).ok(),
+            format!("copied from {}", path.display()),
         ),
-        (_, true) => {}
+        // A game without one (never saved, or unpacked fresh) gets the System.sav its build would
+        // start from.
+        None => match synthesize_system_save(&loaded) {
+            Ok(bytes) => (
+                Some(bytes),
+                "synthesized (no Game.exe System.sav was found)".to_owned(),
+            ),
+            Err(why) => {
+                eprintln!(
+                    "warning: no {SYSTEM_FILE} of {} was found and none could be synthesized \
+                     ({why}): the checkpoints are written without one, and the title's Continue \
+                     needs it",
+                    paths.game.display()
+                );
+                (None, String::new())
+            }
+        },
+    };
+    if !options.dry_run && !system_note.is_empty() {
+        println!("{SYSTEM_FILE}: {system_note}");
+        if system_path.is_none()
+            && let Some(bytes) = &system
+        {
+            install_system_save(&paths.game, bytes);
+        }
     }
     println!(
         "{} -> {} ({} map(s){})",
@@ -1253,6 +1338,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wolf_host::open_dir_files;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()
@@ -1490,6 +1576,80 @@ mod tests {
         );
         custom.data = Some(root.join("missing"));
         assert!(resolve(&custom, &targets).is_err());
+    }
+
+    #[test]
+    fn a_packaged_game_is_mounted_from_its_folder_or_its_data_container() {
+        let root = scratch("packaged");
+        let game = root.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let options = |target: &Path| parse_args(&args(&[target.to_str().unwrap()])).unwrap();
+        // No `Data` folder and no container: nothing to mount.
+        assert!(resolve(&options(&game), &root).is_err());
+
+        std::fs::write(game.join(DATA_CONTAINER), b"").unwrap();
+        let found = resolve(&options(&game), &root).unwrap();
+        assert_eq!(
+            (found.game.as_path(), found.data.as_path()),
+            (&*game, &*game)
+        );
+        assert_eq!(found.out, game.join("save_goldens"));
+        // The container itself names the same game.
+        let found = resolve(&options(&game.join(DATA_CONTAINER)), &root).unwrap();
+        assert_eq!(
+            (found.game.as_path(), found.data.as_path()),
+            (&*game, &*game)
+        );
+
+        // A `Data` folder wins over a container.
+        std::fs::create_dir_all(game.join("Data")).unwrap();
+        assert_eq!(
+            resolve(&options(&game), &root).unwrap().data,
+            game.join("Data")
+        );
+    }
+
+    #[test]
+    fn a_game_without_a_system_save_gets_one_of_its_build() {
+        // No `Game.dat` names no build.
+        let empty = AssetLoader::load_from(None);
+        assert!(synthesize_system_save(&empty).is_err());
+
+        let Some(data) = sample_data() else {
+            return;
+        };
+        let loaded = AssetLoader::load_from(Some(open_dir_files(&data)));
+        let bytes = synthesize_system_save(&loaded).unwrap();
+
+        // It reads as a save of the game's build, titled as the game, at map -1.
+        let save = NativeSave::parse(&bytes).unwrap();
+        assert_eq!(
+            Some(save.header.version_magic),
+            loaded.system_info.native_save_magic
+        );
+        assert!(header_names_title(&save.header, &loaded.title));
+        let stream = save.native_stream().unwrap();
+        assert_eq!(stream.map.id, -1);
+        assert_eq!(stream.hero_block.hero.id, -2);
+
+        // The catalog accepts it as the game's own.
+        let game = scratch("synthesized");
+        std::fs::create_dir_all(game.join("Save")).unwrap();
+        let out = game.join("save_goldens");
+        assert_eq!(find_system_save(&game, &out, Some(&loaded.title)), None);
+        install_system_save(&game, &bytes);
+        let own = game.join("Save").join(SYSTEM_FILE);
+        assert_eq!(std::fs::read(&own).unwrap(), bytes);
+        assert_eq!(
+            find_system_save(&game, &out, Some(&loaded.title)),
+            Some(own.clone())
+        );
+        // A System.sav there is never replaced, and a game with no `Save/` gets none.
+        install_system_save(&game, b"another game's");
+        assert_eq!(std::fs::read(&own).unwrap(), bytes);
+        let bare = scratch("synthesized_bare");
+        install_system_save(&bare, &bytes);
+        assert!(!bare.join("Save").exists());
     }
 
     #[test]

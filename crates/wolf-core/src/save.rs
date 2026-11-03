@@ -121,12 +121,35 @@ pub struct Saves {
 pub type SaveEntropy = Rc<dyn Fn() -> u8>;
 
 /// The version magic a `Game.exe` writes, by the length of the settings in
-/// its `Game.dat` (the byte at offset 10 of the file): the v2 game `0x15`,
-/// The UTF-8 3.x game `0x26`, the Sample Game `0x29`, the v3 build `0x2b`. A
-/// correlation over four builds, not a
-/// confirmed rule.
-pub const NATIVE_MAGICS: [(usize, u16); 4] =
-    [(0x15, 0x7D), (0x26, 0x9B), (0x29, 0x9E), (0x2b, 0xA0)];
+/// its `Game.dat` (the byte at offset 10 of the file), across the WOLF
+/// generations:
+///
+/// | settings | magic | build |
+/// |---|---|---|
+/// | `0x14` | `0x7B` | early v2.00 |
+/// | `0x15` | `0x7D` | v2.00 to v2.10 |
+/// | `0x16` | `0x80` | v2.20 to v2.24z |
+/// | `0x20` | `0x9E` | v3 remakes |
+/// | `0x23` | `0x9E` | v3.3x |
+/// | `0x26` | `0x9B` | v3.00 UTF-8 |
+/// | `0x29` | `0x9E` | v3.69 |
+/// | `0x2b` | `0xA0` | v3.70 to v3.735 |
+///
+/// A correlation over the builds checked, not a confirmed rule. The one
+/// variant sharing a length (`0x9F`, also `0x2b`) is not found by length; a
+/// save of it is read ([`StateLayout::from_magic`]) and written back as it
+/// was loaded. A length outside the table is deduced
+/// (`crate::system_info::deduce_native_save_magic`).
+pub const NATIVE_MAGICS: [(usize, u16); 8] = [
+    (0x14, 0x7B),
+    (0x15, 0x7D),
+    (0x16, 0x80),
+    (0x20, 0x9E),
+    (0x23, 0x9E),
+    (0x26, 0x9B),
+    (0x29, 0x9E),
+    (0x2b, 0xA0),
+];
 
 /// Why a save was written as the engine's snapshot and not as a Game.exe
 /// save.
@@ -354,7 +377,10 @@ impl Saves {
         }
         let layout = StateLayout::from_magic(magic).ok_or(NativeSkip::NoBase)?;
         let banks = data.bank_capacities.as_ref().map(|banks| banks.as_slice());
+        // The header keeps the build's own magic (0x7B, 0x80, 0x9F ...), not
+        // the one its layout is written under.
         NativeSave::fresh_base(layout, &self.title, self.encoding, banks)
+            .map(|base| base.with_version_magic(magic))
             .map(Rc::new)
             .map_err(|_| NativeSkip::NoBase)
     }
@@ -804,6 +830,14 @@ impl NativeSave {
             version_magic: layout.version_magic(),
         };
         Ok(Self::new(header, stream.write(), [0; 3]).with_container(layout.default_container()))
+    }
+
+    /// The same save, its header record stamped with `magic`: the build's
+    /// own version magic, where it differs from the one its layout is
+    /// written under ([`StateLayout::version_magic`]).
+    pub fn with_version_magic(mut self, magic: u16) -> Self {
+        self.header.version_magic = magic;
+        self
     }
 
     /// The same save, written back as `container`.
@@ -1277,15 +1311,20 @@ pub enum StateLayout {
 /// The version magic of the [`StateLayout::Version200`] layout.
 pub(crate) const V200_MAGIC: u16 = 0x7D;
 
+/// The other version magics the [`StateLayout::Version200`] layout is read
+/// under: early v2.00 and v2.20 to v2.24z.
+const V200_EARLY_MAGIC: u16 = 0x7B;
+const V200_LATE_MAGIC: u16 = 0x80;
+
 impl StateLayout {
     /// The layout a header record with `magic` is read with; `None` for any
     /// other build.
     pub fn from_magic(magic: u16) -> Option<Self> {
         match magic {
-            V200_MAGIC => Some(Self::Version200),
+            V200_EARLY_MAGIC | V200_MAGIC | V200_LATE_MAGIC => Some(Self::Version200),
             0x9B => Some(Self::Version300Utf8),
             0x9E => Some(Self::Version224),
-            0xA0 => Some(Self::Version300),
+            0x9F | 0xA0 => Some(Self::Version300),
             _ => None,
         }
     }
@@ -1511,6 +1550,7 @@ impl NativeSave {
     /// The screen tone the system block holds: 32 bytes in the
     /// v2.24 and v3 layouts, and at offset 62 of the v2.00 system record.
     pub fn screen_tone(&self) -> Option<ScreenTone> {
+        let (layout, _) = self.state_reader().ok()?;
         let stream = self.native_stream().ok()?;
         let raw = |wanted: fn(&str) -> bool| {
             stream.system.parts.iter().find_map(|part| match part {
@@ -1518,7 +1558,7 @@ impl NativeSave {
                 _ => None,
             })
         };
-        if self.header.version_magic == 0x7D {
+        if layout == StateLayout::Version200 {
             let record = raw(|name| name.starts_with("0x7D system record"))?;
             record.bytes.get(62..94).and_then(ScreenTone::from_raw)
         } else {
@@ -3225,19 +3265,56 @@ mod state_tests {
         assert_eq!(StateLayout::from_magic(0xA0), Some(StateLayout::Version300));
         assert_eq!(StateLayout::from_magic(0x7D), Some(StateLayout::Version200));
         // Anything else is not decoded.
-        assert_eq!(StateLayout::from_magic(0x9F), None);
+        assert_eq!(StateLayout::from_magic(0x9C), None);
         let native = NativeSave::new(
             SaveHeaderRecord {
                 title_raw: b"T\0".to_vec(),
-                version_magic: 0x9F,
+                version_magic: 0x9C,
             },
             vec![0; 64],
             [1, 2, 3],
         );
         assert_eq!(
             native.native_state(),
-            Err(StateError::UnsupportedVersion(0x9F))
+            Err(StateError::UnsupportedVersion(0x9C))
         );
+    }
+
+    #[test]
+    fn all_multi_era_magics_resolve_valid_layouts() {
+        for (magic, layout) in [
+            (0x7B, StateLayout::Version200),
+            (0x7D, StateLayout::Version200),
+            (0x80, StateLayout::Version200),
+            (0x9B, StateLayout::Version300Utf8),
+            (0x9E, StateLayout::Version224),
+            (0x9F, StateLayout::Version300),
+            (0xA0, StateLayout::Version300),
+        ] {
+            assert_eq!(StateLayout::from_magic(magic), Some(layout), "{magic:#x}");
+        }
+        // Every magic the settings lengths name has a layout that can write
+        // a fresh base, stamped with that magic and read back under it.
+        for &(len, magic) in &NATIVE_MAGICS {
+            let layout = StateLayout::from_magic(magic)
+                .unwrap_or_else(|| panic!("{len:#x} names {magic:#x}, which has no layout"));
+            let base = NativeSave::fresh_base(layout, "T", WolfEncoding::ShiftJis, None)
+                .unwrap()
+                .with_version_magic(magic);
+            assert_eq!(base.header.version_magic, magic);
+            let reread = NativeSave::parse(&base.to_bytes()).unwrap();
+            assert_eq!(reread.header.version_magic, magic, "{len:#x}");
+            assert_eq!(
+                StateLayout::from_magic(reread.header.version_magic),
+                Some(layout)
+            );
+            assert!(reread.native_stream().is_ok(), "{magic:#x}");
+        }
+        // A layout's own magic is still the default of a fresh base.
+        let base =
+            NativeSave::fresh_base(StateLayout::Version300, "T", WolfEncoding::ShiftJis, None)
+                .unwrap();
+        assert_eq!(base.header.version_magic, 0xA0);
     }
 
     #[test]
@@ -4614,10 +4691,10 @@ mod state_tests {
             StateLayout::Version224,
             &tail_bytes(StateLayout::Version224, &[], 0),
         );
-        native.header.version_magic = 0x9F;
+        native.header.version_magic = 0x9C;
         assert_eq!(
             native.native_tail(),
-            Err(StateError::UnsupportedVersion(0x9F))
+            Err(StateError::UnsupportedVersion(0x9C))
         );
     }
 

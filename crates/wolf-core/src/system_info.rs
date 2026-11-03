@@ -449,8 +449,9 @@ pub struct SystemInfo {
     /// variable), whose bytes the message typewriter counts.
     pub text_encoding: WolfEncoding,
     /// The version magic the game's `Game.exe` writes into its saves, by the
-    /// length of `Game.dat`'s settings ([`crate::save::NATIVE_MAGICS`]);
-    /// `None` for a build whose save layout is not decoded.
+    /// length of `Game.dat`'s settings ([`crate::save::NATIVE_MAGICS`]), or
+    /// deduced for a length outside the table ([`deduce_native_save_magic`]).
+    /// `Some` for every parsed `Game.dat`; `None` only without one.
     pub native_save_magic: Option<u16>,
     /// Game.dat settings byte 14 (not a system variable): the font types
     /// text starts with and the text scale ([`FontMode`]).
@@ -512,6 +513,37 @@ impl Default for SystemInfo {
             // Game.exe's frame step as its image's `.data` holds it.
             frame_step: 1,
         }
+    }
+}
+
+/// The version magic a build writes into its saves, from what its
+/// `Game.dat` shows.
+///
+/// A settings length in [`NATIVE_MAGICS`] gives its magic. Any other length
+/// (a custom or unseen build) is deduced, so that no `Game.dat` leaves the
+/// engine without a native save layout:
+/// - the v2 footer byte ([`V2_GAME_DAT_FOOTER`]), a version below 220 or settings no longer
+///   than v2.24's (`0x16`) is a v2 game: `0x7D`;
+/// - UTF-8 text: `0x9B`;
+/// - version 370 or later: `0xA0`;
+/// - otherwise `0x9E`.
+pub fn deduce_native_save_magic(
+    settings_len: usize,
+    footer_byte: u8,
+    is_utf8: bool,
+    adjusted_version: i32,
+) -> u16 {
+    if let Some(&(_, magic)) = NATIVE_MAGICS.iter().find(|&&(len, _)| len == settings_len) {
+        return magic;
+    }
+    if footer_byte == V2_GAME_DAT_FOOTER || adjusted_version < 220 || settings_len <= 0x16 {
+        0x7D
+    } else if is_utf8 {
+        0x9B
+    } else if adjusted_version >= 370 {
+        0xA0
+    } else {
+        0x9E
     }
 }
 
@@ -617,10 +649,12 @@ impl SystemInfo {
             short_settings: game.settings_bytes.len() < WINDOW_BRANCH_SETTINGS_LEN,
             line_spacing: LineSpacing::from_settings(&game.settings_bytes),
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
-            native_save_magic: NATIVE_MAGICS
-                .iter()
-                .find(|&&(len, _)| len == game.settings_bytes.len())
-                .map(|&(_, magic)| magic),
+            native_save_magic: Some(deduce_native_save_magic(
+                game.settings_bytes.len(),
+                game.footer_byte,
+                game.is_utf8,
+                word(WORD_ADJUSTED_VERSION, defaults.adjusted_version),
+            )),
             font_mode: setting(SETTING_FONT_MODE)
                 .map_or(defaults.font_mode, FontMode::from_settings_byte),
             frame_step: frame_step(game.fps),
@@ -862,7 +896,8 @@ mod tests {
                 line_spacing: LineSpacing::Fixed,
                 text_encoding: WolfEncoding::Utf8,
                 // Ten settings bytes: a build whose saves are not decoded.
-                native_save_magic: None,
+                // 10 settings bytes: no longer than v2.24's, so a v2 game.
+                native_save_magic: Some(0x7D),
                 font_mode: FontMode::Smooth,
                 frame_step: 1,
             }
@@ -953,13 +988,36 @@ mod tests {
         let magic = |len: usize| {
             SystemInfo::from_game_dat(&game_dat(vec![0; len], Vec::new())).native_save_magic
         };
-        // The v2 game, the UTF-8 3.x game, the Sample Game and the v3 build; v2.24
-        // (0x16) and anything else write no Game.exe save.
+        // Every historical length names its build's magic.
         assert_eq!(
-            [0x15, 0x26, 0x29, 0x2b].map(magic),
-            [Some(0x7D), Some(0x9B), Some(0x9E), Some(0xA0)]
+            [0x14, 0x15, 0x16, 0x20, 0x23, 0x26, 0x29, 0x2b].map(magic),
+            [0x7B, 0x7D, 0x80, 0x9E, 0x9E, 0x9B, 0x9E, 0xA0].map(Some)
         );
-        assert_eq!([0x16, 0x27, 0x2a, 0x2c].map(magic), [None; 4]);
+        // No parsed `Game.dat` is left without one: a custom length is
+        // deduced. The fixture is UTF-8 with a late version, so settings
+        // longer than v2.24's are a UTF-8 3.x build, and shorter a v2 game.
+        assert_eq!([0, 0x13].map(magic), [Some(0x7D); 2]);
+        assert_eq!([0x17, 0x27, 0x2a, 0x2c, 0x80].map(magic), [Some(0x9B); 5]);
+    }
+
+    #[test]
+    fn an_unlisted_settings_length_is_deduced_from_the_footer_text_and_version() {
+        let deduce = deduce_native_save_magic;
+        // Table lengths ignore the other inputs.
+        assert_eq!(deduce(0x20, V2_GAME_DAT_FOOTER, true, 100), 0x9E);
+        assert_eq!(deduce(0x23, 0x00, false, 100), 0x9E);
+        assert_eq!(deduce(0x14, 0x00, true, 400), 0x7B);
+        // A v2 footer, an old version or short settings: the v2 game.
+        assert_eq!(deduce(0x30, V2_GAME_DAT_FOOTER, true, 400), 0x7D);
+        // `0xCC` is the Pro `CommonEvent.dat` footer, not a `Game.dat` one.
+        assert_eq!(deduce(0x30, 0xCC, true, 400), 0x9B);
+        assert_eq!(deduce(0x30, 0x00, false, 219), 0x7D);
+        assert_eq!(deduce(0x10, 0x00, false, 400), 0x7D);
+        // Then UTF-8, then a late version, then the Sample Game build.
+        assert_eq!(deduce(0x30, 0x00, true, 400), 0x9B);
+        assert_eq!(deduce(0x30, 0x00, false, 370), 0xA0);
+        assert_eq!(deduce(0x30, 0x00, false, 369), 0x9E);
+        assert_eq!(deduce(0x17, 0x00, false, 220), 0x9E);
     }
 
     #[test]
