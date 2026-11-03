@@ -308,7 +308,7 @@ impl Card {
             Self::D => vec![
                 "Normal | \\cE[1]\\wE[1]Edge 1 | \\cE[2]\\wE[3]Edge 3 | \\cE[3]\\wE[5]Edge 5"
                     .to_owned(),
-                "Normal | \\wE[0]\\sh+Shadow Default | \\cS[1]Shadow Color".to_owned(),
+                "\\wE[0]Normal | \\sh+Shadow Default | \\cS[1]Shadow Color".to_owned(),
             ],
         }
     }
@@ -1404,7 +1404,8 @@ mod card_tests {
             "\\cE[1]\\wE[1]",
             "\\cE[2]\\wE[3]",
             "\\cE[3]\\wE[5]",
-            "\\wE[0]\\sh+",
+            "\\wE[0]Normal",
+            "\\sh+",
             "\\cS[1]",
         ] {
             assert!(d.contains(code), "{code}");
@@ -1453,7 +1454,7 @@ mod card_tests {
     }
 
     #[test]
-    fn card_d_line_two_resets_the_border_line_one_leaves_on() {
+    fn card_d_line_two_starts_with_the_border_reset_line_one_leaves_on() {
         let mut fonts = bitmap_engine();
         set_card_line_pitch(&mut fonts);
         let text = expand(&Card::D.lines().join("\n"), |_, _| None);
@@ -1476,8 +1477,16 @@ mod card_tests {
             .iter()
             .filter(|g| g.y == rows[1])
             .collect();
-        // Line 1 ends inside `\wE[5]`; "Normal | " on line 2 still carries it, the text
-        // after the reset carries none, and the shadow is on from there.
+        // Line 1 ends inside `\wE[5]`; line 2 resets it before its first glyph, so none of
+        // it has a border, and the shadow is on from `\sh+`.
+        let first: Vec<_> = layout
+            .text
+            .glyphs
+            .iter()
+            .filter(|g| g.y == rows[0])
+            .collect();
+        assert_eq!(first.last().unwrap().style.border_width, 5);
+        assert!(second.iter().all(|g| g.style.border_width == 0));
         let at = |needle: char, nth: usize| {
             second
                 .iter()
@@ -1486,9 +1495,7 @@ mod card_tests {
                 .copied()
                 .unwrap()
         };
-        assert_eq!(at('N', 0).style.border_width, 5);
-        assert_eq!(at('S', 0).style.border_width, 0, "Shadow Default");
-        assert_eq!(at('S', 1).style.border_width, 0, "Shadow Color");
+        assert!(!at('N', 0).style.shadow, "Normal");
         assert!(at('S', 0).style.shadow && at('S', 1).style.shadow);
         assert_eq!(at('S', 1).style.shadow_color, 1, "\\cS[1]");
     }

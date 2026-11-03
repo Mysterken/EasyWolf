@@ -51,6 +51,14 @@ const SYMBOL_FALLBACK: usize = FONT_SLOTS + 1;
 /// The slots, the fallback and the symbol fallback.
 const TOTAL_SLOTS: usize = FONT_SLOTS + 2;
 
+/// How much larger Windows draws a font linked to the primary one than the
+/// size asked for. GDI font linking scales a linked face (Meiryo UI under
+/// Segoe UI) so its cell height matches the primary font's; measured with
+/// `GetCharWidth32`, the kana advances of the 16 px line grow by about 4.3%
+/// (a 62 px run measures 66 px). Applied to the fallback font that draws the
+/// kana, not to the symbol fallback, which no measurement covers.
+const GDI_LINK_SCALE: f32 = 1.043;
+
 /// System variable 125's value in a new game (`Thick` 5, `lfWeight` 500).
 const DEFAULT_FONT_THICKNESS: i32 = 5;
 
@@ -915,9 +923,21 @@ impl FontEngine {
                     return strike.advance.saturating_add(extra);
                 }
                 let n = self.supersample();
-                (round_px(font.metrics(c, px(size) * px(n)).advance_width) + n / 4) / n
+                // The linked face is scaled before its advance is measured.
+                let em = px(size) * px(n) * Self::link_scale(used);
+                (round_px(font.metrics(c, em).advance_width) + n / 4) / n
             }
             None => bitmap_advance(size),
+        }
+    }
+
+    /// The factor GDI font linking scales the face `used` by: [`GDI_LINK_SCALE`]
+    /// for the fallback font, 1 for the slots' fonts and the symbol fallback.
+    fn link_scale(used: usize) -> f32 {
+        if used == FALLBACK {
+            GDI_LINK_SCALE
+        } else {
+            1.0
         }
     }
 
@@ -1622,6 +1642,34 @@ mod tests {
                 "{x},{y}"
             );
         }
+    }
+
+    #[test]
+    fn a_linked_fallback_face_is_scaled_before_its_advance_is_measured() {
+        // 'あ' is 1000 units wide in the synthetic font: a 16 px em, 16 px.
+        let kana = [TestGlyph {
+            c: 'あ',
+            advance: 1000,
+            bottom: 0,
+        }];
+        let kana_font = synthetic_font_with("Kana", &kana, 800);
+        let mut slot_fonts = FontEngine::new();
+        slot_fonts.load_font_bytes(0, &kana_font).unwrap();
+        let mut linked = FontEngine::new();
+        let latin: Vec<TestGlyph> = TEST_GLYPHS.into_iter().filter(|g| g.c != 'あ').collect();
+        linked
+            .load_font_bytes(0, &synthetic_font_with("Latin", &latin, 800))
+            .unwrap();
+        linked.load_fallback_bytes(&kana_font, 0).unwrap();
+        // A slot's own font is as wide as it is; the font linked to it, 4.3% more
+        // (16 * 1.043 = 16.69, which DxLib's 8x measure rounds to 17).
+        assert_eq!(slot_fonts.advance(0, 'あ', 16), 16);
+        assert_eq!(linked.advance(0, 'あ', 16), 17);
+        // The scale is of the face, before the rounding: 64 px stays 66.75 -> 67.
+        assert_eq!(linked.advance(0, 'あ', 64), 67);
+        // The glyph's cell is as tall as the size, linked or not.
+        assert_eq!(linked.cell_height(0, 'あ', 16), 16);
+        assert_eq!(linked.cell_height(0, 'i', 16), 16);
     }
 
     #[test]
