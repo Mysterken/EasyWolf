@@ -84,17 +84,18 @@ const WINDOWS_SANS: [&str; 7] = [
 /// primary font's list.
 const SANS_ALIASES: [&str; 5] = ["Liberation Sans", "Arial", "Arimo", "Noto Sans", "Roboto"];
 
-/// Families that draw the kana and kanji Latin fonts lack, the proportional
-/// UI faces first: Game.exe's wrapping and spacing follow them, not the
-/// full-width book and monospace faces.
+/// Families that draw the kana and kanji Latin fonts lack, in the order
+/// Windows links them from Segoe UI (Meiryo UI, then MS UI Gothic, before
+/// Yu Gothic UI, whose kana are condensed): Game.exe's wrapping and spacing
+/// follow them, so a line of Japanese is as wide as the authentic one.
 const JAPANESE_FALLBACKS: [&str; 18] = [
-    "Yu Gothic UI",
     "Meiryo UI",
     "MS UI Gothic",
     "MS PGothic",
     "Meiryo",
-    "Yu Gothic",
     "MS Gothic",
+    "Yu Gothic",
+    "Yu Gothic UI",
     "BIZ-UDGothic",
     "Hiragino Sans",
     "Noto Sans CJK JP",
@@ -1159,18 +1160,18 @@ mod tests {
 
     #[test]
     fn proportional_ui_japanese_fonts_are_preferred_as_fallbacks() {
-        // Game.exe's wrapping and spacing follow the proportional UI faces,
-        // not the full-width book and monospace ones.
+        // Game.exe's wrapping and spacing follow the order Windows links the
+        // faces from Segoe UI: Meiryo UI and MS UI Gothic before Yu Gothic UI.
         assert_eq!(
             JAPANESE_FALLBACKS,
             [
-                "Yu Gothic UI",
                 "Meiryo UI",
                 "MS UI Gothic",
                 "MS PGothic",
                 "Meiryo",
-                "Yu Gothic",
                 "MS Gothic",
+                "Yu Gothic",
+                "Yu Gothic UI",
                 "BIZ-UDGothic",
                 "Hiragino Sans",
                 "Noto Sans CJK JP",
@@ -1184,20 +1185,27 @@ mod tests {
                 "MotoyaGothic",
             ]
         );
-        let system = library(&["Meiryo UI", "Yu Gothic UI"]);
-        let assigned = assign_fonts(
-            &mut FontEngine::new(),
-            &names(["", "", "", ""]),
-            &FontLibrary::new(),
-            Some(&system),
-        );
-        assert_eq!(
-            assigned,
-            [FontAssignment {
-                slot: None,
-                family: "Yu Gothic UI".to_owned()
-            }]
-        );
+        for (installed, expected) in [
+            (&["Meiryo UI", "Yu Gothic UI"][..], "Meiryo UI"),
+            (&["Yu Gothic UI", "MS UI Gothic"][..], "MS UI Gothic"),
+            (&["Yu Gothic UI"][..], "Yu Gothic UI"),
+        ] {
+            let system = library(installed);
+            let assigned = assign_fonts(
+                &mut FontEngine::new(),
+                &names(["", "", "", ""]),
+                &FontLibrary::new(),
+                Some(&system),
+            );
+            assert_eq!(
+                assigned,
+                [FontAssignment {
+                    slot: None,
+                    family: expected.to_owned()
+                }],
+                "{installed:?}"
+            );
+        }
     }
 
     /// A font of `family` whose only glyph is `✔`.
@@ -1360,15 +1368,28 @@ mod tests {
 
     #[test]
     fn the_japanese_fallback_is_loaded_in_the_regular_weight() {
-        // GDI font linking of Segoe UI points to the Regular faces of Yu
-        // Gothic UI; its Semibold is wider and overflows CE 143's 584 px
-        // lines.
+        // GDI font linking of Segoe UI points to the Regular faces; the Semibold
+        // of a UI face is wider and overflows CE 143's 584 px lines.
         let system = FontLibrary::system();
-        let (Some(regular), Some(semibold)) = (
-            system.find("Yu Gothic UI"),
-            system.find_with_weight("Yu Gothic UI", DEFAULT_UI_FONT_WEIGHT),
-        ) else {
+        let mut engine = FontEngine::new();
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        let Some(family) = assigned
+            .iter()
+            .find(|a| a.slot.is_none() && JAPANESE_FALLBACKS.contains(&a.family.as_str()))
+            .map(|a| a.family.clone())
+        else {
             return; // no Windows fonts on this host
+        };
+        let (Some(regular), Some(semibold)) = (
+            system.find(&family),
+            system.find_with_weight(&family, DEFAULT_UI_FONT_WEIGHT),
+        ) else {
+            return;
         };
         if regular.bytes == semibold.bytes {
             return; // the host has no Semibold face
@@ -1379,15 +1400,8 @@ mod tests {
             engine.load_font_face(0, &face.bytes, face.index).unwrap();
             engine.text_width(0, line, 24)
         };
-        let mut engine = FontEngine::new();
-        assign_fonts(
-            &mut engine,
-            &names(["Segoe UI", "", "", ""]),
-            &FontLibrary::new(),
-            Some(&system),
-        );
-        assert_eq!(engine.text_width(0, line, 24), width(&regular));
-        assert_ne!(width(&semibold), width(&regular));
+        assert_eq!(engine.text_width(0, line, 24), width(&regular), "{family}");
+        assert_ne!(width(&semibold), width(&regular), "{family}");
     }
 
     #[test]

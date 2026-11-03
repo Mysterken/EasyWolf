@@ -463,12 +463,13 @@ pub fn layout_with_images_scaled(
 }
 
 /// Places character `c` at the pen, on the bottom of its line (raised to
-/// the font); the pen does not move.
+/// the font); the pen does not move. A bordered glyph's face is inset by the
+/// border width, so it sits in the middle of its cell (see [`glyph_width`]).
 fn place_glyph(fonts: &FontEngine, pen: &mut Pen, c: char) -> PlacedGlyph {
     pen.line_height = pen.line_height.max(pen.font);
     PlacedGlyph {
         c,
-        x: pen.x,
+        x: pen.x.saturating_add(i32::from(pen.style.border_width)),
         y: pen
             .y
             .saturating_add(pen.line_height - fonts.cell_height(pen.slot, c, pen.font)),
@@ -481,9 +482,10 @@ fn place_glyph(fonts: &FontEngine, pen: &mut Pen, c: char) -> PlacedGlyph {
 /// The least advance of a visible glyph at a presentation scale of 2 or more.
 const MIN_SCALED_ADVANCE: i32 = 3;
 
-/// The width of a placed glyph: its font's advance plus its border width
-/// (`GetDrawStringWidthToHandle` adds the edge size),
-/// and the scale again for a bordered ASCII space.
+/// The width of a placed glyph: its font's advance plus its border width on
+/// each side (a bordered cell grows by the edge size both left and right, and
+/// the face sits in the middle of it, see [`place_glyph`]), and the scale
+/// again for a bordered ASCII space.
 fn glyph_width(fonts: &FontEngine, pen: &Pen, glyph: PlacedGlyph) -> i32 {
     let advance = fonts.advance(glyph.font, glyph.c, glyph.size);
     let border = i32::from(glyph.style.border_width);
@@ -492,7 +494,9 @@ fn glyph_width(fonts: &FontEngine, pen: &Pen, glyph: PlacedGlyph) -> i32 {
     } else {
         0
     };
-    advance.saturating_add(border).saturating_add(space_extra)
+    advance
+        .saturating_add(border.saturating_mul(2))
+        .saturating_add(space_extra)
 }
 
 /// The pen's move past a placed glyph: its width less the letter spacing,
@@ -656,11 +660,12 @@ mod tests {
         // CE 178 line 318 as the battle shows it: "HP", the pen moved to the
         // gauge width 42, then the value on the label's row, right-aligned.
         let text = laid_out("\\f[6]\\EHP\\ax[42]\n<R>\\-[1]\\f[8]\\ay[0]\\my[-2]20\\my[2]");
-        // A bordered glyph advances its full 8 (the border cancels the
-        // letter spacing): the value is 16 wide, ending at 42.
+        // A bordered glyph advances 8 + 2 (the border on each side) less the
+        // letter spacing 1 on the value's line: the value is 18 wide, ending
+        // at 42, and each face sits one pixel into its cell.
         assert_eq!(
             positions(&text),
-            [('H', 0, 0), ('P', 9, 0), ('2', 26, -2), ('0', 34, -2)]
+            [('H', 1, 0), ('P', 11, 0), ('2', 25, -2), ('0', 34, -2)]
         );
         // Line 1 is 8 tall; line 2 was last recorded at y -2 (before
         // "\\my[2]").
@@ -671,13 +676,13 @@ mod tests {
     fn line_spacing_and_centering_place_the_enemy_box() {
         // CE 179 lines 197 / 203: name and HP line, centered, no spacing.
         let text = laid_out("\\-[1]<C>\\E\\space[0]\\f[6]Black Dragon\nHP \\font[1]2000");
-        // 11 letters at 8 and a space at 9: 97 wide; "HP 2000" is
-        // 57, centered: 20 in.
-        assert_eq!((text.width, text.height), (97, 16));
+        // 11 letters at 9 and a space at 10: 109 wide; "HP 2000" is
+        // 64, centered: 22 in, and the face one pixel into its cell.
+        assert_eq!((text.width, text.height), (109, 16));
         let first_of_line_2 = text.glyphs[12];
         assert_eq!(
             (first_of_line_2.c, first_of_line_2.x, first_of_line_2.y),
-            ('H', 20, 8)
+            ('H', 23, 8)
         );
     }
 
@@ -803,10 +808,10 @@ mod tests {
     }
 
     #[test]
-    fn a_bordered_glyph_is_as_wide_as_its_border_and_a_space_two_px_more() {
-        // `GetDrawStringWidthToHandle` adds the edge size, and a
-        // bordered ASCII space adds the scale again: under `\E\-[1]` at 2x the border and the letter spacing
-        // cancel, so "Goblin" keeps its plain advance and only a space grows.
+    fn a_bordered_glyph_is_as_wide_as_its_border_twice_and_a_space_the_scale_more() {
+        // A bordered cell grows by the edge size on both sides, and a bordered
+        // ASCII space adds the scale again; the face sits one border in. Under
+        // `\E\-[1]` the letter spacing takes the scale off each advance.
         let fonts = vector_fonts();
         let xs = |raw: &str, scale| {
             layout_with_images_scaled(&fonts, &expand(raw, |_, _| None), |_| None, scale)
@@ -815,19 +820,21 @@ mod tests {
                 .map(|g| g.x)
                 .collect::<Vec<_>>()
         };
-        let plain = xs("l l", 2);
-        let bordered = xs("\\E\\-[1]l l", 2);
-        assert_eq!(bordered[1], plain[1], "visible glyph: advance + 2 - 2");
-        assert_eq!(
-            bordered[2] - bordered[1],
-            plain[2] - plain[1] + 2,
-            "bordered space: advance + 2"
-        );
-        // At scale 1 the border is 1 px and the space grows by 1.
-        let plain = xs("l l", 1);
-        let bordered = xs("\\E\\-[1]l l", 1);
-        assert_eq!(bordered[1], plain[1]);
-        assert_eq!(bordered[2] - bordered[1], plain[2] - plain[1] + 1);
+        for scale in [1u32, 2] {
+            let (plain, border) = (xs("l l", scale), i32::try_from(scale).unwrap());
+            let bordered = xs("\\E\\-[1]l l", scale);
+            assert_eq!(bordered[0], border, "the face sits a border into its cell");
+            assert_eq!(
+                bordered[1] - bordered[0],
+                plain[1] - plain[0] + border,
+                "visible glyph: advance + 2 borders - spacing (scale 1x: +2 - 1)"
+            );
+            assert_eq!(
+                bordered[2] - bordered[1],
+                plain[2] - plain[1] + 2 * border,
+                "bordered space: advance + 2 borders + scale - spacing"
+            );
+        }
     }
 
     #[test]
