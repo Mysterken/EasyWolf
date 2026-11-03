@@ -25,6 +25,7 @@ pub mod texture;
 pub mod tilemap;
 pub mod tone;
 pub mod transition;
+pub mod typography_constants;
 pub mod zoom;
 
 #[cfg(test)]

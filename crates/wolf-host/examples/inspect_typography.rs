@@ -4,6 +4,8 @@
 //! ```text
 //! cargo run -p wolf-host --example inspect_typography -- "<text>" [size]
 //! cargo run -p wolf-host --example inspect_typography -- --audit-game [data_dir]
+//! cargo run -p wolf-host --example inspect_typography -- \
+//!     --render-calibration-card <A|B|C|D> [output.png] [--font font.ttf]
 //! ```
 //!
 //! Mode A lays one text out as the Sample Game's message window does at
@@ -11,11 +13,19 @@
 //! wrap width and the ink it really draws. Mode B (`just audit`) audits the
 //! whole game in four layers (static dialogue corpus, headless gameplay
 //! walkthrough, scene-graph invariants, audio and speech assets) and exits
-//! with 1 if any check fails.
+//! with 1 if any check fails. Mode C renders one of the four typography
+//! calibration cards ("Rosetta Stone" cards, see [`Card`]) offscreen to a PNG
+//! (stdout when `output.png` is `-` or left out) for `tools/calibrate_typography.py`.
 
 use std::cell::RefCell;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+// Only `save_png` of the PNG helpers is used here.
+#[allow(dead_code)]
+#[path = "png_out/mod.rs"]
+mod png_out;
 
 use wolf_core::picture::PictureSource;
 use wolf_core::text_codes::{ExpandedText, expand};
@@ -60,9 +70,15 @@ fn main() {
     match args.first().map(String::as_str) {
         None | Some("-h" | "--help") => {
             eprintln!(
-                "usage: inspect_typography \"<text>\" [size]\n       inspect_typography --audit-game [data_dir]"
+                "usage: inspect_typography \"<text>\" [size]\n       inspect_typography --audit-game [data_dir]\n       inspect_typography --render-calibration-card <A|B|C|D> [output.png|-] [--font font.ttf]"
             );
             std::process::exit(2);
+        }
+        Some("--render-calibration-card") => {
+            if let Err(error) = calibration_card_command(&args[1..]) {
+                eprintln!("inspect_typography: {error}");
+                std::process::exit(2);
+            }
         }
         Some("--audit-game") => {
             let dir = args.get(1).map_or(DEFAULT_DATA_DIR, String::as_str);
@@ -221,6 +237,250 @@ fn ink_columns(
         })
         .collect();
     Some((*inked.first()?, *inked.last()?))
+}
+
+// ---------------------------------------------------------------------------
+// Mode C: the calibration cards
+// ---------------------------------------------------------------------------
+
+/// The presentation the cards are drawn at: a 640 x 480 screen at scale 1 and the default
+/// 16 pixel font, so that no card line wraps (a 640 wide screen wraps at 584 pixels).
+const CARD_SCREEN: (u32, u32) = (640, 480);
+const CARD_SCALE: u32 = 1;
+const CARD_BASE_SIZE: u32 = 16;
+/// The width card lines wrap at: a screen 320 pixels wide or more wraps at 292 per 320.
+const CARD_WRAP_WIDTH: u32 = MESSAGE_TEXT_WIDTH * (CARD_SCREEN.0 / 320);
+/// System variables 1 and 2 "Message Window X / Y" the cards are drawn with: the authentic
+/// captures must use the same (the calibrator measures the offset between the two images).
+const CARD_ORIGIN: MessageOrigin = MessageOrigin { x: 20, y: 20 };
+/// System variable 125 "Font Thickness" of a new game, which cards A, C and D are drawn at.
+const CARD_DEFAULT_THICKNESS: i32 = 5;
+
+/// One of the four "Rosetta Stone" cards of the typography calibration: the text a synthetic
+/// WOLF project shows in a message window over a flat black canvas, and that the engine draws
+/// for comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Card {
+    /// Metrics and tracking: a Latin pangram and a Japanese ladder between `|` delimiters.
+    A,
+    /// Weight: ten lines, line `n` drawn at font thickness `n` (system variable 125).
+    B,
+    /// Baseline and line spacing: default breaks and `\space[n]` overrides.
+    C,
+    /// Decorators: `\wE` borders and `\sh+` / `\cS` shadows.
+    D,
+}
+
+impl Card {
+    fn parse(id: &str) -> Option<Self> {
+        match id {
+            "A" | "a" => Some(Self::A),
+            "B" | "b" => Some(Self::B),
+            "C" | "c" => Some(Self::C),
+            "D" | "d" => Some(Self::D),
+            _ => None,
+        }
+    }
+
+    /// The message text, one entry per authored line.
+    fn lines(self) -> Vec<String> {
+        match self {
+            Self::A => vec![
+                "|The quick brown fox jumps over the lazy dog 0123456789|".to_owned(),
+                "|あいうえお かきくけこ さしすせそ たちつてと 漢字テスト|".to_owned(),
+            ],
+            Self::B => (1..=10)
+                .map(|n| format!("Line {n}: Thickness {n} (Font Weight {})", n * 100))
+                .collect(),
+            Self::C => vec![
+                "Line 1: Default Spacing".to_owned(),
+                "Line 2: Default Spacing".to_owned(),
+                "\\space[4]Line 3: Extra Spacing 4".to_owned(),
+                "\\space[8]Line 4: Extra Spacing 8".to_owned(),
+            ],
+            Self::D => vec![
+                "Normal | \\wE[1]Edge 1 | \\wE[3]Edge 3 | \\wE[5]Edge 5".to_owned(),
+                "Normal | \\sh+Shadow Default | \\cS[1]Shadow Color".to_owned(),
+            ],
+        }
+    }
+
+    /// The font thickness each line is drawn at, for the card that steps it.
+    fn thickness_per_line(self) -> Option<Vec<i32>> {
+        matches!(self, Self::B).then(|| (1..=10).collect())
+    }
+}
+
+/// What the command line asked of `--render-calibration-card`.
+#[derive(Debug, PartialEq, Eq)]
+struct CardArgs {
+    card: Card,
+    /// Where the PNG goes; `None`: standard output.
+    output: Option<PathBuf>,
+    /// The primary font, else the host's fonts as the Sample Game's slots name them.
+    font: Option<PathBuf>,
+}
+
+/// Parses what follows `--render-calibration-card`: the card, then an optional output path
+/// (`-` is standard output) and `--font <path>`, in either order.
+fn parse_card_args(args: &[String]) -> Result<CardArgs, String> {
+    let mut rest = args.iter();
+    let id = rest
+        .next()
+        .ok_or("--render-calibration-card needs a card: A, B, C or D")?;
+    let card =
+        Card::parse(id).ok_or_else(|| format!("no calibration card {id:?}: use A, B, C or D"))?;
+    let (mut output, mut font) = (None, None);
+    while let Some(arg) = rest.next() {
+        if arg == "--font" {
+            let path = rest.next().ok_or("--font needs a path")?;
+            if font.replace(PathBuf::from(path)).is_some() {
+                return Err("--font given twice".to_owned());
+            }
+        } else if arg.starts_with("--") {
+            return Err(format!("unknown option {arg:?}"));
+        } else if output.replace(arg.clone()).is_some() {
+            return Err(format!("more than one output path ({arg:?})"));
+        }
+    }
+    Ok(CardArgs {
+        card,
+        output: output.filter(|o| o != "-").map(PathBuf::from),
+        font,
+    })
+}
+
+/// `--render-calibration-card`: renders the card and writes it as a PNG.
+fn calibration_card_command(args: &[String]) -> Result<(), String> {
+    let CardArgs { card, output, font } = parse_card_args(args)?;
+    if output.is_none() && std::io::stdout().is_terminal() {
+        return Err("refusing to write a PNG to a terminal: give an output path".to_owned());
+    }
+    let mut fonts = sample_font_engine(CARD_BASE_SIZE).0;
+    if let Some(path) = &font {
+        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        fonts
+            .load_font_bytes(0, &bytes)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    if fonts.loaded_slots().is_empty() {
+        eprintln!("warning: no vector font loaded: the 8x8 bitmap font draws the card");
+    }
+    let uncovered = fonts.uncovered_chars(&card.lines().join("\n"));
+    if !uncovered.is_empty() {
+        eprintln!("warning: no loaded font has {uncovered:?}; the fallback draws them");
+    }
+    let frame = render_card(card, &mut fonts)?;
+    let image = image::RgbaImage::from_raw(frame.width, frame.height, frame.to_rgba_bytes())
+        .ok_or("the frame does not fit its size")?;
+    match output {
+        Some(path) => {
+            png_out::save_png(&path, &image)?;
+            eprintln!(
+                "card {card:?}: {}x{} -> {}",
+                frame.width,
+                frame.height,
+                path.display()
+            );
+        }
+        None => {
+            let mut png = Vec::new();
+            image::ImageEncoder::write_image(
+                image::codecs::png::PngEncoder::new(&mut png),
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|error| error.to_string())?;
+            std::io::stdout()
+                .write_all(&png)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// `card` drawn in the message window over a black [`CARD_SCREEN`], with the fonts as they
+/// are (the caller sets the base size and loads the faces). Fails when a card line wraps or
+/// is cut, which would shift every line below it against the authentic capture.
+fn render_card(card: Card, fonts: &mut FontEngine) -> Result<FrameBuffer, String> {
+    let lines = card.lines();
+    let text = expand(&lines.join("\n"), |_, _| None);
+    fonts.set_shadow_variable(i32::from(card == Card::D));
+    fonts.set_thickness_variable(CARD_DEFAULT_THICKNESS);
+    let layout = DialogLayout::anchored(
+        fonts,
+        CARD_SCREEN,
+        &text,
+        |_| None,
+        (CARD_SCALE, CARD_ORIGIN),
+    )
+    .ok_or("the card does not fit the screen")?;
+    if layout.lines.len() != lines.len() {
+        return Err(format!(
+            "card {card:?} lays out as {} lines for {} authored (wrapped or cut): the font is \
+             too wide for the {}px window, give a narrower one with --font",
+            layout.lines.len(),
+            lines.len(),
+            CARD_WRAP_WIDTH
+        ));
+    }
+    let Some(steps) = card.thickness_per_line() else {
+        return Ok(draw_card(fonts, &text));
+    };
+    // One pass per thickness with every other line blank (a blank line keeps its height, so
+    // the layout does not move), the passes laid over each other.
+    let mut frame = FrameBuffer::new(CARD_SCREEN.0, CARD_SCREEN.1);
+    for (line, &thickness) in steps.iter().enumerate() {
+        let only: Vec<String> = lines
+            .iter()
+            .enumerate()
+            .map(|(n, text)| {
+                if n == line {
+                    text.clone()
+                } else {
+                    " ".to_owned()
+                }
+            })
+            .collect();
+        fonts.set_thickness_variable(thickness);
+        let pass = draw_card(fonts, &expand(&only.join("\n"), |_, _| None));
+        for y in 0..CARD_SCREEN.1 {
+            for x in 0..CARD_SCREEN.0 {
+                if let Some(pixel) = pass.get_pixel(x, y).filter(|&p| p != Color::BLACK) {
+                    frame.set_pixel(
+                        i32::try_from(x).unwrap_or(0),
+                        i32::try_from(y).unwrap_or(0),
+                        pixel,
+                    );
+                }
+            }
+        }
+    }
+    fonts.set_thickness_variable(CARD_DEFAULT_THICKNESS);
+    Ok(frame)
+}
+
+/// `text` in the card's message window on a black [`CARD_SCREEN`].
+fn draw_card(fonts: &FontEngine, text: &ExpandedText) -> FrameBuffer {
+    let mut frame = FrameBuffer::new(CARD_SCREEN.0, CARD_SCREEN.1);
+    frame.clear(Color::rgba(0, 0, 0, 255));
+    let skin = WindowSkin::default();
+    let images = InlineImages::new();
+    render_message(
+        &mut frame,
+        text,
+        (None, CARD_ORIGIN),
+        None,
+        WindowStyle {
+            skin: &skin,
+            images: &images,
+            fonts,
+            scale: CARD_SCALE,
+        },
+    );
+    frame
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,4 +1296,117 @@ fn layer4_assets(env: &Env, report: &mut Report) {
         spoken.len() == 2 && has("Haruka") && has("Zira"),
         format!("{voices:?}"),
     );
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|&a| a.to_owned()).collect()
+    }
+
+    /// An engine drawing the 8 x 8 bitmap font at base size 8, on which every card fits.
+    fn bitmap_engine() -> FontEngine {
+        FontEngine::new().with_base_size(8)
+    }
+
+    fn inked_rows(frame: &FrameBuffer) -> Vec<u32> {
+        (0..frame.height)
+            .filter(|&y| {
+                (0..frame.width).any(|x| frame.get_pixel(x, y).is_some_and(|p| p != Color::BLACK))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_card_arguments_are_a_card_an_output_and_a_font_in_either_order() {
+        let parsed = parse_card_args(&args(&["B", "out.png", "--font", "f.ttf"])).unwrap();
+        assert_eq!(
+            parsed,
+            CardArgs {
+                card: Card::B,
+                output: Some(PathBuf::from("out.png")),
+                font: Some(PathBuf::from("f.ttf")),
+            }
+        );
+        let parsed = parse_card_args(&args(&["d", "--font", "f.ttf", "out.png"])).unwrap();
+        assert_eq!(
+            (parsed.card, parsed.output),
+            (Card::D, Some("out.png".into()))
+        );
+        // No output path, or `-`, is standard output.
+        assert_eq!(parse_card_args(&args(&["A"])).unwrap().output, None);
+        assert_eq!(parse_card_args(&args(&["A", "-"])).unwrap().output, None);
+    }
+
+    #[test]
+    fn bad_card_arguments_are_refused_with_a_reason() {
+        for bad in [
+            args(&[]),
+            args(&["E"]),
+            args(&["AB"]),
+            args(&["A", "--fnt", "x"]),
+            args(&["A", "--font"]),
+            args(&["A", "--font", "x", "--font", "y"]),
+            args(&["A", "one.png", "two.png"]),
+        ] {
+            assert!(parse_card_args(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_cards_carry_the_specified_texts() {
+        let a = Card::A.lines();
+        assert_eq!(a.len(), 2);
+        assert!(a.iter().all(|l| l.starts_with('|') && l.ends_with('|')));
+        let b = Card::B.lines();
+        assert_eq!(b.len(), 10);
+        assert_eq!(b[0], "Line 1: Thickness 1 (Font Weight 100)");
+        assert_eq!(b[9], "Line 10: Thickness 10 (Font Weight 1000)");
+        assert_eq!(Card::B.thickness_per_line(), Some((1..=10).collect()));
+        let c = Card::C.lines();
+        assert_eq!(c.len(), 4);
+        assert!(c[2].starts_with("\\space[4]") && c[3].starts_with("\\space[8]"));
+        let d = Card::D.lines().join("\n");
+        for code in ["\\wE[1]", "\\wE[3]", "\\wE[5]", "\\sh+", "\\cS[1]"] {
+            assert!(d.contains(code), "{code}");
+        }
+        for card in [Card::A, Card::C, Card::D] {
+            assert_eq!(card.thickness_per_line(), None);
+        }
+    }
+
+    #[test]
+    fn every_card_renders_ink_on_a_black_screen() {
+        for card in [Card::A, Card::B, Card::C, Card::D] {
+            let frame = render_card(card, &mut bitmap_engine()).unwrap();
+            assert_eq!((frame.width, frame.height), CARD_SCREEN, "{card:?}");
+            assert_eq!(frame.get_pixel(0, 0), Some(Color::BLACK), "{card:?}");
+            assert!(!inked_rows(&frame).is_empty(), "{card:?} drew nothing");
+        }
+    }
+
+    #[test]
+    fn the_card_text_starts_where_the_message_origin_says() {
+        let frame = render_card(Card::A, &mut bitmap_engine()).unwrap();
+        // The origin's y 20 plus the message picture's inset of 2.
+        let first = *inked_rows(&frame).first().unwrap();
+        assert!((22..=30).contains(&first), "first ink row {first}");
+    }
+
+    #[test]
+    fn card_b_is_the_ten_lines_drawn_at_once_while_the_thickness_has_no_effect() {
+        let mut fonts = bitmap_engine();
+        let whole = draw_card(&fonts, &expand(&Card::B.lines().join("\n"), |_, _| None));
+        assert_eq!(render_card(Card::B, &mut fonts).unwrap(), whole);
+    }
+
+    #[test]
+    fn a_card_that_wraps_is_refused() {
+        // The bitmap font at 16 pixels is 16 wide per character: card A's first line is 864.
+        let mut fonts = FontEngine::new().with_base_size(CARD_BASE_SIZE);
+        let error = render_card(Card::A, &mut fonts).unwrap_err();
+        assert!(error.contains("wrapped or cut"), "{error}");
+    }
 }
