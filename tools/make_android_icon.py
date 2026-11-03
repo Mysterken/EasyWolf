@@ -44,14 +44,14 @@ DENSITIES = {
     "xxxhdpi": (432, 192),
 }
 
-BACKGROUND = (0x26, 0x28, 0x2C, 255)
-FUR = (0xDC, 0xE1, 0xE8, 255)
-SHADE = (0x8A, 0x94, 0xA3, 255)
-EYE = (0xFF, 0xB0, 0x2E, 255)
+BACKGROUND = (0x10, 0x12, 0x16, 255)
+FUR = (0xF1, 0xF5, 0xF9, 255)
+SHADE = (0x64, 0x74, 0x8B, 255)
+EYE = (0xF5, 0x9E, 0x0B, 255)
 
 SUPERSAMPLE = 4
 
-# --- the art, in a 108 x 108 layer; everything lies inside the central 66% (18..90) ---------
+# --- the art, in a 108 x 108 layer; scaled with ~25% padding for breathing room -----------
 
 
 def _flip(points):
@@ -61,14 +61,14 @@ def _flip(points):
 
 # The head, clockwise from the top centre: forehead, right ear, ruff, chin, left side.
 HEAD = [
-    (54, 34), (65, 35), (81, 21), (84, 48), (88, 63), (75, 70), (68, 82),
-    (54, 88),
-    (40, 82), (33, 70), (20, 63), (24, 48), (27, 21), (43, 35),
+    (54, 38), (63, 39), (76, 28), (78, 49), (81, 61), (71, 67), (65, 76),
+    (54, 81),
+    (43, 76), (37, 67), (27, 61), (30, 49), (32, 28), (45, 39),
 ]
-EAR_LEFT = [(30, 29), (41, 39), (28, 46)]
-CHEEK_LEFT = [(24, 48), (35, 53), (33, 70), (20, 63)]
-EYE_LEFT = [(35, 54), (47, 58), (42, 63)]
-NOSE = [(48, 74), (60, 74), (54, 82)]
+EAR_LEFT = [(35, 34), (44, 42), (33, 48)]
+CHEEK_LEFT = [(30, 49), (39, 53), (37, 67), (27, 61)]
+EYE_LEFT = [(39, 54), (48, 57), (44, 61)]
+NOSE = [(49, 70), (59, 70), (54, 76)]
 
 # (operation, colour, polygon): painted in order. "erase" clears the layer under the polygon.
 ART = [
