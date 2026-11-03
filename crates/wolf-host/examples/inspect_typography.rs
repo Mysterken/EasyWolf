@@ -308,7 +308,7 @@ impl Card {
             Self::D => vec![
                 "Normal | \\cE[1]\\wE[1]Edge 1 | \\cE[2]\\wE[3]Edge 3 | \\cE[3]\\wE[5]Edge 5"
                     .to_owned(),
-                "\\wE[0]Normal | \\sh+Shadow Default | \\cS[1]Shadow Color".to_owned(),
+                "\\NNormal | \\sh+Shadow Default | \\cS[1]Shadow Color".to_owned(),
             ],
         }
     }
@@ -425,7 +425,6 @@ fn render_card(card: Card, fonts: &mut FontEngine) -> Result<FrameBuffer, String
     let lines = card.lines();
     let text = expand(&lines.join("\n"), |_, _| None);
     set_card_line_pitch(fonts);
-    fonts.set_shadow_variable(i32::from(card == Card::D));
     fonts.set_thickness_variable(CARD_DEFAULT_THICKNESS);
     let layout = DialogLayout::anchored(
         fonts,
@@ -1330,6 +1329,7 @@ fn layer4_assets(env: &Env, report: &mut Report) {
 #[cfg(test)]
 mod card_tests {
     use super::*;
+    use wolf_core::text_codes::{FormatCode, TextSpan};
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|&a| a.to_owned()).collect()
@@ -1404,7 +1404,7 @@ mod card_tests {
             "\\cE[1]\\wE[1]",
             "\\cE[2]\\wE[3]",
             "\\cE[3]\\wE[5]",
-            "\\wE[0]Normal",
+            "\\NNormal",
             "\\sh+",
             "\\cS[1]",
         ] {
@@ -1454,7 +1454,7 @@ mod card_tests {
     }
 
     #[test]
-    fn card_d_line_two_starts_with_the_border_reset_line_one_leaves_on() {
+    fn card_d_line_two_starts_with_the_normal_text_reset_line_one_leaves_on() {
         let mut fonts = bitmap_engine();
         set_card_line_pitch(&mut fonts);
         let text = expand(&Card::D.lines().join("\n"), |_, _| None);
@@ -1477,8 +1477,13 @@ mod card_tests {
             .iter()
             .filter(|g| g.y == rows[1])
             .collect();
-        // Line 1 ends inside `\wE[5]`; line 2 resets it before its first glyph, so none of
-        // it has a border, and the shadow is on from `\sh+`.
+        // Line 1 ends inside `\wE[5]`; line 2 is `\N` (outline off) from its first glyph, so
+        // none of it has a border, and the shadow is on from `\sh+` only: system variable 21 is
+        // 0 by default, so nothing before `\sh+` has one.
+        assert_eq!(
+            text.lines[1].spans.first(),
+            Some(&TextSpan::Format(FormatCode::Border(false)))
+        );
         let first: Vec<_> = layout
             .text
             .glyphs
@@ -1495,7 +1500,14 @@ mod card_tests {
                 .copied()
                 .unwrap()
         };
-        assert!(!at('N', 0).style.shadow, "Normal");
+        for glyph in &second[..second.iter().position(|g| g.c == 'S').unwrap()] {
+            assert!(!glyph.style.shadow, "{} before \\sh+", glyph.c);
+            assert_eq!(glyph.style.border_width, 0);
+        }
+        assert!(
+            !first.iter().any(|g| g.style.shadow),
+            "line 1 has no shadow"
+        );
         assert!(at('S', 0).style.shadow && at('S', 1).style.shadow);
         assert_eq!(at('S', 1).style.shadow_color, 1, "\\cS[1]");
     }

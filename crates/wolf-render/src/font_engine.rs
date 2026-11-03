@@ -1144,7 +1144,8 @@ impl FontEngine {
             cache.clear();
         }
         Rc::clone(cache.entry((used, c, size, grow)).or_insert_with(|| {
-            let (metrics, coverage) = font.rasterize(c, px(size));
+            // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
+            let (metrics, coverage) = font.rasterize(c, px(size) * Self::link_scale(used));
             let mut plain = Raster::new(metrics, coverage);
             let dilation = self.thickness_dilation();
             if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
@@ -1642,6 +1643,40 @@ mod tests {
                 "{x},{y}"
             );
         }
+    }
+
+    #[test]
+    fn a_linked_fallback_glyph_is_drawn_as_large_as_it_is_measured() {
+        // The kana's square is 1000 units: 16 px of ink from a slot, about 4.3% more
+        // (16.7 px, a wider and taller box of partly covered edge pixels) as the
+        // linked fallback face.
+        let kana = [TestGlyph {
+            c: 'あ',
+            advance: 1000,
+            bottom: 0,
+        }];
+        let kana_font = synthetic_font_with("Kana", &kana, 800);
+        let mut slot_fonts = FontEngine::new();
+        slot_fonts.load_font_bytes(0, &kana_font).unwrap();
+        let latin: Vec<TestGlyph> = TEST_GLYPHS.into_iter().filter(|g| g.c != 'あ').collect();
+        let mut linked = FontEngine::new();
+        linked
+            .load_font_bytes(0, &synthetic_font_with("Latin", &latin, 800))
+            .unwrap();
+        linked.load_fallback_bytes(&kana_font, 0).unwrap();
+        let area = |fonts: &FontEngine, size: i32| {
+            let mut fb = FrameBuffer::new(160, 160);
+            fonts.draw_glyph(&mut fb, (8, 8), 0, 'あ', size, Color::WHITE);
+            (0..fb.height)
+                .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+                .map(|(x, y)| f64::from(fb.get_pixel(x, y).map_or(0, |c| c.r)))
+                .sum::<f64>()
+        };
+        let ratio = area(&linked, 64) / area(&slot_fonts, 64);
+        assert!(
+            (ratio - 1.043 * 1.043).abs() < 0.03,
+            "the linked glyph's ink is {ratio:.3} times the slot's"
+        );
     }
 
     #[test]
