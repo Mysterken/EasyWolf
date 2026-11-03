@@ -19,8 +19,9 @@ use wolf_core::play_time::{MonotonicClock, PlayTime};
 use wolf_core::system_info::{
     FontMode, SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X,
     SYSTEM_CHOICE_MARGIN_Y, SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X,
-    SYSTEM_CHOICE_WINDOW_Y, SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_LINE_SPACING,
-    SYSTEM_MESSAGE_WINDOW_X, SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
+    SYSTEM_CHOICE_WINDOW_Y, SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_FONT_THICKNESS,
+    SYSTEM_LINE_SPACING, SYSTEM_MESSAGE_WINDOW_X, SYSTEM_MESSAGE_WINDOW_Y,
+    SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
 };
 use wolf_core::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, CollisionWorld, Direction, EventRunner,
@@ -3651,6 +3652,9 @@ impl EngineHost {
         self.fonts
             .borrow_mut()
             .set_shadow_variable(self.system_var(SYSTEM_TEXT_SHADOW));
+        self.fonts
+            .borrow_mut()
+            .set_thickness_variable(self.system_var(SYSTEM_FONT_THICKNESS));
         // Not borrowed from `self`, which the transition drawing needs.
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();

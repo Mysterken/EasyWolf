@@ -97,5 +97,10 @@ test = true
 name = "sweep_maps"
 test = true
 
+# The typography inspector: its calibration cards are unit-tested with the workspace's.
+[[example]]
+name = "inspect_typography"
+test = true
+
 [lints]
 workspace = true
