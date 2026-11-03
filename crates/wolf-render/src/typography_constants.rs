@@ -19,4 +19,4 @@ pub const CALIBRATED_GDI_ADVANCE_BIAS: f32 = 0.0;
 
 /// Stem dilation (pixels per side) indexed by system variable 125 "Font Thickness"
 /// (1..=10) minus one.
-pub const STEM_DILATION_LOOKUP: [f32; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.58, 0.58, 0.58, 0.58];
+pub const STEM_DILATION_LOOKUP: [f32; 10] = [0.0; 10];
