@@ -29,6 +29,7 @@ use crate::font::{draw_char_scaled, glyph_scale};
 use crate::framebuffer::FrameBuffer;
 use crate::lazy_face::LazyFace;
 use crate::text_layout::GlyphStyle;
+use crate::typography_constants::STEM_DILATION_LOOKUP;
 
 /// Fonts `Game.dat` names: the primary font and three sub-fonts.
 pub const FONT_SLOTS: usize = 4;
@@ -49,6 +50,9 @@ const FALLBACK: usize = FONT_SLOTS;
 const SYMBOL_FALLBACK: usize = FONT_SLOTS + 1;
 /// The slots, the fallback and the symbol fallback.
 const TOTAL_SLOTS: usize = FONT_SLOTS + 2;
+
+/// System variable 125's value in a new game (`Thick` 5, `lfWeight` 500).
+const DEFAULT_FONT_THICKNESS: i32 = 5;
 
 /// The widest border `\wE` draws.
 pub const MAX_BORDER_WIDTH: u8 = 9;
@@ -108,6 +112,65 @@ impl Raster {
             coverage,
         }
     }
+
+    /// The glyph with its stems thickened by `delta` pixels per side (clamped to
+    /// 0..=1), the sub-pixel growth of GDI's synthetic weight: each pixel gains
+    /// `delta` of the coverage it lacks in proportion to its strongest 4-neighbour,
+    /// so a stem's half-maximum width grows by `2 * delta` and solid interiors and
+    /// empty space stay as they are. The bitmap grows by a pixel on every side for
+    /// the ink that spills over its edge.
+    fn thickened(&self, delta: f32) -> Self {
+        let weight = dilation_weight(delta);
+        let (width, height) = (self.width + 2, self.height + 2);
+        let at = |col: usize, row: usize| -> u32 {
+            // Pixels of the source bitmap sit one cell in; outside it is empty.
+            match (col.checked_sub(1), row.checked_sub(1)) {
+                (Some(c), Some(r)) if c < self.width && r < self.height => {
+                    u32::from(self.coverage[r * self.width + c])
+                }
+                _ => 0,
+            }
+        };
+        let mut coverage = vec![0u8; width * height];
+        for row in 0..height {
+            for col in 0..width {
+                let own = at(col, row);
+                let near = [
+                    at(col + 1, row),
+                    at(col, row + 1),
+                    if col > 0 { at(col - 1, row) } else { 0 },
+                    if row > 0 { at(col, row - 1) } else { 0 },
+                ]
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+                // `weight` is in 1/256ths, coverage and `near` in 1/255ths.
+                let gain = (weight * (255 - own) * near + 128 * 255) / (256 * 255);
+                coverage[row * width + col] =
+                    u8::try_from((own + gain).min(255)).unwrap_or(u8::MAX);
+            }
+        }
+        Self {
+            xmin: self.xmin - 1,
+            ymin: self.ymin - 1,
+            width,
+            height,
+            coverage,
+        }
+    }
+}
+
+/// `delta` pixels (clamped to 0..=1) in 256ths.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn dilation_weight(delta: f32) -> u32 {
+    // In 0.0..=256.0 after the clamp, so the cast cannot truncate or wrap.
+    (delta.clamp(0.0, 1.0) * 256.0).round() as u32
+}
+
+/// `thickness` (clamped to 1..=10) looked up in `table`.
+fn dilation_in(table: &[f32; 10], thickness: i32) -> f32 {
+    let index = usize::try_from(thickness.clamp(1, 10) - 1).unwrap_or(0);
+    table[index]
 }
 
 /// Which font drew a glyph, which character, how large, and the radius it
@@ -206,6 +269,11 @@ pub struct FontEngine {
     base_size: i32,
     /// System variable 21 "Text Shadow?".
     shadow: i32,
+    /// System variable 125 "Font Thickness" (1-10): the stems' dilation.
+    thickness: i32,
+    /// The stem dilation in pixels per side by font thickness: the calibrated
+    /// [`STEM_DILATION_LOOKUP`].
+    stem_dilation: [f32; 10],
     /// `SysDataBase` type 12 "Text Colors", by row: what `\cE` and `\cS`
     /// name.
     palette: Vec<Color>,
@@ -336,6 +404,8 @@ impl FontEngine {
             sources: [None; TOTAL_SLOTS],
             base_size: to_i32(DEFAULT_BASE_FONT_SIZE),
             shadow: 0,
+            thickness: DEFAULT_FONT_THICKNESS,
+            stem_dilation: STEM_DILATION_LOOKUP,
             palette: Vec::new(),
             cache: RefCell::new(HashMap::new()),
             strikes: [None, None, None, None, None, None],
@@ -731,6 +801,21 @@ impl FontEngine {
         self.shadow = value;
     }
 
+    /// Sets system variable 125 "Font Thickness": the rasterized glyphs are thickened by
+    /// [`Self::thickness_dilation`] of it, so the glyphs kept for the old value are dropped.
+    pub fn set_thickness_variable(&mut self, value: i32) {
+        let value = value.clamp(1, 10);
+        if self.thickness != value {
+            self.thickness = value;
+            self.cache.borrow_mut().clear();
+        }
+    }
+
+    /// The stem dilation, in pixels per side, of the current font thickness.
+    pub fn thickness_dilation(&self) -> f32 {
+        dilation_in(&self.stem_dilation, self.thickness)
+    }
+
     /// Sets the colors `\cE` and `\cS` choose from (type 12 "Text Colors").
     pub fn set_palette(&mut self, colors: Vec<Color>) {
         self.palette = colors;
@@ -1040,7 +1125,11 @@ impl FontEngine {
         }
         Rc::clone(cache.entry((used, c, size, grow)).or_insert_with(|| {
             let (metrics, coverage) = font.rasterize(c, px(size));
-            let plain = Raster::new(metrics, coverage);
+            let mut plain = Raster::new(metrics, coverage);
+            let dilation = self.thickness_dilation();
+            if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
+                plain = plain.thickened(dilation);
+            }
             Rc::new(if grow == 0 {
                 plain
             } else {
@@ -1177,6 +1266,111 @@ mod tests {
     use crate::test_font::{TEST_GLYPHS, TestGlyph, synthetic_font_with};
     use crate::test_support::synthetic_font;
     use pretty_assertions::assert_eq;
+
+    /// A stem two pixels wide and three tall, solid.
+    fn stem() -> Raster {
+        Raster {
+            xmin: 4,
+            ymin: 6,
+            width: 4,
+            height: 3,
+            coverage: [[0, 255, 255, 0]; 3].concat(),
+        }
+    }
+
+    #[test]
+    fn thickening_grows_a_stems_edges_by_the_dilation_and_keeps_its_place() {
+        let thick = stem().thickened(0.5);
+        // A pixel on every side, the origin moved so the ink stays where it was.
+        assert_eq!((thick.xmin, thick.ymin), (3, 5));
+        assert_eq!((thick.width, thick.height), (6, 5));
+        let row = |r: usize| thick.coverage[r * 6..(r + 1) * 6].to_vec();
+        // Half a pixel of coverage on each side of the stem, the solid inside untouched.
+        assert_eq!(row(2), vec![0, 128, 255, 255, 128, 0]);
+        assert_eq!(row(1), row(2));
+        // The ink spilling over the top and the bottom, above the stem's columns only.
+        assert_eq!(row(0), vec![0, 0, 128, 128, 0, 0]);
+        assert_eq!(row(4), row(0));
+    }
+
+    #[test]
+    fn thickening_by_a_whole_pixel_inks_the_neighbours_and_by_nothing_changes_no_ink() {
+        let full = stem().thickened(1.0);
+        assert_eq!(&full.coverage[2 * 6..3 * 6], &[0, 255, 255, 255, 255, 0]);
+        let same = stem().thickened(0.0);
+        assert_eq!(&same.coverage[2 * 6..3 * 6], &[0, 0, 255, 255, 0, 0]);
+        // Out-of-range dilations are clamped, not wrapped.
+        assert_eq!(stem().thickened(7.0).coverage, full.coverage);
+        assert_eq!(stem().thickened(-3.0).coverage, same.coverage);
+    }
+
+    #[test]
+    fn the_dilation_follows_the_font_thickness_clamped_to_its_range() {
+        let table = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+        assert_eq!(dilation_in(&table, 1), 0.0);
+        assert_eq!(dilation_in(&table, 5), 0.4);
+        assert_eq!(dilation_in(&table, 10), 0.9);
+        assert_eq!(dilation_in(&table, 0), 0.0);
+        assert_eq!(dilation_in(&table, 99), 0.9);
+        assert_eq!(dilation_in(&table, i32::MIN), 0.0);
+    }
+
+    #[test]
+    fn the_calibrated_table_is_a_sane_dilation_per_thickness() {
+        assert!(
+            STEM_DILATION_LOOKUP.iter().all(|d| (0.0..=1.0).contains(d)),
+            "{STEM_DILATION_LOOKUP:?}"
+        );
+        // A thicker font never gets thinner stems.
+        assert!(STEM_DILATION_LOOKUP.windows(2).all(|w| w[0] <= w[1]));
+        let fonts = FontEngine::new();
+        assert_eq!(fonts.thickness_dilation(), STEM_DILATION_LOOKUP[4]);
+    }
+
+    /// The ink of a red glyph on `frame`: its red channel summed.
+    fn red_ink(frame: &FrameBuffer) -> u32 {
+        (0..24)
+            .flat_map(|y| (0..24).map(move |x| (x, y)))
+            .filter_map(|(x, y)| frame.get_pixel(x, y))
+            .map(|p| u32::from(p.r))
+            .sum()
+    }
+
+    #[test]
+    fn a_thickness_with_dilation_draws_more_ink_and_a_change_drops_the_kept_glyphs() {
+        let mut fonts = engine();
+        let plain = drawn(&fonts, 0, 'm');
+        let plain_ink = red_ink(&plain);
+        assert!(plain_ink > 0);
+        // The same thickness again keeps what was rasterized.
+        fonts.set_thickness_variable(5);
+        assert!(fonts.glyph_cache_count() > 0);
+
+        fonts.stem_dilation = [0.5; 10];
+        // The kept glyph was rasterized before the table changed: a new thickness drops it.
+        fonts.set_thickness_variable(7);
+        assert_eq!(fonts.glyph_cache_count(), 0);
+        let thick = drawn(&fonts, 0, 'm');
+        assert!(
+            red_ink(&thick) > plain_ink,
+            "{} <= {plain_ink}",
+            red_ink(&thick)
+        );
+        // Back to a thickness the table gives no dilation for: the plain glyph again.
+        fonts.stem_dilation = [0.0; 10];
+        fonts.set_thickness_variable(6);
+        assert_eq!(drawn(&fonts, 0, 'm'), plain);
+    }
+
+    #[test]
+    fn the_font_thickness_variable_is_clamped_to_one_through_ten() {
+        let mut fonts = FontEngine::new();
+        fonts.stem_dilation = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+        fonts.set_thickness_variable(0);
+        assert_eq!(fonts.thickness_dilation(), 0.0);
+        fonts.set_thickness_variable(1_000);
+        assert_eq!(fonts.thickness_dilation(), 0.9);
+    }
 
     /// An engine whose primary font is the synthetic one.
     fn engine() -> FontEngine {
