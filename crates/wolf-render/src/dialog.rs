@@ -2884,9 +2884,10 @@ mod tests {
         let (plain, bordered) = (draw("m"), draw("\\wE[3]m"));
         let layout = DialogLayout::plain(&fonts, 320, 240, "m").unwrap();
         let (left, top) = (layout.x + DIALOG_PADDING, layout.y + DIALOG_PADDING + 1);
-        // 'm' at 16 puts ink from about x = 1.6; three pixels of border
-        // darken the scene's green just left of it.
-        let at = |fb: &FrameBuffer| fb.get_pixel(left, top + 8).unwrap();
+        // 'm' at 16 puts ink from about x = 1.6 into its cell, which three
+        // pixels of border push in by three; the border darkens the scene's
+        // green just left of the ink.
+        let at = |fb: &FrameBuffer| fb.get_pixel(left + 3, top + 8).unwrap();
         assert!(
             at(&bordered).g < at(&plain).g,
             "{:?} {:?}",
