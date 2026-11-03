@@ -43,6 +43,7 @@ use crate::text_layout::{
     DEFAULT_ICON_SIZE, DEFAULT_LINE_SPACING, TextLayout, font_slot, layout_with_images_scaled,
 };
 use crate::texture::{Rect, Texture};
+use crate::typography_constants::{CALIBRATED_MESSAGE_PADDING_X, CALIBRATED_MESSAGE_PADDING_Y};
 
 /// Gap between the box and the screen edges.
 pub const DIALOG_MARGIN: u32 = 4;
@@ -768,6 +769,28 @@ pub fn message_window_rect(
     ))
 }
 
+/// Where the message text's first glyph is drawn: `origin` (the frame plus the confirmed
+/// padding) moved by the calibrated correction of the typography fit
+/// ([`CALIBRATED_MESSAGE_PADDING_X`], [`CALIBRATED_MESSAGE_PADDING_Y`], in logical pixels,
+/// so `scale` times larger on a presentation surface). The frame, the wrap width and the
+/// layout stay as confirmed; only the ink moves.
+fn calibrated_text_origin(origin: (i32, i32), scale: u32) -> (i32, i32) {
+    shifted_origin(
+        origin,
+        (CALIBRATED_MESSAGE_PADDING_X, CALIBRATED_MESSAGE_PADDING_Y),
+        scale,
+    )
+}
+
+/// `origin` moved by `offset` logical pixels at presentation `scale`.
+fn shifted_origin(origin: (i32, i32), offset: (i32, i32), scale: u32) -> (i32, i32) {
+    let scale = to_i32(scale.max(1));
+    (
+        origin.0.saturating_add(offset.0.saturating_mul(scale)),
+        origin.1.saturating_add(offset.1.saturating_mul(scale)),
+    )
+}
+
 /// Draws the message window for `text` over `dest`, and the continue icon
 /// when `waiting` (the message waits for the confirm key): the skin's
 /// `Text_Pause` frame where Game.exe puts it ([`continue_icon_position`]),
@@ -810,7 +833,7 @@ pub fn render_message(
         to_i32(layout.y + layout.height - 1),
     );
     let padding = to_i32(DIALOG_PADDING * style.scale.max(1));
-    let (text_x, text_y) = (x + padding, y + padding + 1);
+    let (text_x, text_y) = calibrated_text_origin((x + padding, y + padding + 1), style.scale);
     let (glyphs, icons) = layout.text.shown(shown);
     for icon in icons {
         if let Some(texture) = images.get(&icon.image) {
@@ -1560,6 +1583,21 @@ mod tests {
     use pretty_assertions::assert_eq;
     use wolf_core::system_info::LineSpacing;
     use wolf_core::text_codes::expand;
+
+    #[test]
+    fn the_calibrated_origin_moves_by_the_offset_times_the_scale() {
+        assert_eq!(shifted_origin((10, 20), (2, -1), 1), (12, 19));
+        assert_eq!(shifted_origin((10, 20), (2, -1), 3), (16, 17));
+        // A scale of 0 is read as 1, as the padding's is.
+        assert_eq!(shifted_origin((10, 20), (2, -1), 0), (12, 19));
+        assert_eq!(shifted_origin((i32::MAX, 0), (5, 0), 2), (i32::MAX, 0));
+    }
+
+    #[test]
+    fn the_shipped_calibration_leaves_the_traced_origin() {
+        // Until a fit against authentic captures says otherwise.
+        assert_eq!(calibrated_text_origin((14, 9), 2), (14, 9));
+    }
 
     const GREEN: Color = Color::rgb(0, 200, 0);
     const NO_SKIN: WindowSkin = WindowSkin {
