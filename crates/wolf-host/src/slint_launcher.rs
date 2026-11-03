@@ -49,6 +49,8 @@ pub enum LauncherUiEvent {
     CancelImport,
     /// Remove game `n` (confirmed).
     Remove(usize),
+    /// "Game Settings" of game `n`: the host opens the settings modal on the game's overrides.
+    OpenGameSettings(usize),
     /// "Saves Manager" of game `n`: the host answers with [`SlintLauncher::show_saves`].
     OpenSaves(usize),
     /// "Patch Manager" of game `n`: the host answers with [`SlintLauncher::show_patches`].
@@ -112,6 +114,8 @@ pub enum LauncherSpot {
     CardMenu(usize),
     /// "Play Game" of the action sheet.
     Play,
+    /// "Game Settings" of the action sheet.
+    GameSettings,
     /// "Saves Manager" of the action sheet.
     SavesRow,
     /// "Patch Manager" of the action sheet.
@@ -416,6 +420,7 @@ impl SlintLauncher {
         ui.on_add_game_file(push(LauncherUiEvent::AddGameFile));
         ui.on_cancel_import(push(LauncherUiEvent::CancelImport));
         ui.on_remove_game(with_index(LauncherUiEvent::Remove));
+        ui.on_open_game_settings(with_index(LauncherUiEvent::OpenGameSettings));
         ui.on_open_saves(with_index(LauncherUiEvent::OpenSaves));
         ui.on_open_patches(with_index(LauncherUiEvent::OpenPatches));
         ui.on_export_saves(ignoring_game(LauncherUiEvent::ExportSaves));
@@ -1036,6 +1041,7 @@ impl SlintLauncher {
             LauncherSpot::Card(at) => ui.invoke_card_spot(index(at)),
             LauncherSpot::CardMenu(at) => ui.invoke_menu_spot(index(at)),
             LauncherSpot::Play => ui.get_play_spot(),
+            LauncherSpot::GameSettings => ui.get_game_settings_row_spot(),
             LauncherSpot::SavesRow => ui.get_saves_row_spot(),
             LauncherSpot::PatchesRow => ui.get_patches_row_spot(),
             LauncherSpot::RemoveRow => ui.get_remove_row_spot(),
@@ -1227,6 +1233,12 @@ mod tests {
         dump("actions", &mut launcher);
         tap(&mut launcher, LauncherSpot::Play);
         assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(2)]);
+        tap(&mut launcher, LauncherSpot::CardMenu(0));
+        tap(&mut launcher, LauncherSpot::GameSettings);
+        assert_eq!(
+            launcher.take_events(),
+            [LauncherUiEvent::OpenGameSettings(0)]
+        );
         tap(&mut launcher, LauncherSpot::CardMenu(1));
         tap(&mut launcher, LauncherSpot::SavesRow);
         assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenSaves(1)]);

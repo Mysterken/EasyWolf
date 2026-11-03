@@ -146,6 +146,14 @@ pub fn saves_dir(internal_files: &Path) -> PathBuf {
     internal_files.join("Saves")
 }
 
+/// The folder the per-game settings are kept in, in the app's internal files folder: a game's
+/// overrides of the system settings are at `GameSettings/<game slug>.ini`. They are kept here, not
+/// in the game's own folder, as a game may be a `.zip` or lie where the app cannot write; like the
+/// saves they stay when the game is removed.
+pub fn game_settings_dir(internal_files: &Path) -> PathBuf {
+    internal_files.join("GameSettings")
+}
+
 /// The folder the backup of a game's saves is kept in before an import changes them: `SavesBackup`,
 /// beside [`saves_dir`], at `SavesBackup/<game slug>/`.
 pub fn saves_backup_dir(internal_files: &Path) -> PathBuf {

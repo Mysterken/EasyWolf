@@ -34,7 +34,6 @@ component MonoSwitch inherits Rectangle {
     border-width: 1px;
     border-color: root.checked ? Pal.primary : Pal.outline-hover;
     background: root.checked ? Pal.primary : Pal.surface-hi;
-    animate background { duration: 120ms; }
     Rectangle {
         width: 20px;
         height: 20px;
@@ -42,7 +41,6 @@ component MonoSwitch inherits Rectangle {
         x: root.checked ? 24px : 3px;
         border-radius: 10px;
         background: root.checked ? Pal.on-primary : Pal.dim;
-        animate x { duration: 120ms; }
     }
     TouchArea {
         clicked => {
@@ -178,7 +176,6 @@ component ModalButton inherits Rectangle {
     border-width: root.primary ? 0px : 1px;
     border-color: touch.has-hover ? Pal.outline-hover : Pal.outline;
     background: root.primary ? (touch.pressed ? #cbd5e1 : Pal.primary) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
-    animate background { duration: 120ms; }
     Text {
         text: root.text;
         color: root.primary ? Pal.on-primary : Pal.text;
@@ -279,11 +276,12 @@ component SegmentedChoice inherits Rectangle {
             preferred-width: name.preferred-width + 20px;
             min-width: name.preferred-width + 12px;
             border-radius: 6px;
-            background: i == root.current-index ? Pal.primary : (touch.has-hover ? Pal.surface-hi : transparent);
-            animate background { duration: 120ms; }
+            // No animation and no hover: a tap lands on its final look in the frame it is drawn
+            // in, and a finger that has lifted leaves no tint behind.
+            background: i == root.current-index ? Pal.primary : (touch.pressed ? Pal.surface-hi : transparent);
             name := Text {
                 text: option;
-                color: i == root.current-index ? Pal.on-primary : (touch.has-hover ? Pal.text : Pal.muted);
+                color: i == root.current-index ? Pal.on-primary : (touch.pressed ? Pal.text : Pal.muted);
                 font-size: 12px;
                 font-weight: i == root.current-index ? 700 : 500;
                 horizontal-alignment: center;
@@ -417,10 +415,9 @@ component CloseButton inherits Rectangle {
     width: 36px;
     height: 36px;
     border-radius: 8px;
-    background: touch.pressed ? Pal.outline-hover : (touch.has-hover ? Pal.surface-hi : Pal.surface);
+    background: touch.pressed ? Pal.outline-hover : Pal.surface;
     border-width: 1px;
     border-color: Pal.outline;
-    animate background { duration: 120ms; }
     Path {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -451,8 +448,8 @@ component TabPill inherits Rectangle {
     in property <bool> rail: false;
     callback clicked();
     border-radius: root.rail ? 8px : 9999px;
-    background: root.active ? (root.rail ? Pal.primary-container : Pal.primary) : (touch.has-hover ? Pal.surface-hi : transparent);
-    animate background { duration: 120ms; }
+    // Instant, like a console's tabs: no animation and no hover tint (see SegmentedChoice).
+    background: root.active ? (root.rail ? Pal.primary-container : Pal.primary) : (touch.pressed ? Pal.surface-hi : transparent);
     if root.rail && root.active: Rectangle {
         x: 0px;
         y: 10px;
@@ -575,6 +572,15 @@ export component SettingsModal inherits Window {
 
     out property <Spot> diagnostic-spot: { x: diagnostic-button.absolute-position.x + diagnostic-button.width / 2, y: diagnostic-button.absolute-position.y + diagnostic-button.height / 2 };
 
+    // What the modal is about: the app's own settings, or one game's overrides. The host sets
+    // these; the labels read the same on every screen size.
+    in property <string> context-eyebrow: "EASYWOLF SYSTEM";
+    in property <string> context-title: "System Settings";
+    in property <string> context-subtitle: "Global defaults applied to all games";
+    // The bottom-left button: "Close", "Return to Launcher" or "Reset to Defaults".
+    in property <string> return-button-text: "Close";
+    in property <bool> show-return-button: true;
+
     callback close-clicked();
     callback return-to-launcher-clicked();
     callback reset-tab-clicked();
@@ -586,7 +592,7 @@ export component SettingsModal inherits Window {
     property <[string]> tab-headings: ["Controls", "Touch", "Display & Graphics", "Audio", "Developer"];
     // The rail's width, the height of the header and of the footer.
     property <length> rail: 184px;
-    property <length> header: root.wide ? 60px : 108px;
+    property <length> header: root.wide ? 60px : 120px;
     property <length> footer: 64px;
     // What a row of a page has: the pane, less the page's and the card's padding.
     property <length> row-width: content.width - 2 * 12px - 2 * 12px - 8px;
@@ -635,19 +641,30 @@ export component SettingsModal inherits Window {
                 spacing: 2px;
                 alignment: start;
                 Text {
-                    text: "EASYWOLF";
-                    color: Pal.dim;
+                    text: root.context-eyebrow;
+                    color: Pal.muted;
                     font-size: 11px;
                     font-weight: 700;
                     letter-spacing: 1px;
                     x: 8px;
+                    overflow: elide;
                 }
                 Text {
-                    text: "Settings";
+                    text: root.context-title;
                     color: Pal.text;
-                    font-size: 20px;
+                    font-size: 15px;
                     font-weight: 700;
                     x: 8px;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.context-subtitle;
+                    color: Pal.muted;
+                    font-size: 12px;
+                    x: 8px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 32px;
                 }
                 Rectangle {
                     height: 12px;
@@ -664,17 +681,43 @@ export component SettingsModal inherits Window {
         // The title, and the tabs as a capsule bar on a narrow window.
         if !root.wide: Text {
             x: 20px;
-            y: 12px;
-            height: 36px;
-            text: "SETTINGS";
-            font-size: 18px;
+            y: 10px;
+            width: parent.width - 40px - 40px;
+            height: 14px;
+            text: root.context-eyebrow;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            color: Pal.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if !root.wide: Text {
+            x: 20px;
+            y: 24px;
+            width: parent.width - 40px - 40px;
+            height: 26px;
+            text: root.context-title;
+            font-size: 20px;
             font-weight: 700;
             color: Pal.text;
             vertical-alignment: center;
+            overflow: elide;
+        }
+        if !root.wide: Text {
+            x: 20px;
+            y: 50px;
+            width: parent.width - 40px;
+            height: 16px;
+            text: root.context-subtitle;
+            font-size: 12px;
+            color: Pal.muted;
+            vertical-alignment: center;
+            overflow: elide;
         }
         if !root.wide: NavTabs {
             x: 12px;
-            y: 56px;
+            y: 72px;
             width: parent.width - 24px;
             height: 40px;
             vertical: false;
@@ -989,7 +1032,8 @@ export component SettingsModal inherits Window {
         }
 
         // The buttons: along the foot of the card on a narrow window; on a wide one "Reset Tab"
-        // and "Return to Launcher" stand at the foot of the rail and "Done" at the pane's.
+        // and the return button ("Close", "Return to Launcher" or "Reset to Defaults") stand at the
+        // foot of the rail and "Done" at the pane's.
         reset-button := ModalButton {
             text: "Reset Tab";
             x: root.wide ? 16px : 12px;
@@ -1001,7 +1045,8 @@ export component SettingsModal inherits Window {
             }
         }
         return-button := ModalButton {
-            text: "Return to Launcher";
+            text: root.return-button-text;
+            visible: root.show-return-button;
             primary: true;
             x: root.wide ? 16px : 12px + 96px + 8px;
             y: root.wide ? parent.height - 16px - 40px - 8px - 40px : parent.height - 12px - 40px;

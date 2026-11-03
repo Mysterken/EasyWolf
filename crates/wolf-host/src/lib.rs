@@ -104,7 +104,7 @@ pub use settings::{
     Settings, SoundFontChoice, TargetFps, UiScale, VsyncMode,
 };
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
-pub use settings_session::SettingsSession;
+pub use settings_session::{SettingsContext, SettingsSession};
 pub use slint_launcher::{
     ImportShown, LauncherSpot, LauncherUiEvent, LayoutMode, PatchData, SlintLauncher,
 };

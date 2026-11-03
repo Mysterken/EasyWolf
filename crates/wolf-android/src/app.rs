@@ -10,6 +10,7 @@
 //! engine itself lives on across the gap.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 use wolf_core::NullAudio;
 use wolf_host::{
     AssetLoader, EngineHost, EntryKey, FixedTimestep, HudMode, MappedPoint, MemoryPressureLevel,
-    PlayerSettings, PointerInput, SettingsNav, SettingsSession,
+    PlayerSettings, PointerInput, SettingsContext, SettingsNav, SettingsSession,
 };
 
 use crate::audio::AudioControl;
@@ -148,6 +149,15 @@ impl TitleWatch {
     }
 }
 
+/// The game whose overrides of the settings the modal edits, or the running game: where its
+/// overrides are kept. The modal edits them only when the library keeps a file for the game.
+#[derive(Debug, Clone)]
+struct GameScope {
+    title: String,
+    slug: String,
+    file: PathBuf,
+}
+
 /// The mobile host: touches and keys to the engine, ticked at a fixed rate,
 /// each new frame presented scaled to the screen. With a [`GameLibrary`] it
 /// starts as the library screen and returns to it from a game's title.
@@ -209,6 +219,9 @@ pub struct MobileApp {
     haptics: Option<Box<dyn Fn()>>,
     /// The player's settings as the game applies them, and the in-game modal that edits them: the gear opens it, the game stands still while it is open.
     session: SettingsSession,
+    /// The game whose overrides `session` edits while its context is [`SettingsContext::Game`]:
+    /// the running game, or the one whose "Game Settings" the library opened.
+    game_scope: Option<GameScope>,
     /// The fingers that went down on the gear or the modal: the settings own them until they lift.
     modal_fingers: HashSet<u64>,
     /// The overlay changed and the screen has to be drawn again, whether or not a tick ran.
@@ -377,6 +390,7 @@ impl MobileApp {
             system_ui: None,
             haptics: None,
             session,
+            game_scope: None,
             modal_fingers: HashSet::new(),
             overlay_dirty: false,
             launcher_ime: false,
@@ -452,10 +466,53 @@ impl MobileApp {
         if !self.session.take_save(held) {
             return;
         }
-        if let Some(store) = &mut self.settings
-            && let Err(message) = store.save_settings(self.session.settings().clone())
-        {
+        let edited = self.session.settings().clone();
+        let Some(store) = &mut self.settings else {
+            return;
+        };
+        // A game's settings write only what differs from the system's, to the game's own file;
+        // the system's go to theirs.
+        let result = match (self.session.context(), &self.game_scope) {
+            (SettingsContext::Game { .. }, Some(scope)) => edited
+                .save_override(store.settings(), &scope.file)
+                .map_err(|error| format!("The game's settings could not be saved: {error}")),
+            _ => store.save_settings(edited),
+        };
+        if let Err(message) = result {
             log::warn!("{message}");
+        }
+    }
+
+    /// The settings the modal edits now: the system's, with the overrides of the game in
+    /// [`Self::game_scope`] over them while the context is that game's.
+    fn effective_settings(&self) -> Option<PlayerSettings> {
+        let base = self.settings.as_ref()?.settings();
+        Some(match (self.session.context(), &self.game_scope) {
+            (SettingsContext::Game { .. }, Some(scope)) => {
+                PlayerSettings::load_override(base, &scope.file)
+            }
+            _ => base.clone(),
+        })
+    }
+
+    /// Puts the modal back on the system settings, after the game's were saved: the library shows
+    /// them, and the next game's overrides are read when it is opened.
+    fn leave_game_scope(&mut self) {
+        self.game_scope = None;
+        self.session.set_context(SettingsContext::System, false);
+        self.adopt_stored_settings();
+    }
+
+    /// Drops the overrides of the game whose settings the library opened, and shows the system
+    /// settings in the modal, which stays open.
+    fn reset_game_settings(&mut self) {
+        if let Some(scope) = &self.game_scope
+            && let Err(error) = wolf_host::settings::delete_override(&scope.file)
+        {
+            log::warn!("The game's settings could not be reset: {error}");
+        }
+        if let Some(store) = &self.settings {
+            self.session.apply_defaults(store.settings().clone());
         }
     }
 
@@ -466,14 +523,19 @@ impl MobileApp {
 
     /// Takes the settings the library screen's jobs wrote to the store as the player's.
     fn adopt_stored_settings(&mut self) {
-        if let Some(store) = &self.settings {
-            self.session.adopt(store.settings().clone());
+        if let Some(settings) = self.effective_settings() {
+            self.session.adopt(settings);
         }
     }
 
     /// The modal opened or closed, or an edit was made: the game lets go of its fingers when the
     /// modal opens, the settings reach the host, and the screen is drawn again.
     fn settings_touched(&mut self, was_open: bool) {
+        // "Reset to Defaults" of a game's settings, opened from the library, drops the overrides
+        // and keeps the modal open on the system settings.
+        if self.session.take_reset_to_defaults() {
+            self.reset_game_settings();
+        }
         // "Return to Launcher" ends the game for the library; with no library to return to the
         // press only closes the modal.
         if self.session.take_return_to_launcher()
@@ -489,6 +551,14 @@ impl MobileApp {
         }
         self.apply_settings();
         self.save_settings(open && !self.modal_fingers.is_empty());
+        // The library's modal is closed: a game's settings were opened over it, and the system's
+        // are what it shows again.
+        if !open
+            && matches!(self.mode, Mode::Launcher(_))
+            && matches!(self.session.context(), SettingsContext::Game { .. })
+        {
+            self.leave_game_scope();
+        }
         self.overlay_dirty = true;
     }
 
@@ -498,6 +568,12 @@ impl MobileApp {
         let (width, height) = self.screen;
         #[allow(clippy::cast_possible_truncation)]
         let (px, py) = (x.round() as i32, y.round() as i32);
+        // Every phase of a touch on the open modal draws it again, whether or not it changed
+        // anything: on the library screen no tick comes to do it, and a frame the pointer
+        // changed (a pressed tint, a lifted finger) must reach the glass.
+        if self.session.is_open() || self.modal_fingers.contains(&id) {
+            self.overlay_dirty = true;
+        }
         match phase {
             TouchPhase::Started => {
                 let was_open = self.session.is_open();
@@ -663,15 +739,32 @@ impl MobileApp {
         else {
             return;
         };
+        let scope = library.settings_file(&game).map(|file| GameScope {
+            title: game.title.clone(),
+            slug: game.slug.clone(),
+            file,
+        });
         match library.start(&game) {
-            Ok(session) => self.begin(session),
+            Ok(session) => self.begin(session, scope),
             Err(message) => scene.set_message(Some(format!("{}: {message}", game.title))),
         }
     }
 
-    /// Runs `session` in place of whatever showed.
-    fn begin(&mut self, session: Session) {
+    /// Runs `session` in place of whatever showed. `scope` is where the game's overrides of the
+    /// settings are kept: the game runs with them over the system's, and its gear edits them.
+    fn begin(&mut self, session: Session, scope: Option<GameScope>) {
         self.release_touches();
+        match &scope {
+            Some(scope) => self.session.set_context(
+                SettingsContext::Game {
+                    title: scope.title.clone(),
+                    game_id: scope.slug.clone(),
+                },
+                true,
+            ),
+            None => self.session.set_context(SettingsContext::System, true),
+        }
+        self.game_scope = scope;
         self.adopt_stored_settings();
         self.session.close();
         self.modal_fingers.clear();
@@ -699,6 +792,7 @@ impl MobileApp {
         let games = library.scan();
         self.flush_settings();
         self.session.close();
+        self.leave_game_scope();
         self.modal_fingers.clear();
         self.panel_fingers.clear();
         self.release_touches();
@@ -788,6 +882,7 @@ impl MobileApp {
                 }
                 LauncherEvent::Remove(index) => self.remove_game(index),
                 LauncherEvent::OpenSettings => self.open_settings(),
+                LauncherEvent::OpenGameSettings(index) => self.open_game_settings(index),
                 LauncherEvent::AllowSharedFolder => self.allow_shared_folder(),
                 LauncherEvent::SkipSharedFolder => self.remember_shared_folder_asked(),
                 LauncherEvent::ChooseSoundFont => {
@@ -1431,9 +1526,52 @@ impl MobileApp {
         }
         let was_open = self.session.is_open();
         if !was_open {
+            // The gear of the library edits the settings every game follows.
+            self.game_scope = None;
+            self.session.set_context(SettingsContext::System, false);
+            self.adopt_stored_settings();
             self.session.toggle();
         }
         self.settings_touched(was_open);
+    }
+
+    /// Opens the settings modal over the library on the overrides of game `index`: its header
+    /// names the game, and what the player changes is kept for that game alone.
+    fn open_game_settings(&mut self, index: usize) {
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let Some(game) = scene.games().get(index).cloned() else {
+            return;
+        };
+        let file = self
+            .library
+            .as_ref()
+            .and_then(|library| library.settings_file(&game));
+        let (Some(file), Some(_)) = (file, &self.settings) else {
+            scene.set_message(Some(
+                "Settings cannot be kept for a game on this device.".to_owned(),
+            ));
+            return;
+        };
+        if self.session.is_open() {
+            return;
+        }
+        self.game_scope = Some(GameScope {
+            title: game.title.clone(),
+            slug: game.slug.clone(),
+            file,
+        });
+        self.session.set_context(
+            SettingsContext::Game {
+                title: game.title,
+                game_id: game.slug,
+            },
+            false,
+        );
+        self.adopt_stored_settings();
+        self.session.toggle();
+        self.settings_touched(false);
     }
 
     /// Gives the library screen the options the settings modal does not hold (the SoundFont file,
@@ -2277,7 +2415,10 @@ impl ApplicationHandler for MobileApp {
             // The modal freezes the game, so its own changes ask for the redraw.
             // A switch that is still sliding on the open modal asks for frames as well.
             let animating = self.session.is_animating();
-            if report.ticks > 0 || std::mem::take(&mut self.overlay_dirty) || animating {
+            // Taken every turn, whatever the other reasons: a request is never left for later.
+            let dirty = std::mem::take(&mut self.overlay_dirty);
+            let session_open = self.session.is_open();
+            if report.ticks > 0 || dirty || animating || (session_open && dirty) {
                 presenter.window.request_redraw();
             }
         }
@@ -3191,6 +3332,8 @@ mod tests {
         removed: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
         /// How many times the library was asked to hide its files from the media scanner.
         hides: std::rc::Rc<std::cell::Cell<u32>>,
+        /// Where the games' settings overrides are kept; none when the library keeps none.
+        game_settings: Option<std::path::PathBuf>,
     }
 
     impl GameLibrary for FakeLibrary {
@@ -3228,6 +3371,17 @@ mod tests {
             self.import_dir.clone()
         }
 
+        fn settings_file(
+            &self,
+            game: &wolf_host::sideload::GameDescriptor,
+        ) -> Option<std::path::PathBuf> {
+            Some(
+                self.game_settings
+                    .as_ref()?
+                    .join(format!("{}.ini", game.slug)),
+            )
+        }
+
         fn hide_from_media_scanner(&self) {
             self.hides.set(self.hides.get() + 1);
         }
@@ -3251,6 +3405,7 @@ mod tests {
             import_dir: None,
             removed: Started::default(),
             hides: std::rc::Rc::default(),
+            game_settings: None,
         }));
         app.on_resize(PhysicalSize::new(W, H));
         (app, started, scans)
@@ -3652,6 +3807,7 @@ mod tests {
             import_dir: dest.map(|d| d.0.clone()),
             removed: removed.clone(),
             hides: hides.clone(),
+            game_settings: dest.map(|d| d.0.join("GameSettings")),
         }));
         if let Some(picker) = picker {
             app.set_picker(picker);
@@ -4098,6 +4254,162 @@ mod tests {
         tick_until(&mut rig.app, |app| {
             app.soundfont_job.is_none() && app.scene().is_some_and(|s| s.message().is_some())
         });
+    }
+
+    /// The window pixel at the middle of `which` on the open settings modal.
+    fn modal_spot(app: &mut MobileApp, which: wolf_host::ModalSpot) -> (f64, f64) {
+        let (width, height) = app.screen;
+        let (x, y) = app
+            .session
+            .modal_spot(width, height, which)
+            .expect("the modal is open");
+        (f64::from(x), f64::from(y))
+    }
+
+    fn tap_modal(app: &mut MobileApp, which: wolf_host::ModalSpot) {
+        let at = modal_spot(app, which);
+        tap_at(app, at);
+    }
+
+    /// Taps the gear a running game shows.
+    fn tap_gear_of(app: &mut MobileApp) {
+        let gear = app.session.gear_bounds(W, H);
+        let at = (
+            f64::from(gear.x) + f64::from(gear.width) / 2.0,
+            f64::from(gear.y) + f64::from(gear.height) / 2.0,
+        );
+        tap_at(app, at);
+    }
+
+    fn game_zero_context() -> SettingsContext {
+        SettingsContext::Game {
+            title: "Game 0".to_owned(),
+            game_id: "game-0".to_owned(),
+        }
+    }
+
+    /// Opens "Game Settings" of the first game from its action sheet.
+    fn open_game_settings(app: &mut MobileApp) {
+        tap_spot(app, LauncherSpot::CardMenu(0));
+        tap_spot(app, LauncherSpot::GameSettings);
+        assert!(app.session.is_open());
+    }
+
+    #[test]
+    fn the_library_gear_opens_the_system_settings_and_its_button_only_closes() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        open_settings(&mut rig.app);
+        assert_eq!(rig.app.session.context(), &SettingsContext::System);
+        tap_modal(&mut rig.app, wolf_host::ModalSpot::Return);
+        assert!(!rig.app.session.is_open());
+        assert!(rig.app.is_launcher());
+        assert!(!rig.app.exit_requested());
+    }
+
+    #[test]
+    fn game_settings_of_the_action_sheet_are_kept_for_that_game_alone() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        open_game_settings(&mut rig.app);
+        assert_eq!(rig.app.session.context(), &game_zero_context());
+        assert!(!rig.app.session.settings().left_handed);
+        tap_modal(&mut rig.app, wolf_host::ModalSpot::LeftHanded);
+        assert!(rig.app.session.settings().left_handed);
+        tap_modal(&mut rig.app, wolf_host::ModalSpot::Close);
+        assert!(!rig.app.session.is_open());
+        // Only the difference is on disk, in the game's file; the system's file was never written.
+        let file = games.0.join("GameSettings/game-0.ini");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("left_handed=1"), "{text}");
+        assert!(!text.contains("pad_opacity"), "{text}");
+        assert!(!home.0.join("internal/settings.ini").exists());
+        // The library is back on the system settings, and the context with them.
+        assert_eq!(rig.app.session.context(), &SettingsContext::System);
+        assert!(!rig.app.session.settings().left_handed);
+        assert!(rig.app.game_scope.is_none());
+        // The gear shows the system's: the game's choice did not leak into them.
+        open_settings(&mut rig.app);
+        assert!(!rig.app.session.settings().left_handed);
+    }
+
+    #[test]
+    fn game_settings_start_from_the_overrides_on_disk_over_the_system_settings() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        let file = games.0.join("GameSettings/game-0.ini");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "left_handed=1\n").unwrap();
+        open_game_settings(&mut rig.app);
+        assert!(rig.app.session.settings().left_handed);
+        // Everything the file leaves out is the system's.
+        assert_eq!(
+            rig.app.session.settings().pad_opacity,
+            PlayerSettings::default().pad_opacity
+        );
+    }
+
+    #[test]
+    fn reset_to_defaults_drops_the_overrides_and_keeps_the_modal_open() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        let file = games.0.join("GameSettings/game-0.ini");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "left_handed=1\n").unwrap();
+        open_game_settings(&mut rig.app);
+        assert!(rig.app.session.settings().left_handed);
+        tap_modal(&mut rig.app, wolf_host::ModalSpot::Return);
+        assert!(rig.app.session.is_open());
+        assert!(!file.exists());
+        assert!(!rig.app.session.settings().left_handed);
+        assert!(!rig.app.session.has_unsaved());
+        tap_modal(&mut rig.app, wolf_host::ModalSpot::Close);
+        assert!(!file.exists(), "closing writes nothing back");
+    }
+
+    #[test]
+    fn a_game_runs_with_its_overrides_and_the_library_goes_back_to_the_systems() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        let file = games.0.join("GameSettings/game-0.ini");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "left_handed=1\n").unwrap();
+        rig.app.start_game(0);
+        assert!(!rig.app.is_launcher());
+        assert!(rig.app.player_settings().left_handed);
+        assert_eq!(rig.app.session.context(), &game_zero_context());
+        // The gear of the game edits the game's file, and its button returns to the library.
+        tap_gear_of(&mut rig.app);
+        assert!(rig.app.session.is_open());
+        tap_modal(&mut rig.app, wolf_host::ModalSpot::LeftHanded);
+        assert!(!rig.app.session.settings().left_handed);
+        tap_modal(&mut rig.app, wolf_host::ModalSpot::Return);
+        assert!(rig.app.is_launcher());
+        assert!(
+            !file.exists(),
+            "the override equals the system's settings again, so nothing is kept"
+        );
+        assert!(!home.0.join("internal/settings.ini").exists());
+        assert_eq!(rig.app.session.context(), &SettingsContext::System);
+        assert!(!rig.app.session.settings().left_handed);
+    }
+
+    #[test]
+    fn every_touch_on_the_library_modal_draws_it_again() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        open_settings(&mut rig.app);
+        let _ = std::mem::take(&mut rig.app.overlay_dirty);
+        let (x, y) = modal_spot(&mut rig.app, wolf_host::ModalSpot::LeftHanded);
+        for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+            rig.app.on_touch(1, phase, x, y);
+            assert!(
+                std::mem::take(&mut rig.app.overlay_dirty),
+                "{phase:?} left the modal undrawn"
+            );
+        }
+        // A switch snaps: the frame the tap asks for is the last one, nothing keeps moving.
+        assert!(!rig.app.session.is_animating());
     }
 
     #[test]
