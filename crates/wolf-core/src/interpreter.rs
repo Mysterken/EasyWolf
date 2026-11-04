@@ -1530,6 +1530,18 @@ impl EventInterpreter {
         false
     }
 
+    /// Shows the message on screen at once, up to its next `\!` or its end
+    /// ([`ShownMessage::finish_reveal`]); nothing without a message.
+    pub fn finish_message_reveal(&mut self) {
+        if let Some(message) = self
+            .running
+            .as_mut()
+            .and_then(|event| event.message.as_mut())
+        {
+            message.finish_reveal();
+        }
+    }
+
     /// True while command 123 waits for a key.
     pub fn is_waiting_for_key(&self) -> bool {
         self.running

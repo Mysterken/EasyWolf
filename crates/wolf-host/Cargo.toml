@@ -97,6 +97,17 @@ test = true
 name = "sweep_maps"
 test = true
 
+# The exploring bot: its option parsing and key-wait cycle are unit-tested.
+[[example]]
+name = "explore_game"
+test = true
+
+# The corpus orchestrator (`just audit-corpus`): discovery, report summaries and the
+# table are unit-tested.
+[[example]]
+name = "audit_corpus"
+test = true
+
 # The typography inspector: its calibration cards are unit-tested with the workspace's.
 [[example]]
 name = "inspect_typography"

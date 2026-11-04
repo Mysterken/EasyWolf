@@ -368,6 +368,189 @@ struct Checker<'a> {
     findings: Vec<Finding>,
     commands: usize,
     assets: usize,
+    /// What the common self variables hold at the command being checked.
+    constants: ConstScope,
+}
+
+/// The common self variables (`CSelf[k]`) a command list has set to a literal
+/// before the command being checked, so that a picture, sound, call or
+/// database command that reads them is checked with the value they hold.
+///
+/// It is built walking one list in order, within straight-line code: a
+/// label, a loop, a branch marker or the end of a branch drops everything
+/// (the commands before it may not have run, or others may have run since),
+/// and so does any command that might write a variable and is not one of the
+/// two this follows, so that what it holds is never a guess. Keys are the
+/// variable's slot `k` of `CSelf[k]`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct ConstScope {
+    ints: HashMap<i32, i32>,
+    strings: HashMap<i32, String>,
+}
+
+impl ConstScope {
+    /// Command 121 flags this follows: all but the plain integer forms make
+    /// the value unknown.
+    const UNTRACKED_FLAGS: i32 = 0x01 | 0x02 | 0x10 | 0x20 | 0x40 | 0x0001_0000;
+    const A_LITERAL: i32 = 0x04;
+    const B_LITERAL: i32 = 0x08;
+
+    fn clear(&mut self) {
+        self.ints.clear();
+        self.strings.clear();
+    }
+
+    fn slot(raw: i32) -> Option<i32> {
+        match VarRef::decode(raw) {
+            VarRef::CommonSelf(slot) => i32::try_from(slot).ok(),
+            _ => None,
+        }
+    }
+
+    /// The number `raw` stands for: a literal, or a `CSelf` set to one.
+    fn int(&self, raw: i32) -> Option<i32> {
+        if raw < FIRST_REFERENCE {
+            return Some(raw);
+        }
+        self.ints.get(&Self::slot(raw)?).copied()
+    }
+
+    /// `text` with each `\cself[k]` replaced by what `CSelf[k]` holds; `None`
+    /// when `text` has another value code, or a `CSelf` that is not known.
+    fn expand(&self, text: &str) -> Option<String> {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('\\') {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            if let Some(after) = rest.strip_prefix("\\cself[")
+                && let Some((digits, tail)) = after.split_once(']')
+                && let Ok(slot) = digits.parse::<i32>()
+            {
+                if let Some(text) = self.strings.get(&slot) {
+                    out.push_str(text);
+                } else {
+                    out.push_str(&self.ints.get(&slot)?.to_string());
+                }
+                rest = tail;
+                continue;
+            }
+            // Another backslash: a value code is unknown, a lone one is text.
+            if has_value_code(rest) {
+                return None;
+            }
+            out.push('\\');
+            rest = &rest[1..];
+        }
+        out.push_str(rest);
+        Some(out)
+    }
+
+    /// Updates the table with `command`, which has been checked.
+    fn observe(&mut self, command: &EventCommand) {
+        match command.command_type {
+            OPCODE_VARIABLE => self.observe_variable(command),
+            OPCODE_STRING => self.observe_string(command),
+            // The join points: what is known before them may not hold.
+            OPCODE_LABEL | OPCODE_LOOP | OPCODE_LOOP_COUNT | OPCODE_CASE | OPCODE_CASE_402
+            | OPCODE_ELSE | OPCODE_CANCEL | OPCODE_BRANCH_END => self.clear(),
+            // Nothing they do writes a variable.
+            OPCODE_BLANK
+            | OPCODE_COMMENT
+            | OPCODE_LEGACY_COMMENT
+            | OPCODE_MESSAGE
+            | OPCODE_PICTURE
+            | OPCODE_SOUND
+            | OPCODE_WAIT
+            | OPCODE_CONDITION
+            | OPCODE_STRING_CONDITION
+            | OPCODE_CHOICES
+            | OPCODE_TRANSFER => {}
+            _ => self.clear(),
+        }
+    }
+
+    /// Command 121, `[dest, a, b, flags, (count)]`: `dest = a op b` with the
+    /// plain assignment operator, on numbers this knows.
+    fn observe_variable(&mut self, command: &EventCommand) {
+        let Some((&[dest, a, b, flags], extra)) = command.int_args.split_first_chunk::<4>() else {
+            self.clear();
+            return;
+        };
+        if flags & 0x10 != 0 {
+            // The destination is named by a variable's value: any CSelf.
+            self.clear();
+            return;
+        }
+        let Some(slot) = Self::slot(dest) else {
+            return;
+        };
+        let range = if flags & 0x0001_0000 != 0 {
+            extra.first().copied().unwrap_or(0).clamp(0, 100)
+        } else {
+            0
+        };
+        let known = self.fold(a, b, flags);
+        for offset in 0..=range {
+            self.ints.remove(&(slot + offset));
+            self.strings.remove(&(slot + offset));
+        }
+        if let Some(value) = known.filter(|_| range == 0) {
+            self.ints.insert(slot, value);
+        }
+    }
+
+    /// `a op b` for the plain assignment forms when both operands are known.
+    fn fold(&self, a: i32, b: i32, flags: i32) -> Option<i32> {
+        let (combine, assign) = ((flags >> 12) & 0x0F, (flags >> 8) & 0x0F);
+        if assign != 0 || flags & Self::UNTRACKED_FLAGS != 0 {
+            return None;
+        }
+        let operand = |raw: i32, literal: i32| {
+            if flags & literal != 0 {
+                Some(raw)
+            } else {
+                self.int(raw)
+            }
+        };
+        let (a, b) = (operand(a, Self::A_LITERAL)?, operand(b, Self::B_LITERAL)?);
+        let limit = 2_000_000_000_i64;
+        let saturate = |value: i64| i32::try_from(value.clamp(-limit, limit)).ok();
+        match combine {
+            0 => saturate(i64::from(a) + i64::from(b)),
+            1 => saturate(i64::from(a) - i64::from(b)),
+            2 => saturate(i64::from(a) * i64::from(b)),
+            5 => Some(a & b),
+            7 => Some(a | b),
+            8 => Some(a ^ b),
+            _ => None,
+        }
+    }
+
+    /// Command 122, `[dest, flags, ..]` with the literal `str_args[0]` as the
+    /// source and no operation: a string whose value codes are all known.
+    fn observe_string(&mut self, command: &EventCommand) {
+        let Some(&[dest, flags]) = command.int_args.first_chunk::<2>() else {
+            self.clear();
+            return;
+        };
+        if flags & 0x10 != 0 {
+            self.clear();
+            return;
+        }
+        let Some(slot) = Self::slot(dest) else {
+            return;
+        };
+        self.ints.remove(&slot);
+        self.strings.remove(&slot);
+        let literal = flags & 0x0F == 0 && flags & 0x0004_0F00 == 0;
+        if literal
+            && let Some(text) = command.str_args.first()
+            && let Some(text) = self.expand(text.as_str())
+        {
+            self.strings.insert(slot, text);
+        }
+    }
 }
 
 /// Whether `text` holds a value code (`\v[0]`, `\cself[3]`): it is a template
@@ -409,6 +592,7 @@ impl<'a> Checker<'a> {
             findings: Vec::new(),
             commands: 0,
             assets: 0,
+            constants: ConstScope::default(),
         }
     }
 
@@ -464,9 +648,12 @@ impl<'a> Checker<'a> {
         locate: &dyn Fn(usize) -> SourceLocation,
     ) {
         self.commands += commands.len();
+        self.constants.clear();
         for (index, command) in commands.iter().enumerate() {
             self.check_command(command, place, &|| locate(index));
+            self.constants.observe(command);
         }
+        self.constants.clear();
         self.check_balance(commands, locate);
         self.check_dead_code(commands, locate);
     }
@@ -690,9 +877,23 @@ impl<'a> Checker<'a> {
         // Type 0 and 3 name a file, 1 and 4 a string variable, 2 is text.
         match (header >> 4) & 0x0F {
             0 | 3 => {
-                let file = command.str_args.first().map_or("", |s| s.as_str());
+                let written = command.str_args.first().map_or("", |s| s.as_str());
                 // Names in angle brackets are drawn, not loaded.
-                if file.is_empty() || file.starts_with('<') || has_value_code(file) {
+                if written.is_empty() || written.starts_with('<') {
+                    return;
+                }
+                // A name with value codes is a template, unless the common
+                // self variables it reads are known here.
+                let resolved = if has_value_code(written) {
+                    match self.constants.expand(written) {
+                        Some(file) => file,
+                        None => return,
+                    }
+                } else {
+                    written.to_owned()
+                };
+                let file = resolved.as_str();
+                if file.is_empty() || file.starts_with('<') {
                     return;
                 }
                 if !self.exists(&[data_path(file)]) {
@@ -705,7 +906,32 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            1 | 2 | 4 => {}
+            // The file named by a string variable: known when it is a
+            // common self set to a literal here.
+            1 | 4 => {
+                let Some(file) = command
+                    .int_args
+                    .get(11)
+                    .and_then(|&raw| ConstScope::slot(raw))
+                    .and_then(|slot| self.constants.strings.get(&slot))
+                    .cloned()
+                else {
+                    return;
+                };
+                if file.is_empty() || file.starts_with('<') {
+                    return;
+                }
+                if !self.exists(&[data_path(&file)]) {
+                    self.push_for(
+                        Severity::Error,
+                        FindingCategory::MissingAsset,
+                        command,
+                        at(),
+                        format!("picture {file:?} (a common self variable) not found"),
+                    );
+                }
+            }
+            2 => {}
             other => self.push_for(
                 Severity::Error,
                 FindingCategory::InvalidFlag,
@@ -754,11 +980,16 @@ impl<'a> Checker<'a> {
         };
         let file = match source {
             2 => {
-                let raw = command.str_args.first().map_or("", |s| s.as_str());
-                if has_value_code(raw) {
-                    return;
-                }
-                match parse_audio_spec(raw) {
+                let written = command.str_args.first().map_or("", |s| s.as_str());
+                let raw = if has_value_code(written) {
+                    match self.constants.expand(written) {
+                        Some(raw) => raw,
+                        None => return,
+                    }
+                } else {
+                    written.to_owned()
+                };
+                match parse_audio_spec(&raw) {
                     Some(spec) => spec.file,
                     None => return,
                 }
@@ -804,10 +1035,16 @@ impl<'a> Checker<'a> {
     /// event).
     fn check_call(&mut self, command: &EventCommand, place: &Place<'_>, at: Locate<'_>) {
         if command.command_type == OPCODE_CALL_BY_NAME {
-            let name = command.str_args.first().map_or("", |s| s.as_str());
-            if has_value_code(name) {
-                return;
-            }
+            let written = command.str_args.first().map_or("", |s| s.as_str());
+            let name = if has_value_code(written) {
+                match self.constants.expand(written) {
+                    Some(name) => name,
+                    None => return,
+                }
+            } else {
+                written.to_owned()
+            };
+            let name = name.as_str();
             if !self.resources.common_names.contains(name) {
                 self.push_for(
                     Severity::Error,
@@ -819,7 +1056,7 @@ impl<'a> Checker<'a> {
             }
             return;
         }
-        let Some(&target) = command.int_args.first() else {
+        let Some(&written) = command.int_args.first() else {
             self.push_for(
                 Severity::Error,
                 FindingCategory::InvalidFlag,
@@ -828,6 +1065,12 @@ impl<'a> Checker<'a> {
                 "call has no target",
             );
             return;
+        };
+        // A common self variable set to a number here names its event.
+        let target = if written >= FIRST_REFERENCE {
+            self.constants.int(written).unwrap_or(written)
+        } else {
+            written
         };
         if (COMMON_EVENT_BASE..RELATIVE_COMMON_EVENT_BASE).contains(&target) {
             let id = u32::try_from(target - COMMON_EVENT_BASE).unwrap_or(0);
@@ -915,7 +1158,17 @@ impl<'a> Checker<'a> {
                 .then(|| names.iter_mut().position(|name| *name == wanted))
                 .flatten()
         };
-        let literal = |slot: usize| args.get(slot).copied().filter(|&raw| raw < FIRST_REFERENCE);
+        // A number, or a common self variable set to one here.
+        let known: Vec<Option<i32>> = args
+            .iter()
+            .take(3)
+            .map(|&raw| {
+                Some(raw)
+                    .filter(|&raw| raw < FIRST_REFERENCE)
+                    .or_else(|| self.constants.int(raw).filter(|_| raw >= FIRST_REFERENCE))
+            })
+            .collect();
+        let literal = |slot: usize| known.get(slot).copied().flatten();
         let type_names = database.types.iter().map(|t| t.name.as_str()).collect();
         let type_index = match by_name(0, 1, type_names) {
             Some(index) => Ok(index),
@@ -1701,6 +1954,144 @@ mod tests {
         assert_eq!(
             run(&[], &[command(250, &[0, 0, 0, 0x1100, 2_000_001])]).len(),
             1
+        );
+    }
+
+    /// `CSelf[slot] = value`.
+    fn set_cself(slot: i32, value: i32) -> EventCommand {
+        command(121, &[1_600_000 + slot, value, 0, 0x0C])
+    }
+
+    /// `CSelf[slot] = "text"`.
+    fn set_cself_text(slot: i32, text: &str) -> EventCommand {
+        with_text(command(122, &[1_600_000 + slot, 0]), text)
+    }
+
+    #[test]
+    fn a_common_self_set_to_a_file_name_is_checked_where_a_picture_reads_it() {
+        let show = |file: &str| with_text(command(150, &[0x1000, 1, 0]), file);
+        let set = set_cself_text(5, "Picture/Gone.png");
+        let reads = show("\\cself[5]");
+        let findings = run(&["picture/a.png"], &[set, reads.clone()]);
+        assert_eq!(
+            categories(&findings),
+            [(Severity::Error, FindingCategory::MissingAsset)]
+        );
+        assert!(findings[0].message.contains("Gone.png"), "{findings:?}");
+        // A file the game holds passes; so does a name built around it.
+        let set = set_cself_text(5, "A");
+        assert!(run(&["picture/a.png"], &[set, show("Picture/\\cself[5].png")]).is_empty());
+        // The number in a name is the one the variable was set to.
+        let set = set_cself(2, 7);
+        let findings = run(&["picture/a.png"], &[set, show("Picture/\\cself[2].png")]);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].message.contains("Picture/7.png"));
+        // Unknown before: left to run time, as before.
+        assert!(run(&[], &[reads]).is_empty());
+    }
+
+    #[test]
+    fn a_picture_named_by_a_common_self_string_variable_is_checked() {
+        // Type 1 (0x10): the string variable is argument 11.
+        let mut args = vec![0x1010, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1_600_005];
+        args.resize(12, 0);
+        let by_variable = command(150, &args);
+        let set = set_cself_text(5, "Picture/Gone.png");
+        assert_eq!(
+            categories(&run(&[], &[set, by_variable.clone()])),
+            [(Severity::Error, FindingCategory::MissingAsset)]
+        );
+        assert!(
+            run(
+                &["picture/gone.png"],
+                &[set_cself_text(5, "Picture/Gone.png"), by_variable.clone()]
+            )
+            .is_empty()
+        );
+        assert!(run(&[], &[by_variable]).is_empty());
+    }
+
+    #[test]
+    fn what_a_join_or_another_writer_may_change_is_forgotten() {
+        let show = |file: &str| with_text(command(150, &[0x1000, 1, 0]), file);
+        let bad = || set_cself_text(5, "Picture/Gone.png");
+        let reads = || show("\\cself[5]");
+        let missing = |commands: &[EventCommand]| {
+            run(&["picture/a.png"], commands)
+                .iter()
+                .filter(|finding| finding.category == FindingCategory::MissingAsset)
+                .count()
+        };
+        assert_eq!(missing(&[bad(), reads()]), 1, "straight-line code");
+        // A label, a loop, a branch marker and the end of a branch.
+        for join in [212, 170, 179, 401, 420, 499] {
+            assert_eq!(missing(&[bad(), command(join, &[]), reads()]), 0, "{join}");
+        }
+        // A command that may write a variable, and a later assignment.
+        assert_eq!(
+            missing(&[bad(), command(250, &[0, 0, 0, 0x1000, 1_600_005]), reads()]),
+            0
+        );
+        assert_eq!(
+            missing(&[bad(), set_cself_text(5, "Picture/A.png"), reads()]),
+            0
+        );
+        assert_eq!(
+            missing(&[
+                bad(),
+                with_text(command(122, &[1_600_005, 0x100]), "x"),
+                reads()
+            ]),
+            0,
+            "a string operation is not an assignment"
+        );
+        // Commands that write nothing keep it.
+        assert_eq!(missing(&[bad(), command(180, &[1]), reads()]), 1);
+        // Inside a branch it holds until the branch ends.
+        let one = vec![
+            command(111, &[0]),
+            at(1, bad()),
+            at(1, reads()),
+            command(499, &[]),
+            reads(),
+        ];
+        assert_eq!(missing(&one), 1, "{one:?}");
+        // The table does not carry over to the next list.
+        assert_eq!(missing(&[bad()]), 0);
+    }
+
+    #[test]
+    fn a_call_or_database_index_held_by_a_common_self_is_checked() {
+        // Call target 500004 does not exist; 500003 does.
+        let set = set_cself(1, 500_004);
+        let call = command(210, &[1_600_001, 0]);
+        assert_eq!(
+            categories(&run(&[], &[set, call.clone()])),
+            [(Severity::Error, FindingCategory::DanglingCall)]
+        );
+        assert!(run(&[], &[set_cself(1, 500_003), call.clone()]).is_empty());
+        assert!(run(&[], &[call]).is_empty(), "unknown stays open");
+        // A row past the user database's two.
+        let read = command(250, &[0, 1_600_002, 0, 0x1200, 2_000_001]);
+        assert_eq!(
+            categories(&run(&[], &[set_cself(2, 9), read.clone()])),
+            [(Severity::Error, FindingCategory::DatabaseOutOfBounds)]
+        );
+        assert!(run(&[], &[set_cself(2, 1), read]).is_empty());
+        // The sum of two known numbers, and a copy.
+        let sum = command(121, &[1_600_003, 1_600_004, 1, 0x08]);
+        let findings = run(
+            &[],
+            &[
+                set_cself(4, 1),
+                sum,
+                command(250, &[0, 1_600_003, 0, 0x1200, 2_000_001]),
+            ],
+        );
+        assert_eq!(
+            categories(&findings),
+            [(Severity::Error, FindingCategory::DatabaseOutOfBounds)],
+            "1 + 1 is row 2, past the two rows"
         );
     }
 
