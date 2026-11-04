@@ -11,6 +11,7 @@
 //! | `Escape`, `X`               | `cancel` (pad button 2)         |
 //! | `Shift`, `C`                | `sub` (pad button 3)            |
 //! | `Ctrl`                      | no-clip while held              |
+//! | `F5`, `` ` `` (`KEYCODE_F5`, `KEYCODE_GRAVE`) | developer fast-forward while held |
 //!
 //! The Back button is not here: it is the cancel key through the app's own hold.
 
@@ -34,10 +35,12 @@ enum Held {
     Shift,
     C,
     Control,
+    F5,
+    Backquote,
 }
 
 impl Held {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 14] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -50,6 +53,8 @@ impl Held {
         Self::Shift,
         Self::C,
         Self::Control,
+        Self::F5,
+        Self::Backquote,
     ];
 
     fn of(key: &Key) -> Option<Self> {
@@ -63,6 +68,8 @@ impl Held {
             Key::Named(NamedKey::Escape) => Some(Self::Escape),
             Key::Named(NamedKey::Shift) => Some(Self::Shift),
             Key::Named(NamedKey::Control) => Some(Self::Control),
+            Key::Named(NamedKey::F5) => Some(Self::F5),
+            Key::Character(text) if text.as_str() == "`" => Some(Self::Backquote),
             Key::Character(text) if text.eq_ignore_ascii_case("z") => Some(Self::Z),
             Key::Character(text) if text.eq_ignore_ascii_case("x") => Some(Self::X),
             Key::Character(text) if text.eq_ignore_ascii_case("c") => Some(Self::C),
@@ -89,6 +96,8 @@ impl Held {
             Self::Shift => "ShiftLeft",
             Self::C => "KeyC",
             Self::Control => "ControlLeft",
+            Self::F5 => "F5",
+            Self::Backquote => "Backquote",
         }
     }
 }
@@ -128,6 +137,11 @@ impl HardwareKeys {
     /// Ctrl is held: the hero walks through walls.
     pub fn no_clip(&self) -> bool {
         self.is(Held::Control)
+    }
+
+    /// A developer fast-forward key (`F5` or the backquote) is held.
+    pub fn fast_forward_held(&self) -> bool {
+        self.is(Held::F5) || self.is(Held::Backquote)
     }
 
     fn is(&self, key: Held) -> bool {
@@ -284,9 +298,27 @@ mod tests {
     }
 
     #[test]
+    fn f5_and_the_backquote_are_the_fast_forward_and_the_game_still_sees_them() {
+        let mut keys = HardwareKeys::default();
+        assert!(!keys.fast_forward_held());
+        assert!(press(&mut keys, &named(NamedKey::F5)));
+        assert!(keys.fast_forward_held());
+        assert!(press(&mut keys, &character("`")));
+        release(&mut keys, &named(NamedKey::F5));
+        assert!(keys.fast_forward_held(), "the backquote still holds it");
+        let seen = keys.snapshot().keys;
+        assert!(seen.is_held(dik_code("Backquote").unwrap()));
+        release(&mut keys, &character("`"));
+        assert!(!keys.fast_forward_held());
+        press(&mut keys, &named(NamedKey::F5));
+        keys.release_all();
+        assert!(!keys.fast_forward_held());
+    }
+
+    #[test]
     fn other_keys_are_not_the_games_and_release_all_lets_go() {
         let mut keys = HardwareKeys::default();
-        assert!(!press(&mut keys, &named(NamedKey::F5)));
+        assert!(!press(&mut keys, &named(NamedKey::F6)));
         assert!(!press(&mut keys, &character("q")));
         assert!(!press(&mut keys, &named(NamedKey::BrowserBack)));
         assert_eq!(keys, HardwareKeys::default());

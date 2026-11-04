@@ -1059,6 +1059,16 @@ pub(crate) mod tests {
             }
         }
 
+        /// A settings screen: Left and Right change a value, Up and Down select
+        /// nothing, so the probe finds no map ([`ProbeFailure::ValueScreen`]).
+        pub(crate) fn value_screen(count: i32) -> Self {
+            Self {
+                next: |row, _, _| row,
+                values: true,
+                ..Self::tinted(count)
+            }
+        }
+
         // The screens here have a handful of rows.
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         pub(crate) fn commands(&self) -> Vec<EventCommand> {

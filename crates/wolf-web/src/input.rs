@@ -96,6 +96,18 @@ pub fn mapped_point(
     view_rect(rect).map(client, screen)
 }
 
+/// [`mapped_point`] for a canvas that shows a `scene` of pixels with the game's `screen` in the
+/// middle of it ("Extend Map"): the position is in the game's pixels, negative or past its size
+/// in the margins.
+pub fn mapped_point_extended(
+    client: (f64, f64),
+    rect: (f64, f64, f64, f64),
+    scene: (u32, u32),
+    screen: (u32, u32),
+) -> Option<MappedPoint> {
+    view_rect(rect).map_extended(client, scene, screen)
+}
+
 fn view_rect((left, top, width, height): (f64, f64, f64, f64)) -> ViewRect {
     ViewRect {
         left,
@@ -297,6 +309,17 @@ impl KeyMap {
         self.finger.set_pixels_per_mm(CSS_PIXELS_PER_MM);
     }
 
+    /// Sets how long a still touch lasts before it is the right button, in milliseconds
+    /// ([`PointerInput::set_long_press_ms`]).
+    pub fn set_long_press_ms(&mut self, ms: u32) {
+        self.finger.set_long_press_ms(ms);
+    }
+
+    /// The long press time in milliseconds.
+    pub fn long_press_ms(&self) -> u32 {
+        self.finger.long_press_ms()
+    }
+
     /// The tap the last touch made, once ([`PointerInput::take_tap`]).
     pub fn take_tap(&mut self) -> Option<Tap> {
         self.finger.take_tap()
@@ -394,6 +417,12 @@ pub fn is_no_clip_key(code: &str) -> bool {
     matches!(code, "ControlLeft" | "ControlRight")
 }
 
+/// Whether the key at DOM `code` is a developer fast-forward key (`F5` or the backquote),
+/// which held runs the game's ticks several at a time while the developer options are unlocked.
+pub fn is_fast_forward_key(code: &str) -> bool {
+    matches!(code, "F5" | "Backquote")
+}
+
 /// The edit a pressed key (DOM `KeyboardEvent.key`) makes to the input
 /// box: Enter / Escape (not their repeats, so a key held from the message
 /// before does not end the input), the editing keys, else the one character
@@ -486,6 +515,27 @@ mod tests {
         assert_eq!(hud_key("KeyZ"), None);
         assert!(is_no_clip_key("ControlLeft") && is_no_clip_key("ControlRight"));
         assert!(!is_no_clip_key("ShiftLeft"));
+        assert!(is_fast_forward_key("F5") && is_fast_forward_key("Backquote"));
+        assert!(!is_fast_forward_key("F4"));
+    }
+
+    #[test]
+    fn the_long_press_time_follows_the_setting() {
+        let mut map = KeyMap::new();
+        assert_eq!(map.long_press_ms(), 500);
+        map.set_long_press_ms(1500);
+        assert_eq!(map.long_press_ms(), 1500);
+    }
+
+    #[test]
+    fn an_extended_canvas_maps_its_margins_outside_the_game_screen() {
+        // A 320 x 240 game in the middle of a 533 x 240 scene on a 1066 x 480 canvas at (10, 20).
+        let rect = (10.0, 20.0, 1066.0, 480.0);
+        let at = |x, y| mapped_point_extended((x, y), rect, (533, 240), (320, 240)).unwrap();
+        assert_eq!(at(10.0, 20.0).position, (-106, 0));
+        assert_eq!(at(10.0 + 212.0, 20.0).position, (0, 0));
+        assert!(at(500.0, 300.0).inside);
+        assert!(!at(5.0, 300.0).inside);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 pub mod bitmap_strike;
 pub mod camera;
 pub mod color;
+pub mod debug_overlay;
 pub mod diagnostic_hud;
 pub mod dialog;
 pub mod entity;
@@ -48,8 +49,8 @@ pub use dialog::{
     render_choices_colored, render_dialog, render_message, render_text_entry, wrap_text,
 };
 pub use entity::{
-    EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, render_entities,
-    visible_entities,
+    EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, event_entities_indexed,
+    render_entities, visible_entities,
 };
 pub use error::RenderError;
 pub use fog::{Fog, render_fog};

@@ -18,7 +18,10 @@ use wolf_render::{AudioLevels, HudTab};
 use crate::audio_volume::{VolumeHandle, Volumes, scaled};
 use crate::engine::EngineHost;
 use crate::overlay_layer::OverlayLayer;
-use crate::settings::{HudMode, PlayerSettings, SoundFontChoice};
+use crate::settings::{
+    FAST_FORWARD_MAX, FAST_FORWARD_MIN, HudMode, LONG_PRESS_MAX_MS, LONG_PRESS_MIN_MS,
+    PlayerSettings, SoundFontChoice,
+};
 use crate::settings_overlay::{SettingsNav, SettingsOverlay};
 use crate::slint_overlay::{ModalSpot, PointerPhase, SlintEvent, SlintOverlay};
 
@@ -474,6 +477,18 @@ impl SettingsSession {
         self.settings.developer_options && self.settings.no_clip
     }
 
+    /// How many simulation ticks a frame runs: the developer fast-forward speed while its key is
+    /// held and the developer options are unlocked, else 1.
+    pub fn tick_multiplier(&self, fast_forward_held: bool) -> u32 {
+        if self.settings.developer_options && fast_forward_held {
+            self.settings
+                .fast_forward_speed
+                .clamp(FAST_FORWARD_MIN, FAST_FORWARD_MAX)
+        } else {
+            1
+        }
+    }
+
     /// Applies the settings the host owns, once after each edit and once at the start: the
     /// volumes, the tap switches and the no-clip cheat. `held_no_clip` is a held debug key that
     /// has no-clip on besides.
@@ -486,6 +501,13 @@ impl SettingsSession {
             host.tap_to_walk = self.settings.tap_to_walk;
             host.tap_interact = self.settings.tap_to_interact;
             host.tap_assist = self.settings.tap_assist;
+            host.two_finger_cancel = self.settings.two_finger_cancel;
+            host.long_press_ms = self
+                .settings
+                .long_press_ms
+                .clamp(LONG_PRESS_MIN_MS, LONG_PRESS_MAX_MS);
+            host.show_collision = self.settings.developer_options && self.settings.show_collision;
+            host.show_event_ids = self.settings.developer_options && self.settings.show_event_ids;
             host.set_audio_levels(
                 Some(AudioLevels {
                     master: self.settings.master_volume,
@@ -1052,6 +1074,74 @@ mod tests {
         assert!(host.events.world.no_clip, "unlocked");
         session.sync_host(&mut host, false);
         assert!(session.no_clip());
+    }
+
+    #[test]
+    fn the_host_follows_the_pointer_settings_and_the_overlays_only_when_unlocked() {
+        let mut session = session();
+        let mut host = host();
+        session.sync_host(&mut host, false);
+        assert!(host.two_finger_cancel);
+        assert_eq!(host.long_press_ms, 500);
+        assert!(!host.show_collision && !host.show_event_ids);
+
+        session.replace_settings(PlayerSettings {
+            two_finger_cancel: false,
+            long_press_ms: 900,
+            show_collision: true,
+            show_event_ids: true,
+            ..PlayerSettings::default()
+        });
+        session.sync_host(&mut host, false);
+        assert!(!host.two_finger_cancel);
+        assert_eq!(host.long_press_ms, 900);
+        assert!(
+            !host.show_collision && !host.show_event_ids,
+            "the developer options are locked"
+        );
+
+        session.replace_settings(PlayerSettings {
+            developer_options: true,
+            show_collision: true,
+            show_event_ids: false,
+            ..PlayerSettings::default()
+        });
+        session.sync_host(&mut host, false);
+        assert!(host.show_collision && !host.show_event_ids);
+    }
+
+    #[test]
+    fn the_fast_forward_multiplier_needs_the_developer_options_and_a_held_key() {
+        for speed in 2..=8 {
+            let mut session = session();
+            session.replace_settings(PlayerSettings {
+                developer_options: true,
+                fast_forward_speed: speed,
+                ..PlayerSettings::default()
+            });
+            assert_eq!(session.tick_multiplier(true), speed);
+            assert_eq!(session.tick_multiplier(false), 1, "key up");
+        }
+        let mut locked = session();
+        locked.replace_settings(PlayerSettings {
+            fast_forward_speed: 5,
+            ..PlayerSettings::default()
+        });
+        assert_eq!(locked.tick_multiplier(true), 1, "locked");
+        // The setting's own range is the limit.
+        let mut wild = session();
+        wild.replace_settings(PlayerSettings {
+            developer_options: true,
+            fast_forward_speed: 99,
+            ..PlayerSettings::default()
+        });
+        assert_eq!(wild.tick_multiplier(true), 10);
+        wild.replace_settings(PlayerSettings {
+            developer_options: true,
+            fast_forward_speed: 0,
+            ..PlayerSettings::default()
+        });
+        assert_eq!(wild.tick_multiplier(true), 2);
     }
 
     #[test]

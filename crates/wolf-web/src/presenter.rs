@@ -44,19 +44,89 @@ pub enum ScaleMode {
     /// Whole multiples of the frame's size only (1x, 2x, 3x), for pixel art
     /// that must stay crisp.
     Integer,
+    /// The whole buffer, with the frame's proportions given up.
+    Stretch,
+}
+
+/// How the frame is sampled when it is drawn larger or smaller than it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FilterMode {
+    /// Crisp pixels.
+    #[default]
+    Nearest,
+    /// Bilinear smoothing.
+    Linear,
+}
+
+impl FilterMode {
+    /// The `image-rendering` a canvas drawn by the page's CSS takes for this filter.
+    pub fn image_rendering(self) -> &'static str {
+        match self {
+            Self::Nearest => "pixelated",
+            Self::Linear => "auto",
+        }
+    }
+
+    /// The GL texture filter for this mode.
+    fn gl_filter(self) -> u32 {
+        match self {
+            Self::Nearest => Gl::NEAREST,
+            Self::Linear => Gl::LINEAR,
+        }
+    }
 }
 
 impl ScaleMode {
     /// The mode a page's query string (`?scale=integer`) asks for; anything
     /// else is [`Self::Fit`].
     pub fn from_query(query: &str) -> Self {
-        let asked = query
+        Self::asked_for(query).unwrap_or(Self::Fit)
+    }
+
+    /// The mode a page's query string asks for (`?scale=integer`, `fit` or
+    /// `stretch`); `None` when it asks for none, which leaves the choice to
+    /// the player's settings.
+    pub fn asked_for(query: &str) -> Option<Self> {
+        query
             .trim_start_matches('?')
             .split('&')
             .filter_map(|pair| pair.split_once('='))
-            .any(|(key, value)| key == "scale" && value.eq_ignore_ascii_case("integer"));
-        if asked { Self::Integer } else { Self::Fit }
+            .filter(|(key, _)| *key == "scale")
+            .find_map(|(_, value)| {
+                [
+                    ("integer", Self::Integer),
+                    ("fit", Self::Fit),
+                    ("stretch", Self::Stretch),
+                ]
+                .into_iter()
+                .find_map(|(name, mode)| value.eq_ignore_ascii_case(name).then_some(mode))
+            })
     }
+}
+
+impl From<wolf_host::ScaleMode> for ScaleMode {
+    fn from(mode: wolf_host::ScaleMode) -> Self {
+        match mode {
+            wolf_host::ScaleMode::AspectFit => Self::Fit,
+            wolf_host::ScaleMode::IntegerScale => Self::Integer,
+            wolf_host::ScaleMode::Stretch => Self::Stretch,
+        }
+    }
+}
+
+impl From<wolf_host::FilterMode> for FilterMode {
+    fn from(mode: wolf_host::FilterMode) -> Self {
+        match mode {
+            wolf_host::FilterMode::Nearest => Self::Nearest,
+            wolf_host::FilterMode::Linear => Self::Linear,
+        }
+    }
+}
+
+/// The shape (width over height) "Extend Map" draws the map out to for a canvas shown `css`
+/// pixels wide and high; none with the setting off or a canvas with no area.
+pub fn extend_aspect(extend_map: bool, css: (i32, i32)) -> Option<f32> {
+    (extend_map && css.0 > 0 && css.1 > 0).then(|| css.0 as f32 / css.1 as f32)
 }
 
 /// Where a `frame` of this many pixels goes in a `buffer` of this many, as
@@ -67,7 +137,7 @@ pub fn letterbox(buffer: (u32, u32), frame: (u32, u32)) -> Option<Letterbox> {
 
 /// Where a `frame` of this many pixels goes in a `buffer` of this many,
 /// centered. [`ScaleMode::Fit`] scales it by the most the buffer holds;
-/// [`ScaleMode::Integer`] by the largest whole multiple of its size that
+/// [`ScaleMode::Stretch`] fills it; [`ScaleMode::Integer`] by the largest whole multiple of its size that
 /// fits, and, in a buffer smaller than the frame, which cannot hold a whole
 /// multiple, shrinks it to fit with its proportions kept. `None` when either
 /// has no area.
@@ -79,6 +149,14 @@ pub fn letterbox_with_mode(
     let ((bw, bh), (fw, fh)) = (buffer, frame);
     if bw == 0 || bh == 0 || fw == 0 || fh == 0 {
         return None;
+    }
+    if mode == ScaleMode::Stretch {
+        return Some(Letterbox {
+            left: 0,
+            top: 0,
+            width: bw,
+            height: bh,
+        });
     }
     if mode == ScaleMode::Fit {
         let scale = (f64::from(bw) / f64::from(fw)).min(f64::from(bh) / f64::from(fh));
@@ -187,8 +265,8 @@ fn link(gl: &Gl) -> Result<WebGlProgram, JsValue> {
     Err(failure(&format!("program: {log}")))
 }
 
-/// A texture of `width` x `height` RGBA pixels, drawn without smoothing.
-fn texture(gl: &Gl, width: u32, height: u32) -> Result<WebGlTexture, JsValue> {
+/// A texture of `width` x `height` RGBA pixels, sampled as `filter` says.
+fn texture(gl: &Gl, width: u32, height: u32, filter: FilterMode) -> Result<WebGlTexture, JsValue> {
     let texture = gl.create_texture().ok_or_else(|| failure("no texture"))?;
     gl.bind_texture(Gl::TEXTURE_2D, Some(&texture));
     gl.tex_storage_2d(
@@ -199,8 +277,8 @@ fn texture(gl: &Gl, width: u32, height: u32) -> Result<WebGlTexture, JsValue> {
         i32::try_from(height).unwrap_or(i32::MAX),
     );
     for (name, value) in [
-        (Gl::TEXTURE_MIN_FILTER, Gl::NEAREST),
-        (Gl::TEXTURE_MAG_FILTER, Gl::NEAREST),
+        (Gl::TEXTURE_MIN_FILTER, filter.gl_filter()),
+        (Gl::TEXTURE_MAG_FILTER, filter.gl_filter()),
         (Gl::TEXTURE_WRAP_S, Gl::CLAMP_TO_EDGE),
         (Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE),
     ] {
@@ -217,13 +295,15 @@ struct Resources {
     texture: WebGlTexture,
     /// The frame's size, which the texture was made for.
     frame: (u32, u32),
+    /// How the texture is sampled.
+    filter: FilterMode,
     rect: WebGlUniformLocation,
     buffer: WebGlUniformLocation,
     sampler: WebGlUniformLocation,
 }
 
 impl Resources {
-    fn new(gl: &Gl, frame: (u32, u32)) -> Result<Self, JsValue> {
+    fn new(gl: &Gl, frame: (u32, u32), filter: FilterMode) -> Result<Self, JsValue> {
         let program = link(gl)?;
         let location = |name: &str| {
             gl.get_uniform_location(&program, name)
@@ -246,8 +326,9 @@ impl Resources {
             gl: gl.clone(),
             program,
             corners,
-            texture: texture(gl, frame.0, frame.1)?,
+            texture: texture(gl, frame.0, frame.1, filter)?,
             frame,
+            filter,
             rect,
             buffer,
             sampler,
@@ -256,11 +337,27 @@ impl Resources {
 
     /// Makes the texture hold frames of another size.
     fn resize(&mut self, frame: (u32, u32)) -> Result<(), JsValue> {
-        let texture = texture(&self.gl, frame.0, frame.1)?;
+        let texture = texture(&self.gl, frame.0, frame.1, self.filter)?;
         self.gl.delete_texture(Some(&self.texture));
         self.texture = texture;
         self.frame = frame;
         Ok(())
+    }
+
+    /// Makes the texture sampled as `filter` says.
+    fn set_filter(&mut self, filter: FilterMode) {
+        if self.filter == filter {
+            return;
+        }
+        self.filter = filter;
+        self.gl.bind_texture(Gl::TEXTURE_2D, Some(&self.texture));
+        for name in [Gl::TEXTURE_MIN_FILTER, Gl::TEXTURE_MAG_FILTER] {
+            self.gl.tex_parameteri(
+                Gl::TEXTURE_2D,
+                name,
+                i32::try_from(filter.gl_filter()).unwrap_or(0),
+            );
+        }
     }
 }
 
@@ -272,12 +369,11 @@ impl Drop for Resources {
     }
 }
 
-/// The scale mode the page's address asks for (`?scale=integer`), else
-/// [`ScaleMode::Fit`].
-fn current_scale_mode() -> ScaleMode {
+/// The scale mode the page's address asks for (`?scale=integer`), if it does.
+fn query_scale_mode() -> Option<ScaleMode> {
     web_sys::window()
         .and_then(|window| window.location().search().ok())
-        .map_or(ScaleMode::Fit, |query| ScaleMode::from_query(&query))
+        .and_then(|query| ScaleMode::asked_for(&query))
 }
 
 /// The frame as a texture on a quad of a WebGL2 context, which gets the
@@ -293,6 +389,9 @@ pub struct WebGl2Presenter {
     /// that was.
     last: Option<(Letterbox, (u32, u32))>,
     scale: ScaleMode,
+    /// The scale mode the page's address asked for, which the settings do not change.
+    query_scale: Option<ScaleMode>,
+    filter: FilterMode,
     lost: Rc<Cell<bool>>,
     on_lost: Closure<dyn FnMut(Event)>,
 }
@@ -321,7 +420,7 @@ impl WebGl2Presenter {
             .ok_or_else(|| failure("no context"))?
             .dyn_into()
             .map_err(|_| failure("not a WebGL2 context"))?;
-        let resources = Resources::new(&gl, frame)?;
+        let resources = Resources::new(&gl, frame, FilterMode::default())?;
         // A context taken away (a phone backgrounding the page) is given
         // back only to a page that agrees to it.
         let lost = Rc::new(Cell::new(false));
@@ -340,7 +439,9 @@ impl WebGl2Presenter {
             resources: Some(resources),
             rgba: Vec::new(),
             last: None,
-            scale: current_scale_mode(),
+            scale: query_scale_mode().unwrap_or_default(),
+            query_scale: query_scale_mode(),
+            filter: FilterMode::default(),
             lost,
             on_lost,
         })
@@ -348,6 +449,21 @@ impl WebGl2Presenter {
 
     pub fn canvas(&self) -> &HtmlCanvasElement {
         &self.canvas
+    }
+
+    /// Sets how the frame is scaled and sampled from the next [`Self::present`] on. A scale the
+    /// page's address asked for (`?scale=`) wins over the player's.
+    pub fn set_display(&mut self, scale: ScaleMode, filter: FilterMode) {
+        self.scale = self.query_scale.unwrap_or(scale);
+        self.filter = filter;
+        if let Some(resources) = &mut self.resources {
+            resources.set_filter(filter);
+        }
+    }
+
+    /// The scale mode in force.
+    pub fn scale_mode(&self) -> ScaleMode {
+        self.scale
     }
 
     /// Where the frame went in the canvas's buffer at the last
@@ -398,7 +514,7 @@ impl WebGl2Presenter {
                 }
                 resources
             }
-            None => Resources::new(&self.gl, size)?,
+            None => Resources::new(&self.gl, size, self.filter)?,
         };
         let outcome = self.draw(&resources, frame);
         self.resources = Some(resources);
@@ -498,6 +614,15 @@ impl Presenter {
         match self {
             Self::Gl(presenter) => presenter.canvas(),
             Self::Canvas(presenter) => presenter.canvas(),
+        }
+    }
+
+    /// Sets how the frame is scaled and sampled. The 2D canvas is scaled by the page's CSS to
+    /// the box it has, which is its whole box, so only the sampling applies there.
+    pub fn set_display(&mut self, scale: ScaleMode, filter: FilterMode) {
+        match self {
+            Self::Gl(presenter) => presenter.set_display(scale, filter),
+            Self::Canvas(presenter) => presenter.set_display(filter),
         }
     }
 
@@ -649,6 +774,61 @@ mod tests {
         );
         assert_eq!(ScaleMode::from_query("?scale=fit"), ScaleMode::Fit);
         assert_eq!(ScaleMode::from_query("?scale=bogus"), ScaleMode::Fit);
+    }
+
+    #[test]
+    fn stretch_fills_the_buffer_and_gives_up_the_proportions() {
+        assert_eq!(
+            letterbox_with_mode((1000, 700), (320, 240), ScaleMode::Stretch),
+            placed(0, 0, 1000, 700)
+        );
+        assert_eq!(
+            letterbox_with_mode((1, 1), (320, 240), ScaleMode::Stretch),
+            placed(0, 0, 1, 1)
+        );
+        assert_eq!(
+            letterbox_with_mode((0, 700), (320, 240), ScaleMode::Stretch),
+            None
+        );
+    }
+
+    #[test]
+    fn the_query_can_ask_for_any_scale_mode_and_otherwise_leaves_it_to_the_settings() {
+        assert_eq!(ScaleMode::asked_for(""), None);
+        assert_eq!(ScaleMode::asked_for("?scale=bogus"), None);
+        assert_eq!(
+            ScaleMode::asked_for("?scale=stretch"),
+            Some(ScaleMode::Stretch)
+        );
+        assert_eq!(ScaleMode::asked_for("?x=1&scale=FIT"), Some(ScaleMode::Fit));
+        assert_eq!(ScaleMode::from_query("?scale=stretch"), ScaleMode::Stretch);
+    }
+
+    #[test]
+    fn the_settings_modes_become_the_presenters() {
+        use wolf_host::{FilterMode as Filter, ScaleMode as Scale};
+        assert_eq!(ScaleMode::from(Scale::AspectFit), ScaleMode::Fit);
+        assert_eq!(ScaleMode::from(Scale::IntegerScale), ScaleMode::Integer);
+        assert_eq!(ScaleMode::from(Scale::Stretch), ScaleMode::Stretch);
+        assert_eq!(FilterMode::from(Filter::Nearest), FilterMode::Nearest);
+        assert_eq!(FilterMode::from(Filter::Linear), FilterMode::Linear);
+    }
+
+    #[test]
+    fn extend_map_asks_for_the_canvas_shape_only_when_on_and_laid_out() {
+        assert_eq!(extend_aspect(true, (2000, 1000)), Some(2.0));
+        assert_eq!(extend_aspect(false, (2000, 1000)), None);
+        assert_eq!(extend_aspect(true, (0, 1000)), None);
+        assert_eq!(extend_aspect(true, (2000, 0)), None);
+    }
+
+    #[test]
+    fn the_filter_modes_map_to_the_sampling_they_name() {
+        assert_eq!(FilterMode::default(), FilterMode::Nearest);
+        assert_eq!(FilterMode::Nearest.gl_filter(), Gl::NEAREST);
+        assert_eq!(FilterMode::Linear.gl_filter(), Gl::LINEAR);
+        assert_eq!(FilterMode::Nearest.image_rendering(), "pixelated");
+        assert_eq!(FilterMode::Linear.image_rendering(), "auto");
     }
 
     #[test]

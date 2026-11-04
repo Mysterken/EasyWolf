@@ -870,6 +870,12 @@ fn draw_scaled(
         texture.blit_rect_with_opacity(dest, x, y, src, paint.opacity);
         return;
     }
+    let inside_texture = u64::from(src.x) + u64::from(src.width) <= u64::from(texture.width)
+        && u64::from(src.y) + u64::from(src.height) <= u64::from(texture.height);
+    if paint.is_plain() && inside_texture {
+        draw_scaled_plain(dest, texture, src, (x, y), size, paint.opacity);
+        return;
+    }
     for row in 0..h {
         let dy = y.saturating_add(to_i32(row));
         if dy < 0 || u32::try_from(dy).is_ok_and(|dy| dy >= dest.height) {
@@ -884,6 +890,71 @@ fn draw_scaled(
                 dy,
                 texture.get_pixel(sx, sy),
             );
+        }
+    }
+}
+
+/// [`draw_scaled`] for a plain source-over paint and a `src` inside `texture`:
+/// the destination rows and columns the frame clips are never visited, and
+/// each row is blended from a slice of the texture's row, with no per-pixel
+/// bounds checks or dispatch on the paint. A 2x scale writes each source
+/// pixel twice without dividing.
+fn draw_scaled_plain(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    (x, y): (i32, i32),
+    (w, h): (u32, u32),
+    opacity: u8,
+) {
+    let clip = |origin: i32, extent: u32, limit: u32| {
+        let start = i64::from(origin).max(0);
+        let end = (i64::from(origin) + i64::from(extent)).min(i64::from(limit));
+        (start < end).then_some((start, end))
+    };
+    let (Some((x0, x1)), Some((y0, y1))) = (clip(x, w, dest.width), clip(y, h, dest.height)) else {
+        return;
+    };
+    let doubled =
+        u64::from(w) == u64::from(src.width) * 2 && u64::from(h) == u64::from(src.height) * 2;
+    let dest_width = dest.width as usize;
+    let texture_width = texture.width as usize;
+    // Destination column -> source column, for the scales that need a division.
+    let columns: Vec<usize> = if doubled {
+        Vec::new()
+    } else {
+        (x0..x1)
+            .map(|dx| {
+                let col = u64::try_from(dx - i64::from(x)).unwrap_or(0);
+                src.x as usize
+                    + usize::try_from(col * u64::from(src.width) / u64::from(w)).unwrap_or(0)
+            })
+            .collect()
+    };
+    let (x0, x1) = (
+        usize::try_from(x0).unwrap_or(0),
+        usize::try_from(x1).unwrap_or(0),
+    );
+    let first_col = usize::try_from(i64::try_from(x0).unwrap_or(0) - i64::from(x)).unwrap_or(0);
+    for dy in y0..y1 {
+        let row = u64::try_from(dy - i64::from(y)).unwrap_or(0);
+        let sy = src.y as usize
+            + usize::try_from(row * u64::from(src.height) / u64::from(h)).unwrap_or(0);
+        let source_row = &texture.pixels[sy * texture_width..(sy + 1) * texture_width];
+        let dy = usize::try_from(dy).unwrap_or(0);
+        let dest_row = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
+        let put = |pixel: &mut Color, color: Color| {
+            *pixel = with_opacity(color, opacity).blend_over(*pixel);
+        };
+        if doubled {
+            // Column `first_col + i` reads source column `(first_col + i) / 2`.
+            for (i, pixel) in dest_row.iter_mut().enumerate() {
+                put(pixel, source_row[src.x as usize + (first_col + i) / 2]);
+            }
+        } else {
+            for (pixel, &sx) in dest_row.iter_mut().zip(&columns) {
+                put(pixel, source_row[sx]);
+            }
         }
     }
 }
@@ -1583,6 +1654,110 @@ mod tests {
     use wolf_core::picture::{Anchor, PictureAction, PictureChange, PictureCommand, PictureSource};
     use wolf_core::picture_effect::PictureEffect;
     use wolf_core::text_codes::expand;
+
+    /// `draw_scaled` as it was before the scanline path: every pixel through
+    /// [`Paint::put`].
+    fn draw_scaled_per_pixel(
+        dest: &mut FrameBuffer,
+        texture: &Texture,
+        src: Rect,
+        (x, y): (i32, i32),
+        (w, h): (u32, u32),
+        paint: Paint,
+    ) {
+        for row in 0..h {
+            let dy = y + i32::try_from(row).unwrap();
+            let sy = src.y + row * src.height / h;
+            for col in 0..w {
+                let sx = src.x + col * src.width / w;
+                paint.put(
+                    dest,
+                    x + i32::try_from(col).unwrap(),
+                    dy,
+                    texture.get_pixel(sx, sy),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scaled_pictures_match_the_per_pixel_reference() {
+        let pixels = (0..7 * 5)
+            .map(|i: u8| Color {
+                r: i.wrapping_mul(37),
+                g: i.wrapping_mul(91),
+                b: i.wrapping_mul(13),
+                a: [255, 255, 128, 0, 200][usize::from(i) % 5],
+            })
+            .collect();
+        let texture = Texture::from_rgba(7, 5, pixels).unwrap();
+        let backdrop = (0..24 * 20)
+            .map(|i: u32| Color::rgba((i * 7).to_le_bytes()[0], (i * 3).to_le_bytes()[0], 90, 255))
+            .collect();
+        let backdrop = FrameBuffer {
+            width: 24,
+            height: 20,
+            pixels: backdrop,
+        };
+        let plain = Paint {
+            opacity: 255,
+            color: [FULL_PERCENT; 3],
+            tint: [0; 3],
+            blend: BlendMode::Normal,
+        };
+        let paints = [
+            plain,
+            Paint {
+                opacity: 130,
+                ..plain
+            },
+            Paint {
+                blend: BlendMode::Add,
+                ..plain
+            },
+            Paint {
+                blend: BlendMode::Multiply,
+                opacity: 200,
+                ..plain
+            },
+            Paint {
+                color: [50, 100, 150],
+                tint: [10, 0, 30],
+                ..plain
+            },
+        ];
+        let sources = [
+            Rect::new(0, 0, 7, 5),
+            Rect::new(1, 1, 4, 3),
+            Rect::new(3, 2, 9, 9),
+        ];
+        // 2x, 3x, a non-integer scale and a shrink; placed inside, clipped on
+        // every side and off the frame.
+        let sizes = [(14, 10), (21, 15), (11, 8), (3, 2)];
+        let places = [
+            (0, 0),
+            (5, 4),
+            (-6, -3),
+            (15, 12),
+            (-40, 0),
+            (30, 25),
+            (-3, 14),
+        ];
+        for paint in paints {
+            for src in sources {
+                for size in sizes {
+                    for at in places {
+                        let (w, h) = size;
+                        let mut expected = backdrop.clone();
+                        draw_scaled_per_pixel(&mut expected, &texture, src, at, size, paint);
+                        let mut actual = backdrop.clone();
+                        draw_scaled(&mut actual, &texture, src, at.0, at.1, size, paint);
+                        assert!(expected == actual, "{paint:?} {src:?} {w}x{h} at {at:?}");
+                    }
+                }
+            }
+        }
+    }
 
     fn show(pictures: &mut Pictures, id: i32, source: PictureSource, change: PictureChange) {
         pictures.apply(PictureCommand {

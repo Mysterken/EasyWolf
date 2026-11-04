@@ -35,6 +35,11 @@ const LONG_PRESS_MS: (u32, u32, u32) = (200, 2000, 500);
 const VOLUME: (u32, u32, u32) = (0, 100, 100);
 /// The fast-forward multiplier: its lowest, highest and default value.
 const FAST_FORWARD: (u32, u32, u32) = (2, 10, 3);
+/// The fast-forward multiplier's range, and the long-press time's, for the code that applies them.
+pub(crate) const FAST_FORWARD_MIN: u32 = FAST_FORWARD.0;
+pub(crate) const FAST_FORWARD_MAX: u32 = FAST_FORWARD.1;
+pub(crate) const LONG_PRESS_MIN_MS: u32 = LONG_PRESS_MS.0;
+pub(crate) const LONG_PRESS_MAX_MS: u32 = LONG_PRESS_MS.1;
 
 /// Which soundfont plays MIDI music.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

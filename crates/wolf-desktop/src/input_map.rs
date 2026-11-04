@@ -40,6 +40,12 @@ pub fn hud_key(code: KeyCode) -> Option<HudKey> {
     })
 }
 
+/// Whether `code` is a developer fast-forward key (`F5` or the backquote), which held runs the
+/// game's ticks several at a time while the developer options are unlocked.
+pub fn is_fast_forward_key(code: KeyCode) -> bool {
+    matches!(code, KeyCode::F5 | KeyCode::Backquote)
+}
+
 /// Whether `code` is a Ctrl key, which held walks through walls (no-clip).
 pub fn is_no_clip_key(code: KeyCode) -> bool {
     matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight)
@@ -134,6 +140,9 @@ mod tests {
         assert!(is_no_clip_key(KeyCode::ControlLeft));
         assert!(is_no_clip_key(KeyCode::ControlRight));
         assert!(!is_no_clip_key(KeyCode::ShiftLeft));
+        assert!(is_fast_forward_key(KeyCode::F5));
+        assert!(is_fast_forward_key(KeyCode::Backquote));
+        assert!(!is_fast_forward_key(KeyCode::F4));
     }
 
     #[test]

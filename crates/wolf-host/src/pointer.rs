@@ -65,6 +65,33 @@ impl ViewRect {
         Some((x.floor() as i32, y.floor() as i32))
     }
 
+    /// [`Self::map`] for a frame that shows more than the game's screen ("Extend Map"): this
+    /// rectangle holds a `scene` of pixels, the game's `screen` is in the middle of it, and
+    /// the position is given in the game's own pixels, so one in the margins of the screen is
+    /// negative or past its size. That is what lets a tap on the extended map find its tile
+    /// (`EngineHost::map_tile_at`). `inside` is whether the point is on the drawn scene; the
+    /// position is held to the scene. With a `scene` that is the `screen`, it is [`Self::map`].
+    pub fn map_extended(
+        &self,
+        point: (f64, f64),
+        scene: (u32, u32),
+        screen: (u32, u32),
+    ) -> Option<MappedPoint> {
+        if scene.0 == 0 || scene.1 == 0 {
+            return None;
+        }
+        let mapped = self.map(point, scene)?;
+        // Where the screen's corner is in the scene, as the frame is composed.
+        let shift = |scene: u32, screen: u32| to_i32(scene.saturating_sub(screen) / 2);
+        Some(MappedPoint {
+            position: (
+                mapped.position.0 - shift(scene.0, screen.0),
+                mapped.position.1 - shift(scene.1, screen.1),
+            ),
+            inside: mapped.inside,
+        })
+    }
+
     /// [`Self::logical`] held to the screen, with whether it was on it.
     pub fn map(&self, point: (f64, f64), screen: (u32, u32)) -> Option<MappedPoint> {
         let (x, y) = self.logical(point, screen)?;
@@ -137,6 +164,9 @@ impl Pointer {
 /// click. A host default, not Game.exe's (the vendor's touch
 /// to mouse conversion does the same; its threshold is not confirmed).
 pub const LONG_PRESS: Duration = Duration::from_millis(500);
+/// The shortest and the longest long press the settings allow, in milliseconds.
+const MIN_LONG_PRESS_MS: u32 = 200;
+const MAX_LONG_PRESS_MS: u32 = 2000;
 
 /// How far, in game pixels, a finger may wander and still be a tap. A host
 /// default.
@@ -210,6 +240,9 @@ pub struct PointerInput {
     /// The finger has been down for [`LONG_PRESS`]: its button is the right
     /// one.
     long_pressed: bool,
+    /// How long a still touch must last to be a long press, when the player has changed it
+    /// ([`Self::set_long_press_ms`]); [`LONG_PRESS`] while `None`.
+    long_press: Option<Duration>,
     /// Every finger on the game and where it landed, for [`Tap`].
     fingers: [Option<(u64, (i32, i32))>; GESTURE_FINGERS],
     /// The most fingers down together in this gesture.
@@ -246,6 +279,23 @@ pub struct PointerInput {
 impl PointerInput {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets how long a still touch lasts before it turns into the right button, in milliseconds,
+    /// held to `200..=2000` (the settings' range).
+    pub fn set_long_press_ms(&mut self, ms: u32) {
+        self.long_press = Some(Duration::from_millis(u64::from(
+            ms.clamp(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS),
+        )));
+    }
+
+    /// The long press time in milliseconds ([`Self::set_long_press_ms`]).
+    pub fn long_press_ms(&self) -> u32 {
+        u32::try_from(self.long_press_time().as_millis()).unwrap_or(MAX_LONG_PRESS_MS)
+    }
+
+    fn long_press_time(&self) -> Duration {
+        self.long_press.unwrap_or(LONG_PRESS)
     }
 
     /// The mouse moved. `None` (no usable position) leaves it where it was.
@@ -343,7 +393,7 @@ impl PointerInput {
             return;
         }
         self.finger_down = self.finger_down.saturating_add(elapsed);
-        if self.finger_down >= LONG_PRESS && !self.drifted {
+        if self.finger_down >= self.long_press_time() && !self.drifted {
             self.long_pressed = true;
             self.apply();
         }
@@ -588,7 +638,7 @@ impl PointerInput {
         if self.fingers.iter().any(Option::is_some) {
             return;
         }
-        let still = !self.drifted && !self.cancelled && self.gesture_time < LONG_PRESS;
+        let still = !self.drifted && !self.cancelled && self.gesture_time < self.long_press_time();
         self.tap = match (still, self.peak) {
             (true, 1) => Some(Tap::One(self.position)),
             (true, 2) => Some(Tap::Two),
@@ -967,6 +1017,69 @@ mod tests {
         frames.push(frame(&mut input));
         assert!(!frames[4].right && !frames[4].left);
         assert_eq!(press_edges(&frames), (1, 1));
+    }
+
+    #[test]
+    fn a_custom_long_press_time_moves_the_threshold_and_is_held_to_the_range() {
+        let mut input = PointerInput::new();
+        assert_eq!(input.long_press_ms(), 500);
+        input.set_long_press_ms(1200);
+        assert_eq!(input.long_press_ms(), 1200);
+        input.touch_start(1, on_game(40, 60));
+        let mut frames = vec![frame(&mut input)];
+        input.advance(MS(1199));
+        frames.push(frame(&mut input));
+        assert_eq!(press_edges(&frames), (1, 0), "500 ms no longer turns it");
+        input.advance(MS(1));
+        frames.push(frame(&mut input));
+        frames.push(frame(&mut input));
+        assert_eq!(press_edges(&frames), (1, 1));
+        input.set_long_press_ms(10);
+        assert_eq!(input.long_press_ms(), 200);
+        input.set_long_press_ms(99_999);
+        assert_eq!(input.long_press_ms(), 2000);
+    }
+
+    #[test]
+    fn a_tap_must_be_shorter_than_the_custom_long_press_time() {
+        let mut input = PointerInput::new();
+        input.set_long_press_ms(1000);
+        input.touch_start(1, on_game(5, 5));
+        input.advance(MS(700));
+        input.touch_end(1);
+        assert_eq!(input.take_tap(), Some(Tap::One((5, 5))));
+        let mut input = PointerInput::new();
+        input.set_long_press_ms(200);
+        input.touch_start(1, on_game(5, 5));
+        input.advance(MS(300));
+        input.touch_end(1);
+        assert_eq!(input.take_tap(), None, "held past the shorter time");
+    }
+
+    #[test]
+    fn an_extended_frame_maps_the_margins_to_positions_outside_the_game_screen() {
+        // A 320 x 240 game in the middle of a 533 x 240 scene, drawn twice as large.
+        let view = ViewRect::from_pixels(0, 0, 1066, 480);
+        let map = |x, y| view.map_extended((x, y), (533, 240), (320, 240)).unwrap();
+        // The scene's left edge is 106 columns left of the game's.
+        assert_eq!(map(0.0, 0.0).position, (-106, 0));
+        assert!(map(0.0, 0.0).inside);
+        // The game's own corner is where the middle starts.
+        assert_eq!(map(212.0, 0.0).position, (0, 0));
+        assert_eq!(map(212.0 + 640.0 - 1.0, 479.0).position, (319, 239));
+        // The right margin is past the game's width.
+        assert_eq!(map(1065.0, 100.0).position, (426, 50));
+        // Beyond the frame: held to the scene, not inside.
+        let outside = map(-20.0, 600.0);
+        assert_eq!(outside.position, (-106, 239));
+        assert!(!outside.inside);
+        // A scene that is the screen maps as `map` does.
+        let plain = ViewRect::from_pixels(10, 5, 640, 480);
+        assert_eq!(
+            plain.map_extended((330.0, 245.0), (320, 240), (320, 240)),
+            plain.map((330.0, 245.0), (320, 240))
+        );
+        assert_eq!(view.map_extended((1.0, 1.0), (0, 0), (320, 240)), None);
     }
 
     #[test]
