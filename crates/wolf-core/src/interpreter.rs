@@ -274,6 +274,26 @@ pub const OPCODE_ELSE: u32 = 420;
 /// The cancel case of a choice.
 pub const OPCODE_CANCEL: u32 = 421;
 pub const OPCODE_LOOP_END: u32 = 498;
+/// Command 4: a comment of older tools, its text in `str_args[0]`.
+pub const OPCODE_LEGACY_COMMENT: u32 = 4;
+/// Command 104: close the open choice prompt and message at once.
+pub const OPCODE_FORCE_CLOSE_CHOICE: u32 = 104;
+/// Command 251: load a CSV file into a database type.
+pub const OPCODE_DB_FILE_IO: u32 = 251;
+/// Command 252: insert or delete rows of a database type.
+pub const OPCODE_DB_DYNAMIC_ROW: u32 = 252;
+/// Command 255: read a database cell into a variable (`[field, row, type,
+/// flags, dest]`).
+pub const OPCODE_DB_QUERY: u32 = 255;
+/// Command 257: pick a database row by weight.
+pub const OPCODE_DB_LOTTERY: u32 = 257;
+/// Command 260: a network operation (offline here).
+pub const OPCODE_NETWORK: u32 = 260;
+/// A choice option or cancel delimiter, which ends the body that ran like
+/// case 401.
+pub const OPCODE_CASE_402: u32 = 402;
+/// Command 1001: the Pro Editor's runtime initialisation.
+pub const OPCODE_PRO_INIT: u32 = 1001;
 /// An empty line (every command list ends with one).
 pub const OPCODE_BLANK: u32 = 0;
 pub const OPCODE_BRANCH_END: u32 = 499;
@@ -1898,6 +1918,18 @@ impl EventInterpreter {
                     None => false,
                 },
                 OPCODE_DATABASE => apply_database_operation(command, &mut scope),
+                OPCODE_DB_QUERY => apply_database_query(command, &mut scope),
+                OPCODE_DB_DYNAMIC_ROW => apply_dynamic_rows(command, &mut scope),
+                OPCODE_DB_FILE_IO => apply_database_file_io(command, &mut scope, strings),
+                OPCODE_DB_LOTTERY => apply_database_lottery(command, &mut scope, random),
+                OPCODE_NETWORK => {
+                    // No network: the status reads 0, as when nothing was
+                    // transferred.
+                    if let Some(&dest) = command.int_args.get(1) {
+                        scope.set_int(dest, 0);
+                    }
+                    true
+                }
                 OPCODE_TRANSFER => {
                     match transfer_signal(command, &scope, scope.databases(), map_info.map_id) {
                         // a hero transfer runs again next frame
@@ -2216,6 +2248,13 @@ impl EventInterpreter {
                     variables.system.insert(SYSTEM_MESSAGE_SHOWING, 0);
                     true
                 }
+                OPCODE_FORCE_CLOSE_CHOICE => {
+                    event.choice = None;
+                    event.message = None;
+                    event.closed = None;
+                    event.key_wait = None;
+                    true
+                }
                 OPCODE_RETURN_TO_TITLE => {
                     // the list is cleared as an end marker
                     // does; the host restarts the game.
@@ -2298,18 +2337,20 @@ impl EventInterpreter {
                     }
                     true
                 }
-                OPCODE_CASE | OPCODE_ELSE | OPCODE_CANCEL => {
+                OPCODE_CASE | OPCODE_CASE_402 | OPCODE_ELSE | OPCODE_CANCEL => {
                     // The end of the case body that ran: skip the others.
                     frame.pc = jump_to_case(&commands, at, None);
                     true
                 }
                 OPCODE_BLANK
                 | OPCODE_COMMENT
+                | OPCODE_LEGACY_COMMENT
                 | OPCODE_DEBUG_TEXT
                 | OPCODE_CLEAR_DEBUG_TEXT
                 | OPCODE_BRANCH_END
                 | OPCODE_LABEL
-                | OPCODE_CHECKPOINT => true,
+                | OPCODE_CHECKPOINT
+                | OPCODE_PRO_INIT => true,
                 _ => false,
             };
             if !supported {
@@ -3023,7 +3064,7 @@ fn jump_to_case(commands: &[EventCommand], opener: usize, target: Option<CaseTar
             (OPCODE_ELSE, Some(CaseTarget::Else)) | (OPCODE_CANCEL, Some(CaseTarget::Cancel)) => {
                 true
             }
-            (OPCODE_CASE | OPCODE_ELSE | OPCODE_CANCEL, _) => false,
+            (OPCODE_CASE | OPCODE_CASE_402 | OPCODE_ELSE | OPCODE_CANCEL, _) => false,
             (OPCODE_BRANCH_END, _) => return index + 1,
             // Not a marker at the branch's depth: malformed, resume here.
             _ => return index,
@@ -3792,6 +3833,259 @@ fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>) -> bo
         }
         _ => return false,
     }
+    true
+}
+
+/// The database a command 255 / 257 reads: bits 8..12 of its flags, the user
+/// database when they name none of the three.
+fn read_kind(flags: i32) -> DbKind {
+    DbKind::from_code((flags >> 8) & 0x0F).unwrap_or(DbKind::User)
+}
+
+/// The database a command 251 / 252 changes: bits 8..12 of its flags, the
+/// variable database (the one that changes at run time) when they name none
+/// of the three.
+fn write_kind(flags: i32) -> DbKind {
+    DbKind::from_code((flags >> 8) & 0x0F).unwrap_or(DbKind::Variable)
+}
+
+/// The type name of a command 251 / 252 / 255 / 257: `str_args[1] ` when bit
+/// 16 of the flags gives the type by name.
+fn type_name_arg(command: &EventCommand, flags: i32) -> Option<&str> {
+    (flags & (1 << 16) != 0)
+        .then(|| command.str_args.get(1).map(|s| s.as_str()))
+        .flatten()
+}
+
+/// A cell address of `type_index` (resolved by the caller), with no names but
+/// the type's.
+fn indexed_address(
+    type_name: Option<&str>,
+    type_index: i32,
+    data: i32,
+    field: i32,
+) -> DbAddress<'_> {
+    DbAddress {
+        type_name,
+        type_index,
+        data_name: None,
+        data_index: data,
+        field_name: None,
+        field_index: field,
+    }
+}
+
+/// Command 255: `[field, row, type, flags, dest]`. Reads the cell into
+/// `dest` (a number or a string, as the cell holds). Corpus shape: a
+/// 3.3 action game's CE 78 `[18, 1600015, 1, 70400, 1600010]`. Field, row and type
+/// resolve as references; the flags give the database in bits 8..12 (the user
+/// database when they name none of the three; 70400 holds 3) and the type by
+/// name in bit 16. A cell that does not exist leaves `dest` alone.
+fn apply_database_query(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
+    let [field, row, type_index, flags, dest, ..] = command.int_args.as_slice() else {
+        return false;
+    };
+    let address = indexed_address(
+        type_name_arg(command, *flags),
+        scope.get_int(*type_index),
+        scope.get_int(*row),
+        scope.get_int(*field),
+    );
+    match scope.dbs.get(read_kind(*flags), &address) {
+        Some(DbCell::Int(value)) => scope.set_int(*dest, value),
+        Some(DbCell::Str(text)) => scope.set_string(*dest, &text),
+        None => false,
+    };
+    true
+}
+
+/// Most rows command 252 inserts or deletes at once.
+const MAX_DYNAMIC_ROWS: i32 = 100;
+
+/// Command 252: `[action, row, type, flags, count]`. Action `1` inserts
+/// `count` default rows at `row` (a row past the last appends), `-1`
+/// deletes up to `count` rows from `row`; `count` is held to
+/// `1..=100`. The type is given by name (bit 16, `str_args[1]`) or index;
+/// the database is the one in bits 8..12 (the variable database otherwise;
+/// a 3.3 game's CE 8 `[1, 1600015, 0, 69632, 1]` addresses it with 0).
+/// Other actions are skipped (false).
+fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
+    let [action, row, type_index, flags, count, ..] = command.int_args.as_slice() else {
+        return false;
+    };
+    let kind = write_kind(*flags);
+    let address = indexed_address(
+        type_name_arg(command, *flags),
+        scope.get_int(*type_index),
+        -1,
+        -1,
+    );
+    let Some(type_index) = scope.dbs.type_index(kind, &address) else {
+        return false;
+    };
+    let count = usize::try_from(scope.get_int(*count).clamp(1, MAX_DYNAMIC_ROWS)).unwrap_or(1);
+    // A negative row names none: an insert appends, a delete does nothing.
+    let row = usize::try_from(scope.get_int(*row)).unwrap_or(usize::MAX);
+    match scope.get_int(*action) {
+        1 => scope.dbs.insert_rows(kind, type_index, row, count),
+        -1 => scope.dbs.remove_rows(kind, type_index, row, count),
+        _ => false,
+    }
+}
+
+/// Command 251: `[type, _, _, flags, dest]` with the file in `str_args[0]`
+/// (value codes expanded). Loads a `.csv` file into the type: the first
+/// record is a header of field names and is skipped, then record `r`, column
+/// `c` sets field `c` of row `r` (a number field takes the cells that parse
+/// as numbers), the type growing to hold the rows. Cells follow RFC 4180
+/// (quotes, doubled quotes, line breaks inside quotes), as a Pro game's
+/// language files do. `dest` reads 0 once loaded, and -1 when the file is
+/// missing, not a `.csv`, or no host reads files: the game goes on, as with
+/// an optional translation file. Provisional: how Game.exe treats surplus
+/// stored rows, row names and the flags' other bits is not confirmed.
+fn apply_database_file_io(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    strings: &StringServices,
+) -> bool {
+    let [type_index, _, _, flags, dest, ..] = command.int_args.as_slice() else {
+        return false;
+    };
+    let path = command.str_args.first().map_or("", |s| s.as_str());
+    let path = expand_values(path, |name, arg| scope.value(name, arg));
+    let bytes = Some(&path)
+        .filter(|path| path.to_ascii_lowercase().ends_with(".csv"))
+        .and_then(|path| strings.read_file(path));
+    let Some(bytes) = bytes else {
+        scope.set_int(*dest, -1);
+        return true;
+    };
+    let kind = write_kind(*flags);
+    let type_name = type_name_arg(command, *flags);
+    let type_index = scope.get_int(*type_index);
+    let text = decode_file(&bytes, 0);
+    // The header line names the fields; the records after it are the rows.
+    for (row, record) in parse_csv(&text).iter().skip(1).enumerate() {
+        let Ok(row) = i32::try_from(row) else {
+            break;
+        };
+        let address = |field: i32| indexed_address(type_name, type_index, row, field);
+        let Some(type_slot) = scope.dbs.type_index(kind, &address(0)) else {
+            break;
+        };
+        // The type grows to hold the file's rows.
+        let rows = scope.dbs.row_count(kind, type_slot).unwrap_or(0);
+        let wanted = usize::try_from(row).map_or(0, |row| row + 1);
+        if wanted > rows {
+            scope.dbs.insert_rows(kind, type_slot, rows, wanted - rows);
+        }
+        for (field, cell) in record.iter().enumerate() {
+            let Some(is_string) = scope.dbs.field_is_string(kind, type_slot, field) else {
+                break;
+            };
+            let value = if is_string {
+                Some(DbCell::Str(cell.clone()))
+            } else {
+                cell.trim().parse().ok().map(DbCell::Int)
+            };
+            if let (Some(value), Ok(field)) = (value, i32::try_from(field)) {
+                scope.dbs.set(kind, &address(field), value);
+            }
+        }
+    }
+    scope.set_int(*dest, 0);
+    true
+}
+
+/// The records of CSV `text` (RFC 4180): cells split at commas, records at
+/// line breaks, a quoted cell holding commas, line breaks and `""` for `"`.
+/// A trailing line break ends the last record; it does not start another.
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let mut records = Vec::new();
+    let mut record = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut pending = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        pending = true;
+        match (quoted, c) {
+            (true, '"') if chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            (true, '"') => quoted = false,
+            (true, _) => cell.push(c),
+            (false, '"') => quoted = true,
+            (false, ',') => record.push(std::mem::take(&mut cell)),
+            (false, '\r') => {}
+            (false, '\n') => {
+                record.push(std::mem::take(&mut cell));
+                records.push(std::mem::take(&mut record));
+                pending = false;
+            }
+            (false, _) => cell.push(c),
+        }
+    }
+    if pending {
+        record.push(cell);
+        records.push(record);
+    }
+    records
+}
+
+/// Command 257: `[dest, weight_field, type, flags, count]`. Picks a row of
+/// the type with chances proportional to the number in `weight_field`
+/// (negative or missing weights count 0) and writes its index to `dest`, or
+/// -1 when no row has weight. The database is the one in bits 8..12 (the
+/// user database otherwise). `count` is not read.
+fn apply_database_lottery(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    random: &mut dyn RandomSource,
+) -> bool {
+    let [dest, weight_field, type_index, flags, ..] = command.int_args.as_slice() else {
+        return false;
+    };
+    let kind = read_kind(*flags);
+    let type_name = type_name_arg(command, *flags);
+    let type_index = scope.get_int(*type_index);
+    let field = scope.get_int(*weight_field);
+    let rows = scope
+        .dbs
+        .type_index(kind, &indexed_address(type_name, type_index, -1, -1))
+        .and_then(|t| scope.dbs.row_count(kind, t))
+        .unwrap_or(0);
+    let weights: Vec<i64> = (0..rows)
+        .map(|row| {
+            let address = indexed_address(
+                type_name,
+                type_index,
+                i32::try_from(row).unwrap_or(-1),
+                field,
+            );
+            match scope.dbs.get(kind, &address) {
+                Some(DbCell::Int(weight)) => i64::from(weight.max(0)),
+                _ => 0,
+            }
+        })
+        .collect();
+    let total: i64 = weights.iter().sum();
+    let picked = if total > 0 {
+        let top = i32::try_from(total - 1).unwrap_or(i32::MAX);
+        let mut roll = i64::from(random.range_inclusive(0, top));
+        weights
+            .iter()
+            .position(|&weight| {
+                roll -= weight;
+                roll < 0
+            })
+            .and_then(|row| i32::try_from(row).ok())
+            .unwrap_or(-1)
+    } else {
+        -1
+    };
+    scope.set_int(*dest, picked);
     true
 }
 
@@ -11512,5 +11806,243 @@ mod tests {
             world.databases.variable.as_ref().map(|db| db.types.len()),
             Some(80)
         );
+    }
+
+    // ---- corpus bytecode compatibility (Pro and 3.3 games) ------------------
+
+    /// Flags of a database command: kind in bits 8..12, the read mode in
+    /// bit 12 and the type given by name in bit 16.
+    fn db_flags(kind: i32, read: bool, by_name: bool) -> i32 {
+        (kind << 8) | (i32::from(read) << 12) | (i32::from(by_name) << 16)
+    }
+
+    fn named_type(name: &str, int_args: &[i32]) -> EventCommand {
+        EventCommand {
+            str_args: ["", name, "", ""].map(WolfString::new).to_vec(),
+            ..command(0, int_args)
+        }
+    }
+
+    #[test]
+    fn legacy_comments_and_pro_init_are_silent_no_ops() {
+        let commands = [
+            EventCommand {
+                str_args: vec![WolfString::new("old note")],
+                ..command(OPCODE_LEGACY_COMMENT, &[])
+            },
+            command(OPCODE_PRO_INIT, &[]),
+            command(121, &[2_000_001, 7, 0, 0]),
+        ];
+        let mut world = EventWorld::default();
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        assert_eq!(v(&world, 1), 7);
+    }
+
+    #[test]
+    fn force_close_choice_is_dispatched_and_the_event_goes_on() {
+        let commands = [
+            command(OPCODE_FORCE_CLOSE_CHOICE, &[0]),
+            command(121, &[2_000_001, 5, 0, 0]),
+        ];
+        let mut world = EventWorld::default();
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        assert_eq!(v(&world, 1), 5);
+    }
+
+    #[test]
+    fn case_402_ends_the_body_that_ran_like_a_case_marker() {
+        let commands = [
+            command(OPCODE_CASE_402, &[2]),
+            at(1, command(121, &[2_000_001, 7, 0, 0])),
+            command(OPCODE_BRANCH_END, &[]),
+            command(121, &[2_000_002, 9, 0, 0]),
+        ];
+        let mut world = EventWorld::default();
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        assert_eq!((v(&world, 1), v(&world, 2)), (0, 9));
+    }
+
+    #[test]
+    fn db_query_reads_a_cell_into_a_number_or_a_string() {
+        // [field, row, type, flags, dest]: User database (kind 2) "Items".
+        let flags = db_flags(2, true, true);
+        let query = |args: &[i32]| EventCommand {
+            command_type: OPCODE_DB_QUERY,
+            ..named_type("Items", args)
+        };
+        let price = query(&[1, 1, 1, flags, 2_000_005]);
+        let name = query(&[0, 0, 1, flags, 3_000_000]);
+        let mut world = db_world();
+        assert_eq!(skipped_running(&mut world, &[price, name]), []);
+        assert_eq!(v(&world, 5), 8);
+        assert_eq!(world.variables.string(0), "Stone");
+    }
+
+    #[test]
+    fn db_query_with_an_unknown_kind_reads_the_user_database() {
+        // A 3.3 game's CE 78: flags 70400 hold kind 3, which the spec reads
+        // as the user database.
+        let query = EventCommand {
+            command_type: OPCODE_DB_QUERY,
+            ..named_type("Items", &[1, 0, 1, 70_400, 2_000_005])
+        };
+        let mut world = db_world();
+        assert_eq!(skipped_running(&mut world, &[query]), []);
+        assert_eq!(v(&world, 5), 1);
+    }
+
+    #[test]
+    fn db_query_of_a_missing_cell_leaves_the_destination() {
+        let query = EventCommand {
+            command_type: OPCODE_DB_QUERY,
+            ..named_type("Nope", &[1, 0, 99, db_flags(2, true, true), 2_000_005])
+        };
+        let mut world = db_world();
+        world.variables.set_int(SCOPE, 2_000_005, 42);
+        assert_eq!(skipped_running(&mut world, &[query]), []);
+        assert_eq!(v(&world, 5), 42);
+    }
+
+    fn rows_of(world: &EventWorld, name: &str) -> Vec<i32> {
+        let db = world.databases.variable.as_ref().expect("cdb");
+        let ty = db
+            .types
+            .iter()
+            .find(|t| t.name.as_str() == name)
+            .expect("type");
+        ty.data.iter().map(|row| row.int_values[0]).collect()
+    }
+
+    fn dynamic_row(args: &[i32]) -> EventCommand {
+        EventCommand {
+            command_type: OPCODE_DB_DYNAMIC_ROW,
+            ..named_type("Owned Items", args)
+        }
+    }
+
+    #[test]
+    fn dynamic_rows_are_inserted_with_defaults_and_deleted() {
+        let flags = db_flags(0, false, true);
+        let mut world = db_world();
+        // "Owned Items" holds rows [0, 3]: insert two blank rows at 1.
+        let insert = dynamic_row(&[1, 1, 0, flags, 2]);
+        assert_eq!(skipped_running(&mut world, &[insert]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [0, 0, 0, 3]);
+        // Delete two rows from 0: the last two remain.
+        let delete = dynamic_row(&[-1, 0, 0, flags, 2]);
+        assert_eq!(skipped_running(&mut world, &[delete]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+        // A count past the end deletes what exists; a count of 0 acts once.
+        let delete_all = dynamic_row(&[-1, 1, 0, flags, 100]);
+        assert_eq!(skipped_running(&mut world, &[delete_all]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [0]);
+        let once = dynamic_row(&[1, 5, 0, flags, 0]);
+        assert_eq!(skipped_running(&mut world, &[once]), []);
+        assert_eq!(
+            rows_of(&world, "Owned Items"),
+            [0, 0],
+            "appended past the end"
+        );
+    }
+
+    fn csv_world(files: &Rc<MemoryFiles>) -> EventWorld {
+        let mut world = db_world();
+        world.strings = StringServices::new(files.clone());
+        world
+    }
+
+    fn file_io(path: &str) -> EventCommand {
+        EventCommand {
+            str_args: vec![WolfString::new(path)],
+            ..command(
+                OPCODE_DB_FILE_IO,
+                &[1, 0, 0, db_flags(0, false, false), 2_000_006],
+            )
+        }
+    }
+
+    #[test]
+    fn db_file_io_loads_csv_rows_into_the_type_and_reports_success() {
+        // The shape of a Pro game's language file: a BOM and a
+        // header line of field names, then quoted cells that hold line
+        // breaks and doubled quotes.
+        let csv =
+            "\u{feff}Name,Price\r\n\"Axe\nthe \"\"big\"\" one\",10\r\nBow,20\r\nMap,notanumber\r\n";
+        let files = Rc::new(MemoryFiles::default());
+        files
+            .0
+            .borrow_mut()
+            .insert("Data/Talk_2.csv".to_owned(), csv.as_bytes().to_vec());
+        let mut world = csv_world(&files);
+        world.variables.set_int(SCOPE, 2_000_003, 2);
+        let load = file_io("Data/Talk_\\v[3].csv");
+        assert_eq!(skipped_running(&mut world, &[load]), []);
+        assert_eq!(v(&world, 6), 0);
+        let items = &world.databases.variable.as_ref().expect("cdb").types[1];
+        let cells: Vec<_> = items
+            .data
+            .iter()
+            .map(|r| (r.string_values[0].as_str().to_owned(), r.int_values[0]))
+            .collect();
+        // The third row grew the type; its price did not parse and kept the
+        // field's default (5).
+        assert_eq!(
+            cells,
+            [
+                ("Axe\nthe \"big\" one".into(), 10),
+                ("Bow".into(), 20),
+                ("Map".into(), 5)
+            ]
+        );
+    }
+
+    #[test]
+    fn db_file_io_of_a_missing_file_reports_minus_one_and_goes_on() {
+        let files = Rc::new(MemoryFiles::default());
+        let mut world = csv_world(&files);
+        assert_eq!(skipped_running(&mut world, &[file_io("Data/none.csv")]), []);
+        assert_eq!(v(&world, 6), -1);
+        // No host at all behaves the same.
+        let mut bare = db_world();
+        assert_eq!(skipped_running(&mut bare, &[file_io("Data/none.csv")]), []);
+        assert_eq!(v(&bare, 6), -1);
+    }
+
+    fn lottery(weight_field: i32) -> EventCommand {
+        EventCommand {
+            command_type: OPCODE_DB_LOTTERY,
+            ..named_type(
+                "Owned Items",
+                &[2_000_007, weight_field, 0, db_flags(0, false, true), 1],
+            )
+        }
+    }
+
+    #[test]
+    fn db_lottery_picks_a_row_by_weight() {
+        // "Owned Items" weights are [0, 3]: only row 1 can win.
+        for seed in 0..20 {
+            let mut world = db_world();
+            world.random = crate::random::SeededRandom::new(seed);
+            assert_eq!(skipped_running(&mut world, &[lottery(0)]), []);
+            assert_eq!(v(&world, 7), 1, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn db_lottery_without_weight_picks_nothing() {
+        let mut world = db_world();
+        // Field 9 does not exist: every weight reads 0.
+        assert_eq!(skipped_running(&mut world, &[lottery(9)]), []);
+        assert_eq!(v(&world, 7), -1);
+    }
+
+    #[test]
+    fn network_commands_report_offline() {
+        let mut world = EventWorld::default();
+        world.variables.set_int(SCOPE, 2_000_004, 9);
+        let network = command(OPCODE_NETWORK, &[0, 2_000_004, 0]);
+        assert_eq!(skipped_running(&mut world, &[network]), []);
+        assert_eq!(v(&world, 4), 0);
     }
 }
