@@ -19,8 +19,8 @@ use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedStrin
 use wolf_render::Color;
 
 use crate::settings::{
-    FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition, ScaleMode,
-    SoundFontChoice, TargetFps, UiScale, VsyncMode, is_plain_file_name,
+    DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
+    ScaleMode, SoundFontChoice, TargetFps, UiScale, VsyncMode, is_plain_file_name,
 };
 use crate::settings_overlay::{Setting, SettingsTab};
 use crate::slint_platform;
@@ -92,6 +92,7 @@ pub enum PointerPhase {
 struct Values {
     tab: i32,
     pad_layout: i32,
+    dpad_style: i32,
     pad_opacity: f32,
     pad_scale: f32,
     left_handed: bool,
@@ -141,6 +142,13 @@ fn pick<T: Copy>(at: i32, all: &[T]) -> Option<T> {
 }
 
 const PAD_LAYOUTS: [PadLayout; 2] = [PadLayout::Classic, PadLayout::Off];
+/// In the order of the component's `dpad-style` chips: 4-Way, 8-Way, Joystick, Drag-to-Walk.
+const DPAD_STYLES: [DpadStyle; 4] = [
+    DpadStyle::Cross4Way,
+    DpadStyle::Octagon8Way,
+    DpadStyle::Joystick,
+    DpadStyle::DragToWalk,
+];
 const SCALE_MODES: [ScaleMode; 3] = [
     ScaleMode::AspectFit,
     ScaleMode::IntegerScale,
@@ -211,6 +219,7 @@ impl Values {
         Self {
             tab: index(tab.index()),
             pad_layout: place(&settings.pad_layout, &PAD_LAYOUTS),
+            dpad_style: place(&settings.dpad_style, &DPAD_STYLES),
             pad_opacity: slider(Setting::PadOpacity),
             pad_scale: slider(Setting::PadScale),
             left_handed: settings.left_handed,
@@ -245,6 +254,7 @@ impl Values {
         Self {
             tab: ui.get_active_tab(),
             pad_layout: ui.get_pad_layout(),
+            dpad_style: ui.get_dpad_style(),
             pad_opacity: ui.get_pad_opacity(),
             pad_scale: ui.get_pad_scale(),
             left_handed: ui.get_left_handed(),
@@ -287,6 +297,7 @@ impl Values {
         }
         put!(tab, set_active_tab);
         put!(pad_layout, set_pad_layout);
+        put!(dpad_style, set_dpad_style);
         put!(pad_opacity, set_pad_opacity);
         put!(pad_scale, set_pad_scale);
         put!(left_handed, set_left_handed);
@@ -345,6 +356,7 @@ impl Values {
             };
         }
         choice!(pad_layout, PAD_LAYOUTS, settings.pad_layout);
+        choice!(dpad_style, DPAD_STYLES, settings.dpad_style);
         slider!(pad_opacity, Setting::PadOpacity);
         slider!(pad_scale, Setting::PadScale);
         flag!(left_handed, Setting::LeftHanded);
@@ -1107,8 +1119,9 @@ mod tests {
         overlay.resize(1280, 400);
         let mut before = vec![0u32; 1280 * 400];
         assert!(overlay.render(&mut before));
-        // A finger drags up over the page from its left padding, where no widget lies.
-        let (x, mut y) = (450.0, 280.0);
+        // A finger drags up over the page from its left padding, where no widget lies: the
+        // drawer is the right 480 pixels of the window, and its page pads 12 from its edge.
+        let (x, mut y) = (1280.0 - 480.0 + 6.0, 280.0);
         overlay.dispatch_pointer(x, y, PointerPhase::Press);
         overlay.advance(Duration::from_millis(16));
         while y > 120.0 {
@@ -1153,13 +1166,14 @@ mod tests {
                 "{pick:?} redraws on a change"
             );
             // The scale went through, the buffer did not change, and the backdrop still reaches
-            // every corner of it (it used to shrink towards the top-left).
+            // the top-left corner of it (it used to shrink towards it); the drawer, at the right
+            // edge or across the bottom as the scale makes the window wide or narrow, is what
+            // fills the bottom-right one.
             let wanted = scale_for(width, height, pick);
             assert!((overlay.scale - wanted).abs() < 1e-3, "{pick:?}");
             assert_eq!(overlay.size(), (width, height));
-            for at in [0, width as usize - 1, last - width as usize + 1, last] {
-                assert_eq!(frame[at], backdrop, "{pick:?} corner {at}");
-            }
+            assert_eq!(frame[0], backdrop, "{pick:?} top-left corner");
+            assert_ne!(frame[last], backdrop, "{pick:?} bottom-right corner");
         }
     }
 
@@ -1173,7 +1187,8 @@ mod tests {
 
     #[test]
     fn every_spot_is_inside_the_window_in_the_wide_and_the_compact_layout() {
-        // 960x540 and 1280x720 are the wide layout (a rail), 1060x2376 and 2156x2344 the compact one.
+        // 960x540 and 1280x720 are a drawer on the right edge, 1060x2376 a bottom sheet, and 2156x2344 a
+        // drawer again (its logical width, at the tablet scale, is wide).
         for (width, height) in [(960, 540), (1280, 720), (1060, 2376), (2156, 2344)] {
             let settings = PlayerSettings {
                 developer_options: true,
@@ -1229,5 +1244,140 @@ mod tests {
         tap(&mut overlay, ModalSpot::LeftHanded);
         overlay.store(&mut settings, true);
         assert!(settings.left_handed);
+    }
+
+    /// The frame of `overlay` at `(width, height)`, as straight pixels.
+    fn frame_of(overlay: &mut SlintOverlay, width: u32, height: u32) -> Vec<u32> {
+        let mut frame = vec![0u32; width as usize * height as usize];
+        overlay.refresh();
+        overlay.render(&mut frame);
+        frame
+    }
+
+    #[test]
+    fn a_wide_window_gets_a_drawer_on_its_right_edge() {
+        let (width, height) = (1280u32, 720u32);
+        let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+        overlay.resize(width, height);
+        let frame = frame_of(&mut overlay, width, height);
+        let at = |x: u32, y: u32| frame[(y * width + x) as usize];
+        let scrim = at(10, height / 2);
+        assert!(scrim >> 24 > 0 && scrim >> 24 < 0xFF, "a translucent scrim");
+        // The drawer is opaque from its left edge to the window's right edge, top to bottom:
+        // 480 logical pixels of the 1.5 scale, 720 of them wide.
+        let left_edge = width - 720;
+        for y in [0, height / 2, height - 1] {
+            assert_eq!(at(width - 1, y) >> 24, 0xFF, "right edge at {y}");
+            assert_eq!(at(left_edge + 30, y) >> 24, 0xFF, "inside, at {y}");
+        }
+        assert_eq!(
+            at(left_edge - 4, height / 2),
+            scrim,
+            "the scrim ends at the drawer"
+        );
+        assert_eq!(at(width / 4, 5), scrim);
+        // Its two left corners are rounded: the very corner pixels show the scrim still.
+        assert_eq!(at(left_edge, 0), scrim);
+        assert_eq!(at(left_edge, height - 1), scrim);
+    }
+
+    #[test]
+    fn a_narrow_window_gets_a_bottom_sheet_with_a_grab_handle() {
+        let (width, height) = (1060u32, 2376u32);
+        let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+        overlay.resize(width, height);
+        let frame = frame_of(&mut overlay, width, height);
+        let at = |x: u32, y: u32| frame[(y * width + x) as usize];
+        let scrim = at(10, 10);
+        assert!(scrim >> 24 > 0 && scrim >> 24 < 0xFF);
+        // The sheet is 90 percent of the window's height, or 680 logical pixels, if that is less:
+        // 680 at the 2.208 scale is 1501 pixels.
+        let top = height - 1501;
+        assert_eq!(at(width / 2, top - 8), scrim, "scrim above the sheet");
+        assert_eq!(at(width / 2, top + 4 * 3 / 2 + 40) >> 24, 0xFF, "the sheet");
+        for x in [0, width / 2, width - 1] {
+            assert_eq!(
+                at(x, height - 1) >> 24,
+                0xFF,
+                "the sheet spans the window at {x}"
+            );
+        }
+        // The top corners are rounded.
+        assert_eq!(at(0, top), scrim);
+        assert_eq!(at(width - 1, top), scrim);
+        // The grab handle: a light pill near the middle of the sheet's top, lighter than the sheet.
+        let handle = at(width / 2, top + 20);
+        let sheet = at(width / 2 + 200, top + 20);
+        assert!(
+            handle != sheet,
+            "the handle is drawn: {handle:#x} on {sheet:#x}"
+        );
+    }
+
+    #[test]
+    fn a_press_beside_the_drawer_closes_it_and_one_on_it_does_not() {
+        for (width, height, outside, inside) in [
+            // Wide: the game to the left of the drawer; the drawer's header (empty near its middle).
+            (1280, 720, (100.0, 400.0), (900.0, 40.0)),
+            // Narrow: the game above the sheet; the sheet's header.
+            (1060, 2376, (500.0, 300.0), (700.0, 1200.0)),
+        ] {
+            let mut overlay =
+                SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+            overlay.resize(width, height);
+            overlay.refresh();
+            overlay.dispatch_pointer(inside.0, inside.1, PointerPhase::Press);
+            overlay.dispatch_pointer(inside.0, inside.1, PointerPhase::Release);
+            assert_eq!(overlay.take_events(), [], "{width}x{height}: on the drawer");
+            overlay.dispatch_pointer(outside.0, outside.1, PointerPhase::Press);
+            overlay.dispatch_pointer(outside.0, outside.1, PointerPhase::Release);
+            assert_eq!(
+                overlay.take_events(),
+                [SlintEvent::Close],
+                "{width}x{height}: beside the drawer"
+            );
+        }
+    }
+
+    #[test]
+    fn the_dpad_style_is_shown_and_carried_back() {
+        for (style, index) in [
+            (DpadStyle::Cross4Way, 0),
+            (DpadStyle::Octagon8Way, 1),
+            (DpadStyle::Joystick, 2),
+            (DpadStyle::DragToWalk, 3),
+        ] {
+            let mut settings = PlayerSettings {
+                dpad_style: style,
+                ..PlayerSettings::default()
+            };
+            let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Controls);
+            assert_eq!(overlay.ui.get_dpad_style(), index, "{style:?} is shown");
+            // Read back unchanged: nothing is an edit.
+            let before = settings.clone();
+            overlay.store(&mut settings, true);
+            assert_eq!(settings, before);
+        }
+        // The player's pick on the chips, as the component holds it, lands in the settings and
+        // only that.
+        let mut settings = PlayerSettings::default();
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Controls);
+        overlay.ui.set_dpad_style(2);
+        overlay.store(&mut settings, true);
+        assert_eq!(
+            settings,
+            PlayerSettings {
+                dpad_style: DpadStyle::Joystick,
+                ..PlayerSettings::default()
+            }
+        );
+        // An index outside the chips is no pick.
+        overlay.ui.set_dpad_style(9);
+        overlay.store(&mut settings, true);
+        assert_eq!(settings.dpad_style, DpadStyle::Joystick);
+        // A reset from outside is shown.
+        settings.dpad_style = DpadStyle::DragToWalk;
+        overlay.show(&settings, SettingsTab::Controls);
+        assert_eq!(overlay.ui.get_dpad_style(), 3);
     }
 }
