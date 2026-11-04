@@ -23,8 +23,8 @@
 //! Without `--dir` the games are those of `.targets/woditor_games/*` and
 //! `.targets/*`; with it, those of `DIR/*` (or `DIR` itself, when it is a game).
 //! A game is a folder holding `Data/` with game data in it, `Data.wolf` or
-//! `BasicData.wolf`. A Pro game (`GamePro.exe`, `.wolfx` files) is listed as
-//! skipped: the engine does not open them.
+//! `BasicData.wolf`. A Pro game (`GamePro.exe`, `.wolfx` files) with readable
+//! data is audited like any other; it is only labelled "Pro" in the report.
 //!
 //! The tools are the examples beside this one; they are built first (release
 //! when this is) unless `--no-build`. The exit code is 1 when a game panics,
@@ -74,7 +74,8 @@ enum Format {
     Archive,
     /// `Data/` holding `BasicData.wolf` and the other archives of a split game.
     SplitArchive,
-    /// A Pro game, which the engine does not open.
+    /// A Pro game (`GamePro.exe`, `.wolfx` files): its data is laid out as one
+    /// of the above and is audited the same way; the label is for the report.
     Pro,
 }
 
@@ -118,9 +119,7 @@ fn classify(folder: &Path) -> Option<Game> {
     let pro = has_entry(folder, |entry| {
         entry == "gamepro.exe" || entry.ends_with(".wolfx")
     });
-    let (data_dir, format) = if pro && (loose || archive) {
-        (folder.to_path_buf(), Format::Pro)
-    } else if loose {
+    let (data_dir, layout) = if loose {
         (data, Format::DataFolder)
     } else if has_entry(&data, |entry| entry == "basicdata.wolf") {
         (data, Format::SplitArchive)
@@ -129,6 +128,7 @@ fn classify(folder: &Path) -> Option<Game> {
     } else {
         return None;
     };
+    let format = if pro { Format::Pro } else { layout };
     Some(Game {
         name,
         folder: folder.to_path_buf(),
@@ -549,13 +549,6 @@ fn audit_game(settings: &Settings, game: &Game) -> GameReport {
         stage_errors: Vec::new(),
         duration_ms: 0,
     };
-    if game.format == Format::Pro {
-        report.status = Status::Skip;
-        report
-            .reasons
-            .push("Pro game: the engine does not open it".to_owned());
-        return report;
-    }
     match run_stage(settings, game, "audit_game_static", &[]) {
         Ok(value) => report.static_audit = Some(summarize_static(&value)),
         Err((error, _)) => report.stage_errors.push(error),
@@ -984,6 +977,9 @@ mod tests {
         make("ProGame");
         touch("ProGame/Data.wolf");
         touch("ProGame/GamePro.exe");
+        // A Pro game with loose data is audited from its Data folder.
+        make("ProLoose/Data/BasicData");
+        touch("ProLoose/GamePro.exe");
         make("NotAGame/renders");
 
         let games = discover(std::slice::from_ref(&root), None);
@@ -996,6 +992,7 @@ mod tests {
                 ("Loose", Format::DataFolder),
                 ("Packed", Format::Archive),
                 ("ProGame", Format::Pro),
+                ("ProLoose", Format::Pro),
                 ("Split", Format::SplitArchive),
             ]
         );
@@ -1006,6 +1003,8 @@ mod tests {
         assert_eq!(data_dir("Loose"), Path::new("Loose/Data"));
         assert_eq!(data_dir("Both"), Path::new("Both"));
         assert_eq!(data_dir("Split"), Path::new("Split/Data"));
+        assert_eq!(data_dir("ProGame"), Path::new("ProGame"));
+        assert_eq!(data_dir("ProLoose"), Path::new("ProLoose/Data"));
         // The filter matches the folder name in any case.
         let only = discover(std::slice::from_ref(&root), Some("pack"));
         assert_eq!(only.len(), 1);

@@ -124,6 +124,16 @@ impl FaultCategory {
     }
 }
 
+impl FaultCategory {
+    /// Whether the defect is the game's gap more than the engine's: a
+    /// character sheet or an image (a tileset's, a panorama's, an icon) that a
+    /// game names and that is in no copy of the game. The engine stands in
+    /// with a blank one; the audit tools list the gap and do not fail on it.
+    pub const fn is_warning(self) -> bool {
+        matches!(self, Self::MissingSprite | Self::MissingImage)
+    }
+}
+
 impl fmt::Display for FaultCategory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -294,6 +304,28 @@ impl PictureMetrics for FileMetrics {
 
 /// The file `picture` is drawn from, none for the names of windows
 /// Game.exe draws itself.
+/// Whether tile coordinate `pos` is on a map `len` tiles across. An
+/// event-only controller map has no tiles (`len` 0) and only the origin to
+/// put the hero on.
+fn tile_inside(pos: i32, len: u32) -> bool {
+    if len == 0 {
+        pos == 0
+    } else {
+        u32::try_from(pos).is_ok_and(|pos| pos < len)
+    }
+}
+
+/// Whether `file` is a movie, which the engine does not play: a picture that
+/// names one is drawn as nothing.
+fn is_video_file(file: &str) -> bool {
+    let Some((_, extension)) = file.rsplit_once('.') else {
+        return false;
+    };
+    ["ogv", "mp4", "avi", "wmv"]
+        .iter()
+        .any(|video| extension.eq_ignore_ascii_case(video))
+}
+
 fn drawn_by_file(picture: &Picture) -> Option<&str> {
     match &picture.source {
         PictureSource::Window { file, .. } if wolf_render::picture::shape(file).is_some() => None,
@@ -1904,6 +1936,14 @@ impl EngineHost {
         }
         let shown = self.shown_picture_files();
         let mut wanted = HashSet::new();
+        // A movie is not an image: a transparent pixel stands in for it.
+        for file in shown.iter().filter(|file| is_video_file(file)) {
+            if !self.picture_textures.contains_key(file.as_str())
+                && let Ok(blank) = Texture::from_rgba(1, 1, vec![Color::TRANSPARENT])
+            {
+                self.picture_textures.insert(file.clone(), blank);
+            }
+        }
         let requests: Vec<_> = self
             .events
             .world
@@ -3063,8 +3103,7 @@ impl EngineHost {
                 TransferError::MapNotFound { map_id }
             });
         };
-        let inside = |pos: i32, len: u32| u32::try_from(pos).is_ok_and(|pos| pos < len);
-        if !inside(x, map.width) || !inside(y, map.height) {
+        if !tile_inside(x, map.width) || !tile_inside(y, map.height) {
             return Err(TransferError::OutOfBounds { map_id, x, y });
         }
         let MapAssets {
@@ -3095,8 +3134,7 @@ impl EngineHost {
     /// has no followers to re-seat yet.
     fn transfer_within_map(&mut self, at: HalfPoint) -> Result<(), TransferError> {
         let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
-        let inside = |pos: i32, len: u32| u32::try_from(pos).is_ok_and(|pos| pos < len);
-        if !inside(x, self.map.width) || !inside(y, self.map.height) {
+        if !tile_inside(x, self.map.width) || !tile_inside(y, self.map.height) {
             return Err(TransferError::OutOfBounds {
                 map_id: self.events.map_id,
                 x,
@@ -7247,6 +7285,66 @@ mod tests {
         let mut game = AssetLoader::load_from(None);
         game.files = Some(crate::files::open_memory_files(memory));
         EngineHost::new(game)
+    }
+
+    #[test]
+    fn a_video_picture_is_a_blank_stand_in_not_a_missing_file() {
+        // Some games show movies as pictures; the engine plays none, and the file is not an image to decode.
+        let mut host = host_with_pictures();
+        for (id, file) in ["Movie/a.ogv", "Movie/b.MP4", "Movie/c.avi", "Movie/d.wmv"]
+            .into_iter()
+            .enumerate()
+        {
+            show_picture(&mut host, i32::try_from(id).unwrap() + 1, file);
+        }
+        host.step();
+        assert_eq!(host.faults(), []);
+        assert!(host.missing_pictures().is_empty());
+        let stand_in = &host.picture_textures["Movie/a.ogv"];
+        assert_eq!((stand_in.width, stand_in.height), (1, 1));
+        assert!(host.picture_textures.contains_key("Movie/b.MP4"));
+    }
+
+    #[test]
+    fn a_picture_that_is_not_a_video_and_not_there_is_still_a_fault() {
+        let mut host = host_with_pictures();
+        show_picture(&mut host, 1, "Picture/Nope.png");
+        host.step();
+        assert_eq!(host.faults().len(), 1);
+        assert_eq!(host.faults()[0].category, FaultCategory::MissingPicture);
+    }
+
+    #[test]
+    fn a_map_without_size_takes_a_transfer_to_its_origin() {
+        // An event-only controller map has a size of 0 x 0 and only tile (0, 0) to stand on.
+        let mut host = quiet_host();
+        host.map.width = 0;
+        host.map.height = 0;
+        let map_id = host.events.map_id;
+        assert_eq!(host.transfer(map_id, 0, 0), Ok(()));
+        assert!(matches!(
+            host.transfer(map_id, 1, 0),
+            Err(TransferError::OutOfBounds { .. })
+        ));
+        assert!(matches!(
+            host.transfer(map_id, 0, -1),
+            Err(TransferError::OutOfBounds { .. })
+        ));
+    }
+
+    #[test]
+    fn only_a_missing_sprite_or_image_is_a_warning_not_a_fault_of_the_engine() {
+        assert!(FaultCategory::MissingSprite.is_warning());
+        assert!(FaultCategory::MissingImage.is_warning());
+        for category in [
+            FaultCategory::MissingPicture,
+            FaultCategory::MissingAudio,
+            FaultCategory::SkippedOpcode,
+            FaultCategory::ScriptError,
+            FaultCategory::Hang,
+        ] {
+            assert!(!category.is_warning(), "{category}");
+        }
     }
 
     #[test]

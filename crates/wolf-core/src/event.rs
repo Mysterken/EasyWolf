@@ -622,6 +622,7 @@ impl EventRunner {
         let tile_size = self.tile_size;
         // Before the snapshot is borrowed: the camera's writes may read it.
         let camera = self.camera_origin(player, collision);
+        let screen = self.screen_size();
         let grid = self.map_grid(collision);
         let hero_position = Self::hero_position(player);
         #[allow(clippy::cast_precision_loss)]
@@ -633,6 +634,8 @@ impl EventRunner {
             direction: player.facing as u8,
             event: None,
             lift: self.hero.lift(tile_size),
+            pattern: i32::try_from(player.animation_column()).unwrap_or(1),
+            moving: player.is_moving,
             shadow: 0,
             tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
             solid: false,
@@ -666,6 +669,12 @@ impl EventRunner {
                         erased: actor.is_erased(),
                     }),
                     lift: actor.lift(tile_size),
+                    pattern: if actor.body.is_moving || actor.body.walking_pose {
+                        i32::try_from(actor.body.animation_column()).unwrap_or(1)
+                    } else {
+                        i32::from(actor.pattern)
+                    },
+                    moving: actor.body.is_moving,
                     shadow: page.map_or(0, |p| shadow_number(p.shadow_graphic)),
                     tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
                     solid: page.is_some_and(|p| actor.is_solid(p)) && !actor.is_erased(),
@@ -689,6 +698,7 @@ impl EventRunner {
         info.pages.clone_from(&self.pages);
         info.tile_size = tile_size;
         info.camera = camera;
+        info.screen = screen;
         info.grid = grid;
         info.hero_full_hitbox = self.hero_full_hitbox;
         info.map_loop = self.map_loop;
@@ -709,20 +719,26 @@ impl EventRunner {
         Arc::clone(&self.grid)
     }
 
+    /// The visible screen's size in pixels (system variables 116 / 117, the
+    /// default while a game has set none).
+    fn screen_size(&self) -> (i32, i32) {
+        let system = |n: u32, default: i32| match self.world.variables.system_var(n) {
+            value if value > 0 => value,
+            _ => default,
+        };
+        (
+            system(SYSTEM_SCREEN_WIDTH, DEFAULT_SCREEN.0),
+            system(SYSTEM_SCREEN_HEIGHT, DEFAULT_SCREEN.1),
+        )
+    }
+
     /// The camera's top-left corner on the map, in pixels: the screen
     /// centered on the hero, kept on the map, and shifted by the scroll of
     /// command 281 (pinned where a lock found it).
     fn camera_origin(&mut self, player: &Player, collision: &MapCollision<'_>) -> (i32, i32) {
         let tile = self.tile_size;
         self.apply_camera_writes();
-        let system = |n: u32, default: i32| match self.world.variables.system_var(n) {
-            value if value > 0 => value,
-            _ => default,
-        };
-        let screen = (
-            system(SYSTEM_SCREEN_WIDTH, DEFAULT_SCREEN.0),
-            system(SYSTEM_SCREEN_HEIGHT, DEFAULT_SCREEN.1),
-        );
+        let screen = self.screen_size();
         #[allow(clippy::cast_precision_loss)]
         let tile_px = tile as f32;
         let (x, y) = player.render_position(tile_px);

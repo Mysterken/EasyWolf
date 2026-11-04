@@ -10,9 +10,9 @@
 
 use std::sync::Arc;
 
-use wolf_parsers::RouteCommand;
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 use wolf_parsers::text::WolfEncoding;
+use wolf_parsers::{EventCommand, RouteCommand};
 
 use crate::native_stream::{Character, ROUTE_INDEX_AT, Raw, RawText, names};
 use crate::save::{SavedEvent, StateLayout};
@@ -46,6 +46,8 @@ pub struct PageRecord {
     pub route_flags: u8,
     pub shadow_graphic: u8,
     pub route: Vec<RouteCommand>,
+    /// The page's commands, for a command 210 that calls the map event.
+    pub commands: Arc<Vec<EventCommand>>,
 }
 
 impl From<&WolfEventPage> for PageRecord {
@@ -62,6 +64,7 @@ impl From<&WolfEventPage> for PageRecord {
             route_flags: page.route_flags,
             shadow_graphic: page.shadow_graphic,
             route: page.route.clone(),
+            commands: Arc::new(page.commands.clone()),
         }
     }
 }
@@ -463,6 +466,7 @@ mod tests {
                 id: 7,
                 args: vec![-2, 9],
             }],
+            commands: Arc::default(),
         }
     }
 

@@ -207,7 +207,8 @@ impl<'a> MapCollision<'a> {
     }
 
     /// The tiles as command 124's map coordinate form reads them:
-    /// raw IDs, each cell's tag (the highest layer with one) and whether
+    /// raw IDs, each cell's tag (the highest layer with one), each layer's
+    /// tags and whether
     /// it is open on all four edges ([`Self::is_fully_passable`]).
     pub fn grid(&self) -> MapGrid {
         let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
@@ -224,12 +225,20 @@ impl<'a> MapCollision<'a> {
                     .unwrap_or(0)
             })
             .collect();
+        let layer_tags = (0..layers)
+            .flat_map(|layer| {
+                cells
+                    .clone()
+                    .map(move |(x, y)| self.tag_at(layer, x, y).unwrap_or(0))
+            })
+            .collect();
         let passable = cells.map(|(x, y)| self.is_fully_passable(x, y)).collect();
         MapGrid {
             size: (width, height),
             layers,
             tiles: self.map.tiles.clone(),
             tags,
+            layer_tags,
             passable,
             tileset: self.map_tileset(),
         }

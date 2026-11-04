@@ -225,8 +225,8 @@ const NOT_FOUND_ID: &str = "-1";
 const NOT_FOUND: &str = "<<NotFound>>";
 
 /// Game.exe's special command handler on `text`: its answer,
-/// which replaces the text, or `None` for a command the engine does not
-/// model. Without `>>` anywhere the answer is `<<Error>> Missing ">>"`.
+/// which replaces the text, or `None` for `FIND_PATH_XY`, which is not
+/// implemented. Without `>>` anywhere the answer is `<<Error>> Missing ">>"`.
 /// Each command is matched as a prefix and reads the rest of
 /// the text after its name:
 ///
@@ -245,7 +245,9 @@ const NOT_FOUND: &str = "<<NotFound>>";
 ///   database field is a number, `0` when a string, or an error text
 ///   ([`is_number_field`]);
 /// - `<<MS_VOICE_PLAY…>>text`: speaks through the host; `1` when it did,
-///   else the text stays (the failure paths jump past the store).
+///   else the text stays (the failure paths jump past the store);
+/// - `<<MAKE_EVENT…>>`: `999`; any other command with its `>>` answers an
+///   empty text, so the command that asked is never dropped.
 pub fn run_special_command(text: &str, sources: &SpecialSources<'_>) -> Option<String> {
     const WIDTH: &str = "<<GET_STRING_WIDTH_COUNT>>";
     const BYTES: &str = "<<GET_STRING_BYTE_COUNT>>";
@@ -255,6 +257,7 @@ pub fn run_special_command(text: &str, sources: &SpecialSources<'_>) -> Option<S
     const COMMON_EVENT_NAME: &str = "<<GET_COMMONEVENT_NAME_FROM_ID>>";
     const IS_NUMBER: &str = "<<GET_ISNUMBER_";
     const SPEECH: &str = "<<MS_VOICE_PLAY";
+    const MAKE_EVENT: &str = "<<MAKE_EVENT";
     if !text.contains(COMMAND_END) {
         return Some("<<Error>> Missing \">>\"".to_owned());
     }
@@ -328,7 +331,14 @@ pub fn run_special_command(text: &str, sources: &SpecialSources<'_>) -> Option<S
             text.to_owned()
         });
     }
-    None
+    if text.starts_with(MAKE_EVENT) {
+        // The engine makes no events at run time; the new event's ID reads
+        // 999.
+        return Some("999".to_owned());
+    }
+    // A command this engine does not know answers nothing, and the command
+    // that asked goes on.
+    Some(String::new())
 }
 
 /// `<<GET_ISNUMBER_` + `rest`: the database from the first
@@ -565,7 +575,15 @@ mod tests {
             run("<<GET_STRING_BYTE_COUNT", &common, &[]).as_deref(),
             Some("<<Error>> Missing \">>\"")
         );
-        assert_eq!(run("<<NOT_A_COMMAND>>", &common, &[]), None);
+        assert_eq!(
+            run("<<NOT_A_COMMAND>>", &common, &[]),
+            Some(String::new()),
+            "an unknown command answers empty, it is not dropped"
+        );
+        assert_eq!(
+            run("<<MAKE_EVENT/X=1/Y=2>>", &common, &[]).as_deref(),
+            Some("999")
+        );
     }
 
     #[test]
