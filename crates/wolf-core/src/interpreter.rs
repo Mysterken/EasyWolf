@@ -129,6 +129,11 @@ const STRING_SAVE_FILE: i32 = 0x600;
 const STRING_LIST_FOLDER: i32 = 0x700;
 /// Load File (Decrypt): the file's text, read without the destination.
 const STRING_LOAD_DECRYPT: i32 = 0xe00;
+/// Regex Replace and the two Regex Extract forms (all matches, one match).
+/// Not modelled, but Game.exe charges them like a file operation.
+const STRING_REGEX_REPLACE: i32 = 0x40400;
+const STRING_REGEX_EXTRACT_ALL: i32 = 0x40500;
+const STRING_REGEX_EXTRACT_ONE: i32 = 0x40600;
 /// What a folder listing answers for an empty or unlistable path.
 const STRING_FOLDER_ERROR: &str = "<<ERROR>>";
 /// What a decrypting load answers for a file it cannot open.
@@ -178,6 +183,11 @@ const SAVE_MODE_SAVE: i32 = 0;
 const SAVE_MODE_LOAD: i32 = 1;
 /// Command 222 adds this to the frame's command count.
 const WRITE_SAVE_COMMAND_COST: u64 = 10;
+/// Command 221 adds this to the frame's command count, as command 222 does.
+const READ_SAVE_COMMAND_COST: u64 = 10;
+/// Command 122's file and regex operations add this to the frame's command
+/// count (Game.exe adds 0x32 on each).
+const HEAVY_IO_COMMAND_COST: u64 = 50;
 /// Command 211: mark a map event to start, or reserve a common event to run
 /// as the next main event.
 pub const OPCODE_RESERVE_EVENT: u32 = 211;
@@ -1779,7 +1789,7 @@ impl EventInterpreter {
             if run > 0 && event.is_held(&holds) {
                 return None;
             }
-            self.executed = self.executed.saturating_add(1);
+            charge_commands(&mut self.executed, variables, 1);
             let depth = event.frames.len();
             let Some(frame) = event.frames.last_mut() else {
                 if let Some(ended) = self.running.take() {
@@ -1887,7 +1897,13 @@ impl EventInterpreter {
                         host: strings,
                         map: map_info,
                         this_event: Some(event.scope.event_id).filter(|&id| id != NO_MAP_EVENT),
+                        pictures,
                     };
+                    charge_commands(
+                        &mut self.executed,
+                        scope.vars,
+                        string_operation_cost(command),
+                    );
                     apply_string_operation(command, &mut scope, &sources)
                 }
                 OPCODE_KEY_INPUT => {
@@ -2191,11 +2207,17 @@ impl EventInterpreter {
                 }
                 // Game.exe returns 1, and the caller
                 // steps on in the same frame.
-                OPCODE_READ_SAVE => read_save_command(command, &mut scope, saves),
+                OPCODE_READ_SAVE => {
+                    let read = read_save_command(command, &mut scope, saves);
+                    if read {
+                        charge_commands(&mut self.executed, scope.vars, READ_SAVE_COMMAND_COST);
+                    }
+                    read
+                }
                 OPCODE_WRITE_SAVE => {
                     // Game.exe returns 1: the event goes on.
                     if write_save_command(command, &scope, saves) {
-                        self.executed = self.executed.saturating_add(WRITE_SAVE_COMMAND_COST);
+                        charge_commands(&mut self.executed, scope.vars, WRITE_SAVE_COMMAND_COST);
                         true
                     } else {
                         false
@@ -3553,6 +3575,29 @@ fn apply_variable_operation(
     true
 }
 
+/// Counts `cost` more commands for this interpreter and for the frame
+/// (`sys 108`, Game.exe's global counter, which every interpreter feeds).
+fn charge_commands(executed: &mut u64, variables: &mut VariableStore, cost: u64) {
+    *executed = executed.saturating_add(cost);
+    let cost = u32::try_from(cost).unwrap_or(u32::MAX);
+    variables.frame_commands = variables.frame_commands.saturating_add(cost);
+}
+
+/// The extra commands command 122 counts for its operation: the file and
+/// regex forms are heavy ([`HEAVY_IO_COMMAND_COST`]).
+fn string_operation_cost(command: &EventCommand) -> u64 {
+    let flags = command.int_args.get(1).copied().unwrap_or(0);
+    match flags & STRING_OPERATION {
+        STRING_LOAD_FILE
+        | STRING_SAVE_FILE
+        | STRING_LOAD_DECRYPT
+        | STRING_REGEX_REPLACE
+        | STRING_REGEX_EXTRACT_ALL
+        | STRING_REGEX_EXTRACT_ONE => HEAVY_IO_COMMAND_COST,
+        _ => 0,
+    }
+}
+
 /// What command 122 reads besides the scope: the special commands' sources
 /// without the databases, which the scope holds.
 struct StringSources<'a> {
@@ -3562,6 +3607,7 @@ struct StringSources<'a> {
     /// The map the path search reads, and the map event running.
     map: &'a MapInfo,
     this_event: Option<u32>,
+    pictures: &'a Pictures,
 }
 
 /// Runs the special command `text` (string-op source `<<…>>`) and gives its
@@ -3575,6 +3621,7 @@ fn run_special(scope: &mut Scope<'_>, sources: &StringSources<'_>, text: &str) -
         host: sources.host,
         map: sources.map,
         this_event: sources.this_event,
+        pictures: sources.pictures,
     };
     let (answer, path) = run_special_command_xy(text, &special)?;
     if let Some(path) = path {
@@ -6324,6 +6371,10 @@ mod tests {
         let negative = command(121, &[1_100_000, 5, 0, 0x10000, -1]);
         interpreter.start(SCOPE, &[odd, negative, command(121, &[1_600_000, 5, 0, 0])]);
         interpreter.resume(NONE, &mut vars);
+        // Only the frame's command count moved (one per command and one
+        // for the list end).
+        assert_eq!(vars.variables.frame_commands, 5);
+        vars.variables.frame_commands = 0;
         assert_eq!(vars, EventWorld::default());
     }
 
@@ -6794,6 +6845,71 @@ mod tests {
         assert_eq!(world.variables.string(0), "hello");
         assert_eq!(world.variables.string(1), "<NoFile>");
         assert!(interpreter.take_unsupported().is_empty());
+    }
+
+    /// The frame command count after `commands` run to their end on a
+    /// store whose `S[0]` holds "abc" and whose host has "Save/note.txt".
+    fn frame_cost_of(commands: &[EventCommand]) -> (u32, u64) {
+        let mut host = MemoryFolders::default();
+        host.files
+            .insert("Save/note.txt".to_owned(), b"hello".to_vec());
+        let (mut interpreter, mut world) = run(commands);
+        world.strings = StringServices::new(Rc::new(host));
+        world.variables.set_string(3_000_000, "abc");
+        interpreter.resume(NONE, &mut world);
+        (world.variables.frame_commands, interpreter.executed())
+    }
+
+    /// A command 122 of `flags` over "Save/note.txt".
+    fn string_cost_op(flags: i32) -> EventCommand {
+        string_op(3_000_000, flags, &["Save/note.txt"])
+    }
+
+    #[test]
+    fn plain_string_commands_cost_one_step_each() {
+        // The step, the list end and the step that finds nothing left.
+        assert_eq!(frame_cost_of(&[string_cost_op(0)]), (3, 3));
+    }
+
+    #[test]
+    fn file_and_regex_string_operations_cost_fifty_extra_steps() {
+        // Game.exe adds 50 on Load File, Save to File, Load (Decrypt) and
+        // the regex replace / extract forms (the last three are not
+        // modelled, the cost is still charged).
+        let (plain, _) = frame_cost_of(&[string_cost_op(0)]);
+        for flags in [0x500, 0x600, 0xe00, 0x40400, 0x40500, 0x40600] {
+            assert_eq!(
+                frame_cost_of(&[string_cost_op(flags)]),
+                (plain + 50, u64::from(plain) + 50),
+                "flags {flags:#x}"
+            );
+        }
+        // The other operations stay at one step.
+        for flags in [0x100, 0x200, 0x900, 0x700] {
+            assert_eq!(
+                frame_cost_of(&[string_cost_op(flags)]).0,
+                plain,
+                "{flags:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn save_file_reads_cost_ten_extra_steps_like_writes() {
+        let (empty, _) = frame_cost_of(&[]);
+        let read = command(221, &[2_000_001, 3, 2_000_000, 0]);
+        let write = command(222, &[2_000_001, 3, 2_000_000, 0]);
+        assert_eq!(frame_cost_of(&[read]).0, empty + 1 + 10);
+        assert_eq!(frame_cost_of(&[write]).0, empty + 1 + 10, "as a write");
+    }
+
+    #[test]
+    fn the_frame_count_is_what_system_variable_108_reads() {
+        let mut world = EventWorld::default();
+        assert_eq!(world.variables.system_var(108), 0);
+        world.variables.frame_commands = 77;
+        assert_eq!(world.variables.system_var(108), 77);
+        assert_eq!(world.variables.get_int(SCOPE, 9_000_108), 77);
     }
 
     #[test]

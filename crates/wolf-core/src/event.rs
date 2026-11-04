@@ -1233,6 +1233,8 @@ impl EventRunner {
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
         self.world.screen_scroll.begin_frame();
+        // Game.exe zeroes its command counter (system variable 108) here.
+        self.world.variables.frame_commands = 0;
         self.world.basic_key_reads = BasicKeyReads::default();
         self.world.mouse_polled = false;
         self.sync_actors(events);
@@ -4743,6 +4745,26 @@ mod tests {
         assert_eq!(runner.interpreter.executed() - before, 50);
         assert!(!runner.is_busy());
         assert_eq!((player.tile_x, player.is_moving), (4, false), "held");
+    }
+
+    #[test]
+    fn system_variable_108_counts_each_frame_from_zero() {
+        // Game.exe resets its command counter at the start of every frame;
+        // the count of the frame just run stays readable until the next.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(0, 1, 1, TRIGGER_AUTORUN, Vec::new())];
+        let mut runner = EventRunner::new();
+        runner.frame_command_limit = 50;
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        assert_eq!(runner.world.variables.system_var(108), 50);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        assert_eq!(runner.world.variables.system_var(108), 50, "reset, not 100");
+        let idle = &mut EventRunner::new();
+        idle.world.variables.frame_commands = 9;
+        idle.tick(&mut player, &held(None, false), &[], &world);
+        assert_eq!(idle.world.variables.system_var(108), 0);
     }
 
     #[test]

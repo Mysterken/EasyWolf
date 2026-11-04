@@ -66,6 +66,9 @@ pub const SYSTEM_BGM_PITCH: u32 = 96;
 /// camera's top-left corner on the map. A write moves the camera
 /// ([`VariableStore::take_camera_writes`]).
 pub const SYSTEM_CAMERA_X: u32 = 104;
+/// System variable 108: the commands run so far this frame, heavy ones
+/// weighted ([`VariableStore::frame_commands`]).
+pub const SYSTEM_FRAME_COMMANDS: u32 = 108;
 pub const SYSTEM_CAMERA_Y: u32 = 105;
 /// What [`SYSTEM_BGM_VOLUME`] and [`SYSTEM_BGM_PITCH`] read before any
 /// music sets them.
@@ -343,6 +346,11 @@ pub struct VariableStore {
     /// The camera's top-left corner on the map in pixels, as system
     /// variables 104 / 105 read it; the runner sets it every frame.
     pub camera: (i32, i32),
+    /// Game.exe's global command counter: every command run
+    /// this frame by any interpreter counts 1, heavy file and regex string
+    /// commands 50 and the save file reads and writes 10. The runner zeroes
+    /// it at the start of each frame; system variable 108 reads it.
+    pub frame_commands: u32,
     /// The map and screen the camera variables clamp and wrap by, set by the
     /// runner.
     pub camera_space: CameraSpace,
@@ -549,6 +557,7 @@ impl VariableStore {
         let unset = match n {
             SYSTEM_CAMERA_X => return self.camera_space.wrap_x(self.camera.0),
             SYSTEM_CAMERA_Y => return self.camera_space.wrap_y(self.camera.1),
+            SYSTEM_FRAME_COMMANDS => return i32::try_from(self.frame_commands).unwrap_or(i32::MAX),
             SYSTEM_BGM_VOLUME | SYSTEM_BGM_PITCH => FULL_PERCENT,
             SYSTEM_MESSAGE_SPEED => DEFAULT_MESSAGE_SPEED,
             SYSTEM_KEY_REPEAT_FIRST => DEFAULT_KEY_REPEAT_FIRST,
