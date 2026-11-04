@@ -3550,8 +3550,9 @@ struct StringSources<'a> {
 ///   ([`run_special_command`]); then (version 340 and up) its value codes
 ///   are expanded again, and it is stored;
 /// - Load File `0x500`: the file the source names, decoded by the fourth
-///   number ([`decode_file`]) and value-expanded, is stored; a file the
-///   host does not have leaves the destination as it was. A
+///   number ([`decode_file`]) and value-expanded, is stored; an empty name
+///   stores `<NoFile>`; a file the host does not have leaves the
+///   destination as it was. A
 ///   name starting `<<` goes to the special commands, as `0x40200` does;
 /// - Save to File `0x600`: the destination's text is written to the file
 ///   the source names ([`encode_file`]), unless [`may_save_to`] refuses
@@ -3685,6 +3686,11 @@ fn apply_string_operation(
                     return false;
                 };
                 current + &expanded(scope, &answer)
+            } else if source.is_empty() {
+                // An empty name answers `<NoFile>` (Game.exe 3.730 and up
+                // test the name before opening it, with no version gate in
+                // the handler; before 3.730 it was a "path too long" error).
+                STRING_NO_FILE.to_owned()
             } else {
                 let Some(bytes) = sources.host.read_file(&source) else {
                     return true;
@@ -6621,6 +6627,48 @@ mod tests {
         let (mut interpreter, mut world) = run(&commands[..1]);
         interpreter.resume(NONE, &mut world);
         assert_eq!(world.variables.string(0), "<<ERROR>>");
+    }
+
+    /// Command 122 Load File (`0x500`) of `file` into `S[0]`, which held
+    /// "original", with the adjusted version (system variable 114) `version`.
+    fn load_file_into_original(file: &str, version: i32) -> String {
+        let load = EventCommand {
+            str_args: vec![WolfString::new(file)],
+            ..command(122, &[3_000_000, 0x500, 0])
+        };
+        let (mut interpreter, mut world) = run(&[load]);
+        world.strings = StringServices::new(Rc::new(MemoryFolders::default()));
+        world.variables.set_string(3_000_000, "original");
+        world.variables.set_int(SCOPE, 9_000_114, version);
+        interpreter.resume(NONE, &mut world);
+        assert!(interpreter.take_unsupported().is_empty());
+        world.variables.string(0).to_owned()
+    }
+
+    #[test]
+    fn load_file_empty_path_writes_no_file_at_every_version() {
+        // Game.exe 3.735's handler tests the name before opening it and has
+        // no version compare besides 340: the Game.dat version does not
+        // matter (3730 would not be a version of this scale anyway: 3.730
+        // is 373).
+        for version in [330, 372, 373, 3729, 3730] {
+            assert_eq!(
+                load_file_into_original("", version),
+                "<NoFile>",
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_file_missing_named_path_leaves_dest_unchanged_across_versions() {
+        for version in [330, 373, 3729, 3730] {
+            assert_eq!(
+                load_file_into_original("nonexistent_file.txt", version),
+                "original",
+                "{version}"
+            );
+        }
     }
 
     #[test]
