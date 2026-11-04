@@ -3446,9 +3446,13 @@ fn flagged_operand(scope: &Scope<'_>, raw: i32, literal: bool, indirect: bool) -
 /// Game.exe also keeps a precompiled fast path for plain operations that
 /// wraps instead of saturating; which commands take it is not confirmed.
 ///
+/// A combine operator above 9 is the editor's "no second operation" (it
+/// writes 15 for the unary assignments 8..12): the value is operand A, and
+/// Angle (9) then reads A and B as X and Y.
+///
 /// Skipped (false): bit 7 and bits above 16, the other-event `dest` form,
-/// operators 10..15, real-number `%=` and the rest (the angle
-/// assignments 9..12 included), and indirect references below 1,000,000.
+/// real-number `%=` and the rest (the angle assignments 9..12 take the
+/// truncated value), and indirect references below 1,000,000.
 fn apply_variable_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
@@ -6154,6 +6158,16 @@ mod tests {
         assert_eq!(operate(7, 42, 99, 0xF000), 42, "no second operation");
         assert_eq!(operate(7, 42, 99, 0xA000), 42, "any operator above 9");
         assert_eq!(operate(5, 4, 0, 0xC02), 2000);
+        // The other unary codes with the editor's "none" combine operator
+        // (`0xF`) take the first operand alone, and the destination is not
+        // an input either: Abs, sin, cos and the square root.
+        assert_eq!(operate(5, -7, 99, 0xF800), 7, "abs");
+        assert_eq!(operate(5, 900, 99, 0xFA00), 1000, "sin 90 degrees");
+        assert_eq!(operate(5, 0, 99, 0xFB00), 1000, "cos 0");
+        assert_eq!(operate(5, 4, 99, 0xFC00), 2000, "sqrt");
+        // The real-number flag keeps the angle reading X and Y.
+        assert_eq!(operate(7, 0, 1, 0xF902), 900, "real angle");
+        assert_eq!(operate(7, -1, 0, 0xF902), 1800);
     }
 
     #[test]

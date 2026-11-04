@@ -663,6 +663,26 @@ mod tests {
     }
 
     #[test]
+    fn copying_a_row_keeps_the_destination_name_and_copies_the_cells() {
+        use wolf_parsers::WolfString;
+        let mut dbs = databases();
+        // "Items" rows: "Stone" / 1 and "Herb" / 8; give them row names.
+        {
+            let ty = &mut dbs.variable.as_mut().expect("cdb").types[1];
+            ty.data[0].name = WolfString::new("row-a");
+            ty.data[1].name = WolfString::new("row-b");
+        }
+        assert!(dbs.copy_row(DbKind::Variable, 1, 1, 0));
+        let ty = &dbs.variable.as_ref().expect("cdb").types[1];
+        assert_eq!(ty.data[0].name.as_str(), "row-a", "name stays");
+        assert_eq!(ty.data[0].int_values, [8]);
+        assert_eq!(ty.data[0].string_values[0].as_str(), "Herb");
+        assert_eq!(ty.data[1].name.as_str(), "row-b", "source untouched");
+        // A source past the last row is refused and changes nothing.
+        assert!(!dbs.copy_row(DbKind::Variable, 1, 9, 0));
+    }
+
+    #[test]
     fn a_maps_loop_field_picks_the_looping_axes() {
         // Spec 20.1: 1 loops x, 2 loops y, 3 both; anything else neither.
         let dbs = databases_looping(&[0, 1, 2, 3, 4, -1]);
