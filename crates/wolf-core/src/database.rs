@@ -47,7 +47,8 @@ const SYSTEM_SOUND_LIST_RESERVED_ROWS: usize = 10;
 /// Which database a command addresses: bits 8..12 of 250's flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbKind {
-    /// `CDataBase`, the variable database (code 0).
+    /// `CDataBase`, the variable database (code 0, and code 3 the
+    /// "changeable database" flag of the extended database commands).
     Variable,
     /// `SysDataBase` (code 1).
     System,
@@ -58,7 +59,7 @@ pub enum DbKind {
 impl DbKind {
     pub fn from_code(code: i32) -> Option<Self> {
         Some(match code {
-            0 => Self::Variable,
+            0 | 3 => Self::Variable,
             1 => Self::System,
             2 => Self::User,
             _ => return None,
@@ -579,6 +580,15 @@ mod tests {
     use super::*;
     use crate::test_support::test_database;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn database_kind_codes_0_and_3_both_name_the_variable_database() {
+        assert_eq!(DbKind::from_code(0), Some(DbKind::Variable));
+        assert_eq!(DbKind::from_code(3), Some(DbKind::Variable));
+        assert_eq!(DbKind::from_code(1), Some(DbKind::System));
+        assert_eq!(DbKind::from_code(2), Some(DbKind::User));
+        assert_eq!(DbKind::from_code(4), None);
+    }
 
     fn at<'a>(type_name: &'a str, data: i32, field: &'a str) -> DbAddress<'a> {
         DbAddress {

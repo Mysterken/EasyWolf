@@ -2416,6 +2416,9 @@ impl RouteHost for RouteWorld<'_> {
     fn value_in(&self, raw: i32, common_event: Option<u32>) -> i32 {
         match (VarRef::decode(raw), common_event) {
             (VarRef::CommonSelf(n), Some(id)) => self.common_selves.get(id).map_or(0, |c| c.int(n)),
+            (VarRef::OtherCommonSelf { common_event, slot }, _) => {
+                self.common_selves.int(common_event, slot)
+            }
             _ => self.value(raw),
         }
     }
