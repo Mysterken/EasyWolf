@@ -1103,10 +1103,10 @@ fn source_stem(source: &Path, is_archive: bool) -> String {
 const GAME_EXE: &str = "Game.exe";
 
 /// The title in the bytes of a `Game.dat`; `None` when they do not parse or
-/// the title is empty.
+/// both title fields are empty.
 fn game_dat_title(bytes: &[u8]) -> Option<String> {
     let game = wolf_parsers::WolfGameDat::from_bytes(bytes).ok()?;
-    Some(game.title.as_str().to_owned()).filter(|title| !title.is_empty())
+    crate::assets::title_from_game_dat(&game)
 }
 
 /// `name` as a file-system-safe slug: lower-case ASCII letters and digits,
@@ -1952,6 +1952,17 @@ mod tests {
                 is_archive: false,
             })
         );
+    }
+
+    #[test]
+    fn a_game_dat_titled_by_its_suffix_field_names_the_folder() {
+        let bytes = wolf_parsers::game_dat::game_dat_with_titles("", " 箱庭ドールメーカー ");
+        assert_eq!(
+            game_dat_title(&bytes).as_deref(),
+            Some("箱庭ドールメーカー")
+        );
+        let bytes = wolf_parsers::game_dat::game_dat_with_titles("", "");
+        assert_eq!(game_dat_title(&bytes), None);
     }
 
     #[test]

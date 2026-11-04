@@ -1122,7 +1122,7 @@
     function showIdentity(title, icon) {
       const name = title?.trim() || null;
       identityIcon = icon ?? null;
-      document.title = name ? `${name} \u2014 EasyWolf` : "EasyWolf";
+      document.title = name || "EasyWolf";
       const description = name ? `Play ${name} online in your browser via EasyWolf` : null;
       setMeta("name='description'", description ?? defaultDescription);
       setMeta("property='og:title'", name ?? "EasyWolf");

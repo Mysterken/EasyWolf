@@ -183,22 +183,69 @@ class CrispScalingTest(unittest.TestCase):
         for at in range(0, len(layer.rgba), 4):
             self.assertEqual(tuple(mono.rgba[at:at + 4]), (0, 0, 0, layer.rgba[at + 3]))
 
-    def test_a_games_files_are_the_layers_of_every_density(self):
-        files = make.game_files(art(32, 32))
-        self.assertEqual(len(files), 15)
-        for density, (layer_size, legacy_size) in make.DENSITIES.items():
-            foreground = icon_image.decode_png(files[f"mipmap-{density}/ic_launcher_foreground.png"])
+    def test_a_games_icon_is_transparent_and_has_no_adaptive_layers(self):
+        image = art(32, 32)
+        files = make.game_files(image)
+        # Every adaptive-icon file is present and `None`: the build removes it.
+        adaptive = set(make.static_files()) | {
+            f"mipmap-{density}/ic_launcher_{layer}.png"
+            for density in make.DENSITIES
+            for layer in ("foreground", "monochrome")
+        }
+        self.assertEqual({path for path, content in files.items() if content is None}, adaptive)
+        self.assertEqual(len(files), 3 + 3 * len(make.DENSITIES))
+        for density, (_layer_size, legacy_size) in make.DENSITIES.items():
             legacy = icon_image.decode_png(files[f"mipmap-{density}/ic_launcher.png"])
-            self.assertEqual(foreground.width, layer_size)
-            self.assertEqual(legacy.width, legacy_size)
-            self.assertLessEqual(
-                legacy.colors(), art(32, 32).colors() - {bytes(CLEAR)} | {bytes(make.BACKGROUND)}
-            )
-            self.assertTrue(legacy.is_opaque())
-            self.assertEqual(
-                icon_image.decode_png(files[f"mipmap-{density}/ic_launcher_monochrome.png"]).width,
-                layer_size,
-            )
+            self.assertEqual((legacy.width, legacy.height), (legacy_size, legacy_size))
+            self.assertFalse(legacy.is_opaque())
+            # The canvas corner is clear (the margin of a whole-factor fit, or `art`'s hole), and
+            # the middle holds the art.
+            self.assertEqual(legacy.pixel(0, 0), CLEAR)
+            self.assertEqual(legacy.pixel(legacy_size // 2, legacy_size // 2)[3], 255)
+            # Only the game's own colours: no background square behind them.
+            self.assertLessEqual(legacy.colors(), image.colors())
+            self.assertNotIn(bytes(make.BACKGROUND), legacy.colors())
+            # The image fills the box (share=100), not the central 66%.
+            expected = icon_image.centered_layer(image, legacy_size, share=100)
+            self.assertEqual(legacy.rgba, expected.rgba)
+
+
+class SvgIconTest(unittest.TestCase):
+    def test_the_svg_draws_the_art_on_the_rounded_background(self):
+        import xml.etree.ElementTree as ET
+
+        svg = make.svg_icon()
+        root = ET.fromstring(svg)
+        ns = "{http://www.w3.org/2000/svg}"
+        self.assertEqual(root.tag, ns + "svg")
+        self.assertEqual(root.get("viewBox"), "0 0 108 108")
+        rect, *polygons = list(root)
+        self.assertEqual(rect.tag, ns + "rect")
+        self.assertEqual((rect.get("width"), rect.get("height"), rect.get("rx")), ("108", "108", "24"))
+        self.assertEqual(rect.get("fill"), "#101216")
+        self.assertEqual(len(polygons), len(make.ART))
+        for element, (operation, color, polygon) in zip(polygons, make.ART):
+            self.assertEqual(operation, "fill")
+            self.assertEqual(element.tag, ns + "polygon")
+            self.assertEqual(element.get("fill"), "#{:02X}{:02X}{:02X}".format(*color[:3]))
+            points = [tuple(map(float, pair.split(","))) for pair in element.get("points").split()]
+            self.assertEqual(points, [(float(x), float(y)) for x, y in polygon])
+        self.assertEqual(svg, make.svg_icon())
+
+    def test_the_web_icons_are_what_the_script_writes(self):
+        import make_pwa_icons
+
+        expected = make_pwa_icons.icon_files()
+        self.assertEqual(sorted(expected), ["icon-192.png", "icon-512.png", "icon.svg"])
+        for name, content in expected.items():
+            found = (make_pwa_icons.ROOT / "crates" / "wolf-web" / name).read_bytes()
+            if name.endswith(".svg"):
+                # git may check text files out with the platform's line ending.
+                found = found.replace(b"\r\n", b"\n")
+            self.assertEqual(found, content, f"{name} differs from the script's output")
+        art_png = icon_image.decode_png(expected["icon-192.png"])
+        self.assertTrue(art_png.is_opaque())
+        self.assertEqual(art_png.pixel(0, 0), make.BACKGROUND)
 
 
 class RasteriserTest(unittest.TestCase):
