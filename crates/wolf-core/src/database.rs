@@ -425,6 +425,57 @@ impl Databases {
         true
     }
 
+    /// The number of rows of type `type_index` in `kind`.
+    pub fn row_count(&self, kind: DbKind, type_index: usize) -> Option<usize> {
+        Some(self.database(kind)?.types.get(type_index)?.data.len())
+    }
+
+    /// Inserts `count` default rows at row `at` of type `type_index` in
+    /// `kind` (an `at` past the last row appends). False when there is no
+    /// such type.
+    pub fn insert_rows(
+        &mut self,
+        kind: DbKind,
+        type_index: usize,
+        at: usize,
+        count: usize,
+    ) -> bool {
+        let Some(db_type) = self
+            .database_mut(kind)
+            .and_then(|db| db.types.get_mut(type_index))
+        else {
+            return false;
+        };
+        let at = at.min(db_type.data.len());
+        let blank = blank_row(&db_type.fields);
+        db_type
+            .data
+            .splice(at..at, std::iter::repeat_n(blank, count));
+        true
+    }
+
+    /// Removes up to `count` rows from row `from` of type `type_index` in
+    /// `kind`; rows past the last are not there to remove. False when there
+    /// is no such type.
+    pub fn remove_rows(
+        &mut self,
+        kind: DbKind,
+        type_index: usize,
+        from: usize,
+        count: usize,
+    ) -> bool {
+        let Some(db_type) = self
+            .database_mut(kind)
+            .and_then(|db| db.types.get_mut(type_index))
+        else {
+            return false;
+        };
+        let from = from.min(db_type.data.len());
+        let to = from.saturating_add(count).min(db_type.data.len());
+        db_type.data.drain(from..to);
+        true
+    }
+
     /// Stores `cell` at `address`; false (and nothing changes) when the cell
     /// does not exist or holds the other kind of value.
     pub fn set(&mut self, kind: DbKind, address: &DbAddress<'_>, cell: DbCell) -> bool {
@@ -483,6 +534,34 @@ fn find_name<'a>(
     names.position(|candidate| candidate.as_str() == name)
 }
 
+/// A row holding every field's default: numbers at their default, strings
+/// empty.
+fn blank_row(fields: &[wolf_parsers::DbFieldSchema]) -> DbDataEntry {
+    let mut int_values = Vec::new();
+    let mut string_values = Vec::new();
+    for field in fields {
+        match field.value_index {
+            DbValueIndex::Int(slot) => {
+                if int_values.len() <= slot {
+                    int_values.resize(slot + 1, 0);
+                }
+                int_values[slot] = i32::from_ne_bytes(field.default_value.to_ne_bytes());
+            }
+            DbValueIndex::String(slot) => {
+                if string_values.len() <= slot {
+                    string_values.resize(slot + 1, WolfString::default());
+                }
+            }
+            DbValueIndex::Unassigned => {}
+        }
+    }
+    DbDataEntry {
+        name: WolfString::default(),
+        int_values,
+        string_values,
+    }
+}
+
 /// Row `index` of `data`, growing with default rows up to it.
 fn row_mut<'a>(
     data: &'a mut Vec<DbDataEntry>,
@@ -490,29 +569,7 @@ fn row_mut<'a>(
     index: usize,
 ) -> Option<&'a mut DbDataEntry> {
     while data.len() <= index {
-        let mut int_values = Vec::new();
-        let mut string_values = Vec::new();
-        for field in fields {
-            match field.value_index {
-                DbValueIndex::Int(slot) => {
-                    if int_values.len() <= slot {
-                        int_values.resize(slot + 1, 0);
-                    }
-                    int_values[slot] = i32::from_ne_bytes(field.default_value.to_ne_bytes());
-                }
-                DbValueIndex::String(slot) => {
-                    if string_values.len() <= slot {
-                        string_values.resize(slot + 1, WolfString::default());
-                    }
-                }
-                DbValueIndex::Unassigned => {}
-            }
-        }
-        data.push(DbDataEntry {
-            name: WolfString::default(),
-            int_values,
-            string_values,
-        });
+        data.push(blank_row(fields));
     }
     data.get_mut(index)
 }
