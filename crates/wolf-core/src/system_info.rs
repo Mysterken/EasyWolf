@@ -358,6 +358,15 @@ pub const DEFAULT_CHOICE_SE: i32 = -1;
 /// "Key Input" table (`0x16b`). Below it every
 /// key moves and answers the window.
 pub const CHOICE_KEY_INPUT_VERSION: i32 = 363;
+/// `Game.dat` word 15 (`adjusted_version`) for "Latest": every historical
+/// version gate is open.
+pub const LATEST_ADJUSTED_VERSION: i32 = 10_000;
+/// Ver 3.730: `FIND_PATH_DIR` without a loop key follows the map's loop
+/// (below, it never loops).
+pub const FIND_PATH_LOOP_VERSION: i32 = 373;
+/// Ver 3.692: command 173 stops the erased event's movement route (below,
+/// the route plays on).
+pub const ERASE_HALTS_ROUTE_VERSION: i32 = 369;
 /// System variables 59 / 60 "Repeat Confirm / Cancel Key? (1:ON)"
 /// (0 at boot), read by command 123's waits.
 pub const SYSTEM_REPEAT_CONFIRM: u32 = 59;
@@ -487,7 +496,7 @@ impl Default for SystemInfo {
         Self {
             window_active: true,
             test_play: false,
-            adjusted_version: 10_000,
+            adjusted_version: LATEST_ADJUSTED_VERSION,
             game_exe_version: GAME_EXE_VERSION,
             screen_width: 640,
             screen_height: 480,

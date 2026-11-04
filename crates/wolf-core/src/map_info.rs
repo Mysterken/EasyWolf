@@ -7,6 +7,7 @@ use crate::collision::{PassabilityFlags, UnitTiles};
 use crate::contact::HalfPoint;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::save::MapTileset;
+use crate::system_info::LATEST_ADJUSTED_VERSION;
 
 /// Command 124 character fields, in the editor's order ("X Position
 /// (Standard); Y Position (Standard); X Position (Precise); Y Position
@@ -152,7 +153,7 @@ impl MapGrid {
 }
 
 /// The map and its characters, as command 124 reads them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapInfo {
     /// The map shown.
     pub map_id: u32,
@@ -186,6 +187,30 @@ pub struct MapInfo {
     /// The map wraps on its x / y axis,
     /// which `FIND_PATH_DIR` follows when the command names no loop.
     pub map_loop: (bool, bool),
+    /// `Game.dat`'s adjusted version (`sys 114`), which the historical
+    /// gates read; [`LATEST_ADJUSTED_VERSION`] opens them all.
+    pub adjusted_version: i32,
+}
+
+impl Default for MapInfo {
+    fn default() -> Self {
+        Self {
+            map_id: 0,
+            size: (0, 0),
+            hero: CharacterInfo::default(),
+            events: Vec::new(),
+            graphics: Vec::new(),
+            looks: Vec::new(),
+            pages: MapEventPages::default(),
+            tile_size: 0,
+            camera: (0, 0),
+            screen: (0, 0),
+            grid: Arc::default(),
+            hero_full_hitbox: false,
+            map_loop: (false, false),
+            adjusted_version: LATEST_ADJUSTED_VERSION,
+        }
+    }
 }
 
 /// Who `id` names in command 124's character form.

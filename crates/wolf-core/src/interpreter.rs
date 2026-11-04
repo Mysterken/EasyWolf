@@ -1340,12 +1340,16 @@ impl Scope<'_> {
     /// The XY array codes `\xy[a:x:y]` (array number `a`) and
     /// `\xyN[name:x:y]`: the number at column `x`, row `y`, 0 where nothing
     /// is stored. Without the row, `[a:x]` and `[name:x]` give the whole
-    /// column, a row to a line. `None` for a malformed argument.
+    /// column, a row to a line; with the array alone, `[a]` and `[name]`
+    /// give the whole matrix ([`crate::xy_array::XyArray::dump`]). `None` for a malformed argument.
     fn xy_value(&self, named: bool, arg: &str) -> Option<String> {
         let number = |text: &str| text.trim().parse::<i32>().ok();
         let mut parts = arg.split(':');
         let array = parts.next()?;
-        let x = number(parts.next()?)?;
+        let x = match parts.next() {
+            Some(text) => Some(number(text)?),
+            None => None,
+        };
         let row = match parts.next() {
             Some(text) => Some(number(text)?),
             None => None,
@@ -1359,13 +1363,14 @@ impl Scope<'_> {
             XyTarget::Numeric(u32::try_from(number(array)?).ok()?)
         };
         let array = self.dbs.xy_arrays.array(&target);
-        Some(match row {
-            Some(y) => array.map_or(0, |array| array.get(x, y)).to_string(),
-            None => {
+        Some(match (x, row) {
+            (Some(x), Some(y)) => array.map_or(0, |array| array.get(x, y)).to_string(),
+            (Some(x), None) => {
                 let rows = array.map_or_else(Vec::new, |array| array.column(x));
                 let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
                 rows.join("\n")
             }
+            (None, _) => array.map_or_else(String::new, |array| array.dump()),
         })
     }
 
@@ -11020,11 +11025,14 @@ mod tests {
         assert_eq!(value("xyN", "Route:0:0").as_deref(), Some("5"));
         assert_eq!(value("xyN", "3:2:0").as_deref(), Some("0"));
         assert_eq!(value("xyN", "Route:0").as_deref(), Some("5"));
+        // With the array alone, the matrix: columns by tabs, rows by lines.
+        assert_eq!(value("xy", "3").as_deref(), Some("0\t0\t11\n0\t0\t-4"));
+        assert_eq!(value("xyN", "Route").as_deref(), Some("5"));
+        assert_eq!(value("xy", "9").as_deref(), Some(""), "never made");
         // Malformed arguments stay as written.
-        assert_eq!(value("xy", "3"), None);
+        assert_eq!(value("xy", "a"), None);
         assert_eq!(value("xy", "a:b:c"), None);
         assert_eq!(value("xy", "3:1:2:3"), None);
-        assert_eq!(value("xyN", "Route"), None);
         // Through the text expander, beside other codes.
         assert_eq!(
             expand_values(r"\xy[3:2:0]/\xyN[Route:0:0]", |n, a| scope.value(n, a)),

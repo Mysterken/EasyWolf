@@ -4,7 +4,8 @@
 //! Arrays are named by number (`\xy[A:X:Y]`, `/XY=A`) or by name
 //! (`\xyN[Name:X:Y]`, `/XYN=Name`). The two namespaces are separate stores: a
 //! name never reaches a numbered array. Columns and rows run `0..10_000`; a
-//! cell never written reads 0.
+//! cell never written reads 0. A row from 10 000 on carries into the columns
+//! after it: `(x, y)` is `(x + y / 10_000, y % 10_000)`.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -19,10 +20,15 @@ pub struct XyArray {
     cells: BTreeMap<(u16, u16), i32>,
 }
 
-/// A cell's key, if `x` and `y` are inside the grid.
+/// A cell's key, if it is inside the grid once the row's excess is carried
+/// into the column: `x' = x + y / 10_000`, `y' = y % 10_000`.
 fn key(x: i32, y: i32) -> Option<(u16, u16)> {
-    let inside = |n: i32| (0..GRID_LIMIT).contains(&n);
-    if !inside(x) || !inside(y) {
+    if x < 0 || y < 0 {
+        return None;
+    }
+    let x = x.checked_add(y / GRID_LIMIT)?;
+    let y = y % GRID_LIMIT;
+    if x >= GRID_LIMIT {
         return None;
     }
     Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?))
@@ -73,6 +79,32 @@ impl XyArray {
             out[usize::from(y)] = value;
         }
         out
+    }
+
+    /// The whole matrix as text (`\xy[A]`): one line a row, from row 0 up
+    /// to the last one holding a number, each with a number for every
+    /// column up to the last one holding one, tab separated. Empty for an
+    /// array holding none.
+    pub fn dump(&self) -> String {
+        let rows = self.cells.keys().map(|&(_, y)| usize::from(y)).max();
+        let Some(last) = rows else {
+            return String::new();
+        };
+        let columns = self.column_count();
+        let mut lines = vec![vec![0; columns]; last + 1];
+        for (&(x, y), &value) in &self.cells {
+            lines[usize::from(y)][usize::from(x)] = value;
+        }
+        lines
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Empties the array.
@@ -175,15 +207,43 @@ mod tests {
     fn cells_outside_the_grid_read_zero_and_are_not_stored() {
         let mut array = XyArray::default();
         array.set(10_000, 0, 1);
-        array.set(0, 10_000, 1);
         array.set(-1, 0, 1);
         array.set(0, -1, 1);
+        // A row past the last column's carry is still outside.
+        array.set(9_999, 10_000, 1);
         assert_eq!(array.column_count(), 0);
         array.set(9_999, 9_999, 5);
         assert_eq!(array.get(9_999, 9_999), 5);
         assert_eq!(array.get(10_000, 0), 0);
         assert_eq!(array.get(-1, 0), 0);
         assert_eq!(array.column_count(), 10_000);
+    }
+
+    #[test]
+    fn rows_from_10000_carry_into_the_next_columns() {
+        // Effective X = X + Y / 10000, effective Y = Y % 10000.
+        let mut array = XyArray::default();
+        array.set(2, 10_005, 7);
+        assert_eq!(array.get(3, 5), 7, "stored where the carry puts it");
+        assert_eq!(array.get(2, 10_005), 7, "read through the same carry");
+        assert_eq!(array.get(2, 5), 0);
+        array.set(0, 30_001, -2);
+        assert_eq!(array.get(3, 1), -2);
+        assert_eq!(array.get(0, 30_001), -2);
+        array.set(2, 10_005, 0);
+        assert_eq!(array.get(3, 5), 0);
+        // The carried column is a column like any: a query lists it.
+        assert_eq!(array.column(3), [0, -2]);
+    }
+
+    #[test]
+    fn a_matrix_dumps_tab_separated_columns_one_row_to_a_line() {
+        let mut array = XyArray::default();
+        assert_eq!(array.dump(), "", "nothing stored");
+        array.set(0, 0, 1);
+        array.set(1, 0, 2);
+        array.set(2, 1, -3);
+        assert_eq!(array.dump(), "1\t2\t0\n0\t0\t-3");
     }
 
     #[test]
