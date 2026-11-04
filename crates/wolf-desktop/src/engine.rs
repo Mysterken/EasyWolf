@@ -36,7 +36,10 @@ pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
         cfg!(debug_assertions),
     );
     if let Some(game_dir) = data_dir.and_then(Path::parent) {
-        host.set_game_folder(Rc::new(DiskGameFolder::new(game_dir)));
+        host.set_game_folder(Rc::new(DiskGameFolder::with_data(
+            game_dir,
+            host.files.clone(),
+        )));
     }
     host
 }

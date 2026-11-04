@@ -395,7 +395,8 @@ pub struct SystemInfo {
     pub test_play: bool,
     /// 114: the version the game data asks Game.exe to behave as (x100).
     pub adjusted_version: i32,
-    /// 115: [`GAME_EXE_VERSION`].
+    /// 115: [`GAME_EXE_VERSION`], or the version a game built for one
+    /// editor version (300 up to "Latest") asks for, which it checks.
     pub game_exe_version: i32,
     /// 116: the game's screen width in pixels.
     pub screen_width: i32,
@@ -621,8 +622,17 @@ impl SystemInfo {
         // Without the resolution words (v2.0x) the parser's tile-size
         // derivation stands in.
         let resolution = |pixels: u32| i32::try_from(pixels).unwrap_or(i32::MAX);
+        // A game built for one editor version (300..10_000) expects that
+        // version in Sys[115]; "Latest" (10_000) expects Game.exe's own.
+        let adjusted_version = word(WORD_ADJUSTED_VERSION, defaults.adjusted_version);
+        let game_exe_version = if (300..defaults.adjusted_version).contains(&adjusted_version) {
+            adjusted_version
+        } else {
+            defaults.game_exe_version
+        };
         Self {
-            adjusted_version: word(WORD_ADJUSTED_VERSION, defaults.adjusted_version),
+            adjusted_version,
+            game_exe_version,
             screen_width: word(WORD_SCREEN_WIDTH, resolution(game.resolution_width)),
             screen_height: word(WORD_SCREEN_HEIGHT, resolution(game.resolution_height)),
             tile_size: setting(SETTING_TILE_SIZE)
@@ -861,6 +871,28 @@ mod tests {
             1_000,
         ];
         game_dat(vec![16, 8, 8, 1, 60, 1, 1, 3, 0, 1], words)
+    }
+
+    #[test]
+    fn sys_115_follows_a_pinned_editor_version() {
+        let with_version = |version: u16| {
+            let mut game = sample_game();
+            game.words[WORD_ADJUSTED_VERSION] = version;
+            let info = SystemInfo::from_game_dat(&game);
+            (info.adjusted_version, info.game_exe_version)
+        };
+        // A v3.30 game's Game.dat pins 330 and its start map compares it.
+        assert_eq!(with_version(330), (330, 330));
+        assert_eq!(with_version(300), (300, 300));
+        assert_eq!(with_version(10_000), (10_000, 369), "\"Latest\"");
+        assert_eq!(with_version(299), (299, 369), "before the v3 line");
+        assert_eq!(with_version(0), (0, 369));
+        let mut vars = VariableStore::new();
+        let mut game = sample_game();
+        game.words[WORD_ADJUSTED_VERSION] = 330;
+        SystemInfo::from_game_dat(&game).apply(&mut vars);
+        assert_eq!(vars.system.get(&115), Some(&330));
+        assert_eq!(vars.system.get(&114), Some(&330));
     }
 
     #[test]

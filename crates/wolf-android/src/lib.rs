@@ -52,6 +52,7 @@ pub mod files;
 pub mod gpu;
 pub mod gpu_layout;
 pub mod haptics;
+pub mod hardware_keys;
 pub mod hud;
 pub mod importer;
 pub mod input;

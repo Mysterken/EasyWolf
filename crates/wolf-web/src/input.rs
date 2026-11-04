@@ -44,7 +44,9 @@
 use std::time::Duration;
 
 use wolf_core::{InputSnapshot, MouseState};
-use wolf_host::{EngineHost, EntryKey, MappedPoint, Pointer, PointerInput, Tap, ViewRect};
+use wolf_host::{
+    EngineHost, EntryKey, MappedPoint, Pointer, PointerInput, SettingsNav, Tap, ViewRect,
+};
 use wolf_render::HudKey;
 
 /// CSS pixels to the millimetre: a CSS pixel is 1/96 inch, an inch is 25.4 mm. Real screens differ
@@ -127,6 +129,33 @@ pub fn gamepad_snapshot(buttons: &[bool], axes: &[f64]) -> InputSnapshot {
     }
 }
 
+/// The `PointerEvent.buttons` bit of DOM `MouseEvent.button` `button` (0 main, 1 auxiliary, 2
+/// secondary); `None` for the back and forward buttons and `-1` (no button changed).
+pub fn button_bit(button: i16) -> Option<u16> {
+    match button {
+        0 => Some(POINTER_LEFT),
+        1 => Some(POINTER_MIDDLE),
+        2 => Some(POINTER_RIGHT),
+        _ => None,
+    }
+}
+
+/// The settings modal's input a gamepad made between two polls: the first direction, then
+/// Confirm (A), then Back (B), that went down in `now` and was not down in `before`. A held
+/// button repeats nothing, and one held when the modal opened is not a press.
+pub fn gamepad_settings_nav(before: &InputSnapshot, now: &InputSnapshot) -> Option<SettingsNav> {
+    [
+        (before.up, now.up, SettingsNav::Up),
+        (before.down, now.down, SettingsNav::Down),
+        (before.left, now.left, SettingsNav::Left),
+        (before.right, now.right, SettingsNav::Right),
+        (before.action, now.action, SettingsNav::Confirm),
+        (before.cancel, now.cancel, SettingsNav::Back),
+    ]
+    .into_iter()
+    .find_map(|(was, is, nav)| (is && !was).then_some(nav))
+}
+
 /// The game keys held in `a` or in `b`.
 pub fn either(a: InputSnapshot, b: InputSnapshot) -> InputSnapshot {
     InputSnapshot {
@@ -160,8 +189,10 @@ pub struct KeyMap {
     /// The first finger on the canvas: a tap is the left button, a long
     /// press the right one ([`PointerInput`]).
     finger: PointerInput,
-    /// The last pointer event came from a finger.
+    /// The last pointer event came from a finger or the mouse through [`PointerInput`].
     touched: bool,
+    /// The mouse buttons [`Self::mouse_button`] has pressed and not released.
+    mouse_held: u16,
 }
 
 impl KeyMap {
@@ -187,6 +218,44 @@ impl KeyMap {
     pub fn set_pointer(&mut self, position: (i32, i32), buttons: u16) {
         self.touched = false;
         self.pointer.set(position, buttons);
+    }
+
+    /// The mouse or pen moved over the canvas to `at` (`None`: out of the page's reach). With
+    /// [`Self::mouse_button`], it drives the same [`PointerInput`] as a finger: a click is a tap,
+    /// a drag with the left button down drags, and moving with no button hovers.
+    pub fn mouse_move(&mut self, at: Option<MappedPoint>) {
+        self.touched = true;
+        self.finger.cursor(at);
+    }
+
+    /// The mouse button `bit` ([`POINTER_LEFT`], [`POINTER_RIGHT`], [`POINTER_MIDDLE`]) went
+    /// down or up with the pointer at `at`.
+    pub fn mouse_button(&mut self, bit: u16, pressed: bool, at: Option<MappedPoint>) {
+        self.touched = true;
+        if pressed {
+            self.mouse_held |= bit;
+        } else {
+            self.mouse_held &= !bit;
+        }
+        self.finger.button(bit, pressed, at);
+    }
+
+    /// The mouse event says `buttons` (DOM `PointerEvent.buttons`) are down: a button held here
+    /// and missing there was let go where no event reached the page (outside the window), and
+    /// is released at `at`. The click it would have made is dropped: it lifted unseen.
+    pub fn mouse_sync_buttons(&mut self, buttons: u16, at: Option<MappedPoint>) {
+        for bit in [POINTER_LEFT, POINTER_RIGHT, POINTER_MIDDLE] {
+            if self.mouse_held & bit != 0 && buttons & bit == 0 {
+                self.mouse_button(bit, false, at);
+                self.finger.take_tap();
+            }
+        }
+    }
+
+    /// The browser took the mouse's buttons away: every one lets go, with no click.
+    pub fn mouse_cancel(&mut self) {
+        self.mouse_held = 0;
+        self.finger.release_all();
     }
 
     /// A finger landed on the canvas at `at`.
@@ -557,6 +626,138 @@ mod tests {
         let seen = map.snapshot().mouse;
         map.end_frame();
         seen
+    }
+
+    #[test]
+    fn dom_mouse_buttons_map_to_pointer_bits() {
+        assert_eq!(button_bit(0), Some(POINTER_LEFT));
+        assert_eq!(button_bit(1), Some(POINTER_MIDDLE));
+        assert_eq!(button_bit(2), Some(POINTER_RIGHT));
+        assert_eq!(
+            (button_bit(-1), button_bit(3), button_bit(4)),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn a_mouse_click_is_the_games_left_click_and_a_tap_for_the_host() {
+        let mut map = KeyMap::new();
+        map.mouse_move(on_canvas(40, 60));
+        let moved = frame(&mut map);
+        assert_eq!((moved.x, moved.y, moved.left), (40, 60, false));
+        map.mouse_button(POINTER_LEFT, true, on_canvas(40, 60));
+        let down = frame(&mut map);
+        assert_eq!(
+            (down.x, down.y, down.left, down.right),
+            (40, 60, true, false)
+        );
+        assert_eq!(map.take_tap(), None, "nothing until the button lifts");
+        map.mouse_button(POINTER_LEFT, false, on_canvas(40, 60));
+        assert_eq!(map.take_tap(), Some(Tap::One((40, 60))));
+        assert!(!frame(&mut map).left);
+        // The right button is a two-finger tap, the middle one nothing.
+        map.mouse_button(POINTER_RIGHT, true, on_canvas(40, 60));
+        assert!(frame(&mut map).right);
+        map.mouse_button(POINTER_RIGHT, false, on_canvas(40, 60));
+        assert_eq!(map.take_tap(), Some(Tap::Two));
+        map.mouse_button(POINTER_MIDDLE, true, on_canvas(40, 60));
+        map.mouse_button(POINTER_MIDDLE, false, on_canvas(40, 60));
+        assert_eq!(map.take_tap(), None);
+    }
+
+    #[test]
+    fn a_mouse_drag_is_no_click_and_a_hover_is_the_mouse_alone() {
+        let mut map = KeyMap::new();
+        map.mouse_button(POINTER_LEFT, true, on_canvas(10, 10));
+        assert!(frame(&mut map).left);
+        map.mouse_move(on_canvas(100, 10));
+        map.mouse_button(POINTER_LEFT, false, on_canvas(100, 10));
+        assert_eq!(map.take_tap(), None, "it travelled past a tap's slop");
+        // A mouse that is still over the canvas hovers; the game reads it as it is.
+        map.mouse_move(on_canvas(60, 70));
+        let seen = frame(&mut map);
+        assert_eq!((seen.x, seen.y, seen.left), (60, 70, false));
+    }
+
+    #[test]
+    fn a_button_let_go_outside_the_window_is_released_without_a_click() {
+        let mut map = KeyMap::new();
+        map.mouse_button(POINTER_LEFT, true, on_canvas(10, 10));
+        assert!(frame(&mut map).left);
+        // The next move says no button is down any more.
+        map.mouse_sync_buttons(0, on_canvas(11, 10));
+        map.mouse_move(on_canvas(11, 10));
+        assert!(!frame(&mut map).left);
+        assert_eq!(map.take_tap(), None);
+        // A button that is still down stays down.
+        map.mouse_button(POINTER_LEFT, true, on_canvas(10, 10));
+        map.mouse_sync_buttons(POINTER_LEFT, on_canvas(12, 10));
+        assert!(frame(&mut map).left);
+        map.mouse_cancel();
+        assert!(!frame(&mut map).left);
+        assert_eq!(map.take_tap(), None);
+    }
+
+    #[test]
+    fn the_mouse_and_a_finger_share_the_pointer() {
+        let mut map = KeyMap::new();
+        map.mouse_move(on_canvas(5, 5));
+        map.touch_start(1, on_canvas(40, 60));
+        let seen = frame(&mut map);
+        assert_eq!((seen.x, seen.y, seen.left), (40, 60, true));
+    }
+
+    #[test]
+    fn a_gamepad_navigates_the_settings_modal_by_new_presses() {
+        let none = InputSnapshot::default();
+        let nav = |before: &InputSnapshot, now: &InputSnapshot| gamepad_settings_nav(before, now);
+        for (pressed, expected) in [
+            (InputSnapshot { up: true, ..none }, SettingsNav::Up),
+            (InputSnapshot { down: true, ..none }, SettingsNav::Down),
+            (InputSnapshot { left: true, ..none }, SettingsNav::Left),
+            (
+                InputSnapshot {
+                    right: true,
+                    ..none
+                },
+                SettingsNav::Right,
+            ),
+            (
+                InputSnapshot {
+                    action: true,
+                    ..none
+                },
+                SettingsNav::Confirm,
+            ),
+            (
+                InputSnapshot {
+                    cancel: true,
+                    ..none
+                },
+                SettingsNav::Back,
+            ),
+        ] {
+            assert_eq!(nav(&none, &pressed), Some(expected));
+            assert_eq!(nav(&pressed, &pressed), None, "held: no repeat");
+            assert_eq!(nav(&pressed, &none), None, "released: no input");
+        }
+        // The stick and the D-pad are the same direction to the modal.
+        let stick = gamepad_snapshot(&[], &[0.0, 1.0]);
+        assert_eq!(nav(&none, &stick), Some(SettingsNav::Down));
+        // Another direction pressed while one is held is a new press; a button held when the
+        // modal opened is not one.
+        let both = InputSnapshot {
+            up: true,
+            right: true,
+            ..none
+        };
+        let up = InputSnapshot { up: true, ..none };
+        assert_eq!(nav(&up, &both), Some(SettingsNav::Right));
+        let confirm_held = InputSnapshot {
+            action: true,
+            ..none
+        };
+        assert_eq!(nav(&confirm_held, &confirm_held), None);
     }
 
     #[test]
