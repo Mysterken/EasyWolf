@@ -1,6 +1,7 @@
 //! The three game databases at runtime, read and written by command 250.
 
 use crate::audio::{MAP_SETTINGS_TYPE, system_cell};
+use crate::interpreter::parse_leading_int;
 use crate::xy_array::XyArrayStore;
 use wolf_parsers::database::{FIELD_INT_BASE, FIELD_STRING_BASE};
 use wolf_parsers::{DbDataEntry, DbRawDataRow, DbTypeDat, DbValueIndex, WolfDatabase, WolfString};
@@ -351,7 +352,8 @@ impl Databases {
         if address.field_index == DB_NAME && address.field_name.is_none() {
             let data_index = find_name(address.data_name, db_type.data.iter().map(|d| &d.name))
                 .or_else(|| index(address.data_index))?;
-            return name(&db_type.data.get(data_index)?.name);
+            let row_name = self.data_name(kind, type_index, data_index)?;
+            return Some(DbCell::Str(row_name));
         }
         let (t, d, f) = self.locate(kind, address)?;
         let db_type = self.database(kind)?.types.get(t)?;
@@ -372,6 +374,24 @@ impl Databases {
             }
             DbValueIndex::Unassigned => None,
         }
+    }
+
+    /// The name of row `data_index` of type `type_index` in `kind`, its
+    /// `\d[X]` macros read as the row's index plus `X`; `None` for a row
+    /// that is not there.
+    pub fn data_name(&self, kind: DbKind, type_index: usize, data_index: usize) -> Option<String> {
+        let db_type = self.database(kind)?.types.get(type_index)?;
+        let name = db_type.data.get(data_index)?.name.as_str();
+        Some(expand_index_macro(name, data_index))
+    }
+
+    /// The name of field `field` of type `type_index` in `kind`, its `\d[X]`
+    /// macros read as the field's column plus `X`; `None` for a field that
+    /// is not there.
+    pub fn field_name(&self, kind: DbKind, type_index: usize, field: usize) -> Option<String> {
+        let db_type = self.database(kind)?.types.get(type_index)?;
+        let name = db_type.fields.get(field)?.name.as_str();
+        Some(expand_index_macro(name, field))
     }
 
     /// The index of `address`'s type in `kind`: its name when given and
@@ -625,6 +645,36 @@ fn find_name<'a>(
 ) -> Option<usize> {
     let name = name?;
     names.position(|candidate| candidate.as_str() == name)
+}
+
+/// `name` with each `\d[X]` replaced by the decimal `index + X` (the
+/// editor's "content number + X": in row 12, `\d[4]` reads 16). `X` is read
+/// like `atoi`. A macro without its `]` and an escaped backslash's `d[`
+/// stay as written. Other codes, a nested `\udb[3:\d[0]]` included, stay
+/// for the text expander, which then finds `\udb[3:12]`.
+pub fn expand_index_macro(name: &str, index: usize) -> String {
+    let index = i64::try_from(index).unwrap_or(i64::MAX);
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        if let Some(tail) = after.strip_prefix('\\') {
+            out.push_str("\\\\");
+            rest = tail;
+        } else if let Some(arg) = after.strip_prefix("d[")
+            && let Some(end) = arg.find(']')
+        {
+            let by = i64::from(parse_leading_int(&arg[..end]));
+            out.push_str(&index.saturating_add(by).to_string());
+            rest = &arg[end + 1..];
+        } else {
+            out.push('\\');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A row holding every field's default: numbers at their default, strings
@@ -986,6 +1036,62 @@ mod tests {
             dbs.get(DbKind::User, &renamed),
             Some(DbCell::Str("Stone".into()))
         );
+    }
+
+    #[test]
+    fn a_row_name_reads_its_d_macro_as_its_own_index_plus_x() {
+        // `\d[X]` in a data name is the row's index plus X: in row 1,
+        // `\d[4]` reads 5.
+        let mut database = test_database();
+        database.types[1].data[0].name = WolfString::new("Row \\d[0]");
+        database.types[1].data[1].name = WolfString::new("No.\\d[4]-\\d[-1]");
+        let dbs = Databases::new(None, Some(database), None);
+        let name = |data: i32| {
+            dbs.get(
+                DbKind::Variable,
+                &DbAddress {
+                    type_name: None,
+                    type_index: 1,
+                    data_name: None,
+                    data_index: data,
+                    field_name: None,
+                    field_index: -3,
+                },
+            )
+        };
+        assert_eq!(name(0), Some(DbCell::Str("Row 0".to_owned())));
+        assert_eq!(name(1), Some(DbCell::Str("No.5-0".to_owned())));
+    }
+
+    #[test]
+    fn a_row_name_keeps_a_d_macro_nested_in_a_db_code_resolvable() {
+        // Row 12 named `\udb[3:\d[0]]` reads `\udb[3:12]`, which the text
+        // expander then resolves; `\d[4]` there reads 16.
+        let mut database = test_database();
+        let data = &mut database.types[1].data;
+        let template = data[0].clone();
+        data.resize(13, template);
+        data[12].name = WolfString::new("\\udb[3:\\d[0]]/\\d[4]");
+        let dbs = Databases::new(None, Some(database), None);
+        let name = dbs.data_name(DbKind::Variable, 1, 12);
+        assert_eq!(name.as_deref(), Some("\\udb[3:12]/16"));
+        // A name without the macro, a malformed one, and a bad index.
+        assert_eq!(dbs.data_name(DbKind::Variable, 1, 99), None);
+        assert_eq!(expand_index_macro("a\\d[x]b\\d[", 7), "a7b\\d[");
+        assert_eq!(expand_index_macro("plain", 7), "plain");
+        assert_eq!(expand_index_macro("\\\\d[1]", 7), "\\\\d[1]", "escaped");
+    }
+
+    #[test]
+    fn a_field_name_reads_its_d_macro_as_its_column_plus_x() {
+        let mut database = test_database();
+        database.types[1].fields[1].name = WolfString::new("Col \\d[10]");
+        let dbs = Databases::new(None, Some(database), None);
+        assert_eq!(
+            dbs.field_name(DbKind::Variable, 1, 1).as_deref(),
+            Some("Col 11")
+        );
+        assert_eq!(dbs.field_name(DbKind::Variable, 1, 99), None);
     }
 
     #[test]

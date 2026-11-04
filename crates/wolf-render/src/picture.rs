@@ -202,8 +202,13 @@ pub enum PictureSlot {
     BehindGround,
     /// In the scene, after tile layer 0 and before the characters.
     OverGround,
+    /// After the scene is composed (zoomed) and before the screen tone
+    /// reaches it: the map objects (IDs below 0) of the default order, which
+    /// the tone tints with the map.
+    UnderTone,
     /// After the scene is composed (zoomed and toned) and before the
-    /// windows.
+    /// windows: the screen-space pictures (IDs from 0), which the tone
+    /// never reaches.
     AfterScene,
     /// After the windows.
     AfterWindows,
@@ -212,7 +217,9 @@ pub enum PictureSlot {
 /// How a game orders its pictures against the scene.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PictureOrder {
-    /// Every picture over the finished scene, by ascending Z-order and ID.
+    /// Every picture over the finished scene, by ascending Z-order and ID:
+    /// the negative IDs (map objects) under the screen tone, the others
+    /// (screen-space) after it.
     #[default]
     AfterScene,
     /// Game.exe's order with the settings cell 35 clear: by ID, negative
@@ -224,6 +231,7 @@ impl PictureOrder {
     /// The slot of picture `id`.
     pub fn slot_of(self, id: i32) -> PictureSlot {
         match self {
+            Self::AfterScene if id < 0 => PictureSlot::UnderTone,
             Self::AfterScene => PictureSlot::AfterScene,
             // The legacy branch of Game.exe's picture slots: the
             // bucket bounds are Game.exe's `0x1869f` and `-0x1869f`.
@@ -273,7 +281,8 @@ pub fn render_pictures_scaled(
     scroll: (i32, i32),
     scale: u32,
 ) {
-    PictureLayer {
+    // No screen tone here, so the two slots follow each other.
+    let layer = PictureLayer {
         fonts,
         pictures,
         textures,
@@ -281,8 +290,9 @@ pub fn render_pictures_scaled(
         scroll,
         scale,
         order: PictureOrder::AfterScene,
-    }
-    .draw(dest, PictureSlot::AfterScene);
+    };
+    layer.draw(dest, PictureSlot::UnderTone);
+    layer.draw(dest, PictureSlot::AfterScene);
 }
 
 /// What [`render_pictures_scaled`] draws from, and the order of the game
@@ -1823,14 +1833,52 @@ mod tests {
     }
 
     #[test]
-    fn the_default_order_draws_every_picture_after_the_scene() {
-        for id in [-100_000, -1, 0, 99_999, 100_000] {
+    fn the_default_order_splits_pictures_at_the_screen_tone_by_sign() {
+        // Negative IDs are map objects, drawn under the tone; the others
+        // are screen-space, drawn after it.
+        for id in [i32::MIN, -100_000, -1] {
+            assert_eq!(
+                PictureOrder::default().slot_of(id),
+                PictureSlot::UnderTone,
+                "picture {id}"
+            );
+        }
+        for id in [0, 99_999, 100_000, i32::MAX] {
             assert_eq!(
                 PictureOrder::default().slot_of(id),
                 PictureSlot::AfterScene,
                 "picture {id}"
             );
         }
+    }
+
+    #[test]
+    fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
+        let images = textures(&[("gray.png", solid(2, 2, Color::rgb(100, 100, 100)))]);
+        let mut pictures = Pictures::new();
+        show(&mut pictures, -1, file("gray.png"), at(0, 0));
+        show(&mut pictures, 1, file("gray.png"), at(4, 0));
+        let layer = PictureLayer {
+            fonts: &bitmap(),
+            pictures: &pictures,
+            textures: &images,
+            images: &HashMap::new(),
+            scroll: (0, 0),
+            scale: 1,
+            order: PictureOrder::default(),
+        };
+        let mut fb = FrameBuffer::new(8, 4);
+        // The host's frame: the scene and the map objects, the tone, then
+        // the screen-space pictures.
+        layer.draw(&mut fb, PictureSlot::UnderTone);
+        crate::apply_screen_tone(&mut fb, [-100, -100, -100]);
+        layer.draw(&mut fb, PictureSlot::AfterScene);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(60, 60, 60)), "tinted");
+        assert_eq!(
+            fb.get_pixel(4, 0),
+            Some(Color::rgb(100, 100, 100)),
+            "untouched"
+        );
     }
 
     #[test]

@@ -4425,8 +4425,8 @@ const SOUND_ROW_NONE: i32 = 0xFFFF;
 /// - `int_args[1]`: the fade frames of music, the delay of a sound effect;
 ///   `int_args[3]` the start position (ms, MIDI ticks); `int_args[7]` the
 ///   pan (-255 .. 255); `int_args[8]` the BGS channel, `int_args[6]` the SE
-///   channel (for a file of music, `int_args[6]` is its loop start, not
-///   played here).
+///   channel (for a file of music or background sound, `int_args[6]` is its
+///   loop start in ms, 0 taking the file's own tags; a list row has none).
 /// - Only action 0 plays; actions 1..3 manage sound memory,
 ///   which the engine does not.
 /// - Row `0xFFFF` is -1. Music row -1 fades out and stops; a lower row
@@ -4453,7 +4453,7 @@ fn sound_command(
         SOUND_SE => arg(6),
         _ => 0,
     };
-    let (file, volume, pitch, number) = match source {
+    let (file, volume, pitch, number, spec_loop) = match source {
         2 => {
             let raw = command.str_args.first().map_or("", |s| s.as_str());
             let expanded = expand_values(raw, |name, arg| scope.value(name, arg));
@@ -4469,14 +4469,15 @@ fn sound_command(
                         spec.volume.unwrap_or(volume),
                         spec.pitch.unwrap_or(pitch),
                         None,
+                        spec.loop_start,
                     )
                 }
-                None => (None, 0, 0, Some(-1)),
+                None => (None, 0, 0, Some(-1), None),
             }
         }
-        0 => (None, 0, 0, Some((header >> 8) & 0xFFFF)),
-        1 => (None, 0, 0, Some(arg(2))),
-        _ => (None, 0, 0, Some(-1)),
+        0 => (None, 0, 0, Some((header >> 8) & 0xFFFF), None),
+        1 => (None, 0, 0, Some(arg(2)), None),
+        _ => (None, 0, 0, Some(-1), None),
     };
     if action != SOUND_PLAY {
         return Some(Sound::Nothing);
@@ -4523,12 +4524,20 @@ fn sound_command(
     if file.is_empty() {
         return None;
     }
+    // A file of music or background sound has its loop start in `int_args[6]`
+    // (the sound effect's channel), unless its string gives one; 0 leaves
+    // it to the file's own tags.
+    let loop_start = match kind {
+        SOUND_BGM | SOUND_BGS => spec_loop.unwrap_or_else(|| arg(6)).max(0),
+        _ => 0,
+    };
     let change = BgmChange::Play {
         file,
         volume,
         pitch,
         fade,
         start,
+        loop_start,
         pan,
     };
     match kind {
@@ -4729,6 +4738,7 @@ fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
         pitch,
         fade: 0,
         start: 0,
+        loop_start: 0,
         pan,
     };
     match data
@@ -8388,6 +8398,7 @@ mod tests {
                 pitch,
                 fade,
                 start: 0,
+                loop_start: 0,
                 pan: 0,
             })
         };
@@ -11436,6 +11447,7 @@ mod tests {
                         pitch: 100,
                         fade: 20,
                         start: 500,
+                        loop_start: 0,
                         pan: -255,
                     },
                 },
@@ -11536,23 +11548,35 @@ mod tests {
                 AudioRequest::Bgm(BgmChange::Stop { fade: 4 }),
             ]
         );
-        // Music too: the loop start line is read, not played.
+        // Music too: the loop start line is kept for the player, and
+        // `int_args[6]` is the loop start when the string has no such line.
         let bgm = EventCommand {
             str_args: vec![WolfString::new("BGM/a.mid\r\n60\r\n120\r\n3")],
             ..command(140, &[0x0200_0000, 0, 0, 0, 100, 100, 0])
         };
-        let (mut interpreter, mut world) = run(&[bgm]);
+        let plain = EventCommand {
+            str_args: vec![WolfString::new("BGM/b.ogg")],
+            ..command(140, &[0x0200_0000, 0, 0, 0, 100, 100, 2500])
+        };
+        let (mut interpreter, mut world) = run(&[bgm, plain]);
         interpreter.resume(NONE, &mut world);
-        assert_eq!(
-            world.audio_requests,
-            [AudioRequest::Bgm(BgmChange::Play {
-                file: "BGM/a.mid".into(),
-                volume: 60,
-                pitch: 120,
+        let play = |file: &str, volume, pitch, loop_start| {
+            AudioRequest::Bgm(BgmChange::Play {
+                file: file.into(),
+                volume,
+                pitch,
                 fade: 0,
                 start: 0,
+                loop_start,
                 pan: 0,
-            })]
+            })
+        };
+        assert_eq!(
+            world.audio_requests,
+            [
+                play("BGM/a.mid", 60, 120, 3),
+                play("BGM/b.ogg", 100, 100, 2500)
+            ]
         );
     }
 
@@ -11569,6 +11593,7 @@ mod tests {
             pitch,
             fade: 0,
             start: 0,
+            loop_start: 0,
             pan,
         };
         // An engine save holds no levels: the file plays at 100 %.
@@ -11746,6 +11771,7 @@ mod tests {
                 pitch: 90,
                 fade: 0,
                 start: 0,
+                loop_start: 0,
                 pan: 0,
             })]
         );

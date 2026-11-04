@@ -3936,6 +3936,9 @@ impl EngineHost {
                 },
             );
         }
+        // The map objects (negative IDs) are tinted with the map, the
+        // screen-space pictures (from 0, drawn below) are not.
+        layer(1).draw(&mut self.framebuffer, PictureSlot::UnderTone);
         apply_screen_tone(
             &mut self.framebuffer,
             self.events.world.screen_tone.offsets(),

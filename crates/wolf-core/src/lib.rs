@@ -3,6 +3,7 @@
 pub mod actor;
 pub mod animation;
 pub mod audio;
+pub mod audio_loop;
 pub mod character_effect;
 mod character_path;
 pub mod choice_hit;
