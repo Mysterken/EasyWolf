@@ -114,6 +114,20 @@ impl XyArrayStore {
         self.named.get(name)
     }
 
+    /// The numbers of the numbered arrays, ascending.
+    pub fn numeric_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.numeric.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The names of the named arrays, in byte order.
+    pub fn named_keys(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.named.keys().cloned().collect();
+        names.sort_unstable();
+        names
+    }
+
     /// The array `target` names, if anything made it.
     pub fn array(&self, target: &XyTarget) -> Option<&XyArray> {
         match target {
@@ -207,6 +221,21 @@ mod tests {
         assert_eq!(store.named("1").map(|a| a.get(0, 0)), Some(22));
         assert!(store.numeric(2).is_none());
         assert!(store.named("2").is_none());
+    }
+
+    #[test]
+    fn listing_arrays_sorts_ids_and_names() {
+        let mut store = XyArrayStore::default();
+        assert_eq!(store.numeric_ids(), Vec::<u32>::new());
+        assert_eq!(store.named_keys(), Vec::<String>::new());
+        for id in [10, 2, 33] {
+            store.array_mut(&XyTarget::Numeric(id));
+        }
+        for name in ["b", "B", "a"] {
+            store.array_mut(&XyTarget::Named(name.to_owned()));
+        }
+        assert_eq!(store.numeric_ids(), [2, 10, 33]);
+        assert_eq!(store.named_keys(), ["B", "a", "b"]);
     }
 
     #[test]

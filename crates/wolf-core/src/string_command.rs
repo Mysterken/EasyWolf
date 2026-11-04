@@ -16,6 +16,7 @@ use crate::database::{Databases, DbKind};
 use crate::find_path::{self, Entity, PathTiles, run_find_path_xy};
 use crate::interpreter::parse_leading_int;
 use crate::map_info::MapInfo;
+use crate::picture::{PictureSource, Pictures};
 use crate::xy_array::XyPath;
 
 /// What command 122 asks of the host: text files and speech.
@@ -48,6 +49,20 @@ pub trait StringHost {
         let _ = request;
         false
     }
+
+    /// The game's title from `Game.dat`: the main part and the added part
+    /// (`<<GET_TITLE>>`, `<<GET_TITLE_PLUS>>`); `None` when unknown.
+    fn game_title(&self) -> Option<(String, String)> {
+        None
+    }
+
+    /// The playing time in milliseconds of the audio file at `path`
+    /// (`<<GET_SOUNDTIME>>`); `None` when there is no such file or it
+    /// cannot be measured.
+    fn sound_duration_ms(&self, path: &str) -> Option<u64> {
+        let _ = path;
+        None
+    }
 }
 
 /// The host's [`StringHost`], if it installed one; without one, every file
@@ -77,6 +92,14 @@ impl StringServices {
 
     pub fn speak(&self, request: &SpeechRequest<'_>) -> bool {
         self.0.as_ref().is_some_and(|host| host.speak(request))
+    }
+
+    pub fn game_title(&self) -> Option<(String, String)> {
+        self.0.as_ref()?.game_title()
+    }
+
+    pub fn sound_duration_ms(&self, path: &str) -> Option<u64> {
+        self.0.as_ref()?.sound_duration_ms(path)
     }
 }
 
@@ -216,6 +239,8 @@ pub struct SpecialSources<'a> {
     /// (`/MOVE_EV=-1`).
     pub map: &'a MapInfo,
     pub this_event: Option<u32>,
+    /// The pictures shown (`<<GET_FILENAME_FROM_PICTURE>>`).
+    pub pictures: &'a Pictures,
 }
 
 /// The `>>` every command needs.
@@ -342,6 +367,9 @@ fn run_special(
         log::warn!("{} is not implemented: {text}", find_path::XY_PREFIX);
         return None;
     }
+    if let Some(answer) = run_hidden_code(text, sources) {
+        return Some(answer);
+    }
     if let Some(rest) = text.strip_prefix(SPEECH) {
         let request = speech_request(rest);
         // Nothing to say renders no sound: the empty buffer fails the
@@ -361,6 +389,288 @@ fn run_special(
     // A command this engine does not know answers nothing, and the command
     // that asked goes on.
     Some(String::new())
+}
+
+/// The hidden codes of the manual's `04ev_string_specialcode` page that
+/// read files, text, the databases, the XY arrays and the shown map and
+/// pictures; `None` for a text that starts none of them.
+fn run_hidden_code(text: &str, sources: &SpecialSources<'_>) -> Option<String> {
+    let host = sources.host;
+    let flag = |yes: bool| if yes { "1" } else { "0" }.to_owned();
+    let (name, rest) = split_command(text)?;
+    let answer = match name {
+        "GET_FILE_EXIST" => flag(
+            !rest.ends_with(['/', '\\'])
+                && (host.read_file(rest).is_some() || host.list_folder(rest).is_some()),
+        ),
+        "GET_DIRECTORY_EXIST" => flag(host.list_folder(rest).is_some()),
+        "LOAD_CHECK_WOLFX_FILE" => {
+            // The engine holds no `.wolfx` key, so a file that is there
+            // cannot be read.
+            let path = if rest.ends_with(".wolfx") {
+                rest.to_owned()
+            } else {
+                format!("{rest}.wolfx")
+            };
+            if host.read_file(&path).is_some() {
+                "<<Failed>>".to_owned()
+            } else {
+                NOT_FOUND.to_owned()
+            }
+        }
+        "GET_TITLE" => host.game_title().map_or_else(String::new, |(main, _)| main),
+        "GET_TITLE_PLUS" => host.game_title().map_or_else(String::new, |(_, plus)| plus),
+        "GET_TYPENUM_CDB" => sources.databases.type_count(DbKind::Variable).to_string(),
+        "GET_TYPENUM_UDB" => sources.databases.type_count(DbKind::User).to_string(),
+        "GET_TYPENUM_SDB" => sources.databases.type_count(DbKind::System).to_string(),
+        "GET_XY_LIST" => join_lines(sources.databases.xy_arrays.numeric_ids()),
+        "GET_XYN_LIST" => join_lines(sources.databases.xy_arrays.named_keys()),
+        // Nothing is cached between reads of a save here.
+        "DELETE_SAVE_CACHE" => "1".to_owned(),
+        "GET_IMAGE_SIZE" => image_size(host, rest)
+            .map_or_else(|| NOT_FOUND.to_owned(), |(w, h)| format!("{w}\n{h}")),
+        "GET_SOUNDTIME" => host
+            .sound_duration_ms(rest)
+            .map_or_else(|| "-1".to_owned(), |ms| ms.to_string()),
+        "GET_FILENAME_FROM_PICTURE" => picture_file_name(sources.pictures, rest),
+        "GET_TILE_FILENAME" => tile_file_name(sources.map, rest),
+        "GET_MAPEV_FILENAME" => map_event_file_name(sources.map, rest),
+        _ => return cut_or_wrap(name, rest),
+    };
+    Some(answer)
+}
+
+/// `<<NAME>>rest` split at the first `>>`: the name and the text after it.
+fn split_command(text: &str) -> Option<(&str, &str)> {
+    let (head, rest) = text.strip_prefix("<<")?.split_once(COMMAND_END)?;
+    Some((head, rest))
+}
+
+fn join_lines<T: ToString>(items: Vec<T>) -> String {
+    let lines: Vec<String> = items.iter().map(ToString::to_string).collect();
+    lines.join("\n")
+}
+
+/// The cutting and wrapping codes, whose numbers are in their names:
+/// `CUT_STRING_WIDTH_COUNT=w`, `CUT_STRING_a_b`, `CUT_LINE_STRING_a_b` and
+/// `AUTO_RETURN_STRING_WIDTH_COUNT=w`.
+fn cut_or_wrap(name: &str, text: &str) -> Option<String> {
+    if let Some(width) = name.strip_prefix("CUT_STRING_WIDTH_COUNT=") {
+        return Some(cut_to_width(text, parse_leading_int(width)));
+    }
+    if let Some(width) = name.strip_prefix("AUTO_RETURN_STRING_WIDTH_COUNT=") {
+        return Some(wrap_to_width(text, parse_leading_int(width)));
+    }
+    let (range, line_cut) = match name.strip_prefix("CUT_LINE_STRING_") {
+        Some(range) => (range, true),
+        None => (name.strip_prefix("CUT_STRING_")?, false),
+    };
+    let (from, to) = range.split_once('_')?;
+    let (from, to) = (parse_leading_int(from), parse_leading_int(to));
+    Some(if line_cut {
+        cut_lines(text, from, to)
+    } else {
+        cut_bytes(text, from, to)
+    })
+}
+
+/// The longest start of `text` that is at most `width` wide
+/// ([`text_width`]); line breaks take no width.
+fn cut_to_width(text: &str, width: i32) -> String {
+    let limit = usize::try_from(width).unwrap_or(0);
+    let mut used = 0;
+    let mut out = String::new();
+    for c in text.chars() {
+        let step = if matches!(c, '\r' | '\n') {
+            0
+        } else {
+            text_width(c.encode_utf8(&mut [0; 4]))
+        };
+        if used + step > limit {
+            break;
+        }
+        used += step;
+        out.push(c);
+    }
+    out
+}
+
+/// `text` with a line break wherever the next character would pass `width`;
+/// breaks already there restart the count. A line holds at least one
+/// character, however wide.
+fn wrap_to_width(text: &str, width: i32) -> String {
+    let limit = usize::try_from(width).unwrap_or(0);
+    let mut used = 0;
+    let mut out = String::new();
+    for c in text.chars() {
+        if c == '\n' {
+            used = 0;
+        } else if c != '\r' {
+            let step = text_width(c.encode_utf8(&mut [0; 4]));
+            if used > 0 && used + step > limit {
+                out.push('\n');
+                used = 0;
+            }
+            used += step;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Bytes `from..to` of `text` (the end excluded); a cut inside a character
+/// runs to the end of that character.
+fn cut_bytes(text: &str, from: i32, to: i32) -> String {
+    let snap = |at: i32| {
+        let mut at = usize::try_from(at).unwrap_or(0).min(text.len());
+        while !text.is_char_boundary(at) {
+            at += 1;
+        }
+        at
+    };
+    let (from, to) = (snap(from), snap(to));
+    text.get(from..to).unwrap_or_default().to_owned()
+}
+
+/// Lines `from..=to` of `text` (the first is 0).
+fn cut_lines(text: &str, from: i32, to: i32) -> String {
+    let from = usize::try_from(from).unwrap_or(0);
+    let Ok(to) = usize::try_from(to) else {
+        return String::new();
+    };
+    let wanted = to.saturating_add(1).saturating_sub(from);
+    let lines: Vec<&str> = text.split('\n').skip(from).take(wanted).collect();
+    lines.join("\n")
+}
+
+/// The width and height of the image at `path` (under `Data/`, which the
+/// command does not need), from its PNG, BMP or JPEG header.
+fn image_size(host: &StringServices, path: &str) -> Option<(u32, u32)> {
+    let bytes = host
+        .read_file(&format!("Data/{path}"))
+        .or_else(|| host.read_file(path))?;
+    png_size(&bytes)
+        .or_else(|| bmp_size(&bytes))
+        .or_else(|| jpeg_size(&bytes))
+}
+
+fn be32(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn le32(bytes: &[u8], at: usize) -> Option<i32> {
+    Some(i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn be16(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from(u16::from_be_bytes(
+        bytes.get(at..at + 2)?.try_into().ok()?,
+    )))
+}
+
+/// The IHDR chunk, right after the 8-byte signature.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    Some((be32(bytes, 16)?, be32(bytes, 20)?))
+}
+
+/// The DIB header after the 14-byte file header: the 12-byte core header
+/// holds 16-bit sizes, the others 32-bit ones (a negative height is a
+/// top-down bitmap).
+fn bmp_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(b"BM") {
+        return None;
+    }
+    if le32(bytes, 14)? == 12 {
+        let word = |at: usize| {
+            Some(u32::from(u16::from_le_bytes(
+                bytes.get(at..at + 2)?.try_into().ok()?,
+            )))
+        };
+        return Some((word(18)?, word(20)?));
+    }
+    Some((
+        le32(bytes, 18)?.unsigned_abs(),
+        le32(bytes, 22)?.unsigned_abs(),
+    ))
+}
+
+/// The first start-of-frame marker, found by skipping the segments before.
+fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut at = 2;
+    loop {
+        if *bytes.get(at)? != 0xFF {
+            return None;
+        }
+        let marker = *bytes.get(at + 1)?;
+        match marker {
+            0xFF => at += 1,
+            // Markers without a length.
+            0x01 | 0xD0..=0xD8 => at += 2,
+            // Start of frame (not the table / arithmetic markers).
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
+                return Some((be16(bytes, at + 7)?, be16(bytes, at + 5)?));
+            }
+            0xD9 | 0xDA => return None,
+            _ => at += 2 + usize::try_from(be16(bytes, at + 2)?).ok()?,
+        }
+    }
+}
+
+/// A shown picture's file, or its text for a text picture.
+fn picture_file_name(pictures: &Pictures, id: &str) -> String {
+    let picture = pictures.get(parse_leading_int(id));
+    picture
+        .map(|picture| match &picture.source {
+            PictureSource::Text(text) => text.plain(),
+            other => other.file().unwrap_or_default().to_owned(),
+        })
+        .unwrap_or_else(|| NOT_FOUND.to_owned())
+}
+
+/// Tile image `n` of the map's tileset: 0 the base chips, 1..=31 the
+/// auto-tiles.
+fn tile_file_name(map: &MapInfo, n: &str) -> String {
+    let tileset = map.grid.tileset.as_ref();
+    let file = usize::try_from(parse_leading_int(n))
+        .ok()
+        .zip(tileset)
+        .and_then(|(n, tileset)| match n {
+            0 => Some(&tileset.chip),
+            _ => tileset.autotile_chips.get(n - 1),
+        });
+    file.cloned().unwrap_or_else(|| NOT_FOUND.to_owned())
+}
+
+/// The sheet map event `id` shows, `<TILE>n` for a map tile, empty when
+/// it shows nothing.
+fn map_event_file_name(map: &MapInfo, id: &str) -> String {
+    let wanted = parse_leading_int(id);
+    let found = map.events.iter().position(|character| {
+        character
+            .event
+            .is_some_and(|event| i64::from(event.id) == i64::from(wanted))
+    });
+    let Some(at) = found else {
+        return NOT_FOUND.to_owned();
+    };
+    let sheet = map.graphics.get(at).map_or("", String::as_str);
+    if !sheet.is_empty() {
+        return sheet.to_owned();
+    }
+    let tile = u32::try_from(wanted)
+        .ok()
+        .and_then(|id| map.pages.event(id))
+        .zip(map.looks.get(at).and_then(|live| live.page))
+        .and_then(|(event, page)| event.pages.get(page))
+        .map(|page| page.tile_id)
+        .filter(|&tile| tile >= 0);
+    tile.map_or_else(String::new, |tile| format!("<TILE>{tile}"))
 }
 
 /// `<<GET_ISNUMBER_` + `rest`: the database from the first
@@ -511,6 +821,7 @@ pub fn may_save_to(path: &str) -> bool {
 mod tests {
     use super::*;
     use crate::test_support::{test_common_event, test_database};
+    use crate::xy_array::XyTarget;
     use pretty_assertions::assert_eq;
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -525,6 +836,7 @@ mod tests {
             host: &host,
             map: &MapInfo::default(),
             this_event: None,
+            pictures: &Pictures::default(),
         };
         run_special_command(text, &sources)
     }
@@ -625,6 +937,7 @@ mod tests {
             host: &host,
             map: &MapInfo::default(),
             this_event: None,
+            pictures: &Pictures::default(),
         };
         let ask = |text: &str| run_special_command(text, &sources).unwrap_or_default();
         assert_eq!(ask("<<GET_ISNUMBER_UDB/TYPE=1/ITEM=0>>"), "0");
@@ -705,6 +1018,7 @@ mod tests {
             host: &services,
             map: &MapInfo::default(),
             this_event: None,
+            pictures: &Pictures::default(),
         };
         assert_eq!(run_special_command(text, &sources).as_deref(), Some("1"));
         assert_eq!(
@@ -783,5 +1097,415 @@ mod tests {
         assert!(!may_save_to("\\\\server\\notes.txt"));
         assert!(!may_save_to("Data/BasicData/Game.dat"));
         assert!(may_save_to("Data/BasicData/notes.txt"));
+    }
+
+    /// Everything a special command can read, owned, for the tests of the
+    /// hidden codes.
+    #[derive(Default)]
+    struct Fixture {
+        databases: Databases,
+        host: Option<Rc<ProbeHost>>,
+        map: MapInfo,
+        pictures: Pictures,
+        events: Vec<(u32, String)>,
+    }
+
+    impl Fixture {
+        fn with_host(host: ProbeHost) -> Self {
+            Self {
+                host: Some(Rc::new(host)),
+                ..Self::default()
+            }
+        }
+
+        fn ask(&self, text: &str) -> String {
+            let services = self
+                .host
+                .clone()
+                .map_or_else(StringServices::default, |host| StringServices::new(host));
+            let common = CommonEvents::default();
+            let sources = SpecialSources {
+                common_events: &common,
+                map_events: &self.events,
+                databases: &self.databases,
+                host: &services,
+                map: &self.map,
+                this_event: None,
+                pictures: &self.pictures,
+            };
+            run_special_command(text, &sources).expect("answered")
+        }
+    }
+
+    /// A host with files, folders, a title and sound lengths.
+    #[derive(Default)]
+    struct ProbeHost {
+        files: HashMap<String, Vec<u8>>,
+        folders: HashMap<String, Vec<String>>,
+        title: Option<(String, String)>,
+        sounds: HashMap<String, u64>,
+    }
+
+    impl StringHost for ProbeHost {
+        fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+            self.files.get(path).cloned()
+        }
+
+        fn list_folder(&self, folder_path: &str) -> Option<Vec<String>> {
+            self.folders.get(folder_path).cloned()
+        }
+
+        fn game_title(&self) -> Option<(String, String)> {
+            self.title.clone()
+        }
+
+        fn sound_duration_ms(&self, path: &str) -> Option<u64> {
+            self.sounds.get(path).copied()
+        }
+    }
+
+    #[test]
+    fn file_and_directory_existence() {
+        let mut host = ProbeHost::default();
+        host.files
+            .insert("Data/Graphic/Edy.png".to_owned(), vec![1]);
+        host.folders.insert("Data/Graphic".to_owned(), vec![]);
+        let fixture = Fixture::with_host(host);
+        let ask = |text: &str| fixture.ask(text);
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic/Edy.png"), "1");
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic/Nobody.png"), "0");
+        // A folder counts, unless the path ends in a separator.
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic"), "1");
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic/"), "0");
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic\\"), "0");
+        assert_eq!(ask("<<GET_DIRECTORY_EXIST>>Data/Graphic"), "1");
+        assert_eq!(ask("<<GET_DIRECTORY_EXIST>>Data/Graphic/Edy.png"), "0");
+        assert_eq!(ask("<<GET_DIRECTORY_EXIST>>Data/Nothing"), "0");
+        // Without a host nothing exists.
+        let bare = Fixture::default();
+        assert_eq!(bare.ask("<<GET_FILE_EXIST>>Data/Graphic"), "0");
+        assert_eq!(bare.ask("<<GET_DIRECTORY_EXIST>>Data/Graphic"), "0");
+    }
+
+    #[test]
+    fn wolfx_check_finds_the_file_or_answers_not_found() {
+        let mut host = ProbeHost::default();
+        host.files.insert("Data/a.png.wolfx".to_owned(), vec![1]);
+        let fixture = Fixture::with_host(host);
+        // `.wolfx` is added when missing. The engine never holds a key, so
+        // a file that is there cannot be read: `<<Failed>>`.
+        assert_eq!(
+            fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data/a.png"),
+            "<<Failed>>"
+        );
+        assert_eq!(
+            fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data/a.png.wolfx"),
+            "<<Failed>>"
+        );
+        assert_eq!(
+            fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data/b.png"),
+            "<<NotFound>>"
+        );
+    }
+
+    #[test]
+    fn game_title_and_database_type_counts() {
+        let host = ProbeHost {
+            title: Some(("My Game".to_owned(), "ver 2".to_owned())),
+            ..ProbeHost::default()
+        };
+        let mut fixture = Fixture::with_host(host);
+        assert_eq!(fixture.ask("<<GET_TITLE>>"), "My Game");
+        assert_eq!(fixture.ask("<<GET_TITLE_PLUS>>"), "ver 2");
+        assert_eq!(Fixture::default().ask("<<GET_TITLE>>"), "");
+        assert_eq!(Fixture::default().ask("<<GET_TITLE_PLUS>>"), "");
+        // The test database has 2 types.
+        assert_eq!(fixture.ask("<<GET_TYPENUM_UDB>>"), "0");
+        fixture.databases.user = Some(test_database());
+        let types = fixture.databases.type_count(DbKind::User).to_string();
+        assert_eq!(fixture.ask("<<GET_TYPENUM_UDB>>"), types);
+        assert_ne!(types, "0");
+        assert_eq!(fixture.ask("<<GET_TYPENUM_CDB>>"), "0");
+        assert_eq!(fixture.ask("<<GET_TYPENUM_SDB>>"), "0");
+        fixture.databases.system = Some(test_database());
+        assert_eq!(fixture.ask("<<GET_TYPENUM_SDB>>"), types);
+        fixture.databases.variable = Some(test_database());
+        assert_eq!(fixture.ask("<<GET_TYPENUM_CDB>>"), types);
+    }
+
+    #[test]
+    fn cut_by_width_keeps_whole_characters_inside_the_width() {
+        let fixture = Fixture::default();
+        let ask = |text: &str| fixture.ask(text);
+        // The manual: width 8 keeps あああA (7) and not the next い.
+        assert_eq!(ask("<<CUT_STRING_WIDTH_COUNT=8>>あああAいAAA"), "あああA");
+        assert_eq!(ask("<<CUT_STRING_WIDTH_COUNT=2>>ABCD"), "AB");
+        assert_eq!(ask("<<CUT_STRING_WIDTH_COUNT=9>>あああAい"), "あああAい");
+        assert_eq!(ask("<<CUT_STRING_WIDTH_COUNT=0>>ABCD"), "");
+        assert_eq!(ask("<<CUT_STRING_WIDTH_COUNT=-3>>ABCD"), "");
+        assert_eq!(ask("<<CUT_STRING_WIDTH_COUNT=99>>ABCD"), "ABCD");
+        // Half-width katakana count 1.
+        assert_eq!(ask("<<CUT_STRING_WIDTH_COUNT=2>>ｱｲｳ"), "ｱｲ");
+    }
+
+    #[test]
+    fn cut_by_bytes_snaps_to_the_next_character_boundary() {
+        let fixture = Fixture::default();
+        let ask = |text: &str| fixture.ask(text);
+        // The manual's examples: bytes 5..8 of ABCDEGGHIJK, and 0..2.
+        assert_eq!(ask("<<CUT_STRING_5_8>>ABCDEGGHIJK"), "GGH");
+        assert_eq!(ask("<<CUT_STRING_0_2>>ABCDEGGHIJK"), "AB");
+        assert_eq!(ask("<<CUT_STRING_2_4>>ABCDE"), "CD");
+        // Each hiragana is 3 bytes; a cut inside one runs to its end.
+        assert_eq!(ask("<<CUT_STRING_0_3>>あいう"), "あ");
+        assert_eq!(ask("<<CUT_STRING_0_4>>あいう"), "あい");
+        // A start inside a character moves on to the next boundary too.
+        assert_eq!(ask("<<CUT_STRING_1_3>>あいう"), "");
+        assert_eq!(ask("<<CUT_STRING_1_4>>あいう"), "い");
+        assert_eq!(ask("<<CUT_STRING_0_100>>あい"), "あい");
+        assert_eq!(ask("<<CUT_STRING_6_6>>あい"), "");
+        assert_eq!(ask("<<CUT_STRING_4_2>>ABCDE"), "");
+        assert_eq!(ask("<<CUT_STRING_-5_2>>ABCDE"), "AB");
+    }
+
+    #[test]
+    fn cut_by_lines_is_inclusive_and_zero_based() {
+        let fixture = Fixture::default();
+        let ask = |text: &str| fixture.ask(text);
+        assert_eq!(ask("<<CUT_LINE_STRING_0_0>>ABC\nDEF"), "ABC");
+        assert_eq!(ask("<<CUT_LINE_STRING_1_2>>ABC\nDEF\nGHI"), "DEF\nGHI");
+        assert_eq!(ask("<<CUT_LINE_STRING_1_99>>ABC\nDEF\nGHI"), "DEF\nGHI");
+        assert_eq!(ask("<<CUT_LINE_STRING_5_6>>ABC\nDEF"), "");
+        assert_eq!(ask("<<CUT_LINE_STRING_2_1>>ABC\nDEF\nGHI"), "");
+        assert_eq!(ask("<<CUT_LINE_STRING_-1_0>>ABC\nDEF"), "ABC");
+    }
+
+    #[test]
+    fn auto_return_wraps_at_the_width() {
+        let fixture = Fixture::default();
+        let ask = |text: &str| fixture.ask(text);
+        assert_eq!(
+            ask("<<AUTO_RETURN_STRING_WIDTH_COUNT=8>>あいうえおかきくけこ"),
+            "あいうえ\nおかきく\nけこ"
+        );
+        // A character that does not fit starts the next line.
+        assert_eq!(
+            ask("<<AUTO_RETURN_STRING_WIDTH_COUNT=3>>aあいb"),
+            "aあ\nいb"
+        );
+        // Existing breaks stay and restart the count.
+        assert_eq!(
+            ask("<<AUTO_RETURN_STRING_WIDTH_COUNT=4>>abc\ndefgh"),
+            "abc\ndefg\nh"
+        );
+        assert_eq!(ask("<<AUTO_RETURN_STRING_WIDTH_COUNT=10>>short"), "short");
+        // A character wider than the width still gets its own line.
+        assert_eq!(ask("<<AUTO_RETURN_STRING_WIDTH_COUNT=1>>あい"), "あ\nい");
+        assert_eq!(ask("<<AUTO_RETURN_STRING_WIDTH_COUNT=0>>ab"), "a\nb");
+    }
+
+    #[test]
+    fn xy_lists_name_every_array_in_order() {
+        let mut fixture = Fixture::default();
+        assert_eq!(fixture.ask("<<GET_XY_LIST>>"), "");
+        assert_eq!(fixture.ask("<<GET_XYN_LIST>>"), "");
+        let xy = &mut fixture.databases.xy_arrays;
+        for id in [12, 3, 7] {
+            xy.array_mut(&XyTarget::Numeric(id)).set(0, 0, 1);
+        }
+        for name in ["zeta", "Alpha", "mid"] {
+            xy.array_mut(&XyTarget::Named(name.to_owned())).set(0, 0, 1);
+        }
+        assert_eq!(fixture.ask("<<GET_XY_LIST>>"), "3\n7\n12");
+        assert_eq!(fixture.ask("<<GET_XYN_LIST>>"), "Alpha\nmid\nzeta");
+    }
+
+    #[test]
+    fn deleting_the_save_cache_answers_1() {
+        assert_eq!(Fixture::default().ask("<<DELETE_SAVE_CACHE>>"), "1");
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        bytes
+    }
+
+    fn bmp(width: i32, height: i32) -> Vec<u8> {
+        let mut bytes = b"BM".to_vec();
+        bytes.extend_from_slice(&[0; 12]);
+        bytes.extend_from_slice(&40u32.to_le_bytes());
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        bytes
+    }
+
+    fn jpeg(width: u16, height: u16) -> Vec<u8> {
+        // SOI, an APP0 segment to skip, then SOF2.
+        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00];
+        bytes.extend_from_slice(&[0xFF, 0xC2, 0x00, 0x0B, 0x08]);
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&[1, 1, 0x11, 0]);
+        bytes
+    }
+
+    #[test]
+    fn image_size_reads_png_bmp_and_jpeg_headers() {
+        let mut host = ProbeHost::default();
+        host.files
+            .insert("Data/CharaChip/a.png".to_owned(), png(144, 192));
+        host.files
+            .insert("Data/Picture/b.bmp".to_owned(), bmp(640, -480));
+        host.files
+            .insert("Data/Picture/c.jpg".to_owned(), jpeg(320, 240));
+        host.files
+            .insert("Data/Picture/bad.png".to_owned(), b"nope".to_vec());
+        let fixture = Fixture::with_host(host);
+        // The file name needs no `Data/`.
+        assert_eq!(fixture.ask("<<GET_IMAGE_SIZE>>CharaChip/a.png"), "144\n192");
+        assert_eq!(fixture.ask("<<GET_IMAGE_SIZE>>Picture/b.bmp"), "640\n480");
+        assert_eq!(fixture.ask("<<GET_IMAGE_SIZE>>Picture/c.jpg"), "320\n240");
+        assert_eq!(
+            fixture.ask("<<GET_IMAGE_SIZE>>Picture/bad.png"),
+            "<<NotFound>>"
+        );
+        assert_eq!(
+            fixture.ask("<<GET_IMAGE_SIZE>>Picture/none.png"),
+            "<<NotFound>>"
+        );
+    }
+
+    #[test]
+    fn sound_time_is_the_hosts_length_or_minus_one() {
+        let mut host = ProbeHost::default();
+        host.sounds
+            .insert("Data/SystemFile/SE_Action.ogg".to_owned(), 1300);
+        let fixture = Fixture::with_host(host);
+        assert_eq!(
+            fixture.ask("<<GET_SOUNDTIME>>Data/SystemFile/SE_Action.ogg"),
+            "1300"
+        );
+        assert_eq!(fixture.ask("<<GET_SOUNDTIME>>Data/SE/none.ogg"), "-1");
+        assert_eq!(Fixture::default().ask("<<GET_SOUNDTIME>>x.ogg"), "-1");
+    }
+
+    #[test]
+    fn picture_file_names_or_text() {
+        use crate::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+        let mut fixture = Fixture::default();
+        let show = |id: i32, source: PictureSource| PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Show {
+                source,
+                change: PictureChange::default(),
+            },
+        };
+        fixture.pictures.apply(show(
+            100,
+            PictureSource::File("SystemFile/WindowBase.png".to_owned()),
+        ));
+        fixture.pictures.apply(show(
+            101,
+            PictureSource::Text(crate::text_codes::expand("Hello\nthere", |_, _| None)),
+        ));
+        let ask = |text: &str| fixture.ask(text);
+        assert_eq!(
+            ask("<<GET_FILENAME_FROM_PICTURE>>100"),
+            "SystemFile/WindowBase.png"
+        );
+        assert_eq!(ask("<<GET_FILENAME_FROM_PICTURE>>101"), "Hello\nthere");
+        assert_eq!(ask("<<GET_FILENAME_FROM_PICTURE>>102"), "<<NotFound>>");
+        assert_eq!(ask("<<GET_FILENAME_FROM_PICTURE>>-5"), "<<NotFound>>");
+    }
+
+    #[test]
+    fn tile_file_names_come_from_the_maps_tileset() {
+        let mut fixture = Fixture::default();
+        let ask = |fixture: &Fixture, text: &str| fixture.ask(text);
+        assert_eq!(ask(&fixture, "<<GET_TILE_FILENAME>>0"), "<<NotFound>>");
+        let autotiles = (1..=31)
+            .map(|n| format!("MapChip/[A]Auto{n}.png"))
+            .collect();
+        let grid = crate::map_info::MapGrid {
+            tileset: Some(crate::save::MapTileset {
+                chip: "MapChip/base.png".to_owned(),
+                autotile_chips: autotiles,
+                passability: vec![],
+            }),
+            ..crate::map_info::MapGrid::default()
+        };
+        fixture.map.grid = std::sync::Arc::new(grid);
+        assert_eq!(ask(&fixture, "<<GET_TILE_FILENAME>>0"), "MapChip/base.png");
+        assert_eq!(
+            ask(&fixture, "<<GET_TILE_FILENAME>>1"),
+            "MapChip/[A]Auto1.png"
+        );
+        assert_eq!(
+            ask(&fixture, "<<GET_TILE_FILENAME>>31"),
+            "MapChip/[A]Auto31.png"
+        );
+        assert_eq!(ask(&fixture, "<<GET_TILE_FILENAME>>32"), "<<NotFound>>");
+        assert_eq!(ask(&fixture, "<<GET_TILE_FILENAME>>-1"), "<<NotFound>>");
+    }
+
+    #[test]
+    fn map_event_graphics_are_a_sheet_a_tile_or_not_found() {
+        use crate::map_info::{CharacterInfo, EventInfo};
+        use crate::native_characters::{EventRecord, LiveEvent, MapEventPages, PageRecord};
+        let info = |id: u32| CharacterInfo {
+            event: Some(EventInfo {
+                id,
+                page: Some(0),
+                trigger: 0,
+                range: (0, 0),
+                erased: false,
+            }),
+            ..CharacterInfo::default()
+        };
+        let page = |tile_id: i32| PageRecord {
+            tile_id,
+            opacity: 255,
+            render_mode: 0,
+            direction: 2,
+            frame: 1,
+            settings: [0; 3],
+            move_type: 0,
+            flags: 0,
+            route_flags: 0,
+            shadow_graphic: 0,
+            route: Vec::new(),
+            commands: std::sync::Arc::default(),
+        };
+        let mut fixture = Fixture::default();
+        fixture.map.events = vec![info(1), info(2), info(3)];
+        fixture.map.graphics = vec![
+            "CharaChip/Doctor.png".to_owned(),
+            String::new(),
+            String::new(),
+        ];
+        fixture.map.looks = vec![
+            LiveEvent::of_page(Some(0), Some(&page(-1))),
+            LiveEvent::of_page(Some(0), Some(&page(15))),
+            LiveEvent::of_page(None, None),
+        ];
+        let record = |id: u32, tile: i32| EventRecord {
+            id,
+            name: String::new(),
+            pages: vec![page(tile)],
+        };
+        fixture.map.pages = MapEventPages(std::sync::Arc::new(vec![
+            record(1, -1),
+            record(2, 15),
+            record(3, -1),
+        ]));
+        let ask = |text: &str| fixture.ask(text);
+        assert_eq!(ask("<<GET_MAPEV_FILENAME>>1"), "CharaChip/Doctor.png");
+        assert_eq!(ask("<<GET_MAPEV_FILENAME>>2"), "<TILE>15");
+        assert_eq!(ask("<<GET_MAPEV_FILENAME>>3"), "");
+        assert_eq!(ask("<<GET_MAPEV_FILENAME>>9"), "<<NotFound>>");
     }
 }
