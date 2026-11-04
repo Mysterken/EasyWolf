@@ -23,6 +23,7 @@
 //! ranges (spare variables, event info) are not supported: they read as 0 and cannot be written.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::database::DbKind;
 use crate::direction::Direction;
@@ -548,18 +549,18 @@ impl CommonSelf {
 /// call therefore shares its caller's set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommonSelves {
-    by_event: HashMap<u32, CommonSelf>,
+    by_event: HashMap<u32, Rc<CommonSelf>>,
 }
 
 impl CommonSelves {
     /// Common event `id`'s variables, if any was ever written.
     pub fn get(&self, id: u32) -> Option<&CommonSelf> {
-        self.by_event.get(&id)
+        self.by_event.get(&id).map(Rc::as_ref)
     }
 
     /// Common event `id`'s variables, created (all 0 and `""`) on first use.
     pub fn get_mut(&mut self, id: u32) -> &mut CommonSelf {
-        self.by_event.entry(id).or_default()
+        Rc::make_mut(self.by_event.entry(id).or_default())
     }
 
     /// `C[n]` of common event `id` as a number.
@@ -569,7 +570,9 @@ impl CommonSelves {
 
     /// Every common event's set ever written, in no particular order.
     pub fn iter(&self) -> impl Iterator<Item = (u32, &CommonSelf)> {
-        self.by_event.iter().map(|(&id, cself)| (id, cself))
+        self.by_event
+            .iter()
+            .map(|(&id, cself)| (id, cself.as_ref()))
     }
 }
 
@@ -622,6 +625,20 @@ impl Comparison {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn a_cloned_common_selves_copies_a_set_only_when_written() {
+        let mut selves = CommonSelves::default();
+        selves.get_mut(5).set_int(1, 7);
+        let snapshot = selves.clone();
+        let shared =
+            |a: &CommonSelves, b: &CommonSelves, id| Rc::ptr_eq(&a.by_event[&id], &b.by_event[&id]);
+        assert!(shared(&selves, &snapshot, 5));
+        selves.get_mut(5).set_int(1, 9);
+        assert!(!shared(&selves, &snapshot, 5));
+        assert_eq!((selves.int(5, 1), snapshot.int(5, 1)), (9, 7));
+        assert!(snapshot.get(6).is_none());
+    }
 
     #[test]
     fn database_references_decode_type_data_and_field() {

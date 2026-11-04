@@ -990,6 +990,58 @@ impl EventActor {
         }
     }
 
+    /// Whether [`Self::tick`] with these arguments may read or write the world
+    /// (obstacles, the random generator, variables) and so needs the route
+    /// context. `false` means [`Self::tick_without_world`] gives the same
+    /// result: the actor holds no forced route, is at rest on a tile, and
+    /// either is not autonomous, shows a stationary page, or its move frequency
+    /// timer, one frame step on, is still at or below `20 * move_frequency^2`.
+    pub fn needs_route_world(
+        &self,
+        page: Option<&WolfEventPage>,
+        autonomous: bool,
+        frame_step: u32,
+    ) -> bool {
+        if self.forced.is_some() || self.body.is_moving || self.jump > 0 {
+            return true;
+        }
+        if !autonomous {
+            return false;
+        }
+        let Some(page) = page else {
+            return false;
+        };
+        if !matches!(
+            page.move_type,
+            MOVE_TYPE_CUSTOM | MOVE_TYPE_RANDOM | MOVE_TYPE_TOWARD_HERO
+        ) {
+            return false;
+        }
+        let idle = i32::try_from(frame_step.max(1)).unwrap_or(i32::MAX);
+        let frequency = i32::from(self.move_frequency);
+        let threshold = FREQUENCY_FRAMES
+            .saturating_mul(frequency)
+            .saturating_mul(frequency);
+        self.idle_frames.saturating_add(idle) > threshold
+    }
+
+    /// [`Self::tick`] for an actor [`Self::needs_route_world`] clears: the
+    /// body moves on and a route wait counts down, which is all the tick does
+    /// before the move frequency timer allows the page to move.
+    pub fn tick_without_world(
+        &mut self,
+        page: Option<&WolfEventPage>,
+        autonomous: bool,
+        frame_step: u32,
+    ) {
+        debug_assert!(!self.needs_route_world(page, autonomous, frame_step));
+        let step = frame_step.max(1);
+        self.update_body(step);
+        if self.wait > 0 {
+            self.wait = self.wait.saturating_sub(step);
+        }
+    }
+
     /// The part of [`Self::tick`] that needs no page: the body moves on and
     /// the forced route runs. An event showing no page takes only this
     /// frame: the route belongs to the character, and may be what
@@ -4425,6 +4477,82 @@ mod tests {
         let mut actor = EventActor::new(&event);
         actor.show_page(Some(0), event.pages.first());
         (event, actor)
+    }
+
+    /// Whether a tick that `needs_route_world` says needs none is the same as
+    /// the full tick, over a long run of every move type and frequency, with
+    /// a route wait and a forced route thrown in.
+    #[test]
+    fn a_tick_without_route_world_matches_the_full_tick() {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        for move_type in [0, MOVE_TYPE_CUSTOM, MOVE_TYPE_RANDOM, MOVE_TYPE_TOWARD_HERO] {
+            for frequency in 0..=6u8 {
+                for autonomous in [false, true] {
+                    for frame_step in [1u32, 2] {
+                        let (event, mut actor) = mover(2, 2, move_type, frequency);
+                        actor.wait = 3;
+                        let mut skipped = 0;
+                        for _ in 0..500 {
+                            let page = event.pages.first();
+                            let mut context = context(&tiles, (6, 6));
+                            context.frame_step = frame_step;
+                            let cheap = !actor.needs_route_world(page, autonomous, frame_step);
+                            let mut light = actor.clone();
+                            if cheap {
+                                light.tick_without_world(page, autonomous, frame_step);
+                            }
+                            actor.tick(&event.pages[0], &context, &mut DetachedHost, autonomous);
+                            if cheap {
+                                skipped += 1;
+                                assert_eq!(
+                                    light, actor,
+                                    "type {move_type} frequency {frequency} autonomous {autonomous}"
+                                );
+                            }
+                        }
+                        if move_type == 0 || !autonomous {
+                            assert_eq!(skipped, 500, "a stationary actor never needs the world");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_actor_with_a_forced_route_or_mid_step_needs_the_route_world() {
+        let (event, mut actor) = mover(2, 2, 0, 3);
+        let page = event.pages.first();
+        assert!(!actor.needs_route_world(page, true, 1));
+        actor.body.is_moving = true;
+        assert!(actor.needs_route_world(page, true, 1));
+        actor.body.is_moving = false;
+        actor.jump = 4;
+        assert!(actor.needs_route_world(page, true, 1));
+        actor.jump = 0;
+        actor.forced = Some(ForcedRoute {
+            route: forced(0, vec![cmd(21, &[0, 0])]),
+            index: 0,
+            common_event: None,
+        });
+        assert!(actor.needs_route_world(page, false, 1));
+    }
+
+    #[test]
+    fn a_random_page_needs_the_route_world_only_on_the_frame_it_may_move() {
+        // Frequency 3: moves once the timer is above 180.
+        let (event, mut actor) = mover(2, 2, MOVE_TYPE_RANDOM, 3);
+        let page = event.pages.first();
+        assert!(!actor.needs_route_world(page, true, 1));
+        actor.idle_frames = 179;
+        assert!(!actor.needs_route_world(page, true, 1), "181 not reached");
+        actor.idle_frames = 180;
+        assert!(
+            actor.needs_route_world(page, true, 1),
+            "this frame makes 181"
+        );
+        assert!(!actor.needs_route_world(page, false, 1), "not autonomous");
     }
 
     #[test]

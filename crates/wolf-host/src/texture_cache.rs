@@ -57,11 +57,35 @@ impl PictureBudget {
     /// Notes that `shown` are on screen in this frame.
     ///
     /// The recency is kept with no limit set too, for [`Self::trim`].
+    #[cfg(test)]
     pub(crate) fn touch(&mut self, shown: &HashSet<String>) {
+        self.touch_names(shown.iter().map(String::as_str));
+    }
+
+    /// [`Self::touch`] for names borrowed from the scene: a name already
+    /// known is updated in place, so a frame that shows what it showed
+    /// before takes no allocation.
+    pub(crate) fn touch_names<'a>(&mut self, shown: impl IntoIterator<Item = &'a str>) {
         self.clock += 1;
         for file in shown {
-            self.last_shown.insert(file.clone(), self.clock);
+            if let Some(seen) = self.last_shown.get_mut(file) {
+                *seen = self.clock;
+            } else {
+                self.last_shown.insert(file.to_owned(), self.clock);
+            }
         }
+    }
+
+    /// Whether the pixel bytes of `textures` fit the limit (always, with none).
+    pub(crate) fn fits(&self, textures: &HashMap<String, Texture>) -> bool {
+        self.limit
+            .is_none_or(|limit| textures.values().map(texture_bytes).sum::<usize>() <= limit)
+    }
+
+    /// The frame `file` was last touched in, if it was.
+    #[cfg(test)]
+    pub(crate) fn last_shown(&self, file: &str) -> Option<u64> {
+        self.last_shown.get(file).copied()
     }
 
     /// Drops the least recently shown pictures of `textures` that are not in `shown`, until the
@@ -173,6 +197,34 @@ mod tests {
             .iter()
             .map(|file| ((*file).to_owned(), square(10)))
             .collect()
+    }
+
+    #[test]
+    fn touching_names_updates_the_recency_in_place() {
+        let mut budget = PictureBudget::default();
+        budget.touch_names(["a", "b"]);
+        budget.touch_names(["b"]);
+        budget.touch(&set(&["c"]));
+        assert_eq!(
+            (
+                budget.last_shown("a"),
+                budget.last_shown("b"),
+                budget.last_shown("c")
+            ),
+            (Some(1), Some(2), Some(3))
+        );
+        assert_eq!(budget.last_shown.len(), 3);
+    }
+
+    #[test]
+    fn a_cache_fits_when_unlimited_or_under_the_limit() {
+        let mut budget = PictureBudget::default();
+        let textures = cache(&["a", "b"]);
+        assert!(budget.fits(&textures));
+        budget.set_limit(Some(2 * 400));
+        assert!(budget.fits(&textures));
+        budget.set_limit(Some(2 * 400 - 1));
+        assert!(!budget.fits(&textures));
     }
 
     #[test]

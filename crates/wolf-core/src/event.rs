@@ -412,6 +412,33 @@ impl EventRunner {
             .find(|actor| actor.event_id == Some(event.id))
     }
 
+    /// [`Self::actor_of`] for the map's event `index`: the actor at the same
+    /// index (they are placed one per event, in order) when it is the
+    /// event's, else the search by ID.
+    fn actor_at(&self, index: usize, event: &WolfMapEvent) -> Option<&EventActor> {
+        self.actors
+            .get(index)
+            .filter(|actor| actor.event_id == Some(event.id))
+            .or_else(|| self.actor_of(event))
+    }
+
+    /// [`Self::shown_page_index`] for the map's event `index`.
+    pub fn shown_page_index_at(&self, index: usize, event: &WolfMapEvent) -> Option<usize> {
+        match self.actor_at(index, event) {
+            Some(actor) if actor.is_erasing() => actor.page,
+            _ => active_page_index(event, &self.world.variables, self.map_id),
+        }
+    }
+
+    /// [`Self::active_page`] for the map's event `index`.
+    pub fn active_page_at<'e>(
+        &self,
+        index: usize,
+        event: &'e WolfMapEvent,
+    ) -> Option<&'e WolfEventPage> {
+        event.pages.get(self.shown_page_index_at(index, event)?)
+    }
+
     /// Whether event `index` may start or be marked: not reached by
     /// command 173 (Game.exe tests in every trigger check,
     /// the command 211 marks and the parallel page).
@@ -513,7 +540,7 @@ impl EventRunner {
             self.marks = vec![false; events.len()];
         }
         for (i, event) in events.iter().enumerate() {
-            let index = self.shown_page_index(event);
+            let index = self.shown_page_index_at(i, event);
             if let Some(actor) = self.actors.get_mut(i) {
                 actor.show_page(index, index.and_then(|i| event.pages.get(i)));
             }
@@ -743,7 +770,7 @@ impl EventRunner {
     fn path_entity(&self, events: &[WolfMapEvent], index: usize) -> Entity {
         let event = &events[index];
         let actor = self.actors.get(index);
-        let page = self.active_page(event);
+        let page = self.active_page_at(index, event);
         let at = actor.map_or(HalfPoint::of_tile(event.x, event.y), EventActor::position);
         Entity {
             id: i32::try_from(event.id).unwrap_or(-1),
@@ -831,7 +858,9 @@ impl EventRunner {
         occupants.clear();
         for index in (0..events.len()).filter(|&index| Some(index) != except) {
             let (Some(page), Some(actor)) = (
-                events.get(index).and_then(|event| self.active_page(event)),
+                events
+                    .get(index)
+                    .and_then(|event| self.active_page_at(index, event)),
                 self.actors.get(index),
             ) else {
                 continue;
@@ -920,7 +949,7 @@ impl EventRunner {
         index: usize,
         triggers: &[u8],
     ) -> Option<(EventBody, u8)> {
-        let page = self.active_page(events.get(index)?)?;
+        let page = self.active_page_at(index, events.get(index)?)?;
         let actor = self.actors.get(index)?;
         (triggers.contains(&page.trigger_type) && !actor.is_jumping() && !actor.is_erasing())
             .then(|| (EventBody::new(actor.position(), page), page.trigger_type))
@@ -935,7 +964,7 @@ impl EventRunner {
         let (Some(event), Some(actor)) = (events.get(index), self.actors.get(index)) else {
             return true;
         };
-        let Some(page) = self.active_page(event) else {
+        let Some(page) = self.active_page_at(index, event) else {
             return true;
         };
         if actor.is_solid(page) {
@@ -1101,7 +1130,7 @@ impl EventRunner {
             self.may_start(index)
                 && (self.marks.get(index).copied().unwrap_or(false)
                     || self
-                        .active_page(event)
+                        .active_page_at(index, event)
                         .is_some_and(|page| page.trigger_type == TRIGGER_AUTORUN))
         })
     }
@@ -1125,7 +1154,7 @@ impl EventRunner {
         events.iter().enumerate().position(|(index, event)| {
             self.may_start(index)
                 && self
-                    .active_page(event)
+                    .active_page_at(index, event)
                     .is_some_and(|page| page.trigger_type == TRIGGER_AUTORUN)
         })
     }
@@ -1136,7 +1165,7 @@ impl EventRunner {
         if !self.may_start(index) {
             return None;
         }
-        let page_index = self.shown_page_index(event)?;
+        let page_index = self.shown_page_index_at(index, event)?;
         let page = event.pages.get(page_index)?;
         (page.trigger_type == TRIGGER_PARALLEL).then_some(ParallelPage {
             event_id: event.id,
@@ -1424,7 +1453,9 @@ impl EventRunner {
                 TRIGGER_EVENT_TOUCH,
             ];
             for (index, event) in events.iter().enumerate() {
-                let trigger = self.active_page(event).map(|page| page.trigger_type);
+                let trigger = self
+                    .active_page_at(index, event)
+                    .map(|page| page.trigger_type);
                 if trigger.is_some_and(|t| hero_triggers.contains(&t))
                     && let Some(mark) = self.marks.get_mut(index)
                 {
@@ -1442,7 +1473,7 @@ impl EventRunner {
             }
             let event = events.get(index)?;
             let autorun = self
-                .active_page(event)
+                .active_page_at(index, event)
                 .is_some_and(|page| page.trigger_type == TRIGGER_AUTORUN);
             if !autorun && let Some(actor) = self.actors.get_mut(index) {
                 actor.turn_on_start(
@@ -1467,7 +1498,7 @@ impl EventRunner {
     fn apply_start_requests(&mut self, events: &[WolfMapEvent]) {
         for id in std::mem::take(&mut self.world.start_requests) {
             if let Some(index) = events.iter().position(|event| event.id == id)
-                && self.active_page(&events[index]).is_some()
+                && self.active_page_at(index, &events[index]).is_some()
                 && self.may_start(index)
             {
                 self.mark(index);
@@ -1750,11 +1781,20 @@ impl EventRunner {
         autonomous: bool,
         start: Option<MoveRoute>,
     ) {
-        let page = events.get(index).and_then(|event| self.active_page(event));
+        let page = events
+            .get(index)
+            .and_then(|event| self.active_page_at(index, event));
         // A forced route belongs to the character, not to its page:
         // an event showing none still steps it. Everything else about a
         // pageless event stands still.
         if page.is_none() && start.is_none() && !self.actors[index].has_forced_route() {
+            return;
+        }
+        // An actor the tick leaves where it is, or whose move timer has not
+        // run out, reads no obstacles: skip building the tables of them.
+        let frame_step = self.world.frame_step;
+        if start.is_none() && !self.actors[index].needs_route_world(page, autonomous, frame_step) {
+            self.actors[index].tick_without_world(page, autonomous, frame_step);
             return;
         }
         let leader = (player.tile_x, player.tile_y);
@@ -2006,7 +2046,7 @@ impl EventRunner {
             Some(index) => {
                 let has_graphic = events
                     .get(index)
-                    .and_then(|event| self.active_page(event))
+                    .and_then(|event| self.active_page_at(index, event))
                     .is_some_and(|page| Self::shows_graphic(&self.actors[index], page));
                 let occupants = self.unit_occupants(events, Some(index), Some(player));
                 let world = UnitOccupants {
@@ -2270,7 +2310,10 @@ impl EventRunner {
     ) {
         tiles.clear();
         for (index, event) in events.iter().enumerate() {
-            let Some(page) = self.active_page(event).filter(|_| Some(index) != except) else {
+            let Some(page) = self
+                .active_page_at(index, event)
+                .filter(|_| Some(index) != except)
+            else {
                 continue;
             };
             match self.actors.get(index) {
@@ -2997,6 +3040,64 @@ mod tests {
             runner.tick(player, &input, events, world);
         }
         (player.tile_x, player.tile_y)
+    }
+
+    #[test]
+    fn stationary_events_tick_without_building_the_obstacle_tables() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events: Vec<WolfMapEvent> = (0..150)
+            .map(|id| {
+                visible(test_event(
+                    id,
+                    i32::try_from(id % 9).unwrap(),
+                    5,
+                    0,
+                    Vec::new(),
+                ))
+            })
+            .collect();
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        // The hero's own step builds its tables; the 150 events' must not.
+        runner.scratch = TickScratch::default();
+        for _ in 0..10 {
+            runner.update_map_events(&player, &events, &world, ControlInput::default());
+        }
+        assert_eq!(runner.scratch.occupants.capacity(), 0);
+        assert_eq!(runner.scratch.tiles.capacity(), 0);
+        assert_eq!(runner.scratch.entities.capacity(), 0);
+    }
+
+    #[test]
+    fn indexed_lookups_agree_with_the_search_by_id() {
+        let events = [
+            visible(test_event(7, 1, 1, 0, Vec::new())),
+            visible(test_event(3, 2, 2, 0, Vec::new())),
+        ];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(
+                runner.shown_page_index_at(index, event),
+                runner.shown_page_index(event)
+            );
+            assert_eq!(
+                runner.active_page_at(index, event),
+                runner.active_page(event)
+            );
+        }
+        // A wrong index falls back to the search by ID.
+        assert_eq!(
+            runner.active_page_at(1, &events[0]),
+            runner.active_page(&events[0])
+        );
+        assert_eq!(
+            runner.active_page_at(9, &events[0]),
+            runner.active_page(&events[0])
+        );
     }
 
     #[test]

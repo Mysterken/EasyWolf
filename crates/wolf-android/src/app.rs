@@ -455,6 +455,7 @@ impl MobileApp {
         }
         self.session
             .sync_host(&mut self.host, self.hardware_keys.no_clip());
+        self.pointer.set_long_press_ms(self.host.long_press_ms);
     }
 
     /// Puts the volume settings in front of the host's audio. The new host starts from a clean
@@ -1920,18 +1921,9 @@ impl MobileApp {
     /// where the pixels per millimetre come from; before a window exists the pointer keeps its
     /// default (a 96 dpi screen).
     fn feed_pointer_scale(&mut self) {
-        let frame = self.host.presentation();
-        let settings = self.session.settings();
-        let viewport = Viewport::for_mode(
-            settings.scale_mode,
-            settings.portrait_position,
-            frame.width,
-            frame.height,
-            self.screen.0,
-            self.screen.1,
-        );
-        let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
-        self.pointer.set_view(&viewport.rect(), screen);
+        let viewport = self.game_viewport();
+        self.pointer
+            .set_view(&viewport.rect(), self.host.scene_size());
         if let Some(presenter) = &self.presenter {
             #[allow(clippy::cast_possible_truncation)]
             let per_mm = (presenter.window.scale_factor() * DP_PER_INCH / MM_PER_INCH) as f32;
@@ -1942,18 +1934,35 @@ impl MobileApp {
     /// A screen position on the game's screen, through the viewport the
     /// surface is presented in (the margins around it are not the game).
     fn map_point(&self, x: f64, y: f64) -> Option<MappedPoint> {
-        let frame = self.host.presentation();
+        self.game_viewport().rect().map_extended(
+            (x, y),
+            self.host.scene_size(),
+            self.host.resolution(),
+        )
+    }
+
+    /// Where the frame shown ([`EngineHost::shown_frame`]: the game's, or the wider map "Extend
+    /// Map" draws around it) is drawn on the screen.
+    fn game_viewport(&self) -> Viewport {
+        let frame = self.host.shown_frame();
         let settings = self.session.settings();
-        let viewport = Viewport::for_mode(
+        Viewport::for_mode(
             settings.scale_mode,
             settings.portrait_position,
             frame.width,
             frame.height,
             self.screen.0,
             self.screen.1,
-        );
-        let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
-        viewport.rect().map((x, y), screen)
+        )
+    }
+
+    /// Gives the host the shape of the screen when "Extend Map" is on, so it draws the map out
+    /// to the screen's edges; none otherwise or before the screen has a size.
+    fn sync_extend_aspect(&mut self) {
+        let (width, height) = self.screen;
+        let aspect = (self.session.settings().extend_map && width > 0 && height > 0)
+            .then(|| width as f32 / height as f32);
+        self.host.set_extend_aspect(aspect);
     }
 
     /// The screen changed size: the controls are laid out again. A resize to the size already
@@ -2224,12 +2233,17 @@ impl MobileApp {
             self.pointer.advance(self.timestep.elapsed(ticks));
             self.host.input = self.input();
             let began = Instant::now();
-            for _ in 0..ticks {
+            // The developer fast-forward runs several ticks for each one that is due.
+            let simulated = ticks.saturating_mul(
+                self.session
+                    .tick_multiplier(self.hardware_keys.fast_forward_held()),
+            );
+            for _ in 0..simulated {
                 self.host.step();
             }
             let spent = began.elapsed();
             self.host
-                .record_ticks(now.saturating_duration_since(self.epoch), ticks, spent);
+                .record_ticks(now.saturating_duration_since(self.epoch), simulated, spent);
             // The game's ExitGame ends the game, not the app, when there is a library to return to.
             if self.host.should_exit && self.library.is_some() {
                 self.show_library();
@@ -2384,6 +2398,7 @@ impl ApplicationHandler for MobileApp {
             }
             WindowEvent::RedrawRequested => match &mut self.mode {
                 Mode::Game => {
+                    self.sync_extend_aspect();
                     let began = Instant::now();
                     self.host.render();
                     self.host.record_draw(began.elapsed());
@@ -3005,6 +3020,73 @@ mod tests {
         }
         key_up(&mut app, &Key::Named(NamedKey::Enter));
         assert!(!app.input().action);
+    }
+
+    #[test]
+    fn the_fast_forward_key_multiplies_the_ticks_of_a_frame_when_unlocked() {
+        let mut app = rendered();
+        app.session.replace_settings(PlayerSettings {
+            developer_options: true,
+            fast_forward_speed: 3,
+            ..PlayerSettings::default()
+        });
+        let ticks = |app: &MobileApp| app.host().tick_count;
+        let before = ticks(&app);
+        tick(&mut app);
+        assert_eq!(ticks(&app) - before, 1);
+        key_down(&mut app, &Key::Named(NamedKey::F5));
+        let before = ticks(&app);
+        tick(&mut app);
+        assert_eq!(ticks(&app) - before, 3);
+        key_up(&mut app, &Key::Named(NamedKey::F5));
+        key_down(&mut app, &Key::Character("`".into()));
+        let before = ticks(&app);
+        tick(&mut app);
+        assert_eq!(ticks(&app) - before, 3, "the backquote too");
+        key_up(&mut app, &Key::Character("`".into()));
+        app.session.replace_settings(PlayerSettings::default());
+        key_down(&mut app, &Key::Named(NamedKey::F5));
+        let before = ticks(&app);
+        tick(&mut app);
+        assert_eq!(ticks(&app) - before, 1, "locked");
+    }
+
+    #[test]
+    fn extend_map_presents_the_wider_frame_and_maps_touches_across_it() {
+        let mut app = app();
+        app.session.replace_settings(PlayerSettings {
+            extend_map: true,
+            ..PlayerSettings::default()
+        });
+        app.sync_extend_aspect();
+        app.host.render();
+        // A 2400 x 1080 screen over the 320 x 240 game: 533 columns of map.
+        assert_eq!(app.host().scene_size(), (533, 240));
+        // Small games draw their windows larger: the frame has the scene's shape at that scale.
+        let shown = app.host().shown_frame();
+        assert_eq!(shown.width * 240, 533 * shown.height);
+        let middle = app.map_point(1200.0, 540.0).unwrap();
+        assert!(middle.inside);
+        assert!((159..=161).contains(&middle.position.0), "{middle:?}");
+        assert!((119..=121).contains(&middle.position.1), "{middle:?}");
+        let margin = app.map_point(200.0, 540.0).unwrap();
+        assert!(margin.inside && margin.position.0 < 0, "{margin:?}");
+        // Off again: the game's own frame and the plain mapping.
+        app.session.replace_settings(PlayerSettings::default());
+        app.sync_extend_aspect();
+        app.host.render();
+        assert_eq!(app.host().scene_size(), (320, 240));
+    }
+
+    #[test]
+    fn the_pointer_takes_the_long_press_time_from_the_settings() {
+        let mut app = rendered();
+        app.session.replace_settings(PlayerSettings {
+            long_press_ms: 1500,
+            ..PlayerSettings::default()
+        });
+        tick(&mut app);
+        assert_eq!(app.pointer.long_press_ms(), 1500);
     }
 
     #[test]

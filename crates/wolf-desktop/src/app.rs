@@ -23,7 +23,7 @@ use wolf_host::{
 };
 use wolf_render::{HudKey, PacingHud};
 
-use crate::input_map::{InputMap, hud_key, is_no_clip_key};
+use crate::input_map::{InputMap, hud_key, is_fast_forward_key, is_no_clip_key};
 use crate::options::PacingOptions;
 use crate::pacing_session::{PacingSession, PresentTiming};
 use crate::pointer_map::{Geometry, button_bit, view_rect};
@@ -88,7 +88,7 @@ impl SoftbufferPresenter {
         let acquire = acquiring.elapsed();
         let presenting = Instant::now();
         scale_framebuffer(
-            host.presentation(),
+            host.shown_frame(),
             &mut buffer,
             self.size.width,
             self.size.height,
@@ -320,6 +320,8 @@ pub struct DesktopApp {
     store: SettingsStore,
     /// A Ctrl key is held: no-clip besides the developer setting.
     no_clip_held: bool,
+    /// A developer fast-forward key (`F5`, backquote) is held.
+    fast_forward_held: bool,
     /// The left button went down on the modal and has not come up: moves drag its sliders.
     modal_mouse: bool,
     /// The fingers whose touch began on the modal.
@@ -397,6 +399,7 @@ impl DesktopApp {
             session,
             store,
             no_clip_held: false,
+            fast_forward_held: false,
             modal_mouse: false,
             modal_touches: Vec::new(),
             panel_mouse: None,
@@ -416,6 +419,10 @@ impl DesktopApp {
         if is_no_clip_key(code) {
             self.no_clip_held = event.state.is_pressed();
             self.session.sync_host(&mut self.host, self.no_clip_held);
+            return false;
+        }
+        if is_fast_forward_key(code) {
+            self.fast_forward_held = event.state.is_pressed();
             return false;
         }
         let Some(key) = hud_key(code) else {
@@ -439,24 +446,36 @@ impl DesktopApp {
     /// presenter drew the game in the window (the margins around it are not
     /// the game). `None` before there is a window.
     fn map_point(&self, position: (f64, f64)) -> Option<MappedPoint> {
-        let (view, screen) = self.view()?;
-        view.map(position, screen)
+        let (view, scene) = self.view()?;
+        view.map_extended(position, scene, self.host.resolution())
     }
 
-    /// Where the game is drawn in the window, and the game's size in its own pixels.
+    /// Where the frame shown is drawn in the window, and the size of the scene it shows in the
+    /// game's own pixels (the game's screen, or the wider map "Extend Map" draws around it).
     fn view(&self) -> Option<(wolf_host::ViewRect, (u32, u32))> {
         let presenter = self.presenter.as_ref()?;
         let size = presenter.window().inner_size();
-        let frame = self.host.presentation();
+        let frame = self.host.shown_frame();
         let view = view_rect(
             presenter.geometry(),
             (size.width, size.height),
             (frame.width, frame.height),
         );
-        Some((
-            view,
-            (self.host.framebuffer.width, self.host.framebuffer.height),
-        ))
+        Some((view, self.host.scene_size()))
+    }
+
+    /// Gives the host the shape of the window when "Extend Map" is on, so it draws the map out
+    /// to the window's edges; none otherwise or before the window has a size.
+    fn sync_extend_aspect(&mut self) {
+        let aspect = self
+            .session
+            .settings()
+            .extend_map
+            .then(|| self.window_size())
+            .flatten()
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .map(|(w, h)| w as f32 / h as f32);
+        self.host.set_extend_aspect(aspect);
     }
 
     /// Tells the pointer how big a millimetre is in window pixels and where the game is drawn,
@@ -931,6 +950,7 @@ impl ApplicationHandler for DesktopApp {
             WindowEvent::Focused(focused) => {
                 if !focused {
                     self.no_clip_held = false;
+                    self.fast_forward_held = false;
                     self.session.sync_host(&mut self.host, false);
                     self.input_map.release_all();
                     self.pointer.release_all();
@@ -957,6 +977,7 @@ impl ApplicationHandler for DesktopApp {
                 if let Some((due, ticks)) = locked {
                     self.run_ticks(ticks, due.unwrap_or_else(Instant::now));
                 }
+                self.sync_extend_aspect();
                 let began = Instant::now();
                 self.host.render();
                 let rendered = began.elapsed();
@@ -1079,6 +1100,7 @@ impl DesktopApp {
             return;
         }
         self.session.sync_host(&mut self.host, self.no_clip_held);
+        self.pointer.set_long_press_ms(self.host.long_press_ms);
         let typing = self.host.text_entry.is_some();
         // A finger resting on the game turns into a right click.
         self.pointer.advance(self.timestep.elapsed(ticks));
@@ -1087,13 +1109,15 @@ impl DesktopApp {
             ..self.input_map.snapshot
         };
         let began = Instant::now();
-        for _ in 0..ticks {
+        // The developer fast-forward runs several ticks for each one that is due.
+        let simulated = ticks.saturating_mul(self.session.tick_multiplier(self.fast_forward_held));
+        for _ in 0..simulated {
             self.host.step();
         }
         let now = Instant::now();
         self.host.record_ticks(
             now.saturating_duration_since(self.started),
-            ticks,
+            simulated,
             now - began,
         );
         self.pacing.note_ticks(
@@ -1460,6 +1484,45 @@ mod tests {
         plain.app.no_clip_held = false;
         plain.app.run_ticks(1, Instant::now());
         assert!(!plain.app.host.events.world.no_clip);
+    }
+
+    #[test]
+    fn the_fast_forward_key_multiplies_the_ticks_of_a_frame_when_unlocked() {
+        let mut unlocked = rig_with(
+            "fast-forward",
+            PlayerSettings {
+                developer_options: true,
+                fast_forward_speed: 4,
+                ..PlayerSettings::default()
+            },
+        );
+        let app = &mut unlocked.app;
+        app.run_ticks(2, Instant::now());
+        assert_eq!(app.host.tick_count, 2);
+        app.fast_forward_held = true;
+        app.run_ticks(2, Instant::now());
+        assert_eq!(app.host.tick_count, 2 + 8);
+        app.fast_forward_held = false;
+        app.run_ticks(1, Instant::now());
+        assert_eq!(app.host.tick_count, 2 + 8 + 1);
+        let mut locked = rig("fast-forward-locked");
+        locked.app.fast_forward_held = true;
+        locked.app.run_ticks(3, Instant::now());
+        assert_eq!(locked.app.host.tick_count, 3, "developer options locked");
+    }
+
+    #[test]
+    fn the_pointer_takes_the_long_press_time_from_the_settings() {
+        let mut rig = rig_with(
+            "long-press",
+            PlayerSettings {
+                long_press_ms: 1200,
+                ..PlayerSettings::default()
+            },
+        );
+        assert_eq!(rig.app.pointer.long_press_ms(), 500);
+        rig.app.run_ticks(1, Instant::now());
+        assert_eq!(rig.app.pointer.long_press_ms(), 1200);
     }
 
     #[test]

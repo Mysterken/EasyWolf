@@ -132,6 +132,13 @@ impl From<&CommonEvent> for CommonEventDef {
 /// Every common event, by ID and by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommonEvents {
+    inner: Rc<CommonEventsInner>,
+}
+
+/// The tables of [`CommonEvents`], built once: a clone of the table (the
+/// event runner is cloned for every probe branch) shares them.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CommonEventsInner {
     by_id: HashMap<u32, Rc<CommonEventDef>>,
     by_name: HashMap<String, u32>,
     /// Events with a trigger other than [`Trigger::CallOnly`], by ID.
@@ -140,7 +147,7 @@ pub struct CommonEvents {
 
 impl CommonEvents {
     pub fn new(events: &[CommonEvent]) -> Self {
-        let mut table = Self::default();
+        let mut table = CommonEventsInner::default();
         for event in events {
             let def = Rc::new(CommonEventDef::from(event));
             // Game.exe fills its name table with `table[name] = id` over the list, so the
@@ -160,23 +167,25 @@ impl CommonEvents {
         }
         table.triggered.sort_unstable();
         table.triggered.dedup();
-        table
+        Self {
+            inner: Rc::new(table),
+        }
     }
 
     pub fn len(&self) -> usize {
-        self.by_id.len()
+        self.inner.by_id.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.by_id.is_empty()
+        self.inner.by_id.is_empty()
     }
 
     pub fn get(&self, id: u32) -> Option<&Rc<CommonEventDef>> {
-        self.by_id.get(&id)
+        self.inner.by_id.get(&id)
     }
 
     pub fn by_name(&self, name: &str) -> Option<&Rc<CommonEventDef>> {
-        self.get(*self.by_name.get(name)?)
+        self.get(*self.inner.by_name.get(name)?)
     }
 
     /// The ID of the last event named `name`, unnamed events left out: the same
@@ -186,16 +195,13 @@ impl CommonEvents {
         if name.is_empty() {
             return None;
         }
-        self.by_id
-            .values()
-            .filter(|event| event.name == name)
-            .map(|event| event.id)
-            .max()
+        self.inner.by_name.get(name).copied()
     }
 
     /// The autorun and parallel events, in ID order.
     pub fn triggered(&self) -> impl Iterator<Item = &Rc<CommonEventDef>> {
-        self.triggered
+        self.inner
+            .triggered
             .iter()
             .filter_map(|&id| self.get(id))
             .filter(|def| def.trigger != Trigger::CallOnly)
@@ -227,6 +233,29 @@ mod tests {
         assert!(table.get(1).is_none() && table.by_name("nope").is_none());
         assert_eq!(table.get(17).unwrap().default_numbers, [0, 1, 2, 3, 4]);
         assert!(CommonEvents::default().is_empty());
+    }
+
+    #[test]
+    fn id_by_last_name_is_the_highest_id_whatever_the_order() {
+        let events = [
+            test_common_event(60, "Same", 0, 0, None, vec![]),
+            test_common_event(17, "Same", 0, 0, None, vec![]),
+            test_common_event(40, "Same", 0, 0, None, vec![]),
+            test_common_event(5, "", 0, 0, None, vec![]),
+            test_common_event(6, "", 0, 0, None, vec![]),
+        ];
+        let table = CommonEvents::new(&events);
+        assert_eq!(table.id_by_last_name("Same"), Some(60));
+        assert_eq!(table.id_by_last_name("Other"), None);
+        assert_eq!(table.id_by_last_name(""), None);
+    }
+
+    #[test]
+    fn a_clone_shares_the_tables() {
+        let table = CommonEvents::new(&[test_common_event(1, "A", 0, 0, None, vec![])]);
+        let copy = table.clone();
+        assert!(Rc::ptr_eq(&table.inner, &copy.inner));
+        assert_eq!(table, copy);
     }
 
     #[test]

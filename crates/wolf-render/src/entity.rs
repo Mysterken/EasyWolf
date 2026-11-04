@@ -295,11 +295,34 @@ pub fn event_entities<'a>(
     tile_size: u32,
     diagonal_sprites: bool,
 ) -> Vec<RenderEntity<'a>> {
+    event_entities_indexed(
+        events,
+        actors,
+        |_, event| active_page(event),
+        textures,
+        shadows,
+        tile_size,
+        diagonal_sprites,
+    )
+}
+
+/// [`event_entities`] with `active_page` given the event's index in `events`
+/// as well, for a lookup that need not search for the event's actor.
+#[allow(clippy::too_many_arguments)]
+pub fn event_entities_indexed<'a>(
+    events: &[WolfMapEvent],
+    actors: &[EventActor],
+    active_page: impl Fn(usize, &WolfMapEvent) -> Option<usize>,
+    textures: &'a HashMap<String, Texture>,
+    shadows: &'a [Option<Texture>],
+    tile_size: u32,
+    diagonal_sprites: bool,
+) -> Vec<RenderEntity<'a>> {
     events
         .iter()
         .enumerate()
         .filter_map(|(index, event)| {
-            let page = event.pages.get(active_page(event)?)?;
+            let page = event.pages.get(active_page(index, event)?)?;
             let actor = actors.get(index);
             RenderEntity::from_event_page(event, page, actor, textures, shadows, tile_size)
                 .map(|entity| entity.with_diagonal_sprites(diagonal_sprites))

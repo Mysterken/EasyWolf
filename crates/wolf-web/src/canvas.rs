@@ -6,6 +6,8 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 use wolf_render::FrameBuffer;
 
+use crate::presenter::FilterMode;
+
 /// Writes `frame` into `rgba` as `[r, g, b, 255]` bytes, resizing it to
 /// fit. The canvas would show the page through translucent pixels; the
 /// desktop window ignores alpha the same way.
@@ -48,6 +50,14 @@ impl CanvasPresenter {
 
     pub fn canvas(&self) -> &HtmlCanvasElement {
         &self.canvas
+    }
+
+    /// Sets how the page's CSS samples the canvas when it scales it (`image-rendering`).
+    pub fn set_display(&mut self, filter: FilterMode) {
+        let _ = self
+            .canvas
+            .style()
+            .set_property("image-rendering", filter.image_rendering());
     }
 
     /// Draws `frame` at the canvas origin, resizing the canvas first if the

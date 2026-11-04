@@ -312,14 +312,14 @@ impl Presenter {
         layer: &OverlayLayer,
     ) {
         let outcome = match &mut self.backend {
-            Backend::Gpu(gpu) => gpu.present_game(host.presentation(), tracker, layer),
+            Backend::Gpu(gpu) => gpu.present_game(host.shown_frame(), tracker, layer),
             Backend::Soft(soft) => {
                 let (scale, portrait) = (self.scale_mode, self.portrait_position);
                 soft.present_with(&self.window, self.size, |buffer, width, height| {
                     blit_framebuffer_mode(
                         scale,
                         portrait,
-                        host.presentation(),
+                        host.shown_frame(),
                         buffer,
                         width,
                         height,

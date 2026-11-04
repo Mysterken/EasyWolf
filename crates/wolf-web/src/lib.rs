@@ -66,7 +66,8 @@ use crate::clock::TickClock;
 use crate::folder::{LocalStorage, SaveStore, WebFolder};
 use crate::input::{
     KeyMap, button_bit, composition_end_edit, either, entry_key, gamepad_settings_nav,
-    gamepad_snapshot, hud_key, input_event_edit, is_no_clip_key, mapped_point,
+    gamepad_snapshot, hud_key, input_event_edit, is_fast_forward_key, is_no_clip_key,
+    mapped_point_extended,
 };
 use crate::listeners::Listeners;
 use crate::overlay::OverlayCanvas;
@@ -74,7 +75,7 @@ use crate::platform::{TAP_VIBRATION_MS, WakeLock, vibrate};
 use crate::preferences::{
     PadLook, is_settings_toggle, load_settings, save_settings, settings_nav, wants_buzz,
 };
-use crate::presenter::Presenter;
+use crate::presenter::{Presenter, extend_aspect};
 use crate::sideload::{SideloadError, Sideloaded};
 use crate::streaming::{
     ArchiveSaturator, GuardAction, PersistentCache, PrefetchTrigger, Remote, StreamingSource,
@@ -474,6 +475,7 @@ impl WebGame {
             panel_pointers: HashMap::new(),
             overlay_dirty: true,
             no_clip_held: false,
+            fast_forward_held: false,
             pad_look: None,
         }));
         runner.borrow_mut().apply_settings();
@@ -737,6 +739,8 @@ struct Runner {
     overlay_dirty: bool,
     /// A Ctrl key is held: no-clip besides the developer setting.
     no_clip_held: bool,
+    /// A developer fast-forward key (`F5`, backquote) is held.
+    fast_forward_held: bool,
     /// The gamepad as the page was last dressed.
     pad_look: Option<PadLook>,
 }
@@ -835,7 +839,9 @@ impl Runner {
         self.keys.advance_pointer(self.clock.elapsed(ticks));
         self.host.input = self.keys.snapshot();
         let began = now_ms();
-        for _ in 0..ticks {
+        // The developer fast-forward runs several ticks for each one that is due.
+        let simulated = ticks.saturating_mul(self.session.tick_multiplier(self.fast_forward_held));
+        for _ in 0..simulated {
             self.host.step();
         }
         // A transfer a tick held for its map starts fetching it right away.
@@ -846,19 +852,24 @@ impl Runner {
         }
         self.host.record_ticks(
             Duration::from_secs_f64(now.max(0.0) / 1000.0),
-            ticks,
+            simulated,
             Duration::from_secs_f64((now_ms() - began).max(0.0) / 1000.0),
         );
         // A click made between frames has now been seen by a tick.
         self.keys.end_frame();
         self.sync_text_entry();
         self.audio.pump();
+        let canvas = self.presenter.canvas();
+        self.host.set_extend_aspect(extend_aspect(
+            self.session.settings().extend_map,
+            (canvas.client_width(), canvas.client_height()),
+        ));
         let began = now_ms();
         self.host.render();
         self.host.record_draw(Duration::from_secs_f64(
             (now_ms() - began).max(0.0) / 1000.0,
         ));
-        if let Err(error) = self.presenter.present(self.host.presentation()) {
+        if let Err(error) = self.presenter.present(self.host.shown_frame()) {
             web_sys::console::error_1(&error);
         }
         self.overlay_dirty = false;
@@ -883,6 +894,10 @@ impl Runner {
     /// then the gamepad's look on the page.
     fn apply_settings(&mut self) {
         self.session.sync_host(&mut self.host, self.no_clip_held);
+        self.keys.set_long_press_ms(self.host.long_press_ms);
+        let settings = self.session.settings();
+        self.presenter
+            .set_display(settings.scale_mode.into(), settings.filter_mode.into());
         self.dress_pad();
     }
 
@@ -1141,11 +1156,13 @@ impl Runner {
             return;
         }
         let rect = self.presenter.view_rect();
-        let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
+        // The game's screen, or the wider map "Extend Map" draws around it, which is what the
+        // canvas shows.
+        let scene = self.host.scene_size();
         let client = (f64::from(event.client_x()), f64::from(event.client_y()));
-        let at = mapped_point(client, rect, screen);
+        let at = mapped_point_extended(client, rect, scene, self.host.resolution());
         let kind = event.type_();
-        self.keys.set_pointer_scale(rect, screen);
+        self.keys.set_pointer_scale(rect, scene);
         if event.pointer_type() == "touch" {
             // A finger is the mouse by the engine's own rules: a tap is a
             // left click, a long press a right click.
@@ -1265,6 +1282,10 @@ impl Runner {
             self.session.sync_host(&mut self.host, pressed);
             return false;
         }
+        if is_fast_forward_key(code) {
+            self.fast_forward_held = pressed;
+            return false;
+        }
         let Some(key) = hud_key(code) else {
             return false;
         };
@@ -1324,6 +1345,7 @@ impl Runner {
     fn focus(&mut self, focused: bool) {
         if !focused {
             self.no_clip_held = false;
+            self.fast_forward_held = false;
             self.session.sync_host(&mut self.host, false);
             self.modal_pointers.clear();
             self.panel_pointers.clear();

@@ -14,7 +14,7 @@ use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::follower::FOLLOWER_COUNT;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::map_edit::TileGrid;
-use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
+use wolf_core::picture::{Metrics, Picture, PictureMetrics, PictureSource};
 use wolf_core::play_time::{MonotonicClock, PlayTime};
 use wolf_core::system_info::{
     FontMode, SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X,
@@ -33,6 +33,7 @@ use wolf_core::{
 };
 use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
+use wolf_render::debug_overlay;
 use wolf_render::{
     AudioLevels, AudioStatus, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement,
     Color, ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook, CursorPulse,
@@ -40,8 +41,8 @@ use wolf_render::{
     OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder, PictureSlot, RenderEntity,
     Scene, SceneInsets, Shadow, StreamProgress, TapRing, Texture, TileMapView, WindowSkin,
     WindowStyle, apply_map_zoom, apply_rule_transition, apply_screen_flash, apply_screen_tone,
-    apply_transition, event_entities, message_window_rect, render_choices_colored, render_message,
-    render_scene, render_scene_with, render_text_entry,
+    apply_transition, event_entities_indexed, message_window_rect, render_choices_colored,
+    render_message, render_scene, render_scene_with, render_text_entry,
 };
 
 use crate::assets::{
@@ -288,6 +289,15 @@ impl PictureMetrics for FileMetrics {
     fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
         let fonts = self.fonts.borrow();
         wolf_render::picture::text_size(&fonts, text, |image| self.inline_size(image))
+    }
+}
+
+/// The file `picture` is drawn from, none for the names of windows
+/// Game.exe draws itself.
+fn drawn_by_file(picture: &Picture) -> Option<&str> {
+    match &picture.source {
+        PictureSource::Window { file, .. } if wolf_render::picture::shape(file).is_some() => None,
+        source => source.file(),
     }
 }
 
@@ -563,6 +573,16 @@ pub struct EngineHost {
     /// ignore the mouse (variable 73 at 0). Off here; the touch front ends
     /// turn it on.
     pub tap_assist: bool,
+    /// A two-finger tap is a Cancel press (the "Two-Finger Cancel" setting). On by default.
+    pub two_finger_cancel: bool,
+    /// How long a still touch lasts before it is a right press, in milliseconds (the
+    /// "Long-Press Time" setting); the front end hands it to its [`PointerInput`]
+    /// ([`PointerInput::set_long_press_ms`]).
+    pub long_press_ms: u32,
+    /// Draw the blocked tiles over the map (the developer "Show Collision" setting).
+    pub show_collision: bool,
+    /// Draw each map event's ID over it (the developer "Show Event IDs" setting).
+    pub show_event_ids: bool,
     /// Presses the assist made, which the next tick reads as Confirm and
     /// Cancel: `(confirm, cancel)`.
     assist_pulse: (bool, bool),
@@ -618,6 +638,9 @@ pub struct EngineHost {
     replay_sounds: Vec<wolf_core::audio::SoundEffect>,
     /// The map of the script screen last dragged on, being built or built.
     touch_map: TouchMap,
+    /// The common event running the screen whose probe failed last, with the ticks left of the
+    /// hover's cooldown ([`FAILED_PROBE_COOLDOWN_TICKS`]).
+    failed_probe_root: Option<(Option<u32>, u32)>,
     /// How the finger dragging on a script screen is read.
     drag: DragMode,
     /// Where that finger is, in game pixels.
@@ -633,6 +656,11 @@ pub struct EngineHost {
     haptics: u32,
 }
 
+/// How many ticks a hover leaves a script screen alone after the probe of its map failed
+/// (half a second at 60 a second). A screen that redraws its pictures every few frames without
+/// offering choices changes its picture signature at once, which drops the failed map and would
+/// start a probe again for as long as the mouse rests over the window. An `EASYWolf` host rule.
+const FAILED_PROBE_COOLDOWN_TICKS: u32 = 30;
 /// Probes of a drag's map one tick may run at most, and the time they may take once the host
 /// has a clock: a slow phone then does fewer, so the game does not hitch.
 const MAP_PROBES_PER_TICK: u32 = 3;
@@ -791,6 +819,10 @@ impl EngineHost {
             tap_route: None,
             tap_ring: None,
             tap_assist: false,
+            two_finger_cancel: true,
+            long_press_ms: 500,
+            show_collision: false,
+            show_event_ids: false,
             assist_pulse: (false, false),
             touch_navigation: false,
             swipe_queue: VecDeque::new(),
@@ -805,6 +837,7 @@ impl EngineHost {
             replay_ticks_per_step: REPLAY_TICKS_PER_STEP,
             replay_sounds: Vec::new(),
             touch_map: TouchMap::None,
+            failed_probe_root: None,
             drag: DragMode::Idle,
             drag_at: None,
             drag_backlog: VecDeque::new(),
@@ -948,6 +981,9 @@ impl EngineHost {
             Some(Swipe::Left) => input.left = true,
             Some(Swipe::Right) => input.right = true,
             None => {}
+        }
+        if input.up || input.down || input.left || input.right || input.action || input.cancel {
+            self.failed_probe_root = None;
         }
         self.update_tap_to_walk(&input);
         self.events.set_walk_key(self.tap_walk_step_key());
@@ -1165,7 +1201,7 @@ impl EngineHost {
             .filter(|&index| {
                 let action = self
                     .events
-                    .active_page(&events[index])
+                    .active_page_at(index, &events[index])
                     .is_some_and(|page| page.trigger_type == TRIGGER_ACTION_KEY);
                 action
                     && self
@@ -1842,15 +1878,7 @@ impl EngineHost {
             .world
             .pictures
             .iter()
-            .filter_map(|(_, picture)| {
-                // Game.exe draws these names of windows itself.
-                if let PictureSource::Window { file, .. } = &picture.source
-                    && wolf_render::picture::shape(file).is_some()
-                {
-                    return None;
-                }
-                picture.source.file().map(str::to_owned)
-            })
+            .filter_map(|(_, picture)| drawn_by_file(picture).map(str::to_owned))
             .collect()
     }
 
@@ -1861,23 +1889,27 @@ impl EngineHost {
         let Some(files) = self.files.as_deref() else {
             return;
         };
+        let pictures = &self.events.world.pictures;
+        self.picture_budget
+            .touch_names(pictures.iter().filter_map(|(_, p)| drawn_by_file(p)));
+        // The steady state, every shown picture loaded or given up on and
+        // nothing to drop: no table to build.
+        let has_unloaded = pictures.iter().any(|(_, picture)| {
+            drawn_by_file(picture).is_some_and(|file| {
+                !self.picture_textures.contains_key(file) && !self.missing_pictures.contains(file)
+            })
+        });
+        if !has_unloaded && self.picture_budget.fits(&self.picture_textures) {
+            return;
+        }
         let shown = self.shown_picture_files();
-        self.picture_budget.touch(&shown);
         let mut wanted = HashSet::new();
         let requests: Vec<_> = self
             .events
             .world
             .pictures
             .iter()
-            .filter_map(|(_, picture)| {
-                // Game.exe draws these names of windows itself.
-                if let PictureSource::Window { file, .. } = &picture.source
-                    && wolf_render::picture::shape(file).is_some()
-                {
-                    return None;
-                }
-                picture.source.file()
-            })
+            .filter_map(|(_, picture)| drawn_by_file(picture))
             .filter(|file| {
                 !self.picture_textures.contains_key(*file)
                     && !self.missing_pictures.contains(*file)
@@ -1952,21 +1984,29 @@ impl EngineHost {
     /// shown.
     fn load_shown_images(&mut self) {
         let message = self.events.shown_message().map(|message| &message.lines);
-        let pictures = self
-            .events
-            .world
-            .pictures
-            .iter()
-            .filter_map(|(_, picture)| match &picture.source {
-                PictureSource::Text(text) => Some(text),
-                _ => None,
-            });
-        let images: Vec<InlineImage> = message
-            .into_iter()
-            .chain(pictures)
-            .flat_map(inline_images)
-            .cloned()
-            .collect();
+        let pictures = || {
+            self.events
+                .world
+                .pictures
+                .iter()
+                .filter_map(|(_, picture)| match &picture.source {
+                    PictureSource::Text(text) => Some(text),
+                    _ => None,
+                })
+        };
+        let all_images = || {
+            message
+                .into_iter()
+                .chain(pictures())
+                .flat_map(inline_images)
+        };
+        // Everything loaded or given up on: nothing to collect.
+        if all_images().all(|image| {
+            self.inline_images.contains_key(image) || self.missing_images.contains(image)
+        }) {
+            return;
+        }
+        let images: Vec<InlineImage> = all_images().cloned().collect();
         self.load_inline_images(images);
     }
 
@@ -2105,6 +2145,12 @@ impl EngineHost {
     /// tap starts no walk: the message keeps the events busy, and the walk
     /// is refused while they are.
     pub fn assist_tap(&mut self, tap: Tap) -> bool {
+        // A click or a tap is never delayed by the hover's cooldown.
+        self.failed_probe_root = None;
+        // "Two-Finger Cancel" off: the second finger means nothing to the game.
+        if tap == Tap::Two && !self.two_finger_cancel {
+            return false;
+        }
         if self.text_entry.is_some() {
             return false;
         }
@@ -2433,8 +2479,11 @@ impl EngineHost {
             // The game is between two reads of the keys, handling a press the drag or the
             // hover made: it goes on, its map and the travel of the finger are kept for as long
             // as the screen is the same one.
-            let same_screen = matches!(self.drag, DragMode::Select | DragMode::Waiting)
-                && self.touch_map.screen() == Some(&ScreenSignature::of(&self.events));
+            let same_screen = matches!(
+                self.drag,
+                DragMode::Select | DragMode::Waiting | DragMode::Stepped | DragMode::Ignored
+            ) && self.touch_map.screen()
+                == Some(&ScreenSignature::of(&self.events));
             let dragging = pointer.dragging();
             match dragging
                 .or_else(|| pointer.hover_point())
@@ -2515,6 +2564,9 @@ impl EngineHost {
         pointer.take_swipes(step);
         self.drag_at = Some(at);
         if self.drag == DragMode::Idle {
+            if self.probe_cooling_down() {
+                return false;
+            }
             self.begin_drag();
         }
         if self.drag != DragMode::Select {
@@ -2647,6 +2699,7 @@ impl EngineHost {
                     Err(failure) => {
                         log::debug!("drag: no map ({}); stepped swipes", failure.reason);
                         self.touch_map = TouchMap::Failed { screen };
+                        self.note_failed_probe();
                         DragMode::Stepped
                     }
                 }
@@ -2654,9 +2707,34 @@ impl EngineHost {
         };
     }
 
+    /// The probe of the running screen's map failed: a hover leaves the screen alone for a while
+    /// ([`FAILED_PROBE_COOLDOWN_TICKS`]).
+    fn note_failed_probe(&mut self) {
+        self.failed_probe_root = Some((
+            self.events.interpreter.root_common_event(),
+            FAILED_PROBE_COOLDOWN_TICKS,
+        ));
+    }
+
+    /// Whether a hover must not start a probe now: the last one failed on this very screen's
+    /// common event a moment ago, and no map is held for the screen shown.
+    fn probe_cooling_down(&self) -> bool {
+        self.failed_probe_root
+            .is_some_and(|(root, _)| root == self.events.interpreter.root_common_event())
+            && matches!(self.touch_map, TouchMap::None | TouchMap::Failed { .. })
+    }
+
     /// After a tick: a few more probes of the map being built, within a share of the frame. The
     /// map is dropped once the screen's pictures change in kind.
     fn advance_touch_map(&mut self) {
+        let root = self.events.interpreter.root_common_event();
+        if let Some((failed_root, remaining)) = &mut self.failed_probe_root {
+            if *failed_root != root || *remaining <= 1 {
+                self.failed_probe_root = None;
+            } else {
+                *remaining -= 1;
+            }
+        }
         let stale = self
             .touch_map
             .screen()
@@ -2712,6 +2790,7 @@ impl EngineHost {
             }
         } else {
             self.touch_map = TouchMap::Failed { screen };
+            self.note_failed_probe();
             if self.drag == DragMode::Waiting {
                 self.drag = DragMode::Stepped;
             }
@@ -3361,7 +3440,18 @@ impl EngineHost {
     /// extend (a frozen screen, a transition's first run, a zoomed map, which stays inside the
     /// game's frame).
     pub fn extended_frame(&mut self) -> Option<&FrameBuffer> {
-        let scene = self.extended_scene.as_ref()?;
+        self.extended_scene.as_ref()?;
+        self.composite_extended_output();
+        Some(&self.extended_output)
+    }
+
+    /// Enlarges [`Self::extended_scene`] by the UI scale into [`Self::extended_output`] and puts
+    /// the game's own frame ([`Self::presentation`]) in its middle. [`Self::render`] does this
+    /// whenever the scene is extended.
+    fn composite_extended_output(&mut self) {
+        let Some(scene) = self.extended_scene.as_ref() else {
+            return;
+        };
         let factor = self.ui_scale.max(1);
         scene.upscale_into(factor, &mut self.extended_output);
         let shown = self.presentation();
@@ -3375,7 +3465,31 @@ impl EngineHost {
         let mut output = std::mem::replace(&mut self.extended_output, FrameBuffer::new(0, 0));
         output.copy_from(self.presentation(), left, top);
         self.extended_output = output;
-        Some(&self.extended_output)
+    }
+
+    /// The frame to present: the extended frame when "Extend Map" has one ([`Self::render`]
+    /// composes it), else [`Self::presentation`].
+    pub fn shown_frame(&self) -> &FrameBuffer {
+        if self.extended_scene.is_some() {
+            &self.extended_output
+        } else {
+            self.presentation()
+        }
+    }
+
+    /// The game's screen in its own pixels: what the pointer's positions and the game's mouse
+    /// variables are in.
+    pub fn resolution(&self) -> (u32, u32) {
+        (self.framebuffer.width, self.framebuffer.height)
+    }
+
+    /// The size, in the game's pixels, of the scene [`Self::shown_frame`] shows: the extended
+    /// scene's when "Extend Map" has one, else [`Self::resolution`]. The game's screen is in the
+    /// middle of it ([`ViewRect::map_extended`](crate::ViewRect::map_extended)).
+    pub fn scene_size(&self) -> (u32, u32) {
+        self.extended_scene
+            .as_ref()
+            .map_or_else(|| self.resolution(), |scene| (scene.width, scene.height))
     }
 
     /// The frame to show: the scene with the windows drawn at their
@@ -3400,6 +3514,12 @@ impl EngineHost {
         if self.render_scene() {
             self.render_windows();
             self.render_late_pictures();
+            if self.extended_scene.is_some() {
+                self.composite_extended_output();
+            }
+        } else {
+            // A frozen screen or a transition's first run has no map to extend.
+            self.extended_scene = None;
         }
     }
 
@@ -3628,10 +3748,10 @@ impl EngineHost {
         }
         let events = &self.events;
         let diagonal_sprites = events.character_settings.diagonal_sprites;
-        let mut entities = event_entities(
+        let mut entities = event_entities_indexed(
             &self.map.events,
             &self.events.actors,
-            |event| events.shown_page_index(event),
+            |index, event| events.shown_page_index_at(index, event),
             &self.event_textures,
             &self.shadow_textures,
             self.tile_size,
@@ -3776,7 +3896,7 @@ impl EngineHost {
             self.events.world.screen_tone.offsets(),
         );
         let nominal = (self.framebuffer.width, self.framebuffer.height);
-        draw_extended_scene(
+        let extended_camera = draw_extended_scene(
             &mut self.extended_scene,
             self.extend_aspect.filter(|_| zoom.is_neutral()),
             nominal,
@@ -3787,11 +3907,21 @@ impl EngineHost {
         );
         // The tap's pulse is over the map, under the pictures and windows.
         if let Some(ring) = &self.tap_ring {
-            ring.draw(
-                &mut self.framebuffer,
-                &self.camera.shifted(shake),
-                (zoom.center(), zoom.percent()),
-            );
+            let zoom = (zoom.center(), zoom.percent());
+            ring.draw(&mut self.framebuffer, &self.camera.shifted(shake), zoom);
+            if let (Some(frame), Some(camera)) = (self.extended_scene.as_mut(), &extended_camera) {
+                ring.draw(frame, camera, zoom);
+            }
+        }
+        if self.show_collision || self.show_event_ids {
+            let mut frame = std::mem::replace(&mut self.framebuffer, FrameBuffer::new(0, 0));
+            self.draw_debug_overlays(&mut frame, &self.camera.shifted(shake));
+            self.framebuffer = frame;
+            if let (Some(mut frame), Some(camera)) = (self.extended_scene.take(), &extended_camera)
+            {
+                self.draw_debug_overlays(&mut frame, camera);
+                self.extended_scene = Some(frame);
+            }
         }
         // Game.exe draws the pictures on its presentation surface:
         // their text is rasterized at its size there.
@@ -3812,6 +3942,68 @@ impl EngineHost {
         }
         self.draw_transition();
         true
+    }
+
+    /// The developer overlays over a scene drawn with `camera` into `frame`: the tiles the hero
+    /// cannot stand on tinted ("Show Collision": off the map, blocked by the tileset or held by
+    /// a solid event) and each map event's ID at its tile ("Show Event IDs").
+    fn draw_debug_overlays(&self, frame: &mut FrameBuffer, camera: &Camera2D) {
+        let tile = self.tile_size.max(1);
+        let tile_px = i32::try_from(tile).unwrap_or(i32::MAX);
+        let at = |tx: i32, ty: i32| {
+            camera.world_to_screen(
+                tx.saturating_mul(tile_px) as f32,
+                ty.saturating_mul(tile_px) as f32,
+            )
+        };
+        if self.show_collision {
+            let world = MapCollision::new(&self.map, &self.tileset);
+            let solid: HashSet<(i32, i32)> = self
+                .events
+                .solid_event_tiles(&self.map.events)
+                .into_iter()
+                .collect();
+            #[allow(clippy::cast_possible_truncation)]
+            let (left, top) = (camera.x.floor() as i32, camera.y.floor() as i32);
+            let (width, height) = (
+                i32::try_from(frame.width).unwrap_or(i32::MAX),
+                i32::try_from(frame.height).unwrap_or(i32::MAX),
+            );
+            let columns = left.div_euclid(tile_px)..=left.saturating_add(width).div_euclid(tile_px);
+            let rows = top.div_euclid(tile_px)..=top.saturating_add(height).div_euclid(tile_px);
+            for ty in rows {
+                for tx in columns.clone() {
+                    let blocked = !world.on_map(tx, ty)
+                        || !world.can_land(tx, ty)
+                        || solid.contains(&(tx, ty));
+                    if blocked {
+                        let (x, y) = at(tx, ty);
+                        debug_overlay::tint_tile(
+                            frame,
+                            x,
+                            y,
+                            tile,
+                            debug_overlay::BLOCKED_FILL,
+                            debug_overlay::BLOCKED_BORDER,
+                        );
+                    }
+                }
+            }
+        }
+        if self.show_event_ids {
+            for (index, event) in self.map.events.iter().enumerate() {
+                let (tx, ty) = self.events.event_position(index, event);
+                let (x, y) = at(tx, ty);
+                debug_overlay::label(
+                    frame,
+                    &format!("#{}", event.id),
+                    x,
+                    y,
+                    debug_overlay::LABEL_TEXT,
+                    debug_overlay::LABEL_PILL,
+                );
+            }
+        }
     }
 
     /// The message and choice windows and the input box, over the frame
@@ -3945,7 +4137,7 @@ impl EngineHost {
 /// Draws the map scene past the game's frame for [`EngineHost::extended_frame`] into `slot`, with
 /// the camera the frame was drawn with. `aspect` is the screen's shape, `None` when "Extend Map" is
 /// off or the map is zoomed. Nothing is drawn and the last scene is dropped when there is no
-/// aspect or the screen has the game's own shape.
+/// aspect or the screen has the game's own shape. Returns the camera the scene was drawn with.
 fn draw_extended_scene(
     slot: &mut Option<FrameBuffer>,
     aspect: Option<f32>,
@@ -3954,13 +4146,13 @@ fn draw_extended_scene(
     scene: &Scene<'_>,
     clear_color: Color,
     tone: [i32; 3],
-) {
+) -> Option<Camera2D> {
     let extended = aspect
         .map(|aspect| camera.with_aspect_extension(aspect, nominal.0, nominal.1))
         .filter(|extended| (extended.viewport_width, extended.viewport_height) != nominal);
     let Some(extended) = extended else {
         *slot = None;
-        return;
+        return None;
     };
     let size = (extended.viewport_width, extended.viewport_height);
     let frame = slot.get_or_insert_with(|| FrameBuffer::new(0, 0));
@@ -3969,6 +4161,7 @@ fn draw_extended_scene(
     }
     render_scene(frame, &extended, scene, clear_color);
     apply_screen_tone(frame, tone);
+    Some(extended)
 }
 
 #[cfg(test)]
@@ -4491,6 +4684,120 @@ mod tests {
             host.render();
             assert!(host.extended_frame().is_none(), "{aspect:?}");
         }
+    }
+
+    #[test]
+    fn render_composes_the_extended_frame_and_the_front_end_shows_it() {
+        let mut host = host_with_a_parallel_event();
+        host.clear_color = Color::RED;
+        host.step();
+        host.render();
+        assert_eq!(host.scene_size(), host.resolution());
+        assert_eq!(host.resolution(), (320, 240));
+        assert_eq!(host.shown_frame(), host.presentation(), "off by default");
+
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        host.render();
+        assert_eq!(host.scene_size(), (533, 240));
+        let shown = host.shown_frame().clone();
+        assert_eq!((shown.width, shown.height), (533, 240));
+        let game = host.presentation();
+        for y in 0..game.height {
+            for x in 0..game.width {
+                assert_eq!(
+                    shown.get_pixel(x + 106, y),
+                    game.get_pixel(x, y),
+                    "({x}, {y})"
+                );
+            }
+        }
+
+        // Off again, or a frame with no scene to extend: the game's own frame.
+        host.set_extend_aspect(None);
+        host.render();
+        assert_eq!(host.shown_frame(), host.presentation());
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        host.render();
+        host.events.world.screen_transition.frozen = true;
+        host.frozen_frame = Some(host.framebuffer.clone());
+        host.render();
+        assert_eq!(host.shown_frame(), host.presentation(), "frozen");
+    }
+
+    #[test]
+    fn the_extended_frame_is_at_the_ui_scale_and_its_scene_is_not() {
+        let mut host = host_with_a_parallel_event();
+        host.set_ui_scale(2);
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        host.step();
+        host.render();
+        assert_eq!(host.scene_size(), (533, 240));
+        assert_eq!(
+            (host.shown_frame().width, host.shown_frame().height),
+            (1066, 480)
+        );
+    }
+
+    #[test]
+    fn the_tap_ring_is_drawn_on_the_extended_map_too() {
+        let mut host = host_with_a_parallel_event();
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        host.step();
+        host.render();
+        let before = host.extended_scene.clone().expect("an extended scene");
+        host.tap_ring = Some(TapRing::at_tile((1, 1), 16));
+        host.render();
+        assert_ne!(host.extended_scene.as_ref(), Some(&before));
+    }
+
+    #[test]
+    fn a_two_finger_tap_is_a_cancel_unless_the_setting_is_off() {
+        let mut host = script_screen();
+        assert!(host.two_finger_cancel);
+        host.two_finger_cancel = false;
+        assert!(!host.assist_tap(Tap::Two));
+        run(&mut host, 3);
+        assert_eq!(pressed(&host, 0), 0, "no cancel was pressed");
+        // A one-finger tap is still a confirm.
+        assert!(host.assist_tap(Tap::One((100, 100))));
+        run(&mut host, 3);
+        assert_eq!(pressed(&host, 0), 10);
+        host.two_finger_cancel = true;
+        assert!(host.assist_tap(Tap::Two));
+        run(&mut host, 3);
+        assert_eq!(pressed(&host, 1), 11);
+    }
+
+    #[test]
+    fn the_developer_overlays_draw_only_when_asked() {
+        let mut host = host_with_a_parallel_event();
+        host.step();
+        host.render();
+        let plain = host.framebuffer.clone();
+        host.show_collision = true;
+        host.render();
+        let collision = host.framebuffer.clone();
+        assert_ne!(collision, plain, "blocked tiles are tinted");
+        host.show_collision = false;
+        host.show_event_ids = true;
+        host.render();
+        let ids = host.framebuffer.clone();
+        assert_ne!(ids, plain, "event IDs are drawn");
+        host.show_event_ids = false;
+        host.render();
+        assert_eq!(host.framebuffer, plain, "and gone with the switches");
+    }
+
+    #[test]
+    fn the_developer_overlays_follow_into_the_extended_map() {
+        let mut host = host_with_a_parallel_event();
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        host.step();
+        host.render();
+        let plain = host.extended_scene.clone().expect("an extended scene");
+        host.show_collision = true;
+        host.render();
+        assert_ne!(host.extended_scene.as_ref(), Some(&plain));
     }
 
     #[test]
@@ -5498,6 +5805,97 @@ mod tests {
         mouse.move_to(&mut host, second);
         mouse.click(&mut host, second);
         assert_eq!(host.events.interpreter.choices(), None, "the click answers");
+    }
+
+    /// A settings screen no map can be built for, with the mouse hovering over it and the
+    /// failure recorded.
+    fn failed_hover() -> (EngineHost, Mouse) {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.touch_navigation = true;
+        host.tap_assist = true;
+        host.probe_taps = true;
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        let screen = crate::probe::tests::Screen::value_screen(3);
+        host.events.interpreter.start(scope, &screen.commands());
+        run(&mut host, 8);
+        assert!(host.script_ui_active());
+        let mut mouse = Mouse::new();
+        for _ in 0..40 {
+            mouse.move_to(&mut host, (40, 11));
+            if matches!(host.touch_map, TouchMap::Failed { .. }) {
+                break;
+            }
+        }
+        assert!(matches!(host.touch_map, TouchMap::Failed { .. }));
+        assert!(host.failed_probe_root.is_some(), "the failure is noted");
+        (host, mouse)
+    }
+
+    /// The screen's pictures change kind: the failed map is dropped, as `advance_touch_map` does.
+    fn drop_the_map(host: &mut EngineHost) {
+        host.touch_map = TouchMap::None;
+        host.drag = DragMode::Idle;
+    }
+
+    #[test]
+    fn a_hover_does_not_probe_again_while_the_cooldown_of_a_failed_probe_runs() {
+        let (mut host, mut mouse) = failed_hover();
+        drop_the_map(&mut host);
+        for _ in 0..10 {
+            mouse.move_to(&mut host, (40, 11));
+            assert!(
+                matches!(host.touch_map, TouchMap::None),
+                "no probe was started"
+            );
+            drop_the_map(&mut host);
+        }
+        // The cooldown runs out, and the next hover probes.
+        run(
+            &mut host,
+            usize::try_from(FAILED_PROBE_COOLDOWN_TICKS).unwrap(),
+        );
+        assert_eq!(host.failed_probe_root, None);
+        mouse.move_to(&mut host, (40, 11));
+        assert!(!matches!(host.touch_map, TouchMap::None), "probed again");
+    }
+
+    #[test]
+    fn a_tap_ends_the_cooldown_of_a_failed_probe_at_once() {
+        let (mut host, mut mouse) = failed_hover();
+        drop_the_map(&mut host);
+        assert!(host.assist_tap(Tap::One((40, 11))));
+        assert_eq!(host.failed_probe_root, None);
+        mouse.move_to(&mut host, (40, 11));
+        assert!(!matches!(host.touch_map, TouchMap::None));
+    }
+
+    #[test]
+    fn a_key_press_ends_the_cooldown_of_a_failed_probe_at_once() {
+        let (mut host, _) = failed_hover();
+        host.input.down = true;
+        host.step();
+        assert_eq!(host.failed_probe_root, None);
+    }
+
+    #[test]
+    fn a_hover_over_a_screen_with_a_stepped_or_ignored_drag_keeps_its_place() {
+        // Not a script screen (the keys are not awaited): the drag's state is kept while the
+        // screen is the same one, whichever way it was read.
+        for mode in [DragMode::Stepped, DragMode::Ignored] {
+            let mut host = EngineHost::new(AssetLoader::load_from(None));
+            host.touch_map = TouchMap::Failed {
+                screen: ScreenSignature::of(&host.events),
+            };
+            host.drag = mode;
+            let mut mouse = Mouse::new();
+            mouse.pointer.cursor(Finger::point(30, 40));
+            host.assist_drag(&mut mouse.pointer);
+            assert_eq!(host.drag, mode);
+            assert_eq!(host.drag_at, Some((30, 40)));
+        }
     }
 
     #[test]
@@ -7008,6 +7406,22 @@ mod tests {
         // A was last on screen more than 600 ticks ago, B is on screen now.
         assert_eq!(host.trim_memory(MemoryPressureLevel::Moderate), 1);
         assert_eq!(kept_pictures(&host), ["Picture/B.png"]);
+    }
+
+    #[test]
+    fn a_steady_scene_still_refreshes_the_recency_of_its_pictures() {
+        let mut host = host_with_pictures();
+        show_picture(&mut host, 1, "Picture/A.png");
+        host.step();
+        let first = host.picture_budget.last_shown("Picture/A.png").unwrap();
+        // Loaded already: the later frames take the early return, and the
+        // picture is still noted as shown.
+        for _ in 0..5 {
+            host.step();
+        }
+        let later = host.picture_budget.last_shown("Picture/A.png").unwrap();
+        assert!(later >= first + 5, "{first} -> {later}");
+        assert!(host.missing_pictures().is_empty());
     }
 
     #[test]
