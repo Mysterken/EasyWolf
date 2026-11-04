@@ -70,6 +70,9 @@ pub struct BgmTrack {
     pub pan: f32,
     /// Where playback starts, in ms (ticks for MIDI; `int_args[3]`).
     pub start: i32,
+    /// Where the music loops back to, in ms; 0 takes the file's own loop
+    /// tags ([`crate::audio_loop`]), else the whole file loops.
+    pub loop_start: i32,
 }
 
 impl BgmTrack {
@@ -82,6 +85,7 @@ impl BgmTrack {
             pitch: percent(pitch, 4.0),
             pan: 0.0,
             start: 0,
+            loop_start: 0,
         }
     }
 }
@@ -99,6 +103,9 @@ pub enum BgmChange {
         fade: i32,
         /// `int_args[3]`, ms (MIDI: ticks).
         start: i32,
+        /// Where the music loops back to, in ms (`int_args[6]` or the file
+        /// string's fourth line); 0 leaves it to the file's own loop tags.
+        loop_start: i32,
         /// `int_args[7]`, -255 left .. 255 right.
         pan: i32,
     },
@@ -116,11 +123,13 @@ impl BgmChange {
                 volume,
                 pitch,
                 start,
+                loop_start,
                 pan,
                 ..
             } => Some(BgmTrack {
                 pan: pan_factor(*pan),
                 start: *start,
+                loop_start: *loop_start,
                 ..BgmTrack::from_percents(file.clone(), *volume, *pitch)
             }),
             Self::Stop { .. } => None,
@@ -843,6 +852,7 @@ mod tests {
                 pitch: 1.0,
                 pan: 0.0,
                 start: 0,
+                loop_start: 0,
             })
         );
         // Map 1: list row 1 (110 %, 90 %).
@@ -854,6 +864,7 @@ mod tests {
                 pitch: 0.9,
                 pan: 0.0,
                 start: 0,
+                loop_start: 0,
             })
         );
         // Map 2: -1, no change; map 9: no row; no system database.
@@ -915,6 +926,7 @@ mod tests {
             pitch: 100,
             fade,
             start: 0,
+            loop_start: 0,
             pan: 0,
         }
     }

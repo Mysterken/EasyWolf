@@ -46,6 +46,7 @@ use crate::direction::Direction;
 use crate::find_path::{self, Entity};
 use crate::follower::Follower;
 use crate::player::Player;
+use crate::system_info::FIND_PATH_LOOP_VERSION;
 
 /// Page move type running [`WolfEventPage::route`] ("Custom").
 pub const MOVE_TYPE_CUSTOM: u8 = 1;
@@ -264,6 +265,10 @@ pub struct RouteContext<'a, C> {
     /// Whether the map wraps on its x / y axis, which approach coordinates (route command 54) go
     /// the short way round.
     pub map_loop: (bool, bool),
+    /// `Game.dat`'s adjusted version ([`crate::SystemInfo::adjusted_version`]):
+    /// below [`FIND_PATH_LOOP_VERSION`] Auto Move plans without the map's
+    /// loops.
+    pub adjusted_version: i32,
     /// Every character as the path search's obstacle table sees it, the
     /// hero and the map events at their positions now (spec 7.5). Auto Move
     /// plans and re-plans around them.
@@ -1645,7 +1650,11 @@ impl EventActor {
             heading: self.last_direction.unwrap_or(self.body.facing).to_delta(),
             full_hitbox: self.body.full_hitbox,
             eight_directions: context.settings.directions == 8,
-            loops: context.map_loop,
+            loops: if context.adjusted_version >= FIND_PATH_LOOP_VERSION {
+                context.map_loop
+            } else {
+                (false, false)
+            },
             tiles: &tiles,
             entities: context.entities,
         };
@@ -2149,6 +2158,7 @@ fn toward(from: (i32, i32), to: (i32, i32)) -> Option<Direction> {
 mod tests {
     use super::*;
     use crate::collision::{Occupant, UnitOccupants};
+    use crate::system_info::LATEST_ADJUSTED_VERSION;
     use crate::test_support::{map, test_event, tileset};
     use pretty_assertions::assert_eq;
     use wolf_parsers::WolfMap;
@@ -2197,6 +2207,7 @@ mod tests {
             hero: HalfPoint::of_tile(leader.0, leader.1),
             settings: CharacterSettings::default(),
             map_loop: (false, false),
+            adjusted_version: LATEST_ADJUSTED_VERSION,
             entities: &[],
             frame_step: 1,
             tile_size: 32,
@@ -2360,6 +2371,7 @@ mod tests {
             hero: HalfPoint::of_tile(8, 8),
             settings: CharacterSettings::default(),
             map_loop: (false, false),
+            adjusted_version: LATEST_ADJUSTED_VERSION,
             entities: &entities,
             frame_step: 1,
             tile_size: 32,
@@ -2461,6 +2473,7 @@ mod tests {
             hero: HalfPoint::of_tile(8, 8),
             settings: CharacterSettings::default(),
             map_loop: (false, false),
+            adjusted_version: LATEST_ADJUSTED_VERSION,
             entities: &entities,
             frame_step: 1,
             tile_size: 32,
@@ -3721,6 +3734,35 @@ mod tests {
         let stepped = approach((2, 6), (6, 6), 8, 0, &[]);
         assert!(stepped.hero.body.is_moving);
         assert!(stepped.consumed(), "the step took");
+    }
+
+    #[test]
+    fn auto_move_loops_round_the_map_only_from_version_3730() {
+        // On a 9-wide looping map, Auto Move from tile 0 to tile 8 steps
+        // left over the edge; a game adjusted below 373 plans without the
+        // loop and walks right.
+        let facing = |adjusted_version, loops| {
+            let (m, t) = walled(&[]);
+            let tiles = MapCollision::new(&m, &t);
+            let mut context = context(&tiles, (8, 8));
+            context.map_loop = loops;
+            context.adjusted_version = adjusted_version;
+            let mut hero = hero_on(0, 4);
+            hero.start_forced_route(
+                forced(ROUTE_SKIP, vec![cmd(route::AUTO_MOVE_POSITION, &[8, 4])]),
+                None,
+                &context,
+                &mut DetachedHost,
+            );
+            hero.body.facing
+        };
+        assert_eq!(facing(373, (true, false)), Direction::Left);
+        assert_eq!(
+            facing(LATEST_ADJUSTED_VERSION, (true, false)),
+            Direction::Left
+        );
+        assert_eq!(facing(372, (true, false)), Direction::Right, "no loop");
+        assert_eq!(facing(373, (false, false)), Direction::Right);
     }
 
     #[test]
