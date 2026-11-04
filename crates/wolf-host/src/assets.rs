@@ -611,6 +611,18 @@ pub fn game_title(data: &dyn GameFiles) -> Option<String> {
     title_from_game_dat(&load_game_dat(data)?)
 }
 
+/// The title and the added title (`title_plus`, empty when the game has none) that the `Data`
+/// folder `data` names in its `Game.dat`, as the hidden string codes `<<GET_TITLE>>` and
+/// `<<GET_TITLE_PLUS>>` answer them; `None` without a readable `Game.dat`.
+pub fn game_titles(data: &dyn GameFiles) -> Option<(String, String)> {
+    let game = load_game_dat(data)?;
+    let plus = game
+        .title_plus
+        .as_ref()
+        .map_or_else(String::new, |plus| plus.as_str().to_owned());
+    Some((game.title.as_str().to_owned(), plus))
+}
+
 /// The non-empty title from `game`: `title` (`strings[0]`) first, else `title_plus`
 /// (`strings[8]`, trimmed) for games that leave `strings[0]` blank and put their window title in
 /// the suffix field.

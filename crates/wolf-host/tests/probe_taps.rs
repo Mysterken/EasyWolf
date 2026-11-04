@@ -951,8 +951,8 @@ fn a_drag_past_the_last_row_keeps_pressing_down() {
     let mut hand = Hand::new();
     // The finger goes to the last row, then on down the screen.
     let last = row_centre(ROWS - 1);
-    hand.touch_start(&mut host, (40, last.1 - 20));
-    let mut at = last.1 - 20;
+    hand.touch_start(&mut host, (40, last.1 - 24));
+    let mut at = last.1 - 24;
     while at < last.1 {
         at += 6.min(last.1 - at);
         hand.touch_move(&mut host, (40, at));

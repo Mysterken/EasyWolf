@@ -227,6 +227,14 @@ impl wolf_core::StringHost for DiskGameFolder {
         <Self as wolf_core::SaveFiles>::write(self, file, bytes)
     }
 
+    fn game_title(&self) -> Option<(String, String)> {
+        crate::assets::game_titles(self.data.as_deref()?)
+    }
+
+    fn sound_duration_ms(&self, file: &str) -> Option<u64> {
+        crate::audio_length::duration_ms(&self.read_file(file)?)
+    }
+
     /// The entry names of the folder (`FindFirstFileW`, minus `.` and `..`),
     /// sorted; `None` when it is no folder inside the game
     /// folder.
@@ -324,6 +332,14 @@ impl wolf_core::StringHost for MemoryGameFolder {
 
     fn write_file(&self, file: &str, bytes: &[u8]) -> bool {
         <Self as wolf_core::SaveFiles>::write(self, file, bytes)
+    }
+
+    fn game_title(&self) -> Option<(String, String)> {
+        crate::assets::game_titles(self.data.as_deref()?)
+    }
+
+    fn sound_duration_ms(&self, file: &str) -> Option<u64> {
+        crate::audio_length::duration_ms(&self.read_file(file)?)
     }
 
     /// The entry names inside `folder`, sorted: the written files' and, for
@@ -1299,6 +1315,27 @@ mod tests {
         assert!(folder.write_file("Data\\note.txt", b"hello"));
         assert_eq!(folder.read_file("Data/note.txt"), Some(b"hello".to_vec()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_measures_the_sound_files_it_reads() {
+        use wolf_core::StringHost;
+        let folder = MemoryGameFolder::new(None);
+        // 8-bit mono at 8 kHz: 8000 bytes a second, 12000 bytes of samples.
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1, 0, 1, 0]);
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend([1, 0, 8, 0]);
+        wav.extend(b"data");
+        wav.extend(12_000u32.to_le_bytes());
+        wav.extend(vec![0; 12_000]);
+        assert!(folder.write_file("Sound/beep.wav", &wav));
+        assert_eq!(folder.sound_duration_ms("Sound/beep.wav"), Some(1500));
+        assert_eq!(folder.sound_duration_ms("Sound/none.wav"), None);
+        // Without a `Game.dat` there is no title.
+        assert_eq!(folder.game_title(), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -349,7 +349,7 @@ fn run_special(
     if let Some(rest) = text.strip_prefix(IS_NUMBER) {
         return Some(is_number_field(rest, sources.databases));
     }
-    if text.starts_with(find_path::PREFIX) {
+    if text.starts_with(find_path::PREFIX) || text.starts_with(find_path::XY_PREFIX) {
         let tiles = sources.map.grid.unit_tiles();
         let tiles = tiles.as_ref().map(|tiles| tiles as &dyn PathTiles);
         let entities = Entity::of_map(sources.map);
@@ -363,10 +363,6 @@ fn run_special(
         );
         *xy = found.xy;
         return Some(found.answer);
-    }
-    if text.starts_with(find_path::XY_PREFIX) {
-        log::warn!("{} is not implemented: {text}", find_path::XY_PREFIX);
-        return None;
     }
     if let Some(answer) = run_hidden_code(text, sources) {
         return Some(answer);
@@ -392,6 +388,59 @@ fn run_special(
     Some(String::new())
 }
 
+/// `<<GET_FILE_EXIST>>`: whether `path` is a file or a folder. A path ending in a separator is
+/// neither. `?` (one character) and `*` (any run) in the last name match the entries of its
+/// folder, ignoring case.
+fn file_exists(host: &StringServices, path: &str) -> bool {
+    if path.ends_with(['/', '\\']) {
+        return false;
+    }
+    if host.read_file(path).is_some() || host.list_folder(path).is_some() {
+        return true;
+    }
+    if !path.contains(['?', '*']) {
+        return false;
+    }
+    let (folder, pattern) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
+    host.list_folder(folder)
+        .is_some_and(|names| names.iter().any(|name| wildcard_matches(pattern, name)))
+}
+
+/// Whether `name` matches `pattern`, where `?` is any one character and `*` any run of them
+/// (none included), ignoring case as Windows file names do.
+fn wildcard_matches(pattern: &str, name: &str) -> bool {
+    let fold = |text: &str| {
+        text.chars()
+            .flat_map(char::to_lowercase)
+            .collect::<Vec<_>>()
+    };
+    let (pattern, name) = (fold(pattern), fold(name));
+    let (mut p, mut n) = (0, 0);
+    // Where the last `*` was, and the name position it has swallowed up to.
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, n));
+                p += 1;
+            }
+            Some(&c) if c == '?' || c == name[n] => {
+                p += 1;
+                n += 1;
+            }
+            _ => match star {
+                Some((star_p, star_n)) => {
+                    star = Some((star_p, star_n + 1));
+                    p = star_p + 1;
+                    n = star_n + 1;
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
+}
+
 /// The hidden codes of the manual's `04ev_string_specialcode` page that
 /// read files, text, the databases, the XY arrays and the shown map and
 /// pictures; `None` for a text that starts none of them.
@@ -400,10 +449,7 @@ fn run_hidden_code(text: &str, sources: &SpecialSources<'_>) -> Option<String> {
     let flag = |yes: bool| if yes { "1" } else { "0" }.to_owned();
     let (name, rest) = split_command(text)?;
     let answer = match name {
-        "GET_FILE_EXIST" => flag(
-            !rest.ends_with(['/', '\\'])
-                && (host.read_file(rest).is_some() || host.list_folder(rest).is_some()),
-        ),
+        "GET_FILE_EXIST" => flag(file_exists(host, rest)),
         "GET_DIRECTORY_EXIST" => flag(host.list_folder(rest).is_some()),
         "LOAD_CHECK_WOLFX_FILE" => {
             // The engine holds no `.wolfx` key, so a file that is there
@@ -1186,6 +1232,40 @@ mod tests {
         let bare = Fixture::default();
         assert_eq!(bare.ask("<<GET_FILE_EXIST>>Data/Graphic"), "0");
         assert_eq!(bare.ask("<<GET_DIRECTORY_EXIST>>Data/Graphic"), "0");
+    }
+
+    #[test]
+    fn file_existence_takes_wildcards() {
+        let mut host = ProbeHost::default();
+        host.folders.insert(
+            "Data/Graphic".to_owned(),
+            vec![
+                "Edy.png".to_owned(),
+                "Hero01.PNG".to_owned(),
+                "sub".to_owned(),
+            ],
+        );
+        host.folders
+            .insert(String::new(), vec!["Game.exe".to_owned()]);
+        let fixture = Fixture::with_host(host);
+        let ask = |text: &str| fixture.ask(text);
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic/*.png"), "1");
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic/Hero??.png"), "1");
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic/Hero?.png"), "0");
+        assert_eq!(
+            ask("<<GET_FILE_EXIST>>Data/Graphic/s*"),
+            "1",
+            "a folder matches"
+        );
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic/*.jpg"), "0");
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Nothing/*"), "0");
+        assert_eq!(ask("<<GET_FILE_EXIST>>*.exe"), "1", "the game folder");
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic/*"), "1");
+        assert_eq!(ask("<<GET_FILE_EXIST>>Data/Graphic/*/"), "0");
+        assert!(wildcard_matches("*a*b*", "xxaxxbxx"));
+        assert!(!wildcard_matches("*a*b*", "xxbxxaxx"));
+        assert!(wildcard_matches("a*", "a"));
+        assert!(!wildcard_matches("?", ""));
     }
 
     #[test]

@@ -39,8 +39,9 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 
 /// Value codes, resolved by the caller.
-const VALUE_CODES: [&str; 11] = [
-    "v", "s", "sys", "sysS", "self", "cself", "udb", "cdb", "sdb", "xy", "xyN",
+const VALUE_CODES: [&str; 21] = [
+    "v", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "s", "sys", "sysS", "self",
+    "cself", "udb", "cdb", "sdb", "xy", "xyN",
 ];
 /// Escapes that take a bracketed argument and display nothing.
 const BRACKETED_FORMATTING: [&str; 23] = [
@@ -600,7 +601,15 @@ fn bracketed(text: &str) -> Option<(&str, &str, &str)> {
     let name_len = if text.starts_with('-') {
         1
     } else {
-        text.bytes().take_while(u8::is_ascii_alphabetic).count()
+        let letters = text.bytes().take_while(u8::is_ascii_alphabetic).count();
+        // `\v1[n]`..`\v9[n]` (and `\v0[n]`) read a spare variable: the digit
+        // belongs to the name.
+        let spare = &text[letters..];
+        if &text[..letters] == "v" && spare.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            letters + 1
+        } else {
+            letters
+        }
     };
     let (name, after) = text.split_at(name_len);
     if name.is_empty() {
@@ -638,6 +647,7 @@ mod tests {
             ("cself", "18" | "19") => "12".to_owned(),
             ("cself", n) => format!("C{n}"),
             ("v", n) => format!("V{n}"),
+            ("v1", n) => format!("S1V{n}"),
             ("sys", n) => format!("Sys{n}"),
             ("cdb", "18:15:0") => "DB".to_owned(),
             _ => return None,
@@ -1000,5 +1010,12 @@ mod tests {
     fn values_containing_codes_are_expanded() {
         let value = |name: &str, _: &str| (name == "s").then(|| "\\c[2]red".to_owned());
         assert_eq!(expand("\\s[0]!", value).plain(), "red!");
+    }
+
+    #[test]
+    fn spare_variable_codes_carry_their_digit() {
+        assert_eq!(expand("\\v1[5]|\\v[5]", values).plain(), "S1V5|V5");
+        // A digit after another letter is not a spare slot.
+        assert_eq!(expand("\\s1[5]", values).plain(), "\\s1[5]");
     }
 }
