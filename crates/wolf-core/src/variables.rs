@@ -14,7 +14,10 @@
 //! | `3_000_000 + n` | string variable `S[n]` (type 4) |
 //! | `9_000_000 + n` | system variable `n` (type 6, row 2 "Message Window Y" is `9000002`) |
 //! | `1_000_000_000 + r`, `1_100_000_000 + r`, `1_300_000_000 + r`, `r` below `100_000_000` | a cell of the user, variable or system database: type `r / 1_000_000`, data `r % 1_000_000 / 100`, field `r % 100` ([`DbRef`]; `Scope` resolves them against the databases) |
+//! | `9_100_000 + 10 * e + f`, `e` in `0..8_000` | field `f` of map event `e` (read as 0, not kept by the store) |
 //! | `9_180_000 + 10 * c + f` | field `f` of character `c` (0 the hero, 1..=5 the followers), see [`HeroFields`] |
+//! | `9_190_000 + f` | field `f` of the running map event (read as 0, not kept by the store) |
+//! | `15_000_000 + 100 * y + n`, `n` in `0..100` | common self variable `C[n]` of common event `y` (`5..10` hold strings) |
 //! | `9_900_000 + n` | system string `n` (`Editor.Lang.SystemString.txt`; CE 188 copies `9900033` "[RO] Playing BGM File") |
 //!
 //! Common self variables belong to their common event ([`CommonSelves`]),
@@ -76,11 +79,19 @@ const NORMAL_BASE: i32 = 2_000_000;
 const STRING_BASE: i32 = 3_000_000;
 const SYSTEM_BASE: i32 = 9_000_000;
 const SYSTEM_STRING_BASE: i32 = 9_900_000;
-const CHARACTER_BASE: i32 = 9_180_000;
-/// Width of the character range: 10 fields for each of 10 characters.
-const CHARACTER_SPAN: i32 = 100;
+/// Character variables: map events, then the hero and followers, then the
+/// running event, all with 10 fields each.
+const CHARACTER_BASE: i32 = 9_100_000;
+const CHARACTER_SPAN: i32 = 100_000;
+/// Offsets in the character range where the hero and followers begin and
+/// where the running event's fields begin.
+const HERO_OFFSET: u32 = 80_000;
+const THIS_EVENT_OFFSET: u32 = 90_000;
+/// Common self variables of any common event: `15_000_000 + 100 * event + slot`.
+const OTHER_COMMON_SELF_BASE: i32 = 15_000_000;
+const OTHER_COMMON_SELF_SPAN: i32 = 1_000_000;
 /// Fields per character in the character range.
-const CHARACTER_FIELDS: usize = 10;
+const CHARACTER_FIELDS: u32 = 10;
 /// Width of the string and system ranges.
 const RANGE_SPAN: i32 = 100_000;
 /// Width of the normal-variable range: the normal variables plus spare
@@ -109,6 +120,12 @@ pub enum VarRef {
     },
     /// Common self variable `0..100` of the running common event.
     CommonSelf(usize),
+    /// Common self variable `slot` (`0..100`) of common event
+    /// `common_event`, whichever event is running (`5..10` hold strings).
+    OtherCommonSelf {
+        common_event: u32,
+        slot: usize,
+    },
     Normal(u32),
     String(u32),
     System(u32),
@@ -118,6 +135,15 @@ pub enum VarRef {
     /// hero, 1..=5 the followers): Game.exe.
     Character {
         character: usize,
+        field: usize,
+    },
+    /// Field `field` (`0..10`) of map event `event_id`.
+    MapEventCharacter {
+        event_id: u32,
+        field: usize,
+    },
+    /// Field `field` (`0..10`) of the running map event.
+    ThisEventCharacter {
         field: usize,
     },
     /// A cell of the user database (`1_000_000_000 ..= 1_099_999_999`).
@@ -150,6 +176,17 @@ impl DbRef {
 }
 
 impl VarRef {
+    /// Whether this is a common self slot that holds a string
+    /// ([`COMMON_SELF_STRINGS`]).
+    pub fn is_string_slot(&self) -> bool {
+        match *self {
+            Self::CommonSelf(slot) | Self::OtherCommonSelf { slot, .. } => {
+                COMMON_SELF_STRINGS.contains(&slot)
+            }
+            _ => false,
+        }
+    }
+
     /// The database and cell of a database reference.
     pub fn database(self) -> Option<(DbKind, DbRef)> {
         match self {
@@ -208,10 +245,29 @@ impl VarRef {
             return Self::Sdb(DbRef::decode(n));
         }
         if let Some(n) = offset(CHARACTER_BASE, CHARACTER_SPAN) {
-            let n = n as usize;
-            return Self::Character {
-                character: n / CHARACTER_FIELDS,
-                field: n % CHARACTER_FIELDS,
+            let fields = CHARACTER_FIELDS;
+            return if n >= THIS_EVENT_OFFSET {
+                Self::ThisEventCharacter {
+                    field: (n % fields) as usize,
+                }
+            } else if n >= HERO_OFFSET {
+                let n = n - HERO_OFFSET;
+                Self::Character {
+                    character: (n / fields) as usize,
+                    field: (n % fields) as usize,
+                }
+            } else {
+                Self::MapEventCharacter {
+                    event_id: n / fields,
+                    field: (n % fields) as usize,
+                }
+            };
+        }
+        if let Some(n) = offset(OTHER_COMMON_SELF_BASE, OTHER_COMMON_SELF_SPAN) {
+            let per_event = u32::try_from(COMMON_SELF_COUNT).unwrap_or(u32::MAX);
+            return Self::OtherCommonSelf {
+                common_event: n / per_event,
+                slot: (n % per_event) as usize,
             };
         }
         Self::Unsupported(raw)
@@ -301,6 +357,9 @@ impl VariableStore {
             VarRef::String(_)
             | VarRef::SystemString(_)
             | VarRef::CommonSelf(_)
+            | VarRef::OtherCommonSelf { .. }
+            | VarRef::MapEventCharacter { .. }
+            | VarRef::ThisEventCharacter { .. }
             | VarRef::Udb(_)
             | VarRef::Cdb(_)
             | VarRef::Sdb(_)
@@ -355,6 +414,9 @@ impl VariableStore {
             | VarRef::String(_)
             | VarRef::SystemString(_)
             | VarRef::CommonSelf(_)
+            | VarRef::OtherCommonSelf { .. }
+            | VarRef::MapEventCharacter { .. }
+            | VarRef::ThisEventCharacter { .. }
             | VarRef::Udb(_)
             | VarRef::Cdb(_)
             | VarRef::Sdb(_)
@@ -715,7 +777,6 @@ mod tests {
         assert_eq!(VarRef::decode(3_000_000), VarRef::String(0));
         assert_eq!(VarRef::decode(9_000_002), VarRef::System(2));
         assert_eq!(VarRef::decode(9_900_033), VarRef::SystemString(33));
-        assert_eq!(VarRef::decode(9_100_000), VarRef::Unsupported(9_100_000));
         assert_eq!(VarRef::decode(1_600_000), VarRef::CommonSelf(0));
         assert_eq!(VarRef::decode(1_600_099), VarRef::CommonSelf(99));
         assert_eq!(
@@ -732,8 +793,86 @@ mod tests {
                 field: 8
             }
         );
-        for raw in [1_600_100, 9_180_100, i32::MAX] {
+        for raw in [1_600_100, 9_200_000, 14_999_999, 16_000_000, i32::MAX] {
             assert_eq!(VarRef::decode(raw), VarRef::Unsupported(raw));
+        }
+    }
+
+    #[test]
+    fn decodes_other_common_self_and_event_character_ranges() {
+        // CE 218's string slot 5: the Title graphic read by CE 217.
+        let title = VarRef::decode(15_021_805);
+        assert_eq!(
+            title,
+            VarRef::OtherCommonSelf {
+                common_event: 218,
+                slot: 5
+            }
+        );
+        assert!(title.is_string_slot());
+        // CE 251's integer slot 3.
+        let number = VarRef::decode(15_025_103);
+        assert_eq!(
+            number,
+            VarRef::OtherCommonSelf {
+                common_event: 251,
+                slot: 3
+            }
+        );
+        assert!(!number.is_string_slot());
+        assert!(VarRef::decode(1_600_007).is_string_slot());
+        assert!(!VarRef::decode(1_600_010).is_string_slot());
+        assert!(!VarRef::decode(2_000_005).is_string_slot());
+        assert_eq!(
+            VarRef::decode(15_000_000),
+            VarRef::OtherCommonSelf {
+                common_event: 0,
+                slot: 0
+            }
+        );
+        assert_eq!(
+            VarRef::decode(15_999_999),
+            VarRef::OtherCommonSelf {
+                common_event: 9_999,
+                slot: 99
+            }
+        );
+        // Map event 15, field 6; the last map event.
+        assert_eq!(
+            VarRef::decode(9_100_156),
+            VarRef::MapEventCharacter {
+                event_id: 15,
+                field: 6
+            }
+        );
+        assert_eq!(
+            VarRef::decode(9_179_999),
+            VarRef::MapEventCharacter {
+                event_id: 7_999,
+                field: 9
+            }
+        );
+        // The hero's facing, and the running event's.
+        assert_eq!(
+            VarRef::decode(9_180_006),
+            VarRef::Character {
+                character: 0,
+                field: 6
+            }
+        );
+        assert_eq!(
+            VarRef::decode(9_190_006),
+            VarRef::ThisEventCharacter { field: 6 }
+        );
+    }
+
+    #[test]
+    fn other_event_character_variables_read_zero_and_refuse_writes() {
+        let mut vars = VariableStore::new();
+        for raw in [9_100_156, 9_190_006, 15_021_805, 15_025_103] {
+            assert_eq!(vars.get_int(SCOPE, raw), 0);
+            assert!(!vars.set_int(SCOPE, raw, 7));
+            assert_eq!(vars.get_int(SCOPE, raw), 0);
         }
     }
 

@@ -80,7 +80,7 @@ use crate::text_codes::{
 };
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
-    COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, DbRef, EventScope, SYSTEM_BGM_PITCH,
+    COMMON_SELF_STRINGS, CommonSelves, Comparison, DbRef, EventScope, SYSTEM_BGM_PITCH,
     SYSTEM_BGM_VOLUME, VarRef, VariableStore,
 };
 use wolf_parsers::map::page_options;
@@ -1132,11 +1132,6 @@ impl Frame {
     }
 }
 
-/// The common self variables of `common_event` (none for a map event).
-fn cself_of(selves: &mut CommonSelves, common_event: Option<u32>) -> Option<&mut CommonSelf> {
-    Some(selves.get_mut(common_event?))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OpenLoop {
     /// Index of the `170` / `179`.
@@ -1156,11 +1151,15 @@ enum CaseTarget {
 }
 
 /// Variable access for one frame: references resolve against the store,
-/// the map event's self variables, the frame's common self variables, and
+/// the map event's self variables, the common self variables (the frame's
+/// own, and any common event's by `15_000_000 + 100 * id + n`), and
 /// the databases (`1e9` user, `1.1e9` variable, `1.3e9` system cells).
 struct Scope<'a> {
     vars: &'a mut VariableStore,
-    cself: Option<&'a mut CommonSelf>,
+    common_selves: &'a mut CommonSelves,
+    /// The common event the frame runs (none for a map event): the owner
+    /// of the `1_600_000 + n` references.
+    current_common_event: Option<u32>,
     event: EventScope,
     dbs: &'a mut Databases,
 }
@@ -1195,7 +1194,12 @@ impl Scope<'_> {
             };
         }
         match reference {
-            VarRef::CommonSelf(n) => self.cself.as_ref().map_or(0, |c| c.int(n)),
+            VarRef::CommonSelf(n) => self
+                .current_common_event
+                .map_or(0, |id| self.common_selves.int(id, n)),
+            VarRef::OtherCommonSelf { common_event, slot } => {
+                self.common_selves.int(common_event, slot)
+            }
             _ => self.vars.get_int(self.event, raw),
         }
     }
@@ -1212,7 +1216,15 @@ impl Scope<'_> {
             return self.dbs.set(kind, &cell_address(cell), DbCell::Int(value));
         }
         match reference {
-            VarRef::CommonSelf(n) => self.cself.as_mut().is_some_and(|c| c.set_int(n, value)),
+            VarRef::CommonSelf(n) => match self.current_common_event {
+                Some(id) => self.common_selves.get_mut(id).set_int(n, value),
+                None => false,
+            },
+            VarRef::OtherCommonSelf { .. } if reference.is_string_slot() => false,
+            VarRef::OtherCommonSelf { common_event, slot } => self
+                .common_selves
+                .get_mut(common_event)
+                .set_int(slot, value),
             _ => self.vars.set_int(self.event, raw, value),
         }
     }
@@ -1234,7 +1246,24 @@ impl Scope<'_> {
             VarRef::String(n) => Some(self.vars.string(n).to_owned()),
             VarRef::SystemString(n) => Some(self.vars.system_string(n).to_owned()),
             VarRef::CommonSelf(n) if COMMON_SELF_STRINGS.contains(&n) => {
-                Some(self.cself.as_ref()?.string(n).to_owned())
+                let id = self.current_common_event?;
+                Some(
+                    self.common_selves
+                        .get(id)
+                        .map_or("", |c| c.string(n))
+                        .to_owned(),
+                )
+            }
+            // A set never written reads as the empty string.
+            VarRef::OtherCommonSelf { common_event, slot }
+                if COMMON_SELF_STRINGS.contains(&slot) =>
+            {
+                Some(
+                    self.common_selves
+                        .get(common_event)
+                        .map_or("", |c| c.string(slot))
+                        .to_owned(),
+                )
             }
             _ => None,
         }
@@ -1248,7 +1277,15 @@ impl Scope<'_> {
                 .set(kind, &cell_address(cell), DbCell::Str(value.to_owned()));
         }
         match reference {
-            VarRef::CommonSelf(n) => self.cself.as_mut().is_some_and(|c| c.set_string(n, value)),
+            VarRef::CommonSelf(n) => match self.current_common_event {
+                Some(id) => self.common_selves.get_mut(id).set_string(n, value),
+                None => false,
+            },
+            VarRef::OtherCommonSelf { .. } if !reference.is_string_slot() => false,
+            VarRef::OtherCommonSelf { common_event, slot } => self
+                .common_selves
+                .get_mut(common_event)
+                .set_string(slot, value),
             _ => self.vars.set_string(raw, value),
         }
     }
@@ -1327,7 +1364,9 @@ impl Scope<'_> {
             "self" => Some(self.vars.self_var(self.event, index).to_string()),
             "s" => Some(self.vars.string(n).to_owned()),
             "cself" => {
-                let cself = self.cself.as_ref();
+                let cself = self
+                    .current_common_event
+                    .and_then(|id| self.common_selves.get(id));
                 Some(if COMMON_SELF_STRINGS.contains(&index) {
                     cself.map_or("", |c| c.string(index)).to_owned()
                 } else {
@@ -1644,7 +1683,8 @@ impl EventInterpreter {
                 let frame = event.frames.last_mut()?;
                 let mut scope = Scope {
                     vars: variables,
-                    cself: cself_of(common_selves, frame.common_event),
+                    common_selves,
+                    current_common_event: frame.common_event,
                     event: event.scope,
                     dbs: databases,
                 };
@@ -1662,7 +1702,8 @@ impl EventInterpreter {
             let frame = event.frames.last_mut()?;
             let mut scope = Scope {
                 vars: variables,
-                cself: cself_of(common_selves, frame.common_event),
+                common_selves,
+                current_common_event: frame.common_event,
                 event: event.scope,
                 dbs: databases,
             };
@@ -1708,7 +1749,8 @@ impl EventInterpreter {
             let location = (frame.common_event, event.scope, at);
             let mut scope = Scope {
                 vars: variables,
-                cself: cself_of(common_selves, frame.common_event),
+                common_selves,
+                current_common_event: frame.common_event,
                 event: event.scope,
                 dbs: databases,
             };
@@ -2462,7 +2504,8 @@ fn return_from_frame(
     };
     let mut scope = Scope {
         vars,
-        cself: cself_of(selves, caller.common_event),
+        common_selves: selves,
+        current_common_event: caller.common_event,
         event: event.scope,
         dbs,
     };
@@ -10382,7 +10425,8 @@ mod tests {
             let command = command(290, &[kind << 4, 3, 1, 1, 255, 0, 0]);
             let scope = Scope {
                 vars: &mut world.variables,
-                cself: None,
+                common_selves: &mut CommonSelves::default(),
+                current_common_event: None,
                 event: SCOPE,
                 dbs: &mut world.databases,
             };
@@ -10398,6 +10442,56 @@ mod tests {
             }))
         );
         assert!(found(29).is_none());
+    }
+
+    #[test]
+    fn scope_reads_and_writes_another_common_events_self_variables() {
+        let mut vars = VariableStore::new();
+        let mut selves = CommonSelves::default();
+        let mut dbs = Databases::default();
+        // Running CE 217, as the Title's line 69 does.
+        let mut scope = Scope {
+            vars: &mut vars,
+            common_selves: &mut selves,
+            current_common_event: Some(217),
+            event: SCOPE,
+            dbs: &mut dbs,
+        };
+        // CE 218's string slot 5 is unwritten: the empty string.
+        assert_eq!(scope.get_string(15_021_805), Some(String::new()));
+        assert!(scope.set_string(15_021_805, "Title"));
+        assert_eq!(scope.get_string(15_021_805).as_deref(), Some("Title"));
+        // Numbers and strings do not cross: a string slot is no number, a
+        // number slot no string.
+        assert_eq!(scope.get_int(15_021_805), 0);
+        assert!(!scope.set_int(15_021_805, 4));
+        assert!(!scope.set_string(15_025_103, "x"));
+        assert_eq!(scope.get_string(15_025_103), None);
+        // CE 251's slot 3.
+        assert!(scope.set_int(15_025_103, 42));
+        assert_eq!(scope.get_int(15_025_103), 42);
+        // The running event's own set is separate (`1_600_000 + n`).
+        assert_eq!(scope.get_int(1_600_003), 0);
+        assert!(scope.set_int(1_600_003, 9));
+        assert_eq!(scope.get_int(1_600_003), 9);
+        assert_eq!(scope.get_int(15_021_703), 9);
+        // The event reference names the same set as the relative one.
+        assert_eq!(scope.get_int(15_021_703), scope.get_int(1_600_003));
+        assert_eq!(selves.get(218).map(|c| c.string(5)), Some("Title"));
+        assert_eq!(selves.int(251, 3), 42);
+        assert_eq!(selves.int(217, 3), 9);
+        // A map event has no set of its own, but still reaches others'.
+        let mut scope = Scope {
+            vars: &mut vars,
+            common_selves: &mut selves,
+            current_common_event: None,
+            event: SCOPE,
+            dbs: &mut dbs,
+        };
+        assert_eq!(scope.get_int(1_600_003), 0);
+        assert!(!scope.set_int(1_600_003, 1));
+        assert_eq!(scope.get_int(15_025_103), 42);
+        assert_eq!(scope.get_string(15_021_805).as_deref(), Some("Title"));
     }
 
     #[test]

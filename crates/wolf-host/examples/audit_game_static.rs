@@ -396,7 +396,10 @@ fn is_loop_opener(opcode: u32) -> bool {
 }
 
 fn is_branch_marker(opcode: u32) -> bool {
-    matches!(opcode, OPCODE_CASE | OPCODE_ELSE | OPCODE_CANCEL)
+    matches!(
+        opcode,
+        OPCODE_CASE | OPCODE_CASE_402 | OPCODE_ELSE | OPCODE_CANCEL
+    )
 }
 
 impl<'a> Checker<'a> {

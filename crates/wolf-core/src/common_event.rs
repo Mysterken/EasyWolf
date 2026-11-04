@@ -90,6 +90,9 @@ impl CommonEventDef {
                 } = self.condition;
                 let left = match VarRef::decode(variable) {
                     VarRef::CommonSelf(n) => selves.int(self.id, n),
+                    VarRef::OtherCommonSelf { common_event, slot } => {
+                        selves.int(common_event, slot)
+                    }
                     _ => vars.get_int(scope, variable),
                 };
                 comparison.is_some_and(|op| op.holds(left, value))
