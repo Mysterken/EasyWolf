@@ -89,6 +89,11 @@ pub struct CharacterInfo {
     /// How far a jump or route command 58 lifts the drawn character, in
     /// pixels.
     pub lift: i32,
+    /// The animation pattern drawn, `0..=2`: the left, middle or
+    /// right step column of the sheet.
+    pub pattern: i32,
+    /// The character is walking between tiles (field 17).
+    pub moving: bool,
     /// The shadow sprite number: the active page's, -1 for none (255), 0
     /// for the hero and a map event with no page.
     pub shadow: i32,
@@ -113,6 +118,9 @@ pub struct MapGrid {
     /// Per cell: the tag number of the highest layer that has one, 0 for
     /// none.
     pub tags: Vec<u8>,
+    /// The tag number of each layer's tile, layer by layer, row by row (like
+    /// [`Self::tiles`]); 0 for none.
+    pub layer_tags: Vec<u8>,
     /// Per cell: the tiles let a character in on all four edges.
     pub passable: Vec<bool>,
     /// The tileset's chip files and passability flags, as a save holds them;
@@ -168,6 +176,9 @@ pub struct MapInfo {
     /// The screen's top-left corner on the map, in pixels (the camera,
     /// scroll included).
     pub camera: (i32, i32),
+    /// The visible screen's width and height in pixels, for field 11
+    /// (`(0, 0)` when unknown: every character then reads as on screen).
+    pub screen: (i32, i32),
     /// The map's tiles, for command 124's map coordinate form.
     pub grid: Arc<MapGrid>,
     /// The hero has the "1x1 Hitbox" (the search obstacle table's, [`crate::find_path`]).
@@ -212,17 +223,47 @@ impl MapInfo {
     ///
     /// Provisional: the tile test is "open on all four edges".
     pub fn is_tile_passable(&self, x: i32, y: i32) -> bool {
+        self.is_raw_tile_passable(x, y)
+            && !self.events.iter().any(|c| {
+                c.solid
+                    && c.event.is_none_or(|e| !e.erased)
+                    && (c.position.x.div_euclid(2), c.position.y.div_euclid(2)) == (x, y)
+            })
+    }
+
+    /// Whether the tiles at `(x, y)` alone let a character in on all four
+    /// edges, whatever map event stands there (command 124 sub-mode 2).
+    pub fn is_raw_tile_passable(&self, x: i32, y: i32) -> bool {
         let grid = &*self.grid;
-        let open = grid
-            .cell(x, y)
+        grid.cell(x, y)
             .and_then(|cell| grid.passable.get(cell))
             .copied()
-            .unwrap_or(false);
-        open && !self.events.iter().any(|c| {
-            c.solid
-                && c.event.is_none_or(|e| !e.erased)
-                && (c.position.x.div_euclid(2), c.position.y.div_euclid(2)) == (x, y)
-        })
+            .unwrap_or(false)
+    }
+
+    /// The raw ID of the highest layer's tile at `(x, y)` that is not 0, 0
+    /// when every layer is empty, `None` off the map.
+    pub fn top_tile_id(&self, x: i32, y: i32) -> Option<i32> {
+        let top = (0..self.grid.layers)
+            .rev()
+            .map(|layer| self.tile_id(x, y, layer))
+            .find(|id| id != &Some(0));
+        match top {
+            Some(id) => id,
+            None => self.tile_id(x, y, 0).map(|_| 0),
+        }
+    }
+
+    /// The tag number of the tile at `(x, y)` on `layer`, `None` off the map
+    /// or the layers.
+    pub fn tile_tag_layer(&self, x: i32, y: i32, layer: usize) -> Option<i32> {
+        let grid = &*self.grid;
+        if layer >= grid.layers {
+            return None;
+        }
+        let cells = usize::try_from(grid.size.0.checked_mul(grid.size.1)?).ok()?;
+        let tag = *grid.layer_tags.get(layer * cells + grid.cell(x, y)?)?;
+        Some(i32::from(tag))
     }
 
     /// The raw tile ID of tile `(x, y)` on `layer`, `None` off the map or
@@ -277,13 +318,17 @@ impl MapInfo {
     ///   the standard 3, 4 and 3 for every character; `21..=30` read 0;
     /// - fields above 30 (and below 0) read 0.
     ///
-    /// `None` (not answered) for the others, which need state the core does
-    /// not keep (the jump height, animation, movement flags), and for the
-    /// hero's event ID.
+    /// - `4`: the lift off the ground; `16`: the animation pattern drawn;
+    ///   `17`: 1 while stepping between tiles;
+    /// - `11`: 1 when the drawn position (fields 6 and 7) is inside the
+    ///   screen;
+    ///
+    /// `None` (not answered) for the hero's event ID.
     pub fn character_field(&self, character: &CharacterInfo, field: i32) -> Option<i32> {
         use character_field::{
-            ACTIVE_PAGE, CHIP_COLS, CHIP_ROWS, DIRECTION, EVENT_ID, LAST, PRECISE_X, PRECISE_Y,
-            RANGE_X, RANGE_Y, RUN_TYPE, SCREEN_X, SCREEN_Y, SHADOW, TILE_TAG, TOTAL_PATTERNS, X, Y,
+            ACTIVE_PAGE, ANIMATION_PATTERN, CHIP_COLS, CHIP_ROWS, DIRECTION, EVENT_ID, HEIGHT,
+            LAST, MOVING, ON_SCREEN, PRECISE_X, PRECISE_Y, RANGE_X, RANGE_Y, RUN_TYPE, SCREEN_X,
+            SCREEN_Y, SHADOW, TILE_TAG, TOTAL_PATTERNS, X, Y,
         };
         let (width, height) = self.size;
         let HalfPoint { x, y } = character.position;
@@ -315,6 +360,10 @@ impl MapInfo {
                     .wrapping_add(tile)
                     .wrapping_sub(character.lift)
             }
+            HEIGHT => character.lift,
+            ON_SCREEN => i32::from(self.on_screen(character)),
+            ANIMATION_PATTERN => character.pattern,
+            MOVING => i32::from(character.moving),
             SHADOW => character.shadow,
             TILE_TAG => character.tile_tag,
             DIRECTION => i32::from(character.direction),
@@ -337,6 +386,24 @@ impl MapInfo {
             _ if !(0..=LAST).contains(&field) => 0,
             _ => return None,
         })
+    }
+}
+
+impl MapInfo {
+    /// Whether the character's drawn screen position (fields 6 and 7) is
+    /// inside the screen; a map that does not know its screen size has
+    /// every character on it.
+    fn on_screen(&self, character: &CharacterInfo) -> bool {
+        let (width, height) = self.screen;
+        if width <= 0 || height <= 0 {
+            return true;
+        }
+        let tile = self.tile_size;
+        let x = quarter_to_pixels(character.quarter_pixel.0, self.camera.0).wrapping_add(tile / 2);
+        let y = quarter_to_pixels(character.quarter_pixel.1, self.camera.1)
+            .wrapping_add(tile)
+            .wrapping_sub(character.lift);
+        (0..width).contains(&x) && (0..height).contains(&y)
     }
 }
 
@@ -456,7 +523,7 @@ mod tests {
         // Beyond the switch: 0; unconfirmed state: not answered.
         assert_eq!(
             [31, -1, 4, 17].map(|f| read(hero, f)),
-            [Some(0), Some(0), None, None]
+            [Some(0), Some(0), Some(0), Some(0)]
         );
     }
 
@@ -559,6 +626,10 @@ mod tests {
         tiles.extend((0..12).map(|cell| if cell == 5 { 20 } else { 0 }));
         let mut tags = vec![0; 12];
         tags[5] = 3;
+        // Layer 0 tags cell 5 with 2, layer 1 with 3 (the cell's tag).
+        let mut layer_tags = vec![0; 24];
+        layer_tags[5] = 2;
+        layer_tags[12 + 5] = 3;
         let mut passable = vec![true; 12];
         passable[6] = false;
         MapInfo {
@@ -568,6 +639,7 @@ mod tests {
                 layers: 2,
                 tiles,
                 tags,
+                layer_tags,
                 passable,
                 tileset: None,
             }),
@@ -618,6 +690,65 @@ mod tests {
         assert!(!map.is_tile_passable(1, 1), "solid event");
         assert!(!map.is_tile_passable(2, 1), "wall");
         assert!(!map.is_tile_passable(-1, 0) && !map.is_tile_passable(0, 3));
+    }
+
+    #[test]
+    fn tile_only_passability_ignores_the_events_standing_on_it() {
+        let map = gridded();
+        assert!(map.is_raw_tile_passable(1, 1), "solid event is not a tile");
+        assert!(!map.is_raw_tile_passable(2, 1), "wall");
+        assert!(!map.is_raw_tile_passable(-1, 0) && !map.is_raw_tile_passable(0, 3));
+    }
+
+    #[test]
+    fn the_top_chip_is_the_highest_layer_with_a_tile() {
+        let map = gridded();
+        assert_eq!(map.top_tile_id(0, 0), Some(10), "only layer 0 has one");
+        assert_eq!(map.top_tile_id(1, 1), Some(20), "layer 1 covers layer 0");
+        assert_eq!(map.top_tile_id(4, 0), None, "off the map");
+    }
+
+    #[test]
+    fn tile_tags_are_read_per_layer() {
+        let map = gridded();
+        assert_eq!(map.tile_tag_layer(1, 1, 0), Some(2));
+        assert_eq!(map.tile_tag_layer(1, 1, 1), Some(3));
+        assert_eq!(map.tile_tag_layer(0, 0, 1), Some(0), "untagged");
+        assert_eq!(map.tile_tag_layer(1, 1, 2), None, "no third layer");
+        assert_eq!(map.tile_tag_layer(4, 0, 0), None, "off the map");
+    }
+
+    #[test]
+    fn height_pattern_and_moving_are_read_from_the_character() {
+        let map = map();
+        let character = CharacterInfo {
+            lift: 5,
+            pattern: 2,
+            moving: true,
+            ..map.hero
+        };
+        assert_eq!(map.character_field(&character, 4), Some(5));
+        assert_eq!(map.character_field(&character, 16), Some(2));
+        assert_eq!(map.character_field(&character, 17), Some(1));
+        assert_eq!(map.character_field(&map.hero, 16), Some(0));
+        assert_eq!(map.character_field(&map.hero, 17), Some(0));
+    }
+
+    #[test]
+    fn on_screen_tests_the_drawn_position_against_the_viewport() {
+        let mut map = map();
+        map.tile_size = 16;
+        map.camera = (32, 16);
+        map.screen = (320, 240);
+        let mut hero = hero_at_rest(&map);
+        // Screen position (88, 160): inside.
+        assert_eq!(map.character_field(&hero, 11), Some(1));
+        // Left of the camera: screen x -8.
+        hero.quarter_pixel.0 = 4 * 16;
+        assert_eq!(map.character_field(&hero, 11), Some(0));
+        // Past the right edge.
+        hero.quarter_pixel.0 = 4 * (32 + 320 + 4);
+        assert_eq!(map.character_field(&hero, 11), Some(0));
     }
 
     #[test]

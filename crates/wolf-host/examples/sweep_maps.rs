@@ -354,6 +354,12 @@ fn find_sweep_spawn(
         .find(|&(x, y)| collision.is_fully_passable(x, y) && !solid.contains(&(x, y)))
 }
 
+/// Whether a map of this size is an event-only controller map: it has no
+/// tiles to walk on.
+fn is_controller_map(width: u32, height: u32) -> bool {
+    width == 0 || height == 0
+}
+
 /// The issue an engine fault is, by what it reports.
 fn fault_issue(category: FaultCategory, message: &str) -> Issue {
     let kind = match category {
@@ -512,13 +518,21 @@ fn run_map(game: &Game, map_id: u32, ticks: u32, overrides: &[Assignment], resul
 
     result.operations = host.events.interpreter.executed();
     if result.operations > OPERATION_LIMIT {
-        result.issues.push(Issue {
-            kind: IssueKind::OperationGuard,
-            message: format!(
-                "{} event commands ran in {ticks} ticks (limit {OPERATION_LIMIT})",
-                result.operations
-            ),
-        });
+        let message = format!(
+            "{} event commands ran in {ticks} ticks (limit {OPERATION_LIMIT})",
+            result.operations
+        );
+        if is_controller_map(host.map.width, host.map.height) {
+            // An event-only map holds the game's own controller events, which
+            // wait for the state the game's flow gives them: entered cold, an
+            // autorun event can spin. That is worth knowing, not a failure.
+            result.notes.push(format!("warning: {message}"));
+        } else {
+            result.issues.push(Issue {
+                kind: IssueKind::OperationGuard,
+                message,
+            });
+        }
     }
     if host.pending_transfer().is_some() {
         result.issues.push(Issue {
@@ -534,9 +548,17 @@ fn run_map(game: &Game, map_id: u32, ticks: u32, overrides: &[Assignment], resul
         ));
     }
     for fault in host.faults() {
-        result
-            .issues
-            .push(fault_issue(fault.category, &fault.message));
+        file_fault(result, fault.category, &fault.message);
+    }
+}
+
+/// Files a fault the engine recorded: a warning (art the shipped game never
+/// had) is a note and fails nothing, any other is an issue.
+fn file_fault(result: &mut MapResult, category: FaultCategory, message: &str) {
+    if category.is_warning() {
+        result.notes.push(format!("warning: {category}: {message}"));
+    } else {
+        result.issues.push(fault_issue(category, message));
     }
 }
 
@@ -566,10 +588,11 @@ fn check_map_assets(game: &Game, host: &EngineHost, result: &mut MapResult) {
         .filter(|name| !name.is_empty());
     for name in named {
         if !game.index.contains_any(&map_chip_paths(name)) {
-            missing(
-                result,
-                format!("tileset {tileset_id} image {name:?} not found"),
-            );
+            // A chip file the game names and does not ship: the engine
+            // draws a blank one, and the gap is the game's.
+            result.notes.push(format!(
+                "warning: tileset {tileset_id} image {name:?} not found"
+            ));
         }
     }
 }
@@ -840,6 +863,35 @@ mod tests {
             kind(FaultCategory::SkippedOpcode, "skipped 125"),
             IssueKind::EngineFault
         );
+    }
+
+    #[test]
+    fn a_map_without_tiles_is_a_controller_map() {
+        assert!(is_controller_map(0, 0));
+        assert!(is_controller_map(0, 15));
+        assert!(!is_controller_map(20, 15));
+    }
+
+    #[test]
+    fn a_missing_sprite_is_a_note_and_other_faults_are_issues() {
+        let mut result = MapResult::default();
+        file_fault(
+            &mut result,
+            FaultCategory::MissingSprite,
+            "character sprite \"CharaChip/misaneTX.png\" not found",
+        );
+        assert_eq!(result.issues.len(), 0);
+        assert_eq!(
+            result.notes,
+            ["warning: MissingSprite: character sprite \"CharaChip/misaneTX.png\" not found"]
+        );
+        file_fault(
+            &mut result,
+            FaultCategory::MissingPicture,
+            "picture \"a.png\" not found",
+        );
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.notes.len(), 1);
     }
 
     /// ">" is code 0, ">=" 1, "==" 2, "<=" 3, "<" 4, "!=" 5, "&" 6; the low

@@ -306,7 +306,8 @@ impl Databases {
     /// A type of `-1` names no
     /// type: Game.exe shows an error.
     ///
-    /// The special index `-3` reads a name, as a string: a field of `-3` the
+    /// The special index `-3` reads a name, as a string; both together read
+    /// the type's index, as a number: a field of `-3` the
     /// data row's name and a data of `-3` the type's name (the v2 game's
     /// CE 5 and CE 21 read an item name with `[1, 1600000, -3, ..]`).
     /// A name given for the part wins over the index, as it does for a cell.
@@ -332,6 +333,14 @@ impl Databases {
             return count(db_type.data.len().saturating_sub(reserved));
         }
         let name = |name: &WolfString| Some(DbCell::Str(name.as_str().to_owned()));
+        // Data and field both -3: the type's index, as a number.
+        if address.data_index == DB_NAME
+            && address.field_index == DB_NAME
+            && address.data_name.is_none()
+            && address.field_name.is_none()
+        {
+            return Some(DbCell::Int(i32::try_from(type_index).unwrap_or(0)));
+        }
         if address.data_index == DB_NAME && address.data_name.is_none() {
             return name(&db_type.name);
         }
@@ -474,6 +483,30 @@ impl Databases {
         let from = from.min(db_type.data.len());
         let to = from.saturating_add(count).min(db_type.data.len());
         db_type.data.drain(from..to);
+        true
+    }
+
+    /// Copies every value (not the name) of row `from` over row `to` of type `type_index`
+    /// in `kind`; a `to` past the last row grows the type with default rows
+    /// first. False when the type or the source row is not there.
+    pub fn copy_row(&mut self, kind: DbKind, type_index: usize, from: usize, to: usize) -> bool {
+        let Some(db_type) = self
+            .database_mut(kind)
+            .and_then(|db| db.types.get_mut(type_index))
+        else {
+            return false;
+        };
+        let Some(source) = db_type.data.get(from).cloned() else {
+            return false;
+        };
+        if to >= VARIABLE_DB_MAX_ROWS {
+            return false;
+        }
+        while db_type.data.len() <= to {
+            db_type.data.push(blank_row(&db_type.fields));
+        }
+        let name = db_type.data[to].name.clone();
+        db_type.data[to] = DbDataEntry { name, ..source };
         true
     }
 
@@ -751,6 +784,18 @@ mod tests {
             dbs.get(DbKind::Variable, &items(-3, 0)),
             Some(DbCell::Str("Items".to_owned()))
         );
+        // Both -3: the type's own index (a game finds its type `[9, -3, -3, ..]`
+        // by name), as a number.
+        assert_eq!(
+            dbs.get(DbKind::Variable, &items(-3, -3)),
+            Some(DbCell::Int(1))
+        );
+        let by_name = DbAddress {
+            type_name: Some("Owned Items"),
+            type_index: 9,
+            ..items(-3, -3)
+        };
+        assert_eq!(dbs.get(DbKind::Variable, &by_name), Some(DbCell::Int(0)));
         // A data row or type that is not there reads nothing.
         assert_eq!(dbs.get(DbKind::Variable, &items(9, -3)), None);
         let no_type = DbAddress {

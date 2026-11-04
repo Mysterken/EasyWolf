@@ -2271,6 +2271,22 @@ impl EventInterpreter {
                     // passed over without an error.
                     true
                 }
+                OPCODE_CALL
+                    if let Some(page) = map_event_call(
+                        command,
+                        &scope,
+                        map_info,
+                        Some(event.scope.event_id).filter(|&id| id != NO_MAP_EVENT),
+                    ) =>
+                {
+                    // A page of a map event: its commands run as a subroutine
+                    // in the caller's scope. An event or page the map does
+                    // not have is passed over without an error.
+                    if let Some(commands) = page {
+                        event.frames.push(Frame::new(commands, None));
+                    }
+                    true
+                }
                 OPCODE_CALL | OPCODE_CALL_BY_NAME => {
                     let call = call_frame(command, &scope, frame.common_event, common_events);
                     let found = call.is_some();
@@ -2418,8 +2434,8 @@ impl EventInterpreter {
 /// The event a command 210 calls or a command 211 reserves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EventTarget {
-    /// A map event: 211 marks it to start; 210 would run
-    /// its page (not emulated).
+    /// A map event: 211 marks it to start; 210 runs its
+    /// page ([`map_event_call`]).
     MapEvent(u32),
     /// A common event: 211 runs it as the next main event,
     /// 210 calls it.
@@ -2561,7 +2577,7 @@ impl Call {
 /// 210 names the callee by `int_args[0]`, resolved as a reference and then
 /// as [`event_target`] (Sample Game CE 127 line 136 calls `[C24, 0]` after
 /// adding 500,000 to `C[24]`; CE 75 calls itself with `600100`). Calls to
-/// map events (below 500,000) are not emulated. `int_args[1]` packs the call: bits 0..4 the numeric argument count `n`,
+/// map events (below 500,000) are [`map_event_call`]'s. `int_args[1]` packs the call: bits 0..4 the numeric argument count `n`,
 /// bits 4..8 the string argument count `s`, bit `12 + j` string argument `j`
 /// given literally (in `str_args`, after the callee name for 300) rather
 /// than as a reference, and bit 24 a return destination. `int_args[2..]`
@@ -2664,6 +2680,41 @@ fn called_name(command: &EventCommand, caller: &Scope<'_>) -> Option<String> {
 /// Whether command 300's expanded name matches a common event.
 fn named_event_exists(command: &EventCommand, caller: &Scope<'_>, events: &CommonEvents) -> bool {
     called_name(command, caller).is_some_and(|name| events.by_name(&name).is_some())
+}
+
+/// Command 210's call of a map event: the target is `int_args[0]` resolved as
+/// a reference, below 500,000 a map event ID of the map shown (`-1` the
+/// running event), and `int_args[2]` the page, 0 when left out (provisional:
+/// the page is not confirmed beyond Game.exe's reading it there).
+///
+/// `None` when the target is not a map event (a common event, or an ID
+/// below -1, which are [`call_frame`]'s). `Some(None)` when the event, or
+/// its page, is not on the map: Game.exe's routine leaves with status 1,
+/// so the command is understood and does nothing. `Some(Some(commands))`
+/// when there is a page to run.
+fn map_event_call(
+    command: &EventCommand,
+    caller: &Scope<'_>,
+    map: &MapInfo,
+    this_event: Option<u32>,
+) -> Option<Option<Rc<Vec<EventCommand>>>> {
+    let args = &command.int_args;
+    let target = caller.get_int(*args.first()?);
+    if target >= COMMON_EVENT_BASE {
+        return None;
+    }
+    let id = match target {
+        -1 => this_event,
+        _ => Some(u32::try_from(target).ok()?),
+    };
+    let page = args.get(2).map_or(0, |&raw| caller.get_int(raw));
+    let commands = id
+        .and_then(|id| map.pages.event(id))
+        .zip(usize::try_from(page).ok())
+        .and_then(|(record, page)| record.pages.get(page))
+        .map(|page| Rc::new(page.commands.to_vec()))
+        .filter(|commands| !commands.is_empty());
+    Some(commands)
 }
 
 fn call_frame(
@@ -3137,6 +3188,12 @@ fn jump_to_case(commands: &[EventCommand], opener: usize, target: Option<CaseTar
 #[allow(clippy::approx_constant)]
 const ANGLE_PI: f64 = 3.141_592_653_5;
 
+/// The angle of the point `(x, y)` in tenths of a degree, `0..3600`, 0 for
+/// the origin: `(3600 - t) % 3600` for `t = atan2(y, x) / -π * 1800`.
+fn angle_of(x: i32, y: i32) -> i32 {
+    (3600 - truncate(f64::from(y).atan2(f64::from(x)) / -ANGLE_PI * 1800.0)).rem_euclid(3600)
+}
+
 /// The angle functions of assignment codes 9..12 (Game.exe, jump
 /// tables), on the destination `current` and the
 /// operand `value`; `None` for other codes. Angles are in tenths of a
@@ -3149,10 +3206,10 @@ const ANGLE_PI: f64 = 3.141_592_653_5;
 /// - `10` / `11` the sine / cosine of the angle `value`, times 1,000;
 /// - `12` the square root of `value` times 1,000, 0 below 0.
 fn angle_function(op: i32, current: i32, value: i32) -> Option<i32> {
-    let (x, y) = (f64::from(current), f64::from(value));
+    let y = f64::from(value);
     let radians = y * ANGLE_PI / 1800.0;
     Some(match op {
-        9 => (3600 - truncate(y.atan2(x) / -ANGLE_PI * 1800.0)).rem_euclid(3600),
+        9 => angle_of(current, value),
         10 => truncate(radians.sin() * 1000.0),
         11 => truncate(radians.cos() * 1000.0),
         12 if value < 0 => 0,
@@ -3230,8 +3287,8 @@ fn nonzero(divisor: i32) -> i32 {
 /// `a ? b` for operator code `op` (bits 12..16 of a 121 command): `0` +,
 /// `1` -, `2` *, `3` /, `4` %, `5` bitwise and, `6` a random value from `a`
 /// to `b` (both included, either order), `7` or, `8` xor, `9` shift `a` left
-/// by `b` (right by `-b`), modulo 32. `+ - *` saturate; dividing by 0
-/// divides by 1. `None` for other codes.
+/// by `b` (right by `-b`), modulo 32, anything above that `a` alone. `+ - *`
+/// saturate; dividing by 0 divides by 1.
 fn combine(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) -> Option<i32> {
     let (wide_a, wide_b) = (i64::from(a), i64::from(b));
     Some(match op {
@@ -3245,7 +3302,9 @@ fn combine(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) -> Option<i32
         7 => a | b,
         8 => a ^ b,
         9 => shift(a, b),
-        _ => return None,
+        // Game.exe's table ends at 9: a larger operator (the editor writes 15
+        // for "no second operation") bypasses it and the value is `a`.
+        _ => a,
     })
 }
 
@@ -3294,9 +3353,9 @@ fn assign_variable(op: i32, current: i32, value: i32) -> Option<i32> {
     })
 }
 
-/// [`assign_variable`] in real numbers, truncated toward 0: `= += -= *= /=`
-/// (a `*=` by a factor that saturates multiplies by 1, a `/=` by 0 divides
-/// by 1, as Game.exe does); the angle functions 9..=12 take the value
+/// [`assign_variable`] in real numbers, truncated toward 0: `= += -= *= /= %=`
+/// (a `*=` by a factor that saturates multiplies by 1, a `/=` or `%=` by 0
+/// divides by 1, as Game.exe does); the angle functions 9..=12 take the value
 /// truncated, as their integer reads do (not confirmed for real numbers).
 /// `None` for the other codes (not decoded).
 fn assign_real(op: i32, current: i32, value: f64) -> Option<i32> {
@@ -3314,6 +3373,8 @@ fn assign_real(op: i32, current: i32, value: f64) -> Option<i32> {
             truncate(current_real * factor)
         }
         4 => truncate(current_real / if value == 0.0 { 1.0 } else { value }),
+        // The remainder keeps the dividend's sign; a divisor of 0 acts as 1.
+        5 => truncate(current_real % if value == 0.0 { 1.0 } else { value }),
         9..=12 => return angle_function(op, current, truncate(value)),
         _ => return None,
     })
@@ -3429,7 +3490,11 @@ fn apply_variable_operation(
             return false;
         };
         let current = scope.get_int(target);
-        let result = if has(REAL) {
+        let result = if assign_op == 9 && combine_op > 9 {
+            // Angle with no second operation: `a` and `b` are X and Y, and
+            // the destination only receives the angle.
+            Some(angle_of(a, b))
+        } else if has(REAL) {
             combine_real(combine_op, a, b, random)
                 .and_then(|value| assign_real(assign_op, current, value))
         } else {
@@ -3483,8 +3548,7 @@ struct StringSources<'a> {
 /// - Load File `0x500`: the file the source names, decoded by the fourth
 ///   number ([`decode_file`]) and value-expanded, is stored; a file the
 ///   host does not have leaves the destination as it was. A
-///   name starting `<<` goes to the special commands in Game.exe under a
-///   test not confirmed: skipped;
+///   name starting `<<` goes to the special commands, as `0x40200` does;
 /// - Save to File `0x600`: the destination's text is written to the file
 ///   the source names ([`encode_file`]), unless [`may_save_to`] refuses
 ///   it; nothing is stored.
@@ -3604,12 +3668,25 @@ fn apply_string_operation(
         }
         STRING_LOAD_FILE => {
             if source.starts_with("<<") {
-                return false;
+                // A name starting `<<` is a special command, as for `0x40200`.
+                let special = SpecialSources {
+                    common_events: sources.common_events,
+                    map_events: sources.map_events,
+                    databases: scope.databases(),
+                    host: sources.host,
+                    map: sources.map,
+                    this_event: sources.this_event,
+                };
+                let Some(answer) = run_special_command(&source, &special) else {
+                    return false;
+                };
+                current + &expanded(scope, &answer)
+            } else {
+                let Some(bytes) = sources.host.read_file(&source) else {
+                    return true;
+                };
+                current + &expanded(scope, &decode_file(&bytes, encoding))
             }
-            let Some(bytes) = sources.host.read_file(&source) else {
-                return true;
-            };
-            current + &expanded(scope, &decode_file(&bytes, encoding))
         }
         STRING_LIST_FOLDER => {
             let folder = source.trim_end_matches(['/', '\\']);
@@ -3834,8 +3911,9 @@ fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>) -> bo
         return reset_database(&address, kind, scope.dbs);
     }
     match (mode, flags & 0x0F) {
-        // Read the cell into `value`.
-        (1, 0) => {
+        // Read the cell into `value`; Game.exe does not look at the low
+        // nibble of a read's flags.
+        (1, _) => {
             let Some(&dest) = args.get(4) else {
                 return false;
             };
@@ -3957,15 +4035,18 @@ fn apply_database_query(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
 /// Most rows command 252 inserts or deletes at once.
 const MAX_DYNAMIC_ROWS: i32 = 100;
 
-/// Command 252: `[action, row, type, flags, count]`. Action `1` inserts
-/// `count` default rows at `row` (a row past the last appends), `-1`
-/// deletes up to `count` rows from `row`; `count` is held to
-/// `1..=100`. The type is given by name (bit 16, `str_args[1]`) or index;
-/// the database is the one in bits 8..12 (the variable database otherwise;
-/// a 3.3 game's CE 8 `[1, 1600015, 0, 69632, 1]` addresses it with 0).
+/// Command 252: `[type, row, source, flags, count]` (confirmed in Game.exe). The
+/// action is `(flags >> 12) & 0x0F`: `0` inserts `count` default rows at
+/// `row` (a row past the last appends), `1` deletes up to `count` rows from
+/// `row`, `2` copies row `source` over row `row` (a destination past the
+/// last row grows the type), `3` sorts, which is left as it is. `count` is
+/// held to `1..=100`. The type is given by name (bit 16, `str_args[1]`) or
+/// index; the database is the one in bits 8..12 (the variable database
+/// otherwise; a 3.3 game's CE 8 `[1, 1600015, 0, 69632, 1]` deletes the row
+/// `C[15]` of type `InputTarget`, whose flags are `0x11000`).
 /// Other actions are skipped (false).
 fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
-    let [action, row, type_index, flags, count, ..] = command.int_args.as_slice() else {
+    let [type_index, row, source, flags, count, ..] = command.int_args.as_slice() else {
         return false;
     };
     let kind = write_kind(*flags);
@@ -3981,9 +4062,19 @@ fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
     let count = usize::try_from(scope.get_int(*count).clamp(1, MAX_DYNAMIC_ROWS)).unwrap_or(1);
     // A negative row names none: an insert appends, a delete does nothing.
     let row = usize::try_from(scope.get_int(*row)).unwrap_or(usize::MAX);
-    match scope.get_int(*action) {
-        1 => scope.dbs.insert_rows(kind, type_index, row, count),
-        -1 => scope.dbs.remove_rows(kind, type_index, row, count),
+    match (*flags >> 12) & 0x0F {
+        0 => scope.dbs.insert_rows(kind, type_index, row, count),
+        1 => scope.dbs.remove_rows(kind, type_index, row, count),
+        2 => {
+            let source = usize::try_from(scope.get_int(*source)).ok();
+            let target = (row != usize::MAX).then_some(row);
+            match source.zip(target) {
+                Some((source, target)) => scope.dbs.copy_row(kind, type_index, source, target),
+                None => false,
+            }
+        }
+        // Sorting rows changes nothing a headless run can see.
+        3 => true,
         _ => false,
     }
 }
@@ -5069,6 +5160,13 @@ fn screen_shake_command(command: &EventCommand, scope: &Scope<'_>) -> Option<Sha
     }
 }
 
+/// A picture's file name without the line end (and blanks) a name typed on
+/// Windows can end in; the file is the same one.
+fn picture_file(mut name: String) -> String {
+    name.truncate(name.trim_end_matches(['\r', '\n', ' ']).len());
+    name
+}
+
 /// Command 150, resolved in `scope`: `None` for the forms not decoded.
 ///
 /// Header (`int_args[0]`): bits 0..4 the operation (`0` show, `1` move, `2`
@@ -5167,13 +5265,13 @@ fn picture_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureC
                     Some(scope.expanded(&name).plain())
                 };
                 let window = |file: String| PictureSource::Window {
-                    file,
+                    file: picture_file(file),
                     width: keep(3).unwrap_or(0),
                     height: keep(4).unwrap_or(0),
                 };
                 let source = match show_type {
-                    0 => PictureSource::File(scope.expanded(raw).plain()),
-                    1 => PictureSource::File(named()?),
+                    0 => PictureSource::File(picture_file(scope.expanded(raw).plain())),
+                    1 => PictureSource::File(picture_file(named()?)),
                     2 => PictureSource::Text(scope.expanded(raw)),
                     3 => window(scope.expanded(raw).plain()),
                     4 => window(named()?),
@@ -5221,12 +5319,13 @@ mod info_flags {
     /// What the map coordinate source reads, bits 16..24: Game.exe's handler
     /// reads `(header >> 16) & 0xFF`, valid 0..=30 and 150..=162
     pub const SUB_MODE_MASK: i32 = 0x00FF_0000;
-    /// Set by the Sample Game's click-move on its reads of the map ID and
-    /// size (`0x3040`); its meaning is not confirmed, so it is ignored there
-    /// and nowhere else.
+    /// Set by games' reads of the map ID and size (`0x3040`) and of
+    /// characters (`124 [1600012, 12352, 26]`); Game.exe's handler has no
+    /// check on the header's other bits and sources 1..3 never read it, so
+    /// it is accepted everywhere.
     pub const UNTRACED_BIT_40: i32 = 0x40;
     /// Every bit Game.exe reads.
-    pub const KNOWN: i32 = 0x00FF_FF31;
+    pub const KNOWN: i32 = 0x00FF_FF31 | UNTRACED_BIT_40;
 }
 
 /// An indirect 124 destination below the references names `V[n]`.
@@ -5250,18 +5349,7 @@ fn apply_info_operation(
         return false;
     };
     let source = (header >> 12) & 0x0F;
-    // Bit 0x40 is only known from CE 40's reads of the map ID and size.
-    let extra = match (source, rest) {
-        (
-            3,
-            &[
-                system_field::MAP_ID | system_field::MAP_WIDTH | system_field::MAP_HEIGHT,
-                ..,
-            ],
-        ) => info_flags::UNTRACED_BIT_40,
-        _ => 0,
-    };
-    if header & !(info_flags::KNOWN | extra) != 0 {
+    if header & !info_flags::KNOWN != 0 {
         return false;
     }
     // Sources 0 and 5..15 leave the handler without a write.
@@ -5309,16 +5397,18 @@ fn apply_info_operation(
 /// - `2` map coordinates `[x, y]`, both read as references, halved when
 ///   the header has [`info_flags::HALF_UNIT`]; the
 ///   sub-mode in bits 16..24 (table): `0` the terrain tag, `1`
-///   the ID of the map event on the tile (-1 for none), `3` the passability
-///   (0 open, 1 blocked), `8..=10` the tile ID of layer 0..2. The screen
+///   the ID of the map event on the tile (-1 for none), `2` the passability
+///   of the tiles alone and `3` of the tiles and the solid map events
+///   (0 open, 1 blocked), `4` the ID of the top chip (the highest layer's
+///   that is not 0), `5..=7` the chip ID of layer 0..2, `8..=10` the tag of
+///   layer 0..2. The screen
 ///   conversions of [`SubMode`] (`0x16` / `0x17` tile to screen, `0x98..=0x9b`,
 ///   `0xa1`, `0xa2` screen point to tile, half tile and world pixel) read
 ///   the camera and zoom ([`ScreenSpace`]). A tile ID off the map or its
 ///   layers, and the other sub-modes, read nothing;
 /// - `4` picture `[id, field]`, the ID read as a reference: [`picture_info`].
 ///
-/// `None` for the followers, and the
-/// fields that need state the core does not keep (BGS, sound positions and
+/// `None` for the fields that need state the core does not keep (BGS, sound positions and
 /// lengths, the mouse, the main event's ID and line, memory).
 fn info_value(
     header: i32,
@@ -5333,7 +5423,8 @@ fn info_value(
             match map.character(id, sources.this_event) {
                 CharacterLookup::Found(found) => map.character_field(found, field),
                 CharacterLookup::Missing => Some(-1),
-                CharacterLookup::Follower => None,
+                // The followers are not kept on the map: they read as absent.
+                CharacterLookup::Follower => Some(-1),
             }
         }
         (3, &[field, ..]) => {
@@ -5387,8 +5478,20 @@ fn info_value(
                     map.event_at(x, y)
                         .map_or(-1, |id| i32::try_from(id).unwrap_or(-1)),
                 ),
+                2 => Some(i32::from(!map.is_raw_tile_passable(x, y))),
                 3 => Some(i32::from(!map.is_tile_passable(x, y))),
-                layer @ 8..=10 => map.tile_id(x, y, usize::try_from(layer - 8).ok()?),
+                // A tile off the map reads 0 like the terrain tag: Game.exe's
+                // range check of the coordinates logs and does not stop the
+                // command (provisional: what it then writes is not confirmed).
+                4 => Some(map.top_tile_id(x, y).unwrap_or(0)),
+                layer @ 5..=7 => {
+                    let layer = usize::try_from(layer - 5).ok()?;
+                    (layer < map.grid.layers).then(|| map.tile_id(x, y, layer).unwrap_or(0))
+                }
+                layer @ 8..=10 => {
+                    let layer = usize::try_from(layer - 8).ok()?;
+                    (layer < map.grid.layers).then(|| map.tile_tag_layer(x, y, layer).unwrap_or(0))
+                }
                 _ => None,
             }
         }
@@ -6039,6 +6142,17 @@ mod tests {
         assert_eq!(operate(5, 3, 1, 0xC00), 2000);
         // Real-number calculation takes the value truncated.
         assert_eq!(operate(5, 900, 0, 0xA02), 1000);
+        // Operator 15 (and above) of the second operation is the editor's
+        // "none": the value is the first operand. Angle (9) then takes the
+        // two operands as X and Y, and the destination is not an input:
+        // `121 [.., a, b, 0xF900]`.
+        assert_eq!(operate(7, 0, 1, 0xF900), 900, "north: x 0, y 1");
+        assert_eq!(operate(7, 1, 0, 0xF900), 0, "east");
+        assert_eq!(operate(7, -1, 0, 0xF900), 1800, "west");
+        assert_eq!(operate(7, -1, -1, 0xF900), 2250);
+        assert_eq!(operate(7, 0, 0, 0xF900), 0, "the origin");
+        assert_eq!(operate(7, 42, 99, 0xF000), 42, "no second operation");
+        assert_eq!(operate(7, 42, 99, 0xA000), 42, "any operator above 9");
         assert_eq!(operate(5, 4, 0, 0xC02), 2000);
     }
 
@@ -6063,6 +6177,11 @@ mod tests {
         assert_eq!(operate(50, 30, 100, 0x3300), 0, "integer");
         assert_eq!(operate(-7, 2, 0, 0x0402), -3, "truncated toward 0");
         assert_eq!(operate(10, 1, 4, 0x1102), 7, "+= 1 - 4");
+        // Assignment 5 in real numbers is the remainder (a game's
+        // `121 [.., 4, 0, 1282]`); a divisor of 0 divides by 1.
+        assert_eq!(operate(17, 5, 0, 0x0502), 2, "17 % 5");
+        assert_eq!(operate(-7, 2, 0, 0x0502), -1, "sign of the dividend");
+        assert_eq!(operate(17, 0, 0, 0x0502), 0, "% 0 acts as % 1");
         // 0x04 / 0x08: operands that look like references are numbers
         // (V1 = 6).
         assert_eq!(operate(0, 2_000_001, 0, 0x000), 6);
@@ -6115,7 +6234,7 @@ mod tests {
 
     #[test]
     fn undecoded_variable_operations_change_nothing() {
-        for flags in [0x0080, 0xA000, 0x0D00, 0x0502, 0x0D02, 0x20000] {
+        for flags in [0x0080, 0x0D00, 0x0D02, 0x20000] {
             assert_eq!(operate(10, 3, 1, flags), 10, "{flags:#x}");
         }
         assert_eq!(operate(10, 3, 1, 0x20), 10, "indirect below 1,000,000");
@@ -6263,6 +6382,26 @@ mod tests {
             world.variables.string(3),
             "<<Error>> Missing \"<<\"\nno command"
         );
+        assert!(interpreter.take_unsupported().is_empty());
+    }
+
+    #[test]
+    fn load_file_of_a_special_command_runs_it() {
+        // A game's `122 [S0, 0x500, 0, 1]` names `<<MAKE_EVENT..>>`, which
+        // answers the new event's ID; a command the engine does not know
+        // answers nothing, and neither is skipped.
+        let load = |dest: i32, text: &str| EventCommand {
+            str_args: vec![WolfString::new(text)],
+            ..command(122, &[dest, 0x500, 0, 1])
+        };
+        let (mut interpreter, mut world) = run(&[
+            load(3_000_000, "<<MAKE_EVENT/X=3/Y=4>>"),
+            load(3_000_001, "<<NOT_A_COMMAND>>x"),
+        ]);
+        world.variables.set_string(1, "stale");
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(world.variables.string(0), "999");
+        assert_eq!(world.variables.string(1), "");
         assert!(interpreter.take_unsupported().is_empty());
     }
 
@@ -8538,12 +8677,13 @@ mod tests {
     }
 
     #[test]
-    fn calls_to_missing_or_map_events_are_skipped() {
+    fn calls_to_missing_common_events_are_skipped_but_map_events_are_not() {
         let events = vec![test_common_event(3, "", 0, 0, None, Vec::new())];
         let mut world = world_with(events);
-        // No CE 99; map event calls (below 500,000) are not emulated.
+        // No CE 99 is an error; a map event the map does not have (here the
+        // running one, on a map with no events) is passed over cleanly.
         let calls = [command(210, &[500_099, 0]), command(210, &[-1, 0])];
-        assert_eq!(skipped_running(&mut world, &calls), [(210, 0), (210, 1)]);
+        assert_eq!(skipped_running(&mut world, &calls), [(210, 0)]);
     }
 
     #[test]
@@ -8896,6 +9036,10 @@ mod tests {
         let world = run_to_end(&commands, db_world());
         assert_eq!(quantity(&world, 17), Some(Int(3)));
         assert_eq!(v(&world, 0), 6, "3 read, then += row 1's 3");
+        // A read does not need the low nibble to be 0 (a game's
+        // `250 [.., 4609, ..]` reads with 0x1201).
+        let world = run_to_end(&[owned(1, 0x1001, 2_000_000)], db_world());
+        assert_eq!(v(&world, 0), 3, "row 1's quantity, read with nibble 1");
         // Data indices resolve as references.
         let mut world = db_world();
         world.variables.set_int(SCOPE, 2_000_009, 1);
@@ -9246,6 +9390,20 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_file_loses_the_line_end_a_windows_editor_left_on_it() {
+        use crate::picture::PictureSource;
+        // A name typed on Windows can end in CR LF.
+        let mut world = EventWorld::default();
+        world.variables.set_string(3_000_000, "Picture/B.png\r\n ");
+        let literal = picture(&[0, 3, 0, 1, 1, 1, 255, 0, 0, 100, 0], "Picture/A.png\r\n");
+        let from_variable = picture(&[16, 4, 0, 1, 1, 1, 255, 0, 0, 100, 0, 3_000_000], "");
+        let world = run_to_end(&[literal, from_variable], world);
+        let file = |id| world.pictures.get(id).expect("picture").source.clone();
+        assert_eq!(file(3), PictureSource::File("Picture/A.png".to_owned()));
+        assert_eq!(file(4), PictureSource::File("Picture/B.png".to_owned()));
+    }
+
+    #[test]
     fn pictures_show_move_and_erase() {
         use crate::picture::{Anchor, PictureSource};
         // CE 63 "Message Window": a window from string variable C9 at
@@ -9506,7 +9664,8 @@ mod tests {
                 // No event 99: -1; past the field switch: 0.
                 read(15, 99, 0),
                 read(16, -2, 31),
-                // Skipped: a follower, the hero's height off the ground.
+                // A follower is not kept on the map: -1; the hero's height
+                // off the ground is 0.
                 read(17, -3, 0),
                 read(18, -2, 4),
             ],
@@ -9519,10 +9678,10 @@ mod tests {
                 4, 3, 9, 7, 1, 1, 2, 0, // event 7
                 0, -1, // event 12
                 -1, 0, // missing, beyond
-                0, 0, // skipped
+                -1, 0, // follower, height
             ]
         );
-        assert_eq!(skipped, [17, 18]);
+        assert_eq!(skipped, [] as [usize; 0]);
     }
 
     /// [`info_map`] with a 4 x 3 grid of 2 layers: tile `100 + cell` on
@@ -9535,6 +9694,10 @@ mod tests {
         tiles.extend((0..12).map(|cell| if cell == 5 { 7 } else { 0 }));
         let mut tags = vec![0; 12];
         tags[5] = 3;
+        // Layer 0 tags (1, 1) with 2, layer 1 with 3.
+        let mut layer_tags = vec![0; 24];
+        layer_tags[5] = 2;
+        layer_tags[12 + 5] = 3;
         let mut passable = vec![true; 12];
         passable[6] = false;
         let mut map = info_map();
@@ -9545,6 +9708,7 @@ mod tests {
             layers: 2,
             tiles,
             tags,
+            layer_tags,
             passable,
             tileset: None,
         });
@@ -9568,15 +9732,28 @@ mod tests {
                 read(5, 3, 2, 1),   // wall
                 read(6, 3, 3, 0),   // solid event
                 read(7, 3, 9, 9),   // off the map
-                read(8, 8, 1, 1),   // layer 0 tile
-                read(9, 9, 1, 1),   // layer 1 tile
+                read(8, 8, 1, 1),   // layer 1 tag
+                read(9, 9, 1, 1),   // layer 2 tag
                 read(10, 10, 1, 1), // no third layer: skipped
-                read(11, 2, 1, 1),  // sub-mode 2: skipped
+                read(11, 2, 2, 1),  // tile only: wall
+                read(12, 2, 3, 0),  // tile only: open under a solid event
+                read(13, 4, 1, 1),  // top chip: layer 1's
+                read(14, 4, 0, 0),  // top chip: layer 0's
+                read(15, 5, 1, 1),  // layer 1 chip
+                read(16, 6, 1, 1),  // layer 2 chip
+                read(17, 7, 1, 1),  // no third layer: skipped
+                read(18, 4, 9, 9),  // off the map: the sibling reads' 0
+                read(19, 6, -1, 0),
+                read(20, 9, 9, 9),
             ],
-            12,
+            21,
         );
-        assert_eq!(values[..10], [3, 0, 12, -1, 0, 1, 1, 1, 105, 7]);
-        assert_eq!(skipped, [10, 11]);
+        assert_eq!(
+            values[..17],
+            [3, 0, 12, -1, 0, 1, 1, 1, 2, 3, 0, 1, 0, 7, 100, 105, 7]
+        );
+        assert_eq!(values[18..], [0, 0, 0]);
+        assert_eq!(skipped, [10, 17]);
     }
 
     #[test]
@@ -9586,14 +9763,14 @@ mod tests {
         let (values, skipped) = read_info_on(
             gridded_info_map(),
             &[
-                command(124, &[2_000_000, 0x2000 | (8 << 16) | 0x20, 2, 2]),
-                command(124, &[2_000_001, 0x2000 | (8 << 16), 2_000_090, 0]),
+                command(124, &[2_000_000, 0x2000 | (5 << 16) | 0x20, 2, 2]),
+                command(124, &[2_000_001, 0x2000 | (5 << 16), 2_000_090, 0]),
             ],
             2,
         );
-        // The second tile is off the grid: no tile ID, the command skipped.
+        // The second tile is off the grid: the chip reads 0.
         assert_eq!(values, [105, 0]);
-        assert_eq!(skipped, [1]);
+        assert_eq!(skipped, [] as [usize; 0]);
     }
 
     /// [`info_map`] resized to a 20 x 15 map of 32 px tiles with the camera
@@ -9747,12 +9924,13 @@ mod tests {
     fn info_reads_the_map_size_and_id_with_the_header_bit_common_event_40_sets() {
         // CE 40's `124 [C40, 0x3040, 0]`, `[C44, 0x3040, 15]` and `[C45,
         // 0x3040, 16]` (native click-move notes, section 2) read the map ID
-        // and size. The meaning of bit 0x40 itself is not confirmed: it must
-        // not change these reads, and no other field is read with it.
+        // and size. Sources 1..3 never read bit 0x40: it changes none of
+        // these reads, and Game.exe has no check that rejects a field read
+        // with it (`124 [1600012, 12352, 26]` reads a character field).
         let read = |i: i32, field| command(124, &[2_000_000 + i, 0x3040, field]);
         let (values, skipped) = read_info(&[read(0, 0), read(1, 15), read(2, 16), read(3, 14)], 4);
-        assert_eq!(values, [3, 20, 15, 0]);
-        assert_eq!(skipped, [3]);
+        assert_eq!(values, [3, 20, 15, 7]);
+        assert_eq!(skipped, [] as [usize; 0]);
     }
 
     #[test]
@@ -11443,7 +11621,7 @@ mod tests {
     }
 
     #[test]
-    fn picture_z_order_is_set_by_effect_28_and_read_by_field_22() {
+    fn picture_z_order_is_set_by_effect_28_and_read_by_field_23() {
         // SampleMapA event 20: `[448, 0, 10, 10, 1, 0, 0]` lifts picture 10
         // over 11 and 12.
         let mut world = EventWorld::default();
@@ -11457,10 +11635,12 @@ mod tests {
             command(121, &[2_000_001, 11, 0, 0]),
             command(121, &[2_000_002, -2, 0, 0]),
             command(290, &[448, 0, 2_000_001, 12, 2_000_002, 0, 0]),
-            command(124, &[2_000_010, 0x4000, 10, 22]),
-            command(124, &[2_000_011, 0x4000, 11, 22]),
+            command(124, &[2_000_010, 0x4000, 10, 23]),
+            command(124, &[2_000_011, 0x4000, 11, 23]),
             // No picture 13: -1.
-            command(124, &[2_000_013, 0x4000, 13, 22]),
+            command(124, &[2_000_013, 0x4000, 13, 23]),
+            // Field 22 is a video's length, which reads 0 (21 its position).
+            command(124, &[2_000_014, 0x4000, 10, 22]),
         ];
         let mut interpreter = EventInterpreter::new();
         interpreter.start(SCOPE, &commands);
@@ -11468,6 +11648,7 @@ mod tests {
         let z = |id| world.pictures.get(id).map(|p| p.z_order);
         assert_eq!((z(10), z(11), z(12)), (Some(1), Some(-2), Some(-2)));
         assert_eq!((v(&world, 10), v(&world, 11), v(&world, 13)), (1, -2, -1));
+        assert_eq!(v(&world, 14), 0);
         assert!(interpreter.take_unsupported().is_empty());
     }
 
@@ -12026,29 +12207,75 @@ mod tests {
         }
     }
 
+    /// Command 252's flags: the action in bits 12..16 (0 insert, 1 delete,
+    /// 2 copy, 3 sort), the type by name in bit 16.
+    fn rows_flags(action: i32) -> i32 {
+        db_flags(0, false, true) | (action << 12)
+    }
+
     #[test]
     fn dynamic_rows_are_inserted_with_defaults_and_deleted() {
-        let flags = db_flags(0, false, true);
+        // `[type, row, source, flags, count]`; the type is named.
         let mut world = db_world();
         // "Owned Items" holds rows [0, 3]: insert two blank rows at 1.
-        let insert = dynamic_row(&[1, 1, 0, flags, 2]);
+        let insert = dynamic_row(&[7, 1, 0, rows_flags(0), 2]);
         assert_eq!(skipped_running(&mut world, &[insert]), []);
         assert_eq!(rows_of(&world, "Owned Items"), [0, 0, 0, 3]);
         // Delete two rows from 0: the last two remain.
-        let delete = dynamic_row(&[-1, 0, 0, flags, 2]);
+        let delete = dynamic_row(&[7, 0, 0, rows_flags(1), 2]);
         assert_eq!(skipped_running(&mut world, &[delete]), []);
         assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
         // A count past the end deletes what exists; a count of 0 acts once.
-        let delete_all = dynamic_row(&[-1, 1, 0, flags, 100]);
+        let delete_all = dynamic_row(&[7, 1, 0, rows_flags(1), 100]);
         assert_eq!(skipped_running(&mut world, &[delete_all]), []);
         assert_eq!(rows_of(&world, "Owned Items"), [0]);
-        let once = dynamic_row(&[1, 5, 0, flags, 0]);
+        let once = dynamic_row(&[7, 5, 0, rows_flags(0), 0]);
         assert_eq!(skipped_running(&mut world, &[once]), []);
         assert_eq!(
             rows_of(&world, "Owned Items"),
             [0, 0],
             "appended past the end"
         );
+    }
+
+    #[test]
+    fn dynamic_rows_take_the_type_from_the_first_argument_not_the_action() {
+        // `252 [1, 0, 0, 0, 1]` without a type name is type 1 (an action of
+        // insert from the flags), where the first argument was once read as
+        // the action.
+        use crate::database::DbKind;
+        let mut world = db_world();
+        let before = world.databases.row_count(DbKind::Variable, 1).unwrap();
+        let by_index = command(
+            OPCODE_DB_DYNAMIC_ROW,
+            &[1, 0, 0, rows_flags(0) & !(1 << 16), 1],
+        );
+        assert_eq!(skipped_running(&mut world, &[by_index]), []);
+        assert_eq!(
+            world.databases.row_count(DbKind::Variable, 1),
+            Some(before + 1)
+        );
+    }
+
+    #[test]
+    fn dynamic_rows_copy_a_row_and_expand_the_type() {
+        let mut world = db_world();
+        // Copy row 1 (quantity 3) over row 0.
+        let copy = dynamic_row(&[7, 0, 1, rows_flags(2), 1]);
+        assert_eq!(skipped_running(&mut world, &[copy]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [3, 3]);
+        // A destination past the last row grows the type.
+        let grow = dynamic_row(&[7, 3, 1, rows_flags(2), 1]);
+        assert_eq!(skipped_running(&mut world, &[grow]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [3, 3, 0, 3]);
+    }
+
+    #[test]
+    fn dynamic_rows_sort_leaves_the_type_alone() {
+        let mut world = db_world();
+        let sort = dynamic_row(&[7, 0, 0, rows_flags(3), 1]);
+        assert_eq!(skipped_running(&mut world, &[sort]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
     }
 
     fn csv_world(files: &Rc<MemoryFiles>) -> EventWorld {
@@ -12141,6 +12368,67 @@ mod tests {
         // Field 9 does not exist: every weight reads 0.
         assert_eq!(skipped_running(&mut world, &[lottery(9)]), []);
         assert_eq!(v(&world, 7), -1);
+    }
+
+    /// [`info_map`] whose events 7 (the running one) and 12 have pages that
+    /// run `commands`.
+    fn callable_map(commands: &[Vec<EventCommand>; 2]) -> MapInfo {
+        use crate::native_characters::{EventRecord, MapEventPages, PageRecord};
+        let page = |commands: &Vec<EventCommand>| PageRecord {
+            tile_id: -1,
+            opacity: 255,
+            render_mode: 0,
+            direction: 2,
+            frame: 1,
+            settings: [3, 3, 3],
+            move_type: 0,
+            flags: 0,
+            route_flags: 0,
+            shadow_graphic: 0,
+            route: Vec::new(),
+            commands: std::sync::Arc::new(commands.clone()),
+        };
+        let record = |id, commands: &Vec<EventCommand>| EventRecord {
+            id,
+            name: String::new(),
+            pages: vec![page(commands)],
+        };
+        MapInfo {
+            pages: MapEventPages(std::sync::Arc::new(vec![
+                record(7, &commands[0]),
+                record(12, &commands[1]),
+            ])),
+            ..info_map()
+        }
+    }
+
+    #[test]
+    fn calling_a_map_event_runs_its_page_and_a_missing_one_is_a_no_op() {
+        // 210 `[event, header, page]`: map event IDs are below 500,000, -1
+        // is the running event.
+        let called = [
+            vec![command(121, &[2_000_002, 5, 0, 0])],
+            vec![command(121, &[2_000_001, 77, 0, 0])],
+        ];
+        let call = |target: i32, page: i32| command(OPCODE_CALL, &[target, 0, page]);
+        let after = command(121, &[2_000_000, 1, 0, 0]);
+        let mut world = EventWorld {
+            map_info: callable_map(&called),
+            ..EventWorld::default()
+        };
+        let commands = [
+            call(12, 0), // event 12's page 1
+            call(-1, 0), // this event's page 1
+            call(99, 0), // no such event: nothing happens
+            call(12, 4), // no such page: nothing happens
+            after,
+        ];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        assert_eq!(
+            [v(&world, 0), v(&world, 1), v(&world, 2)],
+            [1, 77, 5],
+            "both pages ran, and the event went on past the missing ones"
+        );
     }
 
     #[test]

@@ -466,6 +466,9 @@ struct ExploreReport {
     /// Faults recorded, counting repeats.
     faults: usize,
     unique_faults: usize,
+    /// Warnings (a character sheet the shipped game lacks), each once; they
+    /// fail nothing.
+    warnings: usize,
     fault_list: Vec<FaultReport>,
     failure: Option<String>,
     /// `PASS` or `FAIL`.
@@ -1425,15 +1428,18 @@ impl Bot {
             );
         }
 
+        // A warning (a sheet the shipped game never had) is listed in the
+        // report and ends nothing.
         let new = &self.host.faults()[self.seen.faults..];
-        if new.is_empty() {
-            return;
-        }
         let described: Vec<String> = new
             .iter()
+            .filter(|fault| !fault.category.is_warning())
             .map(|fault| format!("{}: {}", fault.category, fault.message))
             .collect();
         self.seen.faults = self.host.faults().len();
+        if described.is_empty() {
+            return;
+        }
         if self.options.fuzz && !hung {
             for fault in &described {
                 println!(
@@ -1518,14 +1524,29 @@ impl Bot {
     /// Whether the run found anything wrong: a failed invariant, or a fault a
     /// fuzz run went on past.
     fn failed(&self) -> bool {
-        self.failure.is_some() || !self.host.faults().is_empty()
+        self.failure.is_some() || self.host.faults().iter().any(|f| !f.category.is_warning())
     }
 
     /// The faults recorded, each once (same category and message), in the
-    /// order first met, with how often it came.
+    /// order first met, with how often it came; the warnings
+    /// ([`FaultCategory::is_warning`]) are [`Self::unique_warnings`].
     fn unique_faults(&self) -> Vec<(&EngineFault, usize)> {
+        self.unique_of(false)
+    }
+
+    /// The warnings recorded, each once.
+    fn unique_warnings(&self) -> Vec<(&EngineFault, usize)> {
+        self.unique_of(true)
+    }
+
+    fn unique_of(&self, warnings: bool) -> Vec<(&EngineFault, usize)> {
         let mut unique: Vec<(&EngineFault, usize)> = Vec::new();
-        for fault in self.host.faults() {
+        for fault in self
+            .host
+            .faults()
+            .iter()
+            .filter(|fault| fault.category.is_warning() == warnings)
+        {
             match unique
                 .iter_mut()
                 .find(|(seen, _)| seen.category == fault.category && seen.message == fault.message)
@@ -1598,8 +1619,9 @@ impl Bot {
                 + self.host.missing_images().len()
                 + self.host.missing_sprites().len(),
             glyph_warnings: self.glyph_warnings.clone(),
-            faults: self.host.faults().len(),
+            faults: self.unique_faults().iter().map(|(_, count)| count).sum(),
             unique_faults: self.unique_faults().len(),
+            warnings: self.unique_warnings().len(),
             fault_list: self
                 .unique_faults()
                 .into_iter()
@@ -1683,11 +1705,29 @@ impl Bot {
             "  * Route wait hangs: {}",
             usize::from(self.route_streak >= ROUTE_TICK_LIMIT)
         );
+        let warnings = self.unique_warnings();
+        if !warnings.is_empty() {
+            println!("[WARNINGS] {} unique:", warnings.len());
+            for (fault, count) in &warnings {
+                println!(
+                    "  * [{}] Map {}, tick {}{}: {}",
+                    fault.category,
+                    fault.map_id,
+                    fault.tick,
+                    if *count > 1 {
+                        format!(" (x{count})")
+                    } else {
+                        String::new()
+                    },
+                    fault.message
+                );
+            }
+        }
         let unique = self.unique_faults();
         if !unique.is_empty() {
             println!(
                 "[ERRORS] {} fault(s), {} unique:",
-                self.host.faults().len(),
+                unique.iter().map(|(_, count)| count).sum::<usize>(),
                 unique.len()
             );
             for (fault, count) in &unique {

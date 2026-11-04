@@ -922,8 +922,12 @@ pub mod picture_field {
     /// bottom-left (17, 18), bottom-right (19, 20).
     pub const TOP_LEFT_X: i32 = 13;
     pub const BOTTOM_RIGHT_Y: i32 = 20;
-    /// The drawing order, [`super::Picture::z_order`] (case 22).
-    pub const Z_ORDER: i32 = 22;
+    /// A video picture's playback position; the engine plays none.
+    pub const VIDEO_POSITION: i32 = 21;
+    /// A video picture's length; the engine plays none.
+    pub const VIDEO_DURATION: i32 = 22;
+    /// The drawing order, [`super::Picture::z_order`] (case 23).
+    pub const Z_ORDER: i32 = 23;
 }
 
 /// What field `field` of command 124 reads from `picture` (`None`: no
@@ -944,14 +948,16 @@ pub mod picture_field {
 /// - 13..=20, the free transform corners ([`Picture::corner_field`]): -1
 ///   when the picture has none (clear);
 /// - "String Display Done?": -1 for file and window pictures (set only by the string picture show, is clear);
-/// - 22, the Z-order ([`Picture::z_order`]).
+/// - 21 and 22, a video's position and length: 0, the engine plays none;
+/// - 23, the Z-order ([`Picture::z_order`]).
+///
+/// A size the host cannot measure (no [`PictureMetrics`], or an image that
+/// does not load) reads 0, and a string picture's "String Display Done?"
+/// reads 1 (gradual display is not modelled, the text is all there): none of
+/// these end the command.
 ///
 /// `None` (not answered) for mouse hover (a hit test at the mouse
-/// position), a string picture's "String Display Done?" (its
-/// letters shown so far against its length; gradual display is
-/// not modelled), field 21 and fields after 22, and for
-/// sizes the host cannot measure (no [`PictureMetrics`], or an image that
-/// does not load).
+/// position) and the fields after 23.
 pub fn picture_info(
     picture: Option<&Picture>,
     field: i32,
@@ -959,7 +965,7 @@ pub fn picture_info(
 ) -> Option<i32> {
     use picture_field::{
         ANGLE, BOTTOM_RIGHT_Y, HEIGHT, IN_USE, OPACITY, PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH,
-        STRING_DONE, TOP_LEFT_X, WIDTH, X, Y, Z_ORDER,
+        STRING_DONE, TOP_LEFT_X, VIDEO_DURATION, VIDEO_POSITION, WIDTH, X, Y, Z_ORDER,
     };
     let Some(picture) = picture else {
         return Some(if field == IN_USE { 0 } else { -1 });
@@ -969,8 +975,8 @@ pub fn picture_info(
     Some(match field {
         X => x,
         Y => y,
-        WIDTH => picture.size(metrics?)?.0,
-        HEIGHT => picture.size(metrics?)?.1,
+        WIDTH => measured(picture, metrics).0,
+        HEIGHT => measured(picture, metrics).1,
         PATTERN => picture.pattern,
         OPACITY => look.opacity,
         ANGLE => look.angle,
@@ -978,9 +984,10 @@ pub fn picture_info(
         SCALE => look.zoom_height,
         IN_USE => 1,
         STRING_DONE => match picture.source {
-            PictureSource::Text(_) => return None,
+            PictureSource::Text(_) => 1,
             PictureSource::File(_) | PictureSource::Window { .. } => -1,
         },
+        VIDEO_POSITION | VIDEO_DURATION => 0,
         SCALE_WIDTH => look.zoom_width,
         SCALE_HEIGHT => look.zoom_height,
         TOP_LEFT_X..=BOTTOM_RIGHT_Y => {
@@ -989,6 +996,14 @@ pub fn picture_info(
         Z_ORDER => picture.z_order,
         _ => return None,
     })
+}
+
+/// `picture`'s width and height as command 124 reads them, `(0, 0)` when
+/// they cannot be measured.
+fn measured(picture: &Picture, metrics: Option<&dyn PictureMetrics>) -> (i32, i32) {
+    metrics
+        .and_then(|metrics| picture.size(metrics))
+        .unwrap_or((0, 0))
 }
 
 impl Picture {
@@ -1716,16 +1731,41 @@ mod tests {
         let size = |id| (info(&pictures, id, WIDTH), info(&pictures, id, HEIGHT));
         // One cell of 64 x 32 cut 4 x 2, zoom ignored.
         assert_eq!(size(1), (Some(16), Some(16)));
-        assert_eq!(size(2), (None, None), "image not measured");
+        assert_eq!(size(2), (Some(0), Some(0)), "image not measured");
         // Two lines, the widest 4 characters.
         assert_eq!(size(3), (Some(32), Some(16)));
         // "String Display Done?": -1 unless a string picture, whose
-        // gradual display is not modelled.
+        // gradual display is not modelled: always done.
         let done = |id| info(&pictures, id, picture_field::STRING_DONE);
-        assert_eq!((done(1), done(3), done(4)), (Some(-1), None, Some(-1)));
+        assert_eq!((done(1), done(3), done(4)), (Some(-1), Some(1), Some(-1)));
         // 120 x 200 % and 33 x 50 %, truncated.
         assert_eq!(size(4), (Some(240), Some(16)));
-        assert_eq!(picture_info(pictures.get(1), WIDTH, None), None);
+        // No host to measure with: 0, not an unanswered read.
+        assert_eq!(picture_info(pictures.get(1), WIDTH, None), Some(0));
+        assert_eq!(picture_info(pictures.get(1), HEIGHT, None), Some(0));
+    }
+
+    #[test]
+    fn info_reads_the_z_order_at_23_and_no_video_state() {
+        use picture_field::{VIDEO_DURATION, VIDEO_POSITION, Z_ORDER};
+        assert_eq!(
+            (VIDEO_POSITION, VIDEO_DURATION, Z_ORDER),
+            (21, 22, 23),
+            "the editor's order"
+        );
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, 0, 0));
+        pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Effect(PictureEffect::ZOrder(7)),
+        });
+        assert_eq!(info(&pictures, 1, Z_ORDER), Some(7));
+        // The engine plays no video: its position and length read 0.
+        assert_eq!(info(&pictures, 1, VIDEO_POSITION), Some(0));
+        assert_eq!(info(&pictures, 1, VIDEO_DURATION), Some(0));
+        // Past the table: still unanswered.
+        assert_eq!(info(&pictures, 1, 24), None);
     }
 
     const QUAD: Corners = [(0, 0), (40, 0), (0, 30), (40, 30)];
