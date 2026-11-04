@@ -188,7 +188,9 @@ pub fn start_session(
         .map_or(0, |elapsed| elapsed.as_nanos());
     #[allow(clippy::cast_possible_truncation)]
     let seed = seed as u64;
-    host.events.world.random = wolf_core::SeededRandom::new(seed);
+    host.events
+        .world
+        .set_random(wolf_core::SeededRandom::new(seed));
     Ok(Session {
         host,
         fps,

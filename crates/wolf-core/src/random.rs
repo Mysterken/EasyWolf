@@ -5,6 +5,9 @@
 //! [`SeededRandom`], so a game started from the same seed rolls the same
 //! numbers (tests seed it, hosts seed it from the clock).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 /// A source of uniformly distributed 32-bit values.
 pub trait RandomSource {
     fn next_u32(&mut self) -> u32;
@@ -87,6 +90,78 @@ impl RandomSource for SeededRandom {
                 return self.state;
             }
         }
+    }
+}
+
+/// The one generator of a running game: the event commands, the route
+/// commands and the `8_000_000 + x` references all draw from it, and system
+/// variable 110 reads and re-seeds it (Game.exe keeps a single global
+/// generator, stepped by every random roll and reached through the modes of
+/// one function: roll, get the seed, set the seed).
+///
+/// [`share`](Self::share) gives another handle on the same generator;
+/// [`Clone`] copies the generator, so a cloned world rolls on its own. The
+/// generator is not part of what a game's state compares by: every two
+/// handles compare equal.
+#[derive(Debug, Default)]
+pub struct SharedRandom(Rc<RefCell<SeededRandom>>);
+
+impl SharedRandom {
+    /// A handle on a generator that starts as `random`.
+    pub fn new(random: SeededRandom) -> Self {
+        Self(Rc::new(RefCell::new(random)))
+    }
+
+    /// Another handle on this same generator: a roll through either steps
+    /// both.
+    pub fn share(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+
+    /// Whether `other` is a handle on this same generator.
+    pub fn is_shared_with(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// The generator becomes `random`, for every handle.
+    pub fn replace(&self, random: SeededRandom) {
+        *self.0.borrow_mut() = random;
+    }
+
+    /// Mode 2 of the generator: the state becomes `seed`, for every handle.
+    pub fn set_seed(&self, seed: u32) {
+        self.0.borrow_mut().set_seed(seed);
+    }
+
+    /// The generator's current state (mode 1), as system variable 110 reads
+    /// it.
+    pub fn state(&self) -> u32 {
+        self.0.borrow().state()
+    }
+
+    /// A roll (mode 0) through a shared reference.
+    pub fn roll(&self) -> u32 {
+        self.0.borrow_mut().next_u32()
+    }
+}
+
+impl Clone for SharedRandom {
+    fn clone(&self) -> Self {
+        Self::new(self.0.borrow().clone())
+    }
+}
+
+impl PartialEq for SharedRandom {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SharedRandom {}
+
+impl RandomSource for SharedRandom {
+    fn next_u32(&mut self) -> u32 {
+        self.roll()
     }
 }
 
@@ -200,5 +275,27 @@ mod tests {
         }
         assert_eq!(rolls, roll(42), "same seed, same rolls");
         assert_ne!(rolls, roll(43));
+    }
+
+    #[test]
+    fn handles_roll_one_generator_and_clones_copy_it() {
+        let mut first = SharedRandom::new(SeededRandom::new(7));
+        let mut second = first.share();
+        assert!(first.is_shared_with(&second));
+        let mut alone = SeededRandom::new(7);
+        // Alternating handles walk the one sequence.
+        assert_eq!(first.next_u32(), alone.next_u32());
+        assert_eq!(second.next_u32(), alone.next_u32());
+        assert_eq!(first.state(), second.state());
+        // Re-seeding through one handle re-seeds the other.
+        first.set_seed(99);
+        assert_eq!(second.state(), 99);
+        // A clone is a copy: it rolls on without the original.
+        let mut copy = first.clone();
+        assert!(!copy.is_shared_with(&first));
+        assert_eq!(copy.state(), first.state());
+        let _ = copy.next_u32();
+        assert_ne!(copy.state(), first.state());
+        assert_eq!(first.state(), 99);
     }
 }

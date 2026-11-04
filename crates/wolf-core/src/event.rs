@@ -36,7 +36,7 @@ use crate::parallel::{
     NO_MAP_EVENT, ParallelCommonEvents, ParallelMapEvents, ParallelPage, trigger_scope,
 };
 use crate::player::Player;
-use crate::random::{RandomSource, SeededRandom};
+use crate::random::SharedRandom;
 use crate::save::SavedEvent;
 use crate::screen::{CameraSpace, follow_camera};
 use crate::system_info::{
@@ -1293,6 +1293,9 @@ impl EventRunner {
         self.apply_character_changes(player, events, collision);
         // A load stops the frame's other interpreters.
         let loaded = matches!(signal, Some(InterpreterSignal::GameLoaded { .. }));
+        if loaded {
+            self.purge_execution_state();
+        }
         let common_parallel = if loaded {
             None
         } else {
@@ -1347,6 +1350,20 @@ impl EventRunner {
         } else {
             background.or(signal)
         }
+    }
+
+    /// Leaves every interpreter idle after a game load (command 220): the
+    /// main event's call stack, the parallel common events' runs and the
+    /// parallel map events' runs, and the start marks and reservations
+    /// (commands 210 / 211). A saved game never resumes mid-command or
+    /// mid-subroutine, and a parallel event's run is not part of it.
+    pub fn purge_execution_state(&mut self) {
+        self.interpreter.purge();
+        self.parallel.purge();
+        self.parallel_events.clear();
+        self.marks.fill(false);
+        self.world.reserved_common_event = None;
+        self.world.start_requests.clear();
     }
 
     /// Makes the parallel interpreters' key reads (command 123, basic keys, device 0: the
@@ -2420,7 +2437,7 @@ impl EventRunner {
 struct RouteWorld<'a> {
     variables: &'a mut VariableStore,
     common_selves: &'a CommonSelves,
-    random: &'a mut SeededRandom,
+    random: SharedRandom,
     databases: &'a Databases,
     sounds: &'a mut Vec<SoundEffect>,
     scope: EventScope,
@@ -2428,10 +2445,11 @@ struct RouteWorld<'a> {
 
 impl<'a> RouteWorld<'a> {
     fn new(world: &'a mut EventWorld, sounds: &'a mut Vec<SoundEffect>, scope: EventScope) -> Self {
+        let random = world.random();
         Self {
             variables: &mut world.variables,
             common_selves: &world.common_selves,
-            random: &mut world.random,
+            random,
             databases: &world.databases,
             sounds,
             scope,
@@ -2444,7 +2462,7 @@ const CHARACTER_SPRITE_TYPE: i32 = 8;
 
 impl RouteHost for RouteWorld<'_> {
     fn random(&mut self) -> u32 {
-        self.random.next_u32()
+        self.random.roll()
     }
 
     fn value(&self, raw: i32) -> i32 {
@@ -6036,6 +6054,56 @@ mod tests {
         );
         assert_eq!((v(&runner, 5), v(&runner, 1)), (1, 0));
         assert!(runner.world.screen_transition.is_running());
+    }
+
+    #[test]
+    fn loading_a_save_leaves_every_interpreter_idle() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let memory = crate::save::MemorySaves::new();
+        let saved = crate::save::SaveData {
+            map_id: 4,
+            position: (2, 3),
+            ..crate::save::SaveData::default()
+        };
+        crate::save::SaveFiles::write(&memory, "Save/SaveData01.sav", &saved.to_bytes());
+        // A parallel common event and a parallel map event, both in a long
+        // wait; the main event loads the save when talked to.
+        let waiting = vec![command(180, &[100])];
+        let parallel_common = triggered_common_event(1, 0x23, 2_000_000, 0, waiting.clone());
+        let parallel_map = test_event(7, 1, 1, TRIGGER_PARALLEL, waiting);
+        let talk_to_load = visible(test_event(
+            3,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            vec![command(220, &[1, 1]), add(1, 1)],
+        ));
+        let events = [parallel_map, talk_to_load];
+        let mut runner = runner_with(&[parallel_common]);
+        runner.world.saves = crate::save::Saves::new(Rc::new(memory));
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        let (none, confirm) = (held(None, false), held(None, true));
+        runner.tick(&mut player, &none, &events, &world);
+        assert!(runner.parallel.is_running(1), "waiting");
+        assert!(runner.parallel_events.is_running(7), "waiting");
+        // Reservations pending when the load comes go with it.
+        runner.world.reserved_common_event = Some(9);
+        runner.world.start_requests.push(3);
+        runner.tick(&mut player, &confirm, &events, &world);
+        let signal = runner.tick(&mut player, &none, &events, &world);
+        assert!(matches!(signal, Some(InterpreterSignal::GameLoaded { .. })));
+        assert!(!runner.interpreter.is_running());
+        assert!(!runner.parallel.is_running(1), "the common run is dropped");
+        assert!(!runner.parallel_events.is_running(7), "the map run too");
+        assert_eq!(runner.world.reserved_common_event, None);
+        assert_eq!(runner.world.start_requests, Vec::<u32>::new());
+        assert_eq!(v(&runner, 1), 0, "the event did not go on");
+        // The next ticks start the parallel events over, from their first
+        // command, not from the wait they were in.
+        runner.tick(&mut player, &none, &events, &world);
+        assert!(runner.parallel.is_running(1));
     }
 
     #[test]

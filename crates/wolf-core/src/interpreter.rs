@@ -58,7 +58,7 @@ use crate::picture::{
     PictureSource, Pictures, SAME, picture_info,
 };
 use crate::picture_effect::{PatternMode, PictureEffect};
-use crate::random::{RandomSource, SeededRandom};
+use crate::random::{RandomSource, SeededRandom, SharedRandom};
 use crate::save::{
     BgmLevels, DEFAULT_SAVE_PATH, MapTiles, NativeBase, SYSTEM_SAVE_READ_CHECK, SaveData,
     SavedEvent, Saves,
@@ -427,7 +427,6 @@ pub struct EventWorld {
     /// Every common event's self variables.
     pub common_selves: CommonSelves,
     pub pictures: Pictures,
-    pub random: SeededRandom,
     /// The map and its characters as command 124 reads them, taken by the
     /// [`crate::EventRunner`] before the events run.
     pub map_info: MapInfo,
@@ -555,6 +554,18 @@ pub struct EventWorld {
 }
 
 impl EventWorld {
+    /// A handle on the game's one generator, the one the variables hold:
+    /// event commands, routes, `8_000_000 + x` references and system
+    /// variable 110 all draw from and re-seed it.
+    pub fn random(&self) -> SharedRandom {
+        self.variables.random().share()
+    }
+
+    /// Starts the game's generator over as `random`.
+    pub fn set_random(&self, random: SeededRandom) {
+        self.variables.random().replace(random);
+    }
+
     /// Back to boot values (command 174), keeping what the host
     /// installed: the common events, the saves, the string services, the
     /// measuring of images and text, and the settings it took from the
@@ -1459,6 +1470,14 @@ impl EventInterpreter {
         }
     }
 
+    /// Drops the run in progress with its whole call stack (every frame,
+    /// the open message and choice, the waits): the interpreter is idle
+    /// again. What it reported and counted stays.
+    pub fn purge(&mut self) {
+        self.running = None;
+        self.spare_frames.clear();
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.is_some()
     }
@@ -1688,7 +1707,6 @@ impl EventInterpreter {
             common_events,
             common_selves,
             pictures,
-            random,
             map_info,
             playing_bgm,
             metrics,
@@ -1728,6 +1746,8 @@ impl EventInterpreter {
             loaded_save,
             no_clip: _,
         } = world;
+        // The generator the variables hold, for the commands that roll.
+        let mut random = variables.random().share();
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
         let mut dismissed = event.closed.take();
@@ -1896,7 +1916,7 @@ impl EventInterpreter {
                     frame.pc = jump_to_case(&commands, at, target.flatten());
                     target.is_some()
                 }
-                OPCODE_VARIABLE => apply_variable_operation(command, &mut scope, random),
+                OPCODE_VARIABLE => apply_variable_operation(command, &mut scope, &mut random),
                 OPCODE_STRING
                     if command.int_args.get(1).copied().unwrap_or(0) & 0x0F
                         == STRING_SOURCE_KEYBOARD =>
@@ -2049,7 +2069,7 @@ impl EventInterpreter {
                 OPCODE_DB_QUERY => apply_database_query(command, &mut scope),
                 OPCODE_DB_DYNAMIC_ROW => apply_dynamic_rows(command, &mut scope),
                 OPCODE_DB_FILE_IO => apply_database_file_io(command, &mut scope, strings),
-                OPCODE_DB_LOTTERY => apply_database_lottery(command, &mut scope, random),
+                OPCODE_DB_LOTTERY => apply_database_lottery(command, &mut scope, &mut random),
                 OPCODE_NETWORK => {
                     // No network: the status reads 0, as when nothing was
                     // transferred.
@@ -2324,7 +2344,14 @@ impl EventInterpreter {
                         // cleared.
                         screen_transition.prepare();
                         screen_transition.execute(transition);
-                        self.running = None;
+                        // A loaded game never resumes mid-command or
+                        // mid-subroutine: the call stack goes with the
+                        // run, and what was reserved to start next (a
+                        // common event, map events) does not outlive the
+                        // game that reserved it.
+                        *reserved_common_event = None;
+                        start_requests.clear();
+                        self.purge();
                         return Some(signal);
                     }
                     _ => false,
@@ -9597,14 +9624,106 @@ mod tests {
     }
 
     #[test]
+    fn a_loaded_save_purges_the_call_stack_and_the_reservations() {
+        // Command 220 inside a called common event: the load drops the
+        // whole stack, and the common event and map events reserved before
+        // it are forgotten.
+        let memory = crate::save::MemorySaves::new();
+        let saved = crate::save::SaveData {
+            map_id: 2,
+            position: (3, 4),
+            ..crate::save::SaveData::default()
+        };
+        crate::save::SaveFiles::write(&memory, "Save/SaveData01.sav", &saved.to_bytes());
+        let mut world = world_with(vec![crate::test_support::test_common_event(
+            1,
+            "Loader",
+            0,
+            0,
+            None,
+            vec![command(220, &[1, 1]), add(1, 1)],
+        )]);
+        world.saves = crate::save::Saves::new(std::rc::Rc::new(memory));
+        world.reserved_common_event = Some(9);
+        world.start_requests.push(3);
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &[command(210, &[500_001, 0]), add(2, 1)]);
+        assert!(matches!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::GameLoaded { .. })
+        ));
+        assert!(!interpreter.is_running(), "no frame is left to resume");
+        assert_eq!(world.reserved_common_event, None);
+        assert_eq!(world.start_requests, Vec::<u32>::new());
+        assert_eq!((v(&world, 1), v(&world, 2)), (0, 0));
+    }
+
+    #[test]
+    fn events_and_random_references_draw_from_one_generator() {
+        // Command 121 `V[0] = rand(0..=999_999)` and a read of
+        // `8_000_000 + 999_999` step the one generator: the same seed
+        // written to system variable 110 replays both.
+        const SEED: i32 = 9_000_110;
+        let run = |seed: i32| {
+            let mut world = EventWorld::default();
+            world.variables.set_int(SCOPE, SEED, seed);
+            let mut interpreter = EventInterpreter::new();
+            interpreter.start(
+                SCOPE,
+                &[
+                    command(121, &[2_000_000, 0, 999_999, 0x6000]),
+                    command(121, &[2_000_001, 8_999_999, 0, 0]),
+                    command(121, &[2_000_002, 0, 999_999, 0x6000]),
+                ],
+            );
+            interpreter.resume(NONE, &mut world);
+            let at = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
+            (at(0), at(1), at(2), world.variables.get_int(SCOPE, SEED))
+        };
+        assert_eq!(run(1234), run(1234), "one seed, one sequence");
+        assert_ne!(run(1234), run(4321));
+        let (a, b, c, _) = run(1234);
+        assert!(
+            a != 0 && b != 0 && c != 0,
+            "the rolls are not all zero: {a} {b} {c}"
+        );
+        // The event rolls and the reference read are three steps of one
+        // sequence.
+        let mut walk = SeededRandom::new(0);
+        walk.set_seed(1234);
+        assert_eq!(a, walk.range_inclusive(0, 999_999));
+        assert_eq!(b, walk.range_inclusive(0, 999_999));
+        assert_eq!(c, walk.range_inclusive(0, 999_999));
+        // The event roll moved the generator the variable reads.
+        let (_, _, _, state) = run(1234);
+        assert_ne!(state, 1234);
+        // Writing 110 from an event re-seeds what the next event roll uses.
+        let mut world = EventWorld::default();
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(
+            SCOPE,
+            &[
+                command(121, &[SEED, 77, 0, 0]),
+                command(121, &[2_000_000, 0, 999_999, 0x6000]),
+            ],
+        );
+        interpreter.resume(NONE, &mut world);
+        let mut expected = SeededRandom::new(0);
+        expected.set_seed(77);
+        assert_eq!(
+            world.variables.get_int(SCOPE, 2_000_000),
+            expected.range_inclusive(0, 999_999)
+        );
+        assert!(world.random().is_shared_with(world.variables.random()));
+    }
+
+    #[test]
     fn random_operations_roll_inside_the_range() {
         // "Select an enemy group at random": 121 [C11, 1, 3, 0x6000];
         // "±20,000 range"; percentage checks with -=.
         let roll = |a: i32, b: i32, flags: i32, seed: u64| {
-            let mut world = EventWorld {
-                random: SeededRandom::new(seed),
-                ..EventWorld::default()
-            };
+            let mut world = EventWorld::default();
+            world.set_random(SeededRandom::new(seed));
             world.variables.set_int(SCOPE, 2_000_000, 1_000);
             let mut interpreter = EventInterpreter::new();
             interpreter.start(SCOPE, &[command(121, &[2_000_000, a, b, flags])]);
@@ -12926,7 +13045,7 @@ mod tests {
         // "Owned Items" weights are [0, 3]: only row 1 can win.
         for seed in 0..20 {
             let mut world = db_world();
-            world.random = crate::random::SeededRandom::new(seed);
+            world.set_random(crate::random::SeededRandom::new(seed));
             assert_eq!(skipped_running(&mut world, &[lottery(0)]), []);
             assert_eq!(v(&world, 7), 1, "seed {seed}");
         }

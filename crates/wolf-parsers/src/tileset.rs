@@ -106,6 +106,15 @@ impl WolfTileSet {
         )
     }
 
+    /// True if the tile is a triangle (▲) without a star: a chip that hides
+    /// the characters standing on its row or behind it, but not those in
+    /// front. A tile with both attributes is a star, which wins
+    /// ("▲より★が優先されます").
+    pub fn is_triangle_above(&self, tile_id: usize) -> bool {
+        self.has_attribute(tile_id, passability::TRIANGLE_ABOVE)
+            && !self.has_attribute(tile_id, passability::STAR_ABOVE)
+    }
+
     /// True if the tile takes its passability from the layer below.
     pub fn matches_layer_below(&self, tile_id: usize) -> bool {
         self.has_attribute(tile_id, passability::MATCH_LAYER_BELOW)

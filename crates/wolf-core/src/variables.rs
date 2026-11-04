@@ -26,13 +26,13 @@
 //! reads them as 0, as it does database cells. Other
 //! ranges (spare variables, event info) are not supported: they read as 0 and cannot be written.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::database::DbKind;
 use crate::direction::Direction;
-use crate::random::{RandomSource, SeededRandom};
+use crate::random::{RandomSource, SharedRandom};
 use crate::screen::{CameraSpace, CameraWrite};
 
 use crate::fog::{
@@ -72,8 +72,18 @@ pub const SYSTEM_CAMERA_X: u32 = 104;
 pub const SYSTEM_FRAME_COMMANDS: u32 = 108;
 pub const SYSTEM_CAMERA_Y: u32 = 105;
 /// System variable 110: the random generator's seed. A write re-seeds
-/// the generator behind `8_000_000 + x`, a read gives its current state.
+/// the generator that events, routes and `8_000_000 + x` references all
+/// draw from, a read gives its current state.
 pub const SYSTEM_RANDOM_SEED: u32 = 110;
+/// System variable 120, "Reset history": what last sent the game back to
+/// its title, [`RESET_BY_F12`] or [`RESET_BY_TITLE_COMMAND`]; 0 before any.
+/// The host writes it as it resets the game, so the title's events can tell
+/// how they were reached.
+pub const SYSTEM_RESET_HISTORY: u32 = 120;
+/// [`SYSTEM_RESET_HISTORY`] after the player's F12 reset.
+pub const RESET_BY_F12: i32 = 1;
+/// [`SYSTEM_RESET_HISTORY`] after the "return to title" event command.
+pub const RESET_BY_TITLE_COMMAND: i32 = 2;
 /// What [`SYSTEM_BGM_VOLUME`] and [`SYSTEM_BGM_PITCH`] read before any
 /// music sets them.
 const FULL_PERCENT: i32 = 100;
@@ -360,48 +370,32 @@ pub struct VariableStore {
     pub camera_space: CameraSpace,
     /// Writes to variables 104 / 105, oldest first, taken by the runner.
     camera_writes: Vec<CameraWrite>,
-    /// Rolls the random references (`8_000_000 + x`), which a read takes.
-    dynamic_random: DynamicRandom,
+    /// The game's one generator: the random references (`8_000_000 + x`)
+    /// roll it, system variable 110 reads and re-seeds it, and the events
+    /// and routes of the [`crate::EventWorld`] hold handles on it
+    /// ([`VariableStore::random`]).
+    random: SharedRandom,
     /// The wheel notches not yet read by system variable 76; a read takes
     /// them.
     mouse_wheel: Cell<i32>,
 }
 
-/// The generator behind `8_000_000 + x` reads. A read takes `&self`, so it
-/// rolls through a [`RefCell`]. The state is not part of the game's state:
-/// every two of these compare equal.
-#[derive(Debug, Clone, Default)]
-struct DynamicRandom(RefCell<SeededRandom>);
-
-impl DynamicRandom {
-    /// A value in `0..=max`.
-    fn roll(&self, max: u32) -> i32 {
-        let max = i32::try_from(max).unwrap_or(i32::MAX);
-        self.0.borrow_mut().range_inclusive(0, max)
-    }
-
-    /// Re-seeds the generator (system variable 110).
-    fn set_seed(&self, seed: u32) {
-        self.0.borrow_mut().set_seed(seed);
-    }
-
-    /// The generator's state, as system variable 110 reads it.
-    fn state(&self) -> i32 {
-        i32::from_ne_bytes(self.0.borrow().state().to_ne_bytes())
-    }
-}
-
-impl PartialEq for DynamicRandom {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for DynamicRandom {}
-
 impl VariableStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The game's generator. Clone it with [`SharedRandom::share`] to roll
+    /// the same numbers the `8_000_000 + x` references and system variable
+    /// 110 do.
+    pub const fn random(&self) -> &SharedRandom {
+        &self.random
+    }
+
+    /// A value in `0..=max` for a `8_000_000 + max` reference.
+    fn roll_dynamic(&self, max: u32) -> i32 {
+        let max = i32::try_from(max).unwrap_or(i32::MAX);
+        self.random.share().range_inclusive(0, max)
     }
 
     /// The integer `raw` refers to (literals are themselves). String and
@@ -416,7 +410,7 @@ impl VariableStore {
             VarRef::Normal(n) => self.globals.get(&n).copied().unwrap_or(0),
             VarRef::System(SYSTEM_MOUSE_WHEEL) => self.mouse_wheel.take(),
             VarRef::System(n) => self.system_var(n),
-            VarRef::Random(max) => self.dynamic_random.roll(max),
+            VarRef::Random(max) => self.roll_dynamic(max),
             VarRef::Character { character, field } => self.character_field(character, field),
             VarRef::String(_)
             | VarRef::SystemString(_)
@@ -464,7 +458,7 @@ impl VariableStore {
             VarRef::System(SYSTEM_MOUSE_WHEEL) => self.mouse_wheel.set(value),
             VarRef::System(SYSTEM_RANDOM_SEED) => {
                 // The bits of the written integer are the seed.
-                self.dynamic_random
+                self.random
                     .set_seed(u32::from_ne_bytes(value.to_ne_bytes()));
             }
             VarRef::System(n) if is_read_only_system(n) => return false,
@@ -583,7 +577,7 @@ impl VariableStore {
             SYSTEM_CAMERA_Y => return self.camera_space.wrap_y(self.camera.1),
             SYSTEM_FRAME_COMMANDS => return i32::try_from(self.frame_commands).unwrap_or(i32::MAX),
             SYSTEM_MOUSE_WHEEL => return self.mouse_wheel.get(),
-            SYSTEM_RANDOM_SEED => return self.dynamic_random.state(),
+            SYSTEM_RANDOM_SEED => return i32::from_ne_bytes(self.random.state().to_ne_bytes()),
             SYSTEM_TOUCH_TO_MOUSE => 1,
             SYSTEM_BGM_VOLUME | SYSTEM_BGM_PITCH => FULL_PERCENT,
             SYSTEM_MESSAGE_SPEED => DEFAULT_MESSAGE_SPEED,

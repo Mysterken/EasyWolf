@@ -52,6 +52,16 @@ impl ParallelCommonEvents {
         Self::default()
     }
 
+    /// Stops every run where it stands and leaves them idle, call stacks
+    /// emptied (a game was loaded): the events start over on their triggers
+    /// at the next tick.
+    pub fn purge(&mut self) {
+        for run in self.runs.values_mut() {
+            run.purge();
+        }
+        self.listed.clear();
+    }
+
     /// Advances every parallel common event by one tick, in ID order: an
     /// idle one starts if its trigger allows, then a running one resumes
     /// with `input` until it waits, shows a message or ends.

@@ -2,11 +2,12 @@
 
 use crate::camera::Camera2D;
 use crate::color::Color;
-use crate::entity::{RenderEntity, render_entities};
+use crate::entity::{RenderEntity, draw_entity, render_entities, visible_entities};
 use crate::fog::{Fog, render_fog};
 use crate::framebuffer::FrameBuffer;
 use crate::panorama::{Panorama, render_panorama};
-use crate::tilemap::{StarFilter, TileMapView, render_layer};
+use crate::picture::PictureSlot;
+use crate::tilemap::{StarFilter, TileMapView, render_layer, render_layer_rows, visible_tiles};
 use crate::zoom::{apply_map_zoom, zoom_layer};
 
 /// Everything drawn in one frame.
@@ -197,6 +198,154 @@ pub fn render_scene_with(
     draw_fog(framebuffer, scene);
 }
 
+/// What the host draws between the layers of a "Picture Behavior Ver 2"
+/// scene ([`render_scene_stacked`]), and the map zoom those layers take.
+pub struct PictureStack<'a> {
+    /// Draws the pictures of one [`PictureSlot`] onto the frame. The map
+    /// zoom never scales them.
+    pub pictures: &'a mut dyn FnMut(&mut FrameBuffer, PictureSlot),
+    /// The map zoom, `(center, percent)`; none, or 100 %, draws the map as
+    /// it is.
+    pub zoom: Option<((i32, i32), i32)>,
+}
+
+/// One compositing pass of the scene.
+type ScenePass = fn(&mut FrameBuffer, &Camera2D, &Scene<'_>);
+
+/// [`render_scene`] with the seven picture layers of Ver 2 between its
+/// passes, bottom to top: the clear color, [`PictureSlot::UnderneathAll`],
+/// the panorama, [`PictureSlot::AbovePanorama`], the base tile layers,
+/// [`PictureSlot::AboveBaseTiles`], the characters with the triangle (▲)
+/// tiles, [`PictureSlot::AboveCharacters`], the star (★) tiles,
+/// [`PictureSlot::AboveStars`] and the fog. The screen-space layers above
+/// are the host's, after the screen tone.
+///
+/// A triangle tile is drawn after the characters whose foot row
+/// ([`RenderEntity::foot_row`]) is its own or above it, and before those
+/// below it; a star tile is drawn over every character. Under a map zoom
+/// each map pass is zoomed on its own and the pictures are drawn between
+/// them, so the zoom never scales a picture or the fog.
+pub fn render_scene_stacked(
+    framebuffer: &mut FrameBuffer,
+    camera: &Camera2D,
+    scene: &Scene<'_>,
+    clear_color: Color,
+    stack: &mut PictureStack<'_>,
+) {
+    let zoom = stack.zoom.filter(|&(_, percent)| percent != 100);
+    framebuffer.clear(clear_color);
+    if let Some((center, percent)) = zoom {
+        apply_map_zoom(framebuffer, center, percent);
+    }
+    (stack.pictures)(framebuffer, PictureSlot::UnderneathAll);
+    let passes: [(ScenePass, PictureSlot); 4] = [
+        (draw_panorama, PictureSlot::AbovePanorama),
+        (draw_base_tiles, PictureSlot::AboveBaseTiles),
+        (draw_characters_and_triangles, PictureSlot::AboveCharacters),
+        (draw_star_tiles, PictureSlot::AboveStars),
+    ];
+    let mut layer = zoom.map(|_| FrameBuffer::new(framebuffer.width, framebuffer.height));
+    for (draw, slot) in passes {
+        match (zoom, layer.as_mut()) {
+            (Some((center, percent)), Some(layer)) => {
+                layer.clear(Color::TRANSPARENT);
+                draw(layer, camera, scene);
+                zoom_layer(layer, center, percent, Color::TRANSPARENT);
+                composite(framebuffer, layer);
+            }
+            _ => draw(framebuffer, camera, scene),
+        }
+        (stack.pictures)(framebuffer, slot);
+    }
+    draw_fog(framebuffer, scene);
+}
+
+/// The panorama alone, over whatever is under it.
+fn draw_panorama(framebuffer: &mut FrameBuffer, camera: &Camera2D, scene: &Scene<'_>) {
+    if let Some(panorama) = &scene.panorama {
+        render_panorama(
+            framebuffer,
+            panorama.texture,
+            camera.x,
+            camera.y,
+            panorama.accum.0,
+            panorama.accum.1,
+            panorama.scroll_flag,
+        );
+    }
+}
+
+/// Every layer's tiles that are neither stars nor triangles.
+fn draw_base_tiles(framebuffer: &mut FrameBuffer, camera: &Camera2D, scene: &Scene<'_>) {
+    for layer in 0..scene.tilemap.map.layer_count as usize {
+        render_layer(
+            framebuffer,
+            camera,
+            &scene.tilemap,
+            layer,
+            StarFilter::NonStarOnly,
+        );
+    }
+}
+
+/// Every layer's star tiles.
+fn draw_star_tiles(framebuffer: &mut FrameBuffer, camera: &Camera2D, scene: &Scene<'_>) {
+    for layer in 0..scene.tilemap.map.layer_count as usize {
+        render_layer(
+            framebuffer,
+            camera,
+            &scene.tilemap,
+            layer,
+            StarFilter::StarChipsOnly,
+        );
+    }
+}
+
+/// The characters in depth order with the triangle tiles between them: the
+/// tiles of a row come after the characters whose foot row is that row or
+/// above it, and before the ones whose foot row is below it.
+fn draw_characters_and_triangles(
+    framebuffer: &mut FrameBuffer,
+    camera: &Camera2D,
+    scene: &Scene<'_>,
+) {
+    let view = &scene.tilemap;
+    let tile_size = view.tile_size;
+    let (_, rows) = visible_tiles(camera, tile_size, view.map.width, view.map.height);
+    let layers = view.map.layer_count as usize;
+    // The visible rows from `drawn` on have no triangle drawn yet.
+    let mut drawn = rows.start;
+    let mut triangles_to = |framebuffer: &mut FrameBuffer, end: u32| {
+        let end = end.clamp(drawn, rows.end);
+        if end > drawn {
+            for layer in 0..layers {
+                render_layer_rows(
+                    framebuffer,
+                    camera,
+                    view,
+                    layer,
+                    StarFilter::TriangleChipsOnly,
+                    Some(drawn..end),
+                );
+            }
+            drawn = end;
+        }
+    };
+    let visible = visible_entities(
+        scene.entities,
+        camera,
+        (framebuffer.width, framebuffer.height),
+        tile_size,
+    );
+    for entity in crate::entity::sort_by_depth(visible, tile_size) {
+        // The rows above the entity's foot row are behind it.
+        let behind = u32::try_from(entity.foot_row(tile_size)).unwrap_or(0);
+        triangles_to(framebuffer, behind);
+        draw_entity(framebuffer, camera, entity, view.texture, tile_size);
+    }
+    triangles_to(framebuffer, rows.end);
+}
+
 /// `layer` over `dest`, pixel by pixel.
 fn composite(dest: &mut FrameBuffer, layer: &FrameBuffer) {
     for y in 0..layer.height {
@@ -216,6 +365,7 @@ fn composite(dest: &mut FrameBuffer, layer: &FrameBuffer) {
 mod tests {
     use super::*;
     use crate::entity::event_entities;
+    use crate::panorama::Panorama;
     use crate::test_support::{solid_tiles_texture, test_event, test_map, test_page, test_tileset};
     use crate::texture::Texture;
     use pretty_assertions::assert_eq;
@@ -622,5 +772,219 @@ mod tests {
         let fb = inset_scene(&[&[1; 4]], Some(((4, 4), 200)), nothing, nothing);
         assert_eq!(fb.get_pixel(7, 7), Some(PLAYER));
         assert_eq!(fb.get_pixel(3, 3), Some(Color::GREEN));
+    }
+
+    /// A `TILE` x `2 * TILE` frame sheet, all `PLAYER`.
+    fn tall_sheet() -> Texture {
+        let (w, h) = (3 * TILE, 4 * 2 * TILE);
+        Texture::from_rgba(w, h, vec![PLAYER; (w * h) as usize]).unwrap()
+    }
+
+    /// Runs the stacked renderer and records what the frame held at `probe`
+    /// when each slot was drawn.
+    fn stacked(
+        scene: &Scene<'_>,
+        (view_w, view_h): (u32, u32),
+        zoom: Option<((i32, i32), i32)>,
+        probe: (u32, u32),
+    ) -> (FrameBuffer, Vec<(PictureSlot, Option<Color>)>) {
+        let camera = Camera2D::new(view_w, view_h);
+        let mut fb = FrameBuffer::new(view_w, view_h);
+        let mut seen = Vec::new();
+        let mut pictures = |dest: &mut FrameBuffer, slot| {
+            seen.push((slot, dest.get_pixel(probe.0, probe.1)));
+        };
+        render_scene_stacked(
+            &mut fb,
+            &camera,
+            scene,
+            Color::BLACK,
+            &mut PictureStack {
+                pictures: &mut pictures,
+                zoom,
+            },
+        );
+        (fb, seen)
+    }
+
+    #[test]
+    fn the_picture_layers_sit_between_the_map_passes() {
+        // 2 x 2 map: ground of tile 1 (green); layer 1 holds a star tile
+        // (blue) at (0, 0). Probing (0, 0).
+        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[2, 0, 0, 0]]);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &[],
+            panorama: None,
+            fog: None,
+        };
+        let (_, seen) = stacked(&scene, (2 * TILE, 2 * TILE), None, (0, 0));
+        assert_eq!(
+            seen,
+            [
+                (PictureSlot::UnderneathAll, Some(Color::BLACK)),
+                (PictureSlot::AbovePanorama, Some(Color::BLACK)),
+                (PictureSlot::AboveBaseTiles, Some(Color::GREEN)),
+                (PictureSlot::AboveCharacters, Some(Color::GREEN)),
+                (PictureSlot::AboveStars, Some(Color::BLUE)),
+            ],
+            "the star tile comes after the characters' layer and before the next"
+        );
+    }
+
+    #[test]
+    fn the_panorama_is_between_the_two_lowest_picture_layers() {
+        let map = test_map(1, 1, &[&[5]]);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let sky = Texture::from_rgba(TILE, TILE, vec![Color::RED; (TILE * TILE) as usize]).unwrap();
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &[],
+            panorama: Some(Panorama {
+                texture: &sky,
+                accum: (0.0, 0.0),
+                scroll_flag: 0,
+            }),
+            fog: None,
+        };
+        let (_, seen) = stacked(&scene, (TILE, TILE), None, (1, 1));
+        assert_eq!(seen[0], (PictureSlot::UnderneathAll, Some(Color::BLACK)));
+        assert_eq!(seen[1], (PictureSlot::AbovePanorama, Some(Color::RED)));
+    }
+
+    /// A 1 x 3 map of green ground whose row 1 has a triangle (▲) tile (red),
+    /// with the tall player at `row`.
+    fn triangle_frame(row: i32) -> FrameBuffer {
+        use wolf_parsers::tileset::passability::TRIANGLE_ABOVE;
+        let map = test_map(1, 3, &[&[1, 1, 1], &[0, 3, 0]]);
+        let mut tileset = test_tileset();
+        tileset.passability_flags[wolf_core::collision::BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
+        let tiles = solid_tiles_texture(TILE);
+        let player = Player::new(0, row);
+        let sheet = tall_sheet();
+        let entities = [RenderEntity::player(&player, &sheet, TILE)];
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &entities,
+            panorama: None,
+            fog: None,
+        };
+        stacked(&scene, (TILE, 3 * TILE), None, (0, 0)).0
+    }
+
+    #[test]
+    fn a_triangle_tile_hides_the_character_on_its_row_but_not_one_below() {
+        // Standing on the triangle's row: the tile covers the character's
+        // feet, and the part of the tall sprite above it shows.
+        let on_it = triangle_frame(1);
+        assert_eq!(on_it.get_pixel(2, TILE + 2), Some(Color::RED), "hidden");
+        assert_eq!(on_it.get_pixel(2, 1), Some(PLAYER), "the head shows");
+        // One row below, the tall sprite reaches up over the triangle's
+        // row, in front of it.
+        let below = triangle_frame(2);
+        assert_eq!(below.get_pixel(2, TILE + 2), Some(PLAYER), "in front");
+        // Above the triangle, the character is behind it: the tile is not
+        // reached by the sprite, the ground stays.
+        let above = triangle_frame(0);
+        assert_eq!(above.get_pixel(2, TILE + 2), Some(Color::RED));
+        assert_eq!(above.get_pixel(2, 2 * TILE + 2), Some(Color::GREEN));
+    }
+
+    #[test]
+    fn a_star_tile_stays_over_a_character_in_front_of_it() {
+        // The star (blue) is on the character's own row; ▲ would let a
+        // character below pass in front, ★ never does.
+        let map = test_map(1, 3, &[&[1, 1, 1], &[0, 2, 0]]);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let player = Player::new(0, 2);
+        let sheet = tall_sheet();
+        let entities = [RenderEntity::player(&player, &sheet, TILE)];
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &entities,
+            panorama: None,
+            fog: None,
+        };
+        let (fb, _) = stacked(&scene, (TILE, 3 * TILE), None, (0, 0));
+        assert_eq!(fb.get_pixel(2, TILE + 2), Some(Color::BLUE));
+    }
+
+    #[test]
+    fn the_map_zoom_never_scales_a_picture_layer() {
+        // Ground: tile 1 (green) on the left cell, tile 3 (red) on the
+        // right. Zoomed 200 % about (0, 0), the green fills the 8 x 4 frame
+        // to x = 8, and a picture pixel painted in a layer stays one pixel.
+        let map = test_map(2, 1, &[&[1, 3]]);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &[],
+            panorama: None,
+            fog: None,
+        };
+        let camera = Camera2D::new(2 * TILE, TILE);
+        let mut fb = FrameBuffer::new(2 * TILE, TILE);
+        let mut pictures = |dest: &mut FrameBuffer, slot| {
+            if slot == PictureSlot::AboveBaseTiles {
+                dest.set_pixel(1, 1, Color::WHITE);
+            }
+        };
+        render_scene_stacked(
+            &mut fb,
+            &camera,
+            &scene,
+            Color::BLACK,
+            &mut PictureStack {
+                pictures: &mut pictures,
+                zoom: Some(((0, 0), 200)),
+            },
+        );
+        assert_eq!(
+            fb.get_pixel(1, 1),
+            Some(Color::WHITE),
+            "one pixel, unzoomed"
+        );
+        assert_eq!(fb.get_pixel(2, 1), Some(Color::GREEN), "the map is zoomed");
+        assert_eq!(fb.get_pixel(7, 1), Some(Color::GREEN), "twice as wide");
     }
 }

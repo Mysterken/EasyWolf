@@ -169,6 +169,9 @@ impl WebFolder {
     /// Writes to memory, then to the store. A store that refuses the file
     /// does not fail the write: it lasts until the page closes.
     fn write_path(&self, file: &str, bytes: &[u8]) -> bool {
+        if wolf_host::is_forbidden_write_path(file) {
+            return false;
+        }
         let Some(path) = folder_path(file) else {
             return false;
         };
@@ -407,6 +410,25 @@ mod tests {
             store.get("easywolf:save:Data/Text/Log.txt").as_deref(),
             Some("6869")
         );
+    }
+
+    #[test]
+    fn a_web_folder_refuses_rooted_and_forbidden_write_paths() {
+        let store = MemoryStore::default();
+        let folder = WebFolder::new(None, "").with_store(Box::new(store.clone()));
+        for path in [
+            "/etc/x.sav",
+            r"\Save\x.sav",
+            r"C:\x.sav",
+            "../x.sav",
+            "Save//x.sav",
+            "Save/a*b.sav",
+        ] {
+            assert!(!SaveFiles::write(&folder, path, b"x"), "{path}");
+            assert!(!folder.write_file(path, b"x"), "{path}");
+        }
+        assert_eq!(store.keys(), Vec::<String>::new(), "nothing was stored");
+        assert!(SaveFiles::write(&folder, r"Save\ok.sav", b"x"));
     }
 
     #[test]

@@ -86,11 +86,17 @@ struct Archive {
 /// What a player is told when no game data can be found.
 const MISSING_GAME_DATA: &str = "Could not find game data. Please ensure 'Data' folder or 'Data.wolf' is located in the same directory as Game.exe.";
 
+#[cfg(test)]
 fn load_game(
     argument: Option<&std::path::Path>,
     registry: &ContainerRegistry,
 ) -> Result<Game, Box<dyn std::error::Error>> {
-    load_game_with(argument, registry, &asset_loader::discover_data_dir)
+    load_game_with(
+        argument,
+        registry,
+        &options::BootFlags::default(),
+        &asset_loader::discover_data_dir,
+    )
 }
 
 /// [`load_game`] with the data directory search as a parameter, so a test can
@@ -98,12 +104,14 @@ fn load_game(
 fn load_game_with(
     argument: Option<&std::path::Path>,
     registry: &ContainerRegistry,
+    boot: &options::BootFlags,
     discover: &dyn Fn(Option<&std::path::Path>, &ContainerRegistry) -> Option<PathBuf>,
 ) -> Result<Game, Box<dyn std::error::Error>> {
     match launch::resolve(argument) {
         launch::Source::Archive(path) => {
             let wolf_host::zip_files::ZipGame { files, fonts, icon } =
                 wolf_host::zip_files::open_zip_game(&path, registry)?;
+            let files = wolf_host::use_basic_folder(files, &boot.basic_folders());
             let loaded = wolf_host::AssetLoader::load_from(Some(files.clone()));
             let slug =
                 wolf_host::sideload::GameDescriptor::slug_for(&path, true, Some(&loaded.title));
@@ -121,6 +129,9 @@ fn load_game_with(
             })
         }
         launch::Source::Disk(explicit_dir) => {
+            // `-f <folder>`: the game is in that folder instead of `Data`.
+            let explicit_dir =
+                explicit_dir.map(|dir| launch::with_data_folder(dir, boot.data_folder.as_deref()));
             if let Some(dir) = &explicit_dir
                 && let Some(refusal) = wolf_host::sideload::disk_refusal(dir)
             {
@@ -140,6 +151,8 @@ fn load_game_with(
                 return Err(MISSING_GAME_DATA.into());
             };
             let files = asset_loader::open_files(&data_dir, registry);
+            // `-basic` / `-basic2`: the base data comes from another folder.
+            let files = wolf_host::use_basic_folder(files, &boot.basic_folders());
             let loaded = wolf_host::AssetLoader::load_from(Some(files.clone()));
             let disk_archives = asset_loader::mounts_archives(&data_dir, registry).then_some(files);
             let window_icon = icon::discover_window_icon(Some(&data_dir));
@@ -185,10 +198,15 @@ pub fn run(
         None => registry,
     };
     let argument = command.game;
-    let game = load_game(argument.as_deref(), &registry)?;
+    let game = load_game_with(
+        argument.as_deref(),
+        &registry,
+        &command.boot,
+        &asset_loader::discover_data_dir,
+    )?;
     let audio_files = game.audio_files();
     let Game {
-        loaded,
+        mut loaded,
         data_dir,
         window_icon: icon,
         archive,
@@ -197,6 +215,8 @@ pub fn run(
     if let Some(refusal) = loaded.refusal {
         return Err(refusal_message(refusal).into());
     }
+    // `Test_Of_Main`: the game starts as the editor's test play does.
+    loaded.system_info.test_play |= command.boot.test_play;
 
     println!("Booting EasyWolf Desktop...");
     match (&archive, &data_dir) {
@@ -235,6 +255,12 @@ pub fn run(
     let title = loaded.title.clone();
     let fps = loaded.fps;
     let mut host = engine::desktop_host(loaded, data_dir.as_deref());
+    if command.boot.test_play {
+        println!("  Test play:   Test_Of_Main");
+    }
+    if command.boot.opens_debug_window() {
+        host.hud_key(wolf_render::HudKey::Engine);
+    }
     match &archive {
         Some(archive) => {
             if let Some(dir) = &archive.save_dir {
@@ -258,7 +284,9 @@ pub fn run(
         .map_or(0, |elapsed| elapsed.as_nanos());
     #[allow(clippy::cast_possible_truncation)]
     let seed = seed as u64;
-    host.events.world.random = wolf_core::SeededRandom::new(seed);
+    host.events
+        .world
+        .set_random(wolf_core::SeededRandom::new(seed));
     // The game's own movement unit (half tiles in the Sample Game),
     // unless the debug override asks for whole tiles.
     let whole_tiles = std::env::var_os(engine::WHOLE_TILE_STEP_VAR).is_some_and(|v| v == "1");
@@ -401,12 +429,34 @@ mod tests {
         let error = load_game_with(
             Some(&folder.0),
             &ContainerRegistry::builtin(),
+            &options::BootFlags::default(),
             &only_explicit,
         )
         .err()
         .expect("a folder without Data or Data.wolf is not a game");
         assert_eq!(error.to_string(), MISSING_GAME_DATA);
         assert!(error.to_string().contains("'Data' folder or 'Data.wolf'"));
+    }
+
+    #[test]
+    fn the_data_folder_flag_loads_the_game_from_that_folder() {
+        let folder = Folder::new("data-flag");
+        folder.write("Data/BasicData/Game.dat", &fixture_game_dat());
+        folder.write("Data2/BasicData/Game.dat", &fixture_game_dat());
+        let boot = options::BootFlags {
+            data_folder: Some("Data2".to_owned()),
+            ..options::BootFlags::default()
+        };
+        let any = |explicit: Option<&std::path::Path>, _: &ContainerRegistry| {
+            explicit.map(std::path::Path::to_path_buf)
+        };
+        let load = |boot: &options::BootFlags| {
+            load_game_with(Some(&folder.0), &ContainerRegistry::builtin(), boot, &any).unwrap()
+        };
+        let swapped = load(&boot);
+        assert_eq!(swapped.data_dir, Some(folder.0.join("Data2")));
+        let plain = load(&options::BootFlags::default());
+        assert_eq!(plain.data_dir, Some(folder.0.join("Data")));
     }
 
     #[test]

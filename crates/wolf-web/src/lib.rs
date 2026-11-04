@@ -436,7 +436,7 @@ impl WebGame {
         // A new run rolls new numbers; Date.now() is whole milliseconds.
         #[allow(clippy::cast_possible_truncation)]
         let seed = js_sys::Date::now() as u64;
-        host.events.world.random = SeededRandom::new(seed);
+        host.events.world.set_random(SeededRandom::new(seed));
         if self.whole_tile_step {
             host.events.step_unit = StepUnit::Whole;
         }

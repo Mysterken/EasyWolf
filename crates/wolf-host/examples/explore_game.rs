@@ -571,7 +571,9 @@ impl Bot {
         host.use_high_res_ui();
         host.error_log_path.clone_from(&options.log_errors);
         if options.fuzz {
-            host.events.world.random = SeededRandom::new(options.seed);
+            host.events
+                .world
+                .set_random(SeededRandom::new(options.seed));
         }
         let map = host.events.map_id;
         let rng = Rng(options.seed);

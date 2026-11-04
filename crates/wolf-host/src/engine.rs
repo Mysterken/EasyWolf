@@ -28,9 +28,10 @@ use wolf_core::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, CollisionWorld, Direction, EventRunner,
     ExpandedText, FOG_SCREEN_DARKENING, FogBlend, FogLayer, FogLoad, HalfPoint, InlineImage,
     InputSnapshot, InterpreterSignal, MapCollision, MapPanoramaSpec, MouseState, NullAudio, Player,
-    SYSTEM_FOG_BLEND, SYSTEM_FOG_OPACITY, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture,
-    StepUnit, StringHost, StringServices, SystemInfo, TRIGGER_ACTION_KEY, TextInputAnswer,
-    TextSpan, UnsupportedCommand, fog_alpha, map_panorama,
+    RESET_BY_F12, RESET_BY_TITLE_COMMAND, SYSTEM_FOG_BLEND, SYSTEM_FOG_OPACITY,
+    SYSTEM_RESET_HISTORY, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit,
+    StringHost, StringServices, SystemInfo, TRIGGER_ACTION_KEY, TextInputAnswer, TextSpan,
+    UnsupportedCommand, fog_alpha, map_panorama,
 };
 use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
@@ -39,11 +40,11 @@ use wolf_render::{
     AudioLevels, AudioStatus, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement,
     Color, ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook, CursorPulse,
     DiagnosticHud, FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin,
-    OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder, PictureSlot, RenderEntity,
-    Scene, SceneInsets, Shadow, StreamProgress, TapRing, Texture, TileMapView, WindowSkin,
-    WindowStyle, apply_map_zoom, apply_rule_transition, apply_screen_flash, apply_screen_tone,
+    OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder, PictureSlot, PictureStack,
+    RenderEntity, Scene, SceneInsets, Shadow, StreamProgress, TapRing, Texture, TileMapView,
+    WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash, apply_screen_tone,
     apply_transition, event_entities_indexed, message_window_rect, render_choices_colored,
-    render_message, render_scene, render_scene_with, render_text_entry,
+    render_message, render_scene, render_scene_stacked, render_scene_with, render_text_entry,
 };
 
 use crate::assets::{
@@ -1078,7 +1079,10 @@ impl EngineHost {
                 },
             ),
             // Command 174: back to the title.
-            Some(InterpreterSignal::ReturnToTitle) => self.return_to_title(),
+            Some(InterpreterSignal::ReturnToTitle) => {
+                self.return_to_title();
+                self.record_reset(RESET_BY_TITLE_COMMAND);
+            }
             // Command 175: Game.exe sets its termination flag.
             Some(InterpreterSignal::ExitGame) => self.should_exit = true,
             _ => {}
@@ -1473,6 +1477,23 @@ impl EngineHost {
                 self.finish_return_to_title();
             }
         }
+    }
+
+    /// The player's F12: back to the title as command 174 does it, and
+    /// system variable 120 reads 1 so the title's events can tell.
+    pub fn soft_reset(&mut self) {
+        self.return_to_title();
+        self.record_reset(RESET_BY_F12);
+    }
+
+    /// Writes system variable 120 ([`SYSTEM_RESET_HISTORY`]) after a reset
+    /// set the system variables back to their boot values.
+    fn record_reset(&mut self, by: i32) {
+        self.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_RESET_HISTORY, by);
     }
 
     /// What a return to the title does once the hero is on the start map.
@@ -3947,13 +3968,21 @@ impl EngineHost {
         };
         let zoom = &self.events.world.map_zoom;
         if self.picture_order == PictureOrder::AfterScene {
-            render_scene(
+            // Ver 2: the seven picture layers are drawn inside the scene,
+            // at the scene's own resolution, and the zoom scales the map
+            // around them. The screen tone reaches them with the map.
+            let inside = layer(1);
+            let mut pictures = |dest: &mut FrameBuffer, slot: PictureSlot| inside.draw(dest, slot);
+            render_scene_stacked(
                 &mut self.framebuffer,
                 &self.camera.shifted(shake),
                 &scene,
                 self.clear_color,
+                &mut PictureStack {
+                    pictures: &mut pictures,
+                    zoom: Some((zoom.center(), zoom.percent())),
+                },
             );
-            apply_map_zoom(&mut self.framebuffer, zoom.center(), zoom.percent());
         } else {
             // The pictures inside the scene are drawn at the scene's own
             // resolution, which Game.exe's screen buffer is; the zoom
@@ -3973,9 +4002,8 @@ impl EngineHost {
                 },
             );
         }
-        // The map objects (negative IDs) are tinted with the map, the
-        // screen-space pictures (from 0, drawn below) are not.
-        layer(1).draw(&mut self.framebuffer, PictureSlot::UnderTone);
+        // The scene, its map-object pictures (negative IDs) included, is
+        // tinted; the screen-space pictures (from 0, drawn below) are not.
         apply_screen_tone(
             &mut self.framebuffer,
             self.events.world.screen_tone.offsets(),
@@ -6372,6 +6400,40 @@ mod tests {
                 assert!(!host_taps(&mut host), "tick {tick}");
             }
         }
+    }
+
+    #[test]
+    fn the_reset_history_tells_f12_from_the_title_command() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let history = |host: &EngineHost| {
+            let scope = wolf_core::EventScope {
+                map_id: 1,
+                event_id: wolf_core::NO_MAP_EVENT,
+            };
+            host.events.world.variables.get_int(scope, 9_000_000 + 120)
+        };
+        assert_eq!(history(&host), 0, "nothing reset yet");
+        host.soft_reset();
+        assert_eq!(history(&host), 1, "F12");
+        // The title command: command 174 in a started event.
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        host.events.interpreter.start(
+            scope,
+            &[EventCommand {
+                command_type: wolf_core::interpreter::OPCODE_RETURN_TO_TITLE,
+                int_args: Vec::new(),
+                branch_depth: 0,
+                str_args: Vec::new(),
+                route: None,
+            }],
+        );
+        run(&mut host, 2);
+        assert_eq!(history(&host), 2, "the title command");
+        host.soft_reset();
+        assert_eq!(history(&host), 1, "F12 again");
     }
 
     #[test]

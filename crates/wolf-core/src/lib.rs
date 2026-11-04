@@ -90,7 +90,7 @@ pub use picture::{
 };
 pub use play_time::{MonotonicClock, PlayTime};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
-pub use random::{RandomSource, SeededRandom};
+pub use random::{RandomSource, SeededRandom, SharedRandom};
 pub use save::{
     MapTiles, MapTileset, MemorySaves, NATIVE_MAGICS, NativeBase, NativePicture, NativeSave,
     NativeSkip, NativeTail, SaveData, SaveEntropy, SaveFileInfo, SaveFiles, SaveWrite, SavedEvent,
@@ -106,4 +106,7 @@ pub use text_codes::{
     icon_file,
 };
 pub use transition::{ScreenCapture, ScreenTransition, Transition, TransitionOverlay};
-pub use variables::{CommonSelf, CommonSelves, EventScope, VarRef, VariableStore};
+pub use variables::{
+    CommonSelf, CommonSelves, EventScope, RESET_BY_F12, RESET_BY_TITLE_COMMAND,
+    SYSTEM_RESET_HISTORY, VarRef, VariableStore,
+};

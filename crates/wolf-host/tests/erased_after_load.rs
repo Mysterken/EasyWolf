@@ -106,7 +106,7 @@ fn play(seed: Option<u32>) -> Option<(bool, [bool; 2])> {
     assert_eq!(erased_events(&host), [true, true], "erased on arrival");
     // Set on arrival: the title and the load roll numbers of their own.
     if let Some(seed) = seed {
-        host.events.world.random.set_seed(seed);
+        host.events.world.random().set_seed(seed);
     }
     let mut shown = false;
     for _ in 0..PLAYED_TICKS {
