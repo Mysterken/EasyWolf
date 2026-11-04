@@ -44,6 +44,7 @@ pub mod system_info;
 pub mod text_codes;
 pub mod transition;
 pub mod variables;
+pub mod xy_array;
 
 #[cfg(test)]
 mod test_support;

@@ -1,6 +1,7 @@
 //! The three game databases at runtime, read and written by command 250.
 
 use crate::audio::{MAP_SETTINGS_TYPE, system_cell};
+use crate::xy_array::XyArrayStore;
 use wolf_parsers::database::{FIELD_INT_BASE, FIELD_STRING_BASE};
 use wolf_parsers::{DbDataEntry, DbRawDataRow, DbTypeDat, DbValueIndex, WolfDatabase, WolfString};
 
@@ -116,6 +117,8 @@ pub struct Databases {
     /// Rows of each variable database type as loaded, which a type reset
     /// restores.
     pub variable_rows: Vec<usize>,
+    /// The XY arrays (`\xy[..]`, `\xyN[..]`, `/XY=`, `/XYN=`); not saved.
+    pub xy_arrays: XyArrayStore,
 }
 
 impl Databases {
@@ -134,6 +137,7 @@ impl Databases {
             variable,
             system,
             variable_rows,
+            xy_arrays: XyArrayStore::default(),
         }
     }
 
@@ -510,6 +514,56 @@ impl Databases {
         true
     }
 
+    /// Sorts up to `count` rows from row `start_row` of type `type_index` in
+    /// `kind` by field `column` (command 252 action 3, as confirmed in Game.exe):
+    /// numbers by value, strings by their UTF-8 bytes, ascending or
+    /// `descending`. Whole rows move, names included; equal keys keep their
+    /// order. A `count` past the last row sorts what is there; fewer than two
+    /// rows, or a start past the last row, is a valid no-op. False when the
+    /// type or the column does not exist.
+    pub fn sort_rows(
+        &mut self,
+        kind: DbKind,
+        type_index: usize,
+        start_row: usize,
+        count: usize,
+        column: usize,
+        descending: bool,
+    ) -> bool {
+        let Some(db_type) = self
+            .database_mut(kind)
+            .and_then(|db| db.types.get_mut(type_index))
+        else {
+            return false;
+        };
+        let Some(value_index) = db_type.fields.get(column).map(|f| f.value_index) else {
+            return false;
+        };
+        let total = db_type.data.len();
+        let end = start_row.saturating_add(count).min(total);
+        if start_row >= total || end.saturating_sub(start_row) <= 1 {
+            return true;
+        }
+        let rows = &mut db_type.data[start_row..end];
+        let order = |ordering: std::cmp::Ordering| {
+            if descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        };
+        match value_index {
+            DbValueIndex::Int(slot) => {
+                rows.sort_by(|a, b| order(a.int_values.get(slot).cmp(&b.int_values.get(slot))));
+            }
+            DbValueIndex::String(slot) => {
+                rows.sort_by(|a, b| order(string_key(a, slot).cmp(&string_key(b, slot))));
+            }
+            DbValueIndex::Unassigned => {}
+        }
+        true
+    }
+
     /// Stores `cell` at `address`; false (and nothing changes) when the cell
     /// does not exist or holds the other kind of value.
     pub fn set(&mut self, kind: DbKind, address: &DbAddress<'_>, cell: DbCell) -> bool {
@@ -537,6 +591,11 @@ impl Databases {
             _ => false,
         }
     }
+}
+
+/// The string a row holds in value slot `slot`, if it has one.
+fn string_key(row: &DbDataEntry, slot: usize) -> Option<&str> {
+    row.string_values.get(slot).map(WolfString::as_str)
 }
 
 /// Resets every value of `row` as Game.exe does: numbers to
@@ -680,6 +739,155 @@ mod tests {
         assert_eq!(ty.data[1].name.as_str(), "row-b", "source untouched");
         // A source past the last row is refused and changes nothing.
         assert!(!dbs.copy_row(DbKind::Variable, 1, 9, 0));
+    }
+
+    /// The "Items" type (field 0 a string, field 1 an integer) holding
+    /// `rows` as `(name, price, row name)`.
+    fn items_with(dbs: &mut Databases, rows: &[(&str, i32, &str)]) {
+        use crate::test_support::row;
+        use wolf_parsers::WolfString;
+        let ty = &mut dbs.variable.as_mut().expect("cdb").types[1];
+        ty.data = rows
+            .iter()
+            .map(|&(name, price, label)| {
+                let mut entry = row(vec![price], &[name]);
+                entry.name = WolfString::new(label);
+                entry
+            })
+            .collect();
+    }
+
+    fn items_summary(dbs: &Databases) -> Vec<(String, i32, String)> {
+        dbs.variable.as_ref().expect("cdb").types[1]
+            .data
+            .iter()
+            .map(|r| {
+                (
+                    r.string_values[0].as_str().to_owned(),
+                    r.int_values[0],
+                    r.name.as_str().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn summary(rows: &[(&str, i32, &str)]) -> Vec<(String, i32, String)> {
+        rows.iter()
+            .map(|&(a, b, c)| (a.to_owned(), b, c.to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn sorting_an_integer_column_moves_whole_rows_stably() {
+        let mut dbs = databases();
+        items_with(
+            &mut dbs,
+            &[
+                ("c", 5, "r0"),
+                ("a", 9, "r1"),
+                ("b", 5, "r2"),
+                ("d", 1, "r3"),
+            ],
+        );
+        // Field 1 is the integer "Price": ascending, ties keep their order.
+        assert!(dbs.sort_rows(DbKind::Variable, 1, 0, 4, 1, false));
+        assert_eq!(
+            items_summary(&dbs),
+            summary(&[
+                ("d", 1, "r3"),
+                ("c", 5, "r0"),
+                ("b", 5, "r2"),
+                ("a", 9, "r1")
+            ])
+        );
+        assert!(dbs.sort_rows(DbKind::Variable, 1, 0, 4, 1, true));
+        assert_eq!(
+            items_summary(&dbs),
+            summary(&[
+                ("a", 9, "r1"),
+                ("c", 5, "r0"),
+                ("b", 5, "r2"),
+                ("d", 1, "r3")
+            ])
+        );
+    }
+
+    #[test]
+    fn sorting_a_string_column_compares_text_in_both_orders() {
+        let mut dbs = databases();
+        items_with(
+            &mut dbs,
+            &[("pear", 1, "r0"), ("Zed", 2, "r1"), ("apple", 3, "r2")],
+        );
+        // Field 0 is the string "Item Name"; UTF-8 byte order puts "Zed" first.
+        assert!(dbs.sort_rows(DbKind::Variable, 1, 0, 3, 0, false));
+        assert_eq!(
+            items_summary(&dbs),
+            summary(&[("Zed", 2, "r1"), ("apple", 3, "r2"), ("pear", 1, "r0")])
+        );
+        assert!(dbs.sort_rows(DbKind::Variable, 1, 0, 3, 0, true));
+        assert_eq!(
+            items_summary(&dbs),
+            summary(&[("pear", 1, "r0"), ("apple", 3, "r2"), ("Zed", 2, "r1")])
+        );
+    }
+
+    #[test]
+    fn sorting_only_touches_the_requested_window_and_clamps_the_count() {
+        let mut dbs = databases();
+        items_with(
+            &mut dbs,
+            &[
+                ("a", 4, "r0"),
+                ("b", 3, "r1"),
+                ("c", 2, "r2"),
+                ("d", 1, "r3"),
+            ],
+        );
+        // Rows 1..3 only.
+        assert!(dbs.sort_rows(DbKind::Variable, 1, 1, 2, 1, false));
+        assert_eq!(
+            items_summary(&dbs),
+            summary(&[
+                ("a", 4, "r0"),
+                ("c", 2, "r2"),
+                ("b", 3, "r1"),
+                ("d", 1, "r3")
+            ])
+        );
+        // A count past the end sorts what exists.
+        assert!(dbs.sort_rows(DbKind::Variable, 1, 2, 100, 1, false));
+        assert_eq!(
+            items_summary(&dbs),
+            summary(&[
+                ("a", 4, "r0"),
+                ("c", 2, "r2"),
+                ("d", 1, "r3"),
+                ("b", 3, "r1")
+            ])
+        );
+    }
+
+    #[test]
+    fn sorting_a_single_row_or_a_start_past_the_end_is_a_valid_no_op() {
+        let mut dbs = databases();
+        items_with(&mut dbs, &[("b", 2, "r0"), ("a", 1, "r1")]);
+        let before = items_summary(&dbs);
+        assert!(dbs.sort_rows(DbKind::Variable, 1, 0, 1, 1, false));
+        assert!(dbs.sort_rows(DbKind::Variable, 1, 5, 3, 1, false));
+        assert!(dbs.sort_rows(DbKind::Variable, 1, 0, 0, 1, false));
+        assert_eq!(items_summary(&dbs), before);
+    }
+
+    #[test]
+    fn sorting_refuses_a_missing_type_or_column() {
+        let mut dbs = databases();
+        items_with(&mut dbs, &[("b", 2, "r0"), ("a", 1, "r1")]);
+        let before = items_summary(&dbs);
+        assert!(!dbs.sort_rows(DbKind::Variable, 9, 0, 2, 1, false));
+        assert!(!dbs.sort_rows(DbKind::Variable, 1, 0, 2, 7, false));
+        assert!(!dbs.sort_rows(DbKind::System, 1, 0, 2, 1, false));
+        assert_eq!(items_summary(&dbs), before);
     }
 
     #[test]
