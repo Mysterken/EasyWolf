@@ -321,6 +321,20 @@ impl<'a> MapCollision<'a> {
         })
     }
 
+    /// Whether a drawn tile of any layer at `(x, y)` is a square (`0x40`,
+    /// the editor's □): a character standing there is half submerged.
+    /// Provisional: Game.exe's lookup is not confirmed; this reads every layer
+    /// of the map tile itself (empty tiles are no square), and a position
+    /// off the map has none.
+    pub fn has_square(&self, x: i32, y: i32) -> bool {
+        let Some(cell) = self.cell_index(x, y) else {
+            return false;
+        };
+        (0..self.map.layer_count as usize)
+            .filter_map(|layer| self.slot_at(cell, layer))
+            .any(|slot| self.tileset.is_square(slot))
+    }
+
     /// Game.exe with "0.5 Tile" movement: whether a
     /// tile of any layer at one of the six half positions `(x + {−1, 0,
     /// 1}, y + {0, 1})` around `at` has the counter attribute. Each layer
@@ -992,6 +1006,20 @@ mod tests {
         assert!(!world.has_counter(0, 0), "a plain wall is no counter");
         assert!(world.has_counter(4, 0), "x 4 wraps to 1");
         assert!(world.has_counter(-2, 3), "x -2 wraps to 1, y 3 to 0");
+    }
+
+    #[test]
+    fn square_tiles_are_read_on_every_layer_without_wrapping() {
+        const BUSH: u32 = 6;
+        let tileset = tileset(&[(FLOOR, 0), (BUSH, passability::SQUARE)]);
+        // Layer 0: a bush in the middle; layer 1: a bush over the right tile.
+        let m = map(3, 1, &[&[FLOOR, BUSH, FLOOR], &[0, 0, BUSH]]);
+        let world = MapCollision::new(&m, &tileset);
+        assert!(!world.has_square(0, 0));
+        assert!(world.has_square(1, 0), "a bush on layer 0");
+        assert!(world.has_square(2, 0), "a bush on layer 1 over a floor");
+        assert!(!world.has_square(3, 0), "off the map");
+        assert!(!world.has_square(-1, 0), "no wrapping");
     }
 
     #[test]

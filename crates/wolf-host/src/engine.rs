@@ -3847,6 +3847,12 @@ impl EngineHost {
                 );
             }
         }
+        // A character on a square (□) tile wades: its feet draw half see-through.
+        let ground = MapCollision::new(&self.map, &self.tileset);
+        for entity in &mut entities {
+            let (x, y) = entity.tile(self.tile_size);
+            entity.bush = ground.has_square(x, y);
+        }
         let (fog_blend, fog_alpha_value) = self.fog_blend();
         let scene = Scene {
             tilemap: TileMapView {
