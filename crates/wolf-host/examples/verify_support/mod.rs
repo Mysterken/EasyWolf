@@ -4,10 +4,10 @@
 //! parser, a case-insensitive index of the game's files and the list of the
 //! maps a game holds.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
 
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
@@ -274,8 +274,12 @@ pub fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), Str
     std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// What the last panic said, kept by the hook so it is not printed.
-static LAST_PANIC: Mutex<Option<String>> = Mutex::new(None);
+thread_local! {
+    /// What the last panic of this thread said, kept by the hook so it is
+    /// not printed (a tool that sweeps on several threads catches each
+    /// thread's panics apart).
+    static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
 
 /// Silences panics and keeps the last one's message and place for
 /// [`take_panic`]: a tool that catches panics reports them as results.
@@ -291,17 +295,14 @@ pub fn install_panic_capture() {
             .map(|text| (*text).to_owned())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "panic".to_owned());
-        if let Ok(mut last) = LAST_PANIC.lock() {
-            *last = Some(format!("{message}{place}"));
-        }
+        LAST_PANIC.with(|last| *last.borrow_mut() = Some(format!("{message}{place}")));
     }));
 }
 
-/// The message and place of the last panic [`install_panic_capture`] saw.
+/// The message and place of the last panic [`install_panic_capture`] saw on
+/// this thread.
 pub fn take_panic() -> String {
     LAST_PANIC
-        .lock()
-        .ok()
-        .and_then(|mut last| last.take())
+        .with(|last| last.borrow_mut().take())
         .unwrap_or_else(|| "panic".to_owned())
 }

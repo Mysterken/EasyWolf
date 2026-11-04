@@ -264,6 +264,15 @@ fuzz-ce GAME=game:
 render-map GAME=game MAP="3" *EXTRA:
     cargo run -p wolf-host --example render_map -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} {{MAP}} {{EXTRA}}
 
+# Runs static lint, map sweep and fast bot exploration across every game in .targets/woditor_games
+# (or DIR), several games at a time, and prints one table. A Pro game is skipped. Exits 1 when a game
+# panics, skips an opcode or meets an engine fault. EXTRA: --filter NAME, --json FILE,
+# --markdown FILE, --explore-ticks N, --sweep-ticks N, --jobs N, --strict-static.
+[group('audit')]
+[doc('Stress-test the entire game corpus in parallel')]
+audit-corpus DIR=".targets/woditor_games" *EXTRA:
+    cargo run -p wolf-host --release --example audit_corpus -- --dir {{quote(DIR)}} {{EXTRA}}
+
 # Plays 300 ticks (title, menu, first map) of each reference game under .targets/ in a process of its
 # own and checks the heap peak and VmHWM against hard ceilings; a game that is not there is skipped.
 # Exits 1 when one is over. `mem_report` shows where a game's bytes go.

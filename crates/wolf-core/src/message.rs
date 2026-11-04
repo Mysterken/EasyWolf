@@ -378,12 +378,42 @@ impl ShownMessage {
         false
     }
 
+    /// Shows the text at once, as a headless bot that does not wait for the
+    /// typewriter wants it: the position jumps to the end of the text, every
+    /// `\.` wait is skipped, and the draw stops at the next `\!` (a held
+    /// message stays held until its key) or at the end of the text. Sounds
+    /// and the `\^` close the draws reach still run, so the next
+    /// [`Self::update`] closes a finished message exactly as it would after
+    /// the typewriter had got there.
+    pub fn finish_reveal(&mut self) {
+        if self.confirm {
+            return;
+        }
+        // Each pass runs at most one more `\.`; a `\!` or the end of the
+        // text ends the loop.
+        for _ in 0..=self.pieces.len() {
+            let before = self.position;
+            self.position = MAX_POSITION;
+            let reached = self.draw();
+            // The typewriter itself only got as far as the draw showed.
+            #[allow(clippy::cast_precision_loss)]
+            let reached = reached as f64;
+            self.position = before.max(reached);
+            if self.wait <= 0 {
+                break;
+            }
+            self.wait = 0;
+        }
+    }
+
     /// The draw pass: what the position has reached, up to a held control,
-    /// running the controls it reaches.
-    fn draw(&mut self) {
+    /// running the controls it reaches. Returns the position the last piece
+    /// it showed needed.
+    fn draw(&mut self) -> u64 {
         #[allow(clippy::cast_possible_truncation)]
         let position = self.position.trunc() as i64;
         let mut units = 0;
+        let mut reached = 0;
         let mut compensated = 0;
         let mut reveal = Reveal::default();
         for (index, &piece) in self.pieces.iter().enumerate() {
@@ -401,6 +431,7 @@ impl ShownMessage {
                 break;
             }
             units = after;
+            reached = reached.max(needed);
             compensated += u64::from(piece.compensated());
             match piece {
                 Piece::Char { glyph, .. } => reveal.chars += usize::from(glyph),
@@ -440,6 +471,7 @@ impl ShownMessage {
         }
         self.compensated = compensated;
         self.reveal = reveal;
+        reached
     }
 
     /// Everything is shown: the position and the bytes the last draw added
@@ -822,6 +854,77 @@ mod tests {
         let mut empty = shown("", Typewriter::default());
         assert!(!empty.update(false));
         assert!(empty.update(true));
+    }
+
+    #[test]
+    fn finishing_the_reveal_shows_a_page_in_one_step() {
+        let mut message = shown("Hello, world\nSecond line", Typewriter::default());
+        assert_eq!(message.reveal(), Reveal::default());
+        message.finish_reveal();
+        assert!(message.is_complete(), "all shown");
+        assert_eq!(message.reveal().chars, "Hello, worldSecond line".len());
+        // The window then closes on its first update with a key, as it
+        // does once the typewriter has got there.
+        assert!(message.update(true));
+        // Nothing to finish on an empty message, and it is idempotent.
+        let mut empty = shown("", Typewriter::default());
+        empty.finish_reveal();
+        empty.finish_reveal();
+        assert!(empty.is_complete());
+    }
+
+    #[test]
+    fn finishing_the_reveal_skips_dot_waits_but_stops_at_bangs() {
+        // Both `\.` waits are skipped; the `\!` holds the rest.
+        let mut message = shown(r"ab\.cd\.ef\!gh", Typewriter::default());
+        message.finish_reveal();
+        assert_eq!(message.reveal().chars, 6, "up to the `\\!`");
+        assert!(message.awaits_confirm());
+        assert!(!message.is_complete(), "the text after the bang is held");
+        // A press releases it, and finishing again shows the rest.
+        assert!(!message.update(true));
+        message.finish_reveal();
+        assert_eq!(message.reveal().chars, 8);
+        assert!(message.is_complete());
+        assert!(!message.awaits_confirm());
+        assert!(message.update(true), "the next press closes it");
+    }
+
+    #[test]
+    fn finishing_the_reveal_leaves_a_held_bang_for_its_key() {
+        let mut message = shown(r"Wait\!for it", Typewriter::default());
+        message.finish_reveal();
+        let held = message.reveal().chars;
+        assert_eq!(held, 4);
+        message.finish_reveal();
+        assert_eq!(message.reveal().chars, held, "still held");
+        assert!(message.awaits_confirm());
+        // Frames without a key do not release it either.
+        for _ in 0..10 {
+            assert!(!message.update(false));
+        }
+        assert_eq!(message.reveal().chars, held);
+    }
+
+    #[test]
+    fn finishing_the_reveal_still_plays_sounds_and_honours_the_caret() {
+        let mut message = shown(r"a\se[SE/a.ogg]b\.c\^", Typewriter::default());
+        message.finish_reveal();
+        assert_eq!(message.take_sounds().len(), 1);
+        assert!(message.is_complete());
+        assert!(message.update(false), "`\\^` closes it without a key");
+    }
+
+    #[test]
+    fn finishing_the_reveal_is_a_no_op_after_the_typewriter_got_there() {
+        let mut typed = shown("Hello", Typewriter::default());
+        let mut jumped = typed.clone();
+        for _ in 0..3 {
+            typed.update(false);
+        }
+        jumped.finish_reveal();
+        assert_eq!(typed.reveal(), jumped.reveal());
+        assert_eq!(typed.is_complete(), jumped.is_complete());
     }
 
     #[test]

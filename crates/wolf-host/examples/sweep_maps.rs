@@ -8,6 +8,7 @@
 //! ```text
 //! cargo run -p wolf-host --example sweep_maps -- [--target sample|v200|v3|v3735|v300_utf8|v224|...]
 //!     [--data-dir DIR] [--max-maps N] [--ticks N] [--continue-on-error] [--json FILE]
+//!     [--jobs N] [--all-pages]
 //! ```
 //!
 //! The maps are those of `MapTree.dat` and of the system database's map
@@ -18,14 +19,29 @@
 //! that no transfer is skipped, and that the engine records no fault. It stops
 //! at the first map that fails unless `--continue-on-error`; the exit code is
 //! 1 when a map failed.
+//!
+//! `--jobs N` sweeps N maps at a time (default: the machine's cores). Each
+//! worker thread opens the game for itself, and the results are listed in map
+//! order whatever the threads did, so the output and the `--json` report are
+//! the same from run to run.
+//!
+//! `--all-pages` also runs each map with its gated event pages switched on:
+//! the start conditions (a variable compared to a value) of the pages after
+//! the first are met by setting the variables they test, in up to
+//! [`MAX_PAGE_OVERRIDES`] states per map of [`PAGE_OVERRIDE_TICKS`] ticks each, so the
+//! boss phases and post-quest scenes that a fresh game never shows are run
+//! too.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use wolf_core::{MapCollision, RecordingAudio};
+use wolf_core::variables::Comparison;
+use wolf_core::{EventScope, MapCollision, RecordingAudio};
 use wolf_host::assets::{load_databases, load_start_position};
 use wolf_host::engine::{FaultCategory, TransferError};
 use wolf_host::{AssetLoader, EngineHost, GameFiles, open_dir_files};
@@ -40,7 +56,8 @@ use verify_support::{
 };
 
 const USAGE: &str = "usage: sweep_maps [--target sample|v200|v3|v3735|v300_utf8|v224|...] \
-                     [--data-dir DIR] [--max-maps N] [--ticks N] [--continue-on-error] [--json FILE]";
+                     [--data-dir DIR] [--max-maps N] [--ticks N] [--continue-on-error] [--json FILE] \
+                     [--jobs N] [--all-pages]";
 
 /// Ticks a map runs unless `--ticks` says otherwise: one second of game time.
 const DEFAULT_TICKS: u32 = 60;
@@ -48,6 +65,10 @@ const DEFAULT_TICKS: u32 = 60;
 /// stops a turn at 100,000 commands, so a loop that never waits reaches this
 /// in 50 ticks.
 const OPERATION_LIMIT: u64 = 5_000_000;
+/// Variable states `--all-pages` runs a map in, at most.
+const MAX_PAGE_OVERRIDES: usize = 4;
+/// Ticks each of those runs lasts.
+const PAGE_OVERRIDE_TICKS: u32 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 enum IssueKind {
@@ -85,6 +106,10 @@ struct MapResult {
     issues: Vec<Issue>,
     /// What is worth knowing and fails nothing.
     notes: Vec<String>,
+    /// Variable states `--all-pages` ran the map in.
+    page_overrides: usize,
+    /// Event commands those runs executed.
+    override_operations: u64,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -93,6 +118,8 @@ struct SweepReport {
     ticks_per_map: u32,
     maps_swept: usize,
     maps_failed: usize,
+    jobs: usize,
+    all_pages: bool,
     total_operations: u64,
     duration_ms: u64,
     results: Vec<MapResult>,
@@ -102,9 +129,11 @@ struct Options {
     max_maps: usize,
     ticks: u32,
     continue_on_error: bool,
+    jobs: usize,
+    all_pages: bool,
 }
 
-/// What the sweep reads of the game, once.
+/// What the sweep reads of the game, once per thread (it holds `Rc`s).
 struct Game {
     index: FileIndex,
     tilesets: Option<WolfTileSetData>,
@@ -112,6 +141,202 @@ struct Game {
     files: std::rc::Rc<dyn GameFiles>,
     /// The map and tile a new game starts on.
     start: Option<(u32, (i32, i32))>,
+}
+
+impl Game {
+    fn open(data_dir: &Path) -> Self {
+        let files = open_dir_files(data_dir);
+        let index = FileIndex::build(files.as_ref());
+        Self {
+            tilesets: ["BasicData/TileSetData.dat", "TileSetData.dat"]
+                .iter()
+                .find_map(|path| files.read(path))
+                .and_then(|bytes| WolfTileSetData::from_bytes(&bytes).ok()),
+            loaded: {
+                let mut loaded = AssetLoader::load_from(Some(files.clone()));
+                // A sweep checks maps, not typography: without the game's
+                // font families no font file is parsed (a new engine takes
+                // 1.4 s for the v2 game's 14 MB face, 6 ms without it) and
+                // text draws in the built-in bitmap font.
+                loaded.fonts.names = Default::default();
+                loaded
+            },
+            start: load_start_position(files.as_ref()),
+            index,
+            files,
+        }
+    }
+}
+
+/// The aliases some pages store for an event's own self variables `0..10`,
+/// and what to add to reach their `1100000 + n` references (as the engine's
+/// page test does).
+const PAGE_SELF_ALIASES: std::ops::Range<i32> = 1_000_000..1_000_010;
+const PAGE_SELF_ALIAS_OFFSET: i32 = 100_000;
+
+/// One variable write that switches a gated page on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Assignment {
+    /// The event whose self variables the write may target.
+    event_id: u32,
+    /// The variable reference as the page stores it.
+    variable: i32,
+    value: i32,
+}
+
+/// A variable state: the writes that switch several event pages on together.
+type PageOverride = Vec<Assignment>;
+
+/// The start conditions of one page after the first of an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PageGate {
+    event_id: u32,
+    page: usize,
+    /// (variable, operator byte, value) of each condition in use.
+    conditions: Vec<(i32, u8, i32)>,
+}
+
+/// The gates of the pages after the first of `events` that have a start
+/// condition.
+fn page_gates(events: &[wolf_parsers::map::WolfMapEvent]) -> Vec<PageGate> {
+    let mut gates = Vec::new();
+    for event in events {
+        for (page_index, page) in event.pages.iter().enumerate().skip(1) {
+            let conditions: Vec<(i32, u8, i32)> = (0..4)
+                .filter(|&i| page.condition_operators[i] & 0x0F != 0)
+                .map(|i| {
+                    (
+                        page.condition_variables[i],
+                        page.condition_operators[i],
+                        page.condition_values[i],
+                    )
+                })
+                .collect();
+            if !conditions.is_empty() {
+                gates.push(PageGate {
+                    event_id: event.id,
+                    page: page_index,
+                    conditions,
+                });
+            }
+        }
+    }
+    gates
+}
+
+/// A value of the variable that satisfies `comparison` against `rhs`: `rhs`
+/// itself, or one above or below it.
+fn satisfying_value(operator: u8, rhs: i32) -> Option<i32> {
+    let comparison = Comparison::from_code(i32::from(operator >> 4))?;
+    [rhs, rhs.saturating_add(1), rhs.saturating_sub(1)]
+        .into_iter()
+        .find(|&value| comparison.holds(value, rhs))
+}
+
+/// At most `limit` variable states that between them switch on as many of
+/// the `gates`' pages as possible. A state takes the pages one after another
+/// (an event's second page is left to another state) as long as their
+/// writes agree with the ones already in it.
+fn synthesize_overrides(gates: &[PageGate], limit: usize) -> Vec<PageOverride> {
+    // The variable a write lands on, as the page stores it: a self variable
+    // is the event's own, so its key holds the event.
+    let key = |gate: &PageGate, variable: i32| {
+        let slot = if PAGE_SELF_ALIASES.contains(&variable) {
+            variable + PAGE_SELF_ALIAS_OFFSET
+        } else {
+            variable
+        };
+        (is_self_variable(slot).then_some(gate.event_id), slot)
+    };
+    let mut remaining: Vec<(&PageGate, Vec<Assignment>)> = gates
+        .iter()
+        .filter_map(|gate| {
+            let mut writes: BTreeMap<(Option<u32>, i32), Assignment> = BTreeMap::new();
+            for &(variable, operator, rhs) in &gate.conditions {
+                let value = satisfying_value(operator, rhs)?;
+                let at = key(gate, variable);
+                // Two conditions of one page on one variable must agree.
+                if let Some(existing) = writes.get(&at)
+                    && existing.value != value
+                {
+                    return None;
+                }
+                writes.insert(
+                    at,
+                    Assignment {
+                        // Only a self variable depends on the event.
+                        event_id: at.0.unwrap_or(0),
+                        variable: at.1,
+                        value,
+                    },
+                );
+            }
+            Some((gate, writes.into_values().collect()))
+        })
+        .collect();
+    let mut overrides: Vec<PageOverride> = Vec::new();
+    while overrides.len() < limit && !remaining.is_empty() {
+        let mut state: PageOverride = Vec::new();
+        let mut events_in = HashSet::new();
+        let mut rest = Vec::new();
+        for (gate, writes) in remaining {
+            let conflicts = events_in.contains(&gate.event_id)
+                || writes.iter().any(|write| {
+                    state.iter().any(|have| {
+                        have.variable == write.variable
+                            && have.value != write.value
+                            && (!is_self_variable(write.variable)
+                                || have.event_id == write.event_id)
+                    })
+                });
+            if conflicts {
+                rest.push((gate, writes));
+                continue;
+            }
+            events_in.insert(gate.event_id);
+            for write in writes {
+                if !state.contains(&write) {
+                    state.push(write);
+                }
+            }
+        }
+        remaining = rest;
+        if !state.is_empty() && !overrides.contains(&state) {
+            overrides.push(state);
+        }
+    }
+    overrides
+}
+
+fn is_self_variable(variable: i32) -> bool {
+    matches!(
+        wolf_core::VarRef::decode(variable),
+        wolf_core::VarRef::SelfVar(_)
+    )
+}
+
+/// `V[...] = value` for a state's writes, for the report.
+fn describe_override(state: &PageOverride) -> String {
+    let writes: Vec<String> = state
+        .iter()
+        .take(6)
+        .map(|write| {
+            if is_self_variable(write.variable) {
+                format!(
+                    "event {} {} = {}",
+                    write.event_id, write.variable, write.value
+                )
+            } else {
+                format!("{} = {}", write.variable, write.value)
+            }
+        })
+        .collect();
+    let more = state.len().saturating_sub(writes.len());
+    if more > 0 {
+        format!("{} (+{more} more)", writes.join(", "))
+    } else {
+        writes.join(", ")
+    }
 }
 
 /// The first tile, by row then column, the hero can stand on: open on all
@@ -143,8 +368,10 @@ fn fault_issue(category: FaultCategory, message: &str) -> Issue {
     }
 }
 
-/// Sweeps map `map_id`; a panic anywhere in it is a result, not a crash.
-fn sweep_map(game: &Game, map_id: u32, file: &str, ticks: u32) -> MapResult {
+/// Sweeps map `map_id`; a panic anywhere in it is a result, not a crash. With
+/// `all_pages` the map is also run in the variable states that switch its
+/// gated event pages on.
+fn sweep_map(game: &Game, map_id: u32, file: &str, ticks: u32, all_pages: bool) -> MapResult {
     let started = Instant::now();
     let mut result = MapResult {
         map_id,
@@ -153,19 +380,76 @@ fn sweep_map(game: &Game, map_id: u32, file: &str, ticks: u32) -> MapResult {
         ..MapResult::default()
     };
     let swept = catch_unwind(AssertUnwindSafe(|| {
-        run_map(game, map_id, ticks, &mut result)
+        run_map(game, map_id, ticks, &[], &mut result)
     }));
     if swept.is_err() {
         result.issues.push(Issue {
             kind: IssueKind::Panic,
             message: take_panic(),
         });
+    } else if all_pages {
+        sweep_page_overrides(game, map_id, &mut result);
     }
     result.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     result
 }
 
-fn run_map(game: &Game, map_id: u32, ticks: u32, result: &mut MapResult) {
+/// Runs the map in the states [`synthesize_overrides`] finds for its gated
+/// pages; what goes wrong in one is an issue of `result`, named by the state.
+fn sweep_page_overrides(game: &Game, map_id: u32, result: &mut MapResult) {
+    let Some(map) = AssetLoader::load_map_by_id(game.files.as_ref(), map_id) else {
+        return;
+    };
+    let overrides = synthesize_overrides(&page_gates(&map.events), MAX_PAGE_OVERRIDES);
+    for (number, state) in overrides.iter().enumerate() {
+        let mut sub = MapResult {
+            map_id,
+            final_map: map_id,
+            ..MapResult::default()
+        };
+        let swept = catch_unwind(AssertUnwindSafe(|| {
+            run_map(game, map_id, PAGE_OVERRIDE_TICKS, state, &mut sub);
+        }));
+        if swept.is_err() {
+            sub.issues.push(Issue {
+                kind: IssueKind::Panic,
+                message: take_panic(),
+            });
+        }
+        result.page_overrides += 1;
+        result.override_operations += sub.operations;
+        let label = format!(
+            "[pages {}/{}: {}]",
+            number + 1,
+            overrides.len(),
+            describe_override(state)
+        );
+        for issue in sub.issues {
+            // A state no game would reach can spin an event forever: that is
+            // worth knowing, not a failure.
+            if issue.kind == IssueKind::OperationGuard {
+                result.notes.push(format!("{label} {}", issue.message));
+                continue;
+            }
+            // What the default state shows already is not shown again.
+            if result
+                .issues
+                .iter()
+                .any(|seen| seen.kind == issue.kind && seen.message.ends_with(&issue.message))
+            {
+                continue;
+            }
+            result.issues.push(Issue {
+                kind: issue.kind,
+                message: format!("{label} {}", issue.message),
+            });
+        }
+    }
+}
+
+/// Runs map `map_id` for `ticks` ticks into `result`, after writing the
+/// variables of `overrides`.
+fn run_map(game: &Game, map_id: u32, ticks: u32, overrides: &[Assignment], result: &mut MapResult) {
     let mut host = EngineHost::new(game.loaded.clone());
     host.set_audio(Box::new(RecordingAudio::new()));
 
@@ -182,6 +466,16 @@ fn run_map(game: &Game, map_id: u32, ticks: u32, result: &mut MapResult) {
         return;
     }
     check_map_assets(game, &host, result);
+    for write in overrides {
+        let scope = EventScope {
+            map_id,
+            event_id: write.event_id,
+        };
+        host.events
+            .world
+            .variables
+            .set_int(scope, write.variable, write.value);
+    }
 
     let spawn = match game.start {
         Some((start_map, tile)) if start_map == map_id => Some(tile),
@@ -209,6 +503,10 @@ fn run_map(game: &Game, map_id: u32, ticks: u32, result: &mut MapResult) {
     for _ in 0..ticks {
         host.step();
         result.ticks_run += 1;
+        // A runaway loop is judged below; running it on only costs time.
+        if host.events.interpreter.executed() > OPERATION_LIMIT {
+            break;
+        }
     }
     host.render();
 
@@ -302,15 +600,102 @@ fn parse_options(args: &Args) -> Result<Options, String> {
         max_maps: args.number("--max-maps", usize::MAX)?,
         ticks: args.number("--ticks", DEFAULT_TICKS)?,
         continue_on_error: args.has("--continue-on-error"),
+        jobs: args
+            .number(
+                "--jobs",
+                std::thread::available_parallelism().map_or(4, usize::from),
+            )?
+            .max(1),
+        all_pages: args.has("--all-pages"),
     })
+}
+
+/// What the workers share: the results by map index, and how many are
+/// printed (the printing keeps the maps' order).
+struct Collected {
+    results: Vec<Option<MapResult>>,
+    printed: usize,
+    /// The map index of the first failure, when the sweep stops at one.
+    stopped_at: Option<usize>,
+}
+
+/// Sweeps `maps` on `jobs` threads, each with a game of its own, and returns
+/// the results in map order, ending with the first failing map unless the
+/// sweep goes on past failures. Each result is printed once every map before
+/// it is.
+fn sweep_all(
+    game: &Game,
+    data_dir: &Path,
+    maps: &[(u32, String)],
+    options: &Options,
+    jobs: usize,
+) -> Vec<MapResult> {
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let collected = Mutex::new(Collected {
+        results: maps.iter().map(|_| None).collect(),
+        printed: 0,
+        stopped_at: None,
+    });
+    let work = |game: &Game| {
+        while !stop.load(Ordering::Relaxed) {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some((map_id, file)) = maps.get(index) else {
+                break;
+            };
+            let result = sweep_map(game, *map_id, file, options.ticks, options.all_pages);
+            let Ok(mut shared) = collected.lock() else {
+                break;
+            };
+            shared.results[index] = Some(result);
+            while shared.stopped_at.is_none() && shared.printed < maps.len() {
+                let at = shared.printed;
+                let Some(done) = shared.results[at].as_ref() else {
+                    break;
+                };
+                print_result(done);
+                if !done.issues.is_empty() && !options.continue_on_error {
+                    shared.stopped_at = Some(at);
+                    stop.store(true, Ordering::Relaxed);
+                }
+                shared.printed += 1;
+            }
+        }
+    };
+    if jobs <= 1 {
+        work(game);
+    } else {
+        std::thread::scope(|scope| {
+            for _ in 0..jobs {
+                scope.spawn(|| work(&Game::open(data_dir)));
+            }
+        });
+    }
+    let collected = collected
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let end = collected.stopped_at.map_or(maps.len(), |at| at + 1);
+    collected
+        .results
+        .into_iter()
+        .take(end)
+        .map_while(|result| result)
+        .collect()
 }
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let setup = Args::parse(
         &raw,
-        &["--target", "--data-dir", "--json", "--max-maps", "--ticks"],
-        &["--continue-on-error"],
+        &[
+            "--target",
+            "--data-dir",
+            "--json",
+            "--max-maps",
+            "--ticks",
+            "--jobs",
+        ],
+        &["--continue-on-error", "--all-pages"],
         USAGE,
     )
     .and_then(|args| {
@@ -327,58 +712,40 @@ fn main() -> ExitCode {
     };
 
     let started = Instant::now();
-    let files = open_dir_files(&target.data_dir);
-    let index = FileIndex::build(files.as_ref());
-    let databases = load_databases(files.as_ref());
-    let maps: Vec<_> = list_maps(&files, &index, databases.system.as_ref())
+    let game = Game::open(&target.data_dir);
+    let databases = load_databases(game.files.as_ref());
+    let maps: Vec<_> = list_maps(&game.files, &game.index, databases.system.as_ref())
         .into_iter()
         .filter_map(|entry| Some((entry.id?, entry.path)))
         .take(options.max_maps)
         .collect();
-    let game = Game {
-        tilesets: ["BasicData/TileSetData.dat", "TileSetData.dat"]
-            .iter()
-            .find_map(|path| files.read(path))
-            .and_then(|bytes| WolfTileSetData::from_bytes(&bytes).ok()),
-        loaded: {
-            let mut loaded = AssetLoader::load_from(Some(files.clone()));
-            // A sweep checks maps, not typography: without the game's font
-            // families no font file is parsed (a new engine takes 1.4 s for
-            // the v2 game's 14 MB face, 6 ms without it) and text draws in the
-            // built-in bitmap font.
-            loaded.fonts.names = Default::default();
-            loaded
-        },
-        start: load_start_position(files.as_ref()),
-        index,
-        files,
-    };
-    let _ = &game.files;
 
     install_panic_capture();
+    let jobs = options.jobs.min(maps.len()).max(1);
     let mut report = SweepReport {
         target_name: target.label.clone(),
         ticks_per_map: options.ticks,
+        jobs,
+        all_pages: options.all_pages,
         ..SweepReport::default()
     };
     println!(
-        "== sweep_maps: {} ({} maps, {} ticks each) ==",
+        "== sweep_maps: {} ({} maps, {} ticks each{}, {jobs} job(s)) ==",
         target.label,
         maps.len(),
-        options.ticks
+        options.ticks,
+        if options.all_pages { ", all pages" } else { "" },
     );
-    for (map_id, file) in &maps {
-        let result = sweep_map(&game, *map_id, file, options.ticks);
-        print_result(&result);
+    let results = sweep_all(&game, &target.data_dir, &maps, &options, jobs);
+    drop(game);
+    for result in results {
         report.maps_swept += 1;
-        report.total_operations += result.operations;
-        let failed = !result.issues.is_empty();
-        report.maps_failed += usize::from(failed);
+        report.total_operations += result.operations + result.override_operations;
+        report.maps_failed += usize::from(!result.issues.is_empty());
         report.results.push(result);
-        if failed && !options.continue_on_error {
-            println!("stopping at the first failing map (--continue-on-error sweeps on)");
-            break;
-        }
+    }
+    if report.maps_failed > 0 && !options.continue_on_error {
+        println!("stopped at the first failing map (--continue-on-error sweeps on)");
     }
     report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     println!(
@@ -475,14 +842,102 @@ mod tests {
         );
     }
 
+    /// ">" is code 0, ">=" 1, "==" 2, "<=" 3, "<" 4, "!=" 5, "&" 6; the low
+    /// nibble 1 marks a condition in use.
+    fn operator(code: u8) -> u8 {
+        (code << 4) | 1
+    }
+
+    fn gate(event_id: u32, page: usize, conditions: &[(i32, u8, i32)]) -> PageGate {
+        PageGate {
+            event_id,
+            page,
+            conditions: conditions.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_satisfying_value_meets_each_comparison() {
+        for (code, rhs) in (0..=5).flat_map(|code| [-3, 0, 7].map(|rhs| (code, rhs))) {
+            let value = satisfying_value(operator(code), rhs).unwrap();
+            let comparison = Comparison::from_code(i32::from(code)).unwrap();
+            assert!(comparison.holds(value, rhs), "code {code} rhs {rhs}");
+        }
+        assert_eq!(satisfying_value(operator(0), 4), Some(5), "> goes above");
+        assert_eq!(satisfying_value(operator(4), 4), Some(3), "< goes below");
+        assert_eq!(satisfying_value(operator(2), 4), Some(4));
+        assert_eq!(satisfying_value(operator(5), 4), Some(5));
+        // `&` with 0 can never hold; an unknown comparison has no value.
+        assert_eq!(satisfying_value(operator(6), 0), None);
+        assert_eq!(satisfying_value(operator(6), 6), Some(6));
+        assert_eq!(satisfying_value(operator(9), 1), None);
+    }
+
+    #[test]
+    fn pages_that_agree_share_a_state() {
+        // Two events gated on different variables, and a third that wants
+        // another value of the first one's variable.
+        let gates = [
+            gate(1, 1, &[(2_000_000, operator(2), 3)]),
+            gate(2, 1, &[(2_000_001, operator(1), 5)]),
+            gate(3, 1, &[(2_000_000, operator(2), 9)]),
+        ];
+        let states = synthesize_overrides(&gates, MAX_PAGE_OVERRIDES);
+        assert_eq!(states.len(), 2, "{states:?}");
+        let write = |event_id, variable, value| Assignment {
+            event_id,
+            variable,
+            value,
+        };
+        assert_eq!(states[0], [write(0, 2_000_000, 3), write(0, 2_000_001, 5)]);
+        assert_eq!(states[1], [write(0, 2_000_000, 9)]);
+        // The limit holds.
+        assert_eq!(synthesize_overrides(&gates, 1).len(), 1);
+    }
+
+    #[test]
+    fn self_variables_belong_to_their_event() {
+        // Both events test their own self variable 0 (stored as the
+        // 1000000 alias too): different values do not conflict.
+        let gates = [
+            gate(1, 1, &[(1_000_000, operator(2), 1)]),
+            gate(2, 1, &[(1_100_000, operator(2), 2)]),
+        ];
+        let states = synthesize_overrides(&gates, MAX_PAGE_OVERRIDES);
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].len(), 2);
+        assert!(states[0].iter().all(|write| write.variable == 1_100_000));
+    }
+
+    #[test]
+    fn a_page_with_clashing_conditions_is_left_out() {
+        // The same variable both equal to 1 and equal to 2.
+        let gates = [gate(
+            1,
+            1,
+            &[(2_000_000, operator(2), 1), (2_000_000, operator(2), 2)],
+        )];
+        assert!(synthesize_overrides(&gates, MAX_PAGE_OVERRIDES).is_empty());
+        assert!(synthesize_overrides(&[], MAX_PAGE_OVERRIDES).is_empty());
+    }
+
+    #[test]
+    fn an_events_second_gated_page_waits_for_another_state() {
+        let gates = [
+            gate(1, 1, &[(2_000_000, operator(2), 1)]),
+            gate(1, 2, &[(2_000_001, operator(2), 1)]),
+        ];
+        assert_eq!(synthesize_overrides(&gates, MAX_PAGE_OVERRIDES).len(), 2);
+    }
+
     #[test]
     fn options_read_their_numbers() {
         let parse = |args: &[&str]| {
             let raw: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
             Args::parse(
                 &raw,
-                &["--max-maps", "--ticks"],
-                &["--continue-on-error"],
+                &["--max-maps", "--ticks", "--jobs"],
+                &["--continue-on-error", "--all-pages"],
                 USAGE,
             )
             .and_then(|args| parse_options(&args))
@@ -501,6 +956,11 @@ mod tests {
             (given.max_maps, given.ticks, given.continue_on_error),
             (3, 10, true)
         );
+        let parallel = parse(&["--jobs", "3", "--all-pages"]).unwrap();
+        assert_eq!((parallel.jobs, parallel.all_pages), (3, true));
+        assert!(!defaults.all_pages && defaults.jobs >= 1);
+        assert_eq!(parse(&["--jobs", "0"]).unwrap().jobs, 1, "at least one");
+        assert!(parse(&["--jobs", "many"]).is_err());
         assert!(parse(&["--ticks", "many"]).is_err());
         assert!(parse(&["--ticks"]).is_err());
         assert!(parse(&["--nope"]).is_err());

@@ -7,6 +7,7 @@
 //! cargo run -p wolf-host --example explore_game -- [--target sample|v200|v3|v3733|v3735|v300_utf8|v2|v224|v224z]
 //!     [--data-dir DIR] [--max-ticks N] [--max-maps N] [--prologue skip|view]
 //!     [--save-renders [DIR]] [--exits-first] [--log-errors [FILE]] [--fuzz] [--seed N]
+//!     [--fast-sim] [--branch-snapshots [MAX]] [--json FILE]
 //! ```
 //!
 //! Each map is searched breadth-first over the tiles the hero can stand on
@@ -27,6 +28,23 @@
 //! presses interleaved with the messages. A fuzz run goes on past the faults
 //! that are not hangs, and lists the unique ones in an `[ERRORS]` block at
 //! the end; the same `--seed` repeats the same run.
+//!
+//! `--fast-sim` shows each message at once (up to its `\!` holds) and settles
+//! on a map in 6 ticks instead of 30, so the tick budget goes to the game's
+//! logic and not to the typewriter. `--branch-snapshots [MAX]` keeps up to MAX
+//! checkpoints (default 16) taken before a choice prompt (one per option not
+//! taken) and before a portal that leaves events untried behind it; when
+//! nothing reachable is left, the bot returns to the newest checkpoint and
+//! tries the other branch. `--json FILE` writes the run's report as JSON.
+//!
+//! A custom menu that polls the keys (command 123) is answered by a cycle of
+//! confirm, down, right, down-down and cancel presses, so a picture title
+//! screen or a shop is walked through and backed out of.
+//!
+//! Every message, choice and text picture shown is checked for text codes
+//! that were not expanded (`\cself[`, `\udb[`, ...), which fail the run, and
+//! for glyphs no loaded font has, which are listed as warnings (they depend
+//! on the host's fonts, not on the game).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -37,11 +55,17 @@ use std::time::{Duration, Instant};
 use wolf_core::find_path::run_find_path;
 use wolf_core::message::ShownMessage;
 use wolf_core::{
-    Direction, InputSnapshot, MapCollision, SeededRandom, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH,
+    Direction, EventRunner, InputSnapshot, MapCollision, PictureSource, Player, SeededRandom,
+    TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH,
 };
 use wolf_host::engine::{EngineFault, FaultCategory};
 use wolf_host::{AssetLoader, EngineHost, GameFiles, open_dir_files};
 use wolf_render::FrameBuffer;
+
+#[allow(dead_code)]
+#[path = "verify_support/mod.rs"]
+mod verify_support;
+use verify_support::write_json;
 
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the `.targets/` folder each names.
@@ -71,6 +95,17 @@ const DEFAULT_MAX_MAPS: usize = 5;
 /// Consecutive idle ticks on arrival before the bot plans: lets the transfer
 /// fade finish and any autorun event start.
 const SETTLE_TICKS: u32 = 30;
+/// [`SETTLE_TICKS`] under `--fast-sim`.
+const FAST_SETTLE_TICKS: u32 = 6;
+/// Checkpoints `--branch-snapshots` keeps without a number.
+const DEFAULT_BRANCH_SNAPSHOTS: usize = 16;
+/// Text codes that must be gone from anything the player can read.
+const RAW_ESCAPE_PREFIXES: [&str; 8] = [
+    "\\cself[", "\\cdb[", "\\udb[", "\\sdb[", "\\v[", "\\s[", "\\sys[", "\\self[",
+];
+/// Ticks between two looks at the text pictures (a message or a choice is
+/// looked at on every tick).
+const PICTURE_TEXT_PERIOD: u64 = 8;
 /// Consecutive ticks a forced route may run under a busy event (Command 202
 /// waits for it) before the wait counts as hung.
 const ROUTE_TICK_LIMIT: u32 = 600;
@@ -91,9 +126,11 @@ const TYPE_TICK_LIMIT: u32 = 1000;
 /// The same prompt answered this many times in a row moves on to the next
 /// option, so a "try again?" loop cannot hold the bot.
 const CHOICE_REPEATS_PER_OPTION: u32 = 2;
-/// Key waits an event may make, answered with confirm, before the bot taps
-/// cancel to back out of a looping menu (a save point, a shop).
-const KEY_WAITS_BEFORE_CANCEL: u32 = 2;
+/// Key waits an event may make within one event before the menu cycle
+/// ([`Bot::answer_key_wait`]) starts over: confirm twice, down, right,
+/// down-down (each followed by confirm), then cancel to back out of a looping
+/// menu (a save point, a shop).
+const KEY_WAIT_CYCLE: u32 = 6;
 
 type Run<T = ()> = Result<T, Stop>;
 type Tile = (i32, i32);
@@ -136,12 +173,18 @@ struct Options {
     /// Random walk, answers and presses instead of the deterministic plan.
     fuzz: bool,
     seed: u64,
+    /// Show messages at once and settle quickly; `--fast-sim`.
+    fast_sim: bool,
+    /// Most checkpoints kept; `--branch-snapshots`, 0 without it.
+    branch_snapshots: usize,
+    /// Where the JSON report goes; `--json`.
+    json: Option<PathBuf>,
 }
 
 fn usage() -> String {
     "usage: explore_game [--target sample|v200|v3|v3733|v3735|v300_utf8|v2|v224|v224z] [--data-dir DIR] \
      [--max-ticks N] [--max-maps N] [--prologue skip|view] [--save-renders [DIR]] [--exits-first] \
-     [--log-errors [FILE]] [--fuzz] [--seed N]"
+     [--log-errors [FILE]] [--fuzz] [--seed N] [--fast-sim] [--branch-snapshots [MAX]] [--json FILE]"
         .to_owned()
 }
 
@@ -166,6 +209,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut log_errors: Option<Option<PathBuf>> = None;
     let mut fuzz = false;
     let mut seed = DEFAULT_SEED;
+    let mut fast_sim = false;
+    let mut branch_snapshots = 0;
+    let mut json = None;
     let mut args = args.iter().peekable();
     while let Some(flag) = args.next() {
         if flag == "--save-renders" {
@@ -190,6 +236,19 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             fuzz = true;
             continue;
         }
+        if flag == "--fast-sim" {
+            fast_sim = true;
+            continue;
+        }
+        if flag == "--branch-snapshots" {
+            branch_snapshots = match args.next_if(|next| !next.starts_with("--")) {
+                Some(count) => count
+                    .parse()
+                    .map_err(|_| format!("bad snapshot count '{count}'"))?,
+                None => DEFAULT_BRANCH_SNAPSHOTS,
+            };
+            continue;
+        }
         if flag == "-h" || flag == "--help" {
             return Err(usage());
         }
@@ -200,6 +259,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--max-maps",
             "--prologue",
             "--seed",
+            "--json",
         ];
         if !known.contains(&flag.as_str()) {
             return Err(format!("unknown argument {flag:?}\n{}", usage()));
@@ -221,6 +281,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--seed" => {
                 seed = value.parse().map_err(|_| format!("bad seed '{value}'"))?;
             }
+            "--json" => json = Some(PathBuf::from(value)),
             _ => {
                 prologue = match value.as_str() {
                     "skip" => Prologue::Skip,
@@ -267,6 +328,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         log_errors: log_errors.map(|file| file.unwrap_or_else(|| DEFAULT_ERROR_LOG.into())),
         fuzz,
         seed,
+        fast_sim,
+        branch_snapshots,
+        json,
     })
 }
 
@@ -286,7 +350,14 @@ fn main() -> ExitCode {
     let started = Instant::now();
     let mut bot = Bot::new(options);
     let stop = bot.explore();
-    bot.print(&stop, started.elapsed());
+    let elapsed = started.elapsed();
+    bot.print(&stop, elapsed);
+    if let Some(file) = &bot.options.json
+        && let Err(why) = write_json(file, &bot.report(&stop, elapsed))
+    {
+        eprintln!("--json: {why}");
+        return ExitCode::from(2);
+    }
     if bot.failed() {
         ExitCode::FAILURE
     } else {
@@ -330,11 +401,24 @@ enum Kind {
 type TargetKey = (u32, usize, Kind);
 
 /// What the bot learned about a map, kept for when it returns.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct MapState {
     tried: HashSet<TargetKey>,
     /// Tiles the hero failed to enter although the tiles said they were open.
     blocked: HashSet<(i32, i32)>,
+}
+
+/// A checkpoint of the run, taken where the bot had a branch it did not take:
+/// a choice option, or the rest of a map before a portal. The bot returns to
+/// it when nothing reachable is left ([`Bot::backtrack`]).
+#[derive(Clone)]
+struct BranchSnapshot {
+    map_id: u32,
+    player: Player,
+    events: EventRunner,
+    states: HashMap<u32, MapState>,
+    /// The option to answer when the open prompt `key` comes up again.
+    forced_choice: Option<(String, usize)>,
 }
 
 /// The target being walked to.
@@ -356,6 +440,56 @@ struct Seen {
 
 /// The fuzzer's random numbers (SplitMix64): the same seed makes the same run.
 struct Rng(u64);
+
+/// The run's machine-readable summary (`--json`).
+#[derive(serde::Serialize)]
+struct ExploreReport {
+    target_name: String,
+    data_dir: String,
+    /// `Complete`, `OutOfTicks`, `Exhausted` or `Failure`.
+    stop: String,
+    ticks: u64,
+    duration_ms: u64,
+    fps: f64,
+    fast_sim: bool,
+    branch_snapshots: usize,
+    backtracks: usize,
+    maps_visited: usize,
+    maps: Vec<MapReport>,
+    transitions: usize,
+    messages_read: usize,
+    choices_answered: usize,
+    texts_checked: usize,
+    skipped_opcodes: usize,
+    missing_assets: usize,
+    glyph_warnings: Vec<String>,
+    /// Faults recorded, counting repeats.
+    faults: usize,
+    unique_faults: usize,
+    fault_list: Vec<FaultReport>,
+    failure: Option<String>,
+    /// `PASS` or `FAIL`.
+    status: String,
+}
+
+#[derive(serde::Serialize)]
+struct MapReport {
+    id: u32,
+    name: String,
+    reachable_tiles: usize,
+    events: usize,
+    first_tick: u64,
+}
+
+#[derive(serde::Serialize)]
+struct FaultReport {
+    category: String,
+    map_id: u32,
+    tile: (i32, i32),
+    tick: u64,
+    count: usize,
+    message: String,
+}
 
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -410,6 +544,18 @@ struct Bot {
     last_prompt: (String, u32),
     /// Key waits answered in the event running now.
     consecutive_key_waits: u32,
+    /// Checkpoints to return to, newest last (`--branch-snapshots`).
+    snapshots: Vec<BranchSnapshot>,
+    /// What was checkpointed already: (map, prompt or portal key, option).
+    queued: HashSet<(u32, String, usize)>,
+    /// The answer a restored checkpoint asks for.
+    forced_choice: Option<(String, usize)>,
+    backtracks: usize,
+    /// The texts already checked for raw escapes and missing glyphs.
+    checked_texts: HashSet<String>,
+    /// Texts checked, and the glyph gaps found in them.
+    texts_checked: usize,
+    glyph_warnings: Vec<String>,
 }
 
 impl Bot {
@@ -449,6 +595,13 @@ impl Bot {
             choices_answered: 0,
             last_prompt: (String::new(), 0),
             consecutive_key_waits: 0,
+            snapshots: Vec::new(),
+            queued: HashSet::new(),
+            forced_choice: None,
+            backtracks: 0,
+            checked_texts: HashSet::new(),
+            texts_checked: 0,
+            glyph_warnings: Vec::new(),
         };
         bot.visit(map);
         bot
@@ -473,24 +626,118 @@ impl Bot {
                 self.read_message()?;
             } else if self.host.events.interpreter.is_waiting_for_key() {
                 self.consecutive_key_waits += 1;
-                if self.consecutive_key_waits > KEY_WAITS_BEFORE_CANCEL {
-                    self.consecutive_key_waits = 0;
-                    self.tap(cancel())?;
-                } else if self.options.fuzz && self.rng.chance(30) {
-                    self.tap(cancel())?;
-                } else {
-                    self.tap(action())?;
-                }
+                self.answer_key_wait()?;
             } else if self.host.events.is_busy()
                 || self.host.player.is_moving
-                || self.idle_streak < SETTLE_TICKS
+                || self.idle_streak < self.settle_ticks()
             {
                 self.tick()?;
             } else {
                 self.arrived()?;
-                self.act()?;
+                match self.act() {
+                    Err(Stop::Exhausted) if self.backtrack() => {}
+                    other => other?,
+                }
             }
         }
+    }
+
+    /// Quiet ticks on a map before the bot plans.
+    fn settle_ticks(&self) -> u32 {
+        if self.options.fast_sim {
+            FAST_SETTLE_TICKS
+        } else {
+            SETTLE_TICKS
+        }
+    }
+
+    /// Answers the key wait of a custom menu (command 123), the
+    /// [`Self::consecutive_key_waits`]th of the event. Waits 1 and 2 confirm
+    /// the default (a picture title screen's first item); 3, 4 and 5 move
+    /// down, right and down twice and confirm (the second item of a vertical
+    /// menu, of a horizontal one, the third); 6 backs out with cancel, and the
+    /// cycle starts over.
+    fn answer_key_wait(&mut self) -> Run {
+        let wait = self.consecutive_key_waits.clamp(1, KEY_WAIT_CYCLE);
+        if wait >= KEY_WAIT_CYCLE {
+            self.consecutive_key_waits = 0;
+        }
+        if self.options.fuzz && self.rng.chance(30) {
+            return self.tap(cancel());
+        }
+        let (moves, cancels) = key_wait_presses(wait);
+        if cancels {
+            return self.tap(cancel());
+        }
+        for &direction in moves {
+            self.tap(held(direction))?;
+        }
+        self.tap(action())
+    }
+
+    /// Returns to the newest checkpoint that can be restored, to try its
+    /// other branch; false when there is none, or the budget is spent.
+    fn backtrack(&mut self) -> bool {
+        if self.ticks >= self.options.max_ticks || self.visits.len() >= self.options.max_maps {
+            return false;
+        }
+        while let Some(snapshot) = self.snapshots.pop() {
+            let at = (snapshot.player.tile_x, snapshot.player.tile_y);
+            // The map is loaded again when the bot left it; the checkpoint's
+            // runner and hero then replace what the transfer set up.
+            if self.host.events.map_id != snapshot.map_id
+                && self.host.transfer(snapshot.map_id, at.0, at.1).is_err()
+            {
+                continue;
+            }
+            println!(
+                "[tick {}] Map {} -> backtracking to Map {} ({} checkpoint(s) left{})",
+                self.ticks,
+                self.map,
+                snapshot.map_id,
+                self.snapshots.len(),
+                snapshot
+                    .forced_choice
+                    .as_ref()
+                    .map_or(String::new(), |(_, option)| format!(", option {option}")),
+            );
+            self.host.events = snapshot.events;
+            self.host.player = snapshot.player;
+            self.host.input = InputSnapshot::default();
+            self.states = snapshot.states;
+            self.forced_choice = snapshot.forced_choice;
+            self.map = snapshot.map_id;
+            self.visit(self.map);
+            self.active = None;
+            self.idle_streak = 0;
+            self.was_busy = self.host.events.is_busy();
+            self.route_streak = 0;
+            self.busy_streak = 0;
+            self.consecutive_key_waits = 0;
+            self.last_prompt = (String::new(), 0);
+            self.backtracks += 1;
+            return true;
+        }
+        false
+    }
+
+    /// Keeps a checkpoint of the run as it is, unless the budget of
+    /// checkpoints is spent or this branch was kept already. `branch` names
+    /// what sets it apart (a prompt, a portal); `forced_choice` is the answer
+    /// to give when it is restored.
+    fn checkpoint(&mut self, branch: &str, option: usize, forced: Option<(String, usize)>) {
+        if self.snapshots.len() >= self.options.branch_snapshots
+            || !self.queued.insert((self.map, branch.to_owned(), option))
+        {
+            return;
+        }
+        self.snapshots.push(BranchSnapshot {
+            map_id: self.map,
+            player: self.host.player.clone(),
+            events: self.host.events.clone(),
+            states: self.states.clone(),
+            forced_choice: forced,
+        });
     }
 
     /// The hero has stood still on a quiet map for a while: capture the map
@@ -533,8 +780,31 @@ impl Bot {
                 self.face(toward)?;
                 self.tap(action())
             }
-            Kind::Portal => self.step(toward).map(drop),
+            Kind::Portal => {
+                // A portal may lead to a one-way room: keep the rest of this
+                // map for later.
+                if self.options.branch_snapshots > 0 && self.untried_remain(&reach) {
+                    self.checkpoint(&format!("portal {}:{}", key.0, key.1), 0, None);
+                }
+                self.step(toward).map(drop)
+            }
         }
+    }
+
+    /// Whether an event of this map is left to try from where the hero is.
+    fn untried_remain(&mut self, reach: &Reach) -> bool {
+        let start = (self.host.player.tile_x, self.host.player.tile_y);
+        let distance = Self::distances(reach, start);
+        let tried = self.states.entry(self.map).or_default().tried.clone();
+        self.host
+            .map
+            .events
+            .iter()
+            .enumerate()
+            .any(|(index, event)| {
+                self.candidate(index, event, &tried, &distance, start)
+                    .is_some()
+            })
     }
 
     /// A fuzz run's detour from the plan: now and then the bot wanders, flips
@@ -654,64 +924,18 @@ impl Bot {
         let start = (self.host.player.tile_x, self.host.player.tile_y);
         let distance = Self::distances(reach, start);
         let tried = self.states.entry(self.map).or_default().tried.clone();
-        let events = &self.host.events;
         let mut best: [Option<(u32, Active)>; 2] = [None, None];
         for (index, event) in self.host.map.events.iter().enumerate() {
-            let Some(page_index) = events.shown_page_index(event) else {
+            let Some((steps, active)) = self.candidate(index, event, &tried, &distance, start)
+            else {
                 continue;
             };
-            let Some(page) = event.pages.get(page_index) else {
-                continue;
-            };
-            let kind = match page.trigger_type {
-                TRIGGER_ACTION_KEY => Kind::Action,
-                TRIGGER_PLAYER_TOUCH => Kind::Portal,
-                _ => continue,
-            };
-            let key = (event.id, page_index, kind);
-            if page.commands.is_empty() || tried.contains(&key) {
-                continue;
-            }
-            let at = events.event_position(index, event);
-            // Where the hero may stand, nearest first: beside the event
-            // (facing it), or on a walk-through event's own tile.
-            let mut stands: Vec<((i32, i32), Direction)> = Direction::CARDINAL
-                .iter()
-                .map(|&toward| {
-                    let (dx, dy) = toward.to_delta();
-                    ((at.0 - dx, at.1 - dy), toward)
-                })
-                .collect();
-            if kind == Kind::Portal {
-                stands.push((at, Direction::Down));
-            }
-            let nearest = stands
-                .into_iter()
-                .filter_map(|(stand, toward)| Some((*distance.get(&stand)?, stand, toward)))
-                .min_by_key(|&(steps, ..)| steps);
-            let Some((steps, stand, toward)) = nearest else {
-                continue;
-            };
-            // Standing on the exit already: only leaving and re-entering
-            // would trigger it.
-            if kind == Kind::Portal && stand == start && stand == at {
-                continue;
-            }
-            let slot = &mut best[usize::from(kind == Kind::Portal)];
+            let slot = &mut best[usize::from(active.key.2 == Kind::Portal)];
             if slot
                 .as_ref()
                 .is_none_or(|(best_steps, _)| steps < *best_steps)
             {
-                *slot = Some((
-                    steps,
-                    Active {
-                        key,
-                        stand,
-                        toward,
-                        started: self.ticks,
-                        blocks: 0,
-                    },
-                ));
+                *slot = Some((steps, active));
             }
         }
         let [action, portal] = best;
@@ -733,6 +957,64 @@ impl Bot {
             active.stand,
         );
         Some(active)
+    }
+
+    /// The target `event` (the map's `index`th) makes for the hero standing
+    /// on `start`, with the steps to its stand tile: its page now showing
+    /// starts on the confirm key or on touch, has commands, was not tried and
+    /// has a tile to stand on within `distance`.
+    fn candidate(
+        &self,
+        index: usize,
+        event: &wolf_parsers::map::WolfMapEvent,
+        tried: &HashSet<TargetKey>,
+        distance: &HashMap<Tile, u32>,
+        start: Tile,
+    ) -> Option<(u32, Active)> {
+        let events = &self.host.events;
+        let page_index = events.shown_page_index(event)?;
+        let page = event.pages.get(page_index)?;
+        let kind = match page.trigger_type {
+            TRIGGER_ACTION_KEY => Kind::Action,
+            TRIGGER_PLAYER_TOUCH => Kind::Portal,
+            _ => return None,
+        };
+        let key = (event.id, page_index, kind);
+        if page.commands.is_empty() || tried.contains(&key) {
+            return None;
+        }
+        let at = events.event_position(index, event);
+        // Where the hero may stand, nearest first: beside the event (facing
+        // it), or on a walk-through event's own tile.
+        let mut stands: Vec<(Tile, Direction)> = Direction::CARDINAL
+            .iter()
+            .map(|&toward| {
+                let (dx, dy) = toward.to_delta();
+                ((at.0 - dx, at.1 - dy), toward)
+            })
+            .collect();
+        if kind == Kind::Portal {
+            stands.push((at, Direction::Down));
+        }
+        let (steps, stand, toward) = stands
+            .into_iter()
+            .filter_map(|(stand, toward)| Some((*distance.get(&stand)?, stand, toward)))
+            .min_by_key(|&(steps, ..)| steps)?;
+        // Standing on the exit already: only leaving and re-entering would
+        // trigger it.
+        if kind == Kind::Portal && stand == start && stand == at {
+            return None;
+        }
+        Some((
+            steps,
+            Active {
+                key,
+                stand,
+                toward,
+                started: self.ticks,
+                blocks: 0,
+            },
+        ))
     }
 
     fn event_tile(&self, id: u32) -> Option<(i32, i32)> {
@@ -889,6 +1171,11 @@ impl Bot {
             self.tap(early)?;
         }
         for _ in 0..TYPE_TICK_LIMIT {
+            if self.options.fast_sim {
+                // The text is shown at once, up to a `\!` that holds it.
+                self.host.events.finish_message_reveal();
+                self.check_texts();
+            }
             if self
                 .host
                 .events
@@ -896,6 +1183,16 @@ impl Bot {
                 .is_none_or(ShownMessage::is_complete)
             {
                 break;
+            }
+            if self.options.fast_sim
+                && self
+                    .host
+                    .events
+                    .shown_message()
+                    .is_some_and(ShownMessage::awaits_confirm)
+            {
+                // A `\!` waits for the key: press it, the text goes on.
+                return self.tap(action());
             }
             self.tick()?;
         }
@@ -916,9 +1213,24 @@ impl Bot {
         if self.last_prompt.0 == key {
             self.last_prompt.1 += 1;
         } else {
-            self.last_prompt = (key, 0);
+            self.last_prompt = (key.clone(), 0);
         }
-        let wanted = self.choose(&options);
+        // The message above the prompt must be all shown before it reads
+        // keys.
+        if self.options.fast_sim {
+            self.host.events.finish_message_reveal();
+        }
+        self.check_texts();
+        let wanted = match self.forced_choice.take() {
+            Some((forced_key, option)) if forced_key == key && option < options.len() => option,
+            _ => self.choose(&options),
+        };
+        // The options not taken are branches to come back to.
+        if self.options.branch_snapshots > 0 && options.len() > 1 {
+            for option in (0..options.len()).filter(|&option| option != wanted) {
+                self.checkpoint(&key, option, Some((key.clone(), option)));
+            }
+        }
         println!(
             "[tick {}] Map {}: choice {:?} -> {:?}",
             self.ticks,
@@ -1001,6 +1313,7 @@ impl Bot {
         if self.host.events.map_id != self.map {
             self.changed_map();
         }
+        self.check_texts();
         self.check_invariants(busy);
         if self.failure.is_some() {
             return Err(Stop::Failure);
@@ -1140,6 +1453,68 @@ impl Bot {
         ));
     }
 
+    /// Looks at the texts on screen that were not looked at yet: the message,
+    /// the choices and (every [`PICTURE_TEXT_PERIOD`] ticks) the text
+    /// pictures. A text code that was not expanded is a [`FaultCategory::ScriptError`];
+    /// a character no loaded font covers is a warning (the host's fonts, not
+    /// the game, decide it).
+    fn check_texts(&mut self) {
+        let mut fresh: Vec<(String, String)> = Vec::new();
+        let events = &self.host.events;
+        let unseen = |seen: &HashSet<String>, text: &str| !text.is_empty() && !seen.contains(text);
+        if let Some(message) = events.shown_message()
+            && unseen(&self.checked_texts, &message.text)
+        {
+            fresh.push(("message".to_owned(), message.text.clone()));
+        }
+        if let Some(prompt) = events.interpreter.choices() {
+            for option in &prompt.options {
+                if unseen(&self.checked_texts, option) {
+                    fresh.push(("choice".to_owned(), option.clone()));
+                }
+            }
+        }
+        if self.ticks.is_multiple_of(PICTURE_TEXT_PERIOD) {
+            for (id, picture) in events.world.pictures.iter() {
+                if let PictureSource::Text(text) = &picture.source
+                    && picture.look.opacity > 0
+                {
+                    let plain = text.plain();
+                    if unseen(&self.checked_texts, &plain) {
+                        fresh.push((format!("text picture {id}"), plain));
+                    }
+                }
+            }
+        }
+        for (what, plain) in fresh {
+            if !self.checked_texts.insert(plain.clone()) {
+                continue;
+            }
+            self.texts_checked += 1;
+            if let Some(code) = RAW_ESCAPE_PREFIXES
+                .iter()
+                .find(|code| plain.contains(*code))
+            {
+                self.host.record_fault(
+                    FaultCategory::ScriptError,
+                    format!("{what} {plain:?} shows the text code {code} unexpanded"),
+                );
+            }
+            let fonts = self.host.fonts.borrow();
+            if !fonts.loaded_slots().is_empty() {
+                let uncovered = fonts.uncovered_chars(&plain);
+                if !uncovered.is_empty() {
+                    let warning = format!(
+                        "Map {}: {what} {plain:?} has no glyph for {uncovered:?}",
+                        self.map
+                    );
+                    println!("[tick {}] warning: {warning}", self.ticks);
+                    self.glyph_warnings.push(warning);
+                }
+            }
+        }
+    }
+
     /// Whether the run found anything wrong: a failed invariant, or a fault a
     /// fuzz run went on past.
     fn failed(&self) -> bool {
@@ -1189,6 +1564,59 @@ impl Bot {
         }
     }
 
+    /// The run as [`ExploreReport`].
+    fn report(&self, stop: &Stop, elapsed: Duration) -> ExploreReport {
+        let seconds = elapsed.as_secs_f64().max(1e-9);
+        ExploreReport {
+            target_name: self.title.clone(),
+            data_dir: self.options.data_dir.display().to_string(),
+            stop: format!("{stop:?}"),
+            ticks: self.ticks,
+            duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            fps: self.ticks as f64 / seconds,
+            fast_sim: self.options.fast_sim,
+            branch_snapshots: self.options.branch_snapshots,
+            backtracks: self.backtracks,
+            maps_visited: self.visits.len(),
+            maps: self
+                .visits
+                .iter()
+                .map(|visit| MapReport {
+                    id: visit.id,
+                    name: visit.name.clone(),
+                    reachable_tiles: visit.reachable,
+                    events: visit.events,
+                    first_tick: visit.first_tick,
+                })
+                .collect(),
+            transitions: self.transitions.len(),
+            messages_read: self.messages,
+            choices_answered: self.choices_answered,
+            texts_checked: self.texts_checked,
+            skipped_opcodes: self.host.skipped.len(),
+            missing_assets: self.host.missing_pictures().len()
+                + self.host.missing_images().len()
+                + self.host.missing_sprites().len(),
+            glyph_warnings: self.glyph_warnings.clone(),
+            faults: self.host.faults().len(),
+            unique_faults: self.unique_faults().len(),
+            fault_list: self
+                .unique_faults()
+                .into_iter()
+                .map(|(fault, count)| FaultReport {
+                    category: fault.category.to_string(),
+                    map_id: fault.map_id,
+                    tile: fault.tile,
+                    tick: fault.tick,
+                    count,
+                    message: fault.message.clone(),
+                })
+                .collect(),
+            failure: self.failure.clone(),
+            status: if self.failed() { "FAIL" } else { "PASS" }.to_owned(),
+        }
+    }
+
     fn print(&self, stop: &Stop, elapsed: Duration) {
         let seconds = elapsed.as_secs_f64().max(1e-9);
         let label = self.options.target.as_deref().unwrap_or("custom");
@@ -1222,9 +1650,24 @@ impl Bot {
             );
         }
         println!(
-            "[DIALOGUE] {} message(s) read, {} choice(s) answered",
-            self.messages, self.choices_answered
+            "[DIALOGUE] {} message(s) read, {} choice(s) answered, {} text(s) checked",
+            self.messages, self.choices_answered, self.texts_checked
         );
+        if self.options.fast_sim || self.options.branch_snapshots > 0 {
+            println!(
+                "[MODES] fast-sim {}, branch snapshots {} ({} backtrack(s), {} left)",
+                self.options.fast_sim,
+                self.options.branch_snapshots,
+                self.backtracks,
+                self.snapshots.len()
+            );
+        }
+        if !self.glyph_warnings.is_empty() {
+            println!(
+                "[WARNINGS] {} text(s) with characters no loaded font covers (see above)",
+                self.glyph_warnings.len()
+            );
+        }
         if self.options.fuzz {
             println!("[FUZZ] seed {}", self.options.seed);
         }
@@ -1294,6 +1737,19 @@ impl Bot {
 // Input and images
 // ---------------------------------------------------------------------------
 
+/// The presses that answer the `wait`th key wait (from 1) of an event: the
+/// directions to tap before the confirm, or a cancel instead. The cycle is
+/// [`KEY_WAIT_CYCLE`] long.
+fn key_wait_presses(wait: u32) -> (&'static [Direction], bool) {
+    match wait {
+        3 => (&[Direction::Down], false),
+        4 => (&[Direction::Right], false),
+        5 => (&[Direction::Down, Direction::Down], false),
+        KEY_WAIT_CYCLE => (&[], true),
+        _ => (&[], false),
+    }
+}
+
 fn action() -> InputSnapshot {
     InputSnapshot {
         action: true,
@@ -1346,4 +1802,73 @@ fn save_png(path: &Path, frame: &FrameBuffer) -> Result<(), String> {
         .ok_or("a frame holds width x height pixels")?
         .save(path)
         .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Options, String> {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        parse_options(&args)
+    }
+
+    #[test]
+    fn the_new_flags_default_to_off() {
+        let options = parse(&["--data-dir", "x"]).unwrap();
+        assert!(!options.fast_sim);
+        assert_eq!(options.branch_snapshots, 0);
+        assert_eq!(options.json, None);
+    }
+
+    #[test]
+    fn branch_snapshots_take_an_optional_count() {
+        let count = |args: &[&str]| parse(args).unwrap().branch_snapshots;
+        assert_eq!(
+            count(&["--data-dir", "x", "--branch-snapshots"]),
+            DEFAULT_BRANCH_SNAPSHOTS
+        );
+        // A following flag is not the count.
+        assert_eq!(
+            count(&["--data-dir", "x", "--branch-snapshots", "--fast-sim"]),
+            DEFAULT_BRANCH_SNAPSHOTS
+        );
+        assert_eq!(count(&["--data-dir", "x", "--branch-snapshots", "8"]), 8);
+        assert!(parse(&["--data-dir", "x", "--branch-snapshots", "many"]).is_err());
+        let options = parse(&["--data-dir", "x", "--fast-sim", "--json", "out.json"]).unwrap();
+        assert!(options.fast_sim);
+        assert_eq!(options.json, Some(PathBuf::from("out.json")));
+        assert!(parse(&["--data-dir", "x", "--json"]).is_err());
+    }
+
+    #[test]
+    fn a_custom_menu_is_confirmed_moved_through_and_backed_out_of() {
+        let plan: Vec<(Vec<Direction>, bool)> = (1..=KEY_WAIT_CYCLE)
+            .map(|wait| {
+                let (moves, cancels) = key_wait_presses(wait);
+                (moves.to_vec(), cancels)
+            })
+            .collect();
+        assert_eq!(
+            plan,
+            [
+                (vec![], false),
+                (vec![], false),
+                (vec![Direction::Down], false),
+                (vec![Direction::Right], false),
+                (vec![Direction::Down, Direction::Down], false),
+                (vec![], true),
+            ]
+        );
+    }
+
+    #[test]
+    fn raw_text_codes_are_found_by_their_prefix() {
+        let leaks = |text: &str| RAW_ESCAPE_PREFIXES.iter().any(|code| text.contains(code));
+        for text in ["HP \\cself[3]", "\\udb[0:1:2]", "\\v[10]", "\\sys[4]"] {
+            assert!(leaks(text), "{text}");
+        }
+        assert!(!leaks("HP 120/150"));
+        assert!(!leaks("\\c[2]red\\c[0]"));
+    }
 }

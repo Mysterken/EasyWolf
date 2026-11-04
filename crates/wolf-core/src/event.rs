@@ -368,6 +368,13 @@ impl EventRunner {
         self.interpreter.shown_message()
     }
 
+    /// Shows the running event's message at once, up to its next `\!` or its
+    /// end ([`ShownMessage::finish_reveal`]), for headless bots that do not
+    /// wait for the typewriter.
+    pub fn finish_message_reveal(&mut self) {
+        self.interpreter.finish_message_reveal();
+    }
+
     /// The sound effects requested since the last call: the main event's,
     /// then the parallel map events', then the parallel common events',
     /// then the route commands'.
@@ -4530,6 +4537,41 @@ mod tests {
         assert_eq!(runner.message(), None, "the answer closes the message too");
         let picked = runner.tick(&mut player, &held(None, false), &events, &world);
         assert_eq!(picked, shown("No!"));
+    }
+
+    #[test]
+    fn finishing_the_message_reveal_shows_it_without_the_typewriter() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            0,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            vec![
+                message("A fairly long line of text that types slowly\\.\\.\\!then more"),
+                message("Bye"),
+            ],
+        ))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        runner.finish_message_reveal();
+        assert!(runner.shown_message().is_none(), "no message, nothing done");
+        talk(&mut runner, &mut player, &events, &world);
+        assert!(!runner.shown_message().unwrap().is_complete());
+        runner.finish_message_reveal();
+        let held_message = runner.shown_message().unwrap();
+        assert!(held_message.awaits_confirm(), "held at the `\\!`");
+        assert!(!held_message.is_complete());
+        // A fresh press releases the bang; finishing again completes the text.
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        runner.tick(&mut player, &held(None, true), &events, &world);
+        runner.finish_message_reveal();
+        assert!(runner.shown_message().unwrap().is_complete());
+        // A press closes it and the next message opens.
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        let next = runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(next, None);
     }
 
     #[test]
