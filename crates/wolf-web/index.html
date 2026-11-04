@@ -283,11 +283,17 @@
        --pad-alpha and --pad-scale on the root element, 1 each at the defaults, and the
        data-pad-layout and data-left-handed attributes. Only the gamepad reads them. */
     #touch-pad {
-      --pad-fill: rgb(255 255 255 / calc(0.16 * var(--pad-alpha, 1)));
-      --pad-held: rgb(255 255 255 / calc(0.42 * var(--pad-alpha, 1)));
-      --pad-edge: rgb(255 255 255 / calc(0.38 * var(--pad-alpha, 1)));
-      --pad-label: rgb(255 255 255 / calc(0.85 * var(--pad-alpha, 1)));
+      /* Frosted acrylic, as the Android gamepad draws it: dark glass with a light pane over
+         it, a rim and a faint specular edge; lit glass and a halo while held. */
+      --pad-fill: rgb(20 20 26 / calc(0.255 * var(--pad-alpha, 1)));
+      --pad-pane: rgb(255 255 255 / calc(0.11 * var(--pad-alpha, 1)));
+      --pad-edge: rgb(255 255 255 / calc(0.37 * var(--pad-alpha, 1)));
+      --pad-spec: rgb(255 255 255 / calc(0.18 * var(--pad-alpha, 1)));
+      --pad-label: rgb(255 255 255 / calc(0.76 * var(--pad-alpha, 1)));
+      --pad-held: rgb(255 255 255 / calc(0.57 * var(--pad-alpha, 1)));
+      --pad-glow: rgb(255 255 255 / calc(0.22 * var(--pad-alpha, 1)));
       --pad-size: calc(min(38vmin, 176px) * var(--pad-scale, 1));
+      --pad-glass: linear-gradient(var(--pad-pane), var(--pad-pane)), var(--pad-fill);
     }
 
     /* The off layout leaves every finger to the game, and the open settings
@@ -313,17 +319,39 @@
       aspect-ratio: 1;
     }
 
-    /* One touch area; the arm under the finger is worked out from the
-       touch's angle, so a thumb can slide between directions. */
+    /* One touch area; the direction under the finger is worked out from the
+       touch's angle, so a thumb can slide between directions. The root's
+       data-dpad-style picks its look: cross_4way, octagon_8way, joystick, or
+       drag_to_walk, which has no directional control at all. The control's
+       data-dir holds the directions held, a diagonal being two. */
     .dpad {
       left: calc(var(--pad-gap) + env(safe-area-inset-left));
       display: grid;
       grid-template: repeat(3, 1fr) / repeat(3, 1fr);
     }
 
-    .dpad-arm {
-      background: var(--pad-fill);
+    .dpad-arm,
+    .dpad-corner,
+    .dpad-hub,
+    .buttons button {
+      background: var(--pad-glass);
       border: 1px solid var(--pad-edge);
+      box-shadow: inset 0 1px 0 var(--pad-spec);
+      transition: transform 60ms ease-out, background-color 60ms ease-out;
+    }
+
+    @supports (backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px)) {
+      .dpad-arm,
+      .dpad-corner,
+      .dpad-hub,
+      .dpad-knob,
+      .buttons button {
+        -webkit-backdrop-filter: blur(8px);
+        backdrop-filter: blur(8px);
+      }
+    }
+
+    .dpad-arm {
       display: grid;
       place-items: center;
       color: var(--pad-label);
@@ -337,14 +365,111 @@
 
     .dpad-hub {
       grid-area: 2 / 2;
-      background: var(--pad-fill);
+      border-radius: 50%;
     }
 
-    .dpad[data-dir="up"] [data-arm="up"],
-    .dpad[data-dir="down"] [data-arm="down"],
-    .dpad[data-dir="left"] [data-arm="left"],
-    .dpad[data-dir="right"] [data-arm="right"] {
+    /* The diagonal facets of the octagon, and the joystick's knob: only those styles show them. */
+    .dpad-corner,
+    .dpad-knob {
+      display: none;
+    }
+
+    .dpad-corner {
+      place-items: center;
+      color: var(--pad-label);
+      font: 600 calc(var(--pad-size) / 22) / 1 system-ui, sans-serif;
+    }
+
+    .dpad-corner[data-corner="up left"] { grid-area: 1 / 1; clip-path: polygon(34% 0, 100% 0, 100% 100%, 0 100%, 0 34%); }
+    .dpad-corner[data-corner="up right"] { grid-area: 1 / 3; clip-path: polygon(0 0, 66% 0, 100% 34%, 100% 100%, 0 100%); }
+    .dpad-corner[data-corner="down left"] { grid-area: 3 / 1; clip-path: polygon(0 0, 100% 0, 100% 100%, 34% 100%, 0 66%); }
+    .dpad-corner[data-corner="down right"] { grid-area: 3 / 3; clip-path: polygon(0 0, 100% 0, 100% 66%, 66% 100%, 0 100%); }
+
+    :root[data-dpad-style="octagon_8way"] .dpad-corner {
+      display: grid;
+    }
+
+    :root[data-dpad-style="octagon_8way"] .dpad-arm {
+      border-radius: 0;
+    }
+
+    /* The joystick: a round glass base with a ring at the dead zone, and a thumb knob that
+       follows the finger (the page sets --knob-x and --knob-y, in pixels, within the base). */
+    :root[data-dpad-style="joystick"] .dpad {
+      display: block;
+      border-radius: 50%;
+      background: var(--pad-glass);
+      border: 1px solid var(--pad-edge);
+    }
+
+    :root[data-dpad-style="joystick"] .dpad::before {
+      content: "";
+      position: absolute;
+      inset: 35%;
+      border-radius: 50%;
+      border: 1px solid var(--pad-spec);
+    }
+
+    :root[data-dpad-style="joystick"] .dpad-arm,
+    :root[data-dpad-style="joystick"] .dpad-hub {
+      display: none;
+    }
+
+    :root[data-dpad-style="joystick"] .dpad-knob {
+      display: block;
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 38%;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      background: var(--pad-glass);
+      border: 1px solid var(--pad-edge);
+      box-shadow: inset 0 1px 0 var(--pad-spec), inset 0 0 0 4px var(--pad-spec);
+      transform: translate(-50%, -50%) translate(var(--knob-x, 0px), var(--knob-y, 0px));
+    }
+
+    :root[data-dpad-style="joystick"] .dpad[data-pressed] .dpad-knob {
       background: var(--pad-held);
+      box-shadow: 0 0 0 calc(var(--pad-size) / 40) var(--pad-glow), inset 0 0 0 4px var(--pad-spec);
+    }
+
+    /* Drag to walk leaves the whole screen to the game's own tap and drag; the buttons stay. */
+    :root[data-dpad-style="drag_to_walk"] #touch-pad .dpad {
+      display: none !important;
+    }
+
+    /* Held glass lights up, sinks a little and glows. */
+    .dpad[data-dir~="up"] [data-arm="up"],
+    .dpad[data-dir~="down"] [data-arm="down"],
+    .dpad[data-dir~="left"] [data-arm="left"],
+    .dpad[data-dir~="right"] [data-arm="right"],
+    .dpad[data-dir~="up"][data-dir~="left"] [data-corner="up left"],
+    .dpad[data-dir~="up"][data-dir~="right"] [data-corner="up right"],
+    .dpad[data-dir~="down"][data-dir~="left"] [data-corner="down left"],
+    .dpad[data-dir~="down"][data-dir~="right"] [data-corner="down right"],
+    .buttons button[data-held],
+    .buttons button:active {
+      background: var(--pad-held);
+      transform: scale(0.94);
+    }
+
+    .buttons button[data-held],
+    .buttons button:active {
+      box-shadow: 0 0 0 calc(var(--pad-size) / 36) var(--pad-glow), inset 0 1px 0 var(--pad-spec);
+    }
+
+    /* The octagon lights a diagonal as one wedge: its cardinal neighbours stay dark. */
+    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="left"] [data-arm="up"],
+    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="left"] [data-arm="left"],
+    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="right"] [data-arm="up"],
+    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="right"] [data-arm="right"],
+    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="left"] [data-arm="down"],
+    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="left"] [data-arm="left"],
+    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="right"] [data-arm="down"],
+    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="right"] [data-arm="right"] {
+      background: var(--pad-glass);
+      transform: none;
     }
 
     :root[data-left-handed] .dpad {
@@ -367,15 +492,9 @@
     .buttons button {
       margin: 0;
       padding: 0;
-      border: 1px solid var(--pad-edge);
       border-radius: 50%;
-      background: var(--pad-fill);
       color: var(--pad-label);
       font: 600 calc(var(--pad-size) / 8) / 1 system-ui, sans-serif;
-    }
-
-    .buttons button[data-held] {
-      background: var(--pad-held);
     }
 
     /* The game's input box takes the keyboard through this hidden input,
@@ -523,11 +642,16 @@
        hidden from assistive technology, which use the keyboard. -->
   <div id="touch-pad" aria-hidden="true">
     <div class="pad-cluster dpad" data-dpad>
+      <span class="dpad-corner" data-corner="up left">◆</span>
       <span class="dpad-arm" data-arm="up">▲</span>
+      <span class="dpad-corner" data-corner="up right">◆</span>
       <span class="dpad-arm" data-arm="left">◀</span>
       <span class="dpad-hub"></span>
       <span class="dpad-arm" data-arm="right">▶</span>
+      <span class="dpad-corner" data-corner="down left">◆</span>
       <span class="dpad-arm" data-arm="down">▼</span>
+      <span class="dpad-corner" data-corner="down right">◆</span>
+      <span class="dpad-knob"></span>
     </div>
     <div class="pad-cluster buttons">
       <button type="button" tabindex="-1" data-button="sub">C</button>
@@ -844,28 +968,63 @@
                        { once: true, passive: true });
 
       const dpad = document.querySelector("[data-dpad]");
-      let heldDirection = null;
-      const hold = (direction) => {
-        if (direction === heldDirection) return;
-        if (heldDirection) current?.touch(heldDirection, false);
-        if (direction) current?.touch(direction, true);
-        heldDirection = direction;
-        dpad.dataset.dir = direction ?? "";
+      const root = document.documentElement;
+      /** The directions held now: one for a cardinal, two for a diagonal. */
+      let held = [];
+      const hold = (directions) => {
+        const same = directions.length === held.length
+          && directions.every((name) => held.includes(name));
+        if (same) return;
+        for (const name of held) if (!directions.includes(name)) current?.touch(name, false);
+        for (const name of directions) if (!held.includes(name)) current?.touch(name, true);
+        held = directions;
+        dpad.dataset.dir = directions.join(" ");
       };
-      /** The arm a touch points at, by its larger axis from the center. */
-      const direction = (touch) => {
-        const box = dpad.getBoundingClientRect();
+      /** The eight sectors of 45 degrees, clockwise from the right (the y axis points down). */
+      const EIGHT_WAY = [
+        ["right"], ["down", "right"], ["down"], ["down", "left"],
+        ["left"], ["up", "left"], ["up"], ["up", "right"],
+      ];
+      /** The directions a touch points at: the larger axis from the center for the cross, the
+          sector of its angle for the octagon and the joystick. */
+      const directions = (touch, box) => {
         const dx = touch.clientX - (box.left + box.width / 2);
         const dy = touch.clientY - (box.top + box.height / 2);
-        if (Math.hypot(dx, dy) < box.width * DPAD_DEAD_ZONE) return null;
-        if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? "right" : "left";
-        return dy > 0 ? "down" : "up";
+        if (Math.hypot(dx, dy) < box.width * DPAD_DEAD_ZONE) return [];
+        const style = root.dataset.dpadStyle;
+        if (style === "octagon_8way" || style === "joystick") {
+          const sector = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
+          return EIGHT_WAY[(sector + 8) % 8];
+        }
+        if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? ["right"] : ["left"];
+        return dy > 0 ? ["down"] : ["up"];
+      };
+      /** Pulls the joystick's knob toward the touch, at most to the base's edge; with no touch
+          it comes back to the middle. */
+      const pull = (touch, box) => {
+        let dx = 0;
+        let dy = 0;
+        if (touch) {
+          dx = touch.clientX - (box.left + box.width / 2);
+          dy = touch.clientY - (box.top + box.height / 2);
+          const reach = box.width / 2;
+          const distance = Math.hypot(dx, dy);
+          if (distance > reach) {
+            dx *= reach / distance;
+            dy *= reach / distance;
+          }
+        }
+        dpad.style.setProperty("--knob-x", `${dx}px`);
+        dpad.style.setProperty("--knob-y", `${dy}px`);
+        dpad.toggleAttribute("data-pressed", touch !== undefined && touch !== null);
       };
       const trackDpad = (event) => {
         event.preventDefault();
         // The latest finger on the pad steers.
         const touch = event.targetTouches[event.targetTouches.length - 1];
-        hold(touch ? direction(touch) : null);
+        const box = dpad.getBoundingClientRect();
+        hold(touch ? directions(touch, box) : []);
+        pull(touch, box);
       };
       for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
         dpad.addEventListener(type, trackDpad, active);
@@ -886,10 +1045,17 @@
       }
 
       const release = () => {
-        heldDirection = null;
+        held = [];
         dpad.dataset.dir = "";
+        pull(null, dpad.getBoundingClientRect());
         for (const button of buttons) button.removeAttribute("data-held");
       };
+      // A control that changes or goes away takes its fingers with it: the game lets go of the
+      // keys, and the page forgets the directions it was holding.
+      new MutationObserver(release).observe(root, {
+        attributes: true,
+        attributeFilter: ["data-dpad-style", "data-pad-layout"],
+      });
       // The game lets go of every key when the page loses focus.
       addEventListener("blur", release);
       return release;

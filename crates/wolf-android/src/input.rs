@@ -7,7 +7,7 @@
 //!
 //! | Control    | Key   | Snapshot field |
 //! | ---------- | ----- | -------------- |
-//! | D-pad      | arrows | `up` `down` `left` `right` |
+//! | D-pad      | arrows | `up` `down` `left` `right` (two at a diagonal) |
 //! | Confirm    | Z     | `action`       |
 //! | Cancel     | X     | `cancel`       |
 //! | Sub        | C     | `sub`          |
@@ -30,7 +30,7 @@
 //! pixel positions.
 
 use wolf_core::{Direction, InputSnapshot};
-use wolf_host::{PadLayout, PlayerSettings};
+use wolf_host::{DpadStyle, PadLayout, PlayerSettings};
 
 /// Fraction of the D-pad radius, from its center, where no direction is read.
 pub const DEAD_ZONE: f64 = 0.15;
@@ -49,6 +49,90 @@ const MAX_UNIT: f64 = 1080.0;
 /// A touch within this many button radii of a button's center presses it; the
 /// buttons are `BUTTON_SPACING` radii apart, so the nearest one wins.
 const BUTTON_HIT: f64 = 1.3;
+
+/// The arrows a finger on the D-pad holds: one for a cardinal, two for a diagonal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DpadDirections {
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+}
+
+impl DpadDirections {
+    /// Nothing held.
+    pub const NONE: Self = Self {
+        up: false,
+        down: false,
+        left: false,
+        right: false,
+    };
+
+    /// The arrows `direction` holds: none for `None`.
+    pub fn of(direction: Option<Direction>) -> Self {
+        Self {
+            up: direction == Some(Direction::Up),
+            down: direction == Some(Direction::Down),
+            left: direction == Some(Direction::Left),
+            right: direction == Some(Direction::Right),
+        }
+    }
+
+    /// Whether any arrow is held.
+    pub fn any(self) -> bool {
+        self.up || self.down || self.left || self.right
+    }
+
+    /// Whether the arrow toward `direction` is held.
+    pub fn holds(self, direction: Direction) -> bool {
+        match direction {
+            Direction::Up => self.up,
+            Direction::Down => self.down,
+            Direction::Left => self.left,
+            _ => self.right,
+        }
+    }
+
+    /// The only direction held: `None` for nothing and for a diagonal.
+    pub fn cardinal(self) -> Option<Direction> {
+        [
+            Direction::Up,
+            Direction::Down,
+            Direction::Left,
+            Direction::Right,
+        ]
+        .into_iter()
+        .find(|&direction| self.holds(direction))
+        .filter(|_| {
+            [self.up, self.down, self.left, self.right]
+                .iter()
+                .filter(|&&h| h)
+                .count()
+                == 1
+        })
+    }
+
+    /// The arrows of the 45-degree sector `sector` (0 is right, then clockwise on the screen:
+    /// down-right, down, down-left, left, up-left, up, up-right).
+    fn of_sector(sector: i32) -> Self {
+        let (up, down, left, right) = match sector.rem_euclid(8) {
+            0 => (false, false, false, true),
+            1 => (false, true, false, true),
+            2 => (false, true, false, false),
+            3 => (false, true, true, false),
+            4 => (false, false, true, false),
+            5 => (true, false, true, false),
+            6 => (true, false, false, false),
+            _ => (true, false, false, true),
+        };
+        Self {
+            up,
+            down,
+            left,
+            right,
+        }
+    }
+}
 
 /// What a finger is doing on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +175,8 @@ pub struct PadOptions {
     /// `Classic` shows the D-pad and the buttons; `Off` shows none, so every finger is on the
     /// game.
     pub layout: PadLayout,
+    /// The directional control: a cross, an octagon, a joystick, or none (drag to walk).
+    pub style: DpadStyle,
     /// `0.10..=1.00`; the default `0.50` is the look the gamepad always had.
     pub opacity: f32,
     /// `0.60..=1.50`: the controls' size, as a factor of the standard one.
@@ -110,6 +196,7 @@ impl PadOptions {
     pub fn from_settings(settings: &PlayerSettings) -> Self {
         Self {
             layout: settings.pad_layout,
+            style: settings.dpad_style,
             opacity: settings.pad_opacity,
             scale: settings.pad_scale,
             left_handed: settings.left_handed,
@@ -119,6 +206,12 @@ impl PadOptions {
     /// Whether the D-pad and the buttons are drawn and can be held.
     pub fn shows_controls(&self) -> bool {
         self.layout != PadLayout::Off
+    }
+
+    /// Whether the directional control is drawn and can be held: the pad is shown and the style
+    /// is not [`DpadStyle::DragToWalk`].
+    pub fn shows_dpad(&self) -> bool {
+        self.shows_controls() && self.style.shows_dpad()
     }
 
     /// The factor the standard translucency is multiplied by: 1.0 at the default opacity,
@@ -157,6 +250,11 @@ pub struct HudLayout {
     /// The D-pad and the buttons are there to be held. When they are not, every touch is on the
     /// game.
     pub visible: bool,
+    /// The directional control the D-pad circle holds.
+    pub style: DpadStyle,
+    /// The D-pad is there to be held: the controls are visible and the style draws one. The
+    /// buttons are held whatever this says.
+    pub dpad_visible: bool,
 }
 
 impl HudLayout {
@@ -205,6 +303,8 @@ impl HudLayout {
             sub: button(0.0, -1.0),
             dash: button(1.0, 0.0),
             visible: options.shows_controls(),
+            style: options.style,
+            dpad_visible: options.shows_dpad(),
         }
     }
 
@@ -225,7 +325,7 @@ impl HudLayout {
         if !self.visible {
             return TouchControl::GameArea;
         }
-        if self.dpad.distance_to(x, y) <= self.dpad.radius {
+        if self.dpad_visible && self.dpad.distance_to(x, y) <= self.dpad.radius {
             return TouchControl::Dpad;
         }
         TouchControl::BUTTONS
@@ -237,6 +337,44 @@ impl HudLayout {
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map_or(TouchControl::GameArea, |(_, control)| control)
+    }
+
+    /// The arrows a finger at `(x, y)` holds on the D-pad for its [`DpadStyle`]: none inside the
+    /// dead zone and none for drag to walk. The cross reads one of its four directions
+    /// ([`Self::dpad_direction`]); the octagon and the joystick cut the circle into eight sectors
+    /// of 45 degrees, the four between the cardinals being diagonals (two arrows).
+    pub fn dpad_directions(&self, x: f64, y: f64) -> DpadDirections {
+        if self.style == DpadStyle::DragToWalk {
+            return DpadDirections::NONE;
+        }
+        let (dx, dy) = (x - self.dpad.x, y - self.dpad.y);
+        if dx.hypot(dy) < self.dpad.radius * DEAD_ZONE {
+            return DpadDirections::NONE;
+        }
+        match self.style {
+            DpadStyle::Cross4Way | DpadStyle::DragToWalk => {
+                DpadDirections::of(self.dpad_direction(x, y))
+            }
+            DpadStyle::Octagon8Way | DpadStyle::Joystick => {
+                // Screen y grows downward, so the angle runs clockwise from the right.
+                let eighths = dy.atan2(dx) / std::f64::consts::FRAC_PI_4;
+                #[allow(clippy::cast_possible_truncation)]
+                DpadDirections::of_sector(eighths.round() as i32)
+            }
+        }
+    }
+
+    /// Where a finger at `(x, y)` pulls the joystick's knob from the D-pad's center: the offset
+    /// itself, shortened to the pad's radius when the finger is farther.
+    pub fn knob_offset(&self, x: f64, y: f64) -> (f64, f64) {
+        let (dx, dy) = (x - self.dpad.x, y - self.dpad.y);
+        let distance = dx.hypot(dy);
+        if distance > self.dpad.radius && distance > 0.0 {
+            let k = self.dpad.radius / distance;
+            (dx * k, dy * k)
+        } else {
+            (dx, dy)
+        }
     }
 
     /// The direction a finger at `(x, y)` holds on the D-pad: none inside the
@@ -367,7 +505,16 @@ impl TouchTracker {
         if !self.layout.visible {
             self.touches
                 .retain(|touch| touch.control == TouchControl::GameArea);
+        } else if !self.layout.dpad_visible {
+            self.touches
+                .retain(|touch| touch.control != TouchControl::Dpad);
         }
+    }
+
+    /// Whether the directional control is drawn and can be held: the gamepad shows
+    /// ([`Self::shows_controls`]) and the style is not [`DpadStyle::DragToWalk`].
+    pub fn shows_dpad(&self) -> bool {
+        self.shows_controls() && self.layout.dpad_visible
     }
 
     /// Whether the D-pad and the buttons are drawn: the gamepad is not off for an input box and
@@ -461,19 +608,36 @@ impl TouchTracker {
         self.gesture = Gesture::default();
     }
 
-    /// The direction held on the D-pad; with several fingers on it, the one
-    /// that landed first.
-    pub fn dpad_direction(&self) -> Option<Direction> {
+    /// The finger on the D-pad; with several, the one that landed first.
+    fn dpad_touch(&self) -> Option<&Touch> {
         self.touches
             .iter()
             .find(|touch| touch.control == TouchControl::Dpad)
-            .and_then(|touch| self.layout.dpad_direction(touch.x, touch.y))
+    }
+
+    /// The arrows held on the D-pad; with several fingers on it, the first to land decides.
+    pub fn dpad_directions(&self) -> DpadDirections {
+        self.dpad_touch().map_or(DpadDirections::NONE, |touch| {
+            self.layout.dpad_directions(touch.x, touch.y)
+        })
+    }
+
+    /// The only direction held on the D-pad: `None` for nothing and for a diagonal.
+    pub fn dpad_direction(&self) -> Option<Direction> {
+        self.dpad_directions().cardinal()
+    }
+
+    /// How far the finger on the D-pad pulls the joystick's knob from the middle, in pixels and
+    /// at most the pad's radius; `None` while no finger is on the D-pad.
+    pub fn knob_offset(&self) -> Option<(f64, f64)> {
+        self.dpad_touch()
+            .map(|touch| self.layout.knob_offset(touch.x, touch.y))
     }
 
     /// True while a finger holds `control`.
     pub fn is_held(&self, control: TouchControl) -> bool {
         match control {
-            TouchControl::Dpad => self.dpad_direction().is_some(),
+            TouchControl::Dpad => self.dpad_directions().any(),
             _ => self.touches.iter().any(|touch| touch.control == control),
         }
     }
@@ -485,7 +649,7 @@ impl TouchTracker {
         if self.gesture.is_hud() {
             return InputSnapshot::default();
         }
-        let direction = self.dpad_direction();
+        let dpad = self.dpad_directions();
         // A finger on the game is the mouse ([`wolf_host::PointerInput`]),
         // not a button.
         let confirm = self.is_held(TouchControl::Confirm);
@@ -494,10 +658,10 @@ impl TouchTracker {
         let dash = self.is_held(TouchControl::Dash);
 
         let mut snapshot = InputSnapshot {
-            up: direction == Some(Direction::Up),
-            down: direction == Some(Direction::Down),
-            left: direction == Some(Direction::Left),
-            right: direction == Some(Direction::Right),
+            up: dpad.up,
+            down: dpad.down,
+            left: dpad.left,
+            right: dpad.right,
             action: confirm,
             cancel,
             sub: sub || dash,
@@ -1235,6 +1399,7 @@ mod tests {
     fn the_options_follow_the_player_settings() {
         let settings = PlayerSettings {
             pad_layout: PadLayout::Off,
+            dpad_style: DpadStyle::Joystick,
             pad_opacity: 0.8,
             pad_scale: 1.2,
             left_handed: true,
@@ -1244,6 +1409,7 @@ mod tests {
             PadOptions::from_settings(&settings),
             PadOptions {
                 layout: PadLayout::Off,
+                style: DpadStyle::Joystick,
                 opacity: 0.8,
                 scale: 1.2,
                 left_handed: true,
@@ -1258,5 +1424,218 @@ mod tests {
             *t.layout(),
             HudLayout::with_options(1080, 2400, &PadOptions::from_settings(&settings))
         );
+    }
+
+    /// A tracker whose pad is `style`.
+    fn styled(style: DpadStyle) -> TouchTracker {
+        let mut t = tracker();
+        t.set_options(PadOptions {
+            style,
+            ..PadOptions::default()
+        });
+        t
+    }
+
+    /// The arrows held by a finger `degrees` clockwise from the right of the D-pad's middle,
+    /// `fraction` of its radius out.
+    fn held_at(style: DpadStyle, degrees: f64, fraction: f64) -> DpadDirections {
+        let layout = *styled(style).layout();
+        let angle = degrees.to_radians();
+        let reach = layout.dpad.radius * fraction;
+        layout.dpad_directions(
+            layout.dpad.x + angle.cos() * reach,
+            layout.dpad.y + angle.sin() * reach,
+        )
+    }
+
+    fn arrows(up: bool, down: bool, left: bool, right: bool) -> DpadDirections {
+        DpadDirections {
+            up,
+            down,
+            left,
+            right,
+        }
+    }
+
+    #[test]
+    fn the_octagon_and_the_joystick_read_eight_sectors_of_45_degrees() {
+        // The middle of each sector, clockwise from the right (screen y grows downward).
+        let sectors = [
+            (0.0, arrows(false, false, false, true)),
+            (45.0, arrows(false, true, false, true)),
+            (90.0, arrows(false, true, false, false)),
+            (135.0, arrows(false, true, true, false)),
+            (180.0, arrows(false, false, true, false)),
+            (225.0, arrows(true, false, true, false)),
+            (270.0, arrows(true, false, false, false)),
+            (315.0, arrows(true, false, false, true)),
+        ];
+        for style in [DpadStyle::Octagon8Way, DpadStyle::Joystick] {
+            for (degrees, expected) in sectors {
+                // Anywhere in the sector, up to 22 degrees either side of its middle.
+                for offset in [-22.0, -10.0, 0.0, 10.0, 22.0] {
+                    for fraction in [0.3, 0.8, 1.6] {
+                        assert_eq!(
+                            held_at(style, degrees + offset, fraction),
+                            expected,
+                            "{style:?} at {degrees} + {offset} degrees, {fraction} out"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_sectors_change_at_22_and_a_half_degrees() {
+        let right = arrows(false, false, false, true);
+        let down_right = arrows(false, true, false, true);
+        assert_eq!(held_at(DpadStyle::Octagon8Way, 22.0, 0.8), right);
+        assert_eq!(held_at(DpadStyle::Octagon8Way, 23.0, 0.8), down_right);
+        // Across the half turn: left owns 157.5 to 202.5 degrees.
+        let left = arrows(false, false, true, false);
+        assert_eq!(held_at(DpadStyle::Joystick, 158.0, 0.8), left);
+        assert_eq!(held_at(DpadStyle::Joystick, 202.0, 0.8), left);
+        assert_ne!(held_at(DpadStyle::Joystick, 156.0, 0.8), left);
+        assert_ne!(held_at(DpadStyle::Joystick, 204.0, 0.8), left);
+    }
+
+    #[test]
+    fn eight_way_and_joystick_read_nothing_inside_the_dead_zone() {
+        for style in [DpadStyle::Octagon8Way, DpadStyle::Joystick] {
+            for degrees in [0.0, 45.0, 135.0, 270.0] {
+                let inside = held_at(style, degrees, DEAD_ZONE * 0.9);
+                assert_eq!(inside, DpadDirections::NONE, "{style:?} {degrees}");
+                let outside = held_at(style, degrees, DEAD_ZONE * 1.1);
+                assert!(outside.any(), "{style:?} {degrees}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cross_keeps_to_four_directions() {
+        for degrees in (0..360).step_by(5) {
+            let held = held_at(DpadStyle::Cross4Way, f64::from(degrees), 0.8);
+            let count = [held.up, held.down, held.left, held.right]
+                .iter()
+                .filter(|&&h| h)
+                .count();
+            assert_eq!(count, 1, "{degrees} degrees: {held:?}");
+        }
+    }
+
+    #[test]
+    fn a_diagonal_finger_holds_two_arrows_in_the_snapshot() {
+        let mut t = styled(DpadStyle::Octagon8Way);
+        let d = t.layout().dpad;
+        let reach = d.radius * 0.7 * std::f64::consts::FRAC_1_SQRT_2;
+        // Up-left, then down-right, then straight up.
+        t.press(1, d.x - reach, d.y - reach);
+        let s = t.snapshot();
+        assert_eq!((s.up, s.down, s.left, s.right), (true, false, true, false));
+        assert!(key_held(&s, "ArrowUp") && key_held(&s, "ArrowLeft"));
+        assert!(!key_held(&s, "ArrowDown") && !key_held(&s, "ArrowRight"));
+        assert!(t.is_held(TouchControl::Dpad));
+        assert_eq!(
+            t.dpad_direction(),
+            None,
+            "a diagonal is no single direction"
+        );
+        t.moved(1, d.x + reach, d.y + reach);
+        let s = t.snapshot();
+        assert_eq!((s.up, s.down, s.left, s.right), (false, true, false, true));
+        t.moved(1, d.x, d.y - d.radius * 0.7);
+        let s = t.snapshot();
+        assert_eq!((s.up, s.down, s.left, s.right), (true, false, false, false));
+        assert_eq!(t.dpad_direction(), Some(Direction::Up));
+        t.release(1);
+        assert!(!t.snapshot().up);
+    }
+
+    #[test]
+    fn the_joystick_reads_diagonals_like_the_octagon() {
+        let mut t = styled(DpadStyle::Joystick);
+        let d = t.layout().dpad;
+        t.press(1, d.x + d.radius * 0.5, d.y - d.radius * 0.5);
+        let s = t.snapshot();
+        assert_eq!((s.up, s.down, s.left, s.right), (true, false, false, true));
+    }
+
+    #[test]
+    fn drag_to_walk_has_no_dpad_to_hold() {
+        let mut t = styled(DpadStyle::DragToWalk);
+        assert!(!t.shows_dpad());
+        assert!(t.shows_controls(), "the buttons stay");
+        let d = t.layout().dpad;
+        // Where the D-pad was, a finger is on the game.
+        assert_eq!(t.layout().classify(d.x, d.y), TouchControl::GameArea);
+        t.press(1, d.x + d.radius * 0.6, d.y);
+        assert_eq!(t.dpad_directions(), DpadDirections::NONE);
+        assert!(!t.is_held(TouchControl::Dpad));
+        let s = t.snapshot();
+        assert!(!(s.up || s.down || s.left || s.right));
+        // The buttons still work.
+        let confirm = t.layout().confirm;
+        t.press(2, confirm.x, confirm.y);
+        assert!(t.snapshot().action);
+        assert!(t.is_held(TouchControl::Confirm));
+    }
+
+    #[test]
+    fn a_dpad_style_that_shows_the_dpad_says_so() {
+        for style in [
+            DpadStyle::Cross4Way,
+            DpadStyle::Octagon8Way,
+            DpadStyle::Joystick,
+        ] {
+            let t = styled(style);
+            assert!(t.shows_dpad(), "{style:?}");
+            assert!(t.options().shows_dpad());
+            let d = t.layout().dpad;
+            assert_eq!(t.layout().classify(d.x, d.y), TouchControl::Dpad);
+        }
+        let mut off = styled(DpadStyle::Joystick);
+        off.set_options(PadOptions {
+            layout: PadLayout::Off,
+            style: DpadStyle::Joystick,
+            ..PadOptions::default()
+        });
+        assert!(!off.shows_dpad());
+        let mut disabled = styled(DpadStyle::Joystick);
+        disabled.set_enabled(false);
+        assert!(!disabled.shows_dpad());
+    }
+
+    #[test]
+    fn choosing_drag_to_walk_lets_go_of_the_dpad_but_not_of_the_buttons() {
+        let mut t = styled(DpadStyle::Octagon8Way);
+        let (d, confirm) = (t.layout().dpad, t.layout().confirm);
+        t.press(1, d.x + d.radius * 0.6, d.y);
+        t.press(2, confirm.x, confirm.y);
+        assert!(t.snapshot().right && t.snapshot().action);
+        t.set_options(PadOptions {
+            style: DpadStyle::DragToWalk,
+            ..PadOptions::default()
+        });
+        let s = t.snapshot();
+        assert!(!s.right, "the D-pad finger is let go of");
+        assert!(s.action, "the button finger keeps its button");
+    }
+
+    #[test]
+    fn the_knob_follows_the_finger_up_to_the_pads_edge() {
+        let mut t = styled(DpadStyle::Joystick);
+        let d = t.layout().dpad;
+        assert_eq!(t.knob_offset(), None, "nobody touches the pad");
+        t.press(1, d.x + 30.0, d.y - 40.0);
+        let (dx, dy) = t.knob_offset().unwrap();
+        assert!((dx - 30.0).abs() < 1e-9 && (dy + 40.0).abs() < 1e-9);
+        // A finger far past the rim pulls the knob to the rim, along the same line.
+        t.moved(1, d.x + d.radius * 6.0, d.y + d.radius * 8.0);
+        let (dx, dy) = t.knob_offset().unwrap();
+        assert!((dx.hypot(dy) - d.radius).abs() < 1e-6);
+        assert!((dx / dy - 0.75).abs() < 1e-9);
+        t.release(1);
+        assert_eq!(t.knob_offset(), None);
     }
 }

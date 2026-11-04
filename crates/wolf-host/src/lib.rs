@@ -100,8 +100,8 @@ pub use refusal::{
     Refusal, parse_game_passphrase, refusal_of, refusal_of_with, renamed_data_beside_gamepro,
 };
 pub use settings::{
-    FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition, ScaleMode,
-    Settings, SoundFontChoice, TargetFps, UiScale, VsyncMode,
+    DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
+    ScaleMode, Settings, SoundFontChoice, TargetFps, UiScale, VsyncMode,
 };
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::{SettingsContext, SettingsSession};
