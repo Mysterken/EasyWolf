@@ -1,14 +1,16 @@
 // crates/wolf-host/ui/settings.slint
 //
-// The in-game settings modal: console controls (Matte Obsidian & Pure White, tokens in palette.slint)
-// on a dimmed backdrop. `SlintOverlay`
-// (src/slint_overlay.rs) renders it with Slint's software renderer into the overlay's pixel buffer
-// and keeps its properties in step with `PlayerSettings`; the host owns every callback.
+// The in-game settings, a slide-over drawer (console controls: Matte Obsidian & Pure White, tokens in
+// palette.slint) over a dimmed game. `SlintOverlay` (src/slint_overlay.rs) renders it with Slint's
+// software renderer into the overlay's pixel buffer and keeps its properties in step with
+// `PlayerSettings`; the host owns every callback.
 //
-// The modal adapts to the width of its window: from `WIDE-FROM` up (an unfolded foldable, a
-// landscape window) a navigation rail stands at the left of the card; below it (a folded phone in
-// portrait) a capsule bar of tabs runs along the top. Each widget exists once, whatever the layout:
-// the places of the buttons are computed from the width, so the spots below hold in both.
+// The drawer adapts to the width of its window. From `WIDE-FROM` up (an unfolded foldable, a
+// landscape window, a desktop) it is anchored to the right edge, at most 480 pixels wide and as high as
+// the window; below it (a folded phone in portrait) it is a bottom sheet across the window with
+// rounded top corners and a grab handle. Either way a press on the dimmed game around it closes it.
+// The header, the capsule bar of tabs, the page and the footer are the same in both, so each widget
+// exists once, and the spots below hold in both.
 
 import { Palette } from "std-widgets.slint";
 import { Pal } from "palette.slint";
@@ -20,7 +22,8 @@ export struct Spot {
     y: length,
 }
 
-// The window width, in logical pixels, from which the navigation rail replaces the capsule bar.
+// The window width, in logical pixels, from which the settings are a drawer on the right edge
+// rather than a sheet across the bottom.
 global Layout {
     out property <length> wide-from: 560px;
 }
@@ -305,7 +308,9 @@ component ChoiceRow inherits VerticalLayout {
     // The width the row has, told by whoever lays it out (the row cannot tell: its layout depends on
     // the answer).
     in property <length> avail;
-    property <bool> stacked: root.avail < 110px + root.options.length * 84px;
+    // The room an option needs: a row of short options goes on one line sooner.
+    in property <length> option-width: 84px;
+    property <bool> stacked: root.avail < 110px + root.options.length * root.option-width;
     padding-top: 6px;
     padding-bottom: 6px;
     spacing: 6px;
@@ -392,7 +397,10 @@ component Page inherits Flickable {
     property <length> thumb-height: max(28px, self.height * self.height / max(self.content-height, 1px));
     content := VerticalLayout {
         spacing: 14px;
-        padding: 12px;
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
         alignment: start;
         @children
     }
@@ -414,8 +422,8 @@ component CloseButton inherits Rectangle {
     callback clicked();
     width: 36px;
     height: 36px;
-    border-radius: 8px;
-    background: touch.pressed ? Pal.outline-hover : Pal.surface;
+    border-radius: 18px;
+    background: touch.pressed ? Pal.outline-hover : Pal.surface-hi;
     border-width: 1px;
     border-color: Pal.outline;
     Path {
@@ -437,35 +445,22 @@ component CloseButton inherits Rectangle {
     }
 }
 
-// One tab of the navigation.
+// One tab of the navigation: a pill, white when it is the active one.
 component TabPill inherits Rectangle {
     in property <string> title;
     in property <bool> active;
-    in property <bool> centered: true;
-    in property <length> inset: 16px;
-    // A tab of the rail (a tinted row with a bar at its left) rather than of the capsule bar (a
-    // white pill).
-    in property <bool> rail: false;
     callback clicked();
-    border-radius: root.rail ? 8px : 9999px;
+    border-radius: 9999px;
     // Instant, like a console's tabs: no animation and no hover tint (see SegmentedChoice).
-    background: root.active ? (root.rail ? Pal.primary-container : Pal.primary) : (touch.pressed ? Pal.surface-hi : transparent);
-    if root.rail && root.active: Rectangle {
-        x: 0px;
-        y: 10px;
-        width: 2px;
-        height: parent.height - 20px;
-        border-radius: 1px;
-        background: Pal.primary;
-    }
+    background: root.active ? Pal.primary : (touch.pressed ? Pal.surface-hi : transparent);
     Text {
-        x: root.inset;
-        width: parent.width - 2 * root.inset;
+        x: 4px;
+        width: parent.width - 8px;
         text: root.title;
-        color: root.active ? (root.rail ? Pal.text : Pal.on-primary) : Pal.muted;
+        color: root.active ? Pal.on-primary : Pal.muted;
         font-size: 13px;
         font-weight: root.active ? 700 : 500;
-        horizontal-alignment: root.centered ? center : left;
+        horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -476,37 +471,28 @@ component TabPill inherits Rectangle {
     }
 }
 
-// The tabs: a column of pills, or a capsule bar with a pill on the active tab.
+// The tabs, a capsule bar with a pill on the active tab. Each tab keeps a width of its own (`min-tab`);
+// when the bar is too narrow for all of them it scrolls sideways.
 component NavTabs inherits Rectangle {
-    in property <bool> vertical;
     in property <[string]> titles;
     in-out property <int> current;
-    if root.vertical: VerticalLayout {
-        spacing: 4px;
-        alignment: start;
-        for name[i] in root.titles: TabPill {
-            title: name;
-            active: i == root.current;
-            centered: false;
-            rail: true;
-            height: 40px;
-            clicked => {
-                root.current = i;
-            }
-        }
-    }
-    if !root.vertical: Rectangle {
-        background: Pal.surface-well;
-        border-radius: 9999px;
-        border-width: 1px;
-        border-color: Pal.outline;
+    property <length> min-tab: 84px;
+    background: Pal.surface-well;
+    border-radius: 9999px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    Flickable {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        content-width: max(self.width, root.titles.length * root.min-tab);
+        content-height: self.height;
         HorizontalLayout {
-            padding: 3px;
             spacing: 2px;
             for name[i] in root.titles: TabPill {
                 title: name;
                 active: i == root.current;
-                inset: 4px;
                 horizontal-stretch: 1;
                 clicked => {
                     root.current = i;
@@ -524,6 +510,7 @@ export component SettingsModal inherits Window {
     in-out property <int> active-tab: 0;
 
     // Controls
+    in-out property <int> dpad-style: 0; // 0 4-Way, 1 8-Way, 2 Joystick, 3 Drag-to-Walk
     in-out property <int> pad-layout: 0; // 0 Classic, 1 Off
     in-out property <float> pad-opacity: 0.5;
     in-out property <float> pad-scale: 1.0;
@@ -586,14 +573,16 @@ export component SettingsModal inherits Window {
     callback reset-tab-clicked();
     callback open-diagnostic-panel-clicked();
 
-    // The navigation rail instead of the capsule bar.
+    // Wide / landscape: a drawer on the right edge, as high as the window. Narrow / portrait: a bottom
+    // sheet across the window, with rounded top corners and a grab handle.
     property <bool> wide: root.width >= Layout.wide-from;
+    property <length> drawer-width: root.wide ? min(root.width * 0.85, 480px) : root.width;
+    property <length> drawer-height: root.wide ? root.height : min(root.height * 0.90, 680px);
     property <[string]> tab-names: ["Controls", "Touch", "Display", "Audio", "Developer"];
-    property <[string]> tab-headings: ["Controls", "Touch", "Display & Graphics", "Audio", "Developer"];
-    // The rail's width, the height of the header and of the footer.
-    property <length> rail: 184px;
-    property <length> header: root.wide ? 60px : 120px;
-    property <length> footer: 64px;
+    // The heights of the header, of the bar of tabs and of the footer.
+    property <length> header: root.wide ? 56px : 64px;
+    property <length> tabs: 48px;
+    property <length> footer: 56px;
     // What a row of a page has: the pane, less the page's and the card's padding.
     property <length> row-width: content.width - 2 * 12px - 2 * 12px - 8px;
 
@@ -601,9 +590,9 @@ export component SettingsModal inherits Window {
         Palette.color-scheme = ColorScheme.dark;
     }
 
-    // Backdrop: a press outside the card dismisses the modal.
+    // Backdrop: the game dimmed. A press on it, around the drawer, dismisses the settings.
     Rectangle {
-        background: #000000a0;
+        background: #00000088;
         TouchArea {
             clicked => {
                 root.close-clicked();
@@ -612,147 +601,119 @@ export component SettingsModal inherits Window {
     }
 
     card := Rectangle {
-        width: root.wide ? min(parent.width * 0.96, 760px) : min(parent.width * 0.94, 560px);
-        height: root.wide ? min(parent.height * 0.92, 520px) : min(parent.height * 0.9, 680px);
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+        width: root.drawer-width;
+        height: root.drawer-height;
+        x: root.wide ? root.width - self.width : 0px;
+        y: root.wide ? 0px : root.height - self.height;
         background: Pal.surface;
-        border-radius: 16px;
         border-width: 1px;
         border-color: Pal.outline;
+        // The drawer rounds its two left corners, the sheet its two top ones.
+        border-top-left-radius: 16px;
+        border-bottom-left-radius: root.wide ? 16px : 0px;
+        border-top-right-radius: root.wide ? 0px : 16px;
+        border-bottom-right-radius: 0px;
         clip: true;
 
-        // A press on the card is the card's, not the backdrop's.
+        // A press on the drawer is the drawer's, not the backdrop's.
         TouchArea { }
 
-        // The rail: the title and the tabs.
-        if root.wide: Rectangle {
-            // Inset, with corners of its own: the card's clip does not round its children's.
-            x: 8px;
+        // The grab handle of the bottom sheet.
+        if !root.wide: Rectangle {
+            x: (parent.width - self.width) / 2;
             y: 8px;
-            width: root.rail - 8px;
-            height: parent.height - 16px;
-            background: Pal.bg;
-            border-radius: 12px;
-            border-width: 1px;
-            border-color: Pal.outline;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 2px;
-                alignment: start;
-                Text {
-                    text: root.context-eyebrow;
-                    color: Pal.muted;
-                    font-size: 11px;
-                    font-weight: 700;
-                    letter-spacing: 1px;
-                    x: 8px;
-                    overflow: elide;
-                }
-                Text {
-                    text: root.context-title;
-                    color: Pal.text;
-                    font-size: 15px;
-                    font-weight: 700;
-                    x: 8px;
-                    overflow: elide;
-                }
-                Text {
-                    text: root.context-subtitle;
-                    color: Pal.muted;
-                    font-size: 12px;
-                    x: 8px;
-                    wrap: word-wrap;
-                    overflow: elide;
-                    max-height: 32px;
-                }
-                Rectangle {
-                    height: 12px;
-                }
-                NavTabs {
-                    vertical: true;
-                    titles: root.tab-names;
-                    current <=> root.active-tab;
-                    height: 5 * 40px + 4 * 4px;
-                }
-            }
+            width: 36px;
+            height: 4px;
+            border-radius: 2px;
+            background: Pal.outline-hover;
         }
 
-        // The title, and the tabs as a capsule bar on a narrow window.
-        if !root.wide: Text {
+        // The header: what the settings are about, and the close button.
+        Text {
             x: 20px;
-            y: 10px;
+            y: root.wide ? 6px : 14px;
             width: parent.width - 40px - 40px;
-            height: 14px;
+            height: 12px;
             text: root.context-eyebrow;
-            font-size: 11px;
+            font-size: 10px;
             font-weight: 700;
             letter-spacing: 1px;
             color: Pal.muted;
             vertical-alignment: center;
             overflow: elide;
         }
-        if !root.wide: Text {
+        Text {
             x: 20px;
-            y: 24px;
+            y: root.wide ? 18px : 26px;
             width: parent.width - 40px - 40px;
-            height: 26px;
+            height: 22px;
             text: root.context-title;
-            font-size: 20px;
+            font-size: 17px;
             font-weight: 700;
             color: Pal.text;
             vertical-alignment: center;
             overflow: elide;
         }
-        if !root.wide: Text {
+        Text {
             x: 20px;
-            y: 50px;
-            width: parent.width - 40px;
-            height: 16px;
+            y: root.wide ? 40px : 48px;
+            width: parent.width - 40px - 40px;
+            height: 14px;
             text: root.context-subtitle;
-            font-size: 12px;
+            font-size: 11px;
             color: Pal.muted;
             vertical-alignment: center;
             overflow: elide;
         }
-        if !root.wide: NavTabs {
+        close-x := CloseButton {
+            x: parent.width - 12px - self.width;
+            y: (root.header - self.height) / 2 + (root.wide ? 0px : 4px);
+            clicked => {
+                root.close-clicked();
+            }
+        }
+
+        // The categories, a capsule bar under the header.
+        NavTabs {
             x: 12px;
-            y: 72px;
+            y: root.header;
             width: parent.width - 24px;
             height: 40px;
-            vertical: false;
             titles: root.tab-names;
             current <=> root.active-tab;
-        }
-        if root.wide: Text {
-            x: root.rail + 20px;
-            y: 12px;
-            width: parent.width - root.rail - 80px;
-            height: 36px;
-            text: root.tab-headings[root.active-tab];
-            font-size: 16px;
-            font-weight: 700;
-            color: Pal.text;
-            vertical-alignment: center;
-            overflow: elide;
         }
 
         // The pages: each one is always there, and the active tab's shows.
         content := Rectangle {
-            x: root.wide ? root.rail : 0px;
-            y: root.header;
-            width: parent.width - self.x;
-            height: parent.height - root.header - root.footer;
+            x: 0px;
+            y: root.header + root.tabs;
+            width: parent.width;
+            height: parent.height - root.header - root.tabs - root.footer;
 
             Page {
                 visible: root.active-tab == 0;
                 Section {
                     title: "VIRTUAL GAMEPAD";
+                    dpad-style-row := ChoiceRow {
+                        avail: root.row-width;
+                        label: "Control Type";
+                        option-width: 70px;
+                        options: ["4-Way", "8-Way", "Joystick", "Drag-to-Walk"];
+                        current-index <=> root.dpad-style;
+                    }
+                    Divider { }
                     ChoiceRow {
                         avail: root.row-width;
-                        label: "Virtual Pad Layout";
+                        label: "Layout";
                         options: ["Classic", "Off"];
                         current-index <=> root.pad-layout;
+                    }
+                    Divider { }
+                    Row {
+                        label: "Left-Handed";
+                        left-handed-switch := MonoSwitch {
+                            checked <=> root.left-handed;
+                        }
                     }
                     Divider { }
                     opacity-row := SliderTile {
@@ -771,15 +732,6 @@ export component SettingsModal inherits Window {
                         value <=> root.pad-scale;
                     }
                     Divider { }
-                    Row {
-                        label: "Left-Handed";
-                        left-handed-switch := MonoSwitch {
-                            checked <=> root.left-handed;
-                        }
-                    }
-                }
-                Section {
-                    title: "FEEDBACK";
                     Row {
                         label: "Haptics";
                         MonoSwitch {
@@ -1024,21 +976,20 @@ export component SettingsModal inherits Window {
 
         // The line above the footer.
         Rectangle {
-            x: root.wide ? root.rail : 0px;
+            x: 0px;
             y: parent.height - root.footer;
-            width: parent.width - self.x;
+            width: parent.width;
             height: 1px;
             background: Pal.outline;
         }
 
-        // The buttons: along the foot of the card on a narrow window; on a wide one "Reset Tab"
-        // and the return button ("Close", "Return to Launcher" or "Reset to Defaults") stand at the
-        // foot of the rail and "Done" at the pane's.
+        // The footer: "Reset Tab" at the left, the return button ("Close", "Return to Launcher" or
+        // "Reset to Defaults") after it, and "Done" at the right.
         reset-button := ModalButton {
             text: "Reset Tab";
-            x: root.wide ? 16px : 12px;
-            y: parent.height - (root.wide ? 16px : 12px) - 40px;
-            width: root.wide ? root.rail - 32px : 96px;
+            x: 12px;
+            y: parent.height - root.footer + (root.footer - self.height) / 2;
+            width: 96px;
             height: 40px;
             clicked => {
                 root.reset-tab-clicked();
@@ -1047,10 +998,9 @@ export component SettingsModal inherits Window {
         return-button := ModalButton {
             text: root.return-button-text;
             visible: root.show-return-button;
-            primary: true;
-            x: root.wide ? 16px : 12px + 96px + 8px;
-            y: root.wide ? parent.height - 16px - 40px - 8px - 40px : parent.height - 12px - 40px;
-            width: root.wide ? root.rail - 32px : parent.width - 24px - 96px - 80px - 16px;
+            x: 12px + 96px + 8px;
+            y: parent.height - root.footer + (root.footer - self.height) / 2;
+            width: parent.width - 2 * 12px - 96px - 88px - 2 * 8px;
             height: 40px;
             clicked => {
                 root.return-to-launcher-clicked();
@@ -1058,18 +1008,11 @@ export component SettingsModal inherits Window {
         }
         close-button := ModalButton {
             text: "Done";
-            x: parent.width - 12px - (root.wide ? 120px : 80px);
-            y: parent.height - 12px - 40px;
-            width: root.wide ? 120px : 80px;
-            height: 40px;
-            clicked => {
-                root.close-clicked();
-            }
-        }
-
-        close-x := CloseButton {
+            primary: true;
             x: parent.width - 12px - self.width;
-            y: 12px;
+            y: parent.height - root.footer + (root.footer - self.height) / 2;
+            width: 88px;
+            height: 40px;
             clicked => {
                 root.close-clicked();
             }
