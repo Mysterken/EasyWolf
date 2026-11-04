@@ -72,8 +72,8 @@ use crate::string_command::{
 use crate::system_info::{
     SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE,
     SYSTEM_CHOICE_CURSOR_SE, SYSTEM_FACE_GRAPHIC_INDEX, SYSTEM_INITIAL_CHOICE,
-    SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE,
-    is_read_only_system,
+    SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y,
+    SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE, is_read_only_system,
 };
 use crate::text_codes::{
     Align, ExpandedText, FormatCode, TextSpan, expand, expand_regex_values, expand_values,
@@ -5302,6 +5302,9 @@ fn picture_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureC
     Some(PictureCommand { ids, delay, action })
 }
 
+/// The reference of system variable 0, which `9_000_000 + n` addresses.
+const SYSTEM_VARIABLE_REF: i32 = 9_000_000;
+
 /// What command 124 reads from besides variables.
 struct InfoSources<'a> {
     map: &'a MapInfo,
@@ -5509,6 +5512,10 @@ fn info_value(
             sources.pictures.get(scope.get_int(id)),
             field,
             sources.metrics,
+            (
+                scope.get_int(SYSTEM_VARIABLE_REF + SYSTEM_MOUSE_X.cast_signed()),
+                scope.get_int(SYSTEM_VARIABLE_REF + SYSTEM_MOUSE_Y.cast_signed()),
+            ),
         ),
         _ => None,
     }
@@ -10097,7 +10104,7 @@ mod tests {
             // is `V[n]`), the result clamped to ±999,999.
             command(121, &[2_000_007, 30, 0, 0]),
             command(124, &[2_000_007, 0x4211, 7, 2]),
-            // Mouse hover is not answered.
+            // Mouse hover: the pointer (0, 0) is off the picture at (40, 30).
             command(124, &[2_000_008, 0x4000, 7, 8]),
         ];
         let mut interpreter = EventInterpreter::new();
@@ -10109,9 +10116,33 @@ mod tests {
         assert_eq!((v(5), v(6)), (-1, 0));
         // V[30] = 0 - 24.
         assert_eq!((v(7), v(30)), (30, -24));
-        let skipped = interpreter.take_unsupported();
-        assert_eq!(skipped.len(), 1);
-        assert_eq!((skipped[0].opcode, skipped[0].index), (124, 11));
+        assert_eq!(v(8), 0);
+        assert_eq!(interpreter.take_unsupported().len(), 0);
+    }
+
+    #[test]
+    fn info_field_8_hit_tests_the_picture_at_the_mouse_position() {
+        // A text picture "1234" at (40, 30): 24 x 12 pixels, top-left anchor.
+        let hover_at = |mouse: (i32, i32), id: i32| {
+            let mut world = EventWorld {
+                metrics: Metrics::new(Rc::new(TestMetrics)),
+                ..EventWorld::default()
+            };
+            world.variables.system.insert(71, mouse.0);
+            world.variables.system.insert(72, mouse.1);
+            let commands = [
+                picture(&[0x20, 7, 0, 0, 0, 1, 255, 40, 30], "1234"),
+                command(124, &[2_000_000, 0x4000, id, 8]),
+            ];
+            let world = run_to_end(&commands, world);
+            world.variables.get_int(SCOPE, 2_000_000)
+        };
+        assert_eq!(hover_at((40, 30), 7), 1);
+        assert_eq!(hover_at((63, 41), 7), 1);
+        assert_eq!(hover_at((64, 41), 7), 0);
+        assert_eq!(hover_at((63, 42), 7), 0);
+        assert_eq!(hover_at((39, 30), 7), 0);
+        assert_eq!(hover_at((40, 30), 8), -1, "no picture 8");
     }
 
     #[test]
