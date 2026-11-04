@@ -127,6 +127,7 @@ web-drop PORT="8080":
     crates/wolf-web/build.sh
     mkdir -p target/web-drop/game
     echo "[]" > target/web-drop/game/manifest.json
+    ln -sfn "{{justfile_directory()}}/crates/wolf-web/assets/soundfont.sf2" target/web-drop/game/soundfont.sf2
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/index.html" target/web-drop/index.html
     for f in sw.js manifest.webmanifest icon-192.png icon-512.png; do ln -sfn "{{justfile_directory()}}/crates/wolf-web/$f" target/web-drop/$f; done
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/icon-192.png" target/web-drop/favicon.ico

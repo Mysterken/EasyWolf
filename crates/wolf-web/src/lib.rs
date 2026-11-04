@@ -675,7 +675,7 @@ impl Drop for WebRunner {
 /// empty field; with the sentinel in it the deletion is seen as an `input`
 /// event that leaves the field empty.
 /// The title of a game whose `Game.dat` leaves it empty: `Game.exe` shows the editor's name.
-const FALLBACK_TITLE: &str = "WOLF RPG Editor";
+const FALLBACK_TITLE: &str = wolf_host::assets::EMPTY_GAME_TITLE;
 
 /// The title `Game.dat` of `files` gives, else [`FALLBACK_TITLE`] when it has a `Game.dat` with
 /// an empty title; `None` when it holds no readable `Game.dat`.
@@ -1522,6 +1522,25 @@ fn log(message: &str) {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn a_game_dat_without_a_title_is_titled_after_the_editor() {
+        use wolf_host::MemoryFiles;
+        let mut files = MemoryFiles::new();
+        files.insert(
+            "BasicData/Game.dat",
+            wolf_parsers::game_dat::game_dat_with_titles("", ""),
+        );
+        assert_eq!(game_title_of(&files).as_deref(), Some("WOLF RPG Editor"));
+
+        let mut files = MemoryFiles::new();
+        files.insert(
+            "BasicData/Game.dat",
+            wolf_parsers::game_dat::game_dat_with_titles("", "ランブルパレード"),
+        );
+        assert_eq!(game_title_of(&files).as_deref(), Some("ランブルパレード"));
+        assert_eq!(game_title_of(&MemoryFiles::new()), None);
+    }
 
     #[test]
     fn no_files_leave_the_game_synthetic() {

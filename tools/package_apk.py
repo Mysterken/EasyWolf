@@ -712,7 +712,7 @@ class Identity:
     package: str
     icon_kind: str
     icon_detail: str
-    icon_files: dict = None  # res/-relative path -> PNG bytes, when the game's own icon is used
+    icon_files: dict = None  # res/-relative path -> PNG bytes, or None to remove the file, when the game's own icon is used
     orientation: str = BLANK_ORIENTATION
     permissions: tuple = tuple(PERMISSIONS)  # what the manifest is to ask for, and nothing else
     features: tuple = ()  # the wolf-android cargo features the build turns on
@@ -767,11 +767,24 @@ class BuildFiles:
         self.originals = {}
 
     def write(self, path, content):
+        """Writes `content` to `path`; `None` removes the file for the length of the build
+        (and the folders that leaves empty)."""
         path = Path(path)
         if path not in self.originals:
             self.originals[path] = path.read_bytes() if path.is_file() else None
+        if content is None:
+            path.unlink(missing_ok=True)
+            self.prune_empty_parents(path)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+
+    def prune_empty_parents(self, path):
+        """Removes the folders above `path`, up to but not including the root, that hold nothing."""
+        parent = path.parent
+        while self.root in parent.parents and parent.is_dir() and not any(parent.iterdir()):
+            parent.rmdir()
+            parent = parent.parent
 
     def clear_staging(self):
         if self.staging.exists():
@@ -781,13 +794,11 @@ class BuildFiles:
         for path, original in reversed(list(self.originals.items())):
             try:
                 if original is not None:
+                    path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(original)
                     continue
                 path.unlink(missing_ok=True)
-                parent = path.parent
-                while parent != self.root and parent.is_dir() and not any(parent.iterdir()):
-                    parent.rmdir()
-                    parent = parent.parent
+                self.prune_empty_parents(path)
             except OSError as error:
                 print(f"warning: could not restore {path}: {error}", file=sys.stderr)
         self.originals.clear()

@@ -99,7 +99,6 @@ json=$(printf '%s' "$title" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/</\\u003
 sed_text() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 html=$(sed_text "$html")
 json=$(sed_text "$json")
-dash=$(printf '\342\200\224')
 description="Play $html online in your browser via EasyWolf"
 json_description="Play $json online in your browser via EasyWolf"
 image=icon-192.png
@@ -108,7 +107,7 @@ if [ -n "$site" ]; then
     image=$(sed_text "${site%/}/icon-192.png")
 fi
 sed \
-    -e "s|<title>EasyWolf</title>|<title>$html $dash EasyWolf</title>|" \
+    -e "s|<title>EasyWolf</title>|<title>$html</title>|" \
     -e "s|\(<meta name=\"description\" content=\)\"[^\"]*\"|\1\"$description\"|" \
     -e "s|\(<meta property=\"og:title\" content=\)\"[^\"]*\"|\1\"$html\"|" \
     -e "s|\(<meta property=\"og:description\" content=\)\"[^\"]*\"|\1\"$description\"|" \

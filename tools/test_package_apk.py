@@ -255,11 +255,12 @@ class IconChoiceTest(unittest.TestCase):
         self.assertIsNone(pkg.find_game_exe(self.game))
         self.assertIsNone(pkg.find_game_exe(None))
 
-    def test_a_custom_icon_makes_the_games_layers(self):
+    def test_a_custom_icon_makes_the_games_legacy_icons_and_drops_the_adaptive_ones(self):
         image = icon_image.Image(2, 2, bytes([200, 10, 10, 255]) * 4)
         identity = self.identity(pe_icon.Found(pe_icon.CUSTOM, image, "the game's own, 2x2"))
         self.assertEqual(identity.icon_kind, pe_icon.CUSTOM)
-        self.assertEqual(len(identity.icon_files), 15)
+        self.assertEqual(len(identity.icon_files), 18)
+        self.assertEqual(sum(1 for c in identity.icon_files.values() if c is not None), 5)
         self.assertIn("the game's own", identity.icon_detail)
 
     def test_the_stock_unreadable_and_missing_icons_are_the_generic_one(self):
@@ -330,6 +331,49 @@ class RestoreTest(unittest.TestCase):
             self.assertEqual(self.strings.read_bytes(), b"x")
         self.assertEqual(self.snapshot(), before)
 
+    def test_a_file_written_as_none_is_removed_for_the_build_and_restored(self):
+        adaptive = self.res / "mipmap-anydpi-v26" / "ic_launcher.xml"
+        adaptive.parent.mkdir()
+        adaptive.write_bytes(b"<adaptive/>\r\n")
+        layer = self.res / "mipmap-mdpi" / "ic_launcher_foreground.png"
+        layer.parent.mkdir()
+        layer.write_bytes(b"\x89PNG layer")
+        kept = self.res / "mipmap-mdpi" / "ic_launcher.png"
+        kept.write_bytes(b"legacy")
+        absent = self.res / "mipmap-hdpi" / "ic_launcher_monochrome.png"
+        before = self.snapshot()
+        for error in (None, RuntimeError, KeyboardInterrupt):
+            with self.subTest(error=error):
+                try:
+                    with pkg.BuildFiles(self.staging, self.root) as build:
+                        build.write(adaptive, None)
+                        build.write(layer, None)
+                        build.write(absent, None)  # nothing to remove, nothing to restore
+                        build.write(kept, b"transparent")
+                        self.assertFalse(adaptive.exists())
+                        self.assertFalse(layer.exists())
+                        self.assertFalse(absent.exists())
+                        # The folder that was left empty goes too; the one with a file stays.
+                        self.assertFalse(adaptive.parent.exists())
+                        self.assertTrue(layer.parent.is_dir())
+                        self.assertEqual(kept.read_bytes(), b"transparent")
+                        if error:
+                            raise error("stop")
+                except (RuntimeError, KeyboardInterrupt):
+                    pass
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(adaptive.read_bytes(), b"<adaptive/>\r\n")
+
+    def test_removing_a_file_never_prunes_the_root_or_above(self):
+        lone = self.root / "lone" / "file.bin"
+        lone.parent.mkdir()
+        lone.write_bytes(b"x")
+        with pkg.BuildFiles(self.staging, self.root) as build:
+            build.write(lone, None)
+            self.assertFalse(lone.parent.exists())
+            self.assertTrue(self.root.is_dir())
+        self.assertEqual(lone.read_bytes(), b"x")
+
     def test_a_stale_staging_folder_is_cleared_and_removed(self):
         (self.staging / "Data").mkdir(parents=True)
         with pkg.BuildFiles(self.staging, self.root) as build:
@@ -360,7 +404,7 @@ class RestoreTest(unittest.TestCase):
                     self.assertIn("Cargo.toml", touched)
                     self.assertIn("res/values/strings.xml", touched)
                     self.assertTrue(all(n.startswith("res/") or n == "Cargo.toml" for n in touched))
-                    self.assertEqual(len(touched), 17)
+                    self.assertEqual(len(touched), 20)
                     self.assertIn("com.easywolf.game.t_000000", (crate / "Cargo.toml").read_text())
                     self.assertIn(">T<", (crate / "res" / "values" / "strings.xml").read_text())
                     raise RuntimeError("stop")

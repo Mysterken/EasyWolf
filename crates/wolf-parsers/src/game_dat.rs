@@ -189,6 +189,46 @@ impl WolfGameDat {
     }
 }
 
+/// A synthetic UTF-8 `Game.dat` for tests whose window title is `title` (`strings[0]`) and
+/// whose title suffix is `title_plus` (`strings[8]`); the other fields hold stand-ins. Enabled by
+/// the `test-support` feature; no game data is involved.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn game_dat_with_titles(title: &str, title_plus: &str) -> Vec<u8> {
+    fn wolf_str(text: &str) -> Vec<u8> {
+        let mut raw = text.as_bytes().to_vec();
+        raw.push(0);
+        let mut out = u32::try_from(raw.len())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes()
+            .to_vec();
+        out.extend(raw);
+        out
+    }
+    let mut b = vec![0x00];
+    b.extend_from_slice(&GAME_DAT_MAGIC_PREFIX);
+    b.push(GAME_DAT_MODE_UTF8);
+    b.extend(5u32.to_le_bytes());
+    b.extend([16, 0, 0, 0, 60]); // tile size 16, fps 60
+    let strings = [title, "", "key", "Font", "", "", "", "", title_plus];
+    b.extend(
+        u32::try_from(strings.len())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
+    for text in strings {
+        b.extend(wolf_str(text));
+    }
+    b.extend(0u32.to_le_bytes()); // file size
+    b.extend(0u32.to_le_bytes()); // unknown
+    b.extend(16u32.to_le_bytes());
+    b.extend([0; 32]); // sixteen words
+    b.extend(0u32.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b.push(GAME_DAT_FOOTER_BYTE);
+    b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

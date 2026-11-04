@@ -28,7 +28,11 @@ pub const DEFAULT_TILE_SIZE: u32 = 16;
 pub const DEFAULT_RESOLUTION_WIDTH: u32 = 320;
 pub const DEFAULT_RESOLUTION_HEIGHT: u32 = 240;
 pub const DEFAULT_FPS: u32 = 60;
+/// The title of the synthetic game, which has no `Game.dat` at all.
 pub const DEFAULT_TITLE: &str = "EasyWolf - Vertical Slice";
+/// The title of a game whose `Game.dat` leaves both title fields empty: `Game.exe` shows the
+/// editor's name.
+pub const EMPTY_GAME_TITLE: &str = "WOLF RPG Editor";
 
 /// Larger resolutions in Game.dat are treated as corrupt.
 const MAX_RESOLUTION: u32 = 4096;
@@ -182,8 +186,8 @@ impl AssetLoader {
             synthetic.push("game settings");
         }
         let title = match &game {
-            Some(game) if !game.title.as_str().is_empty() => game.title.as_str().to_owned(),
-            _ => DEFAULT_TITLE.to_owned(),
+            Some(game) => title_from_game_dat(game).unwrap_or_else(|| EMPTY_GAME_TITLE.to_owned()),
+            None => DEFAULT_TITLE.to_owned(),
         };
         let (resolution_width, resolution_height) = game
             .as_ref()
@@ -589,8 +593,18 @@ fn map_concurrently<T, R>(items: Vec<T>, f: impl Fn(T) -> R) -> Vec<R> {
 /// The title `Game.dat` of the `Data` folder `data` names; `None` without a
 /// readable `Game.dat` or with an empty title.
 pub fn game_title(data: &dyn GameFiles) -> Option<String> {
-    let game = load_game_dat(data)?;
-    Some(game.title.as_str().to_owned()).filter(|title| !title.is_empty())
+    title_from_game_dat(&load_game_dat(data)?)
+}
+
+/// The non-empty title from `game`: `title` (`strings[0]`) first, else `title_plus`
+/// (`strings[8]`, trimmed) for games that leave `strings[0]` blank and put their window title in
+/// the suffix field.
+pub(crate) fn title_from_game_dat(game: &WolfGameDat) -> Option<String> {
+    if !game.title.as_str().is_empty() {
+        return Some(game.title.as_str().to_owned());
+    }
+    let plus = game.title_plus.as_ref()?.as_str().trim();
+    (!plus.is_empty()).then(|| plus.to_owned())
 }
 
 /// Whether `data` holds a readable `Game.dat` (`BasicData/Game.dat` or `Game.dat`), whatever
@@ -1185,6 +1199,48 @@ mod tests {
         assert_eq!(game.refusal, None);
         let game = AssetLoader::load_from(Some(Rc::new(MemoryFiles::new())));
         assert_eq!(game.refusal, None);
+    }
+
+    fn files_with_game_dat(title: &str, title_plus: &str) -> MemoryFiles {
+        let mut files = MemoryFiles::new();
+        files.insert(
+            "BasicData/Game.dat",
+            wolf_parsers::game_dat::game_dat_with_titles(title, title_plus),
+        );
+        files
+    }
+
+    #[test]
+    fn a_title_left_to_the_suffix_field_is_the_game_title() {
+        let files = files_with_game_dat("", "箱庭ドールメーカー");
+        assert_eq!(game_title(&files).as_deref(), Some("箱庭ドールメーカー"));
+        let game = AssetLoader::load_from(Some(Rc::new(files)));
+        assert_eq!(game.title, "箱庭ドールメーカー");
+    }
+
+    #[test]
+    fn the_base_title_wins_over_the_suffix_field() {
+        let files = files_with_game_dat("Base", "Suffix");
+        assert_eq!(game_title(&files).as_deref(), Some("Base"));
+        assert_eq!(AssetLoader::load_from(Some(Rc::new(files))).title, "Base");
+    }
+
+    #[test]
+    fn a_game_dat_without_any_title_is_titled_after_the_editor() {
+        for plus in ["", "  \t "] {
+            let files = files_with_game_dat("", plus);
+            assert_eq!(game_title(&files), None);
+            let game = AssetLoader::load_from(Some(Rc::new(files)));
+            assert_eq!(game.title, EMPTY_GAME_TITLE);
+            assert_eq!(game.title, "WOLF RPG Editor");
+        }
+    }
+
+    #[test]
+    fn only_a_missing_game_dat_gets_the_synthetic_title() {
+        let game = AssetLoader::load_from(Some(Rc::new(MemoryFiles::new())));
+        assert_eq!(game.title, DEFAULT_TITLE);
+        assert_eq!(DEFAULT_TITLE, "EasyWolf - Vertical Slice");
     }
 
     #[test]

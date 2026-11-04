@@ -21,9 +21,10 @@ What the app's icon is made of (`res/`):
     mipmap-<density>/ic_launcher_monochrome.png    central 66% of the layer
     mipmap-<density>/ic_launcher.png         48/72/96/144/192 px legacy square icon
 
-An APK packaged with a game gets the same files with the game's own icon (tools/package_apk.py
-uses `game_files`): the image scaled by the largest whole factor that fits the central 66% of
-the layer, nearest neighbour, centred.
+An APK packaged with a game gets only the legacy mipmap-*/ic_launcher.png, holding the game's own
+icon on a transparent canvas (tools/package_apk.py uses `game_files`): the image scaled by the
+largest whole factor that fits the box, nearest neighbour, centred. The adaptive-icon files above
+are removed for that build and restored after it, so no background colour shows behind the icon.
 """
 
 import math
@@ -213,19 +214,37 @@ def generic_ico():
     )
 
 
-def game_files(image):
-    """The PNG files of an icon made from `image` (an `Image`, a game's own icon):
-    {path relative to res/: bytes}. The image is scaled crisp and centred as the module
-    docstring says; the XML files and the background colour are the generic ones."""
-    files = {}
-    for density, (layer_size, legacy_size) in DENSITIES.items():
-        foreground = centered_layer(image, layer_size)
-        files[f"mipmap-{density}/ic_launcher_foreground.png"] = encode_png(foreground)
-        files[f"mipmap-{density}/ic_launcher_monochrome.png"] = encode_png(
-            monochrome_of(foreground)
+def svg_icon():
+    """The generic icon as a standalone SVG on the 108-unit layer: the rounded background square
+    and one polygon per `ART` fill, painted in order. The web client's `icon.svg`."""
+    background = "#{:02X}{:02X}{:02X}".format(*BACKGROUND[:3])
+    lines = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">',
+        f'<rect width="108" height="108" rx="24" fill="{background}"/>',
+    ]
+    for operation, color, polygon in ART:
+        assert operation == "fill", "svg_icon draws fills only"
+        points = " ".join(f"{x:g},{y:g}" for x, y in polygon)
+        lines.append(
+            '<polygon points="{}" fill="#{:02X}{:02X}{:02X}"/>'.format(points, *color[:3])
         )
+    lines.append("</svg>")
+    return "\n".join(lines) + "\n"
+
+
+def game_files(image):
+    """The icon files for an APK packaged with a game's own `image` (an `Image`):
+    {path relative to res/: bytes or None}. The legacy `mipmap-*/ic_launcher.png` icons carry
+    `image` scaled crisp and centred on a transparent canvas, as large as the box allows
+    (`share=100`), with no background square. The adaptive-icon XMLs and layers are `None`:
+    the build removes them, so that Android shows the transparent icon as it is instead of
+    on the generic background colour."""
+    files = {path: None for path in static_files()}
+    for density, (_layer_size, legacy_size) in DENSITIES.items():
+        files[f"mipmap-{density}/ic_launcher_foreground.png"] = None
+        files[f"mipmap-{density}/ic_launcher_monochrome.png"] = None
         files[f"mipmap-{density}/ic_launcher.png"] = encode_png(
-            on_background(centered_layer(image, legacy_size))
+            centered_layer(image, legacy_size, share=100)
         )
     return files
 
