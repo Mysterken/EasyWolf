@@ -23,6 +23,7 @@ use wolf_core::system_info::{
     SYSTEM_LINE_SPACING, SYSTEM_MESSAGE_WINDOW_X, SYSTEM_MESSAGE_WINDOW_Y,
     SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
 };
+use wolf_core::system_info::{SYSTEM_STRING_TITLE_BAR, SYSTEM_TOUCH_TO_MOUSE, title_bar};
 use wolf_core::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, CollisionWorld, Direction, EventRunner,
     ExpandedText, FOG_SCREEN_DARKENING, FogBlend, FogLayer, FogLoad, HalfPoint, InlineImage,
@@ -742,6 +743,9 @@ struct GameStart {
     system_info: SystemInfo,
     /// The game's title, which a save's header must carry to be loaded.
     title: String,
+    /// The title fields the title bar template names ([`LoadedGame::title_main`]).
+    title_main: String,
+    title_plus: String,
 }
 
 impl EngineHost {
@@ -835,6 +839,8 @@ impl EngineHost {
                 at: loaded.player_start,
                 system_info: loaded.system_info,
                 title: loaded.title.clone(),
+                title_main: loaded.title_main.clone(),
+                title_plus: loaded.title_plus.clone(),
             },
             game_fonts: FontLibrary::new(),
             system_fonts: None,
@@ -945,6 +951,9 @@ impl EngineHost {
     /// not Game.exe behaviour; see [`Self::tick_once`] and [`REPLAY_TICKS_PER_STEP`].
     pub fn step(&mut self) {
         self.tick_once();
+        // The wheel's notches are the first tick's alone, as the frame's click is: a front end
+        // that steps the same input again (fast-forward) must not turn them twice.
+        self.input.mouse.wheel = 0;
         let mouse = self.input.mouse;
         let mut ticks = 1;
         while ticks < self.replay_ticks_per_step
@@ -2087,6 +2096,34 @@ impl EngineHost {
     /// Hands the layout the system variables it reads as it breaks lines:
     /// 158 "Line Spacing". (159 "Choice Separation" is read where the
     /// choice window is placed.)
+    /// The window title the game has set through system string 60, the template filled in;
+    /// `None` while it is empty, when the window keeps the game's own title.
+    pub fn title_bar(&self) -> Option<String> {
+        let template = self
+            .events
+            .world
+            .variables
+            .system_string(SYSTEM_STRING_TITLE_BAR);
+        (!template.is_empty()).then(|| {
+            title_bar(
+                template,
+                &self.start.title_main,
+                &self.start.title_plus,
+                false,
+            )
+        })
+    }
+
+    /// Whether the game has the touch-to-mouse conversion on (system variable 163, 1 at boot);
+    /// the front end hands it to its [`PointerInput`] ([`PointerInput::set_touch_conversion`]).
+    pub fn touch_conversion(&self) -> bool {
+        self.events
+            .world
+            .variables
+            .system_var(SYSTEM_TOUCH_TO_MOUSE)
+            != 0
+    }
+
     fn sync_text_variables(&mut self) {
         let spacing = self.system_var(SYSTEM_LINE_SPACING);
         self.fonts.borrow_mut().set_message_spacing(spacing);

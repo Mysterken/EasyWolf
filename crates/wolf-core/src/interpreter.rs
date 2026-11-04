@@ -7808,6 +7808,7 @@ mod tests {
                 left,
                 right,
                 middle: false,
+                wheel: 0,
             },
             ..InputSnapshot::NONE
         })

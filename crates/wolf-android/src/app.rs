@@ -456,6 +456,8 @@ impl MobileApp {
         self.session
             .sync_host(&mut self.host, self.hardware_keys.no_clip());
         self.pointer.set_long_press_ms(self.host.long_press_ms);
+        self.pointer
+            .set_touch_conversion(self.host.touch_conversion());
     }
 
     /// Puts the volume settings in front of the host's audio. The new host starts from a clean

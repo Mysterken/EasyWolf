@@ -16,6 +16,7 @@ use rodio::dynamic_mixer::{DynamicMixer, DynamicMixerController, mixer};
 use rodio::source::ChannelVolume;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, PlayError, Sink, Source};
 use rustysynth::{MidiFile, MidiFileLoopType};
+use wolf_core::audio_loop::{LoopedSamples, loop_region, loop_tags};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
 use wolf_host::{GameFiles, resolve_ignoring_case};
 
@@ -98,6 +99,62 @@ impl Source for PcmSource {
 
 /// A looping music track ready for a sink.
 pub type BgmSource = Box<dyn Source<Item = f32> + Send>;
+
+/// Music decoded whole and played once, then forever between the loop points
+/// its file's own tags give ([`wolf_core::audio_loop`]).
+pub struct TaggedLoop {
+    samples: LoopedSamples,
+    channels: u16,
+    sample_rate: u32,
+}
+
+impl Iterator for TaggedLoop {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        self.samples.next()
+    }
+}
+
+impl Source for TaggedLoop {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// It never ends.
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+impl TaggedLoop {
+    /// `bytes` played to its end once, then looped over the region its
+    /// `LOOPSTART` / `LOOPLENGTH` tags name. `None` when the file carries no
+    /// loop tags, the tags name nothing inside the sound, or the file does not
+    /// decode (the caller then loops the whole file).
+    fn new(bytes: &SoundBytes) -> Option<Self> {
+        let tags = loop_tags(bytes)?;
+        let decoder = Decoder::new(Cursor::new(Arc::clone(bytes))).ok()?;
+        let (channels, sample_rate) = (decoder.channels(), decoder.sample_rate());
+        let samples: Arc<[f32]> = decoder.convert_samples().collect::<Vec<f32>>().into();
+        let frames = samples.len() / usize::from(channels.max(1));
+        let region = loop_region(&tags, sample_rate, frames)?;
+        Some(Self {
+            samples: LoopedSamples::new(samples, channels, region)?,
+            channels,
+            sample_rate,
+        })
+    }
+}
 
 /// Key of the warning given when MIDI music has no SoundFont.
 const NO_SOUNDFONT: &str = "<no SoundFont>";
@@ -542,12 +599,19 @@ impl DesktopAudio {
             Box::new(self.midi(&bgm.file)?)
         } else {
             let bytes = self.bytes(&bgm.file, "BGM")?;
-            match Decoder::new_looped(Cursor::new(bytes)) {
-                Ok(looped) => Box::new(looped.convert_samples()),
-                Err(error) => {
-                    self.report(&bgm.file, &error.to_string());
-                    return None;
-                }
+            // A loop start of 0 takes the loop points from the file's tags.
+            match (bgm.loop_start == 0)
+                .then(|| TaggedLoop::new(&bytes))
+                .flatten()
+            {
+                Some(tagged) => Box::new(tagged),
+                None => match Decoder::new_looped(Cursor::new(bytes)) {
+                    Ok(looped) => Box::new(looped.convert_samples()),
+                    Err(error) => {
+                        self.report(&bgm.file, &error.to_string());
+                        return None;
+                    }
+                },
             }
         };
         let source = source.amplify(bgm.volume).speed(bgm.pitch);
@@ -1151,6 +1215,49 @@ pub(crate) mod tests {
         // Decoded twice, decoded once: the second comes from the cache.
         audio.decode("SE/System_Get2_wolf.ogg", "SE").unwrap();
         assert_eq!(audio.cache.borrow().len(), 4);
+    }
+
+    /// A silent MPEG-1 Layer III file of `frames` frames (stereo, 44.1 kHz),
+    /// behind an `ID3v2` tag holding `text`.
+    fn silent_mp3(text: &str, frames: usize) -> Vec<u8> {
+        let mut body = b"TXXX\0\0\0\x20\0\0\0".to_vec();
+        body.extend_from_slice(text.as_bytes());
+        let size = body.len();
+        let mut bytes = b"ID3\x03\0\0".to_vec();
+        bytes.extend_from_slice(&[
+            0,
+            0,
+            u8::try_from(size >> 7 & 0x7f).unwrap(),
+            u8::try_from(size & 0x7f).unwrap(),
+        ]);
+        bytes.extend_from_slice(&body);
+        for _ in 0..frames {
+            bytes.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+            bytes.extend_from_slice(&[0; 413]);
+        }
+        bytes
+    }
+
+    #[test]
+    fn music_with_loop_tags_loops_between_them() {
+        let file: SoundBytes = silent_mp3("LOOPSTART=100", 40).into();
+        let mut tagged = TaggedLoop::new(&file).expect("tagged loop");
+        assert_eq!((tagged.channels(), tagged.sample_rate()), (2, 44_100));
+        assert_eq!(tagged.total_duration(), None, "endless");
+        // Well past the 40 frames of the file: the loop wraps.
+        let played = 40 * 1152 * 2 * 3;
+        assert_eq!(tagged.by_ref().take(played).count(), played);
+    }
+
+    #[test]
+    fn music_without_usable_loop_tags_is_not_tagged() {
+        // No tag, a tag of 0 (no loop start) and a start past the end.
+        for text in ["TIT2 Field", "LOOPSTART=0", "LOOPSTART=900000"] {
+            let file: SoundBytes = silent_mp3(text, 40).into();
+            assert!(TaggedLoop::new(&file).is_none(), "{text}");
+        }
+        let wav: SoundBytes = wav(1, 8000, &[0; 64]).into();
+        assert!(TaggedLoop::new(&wav).is_none(), "not Ogg or MP3");
     }
 
     #[test]

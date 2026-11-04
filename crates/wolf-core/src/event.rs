@@ -2038,6 +2038,7 @@ impl EventRunner {
         let system = &mut self.world.variables.system;
         system.insert(SYSTEM_MOUSE_X, input.mouse.x);
         system.insert(SYSTEM_MOUSE_Y, input.mouse.y);
+        self.world.variables.add_mouse_wheel(input.mouse.wheel);
     }
 
     /// Applies the writes events made to the hero's character variables:
@@ -4239,6 +4240,28 @@ mod tests {
         assert_eq!(runner.world.variables.get_int(scope, 9_000_072), 45);
         runner.tick(&mut player, &held(None, false), &[], &world);
         assert_eq!(runner.world.variables.get_int(scope, 9_000_071), 0);
+    }
+
+    #[test]
+    fn the_wheel_of_each_tick_is_added_for_system_variable_76_to_take() {
+        use crate::input::MouseState;
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let scope = trigger_scope(runner.map_id);
+        let wheel = |notches| InputSnapshot {
+            mouse: MouseState {
+                wheel: notches,
+                ..MouseState::default()
+            },
+            ..InputSnapshot::default()
+        };
+        runner.tick(&mut player, &wheel(2), &[], &world);
+        runner.tick(&mut player, &wheel(-1), &[], &world);
+        assert_eq!(runner.world.variables.get_int(scope, 9_000_076), 1);
+        runner.tick(&mut player, &wheel(0), &[], &world);
+        assert_eq!(runner.world.variables.get_int(scope, 9_000_076), 0, "taken");
     }
 
     #[test]

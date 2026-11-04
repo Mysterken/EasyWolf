@@ -135,6 +135,54 @@ const SYSTEM_MOVE_DIRECTIONS: u32 = 155;
 /// game's screen; the runner refreshes them every tick.
 pub const SYSTEM_MOUSE_X: u32 = 71;
 pub const SYSTEM_MOUSE_Y: u32 = 72;
+/// System variable 76, the mouse wheel: the notches turned since it was last
+/// read (positive: away from the player, up), which a read takes back to 0. The
+/// host adds them as they come ([`crate::VariableStore::add_mouse_wheel`]).
+/// The manual does not list it; the sign is the Win32 wheel's.
+pub const SYSTEM_MOUSE_WHEEL: u32 = 76;
+/// System variable 163 "touch-to-mouse conversion (1=ON, for touch devices)",
+/// 1 at boot: with 1 a tap is a left click and a held touch a right click,
+/// cancelled once the touch moves away; with 0 a touch is left to the device.
+pub const SYSTEM_TOUCH_TO_MOUSE: u32 = 163;
+/// System string 60 "[P] title bar override": when not empty, the window's
+/// title, with `<TITLE>`, `<TITLE_PLUS>` and `<SOFT>` replaced
+/// ([`title_bar`]).
+pub const SYSTEM_STRING_TITLE_BAR: u32 = 60;
+
+/// What `<SOFT>` stands for in software mode, where it marks the title bar.
+const SOFTWARE_MODE_TAG: &str = "【ソフトウェア】";
+
+/// The title bar `template` (system string 60) gives: `<TITLE>` is the game's
+/// main title, `<TITLE_PLUS>` its additional title, and `<SOFT>` the
+/// software-mode mark when `software` and nothing otherwise. The tags are
+/// replaced once, left to right, so a title that holds a tag is not expanded
+/// again.
+pub fn title_bar(template: &str, title: &str, title_plus: &str, software: bool) -> String {
+    let mut shown = String::with_capacity(template.len() + title.len() + title_plus.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('<') {
+        shown.push_str(&rest[..open]);
+        rest = &rest[open..];
+        let tags = [
+            ("<TITLE_PLUS>", title_plus),
+            ("<TITLE>", title),
+            ("<SOFT>", if software { SOFTWARE_MODE_TAG } else { "" }),
+        ];
+        match tags.iter().find(|(tag, _)| rest.starts_with(tag)) {
+            Some((tag, text)) => {
+                shown.push_str(text);
+                rest = &rest[tag.len()..];
+            }
+            None => {
+                shown.push('<');
+                rest = &rest[1..];
+            }
+        }
+    }
+    shown.push_str(rest);
+    shown
+}
+
 /// System variable 73 "Allow Mouse on Message/Choice? (1:ON)" (0 at boot,
 /// writable): with 1 the message and choice windows read the mouse.
 pub const SYSTEM_ALLOW_MOUSE_ON_WINDOWS: u32 = 73;
@@ -1515,5 +1563,29 @@ mod tests {
         assert_eq!(vars.get_int(SCOPE, 9_000_119), 1);
         assert!(vars.set_int(SCOPE, 9_000_120, 1), "120 is writable");
         assert!(vars.set_int(SCOPE, 9_000_013, 1), "13 is writable");
+    }
+
+    #[test]
+    fn the_title_bar_template_replaces_its_tags() {
+        assert_eq!(
+            title_bar("<TITLE> - <TITLE_PLUS><SOFT>", "Game", "v1.2", false),
+            "Game - v1.2"
+        );
+        assert_eq!(
+            title_bar("<SOFT><TITLE>", "Game", "", true),
+            "【ソフトウェア】Game"
+        );
+        // Other angle brackets stay, a replaced title is not expanded again,
+        // and a template without tags is the title.
+        assert_eq!(
+            title_bar("a < b <X> <TITLE", "G", "P", false),
+            "a < b <X> <TITLE"
+        );
+        assert_eq!(
+            title_bar("<TITLE><TITLE>", "<SOFT>", "", true),
+            "<SOFT><SOFT>"
+        );
+        assert_eq!(title_bar("Plain", "Game", "Plus", false), "Plain");
+        assert_eq!(title_bar("", "Game", "Plus", false), "");
     }
 }

@@ -122,6 +122,11 @@ impl GameFonts {
 #[derive(Debug, Clone)]
 pub struct LoadedGame {
     pub title: String,
+    /// `Game.dat`'s main title and additional title as the file holds them (`strings[0]`,
+    /// `strings[8]`), which the title bar template (system string 60) names with `<TITLE>`
+    /// and `<TITLE_PLUS>`; [`Self::title`] is the one the window shows.
+    pub title_main: String,
+    pub title_plus: String,
     pub resolution_width: u32,
     pub resolution_height: u32,
     pub fps: u32,
@@ -283,8 +288,18 @@ impl AssetLoader {
 
         let player_start = player_start.unwrap_or_else(|| map_center(&map));
 
+        let title_parts = |pick: fn(&WolfGameDat) -> Option<&str>| {
+            game.as_ref()
+                .and_then(|game| pick(game))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let title_main = title_parts(|game| Some(game.title.as_str()));
+        let title_plus = title_parts(|game| game.title_plus.as_ref().map(|plus| plus.as_str()));
         LoadedGame {
             title,
+            title_main,
+            title_plus,
             resolution_width,
             resolution_height,
             fps,
