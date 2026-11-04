@@ -73,9 +73,9 @@ pub enum HudTab {
     /// Closed.
     #[default]
     None,
-    /// `F1`: performance, map, hero, interpreters, faults, memory and pacing.
+    /// `F1`, `F3` or `F8`: performance, map, hero, interpreters, faults, memory and pacing.
     Engine,
-    /// `F3`: the picture layer hierarchy.
+    /// `F7`: the shown pictures in drawing order.
     Pictures,
     /// `F4` or `F9`: the variable tables, a page at a time.
     Variables,
@@ -156,11 +156,11 @@ impl HudTab {
 /// A panel key, as the frontends name them after their own key mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudKey {
-    /// `F1`.
+    /// `F1`, `F3` (the debug window) or `F8` (the debug data).
     Engine,
-    /// `F3`.
+    /// `F7`, the picture list.
     Pictures,
-    /// `F4` or `F9`.
+    /// `F4` or `F9`, the variable list.
     Variables,
     /// The audio tab.
     Audio,

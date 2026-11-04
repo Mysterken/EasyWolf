@@ -44,6 +44,30 @@ pub fn resolve(argument: Option<&Path>) -> Source {
     Source::Disk(Some(found.unwrap_or_else(|| path.to_path_buf())))
 }
 
+/// `data_dir` with `-f <folder>` applied: the folder of that name standing
+/// where the game's `Data` folder stands (beside it, when `data_dir` is a
+/// folder called `Data`; inside it otherwise), when it exists. Game.exe reads
+/// the game from `<folder>` instead of `Data`; a name that is no folder
+/// leaves the data directory as found.
+pub fn with_data_folder(data_dir: PathBuf, folder: Option<&str>) -> PathBuf {
+    let Some(folder) = folder else {
+        return data_dir;
+    };
+    let is_data = data_dir
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Data"));
+    let candidate = if is_data {
+        data_dir.with_file_name(folder)
+    } else {
+        data_dir.join(folder)
+    };
+    if candidate.is_dir() {
+        candidate
+    } else {
+        data_dir
+    }
+}
+
 /// The folder user data lives in: `$XDG_DATA_HOME`, else `~/.local/share`,
 /// else (on Windows) `%LOCALAPPDATA%`.
 pub fn data_home() -> Option<PathBuf> {
@@ -85,6 +109,28 @@ mod tests {
     fn write(path: &Path, bytes: &[u8]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn the_data_folder_flag_swaps_data_for_a_folder_beside_it() {
+        let root = scratch_dir("dataflag");
+        std::fs::create_dir_all(root.join("Game/Data/BasicData")).unwrap();
+        std::fs::create_dir_all(root.join("Game/Data2/BasicData")).unwrap();
+        let data = root.join("Game/Data");
+        assert_eq!(with_data_folder(data.clone(), None), data);
+        assert_eq!(
+            with_data_folder(data.clone(), Some("Data2")),
+            root.join("Game/Data2")
+        );
+        // A folder that is not there leaves the data directory as it is.
+        assert_eq!(with_data_folder(data.clone(), Some("Nope")), data);
+        // A game folder that is not called Data holds the folder inside.
+        let game = root.join("Game");
+        assert_eq!(
+            with_data_folder(game.clone(), Some("Data2")),
+            root.join("Game/Data2")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

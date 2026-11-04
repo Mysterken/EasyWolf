@@ -196,34 +196,68 @@ const RADIANS_PER_TENTH: f64 = 0.001_745_329_251_944_444_6;
 pub const PICTURE_TEXT: Color = Color::WHITE;
 
 /// Where in the frame a picture is drawn.
+///
+/// The "Picture Behavior Ver 2" stack, bottom to top: [`Self::UnderneathAll`],
+/// the panorama, [`Self::AbovePanorama`], the base tile layers,
+/// [`Self::AboveBaseTiles`], the characters and the triangle (▲) tiles,
+/// [`Self::AboveCharacters`], the star (★) tiles, [`Self::AboveStars`], the
+/// fog, the screen tone, [`Self::AfterScene`], the message and choice
+/// windows, [`Self::AfterWindows`]. The first five sit inside the scene, so
+/// the tone tints them; the last two are screen-space, which it never
+/// reaches. [`PictureOrder::Legacy`] ("Picture Behavior Ver 1") uses
+/// [`Self::BehindGround`] and [`Self::OverGround`] in the scene instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureSlot {
-    /// In the scene, after the background and before tile layer 0.
+    /// Ver 1: in the scene, after the background and before tile layer 0.
     BehindGround,
-    /// In the scene, after tile layer 0 and before the characters.
+    /// Ver 1: in the scene, after tile layer 0 and before the characters.
     OverGround,
-    /// After the scene is composed (zoomed) and before the screen tone
-    /// reaches it: the map objects (IDs below 0) of the default order, which
-    /// the tone tints with the map.
-    UnderTone,
+    /// Ver 2 layer 7, IDs from -400,000 down: under every map element, the
+    /// panorama included.
+    UnderneathAll,
+    /// Ver 2 layer 6, IDs -399,999 to -300,000: over the panorama, under the
+    /// base tiles.
+    AbovePanorama,
+    /// Ver 2 layer 5, IDs -299,999 to -200,000: over the base tile layers,
+    /// under the characters and the triangle tiles.
+    AboveBaseTiles,
+    /// Ver 2 layer 4, IDs -199,999 to -100,000: over the characters and the
+    /// triangle tiles, under the star tiles.
+    AboveCharacters,
+    /// Ver 2 layer 3, IDs -99,999 to -1: over the star tiles, under the fog
+    /// and the tone.
+    AboveStars,
     /// After the scene is composed (zoomed and toned) and before the
-    /// windows: the screen-space pictures (IDs from 0), which the tone
-    /// never reaches.
+    /// windows: the screen-space pictures (IDs 0 to 99,999; Ver 2 layer 2,
+    /// over the fog), which the tone never reaches.
     AfterScene,
-    /// After the windows.
+    /// After the windows (IDs from 100,000; Ver 2 layer 1).
     AfterWindows,
+}
+
+impl PictureSlot {
+    /// The slots of the Ver 2 stack, bottom to top.
+    pub const VER2_STACK: [Self; 7] = [
+        Self::UnderneathAll,
+        Self::AbovePanorama,
+        Self::AboveBaseTiles,
+        Self::AboveCharacters,
+        Self::AboveStars,
+        Self::AfterScene,
+        Self::AfterWindows,
+    ];
 }
 
 /// How a game orders its pictures against the scene.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PictureOrder {
-    /// Every picture over the finished scene, by ascending Z-order and ID:
-    /// the negative IDs (map objects) under the screen tone, the others
-    /// (screen-space) after it.
+    /// "Picture Behavior Ver 2" (the settings cell 35 set): the seven layers
+    /// of [`PictureSlot`], by ID. Inside a layer, ascending Z-order and ID.
     #[default]
     AfterScene,
-    /// Game.exe's order with the settings cell 35 clear: by ID, negative
-    /// pictures inside the scene, positive ones around the windows.
+    /// Game.exe's order with the settings cell 35 clear ("Picture Behavior
+    /// Ver 1"): by ID, negative pictures inside the scene, positive ones
+    /// around the windows.
     Legacy,
 }
 
@@ -231,8 +265,17 @@ impl PictureOrder {
     /// The slot of picture `id`.
     pub fn slot_of(self, id: i32) -> PictureSlot {
         match self {
-            Self::AfterScene if id < 0 => PictureSlot::UnderTone,
-            Self::AfterScene => PictureSlot::AfterScene,
+            // The documented Ver 2 layers (`04ev_picture`): the hundred
+            // thousands are the bounds.
+            Self::AfterScene => match id {
+                ..=-400_000 => PictureSlot::UnderneathAll,
+                -399_999..=-300_000 => PictureSlot::AbovePanorama,
+                -299_999..=-200_000 => PictureSlot::AboveBaseTiles,
+                -199_999..=-100_000 => PictureSlot::AboveCharacters,
+                -99_999..=-1 => PictureSlot::AboveStars,
+                0..=99_999 => PictureSlot::AfterScene,
+                100_000.. => PictureSlot::AfterWindows,
+            },
             // The legacy branch of Game.exe's picture slots: the
             // bucket bounds are Game.exe's `0x1869f` and `-0x1869f`.
             Self::Legacy => match id {
@@ -281,7 +324,7 @@ pub fn render_pictures_scaled(
     scroll: (i32, i32),
     scale: u32,
 ) {
-    // No screen tone here, so the two slots follow each other.
+    // No scene here: the slots follow each other, bottom to top.
     let layer = PictureLayer {
         fonts,
         pictures,
@@ -291,8 +334,9 @@ pub fn render_pictures_scaled(
         scale,
         order: PictureOrder::AfterScene,
     };
-    layer.draw(dest, PictureSlot::UnderTone);
-    layer.draw(dest, PictureSlot::AfterScene);
+    for slot in PictureSlot::VER2_STACK {
+        layer.draw(dest, slot);
+    }
 }
 
 /// What [`render_pictures_scaled`] draws from, and the order of the game
@@ -1833,23 +1877,37 @@ mod tests {
     }
 
     #[test]
-    fn the_default_order_splits_pictures_at_the_screen_tone_by_sign() {
-        // Negative IDs are map objects, drawn under the tone; the others
-        // are screen-space, drawn after it.
-        for id in [i32::MIN, -100_000, -1] {
-            assert_eq!(
-                PictureOrder::default().slot_of(id),
-                PictureSlot::UnderTone,
-                "picture {id}"
-            );
+    fn the_default_order_has_seven_layers_by_hundred_thousands() {
+        use PictureSlot::{
+            AboveBaseTiles, AboveCharacters, AbovePanorama, AboveStars, AfterScene, AfterWindows,
+            UnderneathAll,
+        };
+        for (id, slot) in [
+            (i32::MIN, UnderneathAll),
+            (-400_000, UnderneathAll),
+            (-399_999, AbovePanorama),
+            (-300_000, AbovePanorama),
+            (-299_999, AboveBaseTiles),
+            (-200_000, AboveBaseTiles),
+            (-199_999, AboveCharacters),
+            (-100_000, AboveCharacters),
+            (-99_999, AboveStars),
+            (-1, AboveStars),
+            (0, AfterScene),
+            (99_999, AfterScene),
+            (100_000, AfterWindows),
+            (i32::MAX, AfterWindows),
+        ] {
+            assert_eq!(PictureOrder::default().slot_of(id), slot, "picture {id}");
         }
-        for id in [0, 99_999, 100_000, i32::MAX] {
-            assert_eq!(
-                PictureOrder::default().slot_of(id),
-                PictureSlot::AfterScene,
-                "picture {id}"
-            );
-        }
+        // The stack lists the slots bottom to top, one per layer.
+        let ids = [
+            -500_000, -350_000, -250_000, -150_000, -50_000, 50_000, 150_000,
+        ];
+        assert_eq!(
+            PictureSlot::VER2_STACK,
+            ids.map(|id| PictureOrder::default().slot_of(id))
+        );
     }
 
     #[test]
@@ -1857,6 +1915,7 @@ mod tests {
         let images = textures(&[("gray.png", solid(2, 2, Color::rgb(100, 100, 100)))]);
         let mut pictures = Pictures::new();
         show(&mut pictures, -1, file("gray.png"), at(0, 0));
+        show(&mut pictures, -250_000, file("gray.png"), at(2, 2));
         show(&mut pictures, 1, file("gray.png"), at(4, 0));
         let layer = PictureLayer {
             fonts: &bitmap(),
@@ -1868,12 +1927,22 @@ mod tests {
             order: PictureOrder::default(),
         };
         let mut fb = FrameBuffer::new(8, 4);
-        // The host's frame: the scene and the map objects, the tone, then
-        // the screen-space pictures.
-        layer.draw(&mut fb, PictureSlot::UnderTone);
+        // The host's frame: the scene with the map-object pictures in it,
+        // the tone, then the screen-space pictures.
+        for slot in [
+            PictureSlot::UnderneathAll,
+            PictureSlot::AbovePanorama,
+            PictureSlot::AboveBaseTiles,
+            PictureSlot::AboveCharacters,
+            PictureSlot::AboveStars,
+        ] {
+            layer.draw(&mut fb, slot);
+        }
         crate::apply_screen_tone(&mut fb, [-100, -100, -100]);
         layer.draw(&mut fb, PictureSlot::AfterScene);
+        layer.draw(&mut fb, PictureSlot::AfterWindows);
         assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(60, 60, 60)), "tinted");
+        assert_eq!(fb.get_pixel(2, 2), Some(Color::rgb(60, 60, 60)), "tinted");
         assert_eq!(
             fb.get_pixel(4, 0),
             Some(Color::rgb(100, 100, 100)),

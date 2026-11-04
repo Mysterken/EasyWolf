@@ -22,13 +22,16 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use wolf_core::InputSnapshot;
 use wolf_render::HudKey;
 
-/// The diagnostic panel key `code` is, if it is one: `F1` the engine tab, `F3`
-/// the pictures, `F4` / `F9` the variables, `Tab` the next tab, `Escape` closes, the
+/// The diagnostic panel key `code` is, if it is one. The function keys are
+/// the manual's (`01debug`): `F3` the debug window (the engine tab), `F7` the
+/// picture list, `F8` the debug data (the engine tab, which counts what is
+/// loaded) and `F9` the variable list; `F1` and `F4` stay the engine and
+/// variable tabs they were. `Tab` the next tab, `Escape` closes, the
 /// horizontal arrows page the variables and the vertical ones scroll the lists.
 pub fn hud_key(code: KeyCode) -> Option<HudKey> {
     Some(match code {
-        KeyCode::F1 => HudKey::Engine,
-        KeyCode::F3 => HudKey::Pictures,
+        KeyCode::F1 | KeyCode::F3 | KeyCode::F8 => HudKey::Engine,
+        KeyCode::F7 => HudKey::Pictures,
         KeyCode::F4 | KeyCode::F9 => HudKey::Variables,
         KeyCode::Escape => HudKey::Close,
         KeyCode::ArrowLeft => HudKey::PagePrevious,
@@ -38,6 +41,25 @@ pub fn hud_key(code: KeyCode) -> Option<HudKey> {
         KeyCode::Tab => HudKey::TabNext,
         _ => return None,
     })
+}
+
+/// What a player's function key does to the window or the game besides the
+/// panel's ([`hud_key`]); the manual's `01control` keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemKey {
+    /// `F11`: the game screen maximized, and back at the next press.
+    ToggleFullscreen,
+    /// `F12`: back to the title screen.
+    ReturnToTitle,
+}
+
+/// The system key `code` is, if it is one.
+pub fn system_key(code: KeyCode) -> Option<SystemKey> {
+    match code {
+        KeyCode::F11 => Some(SystemKey::ToggleFullscreen),
+        KeyCode::F12 => Some(SystemKey::ReturnToTitle),
+        _ => None,
+    }
 }
 
 /// Whether `code` is a developer fast-forward key (`F5` or the backquote), which held runs the
@@ -127,7 +149,14 @@ mod tests {
     #[test]
     fn hud_keys_and_the_no_clip_key() {
         assert_eq!(hud_key(KeyCode::F1), Some(HudKey::Engine));
-        assert_eq!(hud_key(KeyCode::F3), Some(HudKey::Pictures));
+        assert_eq!(hud_key(KeyCode::F3), Some(HudKey::Engine));
+        assert_eq!(hud_key(KeyCode::F7), Some(HudKey::Pictures));
+        assert_eq!(hud_key(KeyCode::F8), Some(HudKey::Engine));
+        assert_eq!(system_key(KeyCode::F11), Some(SystemKey::ToggleFullscreen));
+        assert_eq!(system_key(KeyCode::F12), Some(SystemKey::ReturnToTitle));
+        assert_eq!(system_key(KeyCode::F9), None);
+        assert_eq!(hud_key(KeyCode::F11), None);
+        assert_eq!(hud_key(KeyCode::F12), None);
         assert_eq!(hud_key(KeyCode::F4), Some(HudKey::Variables));
         assert_eq!(hud_key(KeyCode::F9), Some(HudKey::Variables));
         assert_eq!(hud_key(KeyCode::Escape), Some(HudKey::Close));

@@ -248,6 +248,18 @@ impl<'a> RenderEntity<'a> {
         (of(self.world_x), of(self.world_y))
     }
 
+    /// The map row of the entity's bottom edge: its feet's tile row. A
+    /// triangle (▲) tile hides the characters whose foot row is its own or
+    /// above it (`02tileset`: the same Y coordinate or a smaller one) and
+    /// not those below. Height does not change the row. An entity half a
+    /// tile down a step has its bottom edge in the next row; that rounding
+    /// is provisional, the manual only states whole rows.
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn foot_row(&self, tile_size: u32) -> i32 {
+        let tile = tile_size.max(1) as f32;
+        (self.world_y / tile).ceil() as i32
+    }
+
     /// World Y of the entity's feet: the bottom edge of its tile.
     pub fn bottom_y(&self, tile_size: u32) -> f32 {
         self.world_y + tile_size as f32
@@ -364,7 +376,7 @@ pub fn depth_sorted<'e, 'a>(
     sort_by_depth(entities.iter().collect(), tile_size)
 }
 
-fn sort_by_depth<'e, 'a>(
+pub(crate) fn sort_by_depth<'e, 'a>(
     mut entities: Vec<&'e RenderEntity<'a>>,
     tile_size: u32,
 ) -> Vec<&'e RenderEntity<'a>> {
@@ -433,8 +445,11 @@ pub fn draw_entity(
 /// and `min(hw / 2, h / 8)` off the bottom. Drawn with the character's
 /// opacity.
 ///
-/// Not modelled: the third of the opacity on a "bush" tile
-/// and the character's blend mode.
+/// On a square (□, "bush") tile a grounded character's shadow is drawn at a
+/// third of that opacity ([`BUSH_SHADOW_DIVISOR`]); a lifted one casts it as
+/// usual.
+///
+/// Not modelled: the character's blend mode.
 fn draw_shadow(
     dest: &mut FrameBuffer,
     camera: &Camera2D,
@@ -471,7 +486,22 @@ fn draw_shadow(
         x + half_width - side,
         y - bottom,
     );
-    sheet.blit_rect_stretched(dest, rect, cell, entity.opacity);
+    sheet.blit_rect_stretched(dest, rect, cell, shadow_opacity(entity));
+}
+
+/// A grounded character on a square (□) tile casts a shadow at this
+/// fraction of its opacity: `1 / BUSH_SHADOW_DIVISOR`, the third.
+const BUSH_SHADOW_DIVISOR: u8 = 3;
+
+/// The opacity `entity`'s shadow is drawn at: the entity's own, cut to a
+/// third on a bush tile when the entity is on the ground (the condition that
+/// makes its feet half see-through, [`RenderEntity::bush`]).
+fn shadow_opacity(entity: &RenderEntity<'_>) -> u8 {
+    if entity.bush && entity.lift <= 0.0 {
+        entity.opacity / BUSH_SHADOW_DIVISOR
+    } else {
+        entity.opacity
+    }
 }
 
 /// Draws the [`visible_entities`] of `dest` in [`depth_sorted`] order.
@@ -1099,6 +1129,56 @@ mod tests {
             bounds(&covered(&fb, Color::RED)),
             Some(((0, T + 4 - 5), (T - 1, 2 * T - 1 - 5)))
         );
+    }
+
+    /// The blue channel of the middle of the full-cell shadow under a
+    /// see-through character, over black.
+    fn shadow_blue(bush: bool, lift: i32) -> u8 {
+        let tiles = solid_tiles_texture(T);
+        let sheet = bar_sheet(Color::TRANSPARENT, 0);
+        let shade = bar_sheet(Color::BLUE, T);
+        let camera = Camera2D::new(T, 2 * T);
+        let entity = sheet_at(&sheet, &shade, 0)
+            .with_lift_and_shadow(
+                lift,
+                Some(Shadow {
+                    texture: &shade,
+                    height: 0,
+                }),
+            )
+            .with_bush(bush);
+        let mut fb = FrameBuffer::new(T, 2 * T);
+        render_entities(&mut fb, &camera, &[entity], &tiles, T);
+        fb.get_pixel(T / 2, 2 * T - 1).map(|c| c.b).unwrap_or(0)
+    }
+
+    #[test]
+    fn a_grounded_shadow_on_a_square_tile_is_a_third_as_opaque() {
+        assert_eq!(shadow_blue(false, 0), 255, "off the bush");
+        let third = shadow_blue(true, 0);
+        assert!(
+            (84..=86).contains(&third),
+            "a third of 255, not a half: {third}"
+        );
+        // Lifted off the ground the bush does nothing, as for the sprite.
+        assert_eq!(shadow_blue(true, 1), 255);
+    }
+
+    #[test]
+    fn the_foot_row_is_the_tile_row_of_the_bottom_edge() {
+        let sheet = bar_sheet(Color::RED, T);
+        let at = |row: f32| RenderEntity {
+            world_y: row * T as f32,
+            ..sheet_entity(&sheet, 0.0)
+        };
+        assert_eq!(at(0.0).foot_row(T), 0);
+        assert_eq!(at(3.0).foot_row(T), 3);
+        // Half a tile into the next row, the feet are in that row.
+        assert_eq!(at(3.5).foot_row(T), 4);
+        assert_eq!(at(-1.0).foot_row(T), -1);
+        // A lifted character keeps its row: the height does not count.
+        let lifted = at(3.0).with_lift_and_shadow(40, None);
+        assert_eq!(lifted.foot_row(T), 3);
     }
 
     #[test]

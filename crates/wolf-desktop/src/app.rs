@@ -12,7 +12,7 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Icon, Window, WindowAttributes, WindowId};
+use winit::window::{Fullscreen, Icon, Window, WindowAttributes, WindowId};
 use wolf_core::InputSnapshot;
 use wolf_host::pacing::DisplayFacts;
 use wolf_host::precise_wait::SystemWaitClock;
@@ -23,7 +23,9 @@ use wolf_host::{
 };
 use wolf_render::{HudKey, PacingHud};
 
-use crate::input_map::{InputMap, hud_key, is_fast_forward_key, is_no_clip_key};
+use crate::input_map::{
+    InputMap, SystemKey, hud_key, is_fast_forward_key, is_no_clip_key, system_key,
+};
 use crate::options::PacingOptions;
 use crate::pacing_session::{PacingSession, PresentTiming};
 use crate::pointer_map::{Geometry, button_bit, view_rect};
@@ -445,6 +447,25 @@ impl DesktopApp {
         self.host.hud_key(key)
     }
 
+    /// Applies a player's function key: `F11` maximizes the game screen (a
+    /// borderless full screen) or restores it, `F12` sends the game back to
+    /// its title screen (system variable 120 reads 1 after it).
+    fn system_key(&mut self, key: SystemKey) {
+        match key {
+            SystemKey::ToggleFullscreen => {
+                if let Some(presenter) = &self.presenter {
+                    let window = presenter.window();
+                    let next = window
+                        .fullscreen()
+                        .is_none()
+                        .then_some(Fullscreen::Borderless(None));
+                    window.set_fullscreen(next);
+                }
+            }
+            SystemKey::ReturnToTitle => self.host.soft_reset(),
+        }
+    }
+
     /// A window position on the game's screen, through the way the active
     /// presenter drew the game in the window (the margins around it are not
     /// the game). `None` before there is a window.
@@ -828,6 +849,11 @@ impl ApplicationHandler for DesktopApp {
                         entry_key(&event.logical_key, event.text.as_deref(), event.repeat)
                     {
                         self.host.text_entry_key(key);
+                    }
+                } else if let Some(key) = settings_code.and_then(system_key) {
+                    // F11 and F12 are the window's and the game's, never the game's keys.
+                    if event.state.is_pressed() && !event.repeat {
+                        self.system_key(key);
                     }
                 } else if !self.hud_input(&event) {
                     self.input_map.handle_key(event.physical_key, event.state);

@@ -33,6 +33,12 @@ pub enum StarFilter {
     /// What [`Self::GroundPass`] leaves: star and triangle tiles, and the
     /// tiles above one in their cell.
     AfterGroundPass,
+    /// The star (★) tiles only: always drawn over the characters and the
+    /// triangle tiles.
+    StarChipsOnly,
+    /// The triangle (▲) tiles that are not stars: drawn with the
+    /// characters, by row ([`render_layer_rows`]).
+    TriangleChipsOnly,
 }
 
 /// A map together with the assets needed to draw it.
@@ -145,6 +151,19 @@ pub fn render_layer(
     layer_index: usize,
     filter: StarFilter,
 ) {
+    render_layer_rows(dest, camera, view, layer_index, filter, None);
+}
+
+/// [`render_layer`] limited to the map rows in `only_rows` (all the
+/// visible rows for `None`).
+pub fn render_layer_rows(
+    dest: &mut FrameBuffer,
+    camera: &Camera2D,
+    view: &TileMapView<'_>,
+    layer_index: usize,
+    filter: StarFilter,
+    only_rows: Option<Range<u32>>,
+) {
     let (map, tile_size) = (view.map, view.tile_size);
     if layer_index >= map.layer_count as usize || tile_size == 0 {
         return;
@@ -158,6 +177,9 @@ pub fn render_layer(
 
     let (cols, rows) = visible_tiles(camera, tile_size, map.width, map.height);
     for row in rows {
+        if only_rows.as_ref().is_some_and(|only| !only.contains(&row)) {
+            continue;
+        }
         for col in cols.clone() {
             let cell = row as usize * map.width as usize + col as usize;
             let raw = raw_tile(map, layer_index, layer_start + cell);
@@ -171,6 +193,8 @@ pub fn render_layer(
                 StarFilter::StarOnly => above,
                 StarFilter::GroundPass => !above && !stopped_below(view, layer_index, cell),
                 StarFilter::AfterGroundPass => above || stopped_below(view, layer_index, cell),
+                StarFilter::StarChipsOnly => view.tileset.is_star_above(slot),
+                StarFilter::TriangleChipsOnly => view.tileset.is_triangle_above(slot),
             };
             if !accepted {
                 continue;

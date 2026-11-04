@@ -70,7 +70,9 @@ pub use picture::{
     InlineImages, PictureLayer, PictureOrder, PictureSlot, render_pictures, render_pictures_scaled,
     text_size,
 };
-pub use scene::{Scene, SceneInsets, render_scene, render_scene_with};
+pub use scene::{
+    PictureStack, Scene, SceneInsets, render_scene, render_scene_stacked, render_scene_with,
+};
 pub use sprite::{
     SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, draw_player,
     sheet_columns,

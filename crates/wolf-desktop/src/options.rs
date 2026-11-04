@@ -234,6 +234,48 @@ impl PacingOptions {
     }
 }
 
+/// Game.exe's launch arguments (`01control`, "Game.exe's start-up
+/// arguments"), which a game's shortcut or batch file passes on. They keep
+/// Game.exe's spelling: no `--`, and the folder names follow their flag as a
+/// separate argument.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BootFlags {
+    /// `Test_Of_Main`: starts in test play, as the editor does (system
+    /// variable 112 reads 1).
+    pub test_play: bool,
+    /// `Use_Debug_Window`: opens the debug window at start. Only counts
+    /// together with [`Self::test_play`].
+    pub debug_window: bool,
+    /// `-basic "<folder>"`: the base data folder replacing `BasicData`.
+    pub basic: Option<String>,
+    /// `-basic2 "<folder>"`: the base data folder tried when [`Self::basic`]
+    /// names none that exists; `BasicData` after both.
+    pub basic2: Option<String>,
+    /// `-f "<folder>"`: the data folder replacing `Data`.
+    pub data_folder: Option<String>,
+}
+
+impl BootFlags {
+    /// Whether the debug window opens at start: asked for, and in test play.
+    pub const fn opens_debug_window(&self) -> bool {
+        self.test_play && self.debug_window
+    }
+
+    /// The base data folder names to try for `BasicData`, in order of
+    /// preference, ending with `BasicData` itself.
+    pub fn basic_folders(&self) -> Vec<&str> {
+        self.basic
+            .iter()
+            .chain(&self.basic2)
+            .map(String::as_str)
+            .chain(std::iter::once(BASIC_DATA_FOLDER))
+            .collect()
+    }
+}
+
+/// The base data folder of a game that names no other.
+pub const BASIC_DATA_FOLDER: &str = "BasicData";
+
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CommandLine {
@@ -244,7 +286,16 @@ pub struct CommandLine {
     /// `--help` or `-h`: print [`help_text`] and stop.
     pub help: bool,
     pub pacing: PacingOptions,
+    /// Game.exe's own launch arguments.
+    pub boot: BootFlags,
 }
+
+/// Game.exe's launch arguments, as `01control` spells them.
+const TEST_OF_MAIN: &str = "Test_Of_Main";
+const USE_DEBUG_WINDOW: &str = "Use_Debug_Window";
+const BASIC: &str = "-basic";
+const BASIC2: &str = "-basic2";
+const DATA_FOLDER: &str = "-f";
 
 /// The environment variable that names the archive key, as `--game-passphrase`.
 pub const ARCHIVE_KEY_ENV: &str = "EASYWOLF_GAME_PASSPHRASE";
@@ -377,12 +428,35 @@ pub fn parse_command_line(
 ) -> Result<CommandLine, String> {
     let mut game = None;
     let mut help = false;
+    let mut boot = BootFlags::default();
     let mut given: Vec<(&'static Flag, String)> = Vec::new();
     let mut args = args.into_iter().skip(1);
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy();
         if text == "--help" || text == "-h" {
             help = true;
+        } else if text == TEST_OF_MAIN {
+            boot.test_play = true;
+        } else if text == USE_DEBUG_WINDOW {
+            boot.debug_window = true;
+        } else if let Some(slot) = [BASIC, BASIC2, DATA_FOLDER]
+            .into_iter()
+            .find(|name| text == *name)
+        {
+            let value = args
+                .next()
+                .ok_or_else(|| format!("{slot} needs a folder name"))?
+                .to_string_lossy()
+                .into_owned();
+            let value = value.trim_matches('"').to_owned();
+            if value.is_empty() {
+                return Err(format!("{slot} needs a folder name"));
+            }
+            match slot {
+                BASIC => boot.basic = Some(value),
+                BASIC2 => boot.basic2 = Some(value),
+                _ => boot.data_folder = Some(value),
+            }
         } else if text.starts_with("--") {
             let (name, inline) = match text.split_once('=') {
                 Some((name, value)) => (name, Some(value.to_owned())),
@@ -442,6 +516,7 @@ pub fn parse_command_line(
         game_passphrase: lookup(&GAME_PASSPHRASE).map(|(_, key)| key),
         help,
         pacing,
+        boot,
     })
 }
 
@@ -485,6 +560,14 @@ pub fn help_text() -> String {
         let _ = writeln!(text, "        Environment: {}", flag.env);
     }
     text.push_str("  -h, --help\n        Print this text and exit.\n");
+    text.push_str(
+        "\nGame.exe's launch arguments, as a game's shortcut passes them:\n\
+         \x20 Test_Of_Main\n        Start in test play (system variable 112 reads 1).\n\
+         \x20 Use_Debug_Window\n        Open the debug window at start; only with Test_Of_Main.\n\
+         \x20 -basic FOLDER\n        Read the base data from FOLDER instead of BasicData.\n\
+         \x20 -basic2 FOLDER\n        The folder to use when the -basic one is missing; BasicData after both.\n\
+         \x20 -f FOLDER\n        Read the game from the FOLDER next to Game.exe instead of Data.\n",
+    );
     text
 }
 
@@ -530,6 +613,69 @@ mod tests {
         assert_eq!(options.scale_filter, ScaleFilter::Nearest);
         assert!(!options.integer_scale);
         assert_eq!(options.pacing_log, None);
+    }
+
+    #[test]
+    fn game_exes_launch_arguments_are_read() {
+        let command = parse(&[
+            "Test_Of_Main",
+            "Use_Debug_Window",
+            "-basic",
+            "BasicD2",
+            "-basic2",
+            "\"Basic Data\"",
+            "-f",
+            "Data2",
+            "Game",
+        ])
+        .unwrap();
+        assert_eq!(command.game, Some(PathBuf::from("Game")));
+        assert_eq!(
+            command.boot,
+            BootFlags {
+                test_play: true,
+                debug_window: true,
+                basic: Some("BasicD2".to_owned()),
+                basic2: Some("Basic Data".to_owned()),
+                data_folder: Some("Data2".to_owned()),
+            }
+        );
+        assert!(command.boot.opens_debug_window());
+        assert_eq!(
+            command.boot.basic_folders(),
+            ["BasicD2", "Basic Data", "BasicData"]
+        );
+        // Without them nothing changes.
+        let plain = parse(&["Game"]).unwrap().boot;
+        assert_eq!(plain, BootFlags::default());
+        assert_eq!(plain.basic_folders(), ["BasicData"]);
+        assert!(!plain.test_play && plain.data_folder.is_none());
+    }
+
+    #[test]
+    fn the_debug_window_needs_test_play() {
+        let boot = parse(&["Use_Debug_Window"]).unwrap().boot;
+        assert!(boot.debug_window && !boot.test_play);
+        assert!(!boot.opens_debug_window());
+        assert!(parse(&["Test_Of_Main"]).unwrap().boot.test_play);
+    }
+
+    #[test]
+    fn a_folder_flag_needs_its_folder() {
+        for flag in ["-basic", "-basic2", "-f"] {
+            let error = parse(&[flag]).unwrap_err();
+            assert!(error.contains("needs a folder name"), "{error}");
+            let error = parse(&[flag, "\"\""]).unwrap_err();
+            assert!(error.contains("needs a folder name"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_help_names_the_launch_arguments() {
+        let help = help_text();
+        for name in ["Test_Of_Main", "Use_Debug_Window", "-basic2", "-f FOLDER"] {
+            assert!(help.contains(name), "{name}");
+        }
     }
 
     #[test]

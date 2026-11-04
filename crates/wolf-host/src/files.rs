@@ -106,11 +106,44 @@ pub fn list_save_folder(root: &Path, dir: &str) -> Vec<wolf_core::save::SaveFile
         .collect()
 }
 
+/// What `04ev_file` forbids in the name of a file an event writes (Ver 3.00
+/// and later), "for security and because of the Windows file rules": a
+/// doubled separator, a step up or a leading `./`, and the characters
+/// Windows file names cannot hold. A lone backslash is the folder separator
+/// and stays allowed.
+const FORBIDDEN_WRITE_TOKENS: [&str; 13] = [
+    "//", "\\\\", "..", "./", ".\\", "%", ":", "*", "?", "\"", "<", ">", "|",
+];
+
+/// True when `file` is rooted: it starts with a separator (the root of the
+/// drive or a network share) or names a drive (`C:`). A path the file
+/// commands read or write is relative to the game folder, so a rooted one
+/// is refused whatever it names.
+pub fn is_rooted_path(file: &str) -> bool {
+    file.starts_with(['/', '\\'])
+        || file
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|start| start[0].is_ascii_alphabetic() && start[1] == b':')
+}
+
+/// True when an event may not write `file`: it is rooted
+/// ([`is_rooted_path`]) or holds one of the tokens `04ev_file` forbids
+/// (`//`, a doubled backslash, `..`, `./`, `.\`, `%`, `:`, `*`, `?`, `"`,
+/// `<`, `>`, `|`). Reads are more forgiving ([`safe_relative_path`]).
+pub fn is_forbidden_write_path(file: &str) -> bool {
+    is_rooted_path(file)
+        || FORBIDDEN_WRITE_TOKENS
+            .iter()
+            .any(|token| file.contains(token))
+}
+
 /// `file` (a WOLF path, `\` or `/` separated) as a `/`-joined relative path
-/// that stays inside the game folder; `None` when it is absolute, names a
-/// drive (`:`) or steps up (`..`). Empty and `.` parts are dropped.
+/// that stays inside the game folder; `None` when it is absolute (rooted by a
+/// separator or a drive, [`is_rooted_path`]), names a drive (`:`) or steps up
+/// (`..`). Empty and `.` parts are dropped.
 pub fn safe_relative_path(file: &str) -> Option<String> {
-    if file.contains(':') {
+    if file.contains(':') || is_rooted_path(file) {
         return None;
     }
     let mut parts = Vec::new();
@@ -187,6 +220,7 @@ impl DiskGameFolder {
     fn path(&self, file: &str) -> Option<PathBuf> {
         let relative = PathBuf::from(file.replace('\\', "/"));
         let inside = !file.contains(':')
+            && !is_rooted_path(file)
             && relative
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_)));
@@ -201,6 +235,9 @@ impl wolf_core::SaveFiles for DiskGameFolder {
     }
 
     fn write(&self, file: &str, bytes: &[u8]) -> bool {
+        if is_forbidden_write_path(file) {
+            return false;
+        }
         let Some(path) = self.path(file) else {
             return false;
         };
@@ -295,6 +332,9 @@ impl wolf_core::SaveFiles for MemoryGameFolder {
     }
 
     fn write(&self, file: &str, bytes: &[u8]) -> bool {
+        if is_forbidden_write_path(file) {
+            return false;
+        }
         let Some(path) = safe_relative_path(file).filter(|path| !path.is_empty()) else {
             return false;
         };
@@ -465,6 +505,92 @@ pub(crate) fn list_in<V>(files: &BTreeMap<String, V>, dir: &str) -> Vec<String> 
     entries.sort();
     entries.dedup();
     entries
+}
+
+/// The base data folder of a game that names no other.
+pub const BASIC_DATA: &str = "BasicData";
+
+/// `files` with its base data folder swapped for the first of `candidates`
+/// (`-basic`, then `-basic2`) that exists in it and holds something; `files`
+/// itself when none does, so a game falls back to `BasicData` as Game.exe
+/// does. The game keeps asking for `BasicData/...`; the answers come from the
+/// chosen folder, and its listing names its entries as `BasicData/...`.
+pub fn use_basic_folder(files: Rc<dyn GameFiles>, candidates: &[&str]) -> Rc<dyn GameFiles> {
+    let chosen = candidates
+        .iter()
+        .copied()
+        .filter(|name| !name.eq_ignore_ascii_case(BASIC_DATA))
+        .find(|name| !files.list(&data_path(name)).is_empty());
+    match chosen {
+        Some(folder) => Rc::new(BasicFolderFiles {
+            inner: files,
+            folder: data_path(folder).trim_matches('/').to_owned(),
+        }),
+        None => files,
+    }
+}
+
+/// [`GameFiles`] whose `BasicData` folder is another folder of the same
+/// files ([`use_basic_folder`]).
+#[derive(Debug)]
+struct BasicFolderFiles {
+    inner: Rc<dyn GameFiles>,
+    folder: String,
+}
+
+impl BasicFolderFiles {
+    /// `path` with a leading `BasicData` (any case) replaced by the chosen
+    /// folder; other paths as they are.
+    fn remap(&self, path: &str) -> String {
+        let rest = path
+            .get(..BASIC_DATA.len())
+            .filter(|head| head.eq_ignore_ascii_case(BASIC_DATA))
+            .and_then(|_| path.get(BASIC_DATA.len()..));
+        match rest {
+            Some("") => self.folder.clone(),
+            Some(rest) if rest.starts_with('/') => format!("{}{rest}", self.folder),
+            _ => path.to_owned(),
+        }
+    }
+}
+
+impl GameFiles for BasicFolderFiles {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.inner.read(&self.remap(path))
+    }
+
+    fn list(&self, dir: &str) -> Vec<String> {
+        let remapped = self.remap(dir);
+        let entries = self.inner.list(&remapped);
+        if remapped == dir {
+            return entries;
+        }
+        // Named as the caller asked: `BasicData/...`.
+        entries
+            .into_iter()
+            .map(|entry| match entry.strip_prefix(&remapped) {
+                Some(rest) => format!("{dir}{rest}"),
+                None => entry,
+            })
+            .collect()
+    }
+
+    fn is_pending(&self, path: &str) -> bool {
+        self.inner.is_pending(&self.remap(path))
+    }
+
+    fn refusal(&self) -> Option<Refusal> {
+        self.inner.refusal()
+    }
+
+    fn open_source(&self, path: &str) -> Option<Rc<dyn ByteSource>> {
+        self.inner.open_source(&self.remap(path))
+    }
+
+    #[cfg(feature = "mem-stats")]
+    fn held_bytes(&self) -> usize {
+        self.inner.held_bytes()
+    }
 }
 
 /// Several [`GameFiles`] layered: the first that has a file serves it, so a
@@ -953,6 +1079,145 @@ mod tests {
         assert_eq!(data_rest("Data"), None);
         assert_eq!(data_rest("Data/"), None);
         assert_eq!(data_rest("Save/Data/x"), None);
+    }
+
+    #[test]
+    fn rooted_paths_are_refused_whatever_they_name() {
+        for rooted in [
+            "/etc/passwd",
+            "\\Save\\x.sav",
+            "C:\\x.sav",
+            "c:x",
+            "\\\\host\\share\\x",
+        ] {
+            assert!(is_rooted_path(rooted), "{rooted}");
+            assert_eq!(safe_relative_path(rooted), None, "{rooted}");
+        }
+        for relative in ["Save/x.sav", "Save\\x.sav", "x", "", "a"] {
+            assert!(!is_rooted_path(relative), "{relative}");
+        }
+    }
+
+    #[test]
+    fn the_manuals_forbidden_tokens_stop_a_write() {
+        for token in [
+            "//", "\\\\", "..", "./", ".\\", "%", ":", "*", "?", "\"", "<", ">", "|",
+        ] {
+            assert!(
+                is_forbidden_write_path(&format!("Save/a{token}b.sav")),
+                "{token:?}"
+            );
+        }
+        for path in ["/x.sav", "\\x.sav", "C:\\x.sav", "../x.sav", "Save/../x"] {
+            assert!(is_forbidden_write_path(path), "{path}");
+        }
+        for path in ["Save/x.sav", "Save\\システム.sav", "system.sav", "a.b/c.d"] {
+            assert!(!is_forbidden_write_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_memory_folder_refuses_to_write_outside_or_with_forbidden_tokens() {
+        use wolf_core::SaveFiles;
+        let folder = MemoryGameFolder::new(None);
+        for path in [
+            "/x.sav",
+            "C:\\x.sav",
+            "../x.sav",
+            "Save//x.sav",
+            "a|b.sav",
+            "Save/*.sav",
+        ] {
+            assert!(!folder.write(path, b"x"), "{path}");
+        }
+        assert!(folder.write("Save\\ok.sav", b"x"));
+        assert_eq!(folder.read("Save/ok.sav").as_deref(), Some(&b"x"[..]));
+        // A read stays forgiving about a leading ./ and doubled slashes.
+        assert!(folder.write("Save/y.sav", b"y"));
+        assert_eq!(folder.read("./Save//y.sav").as_deref(), Some(&b"y"[..]));
+        assert_eq!(folder.read("/Save/y.sav"), None, "rooted");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_disk_folder_never_leaves_its_root() {
+        use wolf_core::SaveFiles;
+        let root = std::env::temp_dir().join(format!("easywolf-vfs-{}", std::process::id()));
+        let outside = std::env::temp_dir().join(format!("easywolf-vfs-out-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&outside, b"secret").unwrap();
+        let folder = DiskGameFolder::new(&root);
+        let absolute = outside.to_string_lossy().into_owned();
+        for path in [
+            absolute.as_str(),
+            "../easywolf-escape.sav",
+            "Save/../../x",
+            "C:\\x",
+        ] {
+            assert!(!folder.write(path, b"pwned"), "{path}");
+            assert_eq!(folder.read(path), None, "{path}");
+        }
+        assert_eq!(std::fs::read(&outside).unwrap(), b"secret");
+        assert!(folder.write("Save/ok.sav", b"fine"));
+        assert_eq!(folder.read("Save/ok.sav").as_deref(), Some(&b"fine"[..]));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn the_basic_folder_flags_swap_basic_data_for_the_first_folder_that_exists() {
+        let mut memory = MemoryFiles::new();
+        memory.insert("BasicData/Game.dat", b"original".to_vec());
+        memory.insert("BasicData/Only.dat", b"only".to_vec());
+        memory.insert("BasicD2/Game.dat", b"patched".to_vec());
+        memory.insert("Other/Game.dat", b"other".to_vec());
+        memory.insert("MapData/a.mps", b"map".to_vec());
+        let files: Rc<dyn GameFiles> = Rc::new(memory);
+        let read = |files: &Rc<dyn GameFiles>, path: &str| files.read(path);
+
+        // `-basic` names a folder that exists: BasicData reads from it.
+        let swapped = use_basic_folder(files.clone(), &["BasicD2", "Other", "BasicData"]);
+        assert_eq!(
+            read(&swapped, "BasicData/Game.dat").as_deref(),
+            Some(&b"patched"[..])
+        );
+        assert_eq!(
+            read(&swapped, "basicdata/Game.dat").as_deref(),
+            Some(&b"patched"[..])
+        );
+        // A file only the original holds is not found: the folder replaces it.
+        assert_eq!(read(&swapped, "BasicData/Only.dat"), None);
+        // Other folders are untouched, and the listing keeps the name asked.
+        assert_eq!(
+            read(&swapped, "MapData/a.mps").as_deref(),
+            Some(&b"map"[..])
+        );
+        assert_eq!(swapped.list("BasicData"), ["BasicData/Game.dat"]);
+        // The folder spelled as itself still reads.
+        assert_eq!(
+            read(&swapped, "BasicD2/Game.dat").as_deref(),
+            Some(&b"patched"[..])
+        );
+
+        // `-basic` is missing, `-basic2` exists.
+        let second = use_basic_folder(files.clone(), &["Missing", "Other", "BasicData"]);
+        assert_eq!(
+            read(&second, "BasicData/Game.dat").as_deref(),
+            Some(&b"other"[..])
+        );
+
+        // Both missing, or none given: BasicData itself.
+        for candidates in [
+            &["Missing", "AlsoMissing", "BasicData"][..],
+            &["BasicData"][..],
+            &[][..],
+        ] {
+            let same = use_basic_folder(files.clone(), candidates);
+            assert_eq!(
+                read(&same, "BasicData/Game.dat").as_deref(),
+                Some(&b"original"[..])
+            );
+        }
     }
 
     #[test]

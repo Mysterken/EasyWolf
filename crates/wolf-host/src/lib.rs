@@ -69,15 +69,16 @@ pub use engine::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file_source::FileSource;
+pub use files::{
+    BASIC_DATA, FallbackFiles, GameFiles, LayeredFiles, MemoryFiles, MemoryGameFolder,
+    is_archive_name, is_forbidden_write_path, is_rooted_path, mount_archives, mount_archives_with,
+    open_memory_files, open_memory_files_with, open_shared_memory_files_with,
+    resolve_ignoring_case, safe_relative_path, use_basic_folder,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use files::{
     DirFiles, DiskGameFolder, list_save_folder, open_archive_files, open_archive_files_with,
     open_dir_files, open_dir_files_with,
-};
-pub use files::{
-    FallbackFiles, GameFiles, LayeredFiles, MemoryFiles, MemoryGameFolder, is_archive_name,
-    mount_archives, mount_archives_with, open_memory_files, open_memory_files_with,
-    open_shared_memory_files_with, resolve_ignoring_case, safe_relative_path,
 };
 pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,

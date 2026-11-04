@@ -1994,7 +1994,9 @@ mod tests {
     /// the random numbers seeded with `seed`, before a battle starts.
     fn steps_to_encounter(seed: u64) -> Option<u32> {
         let mut host = sample_host()?;
-        host.events.world.random = wolf_core::SeededRandom::new(seed);
+        host.events
+            .world
+            .set_random(wolf_core::SeededRandom::new(seed));
         // "Enemy Encounter" at (7, 11): player touch over x 3..=11, y 8..=14,
         // calling CE 37 "Random Encounter" with 20 steps. Each step adds
         // 100000 / 20 to Base System variable 65; at 100000 a battle starts
