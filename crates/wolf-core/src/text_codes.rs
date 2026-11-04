@@ -6,7 +6,8 @@
 //!
 //! - value codes, replaced by what they name (resolved by the caller, see
 //!   [`expand`]): `\v[n]`, `\s[n]`, `\sys[n]`, `\sysS[n]`, `\self[n]`,
-//!   `\cself[n]`, `\udb[a:b:c]`, `\cdb[a:b:c]`, `\sdb[a:b:c]`. They nest:
+//!   `\cself[n]`, `\udb[a:b:c]`, `\cdb[a:b:c]`, `\sdb[a:b:c]`, and the XY
+//!   array cells `\xy[a:x:y]` and `\xyN[name:x:y]`. They nest:
 //!   `\f[\cself[18]]` resolves `\cself[18]` first;
 //! - formatting codes, which display no text: `\f[n]` font size, `\m[n]`
 //!   line size, `\c[n]` color, `\font[n]`, `\-[n]` letter spacing, `\mx[n]`,
@@ -38,8 +39,8 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 
 /// Value codes, resolved by the caller.
-const VALUE_CODES: [&str; 9] = [
-    "v", "s", "sys", "sysS", "self", "cself", "udb", "cdb", "sdb",
+const VALUE_CODES: [&str; 11] = [
+    "v", "s", "sys", "sysS", "self", "cself", "udb", "cdb", "sdb", "xy", "xyN",
 ];
 /// Escapes that take a bracketed argument and display nothing.
 const BRACKETED_FORMATTING: [&str; 23] = [
@@ -672,6 +673,32 @@ mod tests {
             text.lines[0].spans,
             [TextSpan::Text("kanji \\.".to_owned())]
         );
+    }
+
+    #[test]
+    fn xy_array_codes_are_value_codes() {
+        // `\xy[A:X:Y]` and `\xyN[Name:X:Y]` are handed to the caller whole,
+        // `\xyN` not mistaken for `\xy`.
+        let seen = std::cell::RefCell::new(Vec::new());
+        let text = expand_values(r"a\xy[1:2:3]b\xyN[Path:0]c", |name, arg| {
+            seen.borrow_mut().push((name.to_owned(), arg.to_owned()));
+            Some("#".to_owned())
+        });
+        assert_eq!(text, "a#b#c");
+        assert_eq!(
+            seen.into_inner(),
+            [
+                ("xy".to_owned(), "1:2:3".to_owned()),
+                ("xyN".to_owned(), "Path:0".to_owned())
+            ]
+        );
+        // Nested in another code, the inner one resolves first.
+        let nested = expand_values(r"\xy[\v[1]:0:0]", |name, arg| match (name, arg) {
+            ("v", "1") => Some("7".to_owned()),
+            ("xy", "7:0:0") => Some("hit".to_owned()),
+            _ => None,
+        });
+        assert_eq!(nested, "hit");
     }
 
     #[test]

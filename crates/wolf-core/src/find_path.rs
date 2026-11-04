@@ -8,15 +8,18 @@
 //! executable gives them. Auto Move plans with the same search
 //! ([`crate::character_path`]).
 //!
+//! `/XY=n` and `/XYN=name` store the path in an XY array
+//! ([`crate::xy_array`]): [`run_find_path_xy`] gives it with the answer.
+//!
 //! Left out (the sample game never uses them): `/TIME`, `/STEP` (no debug
-//! text), `/XY=`, `/XYN=` (the array is left untouched), the loop-override
-//! border rebuild (the effective loop flags are the command's, or the map's
-//! when it names none) and
-//! `<<XY_FIND_PATH_DIR`. Each logs a warning instead of failing silently.
+//! text), the loop-override border rebuild (the effective loop flags are the
+//! command's, or the map's when it names none) and `<<XY_FIND_PATH_DIR`. Each
+//! logs a warning instead of failing silently.
 
 use crate::collision::UnitTiles;
 use crate::interpreter::parse_leading_int;
 use crate::map_info::MapInfo;
+use crate::xy_array::{XyPath, XyTarget};
 
 /// The command's name, 15 bytes.
 pub const PREFIX: &str = "<<FIND_PATH_DIR";
@@ -150,17 +153,47 @@ pub fn run_find_path(
     this_event: Option<u32>,
     map_loop: (bool, bool),
 ) -> String {
+    run_find_path_xy(text, tiles, entities, this_event, map_loop).answer
+}
+
+/// What a `FIND_PATH_DIR` command gives: its answer, and the path for the
+/// XY array it names (`/XY=`, `/XYN=`), if it names one and a path was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundPath {
+    pub answer: String,
+    pub xy: Option<XyPath>,
+}
+
+impl FoundPath {
+    fn answer(answer: impl Into<String>) -> Self {
+        Self {
+            answer: answer.into(),
+            xy: None,
+        }
+    }
+}
+
+/// [`run_find_path`], also giving the path for the XY array the command
+/// names. The array holds the whole path, not the part `/LEN=` cuts off the
+/// answer.
+pub fn run_find_path_xy(
+    text: &str,
+    tiles: Option<&dyn PathTiles>,
+    entities: &[Entity],
+    this_event: Option<u32>,
+    map_loop: (bool, bool),
+) -> FoundPath {
     let Some(request) = Request::parse(text, map_loop) else {
-        return String::new();
+        return FoundPath::answer("");
     };
     request.warn_unsupported(text);
     let Some(tiles) = tiles else {
         log::warn!("FIND_PATH_DIR needs the map's tileset; it has none");
-        return MAKING_PATH_DATA.to_owned();
+        return FoundPath::answer(MAKING_PATH_DATA);
     };
     let (width, height) = tiles.size();
     if width <= 0 || height <= 0 {
-        return MAKING_PATH_DATA.to_owned();
+        return FoundPath::answer(MAKING_PATH_DATA);
     }
     let mover = match request.move_ev {
         -1 => this_event
@@ -180,6 +213,8 @@ struct Request {
     start: (i32, i32),
     goal: (i32, i32),
     positions: bool,
+    /// The XY array to store the path in (`/XY=`, else `/XYN=`).
+    xy: Option<XyTarget>,
     move_ev: i32,
     len: i32,
     exe: i32,
@@ -215,7 +250,7 @@ impl Request {
         } else {
             map_loop
         };
-        let unsupported = ["/TIME", "/STEP", "/XY=", "/XYN="]
+        let unsupported = ["/TIME", "/STEP"]
             .into_iter()
             .filter(|key| rest.contains(key))
             .collect();
@@ -226,6 +261,7 @@ impl Request {
             start,
             goal,
             positions: rest.contains("/POS"),
+            xy: xy_target(rest),
             move_ev: value("/MOVE_EV=").unwrap_or(NO_MOVER),
             len: value("/LEN=").unwrap_or(0),
             exe: value("/EXE=").unwrap_or(-1),
@@ -253,6 +289,23 @@ impl Request {
     }
 }
 
+/// The array a command's options name: `/XY=` and its number, else `/XYN=`
+/// and its name, which ends at the next `/` or at the closing `>>`. A number
+/// that is no whole non-negative number, or an empty name, names none.
+fn xy_target(options: &str) -> Option<XyTarget> {
+    let after = |key: &str| options.find(key).map(|at| &options[at + key.len()..]);
+    let numbered = after("/XY=").and_then(|text| {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        text[..digits].parse().ok().map(XyTarget::Numeric)
+    });
+    numbered.or_else(|| {
+        let text = after("/XYN=")?;
+        let end = text.find(['/', '>']).unwrap_or(text.len());
+        let name = &text[..end];
+        (!name.is_empty()).then(|| XyTarget::Named(name.to_owned()))
+    })
+}
+
 /// `value + size` until non-negative, then `% size` (spec 7.1).
 fn wrap_into(value: i32, size: i32) -> i32 {
     let mut value = i64::from(value);
@@ -268,7 +321,7 @@ fn node_index(x: i32, y: i32, height: i32) -> usize {
     usize::try_from(i64::from(x) * i64::from(height) + i64::from(y)).unwrap_or(usize::MAX)
 }
 
-fn search(request: &Request, tiles: &dyn PathTiles, entities: &[Entity], mover: i32) -> String {
+fn search(request: &Request, tiles: &dyn PathTiles, entities: &[Entity], mover: i32) -> FoundPath {
     let query = Query {
         eight: request.eight_directions,
         v2: request.v2,
@@ -278,9 +331,15 @@ fn search(request: &Request, tiles: &dyn PathTiles, entities: &[Entity], mover: 
         pop_limit: request.pop_limit(),
     };
     match solve(&query, tiles, entities, mover) {
-        Answer::Path(path) => render(&path, request, tiles.size()),
-        Answer::NoPath => NO_PATH.to_owned(),
-        Answer::TooFar => TOO_FAR.to_owned(),
+        Answer::Path(path) => FoundPath {
+            answer: render(&path, request, tiles.size()),
+            xy: request.xy.clone().map(|target| XyPath {
+                target,
+                steps: step_values(&path, request, tiles.size()),
+            }),
+        },
+        Answer::NoPath => FoundPath::answer(NO_PATH),
+        Answer::TooFar => FoundPath::answer(TOO_FAR),
     }
 }
 
@@ -858,9 +917,35 @@ impl Heap {
 }
 
 /// the answer for a found path (spec 7.8).
-fn render(path: &[(i32, i32)], request: &Request, (width, height): (i32, i32)) -> String {
+fn render(path: &[(i32, i32)], request: &Request, size: (i32, i32)) -> String {
     /// Numpad digit by `(dx + 1) * 3 + (dy + 1)`, y down.
     const DIGITS: [char; 9] = ['7', '4', '1', '8', '5', '2', '9', '6', '3'];
+    let mut out = String::new();
+    for (i, pair) in path.windows(2).enumerate() {
+        // A step is cut off, with no terminator, at the `/LEN=` cap.
+        if request.len != 0 && i64::from(request.len) <= i64::try_from(i).unwrap_or(i64::MAX) {
+            return out;
+        }
+        let (from, to) = (pair[0], pair[1]);
+        if request.positions {
+            out.push_str(&format!("{},{}/", to.0, to.1));
+        } else {
+            let (dx, dy) = step_delta(from, to, request, size);
+            out.push(DIGITS[usize::try_from((dx + 1) * 3 + (dy + 1)).unwrap_or(4)]);
+        }
+    }
+    out.push_str(if request.positions { "END" } else { "/END" });
+    out
+}
+
+/// A step's move on each axis, `-1`, `0` or `1`; a looping axis takes the
+/// short way round.
+fn step_delta(
+    from: (i32, i32),
+    to: (i32, i32),
+    request: &Request,
+    (width, height): (i32, i32),
+) -> (i32, i32) {
     let delta = |from: i32, to: i32, size: i32, looped: bool| {
         let mut d = to - from;
         if looped {
@@ -872,23 +957,24 @@ fn render(path: &[(i32, i32)], request: &Request, (width, height): (i32, i32)) -
         }
         d.clamp(-1, 1)
     };
-    let mut out = String::new();
-    for (i, pair) in path.windows(2).enumerate() {
-        // A step is cut off, with no terminator, at the `/LEN=` cap.
-        if request.len != 0 && i64::from(request.len) <= i64::try_from(i).unwrap_or(i64::MAX) {
-            return out;
-        }
-        let (from, to) = (pair[0], pair[1]);
-        if request.positions {
-            out.push_str(&format!("{},{}/", to.0, to.1));
-        } else {
-            let dx = delta(from.0, to.0, width, request.loops.0);
-            let dy = delta(from.1, to.1, height, request.loops.1);
-            out.push(DIGITS[usize::try_from((dx + 1) * 3 + (dy + 1)).unwrap_or(4)]);
-        }
-    }
-    out.push_str(if request.positions { "END" } else { "/END" });
-    out
+    (
+        delta(from.0, to.0, width, request.loops.0),
+        delta(from.1, to.1, height, request.loops.1),
+    )
+}
+
+/// What each step of `path` stores in an XY array: the tile it reaches with
+/// `/POS`, else its move on each axis ([`step_delta`]).
+fn step_values(path: &[(i32, i32)], request: &Request, size: (i32, i32)) -> Vec<(i32, i32)> {
+    path.windows(2)
+        .map(|pair| {
+            if request.positions {
+                pair[1]
+            } else {
+                step_delta(pair[0], pair[1], request, size)
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1013,6 +1099,111 @@ mod tests {
             find(&world, &command("4/v2/NO_LOOP", from, to, "/POS")),
             "1,2/2,2/3,2/END"
         );
+    }
+
+    // --- `/XY=` and `/XYN=`: the path into an XY array ---
+
+    fn find_xy(world: &Walls, command: &str) -> (String, Option<XyPath>) {
+        let found = run_find_path_xy(command, Some(world), &[], None, (false, false));
+        (found.answer, found.xy)
+    }
+
+    fn xy_path(target: XyTarget, steps: &[(i32, i32)]) -> Option<XyPath> {
+        Some(XyPath {
+            target,
+            steps: steps.to_vec(),
+        })
+    }
+
+    #[test]
+    fn xy_stores_the_step_directions_and_the_answer_stays_the_same() {
+        let world = Walls::open((5, 5), &[]);
+        let (from, to) = ((0, 2), (3, 2));
+        let (answer, xy) = find_xy(&world, &command("4/v2/NO_LOOP", from, to, "/XY=7"));
+        assert_eq!(answer, "666/END");
+        assert_eq!(xy, xy_path(XyTarget::Numeric(7), &[(1, 0), (1, 0), (1, 0)]));
+        // Going up and left: deltas are -1, 0 or 1 on each axis.
+        let (answer, xy) = find_xy(&world, &command("4/v2/NO_LOOP", (3, 2), (2, 1), "/XY=0"));
+        assert_eq!(answer.len(), "xx/END".len());
+        let steps = xy.expect("a path").steps;
+        assert_eq!(steps.len(), 2);
+        assert!(steps.iter().all(|&(dx, dy)| dx.abs() + dy.abs() == 1));
+        assert_eq!(steps.iter().map(|s| s.0).sum::<i32>(), -1);
+        assert_eq!(steps.iter().map(|s| s.1).sum::<i32>(), -1);
+    }
+
+    #[test]
+    fn xy_with_pos_stores_the_tiles_of_the_path() {
+        let world = Walls::open((5, 5), &[]);
+        let (answer, xy) = find_xy(
+            &world,
+            &command("4/v2/NO_LOOP", (0, 2), (3, 2), "/POS/XY=7"),
+        );
+        assert_eq!(answer, "1,2/2,2/3,2/END");
+        assert_eq!(xy, xy_path(XyTarget::Numeric(7), &[(1, 2), (2, 2), (3, 2)]));
+    }
+
+    #[test]
+    fn xyn_names_the_array_up_to_the_next_option() {
+        let world = Walls::open((5, 5), &[]);
+        let (answer, xy) = find_xy(
+            &world,
+            &command("4/v2/NO_LOOP", (0, 2), (2, 2), "/XYN=My Route/POS"),
+        );
+        assert_eq!(answer, "1,2/2,2/END");
+        assert_eq!(
+            xy,
+            xy_path(XyTarget::Named("My Route".to_owned()), &[(1, 2), (2, 2)])
+        );
+        // At the end of the command the name stops at `>>`.
+        let (_, xy) = find_xy(&world, &command("4/v2/NO_LOOP", (0, 2), (1, 2), "/XYN=r"));
+        assert_eq!(xy, xy_path(XyTarget::Named("r".to_owned()), &[(1, 0)]));
+    }
+
+    #[test]
+    fn xy_holds_every_step_even_past_the_len_cap() {
+        let world = Walls::open((5, 5), &[]);
+        let (answer, xy) = find_xy(
+            &world,
+            &command("4/v2/NO_LOOP", (0, 2), (3, 2), "/LEN=1/XY=1"),
+        );
+        assert_eq!(answer, "6");
+        assert_eq!(xy.expect("a path").steps.len(), 3);
+    }
+
+    #[test]
+    fn xy_of_a_path_of_no_steps_stores_an_empty_path() {
+        let world = Walls::open((5, 5), &[]);
+        let at = (2, 2);
+        let (answer, xy) = find_xy(&world, &command("4/v2/NO_LOOP", at, at, "/XY=3"));
+        assert_eq!(answer, "/END");
+        assert_eq!(xy, xy_path(XyTarget::Numeric(3), &[]));
+    }
+
+    #[test]
+    fn xy_leaves_the_array_alone_when_no_path_is_found() {
+        // A wall column splits the map.
+        let world = Walls::open((5, 5), &[(2, 0), (2, 1), (2, 2), (2, 3), (2, 4)]);
+        let (answer, xy) = find_xy(&world, &command("4/v2/NO_LOOP", (0, 2), (4, 2), "/XY=3"));
+        assert_eq!(answer, NO_PATH);
+        assert_eq!(xy, None);
+    }
+
+    #[test]
+    fn a_command_without_a_usable_array_stores_nothing() {
+        let world = Walls::open((5, 5), &[]);
+        for extra in ["", "/XY=", "/XY=-1", "/XY=x", "/XYN=", "/XYN=/POS"] {
+            let (_, xy) = find_xy(&world, &command("4/v2/NO_LOOP", (0, 2), (2, 2), extra));
+            assert_eq!(xy, None, "{extra:?}");
+        }
+    }
+
+    #[test]
+    fn xy_deltas_wrap_with_the_loop_like_the_digits_do() {
+        let world = Walls::open((5, 5), &[]);
+        let (answer, xy) = find_xy(&world, &command("4/v2/LOOP_X", (0, 2), (4, 2), "/XY=1"));
+        assert_eq!(answer, "4/END");
+        assert_eq!(xy, xy_path(XyTarget::Numeric(1), &[(-1, 0)]));
     }
 
     #[test]

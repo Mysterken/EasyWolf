@@ -13,9 +13,10 @@ use wolf_parsers::text::{decode_shift_jis, encode_shift_jis};
 
 use crate::common_event::CommonEvents;
 use crate::database::{Databases, DbKind};
-use crate::find_path::{self, Entity, PathTiles, run_find_path};
+use crate::find_path::{self, Entity, PathTiles, run_find_path_xy};
 use crate::interpreter::parse_leading_int;
 use crate::map_info::MapInfo;
+use crate::xy_array::XyPath;
 
 /// What command 122 asks of the host: text files and speech.
 pub trait StringHost {
@@ -249,6 +250,25 @@ const NOT_FOUND: &str = "<<NotFound>>";
 /// - `<<MAKE_EVENT…>>`: `999`; any other command with its `>>` answers an
 ///   empty text, so the command that asked is never dropped.
 pub fn run_special_command(text: &str, sources: &SpecialSources<'_>) -> Option<String> {
+    run_special(text, sources, &mut None)
+}
+
+/// [`run_special_command`], also giving the path a `<<FIND_PATH_DIR…>>` with
+/// `/XY=` or `/XYN=` stores in an XY array, for the caller to store.
+pub fn run_special_command_xy(
+    text: &str,
+    sources: &SpecialSources<'_>,
+) -> Option<(String, Option<XyPath>)> {
+    let mut xy = None;
+    let answer = run_special(text, sources, &mut xy)?;
+    Some((answer, xy))
+}
+
+fn run_special(
+    text: &str,
+    sources: &SpecialSources<'_>,
+    xy: &mut Option<XyPath>,
+) -> Option<String> {
     const WIDTH: &str = "<<GET_STRING_WIDTH_COUNT>>";
     const BYTES: &str = "<<GET_STRING_BYTE_COUNT>>";
     const MAP_EVENT_ID: &str = "<<GET_MAPEVENT_ID_FROM_NAME>>";
@@ -308,13 +328,15 @@ pub fn run_special_command(text: &str, sources: &SpecialSources<'_>) -> Option<S
         let tiles = sources.map.grid.unit_tiles();
         let tiles = tiles.as_ref().map(|tiles| tiles as &dyn PathTiles);
         let entities = Entity::of_map(sources.map);
-        return Some(run_find_path(
+        let found = run_find_path_xy(
             text,
             tiles,
             &entities,
             sources.this_event,
             sources.map.map_loop,
-        ));
+        );
+        *xy = found.xy;
+        return Some(found.answer);
     }
     if text.starts_with(find_path::XY_PREFIX) {
         log::warn!("{} is not implemented: {text}", find_path::XY_PREFIX);

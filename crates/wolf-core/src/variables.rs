@@ -18,6 +18,7 @@
 //! | `9_180_000 + 10 * c + f` | field `f` of character `c` (0 the hero, 1..=5 the followers), see [`HeroFields`] |
 //! | `9_190_000 + f` | field `f` of the running map event (read as 0, not kept by the store) |
 //! | `15_000_000 + 100 * y + n`, `n` in `0..100` | common self variable `C[n]` of common event `y` (`5..10` hold strings) |
+//! | `8_000_000 + x`, `x` in `0..1_000_000` | a random number in `0..=x` per read; read-only |
 //! | `9_900_000 + n` | system string `n` (`Editor.Lang.SystemString.txt`; CE 188 copies `9900033` "[RO] Playing BGM File") |
 //!
 //! Common self variables belong to their common event ([`CommonSelves`]),
@@ -25,11 +26,13 @@
 //! reads them as 0, as it does database cells. Other
 //! ranges (spare variables, event info) are not supported: they read as 0 and cannot be written.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::database::DbKind;
 use crate::direction::Direction;
+use crate::random::{RandomSource, SeededRandom};
 use crate::screen::{CameraSpace, CameraWrite};
 
 use crate::fog::{
@@ -77,6 +80,8 @@ const SELF_BASE: i32 = 1_100_000;
 const COMMON_SELF_BASE: i32 = 1_600_000;
 const NORMAL_BASE: i32 = 2_000_000;
 const STRING_BASE: i32 = 3_000_000;
+/// Random variables: `8_000_000 + x` reads a value in `0..=x`.
+const RANDOM_BASE: i32 = 8_000_000;
 const SYSTEM_BASE: i32 = 9_000_000;
 const SYSTEM_STRING_BASE: i32 = 9_900_000;
 /// Character variables: map events, then the hero and followers, then the
@@ -94,6 +99,8 @@ const OTHER_COMMON_SELF_SPAN: i32 = 1_000_000;
 const CHARACTER_FIELDS: u32 = 10;
 /// Width of the string and system ranges.
 const RANGE_SPAN: i32 = 100_000;
+/// Width of the random range, `8_000_000 ..= 8_999_999`.
+const RANDOM_SPAN: i32 = 1_000_000;
 /// Width of the normal-variable range: the normal variables plus spare
 /// variables 1..9, which Game.exe reads as plain integers.
 const NORMAL_SPAN: i32 = 1_000_000;
@@ -152,6 +159,9 @@ pub enum VarRef {
     Cdb(DbRef),
     /// A cell of the system database (`1_300_000_000 ..= 1_399_999_999`).
     Sdb(DbRef),
+    /// `8_000_000 + max`: each read rolls a number in `0..=max` (the manual's
+    /// "8000000+X"); it cannot be written.
+    Random(u32),
     /// A reference outside the supported ranges.
     Unsupported(i32),
 }
@@ -228,6 +238,9 @@ impl VarRef {
         }
         if let Some(n) = offset(STRING_BASE, RANGE_SPAN) {
             return Self::String(n);
+        }
+        if let Some(n) = offset(RANDOM_BASE, RANDOM_SPAN) {
+            return Self::Random(n);
         }
         if let Some(n) = offset(SYSTEM_BASE, RANGE_SPAN) {
             return Self::System(n);
@@ -335,7 +348,31 @@ pub struct VariableStore {
     pub camera_space: CameraSpace,
     /// Writes to variables 104 / 105, oldest first, taken by the runner.
     camera_writes: Vec<CameraWrite>,
+    /// Rolls the random references (`8_000_000 + x`), which a read takes.
+    dynamic_random: DynamicRandom,
 }
+
+/// The generator behind `8_000_000 + x` reads. A read takes `&self`, so it
+/// rolls through a [`RefCell`]. The state is not part of the game's state:
+/// every two of these compare equal.
+#[derive(Debug, Clone, Default)]
+struct DynamicRandom(RefCell<SeededRandom>);
+
+impl DynamicRandom {
+    /// A value in `0..=max`.
+    fn roll(&self, max: u32) -> i32 {
+        let max = i32::try_from(max).unwrap_or(i32::MAX);
+        self.0.borrow_mut().range_inclusive(0, max)
+    }
+}
+
+impl PartialEq for DynamicRandom {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DynamicRandom {}
 
 impl VariableStore {
     pub fn new() -> Self {
@@ -353,6 +390,7 @@ impl VariableStore {
             }
             VarRef::Normal(n) => self.globals.get(&n).copied().unwrap_or(0),
             VarRef::System(n) => self.system_var(n),
+            VarRef::Random(max) => self.dynamic_random.roll(max),
             VarRef::Character { character, field } => self.character_field(character, field),
             VarRef::String(_)
             | VarRef::SystemString(_)
@@ -411,6 +449,7 @@ impl VariableStore {
                 return self.set_character_field(character, field, value);
             }
             VarRef::Literal(_)
+            | VarRef::Random(_)
             | VarRef::String(_)
             | VarRef::SystemString(_)
             | VarRef::CommonSelf(_)
@@ -796,6 +835,61 @@ mod tests {
         for raw in [1_600_100, 9_200_000, 14_999_999, 16_000_000, i32::MAX] {
             assert_eq!(VarRef::decode(raw), VarRef::Unsupported(raw));
         }
+    }
+
+    #[test]
+    fn decodes_the_random_range() {
+        assert_eq!(VarRef::decode(8_000_000), VarRef::Random(0));
+        assert_eq!(VarRef::decode(8_000_100), VarRef::Random(100));
+        assert_eq!(VarRef::decode(8_999_999), VarRef::Random(999_999));
+        // The ranges either side stay what they were.
+        assert_eq!(VarRef::decode(7_999_999), VarRef::Unsupported(7_999_999));
+        assert_eq!(VarRef::decode(9_000_000), VarRef::System(0));
+    }
+
+    #[test]
+    fn a_random_reference_reads_a_value_from_zero_to_its_bound() {
+        let store = VariableStore::new();
+        let scope = EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        // `8_000_000 + 0` can only be 0.
+        assert!((0..50).all(|_| store.get_int(scope, 8_000_000) == 0));
+        // `8_000_000 + X` stays in `0..=X`, and every value turns up.
+        let mut seen = [false; 6];
+        for _ in 0..500 {
+            let value = store.get_int(scope, 8_000_005);
+            assert!((0..=5).contains(&value), "rolled {value}");
+            seen[usize::try_from(value).unwrap_or(0)] = true;
+        }
+        assert_eq!(seen, [true; 6]);
+        // Even the widest bound stays non-negative.
+        assert!((0..50).all(|_| store.get_int(scope, 8_999_999) >= 0));
+    }
+
+    #[test]
+    fn a_random_reference_cannot_be_written() {
+        let mut store = VariableStore::new();
+        let scope = EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        let before = store.clone();
+        assert!(!store.set_int(scope, 8_000_010, 7));
+        assert_eq!(store, before);
+        assert!((0..50).all(|_| store.get_int(scope, 8_000_010) <= 10));
+    }
+
+    #[test]
+    fn random_rolls_do_not_change_what_two_stores_compare_as() {
+        let (a, b) = (VariableStore::new(), VariableStore::new());
+        let scope = EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        a.get_int(scope, 8_000_100);
+        assert_eq!(a, b);
     }
 
     #[test]

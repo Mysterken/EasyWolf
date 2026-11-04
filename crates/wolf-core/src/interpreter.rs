@@ -67,7 +67,7 @@ use crate::screen::{MapZoom, ScreenScroll, ScreenShake, ScreenTone};
 use crate::screen_position::{ScreenSpace, SubMode};
 use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
-    encode_file, may_save_to, run_special_command,
+    encode_file, may_save_to, run_special_command_xy,
 };
 use crate::system_info::{
     SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE,
@@ -83,6 +83,7 @@ use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelves, Comparison, DbRef, EventScope, SYSTEM_BGM_PITCH,
     SYSTEM_BGM_VOLUME, VarRef, VariableStore,
 };
+use crate::xy_array::XyTarget;
 use wolf_parsers::map::page_options;
 
 /// Command 101: show a message, then wait for confirm.
@@ -1326,9 +1327,42 @@ impl Scope<'_> {
         self.vars.system_var(SYSTEM_RUBY_FONT_SIZE).max(0)
     }
 
+    /// The XY array codes `\xy[a:x:y]` (array number `a`) and
+    /// `\xyN[name:x:y]`: the number at column `x`, row `y`, 0 where nothing
+    /// is stored. Without the row, `[a:x]` and `[name:x]` give the whole
+    /// column, a row to a line. `None` for a malformed argument.
+    fn xy_value(&self, named: bool, arg: &str) -> Option<String> {
+        let number = |text: &str| text.trim().parse::<i32>().ok();
+        let mut parts = arg.split(':');
+        let array = parts.next()?;
+        let x = number(parts.next()?)?;
+        let row = match parts.next() {
+            Some(text) => Some(number(text)?),
+            None => None,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        let target = if named {
+            XyTarget::Named(array.to_owned())
+        } else {
+            XyTarget::Numeric(u32::try_from(number(array)?).ok()?)
+        };
+        let array = self.dbs.xy_arrays.array(&target);
+        Some(match row {
+            Some(y) => array.map_or(0, |array| array.get(x, y)).to_string(),
+            None => {
+                let rows = array.map_or_else(Vec::new, |array| array.column(x));
+                let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+                rows.join("\n")
+            }
+        })
+    }
+
     /// The value of text code `\name[arg]`: `v`, `s`, `sys`, `self`,
-    /// `cself`, or a database cell `udb` / `cdb` / `sdb` `[type:data:field]`.
-    /// `None` for other codes and malformed arguments.
+    /// `cself`, a database cell `udb` / `cdb` / `sdb` `[type:data:field]`, or
+    /// an XY array cell (`xy`, `xyN`). `None` for other codes and malformed
+    /// arguments.
     fn value(&self, name: &str, arg: &str) -> Option<String> {
         let number = |text: &str| text.trim().parse::<i32>().ok();
         if let Some(kind) = match name {
@@ -1355,6 +1389,9 @@ impl Scope<'_> {
                 DbCell::Int(value) => value.to_string(),
                 DbCell::Str(text) => text,
             });
+        }
+        if matches!(name, "xy" | "xyN") {
+            return self.xy_value(name == "xyN", arg);
         }
         let n = u32::try_from(number(arg)?).ok()?;
         let index = usize::try_from(n).ok()?;
@@ -3527,6 +3564,25 @@ struct StringSources<'a> {
     this_event: Option<u32>,
 }
 
+/// Runs the special command `text` (string-op source `<<…>>`) and gives its
+/// answer; the path a `FIND_PATH_DIR` stores in an XY array (`/XY=`,
+/// `/XYN=`) is stored here, once the command has read the databases.
+fn run_special(scope: &mut Scope<'_>, sources: &StringSources<'_>, text: &str) -> Option<String> {
+    let special = SpecialSources {
+        common_events: sources.common_events,
+        map_events: sources.map_events,
+        databases: scope.databases(),
+        host: sources.host,
+        map: sources.map,
+        this_event: sources.this_event,
+    };
+    let (answer, path) = run_special_command_xy(text, &special)?;
+    if let Some(path) = path {
+        scope.dbs.xy_arrays.store_path(&path);
+    }
+    Some(answer)
+}
+
 /// Command 122, `[dest, flags, ..]`. The low nibble of `flags` picks the source:
 ///
 /// - `0`: the literal `str_args[0]` (empty without one), its value codes
@@ -3654,15 +3710,7 @@ fn apply_string_operation(
     let value = match operation {
         STRING_SPECIAL => {
             let answer = if source.starts_with("<<") {
-                let special = SpecialSources {
-                    common_events: sources.common_events,
-                    map_events: sources.map_events,
-                    databases: scope.databases(),
-                    host: sources.host,
-                    map: sources.map,
-                    this_event: sources.this_event,
-                };
-                match run_special_command(&source, &special) {
+                match run_special(scope, sources, &source) {
                     Some(answer) => answer,
                     None => return false,
                 }
@@ -3674,15 +3722,7 @@ fn apply_string_operation(
         STRING_LOAD_FILE => {
             if source.starts_with("<<") {
                 // A name starting `<<` is a special command, as for `0x40200`.
-                let special = SpecialSources {
-                    common_events: sources.common_events,
-                    map_events: sources.map_events,
-                    databases: scope.databases(),
-                    host: sources.host,
-                    map: sources.map,
-                    this_event: sources.this_event,
-                };
-                let Some(answer) = run_special_command(&source, &special) else {
+                let Some(answer) = run_special(scope, sources, &source) else {
                     return false;
                 };
                 current + &expanded(scope, &answer)
@@ -4049,7 +4089,8 @@ const MAX_DYNAMIC_ROWS: i32 = 100;
 /// action is `(flags >> 12) & 0x0F`: `0` inserts `count` default rows at
 /// `row` (a row past the last appends), `1` deletes up to `count` rows from
 /// `row`, `2` copies row `source` over row `row` (a destination past the
-/// last row grows the type), `3` sorts, which is left as it is. `count` is
+/// last row grows the type), `3` sorts `count` rows from `row` by the field
+/// `source` (see `Databases::sort_rows`). For the other actions `count` is
 /// held to `1..=100`. The type is given by name (bit 16, `str_args[1]`) or
 /// index; the database is the one in bits 8..12 (the variable database
 /// otherwise; a 3.3 game's CE 8 `[1, 1600015, 0, 69632, 1]` deletes the row
@@ -4069,7 +4110,8 @@ fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
     let Some(type_index) = scope.dbs.type_index(kind, &address) else {
         return false;
     };
-    let count = usize::try_from(scope.get_int(*count).clamp(1, MAX_DYNAMIC_ROWS)).unwrap_or(1);
+    let wanted = scope.get_int(*count);
+    let count = usize::try_from(wanted.clamp(1, MAX_DYNAMIC_ROWS)).unwrap_or(1);
     // A negative row names none: an insert appends, a delete does nothing.
     let row = usize::try_from(scope.get_int(*row)).unwrap_or(usize::MAX);
     match (*flags >> 12) & 0x0F {
@@ -4083,8 +4125,19 @@ fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
                 None => false,
             }
         }
-        // Sorting rows changes nothing a headless run can see.
-        3 => true,
+        // Sort `count` rows from `row` by field `source` (not held to
+        // `MAX_DYNAMIC_ROWS`; the rows there are bound it). Bits 20..24 of
+        // the flags give the order: 1 descending, else ascending.
+        3 => {
+            let column = usize::try_from(scope.get_int(*source)).unwrap_or(usize::MAX);
+            let descending = (*flags >> 20) & 0x0F == 1;
+            let rows = usize::try_from(wanted).unwrap_or(0);
+            // A negative start names no row, so there is nothing to sort.
+            row == usize::MAX
+                || scope
+                    .dbs
+                    .sort_rows(kind, type_index, row, rows, column, descending)
+        }
         _ => false,
     }
 }
@@ -6540,6 +6593,49 @@ mod tests {
         // The sibling command is not implemented: reported (and logged).
         let skipped = interpreter.take_unsupported();
         assert_eq!(skipped.iter().map(|c| c.index).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn find_path_dir_stores_its_path_in_the_xy_array_it_names() {
+        let ask = |dest, text: &str| EventCommand {
+            str_args: vec![WolfString::new(text)],
+            ..command(122, &[dest, 262_656, 0])
+        };
+        let assign = |dest, text: &str| EventCommand {
+            str_args: vec![WolfString::new(text)],
+            ..command(122, &[dest, 0, 0])
+        };
+        let (mut interpreter, mut world) = run(&[
+            ask(
+                3_000_000,
+                "<<FIND_PATH_DIR8/v2/NO_LOOP/SX=0/SY=1/EX=3/EY=1/POS/XY=4/MOVE_EV=-999>>",
+            ),
+            ask(
+                3_000_001,
+                "<<FIND_PATH_DIR8/v2/NO_LOOP/SX=0/SY=1/EX=2/EY=1/XYN=Route/MOVE_EV=-999>>",
+            ),
+            assign(
+                3_000_002,
+                "\\xy[4:0:0],\\xy[4:2:0],\\xy[4:2:1],\\xyN[Route:1:0],\\xyN[Route:1:1],\\xyN[4:0:0]",
+            ),
+            // A path that is not found leaves the array as it is.
+            ask(
+                3_000_003,
+                "<<FIND_PATH_DIR8/v2/NO_LOOP/SX=0/SY=1/EX=99/EY=99/XY=4/MOVE_EV=-999>>",
+            ),
+        ]);
+        world.map_info = find_path_map();
+        interpreter.resume(NONE, &mut world);
+        // The answers are the usual ones.
+        assert_eq!(world.variables.string(0), "1,1/2,1/3,1/END");
+        assert_eq!(world.variables.string(1), "66/END");
+        // Array 4 holds the tiles; array "Route" the moves; the two
+        // namespaces do not meet (`\xyN[4:..]` is a name, not array 4).
+        assert_eq!(world.variables.string(2), "1,3,1,1,0,0");
+        let numbered = world.databases.xy_arrays.numeric(4).expect("array 4");
+        assert_eq!(numbered.column_count(), 3);
+        assert!(interpreter.take_unsupported().is_empty());
+        assert_eq!(numbered.get(2, 0), 3);
     }
 
     #[test]
@@ -10778,6 +10874,67 @@ mod tests {
     }
 
     #[test]
+    fn scope_expands_xy_array_codes_from_the_numbered_and_named_arrays() {
+        use crate::xy_array::XyTarget;
+        let mut vars = VariableStore::new();
+        let mut selves = CommonSelves::default();
+        let mut dbs = Databases::default();
+        let numbered = XyTarget::Numeric(3);
+        let named = XyTarget::Named("Route".to_owned());
+        dbs.xy_arrays.array_mut(&numbered).set(2, 0, 11);
+        dbs.xy_arrays.array_mut(&numbered).set(2, 1, -4);
+        dbs.xy_arrays.array_mut(&named).set(0, 0, 5);
+        let scope = Scope {
+            vars: &mut vars,
+            common_selves: &mut selves,
+            current_common_event: None,
+            event: SCOPE,
+            dbs: &mut dbs,
+        };
+        let value = |name: &str, arg: &str| scope.value(name, arg);
+        assert_eq!(value("xy", "3:2:0").as_deref(), Some("11"));
+        assert_eq!(value("xy", "3:2:1").as_deref(), Some("-4"));
+        // A cell never written reads 0, so does an array never made.
+        assert_eq!(value("xy", "3:2:2").as_deref(), Some("0"));
+        assert_eq!(value("xy", "9:0:0").as_deref(), Some("0"));
+        // Without a row the whole column comes, one row to a line.
+        assert_eq!(value("xy", "3:2").as_deref(), Some("11\n-4"));
+        assert_eq!(value("xy", "3:7").as_deref(), Some(""));
+        // The named store is its own namespace.
+        assert_eq!(value("xyN", "Route:0:0").as_deref(), Some("5"));
+        assert_eq!(value("xyN", "3:2:0").as_deref(), Some("0"));
+        assert_eq!(value("xyN", "Route:0").as_deref(), Some("5"));
+        // Malformed arguments stay as written.
+        assert_eq!(value("xy", "3"), None);
+        assert_eq!(value("xy", "a:b:c"), None);
+        assert_eq!(value("xy", "3:1:2:3"), None);
+        assert_eq!(value("xyN", "Route"), None);
+        // Through the text expander, beside other codes.
+        assert_eq!(
+            expand_values(r"\xy[3:2:0]/\xyN[Route:0:0]", |n, a| scope.value(n, a)),
+            "11/5"
+        );
+    }
+
+    #[test]
+    fn scope_reads_a_random_reference_and_refuses_to_write_it() {
+        let mut vars = VariableStore::new();
+        let mut selves = CommonSelves::default();
+        let mut dbs = Databases::default();
+        let mut scope = Scope {
+            vars: &mut vars,
+            common_selves: &mut selves,
+            current_common_event: None,
+            event: SCOPE,
+            dbs: &mut dbs,
+        };
+        assert_eq!(scope.get_int(8_000_000), 0);
+        assert!((0..200).all(|_| (0..=3).contains(&scope.get_int(8_000_003))));
+        assert!(!scope.set_int(8_000_003, 9));
+        assert!((0..200).all(|_| (0..=3).contains(&scope.get_int(8_000_003))));
+    }
+
+    #[test]
     fn character_effect_commands_name_their_characters() {
         let mut world = EventWorld::default();
         world.variables.set_int(SCOPE, 2_000_004, 12);
@@ -12363,11 +12520,83 @@ mod tests {
         assert_eq!(rows_of(&world, "Owned Items"), [3, 3, 0, 3]);
     }
 
+    /// Rows of "Items" as `(name, price)`.
+    fn items_of(world: &EventWorld) -> Vec<(String, i32)> {
+        let db = world.databases.variable.as_ref().expect("cdb");
+        db.types[1]
+            .data
+            .iter()
+            .map(|r| (r.string_values[0].as_str().to_owned(), r.int_values[0]))
+            .collect()
+    }
+
+    fn sort_items(args: &[i32]) -> EventCommand {
+        EventCommand {
+            command_type: OPCODE_DB_DYNAMIC_ROW,
+            ..named_type("Items", args)
+        }
+    }
+
+    fn pair(name: &str, price: i32) -> (String, i32) {
+        (name.to_owned(), price)
+    }
+
     #[test]
-    fn dynamic_rows_sort_leaves_the_type_alone() {
+    fn dynamic_rows_sort_an_integer_column_in_both_orders() {
+        // `[type, start, column, flags, count]`; the sort order is bits 20..24.
         let mut world = db_world();
-        let sort = dynamic_row(&[7, 0, 0, rows_flags(3), 1]);
+        let descending = rows_flags(3) | (1 << 20);
+        let sort = dynamic_row(&[7, 0, 0, descending, 2]);
         assert_eq!(skipped_running(&mut world, &[sort]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [3, 0]);
+        let ascending = dynamic_row(&[7, 0, 0, rows_flags(3), 2]);
+        assert_eq!(skipped_running(&mut world, &[ascending]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+    }
+
+    #[test]
+    fn dynamic_rows_sort_a_string_column_by_the_column_argument() {
+        let mut world = db_world();
+        assert_eq!(items_of(&world), [pair("Stone", 1), pair("Herb", 8)]);
+        // Column 0 is the item name: "Herb" sorts before "Stone".
+        let by_name = sort_items(&[7, 0, 0, rows_flags(3), 2]);
+        assert_eq!(skipped_running(&mut world, &[by_name]), []);
+        assert_eq!(items_of(&world), [pair("Herb", 8), pair("Stone", 1)]);
+        // Column 1 is the price: the whole rows move together.
+        let by_price_up = sort_items(&[7, 0, 1, rows_flags(3), 2]);
+        assert_eq!(skipped_running(&mut world, &[by_price_up]), []);
+        assert_eq!(items_of(&world), [pair("Stone", 1), pair("Herb", 8)]);
+        let by_price = sort_items(&[7, 0, 1, rows_flags(3) | (1 << 20), 2]);
+        assert_eq!(skipped_running(&mut world, &[by_price]), []);
+        assert_eq!(items_of(&world), [pair("Herb", 8), pair("Stone", 1)]);
+    }
+
+    #[test]
+    fn dynamic_rows_sort_reads_start_column_and_count_through_variables() {
+        let mut world = db_world();
+        world.variables.set_int(SCOPE, 2_000_001, 0);
+        world.variables.set_int(SCOPE, 2_000_002, 0);
+        world.variables.set_int(SCOPE, 2_000_003, 2);
+        let sort = dynamic_row(&[
+            7,
+            2_000_001,
+            2_000_002,
+            rows_flags(3) | (1 << 20),
+            2_000_003,
+        ]);
+        assert_eq!(skipped_running(&mut world, &[sort]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [3, 0]);
+    }
+
+    #[test]
+    fn dynamic_rows_sort_of_one_row_or_a_missing_column_changes_nothing() {
+        let mut world = db_world();
+        let one = dynamic_row(&[7, 0, 0, rows_flags(3) | (1 << 20), 1]);
+        assert_eq!(skipped_running(&mut world, &[one]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+        // A column the type lacks leaves the rows where they are.
+        let bad_column = dynamic_row(&[7, 0, 9, rows_flags(3) | (1 << 20), 2]);
+        let _ = skipped_running(&mut world, &[bad_column]);
         assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
     }
 
