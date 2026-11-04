@@ -204,8 +204,31 @@ pub(crate) fn draw_sheet_frame(
         entity.world_x + offset_x,
         entity.world_y + offset_y - entity.lift,
     );
-    texture.blit_rect_toned(dest, screen_x, screen_y, frame, entity.opacity, entity.tint);
+    // On a square (□) tile, with no height off the ground, the feet are half a
+    // tile deep in the terrain: the bottom `tile_size / 2` rows of the
+    // frame are drawn at half opacity (alpha 128), the rest as usual.
+    let submerged = if entity.bush && entity.lift <= 0.0 {
+        (tile_size / 2).min(frame.height)
+    } else {
+        0
+    };
+    if submerged == 0 {
+        texture.blit_rect_toned(dest, screen_x, screen_y, frame, entity.opacity, entity.tint);
+        return;
+    }
+    let upper_height = frame.height - submerged;
+    let upper = Rect::new(frame.x, frame.y, frame.width, upper_height);
+    let lower = Rect::new(frame.x, frame.y + upper_height, frame.width, submerged);
+    let lower_opacity = u8::try_from(u16::from(entity.opacity) * BUSH_ALPHA / 255).unwrap_or(0);
+    let lower_y = screen_y.saturating_add(i32::try_from(upper_height).unwrap_or(i32::MAX));
+    if upper_height > 0 {
+        texture.blit_rect_toned(dest, screen_x, screen_y, upper, entity.opacity, entity.tint);
+    }
+    texture.blit_rect_toned(dest, screen_x, lower_y, lower, lower_opacity, entity.tint);
 }
+
+/// The alpha of a character's submerged feet on a square tile.
+const BUSH_ALPHA: u16 = 128;
 
 #[cfg(test)]
 mod tests {

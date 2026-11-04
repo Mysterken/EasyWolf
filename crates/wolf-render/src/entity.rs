@@ -63,6 +63,10 @@ pub struct RenderEntity<'a> {
     /// Character sheets hold the diagonal facings in 6 columns
     /// ([`sheet_columns`]): Game.dat's settings byte 1 is 8.
     pub diagonal_sprites: bool,
+    /// The entity stands on a square (□) tile ([`wolf_parsers::tileset::passability::SQUARE`]):
+    /// a sheet graphic with no [`Self::lift`] draws its feet, half a tile
+    /// up, at half opacity. Set by the host from the map.
+    pub bush: bool,
 }
 
 impl<'a> RenderEntity<'a> {
@@ -82,6 +86,7 @@ impl<'a> RenderEntity<'a> {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            bush: false,
         }
     }
 
@@ -101,6 +106,7 @@ impl<'a> RenderEntity<'a> {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            bush: false,
         }
     }
 
@@ -112,6 +118,12 @@ impl<'a> RenderEntity<'a> {
             diagonal_sprites,
             ..self
         }
+    }
+
+    /// This entity standing on a square tile or not ([`Self::bush`]).
+    #[must_use]
+    pub fn with_bush(self, bush: bool) -> Self {
+        Self { bush, ..self }
     }
 
     /// This entity drawn at `opacity` (255 is opaque, 0 invisible).
@@ -219,9 +231,21 @@ impl<'a> RenderEntity<'a> {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            bush: false,
         }
         .with_lift_and_shadow(lift, shadow);
         Some(actor.map_or(entity, |actor| entity.with_effects(&actor.effects)))
+    }
+
+    /// The map tile the entity stands on: the one holding the middle of its
+    /// own tile square, so it changes halfway through a step. Provisional:
+    /// Game.exe's rule for the tile under a character mid-step is not
+    /// confirmed.
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn tile(&self, tile_size: u32) -> (i32, i32) {
+        let tile = tile_size.max(1) as f32;
+        let of = |world: f32| ((world + tile / 2.0) / tile).floor() as i32;
+        (of(self.world_x), of(self.world_y))
     }
 
     /// World Y of the entity's feet: the bottom edge of its tile.
@@ -497,6 +521,7 @@ mod tests {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            bush: false,
         }
     }
 
@@ -951,6 +976,7 @@ mod tests {
                 height,
             }),
             diagonal_sprites: false,
+            bush: false,
         }
     }
 
@@ -970,6 +996,81 @@ mod tests {
             (xs.clone().min()?, ys.clone().min()?),
             (xs.max()?, ys.max()?),
         ))
+    }
+
+    /// A full-cell red entity in tile row 1 of a `T` x `3T` view, over black.
+    fn bush_pixels(bush: bool, lift: i32) -> FrameBuffer {
+        let tiles = solid_tiles_texture(T);
+        let sheet = bar_sheet(Color::RED, T);
+        let camera = Camera2D::new(T, 3 * T);
+        let entity = sheet_at(&sheet, &sheet, 0)
+            .with_lift_and_shadow(lift, None)
+            .with_bush(bush);
+        let mut fb = FrameBuffer::new(T, 3 * T);
+        render_entities(&mut fb, &camera, &[entity], &tiles, T);
+        fb
+    }
+
+    #[test]
+    fn a_grounded_entity_on_a_square_tile_is_half_see_through_below_half_a_tile() {
+        let fb = bush_pixels(true, 0);
+        let red = |y| fb.get_pixel(8, y).map(|c| c.r);
+        // The upper half of the tile row (rows T..T+8) is opaque, the lower
+        // half (rows T+8..2T) is drawn at alpha 128 over black.
+        assert_eq!(red(T), Some(255));
+        assert_eq!(red(T + 7), Some(255));
+        let half = red(T + 8).unwrap();
+        assert!((126..=130).contains(&half), "half opacity, got {half}");
+        assert_eq!(red(2 * T - 1), Some(half));
+    }
+
+    #[test]
+    fn the_bush_split_is_half_the_tile_whatever_its_size() {
+        // 40 px tiles: the lower 20 rows are see-through.
+        let tile = 40;
+        let tiles = solid_tiles_texture(tile);
+        let (w, h) = (3 * tile, 4 * tile);
+        let sheet = Texture::from_rgba(w, h, vec![Color::RED; (w * h) as usize]).unwrap();
+        let camera = Camera2D::new(tile, 3 * tile);
+        let mut entity = sheet_at(&sheet, &sheet, 0).with_bush(true);
+        entity.world_y = tile as f32;
+        entity.shadow = None;
+        let mut fb = FrameBuffer::new(tile, 3 * tile);
+        render_entities(&mut fb, &camera, &[entity], &tiles, tile);
+        let red = |y| fb.get_pixel(5, y).map(|c| c.r);
+        assert_eq!(red(tile + 19), Some(255));
+        assert!(red(tile + 20).unwrap() < 200);
+    }
+
+    #[test]
+    fn a_lifted_entity_on_a_square_tile_is_drawn_opaque() {
+        let fb = bush_pixels(true, 1);
+        // Raised one pixel, the whole sprite (rows T-1..2T-1) stays opaque.
+        assert_eq!(fb.get_pixel(8, 2 * T - 2).map(|c| c.r), Some(255));
+        assert_eq!(fb.get_pixel(8, T + 12).map(|c| c.r), Some(255));
+    }
+
+    #[test]
+    fn an_entity_off_the_square_tiles_is_drawn_opaque() {
+        let fb = bush_pixels(false, 0);
+        assert_eq!(fb.get_pixel(8, 2 * T - 1).map(|c| c.r), Some(255));
+    }
+
+    #[test]
+    fn an_entity_stands_on_the_tile_its_middle_is_in() {
+        let sheet = bar_sheet(Color::RED, T);
+        let at = |x: f32, y: f32| RenderEntity {
+            world_x: x,
+            world_y: y,
+            ..sheet_entity(&sheet, 0.0)
+        };
+        let t = T as f32;
+        assert_eq!(at(t, 2.0 * t).tile(T), (1, 2));
+        // Walking right: still on tile 1 until the middle crosses into 2.
+        assert_eq!(at(1.4 * t, 2.0 * t).tile(T), (1, 2));
+        assert_eq!(at(1.5 * t, 2.0 * t).tile(T), (2, 2));
+        // Off the top-left of the map.
+        assert_eq!(at(-0.6 * t, -0.6 * t).tile(T), (-1, -1));
     }
 
     #[test]

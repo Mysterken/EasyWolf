@@ -48,6 +48,8 @@ pub mod passability {
     /// Drawn above characters (the editor's star attribute).
     pub const STAR_ABOVE: u32 = 0x10;
     pub const QUARTER_TILE: u32 = 0x20;
+    /// The editor's □: a character standing on it, with no height off the
+    /// ground, is half a tile semi-transparent at the feet.
     pub const SQUARE: u32 = 0x40;
     /// The player can talk to events across this tile.
     pub const COUNTER: u32 = 0x80;
@@ -111,6 +113,12 @@ impl WolfTileSet {
 
     pub fn is_counter(&self, tile_id: usize) -> bool {
         self.has_attribute(tile_id, passability::COUNTER)
+    }
+
+    /// True if the tile is a square (□): a character standing on it is half
+    /// submerged ([`passability::SQUARE`]).
+    pub fn is_square(&self, tile_id: usize) -> bool {
+        self.has_attribute(tile_id, passability::SQUARE)
     }
 
     pub fn tag_number(&self, tile_id: usize) -> Option<u8> {
@@ -323,6 +331,27 @@ mod tests {
             matches!(result, Err(ParserError::InvalidMagic { .. })),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn square_tiles_carry_attribute_0x40_and_nothing_else_does() {
+        let flags = [
+            0,
+            passability::SQUARE,
+            passability::SQUARE | passability::COUNTER,
+            passability::DOWN_ARROW,
+            passability::QUARTER_TILE,
+        ];
+        let set = WolfTileSet {
+            name: WolfString::new("square"),
+            base_tileset_file: WolfString::default(),
+            auto_tile_files: Vec::new(),
+            tag_numbers: vec![0; flags.len()],
+            passability_flags: flags.to_vec(),
+        };
+        let squares: Vec<bool> = (0..6).map(|tile| set.is_square(tile)).collect();
+        // The tile past the flags is no square.
+        assert_eq!(squares, [false, true, true, false, false, false]);
     }
 
     #[test]
