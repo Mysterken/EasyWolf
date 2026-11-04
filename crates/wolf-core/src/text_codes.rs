@@ -911,6 +911,35 @@ mod tests {
     }
 
     #[test]
+    fn the_typography_codes_of_the_editor_help_are_kept_in_their_places() {
+        // `\font`, `\A+` / `\A-`, `\bx`, `\sp`, `\space`, `\cR`, `\wE`
+        // (the editor's 06specialword page).
+        let spans = |raw: &str| expand(raw, values).lines[0].spans.clone();
+        let format = |code| TextSpan::Format(code);
+        assert_eq!(
+            spans("\\font[2]\\A-\\A+\\bx[24]\\sp[30]\\cR[5]\\wE[3]\\font[0]"),
+            [
+                format(FormatCode::Font(2)),
+                format(FormatCode::AntiAlias(false)),
+                format(FormatCode::AntiAlias(true)),
+                format(FormatCode::LineStartX(24)),
+                format(FormatCode::Speed(30)),
+                format(FormatCode::RubyColor(5)),
+                format(FormatCode::BorderWidth(3)),
+                format(FormatCode::Font(0)),
+            ]
+        );
+        assert_eq!(
+            spans("\\space[6]"),
+            [TextSpan::Code(LayoutCode::LineSpacing(6))]
+        );
+        // Their arguments nest like any, and none shows text.
+        let line = &expand("a\\sp[\\v[1]]b", |_: &str, _: &str| Some("9".to_owned())).lines[0];
+        assert_eq!(line.text, "ab");
+        assert_eq!(line.spans[1], format(FormatCode::Speed(9)));
+    }
+
+    #[test]
     fn icons_are_kept_among_the_spans() {
         let text_span = |s: &str| TextSpan::Text(s.to_owned());
         // SampleMapA's Professor: "\i[2]" before the book's name; the text

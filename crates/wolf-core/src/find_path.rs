@@ -19,6 +19,7 @@
 use crate::collision::UnitTiles;
 use crate::interpreter::parse_leading_int;
 use crate::map_info::MapInfo;
+use crate::system_info::{FIND_PATH_LOOP_VERSION, LATEST_ADJUSTED_VERSION};
 use crate::xy_array::{XyPath, XyTarget};
 
 /// The command's name, 15 bytes.
@@ -153,7 +154,15 @@ pub fn run_find_path(
     this_event: Option<u32>,
     map_loop: (bool, bool),
 ) -> String {
-    run_find_path_xy(text, tiles, entities, this_event, map_loop).answer
+    run_find_path_xy(
+        text,
+        tiles,
+        entities,
+        this_event,
+        map_loop,
+        LATEST_ADJUSTED_VERSION,
+    )
+    .answer
 }
 
 /// What a `FIND_PATH_DIR` command gives: its answer, and the path for the
@@ -182,8 +191,9 @@ pub fn run_find_path_xy(
     entities: &[Entity],
     this_event: Option<u32>,
     map_loop: (bool, bool),
+    adjusted_version: i32,
 ) -> FoundPath {
-    let Some(request) = Request::parse(text, map_loop) else {
+    let Some(request) = Request::parse(text, map_loop, adjusted_version) else {
         return FoundPath::answer("");
     };
     request.warn_unsupported(text);
@@ -224,8 +234,10 @@ struct Request {
 impl Request {
     /// `<<FIND_PATH_DIR{4|8}[/v2][/NO_LOOP|/LOOP_X|/LOOP_Y|/LOOP_XY]/SX=a/SY=b/EX=c/EY=d[…]>>`.
     /// `None` when the direction count is not 4 or 8 or a required key is
-    /// missing. Without any of the loop keys the search follows `map_loop`.
-    fn parse(text: &str, map_loop: (bool, bool)) -> Option<Self> {
+    /// missing. Without any of the loop keys the search follows `map_loop`
+    /// from Ver 3.730 on ([`FIND_PATH_LOOP_VERSION`]); a game adjusted to an
+    /// older version never loops by default.
+    fn parse(text: &str, map_loop: (bool, bool), adjusted_version: i32) -> Option<Self> {
         let rest = text.strip_prefix(PREFIX)?;
         let eight_directions = match parse_leading_int(rest) {
             4 => false,
@@ -247,8 +259,10 @@ impl Request {
             (false, true)
         } else if rest.contains("/NO_LOOP") {
             (false, false)
-        } else {
+        } else if adjusted_version >= FIND_PATH_LOOP_VERSION {
             map_loop
+        } else {
+            (false, false)
         };
         let unsupported = ["/TIME", "/STEP"]
             .into_iter()
@@ -1104,7 +1118,14 @@ mod tests {
     // --- `/XY=` and `/XYN=`: the path into an XY array ---
 
     fn find_xy(world: &Walls, command: &str) -> (String, Option<XyPath>) {
-        let found = run_find_path_xy(command, Some(world), &[], None, (false, false));
+        let found = run_find_path_xy(
+            command,
+            Some(world),
+            &[],
+            None,
+            (false, false),
+            LATEST_ADJUSTED_VERSION,
+        );
         (found.answer, found.xy)
     }
 
@@ -1218,7 +1239,9 @@ mod tests {
     fn a_command_without_a_loop_key_follows_the_maps_loop() {
         let parse = |options: &str, map_loop| {
             let text = command("4", (0, 0), (1, 1), options);
-            Request::parse(&text, map_loop).unwrap().loops
+            Request::parse(&text, map_loop, LATEST_ADJUSTED_VERSION)
+                .unwrap()
+                .loops
         };
         let looping = (true, true);
         assert_eq!(parse("", looping), looping, "no key: the map's");
@@ -1227,6 +1250,21 @@ mod tests {
         assert_eq!(parse("/LOOP_Y", (true, false)), (false, true));
         assert_eq!(parse("/LOOP_XY", (false, false)), (true, true));
         assert_eq!(parse("", (false, false)), (false, false));
+    }
+
+    #[test]
+    fn a_game_older_than_version_3730_never_inherits_the_maps_loop() {
+        let parse = |options: &str, adjusted_version| {
+            let text = command("4", (0, 0), (1, 1), options);
+            Request::parse(&text, (true, true), adjusted_version)
+                .unwrap()
+                .loops
+        };
+        assert_eq!(parse("", 372), (false, false), "below 373: NO_LOOP");
+        assert_eq!(parse("", 373), (true, true), "373: the map's");
+        assert_eq!(parse("", LATEST_ADJUSTED_VERSION), (true, true));
+        assert_eq!(parse("/LOOP_X", 372), (true, false), "a key still wins");
+        assert_eq!(parse("/NO_LOOP", 373), (false, false));
     }
 
     #[test]

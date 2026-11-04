@@ -40,8 +40,9 @@ use crate::random::{RandomSource, SeededRandom};
 use crate::save::SavedEvent;
 use crate::screen::{CameraSpace, follow_camera};
 use crate::system_info::{
-    NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y,
-    SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
+    ERASE_HALTS_ROUTE_VERSION, LATEST_ADJUSTED_VERSION, NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR,
+    SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y, SYSTEM_SCREEN_HEIGHT,
+    SYSTEM_SCREEN_WIDTH,
 };
 use crate::variables::{
     CommonSelves, Comparison, EventScope, HeroFields, HeroWrite, VarRef, VariableStore,
@@ -224,6 +225,9 @@ pub struct EventRunner {
     /// Whether the current map wraps on its x / y axis (Game.exe's, set from the map's loop setting by
     /// [`Self::refresh_map_loop`] whenever the host loads a map).
     pub map_loop: (bool, bool),
+    /// `Game.dat`'s adjusted version ([`crate::SystemInfo::adjusted_version`]),
+    /// set by the host; the historical gates read it. Latest unless changed.
+    pub adjusted_version: i32,
     /// Start marks (Game.exe's), one per map event in map order:
     /// set by the hero's action-key and touch checks, cleared when the
     /// event starts as the main event.
@@ -329,6 +333,7 @@ impl Default for EventRunner {
             frame_command_limit: FRAME_COMMAND_LIMIT,
             tile_size: DEFAULT_TILE_SIZE,
             map_loop: (false, false),
+            adjusted_version: LATEST_ADJUSTED_VERSION,
             marks: Vec::new(),
             keys: KeyTracker::NONE,
             read_keys: KeyTracker::NONE,
@@ -458,7 +463,9 @@ impl EventRunner {
     /// Applies the erases command 173 asked for (Game.exe writes the event
     /// at once; nothing reads it before these are applied): a map event of
     /// the current map starts fading ([`EventActor::erase`]). A request for
-    /// the running event's own map that is no longer shown is dropped.
+    /// the running event's own map that is no longer shown is dropped. From
+    /// Ver 3.692 ([`ERASE_HALTS_ROUTE_VERSION`]) the erase also stops the
+    /// event's forced route.
     fn apply_erase_requests(&mut self, events: &[WolfMapEvent]) {
         for request in std::mem::take(&mut self.world.erase_requests) {
             if request.map_id.is_some_and(|map| map != self.map_id) {
@@ -468,6 +475,9 @@ impl EventRunner {
                 && let Some(actor) = self.actors.get_mut(index)
             {
                 actor.erase(request.frames);
+                if self.adjusted_version >= ERASE_HALTS_ROUTE_VERSION {
+                    actor.cancel_forced_route();
+                }
             }
         }
     }
@@ -702,6 +712,7 @@ impl EventRunner {
         info.grid = grid;
         info.hero_full_hitbox = self.hero_full_hitbox;
         info.map_loop = self.map_loop;
+        info.adjusted_version = self.adjusted_version;
     }
 
     /// The tiles of `collision`'s map, kept while its size and tile IDs stay
@@ -5798,6 +5809,57 @@ mod tests {
         assert_eq!(
             talk(&mut runner, &mut player, &events, &world),
             shown("Seven")
+        );
+    }
+
+    #[test]
+    fn erasing_an_event_stops_its_forced_route_from_version_3692_on() {
+        // Event 3 erases event 7 (`173 [7, 60]`) while 7 walks a forced
+        // route up the map. From Ver 3.692 the route stops at the command;
+        // below, it plays on while the event fades.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [
+            visible(test_event(
+                3,
+                1,
+                1,
+                TRIGGER_ACTION_KEY,
+                vec![command(173, &[7, 60])],
+            )),
+            visible(test_event(7, 5, 6, TRIGGER_PARALLEL, Vec::new())),
+        ];
+        let walked = |adjusted_version: i32| {
+            let mut runner = runner_with(&[]);
+            runner.adjusted_version = adjusted_version;
+            runner.reset_actors(&events);
+            runner.actors[1].force_route(hero_route(&[3, 3, 3, 3, 3, 3]));
+            let mut player = Player::new(2, 1);
+            player.facing = Direction::Left;
+            let idle = held(None, false);
+            runner.tick(&mut player, &idle, &events, &world);
+            talk(&mut runner, &mut player, &events, &world);
+            assert!(runner.actors[1].is_erasing(), "the erase was applied");
+            for _ in 0..40 {
+                runner.tick(&mut player, &idle, &events, &world);
+            }
+            (
+                runner.actors[1].has_forced_route(),
+                runner.actors[1].position(),
+            )
+        };
+        let start = {
+            let mut runner = runner_with(&[]);
+            runner.reset_actors(&events);
+            runner.actors[1].position()
+        };
+        let (still_forced, at) = walked(369);
+        assert!(!still_forced, "the route is gone");
+        assert!(at.y >= start.y - 2, "stopped within a step or two: {at:?}");
+        let (_, old) = walked(368);
+        assert!(
+            old.y < at.y,
+            "an older game's route plays on: {old:?} vs {at:?}"
         );
     }
 

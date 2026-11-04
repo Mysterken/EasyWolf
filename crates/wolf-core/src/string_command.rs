@@ -359,6 +359,7 @@ fn run_special(
             &entities,
             sources.this_event,
             sources.map.map_loop,
+            sources.map.adjusted_version,
         );
         *xy = found.xy;
         return Some(found.answer);
