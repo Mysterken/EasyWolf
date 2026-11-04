@@ -956,16 +956,20 @@ pub mod picture_field {
 /// reads 1 (gradual display is not modelled, the text is all there): none of
 /// these end the command.
 ///
-/// `None` (not answered) for mouse hover (a hit test at the mouse
-/// position) and the fields after 23.
+/// - 8, "Mouse Pointer Hover?": 1 when `mouse` (system variables 71 / 72)
+///   lies on the picture ([`Picture::is_under`]), else 0. Provisional: the
+///   hit test is not confirmed in Game.exe.
+///
+/// `None` (not answered) for the fields after 23.
 pub fn picture_info(
     picture: Option<&Picture>,
     field: i32,
     metrics: Option<&dyn PictureMetrics>,
+    mouse: (i32, i32),
 ) -> Option<i32> {
     use picture_field::{
-        ANGLE, BOTTOM_RIGHT_Y, HEIGHT, IN_USE, OPACITY, PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH,
-        STRING_DONE, TOP_LEFT_X, VIDEO_DURATION, VIDEO_POSITION, WIDTH, X, Y, Z_ORDER,
+        ANGLE, BOTTOM_RIGHT_Y, HEIGHT, IN_USE, MOUSE_HOVER, OPACITY, PATTERN, SCALE, SCALE_HEIGHT,
+        SCALE_WIDTH, STRING_DONE, TOP_LEFT_X, VIDEO_DURATION, VIDEO_POSITION, WIDTH, X, Y, Z_ORDER,
     };
     let Some(picture) = picture else {
         return Some(if field == IN_USE { 0 } else { -1 });
@@ -994,8 +998,20 @@ pub fn picture_info(
             picture.corner_field(usize::try_from(field - TOP_LEFT_X).unwrap_or(0))
         }
         Z_ORDER => picture.z_order,
+        MOUSE_HOVER => i32::from(picture.is_under(mouse, metrics)),
         _ => return None,
     })
+}
+
+/// Whether `point` lies in the triangle `a`, `b`, `c` (edges included).
+fn in_triangle(point: (i32, i32), [a, b, c]: [(i32, i32); 3]) -> bool {
+    let side = |from: (i32, i32), to: (i32, i32)| {
+        let cross = i64::from(to.0 - from.0) * i64::from(point.1 - from.1)
+            - i64::from(to.1 - from.1) * i64::from(point.0 - from.0);
+        cross.signum()
+    };
+    let signs = [side(a, b), side(b, c), side(c, a)];
+    !(signs.contains(&1) && signs.contains(&-1))
 }
 
 /// `picture`'s width and height as command 124 reads them, `(0, 0)` when
@@ -1007,6 +1023,37 @@ fn measured(picture: &Picture, metrics: Option<&dyn PictureMetrics>) -> (i32, i3
 }
 
 impl Picture {
+    /// Whether the screen point `mouse` is on the picture. Provisional (the
+    /// hit test is not confirmed in Game.exe; rotation is ignored): a
+    /// free-transformed picture is the quad of its current corners
+    /// (edges included); any other is its anchored box, the cell scaled by
+    /// the current zoom, with the left and top edges in and the right and
+    /// bottom edges out. A picture the host cannot measure has no box.
+    pub fn is_under(&self, mouse: (i32, i32), metrics: Option<&dyn PictureMetrics>) -> bool {
+        let look = &self.look;
+        if let Some([top_left, top_right, bottom_left, bottom_right]) = look.free_transform {
+            return in_triangle(mouse, [top_left, top_right, bottom_right])
+                || in_triangle(mouse, [top_left, bottom_right, bottom_left]);
+        }
+        let Some((width, height)) = metrics.and_then(|metrics| self.base_size(metrics)) else {
+            return false;
+        };
+        let scale = |size: i32, percent: i32| {
+            let scaled = i64::from(size) * i64::from(percent) / i64::from(FULL_PERCENT);
+            i32::try_from(scaled).unwrap_or(i32::MAX)
+        };
+        let (width, height) = (
+            scale(width, look.zoom_width),
+            scale(height, look.zoom_height),
+        );
+        let (dx, dy) = self.anchor.top_left_offset(width, height);
+        let (left, top) = (look.x.saturating_add(dx), look.y.saturating_add(dy));
+        mouse.0 >= left
+            && mouse.1 >= top
+            && i64::from(mouse.0) < i64::from(left) + i64::from(width)
+            && i64::from(mouse.1) < i64::from(top) + i64::from(height)
+    }
+
     /// The size Game.exe keeps for a file or text picture: one cell of the
     /// image (the image cut into `divisions`; Game.exe reads it from the
     /// loaded cell's handle), or the laid-out text. A window's is its own
@@ -1619,6 +1666,77 @@ mod tests {
         assert!(pictures.get(2).unwrap().effects.is_idle());
     }
 
+    /// Field 8 over a centered 64 x 32 picture at (100, 50) zoomed to 50 %:
+    /// the box is x 84..116, y 42..58.
+    fn hover_pictures(free: Option<Corners>) -> Pictures {
+        let mut pictures = Pictures::new();
+        pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: file("Picture/A.png"),
+                change: PictureChange {
+                    anchor: Some(Anchor::Center),
+                    x: Some(100),
+                    y: Some(50),
+                    zoom_width: Some(50),
+                    zoom_height: Some(50),
+                    ..PictureChange::default()
+                },
+            },
+        });
+        if let Some(corners) = free {
+            pictures.apply_measured(moved(1, self::free(corners, 0)), Some(&FixedMetrics));
+        }
+        pictures
+    }
+
+    fn hover(pictures: &Pictures, id: i32, mouse: (i32, i32)) -> Option<i32> {
+        picture_info(
+            pictures.get(id),
+            picture_field::MOUSE_HOVER,
+            Some(&FixedMetrics),
+            mouse,
+        )
+    }
+
+    #[test]
+    fn hover_is_one_inside_the_anchored_zoomed_box() {
+        let pictures = hover_pictures(None);
+        assert_eq!(hover(&pictures, 1, (100, 50)), Some(1));
+        // The top-left edge is in, the bottom-right edge is out.
+        assert_eq!(hover(&pictures, 1, (84, 42)), Some(1));
+        assert_eq!(hover(&pictures, 1, (115, 57)), Some(1));
+        assert_eq!(hover(&pictures, 1, (116, 50)), Some(0));
+        assert_eq!(hover(&pictures, 1, (100, 58)), Some(0));
+        assert_eq!(hover(&pictures, 1, (83, 50)), Some(0));
+        assert_eq!(hover(&pictures, 1, (100, 41)), Some(0));
+    }
+
+    #[test]
+    fn hover_reads_minus_one_without_a_picture() {
+        let pictures = hover_pictures(None);
+        assert_eq!(hover(&pictures, 2, (100, 50)), Some(-1));
+    }
+
+    #[test]
+    fn hover_is_zero_when_the_picture_cannot_be_measured() {
+        let pictures = hover_pictures(None);
+        let blind = picture_info(pictures.get(1), picture_field::MOUSE_HOVER, None, (100, 50));
+        assert_eq!(blind, Some(0));
+    }
+
+    #[test]
+    fn hover_follows_the_corners_of_a_free_transform() {
+        // A parallelogram: top edge 0..40 at y 0, bottom edge 20..60 at y 30.
+        let pictures = hover_pictures(Some([(0, 0), (40, 0), (20, 30), (60, 30)]));
+        assert_eq!(hover(&pictures, 1, (30, 15)), Some(1));
+        assert_eq!(hover(&pictures, 1, (45, 15)), Some(1));
+        // Inside the bounding box but outside the slanted left edge.
+        assert_eq!(hover(&pictures, 1, (5, 25)), Some(0));
+        assert_eq!(hover(&pictures, 1, (100, 15)), Some(0));
+    }
+
     #[test]
     fn anchors_offset_the_box() {
         assert_eq!(Anchor::TopLeft.top_left_offset(10, 6), (0, 0));
@@ -1648,7 +1766,7 @@ mod tests {
     }
 
     fn info(pictures: &Pictures, id: i32, field: i32) -> Option<i32> {
-        picture_info(pictures.get(id), field, Some(&FixedMetrics))
+        picture_info(pictures.get(id), field, Some(&FixedMetrics), (0, 0))
     }
 
     #[test]
@@ -1658,7 +1776,10 @@ mod tests {
         assert_eq!(info(&pictures, 5, picture_field::WIDTH), Some(-1));
         assert_eq!(info(&pictures, 5, picture_field::IN_USE), Some(0));
         // Answered without metrics too.
-        assert_eq!(picture_info(None, picture_field::HEIGHT, None), Some(-1));
+        assert_eq!(
+            picture_info(None, picture_field::HEIGHT, None, (0, 0)),
+            Some(-1)
+        );
     }
 
     #[test]
@@ -1695,7 +1816,6 @@ mod tests {
         // The width scale is 100: the height scale is read instead.
         assert_eq!(read(SCALE), Some(75));
         assert_eq!(read(IN_USE), Some(1));
-        assert_eq!(read(picture_field::MOUSE_HOVER), None);
         // Not a string picture.
         assert_eq!(read(picture_field::STRING_DONE), Some(-1));
     }
@@ -1741,8 +1861,8 @@ mod tests {
         // 120 x 200 % and 33 x 50 %, truncated.
         assert_eq!(size(4), (Some(240), Some(16)));
         // No host to measure with: 0, not an unanswered read.
-        assert_eq!(picture_info(pictures.get(1), WIDTH, None), Some(0));
-        assert_eq!(picture_info(pictures.get(1), HEIGHT, None), Some(0));
+        assert_eq!(picture_info(pictures.get(1), WIDTH, None, (0, 0)), Some(0));
+        assert_eq!(picture_info(pictures.get(1), HEIGHT, None, (0, 0)), Some(0));
     }
 
     #[test]
