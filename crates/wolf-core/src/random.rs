@@ -55,6 +55,11 @@ impl SeededRandom {
         *self = Self::at(seed);
     }
 
+    /// The generator's current state: the seed the next roll steps from.
+    pub const fn state(&self) -> u32 {
+        self.state
+    }
+
     const fn at(state: u32) -> Self {
         Self {
             state: if state == 0 {

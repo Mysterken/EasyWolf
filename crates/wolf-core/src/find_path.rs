@@ -24,7 +24,7 @@ use crate::xy_array::{XyPath, XyTarget};
 
 /// The command's name, 15 bytes.
 pub const PREFIX: &str = "<<FIND_PATH_DIR";
-/// The sibling command, not implemented.
+/// The sibling command, read like [`PREFIX`]'s.
 pub const XY_PREFIX: &str = "<<XY_FIND_PATH_DIR";
 
 /// The answer when no path exists.
@@ -238,7 +238,9 @@ impl Request {
     /// from Ver 3.730 on ([`FIND_PATH_LOOP_VERSION`]); a game adjusted to an
     /// older version never loops by default.
     fn parse(text: &str, map_loop: (bool, bool), adjusted_version: i32) -> Option<Self> {
-        let rest = text.strip_prefix(PREFIX)?;
+        let rest = text
+            .strip_prefix(PREFIX)
+            .or_else(|| text.strip_prefix(XY_PREFIX))?;
         let eight_directions = match parse_leading_int(rest) {
             4 => false,
             8 => true,
@@ -1151,6 +1153,15 @@ mod tests {
         assert!(steps.iter().all(|&(dx, dy)| dx.abs() + dy.abs() == 1));
         assert_eq!(steps.iter().map(|s| s.0).sum::<i32>(), -1);
         assert_eq!(steps.iter().map(|s| s.1).sum::<i32>(), -1);
+    }
+
+    #[test]
+    fn the_xy_command_is_read_like_the_plain_one() {
+        let world = Walls::open((5, 5), &[]);
+        let plain = command("4/v2/NO_LOOP", (0, 2), (3, 2), "/XY=7");
+        let sibling = plain.replace("<<FIND_PATH_DIR", "<<XY_FIND_PATH_DIR");
+        assert_eq!(find_xy(&world, &sibling), find_xy(&world, &plain));
+        assert_eq!(find_xy(&world, &sibling).0, "666/END");
     }
 
     #[test]

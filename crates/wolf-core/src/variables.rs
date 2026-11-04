@@ -71,6 +71,9 @@ pub const SYSTEM_CAMERA_X: u32 = 104;
 /// weighted ([`VariableStore::frame_commands`]).
 pub const SYSTEM_FRAME_COMMANDS: u32 = 108;
 pub const SYSTEM_CAMERA_Y: u32 = 105;
+/// System variable 110: the random generator's seed. A write re-seeds
+/// the generator behind `8_000_000 + x`, a read gives its current state.
+pub const SYSTEM_RANDOM_SEED: u32 = 110;
 /// What [`SYSTEM_BGM_VOLUME`] and [`SYSTEM_BGM_PITCH`] read before any
 /// music sets them.
 const FULL_PERCENT: i32 = 100;
@@ -376,6 +379,16 @@ impl DynamicRandom {
         let max = i32::try_from(max).unwrap_or(i32::MAX);
         self.0.borrow_mut().range_inclusive(0, max)
     }
+
+    /// Re-seeds the generator (system variable 110).
+    fn set_seed(&self, seed: u32) {
+        self.0.borrow_mut().set_seed(seed);
+    }
+
+    /// The generator's state, as system variable 110 reads it.
+    fn state(&self) -> i32 {
+        i32::from_ne_bytes(self.0.borrow().state().to_ne_bytes())
+    }
 }
 
 impl PartialEq for DynamicRandom {
@@ -449,6 +462,11 @@ impl VariableStore {
                 self.camera_writes.push(CameraWrite::Y(y));
             }
             VarRef::System(SYSTEM_MOUSE_WHEEL) => self.mouse_wheel.set(value),
+            VarRef::System(SYSTEM_RANDOM_SEED) => {
+                // The bits of the written integer are the seed.
+                self.dynamic_random
+                    .set_seed(u32::from_ne_bytes(value.to_ne_bytes()));
+            }
             VarRef::System(n) if is_read_only_system(n) => return false,
             VarRef::System(n) => {
                 // the font thickness stays in 1..=10.
@@ -565,6 +583,7 @@ impl VariableStore {
             SYSTEM_CAMERA_Y => return self.camera_space.wrap_y(self.camera.1),
             SYSTEM_FRAME_COMMANDS => return i32::try_from(self.frame_commands).unwrap_or(i32::MAX),
             SYSTEM_MOUSE_WHEEL => return self.mouse_wheel.get(),
+            SYSTEM_RANDOM_SEED => return self.dynamic_random.state(),
             SYSTEM_TOUCH_TO_MOUSE => 1,
             SYSTEM_BGM_VOLUME | SYSTEM_BGM_PITCH => FULL_PERCENT,
             SYSTEM_MESSAGE_SPEED => DEFAULT_MESSAGE_SPEED,
@@ -1124,6 +1143,32 @@ mod tests {
         let mut none = VariableStore::new();
         none.camera = (5, 6);
         assert_eq!(none.get_int(SCOPE, 9_000_104), 5);
+    }
+
+    #[test]
+    fn system_variable_110_seeds_the_random_references() {
+        const SEED: i32 = 9_000_110;
+        const ROLL: i32 = 8_000_000 + 1_000;
+        let rolls = |vars: &VariableStore| {
+            (0..8)
+                .map(|_| vars.get_int(SCOPE, ROLL))
+                .collect::<Vec<_>>()
+        };
+        let mut vars = VariableStore::new();
+        assert!(vars.set_int(SCOPE, SEED, 1234));
+        assert_eq!(vars.get_int(SCOPE, SEED), 1234, "a read gives the seed");
+        let first = rolls(&vars);
+        assert_ne!(vars.get_int(SCOPE, SEED), 1234, "a roll steps the state");
+        // Re-seeding replays the same numbers.
+        vars.set_int(SCOPE, SEED, 1234);
+        assert_eq!(rolls(&vars), first);
+        let mut other = VariableStore::new();
+        other.set_int(SCOPE, SEED, 1234);
+        assert_eq!(rolls(&other), first);
+        assert!(first.iter().all(|n| (0..=1_000).contains(n)));
+        // A seed with the high bit set keeps its bits.
+        vars.set_int(SCOPE, SEED, -5);
+        assert_eq!(vars.get_int(SCOPE, SEED), -5);
     }
 
     #[test]

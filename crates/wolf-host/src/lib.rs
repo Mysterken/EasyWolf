@@ -7,6 +7,7 @@
 //! memory; windows, audio devices and key events stay with each front end.
 
 pub mod assets;
+pub mod audio_length;
 pub mod audio_volume;
 pub mod calendar;
 #[cfg(not(target_arch = "wasm32"))]
@@ -57,7 +58,7 @@ pub mod zip_source;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod zip_writer;
 
-pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title, has_game_dat};
+pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title, game_titles, has_game_dat};
 pub use audio_volume::{VolumeHandle, Volumes};
 #[cfg(not(target_arch = "wasm32"))]
 pub use clock::InstantClock;

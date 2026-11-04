@@ -385,6 +385,23 @@ impl Databases {
         Some(expand_index_macro(name, data_index))
     }
 
+    /// Gives row `data_index` of type `type_index` in `kind` the name `name`
+    /// (a CSV load's `<<!--DATANAME--!>>` cell). False when the row is not
+    /// there.
+    pub fn set_data_name(
+        &mut self,
+        kind: DbKind,
+        type_index: usize,
+        data_index: usize,
+        name: &str,
+    ) -> bool {
+        self.database_mut(kind)
+            .and_then(|db| db.types.get_mut(type_index))
+            .and_then(|db_type| db_type.data.get_mut(data_index))
+            .map(|row| row.name = WolfString::new(name.to_owned()))
+            .is_some()
+    }
+
     /// The name of field `field` of type `type_index` in `kind`, its `\d[X]`
     /// macros read as the field's column plus `X`; `None` for a field that
     /// is not there.

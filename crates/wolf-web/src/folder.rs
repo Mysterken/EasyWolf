@@ -308,6 +308,14 @@ impl StringHost for WebFolder {
     fn speak(&self, request: &SpeechRequest<'_>) -> bool {
         speech::speak(request)
     }
+
+    fn game_title(&self) -> Option<(String, String)> {
+        wolf_host::game_titles(self.data.as_deref()?)
+    }
+
+    fn sound_duration_ms(&self, file: &str) -> Option<u64> {
+        wolf_host::audio_length::duration_ms(&self.read_file(file)?)
+    }
 }
 
 /// The entry names directly inside `dir` of the fetched `Data` folder.

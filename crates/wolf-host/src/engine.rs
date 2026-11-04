@@ -6137,8 +6137,8 @@ mod tests {
         let mut host = drag_choices(0x33);
         let from = row_center(&host, 0);
         let mut finger = Finger::at(&mut host, from);
-        let top = off_the_rows(&host, false, 6);
-        let bottom = off_the_rows(&host, true, 6);
+        let top = off_the_rows(&host, false, crate::pointer::TAP_SLOP);
+        let bottom = off_the_rows(&host, true, crate::pointer::TAP_SLOP);
         finger.drag_to(&mut host, top, 2);
         let mut changes = 0;
         let mut last = cursor(&host);

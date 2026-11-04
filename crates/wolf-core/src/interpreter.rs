@@ -1410,6 +1410,22 @@ impl Scope<'_> {
         }
         let n = u32::try_from(number(arg)?).ok()?;
         let index = usize::try_from(n).ok()?;
+        // `\v1[n]`..`\v9[n]` read spare variable slot `100_000 * digit + n`.
+        if let Some(digit) = name
+            .strip_prefix('v')
+            .and_then(|d| d.parse::<u32>().ok())
+            .filter(|_| name.len() == 2)
+        {
+            let slot = digit.checked_mul(100_000)?.checked_add(n)?;
+            return Some(
+                self.vars
+                    .globals
+                    .get(&slot)
+                    .copied()
+                    .unwrap_or(0)
+                    .to_string(),
+            );
+        }
         match name {
             "v" => Some(self.vars.globals.get(&n).copied().unwrap_or(0).to_string()),
             "sys" => Some(self.vars.system_var(n).to_string()),
@@ -4194,6 +4210,12 @@ fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
     }
 }
 
+/// The flag a CSV cell starts with when it holds the row's name (the export adds it at the end
+/// of each row).
+const CSV_DATA_NAME_FLAG: &str = "<<!--DATANAME--!>>";
+/// What the export writes for a comma inside a row's name.
+const CSV_COMMA: &str = "<<COMMA>>";
+
 /// Command 251: `[type, _, _, flags, dest]` with the file in `str_args[0]`
 /// (value codes expanded). Loads a `.csv` file into the type: the first
 /// record is a header of field names and is skipped, then record `r`, column
@@ -4202,7 +4224,8 @@ fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
 /// (quotes, doubled quotes, line breaks inside quotes), as a Pro game's
 /// language files do. `dest` reads 0 once loaded, and -1 when the file is
 /// missing, not a `.csv`, or no host reads files: the game goes on, as with
-/// an optional translation file. Provisional: how Game.exe treats surplus
+/// an optional translation file. A cell holding `<<!--DATANAME--!>>` gives its row a name (the text
+/// after the flag, `<<COMMA>>` read as a comma) instead of setting a field. Provisional: how Game.exe treats surplus
 /// stored rows, row names and the flags' other bits is not confirmed.
 fn apply_database_file_io(
     command: &EventCommand,
@@ -4240,7 +4263,21 @@ fn apply_database_file_io(
         if wanted > rows {
             scope.dbs.insert_rows(kind, type_slot, rows, wanted - rows);
         }
-        for (field, cell) in record.iter().enumerate() {
+        // The cell flagged `<<!--DATANAME--!>>` is the row's name, not a field's: the cells
+        // around it keep their field numbers.
+        let mut cells = Vec::with_capacity(record.len());
+        for cell in record {
+            match cell.split_once(CSV_DATA_NAME_FLAG) {
+                Some((_, name)) => {
+                    let name = name.replace(CSV_COMMA, ",");
+                    if let Ok(row) = usize::try_from(row) {
+                        scope.dbs.set_data_name(kind, type_slot, row, &name);
+                    }
+                }
+                None => cells.push(cell),
+            }
+        }
+        for (field, cell) in cells.into_iter().enumerate() {
             let Some(is_string) = scope.dbs.field_is_string(kind, type_slot, field) else {
                 break;
             };
@@ -6656,9 +6693,10 @@ mod tests {
         assert!(!route.contains("3,1/"), "{route}");
         // The NPC's own tile can be a destination (the 2x2 rule).
         assert_eq!(world.variables.string(2), "6");
-        // The sibling command is not implemented: reported (and logged).
+        // The sibling command is read like the plain one.
         let skipped = interpreter.take_unsupported();
-        assert_eq!(skipped.iter().map(|c| c.index).collect::<Vec<_>>(), [3]);
+        assert_eq!(skipped.iter().map(|c| c.index).collect::<Vec<_>>(), []);
+        assert_eq!(world.variables.string(3), "3/END");
     }
 
     #[test]
@@ -12800,6 +12838,65 @@ mod tests {
                 ("Map".into(), 5)
             ]
         );
+    }
+
+    #[test]
+    fn db_file_io_names_rows_from_the_dataname_cell() {
+        // The export adds the flagged name at the end of each row; a comma in a name is
+        // `<<COMMA>>`. A flagged cell in front of the fields moves none of them.
+        let csv = "Name,Price,\r\n\
+                   Axe,10,<<!--DATANAME--!>>Big<<COMMA>> Axe\r\n\
+                   <<!--DATANAME--!>>Bow Row,Bow,20\r\n";
+        let files = Rc::new(MemoryFiles::default());
+        files
+            .0
+            .borrow_mut()
+            .insert("Data/Names.csv".to_owned(), csv.as_bytes().to_vec());
+        let mut world = csv_world(&files);
+        assert_eq!(
+            skipped_running(&mut world, &[file_io("Data/Names.csv")]),
+            []
+        );
+        let items = &world.databases.variable.as_ref().expect("cdb").types[1];
+        let rows: Vec<_> = items
+            .data
+            .iter()
+            .map(|r| {
+                (
+                    r.name.as_str().to_owned(),
+                    r.string_values[0].as_str().to_owned(),
+                    r.int_values[0],
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Big, Axe".into(), "Axe".into(), 10),
+                ("Bow Row".into(), "Bow".into(), 20)
+            ]
+        );
+    }
+
+    #[test]
+    fn spare_variable_text_codes_read_the_slot_of_their_digit() {
+        // `\v1[3]` reads global 100_003 (spare variable 1, number 3), `\v[3]` global 3.
+        let files = Rc::new(MemoryFiles::default());
+        files.0.borrow_mut().insert(
+            "Data/Talk_2.csv".to_owned(),
+            b"Name,Price\r\nAxe,10\r\n".to_vec(),
+        );
+        let mut world = csv_world(&files);
+        world.variables.set_int(SCOPE, 2_000_003, 1);
+        world.variables.set_int(SCOPE, 2_100_003, 2);
+        let loaded = |world: &mut EventWorld, path: &str| {
+            skipped_running(world, &[file_io(path)]);
+            v(world, 6)
+        };
+        assert_eq!(loaded(&mut world, "Data/Talk_\\v1[3].csv"), 0);
+        assert_eq!(loaded(&mut world, "Data/Talk_\\v[3].csv"), -1);
+        assert_eq!(loaded(&mut world, "Data/Talk_\\v0[3].csv"), -1);
+        assert_eq!(loaded(&mut world, "Data/Talk_\\v2[3].csv"), -1);
     }
 
     #[test]

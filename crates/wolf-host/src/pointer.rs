@@ -178,7 +178,7 @@ const MAX_LONG_PRESS_MS: u32 = 2000;
 
 /// How far, in game pixels, a finger may wander and still be a tap. A host
 /// default.
-pub const TAP_SLOP: i32 = 16;
+pub const TAP_SLOP: i32 = 20;
 
 /// How far, in millimetres on the device, a finger drags for one swipe press
 /// ([`PointerInput::swipe_step`]). An `EASYWolf` host default, the same on every
@@ -1350,7 +1350,7 @@ mod tests {
         input.touch_end(1);
         assert_eq!(
             input.take_tap(),
-            Some(Tap::One((56, 44))),
+            Some(Tap::One((60, 40))),
             "within the slop"
         );
 
@@ -1500,8 +1500,8 @@ mod tests {
         input.cursor(on_game(100 + TAP_SLOP, 100));
         assert_eq!(input.dragging(), None, "still a click in the making");
         input.cursor(on_game(100 + TAP_SLOP + 4, 100));
-        assert_eq!(input.dragging(), Some((120, 100)));
-        input.button(POINTER_LEFT, false, on_game(120, 100));
+        assert_eq!(input.dragging(), Some((100 + TAP_SLOP + 4, 100)));
+        input.button(POINTER_LEFT, false, on_game(100 + TAP_SLOP + 4, 100));
         assert_eq!(input.dragging(), None);
         assert_eq!(input.take_tap(), None);
         input.button(POINTER_LEFT, true, on_game(10, 10));
@@ -1649,7 +1649,7 @@ mod tests {
         input.touch_move(1, on_game(100 + TAP_SLOP, 100));
         assert_eq!(input.dragging(), None, "still a tap in the making");
         input.touch_move(1, on_game(100 + TAP_SLOP + 4, 100));
-        assert_eq!(input.dragging(), Some((120, 100)));
+        assert_eq!(input.dragging(), Some((100 + TAP_SLOP + 4, 100)));
         input.touch_end(1);
         assert_eq!(input.dragging(), None);
         // Two fingers and a long press are no drag.
