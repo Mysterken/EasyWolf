@@ -11,8 +11,8 @@ use wolf_render::Color;
 use wolf_render::overlay::{HudBounds, OverlayCanvas, VectorIcon, text_width, ui_scale};
 
 use crate::settings::{
-    FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode, SoundFontChoice,
-    is_plain_file_name,
+    DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode,
+    SoundFontChoice, is_plain_file_name,
 };
 
 /// Width of one glyph of the overlay font, in glyph pixels.
@@ -220,6 +220,7 @@ impl SettingsTab {
                 Setting::PadScale,
                 Setting::LeftHanded,
                 Setting::Haptics,
+                Setting::DpadStyle,
             ],
             Self::Touch => &[
                 Setting::TapAssist,
@@ -292,6 +293,7 @@ enum Kind {
 /// One editable row of the modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Setting {
+    DpadStyle,
     PadLayout,
     PadOpacity,
     PadScale,
@@ -415,7 +417,8 @@ impl Setting {
             | Self::NoClip
             | Self::ShowCollision
             | Self::ShowEventIds => Kind::Toggle,
-            Self::PadLayout
+            Self::DpadStyle
+            | Self::PadLayout
             | Self::ScaleMode
             | Self::TextureFilter
             | Self::DiagnosticHud
@@ -434,6 +437,7 @@ impl Setting {
 
     fn label(self) -> &'static str {
         match self {
+            Self::DpadStyle => "Control Type",
             Self::PadLayout => "Virtual Pad Layout",
             Self::PadOpacity => "Pad Opacity",
             Self::PadScale => "Pad Size",
@@ -593,6 +597,18 @@ impl Setting {
 
     fn cycle_choice(self, settings: &mut PlayerSettings, soundfonts: &[String], forward: bool) {
         match self {
+            Self::DpadStyle => {
+                settings.dpad_style = cycle(
+                    settings.dpad_style,
+                    &[
+                        DpadStyle::Cross4Way,
+                        DpadStyle::Octagon8Way,
+                        DpadStyle::Joystick,
+                        DpadStyle::DragToWalk,
+                    ],
+                    forward,
+                );
+            }
             Self::PadLayout => {
                 settings.pad_layout = cycle(
                     settings.pad_layout,
@@ -652,6 +668,7 @@ impl Setting {
     /// Puts this setting back to its value in `defaults`.
     fn reset(self, settings: &mut PlayerSettings, defaults: &PlayerSettings) {
         match self {
+            Self::DpadStyle => settings.dpad_style = defaults.dpad_style,
             Self::PadLayout => settings.pad_layout = defaults.pad_layout,
             Self::PadOpacity => settings.pad_opacity = defaults.pad_opacity,
             Self::PadScale => settings.pad_scale = defaults.pad_scale,
@@ -684,6 +701,12 @@ impl Setting {
     /// The text a choice row shows between its arrows.
     fn choice_text(self, settings: &PlayerSettings) -> String {
         let text = match self {
+            Self::DpadStyle => match settings.dpad_style {
+                DpadStyle::Cross4Way => "4-Way",
+                DpadStyle::Octagon8Way => "8-Way",
+                DpadStyle::Joystick => "Joystick",
+                DpadStyle::DragToWalk => "Drag-to-Walk",
+            },
             Self::PadLayout => match settings.pad_layout {
                 PadLayout::Classic => "Classic",
                 PadLayout::Off => "Off",
@@ -1880,7 +1903,7 @@ mod tests {
             .iter()
             .map(|tab| (tab.row_count(false), tab.row_count(true)))
             .collect();
-        assert_eq!(counts, [(5, 5), (5, 5), (5, 5), (4, 4), (1, 6)]);
+        assert_eq!(counts, [(6, 6), (5, 5), (5, 5), (4, 4), (1, 6)]);
 
         // Locked: Developer is skipped in both directions and the cycle wraps.
         assert_eq!(SettingsTab::Audio.next(false), SettingsTab::Controls);
@@ -2066,6 +2089,23 @@ mod tests {
         assert_eq!(settings.pad_layout, PadLayout::Classic);
         nav(&mut overlay, &mut settings, SettingsNav::Confirm);
         assert_eq!(settings.pad_layout, PadLayout::Off);
+
+        // The control type is the Controls tab's last row, four choices that wrap both ways.
+        nav(&mut overlay, &mut settings, SettingsNav::Up);
+        assert_eq!(settings.dpad_style, DpadStyle::Cross4Way);
+        nav(&mut overlay, &mut settings, SettingsNav::Left);
+        assert_eq!(settings.dpad_style, DpadStyle::DragToWalk);
+        nav(&mut overlay, &mut settings, SettingsNav::Right);
+        assert_eq!(settings.dpad_style, DpadStyle::Cross4Way);
+        for expected in [
+            DpadStyle::Octagon8Way,
+            DpadStyle::Joystick,
+            DpadStyle::DragToWalk,
+            DpadStyle::Cross4Way,
+        ] {
+            nav(&mut overlay, &mut settings, SettingsNav::Confirm);
+            assert_eq!(settings.dpad_style, expected);
+        }
 
         overlay.open(SettingsTab::Display);
         nav(&mut overlay, &mut settings, SettingsNav::Left);

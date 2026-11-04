@@ -62,9 +62,10 @@ trait SettingText: Sized {
 }
 
 /// Gives a unit-variant enum its text form in the settings file: lowercase words joined by
-/// underscores. Reading ignores case and surrounding blanks.
+/// underscores. Reading ignores case and surrounding blanks, and also accepts the aliases listed
+/// after a `|`.
 macro_rules! text_enum {
-    ($type:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+    ($type:ident { $($variant:ident => $text:literal $(| $alias:literal)*),+ $(,)? }) => {
         impl SettingText for $type {
             fn as_text(&self) -> &'static str {
                 match self {
@@ -74,7 +75,9 @@ macro_rules! text_enum {
 
             fn from_text(text: &str) -> Option<Self> {
                 let text = text.trim();
-                $(if text.eq_ignore_ascii_case($text) {
+                $(if text.eq_ignore_ascii_case($text)
+                    $(|| text.eq_ignore_ascii_case($alias))*
+                {
                     return Some(Self::$variant);
                 })+
                 None
@@ -111,6 +114,40 @@ impl SettingText for PadLayout {
         } else {
             None
         }
+    }
+}
+
+/// The directional control presented on touch screens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DpadStyle {
+    /// Classic 4-directional cross (Up, Down, Left, Right).
+    #[default]
+    Cross4Way,
+    /// 8-directional faceted D-pad supporting true diagonal hero movement.
+    Octagon8Way,
+    /// Virtual analog joystick with a thumb knob and a dead zone.
+    Joystick,
+    /// Directional controls hidden: movement is driven by tap-to-walk and drag.
+    DragToWalk,
+}
+
+text_enum!(DpadStyle {
+    Cross4Way => "cross_4way" | "4way" | "cross" | "classic",
+    Octagon8Way => "octagon_8way" | "8way" | "octagon",
+    Joystick => "joystick" | "stick" | "analog",
+    DragToWalk => "drag_to_walk" | "drag" | "touch" | "tap",
+});
+
+impl DpadStyle {
+    /// The style as the settings file writes it (`cross_4way`, `octagon_8way`, `joystick`,
+    /// `drag_to_walk`), which a front end may also use as a name.
+    pub fn as_text(self) -> &'static str {
+        SettingText::as_text(&self)
+    }
+
+    /// Whether the style draws a directional control to hold at all.
+    pub fn shows_dpad(self) -> bool {
+        self != Self::DragToWalk
     }
 }
 
@@ -253,6 +290,8 @@ text_enum!(HudCorner {
 pub struct PlayerSettings {
     // Controls and the virtual pad.
     pub pad_layout: PadLayout,
+    /// The directional control the pad shows (the D-pad, a joystick, or none).
+    pub dpad_style: DpadStyle,
     /// `0.10..=1.00`, default `0.50`.
     pub pad_opacity: f32,
     /// `0.60..=1.50`, default `1.00`.
@@ -330,6 +369,7 @@ impl Default for PlayerSettings {
     fn default() -> Self {
         Self {
             pad_layout: PadLayout::default(),
+            dpad_style: DpadStyle::default(),
             pad_opacity: PAD_OPACITY.2,
             pad_scale: PAD_SCALE.2,
             left_handed: false,
@@ -402,6 +442,10 @@ impl PlayerSettings {
                 "pad_layout" => {
                     settings.pad_layout =
                         PadLayout::from_text(value).unwrap_or(defaults.pad_layout);
+                }
+                "dpad_style" => {
+                    settings.dpad_style =
+                        DpadStyle::from_text(value).unwrap_or(defaults.dpad_style);
                 }
                 "pad_opacity" => {
                     settings.pad_opacity =
@@ -502,6 +546,7 @@ impl PlayerSettings {
         let mut text = format!(
             "# EASYWolf Player Settings\n\
              pad_layout={}\n\
+             dpad_style={}\n\
              pad_opacity={:.2}\n\
              pad_scale={:.2}\n\
              left_handed={}\n\
@@ -530,6 +575,7 @@ impl PlayerSettings {
              show_collision={}\n\
              show_event_ids={}\n",
             self.pad_layout.as_text(),
+            self.dpad_style.as_text(),
             clamp_float(self.pad_opacity, PAD_OPACITY),
             clamp_float(self.pad_scale, PAD_SCALE),
             u8::from(self.left_handed),
@@ -814,6 +860,7 @@ mod tests {
         String::from(
             "# EASYWolf Player Settings\n\
              pad_layout=classic\n\
+             dpad_style=cross_4way\n\
              pad_opacity=0.50\n\
              pad_scale=1.00\n\
              left_handed=0\n\
@@ -848,6 +895,7 @@ mod tests {
     fn everything_changed() -> PlayerSettings {
         PlayerSettings {
             pad_layout: PadLayout::Off,
+            dpad_style: DpadStyle::Joystick,
             pad_opacity: 0.80,
             pad_scale: 1.25,
             left_handed: true,
@@ -956,6 +1004,58 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_dpad_style_is_written_and_read_in_its_own_words() {
+        for (style, text) in [
+            (DpadStyle::Cross4Way, "cross_4way"),
+            (DpadStyle::Octagon8Way, "octagon_8way"),
+            (DpadStyle::Joystick, "joystick"),
+            (DpadStyle::DragToWalk, "drag_to_walk"),
+        ] {
+            let s = PlayerSettings {
+                dpad_style: style,
+                ..PlayerSettings::default()
+            };
+            assert!(s.to_text().contains(&format!("dpad_style={text}\n")));
+            assert_eq!(PlayerSettings::parse(&s.to_text()).dpad_style, style);
+        }
+    }
+
+    #[test]
+    fn the_dpad_style_reads_its_aliases_whatever_the_case() {
+        for (text, style) in [
+            ("4way", DpadStyle::Cross4Way),
+            ("Cross", DpadStyle::Cross4Way),
+            ("classic", DpadStyle::Cross4Way),
+            ("8WAY", DpadStyle::Octagon8Way),
+            (" octagon ", DpadStyle::Octagon8Way),
+            ("stick", DpadStyle::Joystick),
+            ("analog", DpadStyle::Joystick),
+            ("drag", DpadStyle::DragToWalk),
+            ("touch", DpadStyle::DragToWalk),
+            ("tap", DpadStyle::DragToWalk),
+        ] {
+            let s = PlayerSettings::parse(&format!("dpad_style={text}\n"));
+            assert_eq!(s.dpad_style, style, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_dpad_style_keeps_the_default_or_the_base() {
+        assert_eq!(
+            PlayerSettings::parse("dpad_style=hexagon\n").dpad_style,
+            DpadStyle::Cross4Way
+        );
+        let base = PlayerSettings {
+            dpad_style: DpadStyle::Joystick,
+            ..PlayerSettings::default()
+        };
+        assert_eq!(
+            PlayerSettings::parse_over(&base, "dpad_style=hexagon\n").dpad_style,
+            DpadStyle::Joystick
+        );
     }
 
     #[test]

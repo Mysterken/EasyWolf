@@ -6518,6 +6518,23 @@ mod tests {
         }
 
         #[test]
+        fn the_directional_style_follows_the_settings() {
+            use wolf_host::DpadStyle;
+            let (app, _kept) = app_with(None);
+            assert_eq!(app.tracker().options().style, DpadStyle::Cross4Way);
+            for (text, style) in [
+                ("octagon_8way", DpadStyle::Octagon8Way),
+                ("8way", DpadStyle::Octagon8Way),
+                ("joystick", DpadStyle::Joystick),
+                ("drag_to_walk", DpadStyle::DragToWalk),
+            ] {
+                let (app, _kept) = app_with(Some(&format!("dpad_style={text}\n")));
+                assert_eq!(app.tracker().options().style, style, "{text}");
+                assert_eq!(app.tracker().shows_dpad(), style != DpadStyle::DragToWalk);
+            }
+        }
+
+        #[test]
         fn the_haptics_setting_decides_whether_a_tick_buzzes() {
             let (on, _kept) = app_with(None);
             let (off, _kept2) = app_with(Some("haptics=false\n"));

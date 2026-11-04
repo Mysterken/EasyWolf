@@ -16,11 +16,11 @@
 //! # The gamepad: masks, not a screen-sized overlay
 //!
 //! The gamepad changes only when a finger lands, moves between controls or
-//! lifts. Its two clusters (D-pad, buttons) are drawn by the same code as the
-//! softbuffer path onto small single-channel masks (half a megabyte together at
-//! most, one byte a pixel) when that state changes, and a frame
+//! lifts. Its two clusters (directional control, buttons) are drawn by the same code as the
+//! softbuffer path onto small two-channel masks (a gray and a coverage; about a megabyte
+//! together at most, two bytes a pixel) when that state changes, and a frame
 //! blends them in two more small quads. A screen-sized RGBA overlay would be
-//! 20 MB to clear and upload at every touch; this is about half a megabyte.
+//! 20 MB to clear and upload at every touch; this is about a megabyte.
 //!
 //! # Lifecycle
 //!
@@ -577,6 +577,24 @@ impl PicturePass {
     }
 }
 
+/// Alpha blending of a color already multiplied by its alpha, in the target's own encoding,
+/// which is what the softbuffer path computes for the gamepad's layers of dark and white glass;
+/// the target's alpha stays as it is.
+fn premultiplied_blend() -> wgpu::BlendState {
+    wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    }
+}
+
 /// Plain alpha blending in the target's own encoding, which is what the softbuffer path
 /// computes; the target's alpha stays as it is.
 fn overlay_blend() -> wgpu::BlendState {
@@ -617,7 +635,7 @@ struct HudOverlay {
 impl HudOverlay {
     fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
         let layout = bind_group_layout(device, "hud layout", size_of::<HudUniforms>());
-        let blend = overlay_blend();
+        let blend = premultiplied_blend();
         let pipeline = quad_pipeline(
             device,
             "hud pipeline",
@@ -672,7 +690,7 @@ impl HudOverlay {
                     queue,
                     &patch.texture,
                     (patch.rect.width, patch.rect.height),
-                    1,
+                    2,
                     &mask,
                 );
             }
@@ -685,7 +703,7 @@ impl HudOverlay {
             device,
             "hud mask",
             (rect.width, rect.height),
-            wgpu::TextureFormat::R8Unorm,
+            wgpu::TextureFormat::Rg8Unorm,
         );
         let uniforms = uniform_buffer(device, "hud uniforms", size_of::<HudUniforms>());
         #[allow(clippy::cast_precision_loss)]
@@ -718,7 +736,10 @@ fn patches_to_redraw(shown: Option<&HudState>, now: &HudState) -> [bool; 2] {
         |changed: fn(&HudState, &HudState) -> bool| shown.is_none_or(|before| changed(before, now));
     [
         drawn(|before, now| {
-            before.layout != now.layout || before.alpha != now.alpha || before.dpad != now.dpad
+            before.layout != now.layout
+                || before.alpha != now.alpha
+                || before.dpad != now.dpad
+                || before.knob != now.knob
         }),
         drawn(|before, now| {
             before.layout != now.layout || before.alpha != now.alpha || before.held != now.held
@@ -1376,6 +1397,47 @@ mod tests {
         let button = hud_state(PadOptions::default(), &[TouchControl::Confirm]);
         assert_eq!(patches_to_redraw(Some(&idle), &dpad), [true, false]);
         assert_eq!(patches_to_redraw(Some(&idle), &button), [false, true]);
+    }
+
+    #[test]
+    fn a_new_directional_style_draws_both_masks_again_and_a_moving_knob_only_its_own() {
+        use crate::input::{PadOptions, TouchTracker};
+        use wolf_host::DpadStyle;
+        let joystick = PadOptions {
+            style: DpadStyle::Joystick,
+            ..PadOptions::default()
+        };
+        let before = hud_state(PadOptions::default(), &[]);
+        let after = hud_state(joystick, &[]);
+        assert_eq!(patches_to_redraw(Some(&before), &after), [true, true]);
+
+        let mut tracker = TouchTracker::new(2344, 2156);
+        tracker.set_options(joystick);
+        let d = tracker.layout().dpad;
+        tracker.press(1, d.x + d.radius * 0.5, d.y);
+        let near = HudState::of(&tracker).unwrap();
+        // Still the same sector, but the knob has moved farther: the mask is drawn again.
+        tracker.moved(1, d.x + d.radius * 0.7, d.y);
+        let far = HudState::of(&tracker).unwrap();
+        assert_eq!(near.dpad, far.dpad);
+        assert_ne!(near.knob, far.knob);
+        assert_eq!(patches_to_redraw(Some(&near), &far), [true, false]);
+    }
+
+    #[test]
+    fn drag_to_walk_has_no_directional_patch() {
+        use crate::input::PadOptions;
+        use wolf_host::DpadStyle;
+        let state = hud_state(
+            PadOptions {
+                style: DpadStyle::DragToWalk,
+                ..PadOptions::default()
+            },
+            &[],
+        );
+        let [dpad, buttons] = hud_regions(&state.layout, (2344, 2156));
+        assert_eq!(dpad, None);
+        assert!(buttons.is_some());
     }
 
     #[test]

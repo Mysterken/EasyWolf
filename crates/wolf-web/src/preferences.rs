@@ -3,7 +3,7 @@
 //! that drive the in-game settings modal, and how the settings dress the page's touch gamepad.
 //! Everything here is plain data in and out, so it runs under `cargo test` like the rest.
 
-use wolf_host::{PadLayout, PlayerSettings, SettingsNav};
+use wolf_host::{DpadStyle, PadLayout, PlayerSettings, SettingsNav};
 
 use crate::folder::SaveStore;
 
@@ -64,6 +64,8 @@ pub struct PadLook {
     pub scale: f32,
     pub left_handed: bool,
     pub layout: PadLayout,
+    /// The directional control the D-pad takes the shape of, or none.
+    pub style: DpadStyle,
 }
 
 impl PadLook {
@@ -74,12 +76,23 @@ impl PadLook {
             scale: finite(settings.pad_scale, 1.0).clamp(0.1, 3.0),
             left_handed: settings.left_handed,
             layout: settings.pad_layout,
+            style: settings.dpad_style,
         }
     }
 
     /// Whether the D-pad and the buttons show: the off layout leaves every finger to the game.
     pub fn shows_controls(&self) -> bool {
         self.layout == PadLayout::Classic
+    }
+
+    /// Whether the directional control shows: the gamepad does, and the style is not drag to walk.
+    pub fn shows_dpad(&self) -> bool {
+        self.shows_controls() && self.style.shows_dpad()
+    }
+
+    /// The attribute `data-dpad-style` of the root element.
+    pub fn style_name(&self) -> &'static str {
+        self.style.as_text()
     }
 
     /// The custom properties for the root element, as `(name, value)`.
@@ -209,6 +222,48 @@ mod tests {
         assert!(!look.left_handed);
         assert!(look.shows_controls());
         assert_eq!(look.layout_name(), "classic");
+        assert_eq!(look.style_name(), "cross_4way");
+        assert!(look.shows_dpad());
+    }
+
+    #[test]
+    fn each_dpad_style_names_itself_for_the_style_sheet() {
+        for (style, name, shows) in [
+            (DpadStyle::Cross4Way, "cross_4way", true),
+            (DpadStyle::Octagon8Way, "octagon_8way", true),
+            (DpadStyle::Joystick, "joystick", true),
+            (DpadStyle::DragToWalk, "drag_to_walk", false),
+        ] {
+            let look = PadLook::from_settings(&PlayerSettings {
+                dpad_style: style,
+                ..PlayerSettings::default()
+            });
+            assert_eq!(look.style_name(), name);
+            assert_eq!(look.shows_dpad(), shows, "{name}");
+            // The buttons stay whatever the style says.
+            assert!(look.shows_controls(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_dpad_goes_with_the_gamepad_when_it_is_off() {
+        let look = PadLook::from_settings(&PlayerSettings {
+            pad_layout: PadLayout::Off,
+            dpad_style: DpadStyle::Joystick,
+            ..PlayerSettings::default()
+        });
+        assert!(!look.shows_dpad());
+        assert_eq!(look.style_name(), "joystick");
+    }
+
+    #[test]
+    fn a_changed_style_is_a_changed_look() {
+        let cross = PadLook::from_settings(&PlayerSettings::default());
+        let stick = PadLook::from_settings(&PlayerSettings {
+            dpad_style: DpadStyle::Joystick,
+            ..PlayerSettings::default()
+        });
+        assert_ne!(cross, stick, "dress_pad redresses on a different look");
     }
 
     #[test]

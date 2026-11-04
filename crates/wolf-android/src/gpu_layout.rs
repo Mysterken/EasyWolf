@@ -16,21 +16,20 @@
 //!
 //! # The gamepad as a mask
 //!
-//! Every layer of the gamepad is white, so the gamepad composited over any
-//! picture is `picture * (1 - a) + 255 * a` for one coverage `a` per pixel.
-//! Drawing the gamepad over black with the very code the CPU path uses leaves
-//! `255 * a` in each pixel: the red channel of that drawing is the mask, and
-//! the GPU blends white by it. The mask is drawn only for the screen areas the
-//! two clusters (D-pad, buttons) can touch, and again only when the gamepad's
-//! state changes.
+//! The gamepad's layers are grays: dark glass under white highlights. Composited over any
+//! picture they come to `picture * (1 - a) + c` for one coverage `a` and one premultiplied gray
+//! `c` per pixel. Drawing the gamepad with the very code the CPU path uses over black leaves `c`
+//! in each pixel, and over white leaves `255 * (1 - a) + c`, so the two drawings give both: the
+//! mask holds `c` and `a` in two bytes a pixel, and the GPU blends `c` by `a` premultiplied. The
+//! mask is drawn only for the screen areas the two clusters (directional control, buttons) can
+//! touch, and again only when the gamepad's state changes.
 
-use wolf_core::Direction;
 use wolf_render::FrameBuffer;
 
-use crate::hud::{Canvas, draw_controls};
-use crate::input::{Circle, HudLayout, TouchControl, TouchTracker};
+use crate::hud::{Canvas, DpadView, draw_controls};
+use crate::input::{Circle, DpadDirections, HudLayout, TouchControl, TouchTracker};
 use crate::scaler::Viewport;
-use wolf_host::{FilterMode, PortraitPosition, ScaleMode};
+use wolf_host::{DpadStyle, FilterMode, PortraitPosition, ScaleMode};
 
 /// What the frame shader reads: where the frame is drawn and how big it and
 /// the target are. Matches `FrameUniforms` in `frame.wgsl`.
@@ -176,25 +175,37 @@ impl PixelRect {
 /// the halo of a held control: a border and the rounding of the pixel grid.
 const REGION_SLACK: f64 = 3.0;
 
-/// The halo of a held button reaches `radius * 1.15` from its center (`hud.rs`).
-const BUTTON_REACH: f64 = 1.15;
+/// The halo of a held button reaches `radius * 1.18` from its center (`hud.rs`).
+const BUTTON_REACH: f64 = 1.18;
 
 /// The halo of a held D-pad arm is `radius * 0.05` wide, around arms that
 /// reach `radius` from the center (`hud.rs`).
 const DPAD_REACH: f64 = 1.05;
 
-/// The screen areas the D-pad and the four buttons of `layout` can paint on a
-/// `screen` sized screen, held or not: the D-pad's square and the box around
-/// the diamond of buttons.
+/// The joystick's knob, pulled to the base's rim, reaches its radius plus the knob's
+/// (`0.38`) and the knob's halo (`1.18` times that) (`hud.rs`).
+const JOYSTICK_REACH: f64 = 1.0 + 0.38 * 1.18;
+
+/// The screen areas the directional control and the four buttons of `layout` can paint on a
+/// `screen` sized screen, held or not: the control's square (none for drag to walk) and the box
+/// around the diamond of buttons.
 pub fn hud_regions(layout: &HudLayout, screen: (u32, u32)) -> [Option<PixelRect>; 2] {
-    let reach = layout.dpad.radius * DPAD_REACH + REGION_SLACK;
-    let dpad = PixelRect::clipped(
-        layout.dpad.x - reach,
-        layout.dpad.y - reach,
-        layout.dpad.x + reach,
-        layout.dpad.y + reach,
-        screen,
-    );
+    let factor = if layout.style == DpadStyle::Joystick {
+        JOYSTICK_REACH
+    } else {
+        DPAD_REACH
+    };
+    let reach = layout.dpad.radius * factor + REGION_SLACK;
+    let dpad = layout.dpad_visible.then(|| {
+        PixelRect::clipped(
+            layout.dpad.x - reach,
+            layout.dpad.y - reach,
+            layout.dpad.x + reach,
+            layout.dpad.y + reach,
+            screen,
+        )
+    });
+    let dpad = dpad.flatten();
     let mut bounds: Option<(f64, f64, f64, f64)> = None;
     for control in TouchControl::BUTTONS {
         if let Some(Circle { x, y, radius }) = layout.button(control) {
@@ -217,8 +228,10 @@ pub struct HudState {
     pub layout: HudLayout,
     /// What the standard translucency is multiplied by (the player's opacity setting).
     pub alpha: f32,
-    /// The D-pad arm that is held.
-    pub dpad: Option<Direction>,
+    /// The arrows held on the directional control.
+    pub dpad: DpadDirections,
+    /// Where the finger pulls the joystick's knob, if one is on the control.
+    pub knob: Option<(f64, f64)>,
     /// Which of [`TouchControl::BUTTONS`] are held.
     pub held: [bool; 4],
 }
@@ -229,7 +242,8 @@ impl HudState {
         tracker.shows_controls().then(|| Self {
             layout: *tracker.layout(),
             alpha: tracker.options().alpha_factor(),
-            dpad: tracker.dpad_direction(),
+            dpad: tracker.dpad_directions(),
+            knob: tracker.knob_offset(),
             held: TouchControl::BUTTONS.map(|control| tracker.is_held(control)),
         })
     }
@@ -241,9 +255,9 @@ impl HudState {
             .is_some_and(|index| self.held[index])
     }
 
-    /// The coverage of the gamepad over `region`, one byte per pixel, rows from
-    /// the top: the red channel of the gamepad drawn over black by the code the
-    /// softbuffer path draws it with.
+    /// The gamepad over `region`, two bytes per pixel, rows from the top: the premultiplied
+    /// gray and the coverage (see the module's notes), found from the gamepad drawn over black
+    /// and over white by the code the softbuffer path draws it with.
     pub fn mask(&self, region: PixelRect) -> Vec<u8> {
         let (dx, dy) = (f64::from(region.x), f64::from(region.y));
         let moved = |c: Circle| Circle {
@@ -257,15 +271,35 @@ impl HudState {
             cancel: moved(self.layout.cancel),
             sub: moved(self.layout.sub),
             dash: moved(self.layout.dash),
-            visible: self.layout.visible,
+            ..self.layout
         };
-        let mut pixels = vec![0u32; region.area()];
-        if let Some(canvas) = Canvas::new(&mut pixels, region.width, region.height) {
-            let mut canvas = canvas.with_alpha(self.alpha);
-            draw_controls(&mut canvas, &layout, self.dpad, |c| self.is_held(c));
-        }
-        // The red byte of `0x00RRGGBB`.
-        pixels.into_iter().map(|p| p.to_le_bytes()[2]).collect()
+        let view = DpadView {
+            directions: self.dpad,
+            knob: self.knob,
+        };
+        let draw = |backdrop: u32| {
+            let mut pixels = vec![backdrop; region.area()];
+            if let Some(canvas) = Canvas::new(&mut pixels, region.width, region.height) {
+                let mut canvas = canvas.with_alpha(self.alpha);
+                draw_controls(&mut canvas, &layout, &view, |c| self.is_held(c));
+            }
+            // The red byte of `0x00RRGGBB`.
+            pixels
+                .into_iter()
+                .map(|p| p.to_le_bytes()[2])
+                .collect::<Vec<u8>>()
+        };
+        let over_black = draw(0);
+        let over_white = draw(0x00FF_FFFF);
+        over_black
+            .into_iter()
+            .zip(over_white)
+            .flat_map(|(gray, white)| {
+                // `white = 255 * (1 - a) + gray`, so `a = 255 - (white - gray)`.
+                let coverage = 255u8.saturating_sub(white.saturating_sub(gray));
+                [gray, coverage]
+            })
+            .collect()
     }
 }
 
@@ -569,12 +603,13 @@ mod tests {
 
     const BACKDROP: u32 = 0x0020_4060;
 
-    /// The gamepad blended over `base` as the GPU does it: white by the mask.
-    fn composited(base: u32, mask: u8) -> u32 {
-        let a = u32::from(mask);
+    /// The gamepad blended over `base` as the GPU does it: the mask's premultiplied gray over
+    /// the picture by the mask's coverage.
+    fn composited(base: u32, gray: u8, coverage: u8) -> u32 {
+        let (gray, a) = (u32::from(gray), u32::from(coverage));
         let mix = |shift: u32| {
             let below = (base >> shift) & 0xFF;
-            ((255 * a + below * (255 - a) + 127) / 255) << shift
+            ((255 * gray + below * (255 - a) + 127) / 255).min(255) << shift
         };
         mix(16) | mix(8) | mix(0)
     }
@@ -625,6 +660,56 @@ mod tests {
         tracker
     }
 
+    /// Holds the GPU's masks for `tracker` to the softbuffer path's drawing of the same
+    /// gamepad on a `screen` sized screen.
+    fn assert_masks_match(screen: (u32, u32), tracker: &TouchTracker, what: &str) {
+        let mut cpu = vec![BACKDROP; screen.0 as usize * screen.1 as usize];
+        draw_hud(&mut cpu, screen.0, screen.1, tracker);
+
+        let state = HudState::of(tracker).expect("the gamepad is shown");
+        let regions: Vec<PixelRect> = hud_regions(&state.layout, screen)
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut gpu = vec![BACKDROP; cpu.len()];
+        for &region in &regions {
+            let mask = state.mask(region);
+            assert_eq!(mask.len(), region.area() * 2);
+            for ry in 0..region.height {
+                for rx in 0..region.width {
+                    let at = ((region.y + ry) * screen.0 + region.x + rx) as usize;
+                    let texel = (ry * region.width + rx) as usize * 2;
+                    gpu[at] = composited(BACKDROP, mask[texel], mask[texel + 1]);
+                }
+            }
+        }
+        let mut worst = 0;
+        let mut differing = 0usize;
+        for (i, (a, b)) in cpu.iter().zip(&gpu).enumerate() {
+            if a == b {
+                continue;
+            }
+            differing += 1;
+            for shift in [0, 8, 16] {
+                let (a, b) = ((a >> shift) & 0xFF, (b >> shift) & 0xFF);
+                worst = worst.max(a.abs_diff(b));
+            }
+            let (x, y) = (i as u32 % screen.0, i as u32 / screen.0);
+            assert!(
+                regions.iter().any(|r| r.contains(x, y)) || a == &BACKDROP,
+                "{screen:?} {what}: the gamepad paints ({x}, {y}) outside its regions"
+            );
+        }
+        // Both blend in 8 bits, in a different order, and each translucent layer (glass, pane,
+        // rim, glyph, specular ring, hub) rounds once more, in the two drawings the mask is made
+        // from. The glass is a faint blue-tinted gray and the mask holds one gray, so blue is a
+        // few levels off at full opacity: six levels apart at most.
+        assert!(
+            worst <= 6,
+            "{screen:?} {what}: {worst} levels apart on {differing} pixels"
+        );
+    }
+
     #[test]
     fn the_gamepad_masks_land_where_the_softbuffer_gamepad_is_drawn() {
         let states: [&[TouchControl]; 4] = [
@@ -639,48 +724,70 @@ mod tests {
         {
             for held in states {
                 let tracker = tracker_with(screen, held, options);
-                let mut cpu = vec![BACKDROP; screen.0 as usize * screen.1 as usize];
-                draw_hud(&mut cpu, screen.0, screen.1, &tracker);
-
-                let state = HudState::of(&tracker).expect("the gamepad is shown");
-                let regions = hud_regions(&state.layout, screen).map(|r| r.expect("on screen"));
-                let mut gpu = vec![BACKDROP; cpu.len()];
-                for region in regions {
-                    let mask = state.mask(region);
-                    assert_eq!(mask.len(), region.area());
-                    for ry in 0..region.height {
-                        for rx in 0..region.width {
-                            let at = ((region.y + ry) * screen.0 + region.x + rx) as usize;
-                            gpu[at] = composited(BACKDROP, mask[(ry * region.width + rx) as usize]);
-                        }
-                    }
-                }
-                let mut worst = 0;
-                let mut differing = 0usize;
-                for (i, (a, b)) in cpu.iter().zip(&gpu).enumerate() {
-                    if a == b {
-                        continue;
-                    }
-                    differing += 1;
-                    for shift in [0, 8, 16] {
-                        let (a, b) = ((a >> shift) & 0xFF, (b >> shift) & 0xFF);
-                        worst = worst.max(a.abs_diff(b));
-                    }
-                    let (x, y) = (i as u32 % screen.0, i as u32 / screen.0);
-                    assert!(
-                        regions.iter().any(|r| r.contains(x, y)) || a == &BACKDROP,
-                        "{screen:?} {held:?}: the gamepad paints ({x}, {y}) outside its regions"
-                    );
-                }
-                // Both blend in 8 bits, in a different order, and each translucent layer (fill,
-                // rim, chevron, specular ring, hub) rounds once more: two levels of rounding apart
-                // at most.
-                assert!(
-                    worst <= 2,
-                    "{screen:?} {held:?}: {worst} levels apart on {differing} pixels"
-                );
+                assert_masks_match(screen, &tracker, &format!("{held:?}"));
             }
         }
+    }
+
+    #[test]
+    fn the_masks_of_every_directional_style_match_the_softbuffer_gamepad() {
+        for style in [
+            DpadStyle::Cross4Way,
+            DpadStyle::Octagon8Way,
+            DpadStyle::Joystick,
+            DpadStyle::DragToWalk,
+        ] {
+            for screen in [(2400, 1080), (1080, 2400), (2344, 2156)] {
+                for finger in [
+                    None,
+                    Some((0.0, 0.8)),
+                    Some((135.0, 0.5)),
+                    Some((300.0, 3.0)),
+                ] {
+                    let mut tracker = TouchTracker::new(screen.0, screen.1);
+                    tracker.set_options(crate::input::PadOptions {
+                        style,
+                        ..crate::input::PadOptions::default()
+                    });
+                    if let Some((degrees, fraction)) = finger {
+                        let d = tracker.layout().dpad;
+                        let angle = f64::to_radians(degrees);
+                        tracker.press(1, d.x + d.radius * 0.5, d.y);
+                        tracker.moved(
+                            1,
+                            d.x + angle.cos() * d.radius * fraction,
+                            d.y + angle.sin() * d.radius * fraction,
+                        );
+                    }
+                    assert_masks_match(screen, &tracker, &format!("{style:?} {finger:?}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dark_glass_layer_is_dark_in_the_mask() {
+        // The gamepad's glass tints what is under it darker where only the glass is.
+        let tracker = tracker((2400, 1080), &[]);
+        let state = HudState::of(&tracker).unwrap();
+        let [_, buttons] = hud_regions(&state.layout, (2400, 1080)).map(Option::unwrap);
+        let mask = state.mask(buttons);
+        let c = state.layout.cancel;
+        let (rx, ry) = (
+            (c.x - c.radius * 0.8 - f64::from(buttons.x)) as u32,
+            (c.y - f64::from(buttons.y)) as u32,
+        );
+        let texel = (ry * buttons.width + rx) as usize * 2;
+        let (gray, coverage) = (mask[texel], mask[texel + 1]);
+        assert!(coverage > 0, "the glass covers");
+        let bright_backdrop = 0x00F0_F0F0;
+        let over = composited(bright_backdrop, gray, coverage);
+        assert!(over < bright_backdrop, "the glass darkens a bright picture");
+        let dark_backdrop = 0x0010_1010;
+        assert!(
+            composited(dark_backdrop, gray, coverage) > dark_backdrop,
+            "and the pane lightens a dark one"
+        );
     }
 
     #[test]

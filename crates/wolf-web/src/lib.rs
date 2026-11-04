@@ -915,6 +915,7 @@ impl Runner {
                 }
             }
             let _ = root.set_attribute("data-pad-layout", look.layout_name());
+            let _ = root.set_attribute("data-dpad-style", look.style_name());
             if look.left_handed {
                 let _ = root.set_attribute("data-left-handed", "");
             } else {
@@ -922,10 +923,10 @@ impl Runner {
             }
         }
         // A gamepad that goes away takes the fingers it held with it.
-        let hid = self
-            .pad_look
-            .as_ref()
-            .is_some_and(|before| before.shows_controls() != look.shows_controls());
+        let hid = self.pad_look.as_ref().is_some_and(|before| {
+            before.shows_controls() != look.shows_controls()
+                || before.shows_dpad() != look.shows_dpad()
+        });
         if hid {
             self.keys.release_all();
         }
