@@ -15,9 +15,9 @@ use pretty_assertions::assert_eq;
 use wolf_core::database::{DbAddress, DbCell};
 use wolf_core::{DbKind, InputSnapshot, MapCollision, PictureSource};
 use wolf_host::{
-    AssetLoader, EngineHost, Explored, Explorer, MappedPoint, PointerInput, ProbeBudget,
-    ProbeCursor, ProbeFailure, ProbeResult, REPLAY_TICKS_PER_STEP, Swipe, Tap, open_dir_files,
-    probe_tap_path,
+    AssetLoader, EngineHost, Explored, Explorer, MappedPoint, POINTER_LEFT, PointerInput,
+    ProbeBudget, ProbeCursor, ProbeFailure, ProbeResult, REPLAY_TICKS_PER_STEP, Swipe, Tap,
+    open_dir_files, probe_tap_path,
 };
 
 const MAP_A: u32 = 1;
@@ -323,6 +323,31 @@ impl Hand {
         self.tick(host, 1);
     }
 
+    /// The mouse moves over the game with no button down: one move, one `assist_drag`, one tick.
+    fn mouse_move(&mut self, host: &mut EngineHost, at: (i32, i32)) {
+        self.pointer.cursor(Self::at(at));
+        self.acted |= host.assist_drag(&mut self.pointer);
+        self.tick(host, 1);
+    }
+
+    /// The mouse presses or releases its left button at `at`; a release is handed to the host as
+    /// the tap it made, if any.
+    fn mouse_left(&mut self, host: &mut EngineHost, pressed: bool, at: (i32, i32)) {
+        self.pointer.button(POINTER_LEFT, pressed, Self::at(at));
+        self.acted |= host.assist_drag(&mut self.pointer);
+        if !pressed && let Some(tap) = self.pointer.take_tap() {
+            host.assist_tap(tap);
+        }
+        self.tick(host, 1);
+    }
+
+    /// The mouse clicks at `at` (the pointer is already there).
+    fn mouse_click(&mut self, host: &mut EngineHost, at: (i32, i32)) {
+        self.mouse_left(host, true, at);
+        self.mouse_left(host, false, at);
+        self.settle(host);
+    }
+
     /// The finger lands and lifts at once. Nothing is waited for: see [`Self::settle`].
     fn touch_tap(&mut self, host: &mut EngineHost, at: (i32, i32)) {
         self.touch_start(host, at);
@@ -391,6 +416,91 @@ fn a_tap_on_another_start_menu_entry_moves_the_cursor_there_and_does_not_open_it
         );
         assert!(host.events.shown_message().is_none(), "row {row}");
     }
+}
+
+#[test]
+fn hovering_the_mouse_over_a_start_menu_row_moves_the_cursor_there_without_opening_it() {
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    // The first move builds the screen's map; the cursor follows once it is ready.
+    for row in [3, 5, 2] {
+        hand.mouse_move(&mut host, row_centre(row));
+        hand.settle(&mut host);
+        assert_eq!(cursor(&host), row, "the hovered row");
+        assert_eq!(bar(&host), row_centre(row));
+        assert!(host.script_ui_active(), "row {row}");
+        assert_eq!(
+            host.events.interpreter.root_common_event(),
+            Some(START_MENU),
+            "row {row} is not opened"
+        );
+        assert!(host.events.shown_message().is_none(), "row {row}");
+    }
+}
+
+#[test]
+fn hovering_outside_the_start_menu_rows_presses_nothing() {
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    hand.mouse_move(&mut host, row_centre(1));
+    hand.settle(&mut host);
+    assert_eq!(cursor(&host), 1);
+    let below = FIRST_ROW_Y + ROW_HEIGHT * ROWS + 3 * STEP;
+    for frame in 0..120 {
+        hand.mouse_move(&mut host, (40, below + frame % 30));
+    }
+    hand.settle(&mut host);
+    assert_eq!(cursor(&host), 1, "stepping by distance is a drag's");
+}
+
+#[test]
+fn clicking_the_hovered_start_menu_row_opens_it_on_the_first_click() {
+    for row in [0, 3] {
+        let Some(mut host) = in_the_start_menu() else {
+            return;
+        };
+        let mut hand = Hand::new();
+        hand.mouse_move(&mut host, row_centre(row));
+        hand.settle(&mut host);
+        assert_eq!(cursor(&host), row);
+        hand.mouse_click(&mut host, row_centre(row));
+        run(&mut host, 60);
+        // The screen a plain player gets: `row` Down presses, then Confirm.
+        let mut reference = in_the_start_menu().expect("the Sample");
+        play(&mut reference, &"D".repeat(usize::try_from(row).unwrap()));
+        play(&mut reference, "C");
+        run(&mut reference, 60);
+        assert_eq!(signature(&host), signature(&reference), "row {row} opened");
+    }
+}
+
+#[test]
+fn a_mouse_dragged_over_the_start_menu_rows_selects_them_like_a_finger_and_lifting_leaves_it() {
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    hand.mouse_move(&mut host, row_centre(0));
+    hand.mouse_left(&mut host, true, row_centre(0));
+    let mut at = row_centre(0);
+    while at != row_centre(3) {
+        at.1 += (row_centre(3).1 - at.1).clamp(-6, 6);
+        hand.mouse_move(&mut host, at);
+    }
+    hand.tick(&mut host, 80);
+    hand.mouse_left(&mut host, false, at);
+    hand.settle(&mut host);
+    assert_eq!(cursor(&host), 3, "the row under the mouse when it lifted");
+    assert_eq!(
+        host.events.interpreter.root_common_event(),
+        Some(START_MENU),
+        "lifting confirmed nothing"
+    );
+    assert!(host.events.shown_message().is_none());
 }
 
 #[test]

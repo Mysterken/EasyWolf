@@ -27,6 +27,7 @@ use wolf_host::{
 };
 
 use crate::audio::AudioControl;
+use crate::hardware_keys::{HardwareKeys, merge};
 use crate::importer::{ImportJob, PatchJob, patch_name_for, plan_for};
 use crate::input::{PadOptions, TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene, OptionRow, PatchRow, SavesView};
@@ -45,6 +46,7 @@ use wolf_host::calendar::Civil;
 use wolf_host::import::ImportError;
 use wolf_host::saves::{SaveError, SaveStore};
 use wolf_host::{PatchError, PatchStore};
+use wolf_render::HudKey;
 
 /// The window's size when the surface is still unbound to a usable one but
 /// the window now has one. On Android the window often reports `(0, 0)` at
@@ -171,6 +173,8 @@ pub struct MobileApp {
     screen: (u32, u32),
     /// The Back button is held: a cancel press.
     back_held: bool,
+    /// The keys of a hardware keyboard or controller held, which play beside the touch gamepad.
+    hardware_keys: HardwareKeys,
     fps: u32,
     timestep: FixedTimestep,
     presenter: Option<Presenter>,
@@ -366,6 +370,7 @@ impl MobileApp {
             pointer: PointerInput::new(),
             screen: (0, 0),
             back_held: false,
+            hardware_keys: HardwareKeys::default(),
             fps,
             timestep: FixedTimestep::new(fps, epoch),
             presenter: None,
@@ -448,7 +453,8 @@ impl MobileApp {
         if *self.tracker.options() != options {
             self.tracker.set_options(options);
         }
-        self.session.sync_host(&mut self.host, false);
+        self.session
+            .sync_host(&mut self.host, self.hardware_keys.no_clip());
     }
 
     /// Puts the volume settings in front of the host's audio. The new host starts from a clean
@@ -1791,6 +1797,7 @@ impl MobileApp {
         self.tracker.release_all();
         self.pointer.release_all();
         self.back_held = false;
+        self.hardware_keys.release_all();
         self.game_fingers.clear();
         self.long_press_ticks = 0;
         if let Mode::Launcher(scene) = &mut self.mode {
@@ -1863,6 +1870,8 @@ impl MobileApp {
                 if self.tracker.layout().classify(x, y) == TouchControl::GameArea {
                     let at = self.map_point(x, y);
                     self.pointer.touch_start(id, at);
+                    // Touching a choice row highlights it at once.
+                    self.host.assist_drag(&mut self.pointer);
                     self.game_fingers.insert(id);
                 }
                 self.tracker.press(id, x, y);
@@ -2007,6 +2016,14 @@ impl MobileApp {
             }
             return;
         }
+        // The input box has the keyboard while it is open; a release always lets go.
+        let typing = self.host.text_entry.is_some();
+        if !typing && state.is_pressed() && self.developer_key(logical, repeat) {
+            return;
+        }
+        if !typing || !state.is_pressed() {
+            self.hardware_keys.key(logical, state);
+        }
         if let Some(entry) = &self.host.text_entry {
             if !state.is_pressed() {
                 return;
@@ -2031,6 +2048,43 @@ impl MobileApp {
             }
             self.back_held = state.is_pressed();
         }
+    }
+
+    /// The developer keys of a hardware keyboard, as the desktop and the browser have them: `F1`,
+    /// `F3` and `F4` / `F9` open and close the diagnostic panel's tabs (engine, pictures,
+    /// variables), and while it is open the arrows, `PageUp` / `PageDown` and `Tab` scroll and
+    /// page it and `Escape` closes it. `F12` returns the game to its title. True when the key was
+    /// one of these, so the game must not see it.
+    fn developer_key(&mut self, logical: &Key, repeat: bool) -> bool {
+        let open = self.host.hud.is_open();
+        let key = match logical {
+            Key::Named(NamedKey::F12) => {
+                if !repeat {
+                    self.host.return_to_title();
+                }
+                return true;
+            }
+            Key::Named(NamedKey::F1) => HudKey::Engine,
+            Key::Named(NamedKey::F3) => HudKey::Pictures,
+            Key::Named(NamedKey::F4 | NamedKey::F9) => HudKey::Variables,
+            Key::Named(NamedKey::Escape) if open => HudKey::Close,
+            Key::Named(NamedKey::ArrowLeft | NamedKey::PageUp) if open => HudKey::PagePrevious,
+            Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) if open => HudKey::PageNext,
+            Key::Named(NamedKey::ArrowUp) if open => HudKey::ScrollUp,
+            Key::Named(NamedKey::ArrowDown) if open => HudKey::ScrollDown,
+            Key::Named(NamedKey::Tab) if open => HudKey::TabNext,
+            _ => return false,
+        };
+        // Holding an arrow pages or scrolls on; the other keys act once per press.
+        let paging = matches!(
+            key,
+            HudKey::PageNext | HudKey::PagePrevious | HudKey::ScrollUp | HudKey::ScrollDown
+        );
+        if paging || !repeat {
+            self.host.hud_key(key);
+            self.overlay_dirty = true;
+        }
+        true
     }
 
     /// A key on the library screen. The settings modal, when open, has the keys first. Back then
@@ -2118,7 +2172,8 @@ impl MobileApp {
         self.host.text_entry_key(EntryKey::Submit);
     }
 
-    /// The gamepad state for the next tick: the touches, and Back as cancel.
+    /// The gamepad state for the next tick: the touches, Back as cancel, and the keys of a
+    /// hardware keyboard or controller.
     fn input(&self) -> wolf_core::InputSnapshot {
         // The open panel is a modal: fingers on it are not the game's.
         if self.host.hud.is_open() {
@@ -2136,7 +2191,7 @@ impl MobileApp {
                 snapshot.keys.set(dik, true);
             }
         }
-        snapshot
+        merge(snapshot, &self.hardware_keys.snapshot())
     }
 
     /// Runs the ticks that are due at `now` with the current input. While the
@@ -2898,6 +2953,171 @@ mod tests {
         assert!(app.back_held, "the next Back is the cancel key again");
     }
 
+    fn key_down(app: &mut MobileApp, key: &Key) {
+        app.on_key(key, None, ElementState::Pressed, false);
+    }
+
+    fn key_up(app: &mut MobileApp, key: &Key) {
+        app.on_key(key, None, ElementState::Released, false);
+    }
+
+    #[test]
+    fn a_hardware_keyboard_or_controller_plays_the_game() {
+        let mut app = rendered();
+        for (key, check) in [
+            (
+                Key::Named(NamedKey::ArrowUp),
+                (|i: &wolf_core::InputSnapshot| i.up) as fn(&wolf_core::InputSnapshot) -> bool,
+            ),
+            (Key::Named(NamedKey::ArrowDown), |i| i.down),
+            (Key::Named(NamedKey::ArrowLeft), |i| i.left),
+            (Key::Named(NamedKey::ArrowRight), |i| i.right),
+            (Key::Named(NamedKey::Enter), |i| i.action),
+            (Key::Named(NamedKey::Space), |i| i.action),
+            (Key::Character("z".into()), |i| i.action),
+            (Key::Named(NamedKey::Escape), |i| i.cancel),
+            (Key::Character("x".into()), |i| i.cancel),
+            (Key::Named(NamedKey::Shift), |i| i.sub),
+            (Key::Character("c".into()), |i| i.sub),
+        ] {
+            key_down(&mut app, &key);
+            assert!(check(&app.input()), "{key:?} held");
+            key_up(&mut app, &key);
+            assert_eq!(app.input(), wolf_core::InputSnapshot::default(), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn hardware_keys_join_the_touch_gamepad_and_command_123_sees_them() {
+        let mut app = rendered();
+        key_down(&mut app, &Key::Named(NamedKey::ArrowLeft));
+        key_down(&mut app, &Key::Named(NamedKey::Enter));
+        // The Back button is the cancel key beside them.
+        key_down(&mut app, &Key::Named(NamedKey::BrowserBack));
+        let input = app.input();
+        assert!(input.left && input.action && input.cancel);
+        assert_eq!(input.pad_buttons & 0b11, 0b01, "confirm is pad button 1");
+        for code in ["ArrowLeft", "Enter", "Escape"] {
+            assert!(
+                input.keys.is_held(wolf_core::dik_code(code).unwrap()),
+                "{code}"
+            );
+        }
+        key_up(&mut app, &Key::Named(NamedKey::Enter));
+        assert!(!app.input().action);
+    }
+
+    #[test]
+    fn hardware_keys_let_go_when_the_window_loses_focus_or_suspends_or_a_modal_opens() {
+        let mut app = rendered();
+        let held = |app: &mut MobileApp| {
+            key_down(app, &Key::Named(NamedKey::ArrowRight));
+            key_down(app, &Key::Character("z".into()));
+            key_down(app, &Key::Named(NamedKey::Control));
+            assert!(app.input().right && app.input().action);
+        };
+        held(&mut app);
+        app.on_focus(false);
+        assert_eq!(app.input(), wolf_core::InputSnapshot::default(), "focus");
+        held(&mut app);
+        app.suspend();
+        assert_eq!(app.input(), wolf_core::InputSnapshot::default(), "suspend");
+        held(&mut app);
+        key_down(&mut app, &Key::Named(NamedKey::F2));
+        assert!(app.session.is_open());
+        assert_eq!(app.input(), wolf_core::InputSnapshot::default(), "modal");
+        // The release that arrives meanwhile is harmless.
+        key_up(&mut app, &Key::Named(NamedKey::ArrowRight));
+        assert_eq!(app.input(), wolf_core::InputSnapshot::default());
+    }
+
+    #[test]
+    fn the_modal_takes_the_keys_the_game_would_have() {
+        let mut app = rendered();
+        key_down(&mut app, &Key::Named(NamedKey::F2));
+        assert!(app.session.is_open());
+        key_down(&mut app, &Key::Named(NamedKey::ArrowDown));
+        key_down(&mut app, &Key::Named(NamedKey::Enter));
+        assert_eq!(app.input(), wolf_core::InputSnapshot::default());
+    }
+
+    #[test]
+    fn ctrl_held_is_no_clip_for_the_host() {
+        let mut app = rendered();
+        assert!(!app.host.events.world.no_clip);
+        key_down(&mut app, &Key::Named(NamedKey::Control));
+        app.apply_settings();
+        assert!(app.host.events.world.no_clip);
+        key_up(&mut app, &Key::Named(NamedKey::Control));
+        app.apply_settings();
+        assert!(!app.host.events.world.no_clip);
+    }
+
+    #[test]
+    fn the_function_keys_open_the_panels_and_f12_returns_to_the_title() {
+        use wolf_render::HudTab;
+        let mut app = rendered();
+        for (key, tab) in [
+            (NamedKey::F1, HudTab::Engine),
+            (NamedKey::F3, HudTab::Pictures),
+            (NamedKey::F4, HudTab::Variables),
+        ] {
+            key_down(&mut app, &Key::Named(key));
+            key_up(&mut app, &Key::Named(key));
+            assert_eq!(app.host().hud.tab(), tab, "{key:?}");
+            // The same key again closes it.
+            key_down(&mut app, &Key::Named(key));
+            key_up(&mut app, &Key::Named(key));
+            assert!(!app.host().hud.is_open(), "{key:?} again");
+        }
+        key_down(&mut app, &Key::Named(NamedKey::F9));
+        assert_eq!(app.host().hud.tab(), HudTab::Variables);
+        // A held key repeats nothing.
+        app.on_key(&Key::Named(NamedKey::F9), None, ElementState::Pressed, true);
+        assert_eq!(app.host().hud.tab(), HudTab::Variables);
+        app.host.hud.close();
+        let returns = app.host().title_returns;
+        key_down(&mut app, &Key::Named(NamedKey::F12));
+        assert_eq!(app.host().title_returns, returns.wrapping_add(1));
+        app.on_key(
+            &Key::Named(NamedKey::F12),
+            None,
+            ElementState::Pressed,
+            true,
+        );
+        assert_eq!(app.host().title_returns, returns.wrapping_add(1), "once");
+        assert_eq!(
+            app.input(),
+            wolf_core::InputSnapshot::default(),
+            "no game key"
+        );
+    }
+
+    #[test]
+    fn an_open_panel_takes_the_arrows_and_page_keys_and_escape_closes_it() {
+        use wolf_render::HudTab;
+        let mut app = rendered();
+        app.host.hud.toggle(HudTab::Variables);
+        let page = app.host().hud.page();
+        key_down(&mut app, &Key::Named(NamedKey::PageDown));
+        key_up(&mut app, &Key::Named(NamedKey::PageDown));
+        assert_eq!(app.host().hud.page(), page + 1, "PageDown pages on");
+        key_down(&mut app, &Key::Named(NamedKey::PageUp));
+        key_up(&mut app, &Key::Named(NamedKey::PageUp));
+        assert_eq!(app.host().hud.page(), page);
+        // The arrows are the panel's, and a key held through the opening is not stuck.
+        key_down(&mut app, &Key::Named(NamedKey::ArrowDown));
+        assert_eq!(app.input(), wolf_core::InputSnapshot::default());
+        key_up(&mut app, &Key::Named(NamedKey::ArrowDown));
+        key_down(&mut app, &Key::Named(NamedKey::Escape));
+        assert!(!app.host().hud.is_open());
+        key_up(&mut app, &Key::Named(NamedKey::Escape));
+        assert_eq!(app.input(), wolf_core::InputSnapshot::default());
+        // With the panel closed, Escape is the game's cancel again.
+        key_down(&mut app, &Key::Named(NamedKey::Escape));
+        assert!(app.input().cancel);
+    }
+
     #[test]
     fn the_modal_covers_the_panel_for_touches() {
         let mut app = rendered();
@@ -3024,10 +3244,12 @@ mod tests {
 
     #[test]
     fn other_keys_do_nothing_outside_the_input_box() {
+        // Z, X, C, Enter, the arrows and the like are the game's keys
+        // ([`crate::hardware_keys`]); a letter without a binding does nothing.
         let mut app = app();
         app.on_key(
-            &Key::Character("z".into()),
-            Some("z"),
+            &Key::Character("q".into()),
+            Some("q"),
             ElementState::Pressed,
             false,
         );

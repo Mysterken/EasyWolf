@@ -178,7 +178,7 @@ pub fn start_session(
     host.set_texture_budget(Some(crate::memory::texture_budget()));
     host.set_audio(Box::new(audio));
     if let Some(dir) = save_folder {
-        host.set_game_folder(Rc::new(DiskGameFolder::new(dir)));
+        host.set_game_folder(Rc::new(DiskGameFolder::with_data(dir, host.files.clone())));
     }
     host.add_game_fonts(fonts);
     host.use_system_fonts();

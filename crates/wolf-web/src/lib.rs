@@ -65,8 +65,8 @@ use crate::audio::WebAudio;
 use crate::clock::TickClock;
 use crate::folder::{LocalStorage, SaveStore, WebFolder};
 use crate::input::{
-    KeyMap, composition_end_edit, either, entry_key, gamepad_snapshot, hud_key, input_event_edit,
-    is_no_clip_key, mapped_point, screen_point,
+    KeyMap, button_bit, composition_end_edit, either, entry_key, gamepad_settings_nav,
+    gamepad_snapshot, hud_key, input_event_edit, is_no_clip_key, mapped_point,
 };
 use crate::listeners::Listeners;
 use crate::overlay::OverlayCanvas;
@@ -470,6 +470,7 @@ impl WebGame {
             storage,
             overlay,
             modal_pointers: HashSet::new(),
+            modal_pad: None,
             panel_pointers: HashMap::new(),
             overlay_dirty: true,
             no_clip_held: false,
@@ -726,6 +727,9 @@ struct Runner {
     overlay: OverlayCanvas,
     /// The pointers that went down on the gear or the modal: the settings own them until they lift.
     modal_pointers: HashSet<u64>,
+    /// What the gamepads held at the last frame the settings modal was open: the baseline a new
+    /// press is told from. `None` while the modal is closed.
+    modal_pad: Option<InputSnapshot>,
     /// The pointers that went down on the open diagnostic panel, with the buffer y the last
     /// scrolled line was measured from: the panel owns them until they lift.
     panel_pointers: HashMap<u64, i32>,
@@ -816,6 +820,7 @@ impl Runner {
         // A key or touch button may have closed the box since the last frame.
         self.sync_text_entry();
         let ticks = self.clock.advance(now);
+        self.modal_gamepad();
         // The modal stands the game still; the time that passes is not caught up afterwards.
         if ticks == 0 || self.session.freezes_game() {
             self.audio.pump();
@@ -946,6 +951,23 @@ impl Runner {
         self.apply_settings();
         self.save_settings(open && !self.modal_pointers.is_empty());
         self.overlay_dirty = true;
+    }
+
+    /// While the settings modal is open the gamepads steer it: a new press of the D-pad or the
+    /// stick moves, A confirms and B goes back. It runs every frame, ticks or not, as the game
+    /// stands still behind the modal. The first frame it is open only takes the baseline, so a
+    /// button held when it opened is no press.
+    fn modal_gamepad(&mut self) {
+        if !self.session.is_open() {
+            self.modal_pad = None;
+            return;
+        }
+        let now = poll_gamepads(&self.navigator);
+        let before = self.modal_pad.replace(now);
+        if let Some(nav) = before.and_then(|before| gamepad_settings_nav(&before, &now)) {
+            self.session.nav(nav);
+            self.settings_touched(true);
+        }
     }
 
     /// A key for the settings modal: F2 opens and closes it, and while it is open it takes every
@@ -1121,14 +1143,19 @@ impl Runner {
         let rect = self.presenter.view_rect();
         let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
         let client = (f64::from(event.client_x()), f64::from(event.client_y()));
+        let at = mapped_point(client, rect, screen);
+        let kind = event.type_();
+        self.keys.set_pointer_scale(rect, screen);
         if event.pointer_type() == "touch" {
             // A finger is the mouse by the engine's own rules: a tap is a
             // left click, a long press a right click.
             let id = u64::try_from(event.pointer_id()).unwrap_or_default();
-            let at = mapped_point(client, rect, screen);
-            self.keys.set_pointer_scale(rect, screen);
-            match event.type_().as_str() {
-                "pointerdown" => self.keys.touch_start(id, at),
+            match kind.as_str() {
+                "pointerdown" => {
+                    self.keys.touch_start(id, at);
+                    // Touching a choice row highlights it at once.
+                    self.keys.assist_drag(&mut self.host);
+                }
                 "pointermove" => {
                     self.keys.touch_move(id, at);
                     // A drag on a script screen waiting for the keys moves the selection
@@ -1139,7 +1166,7 @@ impl Runner {
                     self.keys.touch_cancel(id);
                     self.keys.assist_drag(&mut self.host);
                 }
-                _ => {
+                "pointerup" => {
                     self.keys.touch_end(id);
                     // The drag is over: the selection stays where the finger left it.
                     self.keys.assist_drag(&mut self.host);
@@ -1149,9 +1176,49 @@ impl Runner {
                         self.host.assist_tap(tap);
                     }
                 }
+                _ => {}
             }
-        } else if let Some(point) = screen_point(client, rect, screen) {
-            self.keys.set_pointer(point, event.buttons());
+            return;
+        }
+        // The mouse and the pen drive the same pointer: a click is a tap, a drag with the
+        // left button drags, and moving with no button down hovers. The game still reads
+        // the mouse itself, as the buttons it holds.
+        match kind.as_str() {
+            "pointerdown" => {
+                if let Some(bit) = button_bit(event.button()) {
+                    // The drag goes on outside the canvas, and the release comes back to it.
+                    let _ = self
+                        .presenter
+                        .canvas()
+                        .set_pointer_capture(event.pointer_id());
+                    self.keys.mouse_button(bit, true, at);
+                    self.keys.assist_drag(&mut self.host);
+                }
+            }
+            "pointermove" => {
+                self.keys.mouse_sync_buttons(event.buttons(), at);
+                self.keys.mouse_move(at);
+                self.keys.assist_drag(&mut self.host);
+            }
+            "pointerup" => {
+                if let Some(bit) = button_bit(event.button()) {
+                    self.keys.mouse_button(bit, false, at);
+                    self.keys.assist_drag(&mut self.host);
+                    if let Some(tap) = self.keys.take_tap() {
+                        self.host.assist_tap(tap);
+                    }
+                }
+            }
+            "pointercancel" => {
+                self.keys.mouse_cancel();
+                self.keys.assist_drag(&mut self.host);
+            }
+            // The mouse left the canvas: it hovers nothing now.
+            "pointerleave" => {
+                self.keys.mouse_move(None);
+                self.keys.assist_drag(&mut self.host);
+            }
+            _ => {}
         }
     }
 
@@ -1290,16 +1357,23 @@ fn now_ms() -> f64 {
         .map_or(0.0, |performance| performance.now())
 }
 
-/// The game keys held on the connected gamepads with the standard mapping;
-/// other mappings and `getGamepads()` errors (a page the permissions policy
-/// denies gamepads) hold none.
+/// The game keys held on the connected gamepads with the standard mapping, or with none: many
+/// generic USB and Bluetooth controllers report an empty mapping and still number their
+/// buttons and axes as the standard does. Other mappings and `getGamepads()` errors (a page
+/// the permissions policy denies gamepads) hold none.
 fn poll_gamepads(navigator: &Navigator) -> InputSnapshot {
     let Ok(pads) = navigator.get_gamepads() else {
         return InputSnapshot::default();
     };
     pads.iter()
         .filter_map(|pad| pad.dyn_into::<Gamepad>().ok())
-        .filter(|pad| pad.connected() && pad.mapping() == GamepadMappingType::Standard)
+        .filter(|pad| {
+            pad.connected()
+                && matches!(
+                    pad.mapping(),
+                    GamepadMappingType::Standard | GamepadMappingType::None
+                )
+        })
         .map(|pad| {
             let buttons: Vec<bool> = pad
                 .buttons()
@@ -1341,7 +1415,13 @@ fn listen(
     // The pointer is the canvas's; a right click is the game's, not the
     // page's menu.
     let canvas: EventTarget = runner.borrow().presenter.canvas().clone().into();
-    for name in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
+    for name in [
+        "pointerdown",
+        "pointermove",
+        "pointerup",
+        "pointercancel",
+        "pointerleave",
+    ] {
         let runner = runner.clone();
         listeners.add(&canvas, name, move |event: PointerEvent| {
             runner.borrow_mut().pointer(&event);

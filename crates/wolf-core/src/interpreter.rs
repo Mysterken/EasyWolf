@@ -1869,10 +1869,9 @@ impl EventInterpreter {
                         false
                     }
                 }
-                OPCODE_KEY_PERMISSIONS => command
-                    .int_args
-                    .first()
-                    .is_some_and(|&raw| key_permissions.apply(raw)),
+                OPCODE_KEY_PERMISSIONS => {
+                    key_permissions.apply_with(&command.int_args, |arg| scope.get_int(arg))
+                }
                 OPCODE_CLICK_MOVE => {
                     *click_move = command.int_args.first().copied();
                     click_move.is_some()
@@ -10016,11 +10015,37 @@ mod tests {
     #[test]
     fn command_126_sets_the_key_permissions() {
         let mut world = EventWorld::default();
-        let commands = [command(126, &[496]), command(126, &[0x1000_0001])];
+        let commands = [command(126, &[496]), command(126, &[0x2000_0001])];
         assert_eq!(skipped_running(&mut world, &commands), [(126, 1)]);
         assert!(!world.key_permissions.movement.left);
         assert!(world.key_permissions.key_input.left);
         assert_eq!(skipped_running(&mut world, &[command(126, &[240])]), []);
+        assert_eq!(world.key_permissions, KeyPermissions::default());
+    }
+
+    #[test]
+    fn command_126_mode_one_switches_devices_without_a_skip() {
+        let mut world = EventWorld::default();
+        let commands = [
+            command(126, &[0x1000_0100, 165]),
+            command(126, &[0x1000_0100, 167]),
+            command(126, &[0x1000_0101]),
+        ];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        let keys = world.key_permissions.key_input;
+        assert!(!keys.dik[65] && !keys.dik[67] && keys.dik[66]);
+        assert!(!keys.mouse && keys.pad);
+        // A variable reference names the key: the 2_000_000 range is the
+        // event's own variables.
+        world.variables.set_int(SCOPE, 2_000_001, 150);
+        let commands = [command(126, &[0x1000_0100, 2_000_001])];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        assert!(!world.key_permissions.key_input.dik[50]);
+        let commands = [
+            command(126, &[0x1000_0000, -1]),
+            command(126, &[0x1000_0003]),
+        ];
+        assert_eq!(skipped_running(&mut world, &commands), []);
         assert_eq!(world.key_permissions, KeyPermissions::default());
     }
 

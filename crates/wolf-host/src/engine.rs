@@ -48,7 +48,7 @@ use crate::assets::{
     AssetLoader, LoadedGame, MapAssets, event_sheet_paths, load_event_texture, load_inline_image,
     load_picture_texture, load_shadow_textures, load_textures, load_window_skin,
 };
-use crate::files::{GameFiles, data_path};
+use crate::files::{GameFiles, MemoryGameFolder, data_path};
 use crate::fonts::{FontFace, FontLibrary, assign_fonts, game_font_library, primary_face};
 use crate::pointer::{PointerInput, Swipe, Tap};
 use crate::probe::{
@@ -583,6 +583,9 @@ pub struct EngineHost {
     choice_queue: VecDeque<Swipe>,
     /// A choice press was made on the previous tick: this tick is the gap.
     choice_gap: bool,
+    /// The row (`None`: no row) a finger or the left button landed on, while it is down on a
+    /// choice window; sliding to another row cancels the tap ([`Self::assist_choice_drag`]).
+    choice_touch_row: Option<Option<usize>>,
     /// Ticks the presses queued have waited for a script screen that reads no key.
     swipe_stall: u32,
     /// Probe taps, an `EASYWolf` host option and not Game.exe's behaviour: on a
@@ -794,6 +797,7 @@ impl EngineHost {
             swipe_gap: false,
             choice_queue: VecDeque::new(),
             choice_gap: false,
+            choice_touch_row: None,
             swipe_stall: 0,
             probe_taps: false,
             probe_log: ProbeLog::default(),
@@ -824,6 +828,10 @@ impl EngineHost {
         host.events.world.saves = std::mem::take(&mut host.events.world.saves)
             .with_encoding(loaded.system_info.text_encoding)
             .with_native_magic(loaded.system_info.native_save_magic);
+        // Until a host installs its own folder, event files and saves live in
+        // memory, and `Data/...` reads (the version files packed in the
+        // archives) come from the game's files.
+        host.set_game_folder(Rc::new(MemoryGameFolder::new(host.files.clone())));
         host.events.world.databases = loaded.databases;
         host.events.refresh_map_loop();
         host.watch_event_sheets();
@@ -2389,6 +2397,10 @@ impl EngineHost {
     /// One rule at a time: steps wait while a snap's path is being pressed. Lifting the finger
     /// leaves the selection where it is; there is no Confirm.
     ///
+    /// The mouse drags the same with its left button down. With no button down it hovers
+    /// ([`PointerInput::hover_point`]): over an item of the map the selection snaps to it,
+    /// outside the items nothing is pressed, and a click then lands on the item the hover chose.
+    ///
     /// With no map (the option off, or the screen has no cursor the probe can follow) the whole
     /// drag is the stepped swipe: every step of distance is a direction press. On a screen with
     /// nothing to choose ([`ProbeFailure::NothingToChoose`]) the drag presses nothing and gives
@@ -2398,7 +2410,9 @@ impl EngineHost {
     /// to 0 and no `\!` hold above it, a single finger's drag moves the cursor and never
     /// confirms ([`Self::assist_choice_drag`]):
     /// - over a row (the hit test the tap uses) the cursor goes to that row, with no cursor
-    ///   sound, as a hover, and the distance counts from there;
+    ///   sound, as a hover, and the distance counts from there. A finger or a mouse button
+    ///   going down on a row moves the cursor there at once, before it has dragged a tap's slop,
+    ///   and the mouse hovering with no button does too (without a haptic tick);
     /// - outside every row (above, below or beside the window) one Up or Down press per
     ///   [`PointerInput::swipe_step`] of travel along the main axis, the remainder carried and
     ///   counted from where the finger left the last row (or began). The press goes in through
@@ -2416,15 +2430,21 @@ impl EngineHost {
             return self.assist_choice_drag(pointer, step);
         }
         if !self.script_ui_active() {
-            // The game is between two reads of the keys, handling a press the drag made: the
-            // drag goes on, its map and the travel of the finger are kept for as long as the
-            // screen is the same one.
+            // The game is between two reads of the keys, handling a press the drag or the
+            // hover made: it goes on, its map and the travel of the finger are kept for as long
+            // as the screen is the same one.
             let same_screen = matches!(self.drag, DragMode::Select | DragMode::Waiting)
                 && self.touch_map.screen() == Some(&ScreenSignature::of(&self.events));
-            match pointer.dragging().filter(|_| same_screen) {
+            let dragging = pointer.dragging();
+            match dragging
+                .or_else(|| pointer.hover_point())
+                .filter(|_| same_screen)
+            {
                 Some(at) => {
                     self.drag_at = Some(at);
-                    self.drag_backlog.extend(pointer.take_swipes(step));
+                    if dragging.is_some() {
+                        self.drag_backlog.extend(pointer.take_swipes(step));
+                    }
                 }
                 None => {
                     pointer.take_swipes(step);
@@ -2434,12 +2454,18 @@ impl EngineHost {
             }
             return false;
         }
-        let Some(at) = pointer.dragging().filter(|_| self.probe_taps) else {
-            // Not a drag (a tap in the making, a lift), or the stepped swipe is all there is.
-            self.drag = DragMode::Idle;
-            self.drag_at = None;
-            let swipes = pointer.take_swipes(step);
-            return self.assist_swipes(&swipes);
+        let drag_at = pointer.dragging().filter(|_| self.probe_taps);
+        let hover_at = pointer.hover_point().filter(|_| self.probe_taps);
+        let Some(at) = drag_at else {
+            let Some(at) = hover_at else {
+                // Not a drag (a click or tap in the making, a lift), or the stepped swipe is all
+                // there is.
+                self.drag = DragMode::Idle;
+                self.drag_at = None;
+                let swipes = pointer.take_swipes(step);
+                return self.assist_swipes(&swipes);
+            };
+            return self.assist_hover(pointer, step, at);
         };
         self.drag_at = Some(at);
         if self.drag == DragMode::Idle {
@@ -2480,14 +2506,43 @@ impl EngineHost {
         }
     }
 
-    /// The drag of a single finger on a choice window: it moves the cursor and never confirms.
-    /// The cursor goes where the finger is, or presses Up and Down for the distance it travels.
-    /// True when the cursor moved or presses were queued.
+    /// The mouse hovers over a script screen (an `EASYWolf` host rule): the screen's map is built
+    /// as for a drag, and over an item the selection snaps to it ([`Self::drive_drag_select`]).
+    /// Nothing is stepped by distance, hovering outside the items presses nothing. True when the
+    /// pointer is over an item of a map that is ready.
+    fn assist_hover(&mut self, pointer: &mut PointerInput, step: i32, at: (i32, i32)) -> bool {
+        // Steps of a drag that ended are not hover's.
+        pointer.take_swipes(step);
+        self.drag_at = Some(at);
+        if self.drag == DragMode::Idle {
+            self.begin_drag();
+        }
+        if self.drag != DragMode::Select {
+            return false;
+        }
+        let over_an_item = self
+            .touch_map
+            .ready_for(&self.events)
+            .is_some_and(|map| map.node_at(at).is_some());
+        self.drag_backlog.clear();
+        over_an_item
+    }
+
+    /// The finger or mouse on a choice window: it moves the cursor and never confirms.
+    /// The cursor goes where the finger lands or the mouse hovers (a finger or a button down is
+    /// a haptic tick, a hover is silent), follows it from row to row, or, for a drag outside the
+    /// rows, presses Up and Down for the distance it travels. A press that slides to another
+    /// row is no tap any more: lifting leaves that row selected. True when the cursor moved or
+    /// presses were queued.
     fn assist_choice_drag(&mut self, pointer: &mut PointerInput, step: i32) -> bool {
         self.drag = DragMode::Idle;
         self.drag_at = None;
-        let Some(at) = pointer.dragging() else {
-            // A tap in the making, a lift: nothing to follow; the travel counts from here.
+        let dragging = pointer.dragging();
+        let touching = pointer.touch_point();
+        let Some(at) = dragging.or(touching).or_else(|| pointer.hover_point()) else {
+            // A lift, a long press, a mouse off the game: nothing to follow; the travel counts
+            // from here.
+            self.choice_touch_row = None;
             pointer.take_swipes(step);
             return false;
         };
@@ -2495,6 +2550,18 @@ impl EngineHost {
         let row = self
             .choice_hit_layout()
             .and_then(|layout| layout.option_at(at, settings));
+        if touching.is_none() {
+            self.choice_touch_row = None;
+        } else {
+            match self.choice_touch_row {
+                None => self.choice_touch_row = Some(row),
+                Some(landed) if row.is_some() && row != landed => {
+                    pointer.cancel_tap();
+                    self.choice_touch_row = Some(row);
+                }
+                Some(_) => {}
+            }
+        }
         if let Some(option) = row {
             // Read by place: the cursor goes to the row, as a hover, and the distance counts
             // again from where the finger leaves it.
@@ -2508,8 +2575,15 @@ impl EngineHost {
             if before == Some(option) || !self.events.interpreter.set_choice_cursor(option) {
                 return false;
             }
-            self.haptics += 1;
+            if touching.is_some() {
+                self.haptics += 1;
+            }
             return true;
+        }
+        if dragging.is_none() {
+            // Outside the rows only a drag steps.
+            pointer.take_swipes(step);
+            return false;
         }
         let presses: Vec<Swipe> = pointer
             .take_swipes(step)
@@ -5359,6 +5433,154 @@ mod tests {
         finger.lift(&mut host);
         assert_eq!(cursor(&host), Some(1), "lifting leaves it");
         assert!(host.events.interpreter.choices().is_some(), "no Confirm");
+    }
+
+    /// A mouse as a desktop or browser front end feeds it: one move or button, one `assist_drag`,
+    /// one frame.
+    struct Mouse {
+        pointer: PointerInput,
+    }
+
+    impl Mouse {
+        fn new() -> Self {
+            let mut pointer = PointerInput::new();
+            pointer.set_pixels_per_mm(3.0);
+            Self { pointer }
+        }
+
+        fn frame(&mut self, host: &mut EngineHost) {
+            self.pointer.advance(Duration::from_micros(16_700));
+            host.step();
+            self.pointer.end_frame();
+        }
+
+        fn move_to(&mut self, host: &mut EngineHost, (x, y): (i32, i32)) {
+            self.pointer.cursor(Finger::point(x, y));
+            host.assist_drag(&mut self.pointer);
+            self.frame(host);
+        }
+
+        fn button(&mut self, host: &mut EngineHost, bit: u16, pressed: bool, at: (i32, i32)) {
+            self.pointer.button(bit, pressed, Finger::point(at.0, at.1));
+            host.assist_drag(&mut self.pointer);
+            if !pressed && let Some(tap) = self.pointer.take_tap() {
+                host.assist_tap(tap);
+            }
+            self.frame(host);
+        }
+
+        fn click(&mut self, host: &mut EngineHost, at: (i32, i32)) {
+            self.button(host, crate::pointer::POINTER_LEFT, true, at);
+            self.button(host, crate::pointer::POINTER_LEFT, false, at);
+            for _ in 0..8 {
+                self.frame(host);
+            }
+        }
+    }
+
+    #[test]
+    fn hovering_the_mouse_over_a_row_moves_the_cursor_silently_and_clicking_confirms_it() {
+        let mut host = drag_choices(0x33);
+        host.events.take_sounds();
+        let mut mouse = Mouse::new();
+        let (second, third) = (row_center(&host, 1), row_center(&host, 2));
+        mouse.move_to(&mut host, second);
+        assert_eq!(cursor(&host), Some(1), "the hovered row is selected");
+        mouse.move_to(&mut host, third);
+        assert_eq!(cursor(&host), Some(2));
+        assert_eq!(host.events.take_sounds(), Vec::new(), "a hover is silent");
+        assert_eq!(
+            host.take_haptics(),
+            0,
+            "no finger or button, no haptic tick"
+        );
+        assert!(host.events.interpreter.choices().is_some(), "no Confirm");
+        mouse.move_to(&mut host, second);
+        mouse.click(&mut host, second);
+        assert_eq!(host.events.interpreter.choices(), None, "the click answers");
+    }
+
+    #[test]
+    fn hovering_outside_the_rows_presses_nothing() {
+        let mut host = drag_choices(0x33);
+        let mut mouse = Mouse::new();
+        let first = row_center(&host, 0);
+        mouse.move_to(&mut host, first);
+        let below = off_the_rows(&host, true, 40);
+        let settings = ChoiceHitSettings::of(&host.events.world.variables);
+        let hit = host.choice_hit_layout().expect("a choice window is open");
+        assert_eq!(hit.option_at(below, settings), None, "below every row");
+        for frame in 0..200 {
+            mouse.move_to(&mut host, (below.0, below.1 + frame % 20));
+        }
+        assert_eq!(cursor(&host), Some(0), "stepping by distance is a drag's");
+        assert_eq!(host.take_haptics(), 0);
+    }
+
+    #[test]
+    fn a_pressed_mouse_follows_the_rows_and_a_slide_to_another_row_is_no_click() {
+        let mut host = drag_choices(0x33);
+        let mut mouse = Mouse::new();
+        let (first, third) = (row_center(&host, 0), row_center(&host, 2));
+        mouse.button(&mut host, crate::pointer::POINTER_LEFT, true, first);
+        let mut at = first;
+        while at != third {
+            at.1 += (third.1 - at.1).clamp(-2, 2);
+            mouse.move_to(&mut host, at);
+        }
+        assert_eq!(
+            cursor(&host),
+            Some(2),
+            "the cursor follows the pressed mouse"
+        );
+        assert!(host.take_haptics() >= 1, "a button down ticks");
+        mouse.button(&mut host, crate::pointer::POINTER_LEFT, false, third);
+        for _ in 0..8 {
+            mouse.frame(&mut host);
+        }
+        assert_eq!(cursor(&host), Some(2), "lifting leaves it");
+        assert!(host.events.interpreter.choices().is_some(), "no Confirm");
+    }
+
+    #[test]
+    fn a_press_that_slides_from_a_row_to_the_next_inside_the_slop_selects_it_without_a_tap() {
+        let mut host = drag_choices(0x33);
+        let hit = host.choice_hit_layout().expect("a choice window is open");
+        let margin_y = host.system_var(SYSTEM_CHOICE_MARGIN_Y);
+        let x = hit.x + hit.width / 2;
+        let row_top = |row: usize| hit.y + margin_y + hit.rows[row].offset;
+        let bottom_of_first = (x, row_top(0) + hit.rows[0].height - 1);
+        let top_of_second = (x, row_top(1));
+        assert!(
+            top_of_second.1 - bottom_of_first.1 <= crate::pointer::TAP_SLOP,
+            "the two points are one tap's wander apart"
+        );
+        let mut finger = Finger::at(&mut host, bottom_of_first);
+        assert_eq!(cursor(&host), Some(0));
+        finger.move_to(&mut host, top_of_second);
+        assert_eq!(cursor(&host), Some(1), "the slide selects the new row");
+        finger.lift(&mut host);
+        assert_eq!(cursor(&host), Some(1));
+        assert!(
+            host.events.interpreter.choices().is_some(),
+            "lifting after a slide confirms nothing"
+        );
+    }
+
+    #[test]
+    fn touching_down_on_a_row_selects_it_before_the_finger_has_dragged_a_slop_and_lifting_confirms()
+    {
+        let mut host = drag_choices(0x33);
+        let third = row_center(&host, 2);
+        let mut finger = Finger::at(&mut host, third);
+        assert_eq!(cursor(&host), Some(2), "selected on touch-down");
+        assert_eq!(host.take_haptics(), 1, "one tick for the move");
+        finger.lift(&mut host);
+        assert_eq!(
+            host.events.interpreter.choices(),
+            None,
+            "a tap on the row answers"
+        );
     }
 
     #[test]

@@ -17,6 +17,13 @@ use crate::direction::Direction;
 use crate::input::InputSnapshot;
 use crate::interpreter::ControlInput;
 
+/// Keyboard keys in the permission table (`DirectInput` scan codes `0..256`).
+pub const DIK_COUNT: usize = 256;
+/// Mode 1's key codes are the scan code plus this.
+const KEY_CODE_BASE: i32 = 100;
+/// Mode 1's `int_args[1]` that addresses every keyboard key.
+const ALL_KEYS: i32 = -1;
+
 /// `int_args[0]` bits 0..8 of command 126 mode 0: the keys it changes.
 const KEY_CONFIRM: i32 = 0x01;
 const KEY_CANCEL: i32 = 0x02;
@@ -41,10 +48,16 @@ pub struct KeyMask {
     pub right: bool,
     pub up: bool,
     /// The mouse's buttons, which the choice window reads from version 3.63
-    /// with its mouse enabled. Command 126 has no bit for it here yet (its
-    /// mouse mode is not emulated), so it stays as the host or a test set
-    /// it.
+    /// with its mouse enabled. Command 126 mode 1 (submodes 1 and 3) sets
+    /// it; otherwise it stays as the host or a test set it.
     pub mouse: bool,
+    /// The pads' buttons, as command 126 mode 1 (submodes 2 and 3) sets
+    /// them. Stored only: no read gates on it yet.
+    pub pad: bool,
+    /// The keyboard keys by `DirectInput` scan code, as command 126 mode 1
+    /// (submodes 0 and 3) sets them. Stored only: command 123's key reads
+    /// are not gated on it.
+    pub dik: [bool; DIK_COUNT],
 }
 
 impl Default for KeyMask {
@@ -64,6 +77,8 @@ impl KeyMask {
         right: true,
         up: true,
         mouse: true,
+        pad: true,
+        dik: [true; DIK_COUNT],
     };
 
     /// The part of `direction` the hero may walk: a cardinal when enabled; a diagonal less its disabled
@@ -155,18 +170,64 @@ impl KeyPermissions {
     /// (0x200). The Sample Game's CE 39 and CE 126 use `[496]` (0x1F0,
     /// directions off for movement) and `[240]` (back on).
     ///
-    /// False for the other modes (bits 28..32 = 1: keyboard keys
-    /// by `int_args[1]`, mouse, pads, all devices), which are
-    /// not emulated.
+    /// False for the modes [`Self::apply_with`] does not know.
     pub fn apply(&mut self, raw: i32) -> bool {
-        if raw >> 28 != 0 {
+        self.apply_with(&[raw], |value| value)
+    }
+
+    /// Command 126 with `int_args`; `resolve` turns a reference argument
+    /// into its value. Mode 0 (bits 28..32 clear) is [`Self::apply`]'s.
+    /// Mode 1 (bits 28..32 equal to one) is the legacy device permission,
+    /// written to the key input table only: bit 8 set disables and clear
+    /// enables, and the low nibble picks the device. Submode 0 is one
+    /// keyboard key (`int_args[1]` resolved, scan code plus 100, or -1 for
+    /// every key), submode 1 the mouse, submode 2 the pads and submode 3
+    /// all three.
+    ///
+    /// False (nothing changed) for any other mode, a mode 1 key without its
+    /// `int_args[1]`, or an unknown submode.
+    pub fn apply_with(&mut self, int_args: &[i32], mut resolve: impl FnMut(i32) -> i32) -> bool {
+        let Some(&raw) = int_args.first() else {
             return false;
+        };
+        match raw.cast_unsigned() >> 28 {
+            0 => {
+                let keys = raw & 0xFF;
+                self.movement
+                    .set(keys, raw & (DISABLE_MOVEMENT | DISABLE_KEY_INPUT) == 0);
+                self.key_input.set(keys, raw & DISABLE_KEY_INPUT == 0);
+                true
+            }
+            1 => {
+                let enabled = raw & DISABLE_MOVEMENT == 0;
+                let mask = &mut self.key_input;
+                match raw & 0xF {
+                    0 => {
+                        let Some(&code) = int_args.get(1) else {
+                            return false;
+                        };
+                        if code == ALL_KEYS {
+                            mask.dik = [enabled; DIK_COUNT];
+                        } else {
+                            let dik = usize::try_from(resolve(code).saturating_sub(KEY_CODE_BASE))
+                                .unwrap_or(0)
+                                .min(DIK_COUNT - 1);
+                            mask.dik[dik] = enabled;
+                        }
+                    }
+                    1 => mask.mouse = enabled,
+                    2 => mask.pad = enabled,
+                    3 => {
+                        mask.dik = [enabled; DIK_COUNT];
+                        mask.mouse = enabled;
+                        mask.pad = enabled;
+                    }
+                    _ => return false,
+                }
+                true
+            }
+            _ => false,
         }
-        let keys = raw & 0xFF;
-        self.movement
-            .set(keys, raw & (DISABLE_MOVEMENT | DISABLE_KEY_INPUT) == 0);
-        self.key_input.set(keys, raw & DISABLE_KEY_INPUT == 0);
-        true
     }
 }
 
@@ -220,9 +281,69 @@ mod tests {
     }
 
     #[test]
-    fn other_modes_are_not_emulated() {
+    fn unknown_modes_change_nothing() {
         let mut keys = KeyPermissions::default();
-        assert!(!keys.apply(0x1000_0100));
+        assert!(!keys.apply(0x2000_0000));
+        assert!(!keys.apply(-1));
+        assert!(!keys.apply_with(&[], |v| v));
+        assert!(!keys.apply_with(&[0x1000_0004], |v| v), "unknown submode");
+        assert!(
+            !keys.apply_with(&[0x1000_0100], |v| v),
+            "key without a code"
+        );
         assert_eq!(keys, KeyPermissions::default());
+    }
+
+    #[test]
+    fn mode_one_switches_one_keyboard_key() {
+        // A start map's [0x1000_0100, 165] and [.., 167] disable
+        // DIK 65 (F7) and 67 (F9).
+        let mut keys = KeyPermissions::default();
+        assert!(keys.apply_with(&[0x1000_0100, 165], |v| v));
+        assert!(keys.apply_with(&[0x1000_0100, 167], |v| v));
+        assert!(!keys.key_input.dik[65] && !keys.key_input.dik[67]);
+        assert_eq!(keys.key_input.dik.iter().filter(|&&on| !on).count(), 2);
+        assert_eq!(
+            keys.movement,
+            KeyMask::ALL,
+            "the movement table is untouched"
+        );
+        assert!(keys.apply_with(&[0x1000_0000, 165], |v| v));
+        assert!(keys.key_input.dik[65] && !keys.key_input.dik[67]);
+    }
+
+    #[test]
+    fn mode_one_key_code_is_resolved_and_clamped() {
+        let mut keys = KeyPermissions::default();
+        assert!(keys.apply_with(&[0x1000_0100, 2_000_005], |arg| {
+            assert_eq!(arg, 2_000_005);
+            120
+        }));
+        assert!(!keys.key_input.dik[20]);
+        // Out of the table: clamped to its edges rather than a panic.
+        assert!(keys.apply_with(&[0x1000_0100, 5], |v| v));
+        assert!(!keys.key_input.dik[0]);
+        assert!(keys.apply_with(&[0x1000_0100, 9_999], |v| v));
+        assert!(!keys.key_input.dik[255]);
+    }
+
+    #[test]
+    fn mode_one_all_keys_mouse_pad_and_all_devices() {
+        let mut keys = KeyPermissions::default();
+        assert!(keys.apply_with(&[0x1000_0100, -1], |v| v));
+        assert!(keys.key_input.dik.iter().all(|&on| !on));
+        assert!(keys.key_input.mouse && keys.key_input.pad);
+        assert!(keys.apply_with(&[0x1000_0000, -1], |v| v));
+        assert_eq!(keys, KeyPermissions::default());
+
+        assert!(keys.apply_with(&[0x1000_0101], |v| v));
+        assert!(!keys.key_input.mouse && keys.key_input.pad);
+        assert!(keys.apply_with(&[0x1000_0102], |v| v));
+        assert!(!keys.key_input.pad);
+        assert!(keys.apply_with(&[0x1000_0003], |v| v));
+        assert_eq!(keys, KeyPermissions::default(), "submode 3 enables all");
+        assert!(keys.apply_with(&[0x1000_0103], |v| v));
+        assert!(!keys.key_input.mouse && !keys.key_input.pad);
+        assert!(keys.key_input.dik.iter().all(|&on| !on));
     }
 }

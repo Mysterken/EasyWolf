@@ -363,6 +363,10 @@ impl DesktopApp {
         } = pacing;
         let Preferences { mut session, store } = preferences;
         host.interactive_text_input = true;
+        // The mouse and touch screens drive menus as a finger does on a phone: a click is a
+        // tap, a drag or a hover selects, on choice windows and script screens.
+        host.touch_navigation = true;
+        host.probe_taps = true;
         session.sync_host(&mut host, false);
         host.use_high_res_ui();
         // Stderr as by default, and the log stream when the environment asks for one.
@@ -802,7 +806,11 @@ impl ApplicationHandler for DesktopApp {
                 if let Some(anchor) = self.panel_mouse {
                     self.panel_mouse = Some(self.panel_drag(anchor, position.1));
                 } else if !self.session.is_open() {
+                    // The mouse moving, a button down or not, is the click's, the drag's and the
+                    // hover's of a choice window or a script screen.
+                    self.feed_pointer_scale();
                     self.pointer.cursor(self.map_point(position));
+                    self.host.assist_drag(&mut self.pointer);
                 } else if self.modal_mouse
                     && let Some(size) = self.window_size()
                 {
@@ -833,8 +841,22 @@ impl ApplicationHandler for DesktopApp {
                 } else if self.session.is_open() {
                     // The modal covers the window: no other button reaches the game.
                 } else if let Some(bit) = button_bit(button) {
+                    self.feed_pointer_scale();
                     let at = self.cursor.and_then(|position| self.map_point(position));
                     self.pointer.button(bit, pressed, at);
+                    self.host.assist_drag(&mut self.pointer);
+                    // A click that lifted without wandering is a tap, as a finger's is.
+                    if !pressed && let Some(tap) = self.pointer.take_tap() {
+                        self.host.assist_tap(tap);
+                    }
+                }
+            }
+            // The mouse left the window: it hovers nothing now.
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = None;
+                if !self.session.is_open() {
+                    self.pointer.cursor(None);
+                    self.host.assist_drag(&mut self.pointer);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -885,18 +907,16 @@ impl ApplicationHandler for DesktopApp {
                 match touch.phase {
                     TouchPhase::Started => {
                         self.pointer.touch_start(touch.id, at);
+                        // Touching a choice row highlights it at once.
+                        self.host.assist_drag(&mut self.pointer);
                     }
                     TouchPhase::Moved => {
                         self.pointer.touch_move(touch.id, at);
-                        // Touch navigation is off on the desktop unless a
-                        // touch screen's player turns it on.
                         self.host.assist_drag(&mut self.pointer);
                     }
                     TouchPhase::Ended => {
                         self.pointer.touch_end(touch.id);
                         self.host.assist_drag(&mut self.pointer);
-                        // The tap assist is off on the desktop unless a
-                        // touch screen's player turns it on.
                         if let Some(tap) = self.pointer.take_tap() {
                             self.host.assist_tap(tap);
                         }

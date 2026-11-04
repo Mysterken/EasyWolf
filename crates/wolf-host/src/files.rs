@@ -2,7 +2,7 @@
 //! so hosts without a disk (the browser) serve the same files from memory.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -106,21 +106,77 @@ pub fn list_save_folder(root: &Path, dir: &str) -> Vec<wolf_core::save::SaveFile
         .collect()
 }
 
+/// `file` (a WOLF path, `\` or `/` separated) as a `/`-joined relative path
+/// that stays inside the game folder; `None` when it is absolute, names a
+/// drive (`:`) or steps up (`..`). Empty and `.` parts are dropped.
+pub fn safe_relative_path(file: &str) -> Option<String> {
+    if file.contains(':') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in file.replace('\\', "/").split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            part => parts.push(part.to_owned()),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// The part of `file` below its first folder when that folder is `Data`
+/// (ignoring case) and something follows it: the path [`GameFiles`] takes
+/// for a `Data/...` file an event reads. The game's `Data` folder may be
+/// packed in archives, so it is not a folder of the game folder itself.
+fn data_rest(file: &str) -> Option<String> {
+    let path = safe_relative_path(file)?;
+    let (top, rest) = path.split_once('/')?;
+    (top.eq_ignore_ascii_case("Data") && !rest.is_empty()).then(|| rest.to_owned())
+}
+
 /// A filesystem-backed game folder: save files (commands 220..222) and the
 /// text files of command 122, both under one root (the game folder, the parent
 /// of `Data`). A name that is absolute, names a drive (`:`) or steps up (`..`)
-/// is refused.
+/// is refused. A `Data/...` file missing on disk is read from the game's
+/// files when [`Self::with_data`] gave them (the version files packed in
+/// `Data/*.wolf` archives).
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DiskGameFolder {
     root: PathBuf,
+    data: Option<Rc<dyn GameFiles>>,
 }
+
+/// Equal when both read the same root and the same files.
+#[cfg(not(target_arch = "wasm32"))]
+impl PartialEq for DiskGameFolder {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root
+            && match (&self.data, &other.data) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Eq for DiskGameFolder {}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DiskGameFolder {
     /// The folder at `root`, which saves land inside as `Save/SaveData01.sav`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self::with_data(root, None)
+    }
+
+    /// The folder at `root` whose `Data/...` files, when not on disk, come
+    /// from `data`.
+    pub fn with_data(root: impl Into<PathBuf>, data: Option<Rc<dyn GameFiles>>) -> Self {
+        Self {
+            root: root.into(),
+            data,
+        }
     }
 
     /// The folder the game reads and writes below.
@@ -160,8 +216,11 @@ impl wolf_core::SaveFiles for DiskGameFolder {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl wolf_core::StringHost for DiskGameFolder {
+    /// The file on disk (a loose file wins), else a `Data/...` file of the
+    /// game's files.
     fn read_file(&self, file: &str) -> Option<Vec<u8>> {
         <Self as wolf_core::SaveFiles>::read(self, file)
+            .or_else(|| self.data.as_ref()?.read(&data_rest(file)?))
     }
 
     fn write_file(&self, file: &str, bytes: &[u8]) -> bool {
@@ -180,6 +239,112 @@ impl wolf_core::StringHost for DiskGameFolder {
             .collect();
         names.sort();
         Some(names)
+    }
+}
+
+/// A game folder held in memory: the save files and text files an event
+/// writes live and die with it, and a `Data/...` file it reads comes from the
+/// game's files. For hosts without a disk and for headless runs.
+#[derive(Debug, Default)]
+pub struct MemoryGameFolder {
+    written: RefCell<HashMap<String, Vec<u8>>>,
+    data: Option<Rc<dyn GameFiles>>,
+}
+
+impl MemoryGameFolder {
+    /// An empty folder whose `Data/...` files come from `data`.
+    pub fn new(data: Option<Rc<dyn GameFiles>>) -> Self {
+        Self {
+            written: RefCell::default(),
+            data,
+        }
+    }
+
+    /// The names (without the folder) of the entries directly inside `dir`
+    /// among the written files, and the first level of folders.
+    fn written_names(&self, dir: &str) -> BTreeSet<String> {
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        self.written
+            .borrow()
+            .keys()
+            .filter_map(|path| path.strip_prefix(&prefix))
+            .filter_map(|rest| rest.split('/').next())
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl wolf_core::SaveFiles for MemoryGameFolder {
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        self.written
+            .borrow()
+            .get(&safe_relative_path(file)?)
+            .cloned()
+    }
+
+    fn write(&self, file: &str, bytes: &[u8]) -> bool {
+        let Some(path) = safe_relative_path(file).filter(|path| !path.is_empty()) else {
+            return false;
+        };
+        self.written.borrow_mut().insert(path, bytes.to_vec());
+        true
+    }
+
+    fn list(&self, dir: &str) -> Vec<wolf_core::save::SaveFileInfo> {
+        let Some(dir) = safe_relative_path(dir) else {
+            return Vec::new();
+        };
+        let written = self.written.borrow();
+        let mut files: Vec<_> = written
+            .keys()
+            .filter(|path| {
+                path.rsplit_once('/')
+                    .is_some_and(|(parent, _)| parent == dir)
+            })
+            .map(|path| wolf_core::save::SaveFileInfo {
+                name: path.clone(),
+                modified: None,
+            })
+            .collect();
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+        files
+    }
+}
+
+impl wolf_core::StringHost for MemoryGameFolder {
+    /// A written file, else a `Data/...` file of the game's files.
+    fn read_file(&self, file: &str) -> Option<Vec<u8>> {
+        <Self as wolf_core::SaveFiles>::read(self, file)
+            .or_else(|| self.data.as_ref()?.read(&data_rest(file)?))
+    }
+
+    fn write_file(&self, file: &str, bytes: &[u8]) -> bool {
+        <Self as wolf_core::SaveFiles>::write(self, file, bytes)
+    }
+
+    /// The entry names inside `folder`, sorted: the written files' and, for
+    /// a folder of `Data`, the game files'. `None` when there are none.
+    fn list_folder(&self, folder: &str) -> Option<Vec<String>> {
+        let folder = safe_relative_path(folder)?;
+        let mut names = self.written_names(&folder);
+        if let Some(data) = &self.data {
+            let listed = match folder.split_once('/') {
+                Some((top, rest)) if top.eq_ignore_ascii_case("Data") => data.list(rest),
+                None if folder.eq_ignore_ascii_case("Data") => data.list(""),
+                _ => Vec::new(),
+            };
+            names.extend(
+                listed
+                    .iter()
+                    .filter_map(|path| path.trim_end_matches('/').rsplit('/').next())
+                    .map(str::to_owned),
+            );
+        }
+        (!names.is_empty()).then(|| names.into_iter().collect())
     }
 }
 
@@ -747,6 +912,103 @@ mod tests {
         let files = open_memory_files_with(memory, &registry);
         assert_eq!(files.refusal(), None);
         assert_eq!(files.read("BGM/Song.ogg"), Some(b"OggS".to_vec()));
+    }
+
+    fn version_files() -> Rc<dyn GameFiles> {
+        let mut memory = MemoryFiles::new();
+        memory.insert("BGM/Version.txt", b"07569\r\n".to_vec());
+        memory.insert("Items/Version.txt", b"07606\r\n".to_vec());
+        Rc::new(memory)
+    }
+
+    #[test]
+    fn safe_relative_paths_stay_inside_the_folder() {
+        assert_eq!(
+            safe_relative_path("Data\\BGM\\a.txt").unwrap(),
+            "Data/BGM/a.txt"
+        );
+        assert_eq!(safe_relative_path("./Save//x.sav").unwrap(), "Save/x.sav");
+        assert_eq!(safe_relative_path("../x"), None);
+        assert_eq!(safe_relative_path("C:/x"), None);
+        assert_eq!(
+            data_rest("data/BGM/Version.txt").as_deref(),
+            Some("BGM/Version.txt")
+        );
+        assert_eq!(data_rest("Data"), None);
+        assert_eq!(data_rest("Data/"), None);
+        assert_eq!(data_rest("Save/Data/x"), None);
+    }
+
+    #[test]
+    fn a_disk_folder_reads_packed_data_files_unless_a_loose_one_exists() {
+        use wolf_core::StringHost;
+        let root = std::env::temp_dir().join(format!("easywolf-data-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Data/Items")).unwrap();
+        std::fs::write(root.join("Data/Items/Version.txt"), b"loose").unwrap();
+        let folder = DiskGameFolder::with_data(&root, Some(version_files()));
+        assert_eq!(
+            folder.read_file("Data/BGM/Version.txt"),
+            Some(b"07569\r\n".to_vec()),
+            "absent on disk: from the game's files"
+        );
+        assert_eq!(
+            folder.read_file("data\\BGM\\Version.txt"),
+            Some(b"07569\r\n".to_vec()),
+            "WOLF spelling"
+        );
+        assert_eq!(
+            folder.read_file("Data/Items/Version.txt"),
+            Some(b"loose".to_vec()),
+            "a loose file wins"
+        );
+        assert_eq!(folder.read_file("Data/Nope.txt"), None);
+        assert_eq!(folder.read_file("Other/BGM/Version.txt"), None);
+        assert_eq!(
+            DiskGameFolder::new(&root).read_file("Data/BGM/Version.txt"),
+            None
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_memory_folder_keeps_writes_and_reads_packed_data_files() {
+        use wolf_core::{SaveFiles, StringHost};
+        let folder = MemoryGameFolder::new(Some(version_files()));
+        assert_eq!(
+            folder.read_file("Data/Items/Version.txt"),
+            Some(b"07606\r\n".to_vec())
+        );
+        assert!(folder.write_file("Save/SaveData01.sav", b"save"));
+        assert!(folder.write_file("Data/Items/Version.txt", b"override"));
+        assert_eq!(
+            StringHost::read_file(&folder, "Save\\SaveData01.sav"),
+            Some(b"save".to_vec())
+        );
+        assert_eq!(
+            folder.read_file("Data/Items/Version.txt"),
+            Some(b"override".to_vec()),
+            "a written file wins"
+        );
+        assert!(!folder.write_file("../escape", b"x"));
+        assert!(!folder.write_file("", b"x"));
+        let listed: Vec<_> = SaveFiles::list(&folder, "Save")
+            .into_iter()
+            .map(|info| info.name)
+            .collect();
+        assert_eq!(listed, ["Save/SaveData01.sav"]);
+        assert_eq!(
+            folder.list_folder("Save"),
+            Some(vec!["SaveData01.sav".to_owned()])
+        );
+        assert_eq!(
+            folder.list_folder("Data"),
+            Some(vec!["BGM".to_owned(), "Items".to_owned()])
+        );
+        assert_eq!(folder.list_folder("Missing"), None);
+        assert_eq!(
+            MemoryGameFolder::default().read_file("Data/BGM/Version.txt"),
+            None
+        );
     }
 
     #[test]

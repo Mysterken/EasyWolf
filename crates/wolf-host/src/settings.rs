@@ -258,8 +258,9 @@ pub struct PlayerSettings {
     pub haptics: bool,
 
     // Touch and interaction.
-    /// Assisted tap-to-confirm and choice selection; on by default on touch platforms (Android,
-    /// iOS, the web) and off on the desktop.
+    /// Assisted tap-to-confirm and choice selection, with the mouse's click, drag and hover as
+    /// well as the finger's; on by default everywhere. A game that polls the mouse itself
+    /// (variable 73) is left to read it ([`crate::EngineHost::tap_assist`]).
     pub tap_assist: bool,
     /// Tapping a walkable tile sends the hero there.
     pub tap_to_walk: bool,
@@ -328,11 +329,7 @@ impl Default for PlayerSettings {
             pad_scale: PAD_SCALE.2,
             left_handed: false,
             haptics: true,
-            tap_assist: cfg!(any(
-                target_os = "android",
-                target_os = "ios",
-                target_arch = "wasm32"
-            )),
+            tap_assist: true,
             tap_to_walk: true,
             tap_to_interact: true,
             long_press_ms: LONG_PRESS_MS.2,
@@ -807,26 +804,16 @@ mod tests {
         }
     }
 
-    /// The `tap_assist` default the platform is meant to have, written out independently of the
-    /// code under test: on for touch platforms, off on the desktop.
-    fn platform_tap_assist() -> u8 {
-        u8::from(cfg!(any(
-            target_os = "android",
-            target_os = "ios",
-            target_arch = "wasm32"
-        )))
-    }
-
     /// The text of the default settings, line by line as the spec lists them.
     fn default_text() -> String {
-        format!(
+        String::from(
             "# EASYWolf Player Settings\n\
              pad_layout=classic\n\
              pad_opacity=0.50\n\
              pad_scale=1.00\n\
              left_handed=0\n\
              haptics=1\n\
-             tap_assist={}\n\
+             tap_assist=1\n\
              tap_to_walk=1\n\
              tap_to_interact=1\n\
              long_press_ms=500\n\
@@ -849,7 +836,6 @@ mod tests {
              fast_forward_speed=3\n\
              show_collision=0\n\
              show_event_ids=0\n",
-            platform_tap_assist()
         )
     }
 
@@ -931,7 +917,7 @@ mod tests {
         assert_eq!(d.pad_layout, PadLayout::Classic);
         assert_eq!((d.pad_opacity, d.pad_scale), (0.50, 1.00));
         assert!(!d.left_handed && d.haptics);
-        assert_eq!(d.tap_assist, platform_tap_assist() == 1);
+        assert!(d.tap_assist, "on every platform: the mouse is assisted too");
         assert!(d.tap_to_walk && d.tap_to_interact && d.two_finger_cancel);
         assert_eq!(d.long_press_ms, 500);
         assert_eq!(d.scale_mode, ScaleMode::AspectFit);

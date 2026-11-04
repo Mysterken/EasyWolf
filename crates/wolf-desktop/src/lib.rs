@@ -239,7 +239,10 @@ pub fn run(
         Some(archive) => {
             if let Some(dir) = &archive.save_dir {
                 println!("  Saves:       {}", dir.display());
-                host.set_game_folder(std::rc::Rc::new(wolf_host::DiskGameFolder::new(dir)));
+                host.set_game_folder(std::rc::Rc::new(wolf_host::DiskGameFolder::with_data(
+                    dir,
+                    host.files.clone(),
+                )));
             } else {
                 println!("  Saves:       none (no writable folder; the game runs unsaved)");
             }
