@@ -477,6 +477,8 @@ impl WebGame {
             no_clip_held: false,
             fast_forward_held: false,
             pad_look: None,
+            title: loaded_title.clone(),
+            title_shown: loaded_title.clone(),
         }));
         runner.borrow_mut().apply_settings();
         runner.borrow().wake_lock.request();
@@ -743,6 +745,10 @@ struct Runner {
     fast_forward_held: bool,
     /// The gamepad as the page was last dressed.
     pad_look: Option<PadLook>,
+    /// The game's title, and the title the page shows now (the game may set its own in system
+    /// string 60).
+    title: String,
+    title_shown: String,
 }
 
 impl Runner {
@@ -837,6 +843,7 @@ impl Runner {
         self.keys.set_gamepad(poll_gamepads(&self.navigator));
         // A finger resting on the canvas turns into a right click.
         self.keys.advance_pointer(self.clock.elapsed(ticks));
+        self.keys.set_touch_conversion(self.host.touch_conversion());
         self.host.input = self.keys.snapshot();
         let began = now_ms();
         // The developer fast-forward runs several ticks for each one that is due.
@@ -857,6 +864,7 @@ impl Runner {
         );
         // A click made between frames has now been seen by a tick.
         self.keys.end_frame();
+        self.update_title();
         self.sync_text_entry();
         self.audio.pump();
         let canvas = self.presenter.canvas();
@@ -1053,7 +1061,22 @@ impl Runner {
     /// The mouse wheel over the canvas: scrolls the open diagnostic panel's list, and is the
     /// page's otherwise. True when the panel took it.
     fn wheel(&mut self, event: &WheelEvent) -> bool {
-        if self.session.is_open() || !self.host.hud.is_open() {
+        if self.session.is_open() {
+            return false;
+        }
+        if !self.host.hud.is_open() {
+            // The game's own wheel (system variable 76): a notch is about 100 pixels or 3 lines
+            // of a page, and the DOM counts down as positive. The page scrolls as it would.
+            let notches = match event.delta_mode() {
+                0 => event.delta_y() / 100.0,
+                1 => event.delta_y() / 3.0,
+                _ => event.delta_y(),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let notches = -notches.round() as i32;
+            if notches != 0 {
+                self.keys.add_wheel(notches);
+            }
             return false;
         }
         // 0: pixels, 1: lines, 2: pages.
@@ -1069,6 +1092,15 @@ impl Runner {
             self.overlay_dirty = true;
         }
         true
+    }
+
+    /// Puts the title the game has set (system string 60) on the page, else the game's own.
+    fn update_title(&mut self) {
+        let wanted = self.host.title_bar().unwrap_or_else(|| self.title.clone());
+        if wanted != self.title_shown {
+            self.document.set_title(&wanted);
+            self.title_shown = wanted;
+        }
     }
 
     /// A pointer event for the settings: true when the settings own this pointer (it went down on

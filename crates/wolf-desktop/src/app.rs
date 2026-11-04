@@ -295,6 +295,8 @@ pub struct DesktopApp {
     /// position of its own.
     cursor: Option<(f64, f64)>,
     title: String,
+    /// The title the window shows now: [`Self::title`], or what the game set in system string 60.
+    title_shown: String,
     /// The window icon, when the game ships one.
     icon: Option<Icon>,
     /// Initial window size as a multiple of the logical resolution.
@@ -385,6 +387,7 @@ impl DesktopApp {
             input_map: InputMap::new(),
             pointer: PointerInput::new(),
             cursor: None,
+            title_shown: title.clone(),
             title,
             icon,
             scale: scale.max(1),
@@ -497,6 +500,18 @@ impl DesktopApp {
 
 impl DesktopApp {
     /// The window's size in pixels, which is the overlay's canvas.
+    /// Puts the title the game has set (system string 60) on the window, else the game's own,
+    /// when it differs from the one shown.
+    fn update_title(&mut self) {
+        let wanted = self.host.title_bar().unwrap_or_else(|| self.title.clone());
+        if wanted != self.title_shown
+            && let Some(presenter) = &self.presenter
+        {
+            presenter.window().set_title(&wanted);
+            self.title_shown = wanted;
+        }
+    }
+
     fn window_size(&self) -> Option<(u32, u32)> {
         let size = self.presenter.as_ref()?.window().inner_size();
         Some((size.width, size.height))
@@ -734,7 +749,7 @@ impl ApplicationHandler for DesktopApp {
             self.host.framebuffer.height.saturating_mul(self.scale),
         );
         let mut attributes = WindowAttributes::default()
-            .with_title(&self.title)
+            .with_title(&self.title_shown)
             .with_inner_size(size)
             .with_decorations(true);
         if self.icon.is_some() {
@@ -879,16 +894,19 @@ impl ApplicationHandler for DesktopApp {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if !self.session.is_open() && self.host.hud.is_open() {
-                    // A notch up is toward the top of the list.
-                    let lines = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => -f64::from(y),
-                        MouseScrollDelta::PixelDelta(position) => -position.y / 20.0,
+                if !self.session.is_open() {
+                    let notches = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                        MouseScrollDelta::PixelDelta(position) => position.y / 20.0,
                     };
                     #[allow(clippy::cast_possible_truncation)]
-                    let lines = lines.round() as i32;
-                    if lines != 0 {
-                        self.host.hud_scroll(lines);
+                    let notches = notches.round() as i32;
+                    if notches != 0 && self.host.hud.is_open() {
+                        // A notch up is toward the top of the list.
+                        self.host.hud_scroll(-notches);
+                    } else {
+                        // The game's own: system variable 76 collects it.
+                        self.pointer.add_wheel(notches);
                     }
                 }
             }
@@ -1101,6 +1119,8 @@ impl DesktopApp {
         }
         self.session.sync_host(&mut self.host, self.no_clip_held);
         self.pointer.set_long_press_ms(self.host.long_press_ms);
+        self.pointer
+            .set_touch_conversion(self.host.touch_conversion());
         let typing = self.host.text_entry.is_some();
         // A finger resting on the game turns into a right click.
         self.pointer.advance(self.timestep.elapsed(ticks));
@@ -1129,6 +1149,7 @@ impl DesktopApp {
         );
         // A click made between ticks has now been seen by one.
         self.pointer.end_frame();
+        self.update_title();
         // An input box opened: keys held until now are let go, and the
         // input method may compose text for it.
         let opened = self.host.text_entry.is_some();

@@ -135,6 +135,7 @@ impl Pointer {
             left: held(POINTER_LEFT),
             right: held(POINTER_RIGHT),
             middle: held(POINTER_MIDDLE),
+            wheel: before.wheel,
         };
         self.pressed.left |= self.held.left && !before.left;
         self.pressed.right |= self.held.right && !before.right;
@@ -153,10 +154,17 @@ impl Pointer {
         }
     }
 
-    /// Forgets the presses a frame has now seen; call after a frame ran its
-    /// ticks.
+    /// The wheel turned `ticks` notches (positive up); the next frame's mouse
+    /// carries them ([`Self::mouse`]).
+    pub fn add_wheel(&mut self, ticks: i32) {
+        self.held.wheel = self.held.wheel.saturating_add(ticks);
+    }
+
+    /// Forgets the presses and wheel notches a frame has now seen; call after a
+    /// frame ran its ticks.
     pub fn end_frame(&mut self) {
         self.pressed = MouseState::NONE;
+        self.held.wheel = 0;
     }
 }
 
@@ -240,6 +248,9 @@ pub struct PointerInput {
     /// The finger has been down for [`LONG_PRESS`]: its button is the right
     /// one.
     long_pressed: bool,
+    /// The game turned the touch-to-mouse conversion off (system variable 163 at 0): a
+    /// finger stays the left button however long it rests.
+    conversion_off: bool,
     /// How long a still touch must last to be a long press, when the player has changed it
     /// ([`Self::set_long_press_ms`]); [`LONG_PRESS`] while `None`.
     long_press: Option<Duration>,
@@ -287,6 +298,19 @@ impl PointerInput {
         self.long_press = Some(Duration::from_millis(u64::from(
             ms.clamp(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS),
         )));
+    }
+
+    /// Whether the game has the touch-to-mouse conversion on (system variable 163, 1 at boot).
+    /// Off, a finger is the left button for as long as it is down and never turns into the
+    /// right one: what is left of the conversion is the touch itself, which the device
+    /// delivers. A game that never writes the variable keeps the conversion.
+    pub fn set_touch_conversion(&mut self, on: bool) {
+        self.conversion_off = !on;
+    }
+
+    /// The wheel turned `ticks` notches, positive up ([`Pointer::add_wheel`]).
+    pub fn add_wheel(&mut self, ticks: i32) {
+        self.pointer.add_wheel(ticks);
     }
 
     /// The long press time in milliseconds ([`Self::set_long_press_ms`]).
@@ -393,7 +417,7 @@ impl PointerInput {
             return;
         }
         self.finger_down = self.finger_down.saturating_add(elapsed);
-        if self.finger_down >= self.long_press_time() && !self.drifted {
+        if self.finger_down >= self.long_press_time() && !self.drifted && !self.conversion_off {
             self.long_pressed = true;
             self.apply();
         }
@@ -1017,6 +1041,37 @@ mod tests {
         frames.push(frame(&mut input));
         assert!(!frames[4].right && !frames[4].left);
         assert_eq!(press_edges(&frames), (1, 1));
+    }
+
+    #[test]
+    fn with_the_conversion_off_a_resting_touch_stays_the_left_button() {
+        let mut input = PointerInput::new();
+        input.set_touch_conversion(false);
+        input.touch_start(1, on_game(40, 60));
+        input.advance(LONG_PRESS * 3);
+        let mouse = frame(&mut input);
+        assert!(mouse.left && !mouse.right, "no right click, however long");
+        // The game turns it back on: a rested touch converts at the next tick.
+        input.set_touch_conversion(true);
+        input.advance(MS(1));
+        let mouse = frame(&mut input);
+        assert!(mouse.right && !mouse.left, "right again");
+    }
+
+    #[test]
+    fn wheel_notches_reach_one_frame_and_add_up() {
+        let mut input = PointerInput::new();
+        input.add_wheel(1);
+        input.add_wheel(2);
+        assert_eq!(frame(&mut input).wheel, 3);
+        assert_eq!(frame(&mut input).wheel, 0, "seen once");
+        input.add_wheel(-1);
+        input.touch_start(1, on_game(5, 5));
+        assert_eq!(input.mouse().wheel, -1, "a pointer move keeps them");
+        let mut pointer = Pointer::default();
+        pointer.add_wheel(i32::MAX);
+        pointer.add_wheel(1);
+        assert_eq!(pointer.mouse().wheel, i32::MAX, "saturates");
     }
 
     #[test]

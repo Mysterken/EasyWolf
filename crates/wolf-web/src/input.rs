@@ -315,6 +315,18 @@ impl KeyMap {
         self.finger.set_long_press_ms(ms);
     }
 
+    /// Whether the game has the touch-to-mouse conversion on (system variable 163,
+    /// [`PointerInput::set_touch_conversion`]).
+    pub fn set_touch_conversion(&mut self, on: bool) {
+        self.finger.set_touch_conversion(on);
+    }
+
+    /// The wheel turned `ticks` notches, positive up; the next frame's mouse carries them.
+    pub fn add_wheel(&mut self, ticks: i32) {
+        self.pointer.add_wheel(ticks);
+        self.finger.add_wheel(ticks);
+    }
+
     /// The long press time in milliseconds.
     pub fn long_press_ms(&self) -> u32 {
         self.finger.long_press_ms()

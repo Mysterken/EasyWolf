@@ -26,7 +26,7 @@
 //! reads them as 0, as it does database cells. Other
 //! ranges (spare variables, event info) are not supported: they read as 0 and cannot be written.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -43,7 +43,8 @@ use crate::system_info::{
     DEFAULT_CHOICE_SE, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT, DEFAULT_MESSAGE_SPEED,
     NO_CHOICE_CURSOR, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR,
     SYSTEM_CHOICE_CURSOR_SE, SYSTEM_FONT_THICKNESS, SYSTEM_KEY_REPEAT_FIRST,
-    SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MESSAGE_SPEED, is_read_only_system,
+    SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MESSAGE_SPEED, SYSTEM_MOUSE_WHEEL, SYSTEM_STRING_TITLE_BAR,
+    SYSTEM_TOUCH_TO_MOUSE, is_read_only_system,
 };
 
 /// Self variables per map event.
@@ -358,6 +359,9 @@ pub struct VariableStore {
     camera_writes: Vec<CameraWrite>,
     /// Rolls the random references (`8_000_000 + x`), which a read takes.
     dynamic_random: DynamicRandom,
+    /// The wheel notches not yet read by system variable 76; a read takes
+    /// them.
+    mouse_wheel: Cell<i32>,
 }
 
 /// The generator behind `8_000_000 + x` reads. A read takes `&self`, so it
@@ -397,6 +401,7 @@ impl VariableStore {
                 self.self_var(EventScope { event_id, ..scope }, slot)
             }
             VarRef::Normal(n) => self.globals.get(&n).copied().unwrap_or(0),
+            VarRef::System(SYSTEM_MOUSE_WHEEL) => self.mouse_wheel.take(),
             VarRef::System(n) => self.system_var(n),
             VarRef::Random(max) => self.dynamic_random.roll(max),
             VarRef::Character { character, field } => self.character_field(character, field),
@@ -443,6 +448,7 @@ impl VariableStore {
                 self.camera.1 = y;
                 self.camera_writes.push(CameraWrite::Y(y));
             }
+            VarRef::System(SYSTEM_MOUSE_WHEEL) => self.mouse_wheel.set(value),
             VarRef::System(n) if is_read_only_system(n) => return false,
             VarRef::System(n) => {
                 // the font thickness stays in 1..=10.
@@ -558,6 +564,8 @@ impl VariableStore {
             SYSTEM_CAMERA_X => return self.camera_space.wrap_x(self.camera.0),
             SYSTEM_CAMERA_Y => return self.camera_space.wrap_y(self.camera.1),
             SYSTEM_FRAME_COMMANDS => return i32::try_from(self.frame_commands).unwrap_or(i32::MAX),
+            SYSTEM_MOUSE_WHEEL => return self.mouse_wheel.get(),
+            SYSTEM_TOUCH_TO_MOUSE => 1,
             SYSTEM_BGM_VOLUME | SYSTEM_BGM_PITCH => FULL_PERCENT,
             SYSTEM_MESSAGE_SPEED => DEFAULT_MESSAGE_SPEED,
             SYSTEM_KEY_REPEAT_FIRST => DEFAULT_KEY_REPEAT_FIRST,
@@ -592,8 +600,21 @@ impl VariableStore {
                 self.strings.insert(n, value.to_owned());
                 true
             }
+            // The one system string events write: the title bar override.
+            VarRef::SystemString(SYSTEM_STRING_TITLE_BAR) => {
+                self.system_strings
+                    .insert(SYSTEM_STRING_TITLE_BAR, value.to_owned());
+                true
+            }
             _ => false,
         }
+    }
+
+    /// Adds `ticks` wheel notches (positive: up) for system variable 76 to
+    /// read.
+    pub fn add_mouse_wheel(&self, ticks: i32) {
+        self.mouse_wheel
+            .set(self.mouse_wheel.get().saturating_add(ticks));
     }
 }
 
@@ -1236,5 +1257,50 @@ mod tests {
         assert!(BitsSet.holds(0b110, 0b010) && !BitsSet.holds(0b100, 0b011));
         assert_eq!(Comparison::from_code(7), None);
         assert_eq!(Comparison::from_code(-1), None);
+    }
+
+    #[test]
+    fn the_wheel_variable_collects_notches_and_a_read_takes_them() {
+        let mut vars = VariableStore::new();
+        let raw = 9_000_076;
+        assert_eq!(vars.get_int(SCOPE, raw), 0);
+        vars.add_mouse_wheel(2);
+        vars.add_mouse_wheel(-5);
+        vars.add_mouse_wheel(1);
+        assert_eq!(
+            vars.system_var(76),
+            -2,
+            "a look from the host takes nothing"
+        );
+        assert_eq!(vars.get_int(SCOPE, raw), -2, "the event reads the sum");
+        assert_eq!(vars.get_int(SCOPE, raw), 0, "and has taken it");
+        vars.add_mouse_wheel(i32::MAX);
+        vars.add_mouse_wheel(1);
+        assert_eq!(vars.get_int(SCOPE, raw), i32::MAX, "saturates");
+        // An event may write it, which sets what is left.
+        assert!(vars.set_int(SCOPE, raw, 4));
+        assert_eq!(vars.get_int(SCOPE, raw), 4);
+    }
+
+    #[test]
+    fn touch_conversion_is_on_until_the_game_turns_it_off() {
+        let mut vars = VariableStore::new();
+        assert_eq!(vars.system_var(163), 1);
+        assert!(vars.set_int(SCOPE, 9_000_163, 0));
+        assert_eq!(vars.get_int(SCOPE, 9_000_163), 0);
+        assert!(vars.set_int(SCOPE, 9_000_163, 1));
+        assert_eq!(vars.get_int(SCOPE, 9_000_163), 1);
+    }
+
+    #[test]
+    fn events_write_the_title_bar_string_and_no_other_system_string() {
+        let mut vars = VariableStore::new();
+        assert!(vars.set_string(9_900_060, "<TITLE> *"));
+        assert_eq!(vars.system_string(60), "<TITLE> *");
+        assert!(
+            !vars.set_string(9_900_033, "x"),
+            "the playing BGM is read-only"
+        );
+        assert_eq!(vars.system_string(33), "");
     }
 }

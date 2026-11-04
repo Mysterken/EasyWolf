@@ -180,6 +180,9 @@ pub struct MouseState {
     pub left: bool,
     pub right: bool,
     pub middle: bool,
+    /// The wheel notches since the last frame, positive up; system variable
+    /// 76 collects them.
+    pub wheel: i32,
 }
 
 impl MouseState {
@@ -190,6 +193,7 @@ impl MouseState {
         left: false,
         right: false,
         middle: false,
+        wheel: 0,
     };
 }
 

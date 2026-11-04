@@ -770,6 +770,7 @@ mod tests {
                 left,
                 right,
                 middle,
+                wheel: 0,
             },
             ..InputSnapshot::default()
         };
