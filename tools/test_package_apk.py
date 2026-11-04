@@ -276,7 +276,7 @@ class IconChoiceTest(unittest.TestCase):
 
     def test_the_blank_app_is_the_committed_one(self):
         identity = pkg.blank_identity()
-        self.assertEqual((identity.label, identity.package), ("EasyWolf", "com.easywolf.engine"))
+        self.assertEqual((identity.label, identity.package), ("EasyWolf", "com.easywolf.engine.restricted"))
         self.assertIsNone(identity.icon_files)
 
 
@@ -727,11 +727,13 @@ class StorageFlavourTest(unittest.TestCase):
 
     def test_the_identity_has_its_own_id_and_name_so_it_installs_beside_the_default_build(self):
         storage, default = pkg.storage_identity(), pkg.blank_identity()
-        self.assertEqual(storage.package, "com.easywolf.engine.storage")
-        self.assertEqual(storage.label, "EASYWolf Storage")
+        self.assertEqual(storage.package, "com.easywolf.engine")
+        self.assertEqual(default.package, "com.easywolf.engine.restricted")
+        self.assertEqual(storage.label, "EasyWolf")
+        self.assertEqual(default.label, "EasyWolf")
         self.assertNotEqual(storage.package, default.package)
-        self.assertNotEqual(storage.label, default.label)
-        self.assertEqual(pkg.STORAGE_APK, "easywolf-storage.apk")
+        self.assertEqual(pkg.STORAGE_APK, "easywolf.apk")
+        self.assertEqual(pkg.BLANK_APK, "easywolf-restricted.apk")
         self.assertNotEqual(pkg.STORAGE_APK, pkg.BLANK_APK)
         # The engine app otherwise: its orientation and its icon.
         self.assertEqual(storage.orientation, default.orientation)
@@ -780,11 +782,12 @@ class StorageFlavourTest(unittest.TestCase):
             with pkg.BuildFiles(crate / "assets", crate) as build:
                 pkg.write_identity(build, pkg.storage_identity())
                 text = (crate / "Cargo.toml").read_text(encoding="utf-8")
-                self.assertIn('package = "com.easywolf.engine.storage"', text)
+                self.assertIn('package = "com.easywolf.engine"', text)
                 self.assertEqual(re.findall(r'name = "(android\.permission\.[A-Z_]+)"', text),
                                  [self.VIBRATE, self.MANAGE])
                 self.assertIn('orientation = "fullSensor"', text)
-                self.assertIn("EASYWolf Storage", (crate / "res" / "values" / "strings.xml").read_text(encoding="utf-8"))
+                # Same name as the restricted build: strings.xml is left as committed.
+                self.assertEqual((crate / "res" / "values" / "strings.xml").read_bytes(), pkg.STRINGS_XML.read_bytes())
             self.assertEqual({p: p.read_bytes() for p in crate.rglob("*") if p.is_file()}, before)
             # The default app writes none of it.
             with pkg.BuildFiles(crate / "assets", crate) as build:
@@ -795,7 +798,7 @@ class StorageFlavourTest(unittest.TestCase):
     def test_the_committed_manifest_is_the_default_builds(self):
         text = pkg.CARGO_TOML.read_text(encoding="utf-8")
         self.assertNotIn(f'name = "{self.MANAGE}"', text)
-        self.assertNotIn(pkg.STORAGE_PACKAGE, text)
+        self.assertNotIn(f'package = "{pkg.STORAGE_PACKAGE}"', text)
         self.assertIn(f'package = "{pkg.BLANK_PACKAGE}"', text)
 
     def test_the_flags(self):

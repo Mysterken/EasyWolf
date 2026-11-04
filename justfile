@@ -176,10 +176,10 @@ apk GAME=game OUT="dist/android" *EXTRA:
     python3 tools/package_apk.py --data {{quote(GAME)}} --out-dir {{OUT}} {{EXTRA}}
 
 # The engine app's storage flavour: All files access on top of the default build's VIBRATE, named
-# "EASYWolf Storage" with the id com.easywolf.engine.storage, so that it installs beside the default
-# app. The APK is OUT/easywolf-storage.apk. A packaged game cannot be a storage build.
+# "EasyWolf" with the id com.easywolf.engine; the default (restricted) build is com.easywolf.engine.restricted,
+# so the two install side by side. The APK is OUT/easywolf.apk. A packaged game cannot be a storage build.
 [group('package')]
-[doc('Package the engine app with All files access (easywolf-storage.apk)')]
+[doc('Package the engine app with All files access (easywolf.apk)')]
 apk-storage OUT="dist/android" *EXTRA:
     python3 tools/package_apk.py --blank --storage --out-dir {{OUT}} {{EXTRA}}
 

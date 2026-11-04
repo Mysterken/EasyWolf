@@ -81,9 +81,9 @@ naga = { version = "24", features = ["wgsl-in"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [package.metadata.android]
-# The blank app's id. `tools/package_apk.py` gives an APK packaged with a game an id of its own
+# The blank (restricted) app's id; the storage flavour is com.easywolf.engine. `tools/package_apk.py` gives an APK packaged with a game an id of its own
 # for the build (`com.easywolf.game.<name>_<hash>`) and puts this line back afterwards.
-package = "com.easywolf.engine"
+package = "com.easywolf.engine.restricted"
 assets = "assets"
 # The app's name (`values/strings.xml`) and launcher icon (`mipmap-*`): the blank app's. A game's
 # APK is built with its own title and icon in the same files (`tools/package_apk.py`).

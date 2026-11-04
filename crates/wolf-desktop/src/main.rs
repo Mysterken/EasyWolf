@@ -9,6 +9,7 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    install_panic_hook();
     match wolf_desktop::run(std::env::args_os(), wolf_host::ContainerRegistry::builtin()) {
         Ok(()) => ExitCode::SUCCESS,
         // Display, not Debug: a bad option is a sentence, not a quoted string.
@@ -19,6 +20,16 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Logs any panic with its backtrace to stderr, whichever thread it comes from, so a crash in the
+/// window or GPU code leaves a trace even when `RUST_BACKTRACE` is not set.
+fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default(info);
+        eprintln!("backtrace:\n{}", std::backtrace::Backtrace::force_capture());
+    }));
 }
 
 /// A release build on Windows has no console, so stderr goes nowhere when the
