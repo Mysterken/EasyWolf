@@ -14,7 +14,7 @@
 //!
 //! The blank app (packaged with no game; it lists the games added through the system's file
 //! picker, which are copied into the app's own storage; its only permission is `VIBRATE`) is
-//! named `EasyWolf`, has the generic icon and the id `com.easywolf.engine`: these are the files
+//! named `EasyWolf`, has the generic icon and the id `com.easywolf.engine.restricted`: these are the files
 //! committed here (`res/values/strings.xml`, the `res/mipmap-*` icons, the `package` line of
 //! `Cargo.toml`). Build every APK with `tools/package_apk.py`: it adds the `classes.dex` of the
 //! Java activity (`java/`) that `cargo apk build` leaves out, and without it the app does not
@@ -38,8 +38,9 @@
 //! # The storage flavour
 //!
 //! `tools/package_apk.py --blank --storage` builds the same app with the `all-files` feature and
-//! one more permission, `MANAGE_EXTERNAL_STORAGE` (All files access), as `EASYWolf Storage` with the
-//! id `com.easywolf.engine.storage`, so that it installs beside the default build. The default
+//! one more permission, `MANAGE_EXTERNAL_STORAGE` (All files access), as `EasyWolf` with the
+//! id `com.easywolf.engine`; the default (restricted) build is `com.easywolf.engine.restricted`, so
+//! the two install side by side. The default
 //! build never holds the permission. For now the storage flavour only asks whether the access is
 //! granted (`all_files`, logged) and keeps the restricted library root either way.
 

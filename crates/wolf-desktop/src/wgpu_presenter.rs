@@ -289,6 +289,13 @@ fn present_mode_for(mode: VsyncMode, supported: &[wgpu::PresentMode]) -> wgpu::P
     }
 }
 
+/// `extent` limited to `max` on each side, and at least one pixel: a surface cannot be larger than
+/// the device's texture limit, nor empty.
+fn clamp_extent(extent: (u32, u32), max: u32) -> (u32, u32) {
+    let max = max.max(1);
+    (extent.0.clamp(1, max), extent.1.clamp(1, max))
+}
+
 /// The surface format to render to: `Bgra8UnormSrgb` or `Rgba8UnormSrgb` when
 /// offered, else any sRGB format, else the first one.
 fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
@@ -599,6 +606,9 @@ pub struct WgpuPresenter {
     display: DisplayPass,
     overlay: OverlayPass,
     size: PhysicalSize<u32>,
+    /// A window size not yet applied to the swapchain. Reconfiguring inside the resize event races
+    /// the compositor's own buffer swap; the next `present` applies it just before it acquires.
+    pending_resize: Option<PhysicalSize<u32>>,
     look: ScaleLook,
     /// What the swapchain was asked for and what the GPU is, for the facts.
     requested: PresentModeChoice,
@@ -697,6 +707,7 @@ impl WgpuPresenter {
             display,
             overlay,
             size,
+            pending_resize: None,
             look: settings.look,
             requested: settings.present_mode,
             supported_modes: capabilities.present_modes,
@@ -740,15 +751,35 @@ impl WgpuPresenter {
         }
     }
 
-    /// Reconfigures the swapchain for the new window size. A zero size
-    /// (minimized) is remembered, and presentation is skipped until it grows.
+    /// Remembers the new window size; the swapchain is reconfigured by the next [`present`]
+    /// instead of inside the resize event, which can crash on a surface still in use by the
+    /// compositor. A zero size (minimized) is remembered, and presentation is skipped until it
+    /// grows.
+    ///
+    /// [`present`]: Self::present
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
         self.size = size;
-        if size.width > 0 && size.height > 0 {
-            self.config.width = size.width;
-            self.config.height = size.height;
-            self.surface.configure(&self.device, &self.config);
+        self.pending_resize = Some(size);
+    }
+
+    /// Reconfigures the swapchain to `size`, clamped to the largest texture the device allows.
+    /// Does nothing for an empty size or when the swapchain already has it; returns whether it
+    /// reconfigured.
+    fn apply_size(&mut self, size: PhysicalSize<u32>) -> bool {
+        if size.width == 0 || size.height == 0 {
+            return false;
         }
+        let (width, height) = clamp_extent(
+            (size.width, size.height),
+            self.device.limits().max_texture_dimension_2d,
+        );
+        if (self.config.width, self.config.height) != (width, height) {
+            self.config.width = width;
+            self.config.height = height;
+            self.surface.configure(&self.device, &self.config);
+            return true;
+        }
+        false
     }
 
     /// Uploads `host`'s frame and scales it into the window, then blends the overlay `layer`
@@ -759,6 +790,9 @@ impl WgpuPresenter {
         let none = PresentTiming::default();
         if self.size.width == 0 || self.size.height == 0 {
             return none;
+        }
+        if let Some(size) = self.pending_resize.take() {
+            self.apply_size(size);
         }
         if !self.display.prepare(
             &self.device,
@@ -774,7 +808,12 @@ impl WgpuPresenter {
             // The swapchain no longer matches the window: rebuild it and let
             // the next frame draw.
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
-                self.surface.configure(&self.device, &self.config);
+                self.pending_resize = None;
+                let size = self.size;
+                // At the configured size already: the surface itself is stale, rebuild it anyway.
+                if !self.apply_size(size) {
+                    self.surface.configure(&self.device, &self.config);
+                }
                 return none;
             }
             Err(wgpu::SurfaceError::Timeout) => return none,
@@ -851,6 +890,16 @@ impl WgpuPresenter {
 
 #[cfg(test)]
 mod tests {
+    use super::clamp_extent;
+
+    #[test]
+    fn clamp_extent_limits_each_side_and_never_empties() {
+        assert_eq!(clamp_extent((800, 600), 2048), (800, 600));
+        assert_eq!(clamp_extent((9000, 600), 2048), (2048, 600));
+        assert_eq!(clamp_extent((600, 9000), 2048), (600, 2048));
+        assert_eq!(clamp_extent((0, 5), 2048), (1, 5));
+        assert_eq!(clamp_extent((5, 5), 0), (1, 1));
+    }
 
     #[test]
     fn the_players_vsync_setting_falls_back_to_a_mode_every_surface_has() {

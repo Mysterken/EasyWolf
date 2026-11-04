@@ -23,14 +23,14 @@ The APK takes the game's own identity, all from the game's files:
     orientation sensorLandscape: the game stays in landscape (either way up)
 
 `--blank` builds the app with no game: "EasyWolf", the generic icon and the id
-com.easywolf.engine. It lists the games added through the system's file picker and plays the
+com.easywolf.engine.restricted. It lists the games added through the system's file picker and plays the
 chosen one. It carries the web client's SoundFont (microGM, crates/wolf-web/assets/) as
 assets/soundfont.sf2, the music of the games that bring none. It turns with the sensor in all four rotations (fullSensor), as the phone's
 auto-rotate allows. Its only permission is VIBRATE.
 `--blank --storage` (or `--storage` alone) builds the same app as the storage flavour: crate feature
-`all-files`, the extra permission MANAGE_EXTERNAL_STORAGE (All files access), the name "EASYWolf Storage"
-and the id com.easywolf.engine.storage, so that it installs beside the default build, as
-easywolf-storage.apk. A packaged game APK cannot be a storage build: --storage refuses --data and --target. The
+`all-files`, the extra permission MANAGE_EXTERNAL_STORAGE (All files access), the name "EasyWolf"
+and the id com.easywolf.engine, so that it installs beside the default (restricted) build
+(easywolf-restricted.apk), as easywolf.apk. A packaged game APK cannot be a storage build: --storage refuses --data and --target. The
 default build never holds the permission, and the smoke check fails a default APK that has it and a
 storage APK that lacks it.
 The generic icon is a placeholder drawn by tools/make_android_icon.py; a designed icon is to
@@ -95,14 +95,14 @@ TARGET_SDK = 34
 
 # The blank app's identity (the committed res/ and Cargo.toml).
 BLANK_LABEL = "EasyWolf"
-BLANK_PACKAGE = "com.easywolf.engine"
-BLANK_APK = "easywolf.apk"
+BLANK_PACKAGE = "com.easywolf.engine.restricted"
+BLANK_APK = "easywolf-restricted.apk"
 # The storage flavour of the blank app (`--storage`): All files access on top of VIBRATE, built with the
 # crate feature that asks whether it is granted. Another id and name, so that it installs beside
 # the default build.
-STORAGE_LABEL = "EASYWolf Storage"
-STORAGE_PACKAGE = "com.easywolf.engine.storage"
-STORAGE_APK = "easywolf-storage.apk"
+STORAGE_LABEL = "EasyWolf"
+STORAGE_PACKAGE = "com.easywolf.engine"
+STORAGE_APK = "easywolf.apk"
 STORAGE_PERMISSION = "android.permission.MANAGE_EXTERNAL_STORAGE"
 STORAGE_FEATURE = "all-files"
 # The activity's `orientation` in Cargo.toml: the engine app turns with the sensor (the phone's

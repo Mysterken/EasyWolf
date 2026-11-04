@@ -1628,8 +1628,12 @@ fn run_frames(window: &Window, runner: Rc<RefCell<Runner>>) -> Result<FrameLoop,
     let frame_window = window.clone();
     *callback.borrow_mut() = Some(Closure::new(move |now: f64| {
         runner.borrow_mut().frame(now);
-        // Command 175 ended the game: no further frames.
+        // Command 175 ended the game: no further frames. The page hears of it as a `wolf-exit`
+        // event on the window and goes back to its drop zone.
         if runner.borrow().host.should_exit {
+            if let Ok(event) = web_sys::Event::new("wolf-exit") {
+                let _ = frame_window.dispatch_event(&event);
+            }
             return;
         }
         if let Some(next) = next.borrow().as_ref() {

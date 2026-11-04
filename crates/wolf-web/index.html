@@ -1379,6 +1379,27 @@
       }
     }
 
+    /* The game ended itself (command 175): release it, blank the canvas and
+       offer the drop zone again, as for a page with no game. The canvas is
+       "wolf-canvas" and holds a 2d context, so that is cleared. */
+    addEventListener("wolf-exit", () => {
+      if (current) {
+        current.stop();
+        current.free();
+        current = null;
+      }
+      const canvas = document.getElementById("wolf-canvas");
+      const context = canvas?.getContext("2d");
+      if (context) {
+        context.fillStyle = "#000";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      showIdentity(null, null);
+      document.title = "EasyWolf";
+      dropzone.hidden = false;
+      status.hidden = true;
+    });
+
     /** Whether a drag carries files (not text or a link). */
     const dragsFiles = (event) => event.dataTransfer?.types?.includes("Files") ?? false;
 
