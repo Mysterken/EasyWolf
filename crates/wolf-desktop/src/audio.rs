@@ -159,10 +159,14 @@ impl TaggedLoop {
 /// Key of the warning given when MIDI music has no SoundFont.
 const NO_SOUNDFONT: &str = "<no SoundFont>";
 
-/// The buffer sizes, in frames, tried for the output stream, smallest first:
-/// about 5 and 10 ms at 48 kHz. The devices' defaults (2048 to 8192 frames)
+/// The buffer sizes, in frames, tried for the output stream, in order: about
+/// 21, 11 and 43 ms at 48 kHz. Smaller ones starve when a frame is late and
+/// ALSA reports an underrun; the devices' defaults (2048 to 8192 frames)
 /// delay a menu sound by 50 to 200 ms.
-const LOW_LATENCY_FRAMES: [u32; 2] = [256, 512];
+const LOW_LATENCY_FRAMES: [u32; 3] = [1024, 512, 2048];
+
+/// The variable that names a buffer size, in frames, to try first.
+const BUFFER_VARIABLE: &str = "EASYWOLF_AUDIO_BUFFER";
 
 /// The sample rate and channel count the low-latency stream asks for when
 /// the device names no default.
@@ -343,16 +347,28 @@ where
     sink
 }
 
-/// The buffer sizes of [`LOW_LATENCY_FRAMES`] a device accepts, smallest
-/// first: those within the range it names, all of them when it names none.
-fn low_latency_buffers(supported: &cpal::SupportedBufferSize) -> Vec<u32> {
-    LOW_LATENCY_FRAMES
+/// The buffer size `value`, the content of [`BUFFER_VARIABLE`], asks for.
+fn requested_buffer(value: Option<&str>) -> Option<u32> {
+    value?.trim().parse().ok().filter(|&frames| frames > 0)
+}
+
+/// The buffer sizes to try, in order: `requested` first, then those of
+/// [`LOW_LATENCY_FRAMES`]; of these, those within the range the device names,
+/// all of them when it names none.
+fn low_latency_buffers(supported: &cpal::SupportedBufferSize, requested: Option<u32>) -> Vec<u32> {
+    requested
         .into_iter()
+        .chain(LOW_LATENCY_FRAMES)
         .filter(|frames| match supported {
             cpal::SupportedBufferSize::Range { min, max } => (*min..=*max).contains(frames),
             cpal::SupportedBufferSize::Unknown => true,
         })
-        .collect()
+        .fold(Vec::new(), |mut sizes, frames| {
+            if !sizes.contains(&frames) {
+                sizes.push(frames);
+            }
+            sizes
+        })
 }
 
 /// Opens the default output device with a small fixed buffer: stereo at the
@@ -372,7 +388,8 @@ fn open_low_latency() -> Option<Backend> {
                 && (range.min_sample_rate()..=range.max_sample_rate()).contains(&sample_rate)
         })?
         .with_sample_rate(sample_rate);
-    for frames in low_latency_buffers(supported.buffer_size()) {
+    let requested = requested_buffer(std::env::var(BUFFER_VARIABLE).ok().as_deref());
+    for frames in low_latency_buffers(supported.buffer_size(), requested) {
         let config = cpal::StreamConfig {
             channels: STEREO,
             sample_rate,
@@ -948,12 +965,43 @@ pub(crate) mod tests {
     fn small_buffers_are_those_the_device_takes() {
         use cpal::SupportedBufferSize::{Range, Unknown};
         let range = |min, max| Range { min, max };
-        assert_eq!(low_latency_buffers(&range(64, 8192)), [256, 512]);
-        assert_eq!(low_latency_buffers(&range(256, 512)), [256, 512]);
-        assert_eq!(low_latency_buffers(&range(300, 4096)), [512]);
-        assert_eq!(low_latency_buffers(&range(1024, 8192)), Vec::<u32>::new());
-        assert_eq!(low_latency_buffers(&range(16, 128)), Vec::<u32>::new());
-        assert_eq!(low_latency_buffers(&Unknown), [256, 512]);
+        assert_eq!(
+            low_latency_buffers(&range(64, 8192), None),
+            [1024, 512, 2048]
+        );
+        assert_eq!(low_latency_buffers(&range(256, 512), None), [512]);
+        assert_eq!(
+            low_latency_buffers(&range(300, 4096), None),
+            [1024, 512, 2048]
+        );
+        assert_eq!(low_latency_buffers(&range(1024, 8192), None), [1024, 2048]);
+        assert_eq!(
+            low_latency_buffers(&range(16, 128), None),
+            Vec::<u32>::new()
+        );
+        assert_eq!(low_latency_buffers(&Unknown, None), [1024, 512, 2048]);
+    }
+
+    #[test]
+    fn a_requested_buffer_is_tried_first() {
+        use cpal::SupportedBufferSize::{Range, Unknown};
+        let range = Range { min: 64, max: 8192 };
+        assert_eq!(
+            low_latency_buffers(&range, Some(256)),
+            [256, 1024, 512, 2048]
+        );
+        assert_eq!(low_latency_buffers(&range, Some(512)), [512, 1024, 2048]);
+        // One the device refuses is dropped; none asks nothing of it.
+        assert_eq!(low_latency_buffers(&range, Some(16384)), [1024, 512, 2048]);
+        assert_eq!(
+            low_latency_buffers(&Unknown, Some(4096)),
+            [4096, 1024, 512, 2048]
+        );
+        assert_eq!(requested_buffer(Some("256")), Some(256));
+        assert_eq!(requested_buffer(Some(" 2048 ")), Some(2048));
+        assert_eq!(requested_buffer(Some("0")), None);
+        assert_eq!(requested_buffer(Some("fast")), None);
+        assert_eq!(requested_buffer(None), None);
     }
 
     fn stereo(samples: &[f32]) -> DecodedSound {

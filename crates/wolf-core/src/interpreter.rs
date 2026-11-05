@@ -11864,7 +11864,7 @@ mod tests {
             command(222, &[2_000_009, 3_000_005, 2_000_000, 0]),
             command(221, &[2_000_010, 3_000_005, 2_000_000, 0]),
             command(221, &[3_000_003, 3_000_005, 3_000_002, 0]),
-            // Slot 3 has no save: nothing written, 0 read.
+            // Slot 3 has no save: 222 creates it, and 221 reads the value back.
             command(222, &[2_000_009, 3, 2_000_000, 0]),
             command(221, &[2_000_011, 3, 2_000_000, 0]),
             // Self variables are never written.
@@ -11873,8 +11873,8 @@ mod tests {
         let mut world = run_to_end(&commands, world);
         assert_eq!(v(&world, 10), 42, "222 wrote V[0], 221 read it");
         assert_eq!(world.variables.string(3), "inn");
-        assert_eq!(v(&world, 11), 0);
-        assert!(memory.file("Save/SaveData03.sav").is_none());
+        assert_eq!(v(&world, 11), 42, "the created slot 3 holds what 222 wrote");
+        assert!(memory.file("Save/SaveData03.sav").is_some(), "created");
         let saved = SaveData::from_bytes(
             &memory.file("Save/Slot.sav").unwrap(),
             WolfEncoding::ShiftJis,
