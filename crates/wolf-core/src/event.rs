@@ -2541,6 +2541,7 @@ fn change_body(body: &mut Player, change: &CharacterChange) {
     match change {
         CharacterChange::WalkingPose(on) => body.walking_pose = *on,
         CharacterChange::Facing(facing) => body.facing = *facing,
+        CharacterChange::MoveSpeed(speed) => body.move_speed = *speed,
         CharacterChange::WarpFollowers => body.warp_followers_to_leader(),
         CharacterChange::PartySynchro(on) => body.synchro = *on,
         CharacterChange::PartyFollowing(on) => body.following = *on,
@@ -2922,6 +2923,7 @@ mod tests {
                 CharacterChange::PixelMove { x: 11, y: -2 },
             ),
             (RouteTarget::Hero, CharacterChange::WalkingPose(true)),
+            (RouteTarget::Hero, CharacterChange::MoveSpeed(5)),
             (
                 RouteTarget::Event(3),
                 CharacterChange::Facing(Direction::Left),
@@ -2949,6 +2951,8 @@ mod tests {
         assert_eq!(player.position(), HalfPoint { x: 9, y: 7 });
         assert_eq!(player.pixel, (3, 6));
         assert!(player.walking_pose);
+        assert_eq!(player.move_speed, 5, "route command 29 reaches the hero");
+        assert_eq!(player.step_ticks(), 2);
         let actor = &runner.actors[0];
         assert_eq!((actor.body.facing, actor.move_speed), (Direction::Left, 5));
         assert!(actor.has_option(page_options::FIXED_DIRECTION));
@@ -3592,9 +3596,10 @@ mod tests {
     }
 
     #[test]
-    fn half_tile_movement_steps_half_tiles_in_half_the_ticks() {
-        // With "0.5 Tile" movement a step moves one unit, and the
-        // drawn position covers it in half a tile's time.
+    fn half_tile_movement_steps_half_tiles_in_the_move_speed_ticks() {
+        // With "0.5 Tile" movement a step moves one unit, in as many ticks
+        // as a whole tile takes at the move speed: the speed alone sets
+        // them, so half a tile is walked at half the pace.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let mut runner = EventRunner::new();
@@ -3604,9 +3609,9 @@ mod tests {
         let right = held(Some(Direction::Right), false);
         runner.tick(&mut player, &right, &[], &world);
         assert_eq!(player.target_position(), HalfPoint { x: 5, y: 4 });
-        assert_eq!(player.step_duration, DEFAULT_WALK_TICKS / 2);
+        assert_eq!(player.step_duration, DEFAULT_WALK_TICKS);
         let idle = held(None, false);
-        for _ in 0..DEFAULT_WALK_TICKS / 2 {
+        for _ in 0..DEFAULT_WALK_TICKS {
             runner.tick(&mut player, &idle, &[], &world);
         }
         assert!(!player.is_moving);

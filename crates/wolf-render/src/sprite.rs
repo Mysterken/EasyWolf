@@ -148,6 +148,122 @@ pub fn columns_frame_rect(
     Some(Rect::new(x, row * frame_h, frame_w, frame_h))
 }
 
+/// How a character sheet is laid out, from the suffix of its file name
+/// (Game.exe tests the last characters of the name, in upper or lower case
+/// `png`): a plain sheet has the three walk patterns per facing, and a
+/// `T`, `TX` or `$` suffix changes the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SheetLayout {
+    /// Three walk patterns per facing.
+    #[default]
+    Normal,
+    /// `T.png`: a standing pose in the first column, then the three walk
+    /// patterns.
+    SeparatedStand,
+    /// `TX.png`: three idle patterns, then three walk patterns.
+    IdleWalkAnim,
+    /// `$.png`: the whole image is the one frame.
+    SingleGraphic,
+}
+
+impl SheetLayout {
+    /// The layout of the sheet file `path`.
+    pub fn from_path(path: &str) -> Self {
+        let clean = path.trim();
+        if clean.ends_with("TX.png") || clean.ends_with("TX.PNG") {
+            Self::IdleWalkAnim
+        } else if clean.ends_with("T.png") || clean.ends_with("T.PNG") {
+            Self::SeparatedStand
+        } else if clean.ends_with("$.png") || clean.ends_with("$.PNG") {
+            Self::SingleGraphic
+        } else {
+            Self::Normal
+        }
+    }
+
+    /// Frame columns of the sheet: the cardinal block, and with
+    /// `diagonal_sprites` the same again for the diagonal facings.
+    pub const fn columns(self, diagonal_sprites: bool) -> u32 {
+        let block = match self {
+            Self::SingleGraphic => return 1,
+            Self::SeparatedStand => WALK_PATTERNS + 1,
+            Self::IdleWalkAnim => WALK_PATTERNS * 2,
+            Self::Normal => WALK_PATTERNS,
+        };
+        if diagonal_sprites { block * 2 } else { block }
+    }
+
+    /// Frame rows of the sheet: the four facings, or the one frame.
+    pub const fn rows(self) -> u32 {
+        match self {
+            Self::SingleGraphic => 1,
+            _ => SPRITE_SHEET_ROWS,
+        }
+    }
+}
+
+/// Walk patterns per facing.
+const WALK_PATTERNS: u32 = SPRITE_SHEET_COLS;
+
+/// Source rectangle of the frame of a sheet of `layout`: `sheet_width` x
+/// `sheet_height`, cut into the layout's grid (`diagonal_sprites` adds the
+/// diagonal block on the right). `pattern` is the animation pattern `0..3`
+/// and `is_idle` says the character stands (no step, no walking pose).
+/// `None` if the sheet is too small to slice.
+///
+/// - [`SheetLayout::Normal`]: column `pattern` (clamped to the last).
+/// - [`SheetLayout::SeparatedStand`]: column 0 standing, else `1 + pattern`.
+/// - [`SheetLayout::IdleWalkAnim`]: column `pattern` standing, else
+///   `3 + pattern`.
+/// - [`SheetLayout::SingleGraphic`]: the whole image.
+///
+/// A diagonal facing is cut from the diagonal block, and falls back to a
+/// cardinal row where the sheet has none.
+pub fn sheet_frame_rect(
+    sheet_width: u32,
+    sheet_height: u32,
+    layout: SheetLayout,
+    diagonal_sprites: bool,
+    facing: SheetFacing,
+    pattern: usize,
+    is_idle: bool,
+) -> Option<Rect> {
+    if layout == SheetLayout::SingleGraphic {
+        return (sheet_width > 0 && sheet_height > 0)
+            .then(|| Rect::new(0, 0, sheet_width, sheet_height));
+    }
+    // A plain sheet whose width does not divide into the diagonal grid is
+    // cut without it ([`sheet_columns`]).
+    let columns = if layout == SheetLayout::Normal {
+        sheet_columns(sheet_width, diagonal_sprites)
+    } else {
+        layout.columns(diagonal_sprites)
+    };
+    let rows = layout.rows();
+    let frame_w = sheet_width / columns;
+    let frame_h = sheet_height / rows;
+    if frame_w == 0 || frame_h == 0 {
+        return None;
+    }
+    let has_diagonal_block = columns == layout.columns(true);
+    let (base, row) = if has_diagonal_block && facing.diagonal {
+        (columns / 2, facing.row)
+    } else {
+        (0, facing.cardinal_row())
+    };
+    let walk = WALK_PATTERNS as usize;
+    let in_block = match layout {
+        SheetLayout::SeparatedStand if is_idle => 0,
+        SheetLayout::SeparatedStand => 1 + pattern % walk,
+        SheetLayout::IdleWalkAnim if is_idle => pattern % walk,
+        SheetLayout::IdleWalkAnim => walk + pattern % walk,
+        SheetLayout::Normal | SheetLayout::SingleGraphic => pattern.min(walk - 1),
+    };
+    let column = base + u32::try_from(in_block).unwrap_or(0);
+    let row = u32::try_from(row).unwrap_or(u32::MAX).min(rows - 1);
+    Some(Rect::new(column * frame_w, row * frame_h, frame_w, frame_h))
+}
+
 /// Offset from a tile's top-left corner to a `frame_w` x `frame_h` sprite's
 /// top-left corner, so the sprite is centered horizontally and its bottom edge
 /// sits on the tile's bottom edge.
@@ -190,13 +306,7 @@ pub(crate) fn draw_sheet_frame(
     else {
         return;
     };
-    let Some(frame) = facing_frame_rect(
-        texture.width,
-        texture.height,
-        column,
-        facing,
-        entity.diagonal_sprites,
-    ) else {
+    let Some(frame) = entity.cell(texture, column, facing) else {
         return;
     };
     let (offset_x, offset_y) = anchor_offset(tile_size, frame.width, frame.height);
@@ -444,5 +554,175 @@ mod tests {
             false,
         );
         assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
+    }
+    #[test]
+    fn the_layout_follows_the_file_name_suffix() {
+        use SheetLayout::{IdleWalkAnim, Normal, SeparatedStand, SingleGraphic};
+        assert_eq!(
+            SheetLayout::from_path("CharaChip/HeroT.png"),
+            SeparatedStand
+        );
+        assert_eq!(
+            SheetLayout::from_path("CharaChip/HeroT.PNG"),
+            SeparatedStand
+        );
+        assert_eq!(SheetLayout::from_path("CharaChip/HeroTX.png"), IdleWalkAnim);
+        assert_eq!(SheetLayout::from_path("CharaChip/HeroTX.PNG"), IdleWalkAnim);
+        assert_eq!(SheetLayout::from_path("$.png"), SingleGraphic);
+        assert_eq!(SheetLayout::from_path("CharaChip/Door$.PNG"), SingleGraphic);
+        assert_eq!(SheetLayout::from_path("CharaChip/Standard.png"), Normal);
+        // The check is case-sensitive, and "t.png" is not a suffix.
+        assert_eq!(SheetLayout::from_path("CharaChip/Hero.t.png"), Normal);
+        assert_eq!(SheetLayout::from_path("CharaChip/Hero.Png"), Normal);
+        assert_eq!(SheetLayout::from_path(""), Normal);
+    }
+
+    #[test]
+    fn the_layout_sets_the_grid() {
+        use SheetLayout::{IdleWalkAnim, Normal, SeparatedStand, SingleGraphic};
+        let grid =
+            |layout: SheetLayout| (layout.columns(false), layout.columns(true), layout.rows());
+        assert_eq!(grid(Normal), (3, 6, 4));
+        assert_eq!(grid(SeparatedStand), (4, 8, 4));
+        assert_eq!(grid(IdleWalkAnim), (6, 12, 4));
+        assert_eq!(grid(SingleGraphic), (1, 1, 1));
+    }
+
+    #[test]
+    fn a_separated_stand_sheet_is_cut_in_24_pixel_cells() {
+        // `ユゥ華奢T.png`: 192 x 96, eight columns of 24 px, four rows of 24.
+        let rect = |facing, pattern, idle| {
+            sheet_frame_rect(
+                192,
+                96,
+                SheetLayout::SeparatedStand,
+                true,
+                facing,
+                pattern,
+                idle,
+            )
+        };
+        let down = SheetFacing::cardinal(0);
+        // Standing: the dedicated pose in column 0, whatever the pattern.
+        for pattern in 0..3 {
+            assert_eq!(rect(down, pattern, true), Some(Rect::new(0, 0, 24, 24)));
+        }
+        // Walking: columns 1 to 3.
+        for pattern in 0..3 {
+            assert_eq!(
+                rect(down, pattern, false),
+                Some(Rect::new(
+                    24 * (1 + u32::try_from(pattern).unwrap()),
+                    0,
+                    24,
+                    24
+                ))
+            );
+        }
+        // Left is row 1, right row 2, up row 3.
+        assert_eq!(
+            rect(SheetFacing::cardinal(3), 1, false),
+            Some(Rect::new(48, 72, 24, 24))
+        );
+        // The diagonal block starts at column 4 (x 96).
+        let down_right = SheetFacing {
+            row: 1,
+            diagonal: true,
+        };
+        assert_eq!(rect(down_right, 0, true), Some(Rect::new(96, 24, 24, 24)));
+        assert_eq!(
+            rect(down_right, 2, false),
+            Some(Rect::new(96 + 72, 24, 24, 24))
+        );
+        // Without diagonal sprites the sheet has four columns of 48 px and
+        // a diagonal facing falls back to a cardinal row.
+        let plain = sheet_frame_rect(
+            192,
+            96,
+            SheetLayout::SeparatedStand,
+            false,
+            down_right,
+            0,
+            true,
+        );
+        assert_eq!(plain, Some(Rect::new(0, 48, 48, 24)));
+    }
+
+    #[test]
+    fn an_idle_walk_sheet_idles_in_the_first_three_columns() {
+        let rect = |pattern, idle| {
+            sheet_frame_rect(
+                288,
+                96,
+                SheetLayout::IdleWalkAnim,
+                true,
+                SheetFacing::cardinal(0),
+                pattern,
+                idle,
+            )
+        };
+        // Twelve columns of 24 px: idling 0..=2, walking 3..=5.
+        assert_eq!(rect(1, true), Some(Rect::new(24, 0, 24, 24)));
+        assert_eq!(rect(2, false), Some(Rect::new(24 * 5, 0, 24, 24)));
+        assert_eq!(rect(0, false), Some(Rect::new(72, 0, 24, 24)));
+        let diagonal = sheet_frame_rect(
+            288,
+            96,
+            SheetLayout::IdleWalkAnim,
+            true,
+            SheetFacing {
+                row: 2,
+                diagonal: true,
+            },
+            1,
+            true,
+        );
+        assert_eq!(diagonal, Some(Rect::new(6 * 24 + 24, 48, 24, 24)));
+    }
+
+    #[test]
+    fn a_single_graphic_is_the_whole_sheet() {
+        let rect = sheet_frame_rect(
+            48,
+            64,
+            SheetLayout::SingleGraphic,
+            true,
+            SheetFacing::cardinal(2),
+            2,
+            false,
+        );
+        assert_eq!(rect, Some(Rect::new(0, 0, 48, 64)));
+    }
+
+    #[test]
+    fn a_normal_sheet_is_cut_as_before() {
+        for (width, diagonal) in [(72, false), (144, true), (96, true)] {
+            for row in 0..4 {
+                for column in 0..3 {
+                    let facing = SheetFacing::cardinal(row);
+                    assert_eq!(
+                        sheet_frame_rect(
+                            width,
+                            128,
+                            SheetLayout::Normal,
+                            diagonal,
+                            facing,
+                            column,
+                            column == 1
+                        ),
+                        facing_frame_rect(width, 128, column, facing, diagonal),
+                        "{width} wide, diagonal {diagonal}, row {row}, column {column}"
+                    );
+                }
+            }
+        }
+        let down_left = SheetFacing {
+            row: 0,
+            diagonal: true,
+        };
+        assert_eq!(
+            sheet_frame_rect(144, 128, SheetLayout::Normal, true, down_left, 2, false),
+            facing_frame_rect(144, 128, 2, down_left, true)
+        );
     }
 }

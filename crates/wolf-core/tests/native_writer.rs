@@ -65,8 +65,9 @@ fn slots() -> Vec<Slot> {
         };
         // The owner's hand-made saves are not a game folder: they have no
         // `Data` of their own (`native_save_pictures` in wolf-host reads them
-        // with the data of the game they were made in).
-        if game.as_os_str() == "owner_saves" {
+        // with the data of the game they were made in). `woditor_games`
+        // holds one folder per game, a level below the one this test reads.
+        if game.as_os_str() == "owner_saves" || game.as_os_str() == "woditor_games" {
             continue;
         }
         let Ok(bytes) = std::fs::read(&file) else {
@@ -78,11 +79,15 @@ fn slots() -> Vec<Slot> {
         let Some(layout) = StateLayout::from_magic(save.header.version_magic) else {
             continue;
         };
+        // A folder without a readable `Game.dat` (not a game, or one not
+        // checked out here) has nothing to compare the save with.
         let game_dat = root.join(game.as_os_str()).join("Data/BasicData/Game.dat");
-        let game_dat = std::fs::read(game_dat)
-            .ok()
-            .and_then(|bytes| WolfGameDat::from_bytes(&bytes).ok())
-            .expect("the game of a save has a Game.dat");
+        let Ok(game_dat_bytes) = std::fs::read(game_dat) else {
+            continue;
+        };
+        let Ok(game_dat) = WolfGameDat::from_bytes(&game_dat_bytes) else {
+            continue;
+        };
         let magic = NATIVE_MAGICS
             .iter()
             .find(|&&(len, _)| len == game_dat.settings_bytes.len())

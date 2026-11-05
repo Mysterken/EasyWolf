@@ -41,10 +41,11 @@ use wolf_render::{
     Color, ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook, CursorPulse,
     DiagnosticHud, FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin,
     OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder, PictureSlot, PictureStack,
-    RenderEntity, Scene, SceneInsets, Shadow, StreamProgress, TapRing, Texture, TileMapView,
-    WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash, apply_screen_tone,
-    apply_transition, event_entities_indexed, message_window_rect, render_choices_colored,
-    render_message, render_scene, render_scene_stacked, render_scene_with, render_text_entry,
+    RenderEntity, Scene, SceneInsets, Shadow, SheetLayout, StreamProgress, TapRing, Texture,
+    TileMapView, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
+    apply_screen_tone, apply_transition, event_entities_indexed, message_window_rect,
+    render_choices_colored, render_message, render_scene, render_scene_stacked, render_scene_with,
+    render_text_entry,
 };
 
 use crate::assets::{
@@ -417,12 +418,17 @@ pub struct EngineHost {
     /// The party leader's sprite file the player texture was loaded from
     /// (command 270); empty until events set one.
     leader_sprite: String,
+    /// How the leader's sheet is laid out, from the name of its file
+    /// ([`SheetLayout::from_path`]).
+    pub leader_layout: SheetLayout,
     /// The leader's sheet is in the game's archive and not fetched yet: it is
     /// asked for again every frame until it is here.
     leader_waiting: bool,
     /// The sprite files of party slots 1..=5 the follower textures were
     /// loaded from (command 270); empty for an unused slot.
     follower_sprites: [String; FOLLOWER_COUNT],
+    /// As [`Self::leader_layout`], by party slot - 1.
+    pub follower_layouts: [SheetLayout; FOLLOWER_COUNT],
     /// As [`Self::leader_waiting`], by party slot - 1.
     follower_waiting: [bool; FOLLOWER_COUNT],
     /// The followers' sheets by party slot - 1; `None` for an unused slot
@@ -765,8 +771,10 @@ impl EngineHost {
             clock: None,
             player_texture: loaded.player_texture,
             leader_sprite: String::new(),
+            leader_layout: loaded.player_layout,
             leader_waiting: false,
             follower_sprites: Default::default(),
+            follower_layouts: Default::default(),
             follower_waiting: Default::default(),
             follower_textures: Default::default(),
             event_textures: loaded.event_textures,
@@ -1765,6 +1773,7 @@ impl EngineHost {
             return;
         }
         self.leader_sprite = leader.to_owned();
+        self.leader_layout = SheetLayout::from_path(&self.leader_sprite);
         self.leader_waiting = false;
         if self.leader_sprite.is_empty() {
             self.player_texture = None;
@@ -1816,6 +1825,7 @@ impl EngineHost {
                 continue;
             }
             self.follower_sprites[slot] = sprite.to_owned();
+            self.follower_layouts[slot] = SheetLayout::from_path(sprite);
             self.follower_textures[slot] = None;
             self.follower_waiting[slot] = false;
             if self.follower_sprites[slot].is_empty() {
@@ -3784,9 +3794,8 @@ impl EngineHost {
 
     /// The pictures drawn after the windows ([`PictureSlot::AfterWindows`]).
     fn render_late_pictures(&mut self) {
-        if self.picture_order == PictureOrder::AfterScene {
-            return;
-        }
+        // Both orders draw them, after the windows: the loading screen and
+        // the battle scenes of the Basic System are pictures from 100,000.
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
         let scale = self.ui_scale;
@@ -3872,6 +3881,7 @@ impl EngineHost {
                 RenderEntity::player(&self.player, texture, self.tile_size)
                     .with_opacity(hero.opacity)
                     .with_diagonal_sprites(diagonal_sprites)
+                    .with_layout(self.leader_layout)
                     .with_effects(&hero.effects)
                     .with_lift_and_shadow(hero.lift(tile_size), shadow),
             );
@@ -3902,6 +3912,7 @@ impl EngineHost {
                     RenderEntity::follower(follower, texture, self.tile_size)
                         .with_opacity(opacity)
                         .with_diagonal_sprites(diagonal_sprites)
+                        .with_layout(self.follower_layouts[slot])
                         .with_lift_and_shadow(0, shadow),
                 );
             }
@@ -4556,7 +4567,8 @@ mod tests {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
         assert_eq!((host.player.tile_x, host.player.tile_y), (10, 7));
         host.input.right = true;
-        for _ in 0..wolf_core::DEFAULT_WALK_TICKS {
+        // Half-tile steps of eight ticks: a tile takes two.
+        for _ in 0..2 * wolf_core::DEFAULT_WALK_TICKS {
             host.step();
         }
         host.input.right = false;
@@ -7075,6 +7087,12 @@ mod tests {
             (PictureOrder::AfterScene, -1, false),
             (PictureOrder::Legacy, 0, false),
             (PictureOrder::Legacy, 100_000, false),
+            // The pictures from 100,000 are drawn after the windows in the
+            // Ver 2 order as well: the loading screen (799901) and the
+            // battle scenes of the Basic System are made of them.
+            (PictureOrder::AfterScene, 0, false),
+            (PictureOrder::AfterScene, 100_000, false),
+            (PictureOrder::AfterScene, 799_901, false),
         ] {
             let mut host = EngineHost::new(AssetLoader::load_from(None));
             host.picture_order = order;

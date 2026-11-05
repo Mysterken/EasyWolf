@@ -74,8 +74,8 @@ pub use scene::{
     PictureStack, Scene, SceneInsets, render_scene, render_scene_stacked, render_scene_with,
 };
 pub use sprite::{
-    SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, draw_player,
-    sheet_columns,
+    SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, SheetLayout,
+    draw_player, sheet_columns, sheet_frame_rect,
 };
 pub use tap_ring::TapRing;
 pub use text_layout::{PlacedGlyph, PlacedImage, PlacedRuby, TextLayout};
