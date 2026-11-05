@@ -9,6 +9,12 @@ use crate::input::InputSnapshot;
 
 /// Ticks per tile step when walking (at 60 Hz: 7.5 tiles/s).
 pub const DEFAULT_WALK_TICKS: u8 = 8;
+/// Ticks a step takes by move speed `0..=6` ("0: Slowest" .. "6: Fastest").
+/// Provisional: standard (3) matches the hero's 8-tick walk; the doubling
+/// per level is not confirmed.
+pub const MOVE_SPEED_TICKS: [u8; 7] = [64, 32, 16, 8, 4, 2, 1];
+/// The move speed a character starts with: standard.
+pub const DEFAULT_MOVE_SPEED: u8 = 3;
 /// Ticks per tile step when sprinting (at 60 Hz: 15 tiles/s). Game.exe has no
 /// sprint, so no input selects it; kept for API compatibility.
 pub const DEFAULT_SPRINT_TICKS: u8 = 4;
@@ -112,6 +118,10 @@ pub struct Player {
     /// Ticks elapsed in the current step, `0..step_duration`.
     pub step_progress: u8,
     pub step_duration: u8,
+    /// The move speed `0..=6` ([`MOVE_SPEED_TICKS`]; route command 29,
+    /// command 290 type 15) a step starts with: its length in ticks is the
+    /// same for a whole tile and a half.
+    pub move_speed: u8,
     /// The party's followers, slots 1..=5: each steps to where the hero
     /// stood some steps ago when it starts a step ([`Self::lead_followers`]).
     pub followers: [Follower; FOLLOWER_COUNT],
@@ -149,6 +159,7 @@ impl Player {
             is_moving: false,
             step_progress: 0,
             step_duration: DEFAULT_WALK_TICKS,
+            move_speed: DEFAULT_MOVE_SPEED,
             following: true,
             synchro: false,
             followers: std::array::from_fn(|i| {
@@ -161,6 +172,18 @@ impl Player {
             cycle_index: 0,
             animation_frequency: DEFAULT_ANIMATION_FREQUENCY,
         }
+    }
+
+    /// Ticks a step takes at the move speed ([`Self::move_speed`]); a speed
+    /// past the table's end is the fastest.
+    pub fn step_ticks(&self) -> u8 {
+        MOVE_SPEED_TICKS[usize::from(self.move_speed).min(MOVE_SPEED_TICKS.len() - 1)]
+    }
+
+    /// Whether the character stands: no step under way and not in the
+    /// walking pose ([`Self::walking_pose`]).
+    pub fn is_idle(&self) -> bool {
+        !self.is_moving && !self.walking_pose
     }
 
     /// Sprite sheet column to draw (0: left foot, 1: neutral, 2: right foot).
@@ -573,10 +596,9 @@ impl Player {
         self.set_target(self.step_target(step));
         self.is_moving = true;
         self.step_progress = 0;
-        self.step_duration = match self.step_units {
-            None => DEFAULT_WALK_TICKS,
-            Some(units) => Self::unit_duration(DEFAULT_WALK_TICKS, units),
-        };
+        // Game.exe takes the move speed's ticks for a step of any length:
+        // half a tile is not half the time.
+        self.step_duration = self.step_ticks();
         self.lead_followers(from);
     }
 }
@@ -1502,5 +1524,44 @@ mod tests {
         assert_eq!(follower_tiles(&player), vec![(3, 0); 5]);
         assert!(player.followers.iter().all(|f| !f.is_moving));
         assert!(player.followers.iter().all(|f| f.facing == Direction::Down));
+    }
+    #[test]
+    fn a_half_tile_step_takes_the_move_speed_ticks() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        assert_eq!(player.move_speed, 3, "Game.exe's default");
+        assert_eq!(player.step_ticks(), DEFAULT_WALK_TICKS);
+        player.step_units = Some(1);
+        player.tick(&hold(Direction::Right), &world);
+        assert_eq!(player.step_duration, 8, "half a tile is not half the time");
+        // A whole-tile step takes as long.
+        let mut whole = Player::new(0, 0);
+        whole.tick(&hold(Direction::Right), &world);
+        assert_eq!(whole.step_duration, 8);
+    }
+
+    #[test]
+    fn the_move_speed_sets_the_step_duration() {
+        let world = open_grid();
+        for (speed, ticks) in [
+            (0u8, 64u8),
+            (1, 32),
+            (2, 16),
+            (3, 8),
+            (4, 4),
+            (5, 2),
+            (6, 1),
+        ] {
+            let mut player = Player::new(0, 0);
+            player.move_speed = speed;
+            assert_eq!(player.step_ticks(), ticks, "speed {speed}");
+            player.step_units = Some(2);
+            player.tick(&hold(Direction::Right), &world);
+            assert_eq!(player.step_duration, ticks, "speed {speed}, a tile");
+        }
+        // A speed past the table's end is the fastest.
+        let mut player = Player::new(0, 0);
+        player.move_speed = 200;
+        assert_eq!(player.step_ticks(), 1);
     }
 }

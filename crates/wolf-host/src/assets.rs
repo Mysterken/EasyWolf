@@ -17,7 +17,8 @@ use wolf_parsers::{
     WolfTileSetData,
 };
 use wolf_render::{
-    BASE_TILESET_COLUMNS, Color, DEFAULT_BASE_FONT_SIZE, FONT_SLOTS, Texture, WindowSkin,
+    BASE_TILESET_COLUMNS, Color, DEFAULT_BASE_FONT_SIZE, FONT_SLOTS, SheetLayout, Texture,
+    WindowSkin,
 };
 
 use crate::files::{GameFiles, data_path, join};
@@ -140,6 +141,9 @@ pub struct LoadedGame {
     /// real game whose `Game.dat` has an empty default PC graphic (the v2
     /// game).
     pub player_texture: Option<Texture>,
+    /// How the hero's sheet is laid out, from the name of the file it was
+    /// loaded from ([`SheetLayout::from_path`]).
+    pub player_layout: SheetLayout,
     /// Character sheets of the map's events, by the `graphic_name` of their
     /// first page. Sheets that are missing or fail to decode are absent.
     pub event_textures: HashMap<String, Texture>,
@@ -274,16 +278,19 @@ impl AssetLoader {
             && game
                 .as_ref()
                 .is_some_and(|game| game.default_pc_graphic.as_str().is_empty());
-        let player_texture = if hero_has_no_graphic {
-            None
+        let (player_texture, player_layout) = if hero_has_no_graphic {
+            (None, SheetLayout::Normal)
         } else {
-            Some(
-                data.and_then(|data| load_player_texture(data, game.as_ref()))
-                    .unwrap_or_else(|| {
-                        synthetic.push("player sprite");
-                        Self::create_synthetic_player_texture(24, 32)
-                    }),
-            )
+            let (texture, layout) = data
+                .and_then(|data| load_player_sheet(data, game.as_ref()))
+                .unwrap_or_else(|| {
+                    synthetic.push("player sprite");
+                    (
+                        Self::create_synthetic_player_texture(24, 32),
+                        SheetLayout::Normal,
+                    )
+                });
+            (Some(texture), layout)
         };
 
         let player_start = player_start.unwrap_or_else(|| map_center(&map));
@@ -308,6 +315,7 @@ impl AssetLoader {
             base_texture,
             autotile_textures,
             player_texture,
+            player_layout,
             event_textures,
             tile_size,
             player_start,
@@ -906,16 +914,19 @@ fn player_sprite_paths(default_pc_graphic: Option<&str>) -> Vec<String> {
 }
 
 /// The first of [`player_sprite_paths`] that loads, else the first PNG in
-/// `CharaChip/`.
-fn load_player_texture(data: &dyn GameFiles, game: Option<&WolfGameDat>) -> Option<Texture> {
+/// `CharaChip/`, with the layout its file name gives.
+fn load_player_sheet(
+    data: &dyn GameFiles,
+    game: Option<&WolfGameDat>,
+) -> Option<(Texture, SheetLayout)> {
     let named = player_sprite_paths(game.map(|g| g.default_pc_graphic.as_str()));
-    first_parsed(
-        data,
-        named
-            .into_iter()
-            .chain(files_with_extension(data, "CharaChip", "png")),
-        decode_image,
-    )
+    named
+        .into_iter()
+        .chain(files_with_extension(data, "CharaChip", "png"))
+        .find_map(|path| {
+            let texture = data.read(&path).and_then(|bytes| decode_image(&bytes))?;
+            Some((texture, SheetLayout::from_path(&path)))
+        })
 }
 
 /// The character sheet of every distinct `graphic_name` on any page of

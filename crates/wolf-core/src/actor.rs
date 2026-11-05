@@ -45,7 +45,7 @@ use crate::contact::{self, HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::find_path::{self, Entity};
 use crate::follower::Follower;
-use crate::player::Player;
+use crate::player::{MOVE_SPEED_TICKS, Player};
 use crate::system_info::FIND_PATH_LOOP_VERSION;
 
 /// Page move type running [`WolfEventPage::route`] ("Custom").
@@ -181,10 +181,6 @@ pub mod route {
     pub const JUMP_TO_POSITION: u8 = 62;
 }
 
-/// Ticks per tile by move speed `0..=6` ("0: Slowest" .. "6: Fastest").
-/// Provisional: standard (3) matches the hero's 8-tick walk; the doubling
-/// per level is not confirmed.
-const MOVE_SPEED_TICKS: [u8; 7] = [64, 32, 16, 8, 4, 2, 1];
 /// Frames per squared move frequency the page waits at rest before it
 /// moves (it moves once).
 const FREQUENCY_FRAMES: i32 = 20;

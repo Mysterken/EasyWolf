@@ -10,10 +10,8 @@ use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 
 use crate::camera::Camera2D;
 use crate::framebuffer::FrameBuffer;
-use crate::sprite::{
-    SheetFacing, anchor_offset, columns_frame_rect, draw_sheet_frame, sheet_columns,
-};
-use crate::texture::Texture;
+use crate::sprite::{SheetFacing, SheetLayout, anchor_offset, draw_sheet_frame, sheet_frame_rect};
+use crate::texture::{Rect, Texture};
 use crate::tilemap::tile_source_rect;
 
 /// What an entity looks like.
@@ -63,6 +61,11 @@ pub struct RenderEntity<'a> {
     /// Character sheets hold the diagonal facings in 6 columns
     /// ([`sheet_columns`]): Game.dat's settings byte 1 is 8.
     pub diagonal_sprites: bool,
+    /// How the sheet is cut, from its file name ([`SheetLayout::from_path`]).
+    pub layout: SheetLayout,
+    /// The character stands: no step under way and not in the walking pose.
+    /// A `T` or `TX` sheet ([`SheetLayout`]) has frames of its own for it.
+    pub idle: bool,
     /// The entity stands on a square (□) tile ([`wolf_parsers::tileset::passability::SQUARE`]):
     /// a sheet graphic with no [`Self::lift`] draws its feet, half a tile
     /// up, at half opacity. Set by the host from the map.
@@ -86,6 +89,8 @@ impl<'a> RenderEntity<'a> {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            layout: SheetLayout::Normal,
+            idle: player.is_idle(),
             bush: false,
         }
     }
@@ -106,6 +111,8 @@ impl<'a> RenderEntity<'a> {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            layout: SheetLayout::Normal,
+            idle: !follower.is_moving,
             bush: false,
         }
     }
@@ -118,6 +125,13 @@ impl<'a> RenderEntity<'a> {
             diagonal_sprites,
             ..self
         }
+    }
+
+    /// This entity with its sheet laid out as `layout` says
+    /// ([`Self::layout`]).
+    #[must_use]
+    pub fn with_layout(self, layout: SheetLayout) -> Self {
+        Self { layout, ..self }
     }
 
     /// This entity standing on a square tile or not ([`Self::bush`]).
@@ -231,6 +245,8 @@ impl<'a> RenderEntity<'a> {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            layout: SheetLayout::from_path(name),
+            idle: actor.is_none_or(|actor| actor.body.is_idle()),
             bush: false,
         }
         .with_lift_and_shadow(lift, shadow);
@@ -265,6 +281,21 @@ impl<'a> RenderEntity<'a> {
         self.world_y + tile_size as f32
     }
 
+    /// The cell of `sheet`, the entity's own sheet or its shadow's, at
+    /// `column` (the animation pattern) and `facing`: Game.exe cuts a
+    /// shadow sheet into the character sheet's grid.
+    pub(crate) fn cell(&self, sheet: &Texture, column: usize, facing: SheetFacing) -> Option<Rect> {
+        sheet_frame_rect(
+            sheet.width,
+            sheet.height,
+            self.layout,
+            self.diagonal_sprites,
+            facing,
+            column,
+            self.idle,
+        )
+    }
+
     /// The world rectangle `[left, top, right, bottom]` the entity can
     /// paint: its graphic [`Self::lift`] pixels up (a sheet frame
     /// bottom-center anchored to its tile, a tile chip covering it) and, for
@@ -283,10 +314,7 @@ impl<'a> RenderEntity<'a> {
         else {
             return tile_box;
         };
-        let columns = sheet_columns(texture.width, self.diagonal_sprites);
-        let Some(frame) =
-            columns_frame_rect(texture.width, texture.height, columns, column, facing)
-        else {
+        let Some(frame) = self.cell(texture, column, facing) else {
             return tile_box;
         };
         let (offset_x, offset_y) = anchor_offset(tile_size, frame.width, frame.height);
@@ -298,10 +326,9 @@ impl<'a> RenderEntity<'a> {
             left + frame.width as f32,
             top + frame.height as f32,
         ];
-        let shadow_cell = self.shadow.and_then(|shadow| {
-            let sheet = shadow.texture;
-            columns_frame_rect(sheet.width, sheet.height, columns, column, facing)
-        });
+        let shadow_cell = self
+            .shadow
+            .and_then(|shadow| self.cell(shadow.texture, column, facing));
         if let Some(cell) = shadow_cell {
             let (feet_x, feet_y) = (self.world_x + tile / 2.0, self.world_y + tile);
             let half_width = (cell.width / 2) as f32;
@@ -456,20 +483,13 @@ fn draw_shadow(
     entity: &RenderEntity<'_>,
     tile_size: u32,
 ) {
-    let (
-        Some(shadow),
-        EntityGraphic::Sheet {
-            texture,
-            column,
-            facing,
-        },
-    ) = (entity.shadow, entity.graphic)
+    let (Some(shadow), EntityGraphic::Sheet { column, facing, .. }) =
+        (entity.shadow, entity.graphic)
     else {
         return;
     };
-    let columns = sheet_columns(texture.width, entity.diagonal_sprites);
     let sheet = shadow.texture;
-    let Some(cell) = columns_frame_rect(sheet.width, sheet.height, columns, column, facing) else {
+    let Some(cell) = entity.cell(sheet, column, facing) else {
         return;
     };
     let half_width = i32::try_from(cell.width / 2).unwrap_or(i32::MAX);
@@ -551,6 +571,8 @@ mod tests {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            layout: SheetLayout::Normal,
+            idle: true,
             bush: false,
         }
     }
@@ -1006,6 +1028,8 @@ mod tests {
                 height,
             }),
             diagonal_sprites: false,
+            layout: SheetLayout::Normal,
+            idle: true,
             bush: false,
         }
     }
@@ -1324,5 +1348,25 @@ mod tests {
             assert!(culled.pixels == all.pixels, "view {view:?}");
             assert!(all.pixels.iter().any(|&p| p != Color::BLACK));
         }
+    }
+    #[test]
+    fn a_separated_stand_sheet_draws_one_24_pixel_body() {
+        // `ユゥ華奢T.png`: eight 24 px columns; cut as six 32 px ones it drew
+        // the standing frame and part of the first walk frame together.
+        let (w, h) = (192, 96);
+        let sheet = Texture::from_rgba(w, h, vec![Color::RED; (w * h) as usize]).unwrap();
+        let entity = RenderEntity {
+            diagonal_sprites: true,
+            layout: SheetLayout::from_path("CharaChip/ユゥ華奢T.png"),
+            ..sheet_entity(&sheet, 0.0)
+        };
+        let [left, _, right, _] = entity.world_bounds(TILE);
+        assert_eq!(right - left, 24.0);
+        let plain = RenderEntity {
+            layout: SheetLayout::Normal,
+            ..entity
+        };
+        let [left, _, right, _] = plain.world_bounds(TILE);
+        assert_eq!(right - left, 32.0, "as a plain sheet it is cut in six");
     }
 }
