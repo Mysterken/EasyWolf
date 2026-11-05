@@ -20,7 +20,7 @@ use wolf_render::Color;
 
 use crate::settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
-    ScaleMode, SoundFontChoice, TargetFps, UiScale, VsyncMode, is_plain_file_name,
+    ScaleMode, SoundFontChoice, UiScale, VsyncMode, is_plain_file_name,
 };
 use crate::settings_overlay::{Setting, SettingsTab};
 use crate::slint_platform;
@@ -109,7 +109,6 @@ struct Values {
     hud_corner: i32,
     ui_scale: i32,
     portrait_position: i32,
-    target_fps: i32,
     vsync_mode: i32,
     master_volume: f32,
     bgm_volume: f32,
@@ -169,12 +168,6 @@ const HUD_CORNERS: [HudCorner; 4] = [
 ];
 const UI_SCALES: [UiScale; 3] = [UiScale::Compact, UiScale::Normal, UiScale::Large];
 const PORTRAIT_POSITIONS: [PortraitPosition; 2] = [PortraitPosition::Top, PortraitPosition::Center];
-const TARGET_FPS: [TargetFps; 4] = [
-    TargetFps::Auto,
-    TargetFps::Hz60,
-    TargetFps::Hz90,
-    TargetFps::Hz120,
-];
 const VSYNC_MODES: [VsyncMode; 4] = [
     VsyncMode::AutoVsync,
     VsyncMode::Mailbox,
@@ -236,7 +229,6 @@ impl Values {
             hud_corner: place(&settings.hud_corner, &HUD_CORNERS),
             ui_scale: place(&settings.ui_scale, &UI_SCALES),
             portrait_position: place(&settings.portrait_position, &PORTRAIT_POSITIONS),
-            target_fps: place(&settings.target_fps, &TARGET_FPS),
             vsync_mode: place(&settings.vsync_mode, &VSYNC_MODES),
             master_volume: slider(Setting::MasterVolume),
             bgm_volume: slider(Setting::BgmVolume),
@@ -271,7 +263,6 @@ impl Values {
             hud_corner: ui.get_hud_corner(),
             ui_scale: ui.get_ui_scale(),
             portrait_position: ui.get_portrait_position(),
-            target_fps: ui.get_target_fps(),
             vsync_mode: ui.get_vsync_mode(),
             master_volume: ui.get_master_volume(),
             bgm_volume: ui.get_bgm_volume(),
@@ -314,7 +305,6 @@ impl Values {
         put!(hud_corner, set_hud_corner);
         put!(ui_scale, set_ui_scale);
         put!(portrait_position, set_portrait_position);
-        put!(target_fps, set_target_fps);
         put!(vsync_mode, set_vsync_mode);
         put!(master_volume, set_master_volume);
         put!(bgm_volume, set_bgm_volume);
@@ -377,7 +367,6 @@ impl Values {
             PORTRAIT_POSITIONS,
             settings.portrait_position
         );
-        choice!(target_fps, TARGET_FPS, settings.target_fps);
         choice!(vsync_mode, VSYNC_MODES, settings.vsync_mode);
         slider!(master_volume, Setting::MasterVolume);
         slider!(bgm_volume, Setting::BgmVolume);
