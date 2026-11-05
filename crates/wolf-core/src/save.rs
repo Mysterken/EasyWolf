@@ -477,8 +477,8 @@ impl Saves {
     }
 
     /// Command 222 with a number: sets variable `var` of the save of `slot`
-    /// and `path` to `value`. False (nothing written) for a missing file, a
-    /// negative slot, self variables and variables
+    /// and `path` to `value`; a missing file is created first. False (nothing
+    /// written) for a negative slot, self variables and variables
     /// events cannot write. A Game.exe save is rewritten in place: only the
     /// variable's bytes change.
     pub fn set_int(&self, slot: i32, path: &str, var: i32, value: i32) -> bool {
@@ -515,12 +515,24 @@ impl Saves {
         native: impl FnOnce(&mut NativeSave) -> bool,
         engine: impl FnOnce(&mut SaveData) -> bool,
     ) -> bool {
-        let (Some(bytes), Some(files), Some(file)) = (
-            self.read(slot, path),
-            self.files.as_ref(),
-            save_file_name(slot, path),
-        ) else {
+        let (Some(files), Some(file)) = (self.files.as_ref(), save_file_name(slot, path)) else {
             return false;
+        };
+        let bytes = match self.read(slot, path) {
+            Some(bytes) => bytes,
+            // Game.exe starts from a fresh save when it writes to a file that
+            // does not exist, and writes that file out.
+            None => {
+                let mut fresh = SaveData::default();
+                fresh.variables.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
+                if !self.save(slot, path, &fresh) {
+                    return false;
+                }
+                let Some(bytes) = self.read(slot, path) else {
+                    return false;
+                };
+                bytes
+            }
         };
         if let Ok(mut save) = self.native(&bytes) {
             return native(&mut save) && files.write(&file, &save.to_bytes());
@@ -947,8 +959,12 @@ const VARIABLE_SALT_LEN: usize = 4;
 /// numbers a bank can address.
 const BANK_SIZE: u32 = 100_000;
 
-/// Ids below `3_000_000` address banks 0..=9, and Game.exe writes all ten.
-const BANK_COUNT: u32 = 10;
+/// Ids below `3_000_000` address banks: a v2 store writes ten, a v3 one up to
+/// a hundred.
+const BANK_COUNT: u32 = 100;
+
+/// The bank count of a v2 store; a v3 one writes [`BANK_COUNT`].
+const V2_BANK_COUNT: u32 = 10;
 
 /// Upper bounds on Sub-block 1's counts when searching for a store's start
 /// Maps holding self variables, events per map, and self variables
@@ -1126,7 +1142,8 @@ impl NativeSave {
     }
 
     /// Finds the variable store's first sub-block in [`Self::state`].
-    /// `System.sav` (Record 1 holds map -1) has it at a fixed offset. A
+    /// `System.sav` (Record 1 holds map -1) has it at a fixed offset, else it
+    /// is searched for like any other save's. A
     /// gameplay save of a decoded layout has it right after the system block
     /// and the block's token, where the state stream's walk arrives. Any other
     /// save, whose Records 1 and 2 vary in length, is searched for the first
@@ -1139,7 +1156,10 @@ impl NativeSave {
         };
         if self.int_at(0) == Some(-1) {
             let fixed = VARIABLE_RECORD_OFFSET + VARIABLE_SALT_LEN;
-            return Some(fixed).filter(populated).ok_or(SaveError::Truncated);
+            if populated(&fixed) {
+                return Ok(fixed);
+            }
+            // Another layout (v3 has the store at 4111): search for it.
         }
         if let Some(framed) = self.framed_variable_record() {
             return Ok(framed);
@@ -1168,13 +1188,13 @@ impl NativeSave {
     }
 
     /// Whether Sub-block 1 reads from `start` and Sub-block 2 opens with
-    /// [`BANK_COUNT`] banks, the first of at most [`BANK_SIZE`] numbers:
+    /// [`V2_BANK_COUNT`] or [`BANK_COUNT`] banks, the first of at most [`BANK_SIZE`] numbers:
     /// where a store may start, cut short or not.
     fn has_variable_head(&self, start: usize) -> bool {
         let mut input = Reader(self.state.get(start..).unwrap_or_default());
         let head = (|| {
             Self::walk_map_selves(&mut input, |_, _, _| ())?;
-            (input.u32()? == BANK_COUNT).then_some(())?;
+            matches!(input.u32()?, V2_BANK_COUNT | BANK_COUNT).then_some(())?;
             (input.u32()? <= BANK_SIZE).then_some(())
         })();
         head.is_some()
@@ -2176,10 +2196,21 @@ mod tests {
         assert!(!saves.set_int(0, "Save/System.sav", 2_000_000, 1));
         let (_, saves) = files_with("Save/System.sav", &saved());
         assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 2_000_000), 0);
-        assert!(
-            !saves.set_int(1, DEFAULT_SAVE_PATH, 2_000_000, 1),
-            "not created"
-        );
+        assert!(!saves.set_int(-1, DEFAULT_SAVE_PATH, 2_000_000, 1));
+    }
+
+    #[test]
+    fn a_write_to_a_missing_save_creates_it() {
+        let (memory, saves) = files_with("Save/System.sav", &saved());
+        assert!(memory.file("Save/SaveData99.sav").is_none());
+        assert!(saves.set_int(99, DEFAULT_SAVE_PATH, 2_000_008, 1));
+        assert!(memory.file("Save/SaveData99.sav").is_some(), "created");
+        assert_eq!(saves.int(99, DEFAULT_SAVE_PATH, 2_000_008), 1);
+        assert_eq!(saves.int(99, DEFAULT_SAVE_PATH, 9_000_024), 1);
+        assert!(saves.set_string(98, DEFAULT_SAVE_PATH, 3_000_001, "Inn"));
+        assert_eq!(saves.string(98, DEFAULT_SAVE_PATH, 3_000_001), "Inn");
+        // Without an installed host nothing can be created.
+        assert!(!Saves::default().set_int(99, DEFAULT_SAVE_PATH, 2_000_008, 1));
     }
 
     #[test]
@@ -2390,6 +2421,54 @@ mod tests {
         assert_eq!(empty.variable_record(), Err(SaveError::NoVariableRecord));
     }
 
+    /// A `System.sav`-shaped state (map -1 first) whose variable store starts
+    /// at `store_at` behind a 4-byte salt, as a v3 file lays it out.
+    fn system_state_with_store_at(store_at: usize, banks: &[&[i32]]) -> NativeSave {
+        let built = native_with_banks(banks);
+        let store = &built.state()[14..];
+        let mut state = vec![0u8; store_at];
+        state[..4].copy_from_slice(&(-1i32).to_le_bytes());
+        state.extend_from_slice(store);
+        // A build whose state layout is not decoded, so only the fixed offset
+        // and the search can place the store.
+        let header = SaveHeaderRecord {
+            version_magic: 0xA5,
+            ..built.header.clone()
+        };
+        NativeSave::new(header, state, built.keys)
+    }
+
+    #[test]
+    fn a_system_save_with_the_store_off_the_v2_offset_is_searched() {
+        let mut banks = vec![&[0][..]; 10];
+        banks[0] = &[5];
+        banks[1] = &[6];
+        let native = system_state_with_store_at(4111, &banks);
+        assert_eq!(native.variable_record(), Ok(4111));
+        assert_eq!(native.get_int(2_000_000), Some(5));
+        assert_eq!(native.get_int(2_100_000), Some(6));
+        // The v2 offset still answers at once.
+        let v2 = system_state_with_store_at(4098, &banks);
+        assert_eq!(v2.variable_record(), Ok(4098));
+    }
+
+    #[test]
+    fn a_store_with_up_to_a_hundred_banks_is_accepted() {
+        let banks = vec![&[3][..]; 100];
+        let native = system_state_with_store_at(4111, &banks);
+        assert_eq!(native.variable_record(), Ok(4111));
+        assert_eq!(native.get_int(2_900_000), Some(3));
+        let over = vec![&[3][..]; 101];
+        assert!(
+            system_state_with_store_at(4111, &over)
+                .variable_record()
+                .is_err()
+        );
+        // A gameplay save of v3 is found by the head scan too.
+        let scanned = native_with_banks(&banks);
+        assert_eq!(scanned.variable_record(), Ok(14));
+    }
+
     /// A Game.exe save whose store holds `banks` (one slice of numbers
     /// each), no strings and common event 0 with `C[0] = 9` and an empty
     /// common event 1.
@@ -2580,8 +2659,8 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_head_needs_exactly_ten_banks() {
-        for count in [1usize, 6, 9, 11] {
+    fn a_variable_head_needs_ten_or_a_hundred_banks() {
+        for count in [1usize, 6, 9, 11, 99, 101] {
             let banks = vec![&[1i32][..]; count];
             let native = native_with_banks(&banks);
             assert_eq!(
@@ -2591,6 +2670,11 @@ mod tests {
             );
         }
         assert!(native_with_banks(&[&[1][..]; 10]).variable_record().is_ok());
+        assert!(
+            native_with_banks(&[&[1][..]; 100])
+                .variable_record()
+                .is_ok()
+        );
     }
 
     #[test]
