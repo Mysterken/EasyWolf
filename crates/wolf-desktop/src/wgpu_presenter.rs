@@ -19,7 +19,7 @@ use wolf_host::{
 };
 use wolf_render::FrameBuffer;
 
-use crate::options::{PacingOptions, PresentModeChoice};
+use crate::options::{PacingOptions, PresentModeChoice, TickSource};
 use crate::overlay_pass::OverlayPass;
 use crate::pacing_session::PresentTiming;
 
@@ -200,6 +200,11 @@ pub struct PresenterSettings {
     /// `desired_maximum_frame_latency`.
     pub frame_latency: u32,
     pub look: ScaleLook,
+    /// Whether ordinary vsync may become `Mailbox` on a surface that offers it. True when a
+    /// timer paces the ticks: a presentation that blocks on `Fifo` then beats against the timer's
+    /// sleep and the frame times judder. False when ticks count presented frames, which needs the
+    /// presentation to wait for the display.
+    pub prefer_mailbox: bool,
 }
 
 impl From<&PacingOptions> for PresenterSettings {
@@ -212,6 +217,7 @@ impl From<&PacingOptions> for PresenterSettings {
                 integer: options.integer_scale,
                 stretch: false,
             },
+            prefer_mailbox: options.tick_source == TickSource::Timer,
         }
     }
 }
@@ -274,11 +280,17 @@ fn resolve_present_mode(
 /// The present mode for the player's vsync setting on a surface that offers `supported`: the mode
 /// itself when it is offered, else the nearest one that is always there. `Mailbox` falls back to
 /// ordinary vsync, adaptive to `Fifo`, and no vsync to the automatic no-vsync pick (`Immediate`,
-/// else `Mailbox`, else `Fifo`).
-fn present_mode_for(mode: VsyncMode, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+/// else `Mailbox`, else `Fifo`). Ordinary vsync is `Mailbox` instead when `prefer_mailbox` and the
+/// surface offers it: the newest frame replaces a waiting one, so presenting never blocks.
+fn present_mode_for(
+    mode: VsyncMode,
+    supported: &[wgpu::PresentMode],
+    prefer_mailbox: bool,
+) -> wgpu::PresentMode {
     use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
     let offered = |wanted| supported.contains(&wanted);
     match mode {
+        VsyncMode::AutoVsync if prefer_mailbox && offered(Mailbox) => Mailbox,
         VsyncMode::AutoVsync => AutoVsync,
         VsyncMode::Mailbox if offered(Mailbox) => Mailbox,
         VsyncMode::Mailbox => AutoVsync,
@@ -610,6 +622,8 @@ pub struct WgpuPresenter {
     /// the compositor's own buffer swap; the next `present` applies it just before it acquires.
     pending_resize: Option<PhysicalSize<u32>>,
     look: ScaleLook,
+    /// [`PresenterSettings::prefer_mailbox`].
+    prefer_mailbox: bool,
     /// What the swapchain was asked for and what the GPU is, for the facts.
     requested: PresentModeChoice,
     supported_modes: Vec<wgpu::PresentMode>,
@@ -709,6 +723,7 @@ impl WgpuPresenter {
             size,
             pending_resize: None,
             look: settings.look,
+            prefer_mailbox: settings.prefer_mailbox,
             requested: settings.present_mode,
             supported_modes: capabilities.present_modes,
             adapter_info: adapter.get_info(),
@@ -736,7 +751,7 @@ impl WgpuPresenter {
         if self.requested != PresentModeChoice::AutoVsync {
             return;
         }
-        let wanted = present_mode_for(mode, &self.supported_modes);
+        let wanted = present_mode_for(mode, &self.supported_modes, self.prefer_mailbox);
         if wanted != self.config.present_mode {
             self.config.present_mode = wanted;
             self.surface.configure(&self.device, &self.config);
@@ -906,17 +921,35 @@ mod tests {
         use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
         let all = [Fifo, FifoRelaxed, Mailbox, Immediate];
         for (mode, expected) in [
-            (VsyncMode::AutoVsync, AutoVsync),
+            (VsyncMode::AutoVsync, Mailbox),
             (VsyncMode::Mailbox, Mailbox),
             (VsyncMode::FifoRelaxed, FifoRelaxed),
             (VsyncMode::Immediate, Immediate),
         ] {
-            assert_eq!(present_mode_for(mode, &all), expected, "{mode:?}");
+            assert_eq!(present_mode_for(mode, &all, true), expected, "{mode:?}");
         }
-        assert_eq!(present_mode_for(VsyncMode::AutoVsync, &[Fifo]), AutoVsync);
-        assert_eq!(present_mode_for(VsyncMode::Mailbox, &[Fifo]), AutoVsync);
-        assert_eq!(present_mode_for(VsyncMode::FifoRelaxed, &[Fifo]), Fifo);
-        assert_eq!(present_mode_for(VsyncMode::Immediate, &[Fifo]), AutoNoVsync);
+        assert_eq!(
+            present_mode_for(VsyncMode::AutoVsync, &[Fifo], true),
+            AutoVsync
+        );
+        assert_eq!(
+            present_mode_for(VsyncMode::Mailbox, &[Fifo], true),
+            AutoVsync
+        );
+        assert_eq!(
+            present_mode_for(VsyncMode::FifoRelaxed, &[Fifo], true),
+            Fifo
+        );
+        assert_eq!(
+            present_mode_for(VsyncMode::Immediate, &[Fifo], true),
+            AutoNoVsync
+        );
+        // Ticks that count presented frames need the presentation to wait.
+        assert_eq!(
+            present_mode_for(VsyncMode::AutoVsync, &all, false),
+            AutoVsync
+        );
+        assert_eq!(present_mode_for(VsyncMode::Mailbox, &all, false), Mailbox);
     }
     use super::*;
     use pretty_assertions::assert_eq;

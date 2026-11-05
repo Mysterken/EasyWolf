@@ -4,9 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use wolf_host::FixedTimestep;
 use wolf_host::precise_wait::{WaitClock, WaitStep, spin_until, wait_step};
 use wolf_host::vsync_steps::{VsyncPlan, VsyncSteps, plan};
+use wolf_host::{FixedTimestep, TargetFps};
 
 use crate::options::TickSource;
 
@@ -70,6 +70,15 @@ pub fn choose_tick_source(
             notice: Some(notice),
         },
     }
+}
+
+/// The display rate to plan ticks by: the monitor's own when the platform reports it, else the
+/// rate the player picked in the settings (a Wayland or `WSLg` window cannot always be asked), else
+/// unknown.
+pub fn display_refresh(monitor_millihertz: Option<u32>, target: TargetFps) -> Option<u32> {
+    monitor_millihertz
+        .filter(|&mhz| mhz > 0)
+        .or_else(|| target.hz().map(|hz| hz.saturating_mul(1000)))
 }
 
 /// The monitor for the pacing facts: `DP-1 at 240.000 Hz`.
@@ -154,6 +163,26 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use std::cell::Cell;
+
+    #[test]
+    fn the_players_target_fills_in_an_unknown_monitor_rate() {
+        assert_eq!(
+            display_refresh(Some(144_000), TargetFps::Hz60),
+            Some(144_000)
+        );
+        assert_eq!(display_refresh(None, TargetFps::Hz120), Some(120_000));
+        assert_eq!(display_refresh(Some(0), TargetFps::Hz90), Some(90_000));
+        assert_eq!(display_refresh(None, TargetFps::Auto), None);
+    }
+
+    #[test]
+    fn a_120_hz_target_locks_a_60_fps_game_two_frames_to_a_tick() {
+        let unknown = choose_tick_source(TickSource::Vsync, true, None, 60);
+        assert!(unknown.vsync.is_none(), "{:?}", unknown.notice);
+        let refresh = display_refresh(None, TargetFps::Hz120);
+        let locked = choose_tick_source(TickSource::Vsync, true, refresh, 60);
+        assert_eq!(locked.vsync.map(|steps| steps.frames_per_tick()), Some(2));
+    }
 
     /// A clock that moves only when it relaxes.
     struct FakeClock {
