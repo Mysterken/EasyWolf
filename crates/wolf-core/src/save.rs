@@ -1541,13 +1541,7 @@ impl NativeSave {
     pub fn native_tail(&self) -> Result<NativeTail, StateError> {
         let stream = self.native_stream()?;
         let encoding = self.encoding;
-        // The engine does not restore the `0x7D` layout's database yet, so
-        // its tail carries the pictures only.
-        let cdb = if stream.layout == StateLayout::Version200 {
-            Vec::new()
-        } else {
-            stream.cdb.iter().map(|ty| ty.decode(encoding)).collect()
-        };
+        let cdb = stream.cdb.iter().map(|ty| ty.decode(encoding)).collect();
         Ok(NativeTail {
             pictures: stream
                 .pictures
@@ -3926,13 +3920,13 @@ mod state_tests {
             native.native_stream().unwrap().layout,
             StateLayout::Version200
         );
-        // The pictures decode for a restore; the database is not restored yet.
+        // The pictures and the 12 database types decode for a restore.
         let tail = native.native_tail().expect("a v200 tail");
         assert_eq!(
             tail.pictures.len(),
             native.native_stream().unwrap().pictures.len()
         );
-        assert!(tail.cdb.is_empty());
+        assert_eq!(tail.cdb.len(), 12);
     }
 
     #[test]
@@ -4248,9 +4242,9 @@ mod state_tests {
         assert_eq!(data.party.leader(), "CharaChip/[キャラ]アヤ.png");
         assert_eq!(data.events.len(), 24);
         assert!(data.tiles.is_some());
-        // The tail restores the pictures; the changeable database stays unset.
+        // The tail restores the pictures and the changeable database.
         assert!(data.pictures.is_some());
-        assert!(data.cdb.is_none());
+        assert!(data.cdb.is_some());
         assert_eq!(
             data.screen_tone.map(|t| t.offsets()),
             Some([-127, -127, -51])

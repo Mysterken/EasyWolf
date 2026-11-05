@@ -412,6 +412,7 @@ impl EventRunner {
     /// erased one shows none until the map loads.
     pub fn shown_page_index(&self, event: &WolfMapEvent) -> Option<usize> {
         match self.actor_of(event) {
+            Some(actor) if actor.is_erased() => None,
             Some(actor) if actor.is_erasing() => actor.page,
             _ => active_page_index(event, &self.world.variables, self.map_id),
         }
@@ -437,6 +438,7 @@ impl EventRunner {
     /// [`Self::shown_page_index`] for the map's event `index`.
     pub fn shown_page_index_at(&self, index: usize, event: &WolfMapEvent) -> Option<usize> {
         match self.actor_at(index, event) {
+            Some(actor) if actor.is_erased() => None,
             Some(actor) if actor.is_erasing() => actor.page,
             _ => active_page_index(event, &self.world.variables, self.map_id),
         }
@@ -457,7 +459,7 @@ impl EventRunner {
     fn may_start(&self, index: usize) -> bool {
         self.actors
             .get(index)
-            .is_none_or(|actor| !actor.is_erasing())
+            .is_none_or(|actor| !actor.is_erasing() && !actor.is_erased())
     }
 
     /// Applies the erases command 173 asked for (Game.exe writes the event
@@ -3596,9 +3598,9 @@ mod tests {
     }
 
     #[test]
-    fn half_tile_movement_steps_half_tiles_in_half_the_ticks() {
-        // With "0.5 Tile" movement a step moves one unit, and the
-        // drawn position covers it in half a tile's time.
+    fn half_tile_movement_steps_half_tiles_in_the_move_speed_ticks() {
+        // With "0.5 Tile" movement a step moves one unit, and takes the
+        // move speed's ticks all the same (Game.exe).
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let mut runner = EventRunner::new();
@@ -3608,9 +3610,9 @@ mod tests {
         let right = held(Some(Direction::Right), false);
         runner.tick(&mut player, &right, &[], &world);
         assert_eq!(player.target_position(), HalfPoint { x: 5, y: 4 });
-        assert_eq!(player.step_duration, DEFAULT_WALK_TICKS / 2);
+        assert_eq!(player.step_duration, DEFAULT_WALK_TICKS);
         let idle = held(None, false);
-        for _ in 0..DEFAULT_WALK_TICKS / 2 {
+        for _ in 0..DEFAULT_WALK_TICKS {
             runner.tick(&mut player, &idle, &[], &world);
         }
         assert!(!player.is_moving);
@@ -5848,6 +5850,8 @@ mod tests {
         // At 0 the next map update erased it: no page, not solid.
         assert!(runner.actors[1].is_erased());
         assert_eq!(runner.active_page(&events[1]), None);
+        assert_eq!(runner.shown_page_index_at(1, &events[1]), None);
+        assert!(!runner.may_start(1), "an erased event starts nothing");
         assert!(!runner.solid_event_tiles(&events).contains(&(5, 4)));
         assert_eq!(start(&mut runner, &mut player), None);
         // Loading the map again brings it back.

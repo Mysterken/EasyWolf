@@ -166,9 +166,10 @@ mod tests {
     }
 
     #[test]
-    fn walks_one_tile_in_eight_ticks() {
+    fn walks_one_tile_in_sixteen_ticks() {
+        // Half-tile steps take the move speed's ticks each: two of them make a tile.
         let mut host = synthetic_host();
-        walk(&mut host, Direction::Right, DEFAULT_WALK_TICKS);
+        walk(&mut host, Direction::Right, 2 * DEFAULT_WALK_TICKS);
         assert!(host.player.is_moving);
         assert_eq!(host.player.tile_x, 10);
         host.step(); // released: the step completes
@@ -192,11 +193,11 @@ mod tests {
         let mut host = scrolling_host();
         // Player at (20, 15): its tile center (328, 248) is the viewport center.
         assert_eq!((host.camera.x, host.camera.y), (168.0, 128.0));
-        // The first tick starts the step; four more reach its halfway point.
-        walk(&mut host, Direction::Right, 5);
+        // The first tick starts the step; eight more reach its end, half a tile on.
+        walk(&mut host, Direction::Right, 9);
         assert_eq!(host.camera.x, 168.0 + 8.0, "follows mid-step");
-        // Four more complete it (and chain the next step while still held).
-        walk(&mut host, Direction::Right, 4);
+        // Eight more complete the tile (and chain the next step while still held).
+        walk(&mut host, Direction::Right, 8);
         assert_eq!(host.player.tile_x, 21);
         assert_eq!(host.camera.x, 168.0 + 16.0);
         // Clamped at the map's left edge.
@@ -511,7 +512,7 @@ mod tests {
         assert_eq!(host.events.message(), None);
         assert!(!host.events.is_busy());
         // Free to walk again.
-        walk(&mut host, Direction::Right, DEFAULT_WALK_TICKS);
+        walk(&mut host, Direction::Right, 2 * DEFAULT_WALK_TICKS);
         host.step();
         assert_eq!(host.player.tile_x, px + 1);
     }
@@ -667,7 +668,7 @@ mod tests {
         host.input = InputSnapshot::default();
         assert!(held < 10, "{held}");
         // "Transfer to A" at (11, 26) covers x 9..=13 of row 26.
-        walk(&mut host, Direction::Down, 2 * DEFAULT_WALK_TICKS + 2);
+        walk(&mut host, Direction::Down, 4 * DEFAULT_WALK_TICKS + 2);
         assert_eq!(
             (host.map.width, host.map.height, host.map.events.len()),
             (40, 30, 24)
@@ -1932,7 +1933,7 @@ mod tests {
         assert_eq!(host.events.step_unit, StepUnit::Half);
         settle_boot(&mut host);
         host.transfer(1, 15, 21).unwrap();
-        walk(&mut host, Direction::Left, DEFAULT_WALK_TICKS / 2 + 1);
+        walk(&mut host, Direction::Left, DEFAULT_WALK_TICKS + 1);
         assert_eq!(
             host.player.position(),
             wolf_core::HalfPoint { x: 29, y: 42 },

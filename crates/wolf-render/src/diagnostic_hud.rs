@@ -1051,9 +1051,10 @@ fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
         pairs(&[(
             "  Commands executed:",
             format!(
-                "{} (limit {} per tick)",
-                runner.interpreter.executed(),
-                runner.frame_command_limit
+                "{} (limit {} per tick) [total: {}]",
+                runner.world.variables.frame_commands,
+                runner.frame_command_limit,
+                runner.interpreter.executed()
             ),
         )]),
         Line::new(),

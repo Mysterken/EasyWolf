@@ -801,6 +801,11 @@ fn move_picture(
     change: &PictureChange,
     metrics: Option<&dyn PictureMetrics>,
 ) {
+    // A picture fading out (command 150 erase) is not brought back by a
+    // move: only a new show does.
+    if picture.erasing {
+        return;
+    }
     let corners = change
         .free_transform
         .filter(|_| picture.takes_free_transform());
@@ -835,7 +840,6 @@ fn move_picture(
         });
     }
     picture.transition(to, change.duration);
-    picture.erasing = false;
 }
 
 /// The middle of `corners`: each coordinate's sum over 4, truncated toward
@@ -1515,6 +1519,24 @@ mod tests {
         assert_eq!(look(&pictures, 1).opacity, 128);
         pictures.tick();
         assert!(pictures.get(1).is_none());
+    }
+
+    #[test]
+    fn a_move_does_not_bring_back_a_picture_that_is_fading_out() {
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, 0, 0));
+        pictures.apply(erase((1, 1), 2));
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                duration: 4,
+                ..PictureChange::default()
+            },
+        ));
+        pictures.tick();
+        assert_eq!(look(&pictures, 1).opacity, 128, "the fade goes on");
+        pictures.tick();
+        assert!(pictures.get(1).is_none(), "erased all the same");
     }
 
     #[test]
