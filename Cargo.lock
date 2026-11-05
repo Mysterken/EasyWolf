@@ -5829,6 +5829,7 @@ dependencies = [
 name = "wolf-host"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "encoding_rs",
  "fontdb 0.16.2",
  "fontdue",
@@ -5862,6 +5863,7 @@ dependencies = [
 name = "wolf-render"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "fontdue",
  "image",
  "pretty_assertions",
