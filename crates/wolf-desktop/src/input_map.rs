@@ -7,7 +7,7 @@
 //! | Arrow Left / A           | `left`   |
 //! | Arrow Right / D          | `right`  |
 //! | Z / Enter / Space        | `action` |
-//! | X / Escape               | `cancel` |
+//! | X / Escape / Backspace   | `cancel` |
 //! | C / Left / Right Shift   | `sub`    |
 //!
 //! The Sub key is C: the Base System's key reset writes keyboard code 146
@@ -25,14 +25,14 @@ use wolf_render::HudKey;
 /// The diagnostic panel key `code` is, if it is one. The function keys are
 /// the manual's (`01debug`): `F3` the debug window (the engine tab), `F7` the
 /// picture list, `F8` the debug data (the engine tab, which counts what is
-/// loaded) and `F9` the variable list; `F1` and `F4` stay the engine and
-/// variable tabs they were. `Tab` the next tab, `Escape` closes, the
+/// loaded) and `F9` the variable list; `F1` stays the engine tab. `Tab` the next tab, `Escape` closes, the
 /// horizontal arrows page the variables and the vertical ones scroll the lists.
+/// `F4` is not one: it is the screen size key ([`SystemKey::ChangeScreenSize`]).
 pub fn hud_key(code: KeyCode) -> Option<HudKey> {
     Some(match code {
         KeyCode::F1 | KeyCode::F3 | KeyCode::F8 => HudKey::Engine,
         KeyCode::F7 => HudKey::Pictures,
-        KeyCode::F4 | KeyCode::F9 => HudKey::Variables,
+        KeyCode::F9 => HudKey::Variables,
         KeyCode::Escape => HudKey::Close,
         KeyCode::ArrowLeft => HudKey::PagePrevious,
         KeyCode::ArrowRight => HudKey::PageNext,
@@ -47,6 +47,8 @@ pub fn hud_key(code: KeyCode) -> Option<HudKey> {
 /// panel's ([`hud_key`]); the manual's `01control` keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemKey {
+    /// `F4`: the window one size larger (1x, 2x, 3x, then 1x again); out of full screen first.
+    ChangeScreenSize,
     /// `F11`: the game screen maximized, and back at the next press.
     ToggleFullscreen,
     /// `F12`: back to the title screen.
@@ -56,6 +58,7 @@ pub enum SystemKey {
 /// The system key `code` is, if it is one.
 pub fn system_key(code: KeyCode) -> Option<SystemKey> {
     match code {
+        KeyCode::F4 => Some(SystemKey::ChangeScreenSize),
         KeyCode::F11 => Some(SystemKey::ToggleFullscreen),
         KeyCode::F12 => Some(SystemKey::ReturnToTitle),
         _ => None,
@@ -75,9 +78,16 @@ pub fn is_no_clip_key(code: KeyCode) -> bool {
 
 /// Tracks held keys by physical position, so the layout (QWERTY, AZERTY, ...)
 /// does not move the bindings.
+///
+/// A press is also latched until [`sample_and_clear`](Self::sample_and_clear)
+/// reads it, so a tap whose release arrives before the next tick still counts
+/// for that tick.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InputMap {
+    /// What is held now.
     pub snapshot: InputSnapshot,
+    /// What went down since the last sample, held or not.
+    pub latched: InputSnapshot,
 }
 
 impl InputMap {
@@ -92,27 +102,54 @@ impl InputMap {
         };
         let pressed = state.is_pressed();
         let s = &mut self.snapshot;
+        let l = &mut self.latched;
         // winit's `KeyCode` names are the DOM `code` names.
         if let Some(dik) = wolf_core::dik_code(&format!("{code:?}")) {
             s.keys.set(dik, pressed);
+            if pressed {
+                l.keys.set(dik, true);
+            }
         }
-        let field = match code {
-            KeyCode::ArrowUp | KeyCode::KeyW => &mut s.up,
-            KeyCode::ArrowDown | KeyCode::KeyS => &mut s.down,
-            KeyCode::ArrowLeft | KeyCode::KeyA => &mut s.left,
-            KeyCode::ArrowRight | KeyCode::KeyD => &mut s.right,
-            KeyCode::KeyZ | KeyCode::Enter | KeyCode::Space => &mut s.action,
-            KeyCode::KeyX | KeyCode::Escape => &mut s.cancel,
-            KeyCode::KeyC | KeyCode::ShiftLeft | KeyCode::ShiftRight => &mut s.sub,
+        let fields = match code {
+            KeyCode::ArrowUp | KeyCode::KeyW => (&mut s.up, &mut l.up),
+            KeyCode::ArrowDown | KeyCode::KeyS => (&mut s.down, &mut l.down),
+            KeyCode::ArrowLeft | KeyCode::KeyA => (&mut s.left, &mut l.left),
+            KeyCode::ArrowRight | KeyCode::KeyD => (&mut s.right, &mut l.right),
+            KeyCode::KeyZ | KeyCode::Enter | KeyCode::Space => (&mut s.action, &mut l.action),
+            KeyCode::KeyX | KeyCode::Escape | KeyCode::Backspace => (&mut s.cancel, &mut l.cancel),
+            KeyCode::KeyC | KeyCode::ShiftLeft | KeyCode::ShiftRight => (&mut s.sub, &mut l.sub),
             _ => return,
         };
-        *field = pressed;
+        *fields.0 = pressed;
+        // A release never clears the latch: the tick that reads it must still see the tap.
+        if pressed {
+            *fields.1 = true;
+        }
+    }
+
+    /// What the next tick sees: the keys held now plus every key that went down since the last
+    /// call, even if it has been released again. The latch is emptied.
+    pub fn sample_and_clear(&mut self) -> InputSnapshot {
+        let (s, l) = (self.snapshot, self.latched);
+        self.latched = InputSnapshot::default();
+        InputSnapshot {
+            up: s.up || l.up,
+            down: s.down || l.down,
+            left: s.left || l.left,
+            right: s.right || l.right,
+            action: s.action || l.action,
+            cancel: s.cancel || l.cancel,
+            sub: s.sub || l.sub,
+            keys: s.keys.union(&l.keys),
+            ..s
+        }
     }
 
     /// Releases every key, e.g. when the window loses focus and further
     /// release events would not arrive.
     pub fn release_all(&mut self) {
         self.snapshot = InputSnapshot::default();
+        self.latched = InputSnapshot::default();
     }
 }
 
@@ -157,7 +194,8 @@ mod tests {
         assert_eq!(system_key(KeyCode::F9), None);
         assert_eq!(hud_key(KeyCode::F11), None);
         assert_eq!(hud_key(KeyCode::F12), None);
-        assert_eq!(hud_key(KeyCode::F4), Some(HudKey::Variables));
+        assert_eq!(hud_key(KeyCode::F4), None);
+        assert_eq!(system_key(KeyCode::F4), Some(SystemKey::ChangeScreenSize));
         assert_eq!(hud_key(KeyCode::F9), Some(HudKey::Variables));
         assert_eq!(hud_key(KeyCode::Escape), Some(HudKey::Close));
         assert_eq!(hud_key(KeyCode::ArrowLeft), Some(HudKey::PagePrevious));
@@ -215,7 +253,7 @@ mod tests {
                 InputSnapshot::default()
             );
         }
-        for code in [KeyCode::KeyX, KeyCode::Escape] {
+        for code in [KeyCode::KeyX, KeyCode::Escape, KeyCode::Backspace] {
             let s = field_for(code);
             assert!(s.cancel, "{code:?}");
             assert_eq!(
@@ -290,5 +328,37 @@ mod tests {
         }
         map.release_all();
         assert_eq!(map.snapshot, InputSnapshot::default());
+    }
+
+    #[test]
+    fn a_tap_between_two_samples_is_not_lost() {
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::KeyX);
+        release(&mut map, KeyCode::KeyX);
+        assert!(!map.snapshot.cancel, "no longer held");
+        let first = map.sample_and_clear();
+        assert!(first.cancel);
+        assert!(first.keys.is_held(0x2D), "the DirectInput bit latches too");
+        let second = map.sample_and_clear();
+        assert!(!second.cancel);
+        assert_eq!(second.keys, KeyboardKeys::NONE);
+    }
+
+    #[test]
+    fn a_held_key_is_sampled_every_time() {
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::ArrowLeft);
+        assert!(map.sample_and_clear().left);
+        assert!(map.sample_and_clear().left, "still held");
+        release(&mut map, KeyCode::ArrowLeft);
+        assert!(!map.sample_and_clear().left);
+    }
+
+    #[test]
+    fn release_all_drops_the_latch() {
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::KeyZ);
+        map.release_all();
+        assert_eq!(map.sample_and_clear(), InputSnapshot::default());
     }
 }

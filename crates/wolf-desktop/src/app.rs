@@ -19,7 +19,7 @@ use wolf_host::precise_wait::SystemWaitClock;
 use wolf_host::vsync_steps::VsyncSteps;
 use wolf_host::{
     EngineHost, EntryKey, HudMode, MappedPoint, OverlayLayer, PointerInput, SettingsSession,
-    VsyncMode, composite_onto,
+    TargetFps, VsyncMode, composite_onto,
 };
 use wolf_render::{HudKey, PacingHud};
 
@@ -35,6 +35,7 @@ use crate::settings_store::SettingsStore;
 use crate::text_entry::entry_key;
 use crate::tick_source::{
     TickChoice, TimerTicks, choose_tick_source, describe_monitor, describe_tick_source,
+    display_refresh,
 };
 use crate::wgpu_presenter::{self, PresenterSettings, ScaleLook, WgpuPresenter};
 
@@ -286,6 +287,33 @@ impl PresenterBackend {
     }
 }
 
+/// The window scale after `current` on `F4`: 1x, 2x, 3x, then 1x again. A scale whose window
+/// would be larger than the monitor (`monitor` physical pixels, the window logical pixels at
+/// `scale_factor`) is skipped back to 1x; with no monitor known, the cycle goes on.
+fn next_window_scale(
+    current: u32,
+    base: (u32, u32),
+    monitor: Option<(u32, u32)>,
+    scale_factor: f64,
+) -> u32 {
+    let next = match current {
+        1 => 2,
+        2 => 3,
+        _ => 1,
+    };
+    let Some((width, height)) = monitor else {
+        return next;
+    };
+    let fits = |extent: u32, available: u32| {
+        f64::from(extent) * f64::from(next) * scale_factor <= f64::from(available)
+    };
+    if fits(base.0, width) && fits(base.1, height) {
+        next
+    } else {
+        1
+    }
+}
+
 /// The desktop host: forwards keyboard input to the engine, ticks it at a fixed
 /// rate, and presents each new frame scaled to the window.
 pub struct DesktopApp {
@@ -301,8 +329,10 @@ pub struct DesktopApp {
     title_shown: String,
     /// The window icon, when the game ships one.
     icon: Option<Icon>,
-    /// Initial window size as a multiple of the logical resolution.
+    /// The window size as a multiple of the logical resolution: the opening one, then `F4`'s.
     scale: u32,
+    /// The player's target frame rate the tick source was last chosen for.
+    tick_target: TargetFps,
     timestep: TimerTicks,
     /// The game's frame rate.
     fps: u32,
@@ -393,6 +423,7 @@ impl DesktopApp {
             title,
             icon,
             scale: scale.max(1),
+            tick_target: session.settings().target_fps,
             timestep: TimerTicks::new(fps, Instant::now(), options.spin()),
             fps,
             vsync: None,
@@ -463,7 +494,81 @@ impl DesktopApp {
                 }
             }
             SystemKey::ReturnToTitle => self.host.soft_reset(),
+            SystemKey::ChangeScreenSize => self.change_screen_size(),
         }
+    }
+
+    /// `F4`: out of full screen when in it, else the window one size larger (1x, 2x, 3x, then 1x
+    /// again). A size the monitor cannot hold wraps to 1x.
+    fn change_screen_size(&mut self) {
+        let Some(presenter) = &mut self.presenter else {
+            return;
+        };
+        let window = presenter.window().clone();
+        if window.fullscreen().is_some() {
+            window.set_fullscreen(None);
+            return;
+        }
+        let base = (
+            self.host.framebuffer.width.max(1),
+            self.host.framebuffer.height.max(1),
+        );
+        let monitor = window
+            .current_monitor()
+            .map(|m| (m.size().width, m.size().height));
+        self.scale = next_window_scale(self.scale, base, monitor, window.scale_factor());
+        let size = LogicalSize::new(
+            base.0.saturating_mul(self.scale),
+            base.1.saturating_mul(self.scale),
+        );
+        // The size may be applied at once, or announced by a `Resized` event later.
+        if let Some(applied) = window.request_inner_size(size) {
+            presenter.resize(applied);
+        }
+        window.request_redraw();
+    }
+
+    /// Chooses what paces the ticks for `presenter`'s window: the monitor's refresh rate, or the
+    /// player's target rate where the monitor reports none, with the schedule that follows.
+    fn choose_ticks(&self, presenter: &PresenterBackend) -> (Option<u32>, TickChoice) {
+        let reported = presenter
+            .window()
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz());
+        let refresh = display_refresh(reported, self.session.settings().target_fps);
+        let choice = choose_tick_source(
+            self.options.tick_source,
+            presenter.waits_for_display(),
+            refresh,
+            self.fps,
+        );
+        (refresh, choice)
+    }
+
+    /// Chooses the tick source again when the player's target frame rate changed: a monitor whose
+    /// rate is unknown is planned by it, so a new target can lock the ticks to the display or
+    /// release them.
+    fn retune_ticks(&mut self) {
+        let target = self.session.settings().target_fps;
+        if target == self.tick_target {
+            return;
+        }
+        self.tick_target = target;
+        let Some(presenter) = self.presenter.take() else {
+            return;
+        };
+        let (refresh, choice) = self.choose_ticks(&presenter);
+        if let Some(notice) = &choice.notice {
+            eprintln!("notice: {notice}");
+        }
+        let facts = self.display_facts(&presenter, refresh, &choice);
+        self.pacing.set_facts(facts);
+        self.vsync = choice.vsync;
+        self.timestep.reset(Instant::now());
+        if let Some(steps) = &mut self.vsync {
+            steps.reset();
+        }
+        self.presenter = Some(presenter);
     }
 
     /// A window position on the game's screen, through the way the active
@@ -553,6 +658,7 @@ impl DesktopApp {
             self.release_game_input();
         }
         self.session.sync_host(&mut self.host, self.no_clip_held);
+        self.retune_ticks();
         // Dragging a slider saves once, when the button or finger comes up; a closed modal saves
         // whatever is left.
         let held = self.modal_mouse || !self.modal_touches.is_empty();
@@ -788,16 +894,7 @@ impl ApplicationHandler for DesktopApp {
         let frame_size = (presentation.width, presentation.height);
         match PresenterBackend::new(window, frame_size, PresenterSettings::from(&self.options)) {
             Ok(presenter) => {
-                let refresh = presenter
-                    .window()
-                    .current_monitor()
-                    .and_then(|monitor| monitor.refresh_rate_millihertz());
-                let choice = choose_tick_source(
-                    self.options.tick_source,
-                    presenter.waits_for_display(),
-                    refresh,
-                    self.fps,
-                );
+                let (refresh, choice) = self.choose_ticks(&presenter);
                 if let Some(notice) = &choice.notice {
                     eprintln!("notice: {notice}");
                 }
@@ -851,7 +948,7 @@ impl ApplicationHandler for DesktopApp {
                         self.host.text_entry_key(key);
                     }
                 } else if let Some(key) = settings_code.and_then(system_key) {
-                    // F11 and F12 are the window's and the game's, never the game's keys.
+                    // F4, F11 and F12 are the window's and the game's, never the game's keys.
                     if event.state.is_pressed() && !event.repeat {
                         self.system_key(key);
                     }
@@ -1152,7 +1249,8 @@ impl DesktopApp {
         self.pointer.advance(self.timestep.elapsed(ticks));
         self.host.input = InputSnapshot {
             mouse: self.pointer.mouse(),
-            ..self.input_map.snapshot
+            // Taps made and released since the last tick still count for this one.
+            ..self.input_map.sample_and_clear()
         };
         let began = Instant::now();
         // The developer fast-forward runs several ticks for each one that is due.
@@ -1389,6 +1487,39 @@ mod tests {
             assert!(!key(&mut rig.app, code), "{code:?}");
         }
         assert!(!rig.app.session.is_open());
+    }
+
+    #[test]
+    fn f4_cycles_the_window_scale_and_wraps_where_the_monitor_ends() {
+        let base = (640, 480);
+        let hd = Some((1920, 1080));
+        assert_eq!(next_window_scale(1, base, hd, 1.0), 2);
+        assert_eq!(
+            next_window_scale(2, base, hd, 1.0),
+            1,
+            "3x is 1920x1440, too tall"
+        );
+        assert_eq!(next_window_scale(2, base, Some((2560, 1600)), 1.0), 3);
+        assert_eq!(next_window_scale(3, base, hd, 1.0), 1);
+        assert_eq!(next_window_scale(1, base, None, 1.0), 2);
+        assert_eq!(next_window_scale(2, base, None, 1.0), 3);
+        // The monitor is in physical pixels, the window in logical ones.
+        assert_eq!(next_window_scale(1, base, hd, 1.5), 1, "2x is 1920x1440");
+        assert_eq!(next_window_scale(1, base, Some((2560, 1600)), 1.25), 2);
+        assert_eq!(next_window_scale(2, (320, 240), hd, 1.0), 3);
+    }
+
+    #[test]
+    fn a_new_target_frame_rate_chooses_the_tick_source_again() {
+        let mut rig = rig("target-fps");
+        let app = &mut rig.app;
+        assert_eq!(app.tick_target, TargetFps::Auto);
+        app.session.replace_settings(PlayerSettings {
+            target_fps: TargetFps::Hz120,
+            ..PlayerSettings::default()
+        });
+        app.retune_ticks();
+        assert_eq!(app.tick_target, TargetFps::Hz120);
     }
 
     #[test]

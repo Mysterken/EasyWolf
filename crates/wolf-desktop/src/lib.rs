@@ -48,8 +48,11 @@ use app::{DesktopApp, PacingSetup, Preferences};
 use audio::DesktopAudio;
 use options::ARCHIVE_KEY_ENV;
 
-/// Initial window size as a multiple of the logical resolution.
-const DEFAULT_SCALE: u32 = 2;
+/// The window size a game of `width` x `height` opens at, as a multiple of its resolution: the
+/// way `Game.exe` does it, 2x for a 320x240 game (a 640x480 window) and 1x for the rest.
+pub fn default_window_scale(width: u32, height: u32) -> u32 {
+    if width <= 320 && height <= 240 { 2 } else { 1 }
+}
 
 /// The game as the command line names it, ready to boot.
 struct Game {
@@ -254,6 +257,7 @@ pub fn run(
 
     let title = loaded.title.clone();
     let fps = loaded.fps;
+    let resolution = (loaded.resolution_width, loaded.resolution_height);
     let mut host = engine::desktop_host(loaded, data_dir.as_deref());
     if command.boot.test_play {
         println!("  Test play:   Test_Of_Main");
@@ -334,7 +338,7 @@ pub fn run(
         title,
         icon,
         fps,
-        DEFAULT_SCALE,
+        default_window_scale(resolution.0, resolution.1),
         PacingSetup {
             options: command.pacing,
             timer_note,
@@ -373,6 +377,14 @@ mod tests {
     use pretty_assertions::assert_eq;
     use wolf_host::sideload::test_support::zip;
     use wolf_parsers::archive_fixture::stored_v3_archive;
+
+    #[test]
+    fn small_games_open_at_twice_their_size_and_the_rest_at_once() {
+        assert_eq!(default_window_scale(320, 240), 2);
+        assert_eq!(default_window_scale(640, 480), 1);
+        assert_eq!(default_window_scale(800, 600), 1);
+        assert_eq!(default_window_scale(1280, 720), 1);
+    }
 
     fn fixture_game_dat() -> Vec<u8> {
         std::fs::read(
