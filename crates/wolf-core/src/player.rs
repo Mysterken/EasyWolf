@@ -599,13 +599,9 @@ impl Player {
         self.set_target(self.step_target(step));
         self.is_moving = true;
         self.step_progress = 0;
-        // The drawn position moves the same distance per tick whatever the
-        // unit: half a tile takes half the move speed's ticks.
-        let duration = self.step_ticks();
-        self.step_duration = match self.step_units {
-            None => duration,
-            Some(units) => Self::unit_duration(duration, units),
-        };
+        // Game.exe gives every step the move speed's ticks, whatever the
+        // movement unit.
+        self.step_duration = self.step_ticks();
         self.lead_followers(from);
     }
 }
@@ -1552,15 +1548,19 @@ mod tests {
         assert!(player.followers.iter().all(|f| f.facing == Direction::Down));
     }
     #[test]
-    fn a_half_tile_step_takes_half_the_move_speed_ticks() {
+    fn a_half_tile_step_takes_the_move_speed_ticks() {
         let world = open_grid();
         let mut player = Player::new(0, 0);
         assert_eq!(player.move_speed, 3, "Game.exe's default");
         assert_eq!(player.step_ticks(), DEFAULT_WALK_TICKS);
         player.step_units = Some(1);
         player.tick(&hold(Direction::Right), &world);
-        assert_eq!(player.step_duration, 4, "half a tile is half the time");
-        // A whole-tile step takes the move speed's ticks.
+        assert_eq!(
+            player.step_duration,
+            player.step_ticks(),
+            "a half-tile step takes the move speed's ticks as well"
+        );
+        // A whole-tile step takes them too.
         let mut whole = Player::new(0, 0);
         whole.tick(&hold(Direction::Right), &world);
         assert_eq!(whole.step_duration, 8);

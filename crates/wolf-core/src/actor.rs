@@ -585,17 +585,17 @@ impl EventActor {
         finished
     }
 
-    /// Command 173 reached this event: it starts no
-    /// more (no marks, autorun, parallel page or command 211), and keeps
-    /// the page it shows until it is erased.
+    /// Command 173 reached this event and its erase is
+    /// still under way: it starts no more (no marks, autorun, parallel page
+    /// or command 211), and keeps the page it shows until it is erased.
     pub fn is_erasing(&self) -> bool {
-        self.erase.is_some()
+        self.erase.as_ref().is_some_and(|erase| !erase.done)
     }
 
     /// The erase finished: the event shows no page until the
     /// map loads again.
     pub fn is_erased(&self) -> bool {
-        self.erase.is_some_and(|erase| erase.done)
+        self.erase.as_ref().is_some_and(|erase| erase.done)
     }
 
     /// A load put back an event Game.exe saved as erased (read
@@ -865,7 +865,7 @@ impl EventActor {
                 return self.body.animation_column();
             }
         } else if self.has_option(page_options::IDLE_ANIMATION) {
-            return idle_pattern(self.pattern, self.body.cycle_index);
+            return idle_pattern(1, self.body.cycle_index);
         }
         usize::from(self.pattern)
     }
@@ -3976,6 +3976,17 @@ mod tests {
         // Tick numbers are 1-based; neutral, right foot, neutral, left foot,
         // neutral.
         assert_eq!(changes, [(22, 2), (44, 1), (66, 0), (88, 1)]);
+    }
+
+    #[test]
+    fn a_resting_frame_of_zero_still_cycles_all_three_columns() {
+        // The Sample Game's Inn Cat rests on column 0 yet breathes through
+        // 1, 2, 1, 0: the idle cycle is anchored on the neutral column.
+        let (event, mut actor) = walker(1, 1, vec![cmd(47, &[1000])], 0);
+        actor.pattern = 0;
+        let columns = idle_columns(&mut actor, &event, 120);
+        assert!(columns.contains(&2), "{columns:?}");
+        assert!(columns.contains(&0), "{columns:?}");
     }
 
     #[test]
