@@ -831,12 +831,8 @@ impl LayerOverlay {
         }];
         let rects: &[LayerRect] = if fresh { &whole } else { layer.dirty() };
         for rect in rects {
-            self.scratch.clear();
-            for row in layer.rows(*rect) {
-                self.scratch
-                    .extend(row.iter().flat_map(|c| [c.r, c.g, c.b, c.a]));
-            }
-            write_region(queue, texture, *rect, &self.scratch);
+            let bytes = layer.rect_bytes(*rect, &mut self.scratch);
+            write_region(queue, texture, *rect, bytes);
         }
     }
 }

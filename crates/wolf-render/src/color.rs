@@ -1,7 +1,11 @@
 //! RGBA color and Porter-Duff source-over compositing.
 
 /// An 8-bit-per-channel RGBA color with straight (non-premultiplied) alpha.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+///
+/// `repr(C)` with four bytes, so a slice of colors is a slice of RGBA texels (`bytemuck::cast_slice`)
+/// a presenter uploads as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
 pub struct Color {
     pub r: u8,
     pub g: u8,

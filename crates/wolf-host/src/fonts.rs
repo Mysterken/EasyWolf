@@ -68,6 +68,18 @@ const PRIMARY_FALLBACKS: [&str; 25] = [
 
 /// The Windows sans-serif families (compared by [`family_key`]) whose
 /// absence is made up by [`SANS_ALIASES`].
+/// The families that stand in for an Arabic font the game ships encrypted (`.wolfx` is refused) or
+/// the host lacks, best first: the Noto Arabic faces (Android's `/system/fonts`, or a font the user
+/// dropped in), then the Windows faces that cover the Arabic Presentation Forms the games' pre-shaped
+/// text is written in.
+const ARABIC_FALLBACKS: [&str; 5] = [
+    "Noto Naskh Arabic",
+    "Noto Sans Arabic",
+    "Arial",
+    "Segoe UI",
+    "Tahoma",
+];
+
 const WINDOWS_SANS: [&str; 7] = [
     "segoeui",
     "arial",
@@ -561,10 +573,60 @@ fn find_slot_face_weighted(
                 })
         })
         .or_else(|| {
+            // "Noto Naskh Arabic Regular 2" is a copy of "Noto Naskh Arabic": the family without
+            // its instance number and style, in that style's weight.
+            let (base, weight) = normalize_variant(name)?;
+            find(base, weight)
+        })
+        .or_else(|| {
+            // An Arabic font nowhere on the host is replaced by a face that has the script's
+            // glyphs; the Japanese stand-ins have none, and every Arabic letter would draw as `?`.
+            let (_, weight) = normalize_variant(name).unwrap_or((name, weight));
+            family_key(name)
+                .contains("arabic")
+                .then(|| {
+                    ARABIC_FALLBACKS
+                        .iter()
+                        .find_map(|family| find(family, weight))
+                })
+                .flatten()
+        })
+        .or_else(|| {
             PRIMARY_FALLBACKS
                 .iter()
                 .find_map(|family| find(family, weight))
         })
+}
+
+/// The family of a name that ends in an instance number ("Noto Naskh Arabic Regular 2"), a style
+/// ("Bold") or both, and the weight the style says (Regular when it names none); `None` when the
+/// name has neither.
+fn normalize_variant(name: &str) -> Option<(&str, fontdb::Weight)> {
+    const SEPARATORS: [char; 4] = [' ', '\u{3000}', '-', '_'];
+    let trimmed = name.trim();
+    let without_number = trimmed.trim_end_matches(|c: char| c.is_ascii_digit());
+    // A number is an instance marker only when set off from the name ("Font 2", not "Font2").
+    let numbered = without_number.len() < trimmed.len()
+        && without_number.ends_with(SEPARATORS)
+        && !without_number.trim_end_matches(SEPARATORS).is_empty();
+    let stem = if numbered {
+        without_number.trim_end_matches(SEPARATORS)
+    } else {
+        trimmed
+    };
+    if let Some((base, weight)) = style_suffix(stem) {
+        return Some((base, weight));
+    }
+    let lower = stem.to_ascii_lowercase();
+    for style in ["regular", "normal"] {
+        if lower.ends_with(style) {
+            let base = stem[..stem.len() - style.len()].trim_end_matches(SEPARATORS);
+            if !base.is_empty() {
+                return Some((base, fontdb::Weight::NORMAL));
+            }
+        }
+    }
+    (numbered && stem != trimmed).then_some((stem, fontdb::Weight::NORMAL))
 }
 
 /// The base family and the weight of a name that ends in a style, such as
@@ -1043,6 +1105,109 @@ mod tests {
             (face.family.as_str(), face.weight),
             ("Liberation Sans", 700)
         );
+    }
+
+    /// A font of `family` with a glyph for each of `chars`.
+    fn font_covering(family: &str, chars: &[char]) -> Vec<u8> {
+        let glyphs: Vec<TestGlyph> = TEST_GLYPHS
+            .iter()
+            .copied()
+            .chain(chars.iter().map(|&c| TestGlyph {
+                c,
+                advance: 600,
+                bottom: 0,
+            }))
+            .collect();
+        synthetic_font_with(family, &glyphs, 800)
+    }
+
+    /// Yeh final, Beh initial, Reh final and Ain initial: the pre-shaped "Arabic" of a game's
+    /// language menu.
+    const ARABIC_FORMS: [char; 4] = ['\u{FEF2}', '\u{FE91}', '\u{FEAE}', '\u{FECB}'];
+
+    #[test]
+    fn variant_markers_are_stripped_from_a_family_name() {
+        let normalized = |name| normalize_variant(name).map(|(base, weight)| (base, weight.0));
+        assert_eq!(
+            normalized("Noto Naskh Arabic Regular 2"),
+            Some(("Noto Naskh Arabic", 400))
+        );
+        assert_eq!(
+            normalized("Noto Naskh Arabic Bold 2"),
+            Some(("Noto Naskh Arabic", 700))
+        );
+        assert_eq!(
+            normalized("Noto Naskh Arabic 3"),
+            Some(("Noto Naskh Arabic", 400))
+        );
+        assert_eq!(normalized("Segoe UI Regular"), Some(("Segoe UI", 400)));
+        assert_eq!(normalized("Segoe UI Semibold"), Some(("Segoe UI", 600)));
+        // Nothing to strip, or nothing left of the name, or a digit that belongs to it.
+        assert_eq!(normalized("Noto Naskh Arabic"), None);
+        assert_eq!(normalized("Font2"), None);
+        assert_eq!(normalized("Regular"), None);
+        assert_eq!(normalized("2"), None);
+    }
+
+    #[test]
+    fn an_arabic_font_the_host_lacks_resolves_to_a_face_with_arabic_glyphs() {
+        // The game's own "Noto Naskh Arabic Regular 2" is a `.wolfx` and never loads, and the host
+        // has no Noto Arabic either: Arial has the presentation forms, Meiryo has none.
+        let mut system = FontLibrary::new();
+        system.add_font_data(font_covering("Meiryo", &[]));
+        system.add_font_data(font_covering("Arial", &ARABIC_FORMS));
+        let mut engine = FontEngine::new();
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["Meiryo", "", "", "Noto Naskh Arabic Regular 2"]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(engine.font_name(3), Some("Arial"));
+        assert!(assigned.iter().any(|a| a.slot == Some(3)));
+        for c in ARABIC_FORMS {
+            assert!(engine.covers(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn the_noto_arabic_family_wins_over_the_windows_faces() {
+        let mut system = FontLibrary::new();
+        system.add_font_data(font_covering("Arial", &ARABIC_FORMS));
+        system.add_font_data(font_covering("Noto Sans Arabic", &ARABIC_FORMS));
+        let regular = find_slot_face(3, "Noto Naskh Arabic Regular 2", &[&system]).unwrap();
+        assert_eq!(regular.family, "Noto Sans Arabic");
+        let mut system = FontLibrary::new();
+        system.add_font_data(font_covering("Arial", &ARABIC_FORMS));
+        system.add_font_data(font_covering("Segoe UI", &ARABIC_FORMS));
+        let face = find_slot_face(3, "Noto Naskh Arabic Regular 2", &[&system]).unwrap();
+        assert_eq!(face.family, "Arial");
+    }
+
+    #[test]
+    fn a_numbered_font_name_finds_its_base_family_in_the_named_weight() {
+        let naskh = weighted_library(&[("Noto Naskh Arabic", &[400, 700])]);
+        let weight = |name| find_slot_face(3, name, &[&naskh]).unwrap();
+        let regular = weight("Noto Naskh Arabic Regular 2");
+        assert_eq!(
+            (regular.family.as_str(), regular.weight),
+            ("Noto Naskh Arabic", 400)
+        );
+        let bold = weight("Noto Naskh Arabic Bold 2");
+        assert_eq!(
+            (bold.family.as_str(), bold.weight),
+            ("Noto Naskh Arabic", 700)
+        );
+    }
+
+    #[test]
+    fn the_arabic_chain_serves_arabic_names_only() {
+        // Tahoma is on the Arabic chain and on no other.
+        let mut system = FontLibrary::new();
+        system.add_font_data(font_covering("Tahoma", &ARABIC_FORMS));
+        let face = find_slot_face(3, "Droid Arabic Kufi", &[&system]).unwrap();
+        assert_eq!(face.family, "Tahoma");
+        assert_eq!(find_slot_face(3, "onryou", &[&system]), None);
     }
 
     #[test]

@@ -158,11 +158,7 @@ impl OverlayPass {
     }
 
     fn upload(&mut self, queue: &wgpu::Queue, layer: &OverlayLayer, rect: LayerRect) {
-        self.scratch.clear();
-        for row in layer.rows(rect) {
-            self.scratch
-                .extend(row.iter().flat_map(|c| [c.r, c.g, c.b, c.a]));
-        }
+        let bytes = layer.rect_bytes(rect, &mut self.scratch);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
@@ -174,7 +170,7 @@ impl OverlayPass {
                 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &self.scratch,
+            bytes,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * rect.width),

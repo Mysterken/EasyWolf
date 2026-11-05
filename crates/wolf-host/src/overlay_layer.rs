@@ -38,6 +38,14 @@ impl LayerRect {
         })
     }
 
+    /// Whether `other` lies entirely inside this rectangle.
+    fn contains(self, other: Self) -> bool {
+        self.x <= other.x
+            && self.y <= other.y
+            && other.x + other.width <= self.x + self.width
+            && other.y + other.height <= self.y + self.height
+    }
+
     fn full(width: u32, height: u32) -> Option<Self> {
         Self::clip(
             HudBounds {
@@ -50,6 +58,16 @@ impl LayerRect {
             height,
         )
     }
+}
+
+/// Adds `rect` to `rects` unless one of them already holds it, and drops the ones `rect` holds: a
+/// pixel is cleared and uploaded once however many regions cover it.
+fn push_uncovered(rects: &mut Vec<LayerRect>, rect: LayerRect) {
+    if rects.iter().any(|held| held.contains(rect)) {
+        return;
+    }
+    rects.retain(|held| !rect.contains(*held));
+    rects.push(rect);
 }
 
 /// The most pixels a layer holds (a 16K screen); a larger window gets no overlay rather than an
@@ -122,19 +140,43 @@ impl OverlayLayer {
             (self.width, self.height) = (width, height);
             dirty.extend(LayerRect::full(width, height));
         } else {
-            dirty.append(&mut self.drawn);
+            for rect in std::mem::take(&mut self.drawn) {
+                push_uncovered(&mut dirty, rect);
+            }
         }
         let drawn: Vec<LayerRect> = regions
             .iter()
             .filter_map(|bounds| LayerRect::clip(*bounds, width, height))
             .collect();
-        dirty.extend(drawn.iter().copied());
+        for rect in &drawn {
+            push_uncovered(&mut dirty, *rect);
+        }
         for rect in &dirty {
             self.clear(*rect);
         }
         draw(&mut self.pixels);
         self.drawn = drawn;
         self.dirty = dirty;
+    }
+
+    /// The bytes (RGBA, row after row) of the pixels of `rect`, for a texture upload. A rectangle
+    /// as wide as the layer is a run of the layer's own pixels and is borrowed from it; any other
+    /// is packed into `scratch` row by row.
+    pub fn rect_bytes<'a>(&'a self, rect: LayerRect, scratch: &'a mut Vec<u8>) -> &'a [u8] {
+        let width = self.width as usize;
+        if rect.x == 0 && rect.width == self.width {
+            let start = rect.y as usize * width;
+            let end = start + rect.height as usize * width;
+            if let Some(run) = self.pixels.get(start..end) {
+                return bytemuck::cast_slice(run);
+            }
+        }
+        scratch.clear();
+        scratch.reserve(rect.width as usize * rect.height as usize * 4);
+        for row in self.rows(rect) {
+            scratch.extend_from_slice(bytemuck::cast_slice(row));
+        }
+        scratch
     }
 
     fn clear(&mut self, rect: LayerRect) {
@@ -282,6 +324,70 @@ mod tests {
         assert_eq!(inked(&layer).len(), 8);
         assert_eq!(at(&layer, 2, 3), INK);
         assert_eq!(at(&layer, 6, 3), Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn consecutive_full_screen_updates_report_one_rectangle() {
+        let mut layer = OverlayLayer::new();
+        let full = [bounds(0, 0, 16, 8)];
+        // The first update is the whole layer already, and so is the region.
+        layer.update(16, 8, &full, |c| c.fill_rect(0, 0, 16, 8, INK));
+        assert_eq!(layer.dirty(), [LayerRect::full(16, 8).unwrap()]);
+        // The next one: where the overlay was and where it is are the same screen.
+        layer.update(16, 8, &full, |c| c.fill_rect(0, 0, 16, 8, INK));
+        assert_eq!(layer.dirty(), [LayerRect::full(16, 8).unwrap()]);
+        assert_eq!(layer.drawn(), [LayerRect::full(16, 8).unwrap()]);
+        // A region overshooting the window clips to the same rectangle.
+        layer.update(16, 8, &[bounds(-4, -4, 99, 99)], |_| {});
+        assert_eq!(layer.dirty(), [LayerRect::full(16, 8).unwrap()]);
+    }
+
+    #[test]
+    fn a_region_inside_another_adds_no_rectangle() {
+        let mut layer = OverlayLayer::new();
+        let regions = [bounds(0, 0, 8, 8), bounds(2, 2, 3, 3), bounds(12, 0, 2, 2)];
+        layer.update(16, 8, &regions, |_| {});
+        layer.update(16, 8, &regions, |_| {});
+        let dirty = layer.dirty();
+        assert_eq!(dirty.len(), 2);
+        assert!(dirty.iter().any(|r| (r.x, r.width) == (0, 8)));
+        assert!(dirty.iter().any(|r| (r.x, r.width) == (12, 2)));
+        // A larger region replaces the smaller one it holds.
+        layer.update(16, 8, &[bounds(0, 0, 16, 8)], |_| {});
+        assert_eq!(layer.dirty(), [LayerRect::full(16, 8).unwrap()]);
+    }
+
+    #[test]
+    fn rect_bytes_are_rgba_rows_borrowed_when_full_width() {
+        let mut layer = OverlayLayer::new();
+        layer.update(4, 3, &[bounds(0, 0, 4, 3)], |c| {
+            c.fill_rect(1, 1, 1, 1, Color::rgba(1, 2, 3, 4));
+        });
+        let mut scratch = Vec::new();
+        let full = LayerRect::full(4, 3).unwrap();
+        let bytes = layer.rect_bytes(full, &mut scratch).to_vec();
+        assert_eq!(bytes.len(), 4 * 3 * 4);
+        assert_eq!(bytes[(4 + 1) * 4..(4 + 1) * 4 + 4], [1, 2, 3, 4]);
+        assert!(scratch.is_empty(), "a full-width run is not copied");
+        // A narrower rectangle packs its rows.
+        let part = LayerRect {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        };
+        let bytes = layer.rect_bytes(part, &mut scratch).to_vec();
+        assert_eq!(bytes.len(), 2 * 2 * 4);
+        assert_eq!(bytes[..4], [1, 2, 3, 4]);
+        assert_eq!(bytes[4..], [0; 12]);
+        // Full-width rows from the middle of the layer.
+        let rows = LayerRect {
+            x: 0,
+            y: 1,
+            width: 4,
+            height: 1,
+        };
+        assert_eq!(layer.rect_bytes(rows, &mut scratch).len(), 16);
     }
 
     #[test]
