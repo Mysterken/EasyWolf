@@ -378,7 +378,10 @@ impl Player {
             }
             self.try_step(direction, collision);
         }
-        if !self.is_moving {
+        // The walk cycle runs on across the tile boundaries of a held
+        // direction; it restarts only once the player has stopped with
+        // nothing held.
+        if !self.is_moving && direction.is_none() {
             self.reset_animation();
         }
         bumped
@@ -596,9 +599,13 @@ impl Player {
         self.set_target(self.step_target(step));
         self.is_moving = true;
         self.step_progress = 0;
-        // Game.exe takes the move speed's ticks for a step of any length:
-        // half a tile is not half the time.
-        self.step_duration = self.step_ticks();
+        // The drawn position moves the same distance per tick whatever the
+        // unit: half a tile takes half the move speed's ticks.
+        let duration = self.step_ticks();
+        self.step_duration = match self.step_units {
+            None => duration,
+            Some(units) => Self::unit_duration(duration, units),
+        };
         self.lead_followers(from);
     }
 }
@@ -809,17 +816,36 @@ mod tests {
     }
 
     #[test]
-    fn blocked_chain_resets_the_animation_cycle() {
+    fn a_blocked_chain_keeps_the_animation_cycle_while_a_direction_is_held() {
         let world = Grid {
             walls: vec![(2, 0)],
             ..open_grid()
         };
         let mut player = Player::new(0, 0);
-        // Step to x = 1; on the arrival tick the chained step hits the wall, with
-        // the count at 8. Without a reset the next walk would change pattern
-        // after 3 ticks instead of 11.
+        // Step to x = 1; on the arrival tick the chained step hits the wall,
+        // with the count at 8. Holding a direction never restarts the cycle,
+        // so the next walk changes pattern on its fourth tick, not its twelfth.
         ticks(&mut player, hold(Direction::Right), 12, &world);
         assert_eq!((player.tile_x, player.is_moving), (1, false));
+        player.tick(&hold(Direction::Down), &world);
+        assert_eq!(player.animation_column(), 1);
+        ticks(&mut player, hold(Direction::Down), 2, &world);
+        assert_eq!(player.animation_column(), 1, "no change yet");
+        ticks(&mut player, hold(Direction::Down), 1, &world);
+        assert_eq!(player.animation_column(), 2, "cycle kept: right foot");
+    }
+
+    #[test]
+    fn releasing_every_direction_restarts_the_animation_cycle() {
+        let world = Grid {
+            walls: vec![(2, 0)],
+            ..open_grid()
+        };
+        let mut player = Player::new(0, 0);
+        ticks(&mut player, hold(Direction::Right), 12, &world);
+        assert_eq!((player.tile_x, player.is_moving), (1, false));
+        // Nothing held and at rest: back to neutral.
+        player.tick(&IDLE, &world);
         player.tick(&hold(Direction::Down), &world);
         assert_eq!(player.animation_column(), 1);
         ticks(&mut player, hold(Direction::Down), 10, &world);
@@ -1526,15 +1552,15 @@ mod tests {
         assert!(player.followers.iter().all(|f| f.facing == Direction::Down));
     }
     #[test]
-    fn a_half_tile_step_takes_the_move_speed_ticks() {
+    fn a_half_tile_step_takes_half_the_move_speed_ticks() {
         let world = open_grid();
         let mut player = Player::new(0, 0);
         assert_eq!(player.move_speed, 3, "Game.exe's default");
         assert_eq!(player.step_ticks(), DEFAULT_WALK_TICKS);
         player.step_units = Some(1);
         player.tick(&hold(Direction::Right), &world);
-        assert_eq!(player.step_duration, 8, "half a tile is not half the time");
-        // A whole-tile step takes as long.
+        assert_eq!(player.step_duration, 4, "half a tile is half the time");
+        // A whole-tile step takes the move speed's ticks.
         let mut whole = Player::new(0, 0);
         whole.tick(&hold(Direction::Right), &world);
         assert_eq!(whole.step_duration, 8);

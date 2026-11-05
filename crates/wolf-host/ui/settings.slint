@@ -532,7 +532,6 @@ export component SettingsModal inherits Window {
     in-out property <int> hud-corner: 1; // 0 Top Left, 1 Top Right, 2 Bottom Left, 3 Bottom Right
     in-out property <int> ui-scale: 1; // 0 Compact, 1 Normal, 2 Large
     in-out property <int> portrait-position: 0; // 0 Top (Handheld), 1 Center
-    in-out property <int> target-fps: 0; // 0 Auto, 1 60 Hz, 2 90 Hz, 3 120 Hz
     in-out property <int> vsync-mode: 0; // 0 Auto, 1 Mailbox, 2 VRR (adaptive), 3 Off
 
     // Audio
@@ -828,14 +827,7 @@ export component SettingsModal inherits Window {
                     }
                 }
                 Section {
-                    title: "REFRESH & PACING";
-                    ChoiceRow {
-                        avail: root.row-width;
-                        label: "Refresh Rate";
-                        options: ["Auto", "60 Hz", "90 Hz", "120 Hz"];
-                        current-index <=> root.target-fps;
-                    }
-                    Divider { }
+                    title: "PACING";
                     ChoiceRow {
                         avail: root.row-width;
                         label: "VSync / VRR";

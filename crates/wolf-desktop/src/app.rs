@@ -19,7 +19,7 @@ use wolf_host::precise_wait::SystemWaitClock;
 use wolf_host::vsync_steps::VsyncSteps;
 use wolf_host::{
     EngineHost, EntryKey, HudMode, MappedPoint, OverlayLayer, PointerInput, SettingsSession,
-    TargetFps, VsyncMode, composite_onto,
+    VsyncMode, composite_onto,
 };
 use wolf_render::{HudKey, PacingHud};
 
@@ -35,7 +35,6 @@ use crate::settings_store::SettingsStore;
 use crate::text_entry::entry_key;
 use crate::tick_source::{
     TickChoice, TimerTicks, choose_tick_source, describe_monitor, describe_tick_source,
-    display_refresh,
 };
 use crate::wgpu_presenter::{self, PresenterSettings, ScaleLook, WgpuPresenter};
 
@@ -331,8 +330,6 @@ pub struct DesktopApp {
     icon: Option<Icon>,
     /// The window size as a multiple of the logical resolution: the opening one, then `F4`'s.
     scale: u32,
-    /// The player's target frame rate the tick source was last chosen for.
-    tick_target: TargetFps,
     timestep: TimerTicks,
     /// The game's frame rate.
     fps: u32,
@@ -423,7 +420,6 @@ impl DesktopApp {
             title,
             icon,
             scale: scale.max(1),
-            tick_target: session.settings().target_fps,
             timestep: TimerTicks::new(fps, Instant::now(), options.spin()),
             fps,
             vsync: None,
@@ -528,14 +524,15 @@ impl DesktopApp {
         window.request_redraw();
     }
 
-    /// Chooses what paces the ticks for `presenter`'s window: the monitor's refresh rate, or the
-    /// player's target rate where the monitor reports none, with the schedule that follows.
+    /// Chooses what paces the ticks for `presenter`'s window: the monitor's refresh rate, where
+    /// it reports one, with the schedule that follows. The simulation always runs at the game's
+    /// own frame rate (`self.fps`); the display only decides how those ticks are paced.
     fn choose_ticks(&self, presenter: &PresenterBackend) -> (Option<u32>, TickChoice) {
         let reported = presenter
             .window()
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz());
-        let refresh = display_refresh(reported, self.session.settings().target_fps);
+        let refresh = reported.filter(|&mhz| mhz > 0);
         let choice = choose_tick_source(
             self.options.tick_source,
             presenter.waits_for_display(),
@@ -543,32 +540,6 @@ impl DesktopApp {
             self.fps,
         );
         (refresh, choice)
-    }
-
-    /// Chooses the tick source again when the player's target frame rate changed: a monitor whose
-    /// rate is unknown is planned by it, so a new target can lock the ticks to the display or
-    /// release them.
-    fn retune_ticks(&mut self) {
-        let target = self.session.settings().target_fps;
-        if target == self.tick_target {
-            return;
-        }
-        self.tick_target = target;
-        let Some(presenter) = self.presenter.take() else {
-            return;
-        };
-        let (refresh, choice) = self.choose_ticks(&presenter);
-        if let Some(notice) = &choice.notice {
-            eprintln!("notice: {notice}");
-        }
-        let facts = self.display_facts(&presenter, refresh, &choice);
-        self.pacing.set_facts(facts);
-        self.vsync = choice.vsync;
-        self.timestep.reset(Instant::now());
-        if let Some(steps) = &mut self.vsync {
-            steps.reset();
-        }
-        self.presenter = Some(presenter);
     }
 
     /// A window position on the game's screen, through the way the active
@@ -658,7 +629,6 @@ impl DesktopApp {
             self.release_game_input();
         }
         self.session.sync_host(&mut self.host, self.no_clip_held);
-        self.retune_ticks();
         // Dragging a slider saves once, when the button or finger comes up; a closed modal saves
         // whatever is left.
         let held = self.modal_mouse || !self.modal_touches.is_empty();
@@ -1507,19 +1477,6 @@ mod tests {
         assert_eq!(next_window_scale(1, base, hd, 1.5), 1, "2x is 1920x1440");
         assert_eq!(next_window_scale(1, base, Some((2560, 1600)), 1.25), 2);
         assert_eq!(next_window_scale(2, (320, 240), hd, 1.0), 3);
-    }
-
-    #[test]
-    fn a_new_target_frame_rate_chooses_the_tick_source_again() {
-        let mut rig = rig("target-fps");
-        let app = &mut rig.app;
-        assert_eq!(app.tick_target, TargetFps::Auto);
-        app.session.replace_settings(PlayerSettings {
-            target_fps: TargetFps::Hz120,
-            ..PlayerSettings::default()
-        });
-        app.retune_ticks();
-        assert_eq!(app.tick_target, TargetFps::Hz120);
     }
 
     #[test]
