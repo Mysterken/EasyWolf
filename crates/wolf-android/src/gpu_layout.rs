@@ -43,7 +43,9 @@ pub struct FrameUniforms {
     /// The target's width and height.
     pub target: [u32; 2],
     /// 0 reads the texel the CPU blit copies ([`FILTER_NEAREST`]), 1 samples the texture with the
-    /// bilinear filter ([`FILTER_LINEAR`]).
+    /// bilinear filter ([`FILTER_LINEAR`]), 2 samples it with the seams between texels smoothed
+    /// only ([`FILTER_SHARP_BILINEAR`]), 3 draws the arcade monitor ([`FILTER_CRT`]) and 4 the
+    /// handheld's LCD grid ([`FILTER_LCD`]).
     pub filter: u32,
     /// Fills the struct to the 16-byte multiple WGSL gives a struct holding a `vec4`.
     pub padding: [u32; 3],
@@ -53,6 +55,12 @@ pub struct FrameUniforms {
 pub const FILTER_NEAREST: u32 = 0;
 /// [`FrameUniforms::filter`] of [`FilterMode::Linear`].
 pub const FILTER_LINEAR: u32 = 1;
+/// [`FrameUniforms::filter`] of [`FilterMode::SharpBilinear`].
+pub const FILTER_SHARP_BILINEAR: u32 = 2;
+/// [`FrameUniforms::filter`] of [`FilterMode::CrtScanlines`].
+pub const FILTER_CRT: u32 = 3;
+/// [`FrameUniforms::filter`] of [`FilterMode::LcdGrid`].
+pub const FILTER_LCD: u32 = 4;
 
 impl FrameUniforms {
     /// A `source` sized frame shown on a `target` sized screen as `scale_mode` and `portrait`
@@ -79,6 +87,9 @@ impl FrameUniforms {
         self.filter = match filter {
             FilterMode::Nearest => FILTER_NEAREST,
             FilterMode::Linear => FILTER_LINEAR,
+            FilterMode::SharpBilinear => FILTER_SHARP_BILINEAR,
+            FilterMode::CrtScanlines => FILTER_CRT,
+            FilterMode::LcdGrid => FILTER_LCD,
         };
         self
     }
@@ -190,7 +201,10 @@ const JOYSTICK_REACH: f64 = 1.0 + 0.38 * 1.18;
 /// `screen` sized screen, held or not: the control's square (none for drag to walk) and the box
 /// around the diamond of buttons.
 pub fn hud_regions(layout: &HudLayout, screen: (u32, u32)) -> [Option<PixelRect>; 2] {
-    let factor = if layout.style == DpadStyle::Joystick {
+    let factor = if matches!(
+        layout.style,
+        DpadStyle::Joystick | DpadStyle::DynamicJoystick
+    ) {
         JOYSTICK_REACH
     } else {
         DPAD_REACH

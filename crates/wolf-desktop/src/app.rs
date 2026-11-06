@@ -524,6 +524,13 @@ impl DesktopApp {
         window.request_redraw();
     }
 
+    /// Tells the settings what theme the system asks for (`None` when the window cannot say), for
+    /// a player whose theme mode is "System".
+    fn set_system_theme(&mut self, theme: Option<winit::window::Theme>) {
+        self.session
+            .set_system_light(theme.map(|theme| theme == winit::window::Theme::Light));
+    }
+
     /// Chooses what paces the ticks for `presenter`'s window: the monitor's refresh rate, where
     /// it reports one, with the schedule that follows. The simulation always runs at the game's
     /// own frame rate (`self.fps`); the display only decides how those ticks are paced.
@@ -880,7 +887,9 @@ impl ApplicationHandler for DesktopApp {
                 }
                 self.pacing.set_facts(facts);
                 presenter.window().request_redraw();
+                let theme = presenter.window().theme();
                 self.presenter = Some(presenter);
+                self.set_system_theme(theme);
                 self.timestep.reset(Instant::now());
                 if let Some(steps) = &mut self.vsync {
                     steps.reset();
@@ -896,6 +905,12 @@ impl ApplicationHandler for DesktopApp {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::ThemeChanged(theme) => {
+                self.set_system_theme(Some(theme));
+                if let Some(presenter) = &self.presenter {
+                    presenter.window().request_redraw();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 self.pacing.note_input(Instant::now());
                 // The input box takes the presses while it is open; releases
@@ -987,7 +1002,21 @@ impl ApplicationHandler for DesktopApp {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if !self.session.is_open() {
+                if self.session.is_open() {
+                    // The open modal scrolls its page under the pointer.
+                    if let Some((x, y)) = self.cursor
+                        && let Some(size) = self.window_size()
+                    {
+                        let (dx, dy) = wheel_pixels(delta);
+                        #[allow(clippy::cast_possible_truncation)]
+                        let (x, y) = (x.round() as i32, y.round() as i32);
+                        if self.session.scroll(x, y, dx, dy, size.0, size.1)
+                            && let Some(presenter) = &self.presenter
+                        {
+                            presenter.window().request_redraw();
+                        }
+                    }
+                } else {
                     let notches = match delta {
                         MouseScrollDelta::LineDelta(_, y) => f64::from(y),
                         MouseScrollDelta::PixelDelta(position) => position.y / 20.0,
@@ -1256,6 +1285,16 @@ impl DesktopApp {
                 presenter.window().set_ime_allowed(opened);
             }
         }
+    }
+}
+
+/// A turn of the mouse wheel in pixels: a notch (a line) is 48 of them, a trackpad's own pixel
+/// deltas as they come. A turn away from the player is positive.
+fn wheel_pixels(delta: MouseScrollDelta) -> (f32, f32) {
+    match delta {
+        MouseScrollDelta::LineDelta(x, y) => (x * 48.0, y * 48.0),
+        #[allow(clippy::cast_possible_truncation)]
+        MouseScrollDelta::PixelDelta(position) => (position.x as f32, position.y as f32),
     }
 }
 

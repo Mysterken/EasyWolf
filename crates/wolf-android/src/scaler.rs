@@ -2,22 +2,16 @@
 //! Letterboxing / pillarboxing of the presentation surface into the screen,
 //! and the blit into softbuffer's `0x00RRGGBB` pixels.
 //!
-//! The scale is the largest whole number that fits both axes, as long as
-//! that is at least 2x and covers [`MIN_INTEGER_COVERAGE`] of the screen.
-//! Otherwise (an ultra-tall cover screen, a near-square tablet, a screen
-//! smaller than the surface) the surface is scaled by the fractional factor
-//! that just fits, keeping the aspect ratio. Everything outside the viewport
-//! is black.
+//! The scale is the fractional factor that just fits the surface in the screen, keeping the
+//! aspect ratio, so that it touches the screen's edges along one axis (and along both when the
+//! surface has the screen's aspect, as an extended map does). The player's whole-number scale
+//! is [`ScaleMode::IntegerScale`]. Everything outside the viewport is black.
 
-use wolf_host::{PortraitPosition, ScaleMode, ViewRect};
+use wolf_host::{FilterMode, PortraitPosition, ScaleMode, ViewRect};
 use wolf_render::{Color, FrameBuffer};
 
 /// Black, for the margins around the viewport.
 pub const MARGIN_PIXEL: u32 = 0;
-
-/// The share of the screen a whole-number scale has to cover to be kept over
-/// the fractional fit, as a percentage.
-pub const MIN_INTEGER_COVERAGE: u64 = 65;
 
 /// The share of a portrait screen's height left above the game when it is pinned to the top, so
 /// the camera cut-out and the status area do not cover it.
@@ -77,21 +71,21 @@ impl Viewport {
         if src_width == 0 || src_height == 0 || screen_width == 0 || screen_height == 0 {
             return empty;
         }
-        let whole = (screen_width / src_width).min(screen_height / src_height);
-        let integer = (whole >= 2).then(|| (src_width * whole, src_height * whole));
-        let (width, height) = integer
-            .filter(|&(w, h)| {
-                u64::from(w) * u64::from(h) * 100
-                    >= MIN_INTEGER_COVERAGE * u64::from(screen_width) * u64::from(screen_height)
-            })
-            .unwrap_or_else(|| {
-                let ratio = (f64::from(screen_width) / f64::from(src_width))
-                    .min(f64::from(screen_height) / f64::from(src_height));
-                (
-                    scaled_side(src_width, ratio, screen_width),
-                    scaled_side(src_height, ratio, screen_height),
-                )
-            });
+        // The fractional fit that touches the screen's edges along the axis that limits it: a
+        // whole multiplier is `ScaleMode::IntegerScale`'s alone.
+        let ratio = (f64::from(screen_width) / f64::from(src_width))
+            .min(f64::from(screen_height) / f64::from(src_height));
+        let mut width = scaled_side(src_width, ratio, screen_width);
+        let mut height = scaled_side(src_height, ratio, screen_height);
+        // A surface that has the screen's aspect (an extended map) comes short of its far edge
+        // by less than one source pixel: that rounding is taken up so that no border is left. A
+        // gap of a whole source pixel or more is a real border and stays.
+        if (f64::from(screen_width) - f64::from(src_width) * ratio).abs() < ratio {
+            width = screen_width;
+        }
+        if (f64::from(screen_height) - f64::from(src_height) * ratio).abs() < ratio {
+            height = screen_height;
+        }
         Self::place(portrait, width, height, screen_width, screen_height)
     }
 
@@ -253,6 +247,87 @@ pub fn blit_framebuffer_mode(
     viewport
 }
 
+/// The darkening the CRT filter puts on a row `phase` of the way through its source row
+/// (`0.0..1.0`): none through the middle, most between two rows, as the shader's scanline.
+fn scanline(phase: f32) -> f32 {
+    0.78 + 0.22 * (std::f32::consts::TAU * (phase - 0.5)).cos()
+}
+
+/// Draws over the `viewport` of `dst` (a `dst_width` wide screen the frame was blitted to) the
+/// effect of a retro `filter` for a `source` sized frame: scanlines for
+/// [`FilterMode::CrtScanlines`], the dark gap between texels for [`FilterMode::LcdGrid`]. The
+/// other filters blend texels, which a copy cannot, and leave the pixels as they are. An effect
+/// fades in with the size of a texel, as the shader's does, so that it never makes a moire of a
+/// frame shown smaller than twice its size.
+pub fn apply_filter_effect(
+    filter: FilterMode,
+    source: (u32, u32),
+    viewport: Viewport,
+    dst: &mut [u32],
+    dst_width: u32,
+) {
+    if !matches!(filter, FilterMode::CrtScanlines | FilterMode::LcdGrid)
+        || source.0 == 0
+        || source.1 == 0
+        || viewport.width == 0
+        || viewport.height == 0
+    {
+        return;
+    }
+    let to_usize = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
+    let (sw, sh) = (to_usize(source.0), to_usize(source.1));
+    let (vw, vh) = (to_usize(viewport.width), to_usize(viewport.height));
+    let (vx, vy) = (to_usize(viewport.x), to_usize(viewport.y));
+    #[allow(clippy::cast_precision_loss)]
+    let texel = (vw as f32 / sw as f32).min(vh as f32 / sh as f32);
+    let strength = (texel - 1.0).clamp(0.0, 1.0);
+    if strength <= 0.0 {
+        return;
+    }
+    let width = to_usize(dst_width);
+    for y in 0..vh {
+        // Where this row falls in its source row, as a fraction.
+        #[allow(clippy::cast_precision_loss)]
+        let row_phase = ((y * sh) % vh) as f32 / vh as f32;
+        let start = (vy + y) * width + vx;
+        let Some(row) = dst.get_mut(start..start + vw) else {
+            return;
+        };
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let factor = match filter {
+                FilterMode::CrtScanlines => scanline(row_phase),
+                _ => {
+                    #[allow(clippy::cast_precision_loss)]
+                    let column_phase = ((x * sw) % vw) as f32 / vw as f32;
+                    if column_phase < 0.15 || row_phase < 0.15 {
+                        0.82
+                    } else {
+                        1.0
+                    }
+                }
+            };
+            let factor = 1.0 + (factor - 1.0) * strength;
+            if factor < 1.0 {
+                *pixel = darken(*pixel, factor);
+            }
+        }
+    }
+}
+
+/// The `0x00RRGGBB` pixel with each channel multiplied by `factor` (at most one).
+fn darken(pixel: u32, factor: f32) -> u32 {
+    let channel = |shift: u32| {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let scaled = (((pixel >> shift) & 0xFF) as f32 * factor).round() as u32;
+        scaled.min(255) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,13 +453,23 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_scale_is_kept_when_it_covers_enough_of_the_screen() {
-        // Exactly 2x and 3x, and 2x on a screen just under 4:3 (80%).
+    fn a_whole_scale_is_only_kept_when_it_is_the_exact_fit() {
+        // Exactly 2x and 3x fill the screen.
         assert_eq!(Viewport::fit(640, 480, 1280, 960), vp(0, 0, 1280, 960));
         assert_eq!(Viewport::fit(640, 480, 1920, 1440), vp(0, 0, 1920, 1440));
-        assert_eq!(Viewport::fit(640, 480, 1400, 1000), vp(60, 20, 1280, 960));
-        // 2560 x 1440: 3x covers 75%.
+        // 1400 x 1000 is no longer rounded down to 2x: the height-limited fractional fit
+        // wins, as it does on any other screen (`ScaleMode::IntegerScale` is the whole-number mode).
+        assert_eq!(Viewport::fit(640, 480, 1400, 1000), vp(33, 0, 1333, 1000));
         assert_eq!(Viewport::fit(640, 480, 2560, 1440), vp(320, 0, 1920, 1440));
+    }
+
+    #[test]
+    fn a_surface_with_the_screens_aspect_leaves_no_border() {
+        // An extended 1066 x 480 map on a 2400 x 1080 phone: 2.25x leaves 1.5 px to round up.
+        assert_eq!(Viewport::fit(1066, 480, 2400, 1080), vp(0, 0, 2400, 1080));
+        assert_eq!(Viewport::fit(1067, 480, 2400, 1080), vp(0, 0, 2400, 1080));
+        // A real border of a source pixel or more is kept.
+        assert_eq!(Viewport::fit(640, 480, 2400, 1080), vp(480, 0, 1440, 1080));
     }
 
     #[test]
@@ -727,5 +812,86 @@ mod tests {
                 assert_eq!(dst[(y * w + x) as usize], expected, "({x}, {y})");
             }
         }
+    }
+
+    #[test]
+    fn the_crisp_and_blending_filters_leave_the_pixels_alone() {
+        for filter in [
+            FilterMode::Nearest,
+            FilterMode::Linear,
+            FilterMode::SharpBilinear,
+        ] {
+            let mut dst = vec![0x0080_8080; 16 * 16];
+            apply_filter_effect(filter, (4, 4), vp(0, 0, 16, 16), &mut dst, 16);
+            assert!(dst.iter().all(|&p| p == 0x0080_8080), "{filter:?}");
+        }
+    }
+
+    #[test]
+    fn the_scanline_filter_darkens_between_source_rows() {
+        // A 2 x 2 frame at 8x: a source row is 8 screen rows.
+        let mut dst = vec![0x00C8_C8C8; 16 * 16];
+        apply_filter_effect(
+            FilterMode::CrtScanlines,
+            (2, 2),
+            vp(0, 0, 16, 16),
+            &mut dst,
+            16,
+        );
+        let brightness = |y: usize| dst[y * 16] & 0xFF;
+        assert!(
+            brightness(0) < brightness(4),
+            "the seam is darker than the middle"
+        );
+        assert_eq!(brightness(4), 0xC8, "the middle of a row keeps its color");
+        // Every pixel of a row is the same.
+        assert!(dst[..16].iter().all(|&p| p == dst[0]));
+    }
+
+    #[test]
+    fn the_lcd_filter_draws_a_gap_along_the_top_and_left_of_each_texel() {
+        let mut dst = vec![0x00C8_C8C8; 16 * 16];
+        apply_filter_effect(FilterMode::LcdGrid, (2, 2), vp(0, 0, 16, 16), &mut dst, 16);
+        assert!(dst[0] < 0x00C8_C8C8, "the corner of a texel is in the gap");
+        assert_eq!(dst[4 * 16 + 4], 0x00C8_C8C8, "the inside is untouched");
+        assert!(dst[8 * 16 + 9] < 0x00C8_C8C8 || dst[9 * 16 + 8] < 0x00C8_C8C8);
+    }
+
+    #[test]
+    fn a_frame_shown_no_larger_than_its_size_gets_no_effect_and_odd_views_are_safe() {
+        let mut dst = vec![0x00C8_C8C8; 16 * 16];
+        apply_filter_effect(
+            FilterMode::CrtScanlines,
+            (16, 16),
+            vp(0, 0, 16, 16),
+            &mut dst,
+            16,
+        );
+        assert!(
+            dst.iter().all(|&p| p == 0x00C8_C8C8),
+            "one texel a pixel: no moire"
+        );
+        // A viewport past the buffer, empty sizes and a zero source change nothing and panic nowhere.
+        apply_filter_effect(
+            FilterMode::LcdGrid,
+            (2, 2),
+            vp(10, 10, 100, 100),
+            &mut dst,
+            16,
+        );
+        apply_filter_effect(FilterMode::LcdGrid, (0, 0), vp(0, 0, 16, 16), &mut dst, 16);
+        apply_filter_effect(FilterMode::LcdGrid, (2, 2), vp(0, 0, 0, 0), &mut dst, 16);
+    }
+
+    #[test]
+    fn the_effect_stays_inside_the_viewport() {
+        let mut dst = vec![0x00C8_C8C8; 20 * 20];
+        apply_filter_effect(FilterMode::LcdGrid, (2, 2), vp(2, 2, 16, 16), &mut dst, 20);
+        assert_eq!(dst[0], 0x00C8_C8C8);
+        assert_eq!(dst[19], 0x00C8_C8C8);
+        assert!(
+            dst[2 * 20 + 2] < 0x00C8_C8C8,
+            "inside it, the grid starts at its corner"
+        );
     }
 }

@@ -21,7 +21,7 @@ use wolf_host::import::Progress;
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::slint_launcher::{ImportShown, PatchData};
 use wolf_host::{
-    InputHintMode, LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher, UiScale,
+    InputHintMode, LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher, ThemeMode,
 };
 
 /// What removing a game does, said in its confirmation.
@@ -90,6 +90,9 @@ pub enum LauncherEvent {
 pub struct RowChoice {
     pub label: &'static str,
     pub event: LauncherEvent,
+    /// A line of its own under the option in the library options sheet. `None` takes the row's
+    /// "<label>: <value>" line.
+    pub detail: Option<&'static str>,
 }
 
 /// A setting the app keeps outside the settings modal: its name, its value now and the choices a
@@ -129,7 +132,7 @@ impl OptionRow {
             }
             options.extend(row.choices.iter().map(|choice| Self {
                 label: choice.label.to_owned(),
-                detail: detail.clone(),
+                detail: choice.detail.map_or_else(|| detail.clone(), str::to_owned),
                 event: choice.event,
             }));
         }
@@ -153,29 +156,50 @@ pub struct SavesView {
     pub can_undo: bool,
 }
 
-/// "12 of 340 files, 54 of 800 MB"; what the first moments say before the files are counted.
+/// What the first moments say before the files are counted, then the bytes and the files done,
+/// with the percentage the bar shows: "48.2 MB / 112.0 MB • 142 / 320 files (43%)", or
+/// "142 / 320 files (44%)" while no bytes are counted (a removal).
 fn progress_text(progress: &Progress) -> String {
     if progress.files_total == 0 {
         return "Reading the game's files...".to_owned();
     }
-    format!(
-        "{} of {} files, {} of {} MB",
-        progress.files_done,
-        progress.files_total,
-        progress.bytes_done / 1_000_000,
-        progress.bytes_total.div_ceil(1_000_000),
-    )
+    let percent = (progress_fraction(progress) * 100.0).round();
+    let files = format!("{} / {} files", progress.files_done, progress.files_total);
+    if progress.bytes_total == 0 {
+        return format!("{files} ({percent:.0}%)");
+    }
+    let bytes = format!(
+        "{} / {}",
+        megabytes(progress.bytes_done),
+        megabytes(progress.bytes_total),
+    );
+    if progress.files_total > 1 {
+        format!("{bytes} \u{2022} {files} ({percent:.0}%)")
+    } else {
+        format!("{bytes} ({percent:.0}%)")
+    }
 }
 
-/// How far the copy is, from 0 to 1: by bytes, else by files.
+/// "48.2 MB".
+#[allow(clippy::cast_precision_loss)]
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+}
+
+/// How far the copy is, from 0 to 1. A game of many files blends the bytes (65%) with the files
+/// (35%), so neither one large archive nor hundreds of small files, each costing a round trip to
+/// the system, pegs the bar near the end early. Otherwise by bytes, else by files.
 #[allow(clippy::cast_precision_loss)]
 fn progress_fraction(progress: &Progress) -> f32 {
-    if progress.bytes_total > 0 {
-        progress.bytes_done as f32 / progress.bytes_total as f32
-    } else if progress.files_total > 0 {
-        progress.files_done as f32 / progress.files_total as f32
-    } else {
-        0.0
+    let bytes = (progress.bytes_total > 0)
+        .then(|| (progress.bytes_done as f32 / progress.bytes_total as f32).clamp(0.0, 1.0));
+    let files = (progress.files_total > 0)
+        .then(|| (progress.files_done as f32 / progress.files_total as f32).clamp(0.0, 1.0));
+    match (bytes, files) {
+        (Some(bytes), Some(files)) if progress.files_total > 4 => 0.65 * bytes + 0.35 * files,
+        (Some(bytes), _) => bytes,
+        (None, Some(files)) => files,
+        (None, None) => 0.0,
     }
 }
 
@@ -246,8 +270,24 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// The player's theme, and whether the system asks for the light one (for the theme "System").
+    pub fn set_theme(&mut self, mode: ThemeMode, system_light: Option<bool>) {
+        self.screen.set_theme(mode);
+        self.screen.set_system_light(system_light);
+    }
+
+    /// A turn of the mouse wheel over window pixel `(x, y)`, by `delta_x` and `delta_y` pixels:
+    /// the list under it scrolls. True when something took it.
+    pub fn scroll(&mut self, x: i32, y: i32, delta_x: f32, delta_y: f32) -> bool {
+        let took = self.screen.scroll(x, y, delta_x, delta_y);
+        if took {
+            self.dirty = true;
+        }
+        took
+    }
+
     /// The player's interface size, which the screen's scale follows.
-    pub fn set_ui_scale(&mut self, ui_scale: UiScale) {
+    pub fn set_ui_scale(&mut self, ui_scale: f32) {
         self.screen.set_ui_scale(ui_scale);
     }
 
@@ -826,6 +866,7 @@ mod tests {
                 choices: vec![RowChoice {
                     label: "Choose a file",
                     event: LauncherEvent::ChooseSoundFont,
+                    detail: None,
                 }],
                 tap: None,
             },
@@ -849,6 +890,30 @@ mod tests {
         tap(&mut scene, LauncherSpot::Options);
         tap(&mut scene, LauncherSpot::Option(0));
         assert_eq!(scene.take_event(), Some(LauncherEvent::ChooseSoundFont));
+    }
+
+    #[test]
+    fn a_choice_keeps_its_own_subtitle_when_it_has_one() {
+        let rows = [SettingsRow {
+            label: "Soundfont",
+            value: "FluidR3_GM.sf2 (148.4 MB)".to_owned(),
+            choices: vec![
+                RowChoice {
+                    label: "Choose a file",
+                    event: LauncherEvent::ChooseSoundFont,
+                    detail: None,
+                },
+                RowChoice {
+                    label: "Use the built-in one",
+                    event: LauncherEvent::UseBuiltinSoundFont,
+                    detail: Some("Soundfont: Built-in (microGM)"),
+                },
+            ],
+            tap: None,
+        }];
+        let options = OptionRow::from_rows(&rows);
+        assert_eq!(options[0].detail, "Soundfont: FluidR3_GM.sf2 (148.4 MB)");
+        assert_eq!(options[1].detail, "Soundfont: Built-in (microGM)");
     }
 
     #[test]
@@ -922,14 +987,36 @@ mod tests {
             bytes_done: 54_000_000,
             bytes_total: 800_000_001,
         };
-        assert_eq!(progress_text(&progress), "12 of 340 files, 54 of 801 MB");
-        assert!((progress_fraction(&progress) - 0.0675).abs() < 1e-3);
+        assert_eq!(
+            progress_text(&progress),
+            "54.0 MB / 800.0 MB \u{2022} 12 / 340 files (6%)"
+        );
+        // 65% of the bytes (0.0675) and 35% of the files (12 / 340).
+        assert!((progress_fraction(&progress) - 0.0562).abs() < 1e-3);
+        let archive = Progress {
+            files_done: 1,
+            files_total: 801,
+            bytes_done: 100_000_000,
+            bytes_total: 100_004_000,
+        };
+        assert!(
+            progress_fraction(&archive) < 0.67,
+            "one large archive does not peg the bar of a game of 801 files"
+        );
+        let one = Progress {
+            files_done: 0,
+            files_total: 1,
+            bytes_done: 1_000_000,
+            bytes_total: 4_000_000,
+        };
+        assert_eq!(progress_text(&one), "1.0 MB / 4.0 MB (25%)");
         let by_files = Progress {
             files_done: 1,
             files_total: 4,
             ..Progress::default()
         };
         assert!((progress_fraction(&by_files) - 0.25).abs() < 1e-6);
+        assert_eq!(progress_text(&by_files), "1 / 4 files (25%)");
         assert_eq!(progress_fraction(&Progress::default()), 0.0);
     }
 

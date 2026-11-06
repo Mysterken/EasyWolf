@@ -453,8 +453,9 @@ fn draw_dpad(canvas: &mut Canvas, layout: &HudLayout, view: &DpadView) {
     match layout.style {
         DpadStyle::Cross4Way => draw_dpad_cross(canvas, &layout.dpad, view.directions),
         DpadStyle::Octagon8Way => draw_dpad_octagon(canvas, &layout.dpad, view.directions),
-        DpadStyle::Joystick => draw_virtual_joystick(canvas, &layout.dpad, view.knob),
-        DpadStyle::DynamicJoystick => {}
+        DpadStyle::Joystick | DpadStyle::DynamicJoystick => {
+            draw_virtual_joystick(canvas, &layout.dpad, view.knob);
+        }
     }
 }
 
@@ -1162,13 +1163,13 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_joystick_draws_no_dpad_and_keeps_the_buttons() {
+    fn dynamic_joystick_is_hidden_at_rest_and_keeps_the_buttons() {
         let t = styled(DpadStyle::DynamicJoystick);
         let pixels = drawn(&t);
         let d = t.layout().dpad;
         assert!(
             pad_square(&pixels, &t).iter().all(|&p| p == BACKDROP),
-            "nothing where the D-pad was"
+            "nothing where the pad rests"
         );
         assert_eq!(at(&pixels, d.x, d.y), BACKDROP);
         for control in TouchControl::BUTTONS {
@@ -1178,9 +1179,26 @@ mod tests {
                 "{control:?} is drawn"
             );
         }
-        // A finger where the D-pad was lights nothing either.
-        let held = touched(DpadStyle::DynamicJoystick, 0.0, 0.6);
-        assert_eq!(drawn(&held), pixels);
+    }
+
+    #[test]
+    fn dynamic_joystick_appears_under_the_finger_and_goes_on_release() {
+        let mut t = styled(DpadStyle::DynamicJoystick);
+        let rest = t.layout().dpad;
+        let resting = drawn(&t);
+        t.press(1, rest.x, rest.y);
+        let held = drawn(&t);
+        assert_ne!(
+            held, resting,
+            "a finger in the directional half shows the joystick"
+        );
+        let d = t.layout().dpad;
+        assert!(
+            around(&held, d).iter().any(|&p| p != BACKDROP),
+            "the joystick is drawn where the finger landed"
+        );
+        t.release(1);
+        assert_eq!(drawn(&t), resting, "the joystick leaves with the finger");
     }
 
     #[test]

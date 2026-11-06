@@ -3,5 +3,6 @@
 // The one root `build.rs` compiles: it re-exports what the host instantiates, so both files come
 // out of a single `slint::include_modules!`.
 
-export { SettingsModal, Spot } from "settings.slint";
+export { SettingsModal, SliderTrack, Spot } from "settings.slint";
+export { Pal } from "palette.slint";
 export { Env, GameItem, GameText, Label, LauncherWindow, OptionItem, PatchItem } from "launcher.slint";

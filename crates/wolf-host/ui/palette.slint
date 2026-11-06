@@ -1,44 +1,51 @@
 // crates/wolf-host/ui/palette.slint
 //
-// The tokens of the console look, "Matte Obsidian & Pure White", shared by the launcher and the
-// in-game settings so that opening one from the other feels like one system.
+// The tokens of the console look, "Matte Obsidian & Pure White" and its daylight twin, shared by the
+// launcher and the in-game settings so that opening one from the other feels like one system.
+//
+// Every window instance holds its own copy of this global: the host sets `light` on the one it
+// shows (a theme of Dark, Light, or the system's) and every token follows.
 
 export global Pal {
+    // The daylight palette is shown instead of the obsidian one.
+    in-out property <bool> light: false;
+
     // Surfaces.
-    out property <color> bg: #08090c;
-    out property <color> surface: #121318;
-    out property <color> surface-well: #0d0e13;
-    out property <color> surface-raised: #181a20;
-    out property <color> surface-hi: #1f222a;
+    out property <color> bg: root.light ? #f3f4f8 : #08090c;
+    out property <color> surface: root.light ? #ffffff : #121318;
+    out property <color> surface-well: root.light ? #eef0f5 : #0d0e13;
+    out property <color> surface-raised: root.light ? #e8ecf2 : #181a20;
+    out property <color> surface-hi: root.light ? #dfe3ec : #1f222a;
 
     // Hairlines.
-    out property <color> outline: #1e2029;
-    out property <color> outline-subtle: #161821;
-    out property <color> outline-hover: #2e3240;
-    out property <color> focus-ring: #ffffff;
+    out property <color> outline: root.light ? #dcdfe6 : #1e2029;
+    out property <color> outline-subtle: root.light ? #e6e8ee : #161821;
+    out property <color> outline-hover: root.light ? #c0c6d4 : #2e3240;
+    out property <color> focus-ring: root.light ? #111318 : #ffffff;
 
-    // Primary: crisp white, with obsidian on it.
-    out property <color> primary: #f8fafc;
-    out property <color> on-primary: #08090c;
-    out property <color> primary-container: #262936;
-    out property <color> on-primary-container: #f8fafc;
+    // Primary: crisp white on obsidian, or obsidian on white.
+    out property <color> primary: root.light ? #111318 : #f8fafc;
+    out property <color> on-primary: root.light ? #ffffff : #08090c;
+    out property <color> primary-container: root.light ? #e3e6ee : #262936;
+    out property <color> on-primary-container: root.light ? #111318 : #f8fafc;
 
     // Semantic accents, each for one meaning only: amber for saves, rose for destruction, green for
     // good news.
-    out property <color> amber: #f59e0b;
-    out property <color> amber-tint: #f59e0b1f;
-    out property <color> danger: #f43f5e;
-    out property <color> danger-tint: #f43f5e26;
-    out property <color> danger-faint: #f43f5e1a;
-    out property <color> danger-bg: #3f0d1a;
-    out property <color> ok: #10b981;
-    out property <color> ok-bg: #064e3b;
-    out property <color> ok-tint: #10b98126;
+    out property <color> amber: root.light ? #d97706 : #f59e0b;
+    out property <color> amber-tint: root.light ? #d977061f : #f59e0b1f;
+    out property <color> danger: root.light ? #e11d48 : #f43f5e;
+    out property <color> danger-tint: root.light ? #e11d4826 : #f43f5e26;
+    out property <color> danger-faint: root.light ? #e11d481a : #f43f5e1a;
+    out property <color> danger-bg: root.light ? #ffe4e9 : #3f0d1a;
+    out property <color> ok: root.light ? #059669 : #10b981;
+    out property <color> ok-bg: root.light ? #d1fae5 : #064e3b;
+    out property <color> ok-tint: root.light ? #05966926 : #10b98126;
 
     // Text.
-    out property <color> text: #f8fafc;
-    out property <color> muted: #94a3b8;
-    out property <color> dim: #64748b;
+    out property <color> text: root.light ? #111318 : #f8fafc;
+    out property <color> muted: root.light ? #6b7280 : #94a3b8;
+    out property <color> dim: root.light ? #9ca3af : #64748b;
 
-    out property <color> scrim: #000000b8;
+    // The dimmed backdrop of a sheet.
+    out property <color> scrim: root.light ? #00000066 : #000000b8;
 }

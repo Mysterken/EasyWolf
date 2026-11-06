@@ -756,7 +756,7 @@ fn in_the_shop_a_tap_selects_an_item_and_does_not_buy_it_and_the_second_tap_buys
 }
 
 #[test]
-fn the_system_settings_are_left_alone_a_tap_does_nothing_and_a_swipe_still_moves() {
+fn the_system_settings_are_left_alone_a_tap_does_nothing_and_a_swipe_does_too() {
     let Some(mut host) = after_keys("DDDDC") else {
         return;
     };
@@ -789,25 +789,14 @@ fn the_system_settings_are_left_alone_a_tap_does_nothing_and_a_swipe_still_moves
     hand.tick(&mut host, 60);
     assert_eq!((signature(&host), values(&host)), before);
     assert_eq!(host.take_haptics(), 0);
-    // A drag is the stepped swipe: Up and Down only, so no value changes.
+    // A drag on a screen that could not be mapped presses no blind key: nothing moves.
     hand.drag(&mut host, (100, 40), &[(100, 100)]);
-    assert_eq!(
-        host.take_haptics(),
-        2,
-        "a tick per swipe press: 60 pixels, 24 to a step"
-    );
+    assert_eq!(host.take_haptics(), 0, "a drag outside any item is silent");
     assert_eq!(values(&host), before.1, "Left and Right were never pressed");
-    assert_ne!(signature(&host), before.0, "the cursor moved");
-    // The player's own horizontal swipe is the stepped swipe: one step (36 pixels, 24 to a step)
-    // presses Right once, and the value under the cursor changes. Only the probe is kept from
-    // Left and Right.
-    let unchanged = values(&host);
+    assert_eq!(signature(&host), before.0, "the cursor stayed");
+    // Nor does a horizontal swipe: values change with the pad's own buttons here.
     hand.drag(&mut host, (100, 100), &[(136, 100)]);
-    assert_ne!(
-        values(&host),
-        unchanged,
-        "a swipe to the right changes a value"
-    );
+    assert_eq!(values(&host), before.1, "a swipe changes no value");
 }
 
 #[test]
@@ -847,34 +836,35 @@ const EMPTY_X: i32 = 200;
 const STEP: i32 = 24;
 
 #[test]
-fn a_drag_in_the_empty_part_of_the_start_menu_moves_the_cursor_a_row_per_step() {
+fn a_drag_in_the_empty_part_of_the_start_menu_presses_nothing() {
     let Some(mut host) = in_the_start_menu() else {
         return;
     };
     let mut hand = Hand::new();
     hand.drag(&mut host, (EMPTY_X, 100), &[(EMPTY_X, 100 + 3 * STEP)]);
-    assert_eq!(cursor(&host), 3, "three steps down, three rows");
-    assert_eq!(host.take_haptics(), 3, "a tick per press");
+    assert_eq!(
+        cursor(&host),
+        0,
+        "no row under the finger: the cursor stays"
+    );
+    assert_eq!(host.take_haptics(), 0, "no press, no tick");
     assert_eq!(
         host.events.interpreter.root_common_event(),
         Some(START_MENU),
         "lifting confirmed nothing"
     );
-    // And back up.
     hand.drag(&mut host, (EMPTY_X, 200), &[(EMPTY_X, 200 - 2 * STEP)]);
-    assert_eq!(cursor(&host), 1);
+    assert_eq!(cursor(&host), 0);
 }
 
 #[test]
-fn a_long_drag_up_and_down_in_the_empty_part_never_stops_following() {
+fn a_long_drag_up_and_down_in_the_empty_part_leaves_the_cursor_alone() {
     let Some(mut host) = in_the_start_menu() else {
         return;
     };
     let mut hand = Hand::new();
     let (top, bottom) = (10, 10 + 9 * STEP);
     hand.touch_start(&mut host, (EMPTY_X, top));
-    let mut expected = 0;
-    let mut presses = 0;
     for leg in 0..4 {
         let (from, to) = if leg % 2 == 0 {
             (top, bottom)
@@ -887,29 +877,22 @@ fn a_long_drag_up_and_down_in_the_empty_part_never_stops_following() {
             hand.touch_move(&mut host, (EMPTY_X, at));
         }
         hand.tick(&mut host, 80);
-        presses += 9;
-        expected = if leg % 2 == 0 {
-            (expected + 9) % ROWS
-        } else {
-            (expected + ROWS * 2 - 9 % ROWS) % ROWS
-        };
-        assert_eq!(cursor(&host), expected, "leg {leg}: still following");
-        assert_eq!(host.take_haptics(), 9, "leg {leg}");
+        assert_eq!(cursor(&host), 0, "leg {leg}: nothing was pressed");
+        assert_eq!(host.take_haptics(), 0, "leg {leg}");
     }
-    assert_eq!(presses, 36, "18 presses in each direction");
     hand.touch_end(&mut host);
     hand.settle(&mut host);
     assert!(host.script_ui_active(), "lifting confirmed nothing");
 }
 
 #[test]
-fn a_drag_that_crosses_the_rows_snaps_to_the_row_under_the_finger_and_steps_outside_them() {
+fn a_drag_that_crosses_the_rows_snaps_to_the_row_under_the_finger_and_not_outside_them() {
     let Some(mut host) = in_the_start_menu() else {
         return;
     };
     let mut hand = Hand::new();
-    // From well below the rows: three steps up outside them (the finger waits there for the
-    // presses), then into the rows and on to the second one.
+    // From well below the rows: three steps up outside them presses nothing, then into the rows
+    // and on to the second one, where the cursor goes by place.
     let below = FIRST_ROW_Y + ROW_HEIGHT * ROWS + 3 * STEP;
     hand.touch_start(&mut host, (40, below));
     let mut at = below;
@@ -918,16 +901,8 @@ fn a_drag_that_crosses_the_rows_snaps_to_the_row_under_the_finger_and_steps_outs
         hand.touch_move(&mut host, (40, at));
     }
     hand.tick(&mut host, 80);
-    assert_eq!(
-        host.take_haptics(),
-        3,
-        "a press for each step outside the rows"
-    );
-    assert_eq!(
-        cursor(&host),
-        ROWS - 3,
-        "three Up presses from the first row, round the wrap"
-    );
+    assert_eq!(host.take_haptics(), 0, "no press outside the rows");
+    assert_eq!(cursor(&host), 0, "the cursor stayed on the first row");
     while at > row_centre(1).1 {
         at -= 6.min(at - row_centre(1).1);
         hand.touch_move(&mut host, (40, at));
@@ -944,7 +919,7 @@ fn a_drag_that_crosses_the_rows_snaps_to_the_row_under_the_finger_and_steps_outs
 }
 
 #[test]
-fn a_drag_past_the_last_row_keeps_pressing_down() {
+fn a_drag_past_the_last_row_stays_on_the_last_row() {
     let Some(mut host) = in_the_start_menu() else {
         return;
     };
@@ -966,9 +941,8 @@ fn a_drag_past_the_last_row_keeps_pressing_down() {
         hand.touch_move(&mut host, (40, at));
     }
     hand.tick(&mut host, 120);
-    let presses = i32::try_from(host.take_haptics()).unwrap();
-    assert!(presses >= 5, "the presses went on: {presses}");
-    assert_eq!(cursor(&host), (ROWS - 1 + presses) % ROWS, "each was Down");
+    assert_eq!(host.take_haptics(), 0, "no press past the rows");
+    assert_eq!(cursor(&host), ROWS - 1, "no wrap either");
     hand.touch_end(&mut host);
     hand.settle(&mut host);
 }

@@ -316,6 +316,8 @@ pub(crate) enum Setting {
     FastForward,
     ShowCollision,
     ShowEventIds,
+    /// The size of the interface. Only the Slint modal shows it as a row, on the Display tab.
+    UiScale,
     /// Closes the modal and opens the developer diagnostic panel.
     DiagnosticPanel,
 }
@@ -428,6 +430,7 @@ impl Setting {
             | Self::MasterVolume
             | Self::BgmVolume
             | Self::SeVolume
+            | Self::UiScale
             | Self::FastForward => Kind::Slider,
             Self::DiagnosticPanel => Kind::Button,
         }
@@ -460,6 +463,7 @@ impl Setting {
             Self::FastForward => "Fast-Forward Speed",
             Self::ShowCollision => "Show Collision",
             Self::ShowEventIds => "Show Event IDs",
+            Self::UiScale => "UI Scaling Factor",
             Self::DiagnosticPanel => DIAGNOSTIC_PANEL_LABEL,
         }
     }
@@ -506,6 +510,7 @@ impl Setting {
             Self::LongPress => (200, 50, 36),
             Self::MasterVolume | Self::BgmVolume | Self::SeVolume => (0, 5, 20),
             Self::FastForward => (2, 1, 8),
+            Self::UiScale => (75, 5, 15),
             _ => return None,
         };
         Some(SliderSpec { min, step, steps })
@@ -521,6 +526,7 @@ impl Setting {
             Self::BgmVolume => exact(settings.bgm_volume),
             Self::SeVolume => exact(settings.se_volume),
             Self::FastForward => exact(settings.fast_forward_speed),
+            Self::UiScale => settings.ui_scale * 100.0,
             _ => 0.0,
         }
     }
@@ -559,6 +565,7 @@ impl Setting {
         match self {
             Self::PadOpacity => settings.pad_opacity = fraction,
             Self::PadScale => settings.pad_scale = fraction,
+            Self::UiScale => settings.ui_scale = fraction,
             Self::LongPress => settings.long_press_ms = whole,
             Self::MasterVolume => settings.master_volume = whole,
             Self::BgmVolume => settings.bgm_volume = whole,
@@ -628,7 +635,13 @@ impl Setting {
             Self::TextureFilter => {
                 settings.filter_mode = cycle(
                     settings.filter_mode,
-                    &[FilterMode::Nearest, FilterMode::Linear],
+                    &[
+                        FilterMode::Nearest,
+                        FilterMode::SharpBilinear,
+                        FilterMode::Linear,
+                        FilterMode::CrtScanlines,
+                        FilterMode::LcdGrid,
+                    ],
                     forward,
                 );
             }
@@ -691,6 +704,7 @@ impl Setting {
             Self::FastForward => settings.fast_forward_speed = defaults.fast_forward_speed,
             Self::ShowCollision => settings.show_collision = defaults.show_collision,
             Self::ShowEventIds => settings.show_event_ids = defaults.show_event_ids,
+            Self::UiScale => settings.ui_scale = defaults.ui_scale,
             // A button holds no setting.
             Self::DiagnosticPanel => {}
         }
@@ -716,7 +730,10 @@ impl Setting {
             },
             Self::TextureFilter => match settings.filter_mode {
                 FilterMode::Nearest => "Nearest",
+                FilterMode::SharpBilinear => "Sharp",
                 FilterMode::Linear => "Linear",
+                FilterMode::CrtScanlines => "CRT",
+                FilterMode::LcdGrid => "LCD",
             },
             Self::DiagnosticHud => match settings.hud_mode {
                 HudMode::Off => "Off",
@@ -1069,6 +1086,8 @@ pub struct SettingsOverlay {
     /// "Return to Launcher" was pressed and nobody has taken the request yet
     /// ([`Self::take_return_to_launcher`]).
     return_to_launcher: bool,
+    /// The tab the modal showed last: the one [`Self::toggle`] opens it on again.
+    last_tab: SettingsTab,
 }
 
 impl SettingsOverlay {
@@ -1083,19 +1102,26 @@ impl SettingsOverlay {
     /// Shows the modal on `tab`, first row selected.
     pub fn open(&mut self, tab: SettingsTab) {
         self.drag_row = None;
+        self.last_tab = tab;
         self.state = SettingsOverlayState::Open {
             tab,
             selected_row: 0,
         };
     }
 
-    /// Opens the modal on the first tab when closed, closes it when open.
+    /// Opens the modal on the tab it showed last (the first, the first time) when closed, closes
+    /// it when open.
     pub fn toggle(&mut self) {
         if self.is_open() {
             self.close();
         } else {
-            self.open(SettingsTab::default());
+            self.open(self.last_tab);
         }
+    }
+
+    /// The tab [`Self::toggle`] opens the modal on.
+    pub fn last_tab(&self) -> SettingsTab {
+        self.last_tab
     }
 
     pub fn close(&mut self) {
@@ -1160,6 +1186,7 @@ impl SettingsOverlay {
     }
 
     fn switch_tab(&mut self, tab: SettingsTab) {
+        self.last_tab = tab;
         self.state = SettingsOverlayState::Open {
             tab,
             selected_row: 0,
@@ -1896,10 +1923,16 @@ mod tests {
         overlay.close();
         assert!(!overlay.is_open());
 
+        // It opens again on the tab it showed last.
         overlay.toggle();
-        assert_eq!(overlay.active_tab(), Some(SettingsTab::Controls));
+        assert_eq!(overlay.active_tab(), Some(SettingsTab::Audio));
+        assert_eq!(overlay.last_tab(), SettingsTab::Audio);
         overlay.toggle();
         assert!(!overlay.is_open());
+        let mut fresh = SettingsOverlay::new();
+        assert_eq!(fresh.last_tab(), SettingsTab::Controls);
+        fresh.toggle();
+        assert_eq!(fresh.active_tab(), Some(SettingsTab::Controls));
     }
 
     #[test]
@@ -2120,9 +2153,18 @@ mod tests {
         assert_eq!(settings.scale_mode, ScaleMode::Stretch);
         nav(&mut overlay, &mut settings, SettingsNav::Down);
         nav(&mut overlay, &mut settings, SettingsNav::Right);
-        assert_eq!(settings.filter_mode, FilterMode::Linear);
-        nav(&mut overlay, &mut settings, SettingsNav::Right);
-        assert_eq!(settings.filter_mode, FilterMode::Nearest);
+        for expected in [
+            FilterMode::SharpBilinear,
+            FilterMode::Linear,
+            FilterMode::CrtScanlines,
+            FilterMode::LcdGrid,
+            FilterMode::Nearest,
+        ] {
+            if expected != FilterMode::SharpBilinear {
+                nav(&mut overlay, &mut settings, SettingsNav::Right);
+            }
+            assert_eq!(settings.filter_mode, expected);
+        }
         nav(&mut overlay, &mut settings, SettingsNav::Down);
         nav(&mut overlay, &mut settings, SettingsNav::Confirm);
         assert!(settings.extend_map);

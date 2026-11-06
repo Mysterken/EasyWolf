@@ -117,8 +117,12 @@ impl From<wolf_host::ScaleMode> for ScaleMode {
 impl From<wolf_host::FilterMode> for FilterMode {
     fn from(mode: wolf_host::FilterMode) -> Self {
         match mode {
-            wolf_host::FilterMode::Nearest => Self::Nearest,
-            wolf_host::FilterMode::Linear => Self::Linear,
+            // The page's CSS only samples (`image-rendering`); it cannot draw scanlines or a pixel
+            // grid, so those two look like the plain filter nearest to them.
+            wolf_host::FilterMode::Nearest | wolf_host::FilterMode::LcdGrid => Self::Nearest,
+            wolf_host::FilterMode::Linear
+            | wolf_host::FilterMode::SharpBilinear
+            | wolf_host::FilterMode::CrtScanlines => Self::Linear,
         }
     }
 }

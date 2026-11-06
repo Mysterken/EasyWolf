@@ -22,7 +22,7 @@ use crate::settings::{
     FAST_FORWARD_MAX, FAST_FORWARD_MIN, LONG_PRESS_MAX_MS, LONG_PRESS_MIN_MS, PlayerSettings,
     SoundFontChoice,
 };
-use crate::settings_overlay::{SettingsNav, SettingsOverlay};
+use crate::settings_overlay::{SettingsNav, SettingsOverlay, SettingsTab};
 use crate::slint_overlay::{
     ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay,
 };
@@ -118,6 +118,8 @@ pub struct SettingsSession {
     presentation: SettingsPresentation,
     /// The header shows the [B] BACK hint.
     show_key_hints: bool,
+    /// Whether the system asks for the light theme, for a player whose theme is the system's.
+    system_light: Option<bool>,
 }
 
 impl SettingsSession {
@@ -140,6 +142,7 @@ impl SettingsSession {
             reset_to_defaults: false,
             presentation: SettingsPresentation::CenteredModal,
             show_key_hints: false,
+            system_light: None,
         }
     }
 
@@ -289,6 +292,20 @@ impl SettingsSession {
         }
     }
 
+    /// Tells the modal whether the system asks for the light theme (`None` when the window cannot
+    /// say), for a player whose theme is the system's.
+    pub fn set_system_light(&mut self, light: Option<bool>) {
+        self.system_light = light;
+        if let Some(slint) = &mut self.slint {
+            slint.set_system_light(light);
+        }
+    }
+
+    /// The tab the modal opens on: the one it showed last.
+    pub fn last_tab(&self) -> SettingsTab {
+        self.overlay.last_tab()
+    }
+
     /// Whether the header of the modal shows the [B] BACK hint: for a front end with a keyboard
     /// or a pad behind it.
     pub fn set_show_key_hints(&mut self, show: bool) {
@@ -383,18 +400,52 @@ impl SettingsSession {
     /// Brings the Slint modal in step with the overlay: made when the modal has opened, dropped
     /// (with its frame buffer) when it has closed.
     fn sync_slint(&mut self) {
-        match (self.overlay.active_tab(), self.slint.is_some()) {
-            (Some(tab), false) => {
-                let mut slint = SlintOverlay::new(&self.settings, &self.soundfonts, tab);
-                slint.set_presentation(self.presentation);
-                slint.set_show_key_hints(self.show_key_hints);
-                self.slint = Some(slint);
-                self.push_context();
-                self.layer_is_slint = false;
+        let tab = self.overlay.active_tab();
+        if let Some(slint) = &mut self.slint {
+            // A drawer that has been closed slides out before it is dropped; one opened again
+            // while it goes out starts over.
+            let drop = match tab {
+                Some(_) => slint.is_closing(),
+                None if slint.is_closing() => slint.has_closed(),
+                None => !slint.begin_close(),
+            };
+            if drop {
+                self.slint = None;
             }
-            (None, true) => self.slint = None,
-            _ => {}
         }
+        if let (Some(tab), None) = (tab, &self.slint) {
+            let mut slint = SlintOverlay::new(&self.settings, &self.soundfonts, tab);
+            slint.set_system_light(self.system_light);
+            slint.set_presentation(self.presentation);
+            slint.set_show_key_hints(self.show_key_hints);
+            self.slint = Some(slint);
+            self.push_context();
+            self.layer_is_slint = false;
+        }
+    }
+
+    /// A turn of the mouse wheel or a trackpad scroll at window pixel `(x, y)` of a `width` x
+    /// `height` window, by `delta_x` and `delta_y` pixels: the page of the open modal under it
+    /// scrolls. True when the open modal took it.
+    pub fn scroll(
+        &mut self,
+        x: i32,
+        y: i32,
+        delta_x: f32,
+        delta_y: f32,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        self.sync_slint();
+        let Some(slint) = &mut self.slint else {
+            return false;
+        };
+        slint.resize(width, height);
+        slint.refresh();
+        slint.scroll(x, y, delta_x, delta_y)
     }
 
     /// Takes from the Slint modal what the player edited and pressed since the last time.
@@ -1412,5 +1463,69 @@ mod tests {
         assert!(stats.fps > 55.0 && stats.fps < 65.0, "{}", stats.fps);
         assert!((stats.frame_time_ms - 1000.0 / stats.fps).abs() < 1e-3);
         assert_eq!((stats.tick_time_us, stats.draw_time_us), (40, 700));
+    }
+
+    #[test]
+    fn the_modal_reopens_on_the_tab_it_showed_last() {
+        let mut session = session();
+        assert_eq!(session.last_tab(), SettingsTab::Controls);
+        session.toggle();
+        assert!(session.nav(SettingsNav::NextTab));
+        assert!(session.nav(SettingsNav::NextTab));
+        assert_eq!(session.last_tab(), SettingsTab::Display);
+        session.close();
+        assert!(!session.is_open());
+        session.open();
+        assert_eq!(session.overlay().active_tab(), Some(SettingsTab::Display));
+        session
+            .modal_spot(WINDOW.0, WINDOW.1, ModalSpot::Close)
+            .expect("open");
+        assert_eq!(session.slint.as_ref().unwrap().shown_tab(), 2);
+        // A tab picked on the modal itself is remembered too.
+        session.toggle();
+        session.toggle();
+        assert_eq!(session.overlay().active_tab(), Some(SettingsTab::Display));
+    }
+
+    #[test]
+    fn a_drawer_slides_out_before_its_modal_is_dropped() {
+        let mut session = session();
+        session.set_presentation(SettingsPresentation::SideDrawer);
+        session.open();
+        compose_once(&mut session);
+        assert!(session.slint.is_some());
+        assert!(session.is_animating(), "it slides in");
+        session.close();
+        assert!(!session.is_open(), "the game does not wait for the slide");
+        compose_once(&mut session);
+        assert!(session.slint.is_some(), "still on its way out");
+        assert!(session.is_animating());
+        std::thread::sleep(Duration::from_millis(220));
+        for _ in 0..4 {
+            compose_once(&mut session);
+        }
+        assert!(session.slint.is_none(), "gone once it has slid out");
+        assert!(!session.is_animating());
+        // Opened again while it goes out: a fresh drawer.
+        session.open();
+        compose_once(&mut session);
+        session.close();
+        compose_once(&mut session);
+        session.open();
+        compose_once(&mut session);
+        assert!(
+            session
+                .slint
+                .as_ref()
+                .is_some_and(|slint| !slint.is_closing())
+        );
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_open_modal_and_nothing_while_it_is_closed() {
+        let mut session = session();
+        assert!(!session.scroll(100, 100, 0.0, -50.0, WINDOW.0, WINDOW.1));
+        session.overlay.open(SettingsTab::Display);
+        assert!(session.scroll(640, 360, 0.0, -50.0, WINDOW.0, WINDOW.1));
     }
 }

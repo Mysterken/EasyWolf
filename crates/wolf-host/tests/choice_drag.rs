@@ -169,7 +169,7 @@ fn a_drag_from_the_first_row_down_over_the_second_selects_it_and_never_confirms(
 }
 
 #[test]
-fn a_drag_below_the_last_row_keeps_pressing_down_and_wraps() {
+fn a_drag_below_the_last_row_presses_nothing() {
     let Some(mut host) = title() else {
         return;
     };
@@ -182,58 +182,42 @@ fn a_drag_below_the_last_row_keeps_pressing_down_and_wraps() {
     let below = below_the_rows(&host, 6);
     let mut finger = Finger::at(&mut host, last);
     finger.drag_to(&mut host, last, below, 2);
-    let mut seen = vec![cursor(&host)];
-    // 3 s of travel straight down, 1 px a frame: 7 presses.
+    let landed = cursor(&host);
+    finger.haptics = 0;
+    // 3 s of travel straight down in empty space: no key is pressed for it.
     for frame in 1..=180 {
         finger.move_to(&mut host, (below.0, below.1 + frame));
-        seen.push(cursor(&host));
+        assert_eq!(cursor(&host), landed, "frame {frame}");
     }
     for _ in 0..8 {
         finger.frame(&mut host);
     }
-    seen.push(cursor(&host));
-    seen.dedup();
-    assert!(
-        seen.windows(2)
-            .all(|pair| pair[1] == pair[0].map(|c| (c + 1) % count)),
-        "each change is one Down, with the window's wrap: {seen:?}"
-    );
-    assert!(seen.len() > count, "it wrapped: {seen:?}");
-    assert!(finger.haptics >= 7, "a tick per press: {}", finger.haptics);
+    assert_eq!(cursor(&host), landed);
+    assert_eq!(finger.haptics, 0);
     finger.lift(&mut host);
     assert!(host.events.interpreter.choices().is_some());
 }
 
 #[test]
-fn a_drag_above_the_first_row_keeps_pressing_up() {
+fn a_drag_above_the_first_row_presses_nothing() {
     let Some(mut host) = title() else {
         return;
     };
-    let count = host
-        .events
-        .interpreter
-        .choices()
-        .map_or(0, |p| p.options.len());
     let first = row_center(&host, 0);
     let above = above_the_rows(&host, 6);
     let mut finger = Finger::at(&mut host, first);
     finger.drag_to(&mut host, first, above, 2);
-    let mut seen = vec![cursor(&host)];
+    let landed = cursor(&host);
+    finger.haptics = 0;
     for frame in 1..=120 {
         finger.move_to(&mut host, (above.0, above.1 - frame));
-        seen.push(cursor(&host));
+        assert_eq!(cursor(&host), landed, "frame {frame}");
     }
     for _ in 0..8 {
         finger.frame(&mut host);
     }
-    seen.push(cursor(&host));
-    seen.dedup();
-    assert!(
-        seen.windows(2)
-            .all(|pair| pair[1] == pair[0].map(|c| (c + count - 1) % count)),
-        "each change is one Up, with the window's wrap: {seen:?}"
-    );
-    assert!(seen.len() >= 4, "it kept pressing: {seen:?}");
+    assert_eq!(cursor(&host), landed);
+    assert_eq!(finger.haptics, 0);
 }
 
 #[test]

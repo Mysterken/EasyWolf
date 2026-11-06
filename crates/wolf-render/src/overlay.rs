@@ -59,6 +59,8 @@ pub fn ui_scale(window_width: u32, window_height: u32) -> u32 {
 
 /// Dark translucent backing of every HUD badge.
 const BADGE_BACKGROUND: Color = Color::rgba(16, 24, 36, 180);
+/// The hairline around the HUD badge.
+const BADGE_BORDER: Color = Color::rgba(255, 255, 255, 32);
 /// Text color of the detail lines of the `Detailed` card.
 const DETAIL_TEXT: Color = Color::rgb(0xE2, 0xE8, 0xF0);
 const FPS_GOOD: Color = Color::rgb(0x4A, 0xDE, 0x80);
@@ -881,26 +883,48 @@ pub fn hud_bounds(
     stats: &HudStats,
 ) -> Option<HudBounds> {
     let lines = hud_lines(mode, stats);
-    bounds_of(canvas_width, canvas_height, corner, &lines)
+    bounds_of(canvas_width, canvas_height, corner, mode, &lines)
 }
+
+/// The widest line the HUD of `mode` prints with every number at its most digits: its badge is
+/// never narrower than this, so that it does not change width (and, in a right corner, move)
+/// from one frame to the next as the numbers gain and lose a digit.
+const fn hud_template(mode: HudMode) -> &'static str {
+    match mode {
+        HudMode::Off => "",
+        HudMode::Minimal => "[999.9 FPS]",
+        HudMode::Standard => "[999.9 FPS | 99.9ms]",
+        HudMode::Detailed => "Tick: 99999us | Draw: 99999us",
+    }
+}
+
+/// The room the badge keeps around its text, in units of the scale: across, and up and down.
+const HUD_PADDING: (u32, u32) = (8, 6);
+/// The space between two lines of the badge, in units of the scale.
+const HUD_LINE_GAP: u32 = 5;
 
 fn bounds_of(
     canvas_width: u32,
     canvas_height: u32,
     corner: HudCorner,
+    mode: HudMode,
     lines: &[String],
 ) -> Option<HudBounds> {
     if lines.is_empty() {
         return None;
     }
     let scale = ui_scale(canvas_width, canvas_height);
-    let text_w = lines.iter().map(|l| text_width(l, scale)).max()?;
+    let text_w = lines
+        .iter()
+        .map(|l| text_width(l, scale))
+        .max()?
+        .max(text_width(hud_template(mode), scale));
     let line_count = u32::try_from(lines.len()).unwrap_or(u32::MAX);
     let text_h = line_count
         .saturating_mul(GLYPH_SIZE * scale)
-        .saturating_add((line_count - 1).saturating_mul(2 * scale));
-    let width = text_w.saturating_add(2 * 5 * scale);
-    let height = text_h.saturating_add(2 * 4 * scale);
+        .saturating_add((line_count - 1).saturating_mul(HUD_LINE_GAP * scale));
+    let width = text_w.saturating_add(2 * HUD_PADDING.0 * scale);
+    let height = text_h.saturating_add(2 * HUD_PADDING.1 * scale);
 
     let pad = i64::from(12 * scale);
     let (canvas_w, canvas_h) = (i64::from(canvas_width), i64::from(canvas_height));
@@ -932,26 +956,38 @@ pub fn render_hud(
         return;
     }
     let lines = hud_lines(mode, stats);
-    let Some(bounds) = bounds_of(canvas.width, canvas.height, corner, &lines) else {
+    let Some(bounds) = bounds_of(canvas.width, canvas.height, corner, mode, &lines) else {
         return;
     };
     let scale = ui_scale(canvas.width, canvas.height);
+    let radius = 4 * scale;
     canvas.fill_rounded_rect(
         bounds.x,
         bounds.y,
         bounds.width,
         bounds.height,
-        3 * scale,
+        radius,
         BADGE_BACKGROUND,
     );
+    // A hairline `scale` pixels thick around the badge.
+    for ring in 0..scale {
+        canvas.stroke_rounded_rect(
+            bounds.x.saturating_add_unsigned(ring),
+            bounds.y.saturating_add_unsigned(ring),
+            bounds.width.saturating_sub(2 * ring),
+            bounds.height.saturating_sub(2 * ring),
+            radius.saturating_sub(ring),
+            BADGE_BORDER,
+        );
+    }
 
     let headline = fps_color(finite_or_zero(stats.fps));
-    let text_x = bounds.x.saturating_add_unsigned(5 * scale);
-    let mut text_y = bounds.y.saturating_add_unsigned(4 * scale);
+    let text_x = bounds.x.saturating_add_unsigned(HUD_PADDING.0 * scale);
+    let mut text_y = bounds.y.saturating_add_unsigned(HUD_PADDING.1 * scale);
     for (index, line) in lines.iter().enumerate() {
         let color = if index == 0 { headline } else { DETAIL_TEXT };
         canvas.draw_text(line, text_x, text_y, scale, color);
-        text_y = text_y.saturating_add_unsigned((GLYPH_SIZE + 2) * scale);
+        text_y = text_y.saturating_add_unsigned((GLYPH_SIZE + HUD_LINE_GAP) * scale);
     }
 }
 
@@ -1444,6 +1480,68 @@ mod tests {
                 assert!(changed > 0, "{mode:?} {corner:?} drew nothing");
             }
         }
+    }
+
+    #[test]
+    fn the_badge_keeps_its_width_and_place_as_the_numbers_change() {
+        let narrow = HudStats {
+            fps: 5.0,
+            frame_time_ms: 9.5,
+            tick_time_us: 5,
+            draw_time_us: 7,
+            heap_bytes: Some(1 << 20),
+        };
+        let wide = HudStats {
+            fps: 144.4,
+            frame_time_ms: 99.9,
+            tick_time_us: 99_999,
+            draw_time_us: 12_345,
+            heap_bytes: Some(1 << 30),
+        };
+        for (w, h) in [(640, 480), (1920, 1080), (2400, 1080)] {
+            for mode in MODES {
+                for corner in CORNERS {
+                    let a = hud_bounds(w, h, mode, corner, &narrow).unwrap();
+                    let b = hud_bounds(w, h, mode, corner, &wide).unwrap();
+                    assert_eq!(a, b, "{mode:?} {corner:?} at {w}x{h}");
+                    assert_eq!(
+                        a,
+                        hud_bounds(w, h, mode, corner, &HudStats::default())
+                            .map(|zero| HudBounds {
+                                height: a.height,
+                                y: a.y,
+                                ..zero
+                            })
+                            .unwrap(),
+                        "an idle HUD is as wide: {mode:?} {corner:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_badge_pads_its_lines_apart_and_draws_a_hairline() {
+        let (w, h) = (640u32, 480u32);
+        let scale = ui_scale(w, h);
+        let s = stats();
+        let b = hud_bounds(w, h, HudMode::Detailed, HudCorner::TopLeft, &s).unwrap();
+        // Three lines of the 8-pixel glyph, two gaps of 5, and 6 above and below.
+        assert_eq!(b.height, (3 * GLYPH_SIZE + 2 * 5 + 2 * 6) * scale);
+        assert_eq!(
+            b.width,
+            text_width("Tick: 99999us | Draw: 99999us", scale) + 2 * 8 * scale
+        );
+        let mut pixels = buffer(w, h, Color::BLACK);
+        let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+        render_hud(&mut canvas, HudMode::Detailed, HudCorner::TopLeft, &s);
+        let at = |x: i32, y: i32| pixels[(y as u32 * w + x as u32) as usize];
+        // Mid-height on the left edge: the hairline is lighter than the backing inside it.
+        let y = b.y + i32::try_from(b.height / 2).unwrap();
+        let backing = BADGE_BACKGROUND.blend_over(Color::BLACK);
+        assert_eq!(at(b.x + 1, y), backing);
+        assert_ne!(at(b.x, y), backing, "the edge is the hairline");
+        assert!(at(b.x, y).r > backing.r);
     }
 
     #[test]
