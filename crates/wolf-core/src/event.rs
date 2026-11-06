@@ -35,7 +35,7 @@ use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::parallel::{
     NO_MAP_EVENT, ParallelCommonEvents, ParallelMapEvents, ParallelPage, trigger_scope,
 };
-use crate::player::Player;
+use crate::player::{DEFAULT_SPEED_TABLE, Player};
 use crate::random::SharedRandom;
 use crate::save::SavedEvent;
 use crate::screen::{CameraSpace, follow_camera};
@@ -222,6 +222,10 @@ pub struct EventRunner {
     /// tile size), for pixel movement (command 290 type 7) and route
     /// command 53's rounding; set by the host, 16 unless changed.
     pub tile_size: i32,
+    /// Advance per frame (quarter pixels) by move speed for map events,
+    /// from `Game.dat`'s event speed words ([`crate::SystemInfo`]); set by
+    /// the host, the standard doubling unless changed.
+    pub event_speed_table: [u16; 7],
     /// Whether the current map wraps on its x / y axis (Game.exe's, set from the map's loop setting by
     /// [`Self::refresh_map_loop`] whenever the host loads a map).
     pub map_loop: (bool, bool),
@@ -332,6 +336,7 @@ impl Default for EventRunner {
             step_unit: StepUnit::Whole,
             frame_command_limit: FRAME_COMMAND_LIMIT,
             tile_size: DEFAULT_TILE_SIZE,
+            event_speed_table: DEFAULT_SPEED_TABLE,
             map_loop: (false, false),
             adjusted_version: LATEST_ADJUSTED_VERSION,
             marks: Vec::new(),
@@ -537,10 +542,13 @@ impl EventRunner {
         self.pages = MapEventPages::of_events(events);
         let map_id = self.map_id;
         let variables = &self.world.variables;
+        let (speed_table, tile_size) = (self.event_speed_table, self.tile_size);
         self.actors = events
             .iter()
             .map(|event| {
                 let mut actor = EventActor::new(event);
+                actor.body.speed_table = speed_table;
+                actor.body.tile_size = tile_size;
                 let page = active_page_index(event, variables, map_id)
                     .and_then(|index| event.pages.get(index));
                 actor.place(page);
@@ -558,9 +566,12 @@ impl EventRunner {
         if self.marks.len() != events.len() {
             self.marks = vec![false; events.len()];
         }
+        let (speed_table, tile_size) = (self.event_speed_table, self.tile_size);
         for (i, event) in events.iter().enumerate() {
             let index = self.shown_page_index_at(i, event);
             if let Some(actor) = self.actors.get_mut(i) {
+                actor.body.speed_table = speed_table;
+                actor.body.tile_size = tile_size;
                 actor.show_page(index, index.and_then(|i| event.pages.get(i)));
             }
         }
@@ -2319,6 +2330,8 @@ impl EventRunner {
         let actor = &mut self.follower_actors[k];
         actor.body.step_units = player.step_units;
         actor.body.full_hitbox = player.full_hitbox;
+        actor.body.speed_table = player.speed_table;
+        actor.body.tile_size = player.tile_size;
         player.followers[k].lend_to(&mut actor.body);
         match start {
             Some(request) => {

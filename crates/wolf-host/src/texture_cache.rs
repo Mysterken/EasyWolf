@@ -8,8 +8,9 @@
 //! A dropped picture is decoded again from the game's files when it is shown again, so a miss
 //! costs time and never changes what is drawn.
 //!
-//! The default budget is unlimited (what the desktop and the browser have always done); a front
-//! end on a small device sets one ([`crate::EngineHost::set_texture_budget`]).
+//! The default budget is [`DEFAULT_DESKTOP_BUDGET`] on the desktop and [`DEFAULT_SMALL_BUDGET`]
+//! in the browser and on Android; a front end sets its own
+//! ([`crate::EngineHost::set_texture_budget`]).
 //!
 //! Whatever the budget, the operating system may ask for memory back ([`MemoryPressureLevel`]):
 //! [`PictureBudget::trim`] then drops pictures that are off screen, more of them the harder the
@@ -25,19 +26,40 @@ use crate::engine::MemoryPressureLevel;
 /// (ten seconds at 60 a second) is dropped.
 pub(crate) const MODERATE_IDLE_TICKS: u64 = 600;
 
+/// The default limit of decoded pictures on a desktop: 512 MiB.
+pub(crate) const DEFAULT_DESKTOP_BUDGET: usize = 512 * 1024 * 1024;
+/// The default limit of decoded pictures in the browser and on Android: 128 MiB.
+pub(crate) const DEFAULT_SMALL_BUDGET: usize = 128 * 1024 * 1024;
+
 /// The pixel bytes a decoded texture holds.
 pub(crate) fn texture_bytes(texture: &Texture) -> usize {
     texture.pixels.capacity() * std::mem::size_of::<Color>()
 }
 
 /// Which decoded pictures to keep, by recency and a byte limit.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct PictureBudget {
     limit: Option<usize>,
     /// Counts the frames the pictures were touched in; the later, the more recent.
     clock: u64,
     last_shown: HashMap<String, u64>,
     evictions: u64,
+}
+
+impl Default for PictureBudget {
+    fn default() -> Self {
+        let limit = if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+            DEFAULT_SMALL_BUDGET
+        } else {
+            DEFAULT_DESKTOP_BUDGET
+        };
+        Self {
+            limit: Some(limit),
+            clock: 0,
+            last_shown: HashMap::new(),
+            evictions: 0,
+        }
+    }
 }
 
 impl PictureBudget {

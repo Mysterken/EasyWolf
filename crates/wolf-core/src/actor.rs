@@ -45,7 +45,7 @@ use crate::contact::{self, HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::find_path::{self, Entity};
 use crate::follower::Follower;
-use crate::player::{MOVE_SPEED_TICKS, Player};
+use crate::player::Player;
 use crate::system_info::FIND_PATH_LOOP_VERSION;
 
 /// Page move type running [`WolfEventPage::route`] ("Custom").
@@ -2006,7 +2006,7 @@ impl EventActor {
 
     /// Ticks a whole-tile step takes at the character's move speed.
     fn step_ticks(&self) -> u8 {
-        MOVE_SPEED_TICKS[usize::from(self.move_speed).min(MOVE_SPEED_TICKS.len() - 1)]
+        self.body.step_ticks_at(self.move_speed)
     }
 }
 

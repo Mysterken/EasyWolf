@@ -26,6 +26,7 @@ use wolf_parsers::{WolfEncoding, WolfGameDat};
 
 use crate::actor::CharacterSettings;
 use crate::contact::StepUnit;
+use crate::player::DEFAULT_SPEED_TABLE;
 use crate::save::NATIVE_MAGICS;
 use crate::variables::VariableStore;
 
@@ -78,6 +79,23 @@ pub const READ_ONLY_SYSTEM: [u32; 28] = [
 /// True if events cannot write system variable `n`.
 pub fn is_read_only_system(n: u32) -> bool {
     READ_ONLY_SYSTEM.contains(&n)
+}
+
+/// `Game.dat` words `1 + 2 * speed` / `2 + 2 * speed`: the hero's / the
+/// map events' advance per frame (quarter pixels) at move speed `speed`.
+const WORD_HERO_SPEED: usize = 1;
+const WORD_EVENT_SPEED: usize = 2;
+
+/// The speed table read from `words` from `first` on, every other word; a
+/// missing or zero word keeps the standard doubling for its speed.
+fn speed_table(words: &[u16], first: usize) -> [u16; 7] {
+    std::array::from_fn(|speed| {
+        words
+            .get(first + 2 * speed)
+            .copied()
+            .filter(|&advance| advance > 0)
+            .unwrap_or(DEFAULT_SPEED_TABLE[speed])
+    })
 }
 
 /// `Game.dat` word holding the adjusted version (sys 114).
@@ -465,6 +483,11 @@ pub struct SystemInfo {
     pub resolution_multiplier: i32,
     /// 156: the characters' movement unit, 0 (half a tile) or 1 (a tile).
     pub movement_unit: i32,
+    /// Advance per frame in quarter pixels by move speed `0..=6` for the
+    /// hero (`Game.dat` words `1 + 2 * speed`; not a system variable).
+    pub hero_speed_table: [u16; 7],
+    /// The same for map events (`Game.dat` words `2 + 2 * speed`).
+    pub event_speed_table: [u16; 7],
     /// 158: the line spacing of message text, in units of half the draw
     /// multiplier (`Game.dat` settings byte 11).
     pub message_spacing: i32,
@@ -551,6 +574,8 @@ impl Default for SystemInfo {
             tile_size: 32,
             resolution_multiplier: 1,
             movement_unit: 0,
+            hero_speed_table: DEFAULT_SPEED_TABLE,
+            event_speed_table: DEFAULT_SPEED_TABLE,
             message_spacing: DEFAULT_LINE_SPACING_UNITS,
             choice_separation: DEFAULT_CHOICE_SEPARATION,
             hero_full_hitbox: false,
@@ -696,6 +721,8 @@ impl SystemInfo {
                 .map_or(defaults.tile_size, |b| i32::from(b.cast_signed())),
             movement_unit: setting(SETTING_MOVEMENT_UNIT)
                 .map_or(defaults.movement_unit, |b| i32::from(b.cast_signed())),
+            hero_speed_table: speed_table(&game.words, WORD_HERO_SPEED),
+            event_speed_table: speed_table(&game.words, WORD_EVENT_SPEED),
             message_spacing: setting(SETTING_LINE_SPACING)
                 .map_or(defaults.message_spacing, |b| i32::from(b.cast_signed())),
             choice_separation: setting(SETTING_CHOICE_SEPARATION)
@@ -727,6 +754,23 @@ impl SystemInfo {
             frame_step: frame_step(game.fps),
             ..defaults
         }
+    }
+
+    /// Ticks a step of `units` half tiles takes at `move_speed` for the
+    /// hero (`is_hero`) or a map event: the distance (`tile_size * 2 * units`
+    /// quarter pixels) over the speed table's advance per frame, at least 1.
+    pub fn step_duration(&self, is_hero: bool, move_speed: u8, units: i32) -> u8 {
+        let table = if is_hero {
+            &self.hero_speed_table
+        } else {
+            &self.event_speed_table
+        };
+        let advance = i32::from(table[usize::from(move_speed).min(6)].max(1));
+        let distance = self
+            .tile_size
+            .saturating_mul(2)
+            .saturating_mul(units.max(1));
+        u8::try_from((distance / advance).max(1)).unwrap_or(u8::MAX)
     }
 
     /// Writes the values into `vars`' system variables 111..=119 (113 is
@@ -952,6 +996,66 @@ mod tests {
         assert_eq!(vars.system.get(&114), Some(&330));
     }
 
+    /// `Game.dat` words 1..=14 as Siblings and the Sample Game hold them.
+    fn game_with_speed_words(words: [u16; 14]) -> WolfGameDat {
+        let mut game = sample_game();
+        game.words[1..=14].copy_from_slice(&words);
+        game
+    }
+
+    #[test]
+    fn speed_tables_come_from_alternating_game_dat_words() {
+        let game = game_with_speed_words([1, 1, 2, 2, 3, 3, 4, 4, 12, 12, 16, 16, 32, 32]);
+        let info = SystemInfo::from_game_dat(&game);
+        assert_eq!(info.hero_speed_table, [1, 2, 3, 4, 12, 16, 32]);
+        assert_eq!(info.event_speed_table, [1, 2, 3, 4, 12, 16, 32]);
+        let game = game_with_speed_words([1, 9, 2, 8, 4, 7, 8, 6, 16, 5, 32, 4, 64, 3]);
+        let info = SystemInfo::from_game_dat(&game);
+        assert_eq!(info.hero_speed_table, [1, 2, 4, 8, 16, 32, 64]);
+        assert_eq!(info.event_speed_table, [9, 8, 7, 6, 5, 4, 3]);
+    }
+
+    #[test]
+    fn a_zero_or_missing_speed_word_keeps_the_standard_advance() {
+        let mut game = game_with_speed_words([0; 14]);
+        assert_eq!(
+            SystemInfo::from_game_dat(&game).hero_speed_table,
+            [1, 2, 4, 8, 16, 32, 64]
+        );
+        game.words.truncate(6);
+        game.words[1] = 5;
+        let info = SystemInfo::from_game_dat(&game);
+        assert_eq!(info.hero_speed_table, [5, 2, 4, 8, 16, 32, 64]);
+        assert_eq!(info.event_speed_table, [1, 2, 4, 8, 16, 32, 64]);
+    }
+
+    #[test]
+    fn step_duration_follows_the_speed_table_and_tile_size() {
+        let sample = SystemInfo {
+            tile_size: 16,
+            ..SystemInfo::default()
+        };
+        assert_eq!(sample.step_duration(true, 3, 1), 4, "half tile");
+        assert_eq!(sample.step_duration(true, 3, 2), 8, "whole tile");
+        let siblings = SystemInfo {
+            tile_size: 16,
+            hero_speed_table: [1, 2, 3, 4, 12, 16, 32],
+            ..SystemInfo::default()
+        };
+        assert_eq!(siblings.step_duration(true, 3, 1), 8);
+        assert_eq!(siblings.step_duration(true, 3, 2), 16);
+        assert_eq!(siblings.step_duration(false, 3, 2), 8, "events keep theirs");
+        let faceless = SystemInfo {
+            tile_size: 32,
+            hero_speed_table: [1, 2, 4, 16, 32, 64, 128],
+            ..SystemInfo::default()
+        };
+        assert_eq!(faceless.step_duration(true, 3, 1), 4);
+        assert_eq!(faceless.step_duration(true, 3, 2), 8);
+        assert_eq!(sample.step_duration(true, 200, 2), 1, "past the table");
+        assert_eq!(sample.step_duration(true, 0, 0), 32, "units of at least 1");
+    }
+
     #[test]
     fn reads_the_sample_games_values() {
         let info = SystemInfo::from_game_dat(&sample_game());
@@ -968,6 +1072,9 @@ mod tests {
                 tile_size: 16,
                 resolution_multiplier: 1,
                 movement_unit: 0,
+                // The sample's speed words are the standard doubling.
+                hero_speed_table: [1, 2, 4, 8, 16, 32, 64],
+                event_speed_table: [1, 2, 4, 8, 16, 32, 64],
                 // The ten settings bytes stop short of bytes 11 and 12.
                 message_spacing: 6,
                 choice_separation: 6,

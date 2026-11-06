@@ -336,6 +336,16 @@ fn drawn_by_file(picture: &Picture) -> Option<&str> {
     }
 }
 
+/// The pictures that dynamic screenshots stand in for: Game.exe captures the
+/// back buffer for them and reads no file.
+const SCREENSHOT_PICTURES: [&str; 2] = ["<SCREENSHOT>", "<MAP_SCREENSHOT>"];
+
+/// Whether a picture draws something now, or fades toward drawing something:
+/// Game.exe keeps no surface for the others, so the host decodes none.
+fn is_picture_active_and_visible(picture: &Picture) -> bool {
+    picture.look.opacity > 0 || (picture.is_moving() && picture.target().opacity > 0)
+}
+
 /// The icons (`\i[n]`) and images (`\img[path]`) of `text`, in order.
 fn inline_images(text: &ExpandedText) -> impl Iterator<Item = &InlineImage> + '_ {
     text.lines
@@ -902,6 +912,9 @@ impl EngineHost {
         host.events.adjusted_version = loaded.system_info.adjusted_version;
         host.events.tile_size = i32::try_from(loaded.tile_size).unwrap_or(i32::MAX);
         host.events.character_settings = loaded.system_info.character_settings;
+        host.events.event_speed_table = loaded.system_info.event_speed_table;
+        host.player.speed_table = loaded.system_info.hero_speed_table;
+        host.player.tile_size = host.events.tile_size;
         host.events.world.zero_volume_is_full = loaded.system_info.zero_volume_is_full;
         host.events.world.choice_ignores_key_input = !loaded.system_info.choice_reads_key_input();
         host.events.world.frame_step = loaded.system_info.frame_step;
@@ -1951,6 +1964,7 @@ impl EngineHost {
             .world
             .pictures
             .iter()
+            .filter(|(_, picture)| is_picture_active_and_visible(picture))
             .filter_map(|(_, picture)| drawn_by_file(picture).map(str::to_owned))
             .collect()
     }
@@ -1959,18 +1973,26 @@ impl EngineHost {
     /// ones concurrently, then drops the pictures that are no longer shown
     /// when the cache is over its budget ([`Self::set_texture_budget`]).
     fn load_picture_textures(&mut self) {
+        self.capture_screenshot_pictures();
         let Some(files) = self.files.as_deref() else {
             return;
         };
         let pictures = &self.events.world.pictures;
-        self.picture_budget
-            .touch_names(pictures.iter().filter_map(|(_, p)| drawn_by_file(p)));
+        self.picture_budget.touch_names(
+            pictures
+                .iter()
+                .filter(|(_, p)| is_picture_active_and_visible(p))
+                .filter_map(|(_, p)| drawn_by_file(p)),
+        );
         // The steady state, every shown picture loaded or given up on and
         // nothing to drop: no table to build.
         let has_unloaded = pictures.iter().any(|(_, picture)| {
-            drawn_by_file(picture).is_some_and(|file| {
-                !self.picture_textures.contains_key(file) && !self.missing_pictures.contains(file)
-            })
+            is_picture_active_and_visible(picture)
+                && drawn_by_file(picture).is_some_and(|file| {
+                    !SCREENSHOT_PICTURES.contains(&file)
+                        && !self.picture_textures.contains_key(file)
+                        && !self.missing_pictures.contains(file)
+                })
         });
         if !has_unloaded && self.picture_budget.fits(&self.picture_textures) {
             return;
@@ -1990,9 +2012,11 @@ impl EngineHost {
             .world
             .pictures
             .iter()
+            .filter(|(_, picture)| is_picture_active_and_visible(picture))
             .filter_map(|(_, picture)| drawn_by_file(picture))
             .filter(|file| {
-                !self.picture_textures.contains_key(*file)
+                !SCREENSHOT_PICTURES.contains(file)
+                    && !self.picture_textures.contains_key(*file)
                     && !self.missing_pictures.contains(*file)
                     && wanted.insert(*file)
             })
@@ -2020,8 +2044,33 @@ impl EngineHost {
             .enforce(&mut self.picture_textures, &shown);
     }
 
-    /// Sets how many bytes of decoded pictures the host keeps (`None`, the default: all of
-    /// them, as a desktop or a browser tab can). Over the budget, the pictures shown least
+    /// Binds the framebuffer to the pictures that show a screenshot
+    /// (`<SCREENSHOT>`, `<MAP_SCREENSHOT>`): the capture is taken when the
+    /// picture first shows, and dropped once nothing shows it, so showing it
+    /// again captures the screen as it is then.
+    fn capture_screenshot_pictures(&mut self) {
+        let shown = |host: &Self, name: &str| {
+            host.events.world.pictures.iter().any(|(_, picture)| {
+                is_picture_active_and_visible(picture) && drawn_by_file(picture) == Some(name)
+            })
+        };
+        for name in SCREENSHOT_PICTURES {
+            if !shown(self, name) {
+                self.picture_textures.remove(name);
+            } else if !self.picture_textures.contains_key(name)
+                && let Ok(texture) = Texture::from_rgba(
+                    self.framebuffer.width,
+                    self.framebuffer.height,
+                    self.framebuffer.pixels.clone(),
+                )
+            {
+                self.picture_textures.insert(name.to_owned(), texture);
+            }
+        }
+    }
+
+    /// Sets how many bytes of decoded pictures the host keeps (`None`: all of
+    /// them; the default is 512 MiB on a desktop and 128 MiB in a browser or on Android). Over the budget, the pictures shown least
     /// recently are dropped and decoded again from the game's files when shown again; a picture
     /// on screen is never dropped, so a scene needing more than the budget keeps what it shows.
     /// What is drawn does not depend on the budget.
@@ -7473,10 +7522,91 @@ mod tests {
         }
     }
 
+    /// Shows picture `id` of `file` at `opacity`.
+    fn show_picture_at(host: &mut EngineHost, id: i32, file: &str, opacity: i32) {
+        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::File(file.to_owned()),
+                change: PictureChange {
+                    opacity: Some(opacity),
+                    ..PictureChange::default()
+                },
+            },
+        });
+    }
+
+    #[test]
+    fn an_invisible_picture_is_not_decoded_until_it_shows() {
+        let mut host = host_with_pictures();
+        show_picture_at(&mut host, 1, "Picture/A.png", 0);
+        host.step();
+        assert!(
+            host.picture_textures.is_empty(),
+            "opacity 0 decodes nothing"
+        );
+        assert!(host.missing_pictures().is_empty());
+        // An opacity change that fades it in decodes it for the fade.
+        {
+            use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+            host.events.world.pictures.apply(PictureCommand {
+                ids: (1, 1),
+                delay: 0,
+                action: PictureAction::Move(PictureChange {
+                    opacity: Some(255),
+                    duration: 30,
+                    ..PictureChange::default()
+                }),
+            });
+        }
+        host.step();
+        assert!(host.picture_textures.contains_key("Picture/A.png"));
+    }
+
+    #[test]
+    fn a_missing_file_behind_an_invisible_picture_is_no_fault() {
+        let mut host = host_with_pictures();
+        show_picture_at(&mut host, 1, "Picture/Nope.png", 0);
+        host.step();
+        assert!(host.missing_pictures().is_empty());
+        assert_eq!(host.faults(), []);
+    }
+
+    #[test]
+    fn screenshot_pictures_bind_the_framebuffer_without_a_file() {
+        let mut host = host_with_pictures();
+        host.framebuffer.pixels.fill(Color::rgb(10, 20, 30));
+        show_picture(&mut host, 1, "<SCREENSHOT>");
+        show_picture(&mut host, 2, "<MAP_SCREENSHOT>");
+        host.step();
+        assert!(host.missing_pictures().is_empty());
+        assert_eq!(host.faults(), []);
+        for name in ["<SCREENSHOT>", "<MAP_SCREENSHOT>"] {
+            let texture = &host.picture_textures[name];
+            assert_eq!(
+                (texture.width, texture.height),
+                (host.framebuffer.width, host.framebuffer.height)
+            );
+        }
+        // Once erased, the capture goes, and the next showing takes a new one.
+        erase_picture(&mut host, 1);
+        host.step();
+        assert!(!host.picture_textures.contains_key("<SCREENSHOT>"));
+        assert!(host.picture_textures.contains_key("<MAP_SCREENSHOT>"));
+    }
+
     #[test]
     fn pictures_over_the_texture_budget_are_dropped_unless_shown() {
         let mut host = host_with_pictures();
-        assert_eq!(host.texture_budget(), None);
+        let mib = 1024 * 1024;
+        let default = if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+            128 * mib
+        } else {
+            512 * mib
+        };
+        assert_eq!(host.texture_budget(), Some(default));
         host.set_texture_budget(Some(2 * 4096));
         assert_eq!(host.texture_budget(), Some(2 * 4096));
         show_picture(&mut host, 1, "Picture/A.png");
@@ -7506,7 +7636,12 @@ mod tests {
         let mut host = host_with_pictures();
         let none = host.hud_memory();
         assert_eq!(none.texture_used_mib, 0.0);
-        assert_eq!(none.texture_budget_mib, None);
+        let default_mib = if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+            128.0
+        } else {
+            512.0
+        };
+        assert_eq!(none.texture_budget_mib, Some(default_mib));
         assert_eq!(none.texture_evictions, 0);
 
         host.set_texture_budget(Some(2 * 4096));

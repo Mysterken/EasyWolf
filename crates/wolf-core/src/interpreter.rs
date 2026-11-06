@@ -81,7 +81,7 @@ use crate::text_codes::{
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelves, Comparison, DbRef, EventScope, SYSTEM_BGM_PITCH,
-    SYSTEM_BGM_VOLUME, VarRef, VariableStore,
+    SYSTEM_BGM_VOLUME, SYSTEM_STRING_MESSAGE_TEXT, VarRef, VariableStore,
 };
 use crate::xy_array::XyTarget;
 use wolf_parsers::map::page_options;
@@ -1877,6 +1877,11 @@ impl EventInterpreter {
                     }
                     let message = scope.message(raw, *text_encoding, *frame_step);
                     let text = message.text.clone();
+                    // System string 25 holds the text shown, for the game's
+                    // own message window to copy.
+                    scope
+                        .vars
+                        .set_system_string(SYSTEM_STRING_MESSAGE_TEXT, text.clone());
                     // a 101 whose next command is a 102 sets
                     // that one up at once: the message and the
                     // choice window are open together.
@@ -4228,10 +4233,12 @@ fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
         2 => {
             let source = usize::try_from(scope.get_int(*source)).ok();
             let target = (row != usize::MAX).then_some(row);
-            match source.zip(target) {
-                Some((source, target)) => scope.dbs.copy_row(kind, type_index, source, target),
-                None => false,
+            // A source or target row that is missing copies nothing and
+            // is not an error.
+            if let Some((source, target)) = source.zip(target) {
+                scope.dbs.copy_row(kind, type_index, source, target);
             }
+            true
         }
         // Sort `count` rows from `row` by field `source` (not held to
         // `MAX_DYNAMIC_ROWS`; the rows there are bound it). Bits 20..24 of
@@ -5995,6 +6002,25 @@ mod tests {
         );
         assert!(!interpreter.answer_prompt(NONE, &vars));
         assert!(interpreter.take_sounds().is_empty(), "once");
+    }
+
+    #[test]
+    fn a_message_is_written_to_system_string_25() {
+        let (mut interpreter, mut vars) = run(&[message("First"), message("Second")]);
+        assert_eq!(vars.variables.system_string(SYSTEM_STRING_MESSAGE_TEXT), "");
+        assert_eq!(interpreter.resume(NONE, &mut vars), shown("First"));
+        assert_eq!(
+            vars.variables.system_string(SYSTEM_STRING_MESSAGE_TEXT),
+            "First"
+        );
+        assert_eq!(
+            interpreter.resume(ControlInput::CONFIRM, &mut vars),
+            shown("Second")
+        );
+        assert_eq!(
+            vars.variables.system_string(SYSTEM_STRING_MESSAGE_TEXT),
+            "Second"
+        );
     }
 
     #[test]
@@ -12875,6 +12901,20 @@ mod tests {
         let grow = dynamic_row(&[7, 3, 1, rows_flags(2), 1]);
         assert_eq!(skipped_running(&mut world, &[grow]), []);
         assert_eq!(rows_of(&world, "Owned Items"), [3, 3, 0, 3]);
+    }
+
+    #[test]
+    fn copying_a_missing_source_row_is_not_a_skipped_command() {
+        // A negative source names no row: nothing is copied, and the
+        // command is not reported as skipped.
+        let mut world = db_world();
+        let copy = dynamic_row(&[7, 0, -1, rows_flags(2), 1]);
+        assert_eq!(skipped_running(&mut world, &[copy]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+        // A negative target names none either.
+        let copy = dynamic_row(&[7, -1, 1, rows_flags(2), 1]);
+        assert_eq!(skipped_running(&mut world, &[copy]), []);
+        assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
     }
 
     /// Rows of "Items" as `(name, price)`.
