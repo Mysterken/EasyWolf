@@ -3,7 +3,7 @@
 //! music and sounds from the fetched `Data` folder. Fades come from
 //! [`wolf_core::AudioMixer`] as gain levels, as on the desktop.
 //!
-//! Ogg Vorbis is decoded in Rust with `lewton`, synchronously, into an
+//! Ogg Vorbis, MP3 and WAVE are decoded in Rust with Symphonia, synchronously, into an
 //! `AudioBuffer` (cached). MIDI is synthesized with `rustysynth` through a
 //! SoundFont the page hands over ([`WebAudio::set_soundfont`]), in blocks
 //! rendered ahead of the context's clock by [`WebAudio::pump`] each frame
@@ -20,10 +20,17 @@ use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use lewton::inside_ogg::OggStreamReader;
 use rustysynth::{
     MidiFile, MidiFileLoopType, MidiFileSequencer, SoundFont, Synthesizer, SynthesizerSettings,
 };
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+use symphonia::default::{get_codecs, get_probe};
 use wasm_bindgen::JsValue;
 use web_sys::{
     AudioBuffer, AudioBufferSourceNode, AudioContext, AudioContextState, AudioNode, AudioParam,
@@ -62,183 +69,124 @@ impl Pcm {
     }
 }
 
-/// The Ogg Vorbis file `bytes` decoded whole; an error for bytes that are
-/// not Ogg Vorbis or hold no samples.
-pub fn decode_ogg(bytes: &[u8]) -> Result<Pcm, String> {
-    let mut reader = OggStreamReader::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
-    let sample_rate = reader.ident_hdr.audio_sample_rate;
-    let mut channels = vec![Vec::new(); usize::from(reader.ident_hdr.audio_channels)];
-    while let Some(packet) = reader
-        .read_dec_packet_generic::<Vec<Vec<f32>>>()
-        .map_err(|e| e.to_string())?
-    {
-        for (channel, samples) in channels.iter_mut().zip(packet) {
-            channel.extend(samples);
-        }
+/// The container `bytes` are in, told by its magic: Ogg Vorbis (`OggS`), RIFF WAVE PCM
+/// (`RIFF`....`WAVE`) or MPEG Layer III (an `ID3` tag or a frame sync, which the other two never start
+/// with). The extension is the hint the format probe is given.
+fn container_of(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"OggS") {
+        Some("ogg")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+        Some("wav")
+    } else if bytes.starts_with(b"ID3") || bytes.starts_with(&[0xFF]) {
+        Some("mp3")
+    } else {
+        None
     }
-    let pcm = Pcm {
-        sample_rate,
-        channels,
-    };
-    if pcm.frames() == 0 {
-        return Err("no samples".to_owned());
-    }
-    Ok(pcm)
 }
 
 /// The sound file `bytes` decoded whole, told by its magic: Ogg Vorbis
 /// (`OggS`), RIFF WAVE PCM (`RIFF`....`WAVE`) or MPEG Layer III (an `ID3`
 /// tag or a frame sync, which the other two never start with).
 pub fn decode_audio(bytes: &[u8]) -> Result<Pcm, String> {
-    if bytes.starts_with(b"OggS") {
-        decode_ogg(bytes)
-    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
-        decode_wav(bytes)
-    } else if bytes.starts_with(b"ID3") || bytes.starts_with(&[0xFF]) {
-        decode_mp3(bytes)
-    } else {
-        Err("not Ogg Vorbis, WAVE or MP3".to_owned())
-    }
+    let container = container_of(bytes).ok_or("not Ogg Vorbis, WAVE or MP3")?;
+    decode_symphonia(bytes, container)
 }
 
-/// Bytes of junk (a false sync in a tag or between frames) tolerated in a
-/// row before the decoder gives up on the rest of the file.
-const MP3_MAX_BAD_FRAMES: u32 = 64;
-
-/// The bytes of `bytes` past its leading `ID3v2` tag (all of them without
-/// one). The tag is skipped here because its text may hold the bytes of a
-/// frame sync (a UTF-16 byte order mark is `FF FE`), which the decoder
-/// would take for a frame.
-fn after_id3v2(bytes: &[u8]) -> &[u8] {
-    let [b'I', b'D', b'3', _, _, flags, s0, s1, s2, s3, ..] = *bytes else {
-        return bytes;
-    };
-    // The size is four 7-bit groups, not counting the header or an
-    // optional footer.
-    if [s0, s1, s2, s3].iter().any(|b| b & 0x80 != 0) {
-        return bytes;
-    }
-    let size = [s0, s1, s2, s3]
-        .iter()
-        .fold(0_usize, |size, &b| (size << 7) | usize::from(b));
-    let footer = if flags & 0x10 != 0 { 10 } else { 0 };
-    bytes.get(10 + size + footer..).unwrap_or_default()
+/// The Ogg Vorbis file `bytes` decoded whole; an error for bytes that are
+/// not Ogg Vorbis or hold no samples.
+pub fn decode_ogg(bytes: &[u8]) -> Result<Pcm, String> {
+    decode_symphonia(bytes, "ogg")
 }
 
 /// The MPEG Layer III file `bytes` decoded whole. An `ID3` tag and junk
 /// between frames are skipped; the end of the file or a cut frame ends the
 /// music there.
 pub fn decode_mp3(bytes: &[u8]) -> Result<Pcm, String> {
-    let mut decoder = puremp3::Mp3Decoder::new(Cursor::new(after_id3v2(bytes)));
-    let mut rate_and_channels = None;
-    let mut channels: Vec<Vec<f32>> = Vec::new();
-    let mut bad_frames = 0;
-    loop {
-        let frame = match decoder.next_frame() {
-            Ok(frame) => frame,
-            Err(puremp3::Error::Mp3Error(e)) => {
-                // Not a frame after all: its bytes are gone, look on.
-                bad_frames += 1;
-                if bad_frames > MP3_MAX_BAD_FRAMES {
-                    if rate_and_channels.is_none() {
-                        return Err(format!("{e:?}"));
-                    }
-                    break;
-                }
-                continue;
-            }
-            // The end of the file (or a read that failed).
-            Err(e) if rate_and_channels.is_some() => {
-                let _ = e;
-                break;
-            }
-            Err(e) => return Err(e.to_string()),
-        };
-        bad_frames = 0;
-        let (rate, count) = *rate_and_channels.get_or_insert_with(|| {
-            let count = if matches!(frame.header.channels, puremp3::Channels::Mono) {
-                1
-            } else {
-                2
-            };
-            channels = vec![Vec::new(); count];
-            (frame.header.sample_rate.hz(), count)
-        });
-        // A stream that changes its rate mid-way would play at the wrong pitch.
-        if frame.header.sample_rate.hz() != rate {
-            break;
-        }
-        for (channel, samples) in channels.iter_mut().zip(&frame.samples[..count]) {
-            channel.extend_from_slice(&samples[..frame.num_samples]);
-        }
-    }
-    let (sample_rate, _) = rate_and_channels.ok_or("no frames")?;
-    let pcm = Pcm {
-        sample_rate,
-        channels,
-    };
-    if pcm.frames() == 0 {
-        return Err("no samples".to_owned());
-    }
-    Ok(pcm)
+    decode_symphonia(bytes, "mp3")
 }
 
-/// The RIFF WAVE file `bytes` decoded whole, samples scaled to `-1.0..1.0`:
-/// PCM of 8 bits (unsigned), 16, 24 or 32 bits (signed), or 32-bit IEEE float
-/// (the UTF-8 3.x game's sound effects are all of them but 8-bit). A `data` chunk that claims
-/// more than the file holds is read up to its end, and a partial last frame
-/// is dropped.
-#[allow(clippy::cast_possible_truncation)]
+/// The RIFF WAVE file `bytes` decoded whole, samples scaled to `-1.0..1.0`: PCM of 8 bits (unsigned),
+/// 16, 24 or 32 bits (signed), or IEEE float. A `data` chunk that claims more than the file holds is
+/// read up to its end, and a partial last frame is dropped.
 pub fn decode_wav(bytes: &[u8]) -> Result<Pcm, String> {
-    let mut format = None;
-    let mut data = None;
-    let mut rest = bytes.get(12..).ok_or("truncated header")?;
-    while rest.len() >= 8 {
-        let id = &rest[..4];
-        let size = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-        let body = &rest[8..];
-        let chunk = &body[..size.min(body.len())];
-        match id {
-            b"fmt " => format = Some(chunk),
-            b"data" => {
-                data = Some(chunk);
-                break;
-            }
-            _ => {}
-        }
-        // Chunks are padded to an even size.
-        rest = body.get(size + (size & 1)..).unwrap_or_default();
+    decode_symphonia(bytes, "wav")
+}
+
+/// `bytes` decoded whole by Symphonia: probed as a file with the extension `extension`, then every
+/// packet of its first audio track decoded to `f32` and split into one vector per channel. A packet
+/// that does not decode is skipped; the end of the data, a read that fails or a stream that changes
+/// its rate or channels mid-way (it would play at the wrong pitch) ends the sound there.
+fn decode_symphonia(bytes: &[u8], extension: &str) -> Result<Pcm, String> {
+    if bytes.is_empty() {
+        return Err("empty audio payload".to_owned());
     }
-    let format = format.filter(|f| f.len() >= 16).ok_or("no fmt chunk")?;
-    let data = data.ok_or("no data chunk")?;
-    let tag = u16::from_le_bytes([format[0], format[1]]);
-    let channel_count = usize::from(u16::from_le_bytes([format[2], format[3]]));
-    let sample_rate = u32::from_le_bytes([format[4], format[5], format[6], format[7]]);
-    let bits = u16::from_le_bytes([format[14], format[15]]);
-    if channel_count == 0 || sample_rate == 0 {
-        return Err("no channels or sample rate".to_owned());
+    let mut hint = Hint::new();
+    hint.with_extension(extension);
+    let mut owned = bytes.to_vec();
+    if extension == "wav" && owned.len() >= 12 {
+        // Symphonia ends the file where its RIFF header says; tools that stream a WAVE write 0 or
+        // `FFFFFFFF` there, and the rest of the file is the sound all the same.
+        let riff_size = u32::try_from(owned.len() - 8).unwrap_or(u32::MAX);
+        owned[4..8].copy_from_slice(&riff_size.to_le_bytes());
     }
-    let (width, sample): (usize, fn(&[u8]) -> f32) = match (tag, bits) {
-        (1, 8) => (1, |b| (f32::from(b[0]) - 128.0) / 128.0),
-        (1, 16) => (2, |b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0),
-        (1, 24) => (3, |b| {
-            let value = i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8;
-            (f64::from(value) / 8_388_608.0) as f32
-        }),
-        (1, 32) => (4, |b| {
-            let value = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-            (f64::from(value) / 2_147_483_648.0) as f32
-        }),
-        (3, 32) => (4, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-        _ => return Err(format!("WAVE format {tag} of {bits} bits")),
+    let source = MediaSourceStream::new(Box::new(Cursor::new(owned)), Default::default());
+    // Gapless: the encoder delay and padding of an MP3 or Vorbis file are trimmed, so a looped track
+    // does not click at its seam.
+    let format_options = FormatOptions {
+        enable_gapless: true,
+        ..Default::default()
     };
-    let mut channels =
-        vec![Vec::with_capacity(data.len() / (width * channel_count)); channel_count];
-    for frame in data.chunks_exact(width * channel_count) {
-        for (channel, raw) in channels.iter_mut().zip(frame.chunks_exact(width)) {
-            channel.push(sample(raw));
+    let probed = get_probe()
+        .format(&hint, source, &format_options, &MetadataOptions::default())
+        .map_err(|e| format!("unsupported audio container: {e}"))?;
+    let mut format = probed.format;
+    let track = format
+        .default_track()
+        .or_else(|| format.tracks().first())
+        .ok_or("no audio track")?;
+    let track_id = track.id;
+    let mut decoder = get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| format!("cannot decode the audio: {e}"))?;
+
+    let mut rate_and_channels = None;
+    let mut channels: Vec<Vec<f32>> = Vec::new();
+    let mut scratch: Option<SampleBuffer<f32>> = None;
+    // The end of the data is an error like any other the demuxer gives; what was decoded stays.
+    while let Ok(packet) = format.next_packet() {
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(decoded) => decoded,
+            // A damaged packet: its samples are gone, look on.
+            Err(SymphoniaError::DecodeError(_) | SymphoniaError::IoError(_)) => continue,
+            Err(_) => break,
+        };
+        let spec = *decoded.spec();
+        let count = spec.channels.count();
+        let (rate, expected) = *rate_and_channels.get_or_insert_with(|| {
+            channels = vec![Vec::new(); count];
+            (spec.rate, count)
+        });
+        if spec.rate != rate || count != expected || count == 0 {
+            break;
+        }
+        // Packets can differ in size (Vorbis blocks); the buffer is regrown for a longer one.
+        let capacity = decoded.capacity() as u64;
+        let buffer = match &mut scratch {
+            Some(buffer) if buffer.capacity() >= decoded.capacity() * count => buffer,
+            slot => slot.insert(SampleBuffer::new(capacity, spec)),
+        };
+        // Planar: one run of `frames` samples per channel, in channel order.
+        buffer.copy_planar_ref(decoded);
+        let samples = buffer.samples();
+        let frames = samples.len() / count;
+        for (channel, plane) in channels.iter_mut().zip(samples.chunks_exact(frames.max(1))) {
+            channel.extend_from_slice(plane);
         }
     }
+    let (sample_rate, _) = rate_and_channels.ok_or("no samples")?;
     let pcm = Pcm {
         sample_rate,
         channels,
@@ -979,27 +927,28 @@ mod tests {
         found
     }
 
+    /// `count` silent MPEG-1 Layer III frames (128 kbit/s, 44.1 kHz, stereo, 417 bytes each: a
+    /// header and an all-zero body, which decodes to 1152 frames of silence).
+    fn silent_mp3(count: usize) -> Vec<u8> {
+        let frame = [&[0xFF, 0xFB, 0x90, 0x00][..], &[0; 413]].concat();
+        frame.repeat(count)
+    }
+
     #[test]
     fn an_id3v2_tag_is_skipped_even_when_it_holds_a_frame_sync() {
         // A tag of 4 bytes whose text starts with a UTF-16 byte order mark.
         let tagged = [
             b"ID3\x03\0\0\0\0\0\x04".as_slice(),
             &[0xFF, 0xFE, 0x22, 0x59],
-            b"rest",
+            &silent_mp3(8),
         ]
         .concat();
-        assert_eq!(after_id3v2(&tagged), b"rest");
-        // Without a tag, or with a size that is not synchsafe, the bytes are whole.
-        assert_eq!(after_id3v2(b"\xFF\xFB\x90"), b"\xFF\xFB\x90");
-        assert_eq!(
-            after_id3v2(b"ID3\x03\0\0\xFF\xFF\xFF\xFFxx"),
-            b"ID3\x03\0\0\xFF\xFF\xFF\xFFxx"
-        );
-        // A tag with a footer holds ten more bytes.
-        let footer = [b"ID3\x04\0\x10\0\0\0\x02".as_slice(), b"ab", &[0; 10], b"x"].concat();
-        assert_eq!(after_id3v2(&footer), b"x");
-        // A tag longer than the file leaves nothing.
-        assert_eq!(after_id3v2(b"ID3\x03\0\0\0\0\x7F\x7Fab"), b"");
+        let plain = decode_audio(&silent_mp3(8)).unwrap();
+        let pcm = decode_audio(&tagged).unwrap();
+        assert_eq!((pcm.sample_rate, pcm.channels.len()), (44_100, 2));
+        assert!(pcm.frames() >= 1152 * 7, "{} frames", pcm.frames());
+        assert_eq!(pcm, plain);
+        assert!(pcm.channels.iter().flatten().all(|&s| s == 0.0));
     }
 
     #[test]
@@ -1058,7 +1007,7 @@ mod tests {
         assert_eq!(block_start(0.5, 3.0), 3.0 + MIDI_START_LEAD);
     }
 
-    /// A RIFF WAVE file of `data` (a `fmt ` chunk, an odd-sized `LIST` chunk
+    /// A RIFF WAVE file of `data` (a `fmt ` chunk, an odd-sized `junk` chunk
     /// in between to test the padding, then the `data` chunk).
     fn wav(tag: u16, channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
         let mut out = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
@@ -1070,7 +1019,7 @@ mod tests {
         out.extend((rate * u32::from(block)).to_le_bytes());
         out.extend(block.to_le_bytes());
         out.extend(bits.to_le_bytes());
-        out.extend(b"LIST\x03\0\0\0abc\0");
+        out.extend(b"junk\x03\0\0\0abc\0");
         out.extend(b"data");
         out.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
         out.extend(data);
