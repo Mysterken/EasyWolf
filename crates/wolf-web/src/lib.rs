@@ -428,6 +428,8 @@ impl WebGame {
         let mut session = SettingsSession::new(load_settings(
             storage.as_ref().map(|storage| storage as &dyn SaveStore),
         ));
+        // A keyboard may be behind the page: the header of the modal hints at its Back key.
+        session.set_show_key_hints(true);
         host.set_audio(session.wrap_audio(Box::new(web_audio.clone())));
         host.interactive_text_input = true;
         // Only a finger makes a tap, so a mouse never reaches the assist.

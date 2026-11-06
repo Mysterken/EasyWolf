@@ -60,6 +60,14 @@ const OPEN_LABEL: &str = "Open";
 
 /// Rows every tab reserves room for, so the card keeps its size from tab to tab.
 const MAX_ROWS: u32 = 6;
+/// The first row of the page of at most [`MAX_ROWS`] rows that shows row `selected` of a tab of
+/// `len` rows: the first rows while the selection is among them, else the page ends on the
+/// selection. The `Display` tab outgrows one page once the developer rows are unlocked.
+fn first_visible_row(selected: usize, len: usize) -> usize {
+    let page = MAX_ROWS as usize;
+    selected.min(len.saturating_sub(1)).saturating_sub(page - 1)
+}
+
 /// The longest choice text the control column holds, in glyphs.
 const CHOICE_CHARS: usize = 13;
 
@@ -142,18 +150,11 @@ pub enum SettingsTab {
     Touch,
     Display,
     Audio,
-    Developer,
 }
 
 impl SettingsTab {
-    /// Every tab in header order.
-    const ORDER: [Self; 5] = [
-        Self::Controls,
-        Self::Touch,
-        Self::Display,
-        Self::Audio,
-        Self::Developer,
-    ];
+    /// Every tab in header order. The developer rows are the foot of `Display`, once unlocked.
+    const ORDER: [Self; 4] = [Self::Controls, Self::Touch, Self::Display, Self::Audio];
 
     /// The tab's place in the header, from 0.
     pub(crate) fn index(self) -> usize {
@@ -175,39 +176,32 @@ impl SettingsTab {
             Self::Touch => "Touch",
             Self::Display => "Display",
             Self::Audio => "Audio",
-            Self::Developer => "Developer",
         }
     }
 
-    /// The tab after this one, wrapping around; `Developer` is skipped while it is locked.
-    pub fn next(&self, developer_unlocked: bool) -> Self {
-        self.step(developer_unlocked, true)
+    /// The tab after this one, wrapping around.
+    pub fn next(&self) -> Self {
+        self.step(true)
     }
 
-    /// The tab before this one, wrapping around; `Developer` is skipped while it is locked.
-    pub fn prev(&self, developer_unlocked: bool) -> Self {
-        self.step(developer_unlocked, false)
+    /// The tab before this one, wrapping around.
+    pub fn prev(&self) -> Self {
+        self.step(false)
     }
 
-    fn step(&self, developer_unlocked: bool, forward: bool) -> Self {
+    fn step(&self, forward: bool) -> Self {
         let len = Self::ORDER.len();
-        let mut index = Self::ORDER.iter().position(|tab| tab == self).unwrap_or(0);
-        // At most one full turn: `Controls` is always visible.
-        for _ in 0..len {
-            index = if forward {
-                (index + 1) % len
-            } else {
-                (index + len - 1) % len
-            };
-            let tab = Self::ORDER.get(index).copied().unwrap_or_default();
-            if developer_unlocked || tab != Self::Developer {
-                return tab;
-            }
-        }
-        Self::Controls
+        let index = Self::ORDER.iter().position(|tab| tab == self).unwrap_or(0);
+        let index = if forward {
+            (index + 1) % len
+        } else {
+            (index + len - 1) % len
+        };
+        Self::ORDER.get(index).copied().unwrap_or_default()
     }
 
-    /// How many setting rows the tab lists. A locked `Developer` tab lists its gate alone.
+    /// How many setting rows the tab lists. `Display` lists the developer rows after its own
+    /// once they are unlocked.
     pub fn row_count(&self, developer_unlocked: bool) -> usize {
         self.rows(developer_unlocked).len()
     }
@@ -229,6 +223,19 @@ impl SettingsTab {
                 Setting::LongPress,
                 Setting::TwoFingerCancel,
             ],
+            Self::Display if developer_unlocked => &[
+                Setting::ScaleMode,
+                Setting::TextureFilter,
+                Setting::ExtendMap,
+                Setting::DiagnosticHud,
+                Setting::HudCorner,
+                Setting::DeveloperOptions,
+                Setting::NoClip,
+                Setting::FastForward,
+                Setting::ShowCollision,
+                Setting::ShowEventIds,
+                Setting::DiagnosticPanel,
+            ],
             Self::Display => &[
                 Setting::ScaleMode,
                 Setting::TextureFilter,
@@ -242,15 +249,6 @@ impl SettingsTab {
                 Setting::SeVolume,
                 Setting::SoundFont,
             ],
-            Self::Developer if developer_unlocked => &[
-                Setting::DeveloperOptions,
-                Setting::NoClip,
-                Setting::FastForward,
-                Setting::ShowCollision,
-                Setting::ShowEventIds,
-                Setting::DiagnosticPanel,
-            ],
-            Self::Developer => &[Setting::DeveloperOptions],
         }
     }
 }
@@ -777,15 +775,11 @@ fn flow_tabs(
     left: i32,
     right: i32,
     top: i32,
-    developer_unlocked: bool,
-) -> ([Option<(SettingsTab, HudBounds)>; 5], u32) {
+) -> ([Option<(SettingsTab, HudBounds)>; 4], u32) {
     let m = |n: u32| scale.saturating_mul(n);
-    let mut rects = [None; 5];
+    let mut rects = [None; 4];
     let (mut x, mut y, mut lines) = (left, top, 1);
-    let visible = SettingsTab::ORDER
-        .into_iter()
-        .filter(|tab| developer_unlocked || *tab != SettingsTab::Developer);
-    for (slot, tab) in rects.iter_mut().zip(visible) {
+    for (slot, tab) in rects.iter_mut().zip(SettingsTab::ORDER) {
         let width = text_width(tab.name(), scale).saturating_add(m(8));
         if x > left && i64::from(x) + i64::from(width) > i64::from(right) {
             x = left;
@@ -859,9 +853,8 @@ impl Layout {
         let inner_left = left.saturating_add_unsigned(m(PAD));
         let inner_right = left.saturating_add_unsigned(width.saturating_sub(m(PAD)));
 
-        // The tab pills wrap by width alone, and the card keeps its size when the Developer tab
-        // appears, so its line is always reserved.
-        let (_, tab_lines) = flow_tabs(scale, inner_left, inner_right, 0, true);
+        // The tab pills wrap by width alone.
+        let (_, tab_lines) = flow_tabs(scale, inner_left, inner_right, 0);
         let row_h = if stacked { STACKED_ROW_H } else { ROW_H };
         let footer_lines = if stacked { 3 } else { 1 };
         let height = m(card_units(tab_lines, row_h, footer_lines));
@@ -957,15 +950,8 @@ impl Layout {
 
     /// The header pills of the visible tabs, left to right, wrapping onto a second line on a card
     /// too narrow for them.
-    fn tab_rects(&self, developer_unlocked: bool) -> [Option<(SettingsTab, HudBounds)>; 5] {
-        flow_tabs(
-            self.scale,
-            self.tabs_left,
-            self.tabs_right,
-            self.tabs_y,
-            developer_unlocked,
-        )
-        .0
+    fn tab_rects(&self) -> [Option<(SettingsTab, HudBounds)>; 4] {
+        flow_tabs(self.scale, self.tabs_left, self.tabs_right, self.tabs_y).0
     }
 
     fn row_rect(&self, index: usize) -> HudBounds {
@@ -1206,8 +1192,8 @@ impl SettingsOverlay {
                 self.close();
                 return true;
             }
-            SettingsNav::NextTab => self.switch_tab(tab.next(unlocked)),
-            SettingsNav::PrevTab => self.switch_tab(tab.prev(unlocked)),
+            SettingsNav::NextTab => self.switch_tab(tab.next()),
+            SettingsNav::PrevTab => self.switch_tab(tab.prev()),
             SettingsNav::Up => self.select_row((row + rows.len() - 1) % rows.len().max(1)),
             SettingsNav::Down => self.select_row((row + 1) % rows.len().max(1)),
             SettingsNav::Left => {
@@ -1247,7 +1233,7 @@ impl SettingsOverlay {
         canvas_height: u32,
         soundfonts: &[String],
     ) -> bool {
-        let SettingsOverlayState::Open { tab, .. } = self.state else {
+        let SettingsOverlayState::Open { tab, selected_row } = self.state else {
             return false;
         };
         self.drag_row = None;
@@ -1276,14 +1262,22 @@ impl SettingsOverlay {
             self.clamp_row(settings);
             return true;
         }
-        for (header, bounds) in layout.tab_rects(unlocked).into_iter().flatten() {
+        for (header, bounds) in layout.tab_rects().into_iter().flatten() {
             if contains(bounds, x, y) {
                 self.switch_tab(header);
                 return true;
             }
         }
-        for (index, setting) in tab.rows(unlocked).iter().copied().enumerate() {
-            let row = layout.row_rect(index);
+        let rows = tab.rows(unlocked);
+        let first = first_visible_row(selected_row, rows.len());
+        for (index, setting) in rows
+            .iter()
+            .copied()
+            .enumerate()
+            .skip(first)
+            .take(MAX_ROWS as usize)
+        {
+            let row = layout.row_rect(index - first);
             if !contains(row, x, y) {
                 continue;
             }
@@ -1312,12 +1306,18 @@ impl SettingsOverlay {
         canvas_width: u32,
         canvas_height: u32,
     ) -> bool {
-        let SettingsOverlayState::Open { tab, .. } = self.state else {
+        let SettingsOverlayState::Open { tab, selected_row } = self.state else {
             return false;
         };
         let layout = Layout::new(canvas_width, canvas_height);
         let rows = tab.rows(settings.developer_options);
-        let under_pointer = || (0..rows.len()).find(|&i| contains(layout.row_rect(i), x, y));
+        let first = first_visible_row(selected_row, rows.len());
+        let shown = first..rows.len().min(first + MAX_ROWS as usize);
+        let under_pointer = || {
+            shown
+                .clone()
+                .find(|&i| contains(layout.row_rect(i - first), x, y))
+        };
         let Some(index) = self.drag_row.or_else(under_pointer) else {
             return false;
         };
@@ -1327,7 +1327,7 @@ impl SettingsOverlay {
         let (Kind::Slider, Some(spec)) = (setting.kind(), setting.slider()) else {
             return false;
         };
-        let track = layout.track(layout.control(layout.row_rect(index)));
+        let track = layout.track(layout.control(layout.row_rect(index.saturating_sub(first))));
         setting.set_slider_index(settings, step_at(track, spec, x));
         true
     }
@@ -1338,8 +1338,12 @@ impl SettingsOverlay {
             return;
         };
         let defaults = PlayerSettings::default();
-        for setting in tab.rows(true) {
-            setting.reset(settings, &defaults);
+        // The developer rows of `Display` reset while they show; the gate that shows them stays
+        // as the player set it, or the rows would vanish under the finger that reset them.
+        for setting in tab.rows(settings.developer_options) {
+            if *setting != Setting::DeveloperOptions {
+                setting.reset(settings, &defaults);
+            }
         }
     }
 
@@ -1399,7 +1403,7 @@ impl SettingsOverlay {
         canvas.draw_vector_icon(VectorIcon::Close, close_cx, close_cy, close_size, TEXT_DIM);
 
         // Tab bar.
-        for (header, bounds) in layout.tab_rects(unlocked).into_iter().flatten() {
+        for (header, bounds) in layout.tab_rects().into_iter().flatten() {
             let ink = if header == tab {
                 canvas.fill_rounded_gradient_v(
                     bounds.x,
@@ -1434,8 +1438,15 @@ impl SettingsOverlay {
         // Rows.
         let rows = tab.rows(unlocked);
         let selected = selected_row.min(rows.len().saturating_sub(1));
-        for (index, setting) in rows.iter().copied().enumerate() {
-            let row = layout.row_rect(index);
+        let first = first_visible_row(selected, rows.len());
+        for (index, setting) in rows
+            .iter()
+            .copied()
+            .enumerate()
+            .skip(first)
+            .take(MAX_ROWS as usize)
+        {
+            let row = layout.row_rect(index - first);
             if index == selected {
                 canvas.fill_rounded_rect(row.x, row.y, row.width, row.height, m(3), ROW_HIGHLIGHT);
             }
@@ -1894,27 +1905,21 @@ mod tests {
     #[test]
     fn tab_names_rows_and_cycling() {
         let names: Vec<_> = SettingsTab::ORDER.iter().map(SettingsTab::name).collect();
-        assert_eq!(
-            names,
-            ["Controls", "Touch", "Display", "Audio", "Developer"]
-        );
+        assert_eq!(names, ["Controls", "Touch", "Display", "Audio"]);
 
+        // The developer rows (the gate, no-clip, fast-forward, the two overlays and the panel)
+        // close the Display tab once unlocked, and no other tab changes.
         let counts: Vec<_> = SettingsTab::ORDER
             .iter()
             .map(|tab| (tab.row_count(false), tab.row_count(true)))
             .collect();
-        assert_eq!(counts, [(6, 6), (5, 5), (5, 5), (4, 4), (1, 6)]);
+        assert_eq!(counts, [(6, 6), (5, 5), (5, 11), (4, 4)]);
 
-        // Locked: Developer is skipped in both directions and the cycle wraps.
-        assert_eq!(SettingsTab::Audio.next(false), SettingsTab::Controls);
-        assert_eq!(SettingsTab::Controls.prev(false), SettingsTab::Audio);
-        // Unlocked: it takes part.
-        assert_eq!(SettingsTab::Audio.next(true), SettingsTab::Developer);
-        assert_eq!(SettingsTab::Developer.next(true), SettingsTab::Controls);
-        assert_eq!(SettingsTab::Controls.prev(true), SettingsTab::Developer);
-        // Stranded on a locked Developer tab, either way leads out.
-        assert_eq!(SettingsTab::Developer.next(false), SettingsTab::Controls);
-        assert_eq!(SettingsTab::Developer.prev(false), SettingsTab::Audio);
+        // The cycle wraps over the four tabs, locked or not.
+        assert_eq!(SettingsTab::Audio.next(), SettingsTab::Controls);
+        assert_eq!(SettingsTab::Controls.prev(), SettingsTab::Audio);
+        assert_eq!(SettingsTab::Display.next(), SettingsTab::Audio);
+        assert_eq!(SettingsTab::Display.prev(), SettingsTab::Touch);
     }
 
     #[test]
@@ -1955,9 +1960,10 @@ mod tests {
         nav(&mut overlay, &mut settings, SettingsNav::PrevTab);
         assert_eq!(overlay.active_tab(), Some(SettingsTab::Audio));
 
+        // Unlocking the developer rows adds no tab.
         settings.developer_options = true;
         nav(&mut overlay, &mut settings, SettingsNav::NextTab);
-        assert_eq!(overlay.active_tab(), Some(SettingsTab::Developer));
+        assert_eq!(overlay.active_tab(), Some(SettingsTab::Controls));
     }
 
     #[test]
@@ -2038,9 +2044,11 @@ mod tests {
         assert_eq!(settings.long_press_ms, 2000);
 
         settings.developer_options = true;
-        overlay.open(SettingsTab::Developer);
-        nav(&mut overlay, &mut settings, SettingsNav::Down);
-        nav(&mut overlay, &mut settings, SettingsNav::Down);
+        overlay.open(SettingsTab::Display);
+        // Past the five display rows and the gate and no-clip rows: fast-forward.
+        for _ in 0..7 {
+            nav(&mut overlay, &mut settings, SettingsNav::Down);
+        }
         for _ in 0..20 {
             nav(&mut overlay, &mut settings, SettingsNav::Right);
         }
@@ -2182,39 +2190,87 @@ mod tests {
     }
 
     #[test]
-    fn developer_gate_row_unlocks_the_tab_and_keeps_the_row_in_range() {
-        let mut overlay = open_on(SettingsTab::Developer);
+    fn the_developer_rows_follow_the_gate_and_keep_the_row_in_range() {
+        let mut overlay = open_on(SettingsTab::Display);
         let mut settings = PlayerSettings::default();
-        // Locked: only the gate, and it can be switched on.
-        nav(&mut overlay, &mut settings, SettingsNav::Down);
-        assert_eq!(overlay.selected_row(), Some(0));
-        nav(&mut overlay, &mut settings, SettingsNav::Confirm);
-        assert!(settings.developer_options);
+        // Locked: the five display rows alone, and Up wraps to the last of them.
         nav(&mut overlay, &mut settings, SettingsNav::Up);
+        assert_eq!(overlay.selected_row(), Some(4));
+        // Unlocked: six more rows, the gate first.
+        settings.developer_options = true;
+        nav(&mut overlay, &mut settings, SettingsNav::Down);
         assert_eq!(overlay.selected_row(), Some(5));
-
-        // Switching it off from row 0 and resetting from row 5 both pull the row back in.
-        nav(&mut overlay, &mut settings, SettingsNav::ResetDefaults);
+        assert_eq!(
+            SettingsTab::Display.rows(true)[5],
+            Setting::DeveloperOptions
+        );
+        // Switching the gate off pulls the row back in.
+        nav(&mut overlay, &mut settings, SettingsNav::Confirm);
         assert!(!settings.developer_options);
-        assert_eq!(overlay.selected_row(), Some(0));
+        overlay.select_row(10);
+        overlay.clamp_row(&settings);
+        assert_eq!(overlay.selected_row(), Some(4));
     }
 
     #[test]
-    fn the_diagnostic_panel_row_ends_the_unlocked_developer_tab() {
-        let rows = SettingsTab::Developer.rows(true);
+    fn up_from_the_first_display_row_wraps_to_the_diagnostic_panel_when_unlocked() {
+        let mut overlay = open_on(SettingsTab::Display);
+        let mut settings = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        nav(&mut overlay, &mut settings, SettingsNav::Up);
+        assert_eq!(overlay.selected_row(), Some(10));
+    }
+
+    #[test]
+    fn resetting_the_display_tab_resets_the_developer_rows_but_not_their_gate() {
+        let mut overlay = open_on(SettingsTab::Display);
+        let mut settings = PlayerSettings {
+            developer_options: true,
+            no_clip: true,
+            show_collision: true,
+            show_event_ids: true,
+            fast_forward_speed: 8,
+            scale_mode: ScaleMode::Stretch,
+            ..PlayerSettings::default()
+        };
+        nav(&mut overlay, &mut settings, SettingsNav::ResetDefaults);
+        let defaults = PlayerSettings::default();
+        assert_eq!(settings.scale_mode, defaults.scale_mode);
+        assert!(!settings.no_clip);
+        assert!(!settings.show_collision && !settings.show_event_ids);
+        assert_eq!(settings.fast_forward_speed, defaults.fast_forward_speed);
+        assert!(
+            settings.developer_options,
+            "the rows stay where the player found them"
+        );
+
+        // Locked, the rows are not there to reset.
+        let mut locked = PlayerSettings {
+            no_clip: true,
+            ..PlayerSettings::default()
+        };
+        nav(&mut overlay, &mut locked, SettingsNav::ResetDefaults);
+        assert!(locked.no_clip);
+    }
+
+    #[test]
+    fn the_diagnostic_panel_row_ends_the_unlocked_display_tab() {
+        let rows = SettingsTab::Display.rows(true);
         assert_eq!(rows.last().copied(), Some(Setting::DiagnosticPanel));
         assert_eq!(Setting::DiagnosticPanel.label(), "Diagnostic Panel");
         assert!(
-            !SettingsTab::Developer
+            !SettingsTab::Display
                 .rows(false)
                 .contains(&Setting::DiagnosticPanel),
-            "locked: only the gate"
+            "locked: no developer rows"
         );
     }
 
     #[test]
     fn confirming_the_diagnostic_panel_row_asks_for_the_panel_once() {
-        let mut overlay = open_on(SettingsTab::Developer);
+        let mut overlay = open_on(SettingsTab::Display);
         let mut settings = PlayerSettings {
             developer_options: true,
             ..PlayerSettings::default()
@@ -2233,11 +2289,13 @@ mod tests {
 
     #[test]
     fn other_developer_rows_never_ask_for_the_panel() {
-        let mut overlay = open_on(SettingsTab::Developer);
+        let mut overlay = open_on(SettingsTab::Display);
         let mut settings = PlayerSettings {
             developer_options: true,
             ..PlayerSettings::default()
         };
+        // From the gate (the sixth row) to the row before the panel.
+        overlay.select_row(5);
         for _ in 0..5 {
             nav(&mut overlay, &mut settings, SettingsNav::Confirm);
             nav(&mut overlay, &mut settings, SettingsNav::Down);
@@ -2252,13 +2310,16 @@ mod tests {
             developer_options: true,
             ..PlayerSettings::default()
         };
-        let mut overlay = open_on(SettingsTab::Developer);
-        let gate = center(SettingsOverlay::row_bounds(w, h, 0));
+        let mut overlay = open_on(SettingsTab::Display);
+        // The page shows six rows: the gate is the sixth of the first page.
+        let gate = center(SettingsOverlay::row_bounds(w, h, 5));
         assert!(click(&mut overlay, &mut settings, gate));
-        assert!(!overlay.take_open_diagnostic(), "row 0 is the gate");
+        assert!(!overlay.take_open_diagnostic(), "row 5 is the gate");
         assert!(!settings.developer_options, "which the press flipped off");
         settings.developer_options = true;
 
+        // With the last row selected the page ends on it, in the sixth place.
+        overlay.select_row(10);
         let button = center(SettingsOverlay::row_bounds(w, h, 5));
         assert!(click(&mut overlay, &mut settings, button));
         assert!(overlay.take_open_diagnostic());
@@ -2271,15 +2332,9 @@ mod tests {
             developer_options: true,
             ..PlayerSettings::default()
         };
-        let mut overlay = open_on(SettingsTab::Developer);
-        let mut with_row = buffer(w, h, Color::BLACK);
-        overlay.render(
-            &mut OverlayCanvas::from_slice(w, h, &mut with_row),
-            &settings,
-            &[],
-        );
-        // Select another row to be sure the label is not just the highlight.
-        overlay.select_row(1);
+        let mut overlay = open_on(SettingsTab::Display);
+        // The page follows the selection: with the last row selected it ends on the panel row.
+        overlay.select_row(10);
         let mut other = buffer(w, h, Color::BLACK);
         overlay.render(
             &mut OverlayCanvas::from_slice(w, h, &mut other),
@@ -2377,6 +2432,12 @@ mod tests {
             // field on another tab keeps its edit.
             let defaults = PlayerSettings::default();
             for setting in tab.rows(true) {
+                // The gate of the developer rows keeps the player's choice through a reset of
+                // the tab that shows them.
+                if *setting == Setting::DeveloperOptions {
+                    assert!(settings.developer_options, "{tab:?}: the gate stays on");
+                    continue;
+                }
                 let mut probe = defaults.clone();
                 setting.reset(&mut probe, &settings);
                 assert_eq!(probe, defaults, "{tab:?} / {setting:?}");
@@ -2391,18 +2452,18 @@ mod tests {
         let mut settings = PlayerSettings::default();
         overlay.select_row(3);
         let layout = Layout::new(1280, 720);
-        let (_, audio) = layout.tab_rects(false)[3].unwrap();
+        let (_, audio) = layout.tab_rects()[3].unwrap();
         assert!(click(&mut overlay, &mut settings, center(audio)));
         assert_eq!(overlay.active_tab(), Some(SettingsTab::Audio));
         assert_eq!(overlay.selected_row(), Some(0));
 
-        // The Developer header exists only once unlocked.
-        assert!(layout.tab_rects(false)[4].is_none());
+        // There is no fifth header: the developer rows are the foot of Display.
+        assert_eq!(layout.tab_rects().iter().flatten().count(), 4);
+        let (tab, display) = layout.tab_rects()[2].unwrap();
+        assert_eq!(tab, SettingsTab::Display);
         settings.developer_options = true;
-        let (tab, dev) = layout.tab_rects(true)[4].unwrap();
-        assert_eq!(tab, SettingsTab::Developer);
-        click(&mut overlay, &mut settings, center(dev));
-        assert_eq!(overlay.active_tab(), Some(SettingsTab::Developer));
+        click(&mut overlay, &mut settings, center(display));
+        assert_eq!(overlay.active_tab(), Some(SettingsTab::Display));
     }
 
     #[test]
@@ -2667,7 +2728,7 @@ mod tests {
         let track = layout.track(layout.control(row));
         let mut overlay = press_on(SettingsTab::Audio, &mut settings, (track.x, row.y + 3));
         // A press on a tab header latches nothing: row 0 of the new tab is not dragged.
-        let (_, audio) = layout.tab_rects(false)[3].unwrap();
+        let (_, audio) = layout.tab_rects()[3].unwrap();
         assert!(click(&mut overlay, &mut settings, center(audio)));
         let before = settings.clone();
         assert!(!drag(&mut overlay, &mut settings, (track.x + 30, 5)));
@@ -2680,7 +2741,7 @@ mod tests {
         for tab in [SettingsTab::Controls, SettingsTab::Audio] {
             let mut settings = PlayerSettings::default();
             let mut overlay = open_on(tab);
-            let (_, header) = layout.tab_rects(false)[2].unwrap();
+            let (_, header) = layout.tab_rects()[2].unwrap();
             let targets = [
                 center(layout.close_x),
                 center(layout.close),
@@ -2774,7 +2835,7 @@ mod tests {
                 layout.card
             );
             let mut parts = vec![layout.close_x, layout.reset, layout.close];
-            parts.extend(layout.tab_rects(true).into_iter().flatten().map(|(_, b)| b));
+            parts.extend(layout.tab_rects().into_iter().flatten().map(|(_, b)| b));
             parts.extend((0..5).map(|i| layout.row_rect(i)));
             for part in parts {
                 assert!(
@@ -2831,21 +2892,18 @@ mod tests {
         let portrait = Layout::new(1060, 2376);
         assert!(portrait.stacked);
         assert_eq!(portrait.scale, 4);
-        let tabs: Vec<_> = portrait.tab_rects(true).into_iter().flatten().collect();
-        assert_eq!(tabs.len(), 5);
+        let tabs: Vec<_> = portrait.tab_rects().into_iter().flatten().collect();
+        assert_eq!(tabs.len(), 4);
         let lines = tabs
             .iter()
             .map(|(_, b)| b.y)
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(lines.len(), 2, "the pills wrap onto a second line");
-        // The Developer tab appearing does not move anything else.
-        let locked: Vec<_> = portrait.tab_rects(false).into_iter().flatten().collect();
-        assert_eq!(&locked[..], &tabs[..4]);
 
         // A wide window keeps one line per row and one for the tabs.
         let landscape = Layout::new(2376, 1060);
         assert!(!landscape.stacked);
-        let tabs = landscape.tab_rects(true).into_iter().flatten();
+        let tabs = landscape.tab_rects().into_iter().flatten();
         let lines = tabs
             .map(|(_, b)| b.y)
             .collect::<std::collections::BTreeSet<_>>();
@@ -3118,7 +3176,7 @@ mod tests {
     fn the_active_tab_is_a_sky_gradient() {
         let (w, h) = (1280, 720);
         let (pixels, layout) = rendered(w, h, Color::BLACK);
-        let (_, tab) = layout.tab_rects(false)[0].unwrap();
+        let (_, tab) = layout.tab_rects()[0].unwrap();
         let x = tab.x + i32::try_from(layout.m(2)).unwrap();
         let top = at(&pixels, w, x, tab.y + i32::try_from(layout.m(4)).unwrap());
         let bottom = at(&pixels, w, x, tab.y + i32::try_from(layout.m(12)).unwrap());

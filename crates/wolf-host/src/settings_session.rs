@@ -3,7 +3,7 @@
 //! overlay drawn over the game, and what has to follow an edit.
 //!
 //! Every front end holds one [`SettingsSession`] and forwards its input to it, so the three of
-//! them behave the same: the modal opens from the gear or a key and freezes the game while it is
+//! them behave the same: the modal opens from a key (or the host's own button) and freezes the game while it is
 //! open, the sliders reach the audio at once, the host's interaction switches follow the
 //! settings, and an edit is reported once for the front end to save. The session reads no file
 //! and draws on no window; the front end gives it input and takes pixels.
@@ -19,11 +19,13 @@ use crate::audio_volume::{VolumeHandle, Volumes, scaled};
 use crate::engine::EngineHost;
 use crate::overlay_layer::OverlayLayer;
 use crate::settings::{
-    FAST_FORWARD_MAX, FAST_FORWARD_MIN, HudMode, LONG_PRESS_MAX_MS, LONG_PRESS_MIN_MS,
-    PlayerSettings, SoundFontChoice,
+    FAST_FORWARD_MAX, FAST_FORWARD_MIN, LONG_PRESS_MAX_MS, LONG_PRESS_MIN_MS, PlayerSettings,
+    SoundFontChoice,
 };
 use crate::settings_overlay::{SettingsNav, SettingsOverlay};
-use crate::slint_overlay::{ModalSpot, PointerPhase, SlintEvent, SlintOverlay};
+use crate::slint_overlay::{
+    ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay,
+};
 
 /// How far the modal's animations move on each frame that is drawn while one runs.
 const ANIMATION_STEP: Duration = Duration::from_millis(16);
@@ -112,6 +114,10 @@ pub struct SettingsSession {
     /// The modal's "Reset to Defaults" button was pressed and [`Self::take_reset_to_defaults`]
     /// has not told the front end yet.
     reset_to_defaults: bool,
+    /// How the modal stands in the window: a dialog, or a drawer on the right edge.
+    presentation: SettingsPresentation,
+    /// The header shows the [B] BACK hint.
+    show_key_hints: bool,
 }
 
 impl SettingsSession {
@@ -132,6 +138,8 @@ impl SettingsSession {
             context: SettingsContext::System,
             in_game: true,
             reset_to_defaults: false,
+            presentation: SettingsPresentation::CenteredModal,
+            show_key_hints: false,
         }
     }
 
@@ -175,7 +183,7 @@ impl SettingsSession {
         }
     }
 
-    /// Draws the overlay's text (the modal, the HUD, the gear, the developer panel's chrome) with
+    /// Draws the overlay's text (the modal, the HUD, the developer panel's chrome) with
     /// `font`, a face of the device; `None` returns to the built-in 8 x 8 font. The next
     /// [`Self::compose`] redraws the whole overlay in it.
     pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
@@ -251,12 +259,43 @@ impl SettingsSession {
         self.overlay.toggle();
     }
 
+    /// Opens the modal unless it is open already.
+    pub fn open(&mut self) {
+        if !self.overlay.is_open() {
+            self.overlay.toggle();
+        }
+    }
+
     pub fn close(&mut self) {
         self.overlay.close();
     }
 
     pub fn overlay(&self) -> &SettingsOverlay {
         &self.overlay
+    }
+
+    /// How the modal stands in the window.
+    pub fn presentation(&self) -> SettingsPresentation {
+        self.presentation
+    }
+
+    /// Stands the modal as a dialog in the middle of the window (the default: the launcher, a
+    /// desktop, the web) or as a drawer on the right edge (a phone in a game). It takes effect on
+    /// the modal now open, if any, and on every later one.
+    pub fn set_presentation(&mut self, mode: SettingsPresentation) {
+        self.presentation = mode;
+        if let Some(slint) = &mut self.slint {
+            slint.set_presentation(mode);
+        }
+    }
+
+    /// Whether the header of the modal shows the [B] BACK hint: for a front end with a keyboard
+    /// or a pad behind it.
+    pub fn set_show_key_hints(&mut self, show: bool) {
+        self.show_key_hints = show;
+        if let Some(slint) = &mut self.slint {
+            slint.set_show_key_hints(show);
+        }
     }
 
     /// Whether the game must stand still: the modal is open.
@@ -280,18 +319,11 @@ impl SettingsSession {
     }
 
     /// A press at window pixel `(x, y)` of a `width` x `height` window. True when the modal took
-    /// it. While the modal is closed a press on the gear opens it and is taken as well. The open
-    /// modal takes every press inside the window, since its backdrop covers it all; what the press
-    /// does (a button, a switch, a tab) is decided as the pointer is lifted, in [`Self::release`].
+    /// it. A closed modal takes none: every touch is the game's. The open modal takes every press
+    /// inside the window, since its backdrop covers it all; what the press does (a button, a
+    /// switch, a tab) is decided as the pointer is lifted, in [`Self::release`].
     pub fn press(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
-        if self.is_open() {
-            return self.slint_pointer(x, y, width, height, PointerPhase::Press);
-        }
-        if self.gear_hit(x, y, width, height) {
-            self.overlay.toggle();
-            return true;
-        }
-        false
+        self.is_open() && self.slint_pointer(x, y, width, height, PointerPhase::Press)
     }
 
     /// The pointer or finger that pressed the modal moved to window pixel `(x, y)` of a `width` x
@@ -353,7 +385,10 @@ impl SettingsSession {
     fn sync_slint(&mut self) {
         match (self.overlay.active_tab(), self.slint.is_some()) {
             (Some(tab), false) => {
-                self.slint = Some(SlintOverlay::new(&self.settings, &self.soundfonts, tab));
+                let mut slint = SlintOverlay::new(&self.settings, &self.soundfonts, tab);
+                slint.set_presentation(self.presentation);
+                slint.set_show_key_hints(self.show_key_hints);
+                self.slint = Some(slint);
                 self.push_context();
                 self.layer_is_slint = false;
             }
@@ -409,29 +444,6 @@ impl SettingsSession {
     /// compose again, even with no input, until it stops.
     pub fn is_animating(&self) -> bool {
         self.slint.as_ref().is_some_and(SlintOverlay::is_animating)
-    }
-
-    /// Whether `(x, y)` is on the gear button, which only a closed modal shows.
-    pub fn gear_hit(&self, x: i32, y: i32, width: u32, height: u32) -> bool {
-        !self.is_open()
-            && SettingsOverlay::hit_test_gear_avoiding(
-                x,
-                y,
-                width,
-                height,
-                self.settings.hud_corner,
-                self.settings.hud_mode != HudMode::Off,
-            )
-    }
-
-    /// Where the gear is in a `width` x `height` window.
-    pub fn gear_bounds(&self, width: u32, height: u32) -> HudBounds {
-        SettingsOverlay::gear_bounds_avoiding(
-            width,
-            height,
-            self.settings.hud_corner,
-            self.settings.hud_mode != HudMode::Off,
-        )
     }
 
     /// Closes the modal when its "Diagnostic Panel" row asked for the panel, leaving the opening
@@ -527,14 +539,14 @@ impl SettingsSession {
     }
 
     /// Redraws the overlay layer for a `width` x `height` window and returns it: the modal when
-    /// open, else the diagnostic HUD of the settings and the gear.
+    /// open, else the diagnostic HUD of the settings.
     pub fn compose(&mut self, width: u32, height: u32, stats: &HudStats) -> &OverlayLayer {
         self.compose_with_host(width, height, stats, None)
     }
 
     /// Like [`Self::compose`], with the `host` whose developer diagnostic panel is drawn when it
     /// is open and the modal is not; the panel then takes the whole window, in place of the HUD
-    /// badge and the gear.
+    /// badge.
     pub fn compose_with_host(
         &mut self,
         width: u32,
@@ -567,7 +579,6 @@ impl SettingsSession {
         }
         self.layer_is_slint = false;
         let settings = &self.settings;
-        let hud_on = settings.hud_mode != HudMode::Off;
         let diagnostic = host.filter(|host| host.hud.is_open());
         let mut regions: Vec<HudBounds> = Vec::new();
         if self.overlay.is_open() || diagnostic.is_some() {
@@ -578,12 +589,6 @@ impl SettingsSession {
                 height,
             });
         } else {
-            regions.push(SettingsOverlay::gear_bounds_avoiding(
-                width,
-                height,
-                settings.hud_corner,
-                hud_on,
-            ));
             regions.extend(hud_bounds(
                 width,
                 height,
@@ -606,7 +611,6 @@ impl SettingsSession {
                     host.render_diagnostic_overlay(canvas);
                 } else {
                     render_hud(canvas, settings.hud_mode, settings.hud_corner, stats);
-                    overlay.render_gear(canvas, settings.hud_corner, hud_on);
                 }
             },
         );
@@ -627,6 +631,7 @@ mod tests {
     use wolf_render::Color;
     use wolf_render::overlay::HudCorner;
 
+    use crate::settings::HudMode;
     use crate::settings_overlay::SettingsTab;
 
     fn session() -> SettingsSession {
@@ -812,6 +817,17 @@ mod tests {
     }
 
     #[test]
+    fn open_opens_once_and_never_closes() {
+        let mut session = session();
+        session.open();
+        assert!(session.is_open());
+        session.open();
+        assert!(session.is_open(), "opening an open modal leaves it open");
+        session.close();
+        assert!(!session.is_open());
+    }
+
+    #[test]
     fn input_is_taken_only_while_open() {
         let mut session = session();
         assert!(!session.nav(SettingsNav::Down));
@@ -829,28 +845,57 @@ mod tests {
     }
 
     #[test]
-    fn the_gear_opens_the_modal_where_the_hud_leaves_it() {
+    fn a_closed_modal_has_no_gear_to_press_and_takes_every_touch_to_the_game() {
         let mut session = session();
         let (w, h) = (1280, 720);
-        let gear = session.gear_bounds(w, h);
-        let (x, y) = (gear.x + 2, gear.y + 2);
-        assert!(session.gear_hit(x, y, w, h));
-        assert!(session.press(x, y, w, h));
+        // The corners where the gear sat, with the HUD in either corner, and the middle.
+        for corner in [HudCorner::TopRight, HudCorner::TopLeft] {
+            session.settings.hud_mode = HudMode::Standard;
+            session.settings.hud_corner = corner;
+            for (x, y) in [
+                (w - 40, 40),
+                (40, 40),
+                (40, h - 40),
+                (w - 40, h - 40),
+                (640, 360),
+            ] {
+                let (x, y) = (i32::try_from(x).unwrap(), i32::try_from(y).unwrap());
+                assert!(!session.press(x, y, w, h), "({x}, {y}) goes to the game");
+                assert!(!session.is_open());
+            }
+        }
+        // The key still opens it, and a press then belongs to the modal.
+        session.toggle();
         assert!(session.is_open());
-        assert!(
-            !session.gear_hit(x, y, w, h),
-            "no gear while the modal shows"
-        );
+    }
 
-        // An active HUD in the top-right corner moves the gear to the top-left.
+    #[test]
+    fn the_modal_stands_as_a_dialog_until_it_is_made_a_drawer() {
+        let mut session = session();
+        assert_eq!(session.presentation(), SettingsPresentation::CenteredModal);
+        session.set_presentation(SettingsPresentation::SideDrawer);
+        assert_eq!(session.presentation(), SettingsPresentation::SideDrawer);
+        let (w, h) = (1280, 720);
+        session.toggle();
+        let drawn = |session: &mut SettingsSession| {
+            session
+                .compose(w, h, &HudStats::default())
+                .pixels()
+                .to_vec()
+        };
+        let drawer = drawn(&mut session);
+        // The top right corner of the window is the drawer's card, not the backdrop.
+        let corner = drawer[w as usize - 3 + 2 * w as usize];
+        assert_eq!(corner.a, 255, "the drawer reaches the corner");
+        // Changing the stance while it is open takes effect on the next frame.
+        session.set_presentation(SettingsPresentation::CenteredModal);
+        let dialog = drawn(&mut session);
+        assert!(dialog[w as usize - 3 + 2 * w as usize].a < 255);
+        // And a modal opened afterwards keeps the stance chosen.
+        session.set_presentation(SettingsPresentation::SideDrawer);
         session.close();
-        session.settings.hud_mode = HudMode::Standard;
-        session.settings.hud_corner = HudCorner::TopRight;
-        let moved = session.gear_bounds(w, h);
-        assert!(moved.x < gear.x);
-        assert!(!session.gear_hit(x, y, w, h));
-        assert!(session.press(moved.x + 1, moved.y + 1, w, h));
-        assert!(session.is_open());
+        session.toggle();
+        assert_eq!(drawn(&mut session)[w as usize - 3 + 2 * w as usize].a, 255);
     }
 
     #[test]
@@ -1149,7 +1194,7 @@ mod tests {
     }
 
     #[test]
-    fn compose_draws_the_gear_and_the_hud_and_then_the_modal() {
+    fn compose_draws_the_hud_and_then_the_modal_and_never_a_gear() {
         let mut session = session();
         let (w, h) = (1280, 720);
         let stats = HudStats {
@@ -1157,15 +1202,20 @@ mod tests {
             ..HudStats::default()
         };
         let layer = session.compose(w, h, &stats);
-        assert_eq!(
-            layer.drawn().len(),
-            1,
-            "the gear alone while the HUD is off"
+        assert!(
+            layer.drawn().is_empty(),
+            "nothing over the game while the HUD is off"
+        );
+        assert!(
+            layer
+                .pixels()
+                .iter()
+                .all(|pixel| *pixel == Color::TRANSPARENT)
         );
 
         session.settings.hud_mode = HudMode::Minimal;
         let layer = session.compose(w, h, &stats);
-        assert_eq!(layer.drawn().len(), 2, "gear and HUD");
+        assert_eq!(layer.drawn().len(), 1, "the HUD alone");
         let inked = layer
             .pixels()
             .iter()
@@ -1197,7 +1247,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_panel_takes_the_window_in_place_of_the_hud_and_the_gear() {
+    fn an_open_panel_takes_the_window_in_place_of_the_hud() {
         use wolf_render::HudTab;
         let mut session = session();
         session.settings.hud_mode = HudMode::Minimal;
@@ -1215,7 +1265,7 @@ mod tests {
 
         host.hud.close();
         let layer = session.compose_with_host(w, h, &stats, Some(&host));
-        assert_eq!(layer.drawn().len(), 2, "gear and HUD are back");
+        assert_eq!(layer.drawn().len(), 1, "the HUD is back");
         assert_eq!(layer.pixels()[0], Color::TRANSPARENT);
     }
 
@@ -1247,7 +1297,7 @@ mod tests {
         });
         let mut host = host();
         session.sync_host(&mut host, false);
-        session.overlay.open(SettingsTab::Developer);
+        session.overlay.open(SettingsTab::Display);
         assert!(session.nav(SettingsNav::Up), "wraps to the last row");
         assert!(session.is_open());
         assert!(!host.hud.is_open());
@@ -1272,9 +1322,17 @@ mod tests {
         });
         let mut host = host();
         host.hud.toggle(HudTab::Audio);
-        session.overlay.open(SettingsTab::Developer);
-        compose_once(&mut session);
-        tap(&mut session, ModalSpot::Diagnostic);
+        session.overlay.open(SettingsTab::Display);
+        // A drawer in a window tall enough that the foot of the Display page, where the developer
+        // rows are, shows without scrolling (a dialog is at most 680 logical pixels high).
+        session.set_presentation(SettingsPresentation::SideDrawer);
+        let (w, h) = (1280, 4800);
+        session.compose(w, h, &HudStats::default());
+        let (x, y) = session
+            .modal_spot(w, h, ModalSpot::Diagnostic)
+            .expect("the modal is open");
+        assert!(session.press(x, y, w, h));
+        assert!(session.release(x, y, w, h));
         assert!(!session.is_open());
         session.sync_host(&mut host, false);
         assert_eq!(host.hud.tab(), HudTab::Engine);
@@ -1298,25 +1356,6 @@ mod tests {
         session.edited();
         session.sync_host(&mut host, false);
         assert_ne!(paint(&host), first);
-    }
-
-    #[test]
-    fn the_hud_never_covers_the_gear() {
-        let mut session = session();
-        session.settings.hud_mode = HudMode::Detailed;
-        session.settings.hud_corner = HudCorner::TopRight;
-        for (w, h) in [(640, 480), (1280, 720), (1920, 1080), (2344, 2156)] {
-            let stats = HudStats::default();
-            let layer = session.compose(w, h, &stats);
-            let [a, b] = layer.drawn() else {
-                panic!("gear and HUD");
-            };
-            let apart = a.x + a.width <= b.x
-                || b.x + b.width <= a.x
-                || a.y + a.height <= b.y
-                || b.y + b.height <= a.y;
-            assert!(apart, "{w}x{h}: {a:?} {b:?}");
-        }
     }
 
     #[test]

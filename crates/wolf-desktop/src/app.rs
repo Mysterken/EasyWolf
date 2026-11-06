@@ -1661,15 +1661,14 @@ mod tests {
     }
 
     #[test]
-    fn the_gear_opens_the_modal_and_the_modal_takes_the_presses() {
+    fn f2_opens_the_modal_and_the_modal_takes_the_presses() {
         let mut rig = rig("press");
         let app = &mut rig.app;
-        let (w, h) = WINDOW;
-        // A press elsewhere is the game's.
+        // A press elsewhere is the game's, the corner where the gear sat included.
         assert!(!app.settings_press((10.0, 400.0), WINDOW));
-        let gear = app.session.gear_bounds(w, h);
-        let on_gear = (f64::from(gear.x) + 3.0, f64::from(gear.y) + 3.0);
-        assert!(app.settings_press(on_gear, WINDOW));
+        assert!(!app.settings_press((WINDOW.0 as f64 - 20.0, 20.0), WINDOW));
+        assert!(!app.session.is_open());
+        assert!(key(app, KeyCode::F2));
         assert!(app.session.is_open());
         // On the open modal every press in the window is taken; a tap on the backdrop closes it
         // once the button is up.
@@ -1685,8 +1684,7 @@ mod tests {
         let mut rig = rig("return-to-launcher");
         let app = &mut rig.app;
         let (w, h) = WINDOW;
-        let gear = app.session.gear_bounds(w, h);
-        assert!(app.settings_press((f64::from(gear.x) + 3.0, f64::from(gear.y) + 3.0), WINDOW));
+        assert!(key(app, KeyCode::F2));
         assert!(app.session.is_open());
         assert!(!app.host.should_exit);
         let (x, y) = app
@@ -1766,14 +1764,13 @@ mod tests {
     fn a_touch_that_began_on_the_modal_stays_with_it() {
         let mut rig = rig("touch");
         let app = &mut rig.app;
-        let (w, h) = WINDOW;
-        // Not the gear: the game's finger.
+        // The modal is closed: the game's finger.
         assert!(!app.settings_touch(1, TouchPhase::Started, (10.0, 400.0), WINDOW));
         assert!(!app.settings_touch(1, TouchPhase::Ended, (10.0, 400.0), WINDOW));
 
-        let gear = app.session.gear_bounds(w, h);
-        let on_gear = (f64::from(gear.x) + 3.0, f64::from(gear.y) + 3.0);
-        assert!(app.settings_touch(2, TouchPhase::Started, on_gear, WINDOW));
+        assert!(key(app, KeyCode::F2));
+        let on_modal = (640.0, 360.0);
+        assert!(app.settings_touch(2, TouchPhase::Started, on_modal, WINDOW));
         assert!(app.session.is_open());
         assert_eq!(app.modal_touches, vec![2]);
         assert!(app.settings_touch(2, TouchPhase::Moved, (640.0, 360.0), WINDOW));

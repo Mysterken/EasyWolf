@@ -35,4 +35,4 @@ pub use map_tree::{MapTree, MapTreeNode};
 pub use pe_icon::extract_pe_icon;
 pub use text::{WolfEncoding, WolfString, decode_utf8, encoded_len, read_wolf_bytes};
 pub use tileset::{WolfTileSet, WolfTileSetData};
-pub use wolf_archive::{WolfArchive, WolfArchiveError};
+pub use wolf_archive::{WolfArchive, WolfArchiveError, probe_archive_version_label};

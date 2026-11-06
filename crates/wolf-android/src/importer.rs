@@ -246,6 +246,141 @@ impl PatchJob {
     }
 }
 
+/// A game being deleted from the library on a worker thread of its own, so that the render loop
+/// never waits on a folder of thousands of files; it shows how far it is. Unlike an import it
+/// cannot be cancelled: a half-deleted game is no game.
+pub struct RemoveJob {
+    name: String,
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<Result<(), String>>>,
+}
+
+impl RemoveJob {
+    /// Starts deleting `source_path` (a game folder, or a `.zip` file) of the game called `title`,
+    /// then its patches: the folder of `slug` in the patch store at `patches_dir`, when there is
+    /// one. The game's saves are not touched.
+    pub fn start(
+        title: String,
+        source_path: PathBuf,
+        patches_dir: Option<PathBuf>,
+        slug: String,
+    ) -> Self {
+        let shared = Arc::new(Shared::default());
+        let name = title.clone();
+        let worker = {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("wolf-remove".to_owned())
+                .spawn(move || remove_game_files(&title, &source_path, patches_dir, &slug, &shared))
+                .ok()
+        };
+        Self {
+            name,
+            shared,
+            worker,
+        }
+    }
+
+    /// The title of the game being removed.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// How many files and bytes were found and how many are deleted.
+    pub fn progress(&self) -> Progress {
+        *self
+            .shared
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The outcome, once the worker has ended; `None` while it runs. Asked again after that it
+    /// gives `None`. The error is a message for the player.
+    pub fn finished(&mut self) -> Option<Result<(), String>> {
+        if !self.worker.as_ref()?.is_finished() {
+            return None;
+        }
+        let outcome = self.worker.take()?.join();
+        Some(outcome.unwrap_or_else(|_| Err("The removal stopped unexpectedly.".to_owned())))
+    }
+}
+
+/// What [`survey`] finds: the files with their sizes, and the folders.
+type Survey = (Vec<(PathBuf, u64)>, Vec<PathBuf>);
+
+/// The files (with their sizes) and folders under `root`, `root` itself last in neither list: a
+/// folder is listed before the folders in it, so the reverse order empties them from the bottom.
+/// A link is a file of its own and is not followed. A `root` that is not there lists nothing.
+fn survey(root: &Path) -> std::io::Result<Survey> {
+    let (mut files, mut dirs) = (Vec::new(), Vec::new());
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                pending.push(entry?.path());
+            }
+            dirs.push(path);
+        } else {
+            files.push((path, meta.len()));
+        }
+    }
+    Ok((files, dirs))
+}
+
+fn remove_game_files(
+    title: &str,
+    source_path: &Path,
+    patches_dir: Option<PathBuf>,
+    slug: &str,
+    shared: &Shared,
+) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("{title} could not be removed: {error}");
+    let publish = |now: Progress| {
+        *shared.progress.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    };
+    let (files, dirs) = survey(source_path).map_err(failed)?;
+    let mut progress = Progress {
+        files_done: 0,
+        files_total: files.len(),
+        bytes_done: 0,
+        bytes_total: files.iter().map(|(_, size)| size).sum(),
+    };
+    publish(progress);
+    for (file, size) in files {
+        match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed(error));
+            }
+            _ => {}
+        }
+        progress.files_done += 1;
+        progress.bytes_done += size;
+        publish(progress);
+    }
+    // The folders, the deepest first, then the game's own.
+    for dir in dirs.iter().rev() {
+        match std::fs::remove_dir(dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed(error));
+            }
+            _ => {}
+        }
+    }
+    // The game's patches go with it; its saves stay.
+    if let Some(root) = patches_dir {
+        PatchStore::new(root).remove_game(slug).map_err(|error| {
+            format!("{title} was removed, but its patches could not be: {error}")
+        })?;
+    }
+    Ok(())
+}
+
 fn run(
     picker: &dyn Picker,
     picked: &Picked,
@@ -792,5 +927,132 @@ mod tests {
             PatchError::NoSpace { free: 3, .. }
         ));
         assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 0);
+    }
+
+    // ----- removing a game -----
+
+    /// A game folder of `files` nested files, `bytes` each, and a patch folder for its slug.
+    fn game_to_remove(temp: &TempDir) -> (PathBuf, PathBuf) {
+        let game = temp.0.join("Games/Fixture Game");
+        for (at, name) in [
+            "Game.exe",
+            "Data/BasicData/Game.dat",
+            "Data/MapData/a.mps",
+            "Data/MapData/b.mps",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let file = game.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, vec![7u8; 10 * (at + 1)]).unwrap();
+        }
+        std::fs::create_dir_all(game.join("Data/Empty")).unwrap();
+        let patches = temp.0.join("Patches");
+        std::fs::create_dir_all(patches.join("fixture-game/english")).unwrap();
+        std::fs::write(patches.join("fixture-game/english/a.mps"), b"p").unwrap();
+        std::fs::write(patches.join("fixture-game/patches.ini"), b"x").unwrap();
+        (game, patches)
+    }
+
+    fn wait_removed(job: &mut RemoveJob) -> Result<(), String> {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(outcome) = job.finished() {
+                return outcome;
+            }
+            assert!(Instant::now() < until, "the removal never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_removal_deletes_the_game_and_its_patches_and_counts_what_it_deleted() {
+        let temp = TempDir::new();
+        let (game, patches) = game_to_remove(&temp);
+        let mut job = RemoveJob::start(
+            "Fixture Game".to_owned(),
+            game.clone(),
+            Some(patches.clone()),
+            "fixture-game".to_owned(),
+        );
+        assert_eq!(job.name(), "Fixture Game");
+        assert_eq!(wait_removed(&mut job), Ok(()));
+        assert!(!game.exists(), "the game and its empty folders are gone");
+        assert!(!patches.join("fixture-game").exists(), "and its patches");
+        assert!(temp.0.join("Games").exists(), "the library folder stays");
+        // Four files of 10, 20, 30 and 40 bytes were counted and deleted.
+        assert_eq!(
+            job.progress(),
+            Progress {
+                files_done: 4,
+                files_total: 4,
+                bytes_done: 100,
+                bytes_total: 100,
+            }
+        );
+        assert_eq!(job.finished(), None, "asked again, nothing");
+    }
+
+    #[test]
+    fn a_zip_game_is_removed_as_one_file_and_other_games_patches_stay() {
+        let temp = TempDir::new();
+        let zip_game = temp.0.join("Games/Zipped.zip");
+        std::fs::create_dir_all(zip_game.parent().unwrap()).unwrap();
+        std::fs::write(&zip_game, vec![1u8; 64]).unwrap();
+        let patches = temp.0.join("Patches");
+        std::fs::create_dir_all(patches.join("other-game")).unwrap();
+        let mut job = RemoveJob::start(
+            "Zipped".to_owned(),
+            zip_game.clone(),
+            Some(patches.clone()),
+            "zipped".to_owned(),
+        );
+        assert_eq!(wait_removed(&mut job), Ok(()));
+        assert!(!zip_game.exists());
+        assert!(patches.join("other-game").exists());
+        assert_eq!(job.progress().files_total, 1);
+        assert_eq!(job.progress().bytes_done, 64);
+    }
+
+    #[test]
+    fn a_game_already_gone_is_removed_without_complaint_and_a_library_without_patches_works() {
+        let temp = TempDir::new();
+        let mut job = RemoveJob::start(
+            "Gone".to_owned(),
+            temp.0.join("Games/Gone"),
+            None,
+            "gone".to_owned(),
+        );
+        assert_eq!(wait_removed(&mut job), Ok(()));
+        assert_eq!(job.progress(), Progress::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_that_cannot_delete_says_which_game_and_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new();
+        let (game, _) = game_to_remove(&temp);
+        let locked = game.join("Data/MapData");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // A superuser deletes through the lock: then there is nothing to see.
+        if std::fs::File::create(locked.join("probe")).is_ok() {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let mut job = RemoveJob::start(
+            "Fixture Game".to_owned(),
+            game,
+            None,
+            "fixture-game".to_owned(),
+        );
+        let outcome = wait_removed(&mut job);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let why = outcome.unwrap_err();
+        assert!(
+            why.starts_with("Fixture Game could not be removed"),
+            "{why}"
+        );
     }
 }

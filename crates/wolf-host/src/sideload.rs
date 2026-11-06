@@ -1010,6 +1010,9 @@ pub struct GameDescriptor {
     pub source_path: PathBuf,
     /// Whether the game is packed in a `.zip` archive.
     pub is_archive: bool,
+    /// The editor generation that made the game, as a label (`WOLF RPG v3.31`);
+    /// `WOLF RPG` when it cannot be told ([`detect_engine_version`]).
+    pub engine_version: String,
 }
 
 impl GameDescriptor {
@@ -1018,15 +1021,25 @@ impl GameDescriptor {
     /// holds no WOLF game.
     pub fn from_dir(path: &Path) -> Option<Self> {
         let game = locate_game_dir(path)?;
-        let title = (game.kind == RootKind::Loose)
+        let game_dat = (game.kind == RootKind::Loose)
             .then(|| read_ignoring_case(&game.data_dir, GAME_DAT))
-            .flatten()
-            .and_then(|bytes| game_dat_title(&bytes));
+            .flatten();
+        let title = game_dat.as_deref().and_then(game_dat_title);
+        let archive_head = (game.kind == RootKind::Archive)
+            .then(|| {
+                [DATA_ARCHIVE, BASIC_DATA_ARCHIVE]
+                    .into_iter()
+                    .find_map(|name| {
+                        read_head_ignoring_case(&game.data_dir, name, ARCHIVE_HEAD_LEN)
+                    })
+            })
+            .flatten();
         let icon = game
             .game_dirs
             .iter()
             .find_map(|dir| dir_icon(dir.as_path()));
-        Some(Self::new(path, title, icon, false))
+        let engine = detect_engine_version(game_dat.as_deref(), archive_head.as_deref());
+        Some(Self::new(path, title, icon, false, engine))
     }
 
     /// The game in the `.zip` archive `path`: its central directory is read,
@@ -1053,7 +1066,9 @@ impl GameDescriptor {
             };
             relative.eq_ignore_ascii_case(GAME_DAT).then_some(entry)
         });
-        let title = read(game_dat).and_then(|bytes| game_dat_title(&bytes));
+        let game_dat = read(game_dat);
+        let title = game_dat.as_deref().and_then(game_dat_title);
+        let engine = detect_engine_version(game_dat.as_deref(), None);
         // In each game folder the `icon.png`, else `Game.exe`.
         let icon = (0..layout.game_dirs.len()).find_map(|dir| {
             let named = |wanted: &str| {
@@ -1067,11 +1082,18 @@ impl GameDescriptor {
             read(named(ICON_PNG))
                 .or_else(|| read(named(GAME_EXE)).and_then(|exe| extract_pe_icon(&exe)))
         });
-        Some(Self::new(path, title, icon, true))
+        Some(Self::new(path, title, icon, true, engine))
     }
 
-    fn new(source: &Path, title: Option<String>, icon: Option<Vec<u8>>, is_archive: bool) -> Self {
+    fn new(
+        source: &Path,
+        title: Option<String>,
+        icon: Option<Vec<u8>>,
+        is_archive: bool,
+        engine_version: String,
+    ) -> Self {
         Self {
+            engine_version,
             slug: Self::slug_for(source, is_archive, title.as_deref()),
             title: title.unwrap_or_else(|| source_stem(source, is_archive)),
             icon,
@@ -1105,6 +1127,44 @@ fn source_stem(source: &Path, is_archive: bool) -> String {
 }
 
 const GAME_EXE: &str = "Game.exe";
+
+/// The label of a game whose engine generation cannot be told.
+const GENERIC_ENGINE: &str = "WOLF RPG";
+/// How much of a `.wolf` archive tells its generation: a v8 header.
+const ARCHIVE_HEAD_LEN: usize = 64;
+
+/// The editor generation of a game as a label (`WOLF RPG v3.31`), from the
+/// bytes of its `BasicData/Game.dat` when it has one loose, else from the
+/// first bytes of its `Data.wolf` / `BasicData.wolf`. `WOLF RPG` when neither
+/// says.
+///
+/// The length of the settings in `Game.dat` is what the generations differ by
+/// ([`wolf_core::save::NATIVE_MAGICS`] lists them): the lengths of the v3 era
+/// are decided first, so a Shift-JIS v3 game is not taken for a v2.2x one by
+/// its encoding. Of the older files the footer byte (`0xC2` v2.0x, `0xC3`
+/// v2.1x) and the length agree.
+pub fn detect_engine_version(game_dat: Option<&[u8]>, archive_head: Option<&[u8]>) -> String {
+    game_dat
+        .and_then(game_dat_era)
+        .or_else(|| archive_head.and_then(wolf_parsers::probe_archive_version_label))
+        .unwrap_or(GENERIC_ENGINE)
+        .to_owned()
+}
+
+fn game_dat_era(bytes: &[u8]) -> Option<&'static str> {
+    let game = wolf_parsers::WolfGameDat::from_bytes(bytes).ok()?;
+    let len = game.settings_bytes.len();
+    Some(match len {
+        0x2B.. => "WOLF RPG v3.70",
+        0x29 => "WOLF RPG v3.50",
+        0x23 => "WOLF RPG v3.31",
+        0x20 | 0x26 => "WOLF RPG v3.00",
+        _ if game.footer_byte == 0xC2 || len <= 0x14 => "WOLF RPG v2.00",
+        _ if game.footer_byte == 0xC3 || len == 0x15 => "WOLF RPG v2.10",
+        _ if !game.is_utf8 => "WOLF RPG v2.24",
+        _ => "WOLF RPG v3.00",
+    })
+}
 
 /// The title in the bytes of a `Game.dat`; `None` when they do not parse or
 /// both title fields are empty.
@@ -1237,6 +1297,16 @@ pub fn disk_refusal(root: &Path) -> Option<Refusal> {
         }
     }
     refusal_for_paths(&found)
+}
+
+/// The first `len` bytes (fewer for a shorter file) of the file `relative` in
+/// `dir`, ignoring case.
+fn read_head_ignoring_case(dir: &Path, relative: &str, len: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(crate::resolve_ignoring_case(dir, relative)?).ok()?;
+    let mut head = Vec::with_capacity(len);
+    file.take(len as u64).read_to_end(&mut head).ok()?;
+    Some(head)
 }
 
 /// The file `relative` in `dir`, ignoring case.
@@ -1954,6 +2024,7 @@ mod tests {
                 icon: Some(b"png".to_vec()),
                 source_path: path,
                 is_archive: false,
+                engine_version: "WOLF RPG v3.50".to_owned(),
             })
         );
     }
@@ -1967,6 +2038,84 @@ mod tests {
         );
         let bytes = wolf_parsers::game_dat::game_dat_with_titles("", "");
         assert_eq!(game_dat_title(&bytes), None);
+    }
+
+    #[test]
+    fn the_settings_of_a_game_dat_name_the_engine_version() {
+        use wolf_parsers::game_dat::game_dat_with_era;
+        // (settings length, UTF-8, footer byte) -> the editor generation.
+        for (len, utf8, footer, label) in [
+            (0x14, false, 0xC2, "WOLF RPG v2.00"),
+            (0x15, false, 0xC3, "WOLF RPG v2.10"),
+            (0x16, false, 0xC4, "WOLF RPG v2.24"),
+            (0x26, true, 0xC4, "WOLF RPG v3.00"),
+            (0x20, true, 0xC4, "WOLF RPG v3.00"),
+            (0x23, true, 0xC4, "WOLF RPG v3.31"),
+            (0x29, true, 0xC4, "WOLF RPG v3.50"),
+            (0x2B, true, 0xC4, "WOLF RPG v3.70"),
+            // A Shift-JIS v3 game is still v3: the length decides before the encoding.
+            (0x23, false, 0xC4, "WOLF RPG v3.31"),
+            // Any other UTF-8 file is the v3.00 family.
+            (0x24, true, 0xC4, "WOLF RPG v3.00"),
+        ] {
+            let bytes = game_dat_with_era(len, utf8, footer);
+            assert_eq!(
+                detect_engine_version(Some(&bytes), None),
+                label,
+                "settings {len:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_header_of_a_packed_archive_names_the_engine_version() {
+        let mut header = vec![0u8; 64];
+        header[..4].copy_from_slice(b"DX\x08\x00");
+        for (crypt_version, label) in [
+            (0x15E_u32, "WOLF RPG v3.50"),
+            (0x14B, "WOLF RPG v3.31"),
+            (0x12C, "WOLF RPG v3.00"),
+            (0x000, "WOLF RPG v2.24"),
+        ] {
+            header[44..48].copy_from_slice(&(crypt_version << 16).to_le_bytes());
+            assert_eq!(detect_engine_version(None, Some(&header)), label);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_game_keeps_the_generic_engine_label() {
+        assert_eq!(detect_engine_version(None, None), "WOLF RPG");
+        assert_eq!(
+            detect_engine_version(Some(b"not a game dat"), Some(b"nor an archive")),
+            "WOLF RPG"
+        );
+    }
+
+    #[test]
+    fn a_described_folder_carries_its_engine_version() {
+        use wolf_parsers::game_dat::game_dat_with_era;
+        let temp = TempDir::new();
+        temp.write(
+            "Loose/BasicData/Game.dat",
+            &game_dat_with_era(0x29, true, 0xC4),
+        );
+        let loose = GameDescriptor::from_dir(&temp.0.join("Loose")).unwrap();
+        assert_eq!(loose.engine_version, "WOLF RPG v3.50");
+
+        let mut header = vec![0u8; 64];
+        header[..4].copy_from_slice(b"DX\x08\x00");
+        header[44..48].copy_from_slice(&(0x14B_u32 << 16).to_le_bytes());
+        temp.write("Packed/Data.wolf", &header);
+        let packed = GameDescriptor::from_dir(&temp.0.join("Packed")).unwrap();
+        assert_eq!(packed.engine_version, "WOLF RPG v3.31");
+
+        temp.write("Split/BasicData.wolf", &header);
+        let split = GameDescriptor::from_dir(&temp.0.join("Split")).unwrap();
+        assert_eq!(split.engine_version, "WOLF RPG v3.31");
+
+        temp.write("Broken/Data.wolf", b"x");
+        let broken = GameDescriptor::from_dir(&temp.0.join("Broken")).unwrap();
+        assert_eq!(broken.engine_version, "WOLF RPG");
     }
 
     #[test]
@@ -2113,6 +2262,7 @@ mod tests {
                 icon: Some(b"png".to_vec()),
                 source_path: path.clone(),
                 is_archive: true,
+                engine_version: "WOLF RPG v3.50".to_owned(),
             })
         );
         // A damaged entry that is not read does not matter.

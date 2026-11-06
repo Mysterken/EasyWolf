@@ -16,3 +16,6 @@ mod generated {
 pub(crate) use generated::{
     Env, GameItem, Label, LauncherWindow, OptionItem, PatchItem, SettingsModal, Spot,
 };
+
+#[cfg(test)]
+pub(crate) use generated::GameText;

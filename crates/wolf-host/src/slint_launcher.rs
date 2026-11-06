@@ -108,6 +108,8 @@ pub enum LauncherSpot {
     Options,
     /// The search field.
     Search,
+    /// The chip of the sub-header that steps to the next order of the games.
+    Sort,
     /// Card `n` of the cards shown.
     Card(usize),
     /// The dots of card `n`.
@@ -174,6 +176,54 @@ pub enum LauncherSpot {
     Message,
 }
 
+/// Which controls the player is using, so that the launcher hints at the keys of those and of no
+/// others: a touch screen shows no key hints at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InputHintMode {
+    /// A finger: no hints.
+    #[default]
+    Touch = 0,
+    /// A keyboard: `[Enter] Launch  [/] Search  [F2] Options`.
+    Keyboard = 1,
+    /// A game controller: `[A] Launch  [Y] Search  [Start] Options`.
+    Controller = 2,
+}
+
+impl InputHintMode {
+    fn from_index(value: i32) -> Self {
+        match value {
+            1 => Self::Keyboard,
+            2 => Self::Controller,
+            _ => Self::Touch,
+        }
+    }
+}
+
+/// The order the library lists its games in; the chip of the sub-header steps through them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LauncherSortMode {
+    /// Titles A to Z, ignoring case.
+    #[default]
+    TitleAsc = 0,
+    /// Titles Z to A, ignoring case.
+    TitleDesc = 1,
+    /// The game with the most saves first.
+    MostSaves = 2,
+    /// The game with the most patches first.
+    MostPatches = 3,
+}
+
+impl LauncherSortMode {
+    fn from_index(value: i32) -> Self {
+        match value {
+            1 => Self::TitleDesc,
+            2 => Self::MostSaves,
+            3 => Self::MostPatches,
+            _ => Self::TitleAsc,
+        }
+    }
+}
+
 /// How the library lays its games out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LayoutMode {
@@ -225,6 +275,7 @@ struct Game {
     icon: Option<Image>,
     accent: Color,
     remove_note: String,
+    engine: String,
     saves: u32,
     patches: u32,
 }
@@ -325,6 +376,8 @@ pub struct SlintLauncher {
     games: Vec<Game>,
     /// The search the cards shown follow.
     shown_query: String,
+    /// The order of the cards shown (a [`LauncherSortMode`] index).
+    shown_sort: i32,
     patches: Vec<PatchData>,
     texts: Texts,
     message_is_notice: bool,
@@ -372,6 +425,7 @@ impl SlintLauncher {
             events,
             games: Vec::new(),
             shown_query: String::new(),
+            shown_sort: 0,
             patches: Vec::new(),
             texts: Texts::default(),
             message_is_notice: false,
@@ -465,6 +519,7 @@ impl SlintLauncher {
                 icon: game.icon.as_deref().and_then(icon_image),
                 accent: accent_for(&game.title),
                 remove_note: notes.next().unwrap_or_default(),
+                engine: game.engine_version.clone(),
                 saves: saves.get(at).copied().unwrap_or(0),
                 patches: patches.get(at).copied().unwrap_or(0),
             })
@@ -566,8 +621,40 @@ impl SlintLauncher {
                     .set_import_status(SharedString::from(shown.status.as_str()));
                 self.ui.set_is_importing(true);
             }
-            None => self.ui.set_is_importing(false),
+            None => {
+                self.ui.set_is_importing(false);
+                self.ui.set_import_cancellable(true);
+            }
         }
+    }
+
+    /// Which controls the hints of the footer and of the search field are for.
+    pub fn input_hint_mode(&self) -> InputHintMode {
+        InputHintMode::from_index(self.ui.get_input_hint_mode())
+    }
+
+    /// Hints at the keys of `mode`'s controls ([`InputHintMode::Touch`] hints at none).
+    pub fn set_input_hint_mode(&mut self, mode: InputHintMode) {
+        self.ui.set_input_hint_mode(mode as i32);
+        self.fresh = true;
+    }
+
+    /// The order the games are listed in.
+    pub fn sort_mode(&self) -> LauncherSortMode {
+        LauncherSortMode::from_index(self.ui.get_sort_mode())
+    }
+
+    /// Says whether the work shown can be cancelled: its cancel button shows only then. Taking
+    /// the work off the screen ([`Self::set_import`] with `None`) makes the next work
+    /// cancellable again.
+    pub fn set_import_cancellable(&mut self, cancellable: bool) {
+        self.ui.set_import_cancellable(cancellable);
+        self.fresh = true;
+    }
+
+    /// Whether the Cancel button of the work shown is up.
+    pub fn import_cancellable(&self) -> bool {
+        self.ui.get_import_cancellable()
     }
 
     /// Whether the progress of work shows.
@@ -715,7 +802,10 @@ impl SlintLauncher {
             ui.set_shared_ask_open(false);
             events.push(LauncherUiEvent::SkipSharedFolder);
         } else if ui.get_is_importing() {
-            events.push(LauncherUiEvent::CancelImport);
+            // Work that cannot be cancelled takes the key and does nothing.
+            if ui.get_import_cancellable() {
+                events.push(LauncherUiEvent::CancelImport);
+            }
         } else if ui.get_confirm_remove_patch() >= 0 {
             ui.set_confirm_remove_patch(-1);
         } else if ui.get_confirm_remove_open() {
@@ -781,11 +871,13 @@ impl SlintLauncher {
         self.ui.get_search_text().to_string()
     }
 
-    /// Shows the cards the search field's text selects, when it changed.
+    /// Shows the cards the search field's text selects, in the order chosen, when either changed.
     fn apply_search(&mut self) {
         let typed = self.ui.get_search_text().to_string();
-        if typed != self.shown_query {
+        let sort = self.ui.get_sort_mode();
+        if typed != self.shown_query || sort != self.shown_sort {
             self.shown_query = typed;
+            self.shown_sort = sort;
             self.rebuild_games();
         }
     }
@@ -814,7 +906,11 @@ impl SlintLauncher {
             title: self.label(&game.title, title_size, TEXT_COLOR),
             source_label: SharedString::from(game.source_label),
             path: SharedString::from(game.path.as_str()),
-            engine_label: SharedString::from("WOLF RPG"),
+            engine_label: SharedString::from(if game.engine.is_empty() {
+                "WOLF RPG"
+            } else {
+                game.engine.as_str()
+            }),
             saves_count: i32::try_from(game.saves).unwrap_or(i32::MAX),
             patches_count: i32::try_from(game.patches).unwrap_or(i32::MAX),
             has_icon: game.icon.is_some(),
@@ -843,14 +939,36 @@ impl SlintLauncher {
         }
     }
 
-    /// The cards the search selects, in the component.
+    /// The cards the search selects, in the order chosen, in the component. Each card keeps the
+    /// place of its game in the library as its id, so that a tap on a sorted card reaches that game.
     fn rebuild_games(&mut self) {
         let needle = self.shown_query.to_lowercase();
-        let items: Vec<GameItem> = self
+        let mode = LauncherSortMode::from_index(self.ui.get_sort_mode());
+        self.shown_sort = self.ui.get_sort_mode();
+        let mut shown: Vec<(usize, &Game)> = self
             .games
             .iter()
             .enumerate()
             .filter(|(_, game)| needle.is_empty() || game.title.to_lowercase().contains(&needle))
+            .collect();
+        let by_title = |a: &(usize, &Game), b: &(usize, &Game)| {
+            a.1.title
+                .to_lowercase()
+                .cmp(&b.1.title.to_lowercase())
+                .then(a.0.cmp(&b.0))
+        };
+        match mode {
+            LauncherSortMode::TitleAsc => shown.sort_by(by_title),
+            LauncherSortMode::TitleDesc => shown.sort_by(|a, b| by_title(b, a)),
+            LauncherSortMode::MostSaves => {
+                shown.sort_by(|a, b| b.1.saves.cmp(&a.1.saves).then_with(|| by_title(a, b)));
+            }
+            LauncherSortMode::MostPatches => {
+                shown.sort_by(|a, b| b.1.patches.cmp(&a.1.patches).then_with(|| by_title(a, b)));
+            }
+        }
+        let items: Vec<GameItem> = shown
+            .into_iter()
             .map(|(at, game)| self.game_item(at, game, 15.0))
             .collect();
         self.ui.set_games(ModelRc::new(VecModel::from(items)));
@@ -1049,6 +1167,7 @@ impl SlintLauncher {
             LauncherSpot::SearchToggle => ui.get_search_toggle_spot(),
             LauncherSpot::Options => ui.get_options_spot(),
             LauncherSpot::Search => ui.get_search_spot(),
+            LauncherSpot::Sort => ui.get_sort_spot(),
             LauncherSpot::Card(at) => ui.invoke_card_spot(index(at)),
             LauncherSpot::CardMenu(at) => ui.invoke_menu_spot(index(at)),
             LauncherSpot::Play => ui.get_play_spot(),
@@ -1117,6 +1236,7 @@ mod tests {
             icon: None,
             source_path: std::path::PathBuf::from(format!("/games/{title}")),
             is_archive: archive,
+            engine_version: "WOLF RPG v3.31".to_owned(),
         }
     }
 
@@ -1718,6 +1838,217 @@ mod tests {
         assert!(second.is_search_open(), "the slash key opens the search");
         assert!(second.wants_text_input());
         assert_eq!(second.search_text(), "", "the slash is not typed into it");
+    }
+
+    /// The bottom `rows` pixel rows of a frame of the launcher.
+    fn bottom_of(launcher: &mut SlintLauncher, rows: usize) -> Vec<u32> {
+        let (width, height) = launcher.size();
+        let mut frame = vec![0u32; width as usize * height as usize];
+        launcher.render(&mut frame, width, height);
+        frame.split_off(frame.len() - rows * width as usize)
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn the_footer_hints_follow_the_controls_in_use() {
+        let mut launcher = launcher(3, SIZES[1]);
+        assert_eq!(launcher.input_hint_mode(), InputHintMode::Touch);
+        let footer_rows = (32.0 * launcher.scale()).round() as usize - 4;
+        let touch = bottom_of(&mut launcher, footer_rows);
+        assert!(
+            touch.iter().all(|&pixel| pixel == touch[0]),
+            "a touch screen has no hints: the bottom is bare"
+        );
+        launcher.set_input_hint_mode(InputHintMode::Keyboard);
+        launcher.refresh();
+        assert_eq!(launcher.input_hint_mode(), InputHintMode::Keyboard);
+        let keyboard = bottom_of(&mut launcher, footer_rows);
+        assert!(
+            keyboard.iter().any(|&pixel| pixel != keyboard[0]),
+            "a keyboard sees [Enter] [/] [F2]"
+        );
+        launcher.set_input_hint_mode(InputHintMode::Controller);
+        launcher.refresh();
+        let controller = bottom_of(&mut launcher, footer_rows);
+        assert!(controller.iter().any(|&pixel| pixel != controller[0]));
+        assert_ne!(
+            keyboard, controller,
+            "[A] [Y] [Start] are not the keyboard's"
+        );
+        launcher.set_input_hint_mode(InputHintMode::Touch);
+        launcher.refresh();
+        assert_eq!(bottom_of(&mut launcher, footer_rows), touch);
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn the_escape_keycap_of_the_search_is_a_keyboards() {
+        let mut launcher = launcher(3, SIZES[1]);
+        tap(&mut launcher, LauncherSpot::SearchToggle);
+        assert!(launcher.is_search_open());
+        let (width, _) = launcher.size();
+        let band = |launcher: &mut SlintLauncher| {
+            let (_, height) = launcher.size();
+            let mut frame = vec![0u32; width as usize * height as usize];
+            launcher.render(&mut frame, width, height);
+            // The search row: under the 56 px app bar.
+            let scale = launcher.scale();
+            let (top, bottom) = (
+                (56.0 * scale).round() as usize,
+                (108.0 * scale).round() as usize,
+            );
+            frame[top * width as usize..bottom * width as usize].to_vec()
+        };
+        let touch = band(&mut launcher);
+        launcher.set_input_hint_mode(InputHintMode::Keyboard);
+        launcher.refresh();
+        assert_ne!(band(&mut launcher), touch, "[ESC] shows for a keyboard");
+        launcher.set_input_hint_mode(InputHintMode::Touch);
+        launcher.refresh();
+        assert_eq!(band(&mut launcher), touch);
+    }
+
+    #[test]
+    fn a_game_is_worded_by_its_saves_and_patches_and_never_by_its_path() {
+        use crate::slint_ui::GameText;
+        let launcher = launcher(1, SIZES[0]);
+        let text = launcher.ui.global::<GameText>();
+        assert_eq!(text.invoke_saves(0), "0 Saves");
+        assert_eq!(text.invoke_saves(1), "1 Save");
+        assert_eq!(text.invoke_saves(3), "3 Saves");
+        assert_eq!(text.invoke_patches(0), "0 Patches");
+        assert_eq!(text.invoke_patches(1), "1 Patch");
+        assert_eq!(text.invoke_patches(2), "2 Patches");
+        // The list row takes its subtitle from these two alone.
+        let source = include_str!("../ui/launcher.slint");
+        let row = source.split("component GameListRow").nth(1).unwrap();
+        let row = row.split("\n}\n").next().unwrap();
+        assert!(
+            !row.contains("game.path"),
+            "a row never shows where the game is"
+        );
+    }
+
+    #[test]
+    fn the_sheet_names_the_engine_version_of_the_game() {
+        let mut launcher = launcher(2, SIZES[1]);
+        let mut list = games(2);
+        list[1].engine_version = "WOLF RPG v2.10".to_owned();
+        list[0].engine_version = String::new();
+        launcher.set_games(&list, vec![String::new(); 2]);
+        launcher.refresh();
+        launcher.show_saves(1, "", false);
+        assert_eq!(launcher.ui.get_action_item().engine_label, "WOLF RPG v2.10");
+        launcher.show_saves(0, "", false);
+        assert_eq!(launcher.ui.get_action_item().engine_label, "WOLF RPG");
+    }
+
+    /// Games titled `title`, with `saves` and `patches` each.
+    fn counted_library() -> SlintLauncher {
+        let mut launcher = SlintLauncher::new();
+        let mut list = Vec::new();
+        for title in ["beta", "Alpha", "delta", "Charlie"] {
+            list.push(descriptor(title, false));
+        }
+        launcher.set_games(&list, vec![String::new(); 4]);
+        // beta 2/0, Alpha 0/3, delta 5/1, Charlie 2/3.
+        launcher.set_counts(&[2, 0, 5, 2], &[0, 3, 1, 3]);
+        launcher.resize(SIZES[1].0, SIZES[1].1);
+        launcher.refresh();
+        launcher
+    }
+
+    #[test]
+    fn the_sort_chip_cycles_the_four_orders_and_keeps_each_games_place() {
+        let mut launcher = counted_library();
+        assert_eq!(launcher.sort_mode(), LauncherSortMode::TitleAsc);
+        // Titles A-Z ignoring case: Alpha(1) beta(0) Charlie(3) delta(2).
+        assert_eq!(launcher.shown_games(), [1, 0, 3, 2]);
+        for (mode, shown) in [
+            (LauncherSortMode::TitleDesc, [2, 3, 0, 1]),
+            // Most saves first, ties by title: delta 5, beta 2, Charlie 2, Alpha 0.
+            (LauncherSortMode::MostSaves, [2, 0, 3, 1]),
+            // Most patches first, ties by title: Alpha 3, Charlie 3, delta 1, beta 0.
+            (LauncherSortMode::MostPatches, [1, 3, 2, 0]),
+            (LauncherSortMode::TitleAsc, [1, 0, 3, 2]),
+        ] {
+            tap(&mut launcher, LauncherSpot::Sort);
+            launcher.take_events();
+            launcher.refresh();
+            assert_eq!(launcher.sort_mode(), mode);
+            assert_eq!(launcher.shown_games(), shown, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_sorted_card_launches_and_opens_the_game_it_shows() {
+        let mut launcher = counted_library();
+        // Z-A puts `delta` (library place 2) first.
+        tap(&mut launcher, LauncherSpot::Sort);
+        launcher.take_events();
+        launcher.refresh();
+        tap(&mut launcher, LauncherSpot::Card(0));
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(2)]);
+        tap(&mut launcher, LauncherSpot::CardMenu(1));
+        launcher.take_events();
+        assert_eq!(
+            launcher.ui.get_action_item().id,
+            3,
+            "Charlie is second in Z-A"
+        );
+        // The order holds through a search.
+        assert!(launcher.back());
+        launcher.type_text("/");
+        launcher.type_text("a");
+        launcher.take_events();
+        launcher.refresh();
+        assert_eq!(launcher.shown_games(), [2, 3, 0, 1]);
+    }
+
+    #[test]
+    fn the_sub_header_shows_over_the_shelf_too() {
+        let launcher = counted_library();
+        assert_eq!(launcher.layout_mode(), LayoutMode::Grid);
+        // The chip is below the app bar (56 px) and inside the 24 px sub-header.
+        let (_, y) = launcher.spot(LauncherSpot::Sort);
+        let scale = launcher.scale();
+        assert!(
+            (y as f32) > 56.0 * scale && (y as f32) < 82.0 * scale,
+            "{y}"
+        );
+        // And the cards sit under it.
+        let (_, card_y) = launcher.spot(LauncherSpot::Card(0));
+        assert!(card_y > y);
+    }
+
+    #[test]
+    fn work_that_cannot_be_cancelled_shows_no_cancel_and_swallows_back() {
+        let mut launcher = launcher(2, SIZES[0]);
+        let shown = ImportShown {
+            title: "Removing Game 0".to_owned(),
+            fraction: 0.5,
+            status: "3 of 6 files".to_owned(),
+        };
+        launcher.set_import(Some(&shown));
+        launcher.set_import_cancellable(false);
+        launcher.refresh();
+        assert!(launcher.is_importing());
+        assert!(!launcher.ui.get_import_cancellable());
+        // A progress update keeps it so.
+        launcher.set_import(Some(&shown));
+        assert!(!launcher.ui.get_import_cancellable());
+        tap(&mut launcher, LauncherSpot::CancelImport);
+        assert!(
+            launcher.take_events().is_empty(),
+            "the hidden button does nothing"
+        );
+        assert!(launcher.back(), "Back is taken, not passed on");
+        assert!(launcher.take_events().is_empty(), "and cancels nothing");
+        launcher.set_import(None);
+        assert!(
+            launcher.ui.get_import_cancellable(),
+            "the next work can be cancelled"
+        );
     }
 
     #[test]
