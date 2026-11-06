@@ -604,7 +604,7 @@ impl Setting {
                         DpadStyle::Cross4Way,
                         DpadStyle::Octagon8Way,
                         DpadStyle::Joystick,
-                        DpadStyle::DragToWalk,
+                        DpadStyle::DynamicJoystick,
                     ],
                     forward,
                 );
@@ -705,7 +705,7 @@ impl Setting {
                 DpadStyle::Cross4Way => "4-Way",
                 DpadStyle::Octagon8Way => "8-Way",
                 DpadStyle::Joystick => "Joystick",
-                DpadStyle::DragToWalk => "Drag-to-Walk",
+                DpadStyle::DynamicJoystick => "Dynamic Joystick",
             },
             Self::PadLayout => match settings.pad_layout {
                 PadLayout::Classic => "Classic",
@@ -2094,13 +2094,13 @@ mod tests {
         nav(&mut overlay, &mut settings, SettingsNav::Up);
         assert_eq!(settings.dpad_style, DpadStyle::Cross4Way);
         nav(&mut overlay, &mut settings, SettingsNav::Left);
-        assert_eq!(settings.dpad_style, DpadStyle::DragToWalk);
+        assert_eq!(settings.dpad_style, DpadStyle::DynamicJoystick);
         nav(&mut overlay, &mut settings, SettingsNav::Right);
         assert_eq!(settings.dpad_style, DpadStyle::Cross4Way);
         for expected in [
             DpadStyle::Octagon8Way,
             DpadStyle::Joystick,
-            DpadStyle::DragToWalk,
+            DpadStyle::DynamicJoystick,
             DpadStyle::Cross4Way,
         ] {
             nav(&mut overlay, &mut settings, SettingsNav::Confirm);

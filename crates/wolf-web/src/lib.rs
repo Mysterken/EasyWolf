@@ -376,6 +376,8 @@ impl WebGame {
             .ok_or_else(|| format!("no element #{canvas_id}"))?
             .dyn_into()?;
 
+        // A game dropped on the page comes with the gesture of the drop.
+        let dropped = self.dropped.is_some();
         let files = self.game_files();
         let streaming = self.streaming.take();
         let fonts = std::mem::take(&mut self.fonts);
@@ -416,6 +418,11 @@ impl WebGame {
         };
         host.set_game_folder(Rc::new(folder));
         let web_audio = WebAudio::new(files);
+        if dropped {
+            // The page's drop handler is the last gesture; the context made
+            // after it would otherwise wait for the next click.
+            web_audio.resume();
+        }
         // The player's settings: the volumes sit in front of the audio, the rest follow below.
         let storage = LocalStorage::open();
         let mut session = SettingsSession::new(load_settings(
@@ -1462,8 +1469,9 @@ fn listen(
             runner.borrow_mut().key(&event, pressed);
         })?;
     }
-    // Browsers let audio start on these gestures only (`keydown` above too).
-    for name in ["pointerdown", "pointerup", "touchend", "click"] {
+    // Browsers let audio start on these gestures only (`keydown` above too); a
+    // dropped game (`drop`) is one the player started on purpose.
+    for name in ["pointerdown", "pointerup", "touchend", "click", "drop"] {
         let audio = runner.borrow().audio.clone();
         listeners.add(window, name, move |_: Event| audio.resume())?;
     }

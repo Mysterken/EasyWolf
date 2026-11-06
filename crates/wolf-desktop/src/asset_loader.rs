@@ -68,8 +68,8 @@ fn beside_executable(exe_dir: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 /// True if `dir` is a WOLF game data source: a `Data` directory (loose
-/// `BasicData/` or `MapData/`), a folder holding `Data.wolf`, or a `.wolf`
-/// archive file.
+/// `BasicData/` or `MapData/`), a folder holding `Data.wolf` or the split
+/// `BasicData.wolf`, or a `.wolf` archive file.
 pub fn is_data_dir(dir: &Path, registry: &ContainerRegistry) -> bool {
     if dir.is_file() {
         return dir
@@ -79,6 +79,8 @@ pub fn is_data_dir(dir: &Path, registry: &ContainerRegistry) -> bool {
     dir.join("BasicData").is_dir()
         || dir.join("MapData").is_dir()
         || dir.join("Data.wolf").is_file()
+        || dir.join("BasicData.wolf").is_file()
+        || dir.join("basicdata.wolf").is_file()
 }
 
 /// Loads from `data_dir` without discovery; `None` yields a fully synthetic game.
@@ -469,6 +471,21 @@ mod tests {
             Some(dir.join("Data.wolf"))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_split_basic_data_archive_is_a_data_source() {
+        // A split game ships BasicData.wolf and MapData.wolf, no Data.wolf.
+        let dir = scratch_dir("split-archive");
+        std::fs::write(dir.join("MapData.wolf"), b"x").unwrap();
+        assert!(!is_data_dir(&dir), "the map archive alone is not enough");
+        std::fs::write(dir.join("BasicData.wolf"), b"x").unwrap();
+        assert!(is_data_dir(&dir));
+        let lower = scratch_dir("split-archive-lower");
+        std::fs::write(lower.join("basicdata.wolf"), b"x").unwrap();
+        assert!(is_data_dir(&lower));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&lower);
     }
 
     /// The v2 game (`.targets/v200`, not checked in) ships `Data.wolf`

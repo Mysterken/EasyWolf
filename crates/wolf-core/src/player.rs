@@ -599,9 +599,14 @@ impl Player {
         self.set_target(self.step_target(step));
         self.is_moving = true;
         self.step_progress = 0;
-        // Game.exe gives every step the move speed's ticks, whatever the
-        // movement unit.
-        self.step_duration = self.step_ticks();
+        // The drawn position moves the same distance per frame whatever the
+        // unit, so a half-tile step takes half the ticks of a tile: the
+        // keyboard walks at the speed of routes and tap-to-walk
+        // ([`Self::begin_step_to`]).
+        self.step_duration = match self.step_units {
+            None => self.step_ticks(),
+            Some(units) => Self::unit_duration(self.step_ticks(), units),
+        };
         self.lead_followers(from);
     }
 }
@@ -1548,19 +1553,20 @@ mod tests {
         assert!(player.followers.iter().all(|f| f.facing == Direction::Down));
     }
     #[test]
-    fn a_half_tile_step_takes_the_move_speed_ticks() {
+    fn a_half_tile_step_takes_half_the_move_speed_ticks() {
         let world = open_grid();
         let mut player = Player::new(0, 0);
         assert_eq!(player.move_speed, 3, "Game.exe's default");
         assert_eq!(player.step_ticks(), DEFAULT_WALK_TICKS);
         player.step_units = Some(1);
         player.tick(&hold(Direction::Right), &world);
-        assert_eq!(
-            player.step_duration,
-            player.step_ticks(),
-            "a half-tile step takes the move speed's ticks as well"
-        );
-        // A whole-tile step takes them too.
+        assert_eq!(player.step_duration, 4, "half a tile is half the time");
+        // The keyboard steps as fast as a route or a tap-to-walk step does.
+        let mut routed = Player::new(0, 0);
+        routed.step_units = Some(1);
+        assert!(routed.begin_step_to(HalfPoint { x: 1, y: 0 }, routed.step_ticks()));
+        assert_eq!(routed.step_duration, player.step_duration);
+        // A whole-tile step takes the move speed's ticks.
         let mut whole = Player::new(0, 0);
         whole.tick(&hold(Direction::Right), &world);
         assert_eq!(whole.step_duration, 8);

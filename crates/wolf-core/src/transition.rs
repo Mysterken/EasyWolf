@@ -140,6 +140,8 @@ impl ScreenTransition {
             return false;
         }
         self.frozen = true;
+        // Game.exe copies the screen as it freezes it.
+        self.capture = Some(ScreenCapture::Shown);
         true
     }
 
@@ -308,6 +310,11 @@ mod tests {
         };
         let mut screen = ScreenTransition::default();
         assert!(screen.prepare());
+        assert_eq!(
+            screen.take_capture(),
+            Some(ScreenCapture::Shown),
+            "161 copies the shown frame as the screen freezes"
+        );
         assert!(screen.frozen && !screen.is_running());
         assert!(screen.execute(&settings));
         assert!(!screen.frozen && screen.holds_events(&settings));
@@ -422,6 +429,8 @@ mod tests {
         // While a transition draws, mode 2 only sets its flag: the
         // running one gets a second run.
         assert!(screen.execute(&settings));
+        // 162 without a 161 freezes and copies the screen itself.
+        assert_eq!(screen.take_capture(), Some(ScreenCapture::Shown));
         screen.start_map_transfer(&settings, true);
         assert_eq!(screen.take_capture(), None);
         for _ in 0..3 {

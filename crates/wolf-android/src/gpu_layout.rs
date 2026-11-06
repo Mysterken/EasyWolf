@@ -735,7 +735,7 @@ mod tests {
             DpadStyle::Cross4Way,
             DpadStyle::Octagon8Way,
             DpadStyle::Joystick,
-            DpadStyle::DragToWalk,
+            DpadStyle::DynamicJoystick,
         ] {
             for screen in [(2400, 1080), (1080, 2400), (2344, 2156)] {
                 for finger in [

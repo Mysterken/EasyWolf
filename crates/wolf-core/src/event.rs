@@ -3598,9 +3598,9 @@ mod tests {
     }
 
     #[test]
-    fn half_tile_movement_steps_half_tiles_in_the_move_speed_ticks() {
-        // With "0.5 Tile" movement a step moves one unit, and takes the
-        // move speed's ticks all the same (Game.exe).
+    fn half_tile_movement_steps_half_tiles_in_half_the_move_speed_ticks() {
+        // With "0.5 Tile" movement a step moves one unit, and takes half a
+        // tile step's ticks: the drawn speed is the same.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let mut runner = EventRunner::new();
@@ -3610,9 +3610,9 @@ mod tests {
         let right = held(Some(Direction::Right), false);
         runner.tick(&mut player, &right, &[], &world);
         assert_eq!(player.target_position(), HalfPoint { x: 5, y: 4 });
-        assert_eq!(player.step_duration, DEFAULT_WALK_TICKS);
+        assert_eq!(player.step_duration, DEFAULT_WALK_TICKS / 2);
         let idle = held(None, false);
-        for _ in 0..DEFAULT_WALK_TICKS {
+        for _ in 0..DEFAULT_WALK_TICKS / 2 {
             runner.tick(&mut player, &idle, &[], &world);
         }
         assert!(!player.is_moving);

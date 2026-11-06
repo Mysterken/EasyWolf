@@ -454,7 +454,7 @@ fn draw_dpad(canvas: &mut Canvas, layout: &HudLayout, view: &DpadView) {
         DpadStyle::Cross4Way => draw_dpad_cross(canvas, &layout.dpad, view.directions),
         DpadStyle::Octagon8Way => draw_dpad_octagon(canvas, &layout.dpad, view.directions),
         DpadStyle::Joystick => draw_virtual_joystick(canvas, &layout.dpad, view.knob),
-        DpadStyle::DragToWalk => {}
+        DpadStyle::DynamicJoystick => {}
     }
 }
 
@@ -1139,7 +1139,7 @@ mod tests {
         DpadStyle::Cross4Way,
         DpadStyle::Octagon8Way,
         DpadStyle::Joystick,
-        DpadStyle::DragToWalk,
+        DpadStyle::DynamicJoystick,
     ];
 
     /// The tracker of `style` with a finger `degrees` clockwise from the right of the pad's
@@ -1162,8 +1162,8 @@ mod tests {
     }
 
     #[test]
-    fn drag_to_walk_draws_no_dpad_and_keeps_the_buttons() {
-        let t = styled(DpadStyle::DragToWalk);
+    fn dynamic_joystick_draws_no_dpad_and_keeps_the_buttons() {
+        let t = styled(DpadStyle::DynamicJoystick);
         let pixels = drawn(&t);
         let d = t.layout().dpad;
         assert!(
@@ -1179,7 +1179,7 @@ mod tests {
             );
         }
         // A finger where the D-pad was lights nothing either.
-        let held = touched(DpadStyle::DragToWalk, 0.0, 0.6);
+        let held = touched(DpadStyle::DynamicJoystick, 0.0, 0.6);
         assert_eq!(drawn(&held), pixels);
     }
 

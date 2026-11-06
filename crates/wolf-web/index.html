@@ -322,7 +322,7 @@
     /* One touch area; the direction under the finger is worked out from the
        touch's angle, so a thumb can slide between directions. The root's
        data-dpad-style picks its look: cross_4way, octagon_8way, joystick, or
-       drag_to_walk, which has no directional control at all. The control's
+       dynamic_joystick, which has no directional control at all. The control's
        data-dir holds the directions held, a diagonal being two. */
     .dpad {
       left: calc(var(--pad-gap) + env(safe-area-inset-left));
@@ -434,8 +434,8 @@
       box-shadow: 0 0 0 calc(var(--pad-size) / 40) var(--pad-glow), inset 0 0 0 4px var(--pad-spec);
     }
 
-    /* Drag to walk leaves the whole screen to the game's own tap and drag; the buttons stay. */
-    :root[data-dpad-style="drag_to_walk"] #touch-pad .dpad {
+    /* Dynamic joystick leaves the whole screen to the game's own tap and drag; the buttons stay. */
+    :root[data-dpad-style="dynamic_joystick"] #touch-pad .dpad {
       display: none !important;
     }
 
