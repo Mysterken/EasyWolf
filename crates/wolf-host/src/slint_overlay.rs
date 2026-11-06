@@ -141,12 +141,12 @@ fn pick<T: Copy>(at: i32, all: &[T]) -> Option<T> {
 }
 
 const PAD_LAYOUTS: [PadLayout; 2] = [PadLayout::Classic, PadLayout::Off];
-/// In the order of the component's `dpad-style` chips: 4-Way, 8-Way, Joystick, Drag-to-Walk.
+/// In the order of the component's `dpad-style` chips: 4-Way, 8-Way, Joystick, Dynamic Joystick.
 const DPAD_STYLES: [DpadStyle; 4] = [
     DpadStyle::Cross4Way,
     DpadStyle::Octagon8Way,
     DpadStyle::Joystick,
-    DpadStyle::DragToWalk,
+    DpadStyle::DynamicJoystick,
 ];
 const SCALE_MODES: [ScaleMode; 3] = [
     ScaleMode::AspectFit,
@@ -1334,7 +1334,7 @@ mod tests {
             (DpadStyle::Cross4Way, 0),
             (DpadStyle::Octagon8Way, 1),
             (DpadStyle::Joystick, 2),
-            (DpadStyle::DragToWalk, 3),
+            (DpadStyle::DynamicJoystick, 3),
         ] {
             let mut settings = PlayerSettings {
                 dpad_style: style,
@@ -1365,7 +1365,7 @@ mod tests {
         overlay.store(&mut settings, true);
         assert_eq!(settings.dpad_style, DpadStyle::Joystick);
         // A reset from outside is shown.
-        settings.dpad_style = DpadStyle::DragToWalk;
+        settings.dpad_style = DpadStyle::DynamicJoystick;
         overlay.show(&settings, SettingsTab::Controls);
         assert_eq!(overlay.ui.get_dpad_style(), 3);
     }

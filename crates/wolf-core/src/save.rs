@@ -58,6 +58,10 @@ use crate::variables::{
 /// System variable 24, "\[RO] Save Data Read Check (1:Success)".
 pub const SYSTEM_SAVE_READ_CHECK: u32 = 24;
 
+/// System variable 25, "Current Save (0+)": the slot the running game was
+/// loaded from (set by command 220's load).
+pub const SYSTEM_CURRENT_SAVE: u32 = 25;
+
 /// System variable 29, the play time in seconds (`Editor.Lang.SystemValue.txt`).
 pub const SYSTEM_PLAY_TIME: u32 = 29;
 

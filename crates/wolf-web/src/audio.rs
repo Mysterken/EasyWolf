@@ -87,15 +87,100 @@ pub fn decode_ogg(bytes: &[u8]) -> Result<Pcm, String> {
 }
 
 /// The sound file `bytes` decoded whole, told by its magic: Ogg Vorbis
-/// (`OggS`) or RIFF WAVE PCM (`RIFF`....`WAVE`).
+/// (`OggS`), RIFF WAVE PCM (`RIFF`....`WAVE`) or MPEG Layer III (an `ID3`
+/// tag or a frame sync, which the other two never start with).
 pub fn decode_audio(bytes: &[u8]) -> Result<Pcm, String> {
     if bytes.starts_with(b"OggS") {
         decode_ogg(bytes)
     } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
         decode_wav(bytes)
+    } else if bytes.starts_with(b"ID3") || bytes.starts_with(&[0xFF]) {
+        decode_mp3(bytes)
     } else {
-        Err("not Ogg Vorbis or WAVE".to_owned())
+        Err("not Ogg Vorbis, WAVE or MP3".to_owned())
     }
+}
+
+/// Bytes of junk (a false sync in a tag or between frames) tolerated in a
+/// row before the decoder gives up on the rest of the file.
+const MP3_MAX_BAD_FRAMES: u32 = 64;
+
+/// The bytes of `bytes` past its leading `ID3v2` tag (all of them without
+/// one). The tag is skipped here because its text may hold the bytes of a
+/// frame sync (a UTF-16 byte order mark is `FF FE`), which the decoder
+/// would take for a frame.
+fn after_id3v2(bytes: &[u8]) -> &[u8] {
+    let [b'I', b'D', b'3', _, _, flags, s0, s1, s2, s3, ..] = *bytes else {
+        return bytes;
+    };
+    // The size is four 7-bit groups, not counting the header or an
+    // optional footer.
+    if [s0, s1, s2, s3].iter().any(|b| b & 0x80 != 0) {
+        return bytes;
+    }
+    let size = [s0, s1, s2, s3]
+        .iter()
+        .fold(0_usize, |size, &b| (size << 7) | usize::from(b));
+    let footer = if flags & 0x10 != 0 { 10 } else { 0 };
+    bytes.get(10 + size + footer..).unwrap_or_default()
+}
+
+/// The MPEG Layer III file `bytes` decoded whole. An `ID3` tag and junk
+/// between frames are skipped; the end of the file or a cut frame ends the
+/// music there.
+pub fn decode_mp3(bytes: &[u8]) -> Result<Pcm, String> {
+    let mut decoder = puremp3::Mp3Decoder::new(Cursor::new(after_id3v2(bytes)));
+    let mut rate_and_channels = None;
+    let mut channels: Vec<Vec<f32>> = Vec::new();
+    let mut bad_frames = 0;
+    loop {
+        let frame = match decoder.next_frame() {
+            Ok(frame) => frame,
+            Err(puremp3::Error::Mp3Error(e)) => {
+                // Not a frame after all: its bytes are gone, look on.
+                bad_frames += 1;
+                if bad_frames > MP3_MAX_BAD_FRAMES {
+                    if rate_and_channels.is_none() {
+                        return Err(format!("{e:?}"));
+                    }
+                    break;
+                }
+                continue;
+            }
+            // The end of the file (or a read that failed).
+            Err(e) if rate_and_channels.is_some() => {
+                let _ = e;
+                break;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        bad_frames = 0;
+        let (rate, count) = *rate_and_channels.get_or_insert_with(|| {
+            let count = if matches!(frame.header.channels, puremp3::Channels::Mono) {
+                1
+            } else {
+                2
+            };
+            channels = vec![Vec::new(); count];
+            (frame.header.sample_rate.hz(), count)
+        });
+        // A stream that changes its rate mid-way would play at the wrong pitch.
+        if frame.header.sample_rate.hz() != rate {
+            break;
+        }
+        for (channel, samples) in channels.iter_mut().zip(&frame.samples[..count]) {
+            channel.extend_from_slice(&samples[..frame.num_samples]);
+        }
+    }
+    let (sample_rate, _) = rate_and_channels.ok_or("no frames")?;
+    let pcm = Pcm {
+        sample_rate,
+        channels,
+    };
+    if pcm.frames() == 0 {
+        return Err("no samples".to_owned());
+    }
+    Ok(pcm)
 }
 
 /// The RIFF WAVE file `bytes` decoded whole, samples scaled to `-1.0..1.0`:
@@ -864,6 +949,80 @@ mod tests {
         }
     }
 
+    /// Longer files take long to decode in a debug build.
+    const MP3_TEST_MAX_BYTES: u64 = 1_000_000;
+
+    /// Up to `limit` of the short `.mp3` files of the games under `.targets`
+    /// (not checked in); empty when there are none.
+    fn target_mp3s(limit: usize) -> Vec<(String, Vec<u8>)> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/woditor_games");
+        let mut found = Vec::new();
+        let mut folders = vec![root];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+                    && entry.metadata().is_ok_and(|m| m.len() < MP3_TEST_MAX_BYTES)
+                    && let Ok(bytes) = std::fs::read(&path)
+                {
+                    found.push((path.display().to_string(), bytes));
+                    if found.len() == limit {
+                        return found;
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn an_id3v2_tag_is_skipped_even_when_it_holds_a_frame_sync() {
+        // A tag of 4 bytes whose text starts with a UTF-16 byte order mark.
+        let tagged = [
+            b"ID3\x03\0\0\0\0\0\x04".as_slice(),
+            &[0xFF, 0xFE, 0x22, 0x59],
+            b"rest",
+        ]
+        .concat();
+        assert_eq!(after_id3v2(&tagged), b"rest");
+        // Without a tag, or with a size that is not synchsafe, the bytes are whole.
+        assert_eq!(after_id3v2(b"\xFF\xFB\x90"), b"\xFF\xFB\x90");
+        assert_eq!(
+            after_id3v2(b"ID3\x03\0\0\xFF\xFF\xFF\xFFxx"),
+            b"ID3\x03\0\0\xFF\xFF\xFF\xFFxx"
+        );
+        // A tag with a footer holds ten more bytes.
+        let footer = [b"ID3\x04\0\x10\0\0\0\x02".as_slice(), b"ab", &[0; 10], b"x"].concat();
+        assert_eq!(after_id3v2(&footer), b"x");
+        // A tag longer than the file leaves nothing.
+        assert_eq!(after_id3v2(b"ID3\x03\0\0\0\0\x7F\x7Fab"), b"");
+    }
+
+    #[test]
+    fn mp3_decodes_to_samples_of_its_rate_and_channels() {
+        let files = target_mp3s(6);
+        if files.is_empty() {
+            eprintln!("skipped: no .mp3 under .targets/woditor_games");
+            return;
+        }
+        for (name, bytes) in files {
+            let pcm = decode_audio(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(matches!(pcm.channels.len(), 1 | 2), "{name}");
+            assert!(pcm.sample_rate >= 8_000, "{name}");
+            assert!(pcm.frames() > 1_000, "{name}: {} frames", pcm.frames());
+            assert!(
+                pcm.channels.iter().all(|c| c.len() == pcm.frames()),
+                "{name}: channels of one length"
+            );
+            let peak = pcm.channels[0].iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+            assert!(peak > 0.01 && peak <= 1.5, "{name}: peak {peak}");
+        }
+    }
+
     #[test]
     fn audio_files_resolve_like_the_desktop() {
         let mut files = MemoryFiles::new();
@@ -1009,6 +1168,9 @@ mod tests {
         let ogg_error = decode_audio(b"OggS not really").unwrap_err();
         assert!(!ogg_error.contains("WAVE"), "{ogg_error}");
         assert!(decode_audio(b"RIFF\0\0\0\0AVI LIST").is_err());
+        // MP3 is told by an ID3 tag or a frame sync; neither holds frames here.
+        assert!(decode_audio(b"ID3\x04\0\0\0\0\0\0").is_err());
+        assert!(decode_audio(&[0xFF, 0xFB, 0x90]).is_err());
         assert!(decode_audio(b"RIFF").is_err());
         assert!(decode_audio(b"").is_err());
     }

@@ -63,8 +63,10 @@ impl ParallelCommonEvents {
     }
 
     /// Advances every parallel common event by one tick, in ID order: an
-    /// idle one starts if its trigger allows, then a running one resumes
-    /// with `input` until it waits, shows a message or ends.
+    /// idle one starts if its trigger allows, a running one whose
+    /// [`Trigger::Parallel`] condition no longer holds is purged, then a
+    /// running one resumes with `input` until it waits, shows a message or
+    /// ends.
     ///
     /// Returns the first [`InterpreterSignal::MapTransfer`] requested; the
     /// event goes on after it on the next tick. Messages and choice prompts
@@ -93,10 +95,18 @@ impl ParallelCommonEvents {
                 .runs
                 .entry(event.id)
                 .or_insert_with(EventInterpreter::parallel);
-            if !run.is_running() {
-                if !event.may_start(&world.variables, &world.common_selves, scope) {
-                    continue;
+            // A `Parallel` event whose condition fails is not run, and one
+            // in flight stops where it stands (it starts over when the
+            // condition holds again). `ParallelAlways` has no condition.
+            if event.trigger == Trigger::Parallel
+                && !event.may_start(&world.variables, &world.common_selves, scope)
+            {
+                if run.is_running() {
+                    run.purge();
                 }
+                continue;
+            }
+            if !run.is_running() {
                 run.start_common(scope, event);
             }
             if let Some(
@@ -484,5 +494,48 @@ mod tests {
             (skipped[0].opcode, skipped[0].common_event, skipped[0].scope),
             (999, Some(1), trigger_scope(MAP))
         );
+    }
+
+    #[test]
+    fn a_running_parallel_event_stops_when_its_condition_fails() {
+        // A combat action event runs in parallel while `V[3] == 1`; the battle's end
+        // sets `V[3]` to 0 and the event must not go on.
+        let event = triggered_common_event(
+            215,
+            PARALLEL_EQUAL,
+            2_000_003,
+            1,
+            vec![add(0, 1), command(180, &[1]), add(1, 1)],
+        );
+        let mut world = world_with(&[event]);
+        let scope = trigger_scope(MAP);
+        world.variables.set_int(scope, 2_000_003, 1);
+        let mut parallel = ParallelCommonEvents::new();
+        parallel.tick(ControlInput::NONE, &mut world, MAP);
+        assert_eq!(v(&world, 0), 1);
+        assert!(parallel.is_running(215), "waiting a frame");
+        world.variables.set_int(scope, 2_000_003, 0);
+        run_ticks(&mut parallel, &mut world, 3);
+        assert!(!parallel.is_running(215), "purged");
+        assert_eq!((v(&world, 0), v(&world, 1)), (1, 0), "no command ran");
+        // It starts over, from its first command, when the condition holds.
+        world.variables.set_int(scope, 2_000_003, 1);
+        parallel.tick(ControlInput::NONE, &mut world, MAP);
+        assert_eq!(v(&world, 0), 2);
+    }
+
+    #[test]
+    fn a_running_always_parallel_event_is_not_stopped() {
+        let event = triggered_common_event(
+            7,
+            ALWAYS,
+            2_000_000,
+            0,
+            vec![add(0, 1), command(180, &[1]), add(1, 1)],
+        );
+        let mut world = world_with(&[event]);
+        let mut parallel = ParallelCommonEvents::new();
+        run_ticks(&mut parallel, &mut world, 3);
+        assert_eq!(v(&world, 1), 1, "the wait ended and the event went on");
     }
 }

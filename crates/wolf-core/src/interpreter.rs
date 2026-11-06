@@ -60,8 +60,8 @@ use crate::picture::{
 use crate::picture_effect::{PatternMode, PictureEffect};
 use crate::random::{RandomSource, SeededRandom, SharedRandom};
 use crate::save::{
-    BgmLevels, DEFAULT_SAVE_PATH, MapTiles, NativeBase, SYSTEM_SAVE_READ_CHECK, SaveData,
-    SavedEvent, Saves,
+    BgmLevels, DEFAULT_SAVE_PATH, MapTiles, NativeBase, SYSTEM_CURRENT_SAVE,
+    SYSTEM_SAVE_READ_CHECK, SaveData, SavedEvent, Saves,
 };
 use crate::screen::{MapZoom, ScreenScroll, ScreenShake, ScreenTone};
 use crate::screen_position::{ScreenSpace, SubMode};
@@ -115,6 +115,9 @@ const STRING_APPEND: i32 = 0x100;
 const STRING_COPY_FIRST_LINE: i32 = 0x200;
 const STRING_CUT_FIRST_LINE: i32 = 0x300;
 const STRING_CUT_FIRST_CHARACTER: i32 = 0x400;
+/// Cut Last Character (`0x40100`, "末尾1文字切り出し"): the source's last
+/// character; the cut leaves the rest.
+const STRING_CUT_LAST_CHARACTER: i32 = 0x40100;
 /// Remove every occurrence of the source from the destination.
 const STRING_REMOVE_ALL: i32 = 0x800;
 const STRING_REPLACE: i32 = 0x900;
@@ -2326,6 +2329,7 @@ impl EventInterpreter {
                         loaded_save.clone_from(&data.native_base);
                         restore_save(
                             data,
+                            slot,
                             variables,
                             common_selves,
                             party,
@@ -3731,6 +3735,7 @@ fn apply_string_operation(
             | STRING_COPY_FIRST_LINE
             | STRING_CUT_FIRST_LINE
             | STRING_CUT_FIRST_CHARACTER
+            | STRING_CUT_LAST_CHARACTER
             | STRING_LOAD_FILE
             | STRING_SAVE_FILE
             | STRING_REMOVE_ALL
@@ -3936,6 +3941,7 @@ fn variable_named_by(scope: &Scope<'_>, raw: i32) -> i32 {
 ///   follows the `\n` (nothing without one);
 /// - Cut First Character: its first character (UTF-8: 1 to 4
 ///   bytes by the lead byte); the cut leaves the rest;
+/// - Cut Last Character: its last character; the cut leaves the rest;
 /// - Remove All ([`remove_all`]);
 /// - Replace: each occurrence of the source, searched from
 ///   the start and then from past the text put in, becomes `replacement`
@@ -3963,6 +3969,13 @@ fn string_result(
         STRING_CUT_FIRST_CHARACTER => {
             let at = source.chars().next().map_or(0, char::len_utf8);
             (source[..at].to_owned(), Some(source[at..].to_owned()))
+        }
+        STRING_CUT_LAST_CHARACTER => {
+            let at = source
+                .char_indices()
+                .last()
+                .map_or(source.len(), |(i, _)| i);
+            (source[at..].to_owned(), Some(source[..at].to_owned()))
         }
         STRING_REMOVE_ALL => (remove_all(current, &source), None),
         STRING_REPLACE => (replace_all(current, &source, replacement), None),
@@ -4834,15 +4847,18 @@ fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
 /// event's self variables, the party, and, from a Game.exe save, the
 /// changeable database and the pictures. System variable 24 reads 1, as
 /// Game.exe's loader marks the state it read before copying
-/// it into the running game.
+/// it into the running game, and system variable 25 is the `slot` loaded
+/// (a boot common event loads slot 1 until it reads 1 there).
 ///
 /// The save's database replaces the engine's values when its types and
 /// fields are the engine's ([`Databases::restore_variable`]); one that
 /// disagrees leaves the engine's untouched. The user and system databases
 /// are not saved. The save's pictures are the whole table, so the ones
 /// shown before the load go, whether or not the save holds any.
+#[allow(clippy::too_many_arguments)]
 fn restore_save(
     data: SaveData,
+    slot: i32,
     vars: &mut VariableStore,
     common_selves: &mut CommonSelves,
     party: &mut Party,
@@ -4876,6 +4892,7 @@ fn restore_save(
     }
     loaded.system = system;
     loaded.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
+    loaded.system.insert(SYSTEM_CURRENT_SAVE, slot);
     *vars = loaded;
     *common_selves = data.common_selves;
     *party = data.party;
@@ -7153,6 +7170,34 @@ mod tests {
         assert_eq!(
             (world.variables.string(1), world.variables.string(0)),
             ("ウ", "ルフ")
+        );
+    }
+
+    #[test]
+    fn cut_last_character_takes_the_last_character_off_the_source() {
+        // A text-input loop's `122 [C8, 0x40101, C7]` takes the
+        // last character of the typed text, a backspace.
+        let mut world = with_s0("abc");
+        world.variables.set_string(3_000_002, "");
+        let world = run_to_end(
+            &[
+                command(122, &[3_000_001, 0x40101, 3_000_000]),
+                command(122, &[3_000_003, 0x40101, 3_000_002]),
+            ],
+            world,
+        );
+        let s = |n| world.variables.string(n).to_owned();
+        assert_eq!((s(1).as_str(), s(0).as_str()), ("c", "ab"));
+        // An empty source gives an empty character and stays empty.
+        assert_eq!((s(3).as_str(), s(2).as_str()), ("", ""));
+        // The last character is a whole UTF-8 character.
+        let world = run_to_end(
+            &[command(122, &[3_000_001, 0x40101, 3_000_000])],
+            with_s0("ウルフ"),
+        );
+        assert_eq!(
+            (world.variables.string(1), world.variables.string(0)),
+            ("フ", "ウル")
         );
     }
 
@@ -11794,6 +11839,7 @@ mod tests {
         };
         restore_save(
             data,
+            0,
             &mut VariableStore::new(),
             &mut CommonSelves::default(),
             &mut Party::default(),
@@ -11814,6 +11860,7 @@ mod tests {
         let restore = |data: SaveData, shown: &mut ScreenTone| {
             restore_save(
                 data,
+                0,
                 &mut VariableStore::new(),
                 &mut CommonSelves::default(),
                 &mut Party::default(),
@@ -11956,6 +12003,7 @@ mod tests {
         }
         restore_save(
             data,
+            3,
             &mut vars,
             &mut CommonSelves::default(),
             &mut Party::default(),
@@ -11970,6 +12018,7 @@ mod tests {
         assert_eq!(system(125), Some(4), "font thickness stays");
         assert_eq!(system(84), Some(2), "a read-only variable is the host's");
         assert_eq!(system(SYSTEM_SAVE_READ_CHECK), Some(1), "marked as loaded");
+        assert_eq!(system(SYSTEM_CURRENT_SAVE), Some(3), "the slot loaded");
     }
 
     #[test]

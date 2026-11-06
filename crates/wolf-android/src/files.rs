@@ -183,12 +183,15 @@ pub fn decide_boot(bundled: bool, legacy: Option<PathBuf>, library_games: usize)
 }
 
 /// True if `dir` looks like a WOLF `Data` folder: it holds `BasicData` or
-/// `MapData`, or the whole folder packed in a `Data.wolf` archive.
+/// `MapData`, or the folder packed in a `Data.wolf` archive (or split in
+/// `BasicData.wolf` and `MapData.wolf`).
 pub fn is_data_dir(dir: &Path) -> bool {
     dir.join("BasicData").is_dir()
         || dir.join("MapData").is_dir()
         || dir.join("Data.wolf").is_file()
         || dir.join("data.wolf").is_file()
+        || dir.join("BasicData.wolf").is_file()
+        || dir.join("basicdata.wolf").is_file()
 }
 
 /// The first sideloaded `Data` folder: `Data` inside the app's external files
@@ -524,6 +527,19 @@ mod tests {
         assert!(is_data_dir(&temp.0));
         let lower = TempDir::new();
         std::fs::write(lower.0.join("data.wolf"), b"x").unwrap();
+        assert!(is_data_dir(&lower.0));
+    }
+
+    #[test]
+    fn a_data_folder_may_hold_the_split_basic_data_archive() {
+        // A split game ships BasicData.wolf and MapData.wolf, no Data.wolf.
+        let temp = TempDir::new();
+        std::fs::write(temp.0.join("MapData.wolf"), b"x").unwrap();
+        assert!(!is_data_dir(&temp.0), "the map archive alone is not enough");
+        std::fs::write(temp.0.join("BasicData.wolf"), b"x").unwrap();
+        assert!(is_data_dir(&temp.0));
+        let lower = TempDir::new();
+        std::fs::write(lower.0.join("basicdata.wolf"), b"x").unwrap();
         assert!(is_data_dir(&lower.0));
     }
 

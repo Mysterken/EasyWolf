@@ -209,7 +209,7 @@ impl PadOptions {
     }
 
     /// Whether the directional control is drawn and can be held: the pad is shown and the style
-    /// is not [`DpadStyle::DragToWalk`].
+    /// is not [`DpadStyle::DynamicJoystick`].
     pub fn shows_dpad(&self) -> bool {
         self.shows_controls() && self.style.shows_dpad()
     }
@@ -344,7 +344,7 @@ impl HudLayout {
     /// ([`Self::dpad_direction`]); the octagon and the joystick cut the circle into eight sectors
     /// of 45 degrees, the four between the cardinals being diagonals (two arrows).
     pub fn dpad_directions(&self, x: f64, y: f64) -> DpadDirections {
-        if self.style == DpadStyle::DragToWalk {
+        if self.style == DpadStyle::DynamicJoystick {
             return DpadDirections::NONE;
         }
         let (dx, dy) = (x - self.dpad.x, y - self.dpad.y);
@@ -352,7 +352,7 @@ impl HudLayout {
             return DpadDirections::NONE;
         }
         match self.style {
-            DpadStyle::Cross4Way | DpadStyle::DragToWalk => {
+            DpadStyle::Cross4Way | DpadStyle::DynamicJoystick => {
                 DpadDirections::of(self.dpad_direction(x, y))
             }
             DpadStyle::Octagon8Way | DpadStyle::Joystick => {
@@ -512,7 +512,7 @@ impl TouchTracker {
     }
 
     /// Whether the directional control is drawn and can be held: the gamepad shows
-    /// ([`Self::shows_controls`]) and the style is not [`DpadStyle::DragToWalk`].
+    /// ([`Self::shows_controls`]) and the style is not [`DpadStyle::DynamicJoystick`].
     pub fn shows_dpad(&self) -> bool {
         self.shows_controls() && self.layout.dpad_visible
     }
@@ -1562,8 +1562,8 @@ mod tests {
     }
 
     #[test]
-    fn drag_to_walk_has_no_dpad_to_hold() {
-        let mut t = styled(DpadStyle::DragToWalk);
+    fn dynamic_joystick_has_no_dpad_to_hold() {
+        let mut t = styled(DpadStyle::DynamicJoystick);
         assert!(!t.shows_dpad());
         assert!(t.shows_controls(), "the buttons stay");
         let d = t.layout().dpad;
@@ -1607,14 +1607,14 @@ mod tests {
     }
 
     #[test]
-    fn choosing_drag_to_walk_lets_go_of_the_dpad_but_not_of_the_buttons() {
+    fn choosing_dynamic_joystick_lets_go_of_the_dpad_but_not_of_the_buttons() {
         let mut t = styled(DpadStyle::Octagon8Way);
         let (d, confirm) = (t.layout().dpad, t.layout().confirm);
         t.press(1, d.x + d.radius * 0.6, d.y);
         t.press(2, confirm.x, confirm.y);
         assert!(t.snapshot().right && t.snapshot().action);
         t.set_options(PadOptions {
-            style: DpadStyle::DragToWalk,
+            style: DpadStyle::DynamicJoystick,
             ..PadOptions::default()
         });
         let s = t.snapshot();

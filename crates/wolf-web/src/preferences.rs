@@ -232,7 +232,7 @@ mod tests {
             (DpadStyle::Cross4Way, "cross_4way", true),
             (DpadStyle::Octagon8Way, "octagon_8way", true),
             (DpadStyle::Joystick, "joystick", true),
-            (DpadStyle::DragToWalk, "drag_to_walk", false),
+            (DpadStyle::DynamicJoystick, "dynamic_joystick", false),
         ] {
             let look = PadLook::from_settings(&PlayerSettings {
                 dpad_style: style,

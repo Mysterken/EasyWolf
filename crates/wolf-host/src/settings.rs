@@ -128,26 +128,26 @@ pub enum DpadStyle {
     /// Virtual analog joystick with a thumb knob and a dead zone.
     Joystick,
     /// Directional controls hidden: movement is driven by tap-to-walk and drag.
-    DragToWalk,
+    DynamicJoystick,
 }
 
 text_enum!(DpadStyle {
     Cross4Way => "cross_4way" | "4way" | "cross" | "classic",
     Octagon8Way => "octagon_8way" | "8way" | "octagon",
     Joystick => "joystick" | "stick" | "analog",
-    DragToWalk => "drag_to_walk" | "drag" | "touch" | "tap",
+    DynamicJoystick => "dynamic_joystick" | "dynamic" | "drag_to_walk" | "drag" | "touch" | "tap",
 });
 
 impl DpadStyle {
     /// The style as the settings file writes it (`cross_4way`, `octagon_8way`, `joystick`,
-    /// `drag_to_walk`), which a front end may also use as a name.
+    /// `dynamic_joystick`), which a front end may also use as a name.
     pub fn as_text(self) -> &'static str {
         SettingText::as_text(&self)
     }
 
     /// Whether the style draws a directional control to hold at all.
     pub fn shows_dpad(self) -> bool {
-        self != Self::DragToWalk
+        self != Self::DynamicJoystick
     }
 }
 
@@ -1012,7 +1012,7 @@ mod tests {
             (DpadStyle::Cross4Way, "cross_4way"),
             (DpadStyle::Octagon8Way, "octagon_8way"),
             (DpadStyle::Joystick, "joystick"),
-            (DpadStyle::DragToWalk, "drag_to_walk"),
+            (DpadStyle::DynamicJoystick, "dynamic_joystick"),
         ] {
             let s = PlayerSettings {
                 dpad_style: style,
@@ -1033,9 +1033,11 @@ mod tests {
             (" octagon ", DpadStyle::Octagon8Way),
             ("stick", DpadStyle::Joystick),
             ("analog", DpadStyle::Joystick),
-            ("drag", DpadStyle::DragToWalk),
-            ("touch", DpadStyle::DragToWalk),
-            ("tap", DpadStyle::DragToWalk),
+            ("dynamic", DpadStyle::DynamicJoystick),
+            ("drag_to_walk", DpadStyle::DynamicJoystick),
+            ("drag", DpadStyle::DynamicJoystick),
+            ("touch", DpadStyle::DynamicJoystick),
+            ("tap", DpadStyle::DynamicJoystick),
         ] {
             let s = PlayerSettings::parse(&format!("dpad_style={text}\n"));
             assert_eq!(s.dpad_style, style, "{text:?}");

@@ -4567,8 +4567,7 @@ mod tests {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
         assert_eq!((host.player.tile_x, host.player.tile_y), (10, 7));
         host.input.right = true;
-        // Two half-tile steps of the move speed's ticks each make a tile.
-        for _ in 0..2 * wolf_core::DEFAULT_WALK_TICKS {
+        for _ in 0..wolf_core::DEFAULT_WALK_TICKS {
             host.step();
         }
         host.input.right = false;

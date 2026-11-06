@@ -510,7 +510,7 @@ export component SettingsModal inherits Window {
     in-out property <int> active-tab: 0;
 
     // Controls
-    in-out property <int> dpad-style: 0; // 0 4-Way, 1 8-Way, 2 Joystick, 3 Drag-to-Walk
+    in-out property <int> dpad-style: 0; // 0 4-Way, 1 8-Way, 2 Joystick, 3 Dynamic Joystick
     in-out property <int> pad-layout: 0; // 0 Classic, 1 Off
     in-out property <float> pad-opacity: 0.5;
     in-out property <float> pad-scale: 1.0;
@@ -697,7 +697,7 @@ export component SettingsModal inherits Window {
                         avail: root.row-width;
                         label: "Control Type";
                         option-width: 70px;
-                        options: ["4-Way", "8-Way", "Joystick", "Drag-to-Walk"];
+                        options: ["4-Way", "8-Way", "Joystick", "Dynamic Joystick"];
                         current-index <=> root.dpad-style;
                     }
                     Divider { }

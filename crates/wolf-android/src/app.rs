@@ -6528,11 +6528,14 @@ mod tests {
                 ("octagon_8way", DpadStyle::Octagon8Way),
                 ("8way", DpadStyle::Octagon8Way),
                 ("joystick", DpadStyle::Joystick),
-                ("drag_to_walk", DpadStyle::DragToWalk),
+                ("dynamic_joystick", DpadStyle::DynamicJoystick),
             ] {
                 let (app, _kept) = app_with(Some(&format!("dpad_style={text}\n")));
                 assert_eq!(app.tracker().options().style, style, "{text}");
-                assert_eq!(app.tracker().shows_dpad(), style != DpadStyle::DragToWalk);
+                assert_eq!(
+                    app.tracker().shows_dpad(),
+                    style != DpadStyle::DynamicJoystick
+                );
             }
         }
 

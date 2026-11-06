@@ -1421,12 +1421,12 @@ mod tests {
     }
 
     #[test]
-    fn drag_to_walk_has_no_directional_patch() {
+    fn dynamic_joystick_has_no_directional_patch() {
         use crate::input::PadOptions;
         use wolf_host::DpadStyle;
         let state = hud_state(
             PadOptions {
-                style: DpadStyle::DragToWalk,
+                style: DpadStyle::DynamicJoystick,
                 ..PadOptions::default()
             },
             &[],
