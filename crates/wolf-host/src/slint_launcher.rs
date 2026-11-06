@@ -232,7 +232,6 @@ struct Game {
 /// What a state of the text the launcher shows asks: the strings behind its `Label`s.
 #[derive(Default)]
 struct Texts {
-    sheet_title: String,
     import_title: String,
     message: String,
     confirm_saves_title: String,
@@ -593,9 +592,10 @@ impl SlintLauncher {
         }
     }
 
-    /// Shows the saves sheet of game `game` (an index of the list) with what it says of them.
+    /// Opens the saves section of the game sheet for game `game` (an index of the list) with what it
+    /// says of them.
     pub fn show_saves(&mut self, game: usize, summary: &str, can_undo: bool) {
-        self.set_sheet_title(game);
+        self.set_action_game(game);
         self.ui.set_import_saves_open(false);
         self.ui.set_saves_summary(SharedString::from(summary));
         self.ui.set_saves_can_undo(can_undo);
@@ -613,9 +613,9 @@ impl SlintLauncher {
         place(self.ui.get_saves_game())
     }
 
-    /// Shows the patches sheet of game `game` with `patches`, the top one first.
+    /// Opens the patches section of the game sheet for game `game` with `patches`, the top one first.
     pub fn show_patches(&mut self, game: usize, patches: &[PatchData]) {
-        self.set_sheet_title(game);
+        self.set_action_game(game);
         self.ui.set_add_patch_open(false);
         self.ui.set_confirm_remove_patch(-1);
         self.set_patches(patches);
@@ -807,15 +807,40 @@ impl SlintLauncher {
         }
     }
 
-    fn set_sheet_title(&mut self, game: usize) {
-        let title = self
-            .games
-            .get(game)
-            .map(|game| game.title.clone())
-            .unwrap_or_default();
-        self.ui
-            .set_sheet_title(self.label(&title, 19.0, TEXT_COLOR));
-        self.texts.sheet_title = title;
+    /// The component's item for game `at` of the list, its title drawn for `title_size` pixels.
+    fn game_item(&self, at: usize, game: &Game, title_size: f32) -> GameItem {
+        GameItem {
+            id: index(at),
+            title: self.label(&game.title, title_size, TEXT_COLOR),
+            source_label: SharedString::from(game.source_label),
+            path: SharedString::from(game.path.as_str()),
+            engine_label: SharedString::from("WOLF RPG"),
+            saves_count: i32::try_from(game.saves).unwrap_or(i32::MAX),
+            patches_count: i32::try_from(game.patches).unwrap_or(i32::MAX),
+            has_icon: game.icon.is_some(),
+            icon: game.icon.clone().unwrap_or_default(),
+            accent: slint::Color::from_rgb_u8(game.accent.r, game.accent.g, game.accent.b),
+            remove_note: SharedString::from(game.remove_note.as_str()),
+        }
+    }
+
+    /// Makes `game` the one the game sheet is about, so that its header (icon, title, path) and its
+    /// badges are right however the sheet came up: from the card's menu, or straight to its saves
+    /// or its patches.
+    fn set_action_game(&mut self, game: usize) {
+        if let Some(shown) = self.games.get(game) {
+            let item = self.game_item(game, shown, 19.0);
+            self.ui.set_action_item(item);
+        }
+    }
+
+    /// Shows the game sheet's game again with the counts it has now, while the sheet is up.
+    fn refresh_action_game(&mut self) {
+        let ui = &self.ui;
+        let up = ui.get_action_open() || ui.get_saves_game() >= 0 || ui.get_patches_game() >= 0;
+        if let Some(game) = place(ui.get_action_item().id).filter(|_| up) {
+            self.set_action_game(game);
+        }
     }
 
     /// The cards the search selects, in the component.
@@ -826,21 +851,10 @@ impl SlintLauncher {
             .iter()
             .enumerate()
             .filter(|(_, game)| needle.is_empty() || game.title.to_lowercase().contains(&needle))
-            .map(|(at, game)| GameItem {
-                id: index(at),
-                title: self.label(&game.title, 15.0, TEXT_COLOR),
-                source_label: SharedString::from(game.source_label),
-                path: SharedString::from(game.path.as_str()),
-                engine_label: SharedString::from("WOLF RPG"),
-                saves_count: i32::try_from(game.saves).unwrap_or(i32::MAX),
-                patches_count: i32::try_from(game.patches).unwrap_or(i32::MAX),
-                has_icon: game.icon.is_some(),
-                icon: game.icon.clone().unwrap_or_default(),
-                accent: slint::Color::from_rgb_u8(game.accent.r, game.accent.g, game.accent.b),
-                remove_note: SharedString::from(game.remove_note.as_str()),
-            })
+            .map(|(at, game)| self.game_item(at, game, 15.0))
             .collect();
         self.ui.set_games(ModelRc::new(VecModel::from(items)));
+        self.refresh_action_game();
         self.fresh = true;
     }
 
@@ -865,9 +879,6 @@ impl SlintLauncher {
     fn rebuild_texts(&mut self) {
         self.rebuild_games();
         self.rebuild_patches();
-        let sheet = self.texts.sheet_title.clone();
-        self.ui
-            .set_sheet_title(self.label(&sheet, 19.0, TEXT_COLOR));
         let import = self.texts.import_title.clone();
         self.ui
             .set_import_title(self.label(&import, 15.0, TEXT_COLOR));
@@ -1242,9 +1253,88 @@ mod tests {
         tap(&mut launcher, LauncherSpot::CardMenu(1));
         tap(&mut launcher, LauncherSpot::SavesRow);
         assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenSaves(1)]);
+        // The saves open inside the game sheet, which stays up until it is closed.
+        assert!(launcher.has_dialog());
+        assert!(launcher.back());
+        assert!(!launcher.has_dialog());
         tap(&mut launcher, LauncherSpot::CardMenu(3));
         tap(&mut launcher, LauncherSpot::PatchesRow);
         assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenPatches(3)]);
+        assert!(launcher.has_dialog());
+    }
+
+    #[test]
+    fn the_saves_and_patches_open_inside_the_game_sheet_and_name_its_game() {
+        let mut launcher = launcher(3, SIZES[0]);
+        // Straight to the saves, as a front end (or a test) may: the sheet knows whose they are.
+        launcher.show_saves(2, "2 saves", false);
+        launcher.refresh();
+        assert!(launcher.has_dialog());
+        let item = launcher.ui.get_action_item();
+        assert_eq!(item.id, 2);
+        assert_eq!(item.title.text, "Game 2");
+        assert_eq!(item.path, "/games/Game 2");
+        launcher.show_patches(1, &[]);
+        assert_eq!(launcher.ui.get_action_item().title.text, "Game 1");
+        assert_eq!(launcher.saves_game(), Some(2));
+        assert_eq!(launcher.patches_game(), Some(1));
+        // Back collapses what is open one section at a time, then the sheet itself.
+        assert!(launcher.back());
+        assert_eq!(launcher.saves_game(), None);
+        assert!(launcher.back());
+        assert_eq!(launcher.patches_game(), None);
+        assert!(!launcher.has_dialog());
+        assert!(!launcher.back());
+    }
+
+    #[test]
+    fn a_section_header_opens_and_closes_its_body_in_place() {
+        let mut launcher = launcher(2, SIZES[1]);
+        tap(&mut launcher, LauncherSpot::CardMenu(1));
+        // The host answers the request for the saves by showing them.
+        tap(&mut launcher, LauncherSpot::SavesRow);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenSaves(1)]);
+        launcher.show_saves(1, "1 save", true);
+        launcher.refresh();
+        assert_eq!(launcher.saves_game(), Some(1));
+        // The patches ask next: the saves fold up, the patches are requested.
+        tap(&mut launcher, LauncherSpot::PatchesRow);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenPatches(1)]);
+        assert_eq!(launcher.saves_game(), None);
+        launcher.show_patches(1, &[]);
+        launcher.refresh();
+        assert_eq!(launcher.patches_game(), Some(1));
+        // A second tap on the header folds the body up and leaves the sheet.
+        tap(&mut launcher, LauncherSpot::PatchesRow);
+        assert!(launcher.take_events().is_empty());
+        assert_eq!(launcher.patches_game(), None);
+        assert!(launcher.has_dialog(), "the sheet itself stays");
+        assert!(launcher.back());
+        assert!(!launcher.has_dialog());
+    }
+
+    #[test]
+    fn the_sheet_shows_the_counts_the_game_has_now() {
+        let mut launcher = launcher(2, SIZES[0]);
+        tap(&mut launcher, LauncherSpot::CardMenu(0));
+        assert_eq!(launcher.ui.get_action_item().saves_count, 0);
+        launcher.set_counts(&[3, 0], &[1, 0]);
+        let item = launcher.ui.get_action_item();
+        assert_eq!((item.saves_count, item.patches_count), (3, 1));
+    }
+
+    #[test]
+    fn escape_clears_the_search_and_closes_its_row() {
+        let mut launcher = launcher(3, SIZES[0]);
+        tap(&mut launcher, LauncherSpot::SearchToggle);
+        launcher.type_text("game 1");
+        launcher.refresh();
+        assert_eq!(launcher.shown_games(), [1]);
+        launcher.press_key("\u{1b}");
+        launcher.refresh();
+        assert_eq!(launcher.search_text(), "");
+        assert!(!launcher.is_search_open());
+        assert_eq!(launcher.shown_games(), [0, 1, 2], "every card is back");
     }
 
     #[test]
@@ -1598,8 +1688,8 @@ mod tests {
             .map(|at| launcher.spot(LauncherSpot::Card(at)).1)
             .collect();
         assert!(rows[0] < rows[1] && rows[1] < rows[2], "{rows:?}");
-        // Each row is 64 logical pixels high with 8 between them.
-        let step = 72.0 * launcher.scale();
+        // Each row is 68 logical pixels high with 8 between them.
+        let step = 76.0 * launcher.scale();
         #[allow(clippy::cast_precision_loss)]
         let measured = (rows[1] - rows[0]) as f32;
         assert!((measured - step).abs() <= 1.0, "{measured} vs {step}");
