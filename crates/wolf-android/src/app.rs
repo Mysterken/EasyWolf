@@ -18,17 +18,18 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, NamedKey, NativeKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 use wolf_core::NullAudio;
 use wolf_host::{
-    AssetLoader, EngineHost, EntryKey, FixedTimestep, HudMode, MappedPoint, MemoryPressureLevel,
-    PlayerSettings, PointerInput, SettingsContext, SettingsNav, SettingsSession,
+    AssetLoader, EngineHost, EntryKey, FixedTimestep, HudMode, InputHintMode, MappedPoint,
+    MemoryPressureLevel, PlayerSettings, PointerInput, SettingsContext, SettingsNav,
+    SettingsPresentation, SettingsSession,
 };
 
 use crate::audio::AudioControl;
 use crate::hardware_keys::{HardwareKeys, merge};
-use crate::importer::{ImportJob, PatchJob, patch_name_for, plan_for};
+use crate::importer::{ImportJob, PatchJob, RemoveJob, patch_name_for, plan_for};
 use crate::input::{PadOptions, TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene, OptionRow, PatchRow, SavesView};
 use crate::library::{GameLibrary, Session};
@@ -171,8 +172,6 @@ pub struct MobileApp {
     pointer: PointerInput,
     /// The screen's size in pixels, as the surface presents it.
     screen: (u32, u32),
-    /// The Back button is held: a cancel press.
-    back_held: bool,
     /// The keys of a hardware keyboard or controller held, which play beside the touch gamepad.
     hardware_keys: HardwareKeys,
     fps: u32,
@@ -189,6 +188,8 @@ pub struct MobileApp {
     awaiting_pick: Option<PickPurpose>,
     /// The game being copied into the library, if any.
     import: Option<ImportJob>,
+    /// The game being deleted from the library, if any.
+    remove_job: Option<RemoveJob>,
     /// The patch being copied into the store, if any.
     patch_job: Option<PatchJob>,
     /// The save-to dialog is open for the saves of this game (its slug).
@@ -310,6 +311,28 @@ fn settings_nav(key: &Key) -> Option<SettingsNav> {
     }
 }
 
+/// The hints the library shows once `key` is pressed: the keys of a keyboard hint at the keyboard
+/// bindings, the buttons of a controller (which Android reports as unidentified keys with their
+/// `KEYCODE_BUTTON_*` code) at the controller's. The system's keys (Back, the volume) say nothing
+/// of what the player holds.
+fn hint_mode_for(key: &Key) -> Option<InputHintMode> {
+    /// `KEYCODE_BUTTON_A` to `KEYCODE_BUTTON_MODE`.
+    const GAMEPAD_BUTTONS: std::ops::RangeInclusive<u32> = 96..=110;
+    match key {
+        Key::Named(
+            NamedKey::BrowserBack
+            | NamedKey::AudioVolumeUp
+            | NamedKey::AudioVolumeDown
+            | NamedKey::AudioVolumeMute,
+        ) => None,
+        Key::Unidentified(NativeKey::Android(code)) if GAMEPAD_BUTTONS.contains(code) => {
+            Some(InputHintMode::Controller)
+        }
+        Key::Unidentified(_) => None,
+        Key::Named(_) | Key::Character(_) | Key::Dead(_) => Some(InputHintMode::Keyboard),
+    }
+}
+
 /// Android's density-independent pixel is 1/160 inch; an inch is 25.4 mm.
 const DP_PER_INCH: f64 = 160.0;
 const MM_PER_INCH: f64 = 25.4;
@@ -369,7 +392,6 @@ impl MobileApp {
             tracker: TouchTracker::new(0, 0),
             pointer: PointerInput::new(),
             screen: (0, 0),
-            back_held: false,
             hardware_keys: HardwareKeys::default(),
             fps,
             timestep: FixedTimestep::new(fps, epoch),
@@ -380,6 +402,7 @@ impl MobileApp {
             picker: None,
             awaiting_pick: None,
             import: None,
+            remove_job: None,
             patch_job: None,
             awaiting_create: None,
             saves_plan: None,
@@ -776,6 +799,8 @@ impl MobileApp {
         self.game_scope = scope;
         self.adopt_stored_settings();
         self.session.close();
+        self.session
+            .set_presentation(SettingsPresentation::SideDrawer);
         self.modal_fingers.clear();
         self.panel_fingers.clear();
         self.host = prepared(session.host);
@@ -801,6 +826,9 @@ impl MobileApp {
         let games = library.scan();
         self.flush_settings();
         self.session.close();
+        // The library's settings are a dialog in the middle; the game's are a drawer.
+        self.session
+            .set_presentation(SettingsPresentation::CenteredModal);
         self.leave_game_scope();
         self.modal_fingers.clear();
         self.panel_fingers.clear();
@@ -838,6 +866,7 @@ impl MobileApp {
         }
         self.poll_picker();
         self.poll_import();
+        self.poll_remove();
         self.poll_patch_job();
         self.poll_created();
         self.poll_saves_plan();
@@ -1753,8 +1782,13 @@ impl MobileApp {
         }
     }
 
-    /// Deletes game `index` of the list from the library; its saves stay.
+    /// Deletes game `index` of the list from the library; its saves stay. A library that can
+    /// delete in the background does so with a progress bar and no Cancel button; the others
+    /// delete before the call returns.
     fn remove_game(&mut self, index: usize) {
+        if self.remove_job.is_some() {
+            return;
+        }
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };
@@ -1762,13 +1796,48 @@ impl MobileApp {
         else {
             return;
         };
-        let removed = library.remove(&game);
+        match library.removal(&game) {
+            Some(Ok(job)) => {
+                scene.show_removal(job.name());
+                self.remove_job = Some(job);
+            }
+            Some(Err(why)) => scene.set_message(Some(why)),
+            None => {
+                let removed = library.remove(&game);
+                self.finish_removal(&game.title, removed);
+            }
+        }
+    }
+
+    /// Follows the removal: the progress bar, then its end, which rescans the library.
+    fn poll_remove(&mut self) {
+        let Some(job) = &mut self.remove_job else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        let title = job.name().to_owned();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.remove_job = None;
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.end_import();
+        }
+        self.finish_removal(&title, outcome);
+    }
+
+    /// Lists the library again after the removal of `title` and says how it went.
+    fn finish_removal(&mut self, title: &str, removed: Result<(), String>) {
         self.refresh_games();
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };
         match removed {
-            Ok(()) => scene.set_notice(format!("Removed {}. Its saves are kept.", game.title)),
+            Ok(()) => scene.set_notice(format!("Removed {title}. Its saves are kept.")),
             Err(why) => scene.set_message(Some(why)),
         }
     }
@@ -1799,7 +1868,6 @@ impl MobileApp {
     fn release_touches(&mut self) {
         self.tracker.release_all();
         self.pointer.release_all();
-        self.back_held = false;
         self.hardware_keys.release_all();
         self.game_fingers.clear();
         self.long_press_ticks = 0;
@@ -1832,6 +1900,10 @@ impl MobileApp {
     /// keyboard never leaves the player stuck; other touches do nothing.
     pub fn on_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
         if matches!(self.mode, Mode::Launcher(_)) {
+            // A finger on the screen takes the keyboard's and the controller's hints down.
+            if let (TouchPhase::Started, Mode::Launcher(scene)) = (phase, &mut self.mode) {
+                scene.set_input_hint_mode(InputHintMode::Touch);
+            }
             // The settings modal covers the library while it is open; its fingers are its own.
             if (self.session.is_open() || self.modal_fingers.contains(&id))
                 && self.settings_touch(id, phase, x, y)
@@ -2006,7 +2078,7 @@ impl MobileApp {
         self.host.set_window_active(focused);
     }
 
-    /// A key press or release. The Back button is the cancel key while the
+    /// A key press or release. The Back button opens the settings while the
     /// game runs, and cancels the input box while it is open; an input box
     /// that cannot be cancelled is submitted instead, as Back is how the soft
     /// keyboard is dismissed and the player must not be stuck behind it.
@@ -2057,8 +2129,19 @@ impl MobileApp {
                 self.show_library();
                 return;
             }
-            self.back_held = state.is_pressed();
+            // Any other game: Back opens the game's settings, where Back again closes them.
+            if state.is_pressed() && !repeat {
+                self.open_game_drawer();
+            }
         }
+    }
+
+    /// Opens the settings of the running game as a drawer from the right edge; a game's fingers
+    /// and keys are let go, as the game stands still while it is open.
+    fn open_game_drawer(&mut self) {
+        let was_open = self.session.is_open();
+        self.session.open();
+        self.settings_touched(was_open);
     }
 
     /// The developer keys of a hardware keyboard, as the desktop and the browser have them: `F1`,
@@ -2108,6 +2191,11 @@ impl MobileApp {
         state: ElementState,
         repeat: bool,
     ) {
+        if let (true, Some(mode), Mode::Launcher(scene)) =
+            (state.is_pressed(), hint_mode_for(logical), &mut self.mode)
+        {
+            scene.set_input_hint_mode(mode);
+        }
         if self.session.is_open() && self.settings_key(logical, state, repeat) {
             return;
         }
@@ -2183,7 +2271,7 @@ impl MobileApp {
         self.host.text_entry_key(EntryKey::Submit);
     }
 
-    /// The gamepad state for the next tick: the touches, Back as cancel, and the keys of a
+    /// The gamepad state for the next tick: the touches and the keys of a
     /// hardware keyboard or controller.
     fn input(&self) -> wolf_core::InputSnapshot {
         // The open panel is a modal: fingers on it are not the game's.
@@ -2196,12 +2284,6 @@ impl MobileApp {
         } else {
             self.pointer.mouse()
         };
-        if self.back_held {
-            snapshot.cancel = true;
-            if let Some(dik) = wolf_core::dik_code("Escape") {
-                snapshot.keys.set(dik, true);
-            }
-        }
         merge(snapshot, &self.hardware_keys.snapshot())
     }
 
@@ -2957,17 +3039,17 @@ mod tests {
     }
 
     #[test]
-    fn back_closes_the_open_panel_before_it_is_the_cancel_key() {
+    fn back_closes_the_open_panel_before_it_opens_the_settings() {
         let mut app = rendered();
         let back = Key::Named(NamedKey::BrowserBack);
         app.host.hud.toggle(wolf_render::HudTab::Pictures);
         app.on_key(&back, None, ElementState::Pressed, false);
         assert!(!app.host().hud.is_open(), "the first Back closes the panel");
-        assert!(!app.back_held, "and is not the game's cancel");
+        assert!(!app.session.is_open(), "and does not open the settings");
         app.on_key(&back, None, ElementState::Released, false);
 
         app.on_key(&back, None, ElementState::Pressed, false);
-        assert!(app.back_held, "the next Back is the cancel key again");
+        assert!(app.session.is_open(), "the next Back opens the settings");
     }
 
     fn key_down(app: &mut MobileApp, key: &Key) {
@@ -3009,11 +3091,15 @@ mod tests {
         let mut app = rendered();
         key_down(&mut app, &Key::Named(NamedKey::ArrowLeft));
         key_down(&mut app, &Key::Named(NamedKey::Enter));
-        // The Back button is the cancel key beside them.
-        key_down(&mut app, &Key::Named(NamedKey::BrowserBack));
+        // Escape is the cancel key beside them.
+        key_down(&mut app, &Key::Named(NamedKey::Escape));
         let input = app.input();
         assert!(input.left && input.action && input.cancel);
-        assert_eq!(input.pad_buttons & 0b11, 0b01, "confirm is pad button 1");
+        assert_eq!(
+            input.pad_buttons & 0b11,
+            0b11,
+            "confirm is pad button 1 and cancel pad button 2"
+        );
         for code in ["ArrowLeft", "Enter", "Escape"] {
             assert!(
                 input.keys.is_held(wolf_core::dik_code(code).unwrap()),
@@ -3316,13 +3402,19 @@ mod tests {
     }
 
     #[test]
-    fn the_back_button_is_the_cancel_key() {
+    fn escape_is_the_cancel_key_and_the_back_button_is_not() {
         let mut app = app();
-        app.on_key(&back(), None, ElementState::Pressed, false);
+        let escape = Key::Named(NamedKey::Escape);
+        app.on_key(&escape, None, ElementState::Pressed, false);
         tick(&mut app);
         assert!(app.host().input.cancel);
-        app.on_key(&back(), None, ElementState::Released, false);
+        app.on_key(&escape, None, ElementState::Released, false);
         tick(&mut app);
+        assert!(!app.host().input.cancel);
+        // The system's Back button opens the settings and the game never sees it as a key.
+        app.on_key(&back(), None, ElementState::Pressed, false);
+        tick(&mut app);
+        assert!(app.session.is_open());
         assert!(!app.host().input.cancel);
     }
 
@@ -3414,7 +3506,7 @@ mod tests {
         open_input_box(&mut app, false);
         app.on_key(&back(), None, ElementState::Pressed, false);
         assert!(app.host().text_entry.is_none(), "the player is not stuck");
-        assert!(!app.back_held);
+        assert!(!app.session.is_open());
     }
 
     #[test]
@@ -3453,7 +3545,7 @@ mod tests {
         open_input_box(&mut app, true);
         app.on_key(&back(), None, ElementState::Pressed, false);
         assert!(app.host().text_entry.is_none(), "the box ended");
-        assert!(!app.back_held, "and the game saw no cancel press");
+        assert!(!app.session.is_open(), "and the settings stay shut");
     }
 
     #[test]
@@ -3461,7 +3553,12 @@ mod tests {
         let mut app = app();
         let confirm = app.tracker().layout().confirm;
         app.on_touch(1, TouchPhase::Started, confirm.x, confirm.y);
-        app.on_key(&back(), None, ElementState::Pressed, false);
+        app.on_key(
+            &Key::Named(NamedKey::Escape),
+            None,
+            ElementState::Pressed,
+            false,
+        );
         tick(&mut app);
         assert!(app.host().input.action && app.host().input.cancel);
 
@@ -3628,7 +3725,7 @@ mod tests {
     }
 
     /// A library of `count` games, each starting a synthetic game at 30 fps,
-    /// except those named `broken`.
+    /// except those titled `Game 1 broken`, which sorts between `Game 0` and `Game 2` as the library lists it.
     struct FakeLibrary {
         count: std::rc::Rc<std::cell::Cell<usize>>,
         started: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
@@ -3648,7 +3745,7 @@ mod tests {
             (0..self.count.get())
                 .map(|index| wolf_host::sideload::GameDescriptor {
                     title: if index == 1 {
-                        "broken".to_owned()
+                        "Game 1 broken".to_owned()
                     } else {
                         format!("Game {index}")
                     },
@@ -3656,13 +3753,14 @@ mod tests {
                     icon: None,
                     source_path: std::path::PathBuf::from(format!("/games/{index}")),
                     is_archive: false,
+                    engine_version: "WOLF RPG v3.50".to_owned(),
                 })
                 .collect()
         }
 
         fn start(&mut self, game: &wolf_host::sideload::GameDescriptor) -> Result<Session, String> {
             self.started.borrow_mut().push(game.slug.clone());
-            if game.title == "broken" {
+            if game.title == "Game 1 broken" {
                 return Err("cannot read it".to_owned());
             }
             Ok(Session {
@@ -3798,7 +3896,7 @@ mod tests {
         assert_eq!(*started.borrow(), ["game-1"]);
         assert_eq!(
             app.scene().unwrap().message(),
-            Some("broken: cannot read it")
+            Some("Game 1 broken: cannot read it")
         );
         // Another game still starts.
         tap_card(&mut app, 0);
@@ -3915,21 +4013,81 @@ mod tests {
     }
 
     #[test]
+    fn the_library_hints_at_keys_only_after_a_key_and_at_a_controller_after_its_button() {
+        let (mut app, _, _) = launcher(2);
+        let hints = |app: &MobileApp| app.scene().unwrap().input_hint_mode();
+        assert_eq!(hints(&app), InputHintMode::Touch, "a phone starts bare");
+        // The system's keys are no keyboard.
+        for key in [
+            NamedKey::AudioVolumeUp,
+            NamedKey::AudioVolumeDown,
+            NamedKey::AudioVolumeMute,
+        ] {
+            app.on_key(&Key::Named(key), None, ElementState::Pressed, false);
+            assert_eq!(hints(&app), InputHintMode::Touch, "{key:?}");
+        }
+        // A release is no press.
+        app.on_key(
+            &Key::Named(NamedKey::Tab),
+            None,
+            ElementState::Released,
+            false,
+        );
+        assert_eq!(hints(&app), InputHintMode::Touch);
+        // A key of a keyboard.
+        app.on_key(
+            &Key::Named(NamedKey::Tab),
+            None,
+            ElementState::Pressed,
+            false,
+        );
+        assert_eq!(hints(&app), InputHintMode::Keyboard);
+        // A touch takes the hints down again.
+        tap_card(&mut app, 0);
+        let (mut app, _, _) = launcher(2);
+        app.on_key(
+            &Key::Named(NamedKey::F2),
+            None,
+            ElementState::Pressed,
+            false,
+        );
+        assert_eq!(hints(&app), InputHintMode::Keyboard);
+        let at = spot(&mut app, LauncherSpot::Settings);
+        app.on_touch(1, TouchPhase::Started, at.0, at.1);
+        assert_eq!(hints(&app), InputHintMode::Touch);
+        app.on_touch(1, TouchPhase::Ended, at.0, at.1);
+        // A button of a controller, which Android reports as an unidentified key with its code.
+        let button_a = Key::Unidentified(NativeKey::Android(96));
+        app.on_key(&button_a, None, ElementState::Pressed, false);
+        assert_eq!(hints(&app), InputHintMode::Controller);
+        // And a key of a keyboard after it.
+        app.on_key(
+            &Key::Character("/".into()),
+            Some("/"),
+            ElementState::Pressed,
+            false,
+        );
+        assert_eq!(hints(&app), InputHintMode::Keyboard);
+    }
+
+    #[test]
     fn back_on_a_games_title_menu_returns_to_a_rescanned_library() {
         let (mut app, _, scans) = launcher(3);
         tap_card(&mut app, 0);
         assert_eq!(scans.get(), 1);
-        // Mid-game Back is the cancel key.
+        // Mid-game Back opens the settings.
         app.on_key(&back(), None, ElementState::Pressed, false);
         assert!(!app.is_launcher());
-        assert!(app.back_held);
+        assert!(app.session.is_open());
+        app.on_key(&back(), None, ElementState::Released, false);
+        app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(!app.session.is_open(), "the second Back closes them");
         app.on_key(&back(), None, ElementState::Released, false);
         // With the title menu up and nothing played it leaves the game.
         app.title.choosing = true;
         app.title.answered = false;
         app.on_key(&back(), None, ElementState::Pressed, false);
         assert!(app.is_launcher());
-        assert!(!app.back_held);
         assert_eq!(scans.get(), 2);
         assert_eq!(app.scene().unwrap().games().len(), 3);
         // The running engine is gone: a placeholder stands in.
@@ -3937,7 +4095,7 @@ mod tests {
     }
 
     #[test]
-    fn back_is_only_a_cancel_once_the_game_is_being_played() {
+    fn back_opens_the_settings_once_the_game_is_being_played() {
         let (mut played, _, scans) = launcher(2);
         tap_card(&mut played, 0);
         for (choosing, answered) in [(false, false), (true, true), (false, true)] {
@@ -3956,7 +4114,7 @@ mod tests {
         single.title.choosing = true;
         single.on_key(&back(), None, ElementState::Pressed, false);
         assert!(!single.is_launcher());
-        assert!(single.back_held);
+        assert!(single.session.is_open());
     }
 
     #[test]
@@ -4577,14 +4735,11 @@ mod tests {
         tap_at(app, at);
     }
 
-    /// Taps the gear a running game shows.
+    /// Opens the settings of a running game with the system Back button.
     fn tap_gear_of(app: &mut MobileApp) {
-        let gear = app.session.gear_bounds(W, H);
-        let at = (
-            f64::from(gear.x) + f64::from(gear.width) / 2.0,
-            f64::from(gear.y) + f64::from(gear.height) / 2.0,
-        );
-        tap_at(app, at);
+        let back = Key::Named(NamedKey::BrowserBack);
+        app.on_key(&back, None, ElementState::Pressed, false);
+        app.on_key(&back, None, ElementState::Released, false);
     }
 
     fn game_zero_context() -> SettingsContext {
@@ -5456,8 +5611,41 @@ mod tests {
         ask_remove(&mut rig.app, 0);
         assert!(rig.scene().has_dialog(), "the remove question");
         tap_spot(&mut rig.app, LauncherSpot::ConfirmRemove);
+        tick_until(&mut rig.app, |app| app.remove_job.is_none());
         assert!(!rig.root.0.join("Games/Fixture Game").exists());
         assert!(!rig.root.0.join("Patches/fixture-game").exists());
+    }
+
+    #[test]
+    fn a_removal_shows_a_progress_strip_without_cancel_and_ends_with_a_notice() {
+        let mut rig = PatchRig::new();
+        rig.app.show_library();
+        ask_remove(&mut rig.app, 0);
+        tap_spot(&mut rig.app, LauncherSpot::ConfirmRemove);
+        // Right after the tap the strip is up, and Back and Cancel cannot stop the work.
+        let scene = rig.app.scene().unwrap();
+        assert!(scene.is_importing(), "the progress strip is up");
+        assert!(!scene.is_import_cancellable(), "and has no Cancel button");
+        assert!(rig.app.remove_job.is_some());
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(
+            !rig.app.wants_exit(),
+            "Back does not leave the app meanwhile"
+        );
+        tick_until(&mut rig.app, |app| app.remove_job.is_none());
+        let scene = rig.app.scene().unwrap();
+        assert!(!scene.is_importing(), "the strip is gone");
+        assert!(
+            scene.is_import_cancellable(),
+            "the next work can be cancelled"
+        );
+        assert!(scene.is_notice());
+        assert_eq!(
+            scene.message(),
+            Some("Removed New Game. Its saves are kept.")
+        );
+        assert!(scene.games().is_empty(), "the library was scanned again");
+        assert!(!rig.root.0.join("Games/Fixture Game").exists());
     }
 
     // ----- saves -----
@@ -5895,6 +6083,7 @@ mod tests {
                 icon: None,
                 source_path: path.into(),
                 is_archive: false,
+                engine_version: "WOLF RPG v3.50".to_owned(),
             }
         }
 
@@ -6165,7 +6354,7 @@ mod tests {
             assert_eq!(
                 titles,
                 ["Shared Game", "Own Game"],
-                "the fake lists in its order"
+                "the fake lists in its order, which the cards sort by title"
             );
 
             tap_add(&mut app);
@@ -6177,7 +6366,7 @@ mod tests {
             app.on_key(&back(), None, ElementState::Pressed, false);
             assert!(!app.scene().unwrap().has_dialog());
 
-            ask_remove(&mut app, 0);
+            ask_remove(&mut app, 1);
             let text = app.scene().unwrap().dialog_text_for_test();
             assert!(text.contains("from shared storage"), "{text}");
             assert!(
@@ -6187,7 +6376,7 @@ mod tests {
             );
             tap_spot(&mut app, LauncherSpot::CancelRemove);
 
-            ask_remove(&mut app, 1);
+            ask_remove(&mut app, 0);
             let text = app.scene().unwrap().dialog_text_for_test();
             assert!(
                 text.contains("deletes the game's files from the app"),
@@ -6328,18 +6517,11 @@ mod tests {
             (app, dest)
         }
 
-        fn gear_center(app: &MobileApp) -> (f64, f64) {
-            let gear = app.session.gear_bounds(W, H);
-            (
-                f64::from(gear.x) + f64::from(gear.width) / 2.0,
-                f64::from(gear.y) + f64::from(gear.height) / 2.0,
-            )
-        }
-
-        fn tap_gear(app: &mut MobileApp, id: u64) {
-            let (x, y) = gear_center(app);
-            app.on_touch(id, TouchPhase::Started, x, y);
-            app.on_touch(id, TouchPhase::Ended, x, y);
+        /// Opens the game's settings the way a phone does: with the system Back button.
+        fn tap_gear(app: &mut MobileApp, _id: u64) {
+            let back = Key::Named(NamedKey::BrowserBack);
+            app.on_key(&back, None, ElementState::Pressed, false);
+            app.on_key(&back, None, ElementState::Released, false);
         }
 
         /// Where `spot` of the open modal is on the screen.
@@ -6598,14 +6780,35 @@ mod tests {
         }
 
         #[test]
-        fn the_gear_press_hands_no_touch_to_the_game() {
+        fn the_top_right_corner_of_a_game_is_the_games_and_draws_no_gear() {
             let (mut app, _kept) = app_with(None);
-            let (x, y) = gear_center(&app);
+            let (x, y) = (f64::from(W) - 30.0, 30.0);
             app.on_touch(1, TouchPhase::Started, x, y);
-            assert!(app.game_fingers.is_empty());
-            assert!(app.session.is_open());
+            assert!(!app.session.is_open(), "no gear to press");
+            assert!(!app.game_fingers.is_empty(), "the touch is the game's");
             app.on_touch(1, TouchPhase::Ended, x, y);
-            assert!(app.modal_fingers.is_empty());
+            assert!(!app.session.is_open());
+        }
+
+        #[test]
+        fn a_game_opens_its_settings_as_a_drawer_and_the_library_as_a_dialog() {
+            let (mut library, _, _) = launcher(2);
+            assert_eq!(
+                library.session.presentation(),
+                SettingsPresentation::CenteredModal
+            );
+            tap_card(&mut library, 0);
+            assert_eq!(
+                library.session.presentation(),
+                SettingsPresentation::SideDrawer,
+                "a game started from the library"
+            );
+            library.show_library();
+            assert_eq!(
+                library.session.presentation(),
+                SettingsPresentation::CenteredModal,
+                "and back in the library"
+            );
         }
 
         #[test]

@@ -60,6 +60,17 @@ export struct OptionItem {
     detail: string,
 }
 
+// How a game's saves and patches are worded: the one place a card and a row take it from. The
+// separator between the two is a drawn dot, since Slint's own glyphs stop at printable ASCII.
+export global GameText {
+    pure public function saves(count: int) -> string {
+        return count == 1 ? "1 Save" : count + " Saves";
+    }
+    pure public function patches(count: int) -> string {
+        return count == 1 ? "1 Patch" : count + " Patches";
+    }
+}
+
 // What the host tells the components about the window.
 export global Env {
     // Physical pixels per logical pixel, to show a `Label`'s image at its true size.
@@ -839,12 +850,15 @@ component Thumb inherits Rectangle {
 component GameCard inherits Rectangle {
     in property <GameItem> game;
     // The height of the title's block under the cover.
-    in property <length> title-h: 56px;
+    in property <length> title-h: 62px;
     callback launch();
     callback actions();
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     out property <Spot> menu-spot: { x: menu.absolute-position.x + menu.width / 2, y: menu.absolute-position.y + menu.height / 2 };
     property <bool> long-fired: false;
+    property <bool> has-activity: root.game.saves-count > 0 || root.game.patches-count > 0;
+    property <string> saves-part: GameText.saves(root.game.saves-count);
+    property <string> patches-part: GameText.patches(root.game.patches-count);
     background: touch.pressed ? Pal.surface-hi : Pal.surface;
     animate background { duration: 140ms; }
     border-radius: 12px;
@@ -853,14 +867,26 @@ component GameCard inherits Rectangle {
         cover := Rectangle {
             height: root.height - root.title-h;
             background: Pal.surface-well;
-            if root.game.has-icon: Image {
-                source: root.game.icon;
-                image-rendering: pixelated;
-                image-fit: contain;
-                x: 16px;
-                y: 16px;
-                width: parent.width - 32px;
-                height: parent.height - 32px;
+            // A small pixel-art icon sits in a rounded well, like a console badge, and not bare in
+            // a wide rectangle.
+            if root.game.has-icon: Rectangle {
+                width: min(parent.height - 20px, 72px);
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 14px;
+                background: Pal.surface;
+                border-width: 1px;
+                border-color: Pal.outline;
+                Image {
+                    source: root.game.icon;
+                    image-rendering: pixelated;
+                    image-fit: contain;
+                    x: 6px;
+                    y: 6px;
+                    width: parent.width - 12px;
+                    height: parent.height - 12px;
+                }
             }
             if !root.game.has-icon: CartridgeWell {
                 width: parent.width;
@@ -872,16 +898,61 @@ component GameCard inherits Rectangle {
                 background: Pal.outline;
             }
         }
-        VerticalLayout {
-            padding-left: 12px;
-            padding-right: 12px;
-            padding-top: 10px;
-            padding-bottom: 8px;
-            LabelView {
-                label: root.game.title;
-                font-size: 14px;
-                weight: 700;
-                two-lines: true;
+        // The title (with an amber light when the game has saves or patches), and under it what
+        // the library knows of the game.
+        Rectangle {
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 10px;
+                padding-bottom: 6px;
+                spacing: 4px;
+                HorizontalLayout {
+                    height: 20px;
+                    spacing: 6px;
+                    LabelView {
+                        label: root.game.title;
+                        font-size: 14px;
+                        weight: 700;
+                        preferred-width: self.natural-width;
+                        horizontal-stretch: 0;
+                    }
+                    if root.has-activity: VerticalLayout {
+                        alignment: center;
+                        Dot {
+                            size: 6px;
+                            fg: Pal.amber;
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+                HorizontalLayout {
+                    height: 16px;
+                    spacing: 6px;
+                    Text {
+                        text: root.saves-part;
+                        color: Pal.muted;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Dot {
+                            size: 3px;
+                            fg: Pal.dim;
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.patches-part;
+                        color: Pal.muted;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
             }
         }
     }
@@ -942,10 +1013,9 @@ component GameListRow inherits Rectangle {
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     out property <Spot> menu-spot: { x: menu.absolute-position.x + menu.width / 2, y: menu.absolute-position.y + menu.height / 2 };
     property <bool> long-fired: false;
-    property <string> saves-part: root.game.saves-count + (root.game.saves-count == 1 ? " Save" : " Saves");
-    // What follows the saves: the patches, or (with nothing yet) where the game is. The separator
-    // between them is a drawn dot, since Slint's own glyphs stop at printable ASCII.
-    property <string> tail-part: root.game.patches-count > 0 ? root.game.patches-count + (root.game.patches-count == 1 ? " Patch" : " Patches") : root.game.saves-count == 0 ? root.game.path : "";
+    // Every row says "X Saves", a drawn dot, "Y Patches": never where the game is.
+    property <string> saves-part: GameText.saves(root.game.saves-count);
+    property <string> patches-part: GameText.patches(root.game.patches-count);
     background: touch.pressed ? Pal.surface-hi : Pal.surface;
     animate background { duration: 140ms; }
     border-radius: 10px;
@@ -993,16 +1063,16 @@ component GameListRow inherits Rectangle {
                     font-size: 12px;
                     vertical-alignment: center;
                 }
-                if root.tail-part != "": VerticalLayout {
+                VerticalLayout {
                     alignment: center;
                     Dot {
                         size: 3px;
                         fg: Pal.dim;
                     }
                 }
-                if root.tail-part != "": Text {
+                Text {
                     horizontal-stretch: 1;
-                    text: root.tail-part;
+                    text: root.patches-part;
                     color: Pal.muted;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -1068,7 +1138,9 @@ component SearchField inherits Rectangle {
     out property <bool> focused: input.has-focus;
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     // The keycap shows while there is text to clear or the cursor is in the field.
-    property <bool> keycap-shown: root.text != "" || input.has-focus;
+    // It is a keyboard's: a touch-only window leaves it out.
+    in property <bool> show-keycap: true;
+    property <bool> keycap-shown: root.show-keycap && (root.text != "" || input.has-focus);
     // What the right end holds: the clear button, then the keycap.
     property <length> reserve: (root.text != "" ? 40px : 0px) + (root.keycap-shown ? 50px : 0px);
     callback escaped();
@@ -1358,6 +1430,8 @@ export component LauncherWindow inherits Window {
     in property <[OptionItem]> options: [];
 
     in property <bool> is-importing: false;
+    // Whether the work can be cancelled: the cancel button shows only then.
+    in property <bool> import-cancellable: true;
     in property <Label> import-title;
     in property <string> import-status: "";
     in property <float> import-progress: 0.0;
@@ -1376,6 +1450,9 @@ export component LauncherWindow inherits Window {
     // The questions the host asks.
     in property <Label> confirm-saves-title;
     in property <string> shared-ask-text: "";
+
+    // Which controls the player is using, for the hints: 0 touch (none shown), 1 keyboard, 2 controller.
+    in property <int> input-hint-mode: 0;
 
     // ----- how the library shows -----
     // 0 the shelf of covers, 1 the compact list.
@@ -1404,6 +1481,10 @@ export component LauncherWindow inherits Window {
 
     in-out property <string> search-text: "";
     out property <bool> search-focused: search-field.focused;
+    // How the games are ordered: 0 title A-Z, 1 title Z-A, 2 most saves, 3 most patches. The host
+    // sorts; a tap on the chip of the sub-header steps to the next.
+    in-out property <int> sort-mode: 0;
+    property <string> sort-label: root.sort-mode == 1 ? "TITLE Z-A" : root.sort-mode == 2 ? "MOST SAVES" : root.sort-mode == 3 ? "MOST PATCHES" : "TITLE A-Z";
 
     // ----- callbacks to the host -----
     callback launch-game(int);
@@ -1447,18 +1528,18 @@ export component LauncherWindow inherits Window {
     property <length> content-w: root.list-mode ? min(root.avail, 800px) : root.avail;
     property <length> content-x: (root.width - root.content-w) / 2;
     property <length> card-w: (root.content-w - (root.cols - 1) * root.gap) / root.cols;
-    property <length> title-h: 56px;
-    // A cover is 16:10, the title under it.
-    property <length> card-h: root.list-mode ? 68px : root.card-w * 0.625 + root.title-h;
+    property <length> title-h: 62px;
+    // A cover is 4:3 (a little wider than tall), the title and its line of counts under it.
+    property <length> card-h: root.list-mode ? 68px : root.card-w * 0.72 + root.title-h;
     property <length> row-gap: root.list-mode ? 8px : root.gap;
     property <int> rows: Math.ceil(root.games.length / root.cols);
     property <length> bar-h: 56px;
     property <bool> search-shown: root.search-open && root.library-count > 0;
     property <length> search-h: root.search-shown ? 52px : 0px;
     // The strip at the bottom: the message, the import, or else the hints of the controls.
-    property <length> footer-h: root.wide && !root.has-message && !root.is-importing && root.library-count > 0 ? 32px : 0px;
-    // The line above the list that says what it lists and how many.
-    property <length> sub-h: root.list-mode && root.games.length > 0 ? 24px : 0px;
+    property <length> footer-h: root.input-hint-mode > 0 && !root.has-message && !root.is-importing && root.library-count > 0 ? 32px : 0px;
+    // The line above the games that says what it lists and how many, and how they are ordered.
+    property <length> sub-h: root.games.length > 0 ? 24px : 0px;
     // The game sheet's measures. A window under 560 pixels high (a phone on its side) gets a closer
     // set, so that a section can open with its foot in view; the grab handle belongs to the bottom
     // sheet of a narrow window only.
@@ -1551,6 +1632,7 @@ export component LauncherWindow inherits Window {
     out property <Spot> layout-spot: layout-toggle.spot;
     out property <Spot> search-toggle-spot: search-toggle.spot;
     out property <Spot> search-spot: search-field.spot;
+    out property <Spot> sort-spot: sort-btn.spot;
     out property <Spot> play-spot: play-row.spot;
     out property <Spot> game-settings-row-spot: game-settings-row.spot;
     out property <Spot> saves-row-spot: saves-row.spot;
@@ -1730,6 +1812,7 @@ export component LauncherWindow inherits Window {
                 y: 6px;
                 width: min(parent.width - 2 * root.pad, 480px);
                 text <=> root.search-text;
+                show-keycap: root.input-hint-mode == 1;
                 escaped => {
                     root.search-text = "";
                     root.search-open = false;
@@ -1742,63 +1825,13 @@ export component LauncherWindow inherits Window {
             width: root.width;
             height: root.height - root.bar-h - root.search-h;
             clip: true;
-            // The empty library: a status line, and a card that offers to add the first game.
+            // The empty library: a card that offers to add the first game.
             Rectangle {
                 visible: root.library-count == 0;
                 width: parent.width;
                 height: parent.height;
-                HorizontalLayout {
-                    x: root.pad;
-                    y: 0px;
-                    width: root.avail;
-                    height: 36px;
-                    spacing: 10px;
-                    Text {
-                        text: "LOCAL RUNTIME";
-                        color: Pal.dim;
-                        font-size: 11px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
-                        vertical-alignment: center;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 22px;
-                            width: standby-label.preferred-width + 30px;
-                            border-radius: 11px;
-                            background: Pal.surface-raised;
-                            border-width: 1px;
-                            border-color: Pal.outline;
-                            Dot {
-                                x: 10px;
-                                y: (parent.height - self.height) / 2;
-                                size: 6px;
-                                fg: Pal.amber;
-                            }
-                            standby-label := Text {
-                                x: 22px;
-                                height: parent.height;
-                                text: "STANDBY";
-                                color: Pal.muted;
-                                font-size: 10px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                    Rectangle {
-                        horizontal-stretch: 1;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        CountPill {
-                            text: "0 Games";
-                        }
-                    }
-                }
                 VerticalLayout {
-                    padding-top: 36px;
+                    padding-top: 8px;
                     padding-left: 16px;
                     padding-right: 16px;
                     alignment: center;
@@ -1911,17 +1944,39 @@ export component LauncherWindow inherits Window {
                     }
                     VerticalLayout {
                         alignment: center;
-                        SortBarsIcon {
-                            fg: Pal.dim;
+                        sort-btn := Rectangle {
+                            out property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+                            width: sort-row.preferred-width + 16px;
+                            height: 22px;
+                            border-radius: 6px;
+                            background: sort-touch.pressed ? Pal.surface-hi : Pal.surface;
+                            animate background { duration: 120ms; }
+                            border-width: 1px;
+                            border-color: Pal.outline;
+                            sort-row := HorizontalLayout {
+                                x: 8px;
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    SortBarsIcon {
+                                        fg: Pal.muted;
+                                    }
+                                }
+                                Text {
+                                    text: root.sort-label;
+                                    color: Pal.muted;
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            sort-touch := TouchArea {
+                                clicked => {
+                                    root.sort-mode = Math.mod(root.sort-mode + 1, 4);
+                                }
+                            }
                         }
-                    }
-                    Text {
-                        text: "LIBRARY";
-                        color: Pal.dim;
-                        font-size: 11px;
-                        font-weight: 700;
-                        letter-spacing: 0.6px;
-                        vertical-alignment: center;
                     }
                 }
             }
@@ -2058,9 +2113,10 @@ export component LauncherWindow inherits Window {
                                     weight: 700;
                                 }
                                 cancel-import-btn := Btn {
+                                    visible: root.import-cancellable;
                                     text: "Cancel";
                                     font-size: 13px;
-                                    width: 76px;
+                                    width: root.import-cancellable ? 76px : 0px;
                                     height: 30px;
                                     clicked => {
                                         root.cancel-import();
@@ -2113,15 +2169,27 @@ export component LauncherWindow inherits Window {
                     HorizontalLayout {
                         alignment: center;
                         spacing: 20px;
-                        Hint {
+                        if root.input-hint-mode == 1: Hint {
+                            key: "Enter";
+                            action: "Launch";
+                        }
+                        if root.input-hint-mode == 1: Hint {
+                            key: "/";
+                            action: "Search";
+                        }
+                        if root.input-hint-mode == 1: Hint {
+                            key: "F2";
+                            action: "Options";
+                        }
+                        if root.input-hint-mode == 2: Hint {
                             key: "A";
                             action: "Launch";
                         }
-                        Hint {
+                        if root.input-hint-mode == 2: Hint {
                             key: "Y";
                             action: "Search";
                         }
-                        Hint {
+                        if root.input-hint-mode == 2: Hint {
                             key: "Start";
                             action: "Options";
                         }
@@ -2200,7 +2268,7 @@ export component LauncherWindow inherits Window {
                 play-row := CtaRow {
                     visible: !root.focus-patches;
                     height: root.focus-patches ? 0px : root.play-h;
-                    text: "Launch Runtime";
+                    text: "Play";
                     note: root.action-item.engine-label;
                     clicked => {
                         root.launch-game(root.action-item.id);
@@ -2445,7 +2513,7 @@ export component LauncherWindow inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 add-patch-btn := Btn {
-                                    text: "+ Add (.wolf)";
+                                    text: "+ Add patch";
                                     primary: true;
                                     font-size: 12px;
                                     radius: 14px;
@@ -2462,7 +2530,7 @@ export component LauncherWindow inherits Window {
                             content-height: root.patch-items.length * 64px;
                             if root.patch-items.length == 0: Text {
                                 width: parent.width;
-                                text: "This game has no patches. Add one from a patch folder or a .zip file. A patch lies over the game; the game's own files are never changed.";
+                                text: "This game has no patches. Add one from a patch folder or a .zip file.";
                                 color: Pal.muted;
                                 font-size: 12px;
                                 wrap: word-wrap;
@@ -2775,7 +2843,7 @@ export component LauncherWindow inherits Window {
                 font-weight: 700;
             }
             Text {
-                text: "A patch lies over the game; the game's own files are never changed.";
+                text: "Pick a patch folder or a .zip file to apply over this game.";
                 color: Pal.muted;
                 font-size: 12px;
                 wrap: word-wrap;

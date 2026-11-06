@@ -15,6 +15,7 @@ use wolf_host::{
 
 use crate::audio::{AndroidAudio, AudioControl};
 use crate::files::{font_files_in, game_settings_dir, saves_backup_dir, saves_dir};
+use crate::importer::RemoveJob;
 use crate::location::{LibraryLocation, SharedFolderState};
 use crate::midi::{SoundFontPlan, SoundFontSource};
 
@@ -59,6 +60,17 @@ pub trait GameLibrary {
     /// the player.
     fn remove(&mut self, _game: &GameDescriptor) -> Result<(), String> {
         Err("This game cannot be removed.".to_owned())
+    }
+
+    /// Starts deleting `game` on a worker thread, with what [`GameLibrary::remove`] deletes, so
+    /// that the screen shows the progress instead of waiting; `None` when the library cannot
+    /// remove in the background, and the app falls back to [`GameLibrary::remove`].
+    ///
+    /// # Errors
+    ///
+    /// The game is not one the library holds; the message is for the player.
+    fn removal(&self, _game: &GameDescriptor) -> Option<Result<RemoveJob, String>> {
+        None
     }
 
     /// Makes the folders the library needs and its media-scanner marker. Run at start-up and
@@ -242,6 +254,21 @@ impl DiskLibrary {
         Some(saves_dir(self.saves_root.as_ref()?).join(&game.slug))
     }
 
+    /// True if `game` sits directly in one of the folders the app keeps its games in, which is
+    /// what makes it the app's to delete.
+    fn holds(&self, game: &GameDescriptor) -> bool {
+        let dirs = self.location.game_dirs();
+        game.source_path.parent().is_some_and(|parent| {
+            dirs.iter().any(|dir| {
+                parent == dir.as_path()
+                    || matches!(
+                        (std::fs::canonicalize(parent), std::fs::canonicalize(dir)),
+                        (Ok(a), Ok(b)) if a == b
+                    )
+            })
+        })
+    }
+
     /// The SoundFont plan for a game starting now: the app's, with the folders the location adds.
     fn soundfont_plan(&self) -> SoundFontPlan {
         SoundFontPlan {
@@ -287,18 +314,24 @@ impl GameLibrary for DiskLibrary {
         self.location.shared_folder()
     }
 
+    fn removal(&self, game: &GameDescriptor) -> Option<Result<RemoveJob, String>> {
+        if !self.holds(game) {
+            return Some(Err(
+                "Only a game added to the app can be removed.".to_owned()
+            ));
+        }
+        Some(Ok(RemoveJob::start(
+            game.title.clone(),
+            game.source_path.clone(),
+            self.patches
+                .as_ref()
+                .map(|store| store.root().to_path_buf()),
+            game.slug.clone(),
+        )))
+    }
+
     fn remove(&mut self, game: &GameDescriptor) -> Result<(), String> {
-        let dirs = self.location.game_dirs();
-        let held = game.source_path.parent().is_some_and(|parent| {
-            dirs.iter().any(|dir| {
-                parent == dir.as_path()
-                    || matches!(
-                        (std::fs::canonicalize(parent), std::fs::canonicalize(dir)),
-                        (Ok(a), Ok(b)) if a == b
-                    )
-            })
-        });
-        if !held {
+        if !self.holds(game) {
             return Err("Only a game added to the app can be removed.".to_owned());
         }
         let removed = if game.source_path.is_dir() {
@@ -729,6 +762,7 @@ mod tests {
             icon: None,
             source_path: temp.0.join("Games/Missing"),
             is_archive: false,
+            engine_version: "WOLF RPG v3.50".to_owned(),
         };
         assert!(library.start(&gone).err().unwrap().contains("Missing"));
         let zipped = GameDescriptor {
@@ -773,6 +807,55 @@ mod tests {
     }
 
     #[test]
+    fn a_background_removal_deletes_the_same_files_and_refuses_the_same_games() {
+        let temp = library();
+        temp.write("internal/Saves/fixture-game/Save/SaveData01.sav", b"save");
+        let mut scanning = DiskLibrary {
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
+            legacy: None,
+            key_file: None,
+            saves_root: Some(temp.0.join("internal")),
+            with_audio: false,
+            registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
+            patches: None,
+        };
+        let games = scanning.scan();
+        let folder = games
+            .iter()
+            .find(|game| game.slug == "fixture-game")
+            .unwrap();
+        let mut job = scanning
+            .removal(folder)
+            .expect("a disk library removes in the background")
+            .expect("the game is the app's");
+        assert_eq!(job.name(), folder.title);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let outcome = loop {
+            if let Some(outcome) = job.finished() {
+                break outcome;
+            }
+            assert!(std::time::Instant::now() < until, "the removal hangs");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert_eq!(outcome, Ok(()));
+        assert!(!temp.0.join("Games/Fixture Game").exists());
+        assert!(
+            temp.0
+                .join("internal/Saves/fixture-game/Save/SaveData01.sav")
+                .is_file(),
+            "the saves stay"
+        );
+        // A game outside the library's folders is refused before anything starts.
+        let outside = GameDescriptor {
+            source_path: temp.0.join("Elsewhere/Mine"),
+            ..folder.clone()
+        };
+        let refused = scanning.removal(&outside).expect("the library can remove");
+        assert!(refused.is_err());
+    }
+
+    #[test]
     fn only_a_game_in_the_library_folder_can_be_removed() {
         let temp = library();
         temp.write("Elsewhere/Mine/Data/BasicData/Game.dat", &game_dat());
@@ -805,6 +888,7 @@ mod tests {
             icon: None,
             source_path: temp.0.join("Games/../Elsewhere/Mine"),
             is_archive: false,
+            engine_version: "WOLF RPG v3.50".to_owned(),
         };
         assert!(library.remove(&outside).is_err());
         assert!(temp.0.join("Elsewhere/Mine").is_dir());

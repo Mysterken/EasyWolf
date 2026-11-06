@@ -169,6 +169,38 @@ fn dxa_v6_payload_xor(key: &[u8; DXA_KEY_LEN], data: &mut [u8], data_size: u64) 
     }
 }
 
+/// The editor generation an archive's header names, from its first bytes
+/// alone (no table is read and nothing is decrypted past the header's magic):
+/// a v8 header by the crypt version in the high half of its flags word, a
+/// classic (v3 or v6) header by the runtime default password that unscrambles
+/// its magic. `None` when the bytes are none of those; a game protected with a
+/// creator's own key does not open with a default and has no label.
+#[must_use]
+pub fn probe_archive_version_label(header: &[u8]) -> Option<&'static str> {
+    if header.starts_with(&MAGIC) {
+        let flags = header.get(44..48)?;
+        let crypt_version = u32::from_le_bytes([flags[0], flags[1], flags[2], flags[3]]) >> 16;
+        return match crypt_version {
+            CRYPT_VERSION_V35 => Some("WOLF RPG v3.50"),
+            CRYPT_VERSION => Some("WOLF RPG v3.31"),
+            CRYPT_VERSION_V314 => Some("WOLF RPG v3.14"),
+            CRYPT_VERSION_V300 | CRYPT_VERSION_CHACHA => Some("WOLF RPG v3.00"),
+            CRYPT_VERSION_V2 => Some("WOLF RPG v2.24"),
+            _ => None,
+        };
+    }
+    let first: [u8; 4] = header.get(..4)?.try_into().ok()?;
+    DEFAULT_PASSWORDS.iter().find_map(|&password| {
+        let mut magic = first;
+        dxa_xor(&derive_dxa_key(Some(password)), &mut magic, 0);
+        match magic {
+            MAGIC_V6 => Some("WOLF RPG v2.20"),
+            MAGIC_V3 => Some("WOLF RPG v2.00"),
+            _ => None,
+        }
+    })
+}
+
 #[derive(Debug, Error)]
 pub enum WolfArchiveError {
     #[error("not a WOLF archive: bad magic {0:02X?}")]
@@ -1928,6 +1960,57 @@ mod ranged_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A v8 archive header whose flags word holds `crypt_version` in its high half.
+    fn probe_header(crypt_version: u32) -> Vec<u8> {
+        let mut header = vec![0u8; HEADER_LEN];
+        header[..4].copy_from_slice(&MAGIC);
+        header[44..48].copy_from_slice(&(crypt_version << 16).to_le_bytes());
+        header
+    }
+
+    #[test]
+    fn the_crypt_version_of_a_probe_header_names_the_editor() {
+        for (crypt_version, label) in [
+            (0x15E, "WOLF RPG v3.50"),
+            (0x14B, "WOLF RPG v3.31"),
+            (0x13A, "WOLF RPG v3.14"),
+            (0x12C, "WOLF RPG v3.00"),
+            (0x064, "WOLF RPG v3.00"),
+            (0x000, "WOLF RPG v2.24"),
+        ] {
+            assert_eq!(
+                probe_archive_version_label(&probe_header(crypt_version)),
+                Some(label),
+                "crypt version {crypt_version:#x}"
+            );
+        }
+        assert_eq!(probe_archive_version_label(&probe_header(0x777)), None);
+    }
+
+    #[test]
+    fn the_default_password_of_a_classic_header_names_the_editor() {
+        let scrambled = |password: &[u8], magic: [u8; 4]| {
+            let mut header = vec![0u8; HEADER_LEN_V3];
+            header[..4].copy_from_slice(&magic);
+            dxa_xor(&derive_dxa_key(Some(password)), &mut header, 0);
+            header
+        };
+        assert_eq!(
+            probe_archive_version_label(&scrambled(&KEY_DXA_V6_DEFAULT, MAGIC_V6)),
+            Some("WOLF RPG v2.20")
+        );
+        assert_eq!(
+            probe_archive_version_label(&scrambled(&KEY_DXA_V2_DEFAULT, MAGIC_V3)),
+            Some("WOLF RPG v2.00")
+        );
+        assert_eq!(
+            probe_archive_version_label(&scrambled(&KEY_DXA_V201_DEFAULT, MAGIC_V3)),
+            Some("WOLF RPG v2.00")
+        );
+        assert_eq!(probe_archive_version_label(b"not an archive at all"), None);
+        assert_eq!(probe_archive_version_label(&[]), None);
+    }
 
     #[test]
     fn msvcrt_rng_matches_known_sequence() {

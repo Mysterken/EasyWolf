@@ -20,7 +20,9 @@ use winit::event::TouchPhase;
 use wolf_host::import::Progress;
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::slint_launcher::{ImportShown, PatchData};
-use wolf_host::{LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher, UiScale};
+use wolf_host::{
+    InputHintMode, LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher, UiScale,
+};
 
 /// What removing a game does, said in its confirmation.
 pub const REMOVE_NOTE: &str = "This deletes the game's files from the app. Its saves are kept: adding the game again finds them.";
@@ -533,6 +535,37 @@ impl LauncherScene {
         self.show_task(format!("Adding {name}"));
     }
 
+    /// Shows the removal of `name`: a progress bar without a Cancel button, as a game half
+    /// deleted is no game.
+    pub fn show_removal(&mut self, name: &str) {
+        self.show_task(format!("Removing {name}"));
+        self.set_import_cancellable(false);
+    }
+
+    /// Whether the Cancel button of the work shown is up; false while a removal runs.
+    pub fn is_import_cancellable(&self) -> bool {
+        self.screen.import_cancellable()
+    }
+
+    /// Shows or hides the Cancel button of the work shown.
+    pub fn set_import_cancellable(&mut self, cancellable: bool) {
+        self.screen.set_import_cancellable(cancellable);
+        self.dirty = true;
+    }
+
+    /// Which controls the footer hints are for.
+    pub fn input_hint_mode(&self) -> InputHintMode {
+        self.screen.input_hint_mode()
+    }
+
+    /// Hints at the keys of `mode`'s controls; a change is drawn at the next frame.
+    pub fn set_input_hint_mode(&mut self, mode: InputHintMode) {
+        if self.screen.input_hint_mode() != mode {
+            self.screen.set_input_hint_mode(mode);
+            self.dirty = true;
+        }
+    }
+
     /// Shows the progress of work called `title` (with a Cancel button), like an import.
     pub fn show_task(&mut self, title: String) {
         let shown = ImportShown {
@@ -711,6 +744,7 @@ mod tests {
             icon: None,
             source_path: std::path::PathBuf::from(format!("/games/{title}")),
             is_archive: false,
+            engine_version: "WOLF RPG v3.50".to_owned(),
         }
     }
 
@@ -897,6 +931,35 @@ mod tests {
         };
         assert!((progress_fraction(&by_files) - 0.25).abs() < 1e-6);
         assert_eq!(progress_fraction(&Progress::default()), 0.0);
+    }
+
+    #[test]
+    fn a_removal_shows_progress_without_a_cancel_button_and_takes_it_down_at_the_end() {
+        let mut scene = scene(2);
+        assert!(scene.is_import_cancellable());
+        scene.show_removal("Game 0");
+        assert!(scene.is_importing());
+        assert!(
+            !scene.is_import_cancellable(),
+            "a half-deleted game is no game"
+        );
+        scene.end_import();
+        assert!(!scene.is_importing());
+        assert!(
+            scene.is_import_cancellable(),
+            "the next work can be cancelled"
+        );
+        // An import shown after it is cancellable again.
+        scene.show_import("Game 1");
+        assert!(scene.is_import_cancellable());
+    }
+
+    #[test]
+    fn the_hints_follow_the_input_in_use_and_start_for_touch() {
+        let mut scene = scene(1);
+        assert_eq!(scene.input_hint_mode(), InputHintMode::Touch);
+        scene.set_input_hint_mode(InputHintMode::Controller);
+        assert_eq!(scene.input_hint_mode(), InputHintMode::Controller);
     }
 
     #[test]

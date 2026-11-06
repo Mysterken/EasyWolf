@@ -842,8 +842,14 @@ export component SettingsModal inherits Window {
     background: transparent;
     no-frame: true;
 
-    // The tab shown: 0 Controls, 1 Touch, 2 Display, 3 Audio, 4 Developer.
+    // The tab shown: 0 Controls, 1 Touch, 2 Display, 3 Audio.
     in-out property <int> active-tab: 0;
+    out property <int> tab-count: root.tab-names.length;
+    // How the modal stands: 0 a dialog in the middle of the window (the launcher, a desktop, the
+    // web), 1 a drawer on the right edge as high as the window (a phone in a game).
+    in property <int> presentation-mode: 0;
+    // The [B] BACK hint is for a window with a keyboard or a pad behind it.
+    in property <bool> show-key-hints: false;
 
     // Controls
     in-out property <int> dpad-style: 0; // 0 4-Way, 1 8-Way, 2 Joystick, 3 Dynamic Joystick
@@ -877,7 +883,7 @@ export component SettingsModal inherits Window {
     in property <[string]> soundfont-names: ["Built-in"];
     in-out property <int> soundfont-index: 0;
 
-    // Developer (its rows show once the options are unlocked in the settings file)
+    // Developer (its rows close the Display tab once the options are unlocked in the settings file)
     in-out property <bool> developer-options: false;
     in-out property <bool> no-clip: false;
     in-out property <float> fast-forward: 3;
@@ -910,14 +916,14 @@ export component SettingsModal inherits Window {
     callback reset-tab-clicked();
     callback open-diagnostic-panel-clicked();
 
-    // Wide / landscape: a drawer on the right edge, as high as the window. Narrow / portrait: a bottom
-    // sheet across the window, with rounded top corners and a grab handle.
-    property <bool> wide: root.width >= Layout.wide-from;
-    property <length> drawer-width: root.wide ? min(root.width * 0.85, 480px) : root.width;
-    property <length> drawer-height: root.wide ? root.height : min(root.height * 0.90, 680px);
-    property <[string]> tab-names: ["Controls", "Touch", "Display", "Audio", "Developer"];
+    // A drawer on the right edge, as high as the window; or a dialog in the middle of it.
+    property <bool> side-drawer: root.presentation-mode == 1;
+    property <length> drawer-width: min(root.width * 0.85, 480px);
+    property <length> modal-width: min(root.width - 24px, 520px);
+    property <length> modal-height: min(root.height - 24px, 680px);
+    property <[string]> tab-names: ["Controls", "Touch", "Display", "Audio"];
     // The heights of the header, of the bar of tabs and of the footer.
-    property <length> header: root.wide ? 56px : 64px;
+    property <length> header: 56px;
     // The recessed strip of the profile under the header.
     property <length> banner: 32px;
     // The room of the bar of tabs: the bar itself is 44 pixels high.
@@ -940,39 +946,33 @@ export component SettingsModal inherits Window {
         }
     }
 
+    // Where a press closes the modal, for a test or a front end that aims a pointer at the backdrop:
+    // the strip left of a drawer, or the corner margin of a dialog.
+    out property <Spot> outside-spot: root.side-drawer ? { x: card.x / 2, y: root.height / 2 } : { x: max(4px, card.x / 2), y: max(4px, card.y / 2) };
+
     card := Rectangle {
-        width: root.drawer-width;
-        height: root.drawer-height;
-        x: root.wide ? root.width - self.width : 0px;
-        y: root.wide ? 0px : root.height - self.height;
+        width: root.side-drawer ? root.drawer-width : root.modal-width;
+        height: root.side-drawer ? root.height : root.modal-height;
+        x: root.side-drawer ? root.width - self.width : (root.width - self.width) / 2;
+        y: root.side-drawer ? 0px : (root.height - self.height) / 2;
         background: Pal.surface;
         border-width: 1px;
         border-color: Pal.outline;
-        // The drawer rounds its two left corners, the sheet its two top ones.
+        // The drawer rounds its two left corners, the dialog all four.
         border-top-left-radius: 16px;
-        border-bottom-left-radius: root.wide ? 16px : 0px;
-        border-top-right-radius: root.wide ? 0px : 16px;
-        border-bottom-right-radius: 0px;
+        border-bottom-left-radius: 16px;
+        border-top-right-radius: root.side-drawer ? 0px : 16px;
+        border-bottom-right-radius: root.side-drawer ? 0px : 16px;
         clip: true;
 
-        // A press on the drawer is the drawer's, not the backdrop's.
+        // A press on the card is the card's, not the backdrop's.
         TouchArea { }
-
-        // The grab handle of the bottom sheet.
-        if !root.wide: Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: 8px;
-            width: 36px;
-            height: 4px;
-            border-radius: 2px;
-            background: Pal.outline-hover;
-        }
 
         // The header: a white dot and what the settings are about, the [B] BACK hint (where there is
         // room for a keyboard or a pad) and the close button.
         Rectangle {
             x: 20px;
-            y: (root.header - self.height) / 2 + (root.wide ? 0px : 4px);
+            y: (root.header - self.height) / 2;
             width: 8px;
             height: 8px;
             border-radius: 4px;
@@ -980,7 +980,7 @@ export component SettingsModal inherits Window {
         }
         Text {
             x: 36px;
-            y: (root.header - self.height) / 2 + (root.wide ? 0px : 4px);
+            y: (root.header - self.height) / 2;
             width: back-badge.x - 8px - self.x;
             height: 24px;
             text: root.context-title;
@@ -991,8 +991,8 @@ export component SettingsModal inherits Window {
             overflow: elide;
         }
         back-badge := Rectangle {
-            visible: root.wide;
-            width: root.wide ? 62px : 0px;
+            visible: root.show-key-hints;
+            width: root.show-key-hints ? 62px : 0px;
             height: 26px;
             x: close-x.x - 8px - self.width;
             y: (root.header - self.height) / 2;
@@ -1027,7 +1027,7 @@ export component SettingsModal inherits Window {
         }
         close-x := CloseButton {
             x: parent.width - 12px - self.width;
-            y: (root.header - self.height) / 2 + (root.wide ? 0px : 4px);
+            y: (root.header - self.height) / 2;
             clicked => {
                 root.close-clicked();
             }
@@ -1167,6 +1167,9 @@ export component SettingsModal inherits Window {
                         }
                     }
                 }
+                InfoBanner {
+                    text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
+                }
             }
 
             Page {
@@ -1286,71 +1289,6 @@ export component SettingsModal inherits Window {
                         current-index <=> root.hud-corner;
                     }
                 }
-                InfoBanner {
-                    text: "Changes take effect immediately across the active runtime.";
-                }
-            }
-
-            Page {
-                visible: root.active-tab == 3;
-                Section {
-                    title: "VOLUME";
-                    SliderTile {
-                        label: "Master Volume";
-                        min-label: "0%";
-                        max-label: "100%";
-                        value-text: Math.round(root.master-volume * 100) + "%";
-                        minimum: 0;
-                        maximum: 1;
-                        value <=> root.master-volume;
-                    }
-                    Divider { }
-                    SliderTile {
-                        label: "BGM Volume";
-                        min-label: "0%";
-                        max-label: "100%";
-                        value-text: Math.round(root.bgm-volume * 100) + "%";
-                        minimum: 0;
-                        maximum: 1;
-                        value <=> root.bgm-volume;
-                    }
-                    Divider { }
-                    SliderTile {
-                        label: "SE Volume";
-                        min-label: "0%";
-                        max-label: "100%";
-                        value-text: Math.round(root.se-volume * 100) + "%";
-                        minimum: 0;
-                        maximum: 1;
-                        value <=> root.se-volume;
-                    }
-                }
-                Section {
-                    title: "MUSIC";
-                    Row {
-                        label: "SoundFont";
-                        // The names differ in length: a width of its own keeps the right edge
-                        // in line with the switches and the options above.
-                        Stepper {
-                            model: root.soundfont-names;
-                            current-index <=> root.soundfont-index;
-                            preferred-width: 170px;
-                            min-width: 160px;
-                            max-width: 180px;
-                        }
-                    }
-                }
-            }
-
-            Page {
-                visible: root.active-tab == 4;
-                if !root.developer-options: Section {
-                    title: "LOCKED";
-                    Row {
-                        label: "Developer options are locked";
-                        hint: "They are switched on in the settings file.";
-                    }
-                }
                 Section {
                     visible: root.developer-options;
                     max-height: root.developer-options ? 100000px : 0px;
@@ -1409,7 +1347,62 @@ export component SettingsModal inherits Window {
                         }
                     }
                 }
+                InfoBanner {
+                    text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
+                }
             }
+
+            Page {
+                visible: root.active-tab == 3;
+                Section {
+                    title: "VOLUME";
+                    SliderTile {
+                        label: "Master Volume";
+                        min-label: "0%";
+                        max-label: "100%";
+                        value-text: Math.round(root.master-volume * 100) + "%";
+                        minimum: 0;
+                        maximum: 1;
+                        value <=> root.master-volume;
+                    }
+                    Divider { }
+                    SliderTile {
+                        label: "BGM Volume";
+                        min-label: "0%";
+                        max-label: "100%";
+                        value-text: Math.round(root.bgm-volume * 100) + "%";
+                        minimum: 0;
+                        maximum: 1;
+                        value <=> root.bgm-volume;
+                    }
+                    Divider { }
+                    SliderTile {
+                        label: "SE Volume";
+                        min-label: "0%";
+                        max-label: "100%";
+                        value-text: Math.round(root.se-volume * 100) + "%";
+                        minimum: 0;
+                        maximum: 1;
+                        value <=> root.se-volume;
+                    }
+                }
+                Section {
+                    title: "MUSIC";
+                    Row {
+                        label: "SoundFont";
+                        // The names differ in length: a width of its own keeps the right edge
+                        // in line with the switches and the options above.
+                        Stepper {
+                            model: root.soundfont-names;
+                            current-index <=> root.soundfont-index;
+                            preferred-width: 170px;
+                            min-width: 160px;
+                            max-width: 180px;
+                        }
+                    }
+                }
+            }
+
         }
 
         // The line above the footer.

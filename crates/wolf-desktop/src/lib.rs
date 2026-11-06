@@ -308,6 +308,8 @@ pub fn run(
     let store = settings_store::SettingsStore::new(settings_store::default_settings_path());
     println!("  Settings:    {}", store.path().display());
     let mut session = wolf_host::SettingsSession::new(store.load());
+    // A keyboard is behind the window: the header of the modal hints at its Back key.
+    session.set_show_key_hints(true);
     // The overlay's text is drawn in the OS's own UI face, the 8 x 8 font where there is none.
     session.set_font(wolf_host::FontLibrary::system_ui_font());
     let audio = DesktopAudio::new(data_dir);

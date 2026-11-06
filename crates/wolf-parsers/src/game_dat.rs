@@ -195,6 +195,26 @@ impl WolfGameDat {
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn game_dat_with_titles(title: &str, title_plus: &str) -> Vec<u8> {
+    synthetic_game_dat(title, title_plus, 5, true, GAME_DAT_FOOTER_BYTE)
+}
+
+/// Like [`game_dat_with_titles`] for a game of another engine era: a `Game.dat` with
+/// `settings_len` settings bytes (the length the editor generations differ by), the text
+/// encoding of `utf8` and the given `footer` byte.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn game_dat_with_era(settings_len: usize, utf8: bool, footer: u8) -> Vec<u8> {
+    synthetic_game_dat("Era", "", settings_len, utf8, footer)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn synthetic_game_dat(
+    title: &str,
+    title_plus: &str,
+    settings_len: usize,
+    utf8: bool,
+    footer: u8,
+) -> Vec<u8> {
     fn wolf_str(text: &str) -> Vec<u8> {
         let mut raw = text.as_bytes().to_vec();
         raw.push(0);
@@ -207,9 +227,18 @@ pub fn game_dat_with_titles(title: &str, title_plus: &str) -> Vec<u8> {
     }
     let mut b = vec![0x00];
     b.extend_from_slice(&GAME_DAT_MAGIC_PREFIX);
-    b.push(GAME_DAT_MODE_UTF8);
-    b.extend(5u32.to_le_bytes());
-    b.extend([16, 0, 0, 0, 60]); // tile size 16, fps 60
+    b.push(if utf8 { GAME_DAT_MODE_UTF8 } else { 0 });
+    b.extend(
+        u32::try_from(settings_len)
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
+    // Tile size 16, fps 60 in the first five bytes; zeros after them.
+    let mut settings = vec![0u8; settings_len];
+    for (slot, value) in settings.iter_mut().zip([16, 0, 0, 0, 60]) {
+        *slot = value;
+    }
+    b.extend(settings);
     let strings = [title, "", "key", "Font", "", "", "", "", title_plus];
     b.extend(
         u32::try_from(strings.len())
@@ -225,7 +254,7 @@ pub fn game_dat_with_titles(title: &str, title_plus: &str) -> Vec<u8> {
     b.extend([0; 32]); // sixteen words
     b.extend(0u32.to_le_bytes());
     b.extend(0u32.to_le_bytes());
-    b.push(GAME_DAT_FOOTER_BYTE);
+    b.push(footer);
     b
 }
 

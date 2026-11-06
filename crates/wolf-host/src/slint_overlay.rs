@@ -60,6 +60,16 @@ pub(crate) fn scale_for(width: u32, height: u32, ui_scale: UiScale) -> f32 {
     (short_side / logical * ui_scale.multiplier()).clamp(SCALE_RANGE.0, SCALE_RANGE.1)
 }
 
+/// How the settings modal stands in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsPresentation {
+    /// A dialog in the middle of the window: the launcher, a desktop, the web.
+    #[default]
+    CenteredModal = 0,
+    /// A drawer on the right edge as high as the window: a phone in a game.
+    SideDrawer = 1,
+}
+
 /// Something the player did on the modal that is the host's to carry out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlintEvent {
@@ -69,7 +79,7 @@ pub enum SlintEvent {
     ReturnToLauncher,
     /// "Reset Tab".
     ResetTab,
-    /// The Developer tab's "Diagnostic Panel" button.
+    /// The Display tab's "Diagnostic Panel" button (a developer row).
     OpenDiagnostic,
 }
 
@@ -680,8 +690,10 @@ pub enum ModalSpot {
     OpacityLeft,
     /// The right end of the pad opacity slider.
     OpacityRight,
-    /// The Developer tab's "Diagnostic Panel" button.
+    /// The Display tab's "Diagnostic Panel" button (a developer row).
     Diagnostic,
+    /// The backdrop beside the card: a press there closes the modal.
+    Outside,
 }
 
 impl SlintOverlay {
@@ -696,10 +708,36 @@ impl SlintOverlay {
             ModalSpot::OpacityLeft => self.ui.get_opacity_left_spot(),
             ModalSpot::OpacityRight => self.ui.get_opacity_right_spot(),
             ModalSpot::Diagnostic => self.ui.get_diagnostic_spot(),
+            ModalSpot::Outside => self.ui.get_outside_spot(),
         };
         #[allow(clippy::cast_possible_truncation)]
         let at = |logical: f32| (logical * self.scale).round() as i32;
         (at(spot.x), at(spot.y))
+    }
+
+    /// How the modal stands in the window.
+    pub fn presentation(&self) -> SettingsPresentation {
+        if self.ui.get_presentation_mode() == 1 {
+            SettingsPresentation::SideDrawer
+        } else {
+            SettingsPresentation::CenteredModal
+        }
+    }
+
+    /// Stands the modal as a dialog or as a drawer.
+    pub fn set_presentation(&mut self, mode: SettingsPresentation) {
+        if self.presentation() != mode {
+            self.ui.set_presentation_mode(mode as i32);
+            self.fresh = true;
+        }
+    }
+
+    /// Whether the header shows the [B] BACK hint, for a window with a keyboard or a pad.
+    pub fn set_show_key_hints(&mut self, show: bool) {
+        if self.ui.get_show_key_hints() != show {
+            self.ui.set_show_key_hints(show);
+            self.fresh = true;
+        }
     }
 
     /// The master volume the component holds, as a fraction.
@@ -839,7 +877,6 @@ mod tests {
                 ("touch", SettingsTab::Touch),
                 ("display", SettingsTab::Display),
                 ("audio", SettingsTab::Audio),
-                ("developer", SettingsTab::Developer),
             ] {
                 let mut overlay = SlintOverlay::new(&settings, &sound_fonts, tab);
                 overlay.resize(width, height);
@@ -956,6 +993,95 @@ mod tests {
             assert_eq!(overlay.take_events(), [event], "{which:?}");
             assert!(overlay.take_events().is_empty());
         }
+    }
+
+    /// The alpha of the pixel at (`x`, `y`) of `frame`, one of the modal's at `SIZE`.
+    fn alpha_at(frame: &[u32], x: u32, y: u32) -> u32 {
+        frame[(y * SIZE.0 + x) as usize] >> 24
+    }
+
+    #[test]
+    fn the_modal_has_four_tabs_and_the_developer_rows_close_the_display_tab() {
+        let locked = PlayerSettings::default();
+        let unlocked = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        let mut overlay = SlintOverlay::new(&locked, &[], SettingsTab::Display);
+        overlay.resize(SIZE.0, SIZE.1);
+        assert_eq!(overlay.ui.get_tab_count(), 4);
+        // Tall enough that the foot of the Display page shows without scrolling.
+        overlay.resize(960, 1800);
+        let tall = |overlay: &mut SlintOverlay| {
+            let mut frame = vec![0u32; 960 * 1800];
+            overlay.render(&mut frame);
+            frame
+        };
+        let without = tall(&mut overlay);
+        overlay.show(&unlocked, SettingsTab::Display);
+        assert_ne!(tall(&mut overlay), without, "DEVELOPER and OVERLAYS appear");
+        overlay.show(&locked, SettingsTab::Display);
+        assert_eq!(tall(&mut overlay), without, "and go again with the gate");
+    }
+
+    #[test]
+    fn a_tab_of_the_developer_kind_no_longer_exists() {
+        let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Audio);
+        overlay.resize(SIZE.0, SIZE.1);
+        let mut settings = PlayerSettings::default();
+        // The fourth place is Audio, and a place past it falls back to the first tab.
+        overlay.ui.set_active_tab(3);
+        assert_eq!(overlay.store(&mut settings, false), SettingsTab::Audio);
+        overlay.ui.set_active_tab(4);
+        assert_eq!(overlay.store(&mut settings, false), SettingsTab::Controls);
+    }
+
+    #[test]
+    fn a_drawer_hugs_the_right_edge_and_a_dialog_floats_in_the_middle() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        assert_eq!(overlay.presentation(), SettingsPresentation::CenteredModal);
+        // The top right corner of the window: backdrop around a dialog.
+        let dialog = frame(&mut overlay);
+        assert!(alpha_at(&dialog, SIZE.0 - 2, 2) < 255);
+        assert_eq!(alpha_at(&dialog, SIZE.0 / 2, SIZE.1 / 2), 255);
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
+        assert_eq!(overlay.presentation(), SettingsPresentation::SideDrawer);
+        let drawer = frame(&mut overlay);
+        assert_eq!(
+            alpha_at(&drawer, SIZE.0 - 2, 2),
+            255,
+            "the drawer is as high as the window"
+        );
+        assert_eq!(alpha_at(&drawer, SIZE.0 - 2, SIZE.1 - 2), 255);
+        assert!(
+            alpha_at(&drawer, 4, SIZE.1 / 2) < 255,
+            "the game shows at the left"
+        );
+        overlay.set_presentation(SettingsPresentation::CenteredModal);
+        assert!(alpha_at(&frame(&mut overlay), SIZE.0 - 2, 2) < 255);
+    }
+
+    #[test]
+    fn a_press_outside_closes_a_dialog_and_a_drawer_alike() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        for mode in [
+            SettingsPresentation::CenteredModal,
+            SettingsPresentation::SideDrawer,
+        ] {
+            overlay.set_presentation(mode);
+            tap(&mut overlay, ModalSpot::Outside);
+            assert_eq!(overlay.take_events(), [SlintEvent::Close], "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_back_hint_is_for_a_keyboard_or_a_pad() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        let bare = frame(&mut overlay);
+        overlay.set_show_key_hints(true);
+        assert_ne!(frame(&mut overlay), bare, "[B] BACK shows");
+        overlay.set_show_key_hints(false);
+        assert_eq!(frame(&mut overlay), bare);
     }
 
     #[test]
@@ -1138,6 +1264,8 @@ mod tests {
     fn cycling_the_ui_scale_keeps_the_backdrop_full_size_and_the_render_inside_the_buffer() {
         let mut settings = PlayerSettings::default();
         let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+        // A drawer, whose card reaches the bottom-right corner.
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
         let (width, height) = (1060, 2376);
         overlay.resize(width, height);
         let mut frame = vec![0u32; width as usize * height as usize];
@@ -1164,8 +1292,7 @@ mod tests {
             );
             // The scale went through, the buffer did not change, and the backdrop still reaches
             // the top-left corner of it (it used to shrink towards it); the drawer, at the right
-            // edge or across the bottom as the scale makes the window wide or narrow, is what
-            // fills the bottom-right one.
+            // edge, is what fills the bottom-right one.
             let wanted = scale_for(width, height, pick);
             assert!((overlay.scale - wanted).abs() < 1e-3, "{pick:?}");
             assert_eq!(overlay.size(), (width, height));
@@ -1184,8 +1311,7 @@ mod tests {
 
     #[test]
     fn every_spot_is_inside_the_window_in_the_wide_and_the_compact_layout() {
-        // 960x540 and 1280x720 are a drawer on the right edge, 1060x2376 a bottom sheet, and 2156x2344 a
-        // drawer again (its logical width, at the tablet scale, is wide).
+        // Windows of a desktop, a phone and a tablet-class screen, the dialog and the drawer alike.
         for (width, height) in [(960, 540), (1280, 720), (1060, 2376), (2156, 2344)] {
             let settings = PlayerSettings {
                 developer_options: true,
@@ -1203,7 +1329,7 @@ mod tests {
                 ModalSpot::LeftHanded,
                 ModalSpot::OpacityLeft,
                 ModalSpot::OpacityRight,
-                ModalSpot::Diagnostic,
+                ModalSpot::Outside,
             ] {
                 let (x, y) = overlay.spot(which);
                 let inside = (0..i32::try_from(width).unwrap()).contains(&x)
@@ -1252,9 +1378,10 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_window_gets_a_drawer_on_its_right_edge() {
+    fn a_drawer_is_480_logical_pixels_wide_on_the_right_edge_and_as_high_as_the_window() {
         let (width, height) = (1280u32, 720u32);
         let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
         overlay.resize(width, height);
         let frame = frame_of(&mut overlay, width, height);
         let at = |x: u32, y: u32| frame[(y * width + x) as usize];
@@ -1279,7 +1406,7 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_window_gets_a_bottom_sheet_with_a_grab_handle() {
+    fn a_narrow_window_gets_a_dialog_inset_by_a_margin_and_no_bottom_sheet() {
         let (width, height) = (1060u32, 2376u32);
         let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
         overlay.resize(width, height);
@@ -1287,40 +1414,46 @@ mod tests {
         let at = |x: u32, y: u32| frame[(y * width + x) as usize];
         let scrim = at(10, 10);
         assert!(scrim >> 24 > 0 && scrim >> 24 < 0xFF);
-        // The sheet is 90 percent of the window's height, or 680 logical pixels, if that is less:
-        // 680 at the 2.208 scale is 1501 pixels.
-        let top = height - 1501;
-        assert_eq!(at(width / 2, top - 8), scrim, "scrim above the sheet");
-        assert_eq!(at(width / 2, top + 4 * 3 / 2 + 40) >> 24, 0xFF, "the sheet");
-        for x in [0, width / 2, width - 1] {
-            assert_eq!(
-                at(x, height - 1) >> 24,
-                0xFF,
-                "the sheet spans the window at {x}"
-            );
-        }
-        // The top corners are rounded.
-        assert_eq!(at(0, top), scrim);
-        assert_eq!(at(width - 1, top), scrim);
-        // The grab handle: a light pill near the middle of the sheet's top, lighter than the sheet.
-        let handle = at(width / 2, top + 20);
-        let sheet = at(width / 2 + 200, top + 20);
-        assert!(
-            handle != sheet,
-            "the handle is drawn: {handle:#x} on {sheet:#x}"
+        // At the 2.208 scale the window is 480 logical pixels wide: the dialog is 456 of them, 12
+        // from each side, and 680 high (1501 pixels), in the middle of the height.
+        let top = (height - 1501) / 2;
+        assert_eq!(at(width / 2, top - 8), scrim, "scrim above the dialog");
+        assert_eq!(at(width / 2, height / 2) >> 24, 0xFF, "the dialog");
+        assert_eq!(at(10, height / 2), scrim, "a margin at the left");
+        assert_eq!(at(width - 10, height / 2), scrim, "and at the right");
+        assert_eq!(
+            at(width / 2, height - 1),
+            scrim,
+            "no sheet across the bottom"
         );
+        // All four corners are rounded.
+        assert_eq!(at(30, top), scrim);
+        assert_eq!(at(width - 30, top + 1501 - 1), scrim);
     }
 
     #[test]
-    fn a_press_beside_the_drawer_closes_it_and_one_on_it_does_not() {
-        for (width, height, outside, inside) in [
-            // Wide: the game to the left of the drawer; the drawer's header (empty near its middle).
-            (1280, 720, (100.0, 400.0), (900.0, 40.0)),
-            // Narrow: the game above the sheet; the sheet's header.
-            (1060, 2376, (500.0, 300.0), (700.0, 1200.0)),
+    fn a_press_beside_the_card_closes_it_and_one_on_it_does_not() {
+        for (width, height, outside, inside, mode) in [
+            // A drawer: the game to the left of it; its header (empty near its middle).
+            (
+                1280,
+                720,
+                (100.0, 400.0),
+                (900.0, 40.0),
+                SettingsPresentation::SideDrawer,
+            ),
+            // A dialog: the game above it; its middle.
+            (
+                1060,
+                2376,
+                (500.0, 300.0),
+                (700.0, 1200.0),
+                SettingsPresentation::CenteredModal,
+            ),
         ] {
             let mut overlay =
                 SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+            overlay.set_presentation(mode);
             overlay.resize(width, height);
             overlay.refresh();
             overlay.dispatch_pointer(inside.0, inside.1, PointerPhase::Press);
