@@ -9,10 +9,12 @@ use crate::input::InputSnapshot;
 
 /// Ticks per tile step when walking (at 60 Hz: 7.5 tiles/s).
 pub const DEFAULT_WALK_TICKS: u8 = 8;
-/// Ticks a step takes by move speed `0..=6` ("0: Slowest" .. "6: Fastest").
-/// Provisional: standard (3) matches the hero's 8-tick walk; the doubling
-/// per level is not confirmed.
-pub const MOVE_SPEED_TICKS: [u8; 7] = [64, 32, 16, 8, 4, 2, 1];
+/// Advance per frame, in quarter pixels, by move speed `0..=6` ("0: Slowest"
+/// .. "6: Fastest") when `Game.dat` carries no speed table: the doubling
+/// per level of the standard sample.
+pub const DEFAULT_SPEED_TABLE: [u16; 7] = [1, 2, 4, 8, 16, 32, 64];
+/// Pixels per tile until the game's tile size is known.
+pub const DEFAULT_TILE_SIZE: i32 = 16;
 /// The move speed a character starts with: standard.
 pub const DEFAULT_MOVE_SPEED: u8 = 3;
 /// Ticks per tile step when sprinting (at 60 Hz: 15 tiles/s). Game.exe has no
@@ -118,10 +120,16 @@ pub struct Player {
     /// Ticks elapsed in the current step, `0..step_duration`.
     pub step_progress: u8,
     pub step_duration: u8,
-    /// The move speed `0..=6` ([`MOVE_SPEED_TICKS`]; route command 29,
+    /// The move speed `0..=6` ([`Self::speed_table`]; route command 29,
     /// command 290 type 15) a step starts with: its length in ticks is the
     /// same for a whole tile and a half.
     pub move_speed: u8,
+    /// Advance per frame in quarter pixels by move speed (`Game.dat`
+    /// speed words): a whole-tile step takes `tile_size * 4 / advance`
+    /// ticks.
+    pub speed_table: [u16; 7],
+    /// Pixels per tile, the distance a whole-tile step covers.
+    pub tile_size: i32,
     /// The party's followers, slots 1..=5: each steps to where the hero
     /// stood some steps ago when it starts a step ([`Self::lead_followers`]).
     pub followers: [Follower; FOLLOWER_COUNT],
@@ -160,6 +168,8 @@ impl Player {
             step_progress: 0,
             step_duration: DEFAULT_WALK_TICKS,
             move_speed: DEFAULT_MOVE_SPEED,
+            speed_table: DEFAULT_SPEED_TABLE,
+            tile_size: DEFAULT_TILE_SIZE,
             following: true,
             synchro: false,
             followers: std::array::from_fn(|i| {
@@ -177,7 +187,16 @@ impl Player {
     /// Ticks a step takes at the move speed ([`Self::move_speed`]); a speed
     /// past the table's end is the fastest.
     pub fn step_ticks(&self) -> u8 {
-        MOVE_SPEED_TICKS[usize::from(self.move_speed).min(MOVE_SPEED_TICKS.len() - 1)]
+        self.step_ticks_at(self.move_speed)
+    }
+
+    /// Ticks a whole-tile step takes at `move_speed`, from the speed table
+    /// and the tile size.
+    pub fn step_ticks_at(&self, move_speed: u8) -> u8 {
+        let speed_idx = usize::from(move_speed).min(6);
+        let advance = i32::from(self.speed_table[speed_idx].max(1));
+        let distance = self.tile_size.saturating_mul(4);
+        u8::try_from((distance / advance).max(1)).unwrap_or(u8::MAX)
     }
 
     /// Whether the character stands: no step under way and not in the
@@ -1552,6 +1571,31 @@ mod tests {
         assert!(player.followers.iter().all(|f| !f.is_moving));
         assert!(player.followers.iter().all(|f| f.facing == Direction::Down));
     }
+    #[test]
+    fn step_ticks_follow_the_speed_table_and_the_tile_size() {
+        let mut player = Player::new(0, 0);
+        let standard: Vec<u8> = (0..=7).map(|speed| player.step_ticks_at(speed)).collect();
+        assert_eq!(standard, [64, 32, 16, 8, 4, 2, 1, 1], "past 6 is the last");
+        // A table whose speed 3 advances 4 quarter pixels a frame: twice
+        // the ticks of the standard one.
+        player.speed_table = [1, 2, 3, 4, 12, 16, 32];
+        assert_eq!(player.step_ticks(), 16);
+        player.step_units = Some(1);
+        player.tick(&hold(Direction::Right), &open_grid());
+        assert_eq!(player.step_duration, 8, "half a tile at that table");
+        // 32 pixel tiles cover twice the distance.
+        let mut big = Player::new(0, 0);
+        big.tile_size = 32;
+        big.speed_table = [1, 2, 4, 16, 32, 64, 128];
+        assert_eq!(big.step_ticks(), 8);
+        // A zero advance does not divide by zero; it counts as 1.
+        big.speed_table = [0; 7];
+        assert_eq!(big.step_ticks(), 128);
+        // A step too long for a byte saturates.
+        big.tile_size = 1_000;
+        assert_eq!(big.step_ticks(), u8::MAX);
+    }
+
     #[test]
     fn a_half_tile_step_takes_half_the_move_speed_ticks() {
         let world = open_grid();

@@ -336,6 +336,10 @@ pub enum HeroWrite {
     PixelY(i32),
 }
 
+/// System string 25: `[RO] メッセージ文` (message text), the text of the
+/// latest message (command 101) that the game's own message window reads.
+pub const SYSTEM_STRING_MESSAGE_TEXT: u32 = 25;
+
 /// Every variable table. Unset entries read as 0 (numbers) or `""`
 /// (strings), but for two system variables ([`VariableStore::system_var`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -603,6 +607,12 @@ impl VariableStore {
     /// System string `n`.
     pub fn system_string(&self, n: u32) -> &str {
         self.system_strings.get(&n).map_or("", String::as_str)
+    }
+
+    /// Sets system string `n` to `value`: the engine's own write to a
+    /// read-only string, as events cannot make it.
+    pub fn set_system_string(&mut self, n: u32, value: String) {
+        self.system_strings.insert(n, value);
     }
 
     /// Stores `value` in the string variable `raw` refers to; false if `raw`

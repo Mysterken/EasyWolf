@@ -220,6 +220,9 @@ enum Role<'a> {
 /// keeps its own files in.
 struct Layout {
     prefix: String,
+    /// The data root is a `Data.wolf`'s folder: the game's own folder, where
+    /// its fonts lie, not an unpacked `Data` folder with the fonts beside it.
+    archive: bool,
     /// The folder beside the `Data` folder, when the data root is not the
     /// container's.
     beside: Option<String>,
@@ -230,7 +233,7 @@ struct Layout {
 
 impl Layout {
     fn new(root: DataRoot) -> Self {
-        let DataRoot { prefix, .. } = root;
+        let DataRoot { prefix, kind } = root;
         let parent = parent_dir(&prefix).to_owned();
         let mut game_dirs = vec![parent.clone()];
         if !prefix.is_empty() {
@@ -238,6 +241,7 @@ impl Layout {
         }
         Self {
             beside: (!prefix.is_empty()).then_some(parent),
+            archive: kind == RootKind::Archive,
             prefix,
             game_dirs,
         }
@@ -259,14 +263,14 @@ impl Layout {
         let name = file_name(path);
         let dir = self.game_dir(dir_of(path));
         let is_exe = has_extension(name, &["exe"]);
+        let is_font = has_extension(name, &FONT_EXTENSIONS);
         match strip_prefix_ci(path, &self.prefix).filter(|relative| !relative.is_empty()) {
             Some(_) if is_exe => dir.map(Role::Executable),
+            // Beside its `Data.wolf` a font is the game's own; in an
+            // unpacked `Data` folder it is a file of the folder.
+            Some(_) if is_font && self.archive && dir_of(path) == self.prefix => Some(Role::Font),
             Some(relative) => Some(Role::Data(relative)),
-            None if self.beside.as_deref() == Some(dir_of(path))
-                && has_extension(name, &FONT_EXTENSIONS) =>
-            {
-                Some(Role::Font)
-            }
+            None if self.beside.as_deref() == Some(dir_of(path)) && is_font => Some(Role::Font),
             None if name.eq_ignore_ascii_case(ICON_PNG) => dir.map(Role::IconPng),
             None if is_exe => dir.map(Role::Executable),
             None => None,
@@ -2381,6 +2385,20 @@ mod tests {
             destinations(&archive),
             ["BasicData.wolf", "keifont.ttf", "Other.OTF"]
         );
+    }
+
+    #[test]
+    fn fonts_in_a_container_root_are_fonts_not_data() {
+        let layout = Layout::new(find_data_root([
+            "fukutsu/Game.exe",
+            "fukutsu/Data.wolf",
+            "fukutsu/Bold.ttf",
+        ]));
+        assert!(matches!(layout.role("fukutsu/Bold.ttf"), Some(Role::Font)));
+        assert!(matches!(
+            layout.role("fukutsu/Data.wolf"),
+            Some(Role::Data("Data.wolf"))
+        ));
     }
 
     #[test]
