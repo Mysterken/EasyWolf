@@ -1801,6 +1801,11 @@ mod tests {
         // The button goes down on the pad opacity slider and is dragged to its far end.
         app.cursor = Some((f64::from(left), f64::from(y)));
         assert!(app.settings_mouse(true, WINDOW));
+        // The page scrolls, and a scrolling page holds a press back for a moment (to tell a drag of
+        // the page from a touch of a control) before it reaches the slider.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        app.session
+            .compose(WINDOW.0, WINDOW.1, &wolf_render::HudStats::default());
         for x in (left..=right).step_by(4) {
             app.settings_drag((f64::from(x), f64::from(y)), WINDOW);
         }

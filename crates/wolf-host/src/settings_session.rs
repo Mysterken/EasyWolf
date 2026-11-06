@@ -911,6 +911,10 @@ mod tests {
         let (left, y) = session.modal_spot(w, h, ModalSpot::OpacityLeft).unwrap();
         let (right, _) = session.modal_spot(w, h, ModalSpot::OpacityRight).unwrap();
         assert!(session.press(left, y, w, h));
+        // The page scrolls, and a scrolling page holds a press back for a moment (to tell a drag of
+        // the page from a touch of a control) before it reaches the slider.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        compose_once(&mut session);
         assert!(session.drag(right + 40, y, w, h));
         assert_eq!(session.settings().pad_opacity, 1.0, "the ends hold");
         assert!(session.has_unsaved());

@@ -829,7 +829,11 @@ mod tests {
             ..PlayerSettings::default()
         };
         let sound_fonts = vec!["Built-in".to_owned(), "GeneralUser.sf2".to_owned()];
-        for (tag, (width, height)) in [("phone", (1080u32, 2400u32)), ("foldable", (2156, 2344))] {
+        for (tag, (width, height)) in [
+            ("phone", (1080u32, 2400u32)),
+            ("foldable", (2156, 2344)),
+            ("small", (960, 540)),
+        ] {
             for (name, tab) in [
                 ("controls", SettingsTab::Controls),
                 ("touch", SettingsTab::Touch),
@@ -978,6 +982,10 @@ mod tests {
         #[allow(clippy::cast_precision_loss)]
         let (y, mut x) = (y as f32, left as f32);
         overlay.dispatch_pointer(x, y, PointerPhase::Press);
+        // The page scrolls, and a scrolling page holds a press back for a moment (to tell a drag of
+        // the page from a touch of a control) before it reaches the slider.
+        std::thread::sleep(Duration::from_millis(150));
+        overlay.advance(Duration::from_millis(150));
         #[allow(clippy::cast_precision_loss)]
         while x < right as f32 {
             x += 3.0;

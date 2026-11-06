@@ -5109,9 +5109,16 @@ mod tests {
             self.app.scene().unwrap()
         }
 
-        /// Opens the first game's action sheet and taps Patch Manager.
+        /// Opens the first game's action sheet and taps Patch Manager. The patches open inside the
+        /// sheet and a second tap on the header would fold them up again, so a sheet that already
+        /// shows them is left as it is.
         fn open_patches(&mut self) {
-            tap_spot(&mut self.app, LauncherSpot::CardMenu(0));
+            if self.scene().patches_game().is_some() {
+                return;
+            }
+            if !self.scene().has_dialog() {
+                tap_spot(&mut self.app, LauncherSpot::CardMenu(0));
+            }
             tap_spot(&mut self.app, LauncherSpot::PatchesRow);
         }
 
@@ -5484,9 +5491,14 @@ mod tests {
             std::fs::read(file).ok()
         }
 
-        /// Opens the first game's action sheet and taps Saves Manager.
+        /// Opens the first game's action sheet (unless it is up) and taps Saves Manager.
         fn open_saves(&mut self) {
-            tap_spot(&mut self.app, LauncherSpot::CardMenu(0));
+            if self.scene().saves_game().is_some() {
+                return;
+            }
+            if !self.scene().has_dialog() {
+                tap_spot(&mut self.app, LauncherSpot::CardMenu(0));
+            }
             tap_spot(&mut self.app, LauncherSpot::SavesRow);
         }
 
@@ -6664,6 +6676,10 @@ mod tests {
             let (left, y) = spot(&mut app, ModalSpot::OpacityLeft);
             let (right, _) = spot(&mut app, ModalSpot::OpacityRight);
             app.on_touch(2, TouchPhase::Started, left, y);
+            // The page scrolls, and a scrolling page holds a press back for a moment (to tell a
+            // drag of the page from a touch of a control): a finger rests that long before it moves.
+            std::thread::sleep(Duration::from_millis(150));
+            tick(&mut app);
             // A finger moves in many small steps, as the touch screen reports it.
             let mut at = left;
             while at < right + 60.0 {
