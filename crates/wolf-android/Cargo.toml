@@ -47,17 +47,14 @@ winit = { version = "0.30", default-features = false, features = [
     "android-native-activity",
 ] }
 android-activity = { version = "0.6", features = ["native-activity"] }
-ndk = { version = "0.9", default-features = false }
+ndk = { version = "0.9", default-features = false, features = ["audio"] }
 # Calls into the activity's Java `Window` to hide the system bars (`system_ui`).
 # Already in the build through rodio's audio backend.
 jni = "0.21"
-# The low-latency audio stream (`out_stream`): `cpal`'s Oboe backend cannot ask for the
-# performance mode. The version `cpal` 0.15 already builds.
-oboe = "0.6"
 # Routes `log` to logcat, where an Android app's output goes.
 android_logger = "0.14"
 # Looks up `ANativeWindow_setFrameRate` (Android 11) when the app runs, so older systems still load it
-# (`gpu::set_display_frame_rate`). Already in the build through winit, rodio and oboe.
+# (`gpu::set_display_frame_rate`). Already in the build through winit, rodio and cpal.
 libc = "0.2"
 
 # Off Android, `cargo test` on a development host: winit refuses to build on

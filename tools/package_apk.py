@@ -179,7 +179,7 @@ def setup_android_env():
         env["CARGO_APK_RELEASE_KEYSTORE"] = str(debug_keystore)
         env["CARGO_APK_RELEASE_KEYSTORE_PASSWORD"] = "android"
 
-    # Ensure C++ standard library runtime (oboe-sys) is statically linked
+    # Ensure C++ standard library runtime (cpal's oboe-sys) is statically linked
     rustflags = env.get("RUSTFLAGS", "")
     if "-lc++abi" not in rustflags and "-lc++_static" not in rustflags:
         env["RUSTFLAGS"] = f"{rustflags} -C link-arg=-lc++abi -C link-arg=-lc++_static".strip()

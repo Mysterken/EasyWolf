@@ -47,10 +47,6 @@ debug = 1
 [profile.dev.package.rustysynth]
 opt-level = 3
 
-# The web build decodes MP3 music whole in Rust; unoptimized, 200 KB of it takes half a minute.
-[profile.dev.package.puremp3]
-opt-level = 3
-
 # The headless golden comparison renders a frame at every tick of a native burst's window (about
 # 200 ticks per checkpoint) and scores them against the burst's frames; unoptimized one frame takes
 # 0.2-1 s and a scored window half a minute. The software rasteriser and the host that drives it

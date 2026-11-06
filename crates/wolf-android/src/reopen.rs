@@ -2,16 +2,17 @@
 //! Keeping the low-latency audio stream alive when the device changes.
 //!
 //! Headphones unplugged, Bluetooth off or a route change that Android reports as a disconnect
-//! stop the Oboe stream and close it. Oboe calls the error callback of the stream on a thread of
-//! its own, with the stream already closed; it may not be reopened from inside that callback, so
+//! stop the `AAudio` stream. `AAudio` calls the error callback of the stream on a thread of its own,
+//! with the stream unusable; it may not be stopped, closed or replaced from inside that callback, so
 //! the callback only reports the loss ([`Event::Lost`]) to a thread that owns every stream of the
-//! output ([`supervise`]), which opens the next one after a delay. A route change is ready within
-//! a fraction of a second, so the first try after a stream that was working comes quickly; the
-//! delays then grow and run out ([`Backoff`]): a device that cannot be opened, or that drops every
-//! new stream at once, leaves the game running without sound. A stream that worked for a couple of
-//! seconds starts the tries over, however short its life: a flaky link never uses them up.
+//! output ([`supervise`]), which closes it and opens the next one after a delay. A route change is
+//! ready within a fraction of a second, so the first try after a stream that was working comes
+//! quickly; the delays then grow and run out ([`Backoff`]): a device that cannot be opened, or that
+//! drops every new stream at once, leaves the game running without sound. A stream that worked for
+//! a couple of seconds starts the tries over, however short its life: a flaky link never uses them
+//! up.
 //!
-//! Nothing here touches Oboe, so the decisions are tested on any host.
+//! Nothing here touches `AAudio`, so the decisions are tested on any host.
 
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
@@ -71,7 +72,7 @@ pub enum Event {
 pub enum RateRequest {
     /// The device's own rate: nothing resamples it.
     Native,
-    /// This rate, whatever the device runs at, converted by Oboe where they differ.
+    /// This rate, whatever the device runs at, converted by `AAudio` where they differ.
     Converted(u32),
 }
 
@@ -239,7 +240,7 @@ pub fn supervise_with<S>(
 }
 
 /// What to say about a reopened stream and the rate it plays at: the mixer's rate is always asked
-/// for by conversion, so it is the stream's own report (`got`) that tells whether Oboe could
+/// for by conversion, so it is the stream's own report (`got`) that tells whether `AAudio` could
 /// give it.
 pub fn rate_note(mixer_rate: u32, got: i32) -> (log::Level, String) {
     if u32::try_from(got) == Ok(mixer_rate) {
@@ -247,7 +248,7 @@ pub fn rate_note(mixer_rate: u32, got: i32) -> (log::Level, String) {
             log::Level::Info,
             format!(
                 "audio stream reopened at the mixer's {mixer_rate} Hz, asked for by conversion \
-                 (Oboe converts when the new device runs at another rate)"
+                 (`AAudio` converts when the new device runs at another rate)"
             ),
         )
     } else {
@@ -556,7 +557,7 @@ mod tests {
     #[test]
     fn the_first_stream_takes_the_devices_rate_and_a_reopened_one_the_mixers() {
         assert_eq!(rate_request(None), RateRequest::Native);
-        // Whatever the new device runs at, Oboe is asked for the rate the mixer plays at.
+        // Whatever the new device runs at, `AAudio` is asked for the rate the mixer plays at.
         assert_eq!(rate_request(Some(48_000)), RateRequest::Converted(48_000));
         assert_eq!(rate_request(Some(44_100)), RateRequest::Converted(44_100));
     }
@@ -567,7 +568,7 @@ mod tests {
         assert_eq!(level, Level::Info);
         assert!(line.contains("48000 Hz"), "{line}");
         assert!(line.contains("conversion"), "{line}");
-        // Oboe gave another rate: the mixer plays at the wrong pitch, which is worth a warning.
+        // `AAudio` gave another rate: the mixer plays at the wrong pitch, which is worth a warning.
         let (level, line) = rate_note(48_000, 44_100);
         assert_eq!(level, Level::Warn);
         assert!(

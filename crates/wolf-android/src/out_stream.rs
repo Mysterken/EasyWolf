@@ -4,8 +4,9 @@
 //! `rodio`'s own stream (`OutputStream::try_default`, over `cpal`) asks the device for nothing: on
 //! Android that is a deep-buffer track, 100 ms and more behind the game. `cpal` 0.15's Oboe backend
 //! cannot ask for anything else (its fixed buffer size sets the buffer capacity only, and the
-//! performance mode is never set), so on Android the stream is opened with Oboe directly, for
-//! low latency, and fed from a `rodio` mixer exactly as `rodio` feeds its own. If that stream does
+//! performance mode is never set), so on Android the stream is opened with `AAudio` directly (the
+//! NDK's `ndk::audio`), for low latency, and fed from a `rodio` mixer exactly as `rodio` feeds its
+//! own. If that stream does
 //! not open, the default one plays instead. If it is lost later (the device changed), it is
 //! opened again with the same mixer: see [`crate::reopen`].
 
@@ -207,7 +208,7 @@ fn open_low_latency() -> Result<Output, String> {
 
 #[cfg(target_os = "android")]
 fn open_low_latency() -> Result<Output, String> {
-    oboe_out::open()
+    aaudio_out::open()
 }
 
 /// `low_latency`, or `default` when it fails (one warning says why, and never silence). Returns
@@ -281,6 +282,25 @@ impl MixerFeed {
             *frame = (left, right);
         }
     }
+
+    /// [`fill_frames`](Self::fill_frames) for the interleaved `f32` samples a device hands over
+    /// (left, right, left, right ...): the same samples, as a flat slice.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn fill_interleaved(&mut self, samples: &mut [f32]) {
+        if self.mixer.is_none() {
+            match self.arriving.try_recv() {
+                Ok(mixer) => self.mixer = Some(mixer),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
+            }
+        }
+        let Some(mixer) = self.mixer.as_mut() else {
+            samples.fill(0.0);
+            return;
+        };
+        for sample in samples {
+            *sample = mixer.next().unwrap_or(0.0);
+        }
+    }
 }
 
 /// A [`MixerFeed`] that the callbacks of one stream after another read, so that a stream opened
@@ -302,10 +322,23 @@ impl SharedFeed {
             Err(TryLockError::WouldBlock) => frames.fill((0.0, 0.0)),
         }
     }
+
+    /// [`MixerFeed::fill_interleaved`], with the same lock rules as [`fill_frames`](Self::fill_frames).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn fill_interleaved(&self, samples: &mut [f32]) {
+        match self.0.try_lock() {
+            Ok(mut feed) => feed.fill_interleaved(samples),
+            Err(TryLockError::Poisoned(poisoned)) => {
+                poisoned.into_inner().fill_interleaved(samples)
+            }
+            Err(TryLockError::WouldBlock) => samples.fill(0.0),
+        }
+    }
 }
 
 #[cfg(target_os = "android")]
-mod oboe_out {
+mod aaudio_out {
+    use std::ffi::c_void;
     use std::sync::Arc;
     use std::sync::mpsc::{Sender, channel};
 
@@ -315,122 +348,114 @@ mod oboe_out {
         supervise,
     };
 
-    use oboe::{
-        AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamAsync, AudioStreamBase,
-        AudioStreamBuilder, AudioStreamSafe, ContentType, DataCallbackResult, Error,
-        Output as OboeOutput, PerformanceMode, SampleRateConversionQuality, SharingMode, Stereo,
-        Usage,
+    use ndk::audio::{
+        AudioCallbackResult, AudioDirection, AudioError, AudioFormat, AudioPerformanceMode,
+        AudioSharingMode, AudioStream, AudioStreamBuilder,
     };
     use rodio::dynamic_mixer::{self, DynamicMixerController};
 
-    /// Oboe's callback: it reads the mixer, and tells the thread that owns the streams when its
-    /// stream is lost.
-    struct Callback {
-        feed: SharedFeed,
-        events: Sender<Event>,
-    }
+    /// Channels of the stream: stereo, which is what the mixer plays.
+    const CHANNELS: usize = 2;
 
-    impl From<Error> for StreamError {
-        fn from(error: Error) -> Self {
+    impl From<AudioError> for StreamError {
+        fn from(error: AudioError) -> Self {
             match error {
-                Error::Disconnected => Self::Disconnected,
-                Error::NoService => Self::ServiceDied,
-                Error::Closed => Self::Closed,
-                Error::InvalidState
-                | Error::Internal
-                | Error::Unavailable
-                | Error::Timeout
-                | Error::InvalidHandle => Self::Broken,
-                Error::IllegalArgument
-                | Error::Unimplemented
-                | Error::NoFreeHandles
-                | Error::NoMemory
-                | Error::Null
-                | Error::WouldBlock
-                | Error::InvalidFormat
-                | Error::OutOfRange
-                | Error::InvalidRate => Self::Refused,
+                AudioError::Disconnected => Self::Disconnected,
+                AudioError::NoService => Self::ServiceDied,
+                AudioError::InvalidHandle | AudioError::InvalidState => Self::Closed,
+                AudioError::Internal | AudioError::Unavailable | AudioError::Timeout => {
+                    Self::Broken
+                }
+                AudioError::IllegalArgument
+                | AudioError::Unimplemented
+                | AudioError::NoFreeHandles
+                | AudioError::NoMemory
+                | AudioError::Null
+                | AudioError::WouldBlock
+                | AudioError::InvalidFormat
+                | AudioError::OutOfRange
+                | AudioError::InvalidRate => Self::Refused,
+                // `Base` and the codes a newer Android adds: not known to be refusals, so a new
+                // stream is tried (the tries run out, see `RETRY_DELAYS`).
+                _ => Self::Broken,
             }
         }
     }
 
-    impl AudioOutputCallback for Callback {
-        type FrameType = (f32, Stereo);
-
-        fn on_error_before_close(&mut self, _stream: &mut dyn AudioOutputStreamSafe, error: Error) {
-            log::warn!("audio stream: {error}");
+    /// The samples `AAudio` asks for, as a slice. A callback that gets no frames or no buffer asks
+    /// for nothing.
+    #[allow(unsafe_code)] // AAudio hands the buffer over as a raw pointer; this is the only unsafe.
+    fn output_samples<'a>(audio_data: *mut c_void, num_frames: i32) -> Option<&'a mut [f32]> {
+        let frames = usize::try_from(num_frames)
+            .ok()
+            .filter(|&frames| frames > 0)?;
+        if audio_data.is_null() {
+            return None;
         }
-
-        /// The stream is stopped and closed, and may not be reopened from here: the thread that
-        /// owns the streams does it.
-        fn on_error_after_close(&mut self, _stream: &mut dyn AudioOutputStreamSafe, error: Error) {
-            log::warn!("audio stream closed: {error}");
-            // The thread is gone if the output was dropped.
-            let _ = self.events.send(Event::Lost(error.into()));
-        }
-
-        fn on_audio_ready(
-            &mut self,
-            _stream: &mut dyn AudioOutputStreamSafe,
-            frames: &mut [(f32, f32)],
-        ) -> DataCallbackResult {
-            self.feed.fill_frames(frames);
-            DataCallbackResult::Continue
-        }
+        // SAFETY: the stream was opened as `f32` stereo, and for the length of the callback AAudio
+        // owns `num_frames` frames of it, `CHANNELS` aligned `f32`s each, at `audio_data`, for the
+        // callback alone to write; the slice does not outlive the callback.
+        Some(unsafe { std::slice::from_raw_parts_mut(audio_data.cast::<f32>(), frames * CHANNELS) })
     }
 
-    type Stream = AudioStreamAsync<OboeOutput, Callback>;
-
-    /// A low-latency, shared, `f32` stereo stream, the callback the size of a hardware burst. At
-    /// the device's own rate (so that nothing resamples it) unless `rate` asks for another, which
-    /// Oboe then converts to.
+    /// A low-latency, shared, `f32` stereo stream. At the device's own rate (so that nothing
+    /// resamples it) unless `rate` asks for another, which `AAudio` then converts to. Its data
+    /// callback reads the mixer, and its error callback tells the thread that owns the streams when
+    /// the stream is lost.
     fn open_stream(
         feed: &SharedFeed,
         events: &Sender<Event>,
         rate: RateRequest,
-    ) -> Result<Stream, String> {
-        let builder = AudioStreamBuilder::default()
-            .set_performance_mode(PerformanceMode::LowLatency)
-            .set_sharing_mode(SharingMode::Shared)
-            .set_usage(Usage::Game)
-            .set_content_type(ContentType::Sonification);
+    ) -> Result<AudioStream, String> {
+        let builder = AudioStreamBuilder::new()
+            .map_err(|error| format!("builder: {error}"))?
+            .direction(AudioDirection::Output)
+            .performance_mode(AudioPerformanceMode::LowLatency)
+            .sharing_mode(AudioSharingMode::Shared)
+            .format(AudioFormat::PCM_Float)
+            .channel_count(2);
         let builder = match rate {
             RateRequest::Native => builder,
             RateRequest::Converted(hz) => {
                 let hz = i32::try_from(hz).map_err(|_| format!("sample rate {hz}"))?;
-                builder
-                    .set_sample_rate(hz)
-                    .set_sample_rate_conversion_quality(SampleRateConversionQuality::Medium)
+                builder.sample_rate(hz)
             }
         };
+        let feed = feed.clone();
+        let events = events.clone();
         builder
-            .set_output()
-            .set_format::<f32>()
-            .set_stereo()
-            .set_callback(Callback {
-                feed: feed.clone(),
-                events: events.clone(),
-            })
+            .data_callback(Box::new(move |_stream, audio_data, num_frames| {
+                if let Some(samples) = output_samples(audio_data, num_frames) {
+                    feed.fill_interleaved(samples);
+                }
+                AudioCallbackResult::Continue
+            }))
+            // The stream may not be stopped, closed or reopened from here: the thread that owns
+            // the streams does it.
+            .error_callback(Box::new(move |_stream, error| {
+                log::warn!("audio stream: {error}");
+                // The thread is gone if the output was dropped.
+                let _ = events.send(Event::Lost(error.into()));
+            }))
             .open_stream()
             .map_err(|error| error.to_string())
     }
 
     /// Sizes the buffer of `stream`, starts it, and says how it came out.
-    fn start(stream: &mut Stream, what: &str) -> Result<(), String> {
-        let burst = stream.get_frames_per_burst();
+    fn start(stream: &mut AudioStream, what: &str) -> Result<(), String> {
+        let burst = stream.frames_per_burst();
         let buffer = stream
             .set_buffer_size_in_frames(buffer_frames(burst))
             .map_err(|error| error.to_string())?;
-        stream.start().map_err(|error| error.to_string())?;
+        stream.request_start().map_err(|error| error.to_string())?;
         log::info!(
-            "{what}: {:?} {:?}, {:?}, {} Hz, burst {burst} frames, buffer {buffer} frames, {} \
+            "{what}: AAudio {:?}, {:?}, {} Hz, burst {burst} frames, buffer {buffer} frames, {:?} \
              frames per callback, {:?}",
-            stream.get_audio_api(),
-            stream.get_performance_mode(),
-            stream.get_sharing_mode(),
-            stream.get_sample_rate(),
-            stream.get_frames_per_callback(),
-            stream.get_format(),
+            stream.performance_mode(),
+            stream.sharing_mode(),
+            stream.sample_rate(),
+            stream.frames_per_data_callback(),
+            stream.format(),
         );
         Ok(())
     }
@@ -440,9 +465,9 @@ mod oboe_out {
         feed: &SharedFeed,
         mixer_in: &Sender<rodio::dynamic_mixer::DynamicMixer<f32>>,
         events: &Sender<Event>,
-    ) -> Result<(Stream, Arc<DynamicMixerController<f32>>, u32), String> {
+    ) -> Result<(AudioStream, Arc<DynamicMixerController<f32>>, u32), String> {
         let mut stream = open_stream(feed, events, rate_request(None))?;
-        let rate = stream.get_sample_rate();
+        let rate = stream.sample_rate();
         let rate = u32::try_from(rate).map_err(|_| format!("sample rate {rate}"))?;
         let (controller, mixer) = dynamic_mixer::mixer::<f32>(2, rate);
         // The stream is started after the mixer was sent: the callback finds it at once.
@@ -454,10 +479,10 @@ mod oboe_out {
     }
 
     /// Opens the stream on a thread of its own, which keeps every stream of the output from then
-    /// on: Oboe's streams stay on the thread that opened them, and a lost one is replaced from
+    /// on: an `AAudio` stream is not handed between threads, and a lost one is replaced from
     /// there (see [`crate::reopen`]). The mixer, and so every sound playing, goes on across the
     /// replacement; its rate cannot change, so a stream of another rate is asked for the mixer's
-    /// and converted by Oboe.
+    /// and converted by `AAudio`.
     pub fn open() -> Result<Output, String> {
         let (feed, mixer_in) = super::MixerFeed::new();
         let feed = SharedFeed::new(feed);
@@ -480,7 +505,7 @@ mod oboe_out {
                 }
                 let reopen = || {
                     let mut stream = open_stream(&feed, &thread_events, rate_request(Some(rate)))?;
-                    let got = stream.get_sample_rate();
+                    let got = stream.sample_rate();
                     start(&mut stream, "audio stream reopened")?;
                     let (level, note) = rate_note(rate, got);
                     log::log!(level, "{note}");
@@ -560,6 +585,46 @@ mod tests {
             let played = pull(&mut feed, callback, 400);
             assert_eq!(played, expected, "callbacks of {callback} frames");
         }
+    }
+
+    #[test]
+    fn the_interleaved_callback_reads_the_same_samples_as_the_frame_callback() {
+        let framed = {
+            let (mut feed, controller) = feed();
+            controller.add(source_of(&ramp(300)));
+            pull(&mut feed, 96, 400)
+        };
+        let expected: Vec<f32> = framed.iter().flat_map(|(l, r)| [*l, *r]).collect();
+        for callback in [2, 192, 960] {
+            let (feed, controller) = feed();
+            let feed = SharedFeed::new(feed);
+            controller.add(source_of(&ramp(300)));
+            let mut played = Vec::new();
+            while played.len() < expected.len() {
+                let mut samples = vec![9.0; callback.min(expected.len() - played.len())];
+                feed.fill_interleaved(&mut samples);
+                played.extend(samples);
+            }
+            assert_eq!(played, expected, "callbacks of {callback} samples");
+        }
+    }
+
+    #[test]
+    fn until_the_mixer_arrives_the_interleaved_callback_plays_silence_then_the_mixer() {
+        let (feed, mixer_in) = MixerFeed::new();
+        let feed = SharedFeed::new(feed);
+        let mut samples = vec![9.0; 64];
+        feed.fill_interleaved(&mut samples);
+        assert!(samples.iter().all(|s| *s == 0.0));
+        let (controller, mixer) = dynamic_mixer::mixer::<f32>(2, RATE);
+        mixer_in.send(mixer).unwrap();
+        controller.add(source_of(&ramp(4)));
+        let mut samples = vec![9.0; 8];
+        feed.fill_interleaved(&mut samples);
+        assert_eq!(
+            samples,
+            vec![0.001, -0.001, 0.002, -0.002, 0.003, -0.003, 0.004, -0.004]
+        );
     }
 
     #[test]

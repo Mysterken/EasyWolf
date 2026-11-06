@@ -3,7 +3,7 @@
 //! background music and sounds (Ogg, or MIDI through a SoundFont) read
 //! through the game's [`GameFiles`], so APK assets and a sideloaded `Data`
 //! folder play alike. Fades come from [`wolf_core::AudioMixer`] as sink
-//! volumes. The sinks play into [`crate::out_stream`]'s output: a low-latency Oboe stream on
+//! volumes. The sinks play into [`crate::out_stream`]'s output: a low-latency `AAudio` stream on
 //! Android, `rodio`'s default stream where that does not open.
 
 use std::cell::RefCell;
