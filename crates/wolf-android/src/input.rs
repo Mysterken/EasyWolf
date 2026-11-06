@@ -208,8 +208,9 @@ impl PadOptions {
         self.layout != PadLayout::Off
     }
 
-    /// Whether the directional control is drawn and can be held: the pad is shown and the style
-    /// is not [`DpadStyle::DynamicJoystick`].
+    /// Whether the directional control is drawn at rest and can be held there: the pad is shown
+    /// and the style is not [`DpadStyle::DynamicJoystick`], whose joystick appears under a finger
+    /// that lands on the directional half of the screen.
     pub fn shows_dpad(&self) -> bool {
         self.shows_controls() && self.style.shows_dpad()
     }
@@ -253,7 +254,8 @@ pub struct HudLayout {
     /// The directional control the D-pad circle holds.
     pub style: DpadStyle,
     /// The D-pad is there to be held: the controls are visible and the style draws one. The
-    /// buttons are held whatever this says.
+    /// buttons are held whatever this says. The dynamic joystick is there only while a finger
+    /// holds it, where that finger landed.
     pub dpad_visible: bool,
 }
 
@@ -339,23 +341,25 @@ impl HudLayout {
             .map_or(TouchControl::GameArea, |(_, control)| control)
     }
 
+    /// Whether `x` lies in the half of a `width` wide screen where a finger takes hold of the
+    /// dynamic joystick: the left half, or the right one for the left-handed.
+    pub fn in_directional_half(x: f64, width: u32, left_handed: bool) -> bool {
+        let middle = f64::from(width) * 0.5;
+        if left_handed { x >= middle } else { x < middle }
+    }
+
     /// The arrows a finger at `(x, y)` holds on the D-pad for its [`DpadStyle`]: none inside the
     /// dead zone and none for drag to walk. The cross reads one of its four directions
     /// ([`Self::dpad_direction`]); the octagon and the joystick cut the circle into eight sectors
     /// of 45 degrees, the four between the cardinals being diagonals (two arrows).
     pub fn dpad_directions(&self, x: f64, y: f64) -> DpadDirections {
-        if self.style == DpadStyle::DynamicJoystick {
-            return DpadDirections::NONE;
-        }
         let (dx, dy) = (x - self.dpad.x, y - self.dpad.y);
         if dx.hypot(dy) < self.dpad.radius * DEAD_ZONE {
             return DpadDirections::NONE;
         }
         match self.style {
-            DpadStyle::Cross4Way | DpadStyle::DynamicJoystick => {
-                DpadDirections::of(self.dpad_direction(x, y))
-            }
-            DpadStyle::Octagon8Way | DpadStyle::Joystick => {
+            DpadStyle::Cross4Way => DpadDirections::of(self.dpad_direction(x, y)),
+            DpadStyle::Octagon8Way | DpadStyle::Joystick | DpadStyle::DynamicJoystick => {
                 // Screen y grows downward, so the angle runs clockwise from the right.
                 let eighths = dy.atan2(dx) / std::f64::consts::FRAC_PI_4;
                 #[allow(clippy::cast_possible_truncation)]
@@ -487,6 +491,7 @@ impl TouchTracker {
         self.screen = (width, height);
         self.layout = HudLayout::with_options(width, height, &self.options);
         self.slop = tap_slop(width, height);
+        self.sync_dynamic_joystick();
     }
 
     pub fn options(&self) -> &PadOptions {
@@ -505,14 +510,16 @@ impl TouchTracker {
         if !self.layout.visible {
             self.touches
                 .retain(|touch| touch.control == TouchControl::GameArea);
-        } else if !self.layout.dpad_visible {
+        } else if !self.layout.dpad_visible && self.layout.style != DpadStyle::DynamicJoystick {
             self.touches
                 .retain(|touch| touch.control != TouchControl::Dpad);
         }
+        self.sync_dynamic_joystick();
     }
 
     /// Whether the directional control is drawn and can be held: the gamepad shows
-    /// ([`Self::shows_controls`]) and the style is not [`DpadStyle::DynamicJoystick`].
+    /// ([`Self::shows_controls`]) and the style draws one at rest; the dynamic joystick shows
+    /// only while a finger holds it.
     pub fn shows_dpad(&self) -> bool {
         self.shows_controls() && self.layout.dpad_visible
     }
@@ -528,6 +535,7 @@ impl TouchTracker {
         if !enabled {
             self.touches.clear();
             self.gesture = Gesture::default();
+            self.sync_dynamic_joystick();
         }
         self.enabled = enabled;
     }
@@ -543,7 +551,16 @@ impl TouchTracker {
             if self.touches.is_empty() {
                 self.gesture = Gesture::default();
             }
-            let control = self.layout.classify(x, y);
+            let mut control = self.layout.classify(x, y);
+            if control == TouchControl::GameArea
+                && self.layout.visible
+                && self.layout.style == DpadStyle::DynamicJoystick
+                && self.dpad_touch().is_none()
+                && HudLayout::in_directional_half(x, self.screen.0, self.options.left_handed)
+            {
+                // The joystick floats up under this finger.
+                control = TouchControl::Dpad;
+            }
             self.touches.push(Touch {
                 id,
                 x,
@@ -551,12 +568,39 @@ impl TouchTracker {
                 start: (x, y),
                 control,
             });
+            self.sync_dynamic_joystick();
+            // The dynamic joystick's finger counts for the three-finger HUD tap too: it is a
+            // finger on the screen, not on a control.
+            let dynamic = self.layout.style == DpadStyle::DynamicJoystick;
             let on_game = self
                 .touches
                 .iter()
-                .filter(|touch| touch.control == TouchControl::GameArea)
+                .filter(|touch| {
+                    touch.control == TouchControl::GameArea
+                        || (dynamic && touch.control == TouchControl::Dpad)
+                })
                 .count();
             self.gesture.peak = self.gesture.peak.max(on_game);
+        }
+    }
+
+    /// Puts the dynamic joystick where the finger that holds it landed, shown; or, with no
+    /// finger on it, back at its home corner, hidden. Other styles are left alone.
+    fn sync_dynamic_joystick(&mut self) {
+        if self.layout.style != DpadStyle::DynamicJoystick {
+            return;
+        }
+        let held = self.dpad_touch().map(|touch| touch.start);
+        if let Some((x, y)) = held {
+            let (w, h) = (f64::from(self.screen.0), f64::from(self.screen.1));
+            let r = self.layout.dpad.radius;
+            self.layout.dpad.x = x.clamp(r, (w - r).max(r));
+            self.layout.dpad.y = y.clamp(r, (h - r).max(r));
+            self.layout.dpad_visible = self.layout.visible;
+        } else {
+            self.layout.dpad =
+                HudLayout::with_options(self.screen.0, self.screen.1, &self.options).dpad;
+            self.layout.dpad_visible = false;
         }
     }
 
@@ -579,6 +623,7 @@ impl TouchTracker {
             self.hud_tap |= self.gesture.is_tap();
             self.gesture = Gesture::default();
         }
+        self.sync_dynamic_joystick();
     }
 
     /// Counts `ticks` more of simulation toward the time a tap may last.
@@ -606,6 +651,7 @@ impl TouchTracker {
     pub fn release_all(&mut self) {
         self.touches.clear();
         self.gesture = Gesture::default();
+        self.sync_dynamic_joystick();
     }
 
     /// The finger on the D-pad; with several, the one that landed first.
@@ -1562,23 +1608,108 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_joystick_has_no_dpad_to_hold() {
-        let mut t = styled(DpadStyle::DynamicJoystick);
+    fn the_dynamic_joystick_is_hidden_at_rest() {
+        let t = styled(DpadStyle::DynamicJoystick);
         assert!(!t.shows_dpad());
+        assert!(!t.layout().dpad_visible);
         assert!(t.shows_controls(), "the buttons stay");
         let d = t.layout().dpad;
-        // Where the D-pad was, a finger is on the game.
         assert_eq!(t.layout().classify(d.x, d.y), TouchControl::GameArea);
-        t.press(1, d.x + d.radius * 0.6, d.y);
-        assert_eq!(t.dpad_directions(), DpadDirections::NONE);
-        assert!(!t.is_held(TouchControl::Dpad));
+    }
+
+    #[test]
+    fn a_finger_in_the_directional_half_anchors_the_joystick_under_it() {
+        let mut t = styled(DpadStyle::DynamicJoystick);
+        let (w, h) = (f64::from(t.screen.0), f64::from(t.screen.1));
+        let (x, y) = (w * 0.25, h * 0.5);
+        t.press(1, x, y);
+        let d = t.layout().dpad;
+        assert!(t.layout().dpad_visible);
+        assert!(
+            (d.x - x).abs() < 1e-9 && (d.y - y).abs() < 1e-9,
+            "anchored at the landing"
+        );
+        assert!(
+            !t.is_held(TouchControl::Dpad),
+            "no arrow before the finger leaves the dead zone"
+        );
+        // Landing is the center: nothing is pressed until the finger leaves the dead zone.
         let s = t.snapshot();
         assert!(!(s.up || s.down || s.left || s.right));
-        // The buttons still work.
+        t.release(1);
+        assert!(!t.layout().dpad_visible, "hidden again on release");
+        assert_eq!(t.knob_offset(), None);
+    }
+
+    #[test]
+    fn the_dynamic_joystick_reads_eight_ways_and_shows_the_knob() {
+        let mut t = styled(DpadStyle::DynamicJoystick);
+        let (w, h) = (f64::from(t.screen.0), f64::from(t.screen.1));
+        let (x, y) = (w * 0.25, h * 0.5);
+        t.press(1, x, y);
+        let r = t.layout().dpad.radius;
+        t.moved(1, x + r * 0.6, y);
+        let s = t.snapshot();
+        assert_eq!((s.up, s.down, s.left, s.right), (false, false, false, true));
+        t.moved(1, x + r * 0.5, y - r * 0.5);
+        let s = t.snapshot();
+        assert_eq!((s.up, s.down, s.left, s.right), (true, false, false, true));
+        t.moved(1, x - r * 0.6, y);
+        let s = t.snapshot();
+        assert_eq!((s.up, s.down, s.left, s.right), (false, false, true, false));
+        let (dx, dy) = t.knob_offset().unwrap();
+        assert!((dx + r * 0.6).abs() < 1e-9 && dy.abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_buttons_win_over_the_joystick_and_the_other_half_is_the_game() {
+        let mut t = styled(DpadStyle::DynamicJoystick);
         let confirm = t.layout().confirm;
-        t.press(2, confirm.x, confirm.y);
+        t.press(1, confirm.x, confirm.y);
         assert!(t.snapshot().action);
-        assert!(t.is_held(TouchControl::Confirm));
+        assert!(!t.layout().dpad_visible, "a button is not a joystick");
+        // The right half of a right-handed screen is the game's, not the joystick's.
+        let (w, h) = (f64::from(t.screen.0), f64::from(t.screen.1));
+        t.press(2, w * 0.6, h * 0.3);
+        assert!(!t.layout().dpad_visible);
+        // A second finger in the directional half still takes the joystick.
+        t.press(3, w * 0.2, h * 0.3);
+        assert!(t.layout().dpad_visible);
+        assert!(t.snapshot().action, "the button finger is untouched");
+    }
+
+    #[test]
+    fn a_left_handed_screen_floats_the_joystick_on_the_right() {
+        let mut t = TouchTracker::new(W, H);
+        t.set_options(PadOptions {
+            style: DpadStyle::DynamicJoystick,
+            left_handed: true,
+            ..PadOptions::default()
+        });
+        let (w, h) = (f64::from(t.screen.0), f64::from(t.screen.1));
+        t.press(1, w * 0.2, h * 0.3);
+        assert!(!t.layout().dpad_visible, "the left half is the game's");
+        t.press(2, w * 0.8, h * 0.3);
+        assert!(t.layout().dpad_visible);
+        assert!((t.layout().dpad.x - w * 0.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_joystick_stays_on_the_screen_near_an_edge() {
+        let mut t = styled(DpadStyle::DynamicJoystick);
+        t.press(1, 1.0, 1.0);
+        let d = t.layout().dpad;
+        assert!(d.x >= d.radius && d.y >= d.radius);
+    }
+
+    #[test]
+    fn three_fingers_still_make_a_hud_tap_with_the_dynamic_joystick() {
+        let mut t = styled(DpadStyle::DynamicJoystick);
+        let (w, h) = (f64::from(t.screen.0), f64::from(t.screen.1));
+        t.press(1, w * 0.2, h * 0.3);
+        t.press(2, w * 0.6, h * 0.3);
+        t.press(3, w * 0.7, h * 0.4);
+        assert!(t.gesture.is_hud());
     }
 
     #[test]

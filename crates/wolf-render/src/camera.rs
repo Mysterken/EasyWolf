@@ -66,6 +66,37 @@ impl Camera2D {
         {
             return unchanged();
         }
+        let (width, height) = Self::extended_size(target_aspect, nominal_width, nominal_height);
+        if (width, height) == (nominal_width, nominal_height) {
+            return unchanged();
+        }
+        let (margin_x, margin_y) =
+            extension_margin((width, height), (nominal_width, nominal_height));
+        Self {
+            viewport_width: width,
+            viewport_height: height,
+            x: self.x - margin_x,
+            y: self.y - margin_y,
+        }
+    }
+
+    /// The size of the view that fills a screen of `target_aspect` (width over height) around a
+    /// `nominal_width` x `nominal_height` game view: the nominal height with more columns on a
+    /// wider screen, the nominal width with more rows on a taller one. Never smaller than the
+    /// nominal view; a screen of the game's own shape, or an aspect that is no positive finite
+    /// number, gives the nominal size.
+    pub fn extended_size(
+        target_aspect: f32,
+        nominal_width: u32,
+        nominal_height: u32,
+    ) -> (u32, u32) {
+        if nominal_width == 0
+            || nominal_height == 0
+            || !target_aspect.is_finite()
+            || target_aspect <= 0.0
+        {
+            return (nominal_width, nominal_height);
+        }
         #[allow(clippy::cast_precision_loss)]
         let (nominal_w, nominal_h) = (nominal_width as f32, nominal_height as f32);
         let nominal_aspect = nominal_w / nominal_h;
@@ -76,21 +107,41 @@ impl Camera2D {
             // Taller: more rows.
             (nominal_width, round_to_u32(nominal_w / target_aspect))
         } else {
-            return unchanged();
+            return (nominal_width, nominal_height);
         };
         // Never smaller than the game's own view, whatever the rounding did.
-        let (width, height) = (width.max(nominal_width), height.max(nominal_height));
-        #[allow(clippy::cast_precision_loss)]
-        let (margin_x, margin_y) = (
-            (width - nominal_width) as f32 / 2.0,
-            (height - nominal_height) as f32 / 2.0,
+        (width.max(nominal_width), height.max(nominal_height))
+    }
+
+    /// [`Self::update`] for a view widened to `extended` pixels ([`Self::extended_size`]): the
+    /// widened view, not the nominal one, is what is clamped against the map, so that the map's
+    /// edges stick to the screen's edges whenever the map is big enough to fill the screen (and a
+    /// smaller map is centered). The nominal view this camera describes sits in the middle of the
+    /// widened one, so `extended.x + margin_x == self.x` and the nominal frame and the widened
+    /// scene stay in step ([`Self::with_aspect_extension`] takes the same margin off).
+    pub fn update_extended(
+        &mut self,
+        target_x: f32,
+        target_y: f32,
+        map_width_px: f32,
+        map_height_px: f32,
+        extended: (u32, u32),
+    ) {
+        let (extended_w, extended_h) = (
+            extended.0.max(self.viewport_width),
+            extended.1.max(self.viewport_height),
         );
-        Self {
-            viewport_width: width,
-            viewport_height: height,
-            x: self.x - margin_x.floor(),
-            y: self.y - margin_y.floor(),
-        }
+        let (margin_x, margin_y) = extension_margin(
+            (extended_w, extended_h),
+            (self.viewport_width, self.viewport_height),
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let (extended_x, extended_y) = (
+            follow_axis(target_x, extended_w as f32, map_width_px),
+            follow_axis(target_y, extended_h as f32, map_height_px),
+        );
+        self.x = extended_x + margin_x;
+        self.y = extended_y + margin_y;
     }
 
     /// Rounds a world position to integer screen coordinates.
@@ -100,6 +151,14 @@ impl Camera2D {
             round_to_i32(world_y - self.y),
         )
     }
+}
+
+/// The whole pixels of an `extended` view on each side of the `nominal` one: the extra is split
+/// evenly and the odd pixel goes to the far side.
+fn extension_margin(extended: (u32, u32), nominal: (u32, u32)) -> (f32, f32) {
+    #[allow(clippy::cast_precision_loss)]
+    let margin = |extended: u32, nominal: u32| (extended.saturating_sub(nominal) / 2) as f32;
+    (margin(extended.0, nominal.0), margin(extended.1, nominal.1))
 }
 
 fn follow_axis(target: f32, viewport: f32, map: f32) -> f32 {
@@ -244,6 +303,58 @@ mod tests {
             let extended = nominal.with_aspect_extension(aspect, 320, 240);
             assert!(extended.viewport_width >= 320 && extended.viewport_height >= 240);
         }
+    }
+
+    #[test]
+    fn the_extended_view_sticks_to_the_maps_edges() {
+        // 320 x 240 game on a 20:9 screen: 533 x 240, 106 columns of margin each side.
+        let ext = Camera2D::extended_size(20.0 / 9.0, 320, 240);
+        assert_eq!(ext, (533, 240));
+        let mut camera = Camera2D::new(320, 240);
+        // A 1600 x 960 map, the hero at its far left: the widened view starts at the map's edge.
+        camera.update_extended(0.0, 480.0, 1600.0, 960.0, ext);
+        assert_eq!(
+            camera.x, 106.0,
+            "the nominal view sits 106 in from the left edge"
+        );
+        let widened = camera.with_aspect_extension(20.0 / 9.0, 320, 240);
+        assert_eq!(widened.x, 0.0);
+        // At the far right the widened view ends exactly at the map's edge.
+        camera.update_extended(1600.0, 480.0, 1600.0, 960.0, ext);
+        let widened = camera.with_aspect_extension(20.0 / 9.0, 320, 240);
+        assert_eq!(widened.x + 533.0, 1600.0);
+        assert_eq!(
+            widened.x + 106.0,
+            camera.x,
+            "phase-locked with the nominal view"
+        );
+        // Vertically the extension is none, so the usual clamp holds.
+        camera.update_extended(800.0, 0.0, 1600.0, 960.0, ext);
+        assert_eq!(camera.y, 0.0);
+    }
+
+    #[test]
+    fn a_map_narrower_than_the_extended_view_is_centered() {
+        let ext = Camera2D::extended_size(20.0 / 9.0, 320, 240);
+        let mut camera = Camera2D::new(320, 240);
+        // 400 wide < 533: the map is centered in the widened view, whose left is -(533-400)/2.
+        camera.update_extended(100.0, 120.0, 400.0, 240.0, ext);
+        let widened = camera.with_aspect_extension(20.0 / 9.0, 320, 240);
+        assert_eq!(widened.x, -66.5);
+        // A map the size of the game's own view, on a tall screen, is centered vertically.
+        let tall = Camera2D::extended_size(9.0 / 16.0, 320, 240);
+        camera.update_extended(160.0, 120.0, 320.0, 240.0, tall);
+        let widened = camera.with_aspect_extension(9.0 / 16.0, 320, 240);
+        assert_eq!(widened.y, -(569.0 - 240.0) / 2.0);
+    }
+
+    #[test]
+    fn an_unextended_view_follows_like_update() {
+        let mut a = Camera2D::new(320, 240);
+        let mut b = Camera2D::new(320, 240);
+        a.update(500.0, 400.0, 1600.0, 960.0);
+        b.update_extended(500.0, 400.0, 1600.0, 960.0, (320, 240));
+        assert_eq!(a, b);
     }
 
     #[test]

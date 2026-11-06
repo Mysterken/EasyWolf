@@ -20,44 +20,242 @@ use wolf_render::Color;
 
 use crate::settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
-    ScaleMode, SoundFontChoice, UiScale, VsyncMode, is_plain_file_name,
+    ScaleMode, SoundFontChoice, ThemeMode, VsyncMode, is_plain_file_name,
 };
 use crate::settings_overlay::{Setting, SettingsTab};
 use crate::slint_platform;
-use crate::slint_ui::SettingsModal;
+use crate::slint_ui::{Pal, SettingsModal, SliderTrack};
 
-/// What a window of this size is a good deal of Slint's logical pixels: the short side over this
-/// many gives the scale factor, so the Material widgets keep a finger-sized touch target on a phone
-/// and stay readable on a desktop window.
-const LOGICAL_SHORT_SIDE: f32 = 480.0;
-/// The same for a tablet-class screen (an unfolded foldable, a tablet): near square and big, so
-/// the cards keep a tablet's proportions instead of a phone's blown up.
-const LOGICAL_TABLET_SHORT_SIDE: f32 = 720.0;
-/// The width-over-height range a screen has to lie in to be tablet-class, and the least short
-/// side, in pixels, it needs.
-const TABLET_ASPECT: (f32, f32) = (0.65, 1.45);
-const TABLET_MIN_SHORT_SIDE: u32 = 1200;
+/// The logical short side a high-density phone (a long screen, 900 pixels or more across its
+/// short side) is laid out at: a `1080 x 2400` screen gets a roomy `440 x 978` canvas.
+const LOGICAL_PHONE_SHORT_SIDE: f32 = 440.0;
+/// The same for a near-square screen of that size (an unfolded foldable, a tablet), which gets a
+/// canvas wide enough for the side drawers and the several columns.
+const LOGICAL_TABLET_SHORT_SIDE: f32 = 680.0;
+/// The short side of a smaller window (a desktop's) over this is its scale, kept in
+/// [`SMALL_WINDOW_SCALE`].
+const LOGICAL_DESKTOP_SHORT_SIDE: f32 = 520.0;
+const SMALL_WINDOW_SCALE: (f32, f32) = (1.0, 2.0);
+/// The long side over the short one from which a screen is a phone's.
+const PHONE_ASPECT: f32 = 1.7;
+/// The shortest side, in pixels, of a screen that is laid out for its density.
+const DENSE_SHORT_SIDE: f32 = 900.0;
 /// The smallest and largest scale factor of the modal.
-const SCALE_RANGE: (f32, f32) = (1.0, 3.5);
+const SCALE_RANGE: (f32, f32) = (0.5, 4.5);
+/// The least logical short side the modal is laid out in: a larger scale would not fit it.
+const MIN_LOGICAL_SIDE: f32 = 300.0;
 
-/// The scale factor of a `width` x `height` window with the player's `ui_scale`: the short side
-/// over the logical short side of its class, times the player's multiplier, kept in
-/// [`SCALE_RANGE`].
-pub(crate) fn scale_for(width: u32, height: u32, ui_scale: UiScale) -> f32 {
+/// The scale factor of a `width` x `height` window with the player's `ui_scale` (`0.75..=1.50`):
+/// a base that gives each form factor (a phone, a foldable or tablet, a desktop window) a canvas
+/// of natural proportions, times the player's factor, kept so that the modal fits the window.
+pub(crate) fn scale_for(width: u32, height: u32, ui_scale: f32) -> f32 {
     if width == 0 || height == 0 {
-        return SCALE_RANGE.0;
+        return 1.0;
     }
     // Pixel counts are far below f32's exact range.
     #[allow(clippy::cast_precision_loss)]
-    let (short_side, aspect) = (width.min(height) as f32, width as f32 / height as f32);
-    let tablet = (TABLET_ASPECT.0..=TABLET_ASPECT.1).contains(&aspect)
-        && width.min(height) >= TABLET_MIN_SHORT_SIDE;
-    let logical = if tablet {
-        LOGICAL_TABLET_SHORT_SIDE
+    let (short, long) = (width.min(height) as f32, width.max(height) as f32);
+    let aspect = long / short.max(1.0);
+    let base = if short >= DENSE_SHORT_SIDE && aspect >= PHONE_ASPECT {
+        short / LOGICAL_PHONE_SHORT_SIDE
+    } else if short >= DENSE_SHORT_SIDE {
+        short / LOGICAL_TABLET_SHORT_SIDE
     } else {
-        LOGICAL_SHORT_SIDE
+        (short / LOGICAL_DESKTOP_SHORT_SIDE).clamp(SMALL_WINDOW_SCALE.0, SMALL_WINDOW_SCALE.1)
     };
-    (short_side / logical * ui_scale.multiplier()).clamp(SCALE_RANGE.0, SCALE_RANGE.1)
+    let user = if ui_scale.is_finite() {
+        ui_scale.clamp(UI_SCALE_RANGE.0, UI_SCALE_RANGE.1)
+    } else {
+        1.0
+    };
+    (base * user)
+        .min(short / MIN_LOGICAL_SIDE)
+        .clamp(SCALE_RANGE.0, SCALE_RANGE.1)
+}
+
+/// The lowest and highest interface size the player can ask for.
+const UI_SCALE_RANGE: (f32, f32) = (0.75, 1.50);
+
+/// How long the drawer takes to slide in, and to slide out.
+const DRAWER_IN: Duration = Duration::from_millis(180);
+const DRAWER_OUT: Duration = Duration::from_millis(160);
+/// The room at each end of a slider's track for its thumb, as the component keeps it.
+const SLIDER_INSET: f32 = 10.0;
+/// How far, in logical pixels, a press may be from a slider's track and still hold it: along the
+/// track past its ends, and across it.
+const SLIDER_REACH: (f32, f32) = (14.0, 20.0);
+/// A swipe to the right dismisses the drawer from this far, if it runs more along than across by
+/// this much.
+const SWIPE_DISTANCE: f32 = 48.0;
+const SWIPE_RATIO: f32 = 1.5;
+/// The drawer's width in logical pixels: the share of the window, and its most.
+const DRAWER_SHARE: f32 = 0.85;
+const DRAWER_MAX_WIDTH: f32 = 480.0;
+
+/// A slider of the modal, which the host drags itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SliderKind {
+    PadOpacity,
+    PadScale,
+    LongPress,
+    UiScale,
+    MasterVolume,
+    BgmVolume,
+    SeVolume,
+    FastForward,
+}
+
+impl SliderKind {
+    const ALL: [Self; 8] = [
+        Self::PadOpacity,
+        Self::PadScale,
+        Self::LongPress,
+        Self::UiScale,
+        Self::MasterVolume,
+        Self::BgmVolume,
+        Self::SeVolume,
+        Self::FastForward,
+    ];
+
+    /// The place of the tab that holds it.
+    fn tab(self) -> i32 {
+        match self {
+            Self::PadOpacity | Self::PadScale => 0,
+            Self::LongPress => 1,
+            Self::UiScale | Self::FastForward => 2,
+            Self::MasterVolume | Self::BgmVolume | Self::SeVolume => 3,
+        }
+    }
+
+    fn track(self, ui: &SettingsModal) -> SliderTrack {
+        match self {
+            Self::PadOpacity => ui.get_pad_opacity_track(),
+            Self::PadScale => ui.get_pad_scale_track(),
+            Self::LongPress => ui.get_long_press_track(),
+            Self::UiScale => ui.get_ui_scale_track(),
+            Self::MasterVolume => ui.get_master_volume_track(),
+            Self::BgmVolume => ui.get_bgm_volume_track(),
+            Self::SeVolume => ui.get_se_volume_track(),
+            Self::FastForward => ui.get_fast_forward_track(),
+        }
+    }
+
+    fn set(self, ui: &SettingsModal, value: f32) {
+        match self {
+            Self::PadOpacity => ui.set_pad_opacity(value),
+            Self::PadScale => ui.set_pad_scale(value),
+            Self::LongPress => ui.set_long_press_ms(value),
+            Self::UiScale => ui.set_ui_scale(value),
+            Self::MasterVolume => ui.set_master_volume(value),
+            Self::BgmVolume => ui.set_bgm_volume(value),
+            Self::SeVolume => ui.set_se_volume(value),
+            Self::FastForward => ui.set_fast_forward(value),
+        }
+    }
+}
+
+/// How far the settings drawer has slid in, and the slide that moves it: a cubic ease-out.
+#[derive(Debug, Clone, Copy)]
+struct DrawerSlide {
+    progress: f32,
+    from: f32,
+    to: f32,
+    start: Duration,
+    length: Duration,
+    moving: bool,
+    closing: bool,
+}
+
+impl DrawerSlide {
+    /// A drawer that is in place.
+    fn open() -> Self {
+        Self {
+            progress: 1.0,
+            from: 1.0,
+            to: 1.0,
+            start: Duration::ZERO,
+            length: DRAWER_IN,
+            moving: false,
+            closing: false,
+        }
+    }
+
+    /// Begins the slide in from the edge.
+    fn start_open(&mut self, now: Duration) {
+        *self = Self {
+            progress: 0.0,
+            from: 0.0,
+            to: 1.0,
+            start: now,
+            length: DRAWER_IN,
+            moving: true,
+            closing: false,
+        };
+    }
+
+    /// Begins the slide out. False when it is going out already.
+    fn start_close(&mut self, now: Duration) -> bool {
+        if self.closing {
+            return false;
+        }
+        *self = Self {
+            progress: self.progress,
+            from: self.progress,
+            to: 0.0,
+            start: now,
+            length: DRAWER_OUT,
+            moving: true,
+            closing: true,
+        };
+        true
+    }
+
+    /// Where the slide is at `now`, when that is not where it was.
+    fn step(&mut self, now: Duration) -> Option<f32> {
+        if !self.moving {
+            return None;
+        }
+        let elapsed = now.saturating_sub(self.start).as_secs_f32();
+        let t = (elapsed / self.length.as_secs_f32()).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let progress = self.from + (self.to - self.from) * eased;
+        if t >= 1.0 {
+            self.moving = false;
+        }
+        if (progress - self.progress).abs() > f32::EPSILON {
+            self.progress = progress;
+            Some(progress)
+        } else {
+            None
+        }
+    }
+
+    /// Finishes a slide in at once.
+    fn settle_open(&mut self) -> Option<f32> {
+        if self.moving && !self.closing {
+            self.moving = false;
+            self.progress = 1.0;
+            Some(1.0)
+        } else {
+            None
+        }
+    }
+
+    fn progress(&self) -> f32 {
+        self.progress
+    }
+
+    fn is_moving(&self) -> bool {
+        self.moving
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    fn has_closed(&self) -> bool {
+        self.closing && !self.moving
+    }
 }
 
 /// How the settings modal stands in the window.
@@ -69,6 +267,29 @@ pub enum SettingsPresentation {
     /// A drawer on the right edge as high as the window: a phone in a game.
     SideDrawer = 1,
 }
+
+impl SettingsPresentation {
+    /// How the settings open over the library on a `width` x `height` window with the player's
+    /// `ui_scale`: a drawer when the window is wide enough for one (a logical width of 700 or more,
+    /// and not much taller than wide: an unfolded foldable, a tablet, a landscape phone, a desktop
+    /// window), a dialog in the middle of a narrow portrait screen.
+    pub fn for_library(width: u32, height: u32, ui_scale: f32) -> Self {
+        if width == 0 || height == 0 {
+            return Self::CenteredModal;
+        }
+        // Pixel counts are far below f32's exact range.
+        #[allow(clippy::cast_precision_loss)]
+        let logical_width = width as f32 / scale_for(width, height, ui_scale);
+        if logical_width >= WIDE_LOGICAL_WIDTH && u64::from(width) * 5 >= u64::from(height) * 4 {
+            Self::SideDrawer
+        } else {
+            Self::CenteredModal
+        }
+    }
+}
+
+/// The logical width from which the settings of the library open as a drawer.
+const WIDE_LOGICAL_WIDTH: f32 = 700.0;
 
 /// Something the player did on the modal that is the host's to carry out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +338,8 @@ struct Values {
     texture_filter: i32,
     hud_mode: i32,
     hud_corner: i32,
-    ui_scale: i32,
+    ui_scale: f32,
+    theme_mode: i32,
     portrait_position: i32,
     vsync_mode: i32,
     master_volume: f32,
@@ -163,7 +385,15 @@ const SCALE_MODES: [ScaleMode; 3] = [
     ScaleMode::IntegerScale,
     ScaleMode::Stretch,
 ];
-const FILTERS: [FilterMode; 2] = [FilterMode::Nearest, FilterMode::Linear];
+/// In the order of the component's `texture-filter` chips: Nearest, Sharp, Smooth, CRT, LCD.
+const FILTERS: [FilterMode; 5] = [
+    FilterMode::Nearest,
+    FilterMode::SharpBilinear,
+    FilterMode::Linear,
+    FilterMode::CrtScanlines,
+    FilterMode::LcdGrid,
+];
+const THEME_MODES: [ThemeMode; 3] = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
 const HUD_MODES: [HudMode; 4] = [
     HudMode::Off,
     HudMode::Minimal,
@@ -176,7 +406,6 @@ const HUD_CORNERS: [HudCorner; 4] = [
     HudCorner::BottomLeft,
     HudCorner::BottomRight,
 ];
-const UI_SCALES: [UiScale; 3] = [UiScale::Compact, UiScale::Normal, UiScale::Large];
 const PORTRAIT_POSITIONS: [PortraitPosition; 2] = [PortraitPosition::Top, PortraitPosition::Center];
 const VSYNC_MODES: [VsyncMode; 4] = [
     VsyncMode::AutoVsync,
@@ -237,7 +466,8 @@ impl Values {
             texture_filter: place(&settings.filter_mode, &FILTERS),
             hud_mode: place(&settings.hud_mode, &HUD_MODES),
             hud_corner: place(&settings.hud_corner, &HUD_CORNERS),
-            ui_scale: place(&settings.ui_scale, &UI_SCALES),
+            ui_scale: slider(Setting::UiScale),
+            theme_mode: place(&settings.theme_mode, &THEME_MODES),
             portrait_position: place(&settings.portrait_position, &PORTRAIT_POSITIONS),
             vsync_mode: place(&settings.vsync_mode, &VSYNC_MODES),
             master_volume: slider(Setting::MasterVolume),
@@ -272,6 +502,7 @@ impl Values {
             hud_mode: ui.get_hud_mode(),
             hud_corner: ui.get_hud_corner(),
             ui_scale: ui.get_ui_scale(),
+            theme_mode: ui.get_theme_mode(),
             portrait_position: ui.get_portrait_position(),
             vsync_mode: ui.get_vsync_mode(),
             master_volume: ui.get_master_volume(),
@@ -314,6 +545,7 @@ impl Values {
         put!(hud_mode, set_hud_mode);
         put!(hud_corner, set_hud_corner);
         put!(ui_scale, set_ui_scale);
+        put!(theme_mode, set_theme_mode);
         put!(portrait_position, set_portrait_position);
         put!(vsync_mode, set_vsync_mode);
         put!(master_volume, set_master_volume);
@@ -371,7 +603,8 @@ impl Values {
         choice!(texture_filter, FILTERS, settings.filter_mode);
         choice!(hud_mode, HUD_MODES, settings.hud_mode);
         choice!(hud_corner, HUD_CORNERS, settings.hud_corner);
-        choice!(ui_scale, UI_SCALES, settings.ui_scale);
+        slider!(ui_scale, Setting::UiScale);
+        choice!(theme_mode, THEME_MODES, settings.theme_mode);
         choice!(
             portrait_position,
             PORTRAIT_POSITIONS,
@@ -414,9 +647,22 @@ pub struct SlintOverlay {
     size: (u32, u32),
     scale: f32,
     /// The player's interface size, which the scale follows.
-    ui_scale: UiScale,
+    ui_scale: f32,
+    /// The theme the player chose, and whether the system asks for the light one (`None` when the
+    /// window cannot say).
+    theme: ThemeMode,
+    system_light: Option<bool>,
     /// A frame is out there that the layer has not taken yet.
     fresh: bool,
+    /// The slider a press landed on: it follows the pointer until the pointer comes up.
+    active_slider: Option<SliderKind>,
+    /// Where the press that did not land on a slider went down, in logical pixels, while it is
+    /// held on a drawer: a swipe to the right from there dismisses the drawer.
+    swipe_from: Option<(f32, f32)>,
+    /// The swipe has dismissed the drawer; the rest of that press is ignored.
+    swiped: bool,
+    /// How far the drawer has slid in.
+    drawer: DrawerSlide,
 }
 
 impl std::fmt::Debug for SlintOverlay {
@@ -458,7 +704,13 @@ impl SlintOverlay {
             size: (0, 0),
             scale: 1.0,
             ui_scale: settings.ui_scale,
+            theme: settings.theme_mode,
+            system_light: None,
             fresh: false,
+            active_slider: None,
+            swipe_from: None,
+            swiped: false,
+            drawer: DrawerSlide::open(),
         };
         overlay.show(settings, tab);
         overlay
@@ -470,6 +722,7 @@ impl SlintOverlay {
         let wanted = Values::of_settings(settings, &self.names, tab);
         wanted.show_in(&self.shown, &self.ui);
         self.shown = wanted;
+        self.follow_theme(settings.theme_mode);
         self.follow_ui_scale(settings.ui_scale);
     }
 
@@ -485,14 +738,42 @@ impl SlintOverlay {
         if settle {
             self.show(settings, tab);
         } else {
-            self.follow_ui_scale(settings.ui_scale);
+            self.follow_theme(settings.theme_mode);
+            // The modal does not resize under a finger that is dragging the size slider: it
+            // takes the new size when the finger comes up.
+            if self.active_slider != Some(SliderKind::UiScale) {
+                self.follow_ui_scale(settings.ui_scale);
+            }
         }
         tab
     }
 
+    /// Takes `mode` as the player's theme and, if the palette it gives differs from the one
+    /// shown, applies it.
+    fn follow_theme(&mut self, mode: ThemeMode) {
+        self.theme = mode;
+        self.apply_theme();
+    }
+
+    fn apply_theme(&mut self) {
+        let light = self.theme.is_light(self.system_light);
+        let pal = self.ui.global::<Pal>();
+        if pal.get_light() != light {
+            pal.set_light(light);
+            self.fresh = true;
+        }
+    }
+
+    /// Tells the modal whether the system asks for the light theme, for a player whose theme is
+    /// the system's; `None` when the window cannot say.
+    pub fn set_system_light(&mut self, light: Option<bool>) {
+        self.system_light = light;
+        self.apply_theme();
+    }
+
     /// Takes `ui_scale` as the player's interface size and, if the window has a size and the
     /// scale it gives differs, applies it and draws the modal again.
-    fn follow_ui_scale(&mut self, ui_scale: UiScale) {
+    fn follow_ui_scale(&mut self, ui_scale: f32) {
         self.ui_scale = ui_scale;
         if self.buffer.is_empty() {
             return;
@@ -552,21 +833,84 @@ impl SlintOverlay {
     pub fn advance(&mut self, step: Duration) {
         slint_platform::advance_clock(step);
         update_timers_and_animations();
+        self.step_drawer();
     }
 
-    /// Whether something on the modal is still moving (a switch sliding, a ripple), so the host
-    /// should draw again and [`Self::advance`] even without input.
+    /// Moves the drawer to where the clock puts it.
+    fn step_drawer(&mut self) {
+        if let Some(progress) = self.drawer.step(slint_platform::now()) {
+            self.ui.set_drawer_progress(progress);
+            self.fresh = true;
+        }
+    }
+
+    /// Lets a drawer that is coming in finish at once: a touch on it is aimed at where it will be.
+    fn settle_drawer_open(&mut self) {
+        if let Some(progress) = self.drawer.settle_open() {
+            self.ui.set_drawer_progress(progress);
+            self.fresh = true;
+        }
+    }
+
+    /// Starts the drawer on its way out. False when the modal is not a drawer (a dialog goes at
+    /// once) or is already going: the caller then drops it.
+    pub fn begin_close(&mut self) -> bool {
+        if self.presentation() != SettingsPresentation::SideDrawer || self.buffer.is_empty() {
+            return false;
+        }
+        if self.drawer.start_close(slint_platform::now()) {
+            self.active_slider = None;
+            self.swipe_from = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The drawer is going out, or has gone: the modal is no longer the player's to touch.
+    pub fn is_closing(&self) -> bool {
+        self.drawer.is_closing()
+    }
+
+    /// The drawer has finished going out: the modal can be dropped.
+    pub fn has_closed(&self) -> bool {
+        self.drawer.has_closed()
+    }
+
+    /// How far the drawer has slid in, `0.0..=1.0`.
+    #[cfg(test)]
+    pub(crate) fn drawer_progress(&self) -> f32 {
+        self.drawer.progress()
+    }
+
+    /// Whether something on the modal is still moving (a switch sliding, a ripple, the drawer
+    /// coming in or going out), so the host should draw again and [`Self::advance`] even
+    /// without input.
     pub fn is_animating(&self) -> bool {
-        self.window.has_active_animations()
+        self.drawer.is_moving() || self.window.has_active_animations()
     }
 
     /// Hands a pointer at window pixel `(x, y)` to the modal. A press, a move and a release are
     /// what a click, a drag on a slider and a scroll are made of.
+    ///
+    /// A press on a slider's track is the host's own: the slider takes the value at once and
+    /// follows the pointer until it comes up, and the scrolling page never sees it, so it can
+    /// neither hold the press back nor take the drag. On a drawer, a swipe to the right from
+    /// anywhere else asks to close it.
     pub fn dispatch_pointer(&mut self, x: f32, y: f32, phase: PointerPhase) {
+        if self.drawer.is_closing() {
+            return;
+        }
+        // A touch on a drawer that is still coming in is aimed at where it will be.
+        self.settle_drawer_open();
         // Slint stamps an event with the time it last sampled: sample it now, so the moves of a
         // drag do not all carry one instant (a velocity over no time).
         update_timers_and_animations();
-        let position = LogicalPosition::new(x / self.scale, y / self.scale);
+        let (logical_x, logical_y) = (x / self.scale, y / self.scale);
+        if self.hold_pointer(logical_x, logical_y, phase) {
+            return;
+        }
+        let position = LogicalPosition::new(logical_x, logical_y);
         let button = PointerEventButton::Left;
         let event = match phase {
             PointerPhase::Press => {
@@ -585,6 +929,118 @@ impl SlintOverlay {
             PointerPhase::Cancel => WindowEvent::PointerExited,
         };
         self.window.dispatch_event(event);
+    }
+
+    /// Takes the pointer for a slider, or for a swipe that closes the drawer. True when it did:
+    /// the page behind is not given the event.
+    fn hold_pointer(&mut self, x: f32, y: f32, phase: PointerPhase) -> bool {
+        match phase {
+            PointerPhase::Press => {
+                self.swiped = false;
+                self.swipe_from = None;
+                // The pages are laid out when drawn.
+                self.refresh();
+                if let Some(kind) = self.slider_at(x, y) {
+                    self.active_slider = Some(kind);
+                    self.drag_slider(kind, x);
+                    return true;
+                }
+                if self.presentation() == SettingsPresentation::SideDrawer {
+                    self.swipe_from = Some((x, y));
+                }
+                false
+            }
+            PointerPhase::Move => {
+                if let Some(kind) = self.active_slider {
+                    self.drag_slider(kind, x);
+                    return true;
+                }
+                if self.swiped {
+                    return true;
+                }
+                if let Some((from_x, from_y)) = self.swipe_from {
+                    let (dx, dy) = (x - from_x, y - from_y);
+                    if dx >= SWIPE_DISTANCE && dx > dy.abs() * SWIPE_RATIO {
+                        self.swiped = true;
+                        self.swipe_from = None;
+                        // What the finger held is let go, so that nothing is pressed.
+                        self.window.dispatch_event(WindowEvent::PointerExited);
+                        self.events.borrow_mut().push(SlintEvent::Close);
+                        return true;
+                    }
+                }
+                false
+            }
+            PointerPhase::Release => {
+                self.swipe_from = None;
+                if let Some(kind) = self.active_slider.take() {
+                    self.drag_slider(kind, x);
+                    self.window.dispatch_event(WindowEvent::PointerExited);
+                    return true;
+                }
+                std::mem::take(&mut self.swiped)
+            }
+            PointerPhase::Cancel => {
+                self.active_slider = None;
+                self.swipe_from = None;
+                self.swiped = false;
+                false
+            }
+        }
+    }
+
+    /// The slider whose track a press at logical `(x, y)` lands on, on the page shown.
+    fn slider_at(&self, x: f32, y: f32) -> Option<SliderKind> {
+        if y < self.ui.get_pages_top() || y > self.ui.get_pages_bottom() {
+            return None;
+        }
+        let tab = self.ui.get_active_tab();
+        SliderKind::ALL.into_iter().find(|kind| {
+            if kind.tab() != tab
+                || (*kind == SliderKind::FastForward && !self.ui.get_developer_options())
+            {
+                return false;
+            }
+            let track = kind.track(&self.ui);
+            x >= track.left - SLIDER_REACH.0
+                && x <= track.right + SLIDER_REACH.0
+                && (y - track.y).abs() <= SLIDER_REACH.1
+        })
+    }
+
+    /// Sets `kind` to where logical pixel `x` is along its track, as the slider itself would.
+    fn drag_slider(&mut self, kind: SliderKind, x: f32) {
+        let track = kind.track(&self.ui);
+        let span = (track.right - track.left - 2.0 * SLIDER_INSET).max(1.0);
+        let ratio = ((x - track.left - SLIDER_INSET) / span).clamp(0.0, 1.0);
+        kind.set(
+            &self.ui,
+            track.minimum + (track.maximum - track.minimum) * ratio,
+        );
+        self.fresh = true;
+    }
+
+    /// A turn of the mouse wheel or a trackpad scroll over window pixel `(x, y)`, by `delta_x` and
+    /// `delta_y` pixels (a turn away from the player is positive): the page under it scrolls.
+    /// False when there is nothing to take it.
+    pub fn scroll(&mut self, x: i32, y: i32, delta_x: f32, delta_y: f32) -> bool {
+        if self.buffer.is_empty() || self.drawer.is_closing() {
+            return false;
+        }
+        self.settle_drawer_open();
+        update_timers_and_animations();
+        // Pixel coordinates are far below what an `f32` holds exactly.
+        #[allow(clippy::cast_precision_loss)]
+        let position = LogicalPosition::new(x as f32 / self.scale, y as f32 / self.scale);
+        // Slint scrolls what is under the pointer: it must know where that is.
+        self.window
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        self.window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: delta_x / self.scale,
+            delta_y: delta_y / self.scale,
+        });
+        true
     }
 
     /// The eyebrow, title, subtitle and return label the modal shows.
@@ -710,9 +1166,22 @@ impl SlintOverlay {
             ModalSpot::Diagnostic => self.ui.get_diagnostic_spot(),
             ModalSpot::Outside => self.ui.get_outside_spot(),
         };
+        // A drawer that is still sliding in reports where its widgets will be.
+        let drawer_width = (self.size.0 as f32 / self.scale * DRAWER_SHARE).min(DRAWER_MAX_WIDTH);
+        let slid = if self.presentation() == SettingsPresentation::SideDrawer {
+            (1.0 - self.drawer.progress()) * drawer_width
+        } else {
+            0.0
+        };
         #[allow(clippy::cast_possible_truncation)]
         let at = |logical: f32| (logical * self.scale).round() as i32;
-        (at(spot.x), at(spot.y))
+        // The backdrop beside a drawer is measured from where the drawer's edge will be.
+        let x = if which == ModalSpot::Outside && slid > 0.0 {
+            (self.size.0 as f32 / self.scale - drawer_width) / 2.0
+        } else {
+            spot.x - slid
+        };
+        (at(x), at(spot.y))
     }
 
     /// How the modal stands in the window.
@@ -728,6 +1197,14 @@ impl SlintOverlay {
     pub fn set_presentation(&mut self, mode: SettingsPresentation) {
         if self.presentation() != mode {
             self.ui.set_presentation_mode(mode as i32);
+            if mode == SettingsPresentation::SideDrawer {
+                // A drawer slides in from the edge; a dialog is there at once.
+                self.drawer.start_open(slint_platform::now());
+                self.ui.set_drawer_progress(0.0);
+            } else {
+                self.drawer = DrawerSlide::open();
+                self.ui.set_drawer_progress(1.0);
+            }
             self.fresh = true;
         }
     }
@@ -809,7 +1286,8 @@ mod tests {
             filter_mode: FilterMode::Linear,
             pad_layout: PadLayout::Off,
             developer_options: true,
-            ui_scale: UiScale::Compact,
+            ui_scale: 0.85,
+            theme_mode: ThemeMode::Light,
             portrait_position: PortraitPosition::Center,
             ..PlayerSettings::default()
         };
@@ -1017,11 +1495,17 @@ mod tests {
             overlay.render(&mut frame);
             frame
         };
-        let without = tall(&mut overlay);
+        // The page is longer than the card: the wheel brings its foot into view.
+        let foot = |overlay: &mut SlintOverlay| {
+            assert!(overlay.scroll(480, 900, 0.0, -4000.0));
+            overlay.advance(Duration::from_millis(16));
+            tall(overlay)
+        };
+        let without = foot(&mut overlay);
         overlay.show(&unlocked, SettingsTab::Display);
-        assert_ne!(tall(&mut overlay), without, "DEVELOPER and OVERLAYS appear");
+        assert_ne!(foot(&mut overlay), without, "DEVELOPER and OVERLAYS appear");
         overlay.show(&locked, SettingsTab::Display);
-        assert_eq!(tall(&mut overlay), without, "and go again with the gate");
+        assert_eq!(foot(&mut overlay), without, "and go again with the gate");
     }
 
     #[test]
@@ -1045,6 +1529,7 @@ mod tests {
         assert!(alpha_at(&dialog, SIZE.0 - 2, 2) < 255);
         assert_eq!(alpha_at(&dialog, SIZE.0 / 2, SIZE.1 / 2), 255);
         overlay.set_presentation(SettingsPresentation::SideDrawer);
+        overlay.settle_drawer_open();
         assert_eq!(overlay.presentation(), SettingsPresentation::SideDrawer);
         let drawer = frame(&mut overlay);
         assert_eq!(
@@ -1069,6 +1554,7 @@ mod tests {
             SettingsPresentation::SideDrawer,
         ] {
             overlay.set_presentation(mode);
+            overlay.settle_drawer_open();
             tap(&mut overlay, ModalSpot::Outside);
             assert_eq!(overlay.take_events(), [SlintEvent::Close], "{mode:?}");
         }
@@ -1173,6 +1659,45 @@ mod tests {
     }
 
     #[test]
+    fn the_library_settings_are_a_drawer_on_a_wide_window_and_a_dialog_on_a_narrow_one() {
+        use SettingsPresentation::{CenteredModal, SideDrawer};
+        // A landscape phone, a desktop window and an unfolded foldable are wide.
+        assert_eq!(
+            SettingsPresentation::for_library(2400, 1080, 1.0),
+            SideDrawer
+        );
+        assert_eq!(
+            SettingsPresentation::for_library(1280, 720, 1.0),
+            SideDrawer
+        );
+        assert_eq!(
+            SettingsPresentation::for_library(2560, 1600, 1.0),
+            SideDrawer
+        );
+        // A near-square foldable is 680 logical pixels across at the default size, just short of
+        // the 700 a drawer needs; a smaller interface makes room for one.
+        assert_eq!(
+            SettingsPresentation::for_library(2156, 2344, 1.0),
+            CenteredModal
+        );
+        assert_eq!(
+            SettingsPresentation::for_library(2156, 2344, 0.75),
+            SideDrawer
+        );
+        // A portrait phone is narrow: 1080 x 2400 is 440 logical pixels across.
+        assert_eq!(
+            SettingsPresentation::for_library(1080, 2400, 1.0),
+            CenteredModal
+        );
+        // Too tall for its width, however wide it is in logical pixels.
+        assert_eq!(
+            SettingsPresentation::for_library(1000, 1300, 1.0),
+            CenteredModal
+        );
+        assert_eq!(SettingsPresentation::for_library(0, 0, 1.0), CenteredModal);
+    }
+
+    #[test]
     fn a_resize_draws_the_modal_again_and_the_scale_follows_the_short_side() {
         let mut overlay = overlay(&PlayerSettings::default());
         let mut frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
@@ -1181,37 +1706,41 @@ mod tests {
         assert!(!overlay.render(&mut frame), "the same size is left alone");
         overlay.resize(1060, 2376);
         assert_eq!(overlay.size(), (1060, 2376));
-        assert!((overlay.scale - 1060.0 / LOGICAL_SHORT_SIDE).abs() < 1e-3);
+        assert!((overlay.scale - 1060.0 / LOGICAL_PHONE_SHORT_SIDE).abs() < 1e-3);
         let mut tall = vec![0u32; 1060 * 2376];
         assert!(overlay.render(&mut tall));
     }
 
     #[test]
-    fn a_tablet_class_screen_uses_the_tablet_baseline_and_a_phone_or_desktop_keeps_the_old_one() {
-        let normal = UiScale::Normal;
-        // The unfolded foldable: 2156 / 720.
-        assert!((scale_for(2156, 2344, normal) - 2156.0 / 720.0).abs() < 1e-3);
-        // Phones (tall) and desktop windows (wide) stay on 480.
-        assert!((scale_for(1060, 2376, normal) - 1060.0 / 480.0).abs() < 1e-3);
-        assert!((scale_for(960, 540, normal) - 540.0 / 480.0).abs() < 1e-3);
-        // Near square but small: not tablet-class.
-        assert!((scale_for(1000, 1000, normal) - 1000.0 / 480.0).abs() < 1e-3);
-        // The aspect edges are inside the class, just past them is outside.
-        assert!((scale_for(1300, 2000, normal) - 1300.0 / 720.0).abs() < 1e-3);
-        assert!((scale_for(1200, 1900, normal) - 1200.0 / 480.0).abs() < 1e-3);
-        assert!((scale_for(1740, 1200, normal) - 1200.0 / 720.0).abs() < 1e-3);
-        assert!((scale_for(1750, 1200, normal) - 1200.0 / 480.0).abs() < 1e-3);
+    fn each_form_factor_gets_a_canvas_of_its_own_proportions() {
+        let normal = 1.0;
+        // A dense phone, in portrait or landscape: a logical short side of 440.
+        assert!((scale_for(1080, 2400, normal) - 1080.0 / 440.0).abs() < 1e-3);
+        assert!((scale_for(2400, 1080, normal) - 1080.0 / 440.0).abs() < 1e-3);
+        // The unfolded foldable and a tablet: 680.
+        assert!((scale_for(2156, 2344, normal) - 2156.0 / 680.0).abs() < 1e-3);
+        assert!((scale_for(1000, 1000, normal) - 1000.0 / 680.0).abs() < 1e-3);
+        // A small window keeps one logical pixel to a pixel up to twice that.
+        assert!((scale_for(960, 540, normal) - 540.0 / 520.0).abs() < 1e-3);
+        assert_eq!(scale_for(640, 480, normal), 1.0);
+        assert_eq!(scale_for(1600, 880, normal), 880.0 / 520.0);
+        // The edge between a phone's aspect and a tablet's.
+        assert!((scale_for(1000, 1700, normal) - 1000.0 / 440.0).abs() < 1e-3);
+        assert!((scale_for(1000, 1690, normal) - 1000.0 / 680.0).abs() < 1e-3);
     }
 
     #[test]
-    fn the_player_multiplier_applies_and_the_result_stays_in_range() {
-        let base = scale_for(2156, 2344, UiScale::Normal);
-        assert!((scale_for(2156, 2344, UiScale::Compact) - base * 0.85).abs() < 1e-3);
-        assert!((scale_for(2156, 2344, UiScale::Large) - base * 1.15).abs() < 1e-3);
-        // Never below 1 (a tiny window) and never above 3.5 (a phone at 4x its baseline).
-        assert_eq!(scale_for(200, 100, UiScale::Compact), 1.0);
-        assert_eq!(scale_for(1800, 3000, UiScale::Large), 3.5);
-        assert_eq!(scale_for(0, 10, UiScale::Normal), 1.0);
+    fn the_player_factor_applies_and_the_result_fits_the_window() {
+        let base = scale_for(2156, 2344, 1.0);
+        assert!((scale_for(2156, 2344, 0.75) - base * 0.75).abs() < 1e-3);
+        assert!((scale_for(2156, 2344, 1.25) - base * 1.25).abs() < 1e-3);
+        // A factor outside the slider is held to its ends.
+        assert_eq!(scale_for(2156, 2344, 9.0), scale_for(2156, 2344, 1.5));
+        assert_eq!(scale_for(2156, 2344, 0.0), scale_for(2156, 2344, 0.75));
+        // A tiny window keeps a canvas the modal fits in; a huge one stops growing.
+        assert_eq!(scale_for(200, 100, 0.75), 0.5);
+        assert_eq!(scale_for(1500, 3000, 1.5), 4.5);
+        assert_eq!(scale_for(0, 10, 1.0), 1.0);
     }
 
     #[test]
@@ -1221,16 +1750,16 @@ mod tests {
         overlay.resize(1060, 2376);
         let before = overlay.scale;
         // The player's pick, as the component holds it.
-        overlay.ui.set_ui_scale(2);
+        overlay.ui.set_ui_scale(1.25);
         overlay.store(&mut settings, true);
-        assert_eq!(settings.ui_scale, UiScale::Large);
-        assert!((overlay.scale - before * 1.15).abs() < 1e-3);
+        assert_eq!(settings.ui_scale, 1.25);
+        assert!((overlay.scale - before * 1.25).abs() < 1e-3);
         assert!(overlay.has_fresh_frame(), "the modal is drawn again");
         overlay.ui.set_portrait_position(1);
         overlay.store(&mut settings, true);
         assert_eq!(settings.portrait_position, PortraitPosition::Center);
         // A reset from outside is shown and the scale follows it.
-        settings.ui_scale = UiScale::Compact;
+        settings.ui_scale = 0.85;
         overlay.show(&settings, SettingsTab::Display);
         assert!((overlay.scale - before * 0.85).abs() < 1e-3);
     }
@@ -1266,6 +1795,7 @@ mod tests {
         let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
         // A drawer, whose card reaches the bottom-right corner.
         overlay.set_presentation(SettingsPresentation::SideDrawer);
+        overlay.settle_drawer_open();
         let (width, height) = (1060, 2376);
         overlay.resize(width, height);
         let mut frame = vec![0u32; width as usize * height as usize];
@@ -1273,14 +1803,7 @@ mod tests {
         let backdrop = frame[0];
         assert!(backdrop >> 24 > 0, "the backdrop is drawn");
         let last = frame.len() - 1;
-        for pick in [
-            UiScale::Normal,
-            UiScale::Compact,
-            UiScale::Large,
-            UiScale::Compact,
-            UiScale::Normal,
-            UiScale::Large,
-        ] {
+        for pick in [1.0, 0.85, 1.15, 0.85, 1.0, 1.15] {
             settings.ui_scale = pick;
             let before = overlay.scale;
             overlay.show(&settings, SettingsTab::Display);
@@ -1299,6 +1822,195 @@ mod tests {
             assert_eq!(frame[0], backdrop, "{pick:?} top-left corner");
             assert_ne!(frame[last], backdrop, "{pick:?} bottom-right corner");
         }
+    }
+
+    /// A slider is the host's from the press: it takes the value at once, follows the pointer
+    /// wherever it drifts across the page, and the page never scrolls under it.
+    #[test]
+    fn a_slider_takes_the_press_and_the_drag_at_once_and_the_page_never_sees_them() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        overlay.refresh();
+        let (left, y) = overlay.spot(ModalSpot::OpacityLeft);
+        let (right, _) = overlay.spot(ModalSpot::OpacityRight);
+        #[allow(clippy::cast_precision_loss)]
+        let (left, right, y) = (left as f32, right as f32, y as f32);
+        // No time passes between the events: no 100 ms for a scroll to be told from a press.
+        overlay.dispatch_pointer(right, y, PointerPhase::Press);
+        assert!(
+            (overlay.ui.get_pad_opacity() - 1.0).abs() < 1e-6,
+            "at the press"
+        );
+        let before = overlay.ui.get_pad_scale();
+        overlay.dispatch_pointer(left, y + 150.0, PointerPhase::Move);
+        assert!(
+            (overlay.ui.get_pad_opacity() - 0.1).abs() < 1e-6,
+            "across the page too"
+        );
+        overlay.dispatch_pointer((left + right) / 2.0, y - 150.0, PointerPhase::Move);
+        let middle = overlay.ui.get_pad_opacity();
+        assert!(middle > 0.4 && middle < 0.7, "{middle}");
+        overlay.dispatch_pointer((left + right) / 2.0, y, PointerPhase::Release);
+        assert_eq!(overlay.ui.get_pad_scale(), before, "no other slider moved");
+        assert!(overlay.take_events().is_empty());
+        // The page stayed where it was.
+        let (_, after) = overlay.spot(ModalSpot::OpacityLeft);
+        #[allow(clippy::cast_precision_loss)]
+        let after = after as f32;
+        assert_eq!(after, y);
+    }
+
+    /// The modal does not resize under a finger that drags the size slider; it does when the
+    /// finger comes up.
+    #[test]
+    fn dragging_the_ui_scale_defers_the_relayout_to_the_release() {
+        let mut settings = PlayerSettings::default();
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+        overlay.resize(2156, 2344);
+        overlay.refresh();
+        let scale = overlay.scale;
+        let track = overlay.ui.get_ui_scale_track();
+        let (y, left, right) = (track.y * scale, track.left * scale, track.right * scale);
+        overlay.dispatch_pointer((left + right) / 2.0, y, PointerPhase::Press);
+        overlay.store(&mut settings, false);
+        for step in 1..=10u8 {
+            let x = (left + right) / 2.0 + (right - (left + right) / 2.0) * f32::from(step) / 10.0;
+            overlay.dispatch_pointer(x, y, PointerPhase::Move);
+            overlay.store(&mut settings, false);
+            assert_eq!(overlay.scale, scale, "the modal holds still at step {step}");
+        }
+        assert_eq!(
+            settings.ui_scale, 1.5,
+            "the setting and the chip move at once"
+        );
+        assert_eq!(overlay.ui.get_ui_scale(), 1.5);
+        overlay.dispatch_pointer(right, y, PointerPhase::Release);
+        overlay.store(&mut settings, true);
+        assert!(
+            (overlay.scale - scale_for(2156, 2344, 1.5)).abs() < 1e-3,
+            "the release applies it"
+        );
+        assert!(overlay.scale > scale);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_page_under_the_pointer() {
+        let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Display);
+        overlay.resize(960, 540);
+        let mut before = vec![0u32; 960 * 540];
+        assert!(overlay.render(&mut before));
+        assert!(overlay.scroll(480, 300, 0.0, -300.0));
+        let mut after = vec![0u32; 960 * 540];
+        assert!(overlay.render(&mut after), "the page moved");
+        assert!(before != after);
+        // Back up: the page returns to where it was.
+        assert!(overlay.scroll(480, 300, 0.0, 3000.0));
+        let mut again = vec![0u32; 960 * 540];
+        overlay.render(&mut again);
+        assert!(again == before);
+        assert!(overlay.take_events().is_empty());
+        // Nothing to take it before the modal has a size.
+        let mut unsized_overlay =
+            SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Display);
+        assert!(!unsized_overlay.scroll(1, 1, 0.0, -10.0));
+    }
+
+    #[test]
+    fn a_drawer_slides_in_and_out_over_a_moment() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
+        assert_eq!(overlay.drawer_progress(), 0.0);
+        assert!(overlay.is_animating());
+        std::thread::sleep(Duration::from_millis(90));
+        overlay.advance(Duration::from_millis(16));
+        let half = overlay.drawer_progress();
+        assert!(half > 0.3 && half < 1.0, "{half}");
+        std::thread::sleep(Duration::from_millis(150));
+        overlay.advance(Duration::from_millis(16));
+        assert_eq!(overlay.drawer_progress(), 1.0);
+        assert!(!overlay.has_closed() && !overlay.is_closing());
+        // Out again: it is going until the slide is done.
+        assert!(overlay.begin_close());
+        assert!(overlay.is_closing() && !overlay.has_closed());
+        assert!(!overlay.begin_close(), "once");
+        std::thread::sleep(Duration::from_millis(200));
+        overlay.advance(Duration::from_millis(16));
+        assert_eq!(overlay.drawer_progress(), 0.0);
+        assert!(overlay.has_closed());
+        // A dialog goes at once: there is no slide to wait for.
+        let mut dialog = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+        dialog.resize(SIZE.0, SIZE.1);
+        assert!(!dialog.begin_close());
+    }
+
+    /// A touch on a drawer that is coming in is aimed at where it will be, so a press at once
+    /// after opening reaches what it aims at.
+    #[test]
+    fn a_touch_on_a_drawer_still_coming_in_lands_where_it_will_be() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
+        assert_eq!(overlay.drawer_progress(), 0.0);
+        tap(&mut overlay, ModalSpot::LeftHanded);
+        assert_eq!(overlay.drawer_progress(), 1.0);
+        assert!(overlay.ui.get_left_handed());
+    }
+
+    #[test]
+    fn a_swipe_to_the_right_closes_a_drawer_and_a_vertical_one_does_not() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
+        overlay.settle_drawer_open();
+        overlay.refresh();
+        // The header of the drawer, where no widget lies.
+        let (x, y) = (SIZE.0 as f32 - 300.0, 20.0);
+        overlay.dispatch_pointer(x, y, PointerPhase::Press);
+        overlay.dispatch_pointer(x + 30.0, y + 2.0, PointerPhase::Move);
+        assert!(overlay.take_events().is_empty(), "too short");
+        overlay.dispatch_pointer(x + 20.0, y + 200.0, PointerPhase::Move);
+        overlay.dispatch_pointer(x + 120.0, y + 200.0, PointerPhase::Move);
+        assert!(overlay.take_events().is_empty(), "mostly down is a scroll");
+        overlay.dispatch_pointer(x + 120.0, y + 200.0, PointerPhase::Release);
+        overlay.dispatch_pointer(x, y, PointerPhase::Press);
+        overlay.dispatch_pointer(x + 200.0, y + 20.0, PointerPhase::Move);
+        assert_eq!(overlay.take_events(), [SlintEvent::Close]);
+        overlay.dispatch_pointer(x + 220.0, y + 20.0, PointerPhase::Release);
+        assert!(overlay.take_events().is_empty(), "one close for one swipe");
+        // A dialog has no such swipe.
+        let mut dialog = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+        dialog.resize(SIZE.0, SIZE.1);
+        dialog.refresh();
+        dialog.dispatch_pointer(x, y + 80.0, PointerPhase::Press);
+        dialog.dispatch_pointer(x + 200.0, y + 80.0, PointerPhase::Move);
+        assert!(dialog.take_events().is_empty());
+    }
+
+    #[test]
+    fn the_theme_mode_switches_the_palette() {
+        let mut settings = PlayerSettings::default();
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+        overlay.resize(SIZE.0, SIZE.1);
+        let light = |overlay: &SlintOverlay| overlay.ui.global::<Pal>().get_light();
+        assert!(!light(&overlay));
+        let mut dark_frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+        overlay.render(&mut dark_frame);
+        settings.theme_mode = ThemeMode::Light;
+        overlay.show(&settings, SettingsTab::Display);
+        assert!(light(&overlay));
+        let mut light_frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+        assert!(overlay.render(&mut light_frame), "drawn again");
+        assert!(light_frame != dark_frame);
+        // The system's theme follows what the window says; unknown is dark.
+        settings.theme_mode = ThemeMode::System;
+        overlay.show(&settings, SettingsTab::Display);
+        assert!(!light(&overlay));
+        overlay.set_system_light(Some(true));
+        assert!(light(&overlay));
+        overlay.set_system_light(Some(false));
+        assert!(!light(&overlay));
+        // The player's pick on the chips reaches the settings.
+        overlay.ui.set_theme_mode(1);
+        overlay.store(&mut settings, true);
+        assert_eq!(settings.theme_mode, ThemeMode::Light);
+        assert!(light(&overlay));
     }
 
     #[test]
@@ -1382,14 +2094,17 @@ mod tests {
         let (width, height) = (1280u32, 720u32);
         let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
         overlay.set_presentation(SettingsPresentation::SideDrawer);
+        overlay.settle_drawer_open();
         overlay.resize(width, height);
         let frame = frame_of(&mut overlay, width, height);
         let at = |x: u32, y: u32| frame[(y * width + x) as usize];
         let scrim = at(10, height / 2);
         assert!(scrim >> 24 > 0 && scrim >> 24 < 0xFF, "a translucent scrim");
         // The drawer is opaque from its left edge to the window's right edge, top to bottom:
-        // 480 logical pixels of the 1.5 scale, 720 of them wide.
-        let left_edge = width - 720;
+        // 480 logical pixels of the window's scale wide.
+        let scale = scale_for(width, height, 1.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let left_edge = width - (480.0 * scale).round() as u32;
         for y in [0, height / 2, height - 1] {
             assert_eq!(at(width - 1, y) >> 24, 0xFF, "right edge at {y}");
             assert_eq!(at(left_edge + 30, y) >> 24, 0xFF, "inside, at {y}");
@@ -1414,9 +2129,12 @@ mod tests {
         let at = |x: u32, y: u32| frame[(y * width + x) as usize];
         let scrim = at(10, 10);
         assert!(scrim >> 24 > 0 && scrim >> 24 < 0xFF);
-        // At the 2.208 scale the window is 480 logical pixels wide: the dialog is 456 of them, 12
-        // from each side, and 680 high (1501 pixels), in the middle of the height.
-        let top = (height - 1501) / 2;
+        // At the phone's scale the window is 440 logical pixels wide: the dialog is 416 of them,
+        // 12 from each side, and 680 high, in the middle of the height.
+        let scale = scale_for(width, height, 1.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let dialog_height = (680.0 * scale).round() as u32;
+        let top = (height - dialog_height) / 2;
         assert_eq!(at(width / 2, top - 8), scrim, "scrim above the dialog");
         assert_eq!(at(width / 2, height / 2) >> 24, 0xFF, "the dialog");
         assert_eq!(at(10, height / 2), scrim, "a margin at the left");
@@ -1428,7 +2146,7 @@ mod tests {
         );
         // All four corners are rounded.
         assert_eq!(at(30, top), scrim);
-        assert_eq!(at(width - 30, top + 1501 - 1), scrim);
+        assert_eq!(at(width - 30, top + dialog_height - 1), scrim);
     }
 
     #[test]
@@ -1454,6 +2172,7 @@ mod tests {
             let mut overlay =
                 SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
             overlay.set_presentation(mode);
+            overlay.settle_drawer_open();
             overlay.resize(width, height);
             overlay.refresh();
             overlay.dispatch_pointer(inside.0, inside.1, PointerPhase::Press);

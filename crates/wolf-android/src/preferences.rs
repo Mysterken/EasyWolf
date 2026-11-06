@@ -120,11 +120,13 @@ impl SettingsStore {
         let mut choices = vec![RowChoice {
             label: "Choose a file",
             event: LauncherEvent::ChooseSoundFont,
+            detail: None,
         }];
         if chosen.is_some() {
             choices.push(RowChoice {
                 label: "Use the built-in one",
                 event: LauncherEvent::UseBuiltinSoundFont,
+                detail: Some("Soundfont: Built-in (microGM)"),
             });
         }
         let value = chosen.map_or_else(

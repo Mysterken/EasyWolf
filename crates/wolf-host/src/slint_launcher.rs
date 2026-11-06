@@ -27,11 +27,11 @@ use slint::{
 use wolf_render::overlay::OverlayCanvas;
 use wolf_render::{Color, Texture};
 
-use crate::settings::UiScale;
+use crate::settings::ThemeMode;
 use crate::sideload::GameDescriptor;
 use crate::slint_overlay::{PointerPhase, scale_for};
 use crate::slint_platform;
-use crate::slint_ui::{Env, GameItem, Label, LauncherWindow, OptionItem, PatchItem, Spot};
+use crate::slint_ui::{Env, GameItem, Label, LauncherWindow, OptionItem, Pal, PatchItem, Spot};
 
 /// Something the player did on the launcher that is the host's to carry out. Indices are places in
 /// the list [`SlintLauncher::set_games`] was given (and in the patch list for patches).
@@ -386,7 +386,10 @@ pub struct SlintLauncher {
     buffer: Vec<PremultipliedRgbaColor>,
     size: (u32, u32),
     scale: f32,
-    ui_scale: UiScale,
+    ui_scale: f32,
+    /// The theme the player chose, and whether the system asks for the light one.
+    theme: ThemeMode,
+    system_light: Option<bool>,
     /// A frame is out there that the front end has not taken yet.
     fresh: bool,
 }
@@ -433,7 +436,9 @@ impl SlintLauncher {
             buffer: Vec::new(),
             size: (0, 0),
             scale: 1.0,
-            ui_scale: UiScale::Normal,
+            ui_scale: 1.0,
+            theme: ThemeMode::Dark,
+            system_light: None,
             fresh: false,
         };
         launcher.connect();
@@ -614,7 +619,7 @@ impl SlintLauncher {
                 if self.texts.import_title != shown.title {
                     self.texts.import_title.clone_from(&shown.title);
                     self.ui
-                        .set_import_title(self.label(&shown.title, 15.0, TEXT_COLOR));
+                        .set_import_title(self.label(&shown.title, 15.0, self.text_color()));
                 }
                 self.ui.set_import_progress(shown.fraction.clamp(0.0, 1.0));
                 self.ui
@@ -741,7 +746,7 @@ impl SlintLauncher {
             if files == 1 { "file" } else { "files" }
         );
         self.ui
-            .set_confirm_saves_title(self.label(&title, 17.0, TEXT_COLOR));
+            .set_confirm_saves_title(self.label(&title, 17.0, self.text_color()));
         self.texts.confirm_saves_title = title;
         self.ui.set_confirm_saves_open(true);
     }
@@ -903,7 +908,7 @@ impl SlintLauncher {
     fn game_item(&self, at: usize, game: &Game, title_size: f32) -> GameItem {
         GameItem {
             id: index(at),
-            title: self.label(&game.title, title_size, TEXT_COLOR),
+            title: self.label(&game.title, title_size, self.text_color()),
             source_label: SharedString::from(game.source_label),
             path: SharedString::from(game.path.as_str()),
             engine_label: SharedString::from(if game.engine.is_empty() {
@@ -984,7 +989,7 @@ impl SlintLauncher {
             .enumerate()
             .map(|(at, patch)| PatchItem {
                 id: index(at),
-                name: self.label(&patch.name, 14.0, TEXT_COLOR),
+                name: self.label(&patch.name, 14.0, self.text_color()),
                 enabled: patch.enabled,
                 order: index(at),
             })
@@ -999,22 +1004,57 @@ impl SlintLauncher {
         self.rebuild_patches();
         let import = self.texts.import_title.clone();
         self.ui
-            .set_import_title(self.label(&import, 15.0, TEXT_COLOR));
+            .set_import_title(self.label(&import, 15.0, self.text_color()));
         let message = self.texts.message.clone();
         self.ui.set_message(self.label(&message, 13.0, WHITE));
         let ask = self.texts.confirm_saves_title.clone();
         self.ui
-            .set_confirm_saves_title(self.label(&ask, 17.0, TEXT_COLOR));
+            .set_confirm_saves_title(self.label(&ask, 17.0, self.text_color()));
         // The cards a sheet was opened for keep the title they had; they are shown again.
         let mut action = self.ui.get_action_item();
         if let Some(game) = place(action.id).and_then(|at| self.games.get(at)) {
-            action.title = self.label(&game.title, 19.0, TEXT_COLOR);
+            action.title = self.label(&game.title, 19.0, self.text_color());
             self.ui.set_action_item(action);
         }
         let mut confirm = self.ui.get_confirm_item();
         if let Some(game) = place(confirm.id).and_then(|at| self.games.get(at)) {
-            confirm.title = self.label(&game.title, 19.0, TEXT_COLOR);
+            confirm.title = self.label(&game.title, 19.0, self.text_color());
             self.ui.set_confirm_item(confirm);
+        }
+    }
+
+    // ----- theme -----
+
+    /// The color of the main text in the theme shown.
+    fn text_color(&self) -> Color {
+        if self.theme.is_light(self.system_light) {
+            LIGHT_TEXT_COLOR
+        } else {
+            TEXT_COLOR
+        }
+    }
+
+    /// Takes `mode` as the player's theme and, if the palette it gives differs from the one shown,
+    /// applies it and rasterizes the text again in its color.
+    pub fn set_theme(&mut self, mode: ThemeMode) {
+        self.theme = mode;
+        self.apply_theme();
+    }
+
+    /// Tells the launcher whether the system asks for the light theme (`None` when the window
+    /// cannot say), for a player whose theme is the system's.
+    pub fn set_system_light(&mut self, light: Option<bool>) {
+        self.system_light = light;
+        self.apply_theme();
+    }
+
+    fn apply_theme(&mut self) {
+        let light = self.theme.is_light(self.system_light);
+        let pal = self.ui.global::<Pal>();
+        if pal.get_light() != light {
+            pal.set_light(light);
+            self.rebuild_texts();
+            self.fresh = true;
         }
     }
 
@@ -1022,7 +1062,7 @@ impl SlintLauncher {
 
     /// Takes `ui_scale` as the player's interface size and, if the window has a size and the
     /// scale it gives differs, applies it.
-    pub fn set_ui_scale(&mut self, ui_scale: UiScale) {
+    pub fn set_ui_scale(&mut self, ui_scale: f32) {
         self.ui_scale = ui_scale;
         if self.buffer.is_empty() {
             return;
@@ -1112,6 +1152,35 @@ impl SlintLauncher {
         self.apply_search();
     }
 
+    /// Whether the patch list of the sheet is at least as high as its viewport (its empty note is
+    /// then laid out from the top and not centered on it).
+    #[cfg(test)]
+    pub(crate) fn patch_list_fills(&self) -> bool {
+        self.ui.get_patch_list_fills()
+    }
+
+    /// A turn of the mouse wheel or a trackpad scroll over window pixel `(x, y)`, by `delta_x` and
+    /// `delta_y` pixels (a turn away from the player is positive): the list under it scrolls.
+    /// False when there is nothing to take it.
+    pub fn scroll(&mut self, x: i32, y: i32, delta_x: f32, delta_y: f32) -> bool {
+        if self.buffer.is_empty() {
+            return false;
+        }
+        update_timers_and_animations();
+        // Pixel coordinates are far below what an `f32` holds exactly.
+        #[allow(clippy::cast_precision_loss)]
+        let position = LogicalPosition::new(x as f32 / self.scale, y as f32 / self.scale);
+        // Slint scrolls what is under the pointer: it must know where that is.
+        self.window
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        self.window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: delta_x / self.scale,
+            delta_y: delta_y / self.scale,
+        });
+        true
+    }
+
     /// Draws what changed since the last draw into the launcher's own buffer and returns whether
     /// anything was drawn.
     pub fn refresh(&mut self) -> bool {
@@ -1148,8 +1217,10 @@ impl SlintLauncher {
     }
 }
 
-/// The color of the main text, baked into the images of text rasterized here.
+/// The color of the main text, baked into the images of text rasterized here, in the dark theme
+/// and in the light one.
 const TEXT_COLOR: Color = Color::rgba(0xf8, 0xfa, 0xfc, 255);
+const LIGHT_TEXT_COLOR: Color = Color::rgba(0x11, 0x13, 0x18, 255);
 /// A library with more games than this has its search row out by itself.
 const SEARCHABLE_FROM: usize = 4;
 /// White, for the text on the message strip.
@@ -2182,5 +2253,97 @@ mod tests {
         let at = y as usize * width as usize + x as usize;
         // The dots' disc is drawn there, not the empty background above a card that sank.
         assert_ne!(frame[at - 12 * width as usize], background);
+    }
+
+    #[test]
+    fn the_cards_are_hero_banners_a_row_apart_below_a_roomy_sub_header() {
+        let mut launcher = launcher(4, SIZES[0]);
+        let scale = scale_for(SIZES[0].0, SIZES[0].1, 1.0);
+        let first = launcher.spot(LauncherSpot::Card(0));
+        let third = launcher.spot(LauncherSpot::Card(2));
+        // 140 logical pixels of card and the 14 of the gap between rows.
+        let step = (third.1 - first.1) as f32 / scale;
+        assert!((step - 154.0).abs() < 1.0, "{step}");
+        // Under the 56-pixel bar and the 38-pixel sub-header, a gap, and half of a card.
+        let top = first.1 as f32 / scale - 70.0;
+        assert!((top - (56.0 + 38.0 + 14.0)).abs() < 1.0, "{top}");
+        // The dots sit in the card's top-right corner: 20 logical pixels in from the right and
+        // down.
+        let menu = launcher.spot(LauncherSpot::CardMenu(0));
+        let corner = (
+            menu.0 as f32 / scale - first.0 as f32 / scale,
+            menu.1 as f32 / scale - first.1 as f32 / scale,
+        );
+        assert!(corner.0 > 40.0 && corner.0 < 100.0, "{corner:?}");
+        assert!((corner.1 + 50.0).abs() < 1.0, "{corner:?}");
+        // The list's rows are still 68 high.
+        launcher.set_layout_mode(LayoutMode::List);
+        launcher.refresh();
+        let rows = launcher.spot(LauncherSpot::Card(1)).1 - launcher.spot(LauncherSpot::Card(0)).1;
+        assert!((rows as f32 / scale - 76.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn the_empty_patch_note_is_laid_out_from_the_top_of_its_list() {
+        let mut launcher = launcher(2, SIZES[0]);
+        launcher.show_patches(0, &[]);
+        launcher.refresh();
+        assert!(launcher.patch_list_fills());
+        launcher.show_patches(
+            0,
+            &[
+                PatchData {
+                    name: "One".to_owned(),
+                    enabled: true,
+                },
+                PatchData {
+                    name: "Two".to_owned(),
+                    enabled: true,
+                },
+            ],
+        );
+        launcher.refresh();
+        assert!(launcher.patch_list_fills());
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_shelf() {
+        let mut launcher = launcher(24, SIZES[2]);
+        let (width, height) = launcher.size();
+        let mut before = vec![0u32; width as usize * height as usize];
+        launcher.render(&mut before, width, height);
+        assert!(launcher.scroll(480, 300, 0.0, -400.0));
+        let mut after = vec![0u32; width as usize * height as usize];
+        assert!(
+            launcher.render(&mut after, width, height),
+            "the shelf moved"
+        );
+        assert!(before != after);
+        let mut blank = SlintLauncher::new();
+        assert!(
+            !blank.scroll(1, 1, 0.0, -10.0),
+            "no size, nothing to scroll"
+        );
+    }
+
+    #[test]
+    fn the_theme_switches_the_palette_and_the_baked_text() {
+        let mut launcher = launcher(3, SIZES[2]);
+        let (width, height) = launcher.size();
+        let mut dark = vec![0u32; width as usize * height as usize];
+        launcher.render(&mut dark, width, height);
+        launcher.set_theme(ThemeMode::Light);
+        assert!(launcher.ui.global::<Pal>().get_light());
+        assert_eq!(launcher.text_color(), LIGHT_TEXT_COLOR);
+        let mut light = vec![0u32; width as usize * height as usize];
+        assert!(launcher.render(&mut light, width, height));
+        assert!(light != dark);
+        launcher.set_theme(ThemeMode::System);
+        assert!(!launcher.ui.global::<Pal>().get_light(), "unknown is dark");
+        launcher.set_system_light(Some(true));
+        assert!(launcher.ui.global::<Pal>().get_light());
+        assert_eq!(launcher.text_color(), LIGHT_TEXT_COLOR);
+        launcher.set_theme(ThemeMode::Dark);
+        assert_eq!(launcher.text_color(), TEXT_COLOR);
     }
 }

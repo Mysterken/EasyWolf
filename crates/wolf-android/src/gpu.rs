@@ -391,12 +391,15 @@ fn picture_bind_group_layout(
     })
 }
 
-/// The sampler of a picture shown with `filter`. The shader reads it for [`FilterMode::Linear`]
-/// only; [`FilterMode::Nearest`] reads the texels directly, as the CPU blit copies them.
+/// The sampler of a picture shown with `filter`. The shader reads it for the filters that blend
+/// texels (smooth, sharp and CRT); [`FilterMode::Nearest`] and the LCD grid read the texels
+/// directly, as the CPU blit copies them.
 fn picture_sampler(device: &wgpu::Device, filter: FilterMode) -> wgpu::Sampler {
     let mode = match filter {
-        FilterMode::Nearest => wgpu::FilterMode::Nearest,
-        FilterMode::Linear => wgpu::FilterMode::Linear,
+        FilterMode::Nearest | FilterMode::LcdGrid => wgpu::FilterMode::Nearest,
+        FilterMode::Linear | FilterMode::SharpBilinear | FilterMode::CrtScanlines => {
+            wgpu::FilterMode::Linear
+        }
     };
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("picture sampler"),

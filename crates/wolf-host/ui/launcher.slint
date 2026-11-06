@@ -769,53 +769,6 @@ component GamepadGlyph inherits Rectangle {
     }
 }
 
-// The cover of a game without an icon: a recessed cartridge well with registration marks at the
-// corners and a label plate holding a controller and "SYSTEM CART".
-component CartridgeWell inherits Rectangle {
-    background: Pal.surface-well;
-    clip: true;
-    for i in [0, 1, 2, 3]: Rectangle {
-        x: Math.mod(i, 2) == 0 ? 8px : root.width - 16px;
-        y: i < 2 ? 8px : root.height - 9px;
-        width: 8px;
-        height: 1px;
-        background: Pal.outline;
-    }
-    for i in [0, 1, 2, 3]: Rectangle {
-        x: Math.mod(i, 2) == 0 ? 8px : root.width - 9px;
-        y: i < 2 ? 8px : root.height - 16px;
-        width: 1px;
-        height: 8px;
-        background: Pal.outline;
-    }
-    Rectangle {
-        width: 96px;
-        height: 58px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: 6px;
-        background: #14161e;
-        border-width: 1px;
-        border-color: Pal.outline;
-        GamepadGlyph {
-            x: (parent.width - self.width) / 2;
-            y: 12px;
-        }
-        Text {
-            y: 34px;
-            width: parent.width;
-            height: 14px;
-            text: "SYSTEM CART";
-            color: Pal.dim;
-            font-size: 9px;
-            font-weight: 700;
-            letter-spacing: 0.8px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
-}
-
 // The thumbnail of a game in the list: its icon, or a small controller on a recessed well.
 component Thumb inherits Rectangle {
     in property <GameItem> game;
@@ -828,10 +781,10 @@ component Thumb inherits Rectangle {
         source: root.game.icon;
         image-rendering: pixelated;
         image-fit: contain;
-        x: 4px;
-        y: 4px;
-        width: parent.width - 8px;
-        height: parent.height - 8px;
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
     }
     if !root.game.has-icon: GamepadGlyph {
         x: (parent.width - self.width) / 2;
@@ -849,8 +802,8 @@ component Thumb inherits Rectangle {
 // its actions.
 component GameCard inherits Rectangle {
     in property <GameItem> game;
-    // The height of the title's block under the cover.
-    in property <length> title-h: 62px;
+    // The height of the title's block under the hero well.
+    in property <length> title-h: 60px;
     callback launch();
     callback actions();
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
@@ -863,96 +816,88 @@ component GameCard inherits Rectangle {
     animate background { duration: 140ms; }
     border-radius: 12px;
     clip: true;
-    VerticalLayout {
-        cover := Rectangle {
-            height: root.height - root.title-h;
-            background: Pal.surface-well;
-            // A small pixel-art icon sits in a rounded well, like a console badge, and not bare in
-            // a wide rectangle.
-            if root.game.has-icon: Rectangle {
-                width: min(parent.height - 20px, 72px);
-                height: self.width;
+    // The hero well: the game's icon, crisp, on a recessed surface; the card clips its top corners.
+    Rectangle {
+        y: 0px;
+        height: root.height - root.title-h;
+        background: Pal.surface-raised;
+        if root.game.has-icon: Image {
+            source: root.game.icon;
+            image-rendering: pixelated;
+            image-fit: contain;
+            width: 76px;
+            height: 76px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        if !root.game.has-icon: Rectangle {
+            width: 64px;
+            height: 64px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 12px;
+            background: #14161e;
+            border-width: 1px;
+            border-color: Pal.outline;
+            GamepadGlyph {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                border-radius: 14px;
-                background: Pal.surface;
-                border-width: 1px;
-                border-color: Pal.outline;
-                Image {
-                    source: root.game.icon;
-                    image-rendering: pixelated;
-                    image-fit: contain;
-                    x: 6px;
-                    y: 6px;
-                    width: parent.width - 12px;
-                    height: parent.height - 12px;
-                }
-            }
-            if !root.game.has-icon: CartridgeWell {
-                width: parent.width;
-                height: parent.height;
-            }
-            Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                background: Pal.outline;
             }
         }
-        // The title (with an amber light when the game has saves or patches), and under it what
-        // the library knows of the game.
+        // The amber light of a game with saves or patches, beside the menu button.
+        if root.has-activity: Dot {
+            x: parent.width - 36px - 14px;
+            y: 17px;
+            size: 6px;
+            fg: Pal.amber;
+        }
         Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Pal.outline;
+        }
+    }
+    // The title, and under it what the library knows of the game, across the whole card.
+    VerticalLayout {
+        y: root.height - root.title-h;
+        height: root.title-h;
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 10px;
+        padding-bottom: 8px;
+        spacing: 4px;
+        HorizontalLayout {
+            height: 20px;
+            LabelView {
+                label: root.game.title;
+                font-size: 14px;
+                weight: 700;
+                horizontal-stretch: 1;
+            }
+        }
+        HorizontalLayout {
+            height: 16px;
+            spacing: 6px;
+            Text {
+                text: root.saves-part;
+                color: Pal.muted;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
             VerticalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 10px;
-                padding-bottom: 6px;
-                spacing: 4px;
-                HorizontalLayout {
-                    height: 20px;
-                    spacing: 6px;
-                    LabelView {
-                        label: root.game.title;
-                        font-size: 14px;
-                        weight: 700;
-                        preferred-width: self.natural-width;
-                        horizontal-stretch: 0;
-                    }
-                    if root.has-activity: VerticalLayout {
-                        alignment: center;
-                        Dot {
-                            size: 6px;
-                            fg: Pal.amber;
-                        }
-                    }
-                    Rectangle {
-                        horizontal-stretch: 1;
-                    }
+                alignment: center;
+                Dot {
+                    size: 3px;
+                    fg: Pal.dim;
                 }
-                HorizontalLayout {
-                    height: 16px;
-                    spacing: 6px;
-                    Text {
-                        text: root.saves-part;
-                        color: Pal.muted;
-                        font-size: 11.5px;
-                        vertical-alignment: center;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Dot {
-                            size: 3px;
-                            fg: Pal.dim;
-                        }
-                    }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: root.patches-part;
-                        color: Pal.muted;
-                        font-size: 11.5px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.patches-part;
+                color: Pal.muted;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
             }
         }
     }
@@ -977,8 +922,8 @@ component GameCard inherits Rectangle {
         }
     }
     menu := Rectangle {
-        x: parent.width - self.width - 6px;
-        y: 6px;
+        x: parent.width - 36px;
+        y: 4px;
         width: 32px;
         height: 32px;
         border-radius: 8px;
@@ -1026,8 +971,8 @@ component GameListRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Thumb {
-                width: 48px;
-                height: 48px;
+                width: 52px;
+                height: 52px;
                 game: root.game;
             }
         }
@@ -1528,9 +1473,10 @@ export component LauncherWindow inherits Window {
     property <length> content-w: root.list-mode ? min(root.avail, 800px) : root.avail;
     property <length> content-x: (root.width - root.content-w) / 2;
     property <length> card-w: (root.content-w - (root.cols - 1) * root.gap) / root.cols;
-    property <length> title-h: 62px;
-    // A cover is 4:3 (a little wider than tall), the title and its line of counts under it.
-    property <length> card-h: root.list-mode ? 68px : root.card-w * 0.72 + root.title-h;
+    property <length> title-h: 60px;
+    // A hero card: an 80px well for the icon, and the 60px strip of the title and its counts under it.
+    property <length> grid-row-h: 140px;
+    property <length> card-h: root.list-mode ? 68px : root.grid-row-h;
     property <length> row-gap: root.list-mode ? 8px : root.gap;
     property <int> rows: Math.ceil(root.games.length / root.cols);
     property <length> bar-h: 56px;
@@ -1539,7 +1485,7 @@ export component LauncherWindow inherits Window {
     // The strip at the bottom: the message, the import, or else the hints of the controls.
     property <length> footer-h: root.input-hint-mode > 0 && !root.has-message && !root.is-importing && root.library-count > 0 ? 32px : 0px;
     // The line above the games that says what it lists and how many, and how they are ordered.
-    property <length> sub-h: root.games.length > 0 ? 24px : 0px;
+    property <length> sub-h: root.games.length > 0 ? 38px : 0px;
     // The game sheet's measures. A window under 560 pixels high (a phone on its side) gets a closer
     // set, so that a section can open with its foot in view; the grab handle belongs to the bottom
     // sheet of a narrow window only.
@@ -1580,8 +1526,8 @@ export component LauncherWindow inherits Window {
     }
     public function menu-spot(index: int) -> Spot {
         return {
-            x: root.content-x + Math.mod(index, root.cols) * (root.card-w + root.gap) + root.card-w - (root.list-mode ? 28px : 22px),
-            y: root.bar-h + root.search-h + root.sub-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + (root.list-mode ? root.card-h / 2 : 22px) + grid.content-y,
+            x: root.content-x + Math.mod(index, root.cols) * (root.card-w + root.gap) + root.card-w - (root.list-mode ? 28px : 20px),
+            y: root.bar-h + root.search-h + root.sub-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + (root.list-mode ? root.card-h / 2 : 20px) + grid.content-y,
         };
     }
     // The controls of patch row `index`, in window pixels: the switch, up, down and remove.
@@ -1633,6 +1579,8 @@ export component LauncherWindow inherits Window {
     out property <Spot> search-toggle-spot: search-toggle.spot;
     out property <Spot> search-spot: search-field.spot;
     out property <Spot> sort-spot: sort-btn.spot;
+    // The patch list scrolls over at least its own height, so its empty note sits at the top.
+    out property <bool> patch-list-fills: patch-list.content-height >= patch-list.height;
     out property <Spot> play-spot: play-row.spot;
     out property <Spot> game-settings-row-spot: game-settings-row.spot;
     out property <Spot> saves-row-spot: saves-row.spot;
@@ -1914,6 +1862,8 @@ export component LauncherWindow inherits Window {
                 width: root.content-w;
                 height: root.sub-h;
                 HorizontalLayout {
+                    y: 9px;
+                    height: 24px;
                     padding-left: 4px;
                     padding-right: 4px;
                     spacing: 8px;
@@ -2131,7 +2081,6 @@ export component LauncherWindow inherits Window {
                                 Rectangle {
                                     x: 0px;
                                     width: parent.width * Math.min(1.0, Math.max(0.0, root.import-progress));
-                                    animate width { duration: 160ms; }
                                     background: Pal.primary;
                                     border-radius: 3px;
                                 }
@@ -2527,13 +2476,16 @@ export component LauncherWindow inherits Window {
                         }
                         patch-list := Flickable {
                             height: root.patch-list-h;
-                            content-height: root.patch-items.length * 64px;
+                            content-height: Math.max(self.height, root.patch-items.length * 64px);
                             if root.patch-items.length == 0: Text {
+                                x: 0px;
+                                y: 6px;
                                 width: parent.width;
                                 text: "This game has no patches. Add one from a patch folder or a .zip file.";
                                 color: Pal.muted;
                                 font-size: 12px;
                                 wrap: word-wrap;
+                                vertical-alignment: top;
                             }
                             for patch[i] in root.patch-items: Rectangle {
                                 y: i * 64px;

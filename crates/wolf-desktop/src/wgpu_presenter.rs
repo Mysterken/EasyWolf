@@ -156,6 +156,9 @@ pub fn view_rect_stretch(window: (u32, u32), frame: (u32, u32)) -> ViewRect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScaleLook {
     pub filter: wgpu::FilterMode,
+    /// How the frame is read and dressed: the player's texture filter (the sampler's `filter`
+    /// follows it; the retro effects are drawn by the display shader).
+    pub effect: PlayerFilter,
     pub integer: bool,
     /// The frame fills the whole window, whatever its aspect ratio; `integer` is then moot.
     pub stretch: bool,
@@ -166,6 +169,7 @@ impl Default for ScaleLook {
     fn default() -> Self {
         Self {
             filter: wgpu::FilterMode::Nearest,
+            effect: PlayerFilter::Nearest,
             integer: false,
             stretch: false,
         }
@@ -173,20 +177,43 @@ impl Default for ScaleLook {
 }
 
 impl ScaleLook {
+    /// The sampler a texture filter reads the frame with: the blending ones read linearly, the
+    /// crisp ones (and the LCD grid, which draws its own gaps) read the nearest texel.
+    pub fn sampler_filter(effect: PlayerFilter) -> wgpu::FilterMode {
+        match effect {
+            PlayerFilter::Nearest | PlayerFilter::LcdGrid => wgpu::FilterMode::Nearest,
+            PlayerFilter::Linear | PlayerFilter::SharpBilinear | PlayerFilter::CrtScanlines => {
+                wgpu::FilterMode::Linear
+            }
+        }
+    }
+
+    /// The code the display shader reads for the filter (see `display.wgsl`).
+    fn shader_code(self) -> u32 {
+        match self.effect {
+            PlayerFilter::Nearest => 0,
+            PlayerFilter::Linear => 1,
+            PlayerFilter::SharpBilinear => 2,
+            PlayerFilter::CrtScanlines => 3,
+            PlayerFilter::LcdGrid => 4,
+        }
+    }
+
     /// The look the player's `settings` ask for on top of the command line's `options`: a
     /// switch the command line turned on stays on (they are opt-in), and the settings add theirs.
     /// `AspectFit` is the fitted image, `IntegerScale` the whole multiple, `Stretch` the whole
     /// window; `Linear` smooths the scaling.
     pub fn of(options: &PacingOptions, settings: &PlayerSettings) -> Self {
-        let smooth = options.scale_filter.to_wgpu() == wgpu::FilterMode::Linear
-            || settings.filter_mode == PlayerFilter::Linear;
+        let forced = options.scale_filter.to_wgpu() == wgpu::FilterMode::Linear;
+        let effect = if forced && settings.filter_mode == PlayerFilter::Nearest {
+            PlayerFilter::Linear
+        } else {
+            settings.filter_mode
+        };
         let whole = options.integer_scale || settings.scale_mode == ScaleMode::IntegerScale;
         Self {
-            filter: if smooth {
-                wgpu::FilterMode::Linear
-            } else {
-                wgpu::FilterMode::Nearest
-            },
+            filter: Self::sampler_filter(effect),
+            effect,
             integer: whole,
             stretch: settings.scale_mode == ScaleMode::Stretch && !whole,
         }
@@ -214,6 +241,11 @@ impl From<&PacingOptions> for PresenterSettings {
             frame_latency: options.frame_latency,
             look: ScaleLook {
                 filter: options.scale_filter.to_wgpu(),
+                effect: if options.scale_filter.to_wgpu() == wgpu::FilterMode::Linear {
+                    PlayerFilter::Linear
+                } else {
+                    PlayerFilter::Nearest
+                },
                 integer: options.integer_scale,
                 stretch: false,
             },
@@ -342,6 +374,8 @@ fn fill_rgba_bytes(frame: &FrameBuffer, out: &mut Vec<u8>) {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DisplayUniforms {
     display_rect: [f32; 4],
+    /// `x` is the filter's code ([`ScaleLook::shader_code`]); the rest pads to 16 bytes.
+    sampling: [u32; 4],
 }
 
 /// The frame texture and the fullscreen pass that scales it into a target.
@@ -579,6 +613,7 @@ impl DisplayPass {
         );
         let uniforms = DisplayUniforms {
             display_rect: placement_for(viewport, size, self.look),
+            sampling: [self.look.shader_code(), 0, 0, 0],
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         true
@@ -1429,6 +1464,27 @@ mod tests {
             wgpu::FilterMode::Linear
         );
         assert_eq!(stretched.filter, wgpu::FilterMode::Nearest);
+    }
+
+    #[test]
+    fn every_texture_filter_picks_its_sampler_and_shader_code() {
+        let options = PacingOptions::default();
+        let expected = [
+            (PlayerFilter::Nearest, wgpu::FilterMode::Nearest, 0),
+            (PlayerFilter::Linear, wgpu::FilterMode::Linear, 1),
+            (PlayerFilter::SharpBilinear, wgpu::FilterMode::Linear, 2),
+            (PlayerFilter::CrtScanlines, wgpu::FilterMode::Linear, 3),
+            (PlayerFilter::LcdGrid, wgpu::FilterMode::Nearest, 4),
+        ];
+        for (filter, sampler, code) in expected {
+            let settings = PlayerSettings {
+                filter_mode: filter,
+                ..PlayerSettings::default()
+            };
+            let look = ScaleLook::of(&options, &settings);
+            assert_eq!(look.filter, sampler, "{filter:?}");
+            assert_eq!(look.shader_code(), code, "{filter:?}");
+        }
     }
 
     #[test]

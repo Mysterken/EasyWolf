@@ -25,7 +25,9 @@ use crate::gpu::{GpuPresenter, Outcome, set_display_frame_rate};
 use crate::hud::draw_hud;
 use crate::input::TouchTracker;
 use crate::launcher_scene::LauncherScene;
-use crate::scaler::{blit_framebuffer_mode, from_surface_pixel, to_surface_pixel};
+use crate::scaler::{
+    apply_filter_effect, blit_framebuffer_mode, from_surface_pixel, to_surface_pixel,
+};
 
 /// Why a window could not be given anything to present with.
 #[derive(Debug)]
@@ -314,15 +316,18 @@ impl Presenter {
         let outcome = match &mut self.backend {
             Backend::Gpu(gpu) => gpu.present_game(host.shown_frame(), tracker, layer),
             Backend::Soft(soft) => {
-                let (scale, portrait) = (self.scale_mode, self.portrait_position);
+                let (scale, portrait, filter) =
+                    (self.scale_mode, self.portrait_position, self.filter_mode);
                 soft.present_with(&self.window, self.size, |buffer, width, height| {
-                    blit_framebuffer_mode(
-                        scale,
-                        portrait,
-                        host.shown_frame(),
+                    let frame = host.shown_frame();
+                    let viewport =
+                        blit_framebuffer_mode(scale, portrait, frame, buffer, width, height);
+                    apply_filter_effect(
+                        filter,
+                        (frame.width, frame.height),
+                        viewport,
                         buffer,
                         width,
-                        height,
                     );
                     draw_hud(buffer, width, height, tracker);
                     composite_onto(

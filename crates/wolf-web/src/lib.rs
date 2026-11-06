@@ -430,6 +430,13 @@ impl WebGame {
         ));
         // A keyboard may be behind the page: the header of the modal hints at its Back key.
         session.set_show_key_hints(true);
+        // The page's color scheme, for a player whose theme mode is "System".
+        session.set_system_light(
+            web_sys::window()
+                .and_then(|window| window.match_media("(prefers-color-scheme: light)").ok())
+                .flatten()
+                .map(|query| query.matches()),
+        );
         host.set_audio(session.wrap_audio(Box::new(web_audio.clone())));
         host.interactive_text_input = true;
         // Only a finger makes a tap, so a mouse never reaches the assist.
@@ -1071,7 +1078,27 @@ impl Runner {
     /// page's otherwise. True when the panel took it.
     fn wheel(&mut self, event: &WheelEvent) -> bool {
         if self.session.is_open() {
-            return false;
+            // The open modal scrolls its page under the pointer. The DOM counts down as
+            // positive, the modal a turn away from the player: the signs flip. A line is 48
+            // pixels, a page ten lines of them.
+            let scale = match event.delta_mode() {
+                0 => 1.0,
+                1 => 48.0,
+                _ => 480.0,
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let (dx, dy) = (
+                -event.delta_x() as f32 * scale,
+                -event.delta_y() as f32 * scale,
+            );
+            let client = (f64::from(event.client_x()), f64::from(event.client_y()));
+            let (x, y) = self.overlay.to_buffer(client);
+            let (width, height) = self.overlay.buffer_size();
+            if self.session.scroll(x, y, dx, dy, width, height) {
+                self.overlay_dirty = true;
+            }
+            // The page behind the modal does not scroll.
+            return true;
         }
         if !self.host.hud.is_open() {
             // The game's own wheel (system variable 76): a notch is about 100 pixels or 3 lines

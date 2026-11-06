@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
+use winit::event::{ElementState, Ime, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey, NativeKey};
-use winit::window::{Window, WindowAttributes, WindowId};
+use winit::window::{Theme, Window, WindowAttributes, WindowId};
 use wolf_core::NullAudio;
 use wolf_host::{
     AssetLoader, EngineHost, EntryKey, FixedTimestep, HudMode, InputHintMode, MappedPoint,
@@ -73,6 +73,10 @@ pub struct TickReport {
 
 /// The BGS channels the library screen stops when a game ends (a game plays on `0..8`).
 const BGS_CHANNELS: i32 = 8;
+
+/// The rate the library follows its background work at: an import, a removal or a restore shows
+/// its progress as it happens.
+const LIBRARY_HZ: u32 = 60;
 
 /// How long two fingers rest on the game before it returns to the library.
 const LONG_PRESS_SECONDS: u32 = 2;
@@ -231,6 +235,11 @@ pub struct MobileApp {
     modal_fingers: HashSet<u64>,
     /// The overlay changed and the screen has to be drawn again, whether or not a tick ran.
     overlay_dirty: bool,
+    /// Where the pointer (a mouse, or the last finger) last was, in window pixels: the wheel
+    /// scrolls what is under it.
+    pointer_at: (f64, f64),
+    /// Whether the system asks for the light theme, `None` when the window cannot say.
+    system_light: Option<bool>,
     /// The soft keyboard was raised for the library's search field.
     launcher_ime: bool,
     /// The fingers that went down on the open diagnostic panel: it owns them until they lift.
@@ -421,6 +430,8 @@ impl MobileApp {
             game_scope: None,
             modal_fingers: HashSet::new(),
             overlay_dirty: false,
+            pointer_at: (0.0, 0.0),
+            system_light: None,
             launcher_ime: false,
             panel_fingers: HashMap::new(),
             epoch,
@@ -826,9 +837,9 @@ impl MobileApp {
         let games = library.scan();
         self.flush_settings();
         self.session.close();
-        // The library's settings are a dialog in the middle; the game's are a drawer.
-        self.session
-            .set_presentation(SettingsPresentation::CenteredModal);
+        // The game's settings are a drawer; the library's are one too when the window is wide
+        // enough, and a dialog in the middle of a narrow portrait screen.
+        self.set_library_presentation();
         self.leave_game_scope();
         self.modal_fingers.clear();
         self.panel_fingers.clear();
@@ -849,7 +860,11 @@ impl MobileApp {
         let mut scene = LauncherScene::new(games, self.screen.0, self.screen.1);
         scene.set_font(self.ui_font.clone());
         scene.set_ui_scale(self.session.settings().ui_scale);
+        scene.set_theme(self.session.settings().theme_mode, self.system_light);
         self.mode = Mode::Launcher(Box::new(scene));
+        // The library follows its background work (an import, a removal, a restore) at 60 Hz,
+        // whatever pace the game it replaces ran at.
+        self.timestep = FixedTimestep::new(LIBRARY_HZ, Instant::now());
         self.sync_patches();
         self.sync_saves();
         self.sync_location();
@@ -857,11 +872,58 @@ impl MobileApp {
         self.request_redraw();
     }
 
+    /// The system's theme as the window reports it (`None` when it cannot): for the player whose
+    /// theme mode is "System".
+    fn set_system_theme(&mut self, theme: Option<Theme>) {
+        self.system_light = theme.map(|theme| theme == Theme::Light);
+        self.session.set_system_light(self.system_light);
+    }
+
+    /// A turn of the mouse wheel (or a trackpad scroll): the open settings' page under the
+    /// pointer scrolls, else the library's list. A line is 48 pixels.
+    fn on_wheel(&mut self, delta: MouseScrollDelta) {
+        let (dx, dy) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (x * 48.0, y * 48.0),
+            #[allow(clippy::cast_possible_truncation)]
+            MouseScrollDelta::PixelDelta(position) => (position.x as f32, position.y as f32),
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let (x, y) = (
+            self.pointer_at.0.round() as i32,
+            self.pointer_at.1.round() as i32,
+        );
+        let (width, height) = self.screen;
+        let took = if self.session.is_open() {
+            self.session.scroll(x, y, dx, dy, width, height)
+        } else if let Mode::Launcher(scene) = &mut self.mode {
+            scene.scroll(x, y, dx, dy)
+        } else {
+            false
+        };
+        if took {
+            self.overlay_dirty = true;
+        }
+    }
+
+    /// Opens the settings over the library as a drawer on a wide window and as a dialog on a
+    /// narrow one ([`SettingsPresentation::for_library`]).
+    fn set_library_presentation(&mut self) {
+        let (width, height) = self.screen;
+        self.session
+            .set_presentation(SettingsPresentation::for_library(
+                width,
+                height,
+                self.session.settings().ui_scale,
+            ));
+    }
+
     /// The library screen's clock and its background work: a long press, the picker's answer, the
     /// import's progress and end.
     fn tick_launcher(&mut self, elapsed: Duration) {
         if let Mode::Launcher(scene) = &mut self.mode {
-            scene.set_ui_scale(self.session.settings().ui_scale);
+            let settings = self.session.settings();
+            scene.set_ui_scale(settings.ui_scale);
+            scene.set_theme(settings.theme_mode, self.system_light);
             scene.advance(elapsed);
         }
         self.poll_picker();
@@ -1568,6 +1630,7 @@ impl MobileApp {
             self.game_scope = None;
             self.session.set_context(SettingsContext::System, false);
             self.adopt_stored_settings();
+            self.set_library_presentation();
             self.session.toggle();
         }
         self.settings_touched(was_open);
@@ -1608,6 +1671,7 @@ impl MobileApp {
             false,
         );
         self.adopt_stored_settings();
+        self.set_library_presentation();
         self.session.toggle();
         self.settings_touched(false);
     }
@@ -2417,7 +2481,9 @@ impl MobileApp {
         presenter
             .window
             .set_ime_allowed(self.host.text_entry.is_some());
+        let theme = presenter.window.theme();
         self.presenter = Some(presenter);
+        self.set_system_theme(theme);
         self.host.set_window_active(true);
         self.audio.resume();
         self.timestep.reset(Instant::now());
@@ -2461,7 +2527,16 @@ impl ApplicationHandler for MobileApp {
                 event_loop.exit();
             }
             WindowEvent::Touch(touch) => {
+                self.pointer_at = (touch.location.x, touch.location.y);
                 self.on_touch(touch.id, touch.phase, touch.location.x, touch.location.y);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer_at = (position.x, position.y);
+            }
+            WindowEvent::MouseWheel { delta, .. } => self.on_wheel(delta),
+            WindowEvent::ThemeChanged(theme) => {
+                self.set_system_theme(Some(theme));
+                self.overlay_dirty = true;
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 self.on_key(
@@ -6791,7 +6866,7 @@ mod tests {
         }
 
         #[test]
-        fn a_game_opens_its_settings_as_a_drawer_and_the_library_as_a_dialog() {
+        fn a_game_opens_its_settings_as_a_drawer_and_the_library_by_its_width() {
             let (mut library, _, _) = launcher(2);
             assert_eq!(
                 library.session.presentation(),
@@ -6803,11 +6878,21 @@ mod tests {
                 SettingsPresentation::SideDrawer,
                 "a game started from the library"
             );
+            // The library is wide enough on this landscape screen to open its settings as a
+            // drawer too ...
+            library.show_library();
+            assert_eq!(
+                library.session.presentation(),
+                SettingsPresentation::SideDrawer,
+                "and back in the library on a wide screen"
+            );
+            // ... and a dialog on a narrow portrait one.
+            library.on_resize(PhysicalSize::new(H, W));
             library.show_library();
             assert_eq!(
                 library.session.presentation(),
                 SettingsPresentation::CenteredModal,
-                "and back in the library"
+                "and back in the library on a narrow screen"
             );
         }
 

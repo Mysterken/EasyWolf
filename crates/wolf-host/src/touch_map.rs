@@ -58,7 +58,7 @@ pub(crate) enum TouchMap {
         map: Box<NodeMap>,
     },
     /// The screen has no cursor the probe can follow, or the exploration did not finish: a drag
-    /// on it is the stepped swipe.
+    /// on it presses nothing.
     Failed {
         screen: ScreenSignature,
     },
@@ -107,6 +107,4 @@ pub(crate) enum DragMode {
     Select,
     /// The screen has nothing to choose: the drag presses nothing.
     Ignored,
-    /// Every step of the drag is a direction press (the touch navigation).
-    Stepped,
 }

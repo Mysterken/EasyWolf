@@ -22,6 +22,17 @@ export struct Spot {
     y: length,
 }
 
+// Where a slider's track runs, in logical pixels of the window, and what its ends stand for: the
+// host drags a slider by these itself, so that the scrolling page behind it can neither hold the
+// press back nor take the drag.
+export struct SliderTrack {
+    left: length,
+    right: length,
+    y: length,
+    minimum: float,
+    maximum: float,
+}
+
 // The window width, in logical pixels, from which the settings are a drawer on the right edge
 // rather than a sheet across the bottom.
 global Layout {
@@ -428,9 +439,12 @@ component Divider inherits Rectangle {
 }
 
 // A titled `SurfaceCard`.
+// The gap under it is its own padding, not the page's spacing, so a section that is hidden (it has
+// no height) leaves no gap behind it either.
 component Section inherits VerticalLayout {
     in property <string> title;
     spacing: 6px;
+    padding-bottom: 14px;
     Text {
         text: root.title;
         color: Pal.muted;
@@ -707,7 +721,7 @@ component Page inherits Flickable {
     property <length> overflow: self.content-height - self.height;
     property <length> thumb-height: max(28px, self.height * self.height / max(self.content-height, 1px));
     content := VerticalLayout {
-        spacing: 14px;
+        spacing: 0px;
         padding-left: 12px;
         padding-right: 12px;
         padding-top: 8px;
@@ -869,10 +883,11 @@ export component SettingsModal inherits Window {
     // Display
     in-out property <bool> extend-map: false;
     in-out property <int> scale-mode: 0; // 0 Aspect Fit, 1 Integer Scale, 2 Stretch
-    in-out property <int> texture-filter: 0; // 0 Nearest, 1 Linear
+    in-out property <int> texture-filter: 0; // 0 Nearest, 1 Sharp, 2 Smooth, 3 CRT, 4 LCD
     in-out property <int> hud-mode: 0; // 0 Off, 1 Minimal, 2 Standard, 3 Detailed
     in-out property <int> hud-corner: 1; // 0 Top Left, 1 Top Right, 2 Bottom Left, 3 Bottom Right
-    in-out property <int> ui-scale: 1; // 0 Compact, 1 Normal, 2 Large
+    in-out property <float> ui-scale: 1.0; // 0.75 ..= 1.50
+    in-out property <int> theme-mode: 0; // 0 Dark, 1 Light, 2 System
     in-out property <int> portrait-position: 0; // 0 Top (Handheld), 1 Center
     in-out property <int> vsync-mode: 0; // 0 Auto, 1 Mailbox, 2 VRR (adaptive), 3 Off
 
@@ -895,6 +910,21 @@ export component SettingsModal inherits Window {
     out property <Spot> return-spot: { x: return-button.absolute-position.x + return-button.width / 2, y: return-button.absolute-position.y + return-button.height / 2 };
     out property <Spot> close-spot: { x: close-button.absolute-position.x + close-button.width / 2, y: close-button.absolute-position.y + close-button.height / 2 };
     out property <Spot> left-handed-spot: { x: left-handed-switch.absolute-position.x + left-handed-switch.width / 2, y: left-handed-switch.absolute-position.y + left-handed-switch.height / 2 };
+    // The daylight palette is shown (the host resolves a theme of Light, Dark or the system's).
+    in-out property <bool> light <=> Pal.light;
+    // How far the drawer has slid in: 0 is off the right edge, 1 is open.
+    in property <float> drawer-progress: 1.0;
+    // The room the pages have, where a slider track is in view.
+    out property <length> pages-top: content.absolute-position.y;
+    out property <length> pages-bottom: content.absolute-position.y + content.height;
+    out property <SliderTrack> pad-opacity-track: { left: opacity-row.track-left, right: opacity-row.track-right, y: opacity-row.track-y, minimum: opacity-row.minimum, maximum: opacity-row.maximum };
+    out property <SliderTrack> pad-scale-track: { left: pad-scale-row.track-left, right: pad-scale-row.track-right, y: pad-scale-row.track-y, minimum: pad-scale-row.minimum, maximum: pad-scale-row.maximum };
+    out property <SliderTrack> long-press-track: { left: long-press-row.track-left, right: long-press-row.track-right, y: long-press-row.track-y, minimum: long-press-row.minimum, maximum: long-press-row.maximum };
+    out property <SliderTrack> ui-scale-track: { left: ui-scale-row.track-left, right: ui-scale-row.track-right, y: ui-scale-row.track-y, minimum: ui-scale-row.minimum, maximum: ui-scale-row.maximum };
+    out property <SliderTrack> master-volume-track: { left: master-row.track-left, right: master-row.track-right, y: master-row.track-y, minimum: master-row.minimum, maximum: master-row.maximum };
+    out property <SliderTrack> bgm-volume-track: { left: bgm-row.track-left, right: bgm-row.track-right, y: bgm-row.track-y, minimum: bgm-row.minimum, maximum: bgm-row.maximum };
+    out property <SliderTrack> se-volume-track: { left: se-row.track-left, right: se-row.track-right, y: se-row.track-y, minimum: se-row.minimum, maximum: se-row.maximum };
+    out property <SliderTrack> fast-forward-track: { left: fast-forward-row.track-left, right: fast-forward-row.track-right, y: fast-forward-row.track-y, minimum: fast-forward-row.minimum, maximum: fast-forward-row.maximum };
     out property <Spot> opacity-left-spot: { x: opacity-row.track-left + 4px, y: opacity-row.track-y };
     out property <Spot> opacity-right-spot: { x: opacity-row.track-right - 4px, y: opacity-row.track-y };
 
@@ -908,8 +938,6 @@ export component SettingsModal inherits Window {
     // The bottom-left button: "Close", "Return to Launcher" or "Reset to Defaults".
     in property <string> return-button-text: "Close";
     in property <bool> show-return-button: true;
-    // What the sub-banner says of the frame pacing, at its right.
-    in property <string> pacing-label: "60 FPS Native";
 
     callback close-clicked();
     callback return-to-launcher-clicked();
@@ -933,12 +961,15 @@ export component SettingsModal inherits Window {
     property <length> row-width: content.width - 2 * 12px - 2 * 12px - 8px;
 
     init => {
-        Palette.color-scheme = ColorScheme.dark;
+        Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark;
+    }
+    changed light => {
+        Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark;
     }
 
     // Backdrop: the game dimmed. A press on it, around the drawer, dismisses the settings.
     Rectangle {
-        background: #00000088;
+        background: root.side-drawer ? Colors.black.with-alpha(0.533 * root.drawer-progress) : #00000088;
         TouchArea {
             clicked => {
                 root.close-clicked();
@@ -953,7 +984,7 @@ export component SettingsModal inherits Window {
     card := Rectangle {
         width: root.side-drawer ? root.drawer-width : root.modal-width;
         height: root.side-drawer ? root.height : root.modal-height;
-        x: root.side-drawer ? root.width - self.width : (root.width - self.width) / 2;
+        x: root.side-drawer ? root.width - self.width * root.drawer-progress : (root.width - self.width) / 2;
         y: root.side-drawer ? 0px : (root.height - self.height) / 2;
         background: Pal.surface;
         border-width: 1px;
@@ -1033,7 +1064,7 @@ export component SettingsModal inherits Window {
             }
         }
 
-        // The profile strip: whose settings these are, and how the frames are paced.
+        // The profile strip: whose settings these are.
         Rectangle {
             x: 0px;
             y: root.header;
@@ -1077,22 +1108,6 @@ export component SettingsModal inherits Window {
                     font-weight: 700;
                     vertical-alignment: center;
                     overflow: elide;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 6px;
-                        height: 6px;
-                        border-radius: 3px;
-                        background: Pal.amber;
-                    }
-                }
-                Text {
-                    text: root.pacing-label;
-                    color: Pal.amber;
-                    font-size: 11.5px;
-                    font-weight: 700;
-                    vertical-alignment: center;
                 }
             }
         }
@@ -1150,7 +1165,7 @@ export component SettingsModal inherits Window {
                         value <=> root.pad-opacity;
                     }
                     Divider { }
-                    SliderTile {
+                    pad-scale-row := SliderTile {
                         label: "Pad Size";
                         min-label: "0.6x";
                         max-label: "1.5x";
@@ -1199,7 +1214,7 @@ export component SettingsModal inherits Window {
                 }
                 Section {
                     title: "GESTURES";
-                    SliderTile {
+                    long-press-row := SliderTile {
                         label: "Long Press";
                         min-label: "200ms";
                         max-label: "2000ms";
@@ -1242,7 +1257,15 @@ export component SettingsModal inherits Window {
                     ChoiceRow {
                         avail: root.row-width;
                         label: "Texture Filter";
-                        options: ["Nearest", "Linear"];
+                        badge: ["Crisp Pixel", "Sharp Pixel", "Smooth", "CRT Arcade", "Handheld LCD"][root.texture-filter];
+                        caption: [
+                            "Exact, hard-edged pixels at any scale.",
+                            "Crisp pixel interiors with only the seams between pixels smoothed.",
+                            "Smooth bilinear blending between pixels.",
+                            "Scanlines, phosphor tint and a soft vignette, like an arcade monitor.",
+                            "A fine pixel grid and warm response, like a handheld's LCD.",
+                        ][root.texture-filter];
+                        options: ["Nearest", "Sharp", "Smooth", "CRT", "LCD"];
                         current-index <=> root.texture-filter;
                     }
                     Divider { }
@@ -1257,9 +1280,19 @@ export component SettingsModal inherits Window {
                     title: "INTERFACE";
                     ChoiceRow {
                         avail: root.row-width;
-                        label: "UI Scale";
-                        options: ["Compact", "Normal", "Large"];
-                        current-index <=> root.ui-scale;
+                        label: "Theme Mode";
+                        options: ["Dark", "Light", "System"];
+                        current-index <=> root.theme-mode;
+                    }
+                    Divider { }
+                    ui-scale-row := SliderTile {
+                        label: "UI Scaling Factor";
+                        min-label: "75%";
+                        max-label: "150%";
+                        value-text: Math.round(root.ui-scale * 100) + "%";
+                        minimum: 0.75;
+                        maximum: 1.50;
+                        value <=> root.ui-scale;
                     }
                 }
                 Section {
@@ -1319,7 +1352,7 @@ export component SettingsModal inherits Window {
                         }
                     }
                     Divider { }
-                    SliderTile {
+                    fast-forward-row := SliderTile {
                         label: "Fast-Forward";
                         min-label: "2x";
                         max-label: "10x";
@@ -1356,7 +1389,7 @@ export component SettingsModal inherits Window {
                 visible: root.active-tab == 3;
                 Section {
                     title: "VOLUME";
-                    SliderTile {
+                    master-row := SliderTile {
                         label: "Master Volume";
                         min-label: "0%";
                         max-label: "100%";
@@ -1366,7 +1399,7 @@ export component SettingsModal inherits Window {
                         value <=> root.master-volume;
                     }
                     Divider { }
-                    SliderTile {
+                    bgm-row := SliderTile {
                         label: "BGM Volume";
                         min-label: "0%";
                         max-label: "100%";
@@ -1376,7 +1409,7 @@ export component SettingsModal inherits Window {
                         value <=> root.bgm-volume;
                     }
                     Divider { }
-                    SliderTile {
+                    se-row := SliderTile {
                         label: "SE Volume";
                         min-label: "0%";
                         max-label: "100%";

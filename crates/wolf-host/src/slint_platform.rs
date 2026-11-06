@@ -48,6 +48,11 @@ fn current_time() -> Duration {
     }
 }
 
+/// The time Slint sees now: for what the host animates itself (the settings drawer's slide).
+pub(crate) fn now() -> Duration {
+    current_time()
+}
+
 /// Moves the clock by `step` on a target that has none of its own; natively the wall clock runs
 /// by itself and `step` is not needed.
 pub(crate) fn advance_clock(step: Duration) {

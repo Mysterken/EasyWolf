@@ -29,6 +29,8 @@ const MAX_NAME_BYTES: usize = 255;
 const PAD_OPACITY: (f32, f32, f32) = (0.10, 1.00, 0.50);
 /// The size factor of the virtual pad: its lowest, highest and default value.
 const PAD_SCALE: (f32, f32, f32) = (0.60, 1.50, 1.00);
+/// The size factor of the settings interface: its lowest, highest and default value.
+pub(crate) const UI_SCALE: (f32, f32, f32) = (0.75, 1.50, 1.00);
 /// The long-press time in milliseconds: its lowest, highest and default value.
 const LONG_PRESS_MS: (u32, u32, u32) = (200, 2000, 500);
 /// A volume in percent: its lowest, highest and default value.
@@ -145,7 +147,8 @@ impl DpadStyle {
         SettingText::as_text(&self)
     }
 
-    /// Whether the style draws a directional control to hold at all.
+    /// Whether the style draws a directional control at rest to hold; the dynamic joystick
+    /// appears under a finger instead.
     pub fn shows_dpad(self) -> bool {
         self != Self::DynamicJoystick
     }
@@ -169,42 +172,62 @@ text_enum!(ScaleMode {
     Stretch => "stretch",
 });
 
-/// How the scaled game screen is sampled.
+/// How the scaled game screen is sampled, and the retro effect drawn over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FilterMode {
     /// Crisp pixels.
     #[default]
     Nearest,
+    /// Pixels kept crisp inside, with only the seams between them smoothed.
+    SharpBilinear,
     /// Bilinear smoothing.
     Linear,
+    /// Crisp pixels under the scanlines and the curved glass of an arcade monitor.
+    CrtScanlines,
+    /// Crisp pixels on the grid of a handheld's LCD.
+    LcdGrid,
 }
 
-text_enum!(FilterMode { Nearest => "nearest", Linear => "linear" });
+text_enum!(FilterMode {
+    Nearest => "nearest",
+    SharpBilinear => "sharp_bilinear",
+    Linear => "linear",
+    CrtScanlines => "crt",
+    LcdGrid => "lcd",
+});
 
-/// How large the settings interface and the other overlay surfaces are drawn, on top of the
-/// scale the screen size gives.
+/// The colors of the settings and library interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UiScale {
-    /// 0.85x.
-    Compact,
-    /// 1.0x.
+pub enum ThemeMode {
+    /// The obsidian console palette.
     #[default]
-    Normal,
-    /// 1.15x.
-    Large,
+    Dark,
+    /// The daylight palette.
+    Light,
+    /// Whichever the window's system asks for.
+    System,
 }
 
-text_enum!(UiScale { Compact => "compact", Normal => "normal", Large => "large" });
+text_enum!(ThemeMode { Dark => "dark", Light => "light", System => "system" });
 
-impl UiScale {
-    /// The multiplier this choice puts on the screen-derived scale.
-    pub const fn multiplier(self) -> f32 {
+impl ThemeMode {
+    /// Whether the light palette is shown, given whether the system asks for it (`None` when the
+    /// window cannot say: dark).
+    pub const fn is_light(self, system_light: Option<bool>) -> bool {
         match self {
-            Self::Compact => 0.85,
-            Self::Normal => 1.0,
-            Self::Large => 1.15,
+            Self::Dark => false,
+            Self::Light => true,
+            Self::System => matches!(system_light, Some(true)),
         }
     }
+}
+
+/// The size of the interface words of a legacy settings file: `compact`, `normal` and `large`.
+fn legacy_ui_scale(value: &str) -> Option<f32> {
+    let value = value.trim();
+    [("compact", 0.85), ("normal", 1.0), ("large", 1.15)]
+        .into_iter()
+        .find_map(|(word, scale)| value.eq_ignore_ascii_case(word).then_some(scale))
 }
 
 /// Where the game screen sits on a screen that is taller than wide.
@@ -324,8 +347,10 @@ pub struct PlayerSettings {
     /// On a screen wider or taller than the game's, the map shows past the game's own frame
     /// instead of black bars. Default off.
     pub extend_map: bool,
-    /// The overlay interface size on top of the screen-derived scale. Default normal.
-    pub ui_scale: UiScale,
+    /// The overlay interface size on top of the screen-derived scale: `0.75..=1.50`, default `1.0`.
+    pub ui_scale: f32,
+    /// Dark, light, or the system's. Default dark.
+    pub theme_mode: ThemeMode,
     /// Where the game sits on a portrait screen. Default top.
     pub portrait_position: PortraitPosition,
     /// The refresh rate the host paces the frames at. Default auto.
@@ -384,7 +409,8 @@ impl Default for PlayerSettings {
             hud_mode: HudMode::default(),
             hud_corner: HudCorner::default(),
             extend_map: false,
-            ui_scale: UiScale::default(),
+            ui_scale: UI_SCALE.2,
+            theme_mode: ThemeMode::default(),
             portrait_position: PortraitPosition::default(),
             target_fps: TargetFps::default(),
             vsync_mode: VsyncMode::default(),
@@ -488,7 +514,13 @@ impl PlayerSettings {
                 }
                 "extend_map" => settings.extend_map = parse_flag(value, defaults.extend_map),
                 "ui_scale" => {
-                    settings.ui_scale = UiScale::from_text(value).unwrap_or(defaults.ui_scale);
+                    settings.ui_scale = legacy_ui_scale(value).unwrap_or_else(|| {
+                        parse_float(value, (UI_SCALE.0, UI_SCALE.1, base.ui_scale))
+                    });
+                }
+                "theme_mode" => {
+                    settings.theme_mode =
+                        ThemeMode::from_text(value).unwrap_or(defaults.theme_mode);
                 }
                 "portrait_position" => {
                     settings.portrait_position =
@@ -561,7 +593,8 @@ impl PlayerSettings {
              hud_mode={}\n\
              hud_corner={}\n\
              extend_map={}\n\
-             ui_scale={}\n\
+             ui_scale={:.2}\n\
+             theme_mode={}\n\
              portrait_position={}\n\
              target_fps={}\n\
              vsync_mode={}\n\
@@ -590,7 +623,8 @@ impl PlayerSettings {
             self.hud_mode.as_text(),
             self.hud_corner.as_text(),
             u8::from(self.extend_map),
-            self.ui_scale.as_text(),
+            clamp_float(self.ui_scale, UI_SCALE),
+            self.theme_mode.as_text(),
             self.portrait_position.as_text(),
             self.target_fps.as_text(),
             self.vsync_mode.as_text(),
@@ -875,7 +909,8 @@ mod tests {
              hud_mode=off\n\
              hud_corner=top_right\n\
              extend_map=0\n\
-             ui_scale=normal\n\
+             ui_scale=1.00\n\
+             theme_mode=dark\n\
              portrait_position=top\n\
              target_fps=auto\n\
              vsync_mode=auto\n\
@@ -906,11 +941,12 @@ mod tests {
             long_press_ms: 750,
             two_finger_cancel: false,
             scale_mode: ScaleMode::IntegerScale,
-            filter_mode: FilterMode::Linear,
+            filter_mode: FilterMode::CrtScanlines,
             hud_mode: HudMode::Detailed,
             hud_corner: HudCorner::BottomLeft,
             extend_map: true,
-            ui_scale: UiScale::Large,
+            ui_scale: 1.25,
+            theme_mode: ThemeMode::Light,
             portrait_position: PortraitPosition::Center,
             target_fps: TargetFps::Hz90,
             vsync_mode: VsyncMode::FifoRelaxed,

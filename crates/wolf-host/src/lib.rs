@@ -103,7 +103,7 @@ pub use refusal::{
 };
 pub use settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
-    ScaleMode, Settings, SoundFontChoice, TargetFps, UiScale, VsyncMode,
+    ScaleMode, Settings, SoundFontChoice, TargetFps, ThemeMode, VsyncMode,
 };
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::{SettingsContext, SettingsSession};

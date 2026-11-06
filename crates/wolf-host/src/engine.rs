@@ -648,11 +648,6 @@ pub struct EngineHost {
     swipe_queue: VecDeque<Swipe>,
     /// A swipe press was made on the previous tick: this tick is the gap.
     swipe_gap: bool,
-    /// Up and Down presses a drag outside the rows of a choice window made, not yet pressed
-    /// ([`Self::assist_choice_drag`]); one goes in every other tick.
-    choice_queue: VecDeque<Swipe>,
-    /// A choice press was made on the previous tick: this tick is the gap.
-    choice_gap: bool,
     /// The row (`None`: no row) a finger or the left button landed on, while it is down on a
     /// choice window; sliding to another row cancels the tap ([`Self::assist_choice_drag`]).
     choice_touch_row: Option<Option<usize>>,
@@ -695,13 +690,6 @@ pub struct EngineHost {
     drag: DragMode,
     /// Where that finger is, in game pixels.
     drag_at: Option<(i32, i32)>,
-    /// Steps of distance a drag made that are not pressed yet: while its map is built, while a
-    /// snap's path is pressed, or while the game is between two reads of the keys. Released a
-    /// tick at a time ([`Self::release_drag_backlog`]), so a finger that stopped moving still
-    /// gets its presses.
-    drag_backlog: VecDeque<Swipe>,
-    /// Ticks the backlog has waited for a script screen that reads no key.
-    backlog_stall: u32,
     /// Haptic ticks made since the front end last asked ([`Self::take_haptics`]).
     haptics: u32,
 }
@@ -884,8 +872,6 @@ impl EngineHost {
             touch_navigation: false,
             swipe_queue: VecDeque::new(),
             swipe_gap: false,
-            choice_queue: VecDeque::new(),
-            choice_gap: false,
             choice_touch_row: None,
             swipe_stall: 0,
             probe_taps: false,
@@ -897,8 +883,6 @@ impl EngineHost {
             failed_probe_root: None,
             drag: DragMode::Idle,
             drag_at: None,
-            drag_backlog: VecDeque::new(),
-            backlog_stall: 0,
             haptics: 0,
             mouse_was_down: false,
             event_was_running: false,
@@ -1038,7 +1022,7 @@ impl EngineHost {
         let (confirm, cancel) = std::mem::take(&mut self.assist_pulse);
         input.action |= confirm;
         input.cancel |= cancel;
-        let swipe = self.next_swipe_press().or_else(|| self.next_choice_press());
+        let swipe = self.next_swipe_press();
         match swipe {
             Some(Swipe::Up) => input.up = true,
             Some(Swipe::Down) => input.down = true,
@@ -1110,7 +1094,6 @@ impl EngineHost {
         }
         self.advance_probe_replay(swipe.is_some());
         self.advance_touch_map();
-        self.release_drag_backlog();
         self.drive_drag_select();
         self.apply_map_chip_overwrites();
         self.apply_tileset_request();
@@ -2555,7 +2538,6 @@ impl EngineHost {
                     );
                     self.swipe_queue.clear();
                     self.swipe_gap = false;
-                    self.drag_backlog.clear();
                     if matches!(self.drag, DragMode::Select | DragMode::Waiting) {
                         self.drag = DragMode::Ignored;
                     }
@@ -2587,28 +2569,25 @@ impl EngineHost {
     ///
     /// On a script screen waiting for the basic keys, with [`Self::probe_taps`] on, the highlight
     /// follows the finger, anywhere on the screen. A map of the screen's cursor positions is
-    /// built on a copy of the game from the drag's first move (a few probes a tick; the travel of
-    /// the finger meanwhile is kept, so no step is lost), and then, as the finger moves:
+    /// built on a copy of the game from the drag's first move (a few probes a tick), and then, as
+    /// the finger moves:
     /// - over an item's rectangle the selection snaps to that item: the key path from where the
     ///   cursor stands is pressed (never while the path before is still being pressed);
     /// - outside every rectangle (the part of the screen with no row, or beyond the first or the
-    ///   last row) the selection steps by distance: one press of the direction the finger moves
-    ///   in per [`PointerInput::swipe_step`] of travel along its main axis, counted from where
-    ///   the finger left the last rectangle (or began), without limit. Moving up and down goes on
-    ///   pressing, so a game that wraps or scrolls follows;
-    /// - a finger that enters a rectangle again snaps to its item and counts its steps from there.
+    ///   last row) nothing is pressed: the distance a finger travels in empty space is no
+    ///   direction key, so a thumb resting beside a menu does not scroll it;
+    /// - a finger that enters a rectangle again snaps to its item.
     ///
-    /// One rule at a time: steps wait while a snap's path is being pressed. Lifting the finger
-    /// leaves the selection where it is; there is no Confirm.
+    /// Lifting the finger leaves the selection where it is; there is no Confirm.
     ///
     /// The mouse drags the same with its left button down. With no button down it hovers
     /// ([`PointerInput::hover_point`]): over an item of the map the selection snaps to it,
     /// outside the items nothing is pressed, and a click then lands on the item the hover chose.
     ///
-    /// With no map (the option off, or the screen has no cursor the probe can follow) the whole
-    /// drag is the stepped swipe: every step of distance is a direction press. On a screen with
-    /// nothing to choose ([`ProbeFailure::NothingToChoose`]) the drag presses nothing and gives
-    /// no haptic tick. Outside a script screen the drag is dropped.
+    /// With no map (the screen has no cursor the probe can follow) or a screen with nothing to
+    /// choose ([`ProbeFailure::NothingToChoose`]) the drag presses nothing and gives no haptic
+    /// tick. With [`Self::probe_taps`] off the drag is the stepped swipe of the touch navigation
+    /// ([`Self::touch_navigation`]). Outside a script screen the drag is dropped.
     ///
     /// On a choice window (not a script screen) with the tap assist on, system variable 73 equal
     /// to 0 and no `\!` hold above it, a single finger's drag moves the cursor and never
@@ -2617,12 +2596,8 @@ impl EngineHost {
     ///   sound, as a hover, and the distance counts from there. A finger or a mouse button
     ///   going down on a row moves the cursor there at once, before it has dragged a tap's slop,
     ///   and the mouse hovering with no button does too (without a haptic tick);
-    /// - outside every row (above, below or beside the window) one Up or Down press per
-    ///   [`PointerInput::swipe_step`] of travel along the main axis, the remainder carried and
-    ///   counted from where the finger left the last row (or began). The press goes in through
-    ///   the pad's input, one every other tick, so the window's own wrap, cursor sound and key
-    ///   permissions apply. Left and Right press nothing;
-    /// - one haptic tick per cursor change or press, none for a drag that changes nothing;
+    /// - outside every row (above, below or beside the window) nothing is pressed;
+    /// - one haptic tick per cursor change, none for a drag that changes nothing;
     /// - lifting leaves the cursor where it is, with no Confirm: a drifted finger makes no tap.
     ///
     /// With the tap assist off or variable 73 equal to 1 (the finger is the mouse and the window
@@ -2639,7 +2614,7 @@ impl EngineHost {
             // as the screen is the same one.
             let same_screen = matches!(
                 self.drag,
-                DragMode::Select | DragMode::Waiting | DragMode::Stepped | DragMode::Ignored
+                DragMode::Select | DragMode::Waiting | DragMode::Ignored
             ) && self.touch_map.screen()
                 == Some(&ScreenSignature::of(&self.events));
             let dragging = pointer.dragging();
@@ -2649,9 +2624,7 @@ impl EngineHost {
             {
                 Some(at) => {
                     self.drag_at = Some(at);
-                    if dragging.is_some() {
-                        self.drag_backlog.extend(pointer.take_swipes(step));
-                    }
+                    pointer.take_swipes(step);
                 }
                 None => {
                     pointer.take_swipes(step);
@@ -2679,34 +2652,18 @@ impl EngineHost {
             self.begin_drag();
         }
         match self.drag {
-            DragMode::Stepped => {
-                let swipes = pointer.take_swipes(step);
-                self.assist_swipes(&swipes)
-            }
             DragMode::Select => {
-                let over_an_item = self
-                    .touch_map
+                // Read by place: over an item the selection snaps to it, and the distance counts
+                // from here. Outside every item nothing is pressed.
+                pointer.restart_swipes();
+                self.touch_map
                     .ready_for(&self.events)
-                    .is_some_and(|map| map.node_at(at).is_some());
-                if over_an_item {
-                    // Read by place: the item is snapped to, and the distance counts from here.
-                    pointer.restart_swipes();
-                    self.drag_backlog.clear();
-                    true
-                } else {
-                    // Pressed by the next tick, unless a snap's path is still being pressed.
-                    let swipes = pointer.take_swipes(step);
-                    self.drag_backlog.extend(&swipes);
-                    !swipes.is_empty()
-                }
+                    .is_some_and(|map| map.node_at(at).is_some())
             }
-            DragMode::Ignored => {
+            // The travel of the finger is no direction key: a screen with nothing to choose, a
+            // map that is still being built or one that could not be built is not stepped.
+            DragMode::Ignored | DragMode::Waiting => {
                 pointer.take_swipes(step);
-                false
-            }
-            DragMode::Waiting => {
-                // The travel is kept: no step of a quick drag is lost to the map being built.
-                self.drag_backlog.extend(pointer.take_swipes(step));
                 false
             }
             DragMode::Idle => false,
@@ -2730,20 +2687,16 @@ impl EngineHost {
         if self.drag != DragMode::Select {
             return false;
         }
-        let over_an_item = self
-            .touch_map
+        self.touch_map
             .ready_for(&self.events)
-            .is_some_and(|map| map.node_at(at).is_some());
-        self.drag_backlog.clear();
-        over_an_item
+            .is_some_and(|map| map.node_at(at).is_some())
     }
 
     /// The finger or mouse on a choice window: it moves the cursor and never confirms.
     /// The cursor goes where the finger lands or the mouse hovers (a finger or a button down is
-    /// a haptic tick, a hover is silent), follows it from row to row, or, for a drag outside the
-    /// rows, presses Up and Down for the distance it travels. A press that slides to another
-    /// row is no tap any more: lifting leaves that row selected. True when the cursor moved or
-    /// presses were queued.
+    /// a haptic tick, a hover is silent) and follows it from row to row; outside the rows nothing
+    /// is pressed. A press that slides to another row is no tap any more: lifting leaves that row
+    /// selected. True when the cursor moved.
     fn assist_choice_drag(&mut self, pointer: &mut PointerInput, step: i32) -> bool {
         self.drag = DragMode::Idle;
         self.drag_at = None;
@@ -2776,7 +2729,6 @@ impl EngineHost {
             // Read by place: the cursor goes to the row, as a hover, and the distance counts
             // again from where the finger leaves it.
             pointer.restart_swipes();
-            self.choice_queue.clear();
             let before = self
                 .events
                 .interpreter
@@ -2790,35 +2742,10 @@ impl EngineHost {
             }
             return true;
         }
-        if dragging.is_none() {
-            // Outside the rows only a drag steps.
-            pointer.take_swipes(step);
-            return false;
-        }
-        let presses: Vec<Swipe> = pointer
-            .take_swipes(step)
-            .into_iter()
-            .filter(|swipe| matches!(swipe, Swipe::Up | Swipe::Down))
-            .collect();
-        self.haptics += u32::try_from(presses.len()).unwrap_or(u32::MAX);
-        self.choice_queue.extend(&presses);
-        !presses.is_empty()
-    }
-
-    /// The press of a choice window's drag for this tick, if any: one per two ticks, as any
-    /// swipe, and none once the window is gone (a press on the map would walk).
-    fn next_choice_press(&mut self) -> Option<Swipe> {
-        if self.events.interpreter.choices().is_none() {
-            self.choice_queue.clear();
-            self.choice_gap = false;
-            return None;
-        }
-        if std::mem::take(&mut self.choice_gap) {
-            return None;
-        }
-        let press = self.choice_queue.pop_front()?;
-        self.choice_gap = true;
-        Some(press)
+        // Outside the rows the travel of the finger presses nothing: a thumb moving in empty space
+        // does not scroll the window.
+        pointer.take_swipes(step);
+        false
     }
 
     /// A drag starts on a script screen: picks how it is read, building the map if there is none.
@@ -2829,7 +2756,7 @@ impl EngineHost {
         let known = self.touch_map.screen() == Some(&screen);
         self.drag = match &self.touch_map {
             TouchMap::Ready { .. } if known => DragMode::Select,
-            TouchMap::Failed { .. } if known => DragMode::Stepped,
+            TouchMap::Failed { .. } if known => DragMode::Ignored,
             TouchMap::NothingToChoose { .. } if known => DragMode::Ignored,
             TouchMap::Building { .. } if known => DragMode::Waiting,
             _ => {
@@ -2855,10 +2782,10 @@ impl EngineHost {
                         DragMode::Ignored
                     }
                     Err(failure) => {
-                        log::debug!("drag: no map ({}); stepped swipes", failure.reason);
+                        log::debug!("drag: no map ({}); the drag is ignored", failure.reason);
                         self.touch_map = TouchMap::Failed { screen };
                         self.note_failed_probe();
-                        DragMode::Stepped
+                        DragMode::Ignored
                     }
                 }
             }
@@ -2950,54 +2877,9 @@ impl EngineHost {
             self.touch_map = TouchMap::Failed { screen };
             self.note_failed_probe();
             if self.drag == DragMode::Waiting {
-                self.drag = DragMode::Stepped;
+                self.drag = DragMode::Ignored;
             }
         }
-    }
-
-    /// After a tick: presses the steps of distance a drag made that are waiting. They wait while
-    /// the map is built, while a snap's path is pressed, and while the game is between two reads
-    /// of the keys; they go to the press queue together, one press per two ticks as any swipe.
-    /// A finger over an item reads by place and drops them (the distance counts again from where
-    /// it leaves the item), and so does a screen with nothing to choose. Steps that outlive the
-    /// screen are dropped: a press on the map would walk the hero.
-    fn release_drag_backlog(&mut self) {
-        if self.drag_backlog.is_empty() {
-            // Whatever emptied it, the next steps wait from zero.
-            self.backlog_stall = 0;
-            return;
-        }
-        // Between two reads of the keys the steps wait, also after the finger has lifted, for as
-        // long as the screen is up and for [`SWIPE_PATIENCE`] ticks at most.
-        if self.script_ui_active() {
-            self.backlog_stall = 0;
-        } else {
-            self.backlog_stall += 1;
-        }
-        if self.drag == DragMode::Ignored
-            || !(self.script_ui_active() || self.script_screen_alive())
-            || self.backlog_stall > SWIPE_PATIENCE
-        {
-            self.drag_backlog.clear();
-            self.backlog_stall = 0;
-            return;
-        }
-        if self.drag == DragMode::Waiting || !self.script_ui_active() || self.probe_replay.is_some()
-        {
-            return;
-        }
-        if self.drag == DragMode::Select
-            && let Some(at) = self.drag_at
-            && self
-                .touch_map
-                .ready_for(&self.events)
-                .is_some_and(|map| map.node_at(at).is_some())
-        {
-            self.drag_backlog.clear();
-            return;
-        }
-        self.haptics += u32::try_from(self.drag_backlog.len()).unwrap_or(u32::MAX);
-        self.swipe_queue.extend(self.drag_backlog.drain(..));
     }
 
     /// After a tick, while a drag selects: when the finger is on an item other than the one the
@@ -3267,14 +3149,7 @@ impl EngineHost {
 
     /// Pins a locked camera on the hero again, after a transfer.
     fn recenter_camera(&mut self) {
-        let tile = self.tile_size as f32;
-        let (x, y) = self.player.render_position(tile);
-        self.camera.update(
-            x + tile / 2.0,
-            y + tile / 2.0,
-            self.map.width as f32 * tile,
-            self.map.height as f32 * tile,
-        );
+        self.follow_hero();
         let followed = (self.camera.x, self.camera.y);
         self.events.world.screen_scroll.recenter(followed);
         self.update_camera();
@@ -3583,9 +3458,15 @@ impl EngineHost {
     /// While on, a screen wider or taller than the game's draws more of the map around the game's
     /// frame: see [`Self::extended_frame`].
     pub fn set_extend_aspect(&mut self, aspect: Option<f32>) {
-        self.extend_aspect = aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0);
+        let aspect = aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0);
+        let changed = aspect != self.extend_aspect;
+        self.extend_aspect = aspect;
         if self.extend_aspect.is_none() {
             self.extended_scene = None;
+        }
+        if changed {
+            // The camera is clamped to the view the screen shows: follow the hero again.
+            self.update_camera();
         }
     }
 
@@ -4286,16 +4167,31 @@ impl EngineHost {
         }) = target;
     }
 
-    /// Centers the camera on the middle of the player's tile.
-    fn update_camera(&mut self) {
+    /// Centers the camera on the middle of the hero's tile, clamped to the map. With "Extend Map"
+    /// on (and the map not zoomed) it is the widened view that is clamped, so the map's edges stick
+    /// to the screen's edges instead of the nominal view's and no void shows outside a map big
+    /// enough to fill the screen.
+    fn follow_hero(&mut self) {
         let tile = self.tile_size as f32;
         let (x, y) = self.player.render_position(tile);
-        self.camera.update(
-            x + tile / 2.0,
-            y + tile / 2.0,
-            self.map.width as f32 * tile,
-            self.map.height as f32 * tile,
-        );
+        let (target_x, target_y) = (x + tile / 2.0, y + tile / 2.0);
+        let (map_w, map_h) = (self.map.width as f32 * tile, self.map.height as f32 * tile);
+        let nominal = (self.framebuffer.width, self.framebuffer.height);
+        let extended = self
+            .extend_aspect
+            .filter(|_| self.events.world.map_zoom.is_neutral())
+            .map(|aspect| Camera2D::extended_size(aspect, nominal.0, nominal.1));
+        match extended {
+            Some(extended) => self
+                .camera
+                .update_extended(target_x, target_y, map_w, map_h, extended),
+            None => self.camera.update(target_x, target_y, map_w, map_h),
+        }
+    }
+
+    /// Centers the camera on the middle of the player's tile.
+    fn update_camera(&mut self) {
+        self.follow_hero();
         // The scroll of command 281 moves it, or a lock pins it.
         let (x, y) = self
             .events
@@ -4856,6 +4752,34 @@ mod tests {
             host.set_extend_aspect(aspect);
             host.render();
             assert!(host.extended_frame().is_none(), "{aspect:?}");
+        }
+    }
+
+    #[test]
+    fn extend_map_clamps_the_widened_view_to_the_map() {
+        let mut host = host_with_a_parallel_event();
+        host.step();
+        let tile = host.tile_size as f32;
+        let map_w = host.map.width as f32 * tile;
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        let widened_left = host.camera.x - 106.0;
+        if map_w >= 533.0 {
+            assert!(
+                (0.0..=map_w - 533.0).contains(&widened_left),
+                "the widened view stays inside the map: {widened_left}"
+            );
+        } else {
+            assert_eq!(
+                widened_left,
+                -(533.0 - map_w) / 2.0,
+                "a small map is centered"
+            );
+        }
+        // Nothing widens a zoomed map or one without the option: the nominal clamp is back.
+        host.set_extend_aspect(None);
+        let nominal_left = host.camera.x;
+        if map_w >= 320.0 {
+            assert!((0.0..=map_w - 320.0).contains(&nominal_left));
         }
     }
 
@@ -6054,10 +5978,10 @@ mod tests {
     }
 
     #[test]
-    fn a_hover_over_a_screen_with_a_stepped_or_ignored_drag_keeps_its_place() {
+    fn a_hover_over_a_screen_with_an_ignored_or_waiting_drag_keeps_its_place() {
         // Not a script screen (the keys are not awaited): the drag's state is kept while the
         // screen is the same one, whichever way it was read.
-        for mode in [DragMode::Stepped, DragMode::Ignored] {
+        for mode in [DragMode::Waiting, DragMode::Ignored] {
             let mut host = EngineHost::new(AssetLoader::load_from(None));
             host.touch_map = TouchMap::Failed {
                 screen: ScreenSignature::of(&host.events),
@@ -6167,57 +6091,42 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_below_the_last_row_keeps_pressing_down_and_wraps() {
+    fn a_drag_below_the_last_row_presses_nothing() {
         let mut host = drag_choices(0x33);
         let from = row_center(&host, 2);
         let mut finger = Finger::at(&mut host, from);
         let start = off_the_rows(&host, true, 4);
         finger.drag_to(&mut host, start, 2);
-        let mut seen = vec![cursor(&host)];
-        // 3 s of travel straight down, 1 px a frame: 180 px, 7 presses.
+        host.take_haptics();
+        // 3 s of travel straight down in empty space: a thumb there does not scroll the window.
         for frame in 1..=180 {
             finger.move_to(&mut host, (start.0, start.1 + frame));
-            seen.push(cursor(&host));
+            assert_eq!(cursor(&host), Some(2), "frame {frame}");
         }
         for _ in 0..8 {
             finger.frame(&mut host);
         }
-        seen.push(cursor(&host));
-        seen.dedup();
-        assert!(
-            seen.windows(2)
-                .all(|pair| pair[1] == pair[0].map(|c| (c + 1) % 3)),
-            "each change is one Down with the wrap: {seen:?}"
-        );
-        assert!(
-            seen.len() >= 7,
-            "presses went on for the whole drag: {seen:?}"
-        );
+        assert_eq!(cursor(&host), Some(2));
+        assert_eq!(host.take_haptics(), 0);
     }
 
     #[test]
-    fn a_drag_above_the_first_row_keeps_pressing_up() {
+    fn a_drag_above_the_first_row_presses_nothing() {
         let mut host = drag_choices(0x33);
         let from = row_center(&host, 0);
         let mut finger = Finger::at(&mut host, from);
         let start = off_the_rows(&host, false, 4);
         finger.drag_to(&mut host, start, 2);
-        let mut seen = vec![cursor(&host)];
+        host.take_haptics();
         for frame in 1..=120 {
             finger.move_to(&mut host, (start.0, start.1 - frame));
-            seen.push(cursor(&host));
+            assert_eq!(cursor(&host), Some(0), "frame {frame}");
         }
         for _ in 0..8 {
             finger.frame(&mut host);
         }
-        seen.push(cursor(&host));
-        seen.dedup();
-        assert!(
-            seen.windows(2)
-                .all(|pair| pair[1] == pair[0].map(|c| (c + 2) % 3)),
-            "each change is one Up with the wrap: {seen:?}"
-        );
-        assert!(seen.len() >= 5, "got {seen:?}");
+        assert_eq!(cursor(&host), Some(0));
+        assert_eq!(host.take_haptics(), 0);
     }
 
     #[test]
@@ -6709,55 +6618,9 @@ mod tests {
         finger.drag_to(&mut host, (100, 300), 2);
         finger.lift(&mut host);
         assert_eq!(host.take_haptics(), 0);
-        assert!(host.choice_queue.is_empty());
         assert!(
             host.events.shown_message().is_some(),
             "a drag is no tap: the message stays"
-        );
-    }
-
-    #[test]
-    fn the_wait_of_a_new_backlog_does_not_start_from_the_last_ones_count() {
-        // A script screen that is busy and reads no key: the steps of a drag wait for it.
-        let mut host = EngineHost::new(AssetLoader::load_from(None));
-        let wait = EventCommand {
-            command_type: 180,
-            int_args: vec![10_000],
-            branch_depth: 0,
-            str_args: Vec::new(),
-            route: None,
-        };
-        let scope = wolf_core::EventScope {
-            map_id: 1,
-            event_id: wolf_core::NO_MAP_EVENT,
-        };
-        host.events.interpreter.start(scope, &[wait]);
-        host.touch_navigation = true;
-        host.step();
-        assert!(host.script_screen_alive() && !host.script_ui_active());
-        host.drag_backlog.push_back(Swipe::Down);
-        for _ in 0..SWIPE_PATIENCE - 10 {
-            host.step();
-        }
-        assert!(!host.drag_backlog.is_empty(), "still waiting");
-        // The steps are dropped some other way (the finger entered an item); a tick passes.
-        host.drag_backlog.clear();
-        host.step();
-        // A new drag's steps get the whole patience.
-        host.drag_backlog.push_back(Swipe::Down);
-        for _ in 0..SWIPE_PATIENCE - 1 {
-            host.step();
-        }
-        assert!(
-            !host.drag_backlog.is_empty(),
-            "the count of the steps before is not theirs"
-        );
-        for _ in 0..3 {
-            host.step();
-        }
-        assert!(
-            host.drag_backlog.is_empty(),
-            "they do expire after the patience"
         );
     }
 
