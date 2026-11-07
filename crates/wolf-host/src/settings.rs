@@ -20,8 +20,15 @@ const SOUNDFONT_KEY: &str = "soundfont";
 const SHARED_ASKED_KEY: &str = "shared_folder_asked";
 /// The key of one favorited game; the file holds one line per game.
 const FAVORITE_KEY: &str = "favorite";
+/// The key of the opt-out of the automatic update check. Written only when the check is off.
+const AUTO_CHECK_KEY: &str = "auto_check_updates";
+/// The key of the Unix time (seconds) of the last automatic update check. Written only when set.
+const LAST_CHECK_KEY: &str = "last_update_check_epoch";
 /// The key of the folder the player chose to keep the games in.
 const GAMES_DIR_KEY: &str = "shared_games_dir";
+/// How long the automatic update check waits after the last one: a day, so GitHub's limit for
+/// callers with no account (60 requests an hour) is never near and the battery is spared.
+pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 86_400;
 /// The value of [`SoundFontChoice::Builtin`].
 const BUILTIN_VALUE: &str = "builtin";
 /// What precedes the file name in the value of [`SoundFontChoice::File`].
@@ -387,6 +394,13 @@ pub struct PlayerSettings {
     /// "storage" build), whatever the answer was: the question is not asked again. Written only
     /// when set, so a file of a player who never met the question reads as it always did.
     pub shared_folder_asked: bool,
+    /// Whether the app asks GitHub for a newer release by itself when it starts (at most once a
+    /// day, see [`Self::update_check_due`]). The Check for Updates button works either way.
+    /// Written only when off.
+    pub auto_check_updates: bool,
+    /// The Unix time, in seconds, of the last automatic check; `0` when there has been none.
+    /// Written only when set.
+    pub last_update_check_epoch: u64,
     /// The slugs (folder names) of the games the player starred, in the order they were starred.
     /// Written one `favorite=` line each, and only when there are some.
     pub favorites: Vec<String>,
@@ -434,6 +448,8 @@ impl Default for PlayerSettings {
             show_collision: false,
             show_event_ids: false,
             shared_folder_asked: false,
+            auto_check_updates: true,
+            last_update_check_epoch: 0,
             favorites: Vec::new(),
             shared_games_dir: None,
             unknown: Vec::new(),
@@ -457,6 +473,15 @@ impl PlayerSettings {
     /// Whether the game folder `slug` is starred.
     pub fn is_favorite(&self, slug: &str) -> bool {
         self.favorites.iter().any(|held| held == slug)
+    }
+
+    /// Whether the automatic update check is to run at `now` (Unix seconds): it is on, and the
+    /// last one was at least [`UPDATE_CHECK_INTERVAL_SECS`] ago. A clock set back before the last
+    /// check counts as due, so a wrong clock cannot silence the check for good.
+    pub fn update_check_due(&self, now: u64) -> bool {
+        self.auto_check_updates
+            && (self.last_update_check_epoch > now
+                || now - self.last_update_check_epoch >= UPDATE_CHECK_INTERVAL_SECS)
     }
 
     /// Stars (`true`) or unstars (`false`) the game folder `slug`; whether that changed anything.
@@ -602,6 +627,15 @@ impl PlayerSettings {
                     settings.show_event_ids = parse_flag(value, defaults.show_event_ids);
                 }
                 SHARED_ASKED_KEY => settings.shared_folder_asked = value.trim() == "1",
+                AUTO_CHECK_KEY => {
+                    settings.auto_check_updates = parse_flag(value, defaults.auto_check_updates);
+                }
+                LAST_CHECK_KEY => {
+                    settings.last_update_check_epoch = value
+                        .trim()
+                        .parse()
+                        .unwrap_or(defaults.last_update_check_epoch);
+                }
                 FAVORITE_KEY => {
                     settings.set_favorite(value.trim(), true);
                 }
@@ -688,6 +722,15 @@ impl PlayerSettings {
         if self.shared_folder_asked {
             text.push_str(&format!("{SHARED_ASKED_KEY}=1\n"));
         }
+        if !self.auto_check_updates {
+            text.push_str(&format!("{AUTO_CHECK_KEY}=0\n"));
+        }
+        if self.last_update_check_epoch != 0 {
+            text.push_str(&format!(
+                "{LAST_CHECK_KEY}={}\n",
+                self.last_update_check_epoch
+            ));
+        }
         for slug in &self.favorites {
             text.push_str(&format!("{FAVORITE_KEY}={slug}\n"));
         }
@@ -732,6 +775,8 @@ impl PlayerSettings {
     pub fn parse_override(base: &Self, text: &str) -> Self {
         let mut settings = Self::parse_over(base, text);
         settings.shared_folder_asked = base.shared_folder_asked;
+        settings.auto_check_updates = base.auto_check_updates;
+        settings.last_update_check_epoch = base.last_update_check_epoch;
         settings.favorites.clone_from(&base.favorites);
         settings.shared_games_dir.clone_from(&base.shared_games_dir);
         settings.unknown.clone_from(&base.unknown);
@@ -748,6 +793,8 @@ impl PlayerSettings {
         for line in own.lines().filter(|line| !line.starts_with('#')) {
             let key = line.split_once('=').map_or("", |(key, _)| key);
             if key == SHARED_ASKED_KEY
+                || key == AUTO_CHECK_KEY
+                || key == LAST_CHECK_KEY
                 || key == FAVORITE_KEY
                 || key == GAMES_DIR_KEY
                 || self.unknown.iter().any(|(k, _)| k == key)
@@ -1019,10 +1066,95 @@ mod tests {
             show_collision: true,
             show_event_ids: true,
             shared_folder_asked: true,
+            auto_check_updates: false,
+            last_update_check_epoch: 1_700_000_000,
             favorites: vec!["a Wolf game".into(), "Dark Forest".into()],
             shared_games_dir: Some("/storage/emulated/0/Games".into()),
             unknown: vec![("futuristic_option".into(), "super_turbo".into())],
         }
+    }
+
+    #[test]
+    fn the_update_check_settings_default_to_on_and_never_and_are_written_only_when_changed() {
+        let defaults = PlayerSettings::default();
+        assert!(defaults.auto_check_updates);
+        assert_eq!(defaults.last_update_check_epoch, 0);
+        let text = defaults.to_text();
+        assert!(!text.contains("auto_check_updates") && !text.contains("last_update_check"));
+        assert_eq!(PlayerSettings::parse(""), defaults);
+
+        let changed = PlayerSettings {
+            auto_check_updates: false,
+            last_update_check_epoch: 1_700_000_123,
+            ..PlayerSettings::default()
+        };
+        let text = changed.to_text();
+        assert!(text.contains("auto_check_updates=0\n"), "{text}");
+        assert!(
+            text.contains("last_update_check_epoch=1700000123\n"),
+            "{text}"
+        );
+        assert_eq!(PlayerSettings::parse(&text), changed);
+        // Nonsense keeps the defaults.
+        let odd = PlayerSettings::parse("auto_check_updates=perhaps\nlast_update_check_epoch=-4\n");
+        assert_eq!(odd, defaults);
+    }
+
+    #[test]
+    fn the_update_check_choice_survives_a_save_and_a_load() {
+        let dir = std::env::temp_dir().join(format!("wolf-host-updates-{}", std::process::id()));
+        let file = dir.join("settings.ini");
+        let _ = std::fs::remove_dir_all(&dir);
+        let saved = PlayerSettings {
+            auto_check_updates: false,
+            last_update_check_epoch: 42,
+            ..PlayerSettings::default()
+        };
+        saved.save(&file).unwrap();
+        let loaded = PlayerSettings::load(&file);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!loaded.auto_check_updates);
+        assert_eq!(loaded.last_update_check_epoch, 42);
+    }
+
+    #[test]
+    fn the_update_check_is_due_once_a_day_and_never_when_off() {
+        let day = UPDATE_CHECK_INTERVAL_SECS;
+        assert_eq!(day, 86_400);
+        let mut settings = PlayerSettings::default();
+        // No check yet: due.
+        assert!(settings.update_check_due(1_700_000_000));
+        settings.last_update_check_epoch = 1_700_000_000;
+        assert!(!settings.update_check_due(1_700_000_000));
+        assert!(!settings.update_check_due(1_700_000_000 + day - 1));
+        assert!(settings.update_check_due(1_700_000_000 + day));
+        assert!(settings.update_check_due(1_700_000_000 + 10 * day));
+        // A clock set back: due, not silent until it catches up.
+        assert!(settings.update_check_due(1_600_000_000));
+        // Off: never.
+        settings.auto_check_updates = false;
+        assert!(!settings.update_check_due(1_700_000_000 + 10 * day));
+        settings.last_update_check_epoch = 0;
+        assert!(!settings.update_check_due(u64::MAX));
+    }
+
+    #[test]
+    fn a_games_settings_never_hold_or_change_the_update_check() {
+        let base = PlayerSettings {
+            auto_check_updates: false,
+            last_update_check_epoch: 99,
+            ..PlayerSettings::default()
+        };
+        let layered = PlayerSettings::parse_override(
+            &base,
+            "auto_check_updates=1\nlast_update_check_epoch=5\nhaptics=0\n",
+        );
+        assert!(!layered.auto_check_updates);
+        assert_eq!(layered.last_update_check_epoch, 99);
+        assert!(!layered.haptics);
+        let text = layered.to_override_text(&base);
+        assert!(!text.contains("update"), "{text}");
+        assert!(text.contains("haptics=0"));
     }
 
     #[test]

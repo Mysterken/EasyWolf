@@ -26,7 +26,7 @@ The APK takes the game's own identity, all from the game's files:
 com.easywolf.engine.restricted. It lists the games added through the system's file picker and plays the
 chosen one. It carries the web client's SoundFont (microGM, crates/wolf-web/assets/) as
 assets/soundfont.sf2, the music of the games that bring none. It turns with the sensor in all four rotations (fullSensor), as the phone's
-auto-rotate allows. Its only permission is VIBRATE.
+auto-rotate allows. Its permissions are VIBRATE, INTERNET, POST_NOTIFICATIONS and WAKE_LOCK.
 `--blank --storage` (or `--storage` alone) builds the same app as the storage flavour: crate feature
 `all-files`, the extra permission MANAGE_EXTERNAL_STORAGE (All files access), the name "EasyWolf"
 and the id com.easywolf.engine, so that it installs beside the default (restricted) build
@@ -49,8 +49,8 @@ compiled by a recent JDK, so a class name with a `$` stops the build.
 
 Then smoke-checks the APK: verifies native library, classes.dex, manifest, asset file tree count
 against the source Data/ directory and, with the SDK's aapt, the package id, name, icon and
-screen orientation, that our activity is the launchable one and the permissions: VIBRATE alone, or
-VIBRATE and MANAGE_EXTERNAL_STORAGE for `--storage`.
+screen orientation, that our activity is the launchable one and the permissions: the four base ones,
+or those and MANAGE_EXTERNAL_STORAGE for `--storage`.
 
 Usage:
     python3 tools/package_apk.py --data path/to/Game/Data [--out-dir dist/android]
@@ -87,9 +87,14 @@ CARGO_TOML = ANDROID_CRATE_DIR / "Cargo.toml"
 JAVA_DIR = ANDROID_CRATE_DIR / "java"
 
 # The activity the manifest names (`[package.metadata.android.application.activity]`), and the
-# one permission the app asks for.
+# permissions every build asks for (the storage build adds one).
 ACTIVITY_CLASS = "com.easywolf.player.EasyWolfActivity"
-PERMISSIONS = ["android.permission.VIBRATE"]
+PERMISSIONS = [
+    "android.permission.VIBRATE",
+    "android.permission.INTERNET",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.WAKE_LOCK",
+]
 # The platform the Java is compiled against when it is installed (`target_sdk_version`).
 TARGET_SDK = 34
 

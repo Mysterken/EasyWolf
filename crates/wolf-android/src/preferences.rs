@@ -73,6 +73,8 @@ impl SettingsStore {
         settings
             .shared_games_dir
             .clone_from(&self.settings.shared_games_dir);
+        // Likewise the time of the last update check: the app's, written when the check starts.
+        settings.last_update_check_epoch = self.settings.last_update_check_epoch;
         let saved = settings
             .save(&self.file)
             .map_err(|error| format!("The settings could not be saved: {error}"));
@@ -119,6 +121,22 @@ impl SettingsStore {
             .map_err(|error| format!("The favorite could not be saved: {error}"));
         self.settings = settings;
         saved.map(|()| starred)
+    }
+
+    /// Writes down that the automatic update check ran at `epoch` (Unix seconds).
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written; the time holds for this run all the same, and the message is
+    /// for the log.
+    pub fn set_last_update_check(&mut self, epoch: u64) -> Result<(), String> {
+        let mut settings = self.settings.clone();
+        settings.last_update_check_epoch = epoch;
+        let saved = settings
+            .save(&self.file)
+            .map_err(|error| format!("The update check time could not be saved: {error}"));
+        self.settings = settings;
+        saved
     }
 
     /// Keeps the folder the player chose for the games (`None`: the default one) and writes the

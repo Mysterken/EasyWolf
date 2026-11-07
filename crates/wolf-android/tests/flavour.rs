@@ -32,11 +32,19 @@ fn the_all_files_feature_is_off_by_default() {
 }
 
 #[test]
-fn the_committed_manifest_asks_only_for_vibrate() {
+fn the_committed_manifest_permissions_match_expected() {
     let names: Vec<&str> = MANIFEST
         .lines()
         .map(str::trim)
         .filter_map(|line| line.strip_prefix("name = \"android.permission."))
         .collect();
-    assert_eq!(names, ["VIBRATE\""]);
+    assert_eq!(
+        names,
+        [
+            "VIBRATE\"",
+            "INTERNET\"",
+            "POST_NOTIFICATIONS\"",
+            "WAKE_LOCK\""
+        ]
+    );
 }

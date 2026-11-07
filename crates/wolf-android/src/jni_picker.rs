@@ -182,6 +182,78 @@ impl Picker for JniPicker {
         .ok()?
     }
 
+    fn show_job_notification(
+        &self,
+        id: u32,
+        title: &str,
+        status: &str,
+        progress: u32,
+        max: u32,
+        ongoing: bool,
+    ) {
+        let clamp = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
+        if let Err(error) = self.call(|env, activity| {
+            let (title, status) = (env.new_string(title)?, env.new_string(status)?);
+            env.call_method(
+                activity,
+                "showJobNotification",
+                "(ILjava/lang/String;Ljava/lang/String;IIZ)V",
+                &[
+                    JValue::Int(clamp(id)),
+                    JValue::Object(&title),
+                    JValue::Object(&status),
+                    JValue::Int(clamp(progress)),
+                    JValue::Int(clamp(max)),
+                    JValue::Bool(u8::from(ongoing)),
+                ],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("the notification was not posted: {error}");
+        }
+    }
+
+    fn cancel_job_notification(&self, id: u32) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(
+                activity,
+                "cancelJobNotification",
+                "(I)V",
+                &[JValue::Int(i32::try_from(id).unwrap_or(i32::MAX))],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("the notification was not cancelled: {error}");
+        }
+    }
+
+    fn acquire_wake_lock(&self) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(activity, "acquireWakeLock", "()V", &[])?;
+            Ok(())
+        }) {
+            log::warn!("the wake lock was not acquired: {error}");
+        }
+    }
+
+    fn release_wake_lock(&self) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(activity, "releaseWakeLock", "()V", &[])?;
+            Ok(())
+        }) {
+            log::warn!("the wake lock was not released: {error}");
+        }
+    }
+
+    fn ensure_notification_permission(&self) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(activity, "ensureNotificationPermission", "()V", &[])?;
+            Ok(())
+        }) {
+            log::warn!("the notification permission was not asked: {error}");
+        }
+    }
+
     fn take_picked(&self) -> Option<Picked> {
         self.take_answer("takePicked")
     }

@@ -219,6 +219,85 @@ struct GameScope {
     file: PathBuf,
 }
 
+/// The id of the notification that follows an import.
+const NOTIFICATION_IMPORT: u32 = 1001;
+/// The id of the notification that follows a removal.
+const NOTIFICATION_REMOVE: u32 = 1002;
+/// The least time between two posts of one job's notification: the system's notification service
+/// is a Binder call away, and a copy reports hundreds of times a second.
+const NOTIFICATION_INTERVAL: Duration = Duration::from_millis(250);
+/// How often the loop wakes to follow a job while the app has no window (in the background).
+const BACKGROUND_POLL: Duration = Duration::from_millis(250);
+
+/// What was last posted to the notification of one job, so that the next post waits for a change
+/// and for [`NOTIFICATION_INTERVAL`].
+#[derive(Debug, Default)]
+struct NoticeThrottle {
+    posted: Option<(Instant, String)>,
+}
+
+impl NoticeThrottle {
+    /// Whether `status` is to be posted at `now`: the first one always, then only a different one
+    /// and not before the interval has passed. Remembers what it allows.
+    fn allows(&mut self, now: Instant, status: &str) -> bool {
+        let due = match &self.posted {
+            None => true,
+            Some((at, last)) => {
+                last != status && now.saturating_duration_since(*at) >= NOTIFICATION_INTERVAL
+            }
+        };
+        if due {
+            self.posted = Some((now, status.to_owned()));
+        }
+        due
+    }
+
+    /// Forgets the job: the next one posts at once.
+    fn reset(&mut self) {
+        self.posted = None;
+    }
+}
+
+/// How far a job is, in whole percent: of the bytes when the total is known, else of the files.
+fn percent_of(progress: &wolf_host::import::Progress, by_bytes: bool) -> u32 {
+    let (done, total) = if by_bytes && progress.bytes_total > 0 {
+        (progress.bytes_done, progress.bytes_total)
+    } else {
+        (progress.files_done as u64, progress.files_total as u64)
+    };
+    if total == 0 {
+        return 0;
+    }
+    u32::try_from((u128::from(done.min(total)) * 100 / u128::from(total)).min(100)).unwrap_or(100)
+}
+
+/// The line under the title of the notification of an import under way.
+fn import_status(progress: &wolf_host::import::Progress) -> String {
+    if progress.bytes_total > 0 {
+        const MB: f64 = 1024.0 * 1024.0;
+        format!(
+            "{}% \u{2022} {:.1} MB / {:.1} MB ({}/{} files)",
+            percent_of(progress, true),
+            progress.bytes_done as f64 / MB,
+            progress.bytes_total as f64 / MB,
+            progress.files_done,
+            progress.files_total,
+        )
+    } else {
+        format!("Extracting files ({} files)...", progress.files_done)
+    }
+}
+
+/// The line under the title of the notification of a removal under way.
+fn removal_status(progress: &wolf_host::import::Progress) -> String {
+    format!(
+        "{}% \u{2022} Deleting files ({}/{})",
+        percent_of(progress, false),
+        progress.files_done,
+        progress.files_total,
+    )
+}
+
 /// The mobile host: touches and keys to the engine, ticked at a fixed rate,
 /// each new frame presented scaled to the screen. With a [`GameLibrary`] it
 /// starts as the library screen and returns to it from a game's title.
@@ -253,6 +332,12 @@ pub struct MobileApp {
     pending_archive_cleanup: Option<std::path::PathBuf>,
     /// The game being deleted from the library, if any.
     remove_job: Option<RemoveJob>,
+    /// What the notification of the import shows, and when it was posted.
+    import_notice: NoticeThrottle,
+    /// What the notification of the removal shows, and when it was posted.
+    remove_notice: NoticeThrottle,
+    /// The wake lock is held, for a running import or removal.
+    wake_lock_held: bool,
     /// The patch being copied into the store, if any.
     patch_job: Option<PatchJob>,
     /// The save-to dialog is open for the saves of this game (its slug).
@@ -473,6 +558,9 @@ impl MobileApp {
             import: None,
             pending_archive_cleanup: None,
             remove_job: None,
+            import_notice: NoticeThrottle::default(),
+            remove_notice: NoticeThrottle::default(),
+            wake_lock_held: false,
             patch_job: None,
             awaiting_create: None,
             saves_plan: None,
@@ -815,6 +903,39 @@ impl MobileApp {
                 links,
                 updates,
             }));
+    }
+
+    /// The look for a newer release that the app makes by itself when it starts: only if the
+    /// player left "Check for Updates Automatically" on, and at most once a day. The button of
+    /// the About section is not held to either.
+    pub fn auto_check_for_updates(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        self.auto_check_for_updates_at(now);
+    }
+
+    /// [`Self::auto_check_for_updates`] at the Unix time `now`, in seconds.
+    fn auto_check_for_updates_at(&mut self, now: u64) {
+        let Some(store) = &mut self.settings else {
+            return;
+        };
+        if !store.settings().update_check_due(now) {
+            return;
+        }
+        let can_fetch = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.can_fetch_release());
+        if !can_fetch || self.update_check.is_some() {
+            return;
+        }
+        // Written first: a check that fails (no network) still counts, or an offline phone would
+        // ask at every start.
+        if let Err(message) = store.set_last_update_check(now) {
+            log::warn!("{message}");
+        }
+        self.check_for_updates();
     }
 
     /// Looks for a newer release in the background and tells the About section how it went. Does
@@ -2169,9 +2290,21 @@ impl MobileApp {
                 false
             }
             Ok(plan) => {
-                let job = ImportJob::start(picker, picked, dest, plan);
+                let job = ImportJob::start(picker.clone(), picked, dest, plan);
                 scene.show_import(job.name());
+                let title = format!("Importing {}...", job.name());
                 self.import = Some(job);
+                self.import_notice.reset();
+                picker.ensure_notification_permission();
+                picker.show_job_notification(
+                    NOTIFICATION_IMPORT,
+                    &title,
+                    "Starting...",
+                    0,
+                    0,
+                    true,
+                );
+                self.sync_wake_lock();
                 true
             }
         }
@@ -2184,13 +2317,34 @@ impl MobileApp {
         };
         let progress = job.progress();
         let outcome = job.finished();
+        let name = job.name().to_owned();
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.set_import_progress(progress);
         }
         let Some(outcome) = outcome else {
+            let status = import_status(&progress);
+            if self.import_notice.allows(Instant::now(), &status)
+                && let Some(picker) = &self.picker
+            {
+                let max = if progress.bytes_total > 0 || progress.files_total > 0 {
+                    100
+                } else {
+                    0
+                };
+                let percent = percent_of(&progress, true);
+                picker.show_job_notification(
+                    NOTIFICATION_IMPORT,
+                    &format!("Importing {name}..."),
+                    &status,
+                    percent,
+                    max,
+                    true,
+                );
+            }
             return;
         };
         self.import = None;
+        self.sync_wake_lock();
         if let Some(library) = &self.library {
             library.hide_from_media_scanner();
         }
@@ -2200,6 +2354,32 @@ impl MobileApp {
         };
         scene.end_import();
         let archive = self.pending_archive_cleanup.take();
+        // Dismissible, whatever came of it; a cancelled import leaves a note too.
+        let (done_title, done_status) = match &outcome {
+            Ok(path) => {
+                let added = scene
+                    .games()
+                    .iter()
+                    .find(|game| game.source_path == *path)
+                    .map_or_else(|| name.clone(), |game| game.title.clone());
+                ("Import complete".to_owned(), format!("Added {added}"))
+            }
+            Err(ImportError::Cancelled) => (
+                "Import cancelled".to_owned(),
+                format!("{name} import cancelled"),
+            ),
+            Err(error) => ("Import failed".to_owned(), error.to_string()),
+        };
+        if let Some(picker) = &self.picker {
+            picker.show_job_notification(
+                NOTIFICATION_IMPORT,
+                &done_title,
+                &done_status,
+                0,
+                0,
+                false,
+            );
+        }
         match outcome {
             Ok(path) => {
                 let title = scene
@@ -2244,13 +2424,59 @@ impl MobileApp {
         match library.removal(&game) {
             Some(Ok(job)) => {
                 scene.show_removal(job.name());
+                let title = format!("Removing {}...", job.name());
                 self.remove_job = Some(job);
+                self.remove_notice.reset();
+                if let Some(picker) = &self.picker {
+                    picker.ensure_notification_permission();
+                    picker.show_job_notification(
+                        NOTIFICATION_REMOVE,
+                        &title,
+                        "Starting...",
+                        0,
+                        0,
+                        true,
+                    );
+                }
+                self.sync_wake_lock();
             }
             Some(Err(why)) => scene.set_message(Some(why)),
             None => {
                 let removed = library.remove(&game);
                 self.finish_removal(&game.title, removed);
             }
+        }
+    }
+
+    /// Holds the wake lock while an import or a removal runs and lets it go when the last one
+    /// ends, so that a copy goes on with the screen off.
+    fn sync_wake_lock(&mut self) {
+        let wanted = self.import.is_some() || self.remove_job.is_some();
+        if wanted == self.wake_lock_held {
+            return;
+        }
+        self.wake_lock_held = wanted;
+        if let Some(picker) = &self.picker {
+            if wanted {
+                picker.acquire_wake_lock();
+            } else {
+                picker.release_wake_lock();
+            }
+        }
+    }
+
+    /// What the loop does with no window (the app is in the background): follows a running import
+    /// or removal, so that its notification moves and its end is noticed, and wakes again soon
+    /// while one runs. Otherwise it waits for the window to come back.
+    fn background_flow(&mut self) -> ControlFlow {
+        if self.import.is_some() || self.remove_job.is_some() {
+            self.poll_import();
+            self.poll_remove();
+        }
+        if self.import.is_some() || self.remove_job.is_some() {
+            ControlFlow::WaitUntil(Instant::now() + BACKGROUND_POLL)
+        } else {
+            ControlFlow::Wait
         }
     }
 
@@ -2266,11 +2492,43 @@ impl MobileApp {
             scene.set_import_progress(progress);
         }
         let Some(outcome) = outcome else {
+            let status = removal_status(&progress);
+            if self.remove_notice.allows(Instant::now(), &status)
+                && let Some(picker) = &self.picker
+            {
+                let max = if progress.files_total > 0 { 100 } else { 0 };
+                picker.show_job_notification(
+                    NOTIFICATION_REMOVE,
+                    &format!("Removing {title}..."),
+                    &status,
+                    percent_of(&progress, false),
+                    max,
+                    true,
+                );
+            }
             return;
         };
         self.remove_job = None;
+        self.sync_wake_lock();
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.end_import();
+        }
+        if let Some(picker) = &self.picker {
+            let (done_title, done_status) = match &outcome {
+                Ok(()) => (
+                    "Removal complete".to_owned(),
+                    format!("Removed {title}. Saves preserved."),
+                ),
+                Err(why) => ("Removal failed".to_owned(), why.clone()),
+            };
+            picker.show_job_notification(
+                NOTIFICATION_REMOVE,
+                &done_title,
+                &done_status,
+                0,
+                0,
+                false,
+            );
         }
         self.finish_removal(&title, outcome);
     }
@@ -2985,7 +3243,7 @@ impl ApplicationHandler for MobileApp {
     /// until the next one. With no window the loop just waits for `Resumed`.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.presenter.is_none() {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            event_loop.set_control_flow(self.background_flow());
             return;
         }
         let report = self.tick(Instant::now());
@@ -5997,6 +6255,251 @@ mod tests {
         }
     }
 
+    // ----- progress notifications and the wake lock of the jobs -----
+
+    mod job_notifications {
+        use super::*;
+        use crate::picker::fake::PostedNotification;
+        use pretty_assertions::assert_eq;
+        use std::sync::atomic::Ordering;
+        use wolf_host::import::Progress;
+
+        fn progress(files: (usize, usize), bytes: (u64, u64)) -> Progress {
+            Progress {
+                files_done: files.0,
+                files_total: files.1,
+                bytes_done: bytes.0,
+                bytes_total: bytes.1,
+            }
+        }
+
+        fn posted(picker: &FakePicker) -> Vec<PostedNotification> {
+            picker.notifications.lock().unwrap().clone()
+        }
+
+        #[test]
+        fn the_import_status_shows_percent_megabytes_and_files_or_just_the_files_found() {
+            const MB: u64 = 1024 * 1024;
+            assert_eq!(
+                import_status(&progress((3, 12), (5 * MB / 2, 10 * MB))),
+                "25% \u{2022} 2.5 MB / 10.0 MB (3/12 files)"
+            );
+            assert_eq!(
+                import_status(&progress((7, 0), (0, 0))),
+                "Extracting files (7 files)..."
+            );
+            assert_eq!(percent_of(&progress((0, 0), (0, 0)), true), 0);
+            // Never above 100, whatever the counts say.
+            assert_eq!(percent_of(&progress((0, 0), (11, 10)), true), 100);
+            assert_eq!(
+                percent_of(&progress((0, 0), (u64::MAX, u64::MAX)), true),
+                100
+            );
+        }
+
+        #[test]
+        fn the_removal_status_counts_files() {
+            assert_eq!(
+                removal_status(&progress((50, 200), (0, 0))),
+                "25% \u{2022} Deleting files (50/200)"
+            );
+            assert_eq!(
+                removal_status(&progress((0, 0), (0, 0))),
+                "0% \u{2022} Deleting files (0/0)"
+            );
+        }
+
+        #[test]
+        fn a_notification_waits_for_a_change_and_for_a_quarter_of_a_second() {
+            let mut throttle = NoticeThrottle::default();
+            let start = Instant::now();
+            assert!(throttle.allows(start, "0%"), "the first goes out at once");
+            assert!(
+                !throttle.allows(start + Duration::from_millis(10), "1%"),
+                "too soon"
+            );
+            assert!(
+                !throttle.allows(start + Duration::from_millis(400), "0%"),
+                "nothing changed"
+            );
+            assert!(throttle.allows(start + Duration::from_millis(250), "1%"));
+            assert!(!throttle.allows(start + Duration::from_millis(300), "2%"));
+            throttle.reset();
+            assert!(throttle.allows(start + Duration::from_millis(301), "2%"));
+        }
+
+        #[test]
+        fn an_import_posts_its_progress_and_a_dismissible_end_and_holds_the_wake_lock_meanwhile() {
+            let dest = Dest::new();
+            let picker = Arc::new(FakePicker::answering(
+                picked(PickedKind::Folder, "Fixture Game"),
+                files(),
+            ));
+            picker.hold.store(true, Ordering::Relaxed);
+            let mut rig = rig(0, Some(picker.clone()), Some(&dest));
+            tap_add(&mut rig.app);
+            tap_spot(&mut rig.app, LauncherSpot::AddFolder);
+            tick_until(&mut rig.app, |app| app.import.is_some());
+            // The start is posted at once, ongoing, and the permission was asked for.
+            let first = posted(&picker);
+            assert_eq!(first[0].id, NOTIFICATION_IMPORT);
+            assert_eq!(first[0].title, "Importing Fixture Game...");
+            assert!(first[0].ongoing);
+            assert_eq!(
+                picker.notification_permission_asks.load(Ordering::Relaxed),
+                1
+            );
+            assert_eq!(*picker.wake_locks.lock().unwrap(), ["acquire"]);
+
+            picker.hold.store(false, Ordering::Relaxed);
+            tick_until(&mut rig.app, |app| app.import.is_none());
+            let all = posted(&picker);
+            let last = all.last().unwrap();
+            assert_eq!(last.id, NOTIFICATION_IMPORT);
+            assert_eq!(last.title, "Import complete");
+            assert!(last.status.starts_with("Added "), "{}", last.status);
+            assert!(!last.ongoing, "the player can dismiss it");
+            assert!(all[..all.len() - 1].iter().all(|n| n.ongoing));
+            assert_eq!(*picker.wake_locks.lock().unwrap(), ["acquire", "release"]);
+        }
+
+        #[test]
+        fn a_cancelled_import_says_so_and_lets_the_lock_go() {
+            let dest = Dest::new();
+            let picker = Arc::new(FakePicker::answering(
+                picked(PickedKind::Folder, "Fixture Game"),
+                files(),
+            ));
+            picker.hold.store(true, Ordering::Relaxed);
+            let mut rig = rig(0, Some(picker.clone()), Some(&dest));
+            tap_add(&mut rig.app);
+            tap_spot(&mut rig.app, LauncherSpot::AddFolder);
+            tick_until(&mut rig.app, |app| {
+                app.scene().is_some_and(|s| s.is_importing())
+            });
+            tap_spot(&mut rig.app, LauncherSpot::CancelImport);
+            picker.hold.store(false, Ordering::Relaxed);
+            tick_until(&mut rig.app, |app| app.import.is_none());
+            let all = posted(&picker);
+            let last = all.last().unwrap();
+            assert_eq!(last.title, "Import cancelled");
+            assert_eq!(last.status, "Fixture Game import cancelled");
+            assert!(!last.ongoing);
+            assert_eq!(*picker.wake_locks.lock().unwrap(), ["acquire", "release"]);
+        }
+
+        #[test]
+        fn a_failed_import_posts_the_reason() {
+            let dest = Dest::new();
+            let picker = Arc::new(FakePicker::answering(
+                picked(PickedKind::Folder, "Fixture Game"),
+                files(),
+            ));
+            // No room for the game.
+            let picker = Arc::new(FakePicker {
+                free: Some(1),
+                ..Arc::try_unwrap(picker).ok().unwrap()
+            });
+            let mut rig = rig(0, Some(picker.clone()), Some(&dest));
+            tap_add(&mut rig.app);
+            tap_spot(&mut rig.app, LauncherSpot::AddFolder);
+            tick_until(&mut rig.app, |app| {
+                app.import.is_none() && app.scene().is_some_and(|s| s.message().is_some())
+            });
+            let all = posted(&picker);
+            let last = all.last().unwrap();
+            assert_eq!(last.title, "Import failed");
+            assert!(!last.status.is_empty());
+            assert!(!last.ongoing);
+            assert_eq!(*picker.wake_locks.lock().unwrap(), ["acquire", "release"]);
+        }
+
+        #[test]
+        fn the_loop_follows_a_job_in_the_background_and_sleeps_when_there_is_none() {
+            let dest = Dest::new();
+            let picker = Arc::new(FakePicker::answering(
+                picked(PickedKind::Folder, "Fixture Game"),
+                files(),
+            ));
+            picker.hold.store(true, Ordering::Relaxed);
+            let mut rig = rig(0, Some(picker.clone()), Some(&dest));
+            // No job: the loop just waits for the window.
+            assert!(matches!(rig.app.background_flow(), ControlFlow::Wait));
+            tap_add(&mut rig.app);
+            tap_spot(&mut rig.app, LauncherSpot::AddFolder);
+            tick_until(&mut rig.app, |app| app.import.is_some());
+            // The app has no window now: only the background poll runs the job to its end.
+            assert!(rig.app.presenter.is_none());
+            let before = Instant::now();
+            match rig.app.background_flow() {
+                ControlFlow::WaitUntil(at) => {
+                    let wait = at.saturating_duration_since(before);
+                    assert!(wait <= Duration::from_millis(260), "{wait:?}");
+                    assert!(wait >= Duration::from_millis(200), "{wait:?}");
+                }
+                other => panic!("expected a wake-up in a quarter second, got {other:?}"),
+            }
+            picker.hold.store(false, Ordering::Relaxed);
+            let until = Instant::now() + Duration::from_secs(20);
+            while rig.app.import.is_some() {
+                assert!(Instant::now() < until, "gave up waiting");
+                let _ = rig.app.background_flow();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(matches!(rig.app.background_flow(), ControlFlow::Wait));
+            assert_eq!(posted(&picker).last().unwrap().title, "Import complete");
+            assert_eq!(*picker.wake_locks.lock().unwrap(), ["acquire", "release"]);
+        }
+
+        #[test]
+        fn a_removal_posts_its_progress_and_end_and_holds_the_wake_lock() {
+            let mut rig = PatchRig::new();
+            let picker = Arc::new(FakePicker::default());
+            rig.app.set_picker(picker.clone());
+            rig.app.show_library();
+            ask_remove(&mut rig.app, 0);
+            tap_spot(&mut rig.app, LauncherSpot::ConfirmRemove);
+            assert!(rig.app.remove_job.is_some());
+            let first = posted(&picker);
+            assert_eq!(first[0].id, NOTIFICATION_REMOVE);
+            assert!(
+                first[0].title.starts_with("Removing "),
+                "{}",
+                first[0].title
+            );
+            assert!(first[0].ongoing);
+            assert_eq!(*picker.wake_locks.lock().unwrap(), ["acquire"]);
+            tick_until(&mut rig.app, |app| app.remove_job.is_none());
+            let all = posted(&picker);
+            let last = all.last().unwrap();
+            assert_eq!(last.id, NOTIFICATION_REMOVE);
+            assert_eq!(last.title, "Removal complete");
+            assert_eq!(last.status, "Removed New Game. Saves preserved.");
+            assert!(!last.ongoing);
+            assert_eq!(*picker.wake_locks.lock().unwrap(), ["acquire", "release"]);
+        }
+
+        #[test]
+        fn an_import_and_a_removal_together_keep_the_lock_until_the_last_ends() {
+            let dest = Dest::new();
+            let picker = Arc::new(FakePicker::default());
+            let mut rig = rig(0, Some(picker.clone()), Some(&dest));
+            let spare = Dest::new();
+            let job = RemoveJob::start("A".to_owned(), spare.0.join("gone"), None, "a".to_owned());
+            rig.app.remove_job = Some(job);
+            rig.app.sync_wake_lock();
+            assert_eq!(*picker.wake_locks.lock().unwrap(), ["acquire"]);
+            rig.app.sync_wake_lock();
+            assert_eq!(
+                *picker.wake_locks.lock().unwrap(),
+                ["acquire"],
+                "asked for once"
+            );
+            tick_until(&mut rig.app, |app| app.remove_job.is_none());
+            assert_eq!(*picker.wake_locks.lock().unwrap(), ["acquire", "release"]);
+        }
+    }
+
     // ----- the About section: the repository link and the check for a newer release -----
 
     mod about {
@@ -6086,6 +6589,98 @@ mod tests {
             app.check_for_updates();
             tick_until(&mut app, |app| status(app) != UpdateStatus::Checking);
             assert_eq!(picker.fetches.load(Ordering::Relaxed), 1);
+        }
+
+        #[test]
+        fn the_automatic_check_runs_at_most_once_a_day_and_remembers_when() {
+            const T: u64 = 1_700_000_000;
+            let (mut app, picker, home) = web_app(Some(NEWER));
+            let fetches = || picker.fetches.load(Ordering::Relaxed);
+            app.auto_check_for_updates_at(T);
+            tick_until(&mut app, |app| status(app) != UpdateStatus::Checking);
+            assert_eq!(fetches(), 1);
+            assert!(matches!(status(&app), UpdateStatus::Available(_)));
+            // Written to the file, where the next start finds it.
+            let kept = wolf_host::settings::Settings::load(&home.0.join("internal/settings.ini"));
+            assert_eq!(kept.last_update_check_epoch, T);
+            assert!(kept.auto_check_updates);
+
+            for later in [T, T + 60, T + 86_399] {
+                app.auto_check_for_updates_at(later);
+                assert_eq!(fetches(), 1, "too soon at {later}");
+            }
+            app.auto_check_for_updates_at(T + 86_400);
+            tick_until(&mut app, |app| status(app) != UpdateStatus::Checking);
+            assert_eq!(fetches(), 2);
+
+            // A new start (a new app on the same file) is held to the same day.
+            let mut again = rig(1, Some(picker.clone()), None).app;
+            again.set_settings(
+                home.0.join("internal/settings.ini"),
+                home.0.join("Soundfonts"),
+            );
+            again.auto_check_for_updates_at(T + 86_400 + 5);
+            assert_eq!(fetches(), 2);
+            again.auto_check_for_updates_at(T + 2 * 86_400);
+            tick_until(&mut again, |app| status(app) != UpdateStatus::Checking);
+            assert_eq!(fetches(), 3);
+        }
+
+        #[test]
+        fn the_automatic_check_is_off_when_the_player_turned_it_off_and_the_button_still_works() {
+            let (mut app, picker, home) = web_app(Some(NEWER));
+            std::fs::create_dir_all(home.0.join("internal")).unwrap();
+            std::fs::write(
+                home.0.join("internal/settings.ini"),
+                "auto_check_updates=0\n",
+            )
+            .unwrap();
+            app.set_settings(
+                home.0.join("internal/settings.ini"),
+                home.0.join("Soundfonts"),
+            );
+            app.auto_check_for_updates_at(1_700_000_000);
+            for _ in 0..20 {
+                tick(&mut app);
+            }
+            assert_eq!(status(&app), UpdateStatus::Unknown);
+            assert_eq!(picker.fetches.load(Ordering::Relaxed), 0);
+            // The file was not touched: no check happened.
+            let kept = wolf_host::settings::Settings::load(&home.0.join("internal/settings.ini"));
+            assert_eq!(kept.last_update_check_epoch, 0);
+            // The manual button ignores both the switch and the day.
+            assert!(matches!(checked(&mut app), UpdateStatus::Available(_)));
+            assert_eq!(picker.fetches.load(Ordering::Relaxed), 1);
+        }
+
+        #[test]
+        fn the_automatic_check_needs_a_picker_that_reaches_the_web() {
+            let (mut app, picker, home) = web_app(Some(NEWER));
+            picker.links_only.store(true, Ordering::Relaxed);
+            app.auto_check_for_updates_at(1_700_000_000);
+            assert_eq!(picker.fetches.load(Ordering::Relaxed), 0);
+            let kept = wolf_host::settings::Settings::load(&home.0.join("internal/settings.ini"));
+            assert_eq!(
+                kept.last_update_check_epoch, 0,
+                "no check, nothing to remember"
+            );
+        }
+
+        #[test]
+        fn saving_the_settings_keeps_the_time_of_the_last_check() {
+            const T: u64 = 1_700_000_000;
+            let (mut app, _picker, home) = web_app(Some(NEWER));
+            app.auto_check_for_updates_at(T);
+            tick_until(&mut app, |app| status(app) != UpdateStatus::Checking);
+            // The modal's copy of the settings is older than the check; an edit saves it all.
+            let mut edited = app.session.settings().clone();
+            edited.last_update_check_epoch = 0;
+            edited.auto_check_updates = false;
+            app.session.replace_settings(edited);
+            app.save_settings(false);
+            let kept = wolf_host::settings::Settings::load(&home.0.join("internal/settings.ini"));
+            assert!(!kept.auto_check_updates, "the switch is the modal's");
+            assert_eq!(kept.last_update_check_epoch, T, "the time is the app's");
         }
 
         /// Opens the settings on the Display tab in a window tall enough to show its About section.

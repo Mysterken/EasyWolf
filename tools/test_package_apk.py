@@ -419,6 +419,9 @@ application-icon-160:'res/mipmap-anydpi-v26/ic_launcher.xml'
 application-icon-480:'res/mipmap-anydpi-v26/ic_launcher.xml'
 application: label='Bob's Game' icon='res/mipmap-anydpi-v26/ic_launcher.xml'
 uses-permission: name='android.permission.VIBRATE'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.WAKE_LOCK'
 launchable-activity: name='com.easywolf.player.EasyWolfActivity'  label='' icon=''
 """
 
@@ -432,7 +435,7 @@ class BadgingTest(unittest.TestCase):
         self.assertEqual(len(badging["icons"]), 2)
         self.assertTrue(badging["launchable"])
         self.assertEqual(badging["launchable_activity"], "com.easywolf.player.EasyWolfActivity")
-        self.assertEqual(badging["permissions"], ["android.permission.VIBRATE"])
+        self.assertEqual(badging["permissions"], pkg.PERMISSIONS)
 
     def test_it_is_checked_against_the_identity(self):
         identity = pkg.Identity("Bob's Game", "Game.dat", "com.easywolf.game.made_up_abc123", "x", "x")
@@ -446,7 +449,7 @@ class BadgingTest(unittest.TestCase):
              "launchable activity"),
             (BADGING + "uses-permission: name='android.permission.MANAGE_EXTERNAL_STORAGE'\n",
              "permissions"),
-            (BADGING.replace("uses-permission: name='android.permission.VIBRATE'\n", ""),
+            (BADGING.replace("uses-permission: name='android.permission.INTERNET'\n", ""),
              "permissions"),
         ]:
             problems = pkg.check_identity(pkg.parse_badging(broken), identity)
@@ -456,7 +459,7 @@ class BadgingTest(unittest.TestCase):
         identity = pkg.Identity("  Spaced\nTitle ", "Game.dat", "a.b", "x", "x")
         badging = {"package": "a.b", "label": "Spaced Title", "icon": "res/ic_launcher.xml",
                    "icons": [], "launchable": "launchable-activity: x",
-                   "launchable_activity": pkg.ACTIVITY_CLASS, "permissions": ["android.permission.VIBRATE"]}
+                   "launchable_activity": pkg.ACTIVITY_CLASS, "permissions": list(pkg.PERMISSIONS)}
         self.assertEqual(pkg.check_identity(badging, identity), [])
 
 
@@ -700,6 +703,7 @@ class StorageFlavourTest(unittest.TestCase):
 
     MANAGE = "android.permission.MANAGE_EXTERNAL_STORAGE"
     VIBRATE = "android.permission.VIBRATE"
+    BASE_PERMISSIONS = pkg.PERMISSIONS
     BASE = ["lib/arm64-v8a/libmain.so", "classes.dex", "assets/soundfont.sf2"]
 
     def setUp(self):
@@ -739,11 +743,11 @@ class StorageFlavourTest(unittest.TestCase):
         self.assertEqual(storage.orientation, default.orientation)
         self.assertIsNone(storage.icon_files)
 
-    def test_the_default_identity_has_vibrate_and_no_feature_and_the_storage_one_adds_the_two(self):
+    def test_the_default_identity_has_the_base_permissions_and_no_feature_and_the_storage_one_adds_the_two(self):
         default, storage = pkg.blank_identity(), pkg.storage_identity()
-        self.assertEqual(list(default.permissions), [self.VIBRATE])
+        self.assertEqual(list(default.permissions), self.BASE_PERMISSIONS)
         self.assertEqual(default.features, ())
-        self.assertEqual(list(storage.permissions), [self.VIBRATE, self.MANAGE])
+        self.assertEqual(list(storage.permissions), [*self.BASE_PERMISSIONS, self.MANAGE])
         self.assertEqual(storage.features, ("all-files",))
 
     def test_the_build_asks_for_the_feature_only_for_the_storage_app(self):
@@ -759,7 +763,7 @@ class StorageFlavourTest(unittest.TestCase):
             text = committed.replace("\r\n", "\n").replace("\n", newline)
             changed = pkg.add_permission(text, self.MANAGE)
             self.assertEqual(re.findall(r'name = "(android\.permission\.[A-Z_]+)"', changed),
-                             [self.VIBRATE, self.MANAGE])
+                             [*self.BASE_PERMISSIONS, self.MANAGE])
             added = (f"{newline}[[package.metadata.android.uses_permission]]{newline}"
                      f'name = "{self.MANAGE}"{newline}')
             self.assertEqual(changed.replace(added, "", 1), text)
@@ -784,7 +788,7 @@ class StorageFlavourTest(unittest.TestCase):
                 text = (crate / "Cargo.toml").read_text(encoding="utf-8")
                 self.assertIn('package = "com.easywolf.engine"', text)
                 self.assertEqual(re.findall(r'name = "(android\.permission\.[A-Z_]+)"', text),
-                                 [self.VIBRATE, self.MANAGE])
+                                 [*self.BASE_PERMISSIONS, self.MANAGE])
                 self.assertIn('orientation = "fullSensor"', text)
                 # Same name as the restricted build: strings.xml is left as committed.
                 self.assertEqual((crate / "res" / "values" / "strings.xml").read_bytes(), pkg.STRINGS_XML.read_bytes())
@@ -834,7 +838,7 @@ class StorageFlavourTest(unittest.TestCase):
 
     def test_the_manifest_check_expects_the_permission_list_of_the_mode_both_ways(self):
         both = pkg.parse_badging(BADGING + f"uses-permission: name='{self.MANAGE}'\n")
-        only_vibrate = pkg.parse_badging(BADGING)
+        base_only = pkg.parse_badging(BADGING)
         default = pkg.Identity("Bob's Game", "x", "com.easywolf.game.made_up_abc123", "x", "x")
         storage = pkg.Identity("Bob's Game", "x", "com.easywolf.game.made_up_abc123", "x", "x",
                             permissions=pkg.storage_identity().permissions)
@@ -842,11 +846,11 @@ class StorageFlavourTest(unittest.TestCase):
         def has_permission_problem(badging, identity):
             return any("permissions" in problem for problem in pkg.check_identity(badging, identity))
 
-        self.assertFalse(has_permission_problem(only_vibrate, default))
+        self.assertFalse(has_permission_problem(base_only, default))
         self.assertFalse(has_permission_problem(both, storage))
         self.assertTrue(has_permission_problem(both, default), "a default build with the extra permission")
-        self.assertTrue(has_permission_problem(only_vibrate, storage), "a storage build without it")
-        other = pkg.parse_badging(BADGING + "uses-permission: name='android.permission.INTERNET'\n")
+        self.assertTrue(has_permission_problem(base_only, storage), "a storage build without it")
+        other = pkg.parse_badging(BADGING + "uses-permission: name='android.permission.CAMERA'\n")
         self.assertTrue(has_permission_problem(other, default))
         self.assertTrue(has_permission_problem(other, storage))
 
@@ -943,12 +947,12 @@ class JavaDexTest(unittest.TestCase):
                 pkg.smoke_check(apk, set(), [], blank=True)
             self.assertIn("classes.dex", err.getvalue())
 
-    def test_the_committed_manifest_names_the_activity_and_asks_only_for_vibrate(self):
+    def test_the_committed_manifest_names_the_activity_and_asks_for_the_base_permissions(self):
         text = pkg.CARGO_TOML.read_text(encoding="utf-8")
         self.assertIn(f'name = "{pkg.ACTIVITY_CLASS}"', text)
         self.assertIn("has_code = true", text)
         self.assertEqual(re.findall(r'name = "(android\.permission\.[A-Z_]+)"', text),
-                         ["android.permission.VIBRATE"])
+                         pkg.PERMISSIONS)
 
     @unittest.skipUnless(pkg.find_java_tool(pkg.setup_android_env(), "javac")
                          and pkg.find_build_tool(pkg.setup_android_env(), "d8")

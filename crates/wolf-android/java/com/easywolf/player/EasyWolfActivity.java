@@ -2,6 +2,11 @@
 package com.easywolf.player;
 
 import android.app.NativeActivity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
@@ -10,6 +15,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
@@ -42,10 +48,18 @@ public class EasyWolfActivity extends NativeActivity {
     private static final int REQUEST_SOUNDFONT = 4103;
     private static final int REQUEST_CREATE = 4104;
     private static final int REQUEST_IMAGE = 4105;
+    private static final int REQUEST_NOTIFICATIONS = 4106;
+    /** The channel of the progress notifications of imports and removals. */
+    private static final String CHANNEL_ID_JOBS = "easywolf_jobs";
+    /** The longest the wake lock of a running job is held, should the job never release it. */
+    private static final long WAKE_LOCK_TIMEOUT_MS = 15L * 60L * 1000L;
     /** The most bytes of the answer to the release request that are read. */
     private static final int MAX_RELEASE_BYTES = 262144;
     /** The most entries {@link #listTree} returns; a longer tree is a whole storage, not a game. */
     private static final int MAX_ENTRIES = 200000;
+
+    /** Keeps the processor awake while a game is imported or removed; null when not held. */
+    private PowerManager.WakeLock jobWakeLock;
 
     /** The picker's answer not yet taken: {@code kind TAB uri TAB name}, else null. */
     private String picked;
@@ -96,6 +110,135 @@ public class EasyWolfActivity extends NativeActivity {
     public boolean canFetchRelease() {
         return checkSelfPermission("android.permission.INTERNET")
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
+     * Asks the player once for the right to post notifications, which Android 13 (API 33) and
+     * later make a runtime permission. A refusal is harmless: the system drops the notifications
+     * and the job goes on.
+     */
+    public void ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                if (checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(
+                            new String[] {"android.permission.POST_NOTIFICATIONS"},
+                            REQUEST_NOTIFICATIONS);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "the notification permission was not asked: " + e);
+            }
+        }
+    }
+
+    private void ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager =
+                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null && manager.getNotificationChannel(CHANNEL_ID_JOBS) == null) {
+                // Low importance: a progress bar in the status bar and the drawer, no sound.
+                NotificationChannel channel = new NotificationChannel(
+                        CHANNEL_ID_JOBS, "Background Tasks", NotificationManager.IMPORTANCE_LOW);
+                channel.setDescription("Progress of game imports and removals");
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    /**
+     * Keeps the processor awake, for at most {@link #WAKE_LOCK_TIMEOUT_MS}, while a game is
+     * extracted or deleted with the screen off. Does nothing if it is already held.
+     */
+    public synchronized void acquireWakeLock() {
+        try {
+            if (jobWakeLock == null) {
+                PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (power != null) {
+                    jobWakeLock = power.newWakeLock(
+                            PowerManager.PARTIAL_WAKE_LOCK, "EasyWolf:JobWakeLock");
+                    jobWakeLock.setReferenceCounted(false);
+                    jobWakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "the wake lock was not acquired: " + e);
+            jobWakeLock = null;
+        }
+    }
+
+    /** Lets the processor sleep again. Does nothing if the lock is not held. */
+    public synchronized void releaseWakeLock() {
+        try {
+            if (jobWakeLock != null && jobWakeLock.isHeld()) {
+                jobWakeLock.release();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "the wake lock was not released: " + e);
+        }
+        jobWakeLock = null;
+    }
+
+    /**
+     * Posts or updates the notification {@code id}. {@code max} above 0 shows a progress bar at
+     * {@code progress} of {@code max}, 0 an indeterminate one with {@code ongoing} true and none
+     * when it is false; an ongoing notification cannot be swiped away, a finished one can and
+     * goes when tapped.
+     */
+    public void showJobNotification(
+            int id, String title, String status, int progress, int max, boolean ongoing) {
+        try {
+            ensureNotificationChannel();
+            NotificationManager manager =
+                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(this, CHANNEL_ID_JOBS)
+                    : new Notification.Builder(this);
+            int icon = getApplicationInfo().icon != 0
+                    ? getApplicationInfo().icon
+                    : android.R.drawable.stat_sys_download;
+            builder.setSmallIcon(icon)
+                    .setContentTitle(title)
+                    .setContentText(status)
+                    .setOngoing(ongoing)
+                    .setOnlyAlertOnce(true);
+            if (max > 0) {
+                builder.setProgress(max, progress, false);
+            } else if (ongoing) {
+                builder.setProgress(0, 0, true);
+            }
+            if (!ongoing) {
+                builder.setAutoCancel(true);
+            }
+            // A tap returns to the app.
+            Intent intent = new Intent(this, EasyWolfActivity.class);
+            intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            builder.setContentIntent(PendingIntent.getActivity(this, id, intent, flags));
+            manager.notify(id, builder.build());
+        } catch (Exception e) {
+            // Also the SecurityException of API 33+ without the notification permission.
+            Log.w(TAG, "the notification was not posted: " + e);
+        }
+    }
+
+    /** Takes the notification {@code id} away. */
+    public void cancelJobNotification(int id) {
+        try {
+            NotificationManager manager =
+                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(id);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "the notification was not cancelled: " + e);
+        }
     }
 
     /**
