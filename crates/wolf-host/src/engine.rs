@@ -14,7 +14,7 @@ use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::follower::FOLLOWER_COUNT;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::map_edit::TileGrid;
-use wolf_core::picture::{Metrics, Picture, PictureMetrics, PictureSource, Pictures};
+use wolf_core::picture::{Metrics, Picture, PictureMetrics, PictureSource};
 use wolf_core::play_time::{MonotonicClock, PlayTime};
 use wolf_core::system_info::{
     FontMode, SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X,
@@ -44,7 +44,7 @@ use wolf_render::{
     RenderEntity, Scene, SceneInsets, Shadow, SheetLayout, StreamProgress, TapRing, Texture,
     TileMapView, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
     apply_screen_tone, apply_transition, event_entities_indexed, message_window_rect,
-    render_choices_colored, render_message, render_scene, render_scene_stacked, render_scene_with,
+    render_choices_colored, render_message, render_scene_stacked, render_scene_with,
     render_text_entry,
 };
 
@@ -3774,6 +3774,7 @@ impl EngineHost {
             textures: &self.picture_textures,
             images: &self.inline_images,
             scroll,
+            origin: (0, 0),
             scale,
             order: self.picture_order,
         }
@@ -3936,6 +3937,7 @@ impl EngineHost {
             textures: &self.picture_textures,
             images: &self.inline_images,
             scroll,
+            origin: (0, 0),
             scale,
             order: self.picture_order,
         };
@@ -3948,14 +3950,11 @@ impl EngineHost {
             nominal,
             &shaken,
         );
-        // With "Extend Map" the wide scene is drawn once, toned once, and its middle is the
-        // game's frame. The pictures that live inside the scene are drawn by the nominal pass
-        // only, so a map that has some keeps both passes.
-        let single_pass = extended_camera
-            .as_ref()
-            .filter(|_| !has_scene_pictures(&self.events.world.pictures, self.picture_order));
-        if let Some(wide) = single_pass {
+        // With "Extend Map" the wide scene is drawn once, pictures inside it included, and toned
+        // once; its middle is the game's frame. Without it the frame itself is drawn.
+        if let Some(wide) = &extended_camera {
             let inset = extended_inset(wide, nominal);
+            let inside = layer(1).with_origin(inset);
             draw_extended_scene(
                 &mut self.extended_scene,
                 wide,
@@ -3963,9 +3962,11 @@ impl EngineHost {
                 &shaken,
                 &scene,
                 self.clear_color,
+                &inside,
                 tone,
             );
         } else {
+            self.extended_scene = None;
             if self.picture_order == PictureOrder::AfterScene {
                 // Ver 2: the seven picture layers are drawn inside the scene,
                 // at the scene's own resolution, and the zoom scales the map
@@ -4006,42 +4007,30 @@ impl EngineHost {
             // The scene, its map-object pictures (negative IDs) included, is
             // tinted; the screen-space pictures (from 0, drawn below) are not.
             apply_screen_tone(&mut self.framebuffer, tone);
-            match &extended_camera {
-                Some(wide) => draw_extended_scene(
-                    &mut self.extended_scene,
-                    wide,
-                    extended_inset(wide, nominal),
-                    &shaken,
-                    &scene,
-                    self.clear_color,
-                    tone,
-                ),
-                None => self.extended_scene = None,
-            }
         }
         // The tap's pulse is over the map, under the pictures and windows.
         if let Some(ring) = &self.tap_ring {
             let zoom = (zoom.center(), zoom.percent());
-            if single_pass.is_none() {
-                ring.draw(&mut self.framebuffer, &shaken, zoom);
-            }
-            if let (Some(frame), Some(camera)) = (self.extended_scene.as_mut(), &extended_camera) {
-                ring.draw(frame, camera, zoom);
+            match (self.extended_scene.as_mut(), &extended_camera) {
+                (Some(frame), Some(camera)) => ring.draw(frame, camera, zoom),
+                _ => ring.draw(&mut self.framebuffer, &shaken, zoom),
             }
         }
         if self.show_collision || self.show_event_ids {
-            if single_pass.is_none() {
-                let mut frame = std::mem::replace(&mut self.framebuffer, FrameBuffer::new(0, 0));
-                self.draw_debug_overlays(&mut frame, &shaken);
-                self.framebuffer = frame;
-            }
-            if let (Some(mut frame), Some(camera)) = (self.extended_scene.take(), &extended_camera)
-            {
-                self.draw_debug_overlays(&mut frame, camera);
-                self.extended_scene = Some(frame);
+            match (self.extended_scene.take(), &extended_camera) {
+                (Some(mut frame), Some(camera)) => {
+                    self.draw_debug_overlays(&mut frame, camera);
+                    self.extended_scene = Some(frame);
+                }
+                _ => {
+                    let mut frame =
+                        std::mem::replace(&mut self.framebuffer, FrameBuffer::new(0, 0));
+                    self.draw_debug_overlays(&mut frame, &shaken);
+                    self.framebuffer = frame;
+                }
             }
         }
-        if let (Some(wide), Some(frame)) = (single_pass, self.extended_scene.as_ref()) {
+        if let (Some(wide), Some(frame)) = (&extended_camera, self.extended_scene.as_ref()) {
             // The game's frame is the middle of the wide scene, which is all of it drawn.
             let (left, top) = extended_inset(wide, nominal);
             self.framebuffer.copy_region_from(
@@ -4296,21 +4285,11 @@ fn extended_inset(wide: &Camera2D, nominal: (u32, u32)) -> (i32, i32) {
     )
 }
 
-/// True when a picture is drawn inside the map scene (a negative ID: behind the ground, between the
-/// layers, over the characters), not over it.
-fn has_scene_pictures(pictures: &Pictures, order: PictureOrder) -> bool {
-    pictures.iter().any(|(id, _)| {
-        !matches!(
-            order.slot_of(id),
-            PictureSlot::AfterScene | PictureSlot::AfterWindows
-        )
-    })
-}
-
 /// Draws the map scene past the game's frame for [`EngineHost::extended_frame`] into `slot` with
 /// the camera `wide` (`camera` widened), and tones it. The game's frame is the part of it that starts
 /// at `inset`; the panorama and fog, which a frame anchors to its own corner, are moved so that
 /// part shows what the game's own frame does.
+#[allow(clippy::too_many_arguments)]
 fn draw_extended_scene(
     slot: &mut Option<FrameBuffer>,
     wide: &Camera2D,
@@ -4318,6 +4297,7 @@ fn draw_extended_scene(
     camera: &Camera2D,
     scene: &Scene<'_>,
     clear_color: Color,
+    inside: &PictureLayer<'_>,
     tone: [i32; 3],
 ) {
     let size = (wide.viewport_width, wide.viewport_height);
@@ -4332,7 +4312,33 @@ fn draw_extended_scene(
         fog: scene.fog.map(|fog| fog.inset_by(inset)),
         ..*scene
     };
-    render_scene(frame, wide, &scene, clear_color);
+    if inside.order == PictureOrder::AfterScene {
+        let mut pictures = |dest: &mut FrameBuffer, slot: PictureSlot| inside.draw(dest, slot);
+        render_scene_stacked(
+            frame,
+            wide,
+            &scene,
+            clear_color,
+            &mut PictureStack {
+                pictures: &mut pictures,
+                zoom: None,
+            },
+        );
+    } else {
+        let mut behind = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::BehindGround);
+        let mut over = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::OverGround);
+        render_scene_with(
+            frame,
+            wide,
+            &scene,
+            clear_color,
+            &mut SceneInsets {
+                behind_ground: &mut behind,
+                over_ground: &mut over,
+                zoom: None,
+            },
+        );
+    }
     apply_screen_tone(frame, tone);
 }
 
@@ -5001,46 +5007,58 @@ mod tests {
     }
 
     #[test]
-    fn a_map_with_pictures_inside_the_scene_keeps_the_nominal_pass() {
-        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
-        let mut host = host_with_a_parallel_event();
-        host.set_extend_aspect(Some(20.0 / 9.0));
-        host.step();
-        for (id, inside) in [(5, false), (100_000, false), (-5, true), (-300_000, true)] {
-            let mut pictures = Pictures::default();
-            pictures.apply(PictureCommand {
-                ids: (id, id),
-                delay: 0,
-                action: PictureAction::Show {
-                    source: PictureSource::File("Picture/none.png".to_owned()),
-                    change: PictureChange::default(),
-                },
-            });
-            for order in [PictureOrder::AfterScene, PictureOrder::Legacy] {
-                let legacy_outside = order == PictureOrder::Legacy && id == -300_000;
+    fn pictures_inside_the_scene_are_drawn_once_into_the_wide_scene() {
+        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+        for order in [PictureOrder::AfterScene, PictureOrder::Legacy] {
+            for link_to_scroll in [false, true] {
+                let mut host = host_with_a_parallel_event();
+                host.picture_order = order;
+                host.clear_color = Color::RED;
+                host.events.world.screen_tone.change([130, 90, 120], 0);
+                host.set_extend_aspect(Some(20.0 / 9.0));
+                host.step();
+                host.render();
+                let bare = host.framebuffer.clone();
+                for (id, x, y) in [(-1, 12, 20), (-150_000, 60, 8), (-300_000, 4, 4)] {
+                    host.events.world.pictures.apply(PictureCommand {
+                        ids: (id, id),
+                        delay: 0,
+                        action: PictureAction::Show {
+                            source: PictureSource::Window {
+                                file: "<SQUARE>".to_owned(),
+                                width: 30,
+                                height: 30,
+                            },
+                            change: PictureChange {
+                                x: Some(x),
+                                y: Some(y),
+                                link_to_scroll,
+                                ..PictureChange::default()
+                            },
+                        },
+                    });
+                }
+                host.step();
+                host.render();
+                let wide_frame = host.framebuffer.clone();
+                let scene = host.extended_scene.clone().expect("an extended scene");
+                assert_eq!((scene.width, scene.height), (534, 240));
+                assert_ne!(wide_frame, bare, "the pictures are in the game's frame");
                 assert_eq!(
-                    has_scene_pictures(&pictures, order),
-                    inside || legacy_outside,
-                    "picture {id} in {order:?}"
+                    wide_frame,
+                    middle_of(&scene, (320, 240), (107, 0)),
+                    "one pass: {order:?}, linked {link_to_scroll}"
+                );
+                // The game's frame is what a screen of its own shape draws, pictures and tone
+                // included.
+                host.extend_aspect = None;
+                host.render();
+                assert_eq!(
+                    host.framebuffer, wide_frame,
+                    "{order:?}, linked {link_to_scroll}"
                 );
             }
         }
-        host.events.world.pictures.apply(PictureCommand {
-            ids: (-1, -1),
-            delay: 0,
-            action: PictureAction::Show {
-                source: PictureSource::File("Picture/none.png".to_owned()),
-                change: PictureChange::default(),
-            },
-        });
-        host.render();
-        // Both passes ran: the game's frame is its own, and the wide scene is still drawn.
-        let scene = host.extended_scene.clone().expect("an extended scene");
-        assert_eq!((scene.width, scene.height), (534, 240));
-        assert_eq!(
-            host.shown_frame().get_pixel(107, 0),
-            host.presentation().get_pixel(0, 0)
-        );
     }
 
     #[test]
