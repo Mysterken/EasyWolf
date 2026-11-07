@@ -962,7 +962,12 @@ class JavaDexTest(unittest.TestCase):
             classes = sorted(p.name for p in pathlib.Path(tmp).rglob("*.class"))
             self.assertEqual(
                 classes,
-                ["EasyWolfActivity.class", "PickLauncher.class", "SettingsLauncher.class"],
+                [
+                    "EasyWolfActivity.class",
+                    "PickLauncher.class",
+                    "SettingsLauncher.class",
+                    "UrlLauncher.class",
+                ],
             )
 
 

@@ -85,6 +85,56 @@ const LONG_PRESS_SECONDS: u32 = 2;
 /// short side.
 const PANEL_TAP_SLOP: f64 = 0.04;
 
+/// The rows of the options sheet that choose the folder of the games: the choice, and the way back
+/// to the default folder while one was chosen.
+fn games_folder_rows(chosen: Option<String>) -> Vec<crate::launcher_scene::SettingsRow> {
+    use crate::launcher_scene::SettingsRow;
+    let mut rows = vec![SettingsRow {
+        label: "Change Shared Games Folder",
+        value: chosen.clone().unwrap_or_else(|| "Default".to_owned()),
+        choices: Vec::new(),
+        tap: Some(LauncherEvent::ChangeSharedFolder),
+    }];
+    if chosen.is_some() {
+        rows.push(SettingsRow {
+            label: "Use the Default Games Folder",
+            value: "EasyWolf/Games".to_owned(),
+            choices: Vec::new(),
+            tap: Some(LauncherEvent::UseDefaultGamesFolder),
+        });
+    }
+    rows
+}
+
+/// Whether `url` is a page of this project's repository: the one link the app opens in the
+/// browser. The repository's address followed by nothing or by a path, so a longer repository name
+/// does not pass.
+fn is_project_link(url: &str) -> bool {
+    use wolf_host::update_check::REPOSITORY_URL;
+    url.strip_prefix(REPOSITORY_URL)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The bytes of the image `picked` names, for an icon: at most
+/// [`wolf_host::game_metadata::MAX_ICON_BYTES`] of them.
+fn read_picked_image(picker: &dyn Picker, picked: &Picked) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let unreadable =
+        |error: &dyn std::fmt::Display| format!("{} could not be read: {error}", picked.name);
+    let max = wolf_host::game_metadata::MAX_ICON_BYTES;
+    let source = picker.open_source(picked)?;
+    let reader = source.open(0).map_err(|error| unreadable(&error))?;
+    let mut bytes = Vec::new();
+    reader
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unreadable(&error))?;
+    if bytes.len() > max {
+        return Err(format!("{} is too large for an icon.", picked.name));
+    }
+    Ok(bytes)
+}
+
 /// What the picker that is open is for: the answer is read accordingly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickPurpose {
@@ -96,6 +146,10 @@ enum PickPurpose {
     Patch,
     /// Saves to restore into the game whose saves the screen shows.
     SavesImport,
+    /// An image for the icon of the game whose details sheet is open.
+    Icon,
+    /// The folder the games are kept in.
+    GamesFolder,
 }
 
 /// The pick whose saves the player is asked about, with the game they would go to.
@@ -190,6 +244,8 @@ pub struct MobileApp {
     picker: Option<Arc<dyn Picker>>,
     /// The picker is open for this purpose: its answer is polled for.
     awaiting_pick: Option<PickPurpose>,
+    /// The request for the newest release that is under way, answered with its text.
+    update_check: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// The game being copied into the library, if any.
     import: Option<ImportJob>,
     /// The hand-placed `.7z` / `.rar` the running import unpacks; once it is unpacked, the
@@ -413,6 +469,7 @@ impl MobileApp {
             library: None,
             picker: None,
             awaiting_pick: None,
+            update_check: None,
             import: None,
             pending_archive_cleanup: None,
             remove_job: None,
@@ -592,6 +649,7 @@ impl MobileApp {
             self.show_library();
             return;
         }
+        self.serve_about();
         let open = self.session.is_open();
         if open && !was_open {
             self.release_touches();
@@ -740,6 +798,78 @@ impl MobileApp {
     /// Sets the file picker the library's Add game button opens.
     pub fn set_picker(&mut self, picker: Arc<dyn Picker>) {
         self.picker = Some(picker);
+        self.setup_about();
+    }
+
+    /// Gives the settings the About section when the picker can open a link and fetch the newest
+    /// release: the version, the repository button and the check.
+    fn setup_about(&mut self) {
+        // A game packaged in its own APK has no library, and says nothing of this app's releases.
+        let has = |ask: fn(&dyn Picker) -> bool| {
+            self.library.is_some() && self.picker.as_ref().is_some_and(|picker| ask(&**picker))
+        };
+        let (links, updates) = (has(|p| p.can_open_url()), has(|p| p.can_fetch_release()));
+        self.session
+            .set_about((links || updates).then(|| wolf_host::About {
+                version: wolf_host::update_check::APP_VERSION.to_owned(),
+                links,
+                updates,
+            }));
+    }
+
+    /// Looks for a newer release in the background and tells the About section how it went. Does
+    /// nothing while a look is under way or where the platform cannot reach the web.
+    pub fn check_for_updates(&mut self) {
+        if self.update_check.is_some() {
+            return;
+        }
+        let Some(picker) = self
+            .picker
+            .clone()
+            .filter(|picker| picker.can_fetch_release())
+        else {
+            return;
+        };
+        self.session
+            .set_update_status(wolf_host::update_check::UpdateStatus::Checking);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The app may be gone when the answer comes: nobody to tell.
+            let _ = sender.send(picker.fetch_latest_release());
+        });
+        self.update_check = Some(receiver);
+        self.overlay_dirty = true;
+    }
+
+    /// Takes the answer of the check for a newer release when it has come.
+    fn poll_update_check(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(receiver) = &self.update_check else {
+            return;
+        };
+        let status = match receiver.try_recv() {
+            Ok(answer) => answer.map_or(wolf_host::update_check::UpdateStatus::Failed, |json| {
+                wolf_host::update_check::status_for(&json, wolf_host::update_check::APP_VERSION)
+            }),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => wolf_host::update_check::UpdateStatus::Failed,
+        };
+        self.update_check = None;
+        self.session.set_update_status(status);
+        self.overlay_dirty = true;
+    }
+
+    /// Does what the About section asked: opens the link, looks for a newer release.
+    fn serve_about(&mut self) {
+        if let Some(url) = self.session.take_open_url() {
+            match &self.picker {
+                Some(picker) if is_project_link(&url) => picker.open_url(&url),
+                _ => log::warn!("a link was not opened: {url}"),
+            }
+        }
+        if self.session.take_update_check() {
+            self.check_for_updates();
+        }
     }
 
     /// Keeps the player's settings in `file`, and the SoundFont they choose in the folder
@@ -747,7 +877,17 @@ impl MobileApp {
     pub fn set_settings(&mut self, file: std::path::PathBuf, soundfonts_dir: std::path::PathBuf) {
         let store = SettingsStore::load(file, soundfonts_dir);
         self.session.adopt(store.settings().clone());
+        let chosen = store.settings().shared_games_dir.clone();
         self.settings = Some(store);
+        self.sync_favorites();
+        self.setup_about();
+        // The folder the player chose for the games last time.
+        if let (Some(dir), Some(library)) = (chosen, &mut self.library)
+            && library.set_custom_games_dir(Some(PathBuf::from(dir)))
+        {
+            library.prepare();
+            self.refresh_games();
+        }
         // A packaged game is running already: its audio and gamepad follow the file now.
         self.apply_settings();
         self.refresh_settings();
@@ -874,6 +1014,7 @@ impl MobileApp {
         // The library follows its background work (an import, a removal, a restore) at 60 Hz,
         // whatever pace the game it replaces ran at.
         self.timestep = FixedTimestep::new(LIBRARY_HZ, Instant::now());
+        self.sync_favorites();
         self.sync_patches();
         self.sync_saves();
         self.sync_location();
@@ -1037,6 +1178,29 @@ impl MobileApp {
                 LauncherEvent::ConfirmSavesImport => self.start_saves_import(),
                 LauncherEvent::DeclineSavesImport => self.saves_pending = None,
                 LauncherEvent::UndoSaves => self.undo_saves(),
+                LauncherEvent::ToggleFavorite(at) => self.toggle_favorite(at),
+                LauncherEvent::ChangeIcon => {
+                    if let Some(picker) = &self.picker {
+                        picker.pick_image();
+                        self.awaiting_pick = Some(PickPurpose::Icon);
+                    } else {
+                        scene.set_message(Some(
+                            "Choosing an image is not possible here.".to_owned(),
+                        ));
+                    }
+                }
+                LauncherEvent::SaveDetails(at) => self.save_details(at),
+                LauncherEvent::ChangeSharedFolder => {
+                    if let Some(picker) = &self.picker {
+                        picker.pick_folder();
+                        self.awaiting_pick = Some(PickPurpose::GamesFolder);
+                    } else {
+                        scene.set_message(Some(
+                            "Choosing a folder is not possible here.".to_owned(),
+                        ));
+                    }
+                }
+                LauncherEvent::UseDefaultGamesFolder => self.use_games_dir(None),
             }
         }
     }
@@ -1060,6 +1224,128 @@ impl MobileApp {
             PickPurpose::SoundFont => self.start_soundfont(picker, picked),
             PickPurpose::Patch => self.start_patch_job(picker, picked),
             PickPurpose::SavesImport => self.start_saves_plan(picker, picked),
+            PickPurpose::Icon => self.take_icon(&*picker, &picked),
+            PickPurpose::GamesFolder => self.take_games_folder(&*picker, &picked),
+        }
+    }
+
+    /// Keeps the games in the folder the player picked.
+    fn take_games_folder(&mut self, picker: &dyn Picker, picked: &Picked) {
+        match picked.kind {
+            PickedKind::Cancelled => {}
+            PickedKind::Error => self.say("The folder picker could not be opened."),
+            PickedKind::Folder => {
+                let external = picker.external_storage_path().unwrap_or_default();
+                match crate::location::tree_uri_to_path(&picked.uri, &external) {
+                    Some(dir) => self.use_games_dir(Some(dir)),
+                    None => self.say(
+                        "That folder cannot be used. Pick a folder in the phone's storage or on an SD card, not the storage itself.",
+                    ),
+                }
+            }
+            _ => self.say("Pick a folder."),
+        }
+    }
+
+    /// Keeps the games in `dir` (`None`: the default folder), remembers the choice, makes the
+    /// folder and lists the library again.
+    fn use_games_dir(&mut self, dir: Option<PathBuf>) {
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        if dir.is_some() && !library.can_choose_games_dir() {
+            self.say(
+                "Allow All files access first: the games folder is chosen in the shared folder.",
+            );
+            return;
+        }
+        if !library.set_custom_games_dir(dir.clone()) {
+            self.say("The games folder cannot be changed here.");
+            return;
+        }
+        library.prepare();
+        let text = dir.as_ref().map(|dir| dir.to_string_lossy().into_owned());
+        let saved = match &mut self.settings {
+            Some(store) => store.set_shared_games_dir(text.clone()),
+            None => Err("Settings cannot be kept on this device.".to_owned()),
+        };
+        self.refresh_games();
+        match (saved, text) {
+            (Err(message), _) => self.say(message),
+            (Ok(()), Some(text)) => self.tell(format!("The games are kept in {text} now.")),
+            (Ok(()), None) => self.tell("The games are kept in the default folder again."),
+        }
+    }
+
+    /// Reads the image the player picked for the details sheet and shows it as the new icon.
+    fn take_icon(&mut self, picker: &dyn Picker, picked: &Picked) {
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let outcome = match picked.kind {
+            PickedKind::Cancelled => return,
+            PickedKind::File => read_picked_image(picker, picked).and_then(|bytes| {
+                if scene.set_details_icon(bytes) {
+                    Ok(())
+                } else {
+                    Err("That file is not an image the library can show.".to_owned())
+                }
+            }),
+            PickedKind::Error => Err("The file picker could not be opened.".to_owned()),
+            _ => Err("Pick a .png, .jpg or .ico image.".to_owned()),
+        };
+        if let Err(message) = outcome {
+            scene.set_message(Some(message));
+        }
+    }
+
+    /// Stars game `index` of the list, or takes its star away.
+    fn toggle_favorite(&mut self, index: usize) {
+        let Some(slug) = self
+            .scene()
+            .and_then(|scene| scene.games().get(index))
+            .map(|game| game.slug.clone())
+        else {
+            return;
+        };
+        let Some(store) = &mut self.settings else {
+            self.say("Favorites cannot be kept on this device.");
+            return;
+        };
+        let result = store.toggle_favorite(&slug);
+        self.sync_favorites();
+        if let Err(message) = result {
+            log::warn!("{message}");
+            self.say(&message);
+        }
+    }
+
+    /// Marks the games the player starred on the library screen.
+    fn sync_favorites(&mut self) {
+        let Some(store) = &self.settings else {
+            return;
+        };
+        let favorites = store.settings().favorites.clone();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_favorites(&favorites);
+        }
+    }
+
+    /// Keeps the details the sheet of game `index` holds and lists the library again.
+    fn save_details(&mut self, index: usize) {
+        let Some((game, form)) = self
+            .scene()
+            .and_then(|scene| Some((scene.games().get(index)?.clone(), scene.details_form())))
+        else {
+            return;
+        };
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        let saved = library.save_details(&game, &form);
+        self.refresh_games();
+        if let Err(message) = saved {
+            self.say(&message);
         }
     }
 
@@ -1552,6 +1838,17 @@ impl MobileApp {
         let mut rows = self.settings.as_ref().map(SettingsStore::rows)?;
         let shared = self.library.as_ref().map(|library| library.shared_folder());
         rows.extend(shared.as_ref().and_then(shared_folder_row));
+        if self
+            .library
+            .as_ref()
+            .is_some_and(|library| library.can_choose_games_dir())
+        {
+            let chosen = self
+                .settings
+                .as_ref()
+                .and_then(|store| store.settings().shared_games_dir.clone());
+            rows.extend(games_folder_rows(chosen));
+        }
         Some(rows)
     }
 
@@ -1999,6 +2296,7 @@ impl MobileApp {
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.set_games(games);
         }
+        self.sync_favorites();
         self.sync_patches();
         self.sync_saves();
         self.sync_location();
@@ -2439,6 +2737,7 @@ impl MobileApp {
     /// library shows nothing runs. Two fingers resting on the game for
     /// [`LONG_PRESS_SECONDS`] return to the library.
     pub fn tick(&mut self, now: Instant) -> TickReport {
+        self.poll_update_check();
         let ticks = self.timestep.advance(now);
         if matches!(self.mode, Mode::Launcher(_)) {
             self.tick_launcher(self.timestep.elapsed(ticks));
@@ -3914,6 +4213,7 @@ mod tests {
                     is_archive: false,
                     engine_version: "WOLF RPG v3.50".to_owned(),
                     is_installable: false,
+                    is_favorite: false,
                 })
                 .collect()
         }
@@ -5546,6 +5846,300 @@ mod tests {
         }
     }
 
+    // ----- customization: favorites and the details of a game -----
+
+    mod customization {
+        use super::*;
+        use pretty_assertions::assert_eq;
+
+        /// An app on a real library in a temp folder: one game, the settings in `internal`.
+        struct Custom {
+            app: MobileApp,
+            root: Dest,
+        }
+
+        impl Custom {
+            fn new(picker: Option<Arc<FakePicker>>) -> Self {
+                let root = Dest::new();
+                for (path, bytes) in [
+                    ("Games/Fixture Game/Data/BasicData/Game.dat", game_dat()),
+                    ("Games/Fixture Game/Game.exe", b"MZ".to_vec()),
+                ] {
+                    let file = root.0.join(path);
+                    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    std::fs::write(file, bytes).unwrap();
+                }
+                let app = Self::app_over(&root, picker);
+                Self { app, root }
+            }
+
+            /// A new run of the app over the files in `root`.
+            fn app_over(root: &Dest, picker: Option<Arc<FakePicker>>) -> MobileApp {
+                let library = crate::library::DiskLibrary {
+                    location: Box::new(crate::location::AppFolders::new(Some(root.0.clone()))),
+                    key_file: None,
+                    legacy: None,
+                    saves_root: Some(root.0.join("internal")),
+                    with_audio: false,
+                    registry: std::rc::Rc::default(),
+                    soundfonts: crate::midi::SoundFontPlan::default(),
+                    patches: None,
+                };
+                let mut app = MobileApp::launcher(Box::new(library));
+                app.set_settings(
+                    root.0.join("internal/settings.ini"),
+                    root.0.join("Soundfonts"),
+                );
+                if let Some(picker) = picker {
+                    app.set_picker(picker);
+                }
+                app.on_resize(PhysicalSize::new(W, H));
+                app
+            }
+
+            fn game(&self) -> wolf_host::sideload::GameDescriptor {
+                self.app.scene().unwrap().games()[0].clone()
+            }
+
+            fn settings_text(&self) -> String {
+                std::fs::read_to_string(self.root.0.join("internal/settings.ini"))
+                    .unwrap_or_default()
+            }
+        }
+
+        /// A real 8 x 8 PNG.
+        fn png() -> Vec<u8> {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 30, 30, 255]))
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        }
+
+        #[test]
+        fn the_favorite_row_stars_the_game_and_the_star_stays_through_a_rescan_and_a_new_run() {
+            let mut custom = Custom::new(None);
+            assert!(!custom.game().is_favorite);
+            tap_spot(&mut custom.app, LauncherSpot::CardMenu(0));
+            tap_spot(&mut custom.app, LauncherSpot::FavoriteRow);
+            assert!(custom.game().is_favorite);
+            assert!(
+                custom.settings_text().contains("favorite=fixture-game"),
+                "{}",
+                custom.settings_text()
+            );
+            custom.app.refresh_games();
+            assert!(custom.game().is_favorite, "a rescan keeps the star");
+            let again = Custom::app_over(&custom.root, None);
+            assert!(again.scene().unwrap().games()[0].is_favorite, "a new run");
+
+            // The same row takes it away.
+            tap_spot(&mut custom.app, LauncherSpot::FavoriteRow);
+            assert!(!custom.game().is_favorite);
+            assert!(!custom.settings_text().contains("favorite="));
+        }
+
+        #[test]
+        fn the_details_sheet_saves_a_title_and_a_version_the_library_then_shows() {
+            let mut custom = Custom::new(None);
+            tap_spot(&mut custom.app, LauncherSpot::CardMenu(0));
+            tap_spot(&mut custom.app, LauncherSpot::EditRow);
+            tap_spot(&mut custom.app, LauncherSpot::TitleField);
+            custom.app.on_ime_commit(" Remix".to_owned());
+            tap_spot(&mut custom.app, LauncherSpot::SaveDetails);
+            assert_eq!(custom.game().title, "New Game Remix");
+            // And it is still there at the next run.
+            let again = Custom::app_over(&custom.root, None);
+            assert_eq!(again.scene().unwrap().games()[0].title, "New Game Remix");
+        }
+
+        #[test]
+        fn change_icon_opens_the_image_picker_and_the_picked_image_becomes_the_icon() {
+            let picker = Arc::new(FakePicker::answering(
+                picked(PickedKind::File, "cover.png"),
+                vec![("cover.png".to_owned(), png())],
+            ));
+            let mut custom = Custom::new(Some(picker.clone()));
+            tap_spot(&mut custom.app, LauncherSpot::CardMenu(0));
+            tap_spot(&mut custom.app, LauncherSpot::EditRow);
+            tap_spot(&mut custom.app, LauncherSpot::ChangeIcon);
+            assert_eq!(*picker.shown.lock().unwrap(), ["image"]);
+            tick_until(&mut custom.app, |app| {
+                app.scene().unwrap().details_form().icon
+                    != wolf_host::slint_launcher::IconEdit::Keep
+            });
+            tap_spot(&mut custom.app, LauncherSpot::SaveDetails);
+            assert_eq!(custom.game().icon, Some(png()));
+        }
+
+        #[test]
+        fn a_file_that_is_no_image_is_said_and_changes_nothing() {
+            for (kind, bytes) in [
+                (PickedKind::Rejected, png()),
+                (PickedKind::File, b"not an image".to_vec()),
+            ] {
+                let picker = Arc::new(FakePicker::answering(
+                    picked(kind, "cover.png"),
+                    vec![("cover.png".to_owned(), bytes)],
+                ));
+                let mut custom = Custom::new(Some(picker));
+                tap_spot(&mut custom.app, LauncherSpot::CardMenu(0));
+                tap_spot(&mut custom.app, LauncherSpot::EditRow);
+                tap_spot(&mut custom.app, LauncherSpot::ChangeIcon);
+                tick_until(&mut custom.app, |app| app.awaiting_pick.is_none());
+                let scene = custom.app.scene().unwrap();
+                assert!(scene.message().is_some(), "{kind:?}: the player is told");
+                assert_eq!(
+                    scene.details_form().icon,
+                    wolf_host::slint_launcher::IconEdit::Keep
+                );
+            }
+        }
+    }
+
+    // ----- the About section: the repository link and the check for a newer release -----
+
+    mod about {
+        use super::*;
+        use pretty_assertions::assert_eq;
+        use std::sync::atomic::Ordering;
+        use wolf_host::update_check::{Release, UpdateStatus};
+
+        const NEWER: &str = r#"{"tag_name":"v99.0.0","html_url":"https://evil.example"}"#;
+
+        /// A launcher app whose picker reaches the web and answers a request for the latest
+        /// release with `release`.
+        fn web_app(release: Option<&str>) -> (MobileApp, Arc<FakePicker>, Dest) {
+            let home = Dest::new();
+            let picker = Arc::new(FakePicker::default());
+            picker.web.store(true, Ordering::Relaxed);
+            *picker.release.lock().unwrap() = release.map(str::to_owned);
+            let (mut rig, ..) = (rig(1, Some(picker.clone()), None), ());
+            rig.app.set_settings(
+                home.0.join("internal/settings.ini"),
+                home.0.join("Soundfonts"),
+            );
+            (rig.app, picker, home)
+        }
+
+        fn status(app: &MobileApp) -> UpdateStatus {
+            app.session.update_status().clone()
+        }
+
+        fn checked(app: &mut MobileApp) -> UpdateStatus {
+            app.check_for_updates();
+            tick_until(app, |app| status(app) != UpdateStatus::Checking);
+            status(app)
+        }
+
+        #[test]
+        fn a_newer_release_is_reported_with_its_tag_and_an_older_or_missing_one_is_not() {
+            let (mut app, picker, _home) = web_app(Some(NEWER));
+            assert_eq!(status(&app), UpdateStatus::Unknown);
+            assert_eq!(
+                checked(&mut app),
+                UpdateStatus::Available(Release {
+                    tag: "v99.0.0".to_owned()
+                })
+            );
+            assert_eq!(picker.fetches.load(Ordering::Relaxed), 1);
+
+            let (mut app, ..) = web_app(Some(r#"{"tag_name":"v0.0.1"}"#));
+            assert_eq!(checked(&mut app), UpdateStatus::UpToDate);
+            let (mut app, ..) = web_app(Some("<html>rate limited</html>"));
+            assert_eq!(checked(&mut app), UpdateStatus::Failed);
+            let (mut app, ..) = web_app(None);
+            assert_eq!(checked(&mut app), UpdateStatus::Failed);
+        }
+
+        #[test]
+        fn a_picker_that_cannot_reach_the_web_is_never_asked() {
+            let (mut app, picker, _home) = web_app(Some(NEWER));
+            picker.web.store(false, Ordering::Relaxed);
+            app.check_for_updates();
+            for _ in 0..20 {
+                tick(&mut app);
+            }
+            assert_eq!(status(&app), UpdateStatus::Unknown);
+            assert_eq!(picker.fetches.load(Ordering::Relaxed), 0);
+        }
+
+        #[test]
+        fn a_build_that_only_opens_links_never_asks_github() {
+            let (mut app, picker, _home) = web_app(Some(NEWER));
+            picker.links_only.store(true, Ordering::Relaxed);
+            app.check_for_updates();
+            for _ in 0..20 {
+                tick(&mut app);
+            }
+            assert_eq!(status(&app), UpdateStatus::Unknown);
+            assert_eq!(picker.fetches.load(Ordering::Relaxed), 0);
+            open_display(&mut app);
+            tap_modal(&mut app, wolf_host::ModalSpot::Repository);
+            assert_eq!(picker.urls.lock().unwrap().len(), 1);
+        }
+
+        #[test]
+        fn a_check_under_way_is_not_started_twice() {
+            let (mut app, picker, _home) = web_app(Some(NEWER));
+            app.check_for_updates();
+            app.check_for_updates();
+            tick_until(&mut app, |app| status(app) != UpdateStatus::Checking);
+            assert_eq!(picker.fetches.load(Ordering::Relaxed), 1);
+        }
+
+        /// Opens the settings on the Display tab in a window tall enough to show its About section.
+        fn open_display(app: &mut MobileApp) {
+            app.on_resize(PhysicalSize::new(1280, 4800));
+            tap_spot(app, LauncherSpot::Settings);
+            assert!(app.session.is_open());
+            app.session.open_tab(wolf_host::SettingsTab::Display);
+            // A drawer in a tall window shows the whole tab; the centered dialog scrolls it.
+            app.session
+                .set_presentation(wolf_host::SettingsPresentation::SideDrawer);
+            app.settings_touched(true);
+        }
+
+        #[test]
+        fn the_buttons_of_the_section_check_for_updates_and_open_the_repository() {
+            let (mut app, picker, _home) = web_app(Some(NEWER));
+            open_display(&mut app);
+            tap_modal(&mut app, wolf_host::ModalSpot::Repository);
+            assert_eq!(
+                *picker.urls.lock().unwrap(),
+                ["https://github.com/mysterken/EasyWolf"]
+            );
+            tap_modal(&mut app, wolf_host::ModalSpot::CheckUpdates);
+            tick_until(&mut app, |app| {
+                matches!(status(app), UpdateStatus::Available(_))
+            });
+            tap_modal(&mut app, wolf_host::ModalSpot::ViewRelease);
+            assert_eq!(
+                picker.urls.lock().unwrap().last().map(String::as_str),
+                Some("https://github.com/mysterken/EasyWolf/releases/tag/v99.0.0"),
+                "the link is made from the tag, not taken from the answer"
+            );
+        }
+
+        #[test]
+        fn a_link_off_the_repository_is_never_opened() {
+            assert!(is_project_link("https://github.com/mysterken/EasyWolf"));
+            assert!(is_project_link(
+                "https://github.com/mysterken/EasyWolf/releases/tag/v1.2.3"
+            ));
+            for bad in [
+                "https://github.com/mysterken/EasyWolf-evil",
+                "https://github.com/mysterken/EasyWolfX/releases",
+                "http://github.com/mysterken/EasyWolf",
+                "https://evil.example/https://github.com/mysterken/EasyWolf",
+                "intent://github.com/mysterken/EasyWolf",
+                "",
+            ] {
+                assert!(!is_project_link(bad), "{bad}");
+            }
+        }
+    }
+
     // ----- patches -----
 
     /// An app on a real library in a temp folder: one game with a map, patches kept in `Patches`.
@@ -6369,6 +6963,9 @@ mod tests {
         /// A library whose shared-folder state and games a test changes from outside.
         #[derive(Clone, Default)]
         struct Shared {
+            /// The folder the player chose for the games, and whether they may choose one.
+            custom: Rc<RefCell<Option<std::path::PathBuf>>>,
+            can_choose: Rc<Cell<bool>>,
             state: Rc<RefCell<SharedFolderState>>,
             games: Rc<RefCell<Vec<GameDescriptor>>>,
             scans: Rc<Cell<u32>>,
@@ -6399,6 +6996,15 @@ mod tests {
             fn shared_folder(&self) -> SharedFolderState {
                 self.state.borrow().clone()
             }
+
+            fn can_choose_games_dir(&self) -> bool {
+                self.can_choose.get()
+            }
+
+            fn set_custom_games_dir(&mut self, dir: Option<std::path::PathBuf>) -> bool {
+                *self.custom.borrow_mut() = dir;
+                true
+            }
         }
 
         const SHARED_GAMES: &str = "/storage/emulated/0/EasyWolf/Games";
@@ -6412,6 +7018,7 @@ mod tests {
                 is_archive: false,
                 engine_version: "WOLF RPG v3.50".to_owned(),
                 is_installable: false,
+                is_favorite: false,
             }
         }
 
@@ -6499,6 +7106,167 @@ mod tests {
                     "{value}: the tap acts at once, with no dialog"
                 );
             }
+        }
+
+        const TREE: &str = "content://com.android.externalstorage.documents/tree/";
+
+        /// An app whose library lets the player choose the games folder, over a picker that
+        /// answers the folder picker with `answer`.
+        fn choosing_app(
+            library: &Shared,
+            home: &Dest,
+            answer: Option<Picked>,
+        ) -> (MobileApp, Arc<FakePicker>) {
+            library.can_choose.set(true);
+            *library.state.borrow_mut() = SharedFolderState::On(SHARED_GAMES.into());
+            let picker = Arc::new(FakePicker {
+                answer: std::sync::Mutex::new(answer),
+                external: Some("/storage/emulated/0".to_owned()),
+                ..FakePicker::default()
+            });
+            let mut app = MobileApp::launcher(Box::new(library.clone()));
+            app.set_picker(picker.clone());
+            app.set_settings(
+                home.0.join("internal/settings.ini"),
+                home.0.join("Soundfonts"),
+            );
+            app.on_resize(PhysicalSize::new(W, H));
+            (app, picker)
+        }
+
+        fn folder_answer(id: &str) -> Picked {
+            Picked {
+                kind: PickedKind::Folder,
+                uri: format!("{TREE}{id}"),
+                name: "Wolf".to_owned(),
+            }
+        }
+
+        fn settings_text(home: &Dest) -> String {
+            std::fs::read_to_string(home.0.join("internal/settings.ini")).unwrap_or_default()
+        }
+
+        #[test]
+        fn the_option_appears_only_where_the_games_folder_can_be_chosen() {
+            let home = Dest::new();
+            let library = Shared::default();
+            *library.state.borrow_mut() = SharedFolderState::On(SHARED_GAMES.into());
+            let (app, _) = app_over(&library, &home);
+            assert!(option_index(&app, "Change Shared Games Folder").is_none());
+            assert!(option_index(&app, "Use the Default Games Folder").is_none());
+            let (app, _) = choosing_app(&library, &home, None);
+            assert!(option_index(&app, "Change Shared Games Folder").is_some());
+            assert!(
+                option_index(&app, "Use the Default Games Folder").is_none(),
+                "nothing was chosen yet"
+            );
+        }
+
+        #[test]
+        fn the_picked_folder_becomes_the_games_folder_and_stays_for_the_next_run() {
+            let home = Dest::new();
+            let library = Shared::default();
+            let (mut app, picker) = choosing_app(
+                &library,
+                &home,
+                Some(folder_answer("primary%3AGames%2FWolf")),
+            );
+            let (scans, prepares) = (library.scans.get(), library.prepares.get());
+            open_options(&mut app);
+            tap_option(&mut app, "Change Shared Games Folder");
+            assert_eq!(*picker.shown.lock().unwrap(), ["folder"]);
+            tick_until(&mut app, |app| app.awaiting_pick.is_none());
+            assert_eq!(
+                library.custom.borrow().as_deref(),
+                Some(std::path::Path::new("/storage/emulated/0/Games/Wolf"))
+            );
+            assert!(
+                settings_text(&home).contains("shared_games_dir=/storage/emulated/0/Games/Wolf"),
+                "{}",
+                settings_text(&home)
+            );
+            assert!(library.prepares.get() > prepares, "the folder is made");
+            assert!(library.scans.get() > scans, "the library is listed again");
+            assert!(app.scene().unwrap().is_notice());
+            // The way back is offered now.
+            assert!(option_index(&app, "Use the Default Games Folder").is_some());
+
+            // A new run of the app finds the folder again.
+            let again = Shared::default();
+            let (_next, _) = choosing_app(&again, &home, None);
+            assert_eq!(
+                again.custom.borrow().as_deref(),
+                Some(std::path::Path::new("/storage/emulated/0/Games/Wolf"))
+            );
+        }
+
+        #[test]
+        fn the_default_folder_comes_back_with_its_option() {
+            let home = Dest::new();
+            let library = Shared::default();
+            let (mut app, _) = choosing_app(
+                &library,
+                &home,
+                Some(folder_answer("primary%3AGames%2FWolf")),
+            );
+            open_options(&mut app);
+            tap_option(&mut app, "Change Shared Games Folder");
+            tick_until(&mut app, |app| app.awaiting_pick.is_none());
+            assert!(library.custom.borrow().is_some());
+            open_options(&mut app);
+            tap_option(&mut app, "Use the Default Games Folder");
+            assert_eq!(*library.custom.borrow(), None);
+            assert!(!settings_text(&home).contains("shared_games_dir"));
+            assert!(option_index(&app, "Use the Default Games Folder").is_none());
+        }
+
+        #[test]
+        fn a_folder_off_the_storage_is_said_and_changes_nothing() {
+            for answer in [
+                Picked {
+                    kind: PickedKind::Folder,
+                    uri: "content://com.android.providers.downloads.documents/tree/downloads"
+                        .to_owned(),
+                    name: "Download".to_owned(),
+                },
+                // The whole of the storage is no games folder.
+                folder_answer("primary%3A"),
+                Picked {
+                    kind: PickedKind::File,
+                    uri: "content://picked".to_owned(),
+                    name: "game.zip".to_owned(),
+                },
+            ] {
+                let home = Dest::new();
+                let library = Shared::default();
+                let (mut app, _) = choosing_app(&library, &home, Some(answer.clone()));
+                open_options(&mut app);
+                tap_option(&mut app, "Change Shared Games Folder");
+                tick_until(&mut app, |app| app.awaiting_pick.is_none());
+                assert!(app.scene().unwrap().message().is_some(), "{answer:?}");
+                assert_eq!(*library.custom.borrow(), None, "{answer:?}");
+                assert!(!settings_text(&home).contains("shared_games_dir"));
+            }
+        }
+
+        #[test]
+        fn backing_out_of_the_picker_changes_nothing_and_says_nothing() {
+            let home = Dest::new();
+            let library = Shared::default();
+            let (mut app, _) = choosing_app(
+                &library,
+                &home,
+                Some(Picked {
+                    kind: PickedKind::Cancelled,
+                    uri: String::new(),
+                    name: String::new(),
+                }),
+            );
+            open_options(&mut app);
+            tap_option(&mut app, "Change Shared Games Folder");
+            tick_until(&mut app, |app| app.awaiting_pick.is_none());
+            assert_eq!(*library.custom.borrow(), None);
+            assert!(app.scene().unwrap().message().is_none());
         }
 
         #[test]

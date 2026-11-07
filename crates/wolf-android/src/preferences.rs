@@ -66,7 +66,13 @@ impl SettingsStore {
     ///
     /// The file cannot be written; the settings are the current ones all the same, and the
     /// message is for the log.
-    pub fn save_settings(&mut self, settings: Settings) -> Result<(), String> {
+    pub fn save_settings(&mut self, mut settings: Settings) -> Result<(), String> {
+        // The stars and the games folder are the library's, not the modal's: its copy may be older
+        // than the last choice.
+        settings.favorites.clone_from(&self.settings.favorites);
+        settings
+            .shared_games_dir
+            .clone_from(&self.settings.shared_games_dir);
         let saved = settings
             .save(&self.file)
             .map_err(|error| format!("The settings could not be saved: {error}"));
@@ -95,6 +101,40 @@ impl SettingsStore {
             .map_err(|error| format!("The shared folder answer could not be saved: {error}"))?;
         self.settings = settings;
         Ok(())
+    }
+
+    /// Stars the game `slug`, or unstars it when it is starred, and writes the file. Returns
+    /// whether the game is starred now.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written; the message is for the player. The star is then kept for this
+    /// run only.
+    pub fn toggle_favorite(&mut self, slug: &str) -> Result<bool, String> {
+        let mut settings = self.settings.clone();
+        let starred = !settings.is_favorite(slug);
+        settings.set_favorite(slug, starred);
+        let saved = settings
+            .save(&self.file)
+            .map_err(|error| format!("The favorite could not be saved: {error}"));
+        self.settings = settings;
+        saved.map(|()| starred)
+    }
+
+    /// Keeps the folder the player chose for the games (`None`: the default one) and writes the
+    /// file.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written; the message is for the player. The choice holds for this run.
+    pub fn set_shared_games_dir(&mut self, dir: Option<String>) -> Result<(), String> {
+        let mut settings = self.settings.clone();
+        settings.shared_games_dir = dir;
+        let saved = settings
+            .save(&self.file)
+            .map_err(|error| format!("The folder could not be saved: {error}"));
+        self.settings = settings;
+        saved
     }
 
     /// The SoundFont file the player chose, if the setting names one and the file is there. A
@@ -235,6 +275,53 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_favorite_is_kept_in_the_file_and_toggles_back() {
+        let temp = TempDir::new();
+        let mut store = temp.store();
+        assert_eq!(store.toggle_favorite("a-game"), Ok(true));
+        assert!(temp.store().settings().is_favorite("a-game"));
+        assert_eq!(store.toggle_favorite("a-game"), Ok(false));
+        assert!(!temp.store().settings().is_favorite("a-game"));
+    }
+
+    #[test]
+    fn the_settings_modal_cannot_drop_the_favorites() {
+        let temp = TempDir::new();
+        let mut store = temp.store();
+        // The modal was opened before the star: its copy holds none.
+        let stale = store.settings().clone();
+        store.toggle_favorite("a-game").unwrap();
+        let mut edited = stale;
+        edited.ui_scale = 1.5;
+        store.save_settings(edited).unwrap();
+        let again = temp.store();
+        assert!(again.settings().is_favorite("a-game"));
+        assert!((again.settings().ui_scale - 1.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_chosen_games_folder_is_kept_and_cleared_and_the_modal_cannot_drop_it() {
+        let temp = TempDir::new();
+        let mut store = temp.store();
+        assert_eq!(store.settings().shared_games_dir, None);
+        store
+            .set_shared_games_dir(Some("/sd/Games".to_owned()))
+            .unwrap();
+        assert_eq!(
+            temp.store().settings().shared_games_dir.as_deref(),
+            Some("/sd/Games")
+        );
+        // The modal was opened before the choice: its copy holds none.
+        store.save_settings(Settings::default()).unwrap();
+        assert_eq!(
+            temp.store().settings().shared_games_dir.as_deref(),
+            Some("/sd/Games")
+        );
+        store.set_shared_games_dir(None).unwrap();
+        assert_eq!(temp.store().settings().shared_games_dir, None);
     }
 
     fn labels(row: &SettingsRow) -> Vec<&'static str> {

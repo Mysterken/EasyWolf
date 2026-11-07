@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 const SOUNDFONT_KEY: &str = "soundfont";
 /// The key that is written once the player has answered the question about the shared folder.
 const SHARED_ASKED_KEY: &str = "shared_folder_asked";
+/// The key of one favorited game; the file holds one line per game.
+const FAVORITE_KEY: &str = "favorite";
+/// The key of the folder the player chose to keep the games in.
+const GAMES_DIR_KEY: &str = "shared_games_dir";
 /// The value of [`SoundFontChoice::Builtin`].
 const BUILTIN_VALUE: &str = "builtin";
 /// What precedes the file name in the value of [`SoundFontChoice::File`].
@@ -200,11 +204,11 @@ text_enum!(FilterMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
     /// The obsidian console palette.
-    #[default]
     Dark,
     /// The daylight palette.
     Light,
     /// Whichever the window's system asks for.
+    #[default]
     System,
 }
 
@@ -349,7 +353,7 @@ pub struct PlayerSettings {
     pub extend_map: bool,
     /// The overlay interface size on top of the screen-derived scale: `0.75..=1.50`, default `1.0`.
     pub ui_scale: f32,
-    /// Dark, light, or the system's. Default dark.
+    /// Dark, light, or the system's. Default the system's.
     pub theme_mode: ThemeMode,
     /// Where the game sits on a portrait screen. Default top.
     pub portrait_position: PortraitPosition,
@@ -383,6 +387,12 @@ pub struct PlayerSettings {
     /// "storage" build), whatever the answer was: the question is not asked again. Written only
     /// when set, so a file of a player who never met the question reads as it always did.
     pub shared_folder_asked: bool,
+    /// The slugs (folder names) of the games the player starred, in the order they were starred.
+    /// Written one `favorite=` line each, and only when there are some.
+    pub favorites: Vec<String>,
+    /// The folder the player chose to keep the games in, instead of the shared folder's own
+    /// (Android's "storage" build). Written only when set.
+    pub shared_games_dir: Option<String>,
     /// The `key=value` lines of keys this version does not know, in file order.
     pub unknown: Vec<(String, String)>,
 }
@@ -424,6 +434,8 @@ impl Default for PlayerSettings {
             show_collision: false,
             show_event_ids: false,
             shared_folder_asked: false,
+            favorites: Vec::new(),
+            shared_games_dir: None,
             unknown: Vec::new(),
         }
     }
@@ -442,6 +454,32 @@ pub fn is_plain_file_name(name: &str) -> bool {
 }
 
 impl PlayerSettings {
+    /// Whether the game folder `slug` is starred.
+    pub fn is_favorite(&self, slug: &str) -> bool {
+        self.favorites.iter().any(|held| held == slug)
+    }
+
+    /// Stars (`true`) or unstars (`false`) the game folder `slug`; whether that changed anything.
+    /// An empty slug names no game and is never starred.
+    pub fn set_favorite(&mut self, slug: &str, starred: bool) -> bool {
+        let slug = slug.trim();
+        if slug.is_empty() {
+            return false;
+        }
+        let at = self.favorites.iter().position(|held| held == slug);
+        match (at, starred) {
+            (None, true) => {
+                self.favorites.push(slug.to_owned());
+                true
+            }
+            (Some(at), false) => {
+                self.favorites.remove(at);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The settings in `text`. A line that is no `key=value` is skipped, a known key with a value
     /// that makes no sense gives that setting's default, and a number out of its range is clamped
     /// into it. The last line of a known key wins.
@@ -456,6 +494,8 @@ impl PlayerSettings {
         let defaults = base;
         // The keys this version does not know are the text's alone: those of `base` are dropped.
         settings.unknown.clear();
+        // Likewise the favorites: a file that holds none has none.
+        settings.favorites.clear();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -562,6 +602,13 @@ impl PlayerSettings {
                     settings.show_event_ids = parse_flag(value, defaults.show_event_ids);
                 }
                 SHARED_ASKED_KEY => settings.shared_folder_asked = value.trim() == "1",
+                FAVORITE_KEY => {
+                    settings.set_favorite(value.trim(), true);
+                }
+                GAMES_DIR_KEY => {
+                    settings.shared_games_dir =
+                        Some(value.trim().to_owned()).filter(|dir| !dir.is_empty());
+                }
                 _ => settings.unknown.push((key.to_owned(), value.to_owned())),
             }
         }
@@ -641,6 +688,12 @@ impl PlayerSettings {
         if self.shared_folder_asked {
             text.push_str(&format!("{SHARED_ASKED_KEY}=1\n"));
         }
+        for slug in &self.favorites {
+            text.push_str(&format!("{FAVORITE_KEY}={slug}\n"));
+        }
+        if let Some(dir) = &self.shared_games_dir {
+            text.push_str(&format!("{GAMES_DIR_KEY}={dir}\n"));
+        }
         for (key, value) in &self.unknown {
             text.push_str(&format!("{key}={value}\n"));
         }
@@ -679,6 +732,8 @@ impl PlayerSettings {
     pub fn parse_override(base: &Self, text: &str) -> Self {
         let mut settings = Self::parse_over(base, text);
         settings.shared_folder_asked = base.shared_folder_asked;
+        settings.favorites.clone_from(&base.favorites);
+        settings.shared_games_dir.clone_from(&base.shared_games_dir);
         settings.unknown.clone_from(&base.unknown);
         settings
     }
@@ -692,7 +747,11 @@ impl PlayerSettings {
         let own = self.to_text();
         for line in own.lines().filter(|line| !line.starts_with('#')) {
             let key = line.split_once('=').map_or("", |(key, _)| key);
-            if key == SHARED_ASKED_KEY || self.unknown.iter().any(|(k, _)| k == key) {
+            if key == SHARED_ASKED_KEY
+                || key == FAVORITE_KEY
+                || key == GAMES_DIR_KEY
+                || self.unknown.iter().any(|(k, _)| k == key)
+            {
                 continue;
             }
             if !held.contains(line) {
@@ -910,7 +969,7 @@ mod tests {
              hud_corner=top_right\n\
              extend_map=0\n\
              ui_scale=1.00\n\
-             theme_mode=dark\n\
+             theme_mode=system\n\
              portrait_position=top\n\
              target_fps=auto\n\
              vsync_mode=auto\n\
@@ -960,6 +1019,8 @@ mod tests {
             show_collision: true,
             show_event_ids: true,
             shared_folder_asked: true,
+            favorites: vec!["a Wolf game".into(), "Dark Forest".into()],
+            shared_games_dir: Some("/storage/emulated/0/Games".into()),
             unknown: vec![("futuristic_option".into(), "super_turbo".into())],
         }
     }
@@ -1013,6 +1074,8 @@ mod tests {
         assert_eq!(d.filter_mode, FilterMode::Nearest);
         assert_eq!(d.hud_mode, HudMode::Off);
         assert_eq!(d.hud_corner, HudCorner::TopRight);
+        assert_eq!(d.theme_mode, ThemeMode::System);
+        assert!(d.favorites.is_empty());
         assert_eq!(
             (d.master_volume, d.bgm_volume, d.se_volume),
             (100, 100, 100)
@@ -1023,6 +1086,112 @@ mod tests {
         assert!(!d.show_collision && !d.show_event_ids);
         assert!(!d.shared_folder_asked);
         assert!(d.unknown.is_empty());
+    }
+
+    #[test]
+    fn a_new_install_follows_the_system_theme() {
+        assert_eq!(ThemeMode::default(), ThemeMode::System);
+        assert_eq!(PlayerSettings::default().theme_mode, ThemeMode::System);
+        assert!(ThemeMode::default().is_light(Some(true)));
+        assert!(!ThemeMode::default().is_light(Some(false)));
+        assert!(!ThemeMode::default().is_light(None));
+        // A file that says nothing, or says nonsense, follows the system too.
+        assert_eq!(Settings::parse("").theme_mode, ThemeMode::System);
+        assert_eq!(
+            Settings::parse("theme_mode=neon\n").theme_mode,
+            ThemeMode::System
+        );
+        assert_eq!(
+            Settings::parse("theme_mode=dark\n").theme_mode,
+            ThemeMode::Dark
+        );
+    }
+
+    #[test]
+    fn favorites_are_written_one_per_line_only_when_there_are_some() {
+        assert!(!Settings::default().to_text().contains("favorite"));
+        let starred = Settings {
+            favorites: vec!["a Wolf game".to_owned(), "Dark Forest".to_owned()],
+            ..Settings::default()
+        };
+        assert_eq!(
+            starred.to_text(),
+            format!("{}favorite=a Wolf game\nfavorite=Dark Forest\n", default_text())
+        );
+        assert_eq!(Settings::parse(&starred.to_text()), starred);
+        // The key is one this version owns, not one kept as unknown.
+        assert!(Settings::parse(&starred.to_text()).unknown.is_empty());
+    }
+
+    #[test]
+    fn a_hand_edited_favorites_list_is_cleaned_on_read() {
+        let read = Settings::parse("favorite=A\nfavorite=\nfavorite=  \nfavorite=B\nfavorite=A\n");
+        assert_eq!(read.favorites, ["A", "B"], "blank and repeated slugs go");
+    }
+
+    #[test]
+    fn starring_and_unstarring_toggle_one_slug() {
+        let mut settings = Settings::default();
+        assert!(!settings.is_favorite("a Wolf game"));
+        assert!(settings.set_favorite("a Wolf game", true));
+        assert!(!settings.set_favorite("a Wolf game", true), "already starred");
+        assert!(settings.is_favorite("a Wolf game"));
+        assert!(settings.set_favorite("Other", true));
+        assert_eq!(settings.favorites, ["a Wolf game", "Other"]);
+        assert!(settings.set_favorite("a Wolf game", false));
+        assert!(!settings.set_favorite("a Wolf game", false), "already clear");
+        assert_eq!(settings.favorites, ["Other"]);
+        assert!(!settings.set_favorite("", true), "an empty slug is no game");
+    }
+
+    #[test]
+    fn favorites_belong_to_the_app_and_never_to_a_game_override() {
+        let base = Settings {
+            favorites: vec!["a Wolf game".to_owned()],
+            ..Settings::default()
+        };
+        let layered = Settings::parse_override(&base, "favorite=Sneaky\nhaptics=0\n");
+        assert_eq!(layered.favorites, ["a Wolf game"]);
+        assert!(!layered.haptics);
+        assert!(!layered.to_override_text(&base).contains("favorite"));
+    }
+
+    #[test]
+    fn a_chosen_games_folder_is_written_only_when_set_and_read_back() {
+        assert!(!Settings::default().to_text().contains("shared_games_dir"));
+        let chosen = Settings {
+            shared_games_dir: Some("/storage/emulated/0/Games".to_owned()),
+            ..Settings::default()
+        };
+        assert_eq!(
+            chosen.to_text(),
+            format!(
+                "{}shared_games_dir=/storage/emulated/0/Games\n",
+                default_text()
+            )
+        );
+        let read = Settings::parse(&chosen.to_text());
+        assert_eq!(read, chosen);
+        assert!(read.unknown.is_empty(), "a key this version owns");
+        // A blank value is no folder.
+        assert_eq!(
+            Settings::parse("shared_games_dir=  \n").shared_games_dir,
+            None
+        );
+    }
+
+    #[test]
+    fn the_games_folder_belongs_to_the_app_and_never_to_a_game_override() {
+        let base = Settings {
+            shared_games_dir: Some("/storage/emulated/0/Games".to_owned()),
+            ..Settings::default()
+        };
+        let layered = Settings::parse_override(&base, "shared_games_dir=/elsewhere\nhaptics=0\n");
+        assert_eq!(
+            layered.shared_games_dir.as_deref(),
+            Some("/storage/emulated/0/Games")
+        );
+        assert!(!layered.to_override_text(&base).contains("shared_games_dir"));
     }
 
     #[test]

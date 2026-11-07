@@ -5,6 +5,24 @@
 
 use wolf_host::{LayerRect, OverlayLayer};
 
+/// How the layer is blended over the frame: its pixels are premultiplied (see
+/// [`wolf_host::overlay_layer`]), so the source counts in full and the frame behind it by what the
+/// source leaves clear, `One, OneMinusSrcAlpha`, for the color and the alpha alike.
+fn layer_blend() -> wgpu::BlendState {
+    wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+    }
+}
+
 /// The layer texture, the pipeline that blends it and the bytes of an upload.
 pub struct OverlayPass {
     pipeline: wgpu::RenderPipeline,
@@ -57,7 +75,7 @@ impl OverlayPass {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(layer_blend()),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -379,6 +397,48 @@ mod tests {
         );
         assert_eq!(pixel(&bytes, 41, 21), [0, 0, 255, 255]);
         assert_eq!(pixel(&bytes, 20, 10), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn the_layer_is_blended_as_premultiplied_alpha() {
+        let blend = layer_blend();
+        for component in [blend.color, blend.alpha] {
+            assert_eq!(component.src_factor, wgpu::BlendFactor::One);
+            assert_eq!(component.dst_factor, wgpu::BlendFactor::OneMinusSrcAlpha);
+            assert_eq!(component.operation, wgpu::BlendOperation::Add);
+        }
+    }
+
+    #[test]
+    fn a_premultiplied_pixel_neither_darkens_nor_fringes_a_light_frame() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the overlay pass test");
+            return;
+        };
+        let mut layer = OverlayLayer::new();
+        layer.update_slice(WIDTH, HEIGHT, &[region(0, 0, 4, 1)], |pixels| {
+            // The pixels a Slint frame holds: half-clear white is (128, 128, 128, 128), and the
+            // pixel it is clear beside is all zeros, whatever the color it fades from.
+            pixels[0] = Color::rgba(128, 128, 128, 128);
+            pixels[1] = Color::rgba(0, 0, 0, 0);
+            pixels[2] = Color::rgba(0, 0, 0, 128);
+            pixels[3] = Color::rgba(255, 255, 255, 255);
+        });
+        let white = wgpu::Color::WHITE;
+        let mut pass = OverlayPass::new(&device, FORMAT);
+        let bytes = render(&device, &queue, &mut pass, &layer, white);
+        let near =
+            |got: [u8; 4], want: [u8; 4]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2);
+        assert!(
+            near(pixel(&bytes, 0, 0), [255, 255, 255, 255]),
+            "white on white"
+        );
+        assert_eq!(pixel(&bytes, 1, 0), [255, 255, 255, 255], "clear is clear");
+        assert!(
+            near(pixel(&bytes, 2, 0), [127, 127, 127, 255]),
+            "half black"
+        );
+        assert_eq!(pixel(&bytes, 3, 0), [255, 255, 255, 255]);
     }
 
     #[test]

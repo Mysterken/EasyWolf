@@ -127,6 +127,61 @@ impl Picker for JniPicker {
         }
     }
 
+    fn pick_image(&self) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(activity, "pickImage", "()V", &[])?;
+            Ok(())
+        }) {
+            log::error!("the image picker did not start: {error}");
+        }
+    }
+
+    fn can_open_url(&self) -> bool {
+        true
+    }
+
+    fn can_fetch_release(&self) -> bool {
+        // The default build holds no network permission: it opens links but never asks GitHub.
+        self.call(|env, activity| {
+            env.call_method(activity, "canFetchRelease", "()Z", &[])?
+                .z()
+        })
+        .unwrap_or(false)
+    }
+
+    fn open_url(&self, url: &str) {
+        if let Err(error) = self.call(|env, activity| {
+            let url = env.new_string(url)?;
+            env.call_method(
+                activity,
+                "openUrl",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&url)],
+            )?;
+            Ok(())
+        }) {
+            log::error!("the link did not open: {error}");
+        }
+    }
+
+    fn fetch_latest_release(&self) -> Option<String> {
+        self.call(|env, activity| {
+            let address = env.new_string(wolf_host::update_check::LATEST_RELEASE_API)?;
+            let agent = env.new_string(wolf_host::update_check::USER_AGENT)?;
+            let answer = env
+                .call_method(
+                    activity,
+                    "fetchLatestRelease",
+                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(&address), JValue::Object(&agent)],
+                )?
+                .l()?;
+            Self::string_result(env, answer)
+        })
+        .map_err(|error| log::warn!("the latest release was not asked: {error}"))
+        .ok()?
+    }
+
     fn take_picked(&self) -> Option<Picked> {
         self.take_answer("takePicked")
     }

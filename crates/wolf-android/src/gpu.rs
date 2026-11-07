@@ -598,18 +598,21 @@ fn premultiplied_blend() -> wgpu::BlendState {
     }
 }
 
-/// Plain alpha blending in the target's own encoding, which is what the softbuffer path
-/// computes; the target's alpha stays as it is.
-fn overlay_blend() -> wgpu::BlendState {
+/// How the window-sized layer (the settings modal, the diagnostic badge, the gear) is blended over
+/// the frame: its pixels are premultiplied (see [`wolf_host::overlay_layer`]), so the source counts
+/// in full and the frame behind it by what the source leaves clear, `One, OneMinusSrcAlpha`, for
+/// the color and the alpha alike. The same blend as the softbuffer path computes, in the target's
+/// own encoding, and no division by the alpha anywhere.
+fn layer_blend() -> wgpu::BlendState {
     wgpu::BlendState {
         color: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::SrcAlpha,
+            src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         },
         alpha: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::One,
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         },
     }
@@ -772,7 +775,7 @@ impl LayerOverlay {
             include_str!("layer.wgsl"),
             &layout,
             target,
-            Some(overlay_blend()),
+            Some(layer_blend()),
         );
         Self {
             pipeline,
@@ -1296,6 +1299,16 @@ mod tests {
     }
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn the_settings_layer_is_blended_as_premultiplied_alpha() {
+        let blend = layer_blend();
+        for component in [blend.color, blend.alpha] {
+            assert_eq!(component.src_factor, wgpu::BlendFactor::One);
+            assert_eq!(component.dst_factor, wgpu::BlendFactor::OneMinusSrcAlpha);
+            assert_eq!(component.operation, wgpu::BlendOperation::Add);
+        }
+    }
 
     /// Parses and validates a shader without a GPU, and returns the size of the
     /// struct its uniform buffer `u` holds, for comparing with the Rust side.

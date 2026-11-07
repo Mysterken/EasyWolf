@@ -137,6 +137,37 @@ pub trait Picker: Send + Sync {
     /// for any other file.
     fn pick_soundfont(&self);
 
+    /// Opens the picker on an image for a game's icon: a `.png`, `.jpg` or `.ico`. The answer
+    /// comes through [`Picker::take_picked`]: [`PickedKind::File`] for an image,
+    /// [`PickedKind::Rejected`] for any other file. The default does nothing: a picker that cannot
+    /// choose an image never answers.
+    fn pick_image(&self) {}
+
+    /// Whether the platform can open a link in the browser ([`Picker::open_url`]). The default
+    /// says no, and the About section offers no repository button.
+    fn can_open_url(&self) -> bool {
+        false
+    }
+
+    /// Whether the platform can fetch the newest release ([`Picker::fetch_latest_release`]): it
+    /// reaches the web, which a build that holds no network permission does not. The default says
+    /// no, and the About section offers no check.
+    fn can_fetch_release(&self) -> bool {
+        false
+    }
+
+    /// Opens `url` in the system's browser. The caller has checked that it is a page of this
+    /// project's repository.
+    fn open_url(&self, _url: &str) {}
+
+    /// The text GitHub answers to a request for the latest release
+    /// ([`wolf_host::update_check::LATEST_RELEASE_API`], sent with
+    /// [`wolf_host::update_check::USER_AGENT`]); `None` when there is no answer. Blocks until it
+    /// comes or times out, so it is called from a thread of its own.
+    fn fetch_latest_release(&self) -> Option<String> {
+        None
+    }
+
     /// What the player chose, once; `None` while nothing new came.
     fn take_picked(&self) -> Option<Picked>;
 
@@ -342,6 +373,18 @@ pub(crate) mod fake {
         pub utc_offset: i32,
         /// How many times the system's All files access page was opened.
         pub settings_opened: std::sync::atomic::AtomicU32,
+        /// The picker reaches the web.
+        pub web: std::sync::atomic::AtomicBool,
+        /// The picker opens links but cannot reach the web (a build with no network permission).
+        pub links_only: std::sync::atomic::AtomicBool,
+        /// What a request for the latest release is answered with.
+        pub release: Mutex<Option<String>>,
+        /// The links opened in the browser, in order.
+        pub urls: Mutex<Vec<String>>,
+        /// How many times the latest release was asked for.
+        pub fetches: std::sync::atomic::AtomicU32,
+        /// The external storage folder the system names.
+        pub external: Option<String>,
     }
 
     /// A file in the temp folder, deleted on drop.
@@ -418,6 +461,32 @@ pub(crate) mod fake {
 
         fn pick_soundfont(&self) {
             self.show("soundfont");
+        }
+
+        fn pick_image(&self) {
+            self.show("image");
+        }
+
+        fn external_storage_path(&self) -> Option<String> {
+            self.external.clone()
+        }
+
+        fn can_open_url(&self) -> bool {
+            self.web.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn can_fetch_release(&self) -> bool {
+            self.can_open_url() && !self.links_only.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn open_url(&self, url: &str) {
+            self.urls.lock().unwrap().push(url.to_owned());
+        }
+
+        fn fetch_latest_release(&self) -> Option<String> {
+            self.fetches
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.release.lock().unwrap().clone()
         }
 
         fn take_picked(&self) -> Option<Picked> {

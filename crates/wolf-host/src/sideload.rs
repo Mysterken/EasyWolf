@@ -1108,6 +1108,9 @@ pub struct GameDescriptor {
     /// Whether the source is a `.7z` or `.rar` archive not yet unpacked: a card
     /// the player installs (unpacks into the library) before playing it.
     pub is_installable: bool,
+    /// Whether the player starred the game. The game does not know: the library sets it from the
+    /// player's settings after a scan ([`crate::settings::PlayerSettings::favorites`]).
+    pub is_favorite: bool,
 }
 
 impl GameDescriptor {
@@ -1164,7 +1167,7 @@ impl GameDescriptor {
         let game_dat = read(game_dat);
         let title = game_dat.as_deref().and_then(game_dat_title);
         let engine = detect_engine_version(game_dat.as_deref(), None);
-        // In each game folder the `icon.png`, else `Game.exe`.
+        // In each game folder the `icon.png`, else the loose `Game.ico`, else `Game.exe`.
         let icon = (0..layout.game_dirs.len()).find_map(|dir| {
             let named = |wanted: &str| {
                 names.iter().zip(&entries).find_map(|(name, entry)| {
@@ -1175,6 +1178,7 @@ impl GameDescriptor {
                 })
             };
             read(named(ICON_PNG))
+                .or_else(|| read(named(GAME_ICO)))
                 .or_else(|| read(named(GAME_EXE)).and_then(|exe| extract_pe_icon(&exe)))
         });
         Some(Self::new(path, title, icon, true, engine))
@@ -1195,6 +1199,7 @@ impl GameDescriptor {
             source_path: source.to_path_buf(),
             is_archive,
             is_installable: false,
+            is_favorite: false,
         }
     }
 
@@ -1220,6 +1225,7 @@ impl GameDescriptor {
             is_archive: true,
             engine_version: engine_version.to_owned(),
             is_installable: true,
+            is_favorite: false,
         })
     }
 
@@ -1545,10 +1551,15 @@ fn read_ignoring_case(dir: &Path, relative: &str) -> Option<Vec<u8>> {
 /// `.ico` stream [`extract_pe_icon`] gives.
 pub const ICON_ICO: &str = "icon.ico";
 
-/// The icon of the game folder `dir`: its `icon.png`, else the `icon.ico` an
-/// import left there, else the one inside its `Game.exe`.
+/// The icon file many games ship loose beside their `Game.exe`, instead of (or besides) the one
+/// inside it.
+pub const GAME_ICO: &str = "Game.ico";
+
+/// The icon of the game folder `dir`: its `icon.png`, else the `Game.ico` beside its `Game.exe`,
+/// else the `icon.ico` an import left there, else the one inside its `Game.exe`.
 pub fn dir_icon(dir: &Path) -> Option<Vec<u8>> {
     read_ignoring_case(dir, ICON_PNG)
+        .or_else(|| read_ignoring_case(dir, GAME_ICO))
         .or_else(|| read_ignoring_case(dir, ICON_ICO))
         .or_else(|| extract_pe_icon(&read_ignoring_case(dir, GAME_EXE)?))
 }
@@ -2328,6 +2339,7 @@ mod tests {
                 is_archive: false,
                 engine_version: "WOLF RPG v3.50".to_owned(),
                 is_installable: false,
+                is_favorite: false,
             })
         );
     }
@@ -2347,6 +2359,7 @@ mod tests {
                 is_archive: true,
                 engine_version: "Archive (.7z)".to_owned(),
                 is_installable: true,
+                is_favorite: false,
             })
         );
         let card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
@@ -2671,6 +2684,63 @@ mod tests {
     }
 
     #[test]
+    fn a_loose_game_ico_beside_the_exe_is_the_icon() {
+        let temp = TempDir::new();
+        temp.write("Game/Data/BasicData/Game.dat", b"x");
+        temp.write("Game/Game.exe", b"MZ not a pe");
+        temp.write("Game/Game.ico", b"ico");
+        assert_eq!(dir_icon(&temp.0.join("Game")), Some(b"ico".to_vec()));
+        let described = GameDescriptor::from_dir(&temp.0.join("Game")).unwrap();
+        assert_eq!(described.icon, Some(b"ico".to_vec()));
+        // The name is matched whatever its case.
+        temp.write("Other/Data/BasicData/Game.dat", b"x");
+        temp.write("Other/GAME.ICO", b"upper");
+        assert_eq!(dir_icon(&temp.0.join("Other")), Some(b"upper".to_vec()));
+    }
+
+    #[test]
+    fn an_icon_png_beats_a_game_ico_and_a_game_ico_beats_an_import_sidecar() {
+        let temp = TempDir::new();
+        temp.write("Game/Data/BasicData/Game.dat", b"x");
+        temp.write("Game/icon.ico", b"sidecar");
+        assert_eq!(dir_icon(&temp.0.join("Game")), Some(b"sidecar".to_vec()));
+        temp.write("Game/Game.ico", b"loose");
+        assert_eq!(dir_icon(&temp.0.join("Game")), Some(b"loose".to_vec()));
+        temp.write("Game/icon.png", b"png");
+        assert_eq!(dir_icon(&temp.0.join("Game")), Some(b"png".to_vec()));
+    }
+
+    #[test]
+    fn a_loose_game_ico_in_a_zip_is_the_icon_before_the_exe() {
+        let temp = TempDir::new();
+        let dat = fixture_game_dat();
+        let path = temp.write(
+            "Ico Game.zip",
+            &zip(&[
+                (b"Ico/Data/BasicData/Game.dat", &dat, true),
+                (b"Ico/Game.exe", b"MZ not a pe", false),
+                (b"Ico/Game.ico", b"ico", false),
+            ]),
+        );
+        assert_eq!(
+            GameDescriptor::from_zip(&path).and_then(|game| game.icon),
+            Some(b"ico".to_vec())
+        );
+        let with_png = temp.write(
+            "Png Game.zip",
+            &zip(&[
+                (b"Png/Data/BasicData/Game.dat", &dat, true),
+                (b"Png/Game.ico", b"ico", false),
+                (b"Png/icon.png", b"png", false),
+            ]),
+        );
+        assert_eq!(
+            GameDescriptor::from_zip(&with_png).and_then(|game| game.icon),
+            Some(b"png".to_vec())
+        );
+    }
+
+    #[test]
     fn the_icon_of_a_real_folder_is_the_games_exe() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game");
         if !root.join("Game.exe").is_file() {
@@ -2704,6 +2774,7 @@ mod tests {
                 is_archive: true,
                 engine_version: "WOLF RPG v3.50".to_owned(),
                 is_installable: false,
+                is_favorite: false,
             })
         );
         // A damaged entry that is not read does not matter.

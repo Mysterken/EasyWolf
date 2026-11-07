@@ -417,6 +417,31 @@ component ModalButton inherits Rectangle {
     }
 }
 
+// A `ModalButton` that tells where it stands. For a button in a conditional, which the window
+// cannot name by its id: bind `spot` to a property of the window, and it follows the button.
+component SpotButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in-out property <Spot> spot;
+    callback clicked();
+    property <Spot> own: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+    init => {
+        root.spot = root.own;
+    }
+    changed own => {
+        root.spot = root.own;
+    }
+    ModalButton {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        primary: root.primary;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 // A group of rows on one rounded surface; the rows are told apart by `Divider`s.
 component SurfaceCard inherits Rectangle {
     background: Pal.surface-raised;
@@ -619,6 +644,16 @@ component SliderTile inherits VerticalLayout {
     out property <length> track-left: track.absolute-position.x;
     out property <length> track-right: track.absolute-position.x + track.width;
     out property <length> track-y: track.absolute-position.y + track.height / 2;
+    // The slider's place as the host wants it, for a window that cannot name this tile by its id
+    // (it is in a conditional): bind it to a property of the window, and it follows the tile.
+    in-out property <SliderTrack> reported;
+    property <SliderTrack> own-track: { left: root.track-left, right: root.track-right, y: root.track-y, minimum: root.minimum, maximum: root.maximum };
+    init => {
+        root.reported = root.own-track;
+    }
+    changed own-track => {
+        root.reported = root.own-track;
+    }
     spacing: 2px;
     padding-top: 6px;
     padding-bottom: 6px;
@@ -898,6 +933,16 @@ export component SettingsModal inherits Window {
     in property <[string]> soundfont-names: ["Built-in"];
     in-out property <int> soundfont-index: 0;
 
+    // About (the end of the Display tab, shown only when the host sets it up)
+    in property <bool> show-about: false;
+    in property <bool> show-links: false;
+    in property <bool> show-updates: false;
+    in property <string> app-version: "";
+    // Where the check for a newer release stands: 0 not made, 1 under way, 2 up to date,
+    // 3 a newer one exists, 4 it failed.
+    in property <int> update-status: 0;
+    in property <string> update-banner: "";
+
     // Developer (its rows close the Display tab once the options are unlocked in the settings file)
     in-out property <bool> developer-options: false;
     in-out property <bool> no-clip: false;
@@ -924,11 +969,25 @@ export component SettingsModal inherits Window {
     out property <SliderTrack> master-volume-track: { left: master-row.track-left, right: master-row.track-right, y: master-row.track-y, minimum: master-row.minimum, maximum: master-row.maximum };
     out property <SliderTrack> bgm-volume-track: { left: bgm-row.track-left, right: bgm-row.track-right, y: bgm-row.track-y, minimum: bgm-row.minimum, maximum: bgm-row.maximum };
     out property <SliderTrack> se-volume-track: { left: se-row.track-left, right: se-row.track-right, y: se-row.track-y, minimum: se-row.minimum, maximum: se-row.maximum };
-    out property <SliderTrack> fast-forward-track: { left: fast-forward-row.track-left, right: fast-forward-row.track-right, y: fast-forward-row.track-y, minimum: fast-forward-row.minimum, maximum: fast-forward-row.maximum };
+    // Set by the Fast-Forward tile, which exists only while the developer rows do.
+    in-out property <SliderTrack> fast-forward-track;
     out property <Spot> opacity-left-spot: { x: opacity-row.track-left + 4px, y: opacity-row.track-y };
     out property <Spot> opacity-right-spot: { x: opacity-row.track-right - 4px, y: opacity-row.track-y };
 
-    out property <Spot> diagnostic-spot: { x: diagnostic-button.absolute-position.x + diagnostic-button.width / 2, y: diagnostic-button.absolute-position.y + diagnostic-button.height / 2 };
+    // The About buttons, set by the buttons themselves while they exist.
+    in-out property <Spot> repository-spot;
+    in-out property <Spot> check-spot;
+    in-out property <Spot> view-release-spot;
+    out property <bool> about-shown: root.show-about;
+    out property <bool> check-row-shown: root.show-about && root.show-updates;
+    out property <bool> update-available: root.update-status == 3;
+    // Where the Display tab's last section ends and its note begins, to see that nothing is between.
+    out property <length> diagnostics-end-y: diagnostics-section.absolute-position.y + diagnostics-section.height;
+    out property <length> display-note-y: display-note.absolute-position.y;
+    // The middle of the "Diagnostic Panel" button. The button exists only while the developer rows
+    // do, and the id of an element of a conditional cannot be named from outside it: the button's
+    // frame reports where it stands (`diagnostic-frame`).
+    in-out property <Spot> diagnostic-spot: { x: 0px, y: 0px };
 
     // What the modal is about: the app's own settings, or one game's overrides. The host sets
     // these; the labels read the same on every screen size.
@@ -943,6 +1002,9 @@ export component SettingsModal inherits Window {
     callback return-to-launcher-clicked();
     callback reset-tab-clicked();
     callback open-diagnostic-panel-clicked();
+    callback open-repository-clicked();
+    callback check-updates-clicked();
+    callback view-release-clicked();
 
     // A drawer on the right edge, as high as the window; or a dialog in the middle of it.
     property <bool> side-drawer: root.presentation-mode == 1;
@@ -1306,7 +1368,7 @@ export component SettingsModal inherits Window {
                         current-index <=> root.vsync-mode;
                     }
                 }
-                Section {
+                diagnostics-section := Section {
                     title: "DIAGNOSTICS";
                     ChoiceRow {
                         avail: root.row-width;
@@ -1322,9 +1384,7 @@ export component SettingsModal inherits Window {
                         current-index <=> root.hud-corner;
                     }
                 }
-                Section {
-                    visible: root.developer-options;
-                    max-height: root.developer-options ? 100000px : 0px;
+                if root.developer-options: Section {
                     title: "DEVELOPER";
                     Row {
                         label: "Developer Options";
@@ -1335,12 +1395,23 @@ export component SettingsModal inherits Window {
                     Divider { }
                     Row {
                         label: "Diagnostic Panel";
-                        diagnostic-button := ModalButton {
-                            text: "Open";
+                        diagnostic-frame := Rectangle {
                             width: 72px;
                             height: 34px;
-                            clicked => {
-                                root.open-diagnostic-panel-clicked();
+                            property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+                            init => {
+                                root.diagnostic-spot = self.spot;
+                            }
+                            changed spot => {
+                                root.diagnostic-spot = self.spot;
+                            }
+                            ModalButton {
+                                text: "Open";
+                                width: parent.width;
+                                height: parent.height;
+                                clicked => {
+                                    root.open-diagnostic-panel-clicked();
+                                }
                             }
                         }
                     }
@@ -1352,7 +1423,8 @@ export component SettingsModal inherits Window {
                         }
                     }
                     Divider { }
-                    fast-forward-row := SliderTile {
+                    SliderTile {
+                        reported <=> root.fast-forward-track;
                         label: "Fast-Forward";
                         min-label: "2x";
                         max-label: "10x";
@@ -1362,9 +1434,7 @@ export component SettingsModal inherits Window {
                         value <=> root.fast-forward;
                     }
                 }
-                Section {
-                    visible: root.developer-options;
-                    max-height: root.developer-options ? 100000px : 0px;
+                if root.developer-options: Section {
                     title: "OVERLAYS";
                     Row {
                         label: "Show Collision";
@@ -1380,8 +1450,56 @@ export component SettingsModal inherits Window {
                         }
                     }
                 }
-                InfoBanner {
+                display-note := InfoBanner {
                     text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
+                }
+                if root.show-about: Section {
+                    title: "ABOUT";
+                    Row {
+                        label: "EasyWolf v" + root.app-version;
+                        hint: root.update-status == 1 ? "Checking for updates..." : root.update-status == 2 ? "You have the latest version." : root.update-status == 4 ? "Could not check for updates." : "";
+                    }
+                    if root.update-status == 3: Divider { }
+                    if root.update-status == 3: Row {
+                        label: root.update-banner;
+                        SpotButton {
+                            text: "View Release";
+                            primary: true;
+                            width: 112px;
+                            height: 34px;
+                            spot <=> root.view-release-spot;
+                            clicked => {
+                                root.view-release-clicked();
+                            }
+                        }
+                    }
+                    if root.show-links: Divider { }
+                    if root.show-links: Row {
+                        label: "GitHub Repository";
+                        hint: "github.com/mysterken/EasyWolf";
+                        SpotButton {
+                            text: "Open";
+                            width: 72px;
+                            height: 34px;
+                            spot <=> root.repository-spot;
+                            clicked => {
+                                root.open-repository-clicked();
+                            }
+                        }
+                    }
+                    if root.show-updates: Divider { }
+                    if root.show-updates: Row {
+                        label: "Check for Updates";
+                        SpotButton {
+                            text: root.update-status == 1 ? "Checking" : "Check";
+                            width: 88px;
+                            height: 34px;
+                            spot <=> root.check-spot;
+                            clicked => {
+                                root.check-updates-clicked();
+                            }
+                        }
+                    }
                 }
             }
 

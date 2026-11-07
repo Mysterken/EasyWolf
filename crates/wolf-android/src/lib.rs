@@ -267,6 +267,9 @@ mod entry {
             if mobile.is_launcher() {
                 // The storage build asks once whether the games may live in the shared folder.
                 mobile.offer_shared_folder();
+                // One look at GitHub for a newer release, in the background; the About section
+                // of the settings says what it found.
+                mobile.check_for_updates();
             }
         }
         let bars = app.clone();

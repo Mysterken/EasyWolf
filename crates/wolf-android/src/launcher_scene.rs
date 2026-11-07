@@ -19,7 +19,7 @@ use std::time::Duration;
 use winit::event::TouchPhase;
 use wolf_host::import::Progress;
 use wolf_host::sideload::GameDescriptor;
-use wolf_host::slint_launcher::{ImportShown, PatchData};
+use wolf_host::slint_launcher::{DetailsForm, ImportShown, PatchData};
 use wolf_host::{
     InputHintMode, LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher, ThemeMode,
 };
@@ -89,6 +89,17 @@ pub enum LauncherEvent {
     DeclineSavesImport,
     /// Put the saves back as they were before the last import.
     UndoSaves,
+    /// Open the folder picker for the folder the games are kept in.
+    ChangeSharedFolder,
+    /// Keep the games in the default folder again.
+    UseDefaultGamesFolder,
+    /// Star or unstar game `n` of the list.
+    ToggleFavorite(usize),
+    /// Open the picker on an image for the icon of the details sheet.
+    ChangeIcon,
+    /// "Save Changes" of the details sheet of game `n` of the list: the form is
+    /// [`LauncherScene::details_form`].
+    SaveDetails(usize),
 }
 
 /// One answer a setting's row offers, and what it asks of the app.
@@ -576,6 +587,9 @@ impl LauncherScene {
                 LauncherUiEvent::DeclineSavesImport => LauncherEvent::DeclineSavesImport,
                 LauncherUiEvent::AllowSharedFolder => LauncherEvent::AllowSharedFolder,
                 LauncherUiEvent::SkipSharedFolder => LauncherEvent::SkipSharedFolder,
+                LauncherUiEvent::ToggleFavorite(at) => LauncherEvent::ToggleFavorite(at),
+                LauncherUiEvent::ChangeIcon => LauncherEvent::ChangeIcon,
+                LauncherUiEvent::SaveDetails(at) => LauncherEvent::SaveDetails(at),
                 LauncherUiEvent::Option(at) => match self.options.get(at) {
                     Some(option) => option.event,
                     None => continue,
@@ -784,6 +798,31 @@ impl LauncherScene {
         (f64::from(x), f64::from(y))
     }
 
+    /// Stars the games whose slug is in `slugs` and takes the star from the others.
+    pub fn set_favorites(&mut self, slugs: &[String]) {
+        let mut changed = false;
+        for game in &mut self.games {
+            let starred = slugs.contains(&game.slug);
+            changed |= game.is_favorite != starred;
+            game.is_favorite = starred;
+        }
+        if changed {
+            self.push_games();
+        }
+    }
+
+    /// What the details sheet holds: the typed title and version, and what to do to the icon.
+    pub fn details_form(&self) -> DetailsForm {
+        self.screen.details_form()
+    }
+
+    /// Shows `bytes`, the image the player picked, as the icon the details sheet will save. False
+    /// when they are no image.
+    pub fn set_details_icon(&mut self, bytes: Vec<u8>) -> bool {
+        self.dirty = true;
+        self.screen.set_details_icon(bytes)
+    }
+
     /// The games' cards the search shows, as places of the list.
     pub fn shown_games(&self) -> Vec<usize> {
         self.screen.shown_games()
@@ -806,6 +845,7 @@ mod tests {
             is_archive: false,
             engine_version: "WOLF RPG v3.50".to_owned(),
             is_installable: false,
+            is_favorite: false,
         }
     }
 
@@ -913,6 +953,31 @@ mod tests {
             shelf.0,
             "back on the shelf"
         );
+    }
+
+    #[test]
+    fn the_favorite_row_and_the_details_sheet_come_out_as_events() {
+        let mut scene = scene(2);
+        tap(&mut scene, LauncherSpot::CardMenu(0));
+        tap(&mut scene, LauncherSpot::FavoriteRow);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::ToggleFavorite(0)));
+        assert!(
+            scene.back(),
+            "the sheet stays after the star; Back closes it"
+        );
+        tap(&mut scene, LauncherSpot::CardMenu(1));
+        tap(&mut scene, LauncherSpot::EditRow);
+        assert_eq!(
+            scene.take_event(),
+            None,
+            "the sheet opens, nothing is saved yet"
+        );
+        tap(&mut scene, LauncherSpot::ChangeIcon);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::ChangeIcon));
+        tap(&mut scene, LauncherSpot::SaveDetails);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::SaveDetails(1)));
+        let form = scene.details_form();
+        assert_eq!(form.title, "Game 1");
     }
 
     #[test]

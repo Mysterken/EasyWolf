@@ -94,6 +94,15 @@ pub enum LauncherUiEvent {
     SkipSharedFolder,
     /// Library option `n` of [`SlintLauncher::set_options`].
     Option(usize),
+    /// "Favorite" / "Unfavorite" of the sheet of game `n`: the host stars or unstars it and lists
+    /// the games again.
+    ToggleFavorite(usize),
+    /// "Change Icon" of the details sheet: the host opens a picker for an image and answers with
+    /// [`SlintLauncher::set_details_icon`].
+    ChangeIcon,
+    /// "Save Changes" of the details sheet of game `n`: the host reads
+    /// [`SlintLauncher::details_form`], keeps it and lists the games again.
+    SaveDetails(usize),
     /// The message at the bottom was dismissed.
     DismissMessage,
 }
@@ -117,6 +126,26 @@ pub enum LauncherSpot {
     Search,
     /// The chip of the sub-header that steps to the next order of the games.
     Sort,
+    /// "ALL" of the filter in the sub-header.
+    AllChip,
+    /// "FAVORITES" of the filter in the sub-header.
+    FavoritesChip,
+    /// "Favorite" / "Unfavorite" of the action sheet.
+    FavoriteRow,
+    /// "Edit Details" of the action sheet.
+    EditRow,
+    /// The title field of the details sheet.
+    TitleField,
+    /// The version field of the details sheet.
+    VersionField,
+    /// "Change Icon" of the details sheet.
+    ChangeIcon,
+    /// "Reset Icon" of the details sheet.
+    ResetIcon,
+    /// "Save Changes" of the details sheet.
+    SaveDetails,
+    /// "Cancel" of the details sheet.
+    CancelDetails,
     /// Card `n` of the cards shown.
     Card(usize),
     /// The dots of card `n` in the list; on the shelf a tile has none, and this is the tile's
@@ -223,6 +252,8 @@ pub enum LauncherSortMode {
     MostSaves = 2,
     /// The game with the most patches first.
     MostPatches = 3,
+    /// The starred games first, each group by title.
+    FavoritesFirst = 4,
 }
 
 impl LauncherSortMode {
@@ -231,6 +262,7 @@ impl LauncherSortMode {
             1 => Self::TitleDesc,
             2 => Self::MostSaves,
             3 => Self::MostPatches,
+            4 => Self::FavoritesFirst,
             _ => Self::TitleAsc,
         }
     }
@@ -259,6 +291,27 @@ impl LayoutMode {
             Self::List => 1,
         }
     }
+}
+
+/// What the details sheet does to the icon of the game.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum IconEdit {
+    /// Leaves it as it is.
+    #[default]
+    Keep,
+    /// Shows this image (the bytes of a PNG, JPEG or ICO file) instead.
+    Replace(Vec<u8>),
+    /// Takes the picked image away: the game's own icon again.
+    Reset,
+}
+
+/// What the details sheet holds: the title and the version label as typed (empty: the game's own
+/// are shown), and what to do to the icon.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DetailsForm {
+    pub title: String,
+    pub version: String,
+    pub icon: IconEdit,
 }
 
 /// A patch of the game whose patches show.
@@ -291,6 +344,7 @@ struct Game {
     saves: u32,
     patches: u32,
     installable: bool,
+    favorite: bool,
 }
 
 /// What a state of the text the launcher shows asks: the strings behind its `Label`s.
@@ -392,6 +446,10 @@ pub struct SlintLauncher {
     shown_query: String,
     /// The order of the cards shown (a [`LauncherSortMode`] index).
     shown_sort: i32,
+    /// Whether the cards shown are the starred games only.
+    shown_favorites_only: bool,
+    /// The image the details sheet was given by [`Self::set_details_icon`].
+    details_icon: Option<Vec<u8>>,
     patches: Vec<PatchData>,
     texts: Texts,
     message_is_notice: bool,
@@ -443,6 +501,8 @@ impl SlintLauncher {
             games: Vec::new(),
             shown_query: String::new(),
             shown_sort: 0,
+            shown_favorites_only: false,
+            details_icon: None,
             patches: Vec::new(),
             texts: Texts::default(),
             message_is_notice: false,
@@ -519,6 +579,9 @@ impl SlintLauncher {
         ui.on_skip_shared_folder(push(LauncherUiEvent::SkipSharedFolder));
         ui.on_option_selected(with_index(LauncherUiEvent::Option));
         ui.on_dismiss_message(push(LauncherUiEvent::DismissMessage));
+        ui.on_toggle_favorite(with_index(LauncherUiEvent::ToggleFavorite));
+        ui.on_save_details(with_index(LauncherUiEvent::SaveDetails));
+        ui.on_change_icon(push(LauncherUiEvent::ChangeIcon));
     }
 
     // ----- what the library shows -----
@@ -549,6 +612,7 @@ impl SlintLauncher {
                 saves: saves.get(at).copied().unwrap_or(0),
                 patches: patches.get(at).copied().unwrap_or(0),
                 installable: game.is_installable,
+                favorite: game.is_favorite,
             })
             .collect();
         let before = place(self.ui.get_library_count()).unwrap_or(0);
@@ -822,6 +886,7 @@ impl SlintLauncher {
             || ui.get_confirm_remove_open()
             || ui.get_add_open()
             || ui.get_options_open()
+            || ui.get_edit_open()
             || ui.get_saves_game() >= 0
             || ui.get_patches_game() >= 0
             || ui.get_confirm_saves_open()
@@ -871,6 +936,8 @@ impl SlintLauncher {
             if ui.get_import_cancellable() {
                 events.push(LauncherUiEvent::CancelImport);
             }
+        } else if ui.get_edit_open() {
+            ui.set_edit_open(false);
         } else if ui.get_confirm_remove_patch() >= 0 {
             ui.set_confirm_remove_patch(-1);
         } else if ui.get_confirm_remove_open() {
@@ -905,9 +972,10 @@ impl SlintLauncher {
 
     // ----- text -----
 
-    /// The text input of the search field has the focus: the soft keyboard should be up.
+    /// The text input of the search field, or of a field of the details sheet, has the focus: the
+    /// soft keyboard should be up.
     pub fn wants_text_input(&self) -> bool {
-        self.ui.get_search_focused()
+        self.ui.get_text_focused()
     }
 
     /// Types `text` into the field that has the focus.
@@ -936,13 +1004,66 @@ impl SlintLauncher {
         self.ui.get_search_text().to_string()
     }
 
+    /// Whether the filter shows the starred games only.
+    pub fn favorites_only(&self) -> bool {
+        self.ui.get_favorites_only()
+    }
+
+    /// What the details sheet holds now: the typed title and version, and what to do to the icon.
+    /// Still the sheet's after "Save Changes" has closed it, until the sheet opens again.
+    pub fn details_form(&self) -> DetailsForm {
+        let icon = match self.ui.get_edit_icon_state() {
+            1 => self
+                .details_icon
+                .clone()
+                .map_or(IconEdit::Keep, IconEdit::Replace),
+            2 => IconEdit::Reset,
+            _ => IconEdit::Keep,
+        };
+        DetailsForm {
+            title: self.ui.get_edit_title().to_string(),
+            version: self.ui.get_edit_version().to_string(),
+            icon,
+        }
+    }
+
+    /// Shows `bytes`, an image the player picked, as the icon the details sheet will save. False
+    /// (and nothing changes) when they are no image the library can show.
+    pub fn set_details_icon(&mut self, bytes: Vec<u8>) -> bool {
+        let Some(image) = icon_image(&bytes) else {
+            return false;
+        };
+        self.ui.set_edit_icon(image);
+        self.ui.set_edit_icon_state(1);
+        self.details_icon = Some(bytes);
+        self.fresh = true;
+        true
+    }
+
+    /// What the list says when it has no card to show.
+    #[cfg(test)]
+    fn empty_note(&self) -> String {
+        self.ui.get_empty_note().to_string()
+    }
+
+    /// The text of the game sheet's favorite row ("Favorite" or "Unfavorite").
+    #[cfg(test)]
+    fn favorite_row_text(&self) -> String {
+        self.ui.get_favorite_row_text().to_string()
+    }
+
     /// Shows the cards the search field's text selects, in the order chosen, when either changed.
     fn apply_search(&mut self) {
         let typed = self.ui.get_search_text().to_string();
         let sort = self.ui.get_sort_mode();
-        if typed != self.shown_query || sort != self.shown_sort {
+        let favorites_only = self.ui.get_favorites_only();
+        if typed != self.shown_query
+            || sort != self.shown_sort
+            || favorites_only != self.shown_favorites_only
+        {
             self.shown_query = typed;
             self.shown_sort = sort;
+            self.shown_favorites_only = favorites_only;
             self.rebuild_games();
         }
     }
@@ -983,6 +1104,7 @@ impl SlintLauncher {
             accent: slint::Color::from_rgb_u8(game.accent.r, game.accent.g, game.accent.b),
             remove_note: SharedString::from(game.remove_note.as_str()),
             is_installable: game.installable,
+            is_favorite: game.favorite,
         }
     }
 
@@ -999,7 +1121,10 @@ impl SlintLauncher {
     /// Shows the game sheet's game again with the counts it has now, while the sheet is up.
     fn refresh_action_game(&mut self) {
         let ui = &self.ui;
-        let up = ui.get_action_open() || ui.get_saves_game() >= 0 || ui.get_patches_game() >= 0;
+        let up = ui.get_action_open()
+            || ui.get_edit_open()
+            || ui.get_saves_game() >= 0
+            || ui.get_patches_game() >= 0;
         if let Some(game) = place(ui.get_action_item().id).filter(|_| up) {
             self.set_action_game(game);
         }
@@ -1011,10 +1136,13 @@ impl SlintLauncher {
         let needle = self.shown_query.to_lowercase();
         let mode = LauncherSortMode::from_index(self.ui.get_sort_mode());
         self.shown_sort = self.ui.get_sort_mode();
+        let favorites_only = self.ui.get_favorites_only();
+        self.shown_favorites_only = favorites_only;
         let mut shown: Vec<(usize, &Game)> = self
             .games
             .iter()
             .enumerate()
+            .filter(|(_, game)| !favorites_only || game.favorite)
             .filter(|(_, game)| needle.is_empty() || game.title.to_lowercase().contains(&needle))
             .collect();
         let by_title = |a: &(usize, &Game), b: &(usize, &Game)| {
@@ -1031,6 +1159,9 @@ impl SlintLauncher {
             }
             LauncherSortMode::MostPatches => {
                 shown.sort_by(|a, b| b.1.patches.cmp(&a.1.patches).then_with(|| by_title(a, b)));
+            }
+            LauncherSortMode::FavoritesFirst => {
+                shown.sort_by(|a, b| b.1.favorite.cmp(&a.1.favorite).then_with(|| by_title(a, b)));
             }
         }
         let items: Vec<GameItem> = shown
@@ -1300,6 +1431,16 @@ impl SlintLauncher {
             LauncherSpot::Options => ui.get_options_spot(),
             LauncherSpot::Search => ui.get_search_spot(),
             LauncherSpot::Sort => ui.get_sort_spot(),
+            LauncherSpot::AllChip => ui.get_all_chip_spot(),
+            LauncherSpot::FavoritesChip => ui.get_favorites_chip_spot(),
+            LauncherSpot::FavoriteRow => ui.get_favorite_row_spot(),
+            LauncherSpot::EditRow => ui.get_edit_row_spot(),
+            LauncherSpot::TitleField => ui.get_title_field_spot(),
+            LauncherSpot::VersionField => ui.get_version_field_spot(),
+            LauncherSpot::ChangeIcon => ui.get_change_icon_spot(),
+            LauncherSpot::ResetIcon => ui.get_reset_icon_spot(),
+            LauncherSpot::SaveDetails => ui.get_save_details_spot(),
+            LauncherSpot::CancelDetails => ui.get_cancel_details_spot(),
             LauncherSpot::Card(at) => ui.invoke_card_spot(index(at)),
             LauncherSpot::CardMenu(at) => ui.invoke_menu_spot(index(at)),
             LauncherSpot::Play => ui.get_play_spot(),
@@ -1372,6 +1513,7 @@ mod tests {
             is_archive: archive,
             engine_version: "WOLF RPG v3.31".to_owned(),
             is_installable: false,
+            is_favorite: false,
         }
     }
 
@@ -1806,6 +1948,7 @@ mod tests {
             is_archive: true,
             engine_version: "Archive (.7z)".to_owned(),
             is_installable: true,
+            is_favorite: false,
         }
     }
 
@@ -2200,7 +2343,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sort_chip_cycles_the_four_orders_and_keeps_each_games_place() {
+    fn the_sort_chip_cycles_the_five_orders_and_keeps_each_games_place() {
         let mut launcher = counted_library();
         assert_eq!(launcher.sort_mode(), LauncherSortMode::TitleAsc);
         // Titles A-Z ignoring case: Alpha(1) beta(0) Charlie(3) delta(2).
@@ -2211,6 +2354,8 @@ mod tests {
             (LauncherSortMode::MostSaves, [2, 0, 3, 1]),
             // Most patches first, ties by title: Alpha 3, Charlie 3, delta 1, beta 0.
             (LauncherSortMode::MostPatches, [1, 3, 2, 0]),
+            // No game is starred: the favorites-first order is the order by title.
+            (LauncherSortMode::FavoritesFirst, [1, 0, 3, 2]),
             (LauncherSortMode::TitleAsc, [1, 0, 3, 2]),
         ] {
             tap(&mut launcher, LauncherSpot::Sort);
@@ -2219,6 +2364,218 @@ mod tests {
             assert_eq!(launcher.sort_mode(), mode);
             assert_eq!(launcher.shown_games(), shown, "{mode:?}");
         }
+    }
+
+    /// Four games, `beta`, `Alpha`, `delta` and `Charlie` (places 0 to 3), with the places in
+    /// `starred` starred.
+    fn starred_library(starred: &[usize]) -> SlintLauncher {
+        let mut launcher = SlintLauncher::new();
+        let mut list = Vec::new();
+        for (at, title) in ["beta", "Alpha", "delta", "Charlie"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut game = descriptor(title, false);
+            game.is_favorite = starred.contains(&at);
+            list.push(game);
+        }
+        launcher.set_games(&list, vec![String::new(); 4]);
+        launcher.resize(SIZES[1].0, SIZES[1].1);
+        launcher.refresh();
+        launcher
+    }
+
+    fn frame(launcher: &mut SlintLauncher) -> Vec<u32> {
+        let (w, h) = launcher.size();
+        let mut pixels = vec![0u32; (w * h) as usize];
+        launcher.refresh();
+        launcher.render(&mut pixels, w, h);
+        pixels
+    }
+
+    #[test]
+    fn a_starred_game_wears_a_star_on_its_tile_and_its_row() {
+        for layout in [LayoutMode::Grid, LayoutMode::List] {
+            let mut plain = starred_library(&[]);
+            plain.set_layout_mode(layout);
+            let mut starred = starred_library(&[1]);
+            starred.set_layout_mode(layout);
+            assert_ne!(frame(&mut plain), frame(&mut starred), "{layout:?}");
+            // The flag reaches the component's own model, and only for the starred game.
+            let flags: Vec<bool> = {
+                let games = starred.ui.get_games();
+                (0..slint::Model::row_count(&games))
+                    .filter_map(|row| slint::Model::row_data(&games, row))
+                    .map(|item| item.is_favorite)
+                    .collect()
+            };
+            // Shown by title: Alpha (starred), beta, Charlie, delta.
+            assert_eq!(flags, [true, false, false, false], "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn the_favorites_chip_lists_the_starred_games_and_all_brings_the_rest_back() {
+        let mut launcher = starred_library(&[1, 3]);
+        assert!(!launcher.favorites_only());
+        assert_eq!(launcher.shown_games(), [1, 0, 3, 2]);
+        tap(&mut launcher, LauncherSpot::FavoritesChip);
+        launcher.take_events();
+        launcher.refresh();
+        assert!(launcher.favorites_only());
+        // Alpha and Charlie, by title.
+        assert_eq!(launcher.shown_games(), [1, 3]);
+        tap(&mut launcher, LauncherSpot::AllChip);
+        launcher.take_events();
+        launcher.refresh();
+        assert!(!launcher.favorites_only());
+        assert_eq!(launcher.shown_games(), [1, 0, 3, 2]);
+    }
+
+    #[test]
+    fn the_filter_and_the_search_work_together() {
+        let mut launcher = starred_library(&[1, 3]);
+        tap(&mut launcher, LauncherSpot::FavoritesChip);
+        // A library of four games has no search row until the magnifier opens it.
+        tap(&mut launcher, LauncherSpot::SearchToggle);
+        tap(&mut launcher, LauncherSpot::Search);
+        launcher.type_text("char");
+        launcher.take_events();
+        launcher.refresh();
+        assert_eq!(launcher.shown_games(), [3], "starred and matching");
+        launcher.type_text("zzz");
+        launcher.take_events();
+        assert!(launcher.shown_games().is_empty());
+        assert_eq!(launcher.empty_note(), "No game matches the search");
+    }
+
+    #[test]
+    fn with_no_favorite_the_filter_says_so_and_the_chips_stay_to_go_back() {
+        let mut launcher = starred_library(&[]);
+        tap(&mut launcher, LauncherSpot::FavoritesChip);
+        launcher.take_events();
+        launcher.refresh();
+        assert!(launcher.shown_games().is_empty());
+        assert_eq!(
+            launcher.empty_note(),
+            "No favorite games yet. Tap the star in a game's sheet to pin it here."
+        );
+        // The way back is still there.
+        tap(&mut launcher, LauncherSpot::AllChip);
+        launcher.take_events();
+        launcher.refresh();
+        assert_eq!(launcher.shown_games().len(), 4);
+    }
+
+    #[test]
+    fn the_favorites_first_order_puts_the_starred_games_ahead_each_group_by_title() {
+        let mut launcher = starred_library(&[0, 2]);
+        for _ in 0..4 {
+            tap(&mut launcher, LauncherSpot::Sort);
+            launcher.take_events();
+        }
+        launcher.refresh();
+        assert_eq!(launcher.sort_mode(), LauncherSortMode::FavoritesFirst);
+        // beta and delta are starred, then Alpha and Charlie.
+        assert_eq!(launcher.shown_games(), [0, 2, 1, 3]);
+    }
+
+    #[test]
+    fn the_game_sheet_stars_and_unstars_and_says_which() {
+        let mut launcher = starred_library(&[]);
+        tap(&mut launcher, LauncherSpot::CardMenu(0));
+        assert_eq!(launcher.favorite_row_text(), "Favorite");
+        tap(&mut launcher, LauncherSpot::FavoriteRow);
+        // `Alpha` is the first card and `beta` is place 1 in A-Z; the sheet is of the first card.
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::ToggleFavorite(1)]);
+        assert!(launcher.has_dialog(), "the sheet stays up");
+        // The host stars the game and lists the games again: the same row now takes the star away.
+        let mut list: Vec<GameDescriptor> = ["beta", "Alpha", "delta", "Charlie"]
+            .into_iter()
+            .map(|title| descriptor(title, false))
+            .collect();
+        list[1].is_favorite = true;
+        launcher.set_games(&list, vec![String::new(); 4]);
+        launcher.refresh();
+        assert_eq!(launcher.favorite_row_text(), "Unfavorite");
+        assert!(launcher.has_dialog());
+    }
+
+    #[test]
+    fn the_details_sheet_starts_from_the_title_and_version_shown_and_saves_what_was_typed() {
+        let mut launcher = starred_library(&[]);
+        tap(&mut launcher, LauncherSpot::CardMenu(0));
+        tap(&mut launcher, LauncherSpot::EditRow);
+        assert!(launcher.has_dialog());
+        let form = launcher.details_form();
+        assert_eq!(form.title, "Alpha");
+        assert_eq!(form.version, "WOLF RPG v3.31");
+        assert_eq!(form.icon, IconEdit::Keep);
+        assert!(!launcher.wants_text_input(), "no cursor yet");
+
+        tap(&mut launcher, LauncherSpot::TitleField);
+        assert!(launcher.wants_text_input());
+        launcher.type_text(" Remix");
+        tap(&mut launcher, LauncherSpot::VersionField);
+        for _ in 0.."WOLF RPG v3.31".len() {
+            launcher.backspace();
+        }
+        launcher.type_text("v1.05");
+        tap(&mut launcher, LauncherSpot::SaveDetails);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::SaveDetails(1)]);
+        assert!(!launcher.has_dialog(), "saving closes the sheet");
+        let saved = launcher.details_form();
+        assert_eq!(
+            (saved.title.as_str(), saved.version.as_str()),
+            ("Alpha Remix", "v1.05")
+        );
+    }
+
+    #[test]
+    fn cancel_and_back_close_the_details_sheet_without_saving() {
+        let mut launcher = starred_library(&[]);
+        for close in [0, 1] {
+            tap(&mut launcher, LauncherSpot::CardMenu(0));
+            tap(&mut launcher, LauncherSpot::EditRow);
+            tap(&mut launcher, LauncherSpot::TitleField);
+            launcher.type_text("zzz");
+            if close == 0 {
+                tap(&mut launcher, LauncherSpot::CancelDetails);
+            } else {
+                assert!(launcher.back());
+            }
+            assert!(launcher.take_events().is_empty(), "close {close}");
+            assert!(!launcher.has_dialog(), "close {close}");
+        }
+        // The next time the sheet opens it starts from the game again, not from the typing.
+        tap(&mut launcher, LauncherSpot::CardMenu(0));
+        tap(&mut launcher, LauncherSpot::EditRow);
+        assert_eq!(launcher.details_form().title, "Alpha");
+    }
+
+    #[test]
+    fn the_icon_of_the_details_sheet_is_changed_by_the_host_and_reset_by_the_sheet() {
+        let mut launcher = starred_library(&[]);
+        tap(&mut launcher, LauncherSpot::CardMenu(0));
+        tap(&mut launcher, LauncherSpot::EditRow);
+        tap(&mut launcher, LauncherSpot::ChangeIcon);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::ChangeIcon]);
+        assert!(
+            launcher.has_dialog(),
+            "the sheet waits for the picked image"
+        );
+        // What the player picked: a real PNG.
+        let png = icon_png();
+        assert!(launcher.set_details_icon(png.clone()));
+        assert_eq!(launcher.details_form().icon, IconEdit::Replace(png));
+        // Bytes that are no image change nothing.
+        assert!(!launcher.set_details_icon(b"not an image".to_vec()));
+        assert!(matches!(launcher.details_form().icon, IconEdit::Replace(_)));
+        tap(&mut launcher, LauncherSpot::ResetIcon);
+        assert_eq!(launcher.details_form().icon, IconEdit::Reset);
+        // A later pick replaces the reset.
+        assert!(launcher.set_details_icon(icon_png()));
+        assert!(matches!(launcher.details_form().icon, IconEdit::Replace(_)));
     }
 
     #[test]

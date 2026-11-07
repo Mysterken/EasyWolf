@@ -32,7 +32,7 @@ import java.util.TimeZone;
  * the player chooses, until the process ends. The grant is not made persistable, because an
  * import copies the game once.
  *
- * Top-level classes only (this one, {@link PickLauncher} and {@link SettingsLauncher}): the SDK's d8 crashes on a class with
+ * Top-level classes only (this one, {@link PickLauncher}, {@link SettingsLauncher} and {@link UrlLauncher}): the SDK's d8 crashes on a class with
  * an inner or an anonymous class compiled by a recent JDK.
  */
 public class EasyWolfActivity extends NativeActivity {
@@ -41,6 +41,9 @@ public class EasyWolfActivity extends NativeActivity {
     private static final int REQUEST_FILE = 4102;
     private static final int REQUEST_SOUNDFONT = 4103;
     private static final int REQUEST_CREATE = 4104;
+    private static final int REQUEST_IMAGE = 4105;
+    /** The most bytes of the answer to the release request that are read. */
+    private static final int MAX_RELEASE_BYTES = 262144;
     /** The most entries {@link #listTree} returns; a longer tree is a whole storage, not a game. */
     private static final int MAX_ENTRIES = 200000;
 
@@ -65,6 +68,74 @@ public class EasyWolfActivity extends NativeActivity {
         runOnUiThread(new PickLauncher(this, REQUEST_SOUNDFONT));
     }
 
+    /** Opens the picker on an image for a game's icon: a {@code .png}, {@code .jpg} or {@code .ico}. */
+    public void pickImage() {
+        runOnUiThread(new PickLauncher(this, REQUEST_IMAGE));
+    }
+
+    /**
+     * Opens {@code url} in the system's browser. The Rust side opens only pages of the project's
+     * repository, and this only {@code https} links.
+     */
+    public void openUrl(String url) {
+        if (url != null && url.startsWith("https://")) {
+            runOnUiThread(new UrlLauncher(this, url));
+        }
+    }
+
+    /** Runs on the UI thread, from {@link UrlLauncher}. */
+    void launchUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            Log.e(TAG, "the link did not open", e);
+        }
+    }
+
+    /** Whether this build may use the network, which the default build does not ask for. */
+    public boolean canFetchRelease() {
+        return checkSelfPermission("android.permission.INTERNET")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
+     * GitHub's answer to the request for the newest release of the project, as text, or null when
+     * there is none: no network, no permission to use it, a status other than 200. Blocks for at
+     * most the two time-outs, so the Rust side calls it from a thread of its own.
+     */
+    public String fetchLatestRelease(String address, String userAgent) {
+        java.net.HttpURLConnection connection = null;
+        try {
+            if (address == null || !address.startsWith("https://api.github.com/")) {
+                return null;
+            }
+            connection = (java.net.HttpURLConnection) new java.net.URL(address).openConnection();
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(8000);
+            connection.setRequestProperty("User-Agent", userAgent);
+            connection.setRequestProperty("Accept", "application/vnd.github+json");
+            if (connection.getResponseCode() != 200) {
+                return null;
+            }
+            java.io.InputStream in = connection.getInputStream();
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = in.read(buffer)) > 0 && out.size() <= MAX_RELEASE_BYTES) {
+                out.write(buffer, 0, read);
+            }
+            return out.size() > MAX_RELEASE_BYTES ? null : out.toString("UTF-8");
+        } catch (Exception e) {
+            // Also the SecurityException of a build that holds no INTERNET permission.
+            Log.w(TAG, "the latest release was not fetched: " + e);
+            return null;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
     /**
      * Opens the system's save-to dialog for a new {@code .zip} document, named {@code
      * suggestedName} to begin with. The answer comes through {@link #takeCreated}; the player
@@ -86,6 +157,11 @@ public class EasyWolfActivity extends NativeActivity {
                 intent.putExtra(Intent.EXTRA_TITLE, name);
             } else if (request == REQUEST_FOLDER) {
                 intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            } else if (request == REQUEST_IMAGE) {
+                // Providers type a .ico as anything: the name is checked in the answer.
+                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
             } else {
                 // Providers type a .sf2 as anything: the name is checked in the answer.
                 intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -116,7 +192,7 @@ public class EasyWolfActivity extends NativeActivity {
             return;
         }
         if (requestCode != REQUEST_FOLDER && requestCode != REQUEST_FILE
-                && requestCode != REQUEST_SOUNDFONT) {
+                && requestCode != REQUEST_SOUNDFONT && requestCode != REQUEST_IMAGE) {
             return;
         }
         Uri uri = data == null ? null : data.getData();
@@ -130,6 +206,9 @@ public class EasyWolfActivity extends NativeActivity {
             boolean accepted;
             if (requestCode == REQUEST_SOUNDFONT) {
                 accepted = lower.endsWith(".sf2");
+            } else if (requestCode == REQUEST_IMAGE) {
+                accepted = lower.endsWith(".png") || lower.endsWith(".jpg")
+                        || lower.endsWith(".jpeg") || lower.endsWith(".ico");
             } else {
                 accepted = lower.endsWith(".zip") || lower.endsWith(".7z")
                         || lower.endsWith(".rar") || lower.equals("data.wolf");
