@@ -1,6 +1,6 @@
 // crates/wolf-android/src/launcher_scene.rs
 //! The game library screen. What the player sees and touches is the Slint launcher of
-//! `wolf_host::SlintLauncher` (`ui/launcher.slint`): a grid of game cards, an action sheet per game
+//! `wolf_host::SlintLauncher` (`ui/launcher/window.slint`): a grid of game cards, an action sheet per game
 //! (play, saves, patches, remove), the Add game sheet and the import's progress. This module holds
 //! the library's side of it: the games, what the library keeps (saves, patches), the last message,
 //! and the events the player's choices come out as ([`LauncherEvent`]) for the app to carry out.
@@ -844,6 +844,7 @@ mod tests {
             source_path: std::path::PathBuf::from(format!("/games/{title}")),
             is_archive: false,
             engine_version: "WOLF RPG v3.50".to_owned(),
+            game_version: None,
             is_installable: false,
             is_favorite: false,
         }

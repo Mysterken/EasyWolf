@@ -3661,7 +3661,25 @@ impl EngineHost {
         if !self.hud.is_open() {
             return 0;
         }
-        self.with_hud_view(|view| self.hud.scroll_extent(view))
+        self.with_hud_view(|view| {
+            if self.hud.is_external() {
+                // The rows the Slint panel lists; a card with little room across lists more.
+                let rows = self.hud.snapshot(view, self.hud.is_narrow()).rows.len();
+                u32::try_from(rows).unwrap_or(u32::MAX)
+            } else {
+                self.hud.scroll_extent(view)
+            }
+        })
+    }
+
+    /// The open tab of the developer panel as data for the Slint panel
+    /// ([`wolf_render::HudSnapshot`]); empty while closed. `narrow` puts a label and its figure on
+    /// a row of their own.
+    pub fn hud_snapshot(&self, narrow: bool) -> wolf_render::HudSnapshot {
+        if !self.hud.is_open() {
+            return wolf_render::HudSnapshot::default();
+        }
+        self.with_hud_view(|view| self.hud.snapshot(view, narrow))
     }
 
     /// Applies a panel key a front end mapped; true when the panel took it, so the game must not

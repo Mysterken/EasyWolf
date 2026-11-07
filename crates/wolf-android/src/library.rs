@@ -165,7 +165,11 @@ fn edited_metadata(
     };
     GameMetadata {
         title: field(&form.title, &game.title, &current.title),
-        version: field(&form.version, &game.engine_version, &current.version),
+        version: field(
+            &form.version,
+            game.game_version.as_deref().unwrap_or_default(),
+            &current.version,
+        ),
         icon: match &form.icon {
             IconEdit::Keep => current.icon.clone(),
             IconEdit::Replace(bytes) => Some(bytes.clone()),
@@ -988,6 +992,7 @@ mod tests {
             source_path: temp.0.join("Games/Missing"),
             is_archive: false,
             engine_version: "WOLF RPG v3.50".to_owned(),
+            game_version: None,
             is_installable: false,
             is_favorite: false,
         };
@@ -1162,6 +1167,7 @@ mod tests {
             source_path: temp.0.join("Games/../Elsewhere/Mine"),
             is_archive: false,
             engine_version: "WOLF RPG v3.50".to_owned(),
+            game_version: None,
             is_installable: false,
             is_favorite: false,
         };
@@ -1197,13 +1203,18 @@ mod tests {
         let mut library = customizable_library(&temp);
         let game = game_named(&mut library, "fixture-game");
         let own = (game.title.clone(), game.engine_version.clone());
+        assert_eq!(game.game_version, None);
 
         library
             .save_details(&game, &form("My Title", "v1.05", IconEdit::Keep))
             .unwrap();
         let again = game_named(&mut library, "fixture-game");
         assert_eq!(again.title, "My Title");
-        assert_eq!(again.engine_version, "v1.05");
+        assert_eq!(again.game_version.as_deref(), Some("v1.05"));
+        assert_eq!(
+            again.engine_version, own.1,
+            "the engine version is not editable"
+        );
 
         // The sheet starts from what is shown: saving it unchanged keeps the override.
         library
@@ -1216,6 +1227,7 @@ mod tests {
             .save_details(&again, &form("", "", IconEdit::Keep))
             .unwrap();
         let back = game_named(&mut library, "fixture-game");
+        assert_eq!(back.game_version, None);
         assert_eq!((back.title, back.engine_version), own);
     }
 
@@ -1225,10 +1237,7 @@ mod tests {
         let mut library = customizable_library(&temp);
         let game = game_named(&mut library, "fixture-game");
         library
-            .save_details(
-                &game,
-                &form(&game.title, &game.engine_version, IconEdit::Keep),
-            )
+            .save_details(&game, &form(&game.title, "", IconEdit::Keep))
             .unwrap();
         let store = MetadataStore::new(metadata_dir(&temp.0.join("internal")));
         assert!(store.load("fixture-game").is_empty());

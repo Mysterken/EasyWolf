@@ -1,5 +1,5 @@
 // crates/wolf-host/src/slint_launcher.rs
-//! The game launcher drawn by Slint: the Matte Obsidian console library screen of `ui/launcher.slint`,
+//! The game launcher drawn by Slint: the Matte Obsidian console library screen of `ui/launcher/window.slint`,
 //! rendered by Slint's software renderer into a pixel buffer the front end presents.
 //!
 //! Like [`crate::slint_overlay::SlintOverlay`], it owns no window, event loop or GPU context: the
@@ -341,6 +341,8 @@ struct Game {
     accent: Color,
     remove_note: String,
     engine: String,
+    /// The author's release the player set, if any ([`GameDescriptor::game_version`]).
+    version: Option<String>,
     saves: u32,
     patches: u32,
     installable: bool,
@@ -609,6 +611,7 @@ impl SlintLauncher {
                 accent: accent_for(&game.title),
                 remove_note: notes.next().unwrap_or_default(),
                 engine: game.engine_version.clone(),
+                version: game.game_version.clone(),
                 saves: saves.get(at).copied().unwrap_or(0),
                 patches: patches.get(at).copied().unwrap_or(0),
                 installable: game.is_installable,
@@ -1097,6 +1100,7 @@ impl SlintLauncher {
             } else {
                 game.engine.as_str()
             }),
+            version_label: SharedString::from(game.version.as_deref().unwrap_or_default()),
             saves_count: i32::try_from(game.saves).unwrap_or(i32::MAX),
             patches_count: i32::try_from(game.patches).unwrap_or(i32::MAX),
             has_icon: game.icon.is_some(),
@@ -1512,6 +1516,7 @@ mod tests {
             source_path: std::path::PathBuf::from(format!("/games/{title}")),
             is_archive: archive,
             engine_version: "WOLF RPG v3.31".to_owned(),
+            game_version: None,
             is_installable: false,
             is_favorite: false,
         }
@@ -1947,6 +1952,7 @@ mod tests {
             source_path: std::path::PathBuf::from(format!("/games/{title}.7z")),
             is_archive: true,
             engine_version: "Archive (.7z)".to_owned(),
+            game_version: None,
             is_installable: true,
             is_favorite: false,
         }
@@ -2304,7 +2310,7 @@ mod tests {
         assert_eq!(text.invoke_patches(1), "1 Patch");
         assert_eq!(text.invoke_patches(2), "2 Patches");
         // The list row takes its subtitle from these two alone.
-        let source = include_str!("../ui/launcher.slint");
+        let source = include_str!("../ui/launcher/game_card.slint");
         let row = source.split("component GameListRow").nth(1).unwrap();
         let row = row.split("\n}\n").next().unwrap();
         assert!(
@@ -2325,6 +2331,44 @@ mod tests {
         assert_eq!(launcher.ui.get_action_item().engine_label, "WOLF RPG v2.10");
         launcher.show_saves(0, "", false);
         assert_eq!(launcher.ui.get_action_item().engine_label, "WOLF RPG");
+    }
+
+    #[test]
+    fn the_game_version_is_apart_from_the_engine_version() {
+        let mut launcher = launcher(2, SIZES[1]);
+        let mut list = games(2);
+        list[1].game_version = Some("v1.05".to_owned());
+        launcher.set_games(&list, vec![String::new(); 2]);
+        launcher.refresh();
+
+        launcher.show_saves(1, "", false);
+        let item = launcher.ui.get_action_item();
+        assert_eq!(item.version_label, "v1.05");
+        assert_eq!(
+            item.engine_label, "WOLF RPG v3.31",
+            "the engine is detected, not typed"
+        );
+        launcher.show_saves(0, "", false);
+        let item = launcher.ui.get_action_item();
+        assert_eq!(item.version_label, "", "a game with no version shows none");
+        assert_eq!(item.engine_label, "WOLF RPG v3.31");
+    }
+
+    #[test]
+    fn the_details_sheet_starts_from_the_game_version_and_leaves_the_engine_alone() {
+        let mut launcher = starred_library(&[]);
+        let mut list = games(1);
+        list[0].game_version = Some("v1.05".to_owned());
+        launcher.set_games(&list, vec![String::new()]);
+        launcher.refresh();
+        tap(&mut launcher, LauncherSpot::CardMenu(0));
+        tap(&mut launcher, LauncherSpot::EditRow);
+        assert_eq!(launcher.details_form().version, "v1.05");
+        assert_eq!(
+            launcher.ui.get_action_item().engine_label,
+            "WOLF RPG v3.31",
+            "the sheet's engine badge reads the detected version"
+        );
     }
 
     /// Games titled `title`, with `saves` and `patches` each.
@@ -2509,7 +2553,10 @@ mod tests {
         assert!(launcher.has_dialog());
         let form = launcher.details_form();
         assert_eq!(form.title, "Alpha");
-        assert_eq!(form.version, "WOLF RPG v3.31");
+        assert_eq!(
+            form.version, "",
+            "the engine is no version of the game's own"
+        );
         assert_eq!(form.icon, IconEdit::Keep);
         assert!(!launcher.wants_text_input(), "no cursor yet");
 
@@ -2517,9 +2564,6 @@ mod tests {
         assert!(launcher.wants_text_input());
         launcher.type_text(" Remix");
         tap(&mut launcher, LauncherSpot::VersionField);
-        for _ in 0.."WOLF RPG v3.31".len() {
-            launcher.backspace();
-        }
         launcher.type_text("v1.05");
         tap(&mut launcher, LauncherSpot::SaveDetails);
         assert_eq!(launcher.take_events(), [LauncherUiEvent::SaveDetails(1)]);

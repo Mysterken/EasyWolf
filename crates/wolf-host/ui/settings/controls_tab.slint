@@ -1,0 +1,81 @@
+// crates/wolf-host/ui/settings/controls_tab.slint
+//
+// The Controls page of the settings.
+
+import { SliderTrack, Spot } from "../palette.slint";
+import { ChoiceRow, Divider, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
+
+export component ControlsTab inherits Page {
+    in-out property <int> dpad-style;
+    in-out property <bool> haptics;
+    in-out property <bool> left-handed;
+    in-out property <int> pad-layout;
+    in-out property <float> pad-opacity;
+    in-out property <float> pad-scale;
+    in property <length> row-width;
+
+    out property <Spot> left-handed-spot: { x: left-handed-switch.absolute-position.x + left-handed-switch.width / 2, y: left-handed-switch.absolute-position.y + left-handed-switch.height / 2 };
+
+    out property <SliderTrack> pad-opacity-track: { left: opacity-row.track-left, right: opacity-row.track-right, y: opacity-row.track-y, minimum: opacity-row.minimum, maximum: opacity-row.maximum };
+
+    out property <SliderTrack> pad-scale-track: { left: pad-scale-row.track-left, right: pad-scale-row.track-right, y: pad-scale-row.track-y, minimum: pad-scale-row.minimum, maximum: pad-scale-row.maximum };
+
+    out property <Spot> opacity-left-spot: { x: opacity-row.track-left + 4px, y: opacity-row.track-y };
+
+    out property <Spot> opacity-right-spot: { x: opacity-row.track-right - 4px, y: opacity-row.track-y };
+
+    Section {
+        title: "VIRTUAL GAMEPAD";
+        dpad-style-row := ChoiceRow {
+            avail: root.row-width;
+            label: "Control Type";
+            option-width: 70px;
+            options: ["4-Way", "8-Way", "Joystick", "Dynamic Joystick"];
+            current-index <=> root.dpad-style;
+        }
+        Divider { }
+        ChoiceRow {
+            avail: root.row-width;
+            label: "Layout";
+            options: ["Classic", "Off"];
+            current-index <=> root.pad-layout;
+        }
+        Divider { }
+        Row {
+            label: "Left-Handed";
+            left-handed-switch := MonoSwitch {
+                checked <=> root.left-handed;
+            }
+        }
+        Divider { }
+        opacity-row := SliderTile {
+            label: "Pad Opacity";
+            min-label: "10%";
+            max-label: "100%";
+            value-text: Math.round(root.pad-opacity * 100) + "%";
+            minimum: 0.1;
+            maximum: 1.0;
+            value <=> root.pad-opacity;
+        }
+        Divider { }
+        pad-scale-row := SliderTile {
+            label: "Pad Size";
+            min-label: "0.6x";
+            max-label: "1.5x";
+            value-text: Math.round(root.pad-scale * 100) / 100 + "x";
+            minimum: 0.6;
+            maximum: 1.5;
+            value <=> root.pad-scale;
+        }
+        Divider { }
+        Row {
+            label: "Haptics";
+            MonoSwitch {
+                checked <=> root.haptics;
+            }
+        }
+    }
+    InfoBanner {
+        text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
+    }
+}

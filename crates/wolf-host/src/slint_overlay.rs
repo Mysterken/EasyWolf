@@ -1,5 +1,5 @@
 // crates/wolf-host/src/slint_overlay.rs
-//! The settings modal drawn by Slint: the Material 3 component of `ui/settings.slint`, rendered
+//! The settings modal drawn by Slint: the Material 3 component of `ui/settings/modal.slint`, rendered
 //! by Slint's software renderer into a pixel buffer the overlay layer takes.
 //!
 //! Slint owns no window, event loop or GPU context here. The host gives it a size and pointer
@@ -123,8 +123,9 @@ impl SliderKind {
         match self {
             Self::PadOpacity | Self::PadScale => 0,
             Self::LongPress => 1,
-            Self::UiScale | Self::FastForward => 2,
+            Self::UiScale => 2,
             Self::MasterVolume | Self::BgmVolume | Self::SeVolume => 3,
+            Self::FastForward => 4,
         }
     }
 
@@ -301,17 +302,32 @@ pub enum SlintEvent {
     ReturnToLauncher,
     /// "Reset Tab".
     ResetTab,
-    /// The Display tab's "Diagnostic Panel" button (a developer row).
+    /// The System tab's "Diagnostic Panel" button (a developer row).
     OpenDiagnostic,
-    /// The About section's "GitHub Repository" button.
+    /// The System tab's "GitHub Repository" button.
     OpenRepository,
-    /// The About section's "Check for Updates" button.
+    /// The System tab's "Check for Updates" button.
     CheckForUpdates,
-    /// The About section's "View Release" button, shown while a newer release is known.
+    /// The System tab's "View Release" button, shown while a newer release is known.
     ViewRelease,
+    /// The Storage card's "Change Games Folder" button.
+    ChangeGamesFolder,
+    /// The Storage card's "Use Default Games Folder" button.
+    UseDefaultGamesFolder,
 }
 
-/// What the About section of the Display tab says and offers. The section is there only while the
+/// Where the games are kept, as the Storage card of the System tab says it. The card is there only
+/// while the host has set it up ([`SlintOverlay::set_storage`]): a build that cannot move the
+/// games has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Storage {
+    /// The folder the games are kept in, in words.
+    pub folder: String,
+    /// The player chose that folder: "Use Default Games Folder" has something to undo.
+    pub custom: bool,
+}
+
+/// What the identity and update cards of the System tab say and offer. The section is there only while the
 /// host has set it up ([`SlintOverlay::set_about`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct About {
@@ -718,6 +734,8 @@ impl SlintOverlay {
         ui.on_open_repository_clicked(on(SlintEvent::OpenRepository));
         ui.on_check_updates_clicked(on(SlintEvent::CheckForUpdates));
         ui.on_view_release_clicked(on(SlintEvent::ViewRelease));
+        ui.on_change_games_folder_clicked(on(SlintEvent::ChangeGamesFolder));
+        ui.on_use_default_games_folder_clicked(on(SlintEvent::UseDefaultGamesFolder));
         let names = soundfont_names(settings, soundfonts);
         let model: Vec<SharedString> = names.iter().map(SharedString::from).collect();
         ui.set_soundfont_names(ModelRc::new(VecModel::from(model)));
@@ -1131,6 +1149,25 @@ impl SlintOverlay {
         self.fresh = true;
     }
 
+    /// Sets up the Storage card of the System tab (`None` takes it away): the folder it names and
+    /// whether the player chose it.
+    pub fn set_storage(&mut self, storage: Option<&Storage>) {
+        let ui = &self.ui;
+        let (shown, folder, custom) = storage.map_or((false, String::new(), false), |storage| {
+            (true, storage.folder.clone(), storage.custom)
+        });
+        if ui.get_show_storage() == shown
+            && ui.get_games_folder() == folder.as_str()
+            && ui.get_custom_games_folder() == custom
+        {
+            return;
+        }
+        ui.set_show_storage(shown);
+        ui.set_games_folder(folder.into());
+        ui.set_custom_games_folder(custom);
+        self.fresh = true;
+    }
+
     /// Whether the About section is part of the modal.
     #[cfg(test)]
     pub(crate) fn is_about_shown(&self) -> bool {
@@ -1221,14 +1258,20 @@ pub enum ModalSpot {
     OpacityLeft,
     /// The right end of the pad opacity slider.
     OpacityRight,
-    /// The Display tab's "Diagnostic Panel" button (a developer row).
+    /// The System tab's "Diagnostic Panel" button (a developer row).
     Diagnostic,
-    /// The About section's "GitHub Repository" button.
+    /// The System tab's Developer Mode switch.
+    DeveloperSwitch,
+    /// The System tab's "GitHub Repository" button.
     Repository,
-    /// The About section's "Check for Updates" button.
+    /// The System tab's "Check for Updates" button.
     CheckUpdates,
-    /// The About section's "View Release" button.
+    /// The System tab's "View Release" button.
     ViewRelease,
+    /// The System tab's "Change Games Folder" button.
+    ChangeFolder,
+    /// The System tab's "Use Default Games Folder" button.
+    DefaultFolder,
     /// The backdrop beside the card: a press there closes the modal.
     Outside,
 }
@@ -1245,6 +1288,9 @@ impl SlintOverlay {
             ModalSpot::OpacityLeft => self.ui.get_opacity_left_spot(),
             ModalSpot::OpacityRight => self.ui.get_opacity_right_spot(),
             ModalSpot::Diagnostic => self.ui.get_diagnostic_spot(),
+            ModalSpot::DeveloperSwitch => self.ui.get_developer_switch_spot(),
+            ModalSpot::ChangeFolder => self.ui.get_change_folder_spot(),
+            ModalSpot::DefaultFolder => self.ui.get_default_folder_spot(),
             ModalSpot::Repository => self.ui.get_repository_spot(),
             ModalSpot::CheckUpdates => self.ui.get_check_spot(),
             ModalSpot::ViewRelease => self.ui.get_view_release_spot(),
@@ -1546,43 +1592,59 @@ mod tests {
     }
 
     #[test]
-    fn the_modal_has_four_tabs_and_the_developer_rows_close_the_display_tab() {
+    fn the_modal_has_five_tabs_and_the_developer_rows_follow_the_switch_on_the_system_tab() {
         let locked = PlayerSettings::default();
         let unlocked = PlayerSettings {
             developer_options: true,
             ..PlayerSettings::default()
         };
-        let mut overlay = SlintOverlay::new(&locked, &[], SettingsTab::Display);
+        let mut overlay = SlintOverlay::new(&locked, &[], SettingsTab::System);
         overlay.resize(SIZE.0, SIZE.1);
-        assert_eq!(overlay.ui.get_tab_count(), 4);
-        // Tall enough that the foot of the Display page shows without scrolling.
+        assert_eq!(overlay.ui.get_tab_count(), 5);
+        // Tall enough that the whole System page shows without scrolling.
         overlay.resize(960, 1800);
         let tall = |overlay: &mut SlintOverlay| {
             let mut frame = vec![0u32; 960 * 1800];
             overlay.render(&mut frame);
             frame
         };
-        // The page is longer than the card: the wheel brings its foot into view.
-        let foot = |overlay: &mut SlintOverlay| {
-            assert!(overlay.scroll(480, 900, 0.0, -4000.0));
-            overlay.advance(Duration::from_millis(16));
-            tall(overlay)
-        };
-        let without = foot(&mut overlay);
-        overlay.show(&unlocked, SettingsTab::Display);
-        assert_ne!(foot(&mut overlay), without, "DEVELOPER and OVERLAYS appear");
-        overlay.show(&locked, SettingsTab::Display);
-        assert_eq!(foot(&mut overlay), without, "and go again with the gate");
+        let without = tall(&mut overlay);
+        overlay.show(&unlocked, SettingsTab::System);
+        assert_ne!(
+            tall(&mut overlay),
+            without,
+            "the developer rows appear under the switch"
+        );
+        overlay.show(&locked, SettingsTab::System);
+        assert_eq!(tall(&mut overlay), without, "and go again with the switch");
     }
 
     #[test]
-    fn the_display_note_sits_flush_under_diagnostics_while_the_developer_rows_are_off() {
-        let locked = PlayerSettings::default();
-        let unlocked = PlayerSettings {
-            developer_options: true,
-            ..PlayerSettings::default()
-        };
-        let mut overlay = SlintOverlay::new(&locked, &[], SettingsTab::Display);
+    fn the_developer_mode_switch_edits_the_setting_without_the_settings_file() {
+        let mut settings = PlayerSettings::default();
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::System);
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
+        overlay.resize(960, 4800);
+        overlay.refresh();
+        assert!(!overlay.ui.get_developer_options());
+        tap(&mut overlay, ModalSpot::DeveloperSwitch);
+        assert!(overlay.ui.get_developer_options(), "the press flipped it");
+        overlay.store(&mut settings, true);
+        assert!(settings.developer_options);
+        // The rows it unlocks are there at once, and the panel button reports where it is.
+        overlay.advance(Duration::from_millis(16));
+        overlay.refresh();
+        tap(&mut overlay, ModalSpot::Diagnostic);
+        assert_eq!(overlay.take_events(), [SlintEvent::OpenDiagnostic]);
+        tap(&mut overlay, ModalSpot::DeveloperSwitch);
+        overlay.store(&mut settings, true);
+        assert!(!settings.developer_options);
+    }
+
+    #[test]
+    fn the_display_note_sits_flush_under_diagnostics() {
+        let settings = PlayerSettings::default();
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
         overlay.resize(960, 1800);
         let mut frame = vec![0u32; 960 * 1800];
         overlay.render(&mut frame);
@@ -1592,17 +1654,16 @@ mod tests {
         assert_eq!(
             gap(&overlay),
             0.0,
-            "hidden sections take no room, not even their margin"
+            "nothing is between the last card and the note"
         );
+        // The developer switch lives on the System tab: turning it on moves nothing here.
+        let unlocked = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
         overlay.show(&unlocked, SettingsTab::Display);
         overlay.render(&mut frame);
-        assert!(
-            gap(&overlay) > 100.0,
-            "the DEVELOPER and OVERLAYS cards are between"
-        );
-        overlay.show(&locked, SettingsTab::Display);
-        overlay.render(&mut frame);
-        assert_eq!(gap(&overlay), 0.0, "and gone again with the gate");
+        assert_eq!(gap(&overlay), 0.0, "the Display tab has no developer rows");
     }
 
     fn about(updates: bool) -> About {
@@ -1613,9 +1674,9 @@ mod tests {
         }
     }
 
-    /// A Display tab in a window tall enough to show all of it.
+    /// A System tab in a window tall enough to show all of it.
     fn display_tab() -> SlintOverlay {
-        let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Display);
+        let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::System);
         // A drawer is as high as the window; a dialog would stop at 680 logical pixels.
         overlay.set_presentation(SettingsPresentation::SideDrawer);
         overlay.resize(960, 4800);
@@ -1654,7 +1715,7 @@ mod tests {
     fn the_automatic_update_check_switch_shows_and_edits_the_setting() {
         let mut settings = PlayerSettings::default();
         let mut overlay = display_tab();
-        overlay.show(&settings, SettingsTab::Display);
+        overlay.show(&settings, SettingsTab::System);
         assert!(overlay.ui.get_auto_check_updates(), "on by default");
         overlay.ui.set_auto_check_updates(false);
         overlay.store(&mut settings, true);
@@ -1663,7 +1724,7 @@ mod tests {
         assert_eq!(settings.last_update_check_epoch, 0);
         // A settings change from outside is shown.
         settings.auto_check_updates = true;
-        overlay.show(&settings, SettingsTab::Display);
+        overlay.show(&settings, SettingsTab::System);
         assert!(overlay.ui.get_auto_check_updates());
     }
 
@@ -1724,14 +1785,17 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_of_the_developer_kind_no_longer_exists() {
+    fn a_place_past_the_last_tab_falls_back_to_the_first() {
         let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Audio);
         overlay.resize(SIZE.0, SIZE.1);
         let mut settings = PlayerSettings::default();
-        // The fourth place is Audio, and a place past it falls back to the first tab.
+        // The fourth place is Audio, the fifth System, and a place past it falls back to the first
+        // tab.
         overlay.ui.set_active_tab(3);
         assert_eq!(overlay.store(&mut settings, false), SettingsTab::Audio);
         overlay.ui.set_active_tab(4);
+        assert_eq!(overlay.store(&mut settings, false), SettingsTab::System);
+        overlay.ui.set_active_tab(5);
         assert_eq!(overlay.store(&mut settings, false), SettingsTab::Controls);
     }
 
@@ -1829,6 +1893,45 @@ mod tests {
             settings.pad_opacity
         );
         assert!((overlay.shown_master_volume() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_fast_forward_slider_belongs_to_the_system_tab_and_follows_a_drag() {
+        assert_eq!(
+            SliderKind::FastForward.tab(),
+            index(SettingsTab::System.index())
+        );
+        let mut settings = PlayerSettings {
+            developer_options: true,
+            fast_forward_speed: 2,
+            ..PlayerSettings::default()
+        };
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::System);
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
+        overlay.resize(960, 4800);
+        overlay.settle_drawer_open();
+        overlay.refresh();
+        overlay.advance(Duration::from_millis(16));
+        overlay.refresh();
+        let track = overlay.ui.get_fast_forward_track();
+        assert!(track.right > track.left, "the tile reports its track");
+        let scale = overlay.scale;
+        // A press at the far end of the track sets the top speed, as the slider itself would.
+        overlay.dispatch_pointer(
+            (track.right - SLIDER_INSET) * scale,
+            track.y * scale,
+            PointerPhase::Press,
+        );
+        overlay.dispatch_pointer(
+            (track.right - SLIDER_INSET) * scale,
+            track.y * scale,
+            PointerPhase::Release,
+        );
+        overlay.store(&mut settings, true);
+        assert_eq!(settings.fast_forward_speed, 10);
+        // On another tab the same spot is no slider.
+        overlay.show(&settings, SettingsTab::Display);
+        assert!(overlay.slider_at(track.left + 20.0, track.y).is_none());
     }
 
     #[test]

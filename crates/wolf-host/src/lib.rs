@@ -47,6 +47,7 @@ pub mod settings_overlay;
 pub mod settings_session;
 pub mod sevenz_source;
 pub mod sideload;
+pub mod slint_hud;
 pub mod slint_launcher;
 pub mod slint_overlay;
 mod slint_platform;
@@ -113,13 +114,13 @@ pub use settings::{
     ScaleMode, Settings, SoundFontChoice, TargetFps, ThemeMode, VsyncMode,
 };
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
-pub use settings_session::{SettingsContext, SettingsSession};
+pub use settings_session::{SettingsContext, SettingsSession, StorageRequest};
 pub use slint_launcher::{
     ImportShown, InputHintMode, LauncherSortMode, LauncherSpot, LauncherUiEvent, LayoutMode,
     PatchData, SlintLauncher,
 };
 pub use slint_overlay::{
-    About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay,
+    About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,
 };
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

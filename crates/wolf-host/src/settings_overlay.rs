@@ -52,6 +52,9 @@ const BUTTON_BORDER: Color = Color::rgba(255, 255, 255, 45);
 const GEAR_BACKGROUND_TOP: Color = Color::rgba(30, 41, 59, 215);
 const GEAR_BACKGROUND_BOTTOM: Color = Color::rgba(15, 23, 42, 215);
 
+/// How many tabs the modal has.
+const TAB_COUNT: usize = SettingsTab::ORDER.len();
+
 const RESET_LABEL: &str = "Reset Tab";
 const RETURN_TO_LAUNCHER_LABEL: &str = "Return to Launcher";
 const CLOSE_LABEL: &str = "Close";
@@ -150,11 +153,18 @@ pub enum SettingsTab {
     Touch,
     Display,
     Audio,
+    System,
 }
 
 impl SettingsTab {
-    /// Every tab in header order. The developer rows are the foot of `Display`, once unlocked.
-    const ORDER: [Self; 4] = [Self::Controls, Self::Touch, Self::Display, Self::Audio];
+    /// Every tab in header order. The developer rows are the foot of `System`, once unlocked.
+    const ORDER: [Self; 5] = [
+        Self::Controls,
+        Self::Touch,
+        Self::Display,
+        Self::Audio,
+        Self::System,
+    ];
 
     /// The tab's place in the header, from 0.
     pub(crate) fn index(self) -> usize {
@@ -176,6 +186,7 @@ impl SettingsTab {
             Self::Touch => "Touch",
             Self::Display => "Display",
             Self::Audio => "Audio",
+            Self::System => "System",
         }
     }
 
@@ -200,8 +211,8 @@ impl SettingsTab {
         Self::ORDER.get(index).copied().unwrap_or_default()
     }
 
-    /// How many setting rows the tab lists. `Display` lists the developer rows after its own
-    /// once they are unlocked.
+    /// How many setting rows the tab lists. `System` lists the developer rows after the
+    /// Developer Mode switch once it is on.
     pub fn row_count(&self, developer_unlocked: bool) -> usize {
         self.rows(developer_unlocked).len()
     }
@@ -223,19 +234,6 @@ impl SettingsTab {
                 Setting::LongPress,
                 Setting::TwoFingerCancel,
             ],
-            Self::Display if developer_unlocked => &[
-                Setting::ScaleMode,
-                Setting::TextureFilter,
-                Setting::ExtendMap,
-                Setting::DiagnosticHud,
-                Setting::HudCorner,
-                Setting::DeveloperOptions,
-                Setting::NoClip,
-                Setting::FastForward,
-                Setting::ShowCollision,
-                Setting::ShowEventIds,
-                Setting::DiagnosticPanel,
-            ],
             Self::Display => &[
                 Setting::ScaleMode,
                 Setting::TextureFilter,
@@ -249,6 +247,15 @@ impl SettingsTab {
                 Setting::SeVolume,
                 Setting::SoundFont,
             ],
+            Self::System if developer_unlocked => &[
+                Setting::DeveloperOptions,
+                Setting::NoClip,
+                Setting::FastForward,
+                Setting::ShowCollision,
+                Setting::ShowEventIds,
+                Setting::DiagnosticPanel,
+            ],
+            Self::System => &[Setting::DeveloperOptions],
         }
     }
 }
@@ -462,7 +469,7 @@ impl Setting {
             Self::BgmVolume => "BGM Volume",
             Self::SeVolume => "SE Volume",
             Self::SoundFont => "SoundFont",
-            Self::DeveloperOptions => "Developer Options",
+            Self::DeveloperOptions => "Developer Mode",
             Self::NoClip => "No-Clip Mode",
             Self::FastForward => "Fast-Forward Speed",
             Self::ShowCollision => "Show Collision",
@@ -800,9 +807,9 @@ fn flow_tabs(
     left: i32,
     right: i32,
     top: i32,
-) -> ([Option<(SettingsTab, HudBounds)>; 4], u32) {
+) -> ([Option<(SettingsTab, HudBounds)>; TAB_COUNT], u32) {
     let m = |n: u32| scale.saturating_mul(n);
-    let mut rects = [None; 4];
+    let mut rects = [None; TAB_COUNT];
     let (mut x, mut y, mut lines) = (left, top, 1);
     for (slot, tab) in rects.iter_mut().zip(SettingsTab::ORDER) {
         let width = text_width(tab.name(), scale).saturating_add(m(8));
@@ -975,7 +982,7 @@ impl Layout {
 
     /// The header pills of the visible tabs, left to right, wrapping onto a second line on a card
     /// too narrow for them.
-    fn tab_rects(&self) -> [Option<(SettingsTab, HudBounds)>; 4] {
+    fn tab_rects(&self) -> [Option<(SettingsTab, HudBounds)>; TAB_COUNT] {
         flow_tabs(self.scale, self.tabs_left, self.tabs_right, self.tabs_y).0
     }
 
@@ -1373,7 +1380,7 @@ impl SettingsOverlay {
             return;
         };
         let defaults = PlayerSettings::default();
-        // The developer rows of `Display` reset while they show; the gate that shows them stays
+        // The developer rows of `System` reset while they show; the gate that shows them stays
         // as the player set it, or the rows would vanish under the finger that reset them.
         for setting in tab.rows(settings.developer_options) {
             if *setting != Setting::DeveloperOptions {
@@ -1946,19 +1953,20 @@ mod tests {
     #[test]
     fn tab_names_rows_and_cycling() {
         let names: Vec<_> = SettingsTab::ORDER.iter().map(SettingsTab::name).collect();
-        assert_eq!(names, ["Controls", "Touch", "Display", "Audio"]);
+        assert_eq!(names, ["Controls", "Touch", "Display", "Audio", "System"]);
 
-        // The developer rows (the gate, no-clip, fast-forward, the two overlays and the panel)
-        // close the Display tab once unlocked, and no other tab changes.
+        // The developer rows (no-clip, fast-forward, the two overlays and the panel) follow the
+        // Developer Mode switch on the System tab once it is on, and no other tab changes.
         let counts: Vec<_> = SettingsTab::ORDER
             .iter()
             .map(|tab| (tab.row_count(false), tab.row_count(true)))
             .collect();
-        assert_eq!(counts, [(6, 6), (5, 5), (5, 11), (4, 4)]);
+        assert_eq!(counts, [(6, 6), (5, 5), (5, 5), (4, 4), (1, 6)]);
 
-        // The cycle wraps over the four tabs, locked or not.
-        assert_eq!(SettingsTab::Audio.next(), SettingsTab::Controls);
-        assert_eq!(SettingsTab::Controls.prev(), SettingsTab::Audio);
+        // The cycle wraps over the five tabs, locked or not.
+        assert_eq!(SettingsTab::System.next(), SettingsTab::Controls);
+        assert_eq!(SettingsTab::Controls.prev(), SettingsTab::System);
+        assert_eq!(SettingsTab::Audio.next(), SettingsTab::System);
         assert_eq!(SettingsTab::Display.next(), SettingsTab::Audio);
         assert_eq!(SettingsTab::Display.prev(), SettingsTab::Touch);
     }
@@ -1996,13 +2004,14 @@ mod tests {
         assert_eq!(overlay.selected_row(), Some(1));
 
         nav(&mut overlay, &mut settings, SettingsNav::NextTab);
-        assert_eq!(overlay.active_tab(), Some(SettingsTab::Controls));
+        assert_eq!(overlay.active_tab(), Some(SettingsTab::System));
         assert_eq!(overlay.selected_row(), Some(0));
         nav(&mut overlay, &mut settings, SettingsNav::PrevTab);
         assert_eq!(overlay.active_tab(), Some(SettingsTab::Audio));
 
         // Unlocking the developer rows adds no tab.
         settings.developer_options = true;
+        nav(&mut overlay, &mut settings, SettingsNav::NextTab);
         nav(&mut overlay, &mut settings, SettingsNav::NextTab);
         assert_eq!(overlay.active_tab(), Some(SettingsTab::Controls));
     }
@@ -2085,9 +2094,9 @@ mod tests {
         assert_eq!(settings.long_press_ms, 2000);
 
         settings.developer_options = true;
-        overlay.open(SettingsTab::Display);
-        // Past the five display rows and the gate and no-clip rows: fast-forward.
-        for _ in 0..7 {
+        overlay.open(SettingsTab::System);
+        // Past the Developer Mode switch and the no-clip row: fast-forward.
+        for _ in 0..2 {
             nav(&mut overlay, &mut settings, SettingsNav::Down);
         }
         for _ in 0..20 {
@@ -2241,41 +2250,40 @@ mod tests {
 
     #[test]
     fn the_developer_rows_follow_the_gate_and_keep_the_row_in_range() {
-        let mut overlay = open_on(SettingsTab::Display);
+        let mut overlay = open_on(SettingsTab::System);
         let mut settings = PlayerSettings::default();
-        // Locked: the five display rows alone, and Up wraps to the last of them.
+        // Locked: the Developer Mode switch alone, and Up stays on it.
         nav(&mut overlay, &mut settings, SettingsNav::Up);
-        assert_eq!(overlay.selected_row(), Some(4));
-        // Unlocked: six more rows, the gate first.
-        settings.developer_options = true;
-        nav(&mut overlay, &mut settings, SettingsNav::Down);
+        assert_eq!(overlay.selected_row(), Some(0));
+        // Turning the gate on brings five more rows in.
+        nav(&mut overlay, &mut settings, SettingsNav::Confirm);
+        assert!(settings.developer_options);
+        nav(&mut overlay, &mut settings, SettingsNav::Up);
         assert_eq!(overlay.selected_row(), Some(5));
-        assert_eq!(
-            SettingsTab::Display.rows(true)[5],
-            Setting::DeveloperOptions
-        );
+        assert_eq!(SettingsTab::System.rows(true)[0], Setting::DeveloperOptions);
         // Switching the gate off pulls the row back in.
+        overlay.select_row(0);
         nav(&mut overlay, &mut settings, SettingsNav::Confirm);
         assert!(!settings.developer_options);
-        overlay.select_row(10);
+        overlay.select_row(5);
         overlay.clamp_row(&settings);
-        assert_eq!(overlay.selected_row(), Some(4));
+        assert_eq!(overlay.selected_row(), Some(0));
     }
 
     #[test]
-    fn up_from_the_first_display_row_wraps_to_the_diagnostic_panel_when_unlocked() {
-        let mut overlay = open_on(SettingsTab::Display);
+    fn up_from_the_first_system_row_wraps_to_the_diagnostic_panel_when_unlocked() {
+        let mut overlay = open_on(SettingsTab::System);
         let mut settings = PlayerSettings {
             developer_options: true,
             ..PlayerSettings::default()
         };
         nav(&mut overlay, &mut settings, SettingsNav::Up);
-        assert_eq!(overlay.selected_row(), Some(10));
+        assert_eq!(overlay.selected_row(), Some(5));
     }
 
     #[test]
-    fn resetting_the_display_tab_resets_the_developer_rows_but_not_their_gate() {
-        let mut overlay = open_on(SettingsTab::Display);
+    fn resetting_the_system_tab_resets_the_developer_rows_but_not_their_gate() {
+        let mut overlay = open_on(SettingsTab::System);
         let mut settings = PlayerSettings {
             developer_options: true,
             no_clip: true,
@@ -2287,7 +2295,11 @@ mod tests {
         };
         nav(&mut overlay, &mut settings, SettingsNav::ResetDefaults);
         let defaults = PlayerSettings::default();
-        assert_eq!(settings.scale_mode, defaults.scale_mode);
+        assert_eq!(
+            settings.scale_mode,
+            ScaleMode::Stretch,
+            "the Display tab is not this tab's"
+        );
         assert!(!settings.no_clip);
         assert!(!settings.show_collision && !settings.show_event_ids);
         assert_eq!(settings.fast_forward_speed, defaults.fast_forward_speed);
@@ -2306,21 +2318,33 @@ mod tests {
     }
 
     #[test]
-    fn the_diagnostic_panel_row_ends_the_unlocked_display_tab() {
-        let rows = SettingsTab::Display.rows(true);
+    fn the_diagnostic_panel_row_ends_the_unlocked_system_tab() {
+        let rows = SettingsTab::System.rows(true);
         assert_eq!(rows.last().copied(), Some(Setting::DiagnosticPanel));
         assert_eq!(Setting::DiagnosticPanel.label(), "Diagnostic Panel");
+        assert_eq!(Setting::DeveloperOptions.label(), "Developer Mode");
         assert!(
-            !SettingsTab::Display
+            !SettingsTab::System
                 .rows(false)
                 .contains(&Setting::DiagnosticPanel),
             "locked: no developer rows"
         );
+        for tab in [
+            SettingsTab::Controls,
+            SettingsTab::Touch,
+            SettingsTab::Display,
+            SettingsTab::Audio,
+        ] {
+            assert!(
+                !tab.rows(true).contains(&Setting::DiagnosticPanel),
+                "{tab:?} holds no developer row"
+            );
+        }
     }
 
     #[test]
     fn confirming_the_diagnostic_panel_row_asks_for_the_panel_once() {
-        let mut overlay = open_on(SettingsTab::Display);
+        let mut overlay = open_on(SettingsTab::System);
         let mut settings = PlayerSettings {
             developer_options: true,
             ..PlayerSettings::default()
@@ -2339,14 +2363,14 @@ mod tests {
 
     #[test]
     fn other_developer_rows_never_ask_for_the_panel() {
-        let mut overlay = open_on(SettingsTab::Display);
+        let mut overlay = open_on(SettingsTab::System);
         let mut settings = PlayerSettings {
             developer_options: true,
             ..PlayerSettings::default()
         };
-        // From the gate (the sixth row) to the row before the panel.
-        overlay.select_row(5);
-        for _ in 0..5 {
+        // From the Developer Mode switch to the row before the panel.
+        overlay.select_row(1);
+        for _ in 0..4 {
             nav(&mut overlay, &mut settings, SettingsNav::Confirm);
             nav(&mut overlay, &mut settings, SettingsNav::Down);
         }
@@ -2360,16 +2384,15 @@ mod tests {
             developer_options: true,
             ..PlayerSettings::default()
         };
-        let mut overlay = open_on(SettingsTab::Display);
-        // The page shows six rows: the gate is the sixth of the first page.
-        let gate = center(SettingsOverlay::row_bounds(w, h, 5));
+        let mut overlay = open_on(SettingsTab::System);
+        // The gate is the first row of the page.
+        let gate = center(SettingsOverlay::row_bounds(w, h, 0));
         assert!(click(&mut overlay, &mut settings, gate));
-        assert!(!overlay.take_open_diagnostic(), "row 5 is the gate");
+        assert!(!overlay.take_open_diagnostic(), "row 0 is the gate");
         assert!(!settings.developer_options, "which the press flipped off");
         settings.developer_options = true;
 
-        // With the last row selected the page ends on it, in the sixth place.
-        overlay.select_row(10);
+        // The panel row is the sixth of the page.
         let button = center(SettingsOverlay::row_bounds(w, h, 5));
         assert!(click(&mut overlay, &mut settings, button));
         assert!(overlay.take_open_diagnostic());
@@ -2382,9 +2405,8 @@ mod tests {
             developer_options: true,
             ..PlayerSettings::default()
         };
-        let mut overlay = open_on(SettingsTab::Display);
-        // The page follows the selection: with the last row selected it ends on the panel row.
-        overlay.select_row(10);
+        let mut overlay = open_on(SettingsTab::System);
+        overlay.select_row(5);
         let mut other = buffer(w, h, Color::BLACK);
         overlay.render(
             &mut OverlayCanvas::from_slice(w, h, &mut other),
@@ -2507,11 +2529,14 @@ mod tests {
         assert_eq!(overlay.active_tab(), Some(SettingsTab::Audio));
         assert_eq!(overlay.selected_row(), Some(0));
 
-        // There is no fifth header: the developer rows are the foot of Display.
-        assert_eq!(layout.tab_rects().iter().flatten().count(), 4);
+        // The fifth header is the System tab, where the developer rows live.
+        assert_eq!(layout.tab_rects().iter().flatten().count(), 5);
+        let (tab, system) = layout.tab_rects()[4].unwrap();
+        assert_eq!(tab, SettingsTab::System);
+        click(&mut overlay, &mut settings, center(system));
+        assert_eq!(overlay.active_tab(), Some(SettingsTab::System));
         let (tab, display) = layout.tab_rects()[2].unwrap();
         assert_eq!(tab, SettingsTab::Display);
-        settings.developer_options = true;
         click(&mut overlay, &mut settings, center(display));
         assert_eq!(overlay.active_tab(), Some(SettingsTab::Display));
     }
@@ -2943,7 +2968,7 @@ mod tests {
         assert!(portrait.stacked);
         assert_eq!(portrait.scale, 4);
         let tabs: Vec<_> = portrait.tab_rects().into_iter().flatten().collect();
-        assert_eq!(tabs.len(), 4);
+        assert_eq!(tabs.len(), 5);
         let lines = tabs
             .iter()
             .map(|(_, b)| b.y)

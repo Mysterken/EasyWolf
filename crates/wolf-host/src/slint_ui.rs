@@ -14,8 +14,8 @@ mod generated {
 }
 
 pub(crate) use generated::{
-    Env, GameItem, Label, LauncherWindow, OptionItem, Pal, PatchItem, SettingsModal, SliderTrack,
-    Spot,
+    DeveloperHud, Env, GameItem, HudCellData, HudRowData, Label, LauncherWindow, OptionItem, Pal,
+    PatchItem, SettingsModal, SliderTrack, Spot,
 };
 
 #[cfg(test)]

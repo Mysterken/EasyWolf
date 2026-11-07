@@ -1737,16 +1737,33 @@ mod tests {
         assert!(app.host.should_exit);
     }
 
+    /// Draws the panel once and serves the press it kept, as the frames after a press do.
+    fn compose_panel(app: &mut DesktopApp) {
+        app.session.compose_with_host(
+            WINDOW.0,
+            WINDOW.1,
+            &wolf_render::HudStats::default(),
+            Some(&app.host),
+        );
+    }
+
+    fn serve_panel(app: &mut DesktopApp) {
+        app.session.sync_host(&mut app.host, false);
+    }
+
     #[test]
     fn the_open_panel_takes_the_presses_and_a_backdrop_press_closes_it() {
         let mut rig = rig("panel-press");
         let app = &mut rig.app;
         app.host.hud.toggle(wolf_render::HudTab::Engine);
+        compose_panel(app);
         // Inside the card: taken, still open.
-        assert!(app.panel_press((640.0, 360.0), WINDOW));
+        assert!(app.panel_press((640.0, 600.0), WINDOW));
+        serve_panel(app);
         assert!(app.host.hud.is_open());
-        // The backdrop: taken, closed.
+        // The backdrop: taken, closed by the next tick.
         assert!(app.panel_press((1.0, 1.0), WINDOW));
+        serve_panel(app);
         assert!(!app.host.hud.is_open());
         // Closed: not the panel's.
         assert!(!app.panel_press((640.0, 360.0), WINDOW));
@@ -1778,7 +1795,9 @@ mod tests {
         let mut rig = rig("panel-close-touch");
         let app = &mut rig.app;
         app.host.hud.toggle(wolf_render::HudTab::Engine);
+        compose_panel(app);
         assert!(app.panel_touch(4, TouchPhase::Started, (2.0, 2.0), WINDOW));
+        serve_panel(app);
         assert!(!app.host.hud.is_open(), "the backdrop closed it");
         assert!(app.panel_touch(4, TouchPhase::Moved, (30.0, 30.0), WINDOW));
         assert!(app.panel_touch(4, TouchPhase::Ended, (30.0, 30.0), WINDOW));

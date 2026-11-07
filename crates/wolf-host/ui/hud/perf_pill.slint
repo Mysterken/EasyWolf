@@ -1,0 +1,69 @@
+// crates/wolf-host/ui/hud/perf_pill.slint
+//
+// The performance pill of the Developer HUD: an acrylic capsule in a corner of the game with the
+// frame rate, tinted by how healthy it is, and (in the detailed mode) a second line with the time
+// of a tick and of a draw and the memory in use. `SlintHud` (src/slint_hud.rs) sizes the window to
+// the pill and sets the texts.
+
+export global HudColors {
+    // The acrylic of the pill and its hairline.
+    out property <color> pill-fill: #0B1220B3;
+    out property <color> pill-border: #1E293B;
+    // The card of the diagnostic panel.
+    out property <color> card-fill: #101824F0;
+    out property <color> card-border: #1E293B;
+    out property <color> chip-fill: #FFFFFF14;
+    out property <color> chip-on: #38BDF8;
+    out property <color> chip-on-text: #0B1220;
+    // The frame rate: healthy, struggling, bad.
+    out property <color> fps-good: #4ADE80;
+    out property <color> fps-low: #FBBF24;
+    out property <color> fps-bad: #F87171;
+    // The tones of the text of a row (see `HudTone`): label, value, title, warning.
+    out property <color> text-label: #94A3B8;
+    out property <color> text-value: #F1F5F9;
+    out property <color> text-title: #FACC15;
+    out property <color> text-warn: #F87171;
+    out property <color> text-heading: #E2E8F0;
+
+    pure public function fps-color(fps: float) -> color {
+        return fps >= 58 ? HudColors.fps-good : fps >= 30 ? HudColors.fps-low : HudColors.fps-bad;
+    }
+
+    pure public function tone-color(tone: int) -> color {
+        return tone == 0 ? HudColors.text-label : tone == 2 ? HudColors.text-title : tone == 3 ? HudColors.text-warn : HudColors.text-value;
+    }
+}
+
+export component PerfPill inherits Rectangle {
+    // The frame rate the headline is tinted by.
+    in property <float> fps;
+    in property <string> headline;
+    // The second line of the detailed mode; empty when the mode has none.
+    in property <string> detail;
+    background: HudColors.pill-fill;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: HudColors.pill-border;
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: root.headline;
+            color: HudColors.fps-color(root.fps);
+            font-size: 13px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            color: HudColors.text-label;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}

@@ -1,0 +1,118 @@
+// crates/wolf-host/ui/settings/display_tab.slint
+//
+// The Display page of the settings: how the game is drawn and how the HUD shows. The developer
+// switches and the app's own settings are on the System page.
+
+import { SliderTrack, Spot } from "../palette.slint";
+import { ChoiceRow, Divider, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
+
+export component DisplayTab inherits Page {
+    in-out property <bool> extend-map;
+    in-out property <int> hud-corner;
+    in-out property <int> hud-mode;
+    in-out property <int> portrait-position;
+    in property <length> row-width;
+    in-out property <int> scale-mode;
+    in-out property <int> texture-filter;
+    in-out property <int> theme-mode;
+    in-out property <float> ui-scale;
+    in-out property <int> vsync-mode;
+
+    out property <SliderTrack> ui-scale-track: { left: ui-scale-row.track-left, right: ui-scale-row.track-right, y: ui-scale-row.track-y, minimum: ui-scale-row.minimum, maximum: ui-scale-row.maximum };
+
+    // Where the Display tab's last section ends and its note begins, to see that nothing is between.
+    out property <length> diagnostics-end-y: diagnostics-section.absolute-position.y + diagnostics-section.height;
+
+    out property <length> display-note-y: display-note.absolute-position.y;
+
+    Section {
+        title: "RENDERING";
+        Row {
+            label: "Extend Map (Widescreen)";
+            hint: "Renders beyond 4:3 into the letterbox margins";
+            MonoSwitch {
+                checked <=> root.extend-map;
+            }
+        }
+        Divider { }
+        ChoiceRow {
+            avail: root.row-width;
+            label: "Scale Mode";
+            badge: root.scale-mode == 0 ? "Aspect Ratio Lock" : "";
+            caption: root.scale-mode == 0 ? "Preserves original 4:3 content geometry with clean letterboxing." : root.scale-mode == 1 ? "Pixel-exact integer multiples for razor-sharp sprite edges." : "Expands viewport to fill the entire widescreen display.";
+            options: ["Aspect Fit", "Integer", "Stretch"];
+            current-index <=> root.scale-mode;
+        }
+        Divider { }
+        ChoiceRow {
+            avail: root.row-width;
+            label: "Texture Filter";
+            badge: ["Crisp Pixel", "Sharp Pixel", "Smooth", "CRT Arcade", "Handheld LCD"][root.texture-filter];
+            caption: [
+                "Exact, hard-edged pixels at any scale.",
+                "Crisp pixel interiors with only the seams between pixels smoothed.",
+                "Smooth bilinear blending between pixels.",
+                "Scanlines, phosphor tint and a soft vignette, like an arcade monitor.",
+                "A fine pixel grid and warm response, like a handheld's LCD.",
+            ][root.texture-filter];
+            options: ["Nearest", "Sharp", "Smooth", "CRT", "LCD"];
+            current-index <=> root.texture-filter;
+        }
+        Divider { }
+        ChoiceRow {
+            avail: root.row-width;
+            label: "Portrait View";
+            options: ["Top (Handheld)", "Center"];
+            current-index <=> root.portrait-position;
+        }
+    }
+    Section {
+        title: "INTERFACE";
+        ChoiceRow {
+            avail: root.row-width;
+            label: "Theme Mode";
+            options: ["Dark", "Light", "System"];
+            current-index <=> root.theme-mode;
+        }
+        Divider { }
+        ui-scale-row := SliderTile {
+            label: "UI Scaling Factor";
+            min-label: "75%";
+            max-label: "150%";
+            value-text: Math.round(root.ui-scale * 100) + "%";
+            minimum: 0.75;
+            maximum: 1.50;
+            value <=> root.ui-scale;
+        }
+    }
+    Section {
+        title: "PACING";
+        ChoiceRow {
+            avail: root.row-width;
+            label: "VSync / VRR";
+            gauge: true;
+            badge: ["Auto", "Mailbox", "VRR", "Off"][root.vsync-mode];
+            options: ["Auto", "Mailbox", "VRR", "Off"];
+            current-index <=> root.vsync-mode;
+        }
+    }
+    diagnostics-section := Section {
+        title: "DIAGNOSTICS";
+        ChoiceRow {
+            avail: root.row-width;
+            label: "Diagnostic HUD";
+            options: ["Off", "Minimal", "Standard", "Detailed"];
+            current-index <=> root.hud-mode;
+        }
+        Divider { }
+        ChoiceRow {
+            avail: root.row-width;
+            label: "HUD Corner";
+            options: ["Top Left", "Top Right", "Bottom Left", "Bottom Right"];
+            current-index <=> root.hud-corner;
+        }
+    }
+    display-note := InfoBanner {
+        text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
+    }
+}

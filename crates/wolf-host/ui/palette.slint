@@ -49,3 +49,86 @@ export global Pal {
     // The dimmed backdrop of a sheet.
     out property <color> scrim: root.light ? #00000066 : #000000b8;
 }
+
+// Where a widget sits, in logical pixels of the window: for a test or a front end that aims a
+// pointer at it.
+export struct Spot {
+    x: length,
+    y: length,
+}
+
+// Where a slider's track runs, in logical pixels of the window, and what its ends stand for: the
+// host drags a slider by these itself, so that the scrolling page behind it can neither hold the
+// press back nor take the drag.
+export struct SliderTrack {
+    left: length,
+    right: length,
+    y: length,
+    minimum: float,
+    maximum: float,
+}
+
+// Text of the player's or a game's, as the host hands it over.
+export struct Label {
+    text: string,
+    // The text drawn by the host, when Slint's own glyphs cannot show `text`.
+    art: image,
+    has-art: bool,
+}
+
+export struct GameItem {
+    // The place of the game in the library's list; the cards shown may be fewer (a search).
+    id: int,
+    title: Label,
+    // "Folder" or "Archive".
+    source-label: string,
+    // Where the game came from, for the details line.
+    path: string,
+    // The editor generation that made the game ("WOLF RPG v3.31"), detected and never edited.
+    engine-label: string,
+    // The author's release of the game ("v1.05"), as the player set it; empty until then.
+    version-label: string,
+    saves-count: int,
+    patches-count: int,
+    has-icon: bool,
+    icon: image,
+    // The color of the emblem a game without an icon used to get; kept for the host's sake.
+    accent: color,
+    // What removing it says, as a note under the question.
+    remove-note: string,
+    // An unextracted `.7z` / `.rar` archive: a card to install, not to play.
+    is-installable: bool,
+    // The player starred it: a golden star on its card, and in the favorites filter.
+    is-favorite: bool,
+}
+
+export struct PatchItem {
+    // The place of the patch in the game's list, the top one first.
+    id: int,
+    name: Label,
+    enabled: bool,
+    order: int,
+}
+
+// One thing the library options sheet offers.
+export struct OptionItem {
+    label: string,
+    detail: string,
+}
+
+// How a game's saves and patches are worded: the one place a card and a row take it from. The
+// separator between the two is a drawn dot, since Slint's own glyphs stop at printable ASCII.
+export global GameText {
+    pure public function saves(count: int) -> string {
+        return count == 1 ? "1 Save" : count + " Saves";
+    }
+    pure public function patches(count: int) -> string {
+        return count == 1 ? "1 Patch" : count + " Patches";
+    }
+}
+
+// What the host tells the components about the window.
+export global Env {
+    // Physical pixels per logical pixel, to show a `Label`'s image at its true size.
+    in-out property <float> px-scale: 1.0;
+}

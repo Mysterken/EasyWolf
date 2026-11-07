@@ -1,0 +1,1270 @@
+// crates/wolf-host/ui/widgets.slint
+//
+// The widgets the launcher, the settings and the HUD share: buttons, switches, sliders, fields,
+// rows and cards, and the sheet a launcher dialog is built on.
+
+import { ArrowRightIcon, CrossIcon, GaugeIcon, GridIcon, InfoCircleIcon, ListIcon, PlayTriangleIcon, ResetArrowIcon, SearchIcon } from "icons.slint";
+import { Env, Label, Pal, SliderTrack, Spot } from "palette.slint";
+
+// Text or the host's image of it, clipped at the right (and, for a title, at the second line).
+export component LabelView inherits Rectangle {
+    in property <Label> label;
+    in property <length> font-size: 14px;
+    in property <color> fg: Pal.text;
+    in property <int> weight: 400;
+    in property <bool> centered: false;
+    // Room for two lines: the text wraps and elides at the second.
+    in property <bool> two-lines: false;
+    // The width the text or its image would take on one line: for whoever sets something right after it.
+    out property <length> natural-width: root.label.has-art ? art.width : txt.preferred-width;
+    clip: true;
+    min-height: root.font-size * 1.35;
+    preferred-height: root.font-size * (root.two-lines ? 2.7 : 1.35);
+    txt := Text {
+        visible: !root.label.has-art;
+        width: parent.width;
+        height: parent.height;
+        text: root.label.text;
+        color: root.fg;
+        font-size: root.font-size;
+        font-weight: root.weight;
+        overflow: elide;
+        wrap: root.two-lines ? word-wrap : no-wrap;
+        vertical-alignment: root.two-lines ? top : center;
+        horizontal-alignment: root.centered ? center : left;
+    }
+    art := Image {
+        visible: root.label.has-art;
+        source: root.label.art;
+        width: self.source.width * 1px / Env.px-scale;
+        height: self.source.height * 1px / Env.px-scale;
+        x: root.centered ? (parent.width - self.width) / 2 : 0px;
+        y: root.two-lines ? 0px : (parent.height - self.height) / 2;
+    }
+}
+
+// A small hairline tag: the number of games.
+export component CountPill inherits Rectangle {
+    in property <string> text;
+    height: 22px;
+    width: caption.preferred-width + 16px;
+    border-radius: 6px;
+    background: Pal.surface-raised;
+    border-width: 1px;
+    border-color: Pal.outline;
+    caption := Text {
+        x: 8px;
+        height: parent.height;
+        text: root.text;
+        color: Pal.muted;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+// A button: white (primary), a hairline one, or a plain destructive one in rose.
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <length> radius: 8px;
+    in property <length> font-size: 14px;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    min-height: 44px;
+    border-radius: root.radius;
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.danger ? Pal.danger-tint : Pal.outline;
+    background: !root.enabled ? Pal.surface : root.primary ? (touch.pressed ? #cbd5e1 : Pal.primary) : root.danger ? (touch.pressed ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
+    animate background { duration: 120ms; }
+    Text {
+        text: root.text;
+        color: !root.enabled ? Pal.dim : root.primary ? Pal.on-primary : root.danger ? Pal.danger : Pal.text;
+        font-size: root.font-size;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A row of an action list: a label, a line under it. `primary` is the white call to action, `danger`
+// the rose destructive one; a hint can have a color of its own (the saves' amber).
+export component ActionRow inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    in property <color> hint-color: Pal.muted;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    min-height: 56px;
+    border-radius: 8px;
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.danger ? Pal.danger-tint : Pal.outline;
+    background: root.primary ? (touch.pressed ? #cbd5e1 : Pal.primary) : root.danger ? (touch.pressed && root.enabled ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed && root.enabled ? Pal.surface-hi : Pal.surface);
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.text;
+                color: !root.enabled ? Pal.dim : root.primary ? Pal.on-primary : root.danger ? Pal.danger : Pal.text;
+                font-size: 15px;
+                font-weight: root.primary ? 800 : 600;
+                overflow: elide;
+            }
+            if root.hint != "": Text {
+                text: root.hint;
+                color: root.primary ? Pal.dim : root.hint-color;
+                font-size: 11.5px;
+                overflow: elide;
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A square icon button of the app bar; the icon is the children.
+export component IconButton inherits Rectangle {
+    callback clicked();
+    in property <bool> active: false;
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.active || touch.has-hover ? Pal.outline-hover : Pal.outline;
+    background: touch.pressed ? Pal.surface-hi : root.active ? Pal.primary-container : Pal.surface;
+    animate background { duration: 120ms; }
+    @children
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A dot, drawn as a rounded square (a separator or a status light).
+export component Dot inherits Rectangle {
+    in property <color> fg: Pal.dim;
+    in property <length> size: 3px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.fg;
+}
+
+// The round close button of a sheet: a cross.
+export component SheetClose inherits Rectangle {
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    background: touch.pressed ? Pal.outline-hover : Pal.surface-hi;
+    CrossIcon {
+        fg: Pal.text;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A row of a sheet: a hairline box whose children (an icon, texts, a badge) are laid out in a line.
+export component RowBox inherits Rectangle {
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.danger ? Pal.danger-tint : Pal.outline;
+    background: root.danger ? (touch.pressed ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed && root.enabled ? Pal.surface-hi : Pal.surface);
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 10px;
+        @children
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A button with an icon (the children) before its text: hairline, or flat as an inline link.
+export component IconBtn inherits Rectangle {
+    in property <string> text;
+    in property <color> fg: Pal.text;
+    in property <length> font-size: 13px;
+    in property <int> weight: 700;
+    in property <bool> flat: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    border-radius: 8px;
+    border-width: root.flat ? 0px : 1px;
+    border-color: Pal.outline;
+    background: root.flat ? transparent : (touch.pressed && root.enabled ? Pal.outline-hover : Pal.surface-hi);
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding-left: 8px;
+        padding-right: 8px;
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+        Text {
+            text: root.text;
+            color: root.fg;
+            font-size: root.font-size;
+            font-weight: root.weight;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The primary call to action of a sheet: white, a play mark and a text at the left, a note at the right.
+export component CtaRow inherits Rectangle {
+    in property <string> text;
+    in property <string> note;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    border-radius: 8px;
+    background: touch.pressed ? #cbd5e1 : Pal.primary;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            PlayTriangleIcon {
+                fg: Pal.on-primary;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Pal.on-primary;
+            font-size: 15px;
+            font-weight: 800;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.note;
+            color: Pal.dim;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A way to add a game: an icon in a badge (the children), a title with a line under it, an arrow.
+export component SourceActionRow inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    background: touch.pressed ? Pal.surface-hi : Pal.surface;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 8px;
+                background: Pal.surface-raised;
+                border-width: 1px;
+                border-color: Pal.outline;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        @children
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.text;
+                color: Pal.text;
+                font-size: 15px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                text: root.hint;
+                color: Pal.muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            ArrowRightIcon {
+                fg: Pal.muted;
+            }
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A contained card of the library's empty state.
+export component EmptyCard inherits Rectangle {
+    background: Pal.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Pal.outline;
+}
+
+// The search field: a recessed slot with a magnifier, the text input, an [ESC] keycap and a clear
+// button. Escape clears the text and asks for the field to close.
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    out property <bool> focused: input.has-focus;
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    // The keycap shows while there is text to clear or the cursor is in the field.
+    // It is a keyboard's: a touch-only window leaves it out.
+    in property <bool> show-keycap: true;
+    property <bool> keycap-shown: root.show-keycap && (root.text != "" || input.has-focus);
+    // What the right end holds: the clear button, then the keycap.
+    property <length> reserve: (root.text != "" ? 40px : 0px) + (root.keycap-shown ? 50px : 0px);
+    callback escaped();
+    public function focus-input() {
+        input.focus();
+    }
+    height: 40px;
+    border-radius: 8px;
+    background: Pal.surface;
+    border-width: 1px;
+    border-color: input.has-focus ? Pal.outline-hover : Pal.outline;
+    SearchIcon {
+        fg: Pal.dim;
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+    }
+    if root.text == "": Text {
+        x: 40px;
+        height: parent.height;
+        text: "Search games";
+        color: Pal.dim;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        x: 40px;
+        width: max(parent.width - 40px - root.reserve - 8px, 20px);
+        height: parent.height;
+        text <=> root.text;
+        single-line: true;
+        color: Pal.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        selection-background-color: #f8fafc40;
+        selection-foreground-color: Pal.text;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.text = "";
+                self.clear-focus();
+                root.escaped();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if root.keycap-shown: Rectangle {
+        x: parent.width - (root.text != "" ? 40px : 0px) - self.width - 6px;
+        y: (parent.height - self.height) / 2;
+        width: 44px;
+        height: 22px;
+        border-radius: 4px;
+        background: Pal.surface-raised;
+        border-width: 1px;
+        border-color: Pal.outline;
+        Text {
+            text: "[ESC]";
+            color: Pal.muted;
+            font-size: 10px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if root.text != "": Rectangle {
+        x: parent.width - self.width;
+        width: 40px;
+        height: parent.height;
+        CrossIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        TouchArea {
+            clicked => {
+                root.text = "";
+            }
+        }
+    }
+}
+
+// A recessed slot with one line of text to edit and, while it is empty, a word saying what goes in it.
+export component FieldBox inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    out property <bool> focused: input.has-focus;
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    public function focus-input() {
+        input.focus();
+    }
+    height: 40px;
+    border-radius: 8px;
+    background: Pal.surface;
+    border-width: 1px;
+    border-color: input.has-focus ? Pal.outline-hover : Pal.outline;
+    if root.text == "": Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Pal.dim;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    input := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text <=> root.text;
+        single-line: true;
+        color: Pal.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        selection-background-color: #f8fafc40;
+        selection-foreground-color: Pal.text;
+    }
+}
+
+// The two views of the library in one control: a tap anywhere on it switches to the other.
+export component LayoutSwitch inherits Rectangle {
+    // 0 the grid, 1 the list.
+    in property <int> mode: 0;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    width: 68px;
+    height: 36px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Pal.outline-hover : Pal.outline;
+    background: Pal.surface;
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        width: 32px;
+        height: 30px;
+        border-radius: 6px;
+        background: root.mode == 0 ? Pal.primary-container : transparent;
+        GridIcon {
+            fg: root.mode == 0 ? Pal.primary : Pal.dim;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+    Rectangle {
+        x: 34px;
+        y: 2px;
+        width: 32px;
+        height: 30px;
+        border-radius: 6px;
+        background: root.mode == 1 ? Pal.primary-container : transparent;
+        ListIcon {
+            fg: root.mode == 1 ? Pal.primary : Pal.dim;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// An on/off switch: white track with an obsidian thumb when on.
+export component Toggle inherits Rectangle {
+    in property <bool> on;
+    callback clicked();
+    width: 52px;
+    height: 44px;
+    Rectangle {
+        width: 44px;
+        height: 24px;
+        x: 4px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: root.on ? Pal.primary : Pal.outline-hover;
+        background: root.on ? Pal.primary : Pal.surface-hi;
+        animate background { duration: 120ms; }
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: 3.5px;
+            x: root.on ? 24px : 3.5px;
+            border-radius: 8px;
+            background: root.on ? Pal.on-primary : Pal.dim;
+            animate x { duration: 120ms; }
+        }
+    }
+    TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A square button with a drawn icon: 0 up, 1 down, 2 cross.
+export component StepButton inherits Rectangle {
+    in property <int> icon: 0;
+    in property <bool> enabled: true;
+    in property <color> fg: Pal.text;
+    callback clicked();
+    width: 44px;
+    height: 44px;
+    Rectangle {
+        width: 34px;
+        height: 34px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        background: touch.pressed && root.enabled ? Pal.surface-hi : transparent;
+        Path {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            stroke: root.enabled ? root.fg : Pal.outline-hover;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            commands: root.icon == 0 ? "M 1.5 8 L 6 3.5 L 10.5 8" : root.icon == 1 ? "M 1.5 4 L 6 8.5 L 10.5 4" : "M 1.5 1.5 L 10.5 10.5 M 10.5 1.5 L 1.5 10.5";
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// One hint of the footer: a keycap and what it does.
+export component Hint inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> action;
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 18px;
+            width: keycap.preferred-width + 12px;
+            border-radius: 4px;
+            background: Pal.surface-raised;
+            border-width: 1px;
+            border-color: Pal.outline;
+            keycap := Text {
+                x: 6px;
+                height: parent.height;
+                text: root.key;
+                color: Pal.muted;
+                font-size: 10.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Text {
+        text: root.action;
+        color: Pal.dim;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+}
+
+// A sheet over the window: a scrim that dismisses, and a card at the bottom (a phone) or in the
+// middle (anything wide).
+export component Sheet inherits Rectangle {
+    in property <bool> open: false;
+    in property <bool> wide: false;
+    in property <length> card-width: 520px;
+    // The height the card would like; it is kept inside the window.
+    in property <length> card-height: 300px;
+    callback dismiss();
+    visible: root.open;
+    background: Pal.scrim;
+    TouchArea {
+        clicked => {
+            root.dismiss();
+        }
+    }
+    card := Rectangle {
+        width: min(root.width - 24px, root.card-width);
+        height: min(root.card-height, root.height - 24px);
+        x: (root.width - self.width) / 2;
+        y: root.wide ? (root.height - self.height) / 2 : root.height - self.height - 12px;
+        background: Pal.surface-raised;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: Pal.outline-hover;
+        clip: true;
+        // A press on the card is not a press on the scrim.
+        TouchArea { }
+        @children
+    }
+}
+
+// The title of a sheet, with its optional second line.
+export component SheetTitle inherits VerticalLayout {
+    in property <Label> label;
+    in property <string> subtitle;
+    spacing: 2px;
+    LabelView {
+        label: root.label;
+        font-size: 18px;
+        weight: 700;
+    }
+    if root.subtitle != "": Text {
+        text: root.subtitle;
+        color: Pal.dim;
+        font-size: 11.5px;
+        overflow: elide;
+    }
+}
+
+// An on/off switch: a white track with an obsidian thumb when on.
+export component MonoSwitch inherits Rectangle {
+    in-out property <bool> checked;
+    width: 48px;
+    height: 28px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: root.checked ? Pal.primary : Pal.outline-hover;
+    background: root.checked ? Pal.primary : Pal.surface-hi;
+    Rectangle {
+        width: 20px;
+        height: 20px;
+        y: 3px;
+        x: root.checked ? 24px : 3px;
+        border-radius: 10px;
+        background: root.checked ? Pal.on-primary : Pal.dim;
+    }
+    TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+        }
+    }
+}
+
+// A slider: a hairline track filled in white up to a white thumb. A press sets the value where it
+// lands and a drag carries it on.
+export component MonoSlider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in-out property <float> value;
+    // The room at each end for the thumb.
+    property <length> inset: 10px;
+    property <float> fraction: Math.min(1, Math.max(0, (root.value - root.minimum) / Math.max(root.maximum - root.minimum, 0.0001)));
+    min-height: 28px;
+    function set-from(x: length) {
+        root.value = root.minimum + (root.maximum - root.minimum) * Math.min(1, Math.max(0, (x - root.inset) / Math.max(root.width - 2 * root.inset, 1px)));
+    }
+    Rectangle {
+        x: root.inset;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - 2 * root.inset;
+        height: 4px;
+        border-radius: 2px;
+        background: Pal.surface-hi;
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.fraction;
+            height: parent.height;
+            border-radius: 2px;
+            background: Pal.primary;
+        }
+    }
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        x: root.inset + (root.width - 2 * root.inset) * root.fraction - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 9px;
+        background: Pal.primary;
+        border-width: 3px;
+        border-color: Pal.surface-raised;
+    }
+    touch := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.set-from(touch.mouse-x);
+            }
+        }
+        moved => {
+            if (touch.pressed) {
+                root.set-from(touch.mouse-x);
+            }
+        }
+    }
+}
+
+// A choice among a list, one at a time: an arrow at each end steps to the previous or the next.
+export component Stepper inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    background: Pal.surface-well;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    min-height: 34px;
+    HorizontalLayout {
+        Rectangle {
+            width: 36px;
+            Path {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 8px;
+                height: 12px;
+                viewbox-width: 8;
+                viewbox-height: 12;
+                stroke: Pal.muted;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                commands: "M 6 1.5 L 2 6 L 6 10.5";
+            }
+            TouchArea {
+                clicked => {
+                    root.current-index = Math.mod(root.current-index - 1 + root.model.length, Math.max(root.model.length, 1));
+                }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.model[root.current-index];
+            color: Pal.text;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            width: 36px;
+            Path {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 8px;
+                height: 12px;
+                viewbox-width: 8;
+                viewbox-height: 12;
+                stroke: Pal.muted;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                commands: "M 2 1.5 L 6 6 L 2 10.5";
+            }
+            TouchArea {
+                clicked => {
+                    root.current-index = Math.mod(root.current-index + 1, Math.max(root.model.length, 1));
+                }
+            }
+        }
+    }
+}
+
+// A button of the modal: white when primary, a hairline surface otherwise.
+export component ModalButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    // A turning-back arrow before the text (the "Reset Tab" button).
+    in property <bool> reset-icon: false;
+    callback clicked();
+    border-radius: 8px;
+    border-width: root.primary ? 0px : 1px;
+    border-color: touch.has-hover ? Pal.outline-hover : Pal.outline;
+    background: root.primary ? (touch.pressed ? #cbd5e1 : Pal.primary) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        padding-left: 6px;
+        padding-right: 6px;
+        if root.reset-icon: VerticalLayout {
+            alignment: center;
+            ResetArrowIcon {
+                fg: Pal.text;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.primary ? Pal.on-primary : Pal.text;
+            font-size: 13px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A `ModalButton` that tells where it stands. For a button in a conditional, which the window
+// cannot name by its id: bind `spot` to a property of the window, and it follows the button.
+export component SpotButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in-out property <Spot> spot;
+    callback clicked();
+    property <Spot> own: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+    init => {
+        root.spot = root.own;
+    }
+    changed own => {
+        root.spot = root.own;
+    }
+    ModalButton {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        primary: root.primary;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A group of rows on one rounded surface; the rows are told apart by `Divider`s.
+export component SurfaceCard inherits Rectangle {
+    background: Pal.surface-raised;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        @children
+    }
+}
+
+// The line between two rows of a card.
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Pal.outline;
+}
+
+// A titled `SurfaceCard`.
+// The gap under it is its own padding, not the page's spacing, so a section that is hidden (it has
+// no height) leaves no gap behind it either.
+export component Section inherits VerticalLayout {
+    in property <string> title;
+    spacing: 6px;
+    padding-bottom: 14px;
+    Text {
+        text: root.title;
+        color: Pal.muted;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1px;
+        overflow: elide;
+        // A little inside the card's rounded corner.
+        x: 4px;
+    }
+    SurfaceCard {
+        @children
+    }
+}
+
+// A label on the left (and a line of explanation under it), its control (the children) on the right.
+export component Row inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    spacing: 12px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    min-height: 44px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: Pal.text;
+            font-size: 14px;
+            overflow: elide;
+        }
+        if root.hint != "": Text {
+            text: root.hint;
+            color: Pal.muted;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+    @children
+}
+
+// A choice among a few options, all in view: one tap on an option picks it, no pop-up.
+export component SegmentedChoice inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> current-index;
+    background: Pal.surface-well;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    min-height: 34px;
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for option[i] in root.options: Rectangle {
+            horizontal-stretch: 1;
+            preferred-width: name.preferred-width + 20px;
+            min-width: name.preferred-width + 12px;
+            border-radius: 6px;
+            // No animation and no hover: a tap lands on its final look in the frame it is drawn
+            // in, and a finger that has lifted leaves no tint behind.
+            background: i == root.current-index ? Pal.primary : (touch.pressed ? Pal.surface-hi : transparent);
+            name := Text {
+                text: option;
+                color: i == root.current-index ? Pal.on-primary : (touch.pressed ? Pal.text : Pal.muted);
+                font-size: 12px;
+                font-weight: i == root.current-index ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            touch := TouchArea {
+                clicked => {
+                    root.current-index = i;
+                }
+            }
+        }
+    }
+}
+
+// A row that picks one of a few options: the options sit at the right of the label, or under it
+// when the row is too narrow for both. With a `caption` or a `badge` the row is a block instead: the
+// label (and the badge at the right of it), the options across the full width, and the caption, a
+// line of explanation, under them.
+export component ChoiceRow inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> options;
+    in-out property <int> current-index;
+    // The width the row has, told by whoever lays it out (the row cannot tell: its layout depends on
+    // the answer).
+    in property <length> avail;
+    // The room an option needs: a row of short options goes on one line sooner.
+    in property <length> option-width: 84px;
+    in property <string> caption;
+    in property <string> badge;
+    // A speedometer before the badge.
+    in property <bool> gauge: false;
+    property <bool> block: root.caption != "" || root.badge != "";
+    property <bool> stacked: root.avail < 110px + root.options.length * root.option-width;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    spacing: 6px;
+    if root.block: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.label;
+            color: Pal.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-height: 24px;
+        }
+        if root.gauge: VerticalLayout {
+            alignment: center;
+            GaugeIcon {
+                fg: Pal.muted;
+            }
+        }
+        if root.badge != "": Text {
+            text: root.badge;
+            color: Pal.muted;
+            font-size: 11.5px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+    if root.block: SegmentedChoice {
+        min-height: 38px;
+        options: root.options;
+        current-index <=> root.current-index;
+    }
+    if root.block && root.caption != "": Text {
+        text: root.caption;
+        color: Pal.muted;
+        font-size: 11.5px;
+        wrap: word-wrap;
+    }
+    if !root.block: HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: root.label;
+            color: Pal.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-height: 32px;
+        }
+        if !root.stacked: SegmentedChoice {
+            options: root.options;
+            current-index <=> root.current-index;
+        }
+    }
+    if !root.block && root.stacked: SegmentedChoice {
+        options: root.options;
+        current-index <=> root.current-index;
+    }
+}
+
+// A slider card: the label with its value in a chip of a width of its own, and under them the slider
+// between the labels of its two ends.
+export component SliderTile inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> minimum;
+    in property <float> maximum;
+    in-out property <float> value;
+    // What the slider's ends stand for (a slider with none runs the full width).
+    in property <string> min-label;
+    in property <string> max-label;
+    // The slider's ends and middle line (the ends are inside its touch area, by a few pixels).
+    out property <length> track-left: track.absolute-position.x;
+    out property <length> track-right: track.absolute-position.x + track.width;
+    out property <length> track-y: track.absolute-position.y + track.height / 2;
+    // The slider's place as the host wants it, for a window that cannot name this tile by its id
+    // (it is in a conditional): bind it to a property of the window, and it follows the tile.
+    in-out property <SliderTrack> reported;
+    property <SliderTrack> own-track: { left: root.track-left, right: root.track-right, y: root.track-y, minimum: root.minimum, maximum: root.maximum };
+    init => {
+        root.reported = root.own-track;
+    }
+    changed own-track => {
+        root.reported = root.own-track;
+    }
+    spacing: 2px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    HorizontalLayout {
+        spacing: 10px;
+        Text {
+            text: root.label;
+            color: Pal.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            min-width: 70px;
+        }
+        Rectangle {
+            // A fixed width, so the row does not jitter as the number changes.
+            width: 56px;
+            height: 24px;
+            background: Pal.surface-well;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Pal.outline;
+            Text {
+                text: root.value-text;
+                color: Pal.text;
+                font-size: 12px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        if root.min-label != "": Text {
+            text: root.min-label;
+            color: Pal.dim;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-alignment: left;
+            min-width: 30px;
+        }
+        track := MonoSlider {
+            minimum: root.minimum;
+            maximum: root.maximum;
+            value <=> root.value;
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            min-width: 90px;
+        }
+        if root.max-label != "": Text {
+            text: root.max-label;
+            color: Pal.dim;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            min-width: 30px;
+        }
+    }
+}
+
+// A note under a page: the circled "i" and a line.
+export component InfoBanner inherits Rectangle {
+    in property <string> text;
+    background: Pal.surface-raised;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    min-height: 40px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            InfoCircleIcon {
+                fg: Pal.muted;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Pal.muted;
+            font-size: 11.5px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A page of sections that scrolls when the card is too short for it. A Flickable takes a drag
+// anywhere on the page (between the rows too) and carries it on with momentum, which a thumb
+// expects of a touch screen; the slim bar at the right edge only shows where the page is.
+export component Page inherits Flickable {
+    content-width: self.width;
+    content-height: max(content.preferred-height, self.height);
+    property <length> overflow: self.content-height - self.height;
+    property <length> thumb-height: max(28px, self.height * self.height / max(self.content-height, 1px));
+    content := VerticalLayout {
+        spacing: 0px;
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        alignment: start;
+        @children
+    }
+    // Pinned to the visible window: the viewport moves by -content-y, so the bar moves back.
+    Rectangle {
+        visible: root.overflow > 1px;
+        x: root.width - self.width - 3px;
+        y: -root.content-y + (root.height - root.thumb-height) * min(max(-root.content-y / max(root.overflow, 1px), 0), 1);
+        width: 3px;
+        height: root.thumb-height;
+        border-radius: 1.5px;
+        background: #94a3b866;
+    }
+}
+
+// The close button: its cross is drawn as two lines, not set as a character, so it shows on every
+// target whatever fonts it has.
+export component CloseButton inherits Rectangle {
+    callback clicked();
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    background: touch.pressed ? Pal.outline-hover : Pal.surface-hi;
+    border-width: 1px;
+    border-color: Pal.outline;
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        stroke: Pal.text;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        commands: "M 1 1 L 13 13 M 13 1 L 1 13";
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}

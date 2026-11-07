@@ -188,6 +188,22 @@ pub struct DiagnosticHud {
     tab: HudTab,
     page: u32,
     scroll: u32,
+    /// Another renderer draws the panel (the host's Slint one): a press is kept for it to take
+    /// ([`Self::take_press`]) rather than hit-tested against the 8 x 8 console's layout.
+    external: bool,
+    press: Option<HudPress>,
+    /// The external panel's card has little room across, so it lists more rows.
+    narrow: bool,
+}
+
+/// A press the panel took for the renderer that draws it, in window pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HudPress {
+    pub x: i32,
+    pub y: i32,
+    /// The size of the window it was made in.
+    pub width: u32,
+    pub height: u32,
 }
 
 impl DiagnosticHud {
@@ -295,13 +311,58 @@ impl DiagnosticHud {
         }
     }
 
+    /// Hands the drawing of the panel to another renderer (or takes it back): while `external`,
+    /// [`Self::handle_click`] keeps the press for [`Self::take_press`] and the console's layout
+    /// is not consulted.
+    pub fn set_external(&mut self, external: bool) {
+        self.external = external;
+        if !external {
+            self.press = None;
+        }
+    }
+
+    pub fn is_external(&self) -> bool {
+        self.external
+    }
+
+    /// Notes whether the external panel's card has little room across, which the number of rows
+    /// it lists ([`Self::snapshot`]) depends on.
+    pub fn set_narrow(&mut self, narrow: bool) {
+        self.narrow = narrow;
+    }
+
+    pub fn is_narrow(&self) -> bool {
+        self.narrow
+    }
+
+    /// The press [`Self::handle_click`] kept for the renderer that draws the panel, if any.
+    pub fn take_press(&mut self) -> Option<HudPress> {
+        self.press.take()
+    }
+
+    /// Opens `tab` at the top of its list, or closes the panel when it is the one open: what a
+    /// press on a tab pill does. The same as [`Self::toggle`].
+    pub fn select(&mut self, tab: HudTab) {
+        self.toggle(tab);
+    }
+
     /// Hit-tests a press at window pixel `(x, y)` of a `width` x `height` window. True when the
     /// panel took it: every press while it is open does, so the game never sees one. The close
     /// box and a press on the backdrop close it, a tab pill opens that tab, and `[<]` / `[>]`
-    /// turn the variable page.
+    /// turn the variable page. While the panel is [external](Self::set_external) the press is
+    /// kept for its renderer instead.
     pub fn handle_click(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
         if !self.is_open() {
             return false;
+        }
+        if self.external {
+            self.press = Some(HudPress {
+                x,
+                y,
+                width,
+                height,
+            });
+            return true;
         }
         let layout = DiagnosticLayout::new(width, height);
         if layout.hit_close(x, y) {
@@ -1136,8 +1197,26 @@ fn snippet(text: &str) -> String {
     format!("{cut}~")
 }
 
-/// One row of the picture table.
-fn picture_row(id: i32, picture: &Picture, textures: Option<&HashMap<String, Texture>>) -> String {
+/// The columns of the picture table: the title and the characters the legacy console gives it
+/// (0: the rest of the line).
+const PICTURE_COLUMNS: [(&str, u32); 9] = [
+    ("ID", 5),
+    ("Z", 5),
+    ("Type", 7),
+    ("Position", 13),
+    ("Size", 9),
+    ("Scale", 9),
+    ("Alpha", 6),
+    ("Anchor", 9),
+    ("Source/Text", 0),
+];
+
+/// The cells of one row of the picture table.
+fn picture_cells(
+    id: i32,
+    picture: &Picture,
+    textures: Option<&HashMap<String, Texture>>,
+) -> [String; 9] {
     let look = picture.look;
     let size = match &picture.source {
         PictureSource::File(file) => textures
@@ -1151,25 +1230,38 @@ fn picture_row(id: i32, picture: &Picture, textures: Option<&HashMap<String, Tex
         PictureSource::Text(text) => format!("\"{}\"", snippet(&text.plain())),
         PictureSource::Window { file, .. } => format!("<WINDOW: {file}>"),
     };
-    format!(
-        "{:<5}{:<5}{:<7}{:<13}{:<9}{:<9}{:<6}{:<9}{}",
-        id,
-        picture.z_order,
-        picture_type(&picture.source),
+    [
+        id.to_string(),
+        picture.z_order.to_string(),
+        picture_type(&picture.source).to_owned(),
         format!("({}, {})", look.x, look.y),
         size,
         format!("{}x{}%", look.zoom_width, look.zoom_height),
-        look.opacity,
-        anchor_name(picture.anchor),
-        source
+        look.opacity.to_string(),
+        anchor_name(picture.anchor).to_owned(),
+        source,
+    ]
+}
+
+/// One row of the picture table.
+fn picture_row(id: i32, picture: &Picture, textures: Option<&HashMap<String, Texture>>) -> String {
+    let cells = picture_cells(id, picture, textures);
+    format!(
+        "{:<5}{:<5}{:<7}{:<13}{:<9}{:<9}{:<6}{:<9}{}",
+        cells[0], cells[1], cells[2], cells[3], cells[4], cells[5], cells[6], cells[7], cells[8]
     )
+}
+
+/// The shown pictures by ascending `(z_order, id)`, the order they draw in.
+fn shown_pictures<'a>(view: &HudView<'a>) -> Vec<(i32, &'a Picture)> {
+    let mut shown: Vec<(i32, &Picture)> = view.runner.world.pictures.iter().collect();
+    shown.sort_by_key(|(id, picture)| (picture.z_order, *id));
+    shown
 }
 
 /// Tab 2: the shown pictures by ascending `(z_order, id)`, the order they draw in.
 fn picture_lines(view: &HudView<'_>) -> Vec<Line> {
-    let pictures = &view.runner.world.pictures;
-    let mut shown: Vec<(i32, &Picture)> = pictures.iter().collect();
-    shown.sort_by_key(|(id, picture)| (picture.z_order, *id));
+    let shown = shown_pictures(view);
     let mut lines = vec![pairs(&[("Active Pictures:", shown.len().to_string())])];
     // The pictures are what the texture figures of the memory line count.
     lines.extend(view.perf.memory.map(MemoryStats::line));
@@ -1225,10 +1317,16 @@ fn inspected_common_event(runner: &EventRunner) -> Option<u32> {
         .or_else(|| runner.parallel.running_ids().first().copied())
 }
 
-/// Tab 3: audio and one page of the variable tables.
-fn variable_lines(view: &HudView<'_>, page: u32, columns: usize) -> Vec<Line> {
-    // As many of the tables' columns as the card holds, at least one.
-    let across = (columns.saturating_sub(2) / VARIABLE_CELL).clamp(1, VARIABLE_COLUMNS);
+/// One block of the variable tab: a title over entries that lay out in a grid (the numbers) or
+/// one to a line (the strings).
+struct VariableSection {
+    title: String,
+    entries: Vec<String>,
+    grid: bool,
+}
+
+/// The blocks of one page of the variable tables: `V`, `Sys`, `S` and the inspected `C`.
+fn variable_sections(view: &HudView<'_>, page: u32) -> Vec<VariableSection> {
     let runner = view.runner;
     let variables = &runner.world.variables;
     let scope = EventScope {
@@ -1237,46 +1335,70 @@ fn variable_lines(view: &HudView<'_>, page: u32, columns: usize) -> Vec<Line> {
     };
     let numbers = page * NUMBERS_PER_PAGE;
     let strings = page * STRINGS_PER_PAGE;
-    let read = |base: i32, first: u32| {
-        (first..first + NUMBERS_PER_PAGE)
+    let numeric = |name: &str, base: i32| -> Vec<String> {
+        (numbers..numbers + NUMBERS_PER_PAGE)
             .map(|n| {
                 let raw = base.saturating_add(i32::try_from(n).unwrap_or(i32::MAX));
-                (n, variables.get_int(scope, raw))
+                format!("{name}[{n}]={}", variables.get_int(scope, raw))
             })
-            .collect::<Vec<_>>()
-    };
-    let numeric = |name: &str, base: i32| -> Vec<String> {
-        read(base, numbers)
-            .into_iter()
-            .map(|(n, value)| format!("{name}[{n}]={value}"))
             .collect()
     };
-    let mut lines = vec![
-        plain(
-            TITLE,
-            format!("Variables (page {}/{VARIABLE_PAGES})", page + 1),
-        ),
-        plain(LABEL, "V"),
+    let mut sections = vec![
+        VariableSection {
+            title: "V".to_owned(),
+            entries: numeric("V", 2_000_000),
+            grid: true,
+        },
+        VariableSection {
+            title: "Sys".to_owned(),
+            entries: numeric("Sys", 9_000_000),
+            grid: true,
+        },
+        VariableSection {
+            title: "S".to_owned(),
+            entries: (strings..strings + STRINGS_PER_PAGE)
+                .map(|n| format!("S[{n}]=\"{}\"", snippet(variables.string(n))))
+                .collect(),
+            grid: false,
+        },
     ];
-    lines.extend(grid(&numeric("V", 2_000_000), across));
-    lines.push(plain(LABEL, "Sys"));
-    lines.extend(grid(&numeric("Sys", 9_000_000), across));
-    lines.push(plain(LABEL, "S"));
-    lines.extend((strings..strings + STRINGS_PER_PAGE).map(|n| {
-        plain(
-            VALUE,
-            format!("  S[{n}]=\"{}\"", snippet(variables.string(n))),
-        )
-    }));
-    match inspected_common_event(runner) {
-        Some(id) => {
-            lines.push(plain(LABEL, format!("C (common event {id})")));
-            let entries: Vec<String> = (0..10usize)
+    sections.push(match inspected_common_event(runner) {
+        Some(id) => VariableSection {
+            title: format!("C (common event {id})"),
+            entries: (0..10usize)
                 .map(|n| format!("C[{n}]={}", runner.world.common_selves.int(id, n)))
-                .collect();
-            lines.extend(grid(&entries, across));
+                .collect(),
+            grid: true,
+        },
+        None => VariableSection {
+            title: "C (no common event running)".to_owned(),
+            entries: Vec::new(),
+            grid: true,
+        },
+    });
+    sections
+}
+
+/// Tab 3: audio and one page of the variable tables.
+fn variable_lines(view: &HudView<'_>, page: u32, columns: usize) -> Vec<Line> {
+    // As many of the tables' columns as the card holds, at least one.
+    let across = (columns.saturating_sub(2) / VARIABLE_CELL).clamp(1, VARIABLE_COLUMNS);
+    let mut lines = vec![plain(
+        TITLE,
+        format!("Variables (page {}/{VARIABLE_PAGES})", page + 1),
+    )];
+    for section in variable_sections(view, page) {
+        lines.push(plain(LABEL, section.title));
+        if section.grid {
+            lines.extend(grid(&section.entries, across));
+        } else {
+            lines.extend(
+                section
+                    .entries
+                    .into_iter()
+                    .map(|entry| plain(VALUE, format!("  {entry}"))),
+            );
         }
-        None => lines.push(plain(LABEL, "C (no common event running)")),
     }
     lines
 }
@@ -1301,6 +1423,34 @@ fn audio_lines(view: &HudView<'_>) -> Vec<Line> {
         Line::new(),
         plain(TITLE, "MIDI"),
         pairs(&[("  SoundFont:", audio.soundfont.unwrap_or("-").to_owned())]),
+    ]
+}
+
+/// The columns of the event table: the title and the characters the legacy console gives it.
+const ACTOR_COLUMNS: [(&str, u32); 6] = [
+    ("ID", 6),
+    ("Tile", 12),
+    ("Facing", 8),
+    ("Page", 6),
+    ("Move", 6),
+    ("Run", 0),
+];
+
+/// The cells of one row of the event table.
+fn actor_cells(runner: &EventRunner, actor: &wolf_core::actor::EventActor) -> [String; 6] {
+    let id = actor
+        .event_id
+        .map_or_else(|| "Hero".to_owned(), |id| id.to_string());
+    let running = actor
+        .event_id
+        .is_some_and(|id| runner.parallel_events.is_running(id));
+    [
+        id,
+        format!("({}, {})", actor.body.tile_x, actor.body.tile_y),
+        facing_name(actor.body.facing),
+        actor.page.map_or_else(|| "-".to_owned(), |p| p.to_string()),
+        if actor.body.is_moving { "yes" } else { "no" }.to_owned(),
+        if running { "parallel" } else { "" }.to_owned(),
     ]
 }
 
@@ -1362,27 +1512,264 @@ fn event_parts(view: &HudView<'_>) -> (Vec<Line>, Vec<Line>) {
         .actors
         .iter()
         .map(|actor| {
-            let id = actor
-                .event_id
-                .map_or_else(|| "Hero".to_owned(), |id| id.to_string());
-            let running = actor
-                .event_id
-                .is_some_and(|id| runner.parallel_events.is_running(id));
+            let cells = actor_cells(runner, actor);
             plain(
                 VALUE,
                 format!(
                     "{:<6}{:<12}{:<8}{:<6}{:<6}{}",
-                    id,
-                    format!("({}, {})", actor.body.tile_x, actor.body.tile_y),
-                    facing_name(actor.body.facing),
-                    actor.page.map_or_else(|| "-".to_owned(), |p| p.to_string()),
-                    if actor.body.is_moving { "yes" } else { "no" },
-                    if running { "parallel" } else { "" },
+                    cells[0], cells[1], cells[2], cells[3], cells[4], cells[5]
                 ),
             )
         })
         .collect();
     (pinned, rows)
+}
+
+/// How a cell of the panel reads: the color of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudTone {
+    /// What a figure is called.
+    Label,
+    /// The figure.
+    Value,
+    /// A heading.
+    Title,
+    /// Something wrong.
+    Warn,
+}
+
+impl HudTone {
+    fn of(color: Color) -> Self {
+        if color == TITLE {
+            Self::Title
+        } else if color == LABEL {
+            Self::Label
+        } else if color == WARN {
+            Self::Warn
+        } else {
+            Self::Value
+        }
+    }
+}
+
+/// One run of text of a [`HudRow`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudCell {
+    pub text: String,
+    pub tone: HudTone,
+    /// The room it keeps in a table, in characters; 0 is as wide as its text.
+    pub width: u32,
+}
+
+impl HudCell {
+    fn new(tone: HudTone, text: impl Into<String>, width: u32) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+            width,
+        }
+    }
+}
+
+/// One line of the panel: cells side by side. No cell is a blank line.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HudRow {
+    /// How far in the row starts, in spaces.
+    pub indent: u32,
+    pub cells: Vec<HudCell>,
+}
+
+impl HudRow {
+    /// The text of the row, the cells a space apart.
+    pub fn text(&self) -> String {
+        let cells: Vec<&str> = self.cells.iter().map(|cell| cell.text.as_str()).collect();
+        format!("{}{}", " ".repeat(self.indent as usize), cells.join(" "))
+    }
+
+    fn of_line(line: &Line) -> Self {
+        let indent = line.first().map_or(0, |span| {
+            span.text.chars().take_while(|c| *c == ' ').count()
+        });
+        let cells = line
+            .iter()
+            .filter_map(|span| {
+                let text = span.text.trim();
+                (!text.is_empty()).then(|| HudCell::new(HudTone::of(span.color), text, 0))
+            })
+            .collect();
+        Self {
+            indent: u32::try_from(indent).unwrap_or(0),
+            cells,
+        }
+    }
+
+    fn table(columns: &[(&str, u32)], cells: &[String], tone: HudTone) -> Self {
+        Self {
+            indent: 0,
+            cells: cells
+                .iter()
+                .zip(columns)
+                .map(|(text, (_, width))| HudCell::new(tone, text.as_str(), *width))
+                .collect(),
+        }
+    }
+}
+
+/// `lines` as rows. With `narrow` a line of several `label value` pairs is a row to a pair: the
+/// card of a phone held upright has no room for four of them across.
+fn rows_of(lines: &[Line], narrow: bool) -> Vec<HudRow> {
+    let mut rows = Vec::with_capacity(lines.len());
+    for line in lines {
+        let row = HudRow::of_line(line);
+        if !narrow {
+            rows.push(row);
+            continue;
+        }
+        let mut current = HudRow {
+            indent: row.indent,
+            cells: Vec::new(),
+        };
+        for cell in row.cells {
+            let starts_pair = cell.tone == HudTone::Label
+                && current
+                    .cells
+                    .last()
+                    .is_some_and(|last| matches!(last.tone, HudTone::Value | HudTone::Warn));
+            if starts_pair {
+                let next = HudRow {
+                    indent: current.indent,
+                    cells: Vec::new(),
+                };
+                rows.push(std::mem::replace(&mut current, next));
+            }
+            current.cells.push(cell);
+        }
+        rows.push(current);
+    }
+    rows
+}
+
+/// What the open tab of the panel shows, as data for a renderer that lays it out itself.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HudSnapshot {
+    pub tab: HudTab,
+    /// The variable tab's page, from 0.
+    pub page: u32,
+    /// The pages the variable tab turns through.
+    pub pages: u32,
+    /// The rows that stay at the top.
+    pub pinned: Vec<HudRow>,
+    /// The rows that scroll.
+    pub rows: Vec<HudRow>,
+}
+
+impl HudSnapshot {
+    fn new(tab: HudTab, page: u32) -> Self {
+        Self {
+            tab,
+            page,
+            pages: VARIABLE_PAGES,
+            pinned: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+}
+
+impl DiagnosticHud {
+    /// The open tab as rows (empty while closed). `narrow` puts a pair of a label and its figure
+    /// on a row of its own, for a window with little room across.
+    pub fn snapshot(&self, view: &HudView<'_>, narrow: bool) -> HudSnapshot {
+        let mut snapshot = HudSnapshot::new(self.tab, self.page);
+        match self.tab {
+            HudTab::None => {}
+            HudTab::Engine => snapshot.rows = rows_of(&engine_lines(view), narrow),
+            HudTab::Audio => snapshot.rows = rows_of(&audio_lines(view), narrow),
+            HudTab::Pictures => {
+                let shown = shown_pictures(view);
+                snapshot.pinned = rows_of(
+                    &[pairs(&[("Active Pictures:", shown.len().to_string())])],
+                    narrow,
+                );
+                if let Some(memory) = view.perf.memory {
+                    snapshot.pinned.extend(rows_of(&[memory.line()], narrow));
+                }
+                let titles: Vec<String> = PICTURE_COLUMNS
+                    .iter()
+                    .map(|(title, _)| (*title).to_owned())
+                    .collect();
+                snapshot
+                    .pinned
+                    .push(HudRow::table(&PICTURE_COLUMNS, &titles, HudTone::Title));
+                snapshot.rows = shown
+                    .into_iter()
+                    .map(|(id, picture)| {
+                        HudRow::table(
+                            &PICTURE_COLUMNS,
+                            &picture_cells(id, picture, view.textures),
+                            HudTone::Value,
+                        )
+                    })
+                    .collect();
+            }
+            HudTab::Variables => {
+                snapshot.pinned = vec![HudRow::of_line(&plain(
+                    TITLE,
+                    format!("Variables (page {}/{VARIABLE_PAGES})", self.page + 1),
+                ))];
+                let across = if narrow { 2 } else { VARIABLE_COLUMNS };
+                for section in variable_sections(view, self.page) {
+                    snapshot
+                        .rows
+                        .push(HudRow::of_line(&plain(LABEL, section.title)));
+                    let across = if section.grid { across } else { 1 };
+                    snapshot
+                        .rows
+                        .extend(section.entries.chunks(across).map(|chunk| {
+                            HudRow {
+                                indent: 2,
+                                cells: chunk
+                                    .iter()
+                                    .map(|entry| {
+                                        let width = if section.grid { VARIABLE_CELL } else { 0 };
+                                        HudCell::new(
+                                            HudTone::Value,
+                                            entry.as_str(),
+                                            u32::try_from(width).unwrap_or(0),
+                                        )
+                                    })
+                                    .collect(),
+                            }
+                        }));
+                }
+            }
+            HudTab::Events => {
+                let (mut pinned, _) = event_parts(view);
+                // The legacy console's column titles close the pinned lines; the table has its own.
+                pinned.pop();
+                snapshot.pinned = rows_of(&pinned, narrow);
+                let titles: Vec<String> = ACTOR_COLUMNS
+                    .iter()
+                    .map(|(title, _)| (*title).to_owned())
+                    .collect();
+                snapshot
+                    .pinned
+                    .push(HudRow::table(&ACTOR_COLUMNS, &titles, HudTone::Title));
+                snapshot.rows = view
+                    .runner
+                    .actors
+                    .iter()
+                    .map(|actor| {
+                        HudRow::table(
+                            &ACTOR_COLUMNS,
+                            &actor_cells(view.runner, actor),
+                            HudTone::Value,
+                        )
+                    })
+                    .collect();
+            }
+        }
+        snapshot
+    }
 }
 
 #[cfg(test)]
@@ -2145,5 +2532,161 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].starts_with('4'), "{rows:?}");
         assert!(rows[0].contains("(3, 5)"), "{rows:?}");
+    }
+
+    #[test]
+    fn the_snapshot_of_a_closed_panel_is_empty() {
+        let (runner, player) = (EventRunner::new(), Player::new(0, 0));
+        let snapshot = DiagnosticHud::new().snapshot(&view(&runner, &player), false);
+        assert_eq!(snapshot.tab, HudTab::None);
+        assert!(snapshot.pinned.is_empty() && snapshot.rows.is_empty());
+    }
+
+    #[test]
+    fn the_engine_snapshot_carries_the_tones_of_the_console() {
+        let (runner, player) = (EventRunner::new(), Player::new(0, 0));
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Engine);
+        let snapshot = hud.snapshot(&view(&runner, &player), false);
+        let first = &snapshot.rows[0];
+        assert_eq!(first.cells[0].text, "FPS:");
+        assert_eq!(first.cells[0].tone, HudTone::Label);
+        assert_eq!(first.cells[1].text, "60.0");
+        assert_eq!(first.cells[1].tone, HudTone::Value);
+        assert!(
+            snapshot
+                .rows
+                .iter()
+                .any(|row| row.text() == "Interpreters" && row.cells[0].tone == HudTone::Title),
+            "a heading keeps its tone"
+        );
+        let indented = snapshot
+            .rows
+            .iter()
+            .find(|row| row.text().trim_start().starts_with("Main:"))
+            .expect("the main interpreter's row");
+        assert_eq!(indented.indent, 2, "the console's two spaces survive");
+        assert_eq!(indented.cells[0].text, "Main:");
+    }
+
+    #[test]
+    fn a_narrow_snapshot_gives_each_pair_a_row() {
+        let (runner, player) = (EventRunner::new(), Player::new(0, 0));
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Engine);
+        let wide = hud.snapshot(&view(&runner, &player), false);
+        let narrow = hud.snapshot(&view(&runner, &player), true);
+        assert_eq!(wide.rows[0].cells.len(), 8, "four pairs across");
+        assert_eq!(
+            narrow.rows[..4]
+                .iter()
+                .map(HudRow::text)
+                .collect::<Vec<_>>(),
+            ["FPS: 60.0", "tick: 120us", "draw: 340us", "Ticks: 14820"]
+        );
+        let all = |snapshot: &HudSnapshot| -> Vec<String> {
+            snapshot
+                .rows
+                .iter()
+                .flat_map(|row| row.cells.iter().map(|cell| cell.text.clone()))
+                .collect()
+        };
+        assert_eq!(all(&wide), all(&narrow), "the same words, in more rows");
+    }
+
+    #[test]
+    fn the_picture_snapshot_is_a_table_of_cells() {
+        let (mut runner, player) = (EventRunner::new(), Player::new(0, 0));
+        show(&mut runner, 7, PictureSource::File("sky.png".to_owned()));
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Pictures);
+        let snapshot = hud.snapshot(&view(&runner, &player), false);
+        let header = snapshot.pinned.last().expect("the column titles");
+        assert_eq!(
+            header
+                .cells
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "ID",
+                "Z",
+                "Type",
+                "Position",
+                "Size",
+                "Scale",
+                "Alpha",
+                "Anchor",
+                "Source/Text"
+            ]
+        );
+        assert!(header.cells.iter().all(|cell| cell.tone == HudTone::Title));
+        assert_eq!(snapshot.rows.len(), 1);
+        let row = &snapshot.rows[0];
+        assert_eq!(row.cells[0].text, "7");
+        assert_eq!(row.cells[2].text, "File");
+        assert_eq!(row.cells[8].text, "sky.png");
+        assert_eq!(row.cells[8].width, 0, "the last column takes the rest");
+        assert_eq!(snapshot.pinned[0].text(), "Active Pictures: 1");
+    }
+
+    #[test]
+    fn the_variable_snapshot_has_a_section_for_each_table() {
+        let (runner, player) = (EventRunner::new(), Player::new(0, 0));
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Variables);
+        let snapshot = hud.snapshot(&view(&runner, &player), false);
+        assert_eq!(snapshot.pinned[0].text(), "Variables (page 1/500)");
+        let titles: Vec<String> = snapshot
+            .rows
+            .iter()
+            .filter(|row| row.cells.len() == 1 && row.cells[0].tone == HudTone::Label)
+            .map(HudRow::text)
+            .collect();
+        assert_eq!(titles, ["V", "Sys", "S", "C (no common event running)"]);
+        // Twenty numbers four across: five rows, each of four fixed-width cells.
+        let first = &snapshot.rows[1];
+        assert_eq!(first.cells.len(), 4);
+        assert_eq!(first.cells[0].text, "V[0]=0");
+        assert_eq!(first.cells[0].width, 18);
+        let narrow = hud.snapshot(&view(&runner, &player), true);
+        assert_eq!(narrow.rows[1].cells.len(), 2, "two across on a narrow card");
+        assert_eq!(snapshot.page, 0);
+        assert_eq!(snapshot.pages, VARIABLE_PAGES);
+    }
+
+    #[test]
+    fn the_event_snapshot_lists_the_actors_under_their_column_titles() {
+        let (runner, player) = (EventRunner::new(), Player::new(0, 0));
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Events);
+        let snapshot = hud.snapshot(&view(&runner, &player), false);
+        let header = snapshot.pinned.last().expect("the column titles");
+        assert_eq!(header.cells[0].text, "ID");
+        assert_eq!(header.cells.len(), 6);
+        assert_eq!(snapshot.rows.len(), runner.actors.len());
+    }
+
+    #[test]
+    fn an_external_panel_keeps_the_press_for_its_renderer() {
+        let mut hud = DiagnosticHud::new();
+        assert!(!hud.handle_click(5, 5, 100, 100), "closed: the game's");
+        hud.toggle(HudTab::Engine);
+        hud.set_external(true);
+        assert!(hud.handle_click(5, 6, 100, 200), "open: taken");
+        assert!(hud.is_open(), "the layout of the console did not close it");
+        assert_eq!(
+            hud.take_press(),
+            Some(HudPress {
+                x: 5,
+                y: 6,
+                width: 100,
+                height: 200
+            })
+        );
+        assert_eq!(hud.take_press(), None, "taken once");
+        hud.set_external(false);
+        assert!(hud.handle_click(0, 0, 640, 480));
+        assert_eq!(hud.take_press(), None, "the console took it itself");
     }
 }
