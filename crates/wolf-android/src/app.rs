@@ -991,6 +991,38 @@ impl MobileApp {
         if self.session.take_update_check() {
             self.check_for_updates();
         }
+        match self.session.take_storage_request() {
+            Some(wolf_host::StorageRequest::Change) => {
+                if let Some(picker) = &self.picker {
+                    picker.pick_folder();
+                    self.awaiting_pick = Some(PickPurpose::GamesFolder);
+                } else {
+                    self.say("Choosing a folder is not possible here.");
+                }
+            }
+            Some(wolf_host::StorageRequest::UseDefault) => self.use_games_dir(None),
+            None => {}
+        }
+    }
+
+    /// Gives the settings the Storage card where the library can keep its games in a folder the
+    /// player chooses: the folder in use, and whether the player chose it.
+    fn setup_storage(&mut self) {
+        let storage = self
+            .library
+            .as_ref()
+            .filter(|library| library.can_choose_games_dir())
+            .map(|_| {
+                let chosen = self
+                    .settings
+                    .as_ref()
+                    .and_then(|store| store.settings().shared_games_dir.clone());
+                wolf_host::Storage {
+                    custom: chosen.is_some(),
+                    folder: chosen.unwrap_or_else(|| "EasyWolf/Games".to_owned()),
+                }
+            });
+        self.session.set_storage(storage);
     }
 
     /// Keeps the player's settings in `file`, and the SoundFont they choose in the folder
@@ -1002,6 +1034,7 @@ impl MobileApp {
         self.settings = Some(store);
         self.sync_favorites();
         self.setup_about();
+        self.setup_storage();
         // The folder the player chose for the games last time.
         if let (Some(dir), Some(library)) = (chosen, &mut self.library)
             && library.set_custom_games_dir(Some(PathBuf::from(dir)))
@@ -1390,6 +1423,7 @@ impl MobileApp {
             Some(store) => store.set_shared_games_dir(text.clone()),
             None => Err("Settings cannot be kept on this device.".to_owned()),
         };
+        self.setup_storage();
         self.refresh_games();
         match (saved, text) {
             (Err(message), _) => self.say(message),
@@ -3691,17 +3725,23 @@ mod tests {
         let mut app = rendered();
         let (w, h) = app.screen;
         app.host.hud.toggle(wolf_render::HudTab::Engine);
+        // The panel is drawn before a finger can press it; its presses are served by the ticks.
+        app.session
+            .compose_with_host(w, h, &wolf_render::HudStats::default(), Some(&app.host));
         let center = (f64::from(w) / 2.0, f64::from(h) / 2.0);
         app.on_touch(1, TouchPhase::Started, center.0, center.1);
         tick(&mut app);
         assert!(!app.host().input.mouse.left, "the finger is the panel's");
         app.on_touch(1, TouchPhase::Ended, center.0, center.1);
+        tick(&mut app);
         assert!(app.host().hud.is_open(), "a tap on the card keeps it open");
 
         // A tap on the backdrop outside the card closes it, on the lift.
         app.on_touch(2, TouchPhase::Started, 1.0, 1.0);
+        tick(&mut app);
         assert!(app.host().hud.is_open(), "not before the finger lifts");
         app.on_touch(2, TouchPhase::Ended, 1.0, 1.0);
+        tick(&mut app);
         assert!(!app.host().hud.is_open());
         assert!(app.panel_fingers.is_empty());
     }
@@ -4470,6 +4510,7 @@ mod tests {
                     source_path: std::path::PathBuf::from(format!("/games/{index}")),
                     is_archive: false,
                     engine_version: "WOLF RPG v3.50".to_owned(),
+                    game_version: None,
                     is_installable: false,
                     is_favorite: false,
                 })
@@ -6577,7 +6618,7 @@ mod tests {
             }
             assert_eq!(status(&app), UpdateStatus::Unknown);
             assert_eq!(picker.fetches.load(Ordering::Relaxed), 0);
-            open_display(&mut app);
+            open_system(&mut app);
             tap_modal(&mut app, wolf_host::ModalSpot::Repository);
             assert_eq!(picker.urls.lock().unwrap().len(), 1);
         }
@@ -6683,12 +6724,12 @@ mod tests {
             assert_eq!(kept.last_update_check_epoch, T, "the time is the app's");
         }
 
-        /// Opens the settings on the Display tab in a window tall enough to show its About section.
-        fn open_display(app: &mut MobileApp) {
+        /// Opens the settings on the System tab in a window tall enough to show its About section.
+        fn open_system(app: &mut MobileApp) {
             app.on_resize(PhysicalSize::new(1280, 4800));
             tap_spot(app, LauncherSpot::Settings);
             assert!(app.session.is_open());
-            app.session.open_tab(wolf_host::SettingsTab::Display);
+            app.session.open_tab(wolf_host::SettingsTab::System);
             // A drawer in a tall window shows the whole tab; the centered dialog scrolls it.
             app.session
                 .set_presentation(wolf_host::SettingsPresentation::SideDrawer);
@@ -6698,7 +6739,7 @@ mod tests {
         #[test]
         fn the_buttons_of_the_section_check_for_updates_and_open_the_repository() {
             let (mut app, picker, _home) = web_app(Some(NEWER));
-            open_display(&mut app);
+            open_system(&mut app);
             tap_modal(&mut app, wolf_host::ModalSpot::Repository);
             assert_eq!(
                 *picker.urls.lock().unwrap(),
@@ -7612,6 +7653,7 @@ mod tests {
                 source_path: path.into(),
                 is_archive: false,
                 engine_version: "WOLF RPG v3.50".to_owned(),
+                game_version: None,
                 is_installable: false,
                 is_favorite: false,
             }

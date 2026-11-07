@@ -1,0 +1,88 @@
+// crates/wolf-host/ui/settings/nav.slint
+//
+// The navigation of the settings: the pill of one tab and the bar of them.
+
+import { AudioTabIcon, SystemTabIcon, DisplayTabIcon, GamepadTabIcon, TouchTabIcon } from "../icons.slint";
+import { Pal } from "../palette.slint";
+
+// One tab of the navigation: a pill with its icon and title, white when it is the active one.
+export component TabPill inherits Rectangle {
+    in property <string> title;
+    in property <bool> active;
+    // The place of the tab, which picks its icon: 0 Controls, 1 Touch, 2 Display, 3 Audio, 4 System.
+    in property <int> index;
+    callback clicked();
+    border-radius: 8px;
+    // Instant, like a console's tabs: no animation and no hover tint (see SegmentedChoice).
+    background: root.active ? Pal.primary : (touch.pressed ? Pal.surface-hi : transparent);
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        padding-left: 4px;
+        padding-right: 4px;
+        VerticalLayout {
+            alignment: center;
+            if root.index == 0: GamepadTabIcon {
+                fg: root.active ? Pal.on-primary : Pal.muted;
+            }
+            if root.index == 1: TouchTabIcon {
+                fg: root.active ? Pal.on-primary : Pal.muted;
+            }
+            if root.index == 2: DisplayTabIcon {
+                fg: root.active ? Pal.on-primary : Pal.muted;
+            }
+            if root.index == 3: AudioTabIcon {
+                fg: root.active ? Pal.on-primary : Pal.muted;
+            }
+            if root.index >= 4: SystemTabIcon {
+                fg: root.active ? Pal.on-primary : Pal.muted;
+            }
+        }
+        Text {
+            text: root.title;
+            color: root.active ? Pal.on-primary : Pal.muted;
+            font-size: 13px;
+            font-weight: root.active ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The tabs, a recessed bar with a pill on the active tab. Each tab keeps a width of its own (`min-tab`);
+// when the bar is too narrow for all of them it scrolls sideways.
+export component TabBar inherits Rectangle {
+    in property <[string]> titles;
+    in-out property <int> current;
+    property <length> min-tab: 100px;
+    background: Pal.surface-well;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    Flickable {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        content-width: max(self.width, root.titles.length * root.min-tab);
+        content-height: self.height;
+        HorizontalLayout {
+            spacing: 2px;
+            for name[i] in root.titles: TabPill {
+                title: name;
+                index: i;
+                active: i == root.current;
+                horizontal-stretch: 1;
+                clicked => {
+                    root.current = i;
+                }
+            }
+        }
+    }
+}

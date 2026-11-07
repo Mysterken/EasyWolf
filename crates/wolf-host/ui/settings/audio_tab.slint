@@ -1,0 +1,68 @@
+// crates/wolf-host/ui/settings/audio_tab.slint
+//
+// The Audio page of the settings.
+
+import { SliderTrack } from "../palette.slint";
+import { Divider, Page, Row, Section, SliderTile, Stepper } from "../widgets.slint";
+
+export component AudioTab inherits Page {
+    in-out property <float> bgm-volume;
+    in-out property <float> master-volume;
+    in-out property <float> se-volume;
+    in-out property <int> soundfont-index;
+    in property <[string]> soundfont-names;
+
+    out property <SliderTrack> master-volume-track: { left: master-row.track-left, right: master-row.track-right, y: master-row.track-y, minimum: master-row.minimum, maximum: master-row.maximum };
+
+    out property <SliderTrack> bgm-volume-track: { left: bgm-row.track-left, right: bgm-row.track-right, y: bgm-row.track-y, minimum: bgm-row.minimum, maximum: bgm-row.maximum };
+
+    out property <SliderTrack> se-volume-track: { left: se-row.track-left, right: se-row.track-right, y: se-row.track-y, minimum: se-row.minimum, maximum: se-row.maximum };
+
+    Section {
+        title: "VOLUME";
+        master-row := SliderTile {
+            label: "Master Volume";
+            min-label: "0%";
+            max-label: "100%";
+            value-text: Math.round(root.master-volume * 100) + "%";
+            minimum: 0;
+            maximum: 1;
+            value <=> root.master-volume;
+        }
+        Divider { }
+        bgm-row := SliderTile {
+            label: "BGM Volume";
+            min-label: "0%";
+            max-label: "100%";
+            value-text: Math.round(root.bgm-volume * 100) + "%";
+            minimum: 0;
+            maximum: 1;
+            value <=> root.bgm-volume;
+        }
+        Divider { }
+        se-row := SliderTile {
+            label: "SE Volume";
+            min-label: "0%";
+            max-label: "100%";
+            value-text: Math.round(root.se-volume * 100) + "%";
+            minimum: 0;
+            maximum: 1;
+            value <=> root.se-volume;
+        }
+    }
+    Section {
+        title: "MUSIC";
+        Row {
+            label: "SoundFont";
+            // The names differ in length: a width of its own keeps the right edge
+            // in line with the switches and the options above.
+            Stepper {
+                model: root.soundfont-names;
+                current-index <=> root.soundfont-index;
+                preferred-width: 170px;
+                min-width: 160px;
+                max-width: 180px;
+            }
+        }
+    }
+}

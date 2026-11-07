@@ -1,0 +1,59 @@
+// crates/wolf-host/ui/settings/touch_tab.slint
+//
+// The Touch page of the settings.
+
+import { SliderTrack } from "../palette.slint";
+import { Divider, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
+
+export component TouchTab inherits Page {
+    in-out property <float> long-press-ms;
+    in-out property <bool> tap-assist;
+    in-out property <bool> tap-to-interact;
+    in-out property <bool> tap-to-walk;
+    in-out property <bool> two-finger-cancel;
+
+    out property <SliderTrack> long-press-track: { left: long-press-row.track-left, right: long-press-row.track-right, y: long-press-row.track-y, minimum: long-press-row.minimum, maximum: long-press-row.maximum };
+
+    Section {
+        title: "TAP";
+        Row {
+            label: "Tap Assist";
+            MonoSwitch {
+                checked <=> root.tap-assist;
+            }
+        }
+        Divider { }
+        Row {
+            label: "Tap to Walk";
+            MonoSwitch {
+                checked <=> root.tap-to-walk;
+            }
+        }
+        Divider { }
+        Row {
+            label: "Tap to Interact";
+            MonoSwitch {
+                checked <=> root.tap-to-interact;
+            }
+        }
+    }
+    Section {
+        title: "GESTURES";
+        long-press-row := SliderTile {
+            label: "Long Press";
+            min-label: "200ms";
+            max-label: "2000ms";
+            value-text: Math.round(root.long-press-ms) + "ms";
+            minimum: 200;
+            maximum: 2000;
+            value <=> root.long-press-ms;
+        }
+        Divider { }
+        Row {
+            label: "Two-Finger Cancel";
+            MonoSwitch {
+                checked <=> root.two-finger-cancel;
+            }
+        }
+    }
+}

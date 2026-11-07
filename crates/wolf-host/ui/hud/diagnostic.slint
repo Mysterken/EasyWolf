@@ -1,0 +1,363 @@
+// crates/wolf-host/ui/hud/diagnostic.slint
+//
+// The diagnostic panel of the Developer HUD: a card over a dimmed game with the quick tools, the
+// tabs (Engine, Pictures, Variables, Audio, Events) and the open tab's rows, and `DeveloperHud`,
+// the window that holds the panel or the performance pill. `SlintHud` (src/slint_hud.rs) fills the
+// rows from the engine's `HudSnapshot` and carries the presses back.
+
+import { HudColors, PerfPill } from "perf_pill.slint";
+
+// One run of text of a row: its tone (0 label, 1 value, 2 title, 3 warning) and, in a table, the
+// room it keeps in characters (0: as wide as its text).
+export struct HudCellData {
+    text: string,
+    tone: int,
+    width: int,
+}
+
+export struct HudRowData {
+    // How far in the row starts, in characters.
+    indent: int,
+    cells: [HudCellData],
+}
+
+// The width of a character of a table, in logical pixels.
+global Chars {
+    out property <length> width: 7px;
+    out property <length> row-height: 18px;
+}
+
+component RowView inherits Rectangle {
+    in property <HudRowData> data;
+    height: Chars.row-height;
+    HorizontalLayout {
+        padding-left: root.data.indent * Chars.width;
+        spacing: 8px;
+        alignment: start;
+        for cell in root.data.cells: Rectangle {
+            width: cell.width > 0 ? cell.width * Chars.width : label.preferred-width;
+            height: Chars.row-height;
+            clip: true;
+            label := Text {
+                x: 0px;
+                text: cell.text;
+                color: HudColors.tone-color(cell.tone);
+                font-size: 12px;
+                font-weight: cell.tone == 2 ? 700 : 400;
+                vertical-alignment: center;
+                height: parent.height;
+            }
+        }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on: false;
+    callback clicked();
+    min-width: label.preferred-width + 16px;
+    height: 28px;
+    border-radius: 8px;
+    background: root.on ? HudColors.chip-on : (touch.pressed ? #FFFFFF2E : HudColors.chip-fill);
+    label := Text {
+        text: root.text;
+        color: root.on ? HudColors.chip-on-text : HudColors.text-value;
+        font-size: 11px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component Stepper inherits HorizontalLayout {
+    in property <string> label;
+    in property <int> speed;
+    callback step(int);
+    spacing: 6px;
+    alignment: start;
+    Text {
+        text: root.label;
+        color: HudColors.text-label;
+        font-size: 11px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    Chip {
+        text: "-";
+        width: 28px;
+        clicked => {
+            root.step(-1);
+        }
+    }
+    Text {
+        text: root.speed + "x";
+        color: root.speed > 1 ? HudColors.chip-on : HudColors.text-value;
+        font-size: 12px;
+        font-weight: 700;
+        min-width: 28px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Chip {
+        text: "+";
+        width: 28px;
+        clicked => {
+            root.step(1);
+        }
+    }
+}
+
+export component DiagnosticPanel inherits Rectangle {
+    // The open tab: 0 Engine, 1 Pictures, 2 Variables, 3 Audio, 4 Events.
+    in property <int> tab;
+    // The card has little room across (a phone held upright): the tools take two rows.
+    in property <bool> narrow;
+    in property <bool> show-pager;
+    // The quick tools work while Developer Mode is on.
+    in property <bool> show-tools: true;
+    in property <string> page-text;
+    // The rows that stay at the top, and the ones that scroll (already scrolled by the host).
+    in property <[HudRowData]> pinned;
+    in property <[HudRowData]> rows;
+    in property <bool> no-clip;
+    in property <bool> show-collision;
+    in property <bool> show-event-ids;
+    // Fast-Forward, 1 (off) to 10.
+    in property <int> speed: 1;
+    // Where the card stands in the window, for a test or a front end that aims a pointer at it.
+    out property <length> card-x: card.x;
+    out property <length> card-y: card.y;
+    out property <length> card-width: card.width;
+    out property <length> card-height: card.height;
+    callback tab-clicked(int);
+    callback close-clicked();
+    callback previous-page();
+    callback next-page();
+    callback tool-clicked(int);
+    callback speed-step(int);
+    property <[string]> tab-names: ["Engine", "Pictures", "Variables", "Audio", "Events"];
+
+    // A press outside the card closes the panel.
+    Rectangle {
+        background: #00000099;
+        TouchArea {
+            clicked => {
+                root.close-clicked();
+            }
+        }
+    }
+    card := Rectangle {
+        width: min(root.width - 16px, 760px);
+        height: min(root.height - 16px, 900px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: HudColors.card-fill;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: HudColors.card-border;
+        clip: true;
+        // A press on the card is the panel's, not the backdrop's.
+        TouchArea { }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            HorizontalLayout {
+                height: 28px;
+                spacing: 8px;
+                Text {
+                    text: "EASYWOLF DEVELOPER DIAGNOSTICS";
+                    color: HudColors.text-heading;
+                    font-size: 12px;
+                    font-weight: 700;
+                    letter-spacing: 1px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Chip {
+                    text: "Close";
+                    width: 56px;
+                    clicked => {
+                        root.close-clicked();
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 28px;
+                spacing: 4px;
+                for name[index] in root.tab-names: Chip {
+                    text: name;
+                    on: root.tab == index;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.tab-clicked(index);
+                    }
+                }
+            }
+            if root.show-tools: HorizontalLayout {
+                height: 28px;
+                spacing: 6px;
+                alignment: start;
+                Chip {
+                    text: "No-Clip";
+                    on: root.no-clip;
+                    clicked => {
+                        root.tool-clicked(0);
+                    }
+                }
+                Chip {
+                    text: "Show Collisions";
+                    on: root.show-collision;
+                    clicked => {
+                        root.tool-clicked(1);
+                    }
+                }
+                Chip {
+                    text: "Show Event IDs";
+                    on: root.show-event-ids;
+                    clicked => {
+                        root.tool-clicked(2);
+                    }
+                }
+                if !root.narrow: Stepper {
+                    label: "Fast-Forward";
+                    speed: root.speed;
+                    step(delta) => {
+                        root.speed-step(delta);
+                    }
+                }
+            }
+            if root.show-tools && root.narrow: Stepper {
+                height: 28px;
+                label: "Fast-Forward";
+                speed: root.speed;
+                step(delta) => {
+                    root.speed-step(delta);
+                }
+            }
+            if root.show-pager: HorizontalLayout {
+                height: 28px;
+                spacing: 8px;
+                alignment: start;
+                Chip {
+                    text: "<";
+                    width: 36px;
+                    clicked => {
+                        root.previous-page();
+                    }
+                }
+                Text {
+                    text: root.page-text;
+                    color: HudColors.text-value;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Chip {
+                    text: ">";
+                    width: 36px;
+                    clicked => {
+                        root.next-page();
+                    }
+                }
+            }
+            VerticalLayout {
+                for row in root.pinned: RowView {
+                    data: row;
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                VerticalLayout {
+                    alignment: start;
+                    for row in root.rows: RowView {
+                        data: row;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DeveloperHud inherits Window {
+    background: transparent;
+    no-frame: true;
+
+    // The panel is open: otherwise the window is the pill.
+    in property <bool> panel-open: false;
+
+    // The pill.
+    in property <float> fps;
+    in property <string> headline;
+    in property <string> detail;
+
+    // The panel.
+    in property <int> tab;
+    in property <bool> narrow;
+    in property <bool> show-pager;
+    in property <bool> show-tools: true;
+    in property <string> page-text;
+    in property <[HudRowData]> pinned;
+    in property <[HudRowData]> rows;
+    in property <bool> no-clip;
+    in property <bool> show-collision;
+    in property <bool> show-event-ids;
+    in property <int> speed: 1;
+    out property <length> card-width: panel.card-width;
+    callback tab-clicked(int);
+    callback close-clicked();
+    callback previous-page();
+    callback next-page();
+    callback tool-clicked(int);
+    callback speed-step(int);
+
+    if !root.panel-open: PerfPill {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        fps: root.fps;
+        headline: root.headline;
+        detail: root.detail;
+    }
+    panel := DiagnosticPanel {
+        visible: root.panel-open;
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        tab: root.tab;
+        narrow: root.narrow;
+        show-pager: root.show-pager;
+        show-tools: root.show-tools;
+        page-text: root.page-text;
+        pinned: root.pinned;
+        rows: root.rows;
+        no-clip: root.no-clip;
+        show-collision: root.show-collision;
+        show-event-ids: root.show-event-ids;
+        speed: root.speed;
+        tab-clicked(index) => {
+            root.tab-clicked(index);
+        }
+        close-clicked => {
+            root.close-clicked();
+        }
+        previous-page => {
+            root.previous-page();
+        }
+        next-page => {
+            root.next-page();
+        }
+        tool-clicked(which) => {
+            root.tool-clicked(which);
+        }
+        speed-step(delta) => {
+            root.speed-step(delta);
+        }
+    }
+}

@@ -1,0 +1,359 @@
+// crates/wolf-host/ui/launcher/game_card.slint
+//
+// A game of the library: the cover card of the shelf and the row of the compact list.
+
+import { ArchiveBoxIcon, DotsIcon, GamepadGlyph, StarIcon } from "../icons.slint";
+import { GameItem, GameText, Pal, Spot } from "../palette.slint";
+import { Dot, LabelView } from "../widgets.slint";
+
+// The thumbnail of a game in the list: its icon, or a small controller on a recessed well.
+export component Thumb inherits Rectangle {
+    in property <GameItem> game;
+    background: Pal.surface-well;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    clip: true;
+    if root.game.has-icon: Image {
+        source: root.game.icon;
+        image-rendering: pixelated;
+        image-fit: contain;
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+    }
+    if !root.game.has-icon && !root.game.is-installable: GamepadGlyph {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    if !root.game.has-icon && root.game.is-installable: ArchiveBoxIcon {
+        fg: Pal.primary;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    if !root.game.has-icon: Dot {
+        x: parent.width - 9px;
+        y: 4px;
+        size: 5px;
+        fg: Pal.dim;
+    }
+}
+
+// A game on the shelf, as a console tile: a square well with its icon and, under it, its title.
+// A tap launches it (or opens the sheet of an archive to install); a long press opens its actions.
+export component GameCard inherits Rectangle {
+    in property <GameItem> game;
+    // The height of the title's block under the square well.
+    in property <length> title-h: 46px;
+    callback launch();
+    callback actions();
+    // The middle of the tile; the tile has no button of its own for the actions.
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    property <bool> long-fired: false;
+    property <bool> has-activity: root.game.saves-count > 0 || root.game.patches-count > 0;
+    background: transparent;
+    // The well: the game's icon, crisp, on a recessed surface, as wide as the tile is.
+    well := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.width;
+        border-radius: 16px;
+        background: touch.pressed ? Pal.surface-hi : Pal.surface-raised;
+        animate background { duration: 140ms; }
+        clip: true;
+        if root.game.has-icon: Image {
+            source: root.game.icon;
+            image-rendering: pixelated;
+            image-fit: contain;
+            width: min(84px, parent.width - 24px);
+            height: min(84px, parent.height - 24px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        if !root.game.has-icon: Rectangle {
+            width: 64px;
+            height: 64px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 12px;
+            background: #14161e;
+            border-width: 1px;
+            border-color: Pal.outline;
+            if !root.game.is-installable: GamepadGlyph {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            if root.game.is-installable: ArchiveBoxIcon {
+                fg: Pal.primary;
+                width: 28px;
+                height: 28px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        // The star of a favorite, in the top left of the well.
+        if root.game.is-favorite: StarIcon {
+            x: 8px;
+            y: 8px;
+            size: 14px;
+            fg: Pal.amber;
+        }
+        // The game's own version, in the bottom left of the well (the title keeps its two lines).
+        if root.game.version-label != "": Rectangle {
+            x: 8px;
+            y: parent.height - self.height - 8px;
+            height: 18px;
+            width: min(version-text.preferred-width + 14px, parent.width - 16px);
+            border-radius: 9px;
+            background: Pal.surface-hi;
+            border-width: 1px;
+            border-color: Pal.outline;
+            version-text := Text {
+                x: 7px;
+                width: parent.width - 14px;
+                height: parent.height;
+                text: root.game.version-label;
+                color: Pal.muted;
+                font-size: 10.5px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        // The amber light of a game with saves or patches.
+        if root.has-activity: Dot {
+            x: parent.width - 14px;
+            y: 10px;
+            size: 6px;
+            fg: Pal.amber;
+        }
+    }
+    // The title under the well, on two lines at the most; an archive says what a tap does.
+    VerticalLayout {
+        y: root.width;
+        height: root.title-h;
+        padding-top: 6px;
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 2px;
+        LabelView {
+            label: root.game.title;
+            font-size: 13px;
+            weight: 600;
+            centered: true;
+            two-lines: true;
+            vertical-stretch: 1;
+        }
+        if root.game.is-installable: Text {
+            height: 14px;
+            text: "TAP TO INSTALL";
+            color: Pal.primary;
+            font-size: 10.5px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    Timer {
+        interval: 480ms;
+        running: touch.pressed && !root.long-fired;
+        triggered => {
+            root.long-fired = true;
+            root.actions();
+        }
+    }
+    touch := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.long-fired = false;
+            }
+        }
+        clicked => {
+            if (!root.long-fired) {
+                root.launch();
+            }
+        }
+    }
+    // The frame, over the well: a hairline, and a white ring while the tile is pressed.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.width;
+        border-radius: 16px;
+        border-width: touch.pressed ? 2px : 1px;
+        border-color: touch.pressed ? Pal.focus-ring : Pal.outline;
+    }
+}
+
+// A game in the compact list: a thumbnail, its title (with an amber light when it has saves or
+// patches), what the library knows of it and the dots.
+export component GameListRow inherits Rectangle {
+    in property <GameItem> game;
+    callback launch();
+    callback actions();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    out property <Spot> menu-spot: { x: menu.absolute-position.x + menu.width / 2, y: menu.absolute-position.y + menu.height / 2 };
+    property <bool> long-fired: false;
+    // Every row says "X Saves", a drawn dot, "Y Patches": never where the game is.
+    property <string> saves-part: GameText.saves(root.game.saves-count);
+    property <string> patches-part: GameText.patches(root.game.patches-count);
+    background: touch.pressed ? Pal.surface-hi : Pal.surface;
+    animate background { duration: 140ms; }
+    border-radius: 10px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Thumb {
+                width: 52px;
+                height: 52px;
+                game: root.game;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 8px;
+                title := LabelView {
+                    label: root.game.title;
+                    font-size: 15px;
+                    weight: 700;
+                    preferred-width: self.natural-width;
+                    horizontal-stretch: 0;
+                }
+                if root.game.version-label != "": VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: root.game.version-label;
+                        color: Pal.muted;
+                        font-size: 12px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                }
+                if root.game.is-favorite: VerticalLayout {
+                    alignment: center;
+                    StarIcon {
+                        size: 13px;
+                        fg: Pal.amber;
+                    }
+                }
+                if root.game.saves-count > 0 || root.game.patches-count > 0: VerticalLayout {
+                    alignment: center;
+                    Dot {
+                        size: 6px;
+                        fg: Pal.amber;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            if root.game.is-installable: HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.game.engine-label;
+                    color: Pal.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Dot {
+                        size: 3px;
+                        fg: Pal.dim;
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Tap to Install";
+                    color: Pal.primary;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if !root.game.is-installable: HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.saves-part;
+                    color: Pal.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Dot {
+                        size: 3px;
+                        fg: Pal.dim;
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.patches-part;
+                    color: Pal.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        // The dots' own room, where the menu button sits.
+        Rectangle {
+            width: 36px;
+        }
+    }
+    Timer {
+        interval: 480ms;
+        running: touch.pressed && !root.long-fired;
+        triggered => {
+            root.long-fired = true;
+            root.actions();
+        }
+    }
+    touch := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.long-fired = false;
+            }
+        }
+        clicked => {
+            if (!root.long-fired) {
+                root.launch();
+            }
+        }
+    }
+    menu := Rectangle {
+        x: parent.width - self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        width: 36px;
+        height: 36px;
+        border-radius: 8px;
+        background: menu-touch.pressed ? Pal.surface-hi : transparent;
+        animate background { duration: 120ms; }
+        DotsIcon {
+            fg: Pal.muted;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        menu-touch := TouchArea {
+            clicked => {
+                root.actions();
+            }
+        }
+    }
+    Rectangle {
+        border-radius: 10px;
+        border-width: touch.pressed ? 2px : 1px;
+        border-color: touch.pressed ? Pal.focus-ring : Pal.outline;
+    }
+}

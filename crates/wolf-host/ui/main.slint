@@ -1,8 +1,9 @@
 // crates/wolf-host/ui/main.slint
 //
-// The one root `build.rs` compiles: it re-exports what the host instantiates, so both files come
-// out of a single `slint::include_modules!`.
+// The one root `build.rs` compiles: it re-exports what the host instantiates, so every window
+// comes out of a single `slint::include_modules!`.
 
-export { SettingsModal, SliderTrack, Spot } from "settings.slint";
-export { Pal } from "palette.slint";
-export { Env, GameItem, GameText, Label, LauncherWindow, OptionItem, PatchItem } from "launcher.slint";
+export { Pal, Spot, SliderTrack, Env, GameItem, GameText, Label, OptionItem, PatchItem } from "palette.slint";
+export { LauncherWindow } from "launcher/window.slint";
+export { SettingsModal } from "settings/modal.slint";
+export { DeveloperHud, HudCellData, HudRowData } from "hud/diagnostic.slint";

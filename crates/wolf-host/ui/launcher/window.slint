@@ -1,0 +1,1018 @@
+// crates/wolf-host/ui/launcher/window.slint
+//
+// The game launcher window: the app bar, the library as a shelf or a list, the bottom strip and
+// the sheets on top. `SlintLauncher` (src/slint_launcher.rs) drives it.
+
+import { DotsIcon, FloppyIcon, GearIcon, PlusIcon, SearchIcon, SortBarsIcon, SpinnerIcon, StarIcon } from "../icons.slint";
+import { GameCard, GameListRow } from "game_card.slint";
+import { ActionSheet, AddGameSheet, AddPatchSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
+import { GameItem, Label, OptionItem, Pal, PatchItem, Spot } from "../palette.slint";
+import { Btn, CountPill, Dot, Hint, IconButton, LabelView, LayoutSwitch, SearchField, SurfaceCard } from "../widgets.slint";
+
+export component LauncherWindow inherits Window {
+    // ----- what the host shows -----
+    in property <[GameItem]> games: [];
+    // How many games the library holds, whatever the search shows.
+    in property <int> library-count: 0;
+    in property <bool> saves-available: false;
+    in property <bool> patches-available: false;
+    // Where the games are kept, in words, while that is the shared folder.
+    in property <string> home: "";
+    in property <[OptionItem]> options: [];
+
+    in property <bool> is-importing: false;
+    // Whether the work can be cancelled: the cancel button shows only then.
+    in property <bool> import-cancellable: true;
+    in property <Label> import-title;
+    in property <string> import-status: "";
+    in property <float> import-progress: 0.0;
+
+    in property <Label> message;
+    in property <bool> has-message: false;
+    in property <bool> message-is-notice: false;
+
+    // The saves sheet.
+    in property <string> saves-summary: "";
+    in property <bool> saves-can-undo: false;
+    // The patches sheet.
+    in property <[PatchItem]> patch-items: [];
+    in property <bool> patches-any-enabled: false;
+
+    // The questions the host asks.
+    in property <Label> confirm-saves-title;
+    in property <string> shared-ask-text: "";
+    // The question after an archive was unpacked: the game's name, the archive's name, and the
+    // sheet that asks whether to delete the archive.
+    in property <Label> post-extract-title;
+    in property <string> post-extract-archive-path: "";
+
+    // Which controls the player is using, for the hints: 0 touch (none shown), 1 keyboard, 2 controller.
+    in property <int> input-hint-mode: 0;
+
+    // ----- how the library shows -----
+    // 0 the shelf of covers, 1 the compact list.
+    in-out property <int> layout-mode: 0;
+    // Whether the search row is out; it opens by itself once the library has more than four games.
+    in-out property <bool> search-open: false;
+
+    // ----- which sheet is up -----
+    // The game whose actions show, and whether they do.
+    in-out property <bool> action-open: false;
+    in-out property <GameItem> action-item;
+    // The game a removal is asked about.
+    in-out property <bool> confirm-remove-open: false;
+    in-out property <GameItem> confirm-item;
+    in-out property <bool> add-open: false;
+    in-out property <bool> options-open: false;
+    // The game whose saves sheet is up, -1 for none.
+    in-out property <int> saves-game: -1;
+    in-out property <bool> import-saves-open: false;
+    // The game whose patches sheet is up, -1 for none.
+    in-out property <int> patches-game: -1;
+    in-out property <bool> add-patch-open: false;
+    in-out property <int> confirm-remove-patch: -1;
+    in-out property <bool> confirm-saves-open: false;
+    in-out property <bool> shared-ask-open: false;
+    in-out property <bool> post-extract-archive-open: false;
+
+    in-out property <string> search-text: "";
+    out property <bool> search-focused: search-field.focused;
+    // Only the starred games show. The host filters; the chips of the sub-header set it.
+    in-out property <bool> favorites-only: false;
+    // How the games are ordered: 0 title A-Z, 1 title Z-A, 2 most saves, 3 most patches, 4 the
+    // favorites first. The host sorts; a tap on the chip of the sub-header steps to the next.
+    in-out property <int> sort-mode: 0;
+    property <string> sort-label: root.sort-mode == 1 ? "TITLE Z-A" : root.sort-mode == 2 ? "MOST SAVES" : root.sort-mode == 3 ? "MOST PATCHES" : root.sort-mode == 4 ? "FAVORITES FIRST" : "TITLE A-Z";
+
+    // ----- the details of a game -----
+    // The sheet that edits a game's title, version and icon, and what it holds; the game is
+    // `action-item`. The icon is 0 as the game has it, 1 a picked image (`edit-icon`), 2 the
+    // game's own, back.
+    in-out property <bool> edit-open: false;
+    in-out property <string> edit-title: "";
+    in-out property <string> edit-version: "";
+    in-out property <int> edit-icon-state: 0;
+    in property <image> edit-icon;
+    // What the empty list says, and what the sheet's favorite row offers.
+    out property <string> empty-note: root.favorites-only && root.search-text == "" ? "No favorite games yet. Tap the star in a game's sheet to pin it here." : "No game matches the search";
+    out property <string> favorite-row-text: root.action-item.is-favorite ? "Unfavorite" : "Favorite";
+    // A cursor is in one of the sheet's fields, or in the search field: the keyboard is up.
+    out property <bool> text-focused: search-field.focused || (root.edit-open && details-sheet.text-focused);
+
+    // ----- callbacks to the host -----
+    callback launch-game(int);
+    // Unpack the `.7z` / `.rar` card `id` into the library.
+    callback install-game(int);
+    callback open-settings();
+    callback add-game-folder();
+    callback add-game-file();
+    callback cancel-import();
+    callback remove-game(int);
+    callback open-game-settings(int);
+    callback open-saves(int);
+    callback open-patches(int);
+    callback export-saves(int);
+    callback import-saves-folder(int);
+    callback import-saves-file(int);
+    callback undo-saves(int);
+    callback add-patch-folder(int);
+    callback add-patch-file(int);
+    callback toggle-patch(int, int);
+    callback move-patch-up(int, int);
+    callback move-patch-down(int, int);
+    callback remove-patch(int, int);
+    callback reset-patches(int);
+    callback confirm-saves-import();
+    callback keep-archive();
+    callback delete-archive-file(string);
+    callback decline-saves-import();
+    callback allow-shared-folder();
+    callback skip-shared-folder();
+    callback option-selected(int);
+    callback dismiss-message();
+    callback toggle-favorite(int);
+    callback save-details(int);
+    callback change-icon();
+
+    // ----- layout -----
+    property <bool> wide: root.width >= 600px;
+    // The app bar gives up its count and the word "Game" when the window is a phone's.
+    property <bool> narrow: root.width < 520px;
+    property <length> pad: 16px;
+    property <length> avail: root.width - 2 * root.pad;
+    property <bool> list-mode: root.layout-mode == 1;
+    // The shelf: tiles of about 130 to 150 pixels, so 2 columns on a small phone, 3 on a phone, 4 to 5
+    // unfolded or on a handheld, 6 to 7 on a tablet or a desktop.
+    property <length> gap: root.width < 520px ? 14px : 16px;
+    property <int> cols: root.list-mode ? 1 :
+        root.width < 340px ? 2 :
+        root.width < 500px ? 3 :
+        root.width < 720px ? 4 :
+        root.width < 960px ? 5 :
+        root.width < 1200px ? 6 : 7;
+    // The width the cards share: the list stays a readable column on a wide window.
+    property <length> content-w: root.list-mode ? min(root.avail, 800px) : root.avail;
+    property <length> content-x: (root.width - root.content-w) / 2;
+    property <length> card-w: (root.content-w - (root.cols - 1) * root.gap) / root.cols;
+    // The strip of the title (two lines) under a tile's square well.
+    property <length> title-h: 46px;
+    // A console tile: a square well as wide as the tile, and the title strip under it.
+    property <length> grid-row-h: root.card-w + root.title-h;
+    property <length> card-h: root.list-mode ? 68px : root.grid-row-h;
+    property <length> row-gap: root.list-mode ? 8px : root.gap;
+    property <int> rows: Math.ceil(root.games.length / root.cols);
+    property <length> bar-h: 56px;
+    property <bool> search-shown: root.search-open && root.library-count > 0;
+    property <length> search-h: root.search-shown ? 52px : 0px;
+    // The strip at the bottom: the message, the import, or else the hints of the controls.
+    property <length> footer-h: root.input-hint-mode > 0 && !root.has-message && !root.is-importing && root.library-count > 0 ? 32px : 0px;
+    // The line above the games that says what it lists and how many, and how they are ordered.
+    // It stays while the filter shows no game, as the chips are the way back.
+    property <length> sub-h: root.library-count > 0 ? 38px : 0px;
+    property <length> strip-h: (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px) + root.footer-h;
+
+    background: Pal.bg;
+
+    public function patch-remove-spot(index: int) -> Spot { return action-sheet.patch-remove-spot(index); }
+    public function patch-down-spot(index: int) -> Spot { return action-sheet.patch-down-spot(index); }
+    public function patch-up-spot(index: int) -> Spot { return action-sheet.patch-up-spot(index); }
+    public function patch-switch-spot(index: int) -> Spot { return action-sheet.patch-switch-spot(index); }
+    out property <Spot> favorite-row-spot <=> action-sheet.favorite-row-spot;
+    out property <Spot> edit-row-spot <=> action-sheet.edit-row-spot;
+    out property <bool> patch-list-fills <=> action-sheet.patch-list-fills;
+    out property <Spot> play-spot <=> action-sheet.play-spot;
+    out property <Spot> game-settings-row-spot <=> action-sheet.game-settings-row-spot;
+    out property <Spot> saves-row-spot <=> action-sheet.saves-row-spot;
+    out property <Spot> patches-row-spot <=> action-sheet.patches-row-spot;
+    out property <Spot> remove-row-spot <=> action-sheet.remove-row-spot;
+    out property <Spot> export-spot <=> action-sheet.export-spot;
+    out property <Spot> import-spot <=> action-sheet.import-spot;
+    out property <Spot> undo-spot <=> action-sheet.undo-spot;
+    out property <string> play-row-text <=> action-sheet.play-row-text;
+    out property <bool> game-settings-row-shown <=> action-sheet.game-settings-row-shown;
+    out property <bool> saves-row-shown <=> action-sheet.saves-row-shown;
+    out property <bool> patches-row-shown <=> action-sheet.patches-row-shown;
+    out property <Spot> add-patch-spot <=> action-sheet.add-patch-spot;
+    out property <Spot> reset-patches-spot <=> action-sheet.reset-patches-spot;
+    out property <Spot> add-folder-spot <=> add-game-sheet.add-folder-spot;
+    out property <Spot> add-file-spot <=> add-game-sheet.add-file-spot;
+    out property <Spot> title-field-spot <=> details-sheet.title-field-spot;
+    out property <Spot> version-field-spot <=> details-sheet.version-field-spot;
+    out property <Spot> change-icon-spot <=> details-sheet.change-icon-spot;
+    out property <Spot> reset-icon-spot <=> details-sheet.reset-icon-spot;
+    out property <Spot> save-details-spot <=> details-sheet.save-details-spot;
+    out property <Spot> cancel-details-spot <=> details-sheet.cancel-details-spot;
+    public function option-spot(index: int) -> Spot { return options-sheet.option-spot(index); }
+    out property <Spot> import-folder-spot <=> import-saves-sheet.import-folder-spot;
+    out property <Spot> import-file-spot <=> import-saves-sheet.import-file-spot;
+    out property <Spot> add-patch-folder-spot <=> add-patch-sheet.add-patch-folder-spot;
+    out property <Spot> add-patch-file-spot <=> add-patch-sheet.add-patch-file-spot;
+    out property <Spot> confirm-remove-spot <=> confirm-remove-sheet.confirm-remove-spot;
+    out property <Spot> cancel-remove-spot <=> confirm-remove-sheet.cancel-remove-spot;
+    out property <Spot> confirm-remove-patch-spot <=> confirm-remove-patch-sheet.confirm-remove-patch-spot;
+    out property <Spot> replace-saves-spot <=> confirm-saves-sheet.replace-saves-spot;
+    out property <Spot> keep-saves-spot <=> confirm-saves-sheet.keep-saves-spot;
+    out property <Spot> allow-shared-spot <=> shared-folder-sheet.allow-shared-spot;
+    out property <Spot> skip-shared-spot <=> shared-folder-sheet.skip-shared-spot;
+    out property <Spot> keep-archive-spot <=> post-extract-sheet.keep-archive-spot;
+    out property <Spot> delete-archive-spot <=> post-extract-sheet.delete-archive-spot;
+
+    // Where the card and the dots of the game shown at `index` of the cards are, in window pixels:
+    // for a test or a front end that aims a pointer at them. They hold for the shelf and the list.
+    public function card-spot(index: int) -> Spot {
+        return {
+            x: root.content-x + Math.mod(index, root.cols) * (root.card-w + root.gap) + root.card-w / 2,
+            y: root.bar-h + root.search-h + root.sub-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + root.card-h / 2 + grid.content-y,
+        };
+    }
+    // The dots of a list row; a tile has none, so its spot is the tile's own, which a long press
+    // turns into the actions.
+    public function menu-spot(index: int) -> Spot {
+        return {
+            x: root.content-x + Math.mod(index, root.cols) * (root.card-w + root.gap) + (root.list-mode ? root.card-w - 28px : root.card-w / 2),
+            y: root.bar-h + root.search-h + root.sub-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + (root.list-mode ? root.card-h / 2 : root.card-w / 2) + grid.content-y,
+        };
+    }
+    // Opens the search row and puts the cursor in it.
+    public function open-search() {
+        root.search-open = true;
+        search-field.focus-input();
+    }
+
+    out property <Spot> settings-spot: settings-button.spot;
+    out property <Spot> add-spot: add-button.spot;
+    out property <Spot> empty-add-spot: empty-add.spot;
+    out property <Spot> options-spot: options-button.spot;
+    out property <Spot> layout-spot: layout-toggle.spot;
+    out property <Spot> search-toggle-spot: search-toggle.spot;
+    out property <Spot> search-spot: search-field.spot;
+    out property <Spot> sort-spot: sort-btn.spot;
+    out property <Spot> all-chip-spot: all-chip.spot;
+    out property <Spot> favorites-chip-spot: favorites-chip.spot;
+    out property <Spot> cancel-import-spot: cancel-import-btn.spot;
+    out property <Spot> message-spot: { x: message-strip.absolute-position.x + message-strip.width / 2, y: message-strip.absolute-position.y + message-strip.height / 2 };
+
+    // "/" opens the search from a keyboard, when no field has the keys.
+    FocusScope {
+        width: root.width;
+        height: root.height;
+        init => {
+            self.focus();
+        }
+        key-pressed(event) => {
+            if (event.text == "/" && root.library-count > 0 && !root.text-focused) {
+                root.open-search();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // ----- the library -----
+    Rectangle {
+        // The top app bar.
+        Rectangle {
+            y: 0px;
+            width: root.width;
+            height: root.bar-h;
+            background: Pal.bg;
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Pal.outline;
+            }
+            HorizontalLayout {
+                padding-left: root.narrow ? 16px : 20px;
+                padding-right: root.narrow ? 12px : 16px;
+                spacing: root.narrow ? 6px : 8px;
+                Text {
+                    text: "EASYWOLF";
+                    color: Pal.text;
+                    font-size: 18px;
+                    font-weight: 800;
+                    letter-spacing: 1px;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    CountPill {
+                        visible: !root.narrow;
+                        width: root.narrow ? 0px : self.preferred-width;
+                        text: root.library-count == 1 ? "1 game" : root.library-count + " games";
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    layout-toggle := LayoutSwitch {
+                        mode: root.layout-mode;
+                        visible: root.library-count > 0;
+                        width: root.library-count > 0 ? 68px : 0px;
+                        clicked => {
+                            root.layout-mode = root.layout-mode == 0 ? 1 : 0;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    search-toggle := IconButton {
+                        visible: root.library-count > 0;
+                        width: root.library-count > 0 ? 36px : 0px;
+                        active: root.search-shown;
+                        clicked => {
+                            if (root.search-open) {
+                                root.search-open = false;
+                                root.search-text = "";
+                            } else {
+                                root.open-search();
+                            }
+                        }
+                        SearchIcon {
+                            fg: root.search-shown ? Pal.primary : Pal.text;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    options-button := IconButton {
+                        visible: root.options.length > 0;
+                        width: root.options.length > 0 ? 36px : 0px;
+                        clicked => {
+                            root.options-open = true;
+                        }
+                        DotsIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    settings-button := IconButton {
+                        clicked => {
+                            root.open-settings();
+                        }
+                        GearIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    add-button := Rectangle {
+                        out property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+                        width: add-label.preferred-width + 44px;
+                        height: 36px;
+                        border-radius: 8px;
+                        background: add-touch.pressed ? #cbd5e1 : Pal.primary;
+                        animate background { duration: 120ms; }
+                        PlusIcon {
+                            x: 13px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        add-label := Text {
+                            x: 32px;
+                            height: parent.height;
+                            text: root.narrow ? "Add" : "Add Game";
+                            color: Pal.on-primary;
+                            font-size: 13px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+                        add-touch := TouchArea {
+                            clicked => {
+                                root.add-open = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The search row.
+        Rectangle {
+            y: root.bar-h;
+            width: root.width;
+            height: root.search-h;
+            background: Pal.bg;
+            visible: root.search-shown;
+            search-field := SearchField {
+                x: root.pad;
+                y: 6px;
+                width: min(parent.width - 2 * root.pad, 480px);
+                text <=> root.search-text;
+                show-keycap: root.input-hint-mode == 1;
+                escaped => {
+                    root.search-text = "";
+                    root.search-open = false;
+                }
+            }
+        }
+        // The body.
+        body := Rectangle {
+            y: root.bar-h + root.search-h;
+            width: root.width;
+            height: root.height - root.bar-h - root.search-h;
+            clip: true;
+            // The empty library: a card that offers to add the first game.
+            Rectangle {
+                visible: root.library-count == 0;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    padding-top: 8px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        SurfaceCard {
+                            preferred-width: 460px;
+                            max-width: 460px;
+                            VerticalLayout {
+                                padding: 28px;
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 48px;
+                                        height: 48px;
+                                        border-radius: 12px;
+                                        background: Pal.surface-raised;
+                                        border-width: 1px;
+                                        border-color: Pal.outline;
+                                        FloppyIcon {
+                                            fg: Pal.muted;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: "No Games Installed";
+                                    color: Pal.text;
+                                    font-size: 20px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: "Add a WOLF RPG game folder, .zip / .7z / .rar archive, or Data.wolf file to begin playing.";
+                                    color: Pal.muted;
+                                    font-size: 13.5px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                if root.home != "": Text {
+                                    text: root.home;
+                                    color: Pal.dim;
+                                    font-size: 11.5px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    padding-top: 8px;
+                                    empty-add := Btn {
+                                        text: "+ Add Game";
+                                        primary: true;
+                                        preferred-width: 320px;
+                                        max-width: 320px;
+                                        height: 44px;
+                                        clicked => {
+                                            root.add-open = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.library-count > 0 && root.games.length == 0: Text {
+                x: 24px;
+                y: root.sub-h;
+                width: parent.width - 48px;
+                height: parent.height - root.sub-h - root.strip-h;
+                text: root.empty-note;
+                color: Pal.muted;
+                font-size: 15px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            // What the list lists and how many, above the rows of the compact list.
+            Rectangle {
+                visible: root.sub-h > 0px;
+                x: root.content-x;
+                y: 0px;
+                width: root.content-w;
+                height: root.sub-h;
+                HorizontalLayout {
+                    y: 9px;
+                    height: 24px;
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 8px;
+                    if !root.narrow: Text {
+                        text: root.search-text != "" ? "FILTERED RESULTS" : "GAME LIBRARY";
+                        color: Pal.dim;
+                        font-size: 11px;
+                        font-weight: 700;
+                        letter-spacing: 0.8px;
+                        vertical-alignment: center;
+                    }
+                    if !root.narrow: VerticalLayout {
+                        alignment: center;
+                        Dot {
+                            size: 5px;
+                            fg: Pal.amber;
+                        }
+                    }
+                    Text {
+                        text: root.games.length + (root.games.length == 1 ? " Title" : " Titles");
+                        color: Pal.text;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    // [ ALL | * FAVORITES ]: the segmented filter.
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: all-chip.width + favorites-chip.width + 2px;
+                            height: 22px;
+                            border-radius: 6px;
+                            background: Pal.surface;
+                            border-width: 1px;
+                            border-color: Pal.outline;
+                            clip: true;
+                            all-chip := Rectangle {
+                                out property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+                                x: 0px;
+                                width: all-label.preferred-width + 16px;
+                                height: parent.height - 2px;
+                                background: !root.favorites-only ? Pal.surface-hi : transparent;
+                                all-label := Text {
+                                    x: 8px;
+                                    height: parent.height;
+                                    text: "ALL";
+                                    color: !root.favorites-only ? Pal.text : Pal.muted;
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    clicked => {
+                                        root.favorites-only = false;
+                                    }
+                                }
+                            }
+                            favorites-chip := Rectangle {
+                                out property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+                                x: all-chip.width;
+                                width: favorites-row.preferred-width + 16px;
+                                height: parent.height - 2px;
+                                background: root.favorites-only ? Pal.surface-hi : transparent;
+                                favorites-row := HorizontalLayout {
+                                    x: 8px;
+                                    spacing: 5px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        StarIcon {
+                                            size: 11px;
+                                            filled: root.favorites-only;
+                                            fg: root.favorites-only ? Pal.amber : Pal.muted;
+                                        }
+                                    }
+                                    Text {
+                                        text: "FAVORITES";
+                                        color: root.favorites-only ? Pal.text : Pal.muted;
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.6px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    clicked => {
+                                        root.favorites-only = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        sort-btn := Rectangle {
+                            out property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+                            width: sort-row.preferred-width + 16px;
+                            height: 22px;
+                            border-radius: 6px;
+                            background: sort-touch.pressed ? Pal.surface-hi : Pal.surface;
+                            animate background { duration: 120ms; }
+                            border-width: 1px;
+                            border-color: Pal.outline;
+                            sort-row := HorizontalLayout {
+                                x: 8px;
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    SortBarsIcon {
+                                        fg: Pal.muted;
+                                    }
+                                }
+                                Text {
+                                    text: root.sort-label;
+                                    color: Pal.muted;
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            sort-touch := TouchArea {
+                                clicked => {
+                                    root.sort-mode = Math.mod(root.sort-mode + 1, 5);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            grid := Flickable {
+                x: 0px;
+                y: root.sub-h;
+                visible: root.games.length > 0;
+                width: parent.width;
+                height: parent.height - root.sub-h - root.strip-h;
+                content-width: self.width;
+                content-height: root.gap + root.rows * (root.card-h + root.row-gap) + 24px;
+                for game[i] in root.games: Rectangle {
+                    x: root.content-x + Math.mod(i, root.cols) * (root.card-w + root.gap);
+                    y: root.gap + Math.floor(i / root.cols) * (root.card-h + root.row-gap);
+                    width: root.card-w;
+                    height: root.card-h;
+                    if !root.list-mode: GameCard {
+                        width: parent.width;
+                        height: parent.height;
+                        game: game;
+                        title-h: root.title-h;
+                        launch => {
+                            if (game.is-installable) {
+                                root.action-item = game;
+                                root.action-open = true;
+                            } else {
+                                root.launch-game(game.id);
+                            }
+                        }
+                        actions => {
+                            root.action-item = game;
+                            root.action-open = true;
+                        }
+                    }
+                    if root.list-mode: GameListRow {
+                        width: parent.width;
+                        height: parent.height;
+                        game: game;
+                        launch => {
+                            if (game.is-installable) {
+                                root.action-item = game;
+                                root.action-open = true;
+                            } else {
+                                root.launch-game(game.id);
+                            }
+                        }
+                        actions => {
+                            root.action-item = game;
+                            root.action-open = true;
+                        }
+                    }
+                }
+            }
+            // While work runs, the library does not take touches.
+            if root.is-importing: TouchArea {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height - root.strip-h;
+            }
+            // The strip: the last message, the import's progress, or the hints.
+            Rectangle {
+                x: 0px;
+                width: parent.width;
+                y: parent.height - root.strip-h;
+                height: root.strip-h;
+                message-strip := Rectangle {
+                    y: 0px;
+                    visible: root.has-message;
+                    height: root.has-message ? 56px : 0px;
+                    background: root.message-is-notice ? Pal.ok-bg : Pal.danger-bg;
+                    Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: root.message-is-notice ? Pal.ok : Pal.danger;
+                    }
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        LabelView {
+                            label: root.message;
+                            font-size: 13px;
+                            fg: #ffffff;
+                            horizontal-stretch: 1;
+                        }
+                        Rectangle {
+                            width: 44px;
+                            Text {
+                                text: "OK";
+                                color: #ffffffcc;
+                                font-size: 13px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                clicked => {
+                                    root.dismiss-message();
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    y: root.has-message ? 56px : 0px;
+                    visible: root.is-importing;
+                    height: root.is-importing ? 116px : 0px;
+                    background: Pal.bg;
+                    Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: Pal.outline;
+                    }
+                    // The import, as a raised card: what is added and a way out, the bar, and how far.
+                    Rectangle {
+                        x: 12px;
+                        y: 8px;
+                        width: parent.width - 24px;
+                        height: parent.height - 16px;
+                        background: Pal.surface-raised;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Pal.outline;
+                        VerticalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                height: 30px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    SpinnerIcon {
+                                        fg: Pal.primary;
+                                    }
+                                }
+                                LabelView {
+                                    horizontal-stretch: 1;
+                                    label: root.import-title;
+                                    font-size: 14px;
+                                    weight: 700;
+                                }
+                                cancel-import-btn := Btn {
+                                    visible: root.import-cancellable;
+                                    text: "Cancel";
+                                    font-size: 13px;
+                                    width: root.import-cancellable ? 76px : 0px;
+                                    height: 30px;
+                                    clicked => {
+                                        root.cancel-import();
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Pal.surface-hi;
+                                clip: true;
+                                Rectangle {
+                                    x: 0px;
+                                    width: parent.width * Math.min(1.0, Math.max(0.0, root.import-progress));
+                                    background: Pal.primary;
+                                    border-radius: 3px;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text {
+                                    text: root.import-status;
+                                    color: Pal.muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: Math.round(root.import-progress * 100) + "%";
+                                    color: Pal.dim;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    y: (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px);
+                    visible: root.footer-h > 0px;
+                    height: root.footer-h;
+                    background: Pal.bg;
+                    Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: Pal.outline;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 20px;
+                        if root.input-hint-mode == 1: Hint {
+                            key: "Enter";
+                            action: "Launch";
+                        }
+                        if root.input-hint-mode == 1: Hint {
+                            key: "/";
+                            action: "Search";
+                        }
+                        if root.input-hint-mode == 1: Hint {
+                            key: "F2";
+                            action: "Options";
+                        }
+                        if root.input-hint-mode == 2: Hint {
+                            key: "A";
+                            action: "Launch";
+                        }
+                        if root.input-hint-mode == 2: Hint {
+                            key: "Y";
+                            action: "Search";
+                        }
+                        if root.input-hint-mode == 2: Hint {
+                            key: "Start";
+                            action: "Options";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ----- the sheets -----
+    // The game sheet: its actions, and its saves and its patches as sections that open in place. It
+    // is up while the actions are, and while the saves or the patches of a game show (the host opens
+    // those with `show-saves` and `show-patches`, which also say whose they are in `action-item`).
+    action-sheet := ActionSheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        action-item <=> root.action-item;
+        action-open <=> root.action-open;
+        add-patch-open <=> root.add-patch-open;
+        confirm-item <=> root.confirm-item;
+        confirm-remove-open <=> root.confirm-remove-open;
+        confirm-remove-patch <=> root.confirm-remove-patch;
+        edit-icon-state <=> root.edit-icon-state;
+        edit-open <=> root.edit-open;
+        edit-title <=> root.edit-title;
+        edit-version <=> root.edit-version;
+        export-saves(a0) => { root.export-saves(a0); }
+        favorite-row-text: root.favorite-row-text;
+        import-saves-open <=> root.import-saves-open;
+        install-game(a0) => { root.install-game(a0); }
+        launch-game(a0) => { root.launch-game(a0); }
+        move-patch-down(a0, a1) => { root.move-patch-down(a0, a1); }
+        move-patch-up(a0, a1) => { root.move-patch-up(a0, a1); }
+        open-game-settings(a0) => { root.open-game-settings(a0); }
+        open-patches(a0) => { root.open-patches(a0); }
+        open-saves(a0) => { root.open-saves(a0); }
+        patch-items: root.patch-items;
+        patches-any-enabled: root.patches-any-enabled;
+        patches-available: root.patches-available;
+        patches-game <=> root.patches-game;
+        reset-patches(a0) => { root.reset-patches(a0); }
+        saves-available: root.saves-available;
+        saves-can-undo: root.saves-can-undo;
+        saves-game <=> root.saves-game;
+        saves-summary: root.saves-summary;
+        toggle-favorite(a0) => { root.toggle-favorite(a0); }
+        toggle-patch(a0, a1) => { root.toggle-patch(a0, a1); }
+        undo-saves(a0) => { root.undo-saves(a0); }
+    }
+
+    // Adding a game.
+    add-game-sheet := AddGameSheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        add-game-file() => { root.add-game-file(); }
+        add-game-folder() => { root.add-game-folder(); }
+        add-open <=> root.add-open;
+        home: root.home;
+    }
+
+    // Editing the details of a game: its title, the version label, and the icon.
+    details-sheet := DetailsSheet {
+        width: root.width;
+        height: root.height;
+        action-item <=> root.action-item;
+        change-icon() => { root.change-icon(); }
+        edit-icon: root.edit-icon;
+        edit-icon-state <=> root.edit-icon-state;
+        edit-open <=> root.edit-open;
+        edit-title <=> root.edit-title;
+        edit-version <=> root.edit-version;
+        save-details(a0) => { root.save-details(a0); }
+    }
+
+    // The library options: what the host offers beyond the settings.
+    options-sheet := OptionsSheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        option-selected(a0) => { root.option-selected(a0); }
+        options: root.options;
+        options-open <=> root.options-open;
+    }
+
+    // How to bring saves in.
+    import-saves-sheet := ImportSavesSheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        import-saves-file(a0) => { root.import-saves-file(a0); }
+        import-saves-folder(a0) => { root.import-saves-folder(a0); }
+        import-saves-open <=> root.import-saves-open;
+        saves-game <=> root.saves-game;
+    }
+
+    // How to add a patch.
+    add-patch-sheet := AddPatchSheet {
+        width: root.width;
+        height: root.height;
+        wide: root.wide;
+        add-patch-file(a0) => { root.add-patch-file(a0); }
+        add-patch-folder(a0) => { root.add-patch-folder(a0); }
+        add-patch-open <=> root.add-patch-open;
+        patches-game <=> root.patches-game;
+    }
+
+    // The questions: removing a game, removing a patch, replacing saves, the shared folder.
+    confirm-remove-sheet := ConfirmRemoveSheet {
+        width: root.width;
+        height: root.height;
+        confirm-item <=> root.confirm-item;
+        confirm-remove-open <=> root.confirm-remove-open;
+        remove-game(a0) => { root.remove-game(a0); }
+    }
+    confirm-remove-patch-sheet := ConfirmRemovePatchSheet {
+        width: root.width;
+        height: root.height;
+        confirm-remove-patch <=> root.confirm-remove-patch;
+        patch-items: root.patch-items;
+        patches-game <=> root.patches-game;
+        remove-patch(a0, a1) => { root.remove-patch(a0, a1); }
+    }
+    confirm-saves-sheet := ConfirmSavesSheet {
+        width: root.width;
+        height: root.height;
+        confirm-saves-import() => { root.confirm-saves-import(); }
+        confirm-saves-open <=> root.confirm-saves-open;
+        confirm-saves-title: root.confirm-saves-title;
+        decline-saves-import() => { root.decline-saves-import(); }
+    }
+    shared-folder-sheet := SharedFolderSheet {
+        width: root.width;
+        height: root.height;
+        allow-shared-folder() => { root.allow-shared-folder(); }
+        shared-ask-open <=> root.shared-ask-open;
+        shared-ask-text: root.shared-ask-text;
+        skip-shared-folder() => { root.skip-shared-folder(); }
+    }
+    post-extract-sheet := PostExtractSheet {
+        width: root.width;
+        height: root.height;
+        delete-archive-file(a0) => { root.delete-archive-file(a0); }
+        keep-archive() => { root.keep-archive(); }
+        post-extract-archive-open <=> root.post-extract-archive-open;
+        post-extract-archive-path: root.post-extract-archive-path;
+        post-extract-title: root.post-extract-title;
+    }
+}

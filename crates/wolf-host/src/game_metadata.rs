@@ -33,7 +33,7 @@ const ICON_EXTENSION: &str = "icon";
 pub struct GameMetadata {
     /// Replaces [`GameDescriptor::title`].
     pub title: Option<String>,
-    /// Replaces [`GameDescriptor::engine_version`].
+    /// Replaces [`GameDescriptor::game_version`]; the engine version is detected and never replaced.
     pub version: Option<String>,
     /// Replaces [`GameDescriptor::icon`]: an encoded PNG, JPEG or ICO image.
     pub icon: Option<Vec<u8>>,
@@ -106,14 +106,14 @@ impl GameMetadata {
         metadata
     }
 
-    /// Lays the overrides over `game`: the title and version replace the game's, and the icon
+    /// Lays the overrides over `game`: the title and game version replace the game's, and the icon
     /// replaces its icon.
     pub fn apply(&self, game: &mut GameDescriptor) {
         if let Some(title) = &self.title {
             game.title.clone_from(title);
         }
         if let Some(version) = &self.version {
-            game.engine_version.clone_from(version);
+            game.game_version = Some(version.clone());
         }
         if let Some(icon) = &self.icon {
             game.icon = Some(icon.clone());
@@ -240,6 +240,7 @@ mod tests {
             source_path: PathBuf::from("/games/original"),
             is_archive: false,
             engine_version: "WOLF RPG v3.31".to_owned(),
+            game_version: None,
             is_installable: false,
             is_favorite: false,
         }
@@ -258,7 +259,11 @@ mod tests {
         let mut listed = game("colette");
         all_three().apply(&mut listed);
         assert_eq!(listed.title, "a Wolf game (Director's Cut)");
-        assert_eq!(listed.engine_version, "v1.05");
+        assert_eq!(listed.game_version.as_deref(), Some("v1.05"));
+        assert_eq!(
+            listed.engine_version, "WOLF RPG v3.31",
+            "a typed version never replaces the detected engine"
+        );
         assert_eq!(listed.icon, Some(PNG.to_vec()));
         // What the overrides do not name stays as the game says it.
         assert_eq!(listed.slug, "colette", "the saves must stay where they are");
@@ -274,7 +279,8 @@ mod tests {
         }
         .apply(&mut listed);
         assert_eq!(listed.title, "Original");
-        assert_eq!(listed.engine_version, "v2");
+        assert_eq!(listed.game_version.as_deref(), Some("v2"));
+        assert_eq!(listed.engine_version, "WOLF RPG v3.31");
         assert_eq!(listed.icon, Some(b"original icon".to_vec()));
     }
 

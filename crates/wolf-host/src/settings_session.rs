@@ -23,8 +23,9 @@ use crate::settings::{
     SoundFontChoice,
 };
 use crate::settings_overlay::{SettingsNav, SettingsOverlay, SettingsTab};
+use crate::slint_hud::{HudEvent, HudTool, HudTools, MAX_SPEED, SlintHud};
 use crate::slint_overlay::{
-    About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay,
+    About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,
 };
 use crate::update_check::{REPOSITORY_URL, UpdateStatus};
 
@@ -131,6 +132,28 @@ pub struct SettingsSession {
     /// The modal's "Check for Updates" button was pressed and [`Self::take_update_check`] has not
     /// told the front end yet.
     update_check_requested: bool,
+    /// What the Storage card says, when the front end set it up. Shown on the system settings
+    /// only.
+    storage: Option<Storage>,
+    /// The Storage card asked for something that [`Self::take_storage_request`] has not handed
+    /// over yet.
+    storage_request: Option<StorageRequest>,
+    /// The Developer HUD Slint draws: the performance pill, and the diagnostic panel over the
+    /// game. Made when first needed.
+    hud: Option<SlintHud>,
+    /// Where the HUD's frame is on the layer; `None` when the layer holds something else.
+    hud_drawn: Option<HudBounds>,
+    /// The Fast-Forward the panel's stepper set, 1 for none. Not saved: a session's own.
+    hud_speed: u32,
+}
+
+/// What the Storage card of the System tab asks of the front end, which owns the games' folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageRequest {
+    /// "Change Games Folder": open the folder picker.
+    Change,
+    /// "Use Default Games Folder": keep the games in the app's own folder again.
+    UseDefault,
 }
 
 impl SettingsSession {
@@ -158,6 +181,36 @@ impl SettingsSession {
             update_status: UpdateStatus::Unknown,
             open_url: None,
             update_check_requested: false,
+            storage: None,
+            storage_request: None,
+            hud: None,
+            hud_drawn: None,
+            hud_speed: 1,
+        }
+    }
+
+    /// Sets up the Storage card of the system settings (`None`, the default, takes it away): where
+    /// the games are kept and whether the player chose it. Only a front end that can move the games
+    /// offers it.
+    pub fn set_storage(&mut self, storage: Option<Storage>) {
+        self.storage = storage;
+        self.push_storage();
+    }
+
+    /// What the Storage card asked for, once. The front end then picks a folder or goes back to the
+    /// default one, and calls [`Self::set_storage`] again with the outcome.
+    pub fn take_storage_request(&mut self) -> Option<StorageRequest> {
+        self.storage_request.take()
+    }
+
+    /// Hands the open modal the Storage card, on the system settings only.
+    fn push_storage(&mut self) {
+        let storage = self
+            .storage
+            .as_ref()
+            .filter(|_| matches!(self.context, SettingsContext::System));
+        if let Some(slint) = &mut self.slint {
+            slint.set_storage(storage);
         }
     }
 
@@ -227,6 +280,7 @@ impl SettingsSession {
             slint.set_context(eyebrow, title, subtitle, footer.label(), true);
         }
         self.push_about();
+        self.push_storage();
     }
 
     /// True once per press of the modal's "Reset to Defaults" button: the front end then drops
@@ -544,6 +598,12 @@ impl SettingsSession {
                         self.open_url = Some(release.url());
                     }
                 }
+                SlintEvent::ChangeGamesFolder => {
+                    self.storage_request = Some(StorageRequest::Change);
+                }
+                SlintEvent::UseDefaultGamesFolder => {
+                    self.storage_request = Some(StorageRequest::UseDefault);
+                }
                 SlintEvent::CheckForUpdates => {
                     // One check at a time.
                     if self.update_status != UpdateStatus::Checking {
@@ -622,21 +682,27 @@ impl SettingsSession {
     }
 
     /// How many simulation ticks a frame runs: the developer fast-forward speed while its key is
-    /// held and the developer options are unlocked, else 1.
+    /// held and the developer options are unlocked, or the speed the panel's stepper holds; else 1.
     pub fn tick_multiplier(&self, fast_forward_held: bool) -> u32 {
-        if self.settings.developer_options && fast_forward_held {
+        if !self.settings.developer_options {
+            return 1;
+        }
+        let held = if fast_forward_held {
             self.settings
                 .fast_forward_speed
                 .clamp(FAST_FORWARD_MIN, FAST_FORWARD_MAX)
         } else {
             1
-        }
+        };
+        // The panel's stepper holds a speed without a key, which a touch screen needs.
+        held.max(self.hud_speed.clamp(1, MAX_SPEED))
     }
 
     /// Applies the settings the host owns, once after each edit and once at the start: the
     /// volumes, the tap switches and the no-clip cheat. `held_no_clip` is a held debug key that
     /// has no-clip on besides.
     pub fn sync_host(&mut self, host: &mut EngineHost, held_no_clip: bool) {
+        self.serve_hud(host);
         if self.applied != Some(self.revision) {
             self.applied = Some(self.revision);
             if let Some(handle) = &self.volume {
@@ -668,6 +734,96 @@ impl SettingsSession {
         if std::mem::take(&mut self.diagnostic_pending) && host.hud.tab() != HudTab::Engine {
             host.hud.toggle(HudTab::Engine);
         }
+    }
+
+    /// Hands the panel's drawing to the Slint HUD and carries the press it took, if any, into the
+    /// panel's state and the settings.
+    fn serve_hud(&mut self, host: &mut EngineHost) {
+        host.hud.set_external(true);
+        let Some(press) = host.hud.take_press() else {
+            return;
+        };
+        let Some(hud) = &mut self.hud else {
+            return;
+        };
+        hud.press(press.x, press.y);
+        for event in hud.take_events() {
+            match event {
+                HudEvent::Tab(tab) => host.hud.select(tab),
+                HudEvent::Close => host.hud.close(),
+                HudEvent::PagePrevious => host.hud.page_previous(),
+                HudEvent::PageNext => host.hud.page_next(),
+                HudEvent::Tool(tool) => self.toggle_tool(tool),
+                HudEvent::Speed(delta) => {
+                    let speed = i64::from(self.hud_speed) + i64::from(delta);
+                    self.hud_speed =
+                        u32::try_from(speed.clamp(1, i64::from(MAX_SPEED))).unwrap_or(1);
+                }
+            }
+        }
+    }
+
+    /// A quick tool of the panel: flips the developer setting it stands for. The tools work while
+    /// Developer Mode is on, as the panel shows them only then.
+    fn toggle_tool(&mut self, tool: HudTool) {
+        if !self.settings.developer_options {
+            return;
+        }
+        match tool {
+            HudTool::NoClip => self.settings.no_clip = !self.settings.no_clip,
+            HudTool::Collisions => self.settings.show_collision = !self.settings.show_collision,
+            HudTool::EventIds => self.settings.show_event_ids = !self.settings.show_event_ids,
+        }
+        self.edited();
+    }
+
+    /// The Developer HUD as the settings and the host's panel ask for it. True when the HUD is on
+    /// the layer (a pill, or the panel); false when there is nothing of it to show.
+    fn compose_hud(
+        &mut self,
+        width: u32,
+        height: u32,
+        stats: &HudStats,
+        host: Option<&EngineHost>,
+    ) -> bool {
+        let ui_scale = self.settings.ui_scale;
+        let developer = self.settings.developer_options;
+        let tools = HudTools {
+            no_clip: developer && self.settings.no_clip,
+            collisions: developer && self.settings.show_collision,
+            event_ids: developer && self.settings.show_event_ids,
+            speed: self.hud_speed,
+            enabled: developer,
+        };
+        let panel = host.filter(|host| host.hud.is_open());
+        let (mode, corner) = (self.settings.hud_mode, self.settings.hud_corner);
+        let hud = self.hud.get_or_insert_with(SlintHud::new);
+        if let Some(host) = panel {
+            let narrow = SlintHud::is_narrow(width, height, ui_scale);
+            let snapshot = host.hud_snapshot(narrow);
+            hud.show_panel(
+                (width, height),
+                ui_scale,
+                &snapshot,
+                host.hud.scroll(),
+                tools,
+            );
+        } else if !hud.show_pill((width, height), ui_scale, mode, corner, stats) {
+            return false;
+        }
+        hud.refresh();
+        let bounds = hud.bounds();
+        if hud.has_fresh_frame()
+            || self.hud_drawn != Some(bounds)
+            || self.layer.size() != (width, height)
+        {
+            self.layer.update_slice(width, height, &[bounds], |pixels| {
+                hud.copy_to_layer(pixels, width);
+            });
+        }
+        self.hud_drawn = (self.layer.size() == (width, height)).then_some(bounds);
+        self.layer_is_slint = false;
+        true
     }
 
     /// Redraws the overlay layer for a `width` x `height` window and returns it: the modal when
@@ -707,9 +863,21 @@ impl SettingsSession {
                     .update_slice(width, height, &[full], |pixels| slint.copy_to_layer(pixels));
             }
             self.layer_is_slint = self.layer.size() == (width, height);
+            self.hud_drawn = None;
             return &self.layer;
         }
         self.layer_is_slint = false;
+        // The Slint HUD, unless the console's panel is still the one asked for.
+        let console_panel = host.is_some_and(|host| host.hud.is_open() && !host.hud.is_external());
+        if !self.overlay.is_open() && !console_panel && self.compose_hud(width, height, stats, host)
+        {
+            if let (Some(host), Some(hud)) = (host, &self.hud) {
+                // Tells the host how many rows the card lists, for its scrolling.
+                let _ = (host, hud.narrow());
+            }
+            return &self.layer;
+        }
+        self.hud_drawn = None;
         let settings = &self.settings;
         let diagnostic = host.filter(|host| host.hud.is_open());
         let mut regions: Vec<HudBounds> = Vec::new();
@@ -812,7 +980,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hud_is_drawn_in_the_face_and_back_in_the_builtin_font() {
+    fn the_pill_is_slints_and_the_overlay_font_leaves_it_as_it_is() {
         let (w, h) = (960, 540);
         let stats = HudStats {
             fps: 60.0,
@@ -820,20 +988,133 @@ mod tests {
         };
         let mut session = SettingsSession::new(PlayerSettings {
             hud_mode: HudMode::Standard,
+            hud_corner: HudCorner::TopRight,
             ..PlayerSettings::default()
         });
-        let builtin = session.compose(w, h, &stats).pixels().to_vec();
+        let pill = session.compose(w, h, &stats).pixels().to_vec();
+        let drawn: Vec<usize> = (0..pill.len()).filter(|i| pill[*i].a != 0).collect();
+        assert!(!drawn.is_empty(), "the pill is drawn");
+        // Only the capsule in the top right corner: nothing in the left half or the lower half.
+        let (columns, rows): (Vec<usize>, Vec<usize>) = drawn
+            .iter()
+            .map(|i| (i % w as usize, i / w as usize))
+            .unzip();
+        assert!(*columns.iter().min().unwrap() > w as usize / 2);
+        assert!(*rows.iter().max().unwrap() < h as usize / 4);
+        // A translucent fill and some opaque text.
+        assert!(pill.iter().any(|p| p.a != 0 && p.a < 255));
 
+        // The overlay's font is for the console's text; the Slint pill is the same in either.
         session.set_font(Some(ascii_face()));
         assert!(session.font().is_some());
-        let smooth = session.compose(w, h, &stats).pixels().to_vec();
-        assert_ne!(smooth, builtin);
-        // The face blends partly covered pixels; the 8 x 8 font paints whole squares.
-        let partial = |pixels: &[Color]| pixels.iter().any(|p| p.a != 0 && p.a != 255);
-        assert!(partial(&smooth));
-
+        assert_eq!(session.compose(w, h, &stats).pixels(), pill);
         session.set_font(None);
-        assert_eq!(session.compose(w, h, &stats).pixels(), builtin);
+        assert_eq!(session.compose(w, h, &stats).pixels(), pill);
+    }
+
+    #[test]
+    fn the_pill_moves_with_its_corner_and_goes_when_switched_off() {
+        let (w, h) = (960, 540);
+        let stats = HudStats::default();
+        let mut session = SettingsSession::new(PlayerSettings {
+            hud_mode: HudMode::Minimal,
+            hud_corner: HudCorner::TopLeft,
+            ..PlayerSettings::default()
+        });
+        let top_left = session.compose(w, h, &stats).pixels().to_vec();
+        assert!(top_left[(20 * w as usize) + 40].a != 0, "in the top left");
+        session.settings.hud_corner = HudCorner::BottomRight;
+        let bottom_right = session.compose(w, h, &stats).pixels().to_vec();
+        assert!(
+            top_left[(20 * w as usize) + 40].a != 0 && bottom_right[(20 * w as usize) + 40].a == 0,
+            "the old corner is cleared"
+        );
+        assert!(
+            bottom_right
+                .iter()
+                .rev()
+                .take(w as usize * 40)
+                .any(|p| p.a != 0)
+        );
+        session.settings.hud_mode = HudMode::Off;
+        assert!(
+            session
+                .compose(w, h, &stats)
+                .pixels()
+                .iter()
+                .all(|p| p.a == 0),
+            "nothing of the pill is left"
+        );
+    }
+
+    #[test]
+    fn an_open_panel_is_slints_and_a_press_outside_its_card_closes_it() {
+        let (w, h) = (1280, 720);
+        let mut session = SettingsSession::new(PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        });
+        let mut host = host();
+        session.sync_host(&mut host, false);
+        assert!(host.hud.is_external(), "the session draws the panel");
+        host.hud.toggle(wolf_render::HudTab::Engine);
+        let dimmed = session
+            .compose_with_host(w, h, &HudStats::default(), Some(&host))
+            .pixels()
+            .to_vec();
+        assert!(dimmed[0].a > 0, "the backdrop covers the game's corner");
+        assert!(
+            dimmed[(h as usize / 2) * w as usize + w as usize / 2].a > 200,
+            "the card is nearly opaque"
+        );
+        // A press in the corner is the panel's; the next sync lets the Slint panel answer it.
+        assert!(host.hud.handle_click(2, 2, w, h));
+        assert!(host.hud.is_open(), "answered by the next tick");
+        session.sync_host(&mut host, false);
+        assert!(!host.hud.is_open());
+        let cleared = session.compose_with_host(w, h, &HudStats::default(), Some(&host));
+        assert!(cleared.pixels().iter().all(|p| p.a == 0));
+    }
+
+    #[test]
+    fn the_quick_tools_flip_the_developer_settings_only_while_it_is_unlocked() {
+        let mut session = SettingsSession::new(PlayerSettings::default());
+        session.toggle_tool(HudTool::NoClip);
+        session.toggle_tool(HudTool::Collisions);
+        assert!(!session.settings().no_clip, "locked: nothing");
+        assert!(!session.settings().show_collision);
+        assert!(!session.has_unsaved());
+
+        session.settings.developer_options = true;
+        let mut host = host();
+        session.toggle_tool(HudTool::NoClip);
+        session.toggle_tool(HudTool::Collisions);
+        session.toggle_tool(HudTool::EventIds);
+        assert!(session.no_clip());
+        assert!(session.has_unsaved(), "an edit to save");
+        session.sync_host(&mut host, false);
+        assert!(host.events.world.no_clip);
+        assert!(host.show_collision && host.show_event_ids);
+        session.toggle_tool(HudTool::NoClip);
+        session.sync_host(&mut host, false);
+        assert!(!host.events.world.no_clip);
+    }
+
+    #[test]
+    fn the_panels_stepper_speeds_the_game_up_without_a_key() {
+        let mut session = SettingsSession::new(PlayerSettings {
+            developer_options: true,
+            fast_forward_speed: 3,
+            ..PlayerSettings::default()
+        });
+        assert_eq!(session.tick_multiplier(false), 1);
+        session.hud_speed = 5;
+        assert_eq!(session.tick_multiplier(false), 5);
+        assert_eq!(session.tick_multiplier(true), 5, "the faster of the two");
+        session.hud_speed = 2;
+        assert_eq!(session.tick_multiplier(true), 3);
+        session.settings.developer_options = false;
+        assert_eq!(session.tick_multiplier(true), 1, "locked: none");
     }
 
     #[test]
@@ -1144,8 +1425,12 @@ mod tests {
         assert_eq!(session.settings().master_volume, 95);
         let shown = session.slint.as_ref().unwrap().shown_master_volume();
         assert!((shown - 0.95).abs() < 1e-6);
-        // The modal is on the Audio tab; with the Developer tab locked the next tab key wraps to
-        // the first one.
+        // The modal is on the Audio tab; the System tab comes next, then the first one again.
+        session.nav(SettingsNav::NextTab);
+        assert_eq!(
+            session.slint.as_ref().unwrap().shown_tab(),
+            SettingsTab::System.index()
+        );
         session.nav(SettingsNav::NextTab);
         assert_eq!(
             session.slint.as_ref().unwrap().shown_tab(),
@@ -1429,7 +1714,7 @@ mod tests {
         });
         let mut host = host();
         session.sync_host(&mut host, false);
-        session.overlay.open(SettingsTab::Display);
+        session.overlay.open(SettingsTab::System);
         assert!(session.nav(SettingsNav::Up), "wraps to the last row");
         assert!(session.is_open());
         assert!(!host.hud.is_open());
@@ -1454,8 +1739,8 @@ mod tests {
         });
         let mut host = host();
         host.hud.toggle(HudTab::Audio);
-        session.overlay.open(SettingsTab::Display);
-        // A drawer in a window tall enough that the foot of the Display page, where the developer
+        session.overlay.open(SettingsTab::System);
+        // A drawer in a window tall enough that the foot of the System page, where the developer
         // rows are, shows without scrolling (a dialog is at most 680 logical pixels high).
         session.set_presentation(SettingsPresentation::SideDrawer);
         let (w, h) = (1280, 4800);
@@ -1470,9 +1755,9 @@ mod tests {
         assert_eq!(host.hud.tab(), HudTab::Engine);
     }
 
-    /// Opens the Display tab of `session` as a drawer in a window tall enough to show all of it.
-    fn open_display(session: &mut SettingsSession) -> (u32, u32) {
-        session.overlay.open(SettingsTab::Display);
+    /// Opens the System tab of `session` as a drawer in a window tall enough to show all of it.
+    fn open_system(session: &mut SettingsSession) -> (u32, u32) {
+        session.overlay.open(SettingsTab::System);
         session.set_presentation(SettingsPresentation::SideDrawer);
         let size = (1280, 4800);
         session.compose(size.0, size.1, &HudStats::default());
@@ -1491,7 +1776,7 @@ mod tests {
     fn the_repository_button_asks_the_front_end_to_open_the_repository_once() {
         let mut session = SettingsSession::new(PlayerSettings::default());
         session.set_about(Some(about_of_this_app()));
-        let (w, h) = open_display(&mut session);
+        let (w, h) = open_system(&mut session);
         assert_eq!(session.take_open_url(), None);
         let (x, y) = session.modal_spot(w, h, ModalSpot::Repository).unwrap();
         assert!(session.press(x, y, w, h));
@@ -1509,7 +1794,7 @@ mod tests {
         use crate::update_check::UpdateStatus;
         let mut session = SettingsSession::new(PlayerSettings::default());
         session.set_about(Some(about_of_this_app()));
-        let (w, h) = open_display(&mut session);
+        let (w, h) = open_system(&mut session);
         assert!(!session.take_update_check());
         let (x, y) = session.modal_spot(w, h, ModalSpot::CheckUpdates).unwrap();
         session.press(x, y, w, h);
@@ -1527,7 +1812,7 @@ mod tests {
         session.set_update_status(UpdateStatus::Available(Release {
             tag: "v9.9.9".to_owned(),
         }));
-        let (w, h) = open_display(&mut session);
+        let (w, h) = open_system(&mut session);
         let (x, y) = session.modal_spot(w, h, ModalSpot::ViewRelease).unwrap();
         session.press(x, y, w, h);
         session.release(x, y, w, h);
@@ -1545,7 +1830,7 @@ mod tests {
         session.set_update_status(UpdateStatus::Available(Release {
             tag: "v0.2.0".to_owned(),
         }));
-        open_display(&mut session);
+        open_system(&mut session);
         assert!(
             session
                 .modal_spot(1280, 4800, ModalSpot::ViewRelease)

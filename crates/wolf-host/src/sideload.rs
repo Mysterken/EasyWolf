@@ -1150,6 +1150,10 @@ pub struct GameDescriptor {
     /// The editor generation that made the game, as a label (`WOLF RPG v3.31`);
     /// `WOLF RPG` when it cannot be told ([`detect_engine_version`]).
     pub engine_version: String,
+    /// The author's release of the game (`v1.05`), as the player set it in the details sheet
+    /// ([`crate::game_metadata::GameMetadata::version`]); `None` until then. Never the engine
+    /// version, which the user cannot change.
+    pub game_version: Option<String>,
     /// Whether the source is a `.7z` or `.rar` archive not yet unpacked: a card
     /// the player installs (unpacks into the library) before playing it.
     pub is_installable: bool,
@@ -1238,6 +1242,7 @@ impl GameDescriptor {
     ) -> Self {
         Self {
             engine_version,
+            game_version: None,
             slug: Self::slug_for(source, is_archive, title.as_deref()),
             title: title.unwrap_or_else(|| humanize_slug(&source_stem(source, is_archive))),
             icon,
@@ -1269,6 +1274,7 @@ impl GameDescriptor {
             source_path: path.to_path_buf(),
             is_archive: true,
             engine_version: engine_version.to_owned(),
+            game_version: None,
             is_installable: true,
             is_favorite: false,
         })
@@ -2469,6 +2475,7 @@ mod tests {
                 source_path: path,
                 is_archive: false,
                 engine_version: "WOLF RPG v3.50".to_owned(),
+                game_version: None,
                 is_installable: false,
                 is_favorite: false,
             })
@@ -2489,6 +2496,7 @@ mod tests {
                 source_path: seven,
                 is_archive: true,
                 engine_version: "Archive (.7z)".to_owned(),
+                game_version: None,
                 is_installable: true,
                 is_favorite: false,
             })
@@ -2904,6 +2912,7 @@ mod tests {
                 source_path: path.clone(),
                 is_archive: true,
                 engine_version: "WOLF RPG v3.50".to_owned(),
+                game_version: None,
                 is_installable: false,
                 is_favorite: false,
             })

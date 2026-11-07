@@ -1,0 +1,219 @@
+// crates/wolf-host/ui/settings/system_tab.slint
+//
+// The System page of the settings: the app itself (version, repository, updates, where the games
+// are kept) and Developer Mode. Each card shows only when the host sets it up: a game's own
+// settings have none of them but the developer card.
+
+import { SliderTrack, Spot } from "../palette.slint";
+import { Divider, InfoBanner, ModalButton, MonoSwitch, Page, Row, Section, SliderTile, SpotButton } from "../widgets.slint";
+
+export component SystemTab inherits Page {
+    // The app's identity and its updates (the host sets what it can offer).
+    in property <bool> show-about;
+    in property <bool> show-links;
+    in property <bool> show-updates;
+    in property <string> app-version;
+    // Where the check for a newer release stands: 0 not made, 1 under way, 2 up to date, 3 a newer
+    // one exists, 4 it failed.
+    in property <int> update-status;
+    in property <string> update-banner;
+    in-out property <bool> auto-check-updates;
+    in-out property <Spot> repository-spot;
+    in-out property <Spot> check-spot;
+    in-out property <Spot> view-release-spot;
+    callback open-repository-clicked();
+    callback check-updates-clicked();
+    callback view-release-clicked();
+
+    // Where the games are kept (the storage build of the Android app).
+    in property <bool> show-storage;
+    in property <string> games-folder;
+    // The folder is one the player chose, not the app's own: "Use Default" has something to undo.
+    in property <bool> custom-games-folder;
+    in-out property <Spot> change-folder-spot;
+    in-out property <Spot> default-folder-spot;
+    callback change-games-folder-clicked();
+    callback use-default-games-folder-clicked();
+
+    // Developer Mode and what it unlocks.
+    in-out property <bool> developer-options;
+    in-out property <bool> no-clip;
+    in-out property <float> fast-forward;
+    in-out property <bool> show-collision;
+    in-out property <bool> show-event-ids;
+    // Set by the Fast-Forward tile, which exists only while the developer rows do.
+    in-out property <SliderTrack> fast-forward-track;
+    // The middle of the "Diagnostic Panel" button. The button exists only while Developer Mode is
+    // on, and the id of an element of a conditional cannot be named from outside it: the button's
+    // frame reports where it stands (`diagnostic-frame`).
+    in-out property <Spot> diagnostic-spot: { x: 0px, y: 0px };
+    // Where the Developer Mode switch is, for a test or a front end that aims a pointer at it.
+    out property <Spot> developer-switch-spot: { x: developer-switch.absolute-position.x + developer-switch.width / 2, y: developer-switch.absolute-position.y + developer-switch.height / 2 };
+    callback open-diagnostic-panel-clicked();
+
+    if root.show-about: Section {
+        title: "EASYWOLF";
+        Row {
+            label: "EasyWolf";
+            hint: "Version v" + root.app-version;
+        }
+        if root.update-status == 3: Divider { }
+        if root.update-status == 3: Row {
+            label: root.update-banner;
+            SpotButton {
+                text: "View Release";
+                primary: true;
+                width: 112px;
+                height: 34px;
+                spot <=> root.view-release-spot;
+                clicked => {
+                    root.view-release-clicked();
+                }
+            }
+        }
+        if root.show-links: Divider { }
+        if root.show-links: Row {
+            label: "GitHub Repository";
+            hint: "github.com/Mysterken/EasyWolf";
+            SpotButton {
+                text: "Open";
+                width: 72px;
+                height: 34px;
+                spot <=> root.repository-spot;
+                clicked => {
+                    root.open-repository-clicked();
+                }
+            }
+        }
+    }
+    if root.show-about && root.show-updates: Section {
+        title: "SOFTWARE UPDATES";
+        Row {
+            label: "Check for Updates Automatically";
+            hint: "Checks GitHub once daily for new releases";
+            MonoSwitch {
+                checked <=> root.auto-check-updates;
+            }
+        }
+        Divider { }
+        Row {
+            label: "Check for Updates";
+            hint: root.update-status == 1 ? "Checking GitHub..." : root.update-status == 2 ? "EasyWolf is up to date (v" + root.app-version + ")" : root.update-status == 4 ? "Could not reach GitHub (check connection)" : "";
+            SpotButton {
+                text: root.update-status == 1 ? "Checking" : "Check";
+                width: 88px;
+                height: 34px;
+                spot <=> root.check-spot;
+                clicked => {
+                    root.check-updates-clicked();
+                }
+            }
+        }
+    }
+    if root.show-storage: Section {
+        title: "STORAGE";
+        Row {
+            label: "Games Folder";
+            hint: root.games-folder;
+        }
+        Divider { }
+        Row {
+            label: "Change Games Folder";
+            hint: "Pick where EasyWolf looks for your games";
+            SpotButton {
+                text: "Change";
+                width: 88px;
+                height: 34px;
+                spot <=> root.change-folder-spot;
+                clicked => {
+                    root.change-games-folder-clicked();
+                }
+            }
+        }
+        Divider { }
+        Row {
+            label: "Use Default Games Folder";
+            hint: root.custom-games-folder ? "Go back to the folder EasyWolf keeps for itself" : "Already in use";
+            SpotButton {
+                text: "Use";
+                width: 72px;
+                height: 34px;
+                spot <=> root.default-folder-spot;
+                clicked => {
+                    root.use-default-games-folder-clicked();
+                }
+            }
+        }
+    }
+    Section {
+        title: "DEVELOPER";
+        Row {
+            label: "Developer Mode";
+            hint: "Enables in-game Developer HUD (F1/F3/F9 or 3-finger tap), No-Clip, Collision Overlay, and diagnostic tools.";
+            developer-switch := MonoSwitch {
+                checked <=> root.developer-options;
+            }
+        }
+        if root.developer-options: Divider { }
+        if root.developer-options: Row {
+            label: "Diagnostic Panel";
+            diagnostic-frame := Rectangle {
+                width: 72px;
+                height: 34px;
+                property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+                init => {
+                    root.diagnostic-spot = self.spot;
+                }
+                changed spot => {
+                    root.diagnostic-spot = self.spot;
+                }
+                ModalButton {
+                    text: "Open";
+                    width: parent.width;
+                    height: parent.height;
+                    clicked => {
+                        root.open-diagnostic-panel-clicked();
+                    }
+                }
+            }
+        }
+        if root.developer-options: Divider { }
+        if root.developer-options: Row {
+            label: "No-Clip Mode";
+            hint: "Walk through walls and events";
+            MonoSwitch {
+                checked <=> root.no-clip;
+            }
+        }
+        if root.developer-options: Divider { }
+        if root.developer-options: SliderTile {
+            reported <=> root.fast-forward-track;
+            label: "Fast-Forward";
+            min-label: "2x";
+            max-label: "10x";
+            value-text: Math.round(root.fast-forward) + "x";
+            minimum: 2;
+            maximum: 10;
+            value <=> root.fast-forward;
+        }
+        if root.developer-options: Divider { }
+        if root.developer-options: Row {
+            label: "Show Collision";
+            hint: "Outlines the cells the hero cannot enter";
+            MonoSwitch {
+                checked <=> root.show-collision;
+            }
+        }
+        if root.developer-options: Divider { }
+        if root.developer-options: Row {
+            label: "Show Event IDs";
+            hint: "Numbers every event on the map";
+            MonoSwitch {
+                checked <=> root.show-event-ids;
+            }
+        }
+    }
+    InfoBanner {
+        text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
+    }
+}
