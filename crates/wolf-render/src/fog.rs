@@ -62,32 +62,42 @@ fn blend_tile(
     mode: FogBlend,
     alpha: u8,
 ) {
-    let (width, height) = (to_i32(texture.width), to_i32(texture.height));
-    let columns = origin.0.max(0)..origin.0.saturating_add(width).min(to_i32(dest.width));
-    let rows = origin.1.max(0)..origin.1.saturating_add(height).min(to_i32(dest.height));
-    for y in rows {
-        for x in columns.clone() {
-            let (Ok(tx), Ok(ty), Ok(dx), Ok(dy)) = (
-                u32::try_from(x - origin.0),
-                u32::try_from(y - origin.1),
-                u32::try_from(x),
-                u32::try_from(y),
-            ) else {
-                continue;
-            };
-            let src = texture.get_pixel(tx, ty);
-            if src.a == 0 {
-                continue;
-            }
-            if let Some(dst) = dest.get_pixel(dx, dy) {
-                dest.set_pixel(x, y, blend(dst, src, mode, alpha));
+    // The part of the image that falls inside `dest`: (first image index, first dest index,
+    // length) on each axis.
+    let clip = |origin: i32, size: u32, limit: u32| {
+        let start = i64::from(origin).max(0);
+        let end = (i64::from(origin) + i64::from(size)).min(i64::from(limit));
+        let len = usize::try_from(end - start).ok().filter(|&len| len > 0)?;
+        Some((
+            usize::try_from(start - i64::from(origin)).ok()?,
+            usize::try_from(start).ok()?,
+            len,
+        ))
+    };
+    let (Some((tx0, dx0, copy_w)), Some((ty0, dy0, copy_h))) = (
+        clip(origin.0, texture.width, dest.width),
+        clip(origin.1, texture.height, dest.height),
+    ) else {
+        return;
+    };
+    let (tex_stride, dst_stride) = (texture.width as usize, dest.width as usize);
+    for row in 0..copy_h {
+        let (s0, d0) = (
+            (ty0 + row) * tex_stride + tx0,
+            (dy0 + row) * dst_stride + dx0,
+        );
+        let (Some(src_row), Some(dst_row)) = (
+            texture.pixels.get(s0..s0 + copy_w),
+            dest.pixels.get_mut(d0..d0 + copy_w),
+        ) else {
+            continue;
+        };
+        for (&src, dst) in src_row.iter().zip(dst_row.iter_mut()) {
+            if src.a != 0 {
+                *dst = blend(*dst, src, mode, alpha);
             }
         }
     }
-}
-
-fn to_i32(value: u32) -> i32 {
-    i32::try_from(value).unwrap_or(i32::MAX)
 }
 
 /// `src` drawn onto the opaque `dst` with `alpha` (scaled by the source's

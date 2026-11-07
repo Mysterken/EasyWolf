@@ -127,6 +127,12 @@ impl FrameBuffer {
         dest.width = self.width.saturating_mul(factor);
         dest.height = self.height.saturating_mul(factor);
         dest.pixels.clear();
+        if scale == 1 {
+            // Not enlarged: the rows are one slice.
+            let count = (width * height).min(self.pixels.len());
+            dest.pixels.extend_from_slice(&self.pixels[..count]);
+            return;
+        }
         dest.pixels.reserve(width * height * scale * scale);
         for row in self.pixels.chunks_exact(width.max(1)).take(height) {
             let start = dest.pixels.len();
@@ -185,6 +191,13 @@ impl FrameBuffer {
             };
             let first_line = y * scale * out_w;
             for (from, to) in spans {
+                if scale == 1 {
+                    if to > from {
+                        dest.pixels[first_line + from..first_line + to]
+                            .copy_from_slice(&row[from..to]);
+                    }
+                    continue;
+                }
                 for (x, &pixel) in row.iter().enumerate().take(to).skip(from) {
                     let start = first_line + x * scale;
                     dest.pixels[start..start + scale].fill(pixel);

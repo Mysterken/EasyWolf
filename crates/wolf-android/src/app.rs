@@ -46,6 +46,7 @@ use crate::soundfonts::{SoundFontError, SoundFontJob, is_soundfont_name};
 use crate::text_entry::entry_key;
 use wolf_host::calendar::Civil;
 use wolf_host::import::ImportError;
+use wolf_host::pacing::{PacingStats, PresentTimes, TickBatch};
 use wolf_host::saves::{SaveError, SaveStore};
 use wolf_host::{PatchError, PatchStore};
 use wolf_render::HudKey;
@@ -81,6 +82,9 @@ const LIBRARY_HZ: u32 = 60;
 
 /// How long two fingers rest on the game before it returns to the library.
 const LONG_PRESS_SECONDS: u32 = 2;
+
+/// The frames the developer HUD's pacing line is measured over: a few seconds.
+const PACING_FRAMES: usize = 240;
 
 /// How far a finger may drift on the diagnostic panel and still tap, as a share of the screen's
 /// short side.
@@ -395,6 +399,9 @@ pub struct MobileApp {
     /// When the app began: the monotonic clock the host's frame-rate window is measured on
     /// ([`EngineHost::record_ticks`]).
     epoch: Instant,
+    /// The frames the game ran and presented lately: the pacing line of the developer HUD
+    /// (the present interval's p95, the late ticks and the wake-ups that caught up).
+    pacing: PacingStats,
     /// The device's UI face the overlay and the library screen draw their text with.
     ui_font: Option<Arc<fontdue::Font>>,
     /// Where each finger on the screen last was: a touch that jumps to the corner of the unit
@@ -705,6 +712,7 @@ impl MobileApp {
             launcher_ime: false,
             panel_fingers: HashMap::new(),
             epoch,
+            pacing: PacingStats::new(PACING_FRAMES),
             ui_font: None,
             touch_positions: HashMap::new(),
             stick_steps: StickSteps::default(),
@@ -1355,6 +1363,7 @@ impl MobileApp {
         self.audio = session.audio;
         self.fps = session.fps;
         self.timestep = FixedTimestep::new(session.fps, Instant::now());
+        self.pacing = PacingStats::new(PACING_FRAMES);
         self.mode = Mode::Game;
         self.host.set_window_active(self.presenter.is_some());
         if self.presenter.is_some() {
@@ -3200,7 +3209,9 @@ impl MobileApp {
         if draw {
             let began = Instant::now();
             self.host.render();
-            self.host.record_draw(began.elapsed());
+            let spent = began.elapsed();
+            self.host.record_draw(spent);
+            self.pacing.note_render(spent);
         }
         self.frozen_frame_for = frozen.then_some(frame_for);
         draw
@@ -3398,6 +3409,8 @@ impl MobileApp {
     pub fn tick(&mut self, now: Instant) -> TickReport {
         self.poll_update_check();
         self.repeat_stick();
+        // When the first of the ticks this wake-up runs is due.
+        let due = self.timestep.next_tick();
         let ticks = self.timestep.advance(now);
         if matches!(self.mode, Mode::Launcher(_)) {
             self.tick_launcher(self.timestep.elapsed(ticks));
@@ -3436,6 +3449,13 @@ impl MobileApp {
             let spent = began.elapsed();
             self.host
                 .record_ticks(now.saturating_duration_since(self.epoch), simulated, spent);
+            self.pacing.note_ticks(TickBatch {
+                due: due.saturating_duration_since(self.epoch),
+                interval: self.timestep.elapsed(1),
+                ran_at: began.saturating_duration_since(self.epoch),
+                ticks: simulated,
+                spent,
+            });
             // The game's ExitGame ends the game, not the app, when there is a library to return to.
             if self.host.should_exit && self.library.is_some() {
                 self.show_library();
@@ -3531,6 +3551,8 @@ impl MobileApp {
         self.host.set_window_active(true);
         self.audio.resume();
         self.timestep.reset(Instant::now());
+        // The gap while the app was away is not a frame interval.
+        self.pacing = PacingStats::new(PACING_FRAMES);
         Ok(())
     }
 }
@@ -3614,10 +3636,18 @@ impl ApplicationHandler for MobileApp {
                         presenter.set_target_fps(settings.target_fps, Some(self.fps));
                         let (width, height) = self.screen;
                         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
+                        self.host.set_pacing(Some(self.pacing.hud()));
                         let stats = self.host.overlay_stats(detailed);
                         self.session
                             .compose_with_host(width, height, &stats, Some(&self.host));
+                        let presenting = Instant::now();
                         presenter.present(&self.host, &self.tracker, self.session.layer());
+                        let present = presenting.elapsed();
+                        self.pacing.end_frame(PresentTimes {
+                            at: self.epoch.elapsed(),
+                            acquire: Duration::ZERO,
+                            present,
+                        });
                     }
                 }
                 Mode::Launcher(scene) => {
@@ -4277,6 +4307,32 @@ mod tests {
         let before = app.host().tick_count;
         tick(&mut app);
         assert_eq!(app.host().tick_count - before, 1, "switched off");
+    }
+
+    #[test]
+    fn the_ticks_and_frames_feed_the_pacing_line() {
+        let mut app = rendered();
+        tick(&mut app);
+        tick(&mut app);
+        assert_eq!(app.pacing.summary().ticks, 2);
+        assert_eq!(app.pacing.summary().double_tick_wakes, 0);
+        // A wake-up that is late by two ticks runs both: a catch-up.
+        let due = app.timestep.next_tick();
+        let late = due + app.timestep.elapsed(1) + Duration::from_millis(5);
+        assert_eq!(app.tick(late).ticks, 2);
+        let summary = app.pacing.summary();
+        assert_eq!((summary.ticks, summary.double_tick_wakes), (4, 1));
+        assert!(app.pacing.hud().double_ticks >= 1);
+        // A frame drawn and presented is a record of the ring.
+        assert!(app.draw_game_frame());
+        app.pacing.end_frame(PresentTimes {
+            at: app.epoch.elapsed(),
+            acquire: Duration::ZERO,
+            present: Duration::ZERO,
+        });
+        let records = app.pacing.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].ticks, 4);
     }
 
     #[test]

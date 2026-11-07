@@ -21,25 +21,26 @@ pub fn apply_screen_tone(dest: &mut FrameBuffer, offsets: [i32; 3]) {
     if offsets == [0; 3] {
         return;
     }
+    let [r_lut, g_lut, b_lut] = tone_lut(offsets);
     for pixel in &mut dest.pixels {
-        *pixel = toned(*pixel, offsets);
+        pixel.r = r_lut[usize::from(pixel.r)];
+        pixel.g = g_lut[usize::from(pixel.g)];
+        pixel.b = b_lut[usize::from(pixel.b)];
     }
 }
 
-/// `color` drawn with tone `offsets` (red, green, blue): each channel `v`
-/// becomes `v × (255 + offset) / 255`, clamped to `0..=255`; alpha is kept.
-/// Game.exe draws the character flash (command 290) the same way.
-pub(crate) fn toned(color: Color, offsets: [i32; 3]) -> Color {
-    let scale = |value: u8, offset: i32| {
+/// The output byte of each input byte `0..=255` for the red, green and blue channels under tone
+/// `offsets`: each channel `v` becomes `v × (255 + offset) / 255`, clamped to `0..=255` (alpha is
+/// not toned). Game.exe draws the character flash (command 290) the same way.
+pub(crate) fn tone_lut(offsets: [i32; 3]) -> [[u8; 256]; 3] {
+    let mut lut = [[0; 256]; 3];
+    for (table, offset) in lut.iter_mut().zip(offsets) {
         let factor = i64::from(offset).saturating_add(255).max(0);
-        u8::try_from((i64::from(value) * factor / 255).min(255)).unwrap_or(u8::MAX)
-    };
-    Color {
-        r: scale(color.r, offsets[0]),
-        g: scale(color.g, offsets[1]),
-        b: scale(color.b, offsets[2]),
-        a: color.a,
+        for (value, out) in (0..=u8::MAX).zip(table.iter_mut()) {
+            *out = u8::try_from((i64::from(value) * factor / 255).min(255)).unwrap_or(u8::MAX);
+        }
     }
+    lut
 }
 
 /// Blends `color` over every pixel of `dest` at `alpha` (255 opaque).
@@ -67,6 +68,17 @@ pub fn apply_screen_flash(dest: &mut FrameBuffer, color: [u8; 3], alpha: u8) {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn the_table_holds_the_scaled_clamped_channel() {
+        let lut = tone_lut([-178, 0, 255]);
+        assert_eq!(lut[0][255], 77);
+        assert_eq!(lut[0][0], 0);
+        assert_eq!(lut[1], std::array::from_fn(|v| u8::try_from(v).unwrap()));
+        assert_eq!(lut[2][200], 255, "clamped");
+        // An offset past -255 is black.
+        assert_eq!(tone_lut([-400; 3])[0][255], 0);
+    }
 
     #[test]
     fn tones_scale_each_channel() {

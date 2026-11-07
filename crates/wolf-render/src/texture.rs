@@ -3,7 +3,7 @@
 use crate::color::Color;
 use crate::error::RenderError;
 use crate::framebuffer::FrameBuffer;
-use crate::tone::toned;
+use crate::tone::tone_lut;
 
 /// A rectangle in texture pixel space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -125,20 +125,92 @@ impl Texture {
             return;
         };
 
-        for row in 0..copy_h {
-            let (sy, dy) = (src.y + skip_y + row, start_y + row);
-            for col in 0..copy_w {
-                let mut color = self.get_pixel(src.x + skip_x + col, sy);
-                if offsets != [0; 3] {
-                    color = toned(color, offsets);
+        // `clip_axis` and the `min`s above keep every row of both spans inside the images.
+        let src_stride = self.width as usize;
+        let dst_stride = dest.width as usize;
+        let sx0 = (src.x + skip_x) as usize;
+        let dx0 = start_x as usize;
+        let len = copy_w as usize;
+        let rows = (0..copy_h as usize).filter_map(|row| {
+            let s0 = (src.y + skip_y) as usize * src_stride + row * src_stride + sx0;
+            let d0 = (start_y as usize + row) * dst_stride + dx0;
+            Some((self.pixels.get(s0..s0 + len)?, d0))
+        });
+        if opacity == u8::MAX && offsets == [0; 3] {
+            // Transparent pixels are skipped without touching `dest`; opaque ones replace.
+            for (src_row, d0) in rows {
+                let Some(dst_row) = dest.pixels.get_mut(d0..d0 + len) else {
+                    continue;
+                };
+                for (&src_px, dst_px) in src_row.iter().zip(dst_row.iter_mut()) {
+                    match src_px.a {
+                        0 => {}
+                        u8::MAX => *dst_px = src_px,
+                        _ => *dst_px = src_px.blend_over(*dst_px),
+                    }
                 }
-                dest.blend_pixel(
-                    to_i32(start_x + col),
-                    to_i32(dy),
-                    with_opacity(color, opacity),
-                );
+            }
+            return;
+        }
+        let toning = offsets != [0; 3];
+        let lut = if toning {
+            tone_lut(offsets)
+        } else {
+            [[0; 256]; 3]
+        };
+        let [r_lut, g_lut, b_lut] = &lut;
+        for (src_row, d0) in rows {
+            let Some(dst_row) = dest.pixels.get_mut(d0..d0 + len) else {
+                continue;
+            };
+            for (&src_px, dst_px) in src_row.iter().zip(dst_row.iter_mut()) {
+                // Toning keeps alpha, and a zero alpha stays zero under any opacity.
+                if src_px.a == 0 {
+                    continue;
+                }
+                let mut color = src_px;
+                if toning {
+                    color.r = r_lut[usize::from(color.r)];
+                    color.g = g_lut[usize::from(color.g)];
+                    color.b = b_lut[usize::from(color.b)];
+                }
+                let color = with_opacity(color, opacity);
+                match color.a {
+                    0 => {}
+                    u8::MAX => *dst_px = color,
+                    _ => *dst_px = color.blend_over(*dst_px),
+                }
             }
         }
+    }
+
+    /// Whether every pixel of `rect` (clipped to the texture) is fully transparent.
+    pub fn is_rect_transparent(&self, rect: Rect) -> bool {
+        self.rect_rows(rect)
+            .all(|row| row.iter().all(|pixel| pixel.a == 0))
+    }
+
+    /// Whether `rect` lies inside the texture, is not empty, and holds only fully opaque pixels.
+    pub fn is_rect_opaque(&self, rect: Rect) -> bool {
+        rect.width > 0
+            && rect.height > 0
+            && rect.x.saturating_add(rect.width) <= self.width
+            && rect.y.saturating_add(rect.height) <= self.height
+            && self
+                .rect_rows(rect)
+                .all(|row| row.iter().all(|pixel| pixel.a == u8::MAX))
+    }
+
+    /// The rows of `rect` clipped to the texture, as slices.
+    fn rect_rows(&self, rect: Rect) -> impl Iterator<Item = &[Color]> {
+        let width = rect.width.min(self.width.saturating_sub(rect.x)) as usize;
+        let height = rect.height.min(self.height.saturating_sub(rect.y)) as usize;
+        let stride = self.width as usize;
+        let (x, y) = (rect.x as usize, rect.y as usize);
+        (0..height).filter_map(move |row| {
+            let start = (y + row) * stride + x;
+            self.pixels.get(start..start + width)
+        })
     }
 
     /// Draws the `src` region stretched over the destination rectangle from
@@ -159,18 +231,52 @@ impl Texture {
         let (w, h) = (i64::from(x2) - i64::from(x1), i64::from(y2) - i64::from(y1));
         let visible_x = i64::from(x1).max(0)..i64::from(x2).min(i64::from(dest.width));
         let visible_y = i64::from(y1).max(0)..i64::from(y2).min(i64::from(dest.height));
+        let dst_stride = dest.width as usize;
+        let src_stride = self.width as usize;
+        let (Ok(first_x), Ok(last_x)) = (
+            usize::try_from(visible_x.start),
+            usize::try_from(visible_x.end),
+        ) else {
+            return;
+        };
+        if first_x >= last_x {
+            return;
+        }
         for dy in visible_y {
             let sy = (dy - i64::from(y1)) * i64::from(src.height) / h;
             let sy = src.y + u32::try_from(sy).unwrap_or(0);
-            for dx in visible_x.clone() {
-                let sx = (dx - i64::from(x1)) * i64::from(src.width) / w;
-                let sx = src.x + u32::try_from(sx).unwrap_or(0);
-                let color = with_opacity(self.get_pixel(sx, sy), opacity);
-                dest.blend_pixel(
-                    i32::try_from(dx).unwrap_or(i32::MAX),
-                    i32::try_from(dy).unwrap_or(i32::MAX),
-                    color,
-                );
+            if sy >= self.height {
+                continue;
+            }
+            let (Some(s0), Ok(dy)) = ((sy as usize).checked_mul(src_stride), usize::try_from(dy))
+            else {
+                continue;
+            };
+            let Some(src_row) = self.pixels.get(s0..s0 + src_stride) else {
+                continue;
+            };
+            let Some(dst_row) = dest
+                .pixels
+                .get_mut(dy * dst_stride + first_x..dy * dst_stride + last_x)
+            else {
+                continue;
+            };
+            for (dx, dst_px) in (first_x..last_x).zip(dst_row.iter_mut()) {
+                let sx = (dx as i64 - i64::from(x1)) * i64::from(src.width) / w;
+                let sx = src.x as usize + usize::try_from(sx).unwrap_or(0);
+                // Outside the texture is transparent.
+                let Some(&src_px) = src_row.get(sx) else {
+                    continue;
+                };
+                if src_px.a == 0 {
+                    continue;
+                }
+                let color = with_opacity(src_px, opacity);
+                match color.a {
+                    0 => {}
+                    u8::MAX => *dst_px = color,
+                    _ => *dst_px = color.blend_over(*dst_px),
+                }
             }
         }
     }
@@ -199,10 +305,6 @@ fn clip_axis(pos: i32, len: u32, limit: u32) -> Option<(u32, u32, u32)> {
     };
     let visible = len.checked_sub(skip)?.min(limit.checked_sub(start)?);
     (visible > 0).then_some((skip, start, visible))
-}
-
-fn to_i32(value: u32) -> i32 {
-    i32::try_from(value).unwrap_or(i32::MAX)
 }
 
 #[cfg(test)]
@@ -248,6 +350,86 @@ mod tests {
         assert_eq!(t.get_pixel(3, 3), Color::rgb(3, 3, 1));
         assert_eq!(t.get_pixel(4, 0), Color::TRANSPARENT);
         assert_eq!(t.get_pixel(0, 4), Color::TRANSPARENT);
+    }
+
+    /// A 4 x 4 texture: opaque except a transparent pixel at (1, 1) and a half-transparent one
+    /// at (3, 2).
+    fn holey() -> Texture {
+        let mut texture = Texture::from_rgba(4, 4, vec![Color::RED; 16]).unwrap();
+        texture.pixels[5] = Color::TRANSPARENT;
+        texture.pixels[2 * 4 + 3] = Color::rgba(0, 0, 255, 100);
+        texture
+    }
+
+    #[test]
+    fn rect_transparency_is_checked_inside_the_texture() {
+        let t = holey();
+        let clear = Texture::from_rgba(4, 4, vec![Color::TRANSPARENT; 16]).unwrap();
+        assert!(clear.is_rect_transparent(Rect::new(0, 0, 4, 4)));
+        assert!(!t.is_rect_transparent(Rect::new(0, 0, 4, 4)));
+        // A sub-rect that holds only the transparent pixel, and one that misses it.
+        assert!(t.is_rect_transparent(Rect::new(1, 1, 1, 1)));
+        assert!(!t.is_rect_transparent(Rect::new(1, 0, 1, 2)));
+        // The part outside the texture counts as transparent.
+        assert!(clear.is_rect_transparent(Rect::new(2, 2, 10, 10)));
+        assert!(clear.is_rect_transparent(Rect::new(9, 9, 2, 2)));
+        assert!(!t.is_rect_transparent(Rect::new(0, 0, 10, 10)));
+    }
+
+    #[test]
+    fn rect_opacity_needs_every_pixel_opaque_and_inside() {
+        let t = holey();
+        assert!(!t.is_rect_opaque(Rect::new(0, 0, 4, 4)));
+        assert!(t.is_rect_opaque(Rect::new(0, 0, 4, 1)));
+        assert!(t.is_rect_opaque(Rect::new(2, 2, 1, 2)));
+        // The transparent and the half-transparent pixels.
+        assert!(!t.is_rect_opaque(Rect::new(0, 0, 2, 2)));
+        assert!(!t.is_rect_opaque(Rect::new(2, 1, 2, 2)));
+        // Empty, or reaching past the texture, is not opaque.
+        assert!(!t.is_rect_opaque(Rect::new(0, 0, 0, 2)));
+        assert!(!t.is_rect_opaque(Rect::new(0, 0, 2, 0)));
+        assert!(!t.is_rect_opaque(Rect::new(3, 0, 2, 1)));
+        assert!(!t.is_rect_opaque(Rect::new(0, 3, 1, 2)));
+        assert!(!t.is_rect_opaque(Rect::new(u32::MAX, 0, 2, 1)));
+    }
+
+    #[test]
+    fn transparent_pixels_leave_the_destination_alone() {
+        let mut fb = FrameBuffer::new(4, 4);
+        for pixel in &mut fb.pixels {
+            *pixel = Color::rgba(9, 9, 9, 77);
+        }
+        holey().blit_rect(&mut fb, 0, 0, Rect::new(0, 0, 4, 4));
+        assert_eq!(fb.get_pixel(1, 1), Some(Color::rgba(9, 9, 9, 77)));
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
+        // A translucent source blends over what is there.
+        assert_eq!(
+            fb.get_pixel(3, 2),
+            Some(Color::rgba(0, 0, 255, 100).blend_over(Color::rgba(9, 9, 9, 77)))
+        );
+    }
+
+    #[test]
+    fn toned_and_translucent_blits_match_the_pixel_by_pixel_result() {
+        let t = holey();
+        let offsets = [-100, 30, -255];
+        for (opacity, offsets) in [(128, [0; 3]), (255, offsets), (90, offsets)] {
+            let mut fast = FrameBuffer::new(5, 5);
+            fast.blend_pixel(2, 2, Color::rgba(50, 60, 70, 200));
+            let mut slow = fast.clone();
+            t.blit_rect_toned(&mut fast, 1, 1, Rect::new(0, 0, 4, 4), opacity, offsets);
+            for y in 0..4 {
+                for x in 0..4 {
+                    let mut color = t.get_pixel(x, y);
+                    let lut = crate::tone::tone_lut(offsets);
+                    color.r = lut[0][usize::from(color.r)];
+                    color.g = lut[1][usize::from(color.g)];
+                    color.b = lut[2][usize::from(color.b)];
+                    slow.blend_pixel(x as i32 + 1, y as i32 + 1, with_opacity(color, opacity));
+                }
+            }
+            assert_eq!(fast, slow, "opacity {opacity}, tone {offsets:?}");
+        }
     }
 
     #[test]

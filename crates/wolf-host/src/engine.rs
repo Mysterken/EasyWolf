@@ -3479,14 +3479,33 @@ impl EngineHost {
     pub fn extended_frame(&mut self) -> Option<&FrameBuffer> {
         self.extended_scene.as_ref()?;
         self.composite_extended_output();
-        Some(&self.extended_output)
+        if self.ui_scale > 1 {
+            Some(&self.extended_output)
+        } else {
+            self.extended_scene.as_ref()
+        }
     }
 
     /// Enlarges [`Self::extended_scene`] by the UI scale into [`Self::extended_output`] and puts
-    /// the game's own frame ([`Self::presentation`]) in its middle. [`Self::render`] does this
+    /// the game's own frame ([`Self::presentation`]) in its middle; at the scale 1 the scene is
+    /// the output, and only the middle is written. [`Self::render`] does this
     /// whenever the scene is extended.
     fn composite_extended_output(&mut self) {
         let factor = self.ui_scale.max(1);
+        if factor == 1 {
+            // The scene is already at the output's size and holds the margins: the game's frame
+            // goes into its middle, and the scene is what is shown.
+            if let Some(scene) = self.extended_scene.as_mut() {
+                let left = scene.width.saturating_sub(self.framebuffer.width) / 2;
+                let top = scene.height.saturating_sub(self.framebuffer.height) / 2;
+                scene.copy_from(
+                    &self.framebuffer,
+                    i32::try_from(left).unwrap_or(i32::MAX),
+                    i32::try_from(top).unwrap_or(i32::MAX),
+                );
+            }
+            return;
+        }
         // The game's frame in the scene's own pixels: it is drawn over the middle of the output,
         // so only the margins around it are enlarged from the scene.
         let (inner_w, inner_h) = {
@@ -3514,10 +3533,10 @@ impl EngineHost {
     /// The frame to present: the extended frame when "Extend Map" has one ([`Self::render`]
     /// composes it), else [`Self::presentation`].
     pub fn shown_frame(&self) -> &FrameBuffer {
-        if self.extended_scene.is_some() {
-            &self.extended_output
-        } else {
-            self.presentation()
+        match self.extended_scene.as_ref() {
+            Some(_) if self.ui_scale > 1 => &self.extended_output,
+            Some(scene) => scene,
+            None => self.presentation(),
         }
     }
 
@@ -5056,6 +5075,82 @@ mod tests {
                 assert_eq!(
                     host.framebuffer, wide_frame,
                     "{order:?}, linked {link_to_scroll}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_extended_frame_is_the_scene_itself_at_ui_scale_1_and_the_output_above() {
+        for ui_scale in [1, 2] {
+            let mut host = host_with_a_parallel_event();
+            host.clear_color = Color::RED;
+            host.set_ui_scale(ui_scale);
+            host.set_extend_aspect(Some(20.0 / 9.0));
+            host.step();
+            host.render();
+            let scene = host.extended_scene.clone().expect("an extended scene");
+            let game = host.presentation().clone();
+            let factor = ui_scale.max(1);
+            let shown = host.shown_frame().clone();
+            assert_eq!(
+                (shown.width, shown.height),
+                (scene.width * factor, scene.height * factor),
+                "ui scale {ui_scale}"
+            );
+            // The game's frame is in the middle, drawn over what the scene held there.
+            let left = (shown.width - game.width) / 2;
+            let top = (shown.height - game.height) / 2;
+            assert_eq!(
+                middle_of(&shown, (game.width, game.height), (left, top)),
+                game,
+                "ui scale {ui_scale}"
+            );
+            // The margins are the scene's, enlarged.
+            assert_eq!(
+                shown.get_pixel(0, 0),
+                scene.get_pixel(0, 0),
+                "ui scale {ui_scale}"
+            );
+            let extended = host.extended_frame().expect("an extended frame").clone();
+            assert_eq!(extended, shown, "ui scale {ui_scale}");
+            if ui_scale == 1 {
+                // No copy at this scale: the scene is what is shown.
+                assert!(std::ptr::eq(
+                    host.shown_frame(),
+                    host.extended_scene.as_ref().unwrap()
+                ));
+                assert!(std::ptr::eq(
+                    host.extended_frame().unwrap(),
+                    host.extended_scene.as_ref().unwrap()
+                ));
+            } else {
+                assert!(std::ptr::eq(host.shown_frame(), &host.extended_output));
+            }
+        }
+    }
+
+    #[test]
+    fn the_scene_keeps_its_margins_when_the_ui_scale_changes_without_a_render() {
+        let mut host = host_with_a_parallel_event();
+        host.clear_color = Color::RED;
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        host.step();
+        host.render();
+        let scene = host.extended_scene.clone().expect("an extended scene");
+        host.set_ui_scale(2);
+        let frame = host.extended_frame().expect("an extended frame").clone();
+        assert_eq!(
+            (frame.width, frame.height),
+            (scene.width * 2, scene.height * 2)
+        );
+        // The margins on the left are the scene's left columns, enlarged.
+        for y in [0, frame.height / 2, frame.height - 1] {
+            for x in [0, 1, 100] {
+                assert_eq!(
+                    frame.get_pixel(x, y),
+                    scene.get_pixel(x / 2, y / 2),
+                    "({x}, {y})"
                 );
             }
         }

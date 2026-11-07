@@ -312,7 +312,12 @@ fn draw_characters_and_triangles(
     let view = &scene.tilemap;
     let tile_size = view.tile_size;
     let (_, rows) = visible_tiles(camera, tile_size, view.map.width, view.map.height);
-    let layers = view.map.layer_count as usize;
+    // A set with no triangle tile has none to draw between the characters.
+    let layers = if view.tileset.has_triangle_tiles() {
+        view.map.layer_count as usize
+    } else {
+        0
+    };
     // The visible rows from `drawn` on have no triangle drawn yet.
     let mut drawn = rows.start;
     let mut triangles_to = |framebuffer: &mut FrameBuffer, end: u32| {
@@ -348,14 +353,23 @@ fn draw_characters_and_triangles(
 
 /// `layer` over `dest`, pixel by pixel.
 fn composite(dest: &mut FrameBuffer, layer: &FrameBuffer) {
-    for y in 0..layer.height {
-        for x in 0..layer.width {
-            if let Some(color) = layer.get_pixel(x, y) {
-                dest.blend_pixel(
-                    i32::try_from(x).unwrap_or(i32::MAX),
-                    i32::try_from(y).unwrap_or(i32::MAX),
-                    color,
-                );
+    // Only the part both buffers cover, row by row.
+    let width = dest.width.min(layer.width) as usize;
+    let height = dest.height.min(layer.height) as usize;
+    let (dest_stride, layer_stride) = (dest.width as usize, layer.width as usize);
+    for y in 0..height {
+        let (Some(from), Some(to)) = (
+            layer.pixels.get(y * layer_stride..y * layer_stride + width),
+            dest.pixels
+                .get_mut(y * dest_stride..y * dest_stride + width),
+        ) else {
+            continue;
+        };
+        for (&src, dst) in from.iter().zip(to.iter_mut()) {
+            match src.a {
+                0 => {}
+                u8::MAX => *dst = src,
+                _ => *dst = src.blend_over(*dst),
             }
         }
     }

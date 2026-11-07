@@ -625,6 +625,14 @@ impl Pictures {
         self.shown.iter().map(|(&id, picture)| (id, picture))
     }
 
+    /// The pictures whose ID is in `bounds`, by ascending ID.
+    pub fn range(
+        &self,
+        bounds: impl std::ops::RangeBounds<i32>,
+    ) -> impl DoubleEndedIterator<Item = (i32, &Picture)> {
+        self.shown.range(bounds).map(|(&id, picture)| (id, picture))
+    }
+
     /// Runs `command` now, or queues it for its delay, without image
     /// sizes ([`Pictures::apply_measured`]).
     pub fn apply(&mut self, command: PictureCommand) {
