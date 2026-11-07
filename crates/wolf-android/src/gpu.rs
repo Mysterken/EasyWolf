@@ -55,29 +55,42 @@ use crate::launcher_scene::LauncherScene;
 #[cfg(not(target_endian = "little"))]
 compile_error!("the launcher's pixels are uploaded as the bytes of little-endian words");
 
-/// The display rate to ask the system for, in frames per second, for the player's target: the
-/// target itself, or 0 for [`TargetFps::Auto`], which says the app has no preference and leaves the
-/// refresh rate to the display (`ANativeWindow_setFrameRate`'s "no preference").
-pub(crate) fn display_frame_rate(target: TargetFps) -> f32 {
-    target.hz().map_or(0.0, |hz| {
-        // 60, 90 or 120: exact in an `f32`.
+/// The display rate to ask the system for, in frames per second.
+///
+/// The player's explicit target is asked as it is. `Auto` while a game runs asks for the game's
+/// own rate (`game_fps`, 60 for most games). Left with no preference, a variable-rate panel can
+/// settle on 90 or 120 Hz, where the 60 ticks a second of the game do not share the refresh
+/// cycles evenly and a scrolling map judders; asked for the game's rate, the system picks a
+/// multiple of it, so every game frame is shown for the same number of cycles. `Auto` in the
+/// library (no game) says 0, the app has no preference, and the panel keeps its smooth scrolling.
+pub(crate) fn display_frame_rate(target: TargetFps, game_fps: Option<u32>) -> f32 {
+    let hz = target.hz().or(game_fps.filter(|&fps| fps > 0));
+    hz.map_or(0.0, |hz| {
+        // A small whole number: exact in an `f32`.
         #[allow(clippy::cast_precision_loss)]
-        let rate = hz as f32;
+        let rate = hz.min(MAX_DISPLAY_RATE) as f32;
         rate
     })
 }
 
+/// The highest rate asked of the display, whatever a game says its rate is.
+const MAX_DISPLAY_RATE: u32 = 240;
+
 /// Tells the system which refresh rate the app's frames are meant for, so a variable-rate panel
 /// can run at it (`ANativeWindow_setFrameRate`, Android 11 and newer). Returns whether the call
 /// was made: false on an older Android, on a window with no native surface and off Android.
-pub(crate) fn set_display_frame_rate(window: &Window, target: TargetFps) -> bool {
+pub(crate) fn set_display_frame_rate(
+    window: &Window,
+    target: TargetFps,
+    game_fps: Option<u32>,
+) -> bool {
     #[cfg(target_os = "android")]
     {
-        frame_rate::apply(window, display_frame_rate(target))
+        frame_rate::apply(window, display_frame_rate(target, game_fps))
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (window, display_frame_rate(target));
+        let _ = (window, display_frame_rate(target, game_fps));
         false
     }
 }
@@ -1268,16 +1281,29 @@ impl GpuPresenter {
 mod tests {
 
     #[test]
-    fn the_target_rate_is_asked_in_frames_per_second_and_auto_has_no_preference() {
+    fn the_target_rate_is_asked_in_frames_per_second() {
         use super::display_frame_rate;
         for (target, rate) in [
-            (TargetFps::Auto, 0.0),
             (TargetFps::Hz60, 60.0),
             (TargetFps::Hz90, 90.0),
             (TargetFps::Hz120, 120.0),
         ] {
-            assert_eq!(display_frame_rate(target), rate, "{target:?}");
+            // The player's pick is asked whatever the game runs at.
+            assert_eq!(display_frame_rate(target, None), rate, "{target:?}");
+            assert_eq!(display_frame_rate(target, Some(30)), rate, "{target:?}");
         }
+    }
+
+    #[test]
+    fn auto_asks_for_the_games_rate_and_the_library_has_no_preference() {
+        use super::display_frame_rate;
+        assert_eq!(display_frame_rate(TargetFps::Auto, Some(60)), 60.0);
+        assert_eq!(display_frame_rate(TargetFps::Auto, Some(30)), 30.0);
+        // No game, or a rate that makes no sense: the display decides.
+        assert_eq!(display_frame_rate(TargetFps::Auto, None), 0.0);
+        assert_eq!(display_frame_rate(TargetFps::Auto, Some(0)), 0.0);
+        // A game that claims an absurd rate is not asked for it.
+        assert_eq!(display_frame_rate(TargetFps::Auto, Some(u32::MAX)), 240.0);
     }
 
     #[test]

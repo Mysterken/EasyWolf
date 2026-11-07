@@ -17,7 +17,7 @@ use slint::{
     ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, SharedString, VecModel,
 };
 use wolf_render::overlay::{HudBounds, HudCorner, HudMode, HudStats};
-use wolf_render::{Color, HudRow, HudSnapshot, HudTab, HudTone};
+use wolf_render::{Color, HudPanel, HudRow, HudSnapshot, HudTab, HudTone};
 
 use crate::slint_overlay::scale_for;
 use crate::slint_platform;
@@ -270,14 +270,16 @@ impl SlintHud {
         true
     }
 
-    /// Shows the panel over a `window` game window: `snapshot` scrolled past `scroll` rows, and
-    /// the state of the quick `tools`.
+    /// Shows the panel over a `window` game window: `snapshot` scrolled past `scroll` rows and
+    /// panned `pan` characters to the left (never past [`Self::max_pan`]), and the state of the
+    /// quick `tools`.
     pub fn show_panel(
         &mut self,
         window: (u32, u32),
         ui_scale: f32,
         snapshot: &HudSnapshot,
         scroll: u32,
+        pan: u32,
         tools: HudTools,
     ) {
         let scale = scale_for(window.0, window.1, ui_scale);
@@ -333,6 +335,16 @@ impl SlintHud {
             ui.set_show_tools(tools.enabled);
             self.fresh = true;
         }
+        let columns = i32::try_from(snapshot.columns()).unwrap_or(i32::MAX);
+        if ui.get_content_columns() != columns {
+            ui.set_content_columns(columns);
+            self.fresh = true;
+        }
+        let pan = i32::try_from(pan).unwrap_or(i32::MAX);
+        if ui.get_pan() != pan {
+            ui.set_pan(pan);
+            self.fresh = true;
+        }
         let first = (scroll as usize).min(snapshot.rows.len().saturating_sub(1));
         let rows: Vec<HudRow> = snapshot
             .rows
@@ -347,6 +359,12 @@ impl SlintHud {
         if sync_rows(&self.rows_model, &mut self.rows, &rows) {
             self.fresh = true;
         }
+    }
+
+    /// How many characters the rows of the panel can be panned: the widest row past the card.
+    /// 0 while the rows fit, or the panel is not shown.
+    pub fn max_pan(&self) -> u32 {
+        u32::try_from(self.ui.get_max_pan()).unwrap_or(0)
     }
 
     /// Sizes the Slint window, drawing it again in full when the size is new.
@@ -484,6 +502,12 @@ fn cell_data(row: &HudRow) -> HudRowData {
         .collect();
     HudRowData {
         indent: i32::try_from(row.indent).unwrap_or(0),
+        panel: match row.panel {
+            HudPanel::None => 0,
+            HudPanel::Top => 1,
+            HudPanel::Middle => 2,
+            HudPanel::Bottom => 3,
+        },
         cells: ModelRc::new(VecModel::from(cells)),
     }
 }
@@ -539,6 +563,7 @@ mod tests {
                 tone: HudTone::Value,
                 width: 0,
             }],
+            panel: HudPanel::None,
         }
     }
 
@@ -693,7 +718,7 @@ mod tests {
     fn the_panel_fills_the_window_with_a_card_and_hands_back_its_presses() {
         let mut hud = SlintHud::new();
         let window = (1280, 720);
-        hud.show_panel(window, 1.0, &snapshot(HudTab::Engine), 0, tools());
+        hud.show_panel(window, 1.0, &snapshot(HudTab::Engine), 0, 0, tools());
         assert!(hud.refresh());
         assert!(hud.is_panel());
         assert_eq!(
@@ -718,7 +743,7 @@ mod tests {
     fn a_press_on_a_tab_a_tool_or_the_stepper_is_an_event() {
         let mut hud = SlintHud::new();
         let window = (1280, 720);
-        hud.show_panel(window, 1.0, &snapshot(HudTab::Engine), 0, tools());
+        hud.show_panel(window, 1.0, &snapshot(HudTab::Engine), 0, 0, tools());
         hud.refresh();
         let scale = scale_for(window.0, window.1, 1.0);
         let card_x = hud.ui.get_card_width();
@@ -750,9 +775,9 @@ mod tests {
         let mut hud = SlintHud::new();
         let window = (1280, 720);
         let mut shown = snapshot(HudTab::Engine);
-        hud.show_panel(window, 1.0, &shown, 0, tools());
+        hud.show_panel(window, 1.0, &shown, 0, 0, tools());
         assert_eq!(hud.rows_model.row_count(), 40);
-        hud.show_panel(window, 1.0, &shown, 25, tools());
+        hud.show_panel(window, 1.0, &shown, 25, 0, tools());
         assert_eq!(hud.rows_model.row_count(), 15, "40 rows past 25 are 15");
         assert_eq!(
             hud.rows_model
@@ -766,10 +791,10 @@ mod tests {
         );
         hud.refresh();
         // The same list again changes nothing; a changed row is written in place.
-        hud.show_panel(window, 1.0, &shown, 25, tools());
+        hud.show_panel(window, 1.0, &shown, 25, 0, tools());
         assert!(!hud.refresh(), "the same content is not drawn again");
         shown.rows[30] = row("changed");
-        hud.show_panel(window, 1.0, &shown, 25, tools());
+        hud.show_panel(window, 1.0, &shown, 25, 0, tools());
         assert_eq!(hud.rows_model.row_count(), 15);
         assert_eq!(
             hud.rows_model
@@ -783,19 +808,57 @@ mod tests {
         );
         assert!(hud.refresh());
         // A scroll past the end keeps the last row.
-        hud.show_panel(window, 1.0, &shown, 900, tools());
+        hud.show_panel(window, 1.0, &shown, 900, 0, tools());
         assert_eq!(hud.rows_model.row_count(), 1);
+    }
+
+    #[test]
+    fn rows_wider_than_the_card_can_be_panned_and_narrow_ones_cannot() {
+        let window = (1280, 720);
+        let mut hud = SlintHud::new();
+        hud.show_panel(window, 1.0, &snapshot(HudTab::Engine), 0, 0, tools());
+        hud.refresh();
+        assert_eq!(hud.max_pan(), 0, "short rows fit the card");
+
+        let wide = HudRow {
+            indent: 0,
+            cells: vec![HudCell {
+                text: "x".repeat(300),
+                tone: HudTone::Value,
+                width: 0,
+            }],
+            panel: HudPanel::None,
+        };
+        let shown = HudSnapshot {
+            tab: HudTab::Pictures,
+            rows: vec![wide],
+            ..HudSnapshot::default()
+        };
+        hud.show_panel(window, 1.0, &shown, 0, 0, tools());
+        hud.refresh();
+        let room = hud.max_pan();
+        assert!(room > 100, "{room} characters past the card");
+        assert!(room < 300, "the card shows some of them");
+
+        // A pan moves the rows and a pan past the end stops at it.
+        let before = opaque(&hud);
+        hud.show_panel(window, 1.0, &shown, 0, 40, tools());
+        hud.refresh();
+        assert!(hud.has_fresh_frame(), "the pan draws again");
+        hud.show_panel(window, 1.0, &shown, 0, 5000, tools());
+        hud.refresh();
+        assert!(opaque(&hud) > 0 && before > 0);
     }
 
     #[test]
     fn the_variable_tab_has_a_pager_and_the_other_tabs_do_not() {
         let mut hud = SlintHud::new();
         let window = (1280, 720);
-        hud.show_panel(window, 1.0, &snapshot(HudTab::Variables), 0, tools());
+        hud.show_panel(window, 1.0, &snapshot(HudTab::Variables), 0, 0, tools());
         assert!(hud.ui.get_show_pager());
         assert_eq!(hud.ui.get_page_text().as_str(), "Page 1/500");
         assert_eq!(hud.ui.get_tab(), 2);
-        hud.show_panel(window, 1.0, &snapshot(HudTab::Audio), 0, tools());
+        hud.show_panel(window, 1.0, &snapshot(HudTab::Audio), 0, 0, tools());
         assert!(!hud.ui.get_show_pager());
         assert_eq!(hud.ui.get_tab(), 3);
     }
@@ -810,12 +873,12 @@ mod tests {
             speed: 4,
             enabled: true,
         };
-        hud.show_panel((1280, 720), 1.0, &snapshot(HudTab::Engine), 0, on);
+        hud.show_panel((1280, 720), 1.0, &snapshot(HudTab::Engine), 0, 0, on);
         assert!(hud.ui.get_no_clip() && hud.ui.get_show_collision());
         assert!(!hud.ui.get_show_event_ids());
         assert_eq!(hud.ui.get_speed(), 4);
         assert!(!hud.narrow(), "a desktop window has room");
-        hud.show_panel((1080, 2400), 1.0, &snapshot(HudTab::Engine), 0, on);
+        hud.show_panel((1080, 2400), 1.0, &snapshot(HudTab::Engine), 0, 0, on);
         assert!(hud.narrow(), "a phone held upright has none");
         assert!(SlintHud::is_narrow(1080, 2400, 1.0));
         assert!(!SlintHud::is_narrow(1920, 1080, 1.0));

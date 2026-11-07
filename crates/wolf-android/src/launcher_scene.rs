@@ -100,6 +100,9 @@ pub enum LauncherEvent {
     /// "Save Changes" of the details sheet of game `n` of the list: the form is
     /// [`LauncherScene::details_form`].
     SaveDetails(usize),
+    /// The details sheet of game `n` of the list came up: the app may tell what controls the
+    /// game reads ([`LauncherScene::set_controls`]).
+    OpenDetails(usize),
 }
 
 /// One answer a setting's row offers, and what it asks of the app.
@@ -590,6 +593,7 @@ impl LauncherScene {
                 LauncherUiEvent::ToggleFavorite(at) => LauncherEvent::ToggleFavorite(at),
                 LauncherUiEvent::ChangeIcon => LauncherEvent::ChangeIcon,
                 LauncherUiEvent::SaveDetails(at) => LauncherEvent::SaveDetails(at),
+                LauncherUiEvent::OpenDetails(at) => LauncherEvent::OpenDetails(at),
                 LauncherUiEvent::Option(at) => match self.options.get(at) {
                     Some(option) => option.event,
                     None => continue,
@@ -823,6 +827,98 @@ impl LauncherScene {
         self.screen.set_details_icon(bytes)
     }
 
+    // ----- a controller on the library -----
+
+    /// How many cards a row of the library holds.
+    pub fn columns(&self) -> usize {
+        self.screen.columns()
+    }
+
+    /// The card the controller's focus is on, a place among the cards shown; -1 for none.
+    pub fn focused_index(&self) -> i32 {
+        self.screen.focused_index()
+    }
+
+    /// Moves the focus one card (`dx`, +1 right, -1 left) or one row (`dy`) on; a sheet or a
+    /// question that is up keeps the focus where it is.
+    pub fn move_focus(&mut self, dx: i32, dy: i32) {
+        if self.screen.has_dialog() {
+            return;
+        }
+        let columns = self.screen.columns();
+        match (dx.signum(), dy.signum()) {
+            (1, _) => self.screen.focus_next(),
+            (-1, _) => self.screen.focus_prev(),
+            (_, 1) => self.screen.focus_down(columns),
+            (_, -1) => self.screen.focus_up(columns),
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    /// The controller's confirm button; see [`SlintLauncher::press_primary`].
+    pub fn press_primary(&mut self) -> bool {
+        let acted = self.screen.press_primary();
+        self.pull_events();
+        self.dirty |= acted;
+        acted
+    }
+
+    /// The controller's cancel button: closes the sheet or question that is up, else closes the
+    /// search row. False when there was nothing to close.
+    pub fn cancel(&mut self) -> bool {
+        let closed = if self.screen.has_dialog() {
+            self.screen.back()
+        } else if self.screen.is_search_open() {
+            self.screen.toggle_search();
+            true
+        } else {
+            false
+        };
+        self.pull_events();
+        self.dirty |= closed;
+        closed
+    }
+
+    /// The controller's X button: the search row comes out, or goes.
+    pub fn toggle_search(&mut self) {
+        self.screen.toggle_search();
+        self.dirty = true;
+    }
+
+    /// The controller's Y button: the sheet of the game under the focus.
+    pub fn open_focused_actions(&mut self) -> bool {
+        let opened = self.screen.open_focused_actions();
+        self.dirty |= opened;
+        opened
+    }
+
+    /// The controller's Select button: the shelf and the list swap.
+    pub fn toggle_layout(&mut self) {
+        self.screen.toggle_layout();
+        self.dirty = true;
+    }
+
+    /// The controller's shoulder buttons: the order of the games steps on or back.
+    pub fn step_sort(&mut self, forward: bool) {
+        if self.screen.has_dialog() {
+            return;
+        }
+        self.screen.step_sort(forward);
+        self.dirty = true;
+    }
+
+    /// Says what the game `slug` reads, in words; `None` forgets it. The details sheet lists it.
+    pub fn set_controls(&mut self, slug: &str, summary: Option<&str>) {
+        self.screen.set_controls(slug, summary);
+        self.dirty = true;
+    }
+
+    /// Whether the search row is out.
+    pub fn is_search_open(&self) -> bool {
+        self.screen.is_search_open()
+    }
+
     /// The games' cards the search shows, as places of the list.
     pub fn shown_games(&self) -> Vec<usize> {
         self.screen.shown_games()
@@ -970,9 +1066,10 @@ mod tests {
         tap(&mut scene, LauncherSpot::EditRow);
         assert_eq!(
             scene.take_event(),
-            None,
-            "the sheet opens, nothing is saved yet"
+            Some(LauncherEvent::OpenDetails(1)),
+            "the sheet opens and asks what the game reads; nothing is saved yet"
         );
+        assert_eq!(scene.take_event(), None);
         tap(&mut scene, LauncherSpot::ChangeIcon);
         assert_eq!(scene.take_event(), Some(LauncherEvent::ChangeIcon));
         tap(&mut scene, LauncherSpot::SaveDetails);

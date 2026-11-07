@@ -44,6 +44,8 @@ export component Thumb inherits Rectangle {
 // A tap launches it (or opens the sheet of an archive to install); a long press opens its actions.
 export component GameCard inherits Rectangle {
     in property <GameItem> game;
+    // A controller's D-pad stands on this tile: a ring round the well.
+    in property <bool> is-focused: false;
     // The height of the title's block under the square well.
     in property <length> title-h: 46px;
     callback launch();
@@ -184,8 +186,8 @@ export component GameCard inherits Rectangle {
         width: parent.width;
         height: parent.width;
         border-radius: 16px;
-        border-width: touch.pressed ? 2px : 1px;
-        border-color: touch.pressed ? Pal.focus-ring : Pal.outline;
+        border-width: (touch.pressed || root.is-focused) ? 3px : 1px;
+        border-color: (touch.pressed || root.is-focused) ? Pal.focus-ring : Pal.outline;
     }
 }
 
@@ -193,6 +195,8 @@ export component GameCard inherits Rectangle {
 // patches), what the library knows of it and the dots.
 export component GameListRow inherits Rectangle {
     in property <GameItem> game;
+    // A controller's D-pad stands on this row: a ring round it and a lighter ground.
+    in property <bool> is-focused: false;
     callback launch();
     callback actions();
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
@@ -201,7 +205,7 @@ export component GameListRow inherits Rectangle {
     // Every row says "X Saves", a drawn dot, "Y Patches": never where the game is.
     property <string> saves-part: GameText.saves(root.game.saves-count);
     property <string> patches-part: GameText.patches(root.game.patches-count);
-    background: touch.pressed ? Pal.surface-hi : Pal.surface;
+    background: (touch.pressed || root.is-focused) ? Pal.surface-hi : Pal.surface;
     animate background { duration: 140ms; }
     border-radius: 10px;
     HorizontalLayout {
@@ -353,7 +357,7 @@ export component GameListRow inherits Rectangle {
     }
     Rectangle {
         border-radius: 10px;
-        border-width: touch.pressed ? 2px : 1px;
-        border-color: touch.pressed ? Pal.focus-ring : Pal.outline;
+        border-width: (touch.pressed || root.is-focused) ? 2px : 1px;
+        border-color: (touch.pressed || root.is-focused) ? Pal.focus-ring : Pal.outline;
     }
 }

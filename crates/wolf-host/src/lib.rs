@@ -21,6 +21,7 @@ pub mod engine;
 pub mod file_source;
 pub mod files;
 pub mod fonts;
+pub mod game_controls;
 pub mod game_metadata;
 pub mod game_source;
 #[cfg(not(target_arch = "wasm32"))]

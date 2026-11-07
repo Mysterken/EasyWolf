@@ -358,11 +358,11 @@ pub struct DesktopApp {
     /// The fingers whose touch began on the modal.
     modal_touches: Vec<u64>,
     /// The left button went down on the diagnostic panel and has not come up: the window y the
-    /// last scrolled line was measured from.
-    panel_mouse: Option<f64>,
+    /// last scrolled line, and the x the rows were last panned, were measured from.
+    panel_mouse: Option<(f64, f64)>,
     /// The finger that began on the diagnostic panel, and the window y its last scrolled line
     /// was measured from.
-    panel_touch: Option<(u64, f64)>,
+    panel_touch: Option<(u64, (f64, f64))>,
 }
 
 /// How the ticks are paced and the note about the timer that goes with it.
@@ -744,16 +744,29 @@ impl DesktopApp {
         taken
     }
 
-    /// The pointer or finger that pressed the panel moved to window `y`, which `anchor` was the
-    /// last line's start: scrolls a line per few pixels. Returns the anchor to keep.
-    fn panel_drag(&mut self, anchor: f64, y: f64) -> f64 {
+    /// The pointer or finger that pressed the panel moved to window `position`, from which
+    /// `anchor` (x, y) was the last pan and the last line's start: scrolls a line per few pixels
+    /// down, or pans a few characters per few pixels sideways, whichever way it went further.
+    /// Returns the anchor to keep.
+    fn panel_drag(&mut self, anchor: (f64, f64), position: (f64, f64)) -> (f64, f64) {
         #[allow(clippy::cast_possible_truncation)]
-        let dy = (y - anchor) as i32;
-        if self.host.hud_drag(dy) {
+        let (dx, dy) = (
+            (position.0 - anchor.0) as i32,
+            (position.1 - anchor.1) as i32,
+        );
+        let (moved, kept) = if dx.abs() > dy.abs() {
+            (
+                self.host.hud_pan(dx, self.session.hud_max_pan()),
+                (position.0, anchor.1),
+            )
+        } else {
+            (self.host.hud_drag(dy), (anchor.0, position.1))
+        };
+        if moved {
             if let Some(presenter) = &self.presenter {
                 presenter.window().request_redraw();
             }
-            y
+            kept
         } else {
             anchor
         }
@@ -770,13 +783,13 @@ impl DesktopApp {
     ) -> bool {
         match phase {
             TouchPhase::Started if self.host.hud.is_open() => {
-                self.panel_touch = Some((id, position.1));
+                self.panel_touch = Some((id, position));
                 self.panel_press(position, size);
                 true
             }
             TouchPhase::Moved if self.panel_touch.is_some_and(|(held, _)| held == id) => {
                 if let Some((_, anchor)) = self.panel_touch {
-                    let anchor = self.panel_drag(anchor, position.1);
+                    let anchor = self.panel_drag(anchor, position);
                     self.panel_touch = Some((id, anchor));
                 }
                 true
@@ -946,7 +959,7 @@ impl ApplicationHandler for DesktopApp {
                 let position = (position.x, position.y);
                 self.cursor = Some(position);
                 if let Some(anchor) = self.panel_mouse {
-                    self.panel_mouse = Some(self.panel_drag(anchor, position.1));
+                    self.panel_mouse = Some(self.panel_drag(anchor, position));
                 } else if !self.session.is_open() {
                     // The mouse moving, a button down or not, is the click's, the drag's and the
                     // hover's of a choice window or a script screen.
@@ -971,7 +984,7 @@ impl ApplicationHandler for DesktopApp {
                     && let Some(position) = self.cursor
                     && let Some(size) = self.window_size()
                 {
-                    self.panel_mouse = Some(position.1);
+                    self.panel_mouse = Some(position);
                     self.panel_press(position, size);
                 } else if self.host.hud.is_open() && !self.session.is_open() {
                     // The panel covers the window: no other button reaches the game.

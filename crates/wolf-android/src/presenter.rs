@@ -142,9 +142,9 @@ pub(crate) struct Presenter {
     filter_mode: FilterMode,
     /// How the GPU presents a frame (the player's vsync setting); the CPU path has no choice.
     vsync_mode: VsyncMode,
-    /// The refresh rate the system was last asked for on this window; `None` until the first
-    /// request, which a new window always gets.
-    target_fps: Option<TargetFps>,
+    /// The refresh rate the system was last asked for on this window (the target and the rate of
+    /// the game that runs); `None` until the first request, which a new window always gets.
+    target_fps: Option<(TargetFps, Option<u32>)>,
 }
 
 impl Presenter {
@@ -193,11 +193,12 @@ impl Presenter {
     }
 
     /// Asks the display for the player's target refresh rate: at once for a new window, then when
-    /// the target changes. Cheap enough to give on every frame.
-    pub(crate) fn set_target_fps(&mut self, target: TargetFps) {
-        if self.target_fps != Some(target) {
-            self.target_fps = Some(target);
-            set_display_frame_rate(&self.window, target);
+    /// the target or the game's rate (`game_fps`, `None` in the library) changes. Cheap enough to
+    /// give on every frame.
+    pub(crate) fn set_target_fps(&mut self, target: TargetFps, game_fps: Option<u32>) {
+        if self.target_fps != Some((target, game_fps)) {
+            self.target_fps = Some((target, game_fps));
+            set_display_frame_rate(&self.window, target, game_fps);
         }
     }
 

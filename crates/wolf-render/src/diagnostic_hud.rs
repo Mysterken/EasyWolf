@@ -52,6 +52,8 @@ const PAGE_LABEL_CHARS: u32 = 12;
 const SCROLL_KEY_LIMIT: u32 = 1000;
 /// A drag shorter than this many pixels is a wobble, not a scroll.
 const DRAG_THRESHOLD: i32 = 8;
+/// How many characters one step of a sideways drag pans.
+const PAN_STEP: u32 = 3;
 /// The most lines a single scroll event moves.
 const SCROLL_BURST: u32 = 64;
 
@@ -188,6 +190,8 @@ pub struct DiagnosticHud {
     tab: HudTab,
     page: u32,
     scroll: u32,
+    /// How many characters the external panel's wide rows are panned past, from 0.
+    pan: u32,
     /// Another renderer draws the panel (the host's Slint one): a press is kept for it to take
     /// ([`Self::take_press`]) rather than hit-tested against the 8 x 8 console's layout.
     external: bool,
@@ -229,6 +233,12 @@ impl DiagnosticHud {
         self.scroll
     }
 
+    /// How many characters the panel's rows are panned past to the left, from 0: a table wider
+    /// than the card is read by dragging it sideways ([`Self::handle_pan`]).
+    pub fn pan(&self) -> u32 {
+        self.pan
+    }
+
     /// Applies `key`; true when the panel took it, so the game must not see it: the tab keys
     /// always, the rest only while they have something to close, turn or scroll.
     pub fn handle(&mut self, key: HudKey) -> bool {
@@ -247,6 +257,7 @@ impl DiagnosticHud {
             HudKey::TabPrev if self.is_open() => {
                 self.tab = self.tab.prev();
                 self.scroll = 0;
+                self.pan = 0;
                 if !self.is_open() {
                     self.tab = HudTab::Events;
                 }
@@ -269,17 +280,20 @@ impl DiagnosticHud {
             self.tab = tab;
         }
         self.scroll = 0;
+        self.pan = 0;
     }
 
     /// Steps to the next tab ([`HudTab::next`]).
     pub fn cycle(&mut self) {
         self.tab = self.tab.next();
         self.scroll = 0;
+        self.pan = 0;
     }
 
     pub fn close(&mut self) {
         self.tab = HudTab::None;
         self.scroll = 0;
+        self.pan = 0;
     }
 
     /// The next page of variables, wrapping after the last; a no-op away from the variable tab.
@@ -402,6 +416,25 @@ impl DiagnosticHud {
             true
         } else if dy < -DRAG_THRESHOLD {
             self.scroll_down(max_rows);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A finger or pointer moved `dx` pixels to the right since the panel last panned. Moving
+    /// right by more than a few pixels brings the left of the rows back, moving left toward the
+    /// right end of rows `max_pan` characters wider than the card. True when it panned; the
+    /// caller then restarts the drag from the current position, as for [`Self::handle_drag`].
+    pub fn handle_pan(&mut self, dx: i32, max_pan: u32) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        if dx > DRAG_THRESHOLD && self.pan > 0 {
+            self.pan = self.pan.saturating_sub(PAN_STEP);
+            true
+        } else if dx < -DRAG_THRESHOLD && self.pan < max_pan {
+            self.pan = self.pan.saturating_add(PAN_STEP).min(max_pan);
             true
         } else {
             false
@@ -1024,8 +1057,16 @@ fn on_off(on: bool) -> &'static str {
     if on { "ON" } else { "OFF" }
 }
 
-/// Tab 1: performance, map, hero and interpreters.
-fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
+/// The four groups of the engine tab, each with its lines: performance, the world and the camera
+/// (the map, the hero, the stream), the interpreters, and the faults.
+struct EngineSections {
+    performance: Vec<Line>,
+    world: Vec<Line>,
+    interpreters: Vec<Line>,
+    diagnostics: Vec<Line>,
+}
+
+fn engine_sections(view: &HudView<'_>) -> EngineSections {
     let runner = view.runner;
     let player = view.player;
     let perf = view.perf;
@@ -1063,13 +1104,20 @@ fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
             format!("{} active ({})", ids.len(), list.join(", "))
         }
     };
-    let mut lines = vec![
-        pairs(&[
-            ("FPS:", format!("{:.1}", perf.fps)),
-            ("tick:", format!("{}us", perf.tick_us)),
-            ("draw:", format!("{}us", perf.draw_us)),
-            ("Ticks:", perf.ticks.to_string()),
-        ]),
+    // The frame rate, under it the pacing and the memory for a host that measures them.
+    let mut performance = vec![pairs(&[
+        ("FPS:", format!("{:.1}", perf.fps)),
+        ("tick:", format!("{}us", perf.tick_us)),
+        ("draw:", format!("{}us", perf.draw_us)),
+        ("Ticks:", perf.ticks.to_string()),
+    ])];
+    if let Some(pacing) = perf.pacing {
+        performance.push(pacing.line());
+    }
+    if let Some(memory) = perf.memory {
+        performance.push(memory.line());
+    }
+    let mut world = vec![
         pairs(&[
             ("Map:", format!("ID {}", runner.map_id)),
             ("Size:", format!("{}x{}", info.size.0, info.size.1)),
@@ -1098,8 +1146,12 @@ fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
             line.push(Span::new(if on { WARN } else { VALUE }, on_off(on)));
             line
         },
-        Line::new(),
-        plain(TITLE, "Interpreters"),
+    ];
+    // After the hero's lines; a game that is not streamed has no such line.
+    if let Some(stream) = stream_line(view.stream) {
+        world.push(stream);
+    }
+    let interpreters = vec![
         pairs(&[("  Main:", main)]),
         pairs(&[(
             "  Parallel Common Events:",
@@ -1118,29 +1170,66 @@ fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
                 runner.interpreter.executed()
             ),
         )]),
-        Line::new(),
-        fault_header(view.fault_count),
     ];
-    lines.extend(
+    let mut diagnostics = vec![fault_header(view.fault_count)];
+    diagnostics.extend(
         view.recent_faults
             .iter()
             .map(|fault| vec![Span::new(WARN, format!("  {fault}"))]),
     );
-    // After the hero's lines; a game that is not streamed has no such line.
-    if let Some(stream) = stream_line(view.stream) {
-        lines.insert(4, stream);
+    EngineSections {
+        performance,
+        world,
+        interpreters,
+        diagnostics,
     }
-    // Under the frame rate; a host that does not measure the pacing has no such line.
-    let mut under_fps = 1;
-    if let Some(pacing) = view.perf.pacing {
-        lines.insert(under_fps, pacing.line());
-        under_fps += 1;
-    }
-    // Under the pacing; a host that does not measure its memory has no such line.
-    if let Some(memory) = view.perf.memory {
-        lines.insert(under_fps, memory.line());
-    }
+}
+
+/// Tab 1: performance, map, hero and interpreters.
+fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
+    let sections = engine_sections(view);
+    let mut lines = sections.performance;
+    lines.extend(sections.world);
+    lines.push(Line::new());
+    lines.push(plain(TITLE, "Interpreters"));
+    lines.extend(sections.interpreters);
+    lines.push(Line::new());
+    lines.extend(sections.diagnostics);
     lines
+}
+
+/// Tab 1 for a renderer that draws it itself: one card to each of the four groups.
+fn engine_cards(view: &HudView<'_>, narrow: bool) -> Vec<HudRow> {
+    let sections = engine_sections(view);
+    let mut rows = Vec::new();
+    for (title, lines) in [
+        ("Performance", sections.performance),
+        ("World & Camera", sections.world),
+        ("Interpreters", sections.interpreters),
+        ("Diagnostics", sections.diagnostics),
+    ] {
+        rows.extend(card(title, &lines, narrow));
+    }
+    rows
+}
+
+/// A card: its title, then `lines` as rows with the label of a pair first, and a blank row after.
+fn card(title: &str, lines: &[Line], narrow: bool) -> Vec<HudRow> {
+    let mut rows = vec![HudRow::of_line(&plain(TITLE, title))];
+    for row in rows_of(lines, narrow) {
+        // The card keeps its own margin; the indent of a legacy label would double it.
+        rows.push(HudRow { indent: 0, ..row });
+    }
+    let last = rows.len() - 1;
+    for (at, row) in rows.iter_mut().enumerate() {
+        row.panel = match (at, last) {
+            (0, _) => HudPanel::Top,
+            (at, last) if at == last => HudPanel::Bottom,
+            _ => HudPanel::Middle,
+        };
+    }
+    rows.push(HudRow::default());
+    rows
 }
 
 /// The `Faults: <count>` line, red once there is one.
@@ -1199,15 +1288,19 @@ fn snippet(text: &str) -> String {
 
 /// The columns of the picture table: the title and the characters the legacy console gives it
 /// (0: the rest of the line).
+///
+/// Packed to the longest figure each holds (an ID of four digits, a Z of five and a sign, the
+/// widest anchor name): a card is wide enough for the position, the size and the anchor, and the
+/// source, which is as wide as it is, is panned to.
 const PICTURE_COLUMNS: [(&str, u32); 9] = [
-    ("ID", 5),
-    ("Z", 5),
-    ("Type", 7),
-    ("Position", 13),
+    ("ID", 4),
+    ("Z", 6),
+    ("Type", 6),
+    ("Position", 12),
     ("Size", 9),
     ("Scale", 9),
-    ("Alpha", 6),
-    ("Anchor", 9),
+    ("Alpha", 5),
+    ("Anchor", 8),
     ("Source/Text", 0),
 ];
 
@@ -1571,12 +1664,28 @@ impl HudCell {
     }
 }
 
+/// Where a row stands in a card of the panel, which the renderer backs with a rounded tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudPanel {
+    /// The row is on the panel itself.
+    #[default]
+    None,
+    /// The first row of a card: its title.
+    Top,
+    /// A row inside a card.
+    Middle,
+    /// The last row of a card.
+    Bottom,
+}
+
 /// One line of the panel: cells side by side. No cell is a blank line.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HudRow {
     /// How far in the row starts, in spaces.
     pub indent: u32,
     pub cells: Vec<HudCell>,
+    /// The card the row belongs to.
+    pub panel: HudPanel,
 }
 
 impl HudRow {
@@ -1584,6 +1693,24 @@ impl HudRow {
     pub fn text(&self) -> String {
         let cells: Vec<&str> = self.cells.iter().map(|cell| cell.text.as_str()).collect();
         format!("{}{}", " ".repeat(self.indent as usize), cells.join(" "))
+    }
+
+    /// How many characters the row is wide, a cell as wide as its room or its text and the gap
+    /// of 8 pixels between cells counted as 2 characters of the panel's 7-pixel ones.
+    pub fn columns(&self) -> u32 {
+        let cells: usize = self
+            .cells
+            .iter()
+            .map(|cell| {
+                if cell.width > 0 {
+                    cell.width as usize
+                } else {
+                    cell.text.chars().count()
+                }
+            })
+            .sum();
+        let gaps = self.cells.len().saturating_sub(1) * 2;
+        u32::try_from(cells + gaps).map_or(u32::MAX, |width| width.saturating_add(self.indent))
     }
 
     fn of_line(line: &Line) -> Self {
@@ -1600,6 +1727,7 @@ impl HudRow {
         Self {
             indent: u32::try_from(indent).unwrap_or(0),
             cells,
+            panel: HudPanel::None,
         }
     }
 
@@ -1611,6 +1739,7 @@ impl HudRow {
                 .zip(columns)
                 .map(|(text, (_, width))| HudCell::new(tone, text.as_str(), *width))
                 .collect(),
+            panel: HudPanel::None,
         }
     }
 }
@@ -1627,7 +1756,7 @@ fn rows_of(lines: &[Line], narrow: bool) -> Vec<HudRow> {
         }
         let mut current = HudRow {
             indent: row.indent,
-            cells: Vec::new(),
+            ..HudRow::default()
         };
         for cell in row.cells {
             let starts_pair = cell.tone == HudTone::Label
@@ -1638,7 +1767,7 @@ fn rows_of(lines: &[Line], narrow: bool) -> Vec<HudRow> {
             if starts_pair {
                 let next = HudRow {
                     indent: current.indent,
-                    cells: Vec::new(),
+                    ..HudRow::default()
                 };
                 rows.push(std::mem::replace(&mut current, next));
             }
@@ -1664,6 +1793,16 @@ pub struct HudSnapshot {
 }
 
 impl HudSnapshot {
+    /// How many characters the widest row is wide ([`HudRow::columns`]): the width the rows need.
+    pub fn columns(&self) -> u32 {
+        self.pinned
+            .iter()
+            .chain(&self.rows)
+            .map(HudRow::columns)
+            .max()
+            .unwrap_or(0)
+    }
+
     fn new(tab: HudTab, page: u32) -> Self {
         Self {
             tab,
@@ -1682,7 +1821,7 @@ impl DiagnosticHud {
         let mut snapshot = HudSnapshot::new(self.tab, self.page);
         match self.tab {
             HudTab::None => {}
-            HudTab::Engine => snapshot.rows = rows_of(&engine_lines(view), narrow),
+            HudTab::Engine => snapshot.rows = engine_cards(view, narrow),
             HudTab::Audio => snapshot.rows = rows_of(&audio_lines(view), narrow),
             HudTab::Pictures => {
                 let shown = shown_pictures(view);
@@ -1727,6 +1866,7 @@ impl DiagnosticHud {
                         .extend(section.entries.chunks(across).map(|chunk| {
                             HudRow {
                                 indent: 2,
+                                panel: HudPanel::None,
                                 cells: chunk
                                     .iter()
                                     .map(|entry| {
@@ -2548,7 +2688,9 @@ mod tests {
         let mut hud = DiagnosticHud::new();
         hud.toggle(HudTab::Engine);
         let snapshot = hud.snapshot(&view(&runner, &player), false);
-        let first = &snapshot.rows[0];
+        // The first card's title, then its first row.
+        assert_eq!(snapshot.rows[0].text(), "Performance");
+        let first = &snapshot.rows[1];
         assert_eq!(first.cells[0].text, "FPS:");
         assert_eq!(first.cells[0].tone, HudTone::Label);
         assert_eq!(first.cells[1].text, "60.0");
@@ -2565,8 +2707,118 @@ mod tests {
             .iter()
             .find(|row| row.text().trim_start().starts_with("Main:"))
             .expect("the main interpreter's row");
-        assert_eq!(indented.indent, 2, "the console's two spaces survive");
+        assert_eq!(indented.indent, 0, "a card keeps its own margin");
         assert_eq!(indented.cells[0].text, "Main:");
+    }
+
+    #[test]
+    fn the_engine_tab_is_four_cards_with_a_title_a_body_and_a_blank_row_each() {
+        let (runner, player) = (EventRunner::new(), Player::new(0, 0));
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Engine);
+        let snapshot = hud.snapshot(&view(&runner, &player), false);
+        let titles: Vec<String> = snapshot
+            .rows
+            .iter()
+            .filter(|row| row.panel == HudPanel::Top)
+            .map(HudRow::text)
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Performance",
+                "World & Camera",
+                "Interpreters",
+                "Diagnostics"
+            ]
+        );
+        // Every card closes with a bottom row and a blank row of no card, and has a body between.
+        let mut rows = snapshot.rows.iter().peekable();
+        let mut cards = 0;
+        while let Some(row) = rows.next() {
+            assert_eq!(row.panel, HudPanel::Top, "a card starts with its title");
+            let mut body = 0;
+            loop {
+                let next = rows.next().expect("a card ends in a bottom row");
+                match next.panel {
+                    HudPanel::Middle => body += 1,
+                    HudPanel::Bottom => {
+                        body += 1;
+                        break;
+                    }
+                    other => panic!("{other:?} inside a card"),
+                }
+            }
+            assert!(body >= 1);
+            let blank = rows.next().expect("a blank row after the card");
+            assert!(blank.cells.is_empty() && blank.panel == HudPanel::None);
+            cards += 1;
+        }
+        assert_eq!(cards, 4);
+    }
+
+    #[test]
+    fn the_console_still_lists_the_engine_lines_in_one_run() {
+        let (runner, player) = (EventRunner::new(), Player::new(0, 0));
+        let lines = engine_lines(&view(&runner, &player));
+        let text = texts(&lines);
+        let at = |needle: &str| {
+            text.iter()
+                .position(|line| line.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} is listed"))
+        };
+        assert_eq!(at("FPS:"), 0);
+        assert!(at("FPS:") < at("Map:") && at("Map:") < at("Hero: Tile"));
+        assert!(at("Hero: Tile") < at("Interpreters") && at("Interpreters") < at("Main:"));
+        assert!(at("Main:") < at("Faults:"));
+    }
+
+    #[test]
+    fn the_columns_of_a_snapshot_are_its_widest_row() {
+        let (mut runner, player) = (EventRunner::new(), Player::new(0, 0));
+        show(&mut runner, 7, PictureSource::File("sky.png".to_owned()));
+        let mut hud = DiagnosticHud::new();
+        hud.toggle(HudTab::Pictures);
+        let snapshot = hud.snapshot(&view(&runner, &player), false);
+        let header = snapshot.pinned.last().expect("the column titles");
+        // The eight fixed columns are 59 characters and a gap of 2 follows each of the nine.
+        assert_eq!(
+            header.columns(),
+            59 + 11 + 8 * 2,
+            "Source/Text is 11 characters"
+        );
+        assert_eq!(
+            snapshot.columns(),
+            snapshot
+                .pinned
+                .iter()
+                .chain(&snapshot.rows)
+                .map(HudRow::columns)
+                .max()
+                .unwrap()
+        );
+        assert!(snapshot.columns() >= header.columns());
+    }
+
+    #[test]
+    fn a_sideways_drag_pans_the_rows_within_their_overflow() {
+        let mut hud = DiagnosticHud::new();
+        assert!(!hud.handle_pan(-30, 10), "closed");
+        hud.toggle(HudTab::Pictures);
+        assert!(!hud.handle_pan(-4, 10), "a wobble");
+        assert!(!hud.handle_pan(30, 10), "already at the left");
+        assert!(hud.handle_pan(-30, 10), "finger left: toward the right end");
+        assert_eq!(hud.pan(), PAN_STEP);
+        for _ in 0..10 {
+            hud.handle_pan(-30, 10);
+        }
+        assert_eq!(hud.pan(), 10, "never past the overflow");
+        assert!(!hud.handle_pan(-30, 10));
+        assert!(hud.handle_pan(30, 10), "finger right: back");
+        assert_eq!(hud.pan(), 10 - PAN_STEP);
+        // Another tab starts at the left.
+        hud.toggle(HudTab::Variables);
+        assert_eq!(hud.pan(), 0);
     }
 
     #[test]
@@ -2576,9 +2828,9 @@ mod tests {
         hud.toggle(HudTab::Engine);
         let wide = hud.snapshot(&view(&runner, &player), false);
         let narrow = hud.snapshot(&view(&runner, &player), true);
-        assert_eq!(wide.rows[0].cells.len(), 8, "four pairs across");
+        assert_eq!(wide.rows[1].cells.len(), 8, "four pairs across");
         assert_eq!(
-            narrow.rows[..4]
+            narrow.rows[1..5]
                 .iter()
                 .map(HudRow::text)
                 .collect::<Vec<_>>(),

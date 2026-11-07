@@ -88,6 +88,9 @@ export struct GameItem {
     engine-label: string,
     // The author's release of the game ("v1.05"), as the player set it; empty until then.
     version-label: string,
+    // The controls the game reads ("D-Pad • Confirm • Cancel • Sub"); empty until the game has
+    // been scanned.
+    controls-label: string,
     saves-count: int,
     patches-count: int,
     has-icon: bool,

@@ -626,6 +626,153 @@ fn pad_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Option<
     }
 }
 
+/// The first value of a command argument that is a variable reference and not a literal.
+const VARIABLE_REFERENCE_FROM: i32 = 1_000_000;
+/// Pad buttons 5 to 15 (`305..=315`): shoulders, triggers and the rest.
+const EXTENDED_PAD_CODES: std::ops::RangeInclusive<i32> = 305..=315;
+
+/// The controls a game reads, found by looking at its key input commands (command 123) without
+/// running it: what the touch gamepad needs to show and what the library tells the player.
+///
+/// Only the reads a command spells out are seen. A key code held in a variable is unknown, so it
+/// counts as the widest read it could be (an extra button on the screen, never a missing one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyRequirements {
+    /// The game reads the confirm key (the basic keys, or pad button 1).
+    pub confirm: bool,
+    /// The game reads the cancel key (the basic keys, or pad button 2).
+    pub cancel: bool,
+    /// The game reads the Sub key (the basic keys, or pad button 3); the game's dash is this key.
+    pub sub: bool,
+    /// The game reads pad button 4.
+    pub button_4: bool,
+    /// The game reads pad buttons 5 to 15.
+    pub extended_buttons: bool,
+    /// The game reads the mouse (device 3).
+    pub mouse: bool,
+    /// The game reads the keyboard (device 1), a key no touch button stands for.
+    pub keyboard: bool,
+}
+
+impl KeyRequirements {
+    /// Nothing is read yet: where a scan starts.
+    pub const NONE: Self = Self {
+        confirm: false,
+        cancel: false,
+        sub: false,
+        button_4: false,
+        extended_buttons: false,
+        mouse: false,
+        keyboard: false,
+    };
+
+    /// Takes in command `opcode` with `int_args`; any command but 123 changes nothing.
+    pub fn observe(&mut self, opcode: u32, int_args: &[i32]) {
+        if opcode != crate::interpreter::OPCODE_KEY_INPUT {
+            return;
+        }
+        let Some(&flags) = int_args.get(1) else {
+            return;
+        };
+        let key = int_args
+            .get(2)
+            .copied()
+            .filter(|_| flags & SINGLE_KEY_FLAG != 0);
+        match (flags >> 8) & 0x0F {
+            // The basic keys: bits 4, 5 and 6 name confirm, cancel and sub.
+            0 if key.is_none() => {
+                self.confirm |= flags & CONFIRM_FLAG != 0;
+                self.cancel |= flags & CANCEL_FLAG != 0;
+                self.sub |= flags & SUB_FLAG != 0;
+            }
+            1 => self.keyboard = true,
+            2 => self.observe_pad_key(key),
+            // The low bits of a mouse read are its buttons and mode, not the basic keys.
+            3 => self.mouse = true,
+            _ => {}
+        }
+    }
+
+    /// A pad read of the button `key` names (`300 +` its number); none names any button, which
+    /// asks for no one in particular.
+    fn observe_pad_key(&mut self, key: Option<i32>) {
+        let Some(code) = key else {
+            return;
+        };
+        match code {
+            301 => self.confirm = true,
+            302 => self.cancel = true,
+            303 => self.sub = true,
+            304 => self.button_4 = true,
+            code if EXTENDED_PAD_CODES.contains(&code) => self.extended_buttons = true,
+            // A code held in a variable could be any button.
+            code if code >= VARIABLE_REFERENCE_FROM => {
+                self.sub = true;
+                self.button_4 = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Adds what `other` reads to what this reads.
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            confirm: self.confirm || other.confirm,
+            cancel: self.cancel || other.cancel,
+            sub: self.sub || other.sub,
+            button_4: self.button_4 || other.button_4,
+            extended_buttons: self.extended_buttons || other.extended_buttons,
+            mouse: self.mouse || other.mouse,
+            keyboard: self.keyboard || other.keyboard,
+        }
+    }
+
+    /// The controls in words, as the library's details sheet lists them:
+    /// `D-Pad • Confirm • Cancel • Sub`. Every game is walked with the D-pad and answered with
+    /// confirm and cancel (its messages and menus), so those come first whatever the scan saw.
+    pub fn summary(&self) -> String {
+        let mut parts = vec!["D-Pad", "Confirm", "Cancel"];
+        for (read, name) in [
+            (self.sub, "Sub"),
+            (self.button_4, "Button 4"),
+            (self.extended_buttons, "Buttons 5+"),
+            (self.keyboard, "Keyboard"),
+            (self.mouse, "Mouse"),
+        ] {
+            if read {
+                parts.push(name);
+            }
+        }
+        parts.join(" \u{2022} ")
+    }
+}
+
+impl Default for KeyRequirements {
+    /// What a game is assumed to need when it was not scanned: the three basic buttons.
+    fn default() -> Self {
+        Self {
+            confirm: true,
+            cancel: true,
+            sub: true,
+            ..Self::NONE
+        }
+    }
+}
+
+/// What the key input commands among `commands` read: a stateless pass that allocates nothing.
+/// Feed it every command list of a game (the common events and the events of each map) and
+/// [`KeyRequirements::union`] the results.
+pub fn scan_key_requirements<'a>(
+    commands: impl IntoIterator<Item = &'a wolf_parsers::EventCommand>,
+) -> KeyRequirements {
+    let mut found = KeyRequirements::NONE;
+    for command in commands {
+        found.observe(command.command_type, &command.int_args);
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1281,5 +1428,108 @@ mod tests {
         assert_eq!(any_button.wait_code(&frame(none, button), true), 0);
         assert_eq!(any_button.wait_code(&frame(button, button), false), 0);
         assert_eq!(any_button.wait_code(&frame(none, button), false), 301);
+    }
+
+    fn command(opcode: u32, int_args: &[i32]) -> wolf_parsers::EventCommand {
+        wolf_parsers::EventCommand {
+            command_type: opcode,
+            int_args: int_args.to_vec(),
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        }
+    }
+
+    fn scan(commands: &[wolf_parsers::EventCommand]) -> KeyRequirements {
+        scan_key_requirements(commands)
+    }
+
+    #[test]
+    fn a_game_without_key_input_commands_reads_nothing() {
+        let commands = [command(101, &[0, 0]), command(122, &[1, 2, 3])];
+        assert_eq!(scan(&commands), KeyRequirements::NONE);
+        assert_eq!(scan(&[]), KeyRequirements::NONE);
+    }
+
+    #[test]
+    fn the_basic_keys_a_command_names_are_the_controls_it_reads() {
+        // Confirm and cancel only: a visual novel's.
+        let novel = scan(&[command(123, &[0, 0x31])]);
+        assert!(novel.confirm && novel.cancel && !novel.sub && !novel.button_4);
+        // Sub too.
+        let rpg = scan(&[command(123, &[0, 0x71])]);
+        assert!(rpg.confirm && rpg.cancel && rpg.sub && !rpg.button_4);
+        // A command that reads the directions alone asks for no button.
+        let walk = scan(&[command(123, &[0, 0x01])]);
+        assert_eq!(walk, KeyRequirements::NONE);
+        // A short command or another command is passed over.
+        assert_eq!(scan(&[command(123, &[0])]), KeyRequirements::NONE);
+        assert_eq!(scan(&[command(111, &[0, 0x71])]), KeyRequirements::NONE);
+    }
+
+    #[test]
+    fn a_pad_button_the_command_names_is_the_button_the_game_needs() {
+        let pad = |code: i32| scan(&[command(123, &[0, 0x1200, code])]);
+        assert!(pad(301).confirm && !pad(301).sub);
+        assert!(pad(302).cancel);
+        assert!(pad(303).sub);
+        let fourth = pad(304);
+        assert!(fourth.button_4 && !fourth.extended_buttons);
+        for code in 305..=315 {
+            assert!(pad(code).extended_buttons, "{code}");
+            assert!(!pad(code).button_4, "{code}");
+        }
+        // Beyond the 15 buttons nothing is read; a code in a variable could be any.
+        assert_eq!(pad(316), KeyRequirements::NONE);
+        let unknown = pad(1_600_000);
+        assert!(unknown.sub && unknown.button_4);
+        // The pad read of any button names no button.
+        assert_eq!(scan(&[command(123, &[0, 0x0200])]), KeyRequirements::NONE);
+    }
+
+    #[test]
+    fn the_keyboard_and_the_mouse_are_their_own_requirements() {
+        // The bits 4 to 6 of a mouse read are its buttons, not confirm, cancel and sub.
+        let mouse = scan(&[command(123, &[0, 0x0370])]);
+        assert!(mouse.mouse && !mouse.confirm && !mouse.cancel && !mouse.sub);
+        let keyboard = scan(&[command(123, &[0, 0x1100, 129])]);
+        assert!(keyboard.keyboard && !keyboard.sub);
+    }
+
+    #[test]
+    fn the_commands_of_a_game_add_up() {
+        let a = scan(&[command(123, &[0, 0x31])]);
+        let b = scan(&[command(123, &[0, 0x1200, 304])]);
+        let both = a.union(b);
+        assert!(both.confirm && both.cancel && both.button_4 && !both.sub);
+        assert_eq!(
+            KeyRequirements::NONE.union(KeyRequirements::NONE),
+            KeyRequirements::NONE
+        );
+    }
+
+    #[test]
+    fn an_unscanned_game_is_assumed_to_need_the_three_basic_buttons() {
+        let assumed = KeyRequirements::default();
+        assert!(assumed.confirm && assumed.cancel && assumed.sub);
+        assert!(!assumed.button_4 && !assumed.mouse);
+    }
+
+    #[test]
+    fn the_summary_lists_the_controls_in_words() {
+        assert_eq!(
+            KeyRequirements::NONE.summary(),
+            "D-Pad \u{2022} Confirm \u{2022} Cancel"
+        );
+        let all = KeyRequirements {
+            sub: true,
+            button_4: true,
+            mouse: true,
+            ..KeyRequirements::NONE
+        };
+        assert_eq!(
+            all.summary(),
+            "D-Pad \u{2022} Confirm \u{2022} Cancel \u{2022} Sub \u{2022} Button 4 \u{2022} Mouse"
+        );
     }
 }

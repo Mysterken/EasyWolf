@@ -18,6 +18,8 @@ export struct HudCellData {
 export struct HudRowData {
     // How far in the row starts, in characters.
     indent: int,
+    // Its place in a card: 0 none, 1 the card's title, 2 inside, 3 the last row.
+    panel: int,
     cells: [HudCellData],
 }
 
@@ -30,8 +32,14 @@ global Chars {
 component RowView inherits Rectangle {
     in property <HudRowData> data;
     height: Chars.row-height;
+    // A card is a tile, rounded at the top of its title and at the foot of its last row.
+    background: root.data.panel > 0 ? HudColors.tile-fill : transparent;
+    border-top-left-radius: root.data.panel == 1 ? 8px : 0px;
+    border-top-right-radius: root.data.panel == 1 ? 8px : 0px;
+    border-bottom-left-radius: root.data.panel == 3 ? 8px : 0px;
+    border-bottom-right-radius: root.data.panel == 3 ? 8px : 0px;
     HorizontalLayout {
-        padding-left: root.data.indent * Chars.width;
+        padding-left: root.data.indent * Chars.width + (root.data.panel > 0 ? 8px : 0px);
         spacing: 8px;
         alignment: start;
         for cell in root.data.cells: Rectangle {
@@ -124,6 +132,12 @@ export component DiagnosticPanel inherits Rectangle {
     // The rows that stay at the top, and the ones that scroll (already scrolled by the host).
     in property <[HudRowData]> pinned;
     in property <[HudRowData]> rows;
+    // How wide the widest row is, in characters, and how far the rows are panned to the left (a
+    // table wider than the card is read by dragging it sideways; the host drives the pan).
+    in property <int> content-columns;
+    in property <int> pan;
+    // How far the rows can be panned, in characters, for the host to bound the pan by.
+    out property <int> max-pan: max(0, root.content-columns - floor(rows-view.width / Chars.width));
     in property <bool> no-clip;
     in property <bool> show-collision;
     in property <bool> show-event-ids;
@@ -264,18 +278,29 @@ export component DiagnosticPanel inherits Rectangle {
                     }
                 }
             }
-            VerticalLayout {
-                for row in root.pinned: RowView {
-                    data: row;
-                }
-            }
-            Rectangle {
+            rows-view := Flickable {
                 vertical-stretch: 1;
-                clip: true;
+                interactive: false;
+                content-width: max(self.width, root.content-columns * Chars.width);
+                content-height: self.height;
+                content-x: -min(root.pan, root.max-pan) * Chars.width;
                 VerticalLayout {
-                    alignment: start;
-                    for row in root.rows: RowView {
-                        data: row;
+                    width: parent.content-width;
+                    height: parent.content-height;
+                    VerticalLayout {
+                        for row in root.pinned: RowView {
+                            data: row;
+                        }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        clip: true;
+                        VerticalLayout {
+                            alignment: start;
+                            for row in root.rows: RowView {
+                                data: row;
+                            }
+                        }
                     }
                 }
             }
@@ -303,6 +328,9 @@ export component DeveloperHud inherits Window {
     in property <string> page-text;
     in property <[HudRowData]> pinned;
     in property <[HudRowData]> rows;
+    in property <int> content-columns;
+    in property <int> pan;
+    out property <int> max-pan: panel.max-pan;
     in property <bool> no-clip;
     in property <bool> show-collision;
     in property <bool> show-event-ids;
@@ -337,6 +365,8 @@ export component DeveloperHud inherits Window {
         page-text: root.page-text;
         pinned: root.pinned;
         rows: root.rows;
+        content-columns: root.content-columns;
+        pan: root.pan;
         no-clip: root.no-clip;
         show-collision: root.show-collision;
         show-event-ids: root.show-event-ids;

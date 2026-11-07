@@ -110,6 +110,67 @@ impl FrameBuffer {
         }
     }
 
+    /// [`Self::upscale_into`] for the margins around a centered `inner` window of this buffer
+    /// (in this buffer's pixels) only: the rows above and below it, and the columns to its left
+    /// and right. The pixels of `dest` that the window covers are not written (the caller draws
+    /// them), and `dest` is kept between calls, so a frame that changes only inside the window
+    /// costs the margins alone.
+    ///
+    /// `dest` is resized when it is not this buffer enlarged; its pixels are then black until
+    /// written.
+    pub fn upscale_margins_into(&self, factor: u32, inner: (u32, u32), dest: &mut FrameBuffer) {
+        let factor = factor.max(1);
+        let scale = factor as usize;
+        let (width, height) = (self.width as usize, self.height as usize);
+        let (out_width, out_height) = (
+            self.width.saturating_mul(factor),
+            self.height.saturating_mul(factor),
+        );
+        let (out_w, out_h) = (out_width as usize, out_height as usize);
+        if (dest.width, dest.height) != (out_width, out_height)
+            || dest.pixels.len() != out_w.saturating_mul(out_h)
+        {
+            dest.width = out_width;
+            dest.height = out_height;
+            dest.pixels.clear();
+            dest.pixels
+                .resize(out_w.saturating_mul(out_h), Color::BLACK);
+        }
+        if width == 0 || height == 0 {
+            return;
+        }
+        let (inner_w, inner_h) = (
+            (inner.0 as usize).min(width),
+            (inner.1 as usize).min(height),
+        );
+        // The window's place in the middle, as a whole number of this buffer's pixels.
+        let (left, top) = ((width - inner_w) / 2, (height - inner_h) / 2);
+        for (y, row) in self.pixels.chunks_exact(width).take(height).enumerate() {
+            let in_window_rows = y >= top && y < top + inner_h;
+            // The source columns of this row that are margin.
+            let spans: [(usize, usize); 2] = if in_window_rows {
+                [(0, left), (left + inner_w, width)]
+            } else {
+                [(0, width), (0, 0)]
+            };
+            let first_line = y * scale * out_w;
+            for (from, to) in spans {
+                for (x, &pixel) in row.iter().enumerate().take(to).skip(from) {
+                    let start = first_line + x * scale;
+                    dest.pixels[start..start + scale].fill(pixel);
+                }
+                if to > from {
+                    let (start, end) = (from * scale, to * scale);
+                    for line in 1..scale {
+                        let at = first_line + line * out_w;
+                        dest.pixels
+                            .copy_within(first_line + start..first_line + end, at + start);
+                    }
+                }
+            }
+        }
+    }
+
     /// Every `factor`-th pixel of every `factor`-th row: the frame this one
     /// is an enlargement of (`factor` 0 counts as 1).
     pub fn downscale_nearest(&self, factor: u32) -> FrameBuffer {
@@ -178,6 +239,60 @@ impl FrameBuffer {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    fn gradient(width: u32, height: u32) -> FrameBuffer {
+        let mut frame = FrameBuffer::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let (x8, y8) = (
+                    u8::try_from(x % 256).unwrap(),
+                    u8::try_from(y % 256).unwrap(),
+                );
+                frame.set_pixel(x as i32, y as i32, Color::rgba(x8, y8, x8 ^ y8, 255));
+            }
+        }
+        frame
+    }
+
+    #[test]
+    fn the_margins_are_enlarged_like_the_whole_frame_and_the_window_is_left_alone() {
+        for (factor, inner) in [(1, (6, 4)), (2, (6, 4)), (3, (4, 6)), (4, (10, 3))] {
+            let scene = gradient(10, 6);
+            let mut whole = FrameBuffer::new(0, 0);
+            scene.upscale_into(factor, &mut whole);
+            let mut margins = FrameBuffer::new(0, 0);
+            scene.upscale_margins_into(factor, inner, &mut margins);
+            assert_eq!((margins.width, margins.height), (whole.width, whole.height));
+            let (left, top) = ((10 - inner.0.min(10)) / 2, (6 - inner.1.min(6)) / 2);
+            for y in 0..whole.height {
+                for x in 0..whole.width {
+                    let (sx, sy) = (x / factor, y / factor);
+                    let in_window = sx >= left
+                        && sx < left + inner.0.min(10)
+                        && sy >= top
+                        && sy < top + inner.1.min(6);
+                    if in_window {
+                        // Never written: still the black it was made with.
+                        assert_eq!(margins.get_pixel(x, y), Some(Color::BLACK), "({x},{y})");
+                    } else {
+                        assert_eq!(margins.get_pixel(x, y), whole.get_pixel(x, y), "({x},{y})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_the_size_of_the_frame_leaves_no_margin_and_an_empty_frame_is_fine() {
+        let scene = gradient(4, 3);
+        let mut out = FrameBuffer::new(1, 1);
+        scene.upscale_margins_into(2, (4, 3), &mut out);
+        assert_eq!((out.width, out.height), (8, 6));
+        assert!(out.pixels.iter().all(|pixel| *pixel == Color::BLACK));
+        let empty = FrameBuffer::new(0, 0);
+        empty.upscale_margins_into(2, (4, 3), &mut out);
+        assert_eq!((out.width, out.height), (0, 0));
+    }
 
     #[test]
     fn copy_from_replaces_the_covered_pixels_and_clips_the_rest() {

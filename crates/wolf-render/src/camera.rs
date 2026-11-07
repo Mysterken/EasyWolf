@@ -82,7 +82,8 @@ impl Camera2D {
 
     /// The size of the view that fills a screen of `target_aspect` (width over height) around a
     /// `nominal_width` x `nominal_height` game view: the nominal height with more columns on a
-    /// wider screen, the nominal width with more rows on a taller one. Never smaller than the
+    /// wider screen, the nominal width with more rows on a taller one. The extra is rounded up to an
+    /// even number of pixels, so both sides get the same whole margin. Never smaller than the
     /// nominal view; a screen of the game's own shape, or an aspect that is no positive finite
     /// number, gives the nominal size.
     pub fn extended_size(
@@ -110,7 +111,14 @@ impl Camera2D {
             return (nominal_width, nominal_height);
         };
         // Never smaller than the game's own view, whatever the rounding did.
-        (width.max(nominal_width), height.max(nominal_height))
+        let (width, height) = (width.max(nominal_width), height.max(nominal_height));
+        // The extra is split between the two sides, so it is made even: each side gets whole
+        // pixels, and the game view sits exactly in the middle of the widened one, with no
+        // half-pixel seam between the game's pixels and the margins.
+        (
+            nominal_width.saturating_add(even_up(width - nominal_width)),
+            nominal_height.saturating_add(even_up(height - nominal_height)),
+        )
     }
 
     /// [`Self::update`] for a view widened to `extended` pixels ([`Self::extended_size`]): the
@@ -154,11 +162,17 @@ impl Camera2D {
 }
 
 /// The whole pixels of an `extended` view on each side of the `nominal` one: the extra is split
-/// evenly and the odd pixel goes to the far side.
+/// evenly (an [`Camera2D::extended_size`] view is wider by an even number of pixels, so none
+/// is left over).
 fn extension_margin(extended: (u32, u32), nominal: (u32, u32)) -> (f32, f32) {
     #[allow(clippy::cast_precision_loss)]
     let margin = |extended: u32, nominal: u32| (extended.saturating_sub(nominal) / 2) as f32;
     (margin(extended.0, nominal.0), margin(extended.1, nominal.1))
+}
+
+/// `delta` made even by adding one to an odd one (saturating).
+fn even_up(delta: u32) -> u32 {
+    delta.saturating_add(delta & 1)
 }
 
 fn follow_axis(target: f32, viewport: f32, map: f32) -> f32 {
@@ -269,22 +283,39 @@ mod tests {
     #[test]
     fn a_wider_screen_gets_more_columns_around_the_same_view() {
         let nominal = camera_at((320.0, 240.0));
-        // 20:9 over a 4:3 game of 320 x 240: 240 * 20 / 9 = 533 columns.
+        // 20:9 over a 4:3 game of 320 x 240: 240 * 20 / 9 = 533 columns, made 534 so that the
+        // margins are the same whole number of columns.
         let wide = nominal.with_aspect_extension(20.0 / 9.0, 320, 240);
-        assert_eq!((wide.viewport_width, wide.viewport_height), (533, 240));
-        // The nominal view stays put on the screen: 106 columns of margin on the left.
-        assert_eq!(wide.world_to_screen(160.0, 120.0), (106, 0));
+        assert_eq!((wide.viewport_width, wide.viewport_height), (534, 240));
+        // The nominal view stays put on the screen: 107 columns of margin on the left.
+        assert_eq!(wide.world_to_screen(160.0, 120.0), (107, 0));
         assert_eq!(wide.y, nominal.y);
     }
 
     #[test]
     fn a_taller_screen_gets_more_rows_around_the_same_view() {
         let nominal = camera_at((320.0, 240.0));
-        // 9:16 over a 4:3 game of 320 x 240: 320 * 16 / 9 = 569 rows.
+        // 9:16 over a 4:3 game of 320 x 240: 320 * 16 / 9 = 569 rows, made 570.
         let tall = nominal.with_aspect_extension(9.0 / 16.0, 320, 240);
-        assert_eq!((tall.viewport_width, tall.viewport_height), (320, 569));
+        assert_eq!((tall.viewport_width, tall.viewport_height), (320, 570));
         assert_eq!(tall.x, nominal.x);
-        assert_eq!(tall.world_to_screen(160.0, 120.0), (0, 164));
+        assert_eq!(tall.world_to_screen(160.0, 120.0), (0, 165));
+    }
+
+    #[test]
+    fn the_extension_is_an_even_number_of_pixels_on_both_axes() {
+        for (width, height) in [(320, 240), (544, 416), (640, 480), (854, 480), (1280, 720)] {
+            for aspect in [0.46, 0.5625, 1.0, 1.6, 2.0, 2.1666, 2.3333, 3.2] {
+                let (w, h) = Camera2D::extended_size(aspect, width, height);
+                assert!(w >= width && h >= height);
+                assert_eq!((w - width) % 2, 0, "{width}x{height} at {aspect}: {w} wide");
+                assert_eq!(
+                    (h - height) % 2,
+                    0,
+                    "{width}x{height} at {aspect}: {h} high"
+                );
+            }
+        }
     }
 
     #[test]
@@ -307,24 +338,24 @@ mod tests {
 
     #[test]
     fn the_extended_view_sticks_to_the_maps_edges() {
-        // 320 x 240 game on a 20:9 screen: 533 x 240, 106 columns of margin each side.
+        // 320 x 240 game on a 20:9 screen: 534 x 240, 107 columns of margin each side.
         let ext = Camera2D::extended_size(20.0 / 9.0, 320, 240);
-        assert_eq!(ext, (533, 240));
+        assert_eq!(ext, (534, 240));
         let mut camera = Camera2D::new(320, 240);
         // A 1600 x 960 map, the hero at its far left: the widened view starts at the map's edge.
         camera.update_extended(0.0, 480.0, 1600.0, 960.0, ext);
         assert_eq!(
-            camera.x, 106.0,
-            "the nominal view sits 106 in from the left edge"
+            camera.x, 107.0,
+            "the nominal view sits 107 in from the left edge"
         );
         let widened = camera.with_aspect_extension(20.0 / 9.0, 320, 240);
         assert_eq!(widened.x, 0.0);
         // At the far right the widened view ends exactly at the map's edge.
         camera.update_extended(1600.0, 480.0, 1600.0, 960.0, ext);
         let widened = camera.with_aspect_extension(20.0 / 9.0, 320, 240);
-        assert_eq!(widened.x + 533.0, 1600.0);
+        assert_eq!(widened.x + 534.0, 1600.0);
         assert_eq!(
-            widened.x + 106.0,
+            widened.x + 107.0,
             camera.x,
             "phase-locked with the nominal view"
         );
@@ -337,15 +368,15 @@ mod tests {
     fn a_map_narrower_than_the_extended_view_is_centered() {
         let ext = Camera2D::extended_size(20.0 / 9.0, 320, 240);
         let mut camera = Camera2D::new(320, 240);
-        // 400 wide < 533: the map is centered in the widened view, whose left is -(533-400)/2.
+        // 400 wide < 534: the map is centered in the widened view, whose left is -(534-400)/2.
         camera.update_extended(100.0, 120.0, 400.0, 240.0, ext);
         let widened = camera.with_aspect_extension(20.0 / 9.0, 320, 240);
-        assert_eq!(widened.x, -66.5);
+        assert_eq!(widened.x, -67.0);
         // A map the size of the game's own view, on a tall screen, is centered vertically.
         let tall = Camera2D::extended_size(9.0 / 16.0, 320, 240);
         camera.update_extended(160.0, 120.0, 320.0, 240.0, tall);
         let widened = camera.with_aspect_extension(9.0 / 16.0, 320, 240);
-        assert_eq!(widened.y, -(569.0 - 240.0) / 2.0);
+        assert_eq!(widened.y, -(570.0 - 240.0) / 2.0);
     }
 
     #[test]
