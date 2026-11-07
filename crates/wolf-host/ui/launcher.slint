@@ -44,6 +44,8 @@ export struct GameItem {
     accent: color,
     // What removing it says, as a note under the question.
     remove-note: string,
+    // An unextracted `.7z` / `.rar` archive: a card to install, not to play.
+    is-installable: bool,
 }
 
 export struct PatchItem {
@@ -786,7 +788,12 @@ component Thumb inherits Rectangle {
         width: parent.width - 4px;
         height: parent.height - 4px;
     }
-    if !root.game.has-icon: GamepadGlyph {
+    if !root.game.has-icon && !root.game.is-installable: GamepadGlyph {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    if !root.game.has-icon && root.game.is-installable: ArchiveBoxIcon {
+        fg: Pal.primary;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
     }
@@ -839,7 +846,14 @@ component GameCard inherits Rectangle {
             background: #14161e;
             border-width: 1px;
             border-color: Pal.outline;
-            GamepadGlyph {
+            if !root.game.is-installable: GamepadGlyph {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            if root.game.is-installable: ArchiveBoxIcon {
+                fg: Pal.primary;
+                width: 28px;
+                height: 28px;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
             }
@@ -875,7 +889,34 @@ component GameCard inherits Rectangle {
                 horizontal-stretch: 1;
             }
         }
-        HorizontalLayout {
+        if root.game.is-installable: HorizontalLayout {
+            height: 16px;
+            spacing: 6px;
+            Text {
+                text: "ARCHIVE";
+                color: Pal.primary;
+                font-size: 10.5px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Dot {
+                    size: 3px;
+                    fg: Pal.dim;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "TAP TO INSTALL";
+                color: Pal.primary;
+                font-size: 10.5px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if !root.game.is-installable: HorizontalLayout {
             height: 16px;
             spacing: 6px;
             Text {
@@ -1000,7 +1041,32 @@ component GameListRow inherits Rectangle {
                     horizontal-stretch: 1;
                 }
             }
-            HorizontalLayout {
+            if root.game.is-installable: HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.game.engine-label;
+                    color: Pal.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Dot {
+                        size: 3px;
+                        fg: Pal.dim;
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Tap to Install";
+                    color: Pal.primary;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if !root.game.is-installable: HorizontalLayout {
                 spacing: 6px;
                 Text {
                     text: root.saves-part;
@@ -1395,6 +1461,10 @@ export component LauncherWindow inherits Window {
     // The questions the host asks.
     in property <Label> confirm-saves-title;
     in property <string> shared-ask-text: "";
+    // The question after an archive was unpacked: the game's name, the archive's name, and the
+    // sheet that asks whether to delete the archive.
+    in property <Label> post-extract-title;
+    in property <string> post-extract-archive-path: "";
 
     // Which controls the player is using, for the hints: 0 touch (none shown), 1 keyboard, 2 controller.
     in property <int> input-hint-mode: 0;
@@ -1423,6 +1493,7 @@ export component LauncherWindow inherits Window {
     in-out property <int> confirm-remove-patch: -1;
     in-out property <bool> confirm-saves-open: false;
     in-out property <bool> shared-ask-open: false;
+    in-out property <bool> post-extract-archive-open: false;
 
     in-out property <string> search-text: "";
     out property <bool> search-focused: search-field.focused;
@@ -1433,6 +1504,8 @@ export component LauncherWindow inherits Window {
 
     // ----- callbacks to the host -----
     callback launch-game(int);
+    // Unpack the `.7z` / `.rar` card `id` into the library.
+    callback install-game(int);
     callback open-settings();
     callback add-game-folder();
     callback add-game-file();
@@ -1453,6 +1526,8 @@ export component LauncherWindow inherits Window {
     callback remove-patch(int, int);
     callback reset-patches(int);
     callback confirm-saves-import();
+    callback keep-archive();
+    callback delete-archive-file(string);
     callback decline-saves-import();
     callback allow-shared-folder();
     callback skip-shared-folder();
@@ -1599,6 +1674,13 @@ export component LauncherWindow inherits Window {
     out property <Spot> replace-saves-spot: replace-saves-btn.spot;
     out property <Spot> keep-saves-spot: keep-saves-btn.spot;
     out property <Spot> allow-shared-spot: allow-shared-btn.spot;
+    out property <Spot> keep-archive-spot: keep-archive-btn.spot;
+    out property <Spot> delete-archive-spot: delete-archive-btn.spot;
+    // What the game sheet's rows show now: for a test, and for the front end's hints.
+    out property <string> play-row-text: play-row.text;
+    out property <bool> game-settings-row-shown: game-settings-row.visible;
+    out property <bool> saves-row-shown: saves-row.visible;
+    out property <bool> patches-row-shown: patches-row.visible;
     out property <Spot> skip-shared-spot: skip-shared-btn.spot;
     out property <Spot> add-patch-spot: add-patch-btn.spot;
     out property <Spot> add-patch-folder-spot: add-patch-folder-row.spot;
@@ -1949,7 +2031,12 @@ export component LauncherWindow inherits Window {
                         game: game;
                         title-h: root.title-h;
                         launch => {
-                            root.launch-game(game.id);
+                            if (game.is-installable) {
+                                root.action-item = game;
+                                root.action-open = true;
+                            } else {
+                                root.launch-game(game.id);
+                            }
                         }
                         actions => {
                             root.action-item = game;
@@ -1961,7 +2048,12 @@ export component LauncherWindow inherits Window {
                         height: parent.height;
                         game: game;
                         launch => {
-                            root.launch-game(game.id);
+                            if (game.is-installable) {
+                                root.action-item = game;
+                                root.action-open = true;
+                            } else {
+                                root.launch-game(game.id);
+                            }
                         }
                         actions => {
                             root.action-item = game;
@@ -2217,18 +2309,22 @@ export component LauncherWindow inherits Window {
                 play-row := CtaRow {
                     visible: !root.focus-patches;
                     height: root.focus-patches ? 0px : root.play-h;
-                    text: "Play";
-                    note: root.action-item.engine-label;
+                    text: root.action-item.is-installable ? "Install Game" : "Play";
+                    note: root.action-item.is-installable ? "Unpack archive to library" : root.action-item.engine-label;
                     clicked => {
-                        root.launch-game(root.action-item.id);
+                        if (root.action-item.is-installable) {
+                            root.install-game(root.action-item.id);
+                        } else {
+                            root.launch-game(root.action-item.id);
+                        }
                         root.action-open = false;
                         root.saves-game = -1;
                         root.patches-game = -1;
                     }
                 }
                 game-settings-row := RowBox {
-                    visible: !root.focus-patches;
-                    height: root.focus-patches ? 0px : root.head-h;
+                    visible: !root.focus-patches && !root.action-item.is-installable;
+                    height: (root.focus-patches || root.action-item.is-installable) ? 0px : root.head-h;
                     clicked => {
                         root.action-open = false;
                         root.saves-game = -1;
@@ -2268,8 +2364,8 @@ export component LauncherWindow inherits Window {
                 VerticalLayout {
                     spacing: 0px;
                     saves-row := RowBox {
-                        visible: root.saves-available;
-                        height: root.saves-available ? root.head-h : 0px;
+                        visible: root.saves-available && !root.action-item.is-installable;
+                        height: (root.saves-available && !root.action-item.is-installable) ? root.head-h : 0px;
                         clicked => {
                             if (root.saves-game >= 0) {
                                 root.saves-game = -1;
@@ -2385,8 +2481,8 @@ export component LauncherWindow inherits Window {
                 VerticalLayout {
                     spacing: 0px;
                     patches-row := RowBox {
-                        visible: root.patches-available;
-                        height: root.patches-available ? root.head-h : 0px;
+                        visible: root.patches-available && !root.action-item.is-installable;
+                        height: (root.patches-available && !root.action-item.is-installable) ? root.head-h : 0px;
                         clicked => {
                             if (root.patches-game >= 0) {
                                 root.patches-game = -1;
@@ -3041,6 +3137,65 @@ export component LauncherWindow inherits Window {
                     clicked => {
                         root.shared-ask-open = false;
                         root.allow-shared-folder();
+                    }
+                }
+            }
+        }
+    }
+    Sheet {
+        width: root.width;
+        height: root.height;
+        wide: true;
+        open: root.post-extract-archive-open;
+        card-height: 20px + 28px + 8px + 16px + 8px + 56px + 8px + 18px + 8px + 52px + 20px;
+        dismiss => {
+            root.post-extract-archive-open = false;
+            root.keep-archive();
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            Text {
+                text: "Game Installed!";
+                color: Pal.text;
+                font-size: 17px;
+                font-weight: 700;
+            }
+            LabelView {
+                label: root.post-extract-title;
+                font-size: 14px;
+                weight: 700;
+            }
+            Text {
+                text: "is installed and ready to play. Delete the original archive file to free storage space?";
+                color: Pal.muted;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            Text {
+                text: root.post-extract-archive-path;
+                color: Pal.dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                keep-archive-btn := Btn {
+                    text: "Keep Archive";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.post-extract-archive-open = false;
+                        root.keep-archive();
+                    }
+                }
+                delete-archive-btn := Btn {
+                    text: "Delete Archive";
+                    primary: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.post-extract-archive-open = false;
+                        root.delete-archive-file(root.post-extract-archive-path);
                     }
                 }
             }

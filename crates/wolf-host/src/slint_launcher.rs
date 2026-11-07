@@ -39,6 +39,13 @@ use crate::slint_ui::{Env, GameItem, Label, LauncherWindow, OptionItem, Pal, Pat
 pub enum LauncherUiEvent {
     /// Start game `n`.
     Launch(usize),
+    /// "Install Game" of the sheet of the `.7z` / `.rar` card `n`: unpack it into the library.
+    InstallGame(usize),
+    /// "Keep Archive" on the question [`SlintLauncher::ask_delete_archive`] put, or the question
+    /// was dismissed.
+    KeepArchive,
+    /// "Delete Archive" on that question.
+    DeleteArchive,
     /// The gear: open the settings.
     OpenSettings,
     /// "Pick Game Folder".
@@ -132,6 +139,10 @@ pub enum LauncherSpot {
     ConfirmRemove,
     /// "Cancel" of the removal question.
     CancelRemove,
+    /// "Keep Archive" of the question about the original archive.
+    KeepArchive,
+    /// "Delete Archive" of the question about the original archive.
+    DeleteArchive,
     /// "Cancel" on the import's progress.
     CancelImport,
     /// "Export saves" of the saves sheet.
@@ -278,6 +289,7 @@ struct Game {
     engine: String,
     saves: u32,
     patches: u32,
+    installable: bool,
 }
 
 /// What a state of the text the launcher shows asks: the strings behind its `Label`s.
@@ -286,6 +298,7 @@ struct Texts {
     import_title: String,
     message: String,
     confirm_saves_title: String,
+    post_extract_game: String,
 }
 
 /// The characters Slint's embedded glyphs draw: printable ASCII.
@@ -473,6 +486,13 @@ impl SlintLauncher {
             move |_game: i32| events.borrow_mut().push(event)
         };
         ui.on_launch_game(with_index(LauncherUiEvent::Launch));
+        ui.on_install_game(with_index(LauncherUiEvent::InstallGame));
+        ui.on_keep_archive(push(LauncherUiEvent::KeepArchive));
+        // The path the sheet shows is for the eye: the host deletes the archive it asked about.
+        ui.on_delete_archive_file({
+            let events = Rc::clone(&self.events);
+            move |_path| events.borrow_mut().push(LauncherUiEvent::DeleteArchive)
+        });
         ui.on_open_settings(push(LauncherUiEvent::OpenSettings));
         ui.on_add_game_folder(push(LauncherUiEvent::AddGameFolder));
         ui.on_add_game_file(push(LauncherUiEvent::AddGameFile));
@@ -527,6 +547,7 @@ impl SlintLauncher {
                 engine: game.engine_version.clone(),
                 saves: saves.get(at).copied().unwrap_or(0),
                 patches: patches.get(at).copied().unwrap_or(0),
+                installable: game.is_installable,
             })
             .collect();
         let before = place(self.ui.get_library_count()).unwrap_or(0);
@@ -751,6 +772,19 @@ impl SlintLauncher {
         self.ui.set_confirm_saves_open(true);
     }
 
+    /// Asks whether to delete the archive `archive` (shown by its name or path) of the game `title`
+    /// that was just unpacked into the library: the answer comes as
+    /// [`LauncherUiEvent::DeleteArchive`] or [`LauncherUiEvent::KeepArchive`].
+    pub fn ask_delete_archive(&mut self, title: &str, archive: &str) {
+        let quoted = format!("'{title}'");
+        self.ui
+            .set_post_extract_title(self.label(&quoted, 14.0, self.text_color()));
+        self.texts.post_extract_game = title.to_owned();
+        self.ui
+            .set_post_extract_archive_path(SharedString::from(archive));
+        self.ui.set_post_extract_archive_open(true);
+    }
+
     /// Asks once whether the games may be kept in `games_dir` (the shared folder): the answer
     /// comes as [`LauncherUiEvent::AllowSharedFolder`] or [`LauncherUiEvent::SkipSharedFolder`].
     /// Nothing is asked over another question.
@@ -764,6 +798,22 @@ impl SlintLauncher {
         self.ui.set_shared_ask_open(true);
     }
 
+    /// The text of the game sheet's first row ("Play" or "Install Game").
+    #[cfg(test)]
+    fn play_row_text(&self) -> String {
+        self.ui.get_play_row_text().to_string()
+    }
+
+    /// Whether the game sheet shows the rows of the settings, the saves and the patches.
+    #[cfg(test)]
+    fn sheet_rows_shown(&self) -> (bool, bool, bool) {
+        (
+            self.ui.get_game_settings_row_shown(),
+            self.ui.get_saves_row_shown(),
+            self.ui.get_patches_row_shown(),
+        )
+    }
+
     /// Whether a sheet or a question is up over the library.
     pub fn has_dialog(&self) -> bool {
         let ui = &self.ui;
@@ -775,6 +825,7 @@ impl SlintLauncher {
             || ui.get_patches_game() >= 0
             || ui.get_confirm_saves_open()
             || ui.get_shared_ask_open()
+            || ui.get_post_extract_archive_open()
             || ui.get_is_importing()
     }
 
@@ -784,6 +835,11 @@ impl SlintLauncher {
         let ui = &self.ui;
         if ui.get_confirm_saves_open() {
             self.texts.confirm_saves_title.clone()
+        } else if ui.get_post_extract_archive_open() {
+            format!(
+                "'{}' is installed and ready to play. Delete the original archive file to free storage space?",
+                self.texts.post_extract_game
+            )
         } else if ui.get_shared_ask_open() {
             ui.get_shared_ask_text().to_string()
         } else if ui.get_confirm_remove_open() {
@@ -803,6 +859,9 @@ impl SlintLauncher {
         if ui.get_confirm_saves_open() {
             ui.set_confirm_saves_open(false);
             events.push(LauncherUiEvent::DeclineSavesImport);
+        } else if ui.get_post_extract_archive_open() {
+            ui.set_post_extract_archive_open(false);
+            events.push(LauncherUiEvent::KeepArchive);
         } else if ui.get_shared_ask_open() {
             ui.set_shared_ask_open(false);
             events.push(LauncherUiEvent::SkipSharedFolder);
@@ -922,6 +981,7 @@ impl SlintLauncher {
             icon: game.icon.clone().unwrap_or_default(),
             accent: slint::Color::from_rgb_u8(game.accent.r, game.accent.g, game.accent.b),
             remove_note: SharedString::from(game.remove_note.as_str()),
+            is_installable: game.installable,
         }
     }
 
@@ -1258,6 +1318,8 @@ impl SlintLauncher {
             LauncherSpot::ImportFile => ui.get_import_file_spot(),
             LauncherSpot::ReplaceSaves => ui.get_replace_saves_spot(),
             LauncherSpot::KeepSaves => ui.get_keep_saves_spot(),
+            LauncherSpot::KeepArchive => ui.get_keep_archive_spot(),
+            LauncherSpot::DeleteArchive => ui.get_delete_archive_spot(),
             LauncherSpot::AllowShared => ui.get_allow_shared_spot(),
             LauncherSpot::SkipShared => ui.get_skip_shared_spot(),
             LauncherSpot::AddPatch => ui.get_add_patch_spot(),
@@ -1308,6 +1370,7 @@ mod tests {
             source_path: std::path::PathBuf::from(format!("/games/{title}")),
             is_archive: archive,
             engine_version: "WOLF RPG v3.31".to_owned(),
+            is_installable: false,
         }
     }
 
@@ -1717,6 +1780,94 @@ mod tests {
         assert_eq!(launcher.take_events(), [LauncherUiEvent::AddPatchFile]);
         assert!(launcher.back());
         assert_eq!(launcher.patches_game(), None);
+    }
+
+    fn installable(title: &str) -> GameDescriptor {
+        GameDescriptor {
+            title: title.to_owned(),
+            slug: title.to_lowercase().replace(' ', "-"),
+            icon: None,
+            source_path: std::path::PathBuf::from(format!("/games/{title}.7z")),
+            is_archive: true,
+            engine_version: "Archive (.7z)".to_owned(),
+            is_installable: true,
+        }
+    }
+
+    #[test]
+    fn an_installable_card_opens_its_sheet_and_installs_instead_of_launching() {
+        let mut launcher = SlintLauncher::new();
+        launcher.set_games(
+            &[descriptor("Played", false), installable("Packed")],
+            vec![String::new(); 2],
+        );
+        launcher.set_saves_available(true);
+        launcher.set_patches_available(true);
+        launcher.resize(SIZES[0].0, SIZES[0].1);
+        launcher.refresh();
+        // The shelf is sorted by title: "Packed" is card 0 and game 1 of the list.
+        tap(&mut launcher, LauncherSpot::Card(0));
+        assert!(
+            launcher.take_events().is_empty(),
+            "a tap does not launch an archive"
+        );
+        assert!(launcher.has_dialog(), "it opens the sheet");
+        assert_eq!(launcher.play_row_text(), "Install Game");
+        dump("install_sheet", &mut launcher);
+        tap(&mut launcher, LauncherSpot::Play);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::InstallGame(1)]);
+        assert!(
+            !launcher.has_dialog(),
+            "the sheet closes for the progress bar"
+        );
+        // A game that is installed still plays.
+        tap(&mut launcher, LauncherSpot::CardMenu(1));
+        assert_eq!(launcher.play_row_text(), "Play");
+        tap(&mut launcher, LauncherSpot::Play);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(0)]);
+    }
+
+    #[test]
+    fn the_sheet_of_an_installable_card_folds_the_rows_that_need_a_game() {
+        let mut launcher = SlintLauncher::new();
+        launcher.set_games(&[installable("Packed")], vec![String::new()]);
+        launcher.set_saves_available(true);
+        launcher.set_patches_available(true);
+        launcher.resize(SIZES[0].0, SIZES[0].1);
+        launcher.refresh();
+        tap(&mut launcher, LauncherSpot::CardMenu(0));
+        assert!(launcher.has_dialog());
+        assert_eq!(launcher.sheet_rows_shown(), (false, false, false));
+    }
+
+    #[test]
+    fn the_question_about_the_original_archive_keeps_or_deletes_it() {
+        let mut launcher = launcher(1, SIZES[0]);
+        launcher.ask_delete_archive("Packed", "Packed.7z");
+        launcher.refresh();
+        assert!(launcher.has_dialog());
+        assert!(
+            launcher
+                .dialog_text()
+                .contains("'Packed' is installed and ready to play")
+        );
+        assert!(
+            launcher
+                .dialog_text()
+                .contains("Delete the original archive")
+        );
+        dump("ask_delete_archive", &mut launcher);
+        tap(&mut launcher, LauncherSpot::KeepArchive);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::KeepArchive]);
+        assert!(!launcher.has_dialog());
+        launcher.ask_delete_archive("Packed", "Packed.7z");
+        tap(&mut launcher, LauncherSpot::DeleteArchive);
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::DeleteArchive]);
+        assert!(!launcher.has_dialog());
+        // Back keeps the archive.
+        launcher.ask_delete_archive("Packed", "Packed.7z");
+        assert!(launcher.back());
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::KeepArchive]);
     }
 
     #[test]
