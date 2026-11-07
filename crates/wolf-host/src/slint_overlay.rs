@@ -17,6 +17,7 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgb
 use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedString, VecModel};
 use wolf_render::Color;
+use wolf_render::overlay::HudBounds;
 
 use crate::settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
@@ -86,12 +87,18 @@ const SLIDER_INSET: f32 = 10.0;
 /// track past its ends, and across it.
 const SLIDER_REACH: (f32, f32) = (14.0, 20.0);
 /// A swipe to the right dismisses the drawer from this far, if it runs more along than across by
-/// this much.
-const SWIPE_DISTANCE: f32 = 48.0;
-const SWIPE_RATIO: f32 = 1.5;
+/// this much: a deliberate drag, not the slip of a finger scrolling something.
+const SWIPE_DISTANCE: f32 = 96.0;
+const SWIPE_RATIO: f32 = 2.0;
+/// The top of a drawer, in logical pixels: the header (56), the profile banner (32) and the bar of
+/// tabs (54). The bar scrolls sideways, so a press that starts here is never the start of a swipe
+/// that dismisses the drawer.
+const SWIPE_EXCLUDED_TOP: f32 = 142.0;
 /// The drawer's width in logical pixels: the share of the window, and its most.
 const DRAWER_SHARE: f32 = 0.85;
 const DRAWER_MAX_WIDTH: f32 = 480.0;
+/// Window pixels added to the left of the drawer's bounds, for the rounding of its edge.
+const DRAWER_BLEED: u32 = 2;
 
 /// A slider of the modal, which the host drags itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -384,6 +391,8 @@ struct Values {
     developer_options: bool,
     no_clip: bool,
     fast_forward: f32,
+    fast_forward_latch: bool,
+    gamepad_layout: i32,
     show_collision: bool,
     show_event_ids: bool,
     auto_check_updates: bool,
@@ -406,6 +415,19 @@ fn place<T: PartialEq>(value: &T, all: &[T]) -> i32 {
 /// The element at a component index, `None` for an index outside `all`.
 fn pick<T: Copy>(at: i32, all: &[T]) -> Option<T> {
     usize::try_from(at).ok().and_then(|at| all.get(at)).copied()
+}
+
+/// The options of the component's `gamepad-layout` chips: Type A (Nintendo) and Type B (Xbox).
+const GAMEPAD_NINTENDO: i32 = 0;
+const GAMEPAD_XBOX: i32 = 1;
+
+/// The chip of the controller layout the player has: Nintendo when confirm and cancel are swapped.
+fn gamepad_layout(swap_confirm_cancel: bool) -> i32 {
+    if swap_confirm_cancel {
+        GAMEPAD_NINTENDO
+    } else {
+        GAMEPAD_XBOX
+    }
 }
 
 const PAD_LAYOUTS: [PadLayout; 2] = [PadLayout::Classic, PadLayout::Off];
@@ -513,6 +535,8 @@ impl Values {
             developer_options: settings.developer_options,
             no_clip: settings.no_clip,
             fast_forward: slider(Setting::FastForward),
+            fast_forward_latch: settings.fast_forward_latch,
+            gamepad_layout: gamepad_layout(settings.pad_confirm_cancel_swap),
             show_collision: settings.show_collision,
             show_event_ids: settings.show_event_ids,
             auto_check_updates: settings.auto_check_updates,
@@ -549,6 +573,8 @@ impl Values {
             developer_options: ui.get_developer_options(),
             no_clip: ui.get_no_clip(),
             fast_forward: ui.get_fast_forward(),
+            fast_forward_latch: ui.get_fast_forward_latch(),
+            gamepad_layout: ui.get_gamepad_layout(),
             show_collision: ui.get_show_collision(),
             show_event_ids: ui.get_show_event_ids(),
             auto_check_updates: ui.get_auto_check_updates(),
@@ -593,6 +619,8 @@ impl Values {
         put!(developer_options, set_developer_options);
         put!(no_clip, set_no_clip);
         put!(fast_forward, set_fast_forward);
+        put!(fast_forward_latch, set_fast_forward_latch);
+        put!(gamepad_layout, set_gamepad_layout);
         put!(show_collision, set_show_collision);
         put!(show_event_ids, set_show_event_ids);
         put!(auto_check_updates, set_auto_check_updates);
@@ -667,6 +695,11 @@ impl Values {
         flag!(developer_options, Setting::DeveloperOptions);
         flag!(no_clip, Setting::NoClip);
         slider!(fast_forward, Setting::FastForward);
+        flag!(fast_forward_latch, Setting::FastForwardLatch);
+        if self.gamepad_layout != loaded.gamepad_layout {
+            // Type A is the Nintendo layout (the first option), Type B the Xbox one.
+            settings.pad_confirm_cancel_swap = self.gamepad_layout == GAMEPAD_NINTENDO;
+        }
         flag!(show_collision, Setting::ShowCollision);
         flag!(show_event_ids, Setting::ShowEventIds);
         flag!(auto_check_updates, Setting::AutoCheckUpdates);
@@ -990,7 +1023,9 @@ impl SlintOverlay {
                     self.drag_slider(kind, x);
                     return true;
                 }
-                if self.presentation() == SettingsPresentation::SideDrawer {
+                if self.presentation() == SettingsPresentation::SideDrawer
+                    && y >= SWIPE_EXCLUDED_TOP
+                {
                     self.swipe_from = Some((x, y));
                 }
                 false
@@ -1227,6 +1262,54 @@ impl SlintOverlay {
     /// Whether the last frame has not been taken since it was drawn.
     pub fn has_fresh_frame(&self) -> bool {
         self.fresh
+    }
+
+    /// Whether the drawer is sliding in or out. The backdrop beside it dims as it slides, so only
+    /// a drawer that holds still leaves the rest of the window as the last frame drew it.
+    pub fn drawer_is_moving(&self) -> bool {
+        self.drawer.is_moving()
+    }
+
+    /// Where the drawer stands in the window, in window pixels once it is in place: the strip on
+    /// the right edge, as high as the window. `None` for a dialog, or before the window has a size.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn drawer_bounds(&self) -> Option<HudBounds> {
+        let (width, height) = self.size;
+        if self.presentation() != SettingsPresentation::SideDrawer || width == 0 || height == 0 {
+            return None;
+        }
+        let logical = (width as f32 / self.scale * DRAWER_SHARE).min(DRAWER_MAX_WIDTH);
+        let drawer = ((logical * self.scale).ceil() as u32)
+            .saturating_add(DRAWER_BLEED)
+            .min(width);
+        Some(HudBounds {
+            x: i32::try_from(width - drawer).ok()?,
+            y: 0,
+            width: drawer,
+            height,
+        })
+    }
+
+    /// Like [`Self::copy_to_layer`], for the pixels of `region` alone (clipped to the window): the
+    /// rest of the frame is not read, nor the rest of the layer written.
+    pub fn copy_region_to_layer(&mut self, pixels: &mut [Color], region: HudBounds) {
+        self.fresh = false;
+        let stride = self.size.0 as usize;
+        let left = usize::try_from(region.x).unwrap_or(0).min(stride);
+        let right = left.saturating_add(region.width as usize).min(stride);
+        let top = usize::try_from(region.y).unwrap_or(0);
+        let bottom = top.saturating_add(region.height as usize);
+        for row in top..bottom.min(self.size.1 as usize) {
+            let (start, end) = (row * stride + left, row * stride + right);
+            let (Some(targets), Some(sources)) =
+                (pixels.get_mut(start..end), self.buffer.get(start..end))
+            else {
+                continue;
+            };
+            for (target, pixel) in targets.iter_mut().zip(sources) {
+                *target = Color::rgba(pixel.red, pixel.green, pixel.blue, pixel.alpha);
+            }
+        }
     }
 
     /// Writes the last frame to the overlay layer's `pixels` and marks it taken. The layer is
@@ -2287,16 +2370,18 @@ mod tests {
         overlay.set_presentation(SettingsPresentation::SideDrawer);
         overlay.settle_drawer_open();
         overlay.refresh();
-        // The header of the drawer, where no widget lies.
-        let (x, y) = (SIZE.0 as f32 - 300.0, 20.0);
+        // Below the bar of tabs, which a swipe cannot start from.
+        let (x, y) = (SIZE.0 as f32 - 300.0, SWIPE_EXCLUDED_TOP + 20.0);
         overlay.dispatch_pointer(x, y, PointerPhase::Press);
-        overlay.dispatch_pointer(x + 30.0, y + 2.0, PointerPhase::Move);
+        overlay.dispatch_pointer(x + 60.0, y + 2.0, PointerPhase::Move);
         assert!(overlay.take_events().is_empty(), "too short");
         overlay.dispatch_pointer(x + 20.0, y + 200.0, PointerPhase::Move);
         overlay.dispatch_pointer(x + 120.0, y + 200.0, PointerPhase::Move);
         assert!(overlay.take_events().is_empty(), "mostly down is a scroll");
         overlay.dispatch_pointer(x + 120.0, y + 200.0, PointerPhase::Release);
         overlay.dispatch_pointer(x, y, PointerPhase::Press);
+        overlay.dispatch_pointer(x + 100.0, y + 60.0, PointerPhase::Move);
+        assert!(overlay.take_events().is_empty(), "too slanted");
         overlay.dispatch_pointer(x + 200.0, y + 20.0, PointerPhase::Move);
         assert_eq!(overlay.take_events(), [SlintEvent::Close]);
         overlay.dispatch_pointer(x + 220.0, y + 20.0, PointerPhase::Release);
@@ -2308,6 +2393,62 @@ mod tests {
         dialog.dispatch_pointer(x, y + 80.0, PointerPhase::Press);
         dialog.dispatch_pointer(x + 200.0, y + 80.0, PointerPhase::Move);
         assert!(dialog.take_events().is_empty());
+    }
+
+    #[test]
+    fn the_fast_forward_switch_and_the_gamepad_layout_reach_the_settings_and_back() {
+        let mut settings = PlayerSettings::default();
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::System);
+        overlay.resize(SIZE.0, SIZE.1);
+        assert!(!overlay.ui.get_fast_forward_latch());
+        assert_eq!(overlay.ui.get_gamepad_layout(), GAMEPAD_XBOX);
+        overlay.ui.set_fast_forward_latch(true);
+        overlay.ui.set_gamepad_layout(GAMEPAD_NINTENDO);
+        overlay.store(&mut settings, true);
+        assert!(settings.fast_forward_latch);
+        assert!(settings.pad_confirm_cancel_swap);
+        settings.fast_forward_latch = false;
+        settings.pad_confirm_cancel_swap = false;
+        overlay.show(&settings, SettingsTab::System);
+        assert!(!overlay.ui.get_fast_forward_latch());
+        assert_eq!(overlay.ui.get_gamepad_layout(), GAMEPAD_XBOX);
+        // Picking the same layer again changes nothing.
+        overlay.store(&mut settings, true);
+        assert!(!settings.pad_confirm_cancel_swap);
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn the_drawer_bounds_follow_the_scale_and_a_dialog_has_none() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        assert_eq!(overlay.drawer_bounds(), None, "a dialog");
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
+        let bounds = overlay.drawer_bounds().unwrap();
+        let logical = (SIZE.0 as f32 / overlay.scale * DRAWER_SHARE).min(DRAWER_MAX_WIDTH);
+        let expected = (logical * overlay.scale).ceil() as u32 + DRAWER_BLEED;
+        assert_eq!(bounds.width, expected);
+        assert_eq!(bounds.x as u32 + bounds.width, SIZE.0);
+        assert_eq!((bounds.y, bounds.height), (0, SIZE.1));
+        // The card is inside the strip, to its left edge.
+        assert!(bounds.width as f32 >= logical * overlay.scale);
+    }
+
+    #[test]
+    fn a_drag_along_the_bar_of_tabs_does_not_close_the_drawer() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
+        overlay.settle_drawer_open();
+        overlay.refresh();
+        // The header, the banner and the bar of tabs: a long, flat drag to the right.
+        for y in [20.0, 70.0, SWIPE_EXCLUDED_TOP - 10.0] {
+            let x = SIZE.0 as f32 - 400.0;
+            overlay.dispatch_pointer(x, y, PointerPhase::Press);
+            overlay.dispatch_pointer(x + 150.0, y, PointerPhase::Move);
+            overlay.dispatch_pointer(x + 300.0, y, PointerPhase::Move);
+            assert!(!overlay.take_events().contains(&SlintEvent::Close), "y {y}");
+            overlay.dispatch_pointer(x + 300.0, y, PointerPhase::Release);
+            assert!(!overlay.take_events().contains(&SlintEvent::Close), "y {y}");
+        }
     }
 
     #[test]

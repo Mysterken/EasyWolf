@@ -39,6 +39,8 @@ export component SystemTab inherits Page {
     in-out property <bool> developer-options;
     in-out property <bool> no-clip;
     in-out property <float> fast-forward;
+    // Fast-forward stays on without a key, for a touch screen.
+    in-out property <bool> fast-forward-latch;
     in-out property <bool> show-collision;
     in-out property <bool> show-event-ids;
     // Set by the Fast-Forward tile, which exists only while the developer rows do.
@@ -145,6 +147,17 @@ export component SystemTab inherits Page {
             }
         }
     }
+    // The speed of the running game: in a game's settings, not in the library's.
+    if !root.show-about: Section {
+        title: "GAME SPEED";
+        Row {
+            label: "Fast-Forward Active";
+            hint: "Runs the game continuously at fast-forward speed without holding a key.";
+            MonoSwitch {
+                checked <=> root.fast-forward-latch;
+            }
+        }
+    }
     Section {
         title: "DEVELOPER";
         Row {
@@ -188,7 +201,8 @@ export component SystemTab inherits Page {
         if root.developer-options: Divider { }
         if root.developer-options: SliderTile {
             reported <=> root.fast-forward-track;
-            label: "Fast-Forward";
+            label: "Fast-Forward (Hotkey Multiplier)";
+            hint: "Speed when holding the fast-forward button or key (F9 / Tab / Trigger).";
             min-label: "2x";
             max-label: "10x";
             value-text: Math.round(root.fast-forward) + "x";

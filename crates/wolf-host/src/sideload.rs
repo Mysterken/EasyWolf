@@ -1242,7 +1242,7 @@ impl GameDescriptor {
     ) -> Self {
         Self {
             engine_version,
-            game_version: None,
+            game_version: deduce_game_version(&source_stem(source, is_archive)),
             slug: Self::slug_for(source, is_archive, title.as_deref()),
             title: title.unwrap_or_else(|| humanize_slug(&source_stem(source, is_archive))),
             icon,
@@ -1274,7 +1274,7 @@ impl GameDescriptor {
             source_path: path.to_path_buf(),
             is_archive: true,
             engine_version: engine_version.to_owned(),
-            game_version: None,
+            game_version: deduce_game_version(&source_stem(path, true)),
             is_installable: true,
             is_favorite: false,
         })
@@ -1346,6 +1346,40 @@ pub fn humanize_slug(raw: &str) -> String {
         index += 1;
     }
     words.join(" ")
+}
+
+/// The author's release named in a folder or archive `stem`, as `v1.05`; `None` when the name
+/// carries none. A version run ([`version_run`]: `v1-05`, `Ver.1.05`) is taken first; a bare
+/// dotted number between separators (`Game_1.01_JP`) is taken as well. A name that already
+/// carries brackets is read the same way, its brackets ignored. The player's own version in the
+/// details sheet replaces this one ([`crate::game_metadata::GameMetadata::apply`]).
+pub fn deduce_game_version(stem: &str) -> Option<String> {
+    let tokens: Vec<&str> = stem
+        .split(|c: char| {
+            matches!(c, '-' | '_' | '.' | '(' | ')' | '[' | ']' | '{' | '}') || c.is_whitespace()
+        })
+        .filter(|token| !token.is_empty())
+        .collect();
+    (0..tokens.len())
+        .find_map(|index| version_run(&tokens[index..]).map(|(version, _)| version))
+        .or_else(|| {
+            stem.split(|c: char| {
+                matches!(c, '-' | '_' | '(' | ')' | '[' | ']' | '{' | '}') || c.is_whitespace()
+            })
+            .find_map(bare_dotted_version)
+        })
+}
+
+/// `1.01` or `2.3.4` as `v1.01`: two or three dotted numbers, the first of one or two digits (so
+/// a date such as `2024.11` is not a release).
+fn bare_dotted_version(token: &str) -> Option<String> {
+    let parts: Vec<&str> = token.split('.').collect();
+    let widths = [(1, 2), (1, 3), (1, 2)];
+    let fits = (2..=3).contains(&parts.len())
+        && parts.iter().zip(widths).all(|(part, (least, most))| {
+            (least..=most).contains(&part.len()) && part.chars().all(|c| c.is_ascii_digit())
+        });
+    fits.then(|| format!("v{token}"))
 }
 
 /// Upper-cases the first letter of an all-lower-case `word`; any other word
@@ -2577,6 +2611,61 @@ mod tests {
         ] {
             assert_eq!(humanize_slug(raw), want, "{raw:?}");
         }
+    }
+
+    #[test]
+    fn the_game_version_is_deduced_from_the_name_of_the_folder_or_archive() {
+        for (stem, want) in [
+            ("Explorer_of_Yggdrasil_1.01_FKGI", Some("v1.01")),
+            ("Mad_Father_v2.0", Some("v2.0")),
+            ("brave-alchemist-colette-v1-05", Some("v1.05")),
+            ("Game Ver.1.4.2", Some("v1.4.2")),
+            ("ゲーム (v1.2)", Some("v1.2")),
+            ("yado-kasegi-v0-85t", Some("v0.85t")),
+            ("SampleGame", None),
+            ("Ib", None),
+            ("very-good-game", None),
+            ("vampire-vault-2", None),
+            ("Report_2024.11.05", None),
+            ("", None),
+        ] {
+            assert_eq!(deduce_game_version(stem).as_deref(), want, "{stem:?}");
+        }
+    }
+
+    #[test]
+    fn a_card_starts_with_the_version_of_its_name_and_the_player_may_replace_it() {
+        let temp = TempDir::new();
+        let rar = temp.write("Mad_Father_v2.0.rar", b"rar");
+        let mut card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
+        assert_eq!(card.game_version.as_deref(), Some("v2.0"));
+        let plain = temp.write("Ib.7z", b"7z");
+        let plain = GameDescriptor::from_unextracted_archive(&plain).unwrap();
+        assert_eq!(plain.game_version, None);
+
+        let folder = GameDescriptor::new(
+            Path::new("games/Explorer_of_Yggdrasil_1.01_FKGI"),
+            None,
+            None,
+            false,
+            "WOLF RPG".to_owned(),
+        );
+        assert_eq!(folder.game_version.as_deref(), Some("v1.01"));
+        let zip = GameDescriptor::new(
+            Path::new("games/Explorer_v1.01.zip"),
+            None,
+            None,
+            true,
+            "WOLF RPG".to_owned(),
+        );
+        assert_eq!(zip.game_version.as_deref(), Some("v1.01"));
+
+        let metadata = crate::game_metadata::GameMetadata {
+            version: Some("v9".to_owned()),
+            ..Default::default()
+        };
+        metadata.apply(&mut card);
+        assert_eq!(card.game_version.as_deref(), Some("v9"));
     }
 
     #[test]

@@ -144,6 +144,31 @@ impl OverlayLayer {
         self.update_inner(width, height, regions, draw, false);
     }
 
+    /// Like [`Self::update_slice`], for a frame that changed only inside `region` while the rest
+    /// of the layer stays as the last update left it (a settled drawer over its dimmed backdrop):
+    /// only `region` is cleared, redrawn and reported by [`Self::dirty`], and [`Self::drawn`] is
+    /// kept. `draw` must stay inside `region`. A layer that is not yet this size, or whose
+    /// overlay does not hold `region`, is updated as `update_slice` would with `region` alone.
+    pub fn update_slice_within(
+        &mut self,
+        width: u32,
+        height: u32,
+        region: HudBounds,
+        draw: impl FnOnce(&mut [Color]),
+    ) {
+        let rect = LayerRect::clip(region, width, height);
+        let held = (width, height) == (self.width, self.height)
+            && self.pixels.len() == (width as usize).saturating_mul(height as usize)
+            && rect.is_some_and(|rect| self.drawn.iter().any(|drawn| drawn.contains(rect)));
+        let Some(rect) = rect.filter(|_| held) else {
+            self.update_slice(width, height, &[region], draw);
+            return;
+        };
+        self.clear(rect);
+        draw(&mut self.pixels);
+        self.dirty = vec![rect];
+    }
+
     /// The update both of the above are. `draw_is_straight`: `draw` writes straight-alpha colors,
     /// which are converted in the rectangles it was allowed to draw in.
     fn update_inner(
@@ -345,6 +370,60 @@ mod tests {
             canvas.draw_text("m", 0, 0, 1, INK);
         });
         assert_ne!(layer.pixels(), smooth);
+    }
+
+    /// Paints the `columns` of every row of a `width`-wide layer.
+    fn fill_columns(pixels: &mut [Color], width: usize, columns: std::ops::Range<usize>, c: Color) {
+        for row in pixels.chunks_mut(width) {
+            row[columns.clone()].fill(c);
+        }
+    }
+
+    #[test]
+    fn an_update_within_a_region_redraws_and_reports_only_that_region() {
+        let mut layer = OverlayLayer::new();
+        let paint = |pixels: &mut [Color]| pixels.fill(INK.premultiplied());
+        layer.update_slice(8, 4, &[bounds(0, 0, 8, 4)], paint);
+        // Only the right half changes; the left keeps what the full update gave it.
+        layer.update_slice_within(8, 4, bounds(4, 0, 4, 4), |pixels| {
+            fill_columns(pixels, 8, 4..8, Color::rgba(1, 2, 3, 255));
+        });
+        assert_eq!(
+            layer.dirty(),
+            [LayerRect {
+                x: 4,
+                y: 0,
+                width: 4,
+                height: 4
+            }]
+        );
+        assert_eq!(layer.drawn().len(), 1);
+        assert_eq!(
+            layer.drawn()[0].width,
+            8,
+            "the overlay still spans the layer"
+        );
+        assert_eq!(at(&layer, 0, 0), INK.premultiplied());
+        assert_eq!(at(&layer, 3, 3), INK.premultiplied());
+        assert_eq!(at(&layer, 4, 0), Color::rgba(1, 2, 3, 255));
+        assert_eq!(at(&layer, 7, 3), Color::rgba(1, 2, 3, 255));
+        // The next full-screen update still clears the whole layer first.
+        layer.update_slice(8, 4, &[bounds(0, 0, 8, 4)], |_| {});
+        assert_eq!(at(&layer, 0, 0), Color::TRANSPARENT);
+        assert_eq!(at(&layer, 7, 3), Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn an_update_within_a_region_the_overlay_does_not_hold_starts_from_that_region() {
+        let mut layer = OverlayLayer::new();
+        layer.update_slice_within(8, 4, bounds(4, 0, 4, 4), |pixels| {
+            fill_columns(pixels, 8, 4..8, INK.premultiplied());
+        });
+        assert_eq!(layer.size(), (8, 4));
+        assert_eq!(layer.drawn().len(), 1);
+        assert_eq!(layer.drawn()[0].x, 4);
+        assert_eq!(at(&layer, 0, 0), Color::TRANSPARENT);
+        assert_eq!(at(&layer, 5, 1), INK.premultiplied());
     }
 
     #[test]

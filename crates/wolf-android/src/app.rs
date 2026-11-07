@@ -28,7 +28,7 @@ use wolf_host::{
 };
 
 use crate::audio::AudioControl;
-use crate::hardware_keys::{HardwareKeys, merge};
+use crate::hardware_keys::{HardwareKeys, is_pad_start, merge};
 use crate::importer::{ImportJob, PatchJob, RemoveJob, patch_name_for, plan_for};
 use crate::input::{PadOptions, TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene, OptionRow, PatchRow, SavesView};
@@ -311,6 +311,9 @@ pub struct MobileApp {
     screen: (u32, u32),
     /// The keys of a hardware keyboard or controller held, which play beside the touch gamepad.
     hardware_keys: HardwareKeys,
+    /// What the frozen game frame was last drawn for (the screen and the extended map), so that
+    /// a frame shown behind the settings is drawn again only when one of them changes.
+    frozen_frame_for: Option<((u32, u32), bool)>,
     fps: u32,
     timestep: FixedTimestep,
     presenter: Option<Presenter>,
@@ -546,6 +549,7 @@ impl MobileApp {
             pointer: PointerInput::new(),
             screen: (0, 0),
             hardware_keys: HardwareKeys::default(),
+            frozen_frame_for: None,
             fps,
             timestep: FixedTimestep::new(fps, epoch),
             presenter: None,
@@ -636,6 +640,8 @@ impl MobileApp {
         if *self.tracker.options() != options {
             self.tracker.set_options(options);
         }
+        self.hardware_keys
+            .set_confirm_cancel_swap(self.session.settings().pad_confirm_cancel_swap);
         self.session
             .sync_host(&mut self.host, self.hardware_keys.no_clip());
         self.pointer.set_long_press_ms(self.host.long_press_ms);
@@ -2874,6 +2880,23 @@ impl MobileApp {
         }
     }
 
+    /// Draws the game's frame for a redraw. The settings stand the game still, so the frame shown
+    /// is the one it froze on, and drawing it again at every frame of a drag on the drawer is
+    /// what a phone cannot afford. It is drawn again only for what shapes it: the screen it fills
+    /// and the extended map. Returns whether it drew.
+    fn draw_game_frame(&mut self) -> bool {
+        let frozen = self.session.freezes_game();
+        let frame_for = (self.screen, self.session.settings().extend_map);
+        let draw = !frozen || self.frozen_frame_for != Some(frame_for);
+        if draw {
+            let began = Instant::now();
+            self.host.render();
+            self.host.record_draw(began.elapsed());
+        }
+        self.frozen_frame_for = frozen.then_some(frame_for);
+        draw
+    }
+
     /// Opens the settings of the running game as a drawer from the right edge; a game's fingers
     /// and keys are let go, as the game stands still while it is open.
     fn open_game_drawer(&mut self) {
@@ -2969,7 +2992,8 @@ impl MobileApp {
             return false;
         }
         let was_open = self.session.is_open();
-        let toggle = matches!(logical, Key::Named(NamedKey::F2));
+        // F2, or the Start button of a controller, opens the settings and closes them.
+        let toggle = matches!(logical, Key::Named(NamedKey::F2)) || is_pad_start(logical);
         if !was_open && (!toggle || self.host.text_entry.is_some()) {
             return false;
         }
@@ -3233,9 +3257,7 @@ impl ApplicationHandler for MobileApp {
             WindowEvent::RedrawRequested => match &mut self.mode {
                 Mode::Game => {
                     self.sync_extend_aspect();
-                    let began = Instant::now();
-                    self.host.render();
-                    self.host.record_draw(began.elapsed());
+                    self.draw_game_frame();
                     if let Some(presenter) = &mut self.presenter {
                         let settings = self.session.settings();
                         presenter.set_display(
@@ -3893,6 +3915,93 @@ mod tests {
         let before = ticks(&app);
         tick(&mut app);
         assert_eq!(ticks(&app) - before, 1, "locked");
+    }
+
+    #[test]
+    fn the_fast_forward_switch_multiplies_the_ticks_without_a_key_or_developer_mode() {
+        let mut app = rendered();
+        app.session.replace_settings(PlayerSettings {
+            fast_forward_latch: true,
+            fast_forward_speed: 4,
+            ..PlayerSettings::default()
+        });
+        let before = app.host().tick_count;
+        tick(&mut app);
+        assert_eq!(app.host().tick_count - before, 4);
+        app.session.replace_settings(PlayerSettings::default());
+        let before = app.host().tick_count;
+        tick(&mut app);
+        assert_eq!(app.host().tick_count - before, 1, "switched off");
+    }
+
+    #[test]
+    fn the_game_is_not_drawn_again_while_the_settings_hold_it_still() {
+        let mut app = rendered();
+        assert!(app.draw_game_frame(), "an open game draws every frame");
+        assert!(app.draw_game_frame());
+        app.open_game_drawer();
+        assert!(app.session.freezes_game());
+        assert!(
+            app.draw_game_frame(),
+            "once more, for the frame it freezes on"
+        );
+        app.host.record_draw(Duration::from_secs(1));
+        for _ in 0..3 {
+            assert!(!app.draw_game_frame(), "the frozen frame is left as it is");
+        }
+        assert_eq!(app.host.overlay_stats(false).draw_time_us, 1_000_000);
+        // A new screen shape, or the extended map, shows behind the drawer.
+        app.screen = (app.screen.0 + 2, app.screen.1);
+        assert!(app.draw_game_frame());
+        assert!(!app.draw_game_frame());
+        let mut settings = app.session.settings().clone();
+        settings.extend_map = !settings.extend_map;
+        app.session.replace_settings(settings);
+        assert!(app.draw_game_frame());
+        assert!(!app.draw_game_frame());
+        // Closed, the game draws again at every frame.
+        app.session.close();
+        assert!(app.draw_game_frame());
+        assert!(app.draw_game_frame());
+    }
+
+    #[test]
+    fn the_start_button_of_a_controller_opens_and_closes_the_settings() {
+        let mut app = rendered();
+        let start = Key::Unidentified(NativeKey::Android(108));
+        key_down(&mut app, &start);
+        assert!(app.session.is_open());
+        key_up(&mut app, &start);
+        key_down(&mut app, &start);
+        assert!(!app.session.is_open(), "the second press closes them");
+        key_up(&mut app, &start);
+        assert!(
+            !app.hardware_keys.any(),
+            "the game was not given the button"
+        );
+    }
+
+    #[test]
+    fn the_controller_layout_of_the_settings_swaps_the_confirm_and_cancel_buttons() {
+        let mut app = rendered();
+        let button_a = Key::Unidentified(NativeKey::Android(96));
+        key_down(&mut app, &button_a);
+        assert!(
+            app.input().action && !app.input().cancel,
+            "Xbox: A confirms"
+        );
+        key_up(&mut app, &button_a);
+        app.session.replace_settings(PlayerSettings {
+            pad_confirm_cancel_swap: true,
+            ..PlayerSettings::default()
+        });
+        tick(&mut app);
+        key_down(&mut app, &button_a);
+        assert!(
+            app.input().cancel && !app.input().action,
+            "Nintendo: A cancels"
+        );
+        key_up(&mut app, &button_a);
     }
 
     #[test]

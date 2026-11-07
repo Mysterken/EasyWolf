@@ -1104,6 +1104,8 @@ export component SliderTile inherits VerticalLayout {
     // What the slider's ends stand for (a slider with none runs the full width).
     in property <string> min-label;
     in property <string> max-label;
+    // A line of explanation under the label and its number.
+    in property <string> hint;
     // The slider's ends and middle line (the ends are inside its touch area, by a few pixels).
     out property <length> track-left: track.absolute-position.x;
     out property <length> track-right: track.absolute-position.x + track.width;
@@ -1150,6 +1152,12 @@ export component SliderTile inherits VerticalLayout {
                 vertical-alignment: center;
             }
         }
+    }
+    if root.hint != "": Text {
+        text: root.hint;
+        color: Pal.muted;
+        font-size: 11px;
+        wrap: word-wrap;
     }
     HorizontalLayout {
         spacing: 4px;

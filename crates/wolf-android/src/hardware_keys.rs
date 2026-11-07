@@ -12,12 +12,35 @@
 //! | `Shift`, `C`                | `sub` (pad button 3)            |
 //! | `Ctrl`                      | no-clip while held              |
 //! | `F5`, `` ` `` (`KEYCODE_F5`, `KEYCODE_GRAVE`) | developer fast-forward while held |
+//! | pad A (`KEYCODE_BUTTON_A`, 96) | `action` (`cancel` with the layout swapped) |
+//! | pad B (`KEYCODE_BUTTON_B`, 97) | `cancel` (`action` with the layout swapped) |
+//! | pad X (`KEYCODE_BUTTON_X`, 99) | `sub` (pad button 3)           |
+//! | pad Y (`KEYCODE_BUTTON_Y`, 100) | pad button 4                 |
+//! | pad L1 (`KEYCODE_BUTTON_L1`, 102) | pad button 5               |
+//! | pad R1 (`KEYCODE_BUTTON_R1`, 103) | pad button 6 and the developer fast-forward |
+//! | pad Start (`KEYCODE_BUTTON_START`, 108) | `Escape` (the app takes it first, to open the settings) |
 //!
 //! The Back button is not here: it is the cancel key through the app's own hold.
 
 use winit::event::ElementState;
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, NamedKey, NativeKey};
 use wolf_core::{InputSnapshot, KeyboardKeys, dik_code};
+
+/// The `KEYCODE_BUTTON_*` codes of an Android controller, which winit reports as unidentified keys.
+mod pad {
+    pub const A: u32 = 96;
+    pub const B: u32 = 97;
+    pub const X: u32 = 99;
+    pub const Y: u32 = 100;
+    pub const L1: u32 = 102;
+    pub const R1: u32 = 103;
+    pub const START: u32 = 108;
+}
+
+/// Whether `key` is the Start button of a controller.
+pub fn is_pad_start(key: &Key) -> bool {
+    matches!(key, Key::Unidentified(NativeKey::Android(pad::START)))
+}
 
 /// One physical key the game reads. Each is a bit of [`HardwareKeys`], so two keys of one game
 /// key (`Enter` and `Z`) hold it until both are up.
@@ -37,10 +60,17 @@ enum Held {
     Control,
     F5,
     Backquote,
+    PadA,
+    PadB,
+    PadX,
+    PadY,
+    PadL1,
+    PadR1,
+    PadStart,
 }
 
 impl Held {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 21] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -55,6 +85,13 @@ impl Held {
         Self::Control,
         Self::F5,
         Self::Backquote,
+        Self::PadA,
+        Self::PadB,
+        Self::PadX,
+        Self::PadY,
+        Self::PadL1,
+        Self::PadR1,
+        Self::PadStart,
     ];
 
     fn of(key: &Key) -> Option<Self> {
@@ -69,6 +106,16 @@ impl Held {
             Key::Named(NamedKey::Shift) => Some(Self::Shift),
             Key::Named(NamedKey::Control) => Some(Self::Control),
             Key::Named(NamedKey::F5) => Some(Self::F5),
+            Key::Unidentified(NativeKey::Android(code)) => match *code {
+                pad::A => Some(Self::PadA),
+                pad::B => Some(Self::PadB),
+                pad::X => Some(Self::PadX),
+                pad::Y => Some(Self::PadY),
+                pad::L1 => Some(Self::PadL1),
+                pad::R1 => Some(Self::PadR1),
+                pad::START => Some(Self::PadStart),
+                _ => None,
+            },
             Key::Character(text) if text.as_str() == "`" => Some(Self::Backquote),
             Key::Character(text) if text.eq_ignore_ascii_case("z") => Some(Self::Z),
             Key::Character(text) if text.eq_ignore_ascii_case("x") => Some(Self::X),
@@ -77,11 +124,12 @@ impl Held {
         }
     }
 
-    const fn bit(self) -> u16 {
-        1 << self as u16
+    const fn bit(self) -> u32 {
+        1 << self as u32
     }
 
-    /// The DOM `code` whose `DirectInput` key command 123's keyboard reads see.
+    /// The DOM `code` whose `DirectInput` key command 123's keyboard reads see; empty for a
+    /// controller button, which the game reads as a pad button.
     const fn code(self) -> &'static str {
         match self {
             Self::Up => "ArrowUp",
@@ -98,6 +146,8 @@ impl Held {
             Self::Control => "ControlLeft",
             Self::F5 => "F5",
             Self::Backquote => "Backquote",
+            Self::PadStart => "Escape",
+            Self::PadA | Self::PadB | Self::PadX | Self::PadY | Self::PadL1 | Self::PadR1 => "",
         }
     }
 }
@@ -105,7 +155,10 @@ impl Held {
 /// The game keys held on a hardware keyboard or controller.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HardwareKeys {
-    held: u16,
+    held: u32,
+    /// The controller's layout is the Nintendo one: the right-hand button (B) confirms and the
+    /// bottom one (A) cancels.
+    swap_confirm_cancel: bool,
 }
 
 impl HardwareKeys {
@@ -121,6 +174,12 @@ impl HardwareKeys {
             self.held &= !held.bit();
         }
         true
+    }
+
+    /// Chooses the controller layout: `true` swaps the confirm and cancel buttons (A cancels, B
+    /// confirms). Keys already held keep their place.
+    pub fn set_confirm_cancel_swap(&mut self, swap: bool) {
+        self.swap_confirm_cancel = swap;
     }
 
     /// Lets go of every key: their releases will not come (the window lost the focus, or a modal
@@ -139,9 +198,9 @@ impl HardwareKeys {
         self.is(Held::Control)
     }
 
-    /// A developer fast-forward key (`F5` or the backquote) is held.
+    /// A fast-forward key (`F5`, the backquote or the controller's R1) is held.
     pub fn fast_forward_held(&self) -> bool {
-        self.is(Held::F5) || self.is(Held::Backquote)
+        self.is(Held::F5) || self.is(Held::Backquote) || self.is(Held::PadR1)
     }
 
     fn is(&self, key: Held) -> bool {
@@ -151,9 +210,14 @@ impl HardwareKeys {
     /// The game keys held, for the next tick.
     pub fn snapshot(&self) -> InputSnapshot {
         let any = |keys: &[Held]| keys.iter().any(|&key| self.is(key));
-        let action = any(&[Held::Enter, Held::Space, Held::Z]);
-        let cancel = any(&[Held::Escape, Held::X]);
-        let sub = any(&[Held::Shift, Held::C]);
+        let (confirm_pad, cancel_pad) = if self.swap_confirm_cancel {
+            (Held::PadB, Held::PadA)
+        } else {
+            (Held::PadA, Held::PadB)
+        };
+        let action = any(&[Held::Enter, Held::Space, Held::Z, confirm_pad]);
+        let cancel = any(&[Held::Escape, Held::X, Held::PadStart, cancel_pad]);
+        let sub = any(&[Held::Shift, Held::C, Held::PadX]);
         let mut keys = KeyboardKeys::NONE;
         for key in Held::ALL.into_iter().filter(|&key| self.is(key)) {
             if let Some(dik) = dik_code(key.code()) {
@@ -169,7 +233,12 @@ impl HardwareKeys {
             cancel,
             sub,
             keys,
-            pad_buttons: u16::from(action) | u16::from(cancel) << 1 | u16::from(sub) << 2,
+            pad_buttons: u16::from(action)
+                | u16::from(cancel) << 1
+                | u16::from(sub) << 2
+                | u16::from(self.is(Held::PadY)) << 3
+                | u16::from(self.is(Held::PadL1)) << 4
+                | u16::from(self.is(Held::PadR1)) << 5,
             ..InputSnapshot::default()
         }
     }
@@ -313,6 +382,80 @@ mod tests {
         press(&mut keys, &named(NamedKey::F5));
         keys.release_all();
         assert!(!keys.fast_forward_held());
+    }
+
+    fn pad(code: u32) -> Key {
+        Key::Unidentified(NativeKey::Android(code))
+    }
+
+    #[test]
+    fn the_controller_buttons_are_the_game_buttons() {
+        let mut keys = HardwareKeys::default();
+        assert!(press(&mut keys, &pad(96)));
+        let snapshot = keys.snapshot();
+        assert!(snapshot.action && !snapshot.cancel, "A confirms");
+        release(&mut keys, &pad(96));
+        press(&mut keys, &pad(97));
+        let snapshot = keys.snapshot();
+        assert!(snapshot.cancel && !snapshot.action, "B cancels");
+        release(&mut keys, &pad(97));
+        press(&mut keys, &pad(99));
+        let snapshot = keys.snapshot();
+        assert!(snapshot.sub);
+        assert_eq!(snapshot.pad_buttons, 0b100, "X is pad button 3");
+        release(&mut keys, &pad(99));
+        for (code, bit) in [(100, 3), (102, 4), (103, 5)] {
+            press(&mut keys, &pad(code));
+            assert_eq!(keys.snapshot().pad_buttons, 1 << bit, "code {code}");
+            release(&mut keys, &pad(code));
+        }
+        assert!(!keys.any());
+        assert_eq!(keys.snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn the_nintendo_layout_swaps_confirm_and_cancel() {
+        let mut keys = HardwareKeys::default();
+        keys.set_confirm_cancel_swap(true);
+        press(&mut keys, &pad(96));
+        let snapshot = keys.snapshot();
+        assert!(snapshot.cancel && !snapshot.action, "A cancels");
+        assert_eq!(snapshot.pad_buttons, 0b10);
+        release(&mut keys, &pad(96));
+        press(&mut keys, &pad(97));
+        let snapshot = keys.snapshot();
+        assert!(snapshot.action && !snapshot.cancel, "B confirms");
+        assert_eq!(snapshot.pad_buttons, 0b1);
+        // A swap while a button is held moves it at once; nothing is left stuck on release.
+        keys.set_confirm_cancel_swap(false);
+        release(&mut keys, &pad(97));
+        assert_eq!(keys.snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn r1_is_the_fast_forward_and_pad_button_six_and_start_is_the_escape() {
+        let mut keys = HardwareKeys::default();
+        assert!(press(&mut keys, &pad(103)));
+        assert!(keys.fast_forward_held());
+        release(&mut keys, &pad(103));
+        assert!(!keys.fast_forward_held());
+        assert!(press(&mut keys, &pad(108)));
+        let snapshot = keys.snapshot();
+        assert!(snapshot.cancel);
+        assert!(snapshot.keys.is_held(dik_code("Escape").unwrap()));
+        assert!(is_pad_start(&pad(108)));
+        assert!(!is_pad_start(&pad(96)));
+        assert!(!is_pad_start(&named(NamedKey::Escape)));
+    }
+
+    #[test]
+    fn the_other_controller_codes_are_not_the_games() {
+        let mut keys = HardwareKeys::default();
+        // L2, R2, the thumbs, Select and Mode are not mapped.
+        for code in [104, 105, 106, 107, 109, 110, 0, 4] {
+            assert!(!press(&mut keys, &pad(code)), "code {code}");
+        }
+        assert!(!keys.any());
     }
 
     #[test]
