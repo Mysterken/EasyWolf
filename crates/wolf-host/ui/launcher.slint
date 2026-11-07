@@ -1815,7 +1815,7 @@ export component LauncherWindow inherits Window {
                                     horizontal-alignment: center;
                                 }
                                 Text {
-                                    text: "Add a WOLF RPG game folder, .zip archive, or Data.wolf file to begin playing.";
+                                    text: "Add a WOLF RPG game folder, .zip / .7z / .rar archive, or Data.wolf file to begin playing.";
                                     color: Pal.muted;
                                     font-size: 13.5px;
                                     horizontal-alignment: center;
@@ -2481,7 +2481,7 @@ export component LauncherWindow inherits Window {
                                 x: 0px;
                                 y: 6px;
                                 width: parent.width;
-                                text: "This game has no patches. Add one from a patch folder or a .zip file.";
+                                text: "This game has no patches. Add one from a patch folder or a .zip / .7z / .rar file.";
                                 color: Pal.muted;
                                 font-size: 12px;
                                 wrap: word-wrap;
@@ -2675,8 +2675,8 @@ export component LauncherWindow inherits Window {
             }
             add-file-row := SourceActionRow {
                 height: 64px;
-                text: "Pick Archive (.zip / Data.wolf)";
-                hint: "Extracts and configures automatically";
+                text: "Pick Archive (.zip / .7z / .rar)";
+                hint: "Or a Data.wolf file. Extracts and configures automatically";
                 clicked => {
                     root.add-open = false;
                     root.add-game-file();
@@ -2795,7 +2795,7 @@ export component LauncherWindow inherits Window {
                 font-weight: 700;
             }
             Text {
-                text: "Pick a patch folder or a .zip file to apply over this game.";
+                text: "Pick a patch folder or a .zip / .7z / .rar file to apply over this game.";
                 color: Pal.muted;
                 font-size: 12px;
                 wrap: word-wrap;

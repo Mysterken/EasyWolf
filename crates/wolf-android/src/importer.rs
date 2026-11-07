@@ -1,7 +1,7 @@
 // crates/wolf-android/src/importer.rs
 //! An import running on a worker thread, so that the render loop never waits for the picker's
 //! files: [`ImportJob`] copies what the player picked into the library folder with
-//! [`wolf_host::import`], and shows how far it is. A folder, a `.zip` and a `Data.wolf` all end as
+//! [`wolf_host::import`], and shows how far it is. A folder, a `.zip`, `.7z` or `.rar` and a `Data.wolf` all end as
 //! a game folder in the library: what the game needs is copied, or inflated out of the archive,
 //! once, and the game is read from disk from then on.
 
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use wolf_host::import::{ImportError, ImportOptions, Progress, import_game};
-use wolf_host::sideload::GameDescriptor;
+use wolf_host::sideload::{ArchiveKind, GameDescriptor};
 use wolf_host::{ImportedPatch, PatchError, PatchStore, display_name_for};
 
 use crate::picker::{Picked, PickedKind, Picker};
@@ -31,8 +31,34 @@ pub enum Plan {
     Game(String),
 }
 
-/// What `picked` becomes below `dest_root`, or why it cannot: a folder, a `.zip` or a `Data.wolf`
-/// is a game folder named for the pick (the slug of the library). A name with no Latin letters or
+/// The extensions of the archives that can be picked as a game or a patch, in the order the
+/// player is told them.
+const ARCHIVE_EXTENSIONS: [&str; 3] = ["zip", "7z", "rar"];
+
+/// Whether `picked` is a file named like a `.zip`, `.7z` or `.rar` archive (any case).
+fn is_archive_pick(picked: &Picked) -> bool {
+    picked.kind == PickedKind::File && ArchiveKind::from_name(&picked.name).is_some()
+}
+
+/// How many files of `picked` are copied at once: one for a `.7z` or `.rar`, whose files share
+/// solid streams that are decoded forward once and so gain nothing from readers that would each
+/// ask for a different place; the usual number otherwise (a `.zip` is read by position).
+pub fn workers_for(picked: &Picked) -> usize {
+    match ArchiveKind::from_name(&picked.name) {
+        Some(ArchiveKind::SevenZ | ArchiveKind::Rar) if picked.kind == PickedKind::File => 1,
+        _ => IMPORT_WORKERS,
+    }
+}
+
+/// Whether an archive of the game `slug` was put in `dest_root` by hand.
+fn archive_by_hand(dest_root: &Path, slug: &str) -> bool {
+    ARCHIVE_EXTENSIONS
+        .iter()
+        .any(|extension| dest_root.join(format!("{slug}.{extension}")).exists())
+}
+
+/// What `picked` becomes below `dest_root`, or why it cannot: a folder, a `.zip`, `.7z` or `.rar`
+/// archive, or a `Data.wolf` is a game folder named for the pick (the slug of the library). A name with no Latin letters or
 /// digits gives the slug `game`, which is made unique instead of refused, as every such game would
 /// otherwise be "already added".
 ///
@@ -46,12 +72,15 @@ pub fn plan_for(picked: &Picked, dest_root: &Path) -> Result<Plan, String> {
             GameDescriptor::slug_for(name, false, None),
             dest_root,
         ))),
-        PickedKind::File if picked.name.to_ascii_lowercase().ends_with(".zip") => Ok(Plan::Game(
-            unique_if_unnamed(GameDescriptor::slug_for(name, true, None), dest_root),
-        )),
+        PickedKind::File if is_archive_pick(picked) => Ok(Plan::Game(unique_if_unnamed(
+            GameDescriptor::slug_for(name, true, None),
+            dest_root,
+        ))),
         // A `Data.wolf` says nothing of its game: it is "game", then "game-2"...
         PickedKind::File => Ok(Plan::Game(unique_if_unnamed("game".to_owned(), dest_root))),
-        PickedKind::Rejected => Err("Pick a .zip file or a Data.wolf file.".to_owned()),
+        PickedKind::Rejected => {
+            Err("Pick a .zip / .7z / .rar file or a Data.wolf file.".to_owned())
+        }
         PickedKind::Error => Err("The file picker could not be opened.".to_owned()),
         PickedKind::Cancelled => Err("Nothing was picked.".to_owned()),
     }
@@ -61,10 +90,8 @@ fn unique_if_unnamed(slug: String, dest_root: &Path) -> String {
     if slug != "game" {
         return slug;
     }
-    // A `.zip` put in the folder by hand is a game of that name too.
-    let taken = |slug: &str| {
-        dest_root.join(slug).exists() || dest_root.join(format!("{slug}.zip")).exists()
-    };
+    // An archive put in the folder by hand is a game of that name too.
+    let taken = |slug: &str| dest_root.join(slug).exists() || archive_by_hand(dest_root, slug);
     (1..)
         .map(|n| {
             if n == 1 {
@@ -146,23 +173,20 @@ impl ImportJob {
 }
 
 /// What the player is told for a pick that cannot be a patch.
-const NOT_A_PATCH_PICK: &str = "Pick a patch folder or a .zip file.";
+const NOT_A_PATCH_PICK: &str = "Pick a patch folder or a .zip / .7z / .rar file.";
 
-/// The name `picked` shows as, when it is a patch: a folder, or a `.zip` file. A `Data.wolf` or
-/// any other file cannot be one (a patch is loose files).
+/// The name `picked` shows as, when it is a patch: a folder, or a `.zip`, `.7z` or `.rar` file. A
+/// `Data.wolf` or any other file cannot be one (a patch is loose files).
 ///
 /// # Errors
 ///
-/// The pick is no folder or `.zip` the player chose; the message is for the player.
+/// The pick is no folder or archive the player chose; the message is for the player.
 pub fn patch_name_for(picked: &Picked) -> Result<String, String> {
     match picked.kind {
         PickedKind::Folder => Ok(display_name_for(&picked.name)),
-        PickedKind::File if picked.name.to_ascii_lowercase().ends_with(".zip") => {
-            Ok(display_name_for(&picked.name))
-        }
+        PickedKind::File if is_archive_pick(picked) => Ok(display_name_for(&picked.name)),
         PickedKind::File => Err(
-            "A .wolf file cannot be a patch. Pick a patch folder or a .zip \
-                                 file."
+            "A .wolf file cannot be a patch. Pick a patch folder or a .zip / .7z / .rar file."
                 .to_owned(),
         ),
         PickedKind::Rejected => Err(NOT_A_PATCH_PICK.to_owned()),
@@ -196,7 +220,7 @@ impl PatchJob {
                 let source = picker.open_source(&picked).map_err(PatchError::Failed)?;
                 let free_bytes = |dir: &Path| picker.free_bytes(dir);
                 let options = ImportOptions {
-                    workers: IMPORT_WORKERS,
+                    workers: workers_for(&picked),
                     cancel: &shared.cancel,
                     free_bytes: &free_bytes,
                 };
@@ -391,7 +415,7 @@ fn run(
     let source = picker.open_source(picked).map_err(ImportError::Failed)?;
     let free_bytes = |dir: &Path| picker.free_bytes(dir);
     let options = ImportOptions {
-        workers: IMPORT_WORKERS,
+        workers: workers_for(picked),
         cancel: &shared.cancel,
         free_bytes: &free_bytes,
     };
@@ -399,8 +423,8 @@ fn run(
         *shared.progress.lock().unwrap_or_else(|e| e.into_inner()) = now;
     };
     let Plan::Game(slug) = plan;
-    // A game put in the folder as a `.zip` by hand is a game of this name already.
-    if dest_root.join(format!("{slug}.zip")).exists() {
+    // A game put in the folder as an archive by hand is a game of this name already.
+    if archive_by_hand(dest_root, slug) {
         return Err(ImportError::AlreadyAdded(slug.clone()));
     }
     import_game(&*source, dest_root, slug, &options, &progress)
@@ -490,6 +514,202 @@ mod tests {
             name: "My Game.ZIP".into(),
         };
         assert_eq!(plan_for(&zip, &temp.0), Ok(Plan::Game("my-game".into())));
+    }
+
+    #[test]
+    fn a_7z_or_rar_pick_is_a_game_folder_named_for_the_archive() {
+        let temp = TempDir::new();
+        for (name, slug) in [
+            ("My Game.7z", "my-game"),
+            ("My Game.7Z", "my-game"),
+            ("My Game.rar", "my-game"),
+            ("My Game.RaR", "my-game"),
+            // Only the last extension goes: it is the archive's.
+            ("Game v1.2.7z", "game-v1-2"),
+        ] {
+            assert_eq!(
+                plan_for(&zip_pick(name), &temp.0),
+                Ok(Plan::Game(slug.into())),
+                "{name}"
+            );
+        }
+        // An archive with no name of its own is "game", made unique.
+        assert_eq!(
+            plan_for(&zip_pick("日本語.7z"), &temp.0),
+            Ok(Plan::Game("game".into()))
+        );
+    }
+
+    #[test]
+    fn a_pick_names_the_archive_formats_it_takes() {
+        let temp = TempDir::new();
+        let why = plan_for(&zip_pick_of(PickedKind::Rejected), &temp.0).unwrap_err();
+        for text in [".zip", ".7z", ".rar", "Data.wolf"] {
+            assert!(why.contains(text), "{why}");
+        }
+        let why = patch_name_for(&zip_pick_of(PickedKind::Rejected)).unwrap_err();
+        for text in [".zip", ".7z", ".rar"] {
+            assert!(why.contains(text), "{why}");
+        }
+        let why = patch_name_for(&zip_pick("Data.wolf")).unwrap_err();
+        assert!(
+            why.contains(".zip") && why.contains(".7z") && why.contains(".rar"),
+            "{why}"
+        );
+    }
+
+    fn zip_pick_of(kind: PickedKind) -> Picked {
+        Picked {
+            kind,
+            uri: String::new(),
+            name: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_7z_or_rar_pick_is_a_patch() {
+        for (name, shown) in [
+            ("English Patch.7z", "English Patch"),
+            ("English Patch.RAR", "English Patch"),
+        ] {
+            assert_eq!(patch_name_for(&zip_pick(name)), Ok(shown.into()), "{name}");
+        }
+    }
+
+    #[test]
+    fn archives_are_unpacked_by_one_worker_and_the_rest_by_several() {
+        assert_eq!(workers_for(&zip_pick("a.7z")), 1);
+        assert_eq!(workers_for(&zip_pick("a.RAR")), 1);
+        assert_eq!(workers_for(&zip_pick("a.zip")), IMPORT_WORKERS);
+        assert_eq!(workers_for(&folder("Game")), IMPORT_WORKERS);
+        assert_eq!(workers_for(&zip_pick("Data.wolf")), IMPORT_WORKERS);
+    }
+
+    /// The shipped game of `zipped_game`, as the files an archiver is given.
+    fn game_files_to_pack() -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("Fixture Game/Data/BasicData/Game.dat", game_dat()),
+            ("Fixture Game/Data/MapData/a.mps", b"map".to_vec()),
+            ("Fixture Game/Data/MapData/b.mps", b"map b".repeat(2000)),
+            ("Fixture Game/icon.png", ICON.to_vec()),
+            ("Fixture Game/Game.exe", b"MZ".to_vec()),
+            ("Fixture Game/readme.txt", b"read me".to_vec()),
+        ]
+    }
+
+    #[test]
+    fn a_picked_7z_or_rar_is_unpacked_to_a_game_folder_the_catalog_lists_with_its_icon() {
+        use wolf_host::archive_fixtures::{rar5, sevenz};
+        let files = game_files_to_pack();
+        for (name, bytes) in [
+            ("Fixture Game.7z", sevenz(&files, true)),
+            ("Fixture Game.rar", rar5(&files, true)),
+            ("Fixture Game.7z", sevenz(&files, false)),
+            ("Fixture Game.rar", rar5(&files, false)),
+        ] {
+            let temp = TempDir::new();
+            let picker = Arc::new(FakePicker {
+                free: Some(u64::MAX),
+                ..FakePicker::answering_zip(zip_pick(name), &bytes)
+            });
+            let picked = zip_pick(name);
+            let plan = plan_for(&picked, &temp.0).unwrap();
+            let mut job = ImportJob::start(picker.clone(), picked, temp.0.clone(), plan);
+            let target = wait(&mut job).unwrap_or_else(|error| panic!("{name}: {error}"));
+
+            assert_eq!(target, temp.0.join("fixture-game"), "{name}");
+            assert_eq!(
+                std::fs::read(target.join("Data/MapData/b.mps")).unwrap(),
+                b"map b".repeat(2000),
+                "{name}"
+            );
+            assert!(!target.join("readme.txt").exists(), "{name}");
+            assert_eq!(
+                picker.opened.load(Ordering::Relaxed),
+                1,
+                "{name}: the document is opened once for the whole import"
+            );
+            let progress = job.progress();
+            assert_eq!(
+                (progress.files_done, progress.files_total),
+                (3, 3),
+                "{name}"
+            );
+            let games = scan_dirs(std::slice::from_ref(&temp.0), &[]);
+            assert_eq!(games.len(), 1, "{name}");
+            assert_eq!(games[0].icon.as_deref(), Some(ICON), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_7z_or_rar_put_in_the_folder_by_hand_counts_as_added() {
+        use wolf_host::archive_fixtures::sevenz;
+        let files = game_files_to_pack();
+        for hand_made in ["fixture-game.7z", "fixture-game.rar"] {
+            let temp = TempDir::new();
+            std::fs::write(temp.0.join(hand_made), b"archive").unwrap();
+            let picker = Arc::new(FakePicker {
+                free: Some(u64::MAX),
+                ..FakePicker::answering_zip(zip_pick("Fixture Game.7z"), &sevenz(&files, true))
+            });
+            let picked = zip_pick("Fixture Game.7z");
+            let plan = plan_for(&picked, &temp.0).unwrap();
+            let error =
+                wait(&mut ImportJob::start(picker, picked, temp.0.clone(), plan)).unwrap_err();
+            assert_eq!(
+                error,
+                ImportError::AlreadyAdded("fixture-game".into()),
+                "{hand_made}"
+            );
+            assert_eq!(
+                std::fs::read_dir(&temp.0).unwrap().count(),
+                1,
+                "{hand_made}"
+            );
+        }
+        // And the names that are "game" count them too.
+        let temp = TempDir::new();
+        std::fs::write(temp.0.join("game.7z"), b"a").unwrap();
+        std::fs::write(temp.0.join("game-2.rar"), b"a").unwrap();
+        assert_eq!(
+            plan_for(&zip_pick("日本語.rar"), &temp.0),
+            Ok(Plan::Game("game-3".into()))
+        );
+    }
+
+    #[test]
+    fn a_picked_7z_or_rar_patch_is_copied_into_the_patch_store() {
+        use wolf_host::archive_fixtures::{rar5, sevenz};
+        let files = [
+            ("Data/MapData/マップ.mps", b"map".to_vec()),
+            ("Data/Pictures/a.png", b"png".repeat(3000)),
+            ("readme.txt", b"hi".to_vec()),
+        ];
+        for (name, bytes) in [
+            ("Jp Fix.7z", sevenz(&files, true)),
+            ("Jp Fix.rar", rar5(&files, true)),
+        ] {
+            let temp = TempDir::new();
+            let picker = Arc::new(FakePicker {
+                free: Some(u64::MAX),
+                ..FakePicker::answering_zip(zip_pick(name), &bytes)
+            });
+            let mut job = PatchJob::start(
+                picker.clone(),
+                zip_pick(name),
+                patch_store(&temp),
+                "game".into(),
+                "Jp Fix".into(),
+            );
+            let done = wait_patch(&mut job).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(done.files, 2, "{name}");
+            assert_eq!(
+                std::fs::read(temp.0.join("Patches/game/jp-fix/MapData/マップ.mps")).unwrap(),
+                b"map",
+                "{name}"
+            );
+            assert_eq!(picker.opened.load(Ordering::Relaxed), 1, "{name}");
+        }
     }
 
     fn zip_pick(name: &str) -> Picked {

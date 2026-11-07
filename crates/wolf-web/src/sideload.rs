@@ -1,5 +1,5 @@
 // crates/wolf-web/src/sideload.rs
-//! A game dropped on the page: a `.zip` archive or an unpacked folder of any
+//! A game dropped on the page: a `.zip`, `.7z` or `.rar` archive or an unpacked folder of any
 //! shape. The reading of both lives in [`wolf_host::sideload`], which the
 //! desktop and Android front ends share; it is re-exported here.
 
@@ -29,6 +29,24 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_dropped_7z_or_rar_is_taken_like_a_zip() {
+        use wolf_host::archive_fixtures::{rar5, sevenz};
+        let files = [
+            ("Game/Data/BasicData/Game.dat", vec![1, 2, 3]),
+            ("Game/Data/MapData/Map001.mps", vec![4; 500]),
+            ("Game/readme.txt", b"hi".to_vec()),
+        ];
+        for (kind, bytes) in [("7z", sevenz(&files, true)), ("rar", rar5(&files, true))] {
+            let mut game = crate::WebGame::new();
+            assert_eq!(game.take_zip(&bytes).unwrap(), 2, "{kind}");
+            assert!(
+                game.take_zip(&bytes[..bytes.len() / 2]).is_err(),
+                "{kind} cut"
+            );
+        }
     }
 
     #[test]

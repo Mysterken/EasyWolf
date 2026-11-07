@@ -23,9 +23,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::containers::ContainerRegistry;
-use crate::files::{GameFiles, layer_archives, list_in};
+use crate::files::{GameFiles, layer_archives, list_in, open_memory_files_with};
 use crate::sideload::{
-    SideloadError, ZipEntry, check_entry, ingest_with, read_zip_directory_from, read_zip_entry_from,
+    ArchiveKind, SideloadError, Sideloaded, ZipEntry, check_entry, ingest_with, load_archive,
+    read_zip_directory_from, read_zip_entry_from,
 };
 use crate::zip_source::{Cursor, ReadAt};
 
@@ -103,6 +104,43 @@ pub fn open_zip_game(path: &Path, registry: &ContainerRegistry) -> Result<ZipGam
         layer_archives(zip, &archives, registry)
     };
     Ok(ZipGame { files, fonts, icon })
+}
+
+/// The game in the `.zip`, `.7z` or `.rar` file at `path`, whichever it is by its signature (else
+/// by its extension).
+///
+/// A ZIP is served from the file ([`open_zip_game`]). A 7z or RAR archive packs its files in solid
+/// streams, which cannot be read file by file at play time: the game is decoded once and kept in
+/// memory, so its resident size is the game's unpacked size.
+///
+/// # Errors
+///
+/// The file cannot be opened or read, is not a game archive, or holds an entry of the game that
+/// cannot be unpacked.
+pub fn open_archive_game(
+    path: &Path,
+    registry: &ContainerRegistry,
+) -> Result<ZipGame, SideloadError> {
+    use std::io::Read;
+    let failed = |error: std::io::Error| SideloadError::new(format!("{}: {error}", path.display()));
+    let mut head = [0; 8];
+    let read = File::open(path)
+        .and_then(|mut file| file.read(&mut head))
+        .map_err(failed)?;
+    let kind = ArchiveKind::from_magic(&head[..read])
+        .or_else(|| ArchiveKind::from_name(&path.to_string_lossy()));
+    match kind {
+        Some(ArchiveKind::SevenZ | ArchiveKind::Rar) => {
+            let bytes = std::fs::read(path).map_err(failed)?;
+            let Sideloaded { files, fonts, icon } = load_archive(&bytes)?;
+            Ok(ZipGame {
+                files: open_memory_files_with(files, registry),
+                fonts,
+                icon,
+            })
+        }
+        Some(ArchiveKind::Zip) | None => open_zip_game(path, registry),
+    }
 }
 
 /// The files of a ZIP game, its fonts and its icon.
@@ -219,6 +257,63 @@ mod tests {
         let mut found = BTreeMap::new();
         walk(files, "", &mut found);
         found
+    }
+
+    #[test]
+    fn a_7z_or_rar_game_opens_by_its_signature_with_its_archives_mounted_and_its_fonts() {
+        use crate::archive_fixtures::{rar5, sevenz};
+        let se = stored_v3_archive(&[("Step.ogg", b"OggS-step"), ("Jump.ogg", b"OggS-jump")]);
+        let files = [
+            ("Game/Game.exe", b"MZ".to_vec()),
+            ("Game/Font.ttf", b"font-bytes".to_vec()),
+            ("Game/icon.png", b"png-bytes".to_vec()),
+            ("Game/Data/BasicData/Game.dat", b"dat".repeat(900)),
+            ("Game/Data/MapData/a.mps", b"map-a".to_vec()),
+            ("Game/Data/SE.wolf", se),
+        ];
+        let registry = ContainerRegistry::builtin();
+        let temp = TempDir::new();
+        for (name, bytes) in [
+            ("game.7z", sevenz(&files, true)),
+            ("game.rar", rar5(&files, true)),
+            // The bytes decide, not the name.
+            ("game.bin", sevenz(&files, false)),
+        ] {
+            let path = temp.0.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let game =
+                open_archive_game(&path, &registry).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(
+                game.files.read("MapData/a.mps"),
+                Some(b"map-a".to_vec()),
+                "{name}"
+            );
+            assert_eq!(
+                game.files.read("BasicData/Game.dat"),
+                Some(b"dat".repeat(900)),
+                "{name}"
+            );
+            assert_eq!(
+                game.files.read("SE/Step.ogg"),
+                Some(b"OggS-step".to_vec()),
+                "{name}"
+            );
+            assert_eq!(game.fonts, vec![b"font-bytes".to_vec()], "{name}");
+            assert_eq!(game.icon, Some(b"png-bytes".to_vec()), "{name}");
+        }
+        // A zip goes the lazy way it always did.
+        let zipped = temp.zip(&zip_files(&[ZipFile::new(
+            b"Data/BasicData/Game.dat",
+            b"d",
+            true,
+        )]));
+        let game = open_archive_game(&zipped, &registry).unwrap();
+        assert_eq!(game.files.read("BasicData/Game.dat"), Some(b"d".to_vec()));
+        // What is none of them, or missing, is an error that says so.
+        let junk = temp.0.join("junk.7z");
+        std::fs::write(&junk, b"not an archive").unwrap();
+        assert!(open_archive_game(&junk, &registry).is_err());
+        assert!(open_archive_game(&temp.0.join("missing.rar"), &registry).is_err());
     }
 
     #[test]

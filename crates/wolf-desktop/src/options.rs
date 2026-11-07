@@ -279,7 +279,7 @@ pub const BASIC_DATA_FOLDER: &str = "BasicData";
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CommandLine {
-    /// The game: a folder, or a `.zip` or `.wolf` file.
+    /// The game: a folder, or a `.zip`, `.7z`, `.rar` or `.wolf` file.
     pub game: Option<PathBuf>,
     /// The archive key in hexadecimal, from `--game-passphrase` or the environment.
     pub game_passphrase: Option<String>,
@@ -549,8 +549,9 @@ pub fn help_text() -> String {
     use std::fmt::Write as _;
     let mut text = String::from(
         "Usage: wolf-desktop [OPTIONS] [GAME]\n\n\
-         Plays a WOLF RPG game in a window. GAME is a .zip archive or a game folder of any shape;\n\
-         without one the data folder comes from EASYWOLF_DATA_DIR or the usual places.\n\n\
+         Plays a WOLF RPG game in a window. GAME is a .zip, .7z or .rar archive or a game folder\n\
+         of any shape; without one the data folder comes from EASYWOLF_DATA_DIR or the usual\n\
+         places.\n\n\
          Every option has an environment variable; the option wins over it. The defaults are the\n\
          behaviour without any option.\n\nOptions:\n",
     );

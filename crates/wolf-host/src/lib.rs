@@ -6,6 +6,9 @@
 //! [`GameFiles`], so the desktop serves it from disk and the browser from
 //! memory; windows, audio devices and key events stay with each front end.
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod archive_fixtures;
+mod archive_window;
 pub mod assets;
 pub mod audio_length;
 pub mod audio_volume;
@@ -18,6 +21,7 @@ pub mod engine;
 pub mod file_source;
 pub mod files;
 pub mod fonts;
+pub mod game_source;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod import;
 pub mod mem_budget;
@@ -33,12 +37,14 @@ pub mod precise_wait;
 pub mod probe;
 mod probe_cursor;
 pub mod process_memory;
+pub mod rar_source;
 pub mod refusal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod saves;
 pub mod settings;
 pub mod settings_overlay;
 pub mod settings_session;
+pub mod sevenz_source;
 pub mod sideload;
 pub mod slint_launcher;
 pub mod slint_overlay;
@@ -53,7 +59,6 @@ mod touch_map;
 pub mod vsync_steps;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod zip_files;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod zip_source;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod zip_writer;

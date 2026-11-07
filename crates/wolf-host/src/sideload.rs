@@ -10,9 +10,13 @@
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::files::MemoryFiles;
+use crate::game_source::GameSource;
+use crate::rar_source::RarSource;
 use crate::refusal::{Refusal, renamed_data_beside_gamepro};
+use crate::sevenz_source::SevenZSource;
 use wolf_parsers::extract_pe_icon;
 
 /// A dropped game that cannot be read.
@@ -653,13 +657,11 @@ impl ZipEntry {
 }
 
 /// The length of an entry's local header before its name.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const LOCAL_HEADER_LEN: usize = 30;
 
 /// Where an entry's data starts, relative to the start of its local header,
 /// from the first [`LOCAL_HEADER_LEN`] bytes of that header; `None` when they
 /// are no local header.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn local_data_start(header: &[u8]) -> Option<u64> {
     if le32(header, 0) != Some(LOCAL_SIGNATURE) {
         return None;
@@ -976,6 +978,96 @@ pub fn load_zip(bytes: &[u8]) -> Result<Sideloaded, SideloadError> {
     ingest(
         entries.iter().map(|entry| (entry.name.clone(), entry)),
         |entry| read_zip_entry(bytes, entry),
+    )
+}
+
+/// The archive formats that hold a game: what a player picks, drops or leaves in a library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveKind {
+    Zip,
+    SevenZ,
+    Rar,
+}
+
+impl ArchiveKind {
+    /// The format whose signature starts `head`; `None` for bytes that are none of them.
+    pub fn from_magic(head: &[u8]) -> Option<Self> {
+        if head.starts_with(b"PK\x03\x04") {
+            Some(Self::Zip)
+        } else if head.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
+            Some(Self::SevenZ)
+        } else if head.starts_with(b"Rar!\x1a\x07") {
+            Some(Self::Rar)
+        } else {
+            None
+        }
+    }
+
+    /// The format a file called `name` has by its extension (`.zip`, `.7z`, `.rar`, any case).
+    pub fn from_name(name: &str) -> Option<Self> {
+        let (_, extension) = name.rsplit_once('.')?;
+        [("zip", Self::Zip), ("7z", Self::SevenZ), ("rar", Self::Rar)]
+            .into_iter()
+            .find_map(|(known, kind)| extension.eq_ignore_ascii_case(known).then_some(kind))
+    }
+}
+
+/// The game in the `.7z` archive `bytes`: only the entries the game needs are decoded.
+///
+/// # Errors
+///
+/// The archive cannot be read, or an entry the game needs cannot.
+pub fn load_7z(bytes: Vec<u8>) -> Result<Sideloaded, SideloadError> {
+    let len = bytes.len() as u64;
+    let source = SevenZSource::new(Arc::new(bytes), len).map_err(SideloadError::new)?;
+    load_source(&source)
+}
+
+/// The game in the `.rar` archive `bytes` (RAR 1.3 to 7).
+///
+/// # Errors
+///
+/// As [`load_7z`].
+pub fn load_rar(bytes: Vec<u8>) -> Result<Sideloaded, SideloadError> {
+    let len = bytes.len() as u64;
+    let source = RarSource::new(Arc::new(bytes), len).map_err(SideloadError::new)?;
+    load_source(&source)
+}
+
+/// The game in the archive `bytes`, whichever of `.zip`, `.7z` and `.rar` it is, told from the
+/// signature (what is none of them is read as a ZIP, which says it is not).
+///
+/// # Errors
+///
+/// As [`load_zip`], [`load_7z`] and [`load_rar`].
+pub fn load_archive(bytes: &[u8]) -> Result<Sideloaded, SideloadError> {
+    // A ZIP is read where it lies; the others are read through a source that owns its bytes.
+    match ArchiveKind::from_magic(bytes) {
+        Some(ArchiveKind::SevenZ) => load_7z(bytes.to_vec()),
+        Some(ArchiveKind::Rar) => load_rar(bytes.to_vec()),
+        Some(ArchiveKind::Zip) | None => load_zip(bytes),
+    }
+}
+
+/// The game in `source`, every file of it read into memory.
+fn load_source(source: &dyn GameSource) -> Result<Sideloaded, SideloadError> {
+    let listing = source.list().map_err(SideloadError::new)?;
+    ingest(
+        listing
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.path.clone(), index)),
+        |index| {
+            let failed = |why: &dyn std::fmt::Display| {
+                SideloadError::new(format!("{}: {why}", listing[index].path))
+            };
+            let mut bytes = Vec::with_capacity(usize::try_from(listing[index].size).unwrap_or(0));
+            source
+                .open(index)
+                .and_then(|mut entry| entry.read_to_end(&mut bytes))
+                .map_err(|error| failed(&error))?;
+            Ok(bytes)
+        },
     )
 }
 
@@ -1832,6 +1924,81 @@ mod tests {
         let files = crate::open_memory_files(loaded.files);
         assert_eq!(files.read("BasicData/Game.dat"), Some(dat));
         assert!(crate::game_title(files.as_ref()).is_some());
+    }
+
+    /// The same small game packed as every archive format the sideloader reads.
+    fn packed_games() -> Vec<(&'static str, Vec<u8>)> {
+        use crate::archive_fixtures::{rar, sevenz};
+        let files = [
+            ("A/readme.txt", vec![9; 40]),
+            ("A/Data/BasicData/Game.dat", vec![1, 2, 3]),
+            ("A/Data/MapData/Map001.mps", vec![4]),
+            (
+                "A/Data/CommonEvent.dat",
+                crate::archive_fixtures::patterned(1, 9000),
+            ),
+        ];
+        vec![
+            ("7z solid", sevenz(&files, true)),
+            ("7z", sevenz(&files, false)),
+            ("rar5 solid", rar(&files, rars::ArchiveVersion::Rar50, true)),
+            ("rar5", rar(&files, rars::ArchiveVersion::Rar50, false)),
+            ("rar4 solid", rar(&files, rars::ArchiveVersion::Rar29, true)),
+        ]
+    }
+
+    #[test]
+    fn a_game_in_a_7z_or_rar_archive_loads_like_a_zipped_one() {
+        for (kind, bytes) in packed_games() {
+            let loaded = if kind.starts_with("7z") {
+                load_7z(bytes.clone())
+            } else {
+                load_rar(bytes.clone())
+            }
+            .unwrap_or_else(|error| panic!("{kind}: {error}"));
+            assert_eq!(
+                loaded.files.read("BasicData/Game.dat"),
+                Some(vec![1, 2, 3]),
+                "{kind}"
+            );
+            assert_eq!(
+                loaded.files.read("MapData/Map001.mps"),
+                Some(vec![4]),
+                "{kind}"
+            );
+            assert_eq!(
+                loaded.files.read("CommonEvent.dat"),
+                Some(crate::archive_fixtures::patterned(1, 9000)),
+                "{kind}"
+            );
+            assert_eq!(
+                files_of(&loaded),
+                ["BasicData", "CommonEvent.dat", "MapData"].map(String::from),
+                "{kind}"
+            );
+            // The format is told from the bytes, not from a name.
+            let sniffed = load_archive(&bytes).unwrap();
+            assert_eq!(files_of(&sniffed), files_of(&loaded), "{kind}");
+        }
+    }
+
+    #[test]
+    fn load_archive_tells_the_formats_apart_by_their_signatures() {
+        let zipped = deflated(&[("BasicData/Game.dat", &[7])]);
+        let loaded = load_archive(&zipped).unwrap();
+        assert_eq!(loaded.files.read("BasicData/Game.dat"), Some(vec![7]));
+        assert!(load_archive(&[]).is_err());
+        assert!(load_archive(b"not an archive at all").is_err());
+    }
+
+    #[test]
+    fn a_cut_7z_or_rar_is_an_error_not_a_panic() {
+        for (kind, bytes) in packed_games() {
+            for len in (0..bytes.len()).step_by(37).chain([bytes.len() - 1]) {
+                let loaded = load_archive(&bytes[..len]);
+                assert!(loaded.is_err(), "{kind} cut at {len}");
+            }
+        }
     }
 
     #[test]

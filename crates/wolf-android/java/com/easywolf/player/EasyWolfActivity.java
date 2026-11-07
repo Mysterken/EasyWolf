@@ -131,7 +131,8 @@ public class EasyWolfActivity extends NativeActivity {
             if (requestCode == REQUEST_SOUNDFONT) {
                 accepted = lower.endsWith(".sf2");
             } else {
-                accepted = lower.endsWith(".zip") || lower.equals("data.wolf");
+                accepted = lower.endsWith(".zip") || lower.endsWith(".7z")
+                        || lower.endsWith(".rar") || lower.equals("data.wolf");
             }
             setPicked(accepted ? "file" : "rejected", uri.toString(), name);
         }

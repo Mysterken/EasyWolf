@@ -1,6 +1,6 @@
 // crates/wolf-android/src/picker.rs
 //! Getting a game from the system's file picker, which needs no storage permission: the player
-//! picks a folder, or a `.zip` or `Data.wolf` file, and the app copies the game into its own
+//! picks a folder, or a `.zip`, `.7z`, `.rar` or `Data.wolf` file, and the app copies the game into its own
 //! storage ([`wolf_host::import`]).
 //!
 //! The picker is the platform's ([`Picker`]; on Android the Java activity, reached through JNI in
@@ -16,6 +16,9 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use wolf_host::import::{GameSource, SourceEntry};
+use wolf_host::rar_source::RarSource;
+use wolf_host::sevenz_source::SevenZSource;
+use wolf_host::sideload::ArchiveKind;
 use wolf_host::zip_source::ZipSource;
 
 /// What the player did in the picker.
@@ -23,7 +26,7 @@ use wolf_host::zip_source::ZipSource;
 pub enum PickedKind {
     /// A folder was chosen.
     Folder,
-    /// A `.zip` or `Data.wolf` file was chosen.
+    /// A `.zip`, `.7z`, `.rar` or `Data.wolf` file was chosen.
     File,
     /// A file that is neither was chosen.
     Rejected,
@@ -119,7 +122,7 @@ pub trait Picker: Send + Sync {
     /// Opens the picker on a game folder.
     fn pick_folder(&self);
 
-    /// Opens the picker on a game's `.zip` or `Data.wolf`.
+    /// Opens the picker on a game's `.zip`, `.7z`, `.rar` or `Data.wolf`.
     fn pick_file(&self);
 
     /// Opens the picker on a SoundFont, a `.sf2` file. The answer comes through
@@ -181,7 +184,8 @@ pub trait Picker: Send + Sync {
 }
 
 /// The source for `picked`, read through `documents`: a folder is walked once when the importer
-/// asks for the listing, a `.zip` is opened once and its entries are read from that one file, any
+/// asks for the listing, a `.zip`, `.7z` or `.rar` is opened once and its entries are read from that
+/// one file, any
 /// other file is its own single entry.
 ///
 /// # Errors
@@ -197,21 +201,34 @@ pub fn source_for<'a>(
             tree_uri: picked.uri.clone(),
             entries: Mutex::new(Vec::new()),
         })),
-        PickedKind::File if picked.name.to_ascii_lowercase().ends_with(".zip") => {
-            let file = documents
-                .open_document(&picked.uri)
-                .map_err(|error| format!("{} could not be opened: {error}", picked.name))?;
-            let source = ZipSource::from_file(file)
-                .map_err(|error| format!("{} could not be read: {error}", picked.name))?;
-            Ok(Box::new(source))
-        }
-        PickedKind::File => Ok(Box::new(FileSource {
-            documents,
-            uri: picked.uri.clone(),
-            name: picked.name.clone(),
-        })),
+        PickedKind::File => match ArchiveKind::from_name(&picked.name) {
+            Some(kind) => archive_source(documents, picked, kind),
+            None => Ok(Box::new(FileSource {
+                documents,
+                uri: picked.uri.clone(),
+                name: picked.name.clone(),
+            })),
+        },
         _ => Err("Nothing was picked.".to_owned()),
     }
+}
+
+/// The `.zip`, `.7z` or `.rar` file `picked` is, opened once; its entries are read from that one
+/// file.
+fn archive_source<'a>(
+    documents: &'a dyn Documents,
+    picked: &Picked,
+    kind: ArchiveKind,
+) -> Result<Box<dyn GameSource + 'a>, String> {
+    let file = documents
+        .open_document(&picked.uri)
+        .map_err(|error| format!("{} could not be opened: {error}", picked.name))?;
+    let unreadable = |error: String| format!("{} could not be read: {error}", picked.name);
+    Ok(match kind {
+        ArchiveKind::Zip => Box::new(ZipSource::from_file(file).map_err(unreadable)?),
+        ArchiveKind::SevenZ => Box::new(SevenZSource::from_file(file).map_err(unreadable)?),
+        ArchiveKind::Rar => Box::new(RarSource::from_file(file).map_err(unreadable)?),
+    })
 }
 
 /// A picked folder.
@@ -681,6 +698,59 @@ mod tests {
                 size: 13
             }]
         );
+    }
+
+    #[test]
+    fn a_picked_7z_or_rar_is_listed_from_its_one_opened_file() {
+        use crate::picker::fake::FakePicker;
+        use wolf_host::archive_fixtures::{rar5, sevenz};
+
+        let files = [
+            ("Game/Data/BasicData/Game.dat", b"dat".to_vec()),
+            ("Game/Data/a.mps", b"map".to_vec()),
+        ];
+        for (name, archive) in [
+            ("Game.7z", sevenz(&files, true)),
+            ("Game.RAR", rar5(&files, true)),
+        ] {
+            let picked = Picked::parse(&format!("file\tdoc\t{name}")).unwrap();
+            let picker = FakePicker::answering_zip(picked.clone(), &archive);
+            let source = source_for(&picker, &picked).unwrap();
+            let listing = source.list().unwrap();
+            assert_eq!(
+                listing,
+                vec![
+                    SourceEntry {
+                        path: "Game/Data/BasicData/Game.dat".into(),
+                        size: 3
+                    },
+                    SourceEntry {
+                        path: "Game/Data/a.mps".into(),
+                        size: 3
+                    },
+                ],
+                "{name}"
+            );
+            let mut content = Vec::new();
+            source.open(1).unwrap().read_to_end(&mut content).unwrap();
+            source.open(0).unwrap().read_to_end(&mut content).unwrap();
+            assert_eq!(content, b"mapdat", "{name}");
+            assert_eq!(picker.opened.load(Ordering::Relaxed), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_picked_7z_or_rar_that_is_no_archive_says_so() {
+        use crate::picker::fake::FakePicker;
+        for name in ["broken.7z", "broken.rar"] {
+            let picked = Picked::parse(&format!("file\tdoc\t{name}")).unwrap();
+            let picker = FakePicker::answering_zip(picked.clone(), b"not an archive at all");
+            let why = source_for(&picker, &picked).err().unwrap();
+            assert!(
+                why.starts_with(&format!("{name} could not be read")),
+                "{why}"
+            );
+        }
     }
 
     #[test]

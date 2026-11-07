@@ -167,13 +167,23 @@ fn clean_name(name: &str, fallback: &str) -> String {
 }
 
 /// The name a patch is shown by when the player picked `picked` (a folder name or a file name):
-/// without a `.zip` extension, on one line; [`UNNAMED`] when nothing is left.
+/// without a `.zip`, `.7z` or `.rar` extension, on one line; [`UNNAMED`] when nothing is left.
 pub fn display_name_for(picked: &str) -> String {
-    let stem = picked
-        .get(..picked.len().saturating_sub(4))
-        .filter(|_| picked.len() > 4 && picked[picked.len() - 4..].eq_ignore_ascii_case(".zip"))
-        .unwrap_or(picked);
+    let stem = strip_archive_extension(picked);
     clean_name(stem, UNNAMED)
+}
+
+/// `name` without a `.zip`, `.7z` or `.rar` extension (any case); as it is when nothing would
+/// be left of it.
+pub fn strip_archive_extension(name: &str) -> &str {
+    name.rsplit_once('.')
+        .filter(|(stem, extension)| {
+            !stem.is_empty()
+                && ["zip", "7z", "rar"]
+                    .iter()
+                    .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+        .map_or(name, |(stem, _)| stem)
 }
 
 /// Why something picked does not become a patch. `Display` is for the player.
@@ -961,8 +971,13 @@ mod tests {
     }
 
     #[test]
-    fn the_name_shown_for_a_pick_drops_the_zip_extension() {
+    fn the_name_shown_for_a_pick_drops_the_archive_extension() {
         assert_eq!(display_name_for("English Patch.ZIP"), "English Patch");
+        assert_eq!(display_name_for("English Patch.7z"), "English Patch");
+        assert_eq!(display_name_for("English Patch.RaR"), "English Patch");
+        assert_eq!(display_name_for("v1.2.7z"), "v1.2");
+        assert_eq!(display_name_for(".7z"), ".7z");
+        assert_eq!(display_name_for(".rar"), ".rar");
         assert_eq!(display_name_for("English Patch"), "English Patch");
         assert_eq!(display_name_for("日本語.zip"), "日本語");
         assert_eq!(display_name_for(".zip"), ".zip");
@@ -1318,6 +1333,126 @@ mod tests {
             std::fs::read(layer.join("MapData/マップ.mps")).unwrap(),
             b"sjis map"
         );
+    }
+
+    #[test]
+    fn a_patch_opens_its_files_in_the_order_of_the_source_not_of_their_names() {
+        // A solid archive is read forward: a file listed late and named early must not send the
+        // import back to the start of the stream.
+        let source = MemorySource::new(&[
+            ("Data/Z/listed-first.bin", b"1"),
+            ("Data/M/listed-second.bin", b"2"),
+            ("Data/A/listed-third.bin", b"3"),
+        ]);
+        let temp = TempDir::new();
+        let store = temp.store();
+        let cancel = AtomicBool::new(false);
+        let options = ImportOptions {
+            workers: 1,
+            cancel: &cancel,
+            free_bytes: ROOMY,
+        };
+        store
+            .import(&source, "game", "Order", &options, &|_| {})
+            .unwrap();
+        assert_eq!(
+            source.opened(),
+            [
+                "Data/Z/listed-first.bin",
+                "Data/M/listed-second.bin",
+                "Data/A/listed-third.bin"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_7z_or_rar_patch_imports_with_the_game_importers_rules() {
+        use crate::archive_fixtures::{rar, sevenz};
+        use crate::rar_source::RarSource;
+        use crate::sevenz_source::SevenZSource;
+        let files = [
+            ("Patch/Data/MapData/Town.mps", b"town".to_vec()),
+            (
+                "Patch/Data/Pictures/deep/Title.png",
+                crate::archive_fixtures::patterned(5, 20_000),
+            ),
+            ("Patch/Data/Pictures/deep/Back.png", b"back".to_vec()),
+            ("Patch/Data/BGM.wolf", b"archive".to_vec()),
+            ("Patch/readme.txt", b"hi".to_vec()),
+        ];
+        let v5 = rars::ArchiveVersion::Rar50;
+        let sources: Vec<(&str, Box<dyn GameSource>)> = vec![
+            ("7z solid", Box::new(sevenz_source(sevenz(&files, true)))),
+            ("7z", Box::new(sevenz_source(sevenz(&files, false)))),
+            ("rar5 solid", Box::new(rar_source(rar(&files, v5, true)))),
+            ("rar5", Box::new(rar_source(rar(&files, v5, false)))),
+        ];
+        fn sevenz_source(bytes: Vec<u8>) -> SevenZSource<Vec<u8>> {
+            let len = bytes.len() as u64;
+            SevenZSource::new(Arc::new(bytes), len).unwrap()
+        }
+        fn rar_source(bytes: Vec<u8>) -> RarSource<Vec<u8>> {
+            let len = bytes.len() as u64;
+            RarSource::new(Arc::new(bytes), len).unwrap()
+        }
+        for (kind, source) in sources {
+            let temp = TempDir::new();
+            let store = temp.store();
+            let cancel = AtomicBool::new(false);
+            let options = ImportOptions {
+                workers: 1,
+                cancel: &cancel,
+                free_bytes: ROOMY,
+            };
+            let done = store
+                .import(source.as_ref(), "game", "Archive", &options, &|_| {})
+                .unwrap_or_else(|error| panic!("{kind}: {error}"));
+            assert_eq!(done.files, 3, "{kind}");
+            assert_eq!(done.ignored_archives, 1, "{kind}");
+            let layer = store.layer_dir("game", "archive").unwrap();
+            assert_eq!(
+                files_below(&layer),
+                [
+                    "MapData/Town.mps",
+                    "Pictures/deep/Back.png",
+                    "Pictures/deep/Title.png"
+                ],
+                "{kind}"
+            );
+            assert_eq!(
+                std::fs::read(layer.join("Pictures/deep/Title.png")).unwrap(),
+                crate::archive_fixtures::patterned(5, 20_000),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zip_slip_7z_is_refused_and_writes_nothing() {
+        use crate::archive_fixtures::sevenz;
+        use crate::sevenz_source::SevenZSource;
+        let archive = sevenz(
+            &[
+                ("Data/MapData/Town.mps", b"town".to_vec()),
+                ("Data/../../evil.txt", b"evil".to_vec()),
+            ],
+            true,
+        );
+        let len = archive.len() as u64;
+        let source = SevenZSource::new(Arc::new(archive), len).unwrap();
+        let temp = TempDir::new();
+        let store = temp.store();
+        let cancel = AtomicBool::new(false);
+        let options = ImportOptions {
+            workers: 1,
+            cancel: &cancel,
+            free_bytes: ROOMY,
+        };
+        let error = store
+            .import(&source, "game", "Slip", &options, &|_| {})
+            .unwrap_err();
+        assert!(matches!(error, PatchError::UnsafeName(_)), "{error}");
+        assert_eq!(files_below(&temp.0), Vec::<String>::new());
     }
 
     #[test]
