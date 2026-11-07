@@ -188,7 +188,7 @@ pub fn import_game(
     // A copy a crash left behind.
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(failed)?;
-    write_icon_sidecar(source, &staging, &plan);
+    write_icon_sidecar(source, &staging, &plan, &entries);
     let result = copy_into(
         source,
         &staging,
@@ -320,9 +320,15 @@ fn copy_file(
 }
 
 /// Stores the game's icon in `staging` for the scanner: an image as
-/// `icon.png`, the icon inside an executable as `icon.ico`. The executable is
-/// read here and not copied. A game with no readable icon gets none.
-fn write_icon_sidecar(source: &dyn GameSource, staging: &Path, plan: &crate::sideload::ImportPlan) {
+/// `icon.png`, a loose `.ico` of the author (`Game.ico`) as it is as `icon.ico`, the icon inside
+/// an executable as `icon.ico`. The executable is read here and not copied. A game with no
+/// readable icon gets none.
+fn write_icon_sidecar(
+    source: &dyn GameSource,
+    staging: &Path,
+    plan: &crate::sideload::ImportPlan,
+    entries: &[SourceEntry],
+) {
     for icon in &plan.icons {
         let Some(bytes) = read_all(source, icon.index) else {
             continue;
@@ -332,6 +338,11 @@ fn write_icon_sidecar(source: &dyn GameSource, staging: &Path, plan: &crate::sid
                 Some(ico) => (ICON_ICO, ico),
                 None => continue,
             }
+        } else if entries.get(icon.index).is_some_and(|entry| {
+            crate::sideload::is_icon_ico(entry.path.rsplit('/').next().unwrap_or(""))
+        }) {
+            // Kept byte for byte: the author's icon, not an extract of the executable.
+            (ICON_ICO, bytes)
         } else {
             (ICON_PNG, bytes)
         };
@@ -601,6 +612,52 @@ mod tests {
             GameDescriptor::from_dir(&target).unwrap().icon,
             original.icon
         );
+    }
+
+    #[test]
+    fn a_loose_game_ico_is_kept_as_it_is_and_not_replaced_by_the_executable_icon() {
+        let author_ico = b"\x00\x00\x01\x00 the authors Game.ico".to_vec();
+        // The editor's default icon is in the executable; the author's own lies beside it, in a
+        // game with a `Data` folder and in one packed in a `Data.wolf`.
+        let unpacked = {
+            let mut files = shipped(&game_dat());
+            files.retain(|(path, _)| path != "Fixture Game/Game.exe");
+            files.push(("Fixture Game/Game.exe".into(), synthetic_pe(&png(90), 4, 4)));
+            files.push(("Fixture Game/Game.ico".into(), author_ico.clone()));
+            files
+        };
+        let packed = vec![
+            ("Fixture Game/Data.wolf".to_owned(), b"archive".to_vec()),
+            (
+                "Fixture Game/Game.exe".to_owned(),
+                synthetic_pe(&png(90), 4, 4),
+            ),
+            ("Fixture Game/Game.ico".to_owned(), author_ico.clone()),
+        ];
+        for files in [unpacked, packed] {
+            let temp = TempDir::new();
+            let target = run(&memory(&files), &temp.0, "fixture-game").unwrap();
+            assert_eq!(std::fs::read(target.join(ICON_ICO)).unwrap(), author_ico);
+            assert!(!target.join(ICON_PNG).exists());
+            // Neither the executable nor the icon is a file of the game.
+            let copied = files_below(&target);
+            assert!(
+                !copied.iter().any(|path| path.ends_with(".exe")),
+                "{copied:?}"
+            );
+            assert!(!copied.contains(&"Game.ico".to_owned()), "{copied:?}");
+        }
+    }
+
+    #[test]
+    fn an_icon_png_still_beats_a_game_ico_in_the_sidecar() {
+        let temp = TempDir::new();
+        let mut files = shipped(&game_dat());
+        files.push(("Fixture Game/icon.png".into(), png(200)));
+        files.push(("Fixture Game/Game.ico".into(), b"\x00\x00\x01\x00".to_vec()));
+        let target = run(&memory(&files), &temp.0, "fixture-game").unwrap();
+        assert!(target.join(ICON_PNG).is_file());
+        assert!(!target.join(ICON_ICO).exists());
     }
 
     #[test]

@@ -316,6 +316,9 @@ pub(crate) enum Setting {
     FastForward,
     ShowCollision,
     ShowEventIds,
+    /// Whether the app checks for a newer release by itself. Only the Slint modal shows it as a
+    /// row, in the About section.
+    AutoCheckUpdates,
     /// The size of the interface. Only the Slint modal shows it as a row, on the Display tab.
     UiScale,
     /// Closes the modal and opens the developer diagnostic panel.
@@ -416,7 +419,8 @@ impl Setting {
             | Self::DeveloperOptions
             | Self::NoClip
             | Self::ShowCollision
-            | Self::ShowEventIds => Kind::Toggle,
+            | Self::ShowEventIds
+            | Self::AutoCheckUpdates => Kind::Toggle,
             Self::DpadStyle
             | Self::PadLayout
             | Self::ScaleMode
@@ -463,6 +467,7 @@ impl Setting {
             Self::FastForward => "Fast-Forward Speed",
             Self::ShowCollision => "Show Collision",
             Self::ShowEventIds => "Show Event IDs",
+            Self::AutoCheckUpdates => "Check for Updates Automatically",
             Self::UiScale => "UI Scaling Factor",
             Self::DiagnosticPanel => DIAGNOSTIC_PANEL_LABEL,
         }
@@ -482,6 +487,7 @@ impl Setting {
             Self::NoClip => &mut settings.no_clip,
             Self::ShowCollision => &mut settings.show_collision,
             Self::ShowEventIds => &mut settings.show_event_ids,
+            Self::AutoCheckUpdates => &mut settings.auto_check_updates,
             _ => return None,
         })
     }
@@ -499,6 +505,7 @@ impl Setting {
             Self::NoClip => settings.no_clip,
             Self::ShowCollision => settings.show_collision,
             Self::ShowEventIds => settings.show_event_ids,
+            Self::AutoCheckUpdates => settings.auto_check_updates,
             _ => false,
         }
     }
@@ -704,6 +711,7 @@ impl Setting {
             Self::FastForward => settings.fast_forward_speed = defaults.fast_forward_speed,
             Self::ShowCollision => settings.show_collision = defaults.show_collision,
             Self::ShowEventIds => settings.show_event_ids = defaults.show_event_ids,
+            Self::AutoCheckUpdates => settings.auto_check_updates = defaults.auto_check_updates,
             Self::UiScale => settings.ui_scale = defaults.ui_scale,
             // A button holds no setting.
             Self::DiagnosticPanel => {}

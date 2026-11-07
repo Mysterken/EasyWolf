@@ -168,6 +168,35 @@ pub trait Picker: Send + Sync {
         None
     }
 
+    /// Posts, or updates, the status-bar notification `id` of a background job: `title` and
+    /// `status` as text, a progress bar at `progress` of `max` (indeterminate when `max` is 0 and
+    /// the job is `ongoing`, none when it is not). A finished job posts with `ongoing` false: the
+    /// player may dismiss it. The default does nothing, where there is no notification area.
+    fn show_job_notification(
+        &self,
+        _id: u32,
+        _title: &str,
+        _status: &str,
+        _progress: u32,
+        _max: u32,
+        _ongoing: bool,
+    ) {
+    }
+
+    /// Takes the notification `id` away. The default does nothing.
+    fn cancel_job_notification(&self, _id: u32) {}
+
+    /// Keeps the processor awake while a job runs with the screen off; a safety time-out frees it
+    /// should [`Picker::release_wake_lock`] never come. The default does nothing.
+    fn acquire_wake_lock(&self) {}
+
+    /// Lets the processor sleep again. The default does nothing.
+    fn release_wake_lock(&self) {}
+
+    /// Asks the player for the right to post notifications where the system makes it a runtime
+    /// permission. A refusal changes nothing else. The default does nothing.
+    fn ensure_notification_permission(&self) {}
+
     /// What the player chose, once; `None` while nothing new came.
     fn take_picked(&self) -> Option<Picked>;
 
@@ -385,6 +414,25 @@ pub(crate) mod fake {
         pub fetches: std::sync::atomic::AtomicU32,
         /// The external storage folder the system names.
         pub external: Option<String>,
+        /// The job notifications posted, in order.
+        pub notifications: Mutex<Vec<PostedNotification>>,
+        /// The ids of the job notifications taken away, in order.
+        pub cancelled_notifications: Mutex<Vec<u32>>,
+        /// `acquire` and `release`, as the wake lock was asked for.
+        pub wake_locks: Mutex<Vec<&'static str>>,
+        /// How many times the notification permission was asked for.
+        pub notification_permission_asks: std::sync::atomic::AtomicU32,
+    }
+
+    /// One call of [`Picker::show_job_notification`].
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PostedNotification {
+        pub id: u32,
+        pub title: String,
+        pub status: String,
+        pub progress: u32,
+        pub max: u32,
+        pub ongoing: bool,
     }
 
     /// A file in the temp folder, deleted on drop.
@@ -487,6 +535,42 @@ pub(crate) mod fake {
             self.fetches
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.release.lock().unwrap().clone()
+        }
+
+        fn show_job_notification(
+            &self,
+            id: u32,
+            title: &str,
+            status: &str,
+            progress: u32,
+            max: u32,
+            ongoing: bool,
+        ) {
+            self.notifications.lock().unwrap().push(PostedNotification {
+                id,
+                title: title.to_owned(),
+                status: status.to_owned(),
+                progress,
+                max,
+                ongoing,
+            });
+        }
+
+        fn cancel_job_notification(&self, id: u32) {
+            self.cancelled_notifications.lock().unwrap().push(id);
+        }
+
+        fn acquire_wake_lock(&self) {
+            self.wake_locks.lock().unwrap().push("acquire");
+        }
+
+        fn release_wake_lock(&self) {
+            self.wake_locks.lock().unwrap().push("release");
+        }
+
+        fn ensure_notification_permission(&self) {
+            self.notification_permission_asks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
 
         fn take_picked(&self) -> Option<Picked> {

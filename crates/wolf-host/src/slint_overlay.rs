@@ -370,6 +370,7 @@ struct Values {
     fast_forward: f32,
     show_collision: bool,
     show_event_ids: bool,
+    auto_check_updates: bool,
 }
 
 /// A small whole number as the `i32` the component's index properties hold.
@@ -498,6 +499,7 @@ impl Values {
             fast_forward: slider(Setting::FastForward),
             show_collision: settings.show_collision,
             show_event_ids: settings.show_event_ids,
+            auto_check_updates: settings.auto_check_updates,
         }
     }
 
@@ -533,6 +535,7 @@ impl Values {
             fast_forward: ui.get_fast_forward(),
             show_collision: ui.get_show_collision(),
             show_event_ids: ui.get_show_event_ids(),
+            auto_check_updates: ui.get_auto_check_updates(),
         }
     }
 
@@ -576,6 +579,7 @@ impl Values {
         put!(fast_forward, set_fast_forward);
         put!(show_collision, set_show_collision);
         put!(show_event_ids, set_show_event_ids);
+        put!(auto_check_updates, set_auto_check_updates);
     }
 
     /// Carries into `settings` what the player changed in the component since `loaded` was
@@ -649,6 +653,7 @@ impl Values {
         slider!(fast_forward, Setting::FastForward);
         flag!(show_collision, Setting::ShowCollision);
         flag!(show_event_ids, Setting::ShowEventIds);
+        flag!(auto_check_updates, Setting::AutoCheckUpdates);
     }
 }
 
@@ -1643,6 +1648,23 @@ mod tests {
         assert!(with_check);
         assert!(!overlay.ui.get_check_row_shown());
         assert!(overlay.ui.get_about_shown(), "the version still shows");
+    }
+
+    #[test]
+    fn the_automatic_update_check_switch_shows_and_edits_the_setting() {
+        let mut settings = PlayerSettings::default();
+        let mut overlay = display_tab();
+        overlay.show(&settings, SettingsTab::Display);
+        assert!(overlay.ui.get_auto_check_updates(), "on by default");
+        overlay.ui.set_auto_check_updates(false);
+        overlay.store(&mut settings, true);
+        assert!(!settings.auto_check_updates);
+        // The check time is the app's, not an edit of the modal.
+        assert_eq!(settings.last_update_check_epoch, 0);
+        // A settings change from outside is shown.
+        settings.auto_check_updates = true;
+        overlay.show(&settings, SettingsTab::Display);
+        assert!(overlay.ui.get_auto_check_updates());
     }
 
     #[test]

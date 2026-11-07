@@ -949,6 +949,7 @@ export component SettingsModal inherits Window {
     in-out property <float> fast-forward: 3;
     in-out property <bool> show-collision: false;
     in-out property <bool> show-event-ids: false;
+    in-out property <bool> auto-check-updates: true;
 
     out property <Spot> close-x-spot: { x: close-x.absolute-position.x + close-x.width / 2, y: close-x.absolute-position.y + close-x.height / 2 };
     out property <Spot> reset-spot: { x: reset-button.absolute-position.x + reset-button.width / 2, y: reset-button.absolute-position.y + reset-button.height / 2 };
@@ -1457,7 +1458,6 @@ export component SettingsModal inherits Window {
                     title: "ABOUT";
                     Row {
                         label: "EasyWolf v" + root.app-version;
-                        hint: root.update-status == 1 ? "Checking for updates..." : root.update-status == 2 ? "You have the latest version." : root.update-status == 4 ? "Could not check for updates." : "";
                     }
                     if root.update-status == 3: Divider { }
                     if root.update-status == 3: Row {
@@ -1489,7 +1489,16 @@ export component SettingsModal inherits Window {
                     }
                     if root.show-updates: Divider { }
                     if root.show-updates: Row {
+                        label: "Check for Updates Automatically";
+                        hint: "Checks GitHub once daily for new releases";
+                        MonoSwitch {
+                            checked <=> root.auto-check-updates;
+                        }
+                    }
+                    if root.show-updates: Divider { }
+                    if root.show-updates: Row {
                         label: "Check for Updates";
+                        hint: root.update-status == 1 ? "Checking GitHub..." : root.update-status == 2 ? "EasyWolf is up to date (v" + root.app-version + ")" : root.update-status == 4 ? "Could not reach GitHub (check connection)" : "";
                         SpotButton {
                             text: root.update-status == 1 ? "Checking" : "Check";
                             width: 88px;
