@@ -240,6 +240,7 @@ impl SettingsTab {
                 Setting::ExtendMap,
                 Setting::DiagnosticHud,
                 Setting::HudCorner,
+                Setting::UiScale,
             ],
             Self::Audio => &[
                 Setting::MasterVolume,
@@ -328,6 +329,9 @@ pub(crate) enum Setting {
     AutoCheckUpdates,
     /// The size of the interface. Only the Slint modal shows it as a row, on the Display tab.
     UiScale,
+    /// Fast-forward without a key held. Only the Slint modal shows it, on the System tab of a
+    /// game.
+    FastForwardLatch,
     /// Closes the modal and opens the developer diagnostic panel.
     DiagnosticPanel,
 }
@@ -427,7 +431,8 @@ impl Setting {
             | Self::NoClip
             | Self::ShowCollision
             | Self::ShowEventIds
-            | Self::AutoCheckUpdates => Kind::Toggle,
+            | Self::AutoCheckUpdates
+            | Self::FastForwardLatch => Kind::Toggle,
             Self::DpadStyle
             | Self::PadLayout
             | Self::ScaleMode
@@ -476,6 +481,7 @@ impl Setting {
             Self::ShowEventIds => "Show Event IDs",
             Self::AutoCheckUpdates => "Check for Updates Automatically",
             Self::UiScale => "UI Scaling Factor",
+            Self::FastForwardLatch => "Fast-Forward Active",
             Self::DiagnosticPanel => DIAGNOSTIC_PANEL_LABEL,
         }
     }
@@ -495,6 +501,7 @@ impl Setting {
             Self::ShowCollision => &mut settings.show_collision,
             Self::ShowEventIds => &mut settings.show_event_ids,
             Self::AutoCheckUpdates => &mut settings.auto_check_updates,
+            Self::FastForwardLatch => &mut settings.fast_forward_latch,
             _ => return None,
         })
     }
@@ -513,6 +520,7 @@ impl Setting {
             Self::ShowCollision => settings.show_collision,
             Self::ShowEventIds => settings.show_event_ids,
             Self::AutoCheckUpdates => settings.auto_check_updates,
+            Self::FastForwardLatch => settings.fast_forward_latch,
             _ => false,
         }
     }
@@ -720,6 +728,7 @@ impl Setting {
             Self::ShowEventIds => settings.show_event_ids = defaults.show_event_ids,
             Self::AutoCheckUpdates => settings.auto_check_updates = defaults.auto_check_updates,
             Self::UiScale => settings.ui_scale = defaults.ui_scale,
+            Self::FastForwardLatch => settings.fast_forward_latch = defaults.fast_forward_latch,
             // A button holds no setting.
             Self::DiagnosticPanel => {}
         }
@@ -785,6 +794,7 @@ impl Setting {
             Self::BgmVolume => format!("{}%", settings.bgm_volume),
             Self::SeVolume => format!("{}%", settings.se_volume),
             Self::FastForward => format!("{}x", settings.fast_forward_speed),
+            Self::UiScale => format!("{snapped}%"),
             _ => String::new(),
         }
     }
@@ -1387,6 +1397,14 @@ impl SettingsOverlay {
                 setting.reset(settings, &defaults);
             }
         }
+        // Rows only the Slint modal shows.
+        match tab {
+            SettingsTab::Controls => {
+                settings.pad_confirm_cancel_swap = defaults.pad_confirm_cancel_swap;
+            }
+            SettingsTab::System => Setting::FastForwardLatch.reset(settings, &defaults),
+            _ => {}
+        }
     }
 
     /// Renders the modal overlay. Zero writes and zero allocations when closed.
@@ -1961,7 +1979,7 @@ mod tests {
             .iter()
             .map(|tab| (tab.row_count(false), tab.row_count(true)))
             .collect();
-        assert_eq!(counts, [(6, 6), (5, 5), (5, 5), (4, 4), (1, 6)]);
+        assert_eq!(counts, [(6, 6), (5, 5), (6, 6), (4, 4), (1, 6)]);
 
         // The cycle wraps over the five tabs, locked or not.
         assert_eq!(SettingsTab::System.next(), SettingsTab::Controls);
@@ -1987,13 +2005,13 @@ mod tests {
         let mut overlay = open_on(SettingsTab::Display);
         let mut settings = PlayerSettings::default();
         assert!(nav(&mut overlay, &mut settings, SettingsNav::Up));
-        assert_eq!(overlay.selected_row(), Some(4));
+        assert_eq!(overlay.selected_row(), Some(5));
         nav(&mut overlay, &mut settings, SettingsNav::Down);
         assert_eq!(overlay.selected_row(), Some(0));
-        for _ in 0..4 {
+        for _ in 0..5 {
             nav(&mut overlay, &mut settings, SettingsNav::Down);
         }
-        assert_eq!(overlay.selected_row(), Some(4));
+        assert_eq!(overlay.selected_row(), Some(5));
     }
 
     #[test]
@@ -3104,6 +3122,37 @@ mod tests {
             nav(&mut overlay, &mut settings, input);
         }
         assert!(!overlay.take_return_to_launcher());
+    }
+
+    #[test]
+    fn reset_tab_puts_back_the_rows_only_the_slint_modal_shows() {
+        let mut settings = PlayerSettings {
+            pad_confirm_cancel_swap: true,
+            fast_forward_latch: true,
+            ..PlayerSettings::default()
+        };
+        open_on(SettingsTab::Audio).reset_current_tab(&mut settings);
+        assert!(settings.pad_confirm_cancel_swap && settings.fast_forward_latch);
+        open_on(SettingsTab::Controls).reset_current_tab(&mut settings);
+        assert!(!settings.pad_confirm_cancel_swap);
+        assert!(settings.fast_forward_latch);
+        open_on(SettingsTab::System).reset_current_tab(&mut settings);
+        assert!(!settings.fast_forward_latch);
+    }
+
+    #[test]
+    fn reset_tab_on_the_display_tab_puts_the_ui_scale_back_to_one() {
+        assert!(SettingsTab::Display.rows(false).contains(&Setting::UiScale));
+        let mut settings = PlayerSettings {
+            ui_scale: 1.25,
+            ..PlayerSettings::default()
+        };
+        open_on(SettingsTab::Display).reset_current_tab(&mut settings);
+        assert!((settings.ui_scale - 1.0).abs() < f32::EPSILON);
+        // Another tab's reset leaves the scale alone.
+        settings.ui_scale = 1.25;
+        open_on(SettingsTab::Audio).reset_current_tab(&mut settings);
+        assert!((settings.ui_scale - 1.25).abs() < f32::EPSILON);
     }
 
     #[test]

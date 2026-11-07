@@ -7,6 +7,8 @@ import { ChoiceRow, Divider, InfoBanner, MonoSwitch, Page, Row, Section, SliderT
 
 export component ControlsTab inherits Page {
     in-out property <int> dpad-style;
+    // 0 Type A (Nintendo: B confirms, A cancels), 1 Type B (Xbox: A confirms, B cancels).
+    in-out property <int> gamepad-layout;
     in-out property <bool> haptics;
     in-out property <bool> left-handed;
     in-out property <int> pad-layout;
@@ -73,6 +75,17 @@ export component ControlsTab inherits Page {
             MonoSwitch {
                 checked <=> root.haptics;
             }
+        }
+    }
+    Section {
+        title: "BUTTON MAPPING";
+        ChoiceRow {
+            avail: root.row-width;
+            label: "Gamepad Layout";
+            caption: "Which controller button confirms and which cancels";
+            option-width: 260px;
+            options: ["Type A (Nintendo: B=Decide, A=Cancel)", "Type B (Xbox: A=Decide, B=Cancel)"];
+            current-index <=> root.gamepad-layout;
         }
     }
     InfoBanner {

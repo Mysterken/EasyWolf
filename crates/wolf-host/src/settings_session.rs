@@ -108,6 +108,9 @@ pub struct SettingsSession {
     slint: Option<SlintOverlay>,
     /// The layer holds the Slint modal's frame.
     layer_is_slint: bool,
+    /// Where the drawer stood, in place, when the layer last took a whole frame of it; `None`
+    /// while it moved. A frame of a drawer still there changes that strip alone.
+    drawer_drawn: Option<HudBounds>,
     /// What the modal edits ([`Self::set_context`]).
     context: SettingsContext,
     /// The modal is opened over a running game, not over the library. The default, as a front end
@@ -171,6 +174,7 @@ impl SettingsSession {
             diagnostic_pending: false,
             slint: None,
             layer_is_slint: false,
+            drawer_drawn: None,
             context: SettingsContext::System,
             in_game: true,
             reset_to_defaults: false,
@@ -681,19 +685,25 @@ impl SettingsSession {
         self.settings.developer_options && self.settings.no_clip
     }
 
-    /// How many simulation ticks a frame runs: the developer fast-forward speed while its key is
-    /// held and the developer options are unlocked, or the speed the panel's stepper holds; else 1.
+    /// How many simulation ticks a frame runs: the fast-forward speed while the player has the
+    /// "Fast-Forward Active" switch on, which a touch screen needs; with the developer options
+    /// unlocked also while a fast-forward key is held, or the speed the panel's stepper holds;
+    /// else 1.
     pub fn tick_multiplier(&self, fast_forward_held: bool) -> u32 {
-        if !self.settings.developer_options {
-            return 1;
-        }
-        let held = if fast_forward_held {
-            self.settings
-                .fast_forward_speed
-                .clamp(FAST_FORWARD_MIN, FAST_FORWARD_MAX)
+        let speed = self
+            .settings
+            .fast_forward_speed
+            .clamp(FAST_FORWARD_MIN, FAST_FORWARD_MAX);
+        let latched = if self.settings.fast_forward_latch {
+            speed
         } else {
             1
         };
+        if !self.settings.developer_options {
+            return latched;
+        }
+        let held = if fast_forward_held { speed } else { 1 };
+        let held = held.max(latched);
         // The panel's stepper holds a speed without a key, which a touch screen needs.
         held.max(self.hud_speed.clamp(1, MAX_SPEED))
     }
@@ -849,18 +859,30 @@ impl SettingsSession {
                 slint.advance(ANIMATION_STEP);
             }
             slint.refresh();
-            if slint.has_fresh_frame()
-                || !self.layer_is_slint
-                || self.layer.size() != (width, height)
-            {
-                let full = HudBounds {
-                    x: 0,
-                    y: 0,
-                    width,
-                    height,
-                };
-                self.layer
-                    .update_slice(width, height, &[full], |pixels| slint.copy_to_layer(pixels));
+            let same_layer = self.layer_is_slint && self.layer.size() == (width, height);
+            if slint.has_fresh_frame() || !same_layer {
+                // A drawer in place changes only inside itself: the dimmed backdrop beside it is
+                // what the last whole frame left, so the rest of the window is neither copied nor
+                // uploaded. A drawer that moves, or has just been laid out, is copied whole.
+                let drawer = slint.drawer_bounds().filter(|bounds| {
+                    !slint.drawer_is_moving() && self.drawer_drawn == Some(*bounds)
+                });
+                if let (Some(bounds), true) = (drawer, same_layer) {
+                    self.layer
+                        .update_slice_within(width, height, bounds, |pixels| {
+                            slint.copy_region_to_layer(pixels, bounds);
+                        });
+                } else {
+                    let full = HudBounds {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    };
+                    self.layer
+                        .update_slice(width, height, &[full], |pixels| slint.copy_to_layer(pixels));
+                    self.drawer_drawn = slint.drawer_bounds().filter(|_| !slint.drawer_is_moving());
+                }
             }
             self.layer_is_slint = self.layer.size() == (width, height);
             self.hud_drawn = None;
@@ -1608,6 +1630,86 @@ mod tests {
             ..PlayerSettings::default()
         });
         assert_eq!(wild.tick_multiplier(true), 2);
+    }
+
+    #[test]
+    fn the_fast_forward_switch_runs_the_game_fast_without_a_key_or_developer_mode() {
+        let mut session = session();
+        assert_eq!(session.tick_multiplier(false), 1);
+        session.replace_settings(PlayerSettings {
+            fast_forward_latch: true,
+            fast_forward_speed: 5,
+            ..PlayerSettings::default()
+        });
+        assert_eq!(
+            session.tick_multiplier(false),
+            5,
+            "no key, no developer mode"
+        );
+        assert_eq!(session.tick_multiplier(true), 5);
+        session.replace_settings(PlayerSettings {
+            fast_forward_latch: true,
+            developer_options: true,
+            fast_forward_speed: 4,
+            ..PlayerSettings::default()
+        });
+        assert_eq!(session.tick_multiplier(false), 4);
+        assert_eq!(session.tick_multiplier(true), 4);
+        session.replace_settings(PlayerSettings {
+            fast_forward_latch: true,
+            fast_forward_speed: 99,
+            ..PlayerSettings::default()
+        });
+        assert_eq!(session.tick_multiplier(false), 10, "the range is the limit");
+    }
+
+    #[test]
+    fn a_drawer_in_place_redraws_only_its_own_strip() {
+        let mut session = session();
+        session.set_presentation(SettingsPresentation::SideDrawer);
+        session.open();
+        compose_once(&mut session);
+        let whole = session.layer().dirty().to_vec();
+        assert_eq!(whole.len(), 1);
+        assert_eq!(
+            whole[0].width, WINDOW.0,
+            "a drawer that slides is copied whole"
+        );
+        std::thread::sleep(Duration::from_millis(220));
+        for _ in 0..4 {
+            compose_once(&mut session);
+        }
+        assert!(!session.slint.as_ref().unwrap().drawer_is_moving());
+        let backdrop = session.layer().pixels()[0];
+        assert!(backdrop.a > 0, "the game is dimmed beside the drawer");
+        // Changes inside the drawer, one after another.
+        for _ in 0..3 {
+            tap(&mut session, ModalSpot::LeftHanded);
+            compose_once(&mut session);
+        }
+        let strip = session.layer().dirty().to_vec();
+        assert_eq!(strip.len(), 1);
+        let strip = strip[0];
+        assert!(strip.x > 0 && strip.width < WINDOW.0, "{strip:?}");
+        assert_eq!(
+            strip.x + strip.width,
+            WINDOW.0,
+            "the strip ends at the edge"
+        );
+        assert_eq!((strip.y, strip.height), (0, WINDOW.1));
+        assert_eq!(
+            session.layer().pixels()[0],
+            backdrop,
+            "the backdrop is kept"
+        );
+        // The drawer holds the strip: the widest it is, 480 logical pixels.
+        let bounds = session.slint.as_ref().unwrap().drawer_bounds().unwrap();
+        assert_eq!(i64::from(bounds.x), i64::from(strip.x));
+        // A dialog is copied whole.
+        let mut dialog = SettingsSession::new(PlayerSettings::default());
+        dialog.open();
+        compose_once(&mut dialog);
+        assert_eq!(dialog.layer().dirty()[0].width, WINDOW.0);
     }
 
     #[test]

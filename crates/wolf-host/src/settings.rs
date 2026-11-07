@@ -334,6 +334,9 @@ pub struct PlayerSettings {
     pub left_handed: bool,
     /// Vibration feedback on the buttons and on drags.
     pub haptics: bool,
+    /// The controller's buttons in the Nintendo layout: the right-hand button (B) confirms and the
+    /// bottom one (A) cancels. Off is the Xbox layout, A confirms and B cancels.
+    pub pad_confirm_cancel_swap: bool,
 
     // Touch and interaction.
     /// Assisted tap-to-confirm and choice selection, with the mouse's click, drag and hover as
@@ -385,6 +388,9 @@ pub struct PlayerSettings {
     pub no_clip: bool,
     /// The multiplier while fast-forward is held: `2..=10`, default `3`.
     pub fast_forward_speed: u32,
+    /// Fast-forward stays on without a key held, for a touch screen. Not saved: a game never
+    /// starts sped up because of the last one.
+    pub fast_forward_latch: bool,
     /// Draws which tiles can be walked on.
     pub show_collision: bool,
     /// Draws the event numbers over the actors.
@@ -423,6 +429,7 @@ impl Default for PlayerSettings {
             pad_scale: PAD_SCALE.2,
             left_handed: false,
             haptics: true,
+            pad_confirm_cancel_swap: false,
             tap_assist: true,
             tap_to_walk: true,
             tap_to_interact: true,
@@ -445,6 +452,7 @@ impl Default for PlayerSettings {
             developer_options: false,
             no_clip: false,
             fast_forward_speed: FAST_FORWARD.2,
+            fast_forward_latch: false,
             show_collision: false,
             show_event_ids: false,
             shared_folder_asked: false,
@@ -548,6 +556,10 @@ impl PlayerSettings {
                 }
                 "left_handed" => settings.left_handed = parse_flag(value, defaults.left_handed),
                 "haptics" => settings.haptics = parse_flag(value, defaults.haptics),
+                "pad_confirm_cancel_swap" => {
+                    settings.pad_confirm_cancel_swap =
+                        parse_flag(value, defaults.pad_confirm_cancel_swap);
+                }
                 "tap_assist" => settings.tap_assist = parse_flag(value, defaults.tap_assist),
                 "tap_to_walk" => settings.tap_to_walk = parse_flag(value, defaults.tap_to_walk),
                 "tap_to_interact" => {
@@ -664,6 +676,7 @@ impl PlayerSettings {
              pad_scale={:.2}\n\
              left_handed={}\n\
              haptics={}\n\
+             pad_confirm_cancel_swap={}\n\
              tap_assist={}\n\
              tap_to_walk={}\n\
              tap_to_interact={}\n\
@@ -694,6 +707,7 @@ impl PlayerSettings {
             clamp_float(self.pad_scale, PAD_SCALE),
             u8::from(self.left_handed),
             u8::from(self.haptics),
+            u8::from(self.pad_confirm_cancel_swap),
             u8::from(self.tap_assist),
             u8::from(self.tap_to_walk),
             u8::from(self.tap_to_interact),
@@ -1005,6 +1019,7 @@ mod tests {
              pad_scale=1.00\n\
              left_handed=0\n\
              haptics=1\n\
+             pad_confirm_cancel_swap=0\n\
              tap_assist=1\n\
              tap_to_walk=1\n\
              tap_to_interact=1\n\
@@ -1041,6 +1056,7 @@ mod tests {
             pad_scale: 1.25,
             left_handed: true,
             haptics: false,
+            pad_confirm_cancel_swap: true,
             tap_assist: !PlayerSettings::default().tap_assist,
             tap_to_walk: false,
             tap_to_interact: false,
@@ -1063,6 +1079,8 @@ mod tests {
             developer_options: true,
             no_clip: true,
             fast_forward_speed: 6,
+            // Never saved, so the round trip leaves it off.
+            fast_forward_latch: false,
             show_collision: true,
             show_event_ids: true,
             shared_folder_asked: true,
