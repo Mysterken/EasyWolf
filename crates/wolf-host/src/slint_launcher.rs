@@ -119,7 +119,8 @@ pub enum LauncherSpot {
     Sort,
     /// Card `n` of the cards shown.
     Card(usize),
-    /// The dots of card `n`.
+    /// The dots of card `n` in the list; on the shelf a tile has none, and this is the tile's
+    /// well, which a long press turns into the actions.
     CardMenu(usize),
     /// "Play Game" of the action sheet.
     Play,
@@ -1391,12 +1392,26 @@ mod tests {
         launcher
     }
 
+    /// Taps `which`. A shelf tile has no dots: its `CardMenu` spot is the tile itself, which is
+    /// held past the long press to open the actions, as a finger does.
     fn tap(launcher: &mut SlintLauncher, which: LauncherSpot) {
         launcher.refresh();
         let (x, y) = launcher.spot(which);
+        let held = match which {
+            LauncherSpot::CardMenu(at) => launcher.spot(LauncherSpot::Card(at)).0 == x,
+            _ => false,
+        };
         #[allow(clippy::cast_precision_loss)]
         let (x, y) = (x as f32, y as f32);
         launcher.dispatch_pointer(x, y, PointerPhase::Press);
+        if held {
+            // Slint's long press runs on the wall clock, and the shelf's flick area hands the press
+            // on after a moment: tick in steps, as frames do.
+            for _ in 0..7 {
+                std::thread::sleep(Duration::from_millis(100));
+                launcher.advance(Duration::from_millis(100));
+            }
+        }
         launcher.dispatch_pointer(x, y, PointerPhase::Release);
         launcher.refresh();
     }
@@ -1956,7 +1971,7 @@ mod tests {
 
     #[test]
     fn the_card_count_follows_the_width() {
-        // 1060 wide folded phone: 2 columns; unfolded: 3; landscape: 4.
+        // A 440 logical pixel phone: 3 columns; an unfolded 680: 4; a 924 landscape window: 5.
         let columns = |size: (u32, u32)| {
             let mut launcher = launcher(12, size);
             launcher.refresh();
@@ -1965,9 +1980,9 @@ mod tests {
                 .take_while(|&at| launcher.spot(LauncherSpot::Card(at)).1 == first)
                 .count()
         };
-        assert_eq!(columns(SIZES[0]), 2);
-        assert_eq!(columns(SIZES[1]), 3);
-        assert_eq!(columns(SIZES[2]), 4);
+        assert_eq!(columns(SIZES[0]), 3);
+        assert_eq!(columns(SIZES[1]), 4);
+        assert_eq!(columns(SIZES[2]), 5);
     }
 
     #[test]
@@ -2005,8 +2020,12 @@ mod tests {
                         "{size:?} {mode:?}"
                     );
                     tap(&mut launcher, LauncherSpot::CardMenu(at));
-                    assert!(launcher.take_events().is_empty(), "{size:?} {mode:?}");
-                    assert!(launcher.has_dialog(), "{size:?} {mode:?}: the actions open");
+                    let events = launcher.take_events();
+                    assert!(events.is_empty(), "{size:?} {mode:?} {at}: {events:?}");
+                    assert!(
+                        launcher.has_dialog(),
+                        "{size:?} {mode:?} {at}: the actions open"
+                    );
                     tap(&mut launcher, LauncherSpot::Play);
                     assert_eq!(
                         launcher.take_events(),
@@ -2402,31 +2421,33 @@ mod tests {
         let background = frame[width as usize * 600];
         let (x, y) = launcher.spot(LauncherSpot::CardMenu(0));
         let at = y as usize * width as usize + x as usize;
-        // The dots' disc is drawn there, not the empty background above a card that sank.
-        assert_ne!(frame[at - 12 * width as usize], background);
+        // The tile's well is drawn there, not the empty background above a card that sank.
+        assert_ne!(frame[at], background);
     }
 
     #[test]
-    fn the_cards_are_hero_banners_a_row_apart_below_a_roomy_sub_header() {
+    fn the_cards_are_square_console_tiles_a_row_apart_below_a_roomy_sub_header() {
         let mut launcher = launcher(4, SIZES[0]);
         let scale = scale_for(SIZES[0].0, SIZES[0].1, 1.0);
         let first = launcher.spot(LauncherSpot::Card(0));
-        let third = launcher.spot(LauncherSpot::Card(2));
-        // 140 logical pixels of card and the 14 of the gap between rows.
-        let step = (third.1 - first.1) as f32 / scale;
-        assert!((step - 154.0).abs() < 1.0, "{step}");
-        // Under the 56-pixel bar and the 38-pixel sub-header, a gap, and half of a card.
-        let top = first.1 as f32 / scale - 70.0;
+        let second = launcher.spot(LauncherSpot::Card(1));
+        let below = launcher.spot(LauncherSpot::Card(3));
+        // A tile and the gap beside it, then the same under it: the well is as wide as the tile is
+        // and the title strip adds its 46 logical pixels to the height.
+        let across = (second.0 - first.0) as f32 / scale;
+        let down = (below.1 - first.1) as f32 / scale;
+        assert!((down - across - 46.0).abs() < 1.0, "{across} {down}");
+        // Three columns on a 440-pixel phone: (408 - 2 * 14) / 3 wide with 14 between them.
+        assert!((across - (380.0 / 3.0 + 14.0)).abs() < 1.0, "{across}");
+        // Under the 56-pixel bar and the 38-pixel sub-header, a gap, and half of a tile.
+        let tile = across - 14.0 + 46.0;
+        let top = first.1 as f32 / scale - tile / 2.0;
         assert!((top - (56.0 + 38.0 + 14.0)).abs() < 1.0, "{top}");
-        // The dots sit in the card's top-right corner: 20 logical pixels in from the right and
-        // down.
+        // The tile has no dots: its menu spot is the middle of the well, above the tile's middle
+        // by half the title strip.
         let menu = launcher.spot(LauncherSpot::CardMenu(0));
-        let corner = (
-            menu.0 as f32 / scale - first.0 as f32 / scale,
-            menu.1 as f32 / scale - first.1 as f32 / scale,
-        );
-        assert!(corner.0 > 40.0 && corner.0 < 100.0, "{corner:?}");
-        assert!((corner.1 + 50.0).abs() < 1.0, "{corner:?}");
+        assert_eq!(menu.0, first.0);
+        assert!(((first.1 - menu.1) as f32 / scale - 23.0).abs() < 1.0);
         // The list's rows are still 68 high.
         launcher.set_layout_mode(LayoutMode::List);
         launcher.refresh();

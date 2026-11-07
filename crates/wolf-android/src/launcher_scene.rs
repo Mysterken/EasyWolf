@@ -816,10 +816,23 @@ mod tests {
         LauncherScene::new(games, SIZE.0, SIZE.1)
     }
 
+    /// Taps `which`. A shelf tile has no dots: its `CardMenu` spot is the tile's well, which is
+    /// held past the long press before it is let go, as a finger does.
     fn tap(scene: &mut LauncherScene, which: LauncherSpot) {
         scene.take_dirty();
         let (x, y) = scene.spot(which);
+        let held = match which {
+            LauncherSpot::CardMenu(at) => scene.spot(LauncherSpot::Card(at)).0 == x,
+            _ => false,
+        };
         scene.on_touch(1, TouchPhase::Started, x, y);
+        if held {
+            // Slint's long press runs on the wall clock: tick in steps, as frames do.
+            for _ in 0..7 {
+                std::thread::sleep(Duration::from_millis(100));
+                scene.advance(Duration::from_millis(100));
+            }
+        }
         scene.on_touch(1, TouchPhase::Ended, x, y);
         scene.take_dirty();
     }
