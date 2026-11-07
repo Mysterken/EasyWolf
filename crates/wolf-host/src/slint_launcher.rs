@@ -751,6 +751,15 @@ impl SlintLauncher {
         self.fresh = true;
     }
 
+    /// Names the buttons of a controller's hints for the layout the player has: with `swapped` the
+    /// right button (B) confirms and the bottom one (A) goes back.
+    pub fn set_pad_swap(&mut self, swapped: bool) {
+        if self.ui.get_pad_swap() != swapped {
+            self.ui.set_pad_swap(swapped);
+            self.fresh = true;
+        }
+    }
+
     /// The order the games are listed in.
     pub fn sort_mode(&self) -> LauncherSortMode {
         LauncherSortMode::from_index(self.ui.get_sort_mode())
@@ -2574,6 +2583,26 @@ mod tests {
         launcher.set_input_hint_mode(InputHintMode::Touch);
         launcher.refresh();
         assert_eq!(bottom_of(&mut launcher, footer_rows), touch);
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn the_controller_hints_name_the_confirm_button_the_pad_has() {
+        let mut launcher = launcher(3, SIZES[1]);
+        let footer_rows = (32.0 * launcher.scale()).round() as usize - 4;
+        launcher.set_input_hint_mode(InputHintMode::Controller);
+        launcher.refresh();
+        let bottom_right = bottom_of(&mut launcher, footer_rows);
+        launcher.set_pad_swap(true);
+        launcher.refresh();
+        let swapped = bottom_of(&mut launcher, footer_rows);
+        assert_ne!(
+            bottom_right, swapped,
+            "Launch is B, not A, when the right button confirms"
+        );
+        launcher.set_pad_swap(false);
+        launcher.refresh();
+        assert_eq!(bottom_of(&mut launcher, footer_rows), bottom_right);
     }
 
     #[test]

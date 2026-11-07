@@ -644,6 +644,13 @@ impl LauncherScene {
         }
     }
 
+    /// Names the buttons of the controller's hints for the layout the player has (`swapped`: the
+    /// right button confirms); a change is drawn at the next frame.
+    pub fn set_pad_swap(&mut self, swapped: bool) {
+        self.screen.set_pad_swap(swapped);
+        self.dirty |= self.screen.has_fresh_frame();
+    }
+
     /// Shows the progress of work called `title` (with a Cancel button), like an import.
     pub fn show_task(&mut self, title: String) {
         let shown = ImportShown {

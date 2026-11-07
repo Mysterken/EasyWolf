@@ -20,6 +20,9 @@ export component SettingsModal inherits Window {
 
     // The tab shown: 0 Controls, 1 Touch, 2 Display, 3 Audio, 4 System.
     in-out property <int> active-tab: 0;
+    // The row a pad or a keyboard has selected on the active page, as the overlay numbers its rows;
+    // -1 draws no ring (a finger drives the modal).
+    in-out property <int> focused-row: -1;
     out property <int> tab-count: root.tab-names.length;
     // How the modal stands: 0 a dialog in the middle of the window (the launcher, a desktop, the
     // web), 1 a drawer on the right edge as high as the window (a phone in a game).
@@ -42,7 +45,7 @@ export component SettingsModal inherits Window {
     in-out property <float> long-press-ms: 500;
     in-out property <bool> two-finger-cancel: true;
 
-    // The controller's buttons: 0 Type A (Nintendo, B confirms), 1 Type B (Xbox, A confirms)
+    // The face button that confirms: 0 the right one (B), 1 the bottom one (A)
     in-out property <int> gamepad-layout: 1;
 
     // Display
@@ -334,6 +337,7 @@ export component SettingsModal inherits Window {
 
             controls-tab := ControlsTab {
                 visible: root.active-tab == 0;
+                focused-row: root.active-tab == 0 ? root.focused-row : -1;
                 dpad-style <=> root.dpad-style;
                 gamepad-layout <=> root.gamepad-layout;
                 haptics <=> root.haptics;
@@ -346,6 +350,7 @@ export component SettingsModal inherits Window {
 
             touch-tab := TouchTab {
                 visible: root.active-tab == 1;
+                focused-row: root.active-tab == 1 ? root.focused-row : -1;
                 long-press-ms <=> root.long-press-ms;
                 tap-assist <=> root.tap-assist;
                 tap-to-interact <=> root.tap-to-interact;
@@ -355,6 +360,7 @@ export component SettingsModal inherits Window {
 
             display-tab := DisplayTab {
                 visible: root.active-tab == 2;
+                focused-row: root.active-tab == 2 ? root.focused-row : -1;
                 extend-map <=> root.extend-map;
                 hud-corner <=> root.hud-corner;
                 hud-mode <=> root.hud-mode;
@@ -369,6 +375,7 @@ export component SettingsModal inherits Window {
 
             audio-tab := AudioTab {
                 visible: root.active-tab == 3;
+                focused-row: root.active-tab == 3 ? root.focused-row : -1;
                 bgm-volume <=> root.bgm-volume;
                 master-volume <=> root.master-volume;
                 se-volume <=> root.se-volume;
@@ -377,6 +384,7 @@ export component SettingsModal inherits Window {
             }
             system-tab := SystemTab {
                 visible: root.active-tab == 4;
+                focused-row: root.active-tab == 4 ? root.focused-row : -1;
                 app-version: root.app-version;
                 auto-check-updates <=> root.auto-check-updates;
                 change-folder-spot <=> root.change-folder-spot;

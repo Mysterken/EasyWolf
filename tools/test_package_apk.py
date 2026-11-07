@@ -218,6 +218,49 @@ class OrientationTest(unittest.TestCase):
             self.assertTrue(any(fragment in problem for problem in problems), (fragment, problems))
 
 
+class TaskBehaviorTest(unittest.TestCase):
+    def test_the_committed_manifest_keeps_the_running_task(self):
+        manifest = pkg.CARGO_TOML.read_bytes().decode("utf-8")
+        self.assertEqual(pkg.check_task_lines(manifest), [])
+        # Writing a game's identity changes the orientation and package, not these lines.
+        game = pkg.set_orientation(manifest, pkg.GAME_ORIENTATION)
+        game = pkg.set_package_id(game, "com.easywolf.game.x_abcdef")
+        self.assertEqual(pkg.check_task_lines(game), [])
+
+    def test_a_manifest_without_the_lines_is_named(self):
+        for text, fragment in [
+            (ACTIVITY_SECTION, "launch_mode"),
+            (ACTIVITY_SECTION + 'launch_mode = "standard"\nalways_retain_task_state = true\n', "launch_mode"),
+            (ACTIVITY_SECTION + 'launch_mode = "singleTask"\nalways_retain_task_state = false\n', "always_retain"),
+            ("[package.metadata.android.application.activity]\nlaunch_mode = \"singleTask\"\n", "always_retain"),
+            # Lines of another section do not count.
+            (ACTIVITY_SECTION + '[other]\nlaunch_mode = "singleTask"\nalways_retain_task_state = true\n', "launch_mode"),
+        ]:
+            problems = pkg.check_task_lines(text)
+            self.assertTrue(any(fragment in problem for problem in problems), (text, problems))
+        good = ACTIVITY_SECTION + 'launch_mode = "singleTask" # keeps it\nalways_retain_task_state = true\n'
+        self.assertEqual(pkg.check_task_lines(good), [])
+
+    def test_the_launch_mode_is_read_back_from_the_manifest(self):
+        self.assertEqual(pkg.parse_launch_mode(TASK_XMLTREE.format(2, 0xFFFFFFFF)), "singleTask")
+        self.assertEqual(pkg.parse_launch_mode(TASK_XMLTREE.format(0, 0)), "standard")
+        self.assertEqual(pkg.parse_launch_mode(TASK_XMLTREE.format(0x9, 0)), "0x9")
+        self.assertIsNone(pkg.parse_launch_mode(XMLTREE.format(0xA)))
+        self.assertIs(pkg.parse_always_retain_task_state(TASK_XMLTREE.format(2, 0xFFFFFFFF)), True)
+        self.assertIs(pkg.parse_always_retain_task_state(TASK_XMLTREE.format(2, 0)), False)
+        self.assertIsNone(pkg.parse_always_retain_task_state(XMLTREE.format(0xA)))
+
+    def test_the_smoke_check_names_an_activity_that_would_reset_its_task(self):
+        self.assertEqual(pkg.check_task_behavior(TASK_XMLTREE.format(2, 0xFFFFFFFF)), [])
+        for text, fragment in [
+            (TASK_XMLTREE.format(0, 0xFFFFFFFF), "standard"),
+            (TASK_XMLTREE.format(2, 0), "alwaysRetainTaskState"),
+            (XMLTREE.format(0xA), "standard"),
+        ]:
+            problems = pkg.check_task_behavior(text)
+            self.assertTrue(any(fragment in problem for problem in problems), (fragment, problems))
+
+
 # `aapt dump xmltree <apk> AndroidManifest.xml`, cut down to the activity.
 XMLTREE = """\
 N: android=http://schemas.android.com/apk/res/android
@@ -228,6 +271,17 @@ N: android=http://schemas.android.com/apk/res/android
         A: android:name(0x01010003)="com.easywolf.player.EasyWolfActivity" (Raw: "com.easywolf.player.EasyWolfActivity")
         A: android:screenOrientation(0x0101001e)=(type 0x10)0x{:x}
         A: android:exported(0x01010010)=(type 0x12)0xffffffff
+"""
+
+# The same activity with the launch mode and the task flag, as aapt prints them.
+TASK_XMLTREE = """\
+N: android=http://schemas.android.com/apk/res/android
+  E: manifest (line=2)
+    E: application (line=3)
+      E: activity (line=4)
+        A: android:name(0x01010003)="com.easywolf.player.EasyWolfActivity" (Raw: "com.easywolf.player.EasyWolfActivity")
+        A: android:launchMode(0x0101001d)=(type 0x10)0x{:x}
+        A: android:alwaysRetainTaskState(0x01010203)=(type 0x12)0x{:x}
 """
 
 

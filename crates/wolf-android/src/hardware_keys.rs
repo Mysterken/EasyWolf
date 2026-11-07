@@ -22,11 +22,13 @@
 //! | pad R2 (`KEYCODE_BUTTON_R2`, 105) | pad button 8              |
 //! | pad Select (`KEYCODE_BUTTON_SELECT`, 109) | pad button 9      |
 //! | pad Start (`KEYCODE_BUTTON_START`, 108) | `Escape` (the app takes it first, to open the settings) |
+//! | D-pad (`KEYCODE_DPAD_UP` .. `KEYCODE_DPAD_RIGHT`, 19 to 22) | `up` / `down` / `left` / `right` |
+//! | D-pad centre (`KEYCODE_DPAD_CENTER`, 23) | `action` (pad button 1) |
 //! | left stick ([`HardwareKeys::set_stick`]) | `up` / `down` / `left` / `right` |
 //!
-//! winit hands the D-pad of a controller over as the arrow keys (and its centre as `Enter`), so
-//! the D-pad needs no code of its own here. The left stick arrives as a touch (see
-//! `MobileApp::on_touch`).
+//! A keyboard's arrows arrive as the arrow keys, but the D-pad of a controller does not: Android
+//! sends it as `KEYCODE_DPAD_*`, which winit reports as unidentified keys, so it has codes of its
+//! own here ([`pad`]). The left stick arrives as a touch (see `MobileApp::on_touch`).
 //!
 //! The Back button is not here: it is the cancel key through the app's own hold.
 
@@ -46,6 +48,12 @@ pub(crate) mod pad {
     pub const R2: u32 = 105;
     pub const START: u32 = 108;
     pub const SELECT: u32 = 109;
+    /// The D-pad of a controller, which Android reports as `KEYCODE_DPAD_*` (not as arrow keys).
+    pub const DPAD_UP: u32 = 19;
+    pub const DPAD_DOWN: u32 = 20;
+    pub const DPAD_LEFT: u32 = 21;
+    pub const DPAD_RIGHT: u32 = 22;
+    pub const DPAD_CENTER: u32 = 23;
 }
 
 /// A stick axis past this holds its direction.
@@ -138,6 +146,11 @@ impl Held {
             Key::Named(NamedKey::Control) => Some(Self::Control),
             Key::Named(NamedKey::F5) => Some(Self::F5),
             Key::Unidentified(NativeKey::Android(code)) => match *code {
+                pad::DPAD_UP => Some(Self::Up),
+                pad::DPAD_DOWN => Some(Self::Down),
+                pad::DPAD_LEFT => Some(Self::Left),
+                pad::DPAD_RIGHT => Some(Self::Right),
+                pad::DPAD_CENTER => Some(Self::Enter),
                 pad::A => Some(Self::PadA),
                 pad::B => Some(Self::PadB),
                 pad::X => Some(Self::PadX),
@@ -470,6 +483,32 @@ mod tests {
             assert_eq!((seen.up, seen.down, seen.left, seen.right), expected);
             release(&mut keys, &named(key));
         }
+        assert_eq!(keys.snapshot(), InputSnapshot::default());
+        assert!(!keys.any());
+    }
+
+    #[test]
+    fn the_controller_dpad_is_the_directions_and_its_centre_is_the_action() {
+        let mut keys = HardwareKeys::default();
+        for (code, expected) in [
+            (pad::DPAD_UP, (true, false, false, false)),
+            (pad::DPAD_DOWN, (false, true, false, false)),
+            (pad::DPAD_LEFT, (false, false, true, false)),
+            (pad::DPAD_RIGHT, (false, false, false, true)),
+        ] {
+            assert!(press(&mut keys, &pad(code)), "code {code}");
+            let seen = keys.snapshot();
+            assert_eq!((seen.up, seen.down, seen.left, seen.right), expected);
+            assert!(release(&mut keys, &pad(code)));
+        }
+        assert_eq!(keys.snapshot(), InputSnapshot::default());
+        assert!(press(&mut keys, &pad(pad::DPAD_CENTER)));
+        let seen = keys.snapshot();
+        assert_eq!(
+            (seen.action, seen.cancel, seen.pad_buttons),
+            (true, false, 0b001)
+        );
+        release(&mut keys, &pad(pad::DPAD_CENTER));
         assert_eq!(keys.snapshot(), InputSnapshot::default());
         assert!(!keys.any());
     }

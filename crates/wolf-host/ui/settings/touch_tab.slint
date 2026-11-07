@@ -3,9 +3,12 @@
 // The Touch page of the settings.
 
 import { SliderTrack } from "../palette.slint";
-import { Divider, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
+import { Divider, FocusFrame, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
 
 export component TouchTab inherits Page {
+    // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
+    // (Tap Assist 0, Tap to Walk 1, Tap to Interact 2, Long Press 3, Two-Finger Cancel 4); -1 for none.
+    in property <int> focused-row: -1;
     in-out property <float> long-press-ms;
     in-out property <bool> tap-assist;
     in-out property <bool> tap-to-interact;
@@ -16,43 +19,73 @@ export component TouchTab inherits Page {
 
     Section {
         title: "TAP";
-        Row {
-            label: "Tap Assist";
-            MonoSwitch {
-                checked <=> root.tap-assist;
+        FocusFrame {
+            focused: root.focused-row == 0;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Tap Assist";
+                MonoSwitch {
+                    checked <=> root.tap-assist;
+                }
             }
         }
         Divider { }
-        Row {
-            label: "Tap to Walk";
-            MonoSwitch {
-                checked <=> root.tap-to-walk;
+        FocusFrame {
+            focused: root.focused-row == 1;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Tap to Walk";
+                MonoSwitch {
+                    checked <=> root.tap-to-walk;
+                }
             }
         }
         Divider { }
-        Row {
-            label: "Tap to Interact";
-            MonoSwitch {
-                checked <=> root.tap-to-interact;
+        FocusFrame {
+            focused: root.focused-row == 2;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Tap to Interact";
+                MonoSwitch {
+                    checked <=> root.tap-to-interact;
+                }
             }
         }
     }
     Section {
         title: "GESTURES";
-        long-press-row := SliderTile {
-            label: "Long Press";
-            min-label: "200ms";
-            max-label: "2000ms";
-            value-text: Math.round(root.long-press-ms) + "ms";
-            minimum: 200;
-            maximum: 2000;
-            value <=> root.long-press-ms;
+        FocusFrame {
+            focused: root.focused-row == 3;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            long-press-row := SliderTile {
+                label: "Long Press";
+                min-label: "200ms";
+                max-label: "2000ms";
+                value-text: Math.round(root.long-press-ms) + "ms";
+                minimum: 200;
+                maximum: 2000;
+                value <=> root.long-press-ms;
+            }
         }
         Divider { }
-        Row {
-            label: "Two-Finger Cancel";
-            MonoSwitch {
-                checked <=> root.two-finger-cancel;
+        FocusFrame {
+            focused: root.focused-row == 4;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Two-Finger Cancel";
+                MonoSwitch {
+                    checked <=> root.two-finger-cancel;
+                }
             }
         }
     }

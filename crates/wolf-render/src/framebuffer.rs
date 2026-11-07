@@ -88,6 +88,36 @@ impl FrameBuffer {
         }
     }
 
+    /// Fills this buffer with the part of `source` that starts at `(left, top)` and is as large as
+    /// this buffer: the middle of a wider frame, copied row by row. What lies beyond `source` is
+    /// left as it was.
+    pub fn copy_region_from(&mut self, source: &FrameBuffer, left: u32, top: u32) {
+        let (own_width, source_width) = (self.width as usize, source.width as usize);
+        let left = left as usize;
+        if own_width == 0 || source_width <= left {
+            return;
+        }
+        let columns = own_width.min(source_width - left);
+        for (row, dest) in self
+            .pixels
+            .chunks_exact_mut(own_width)
+            .take(self.height as usize)
+            .enumerate()
+        {
+            let y = row.saturating_add(top as usize);
+            if y >= source.height as usize {
+                break;
+            }
+            let start = y * source_width + left;
+            if let (Some(dest), Some(src)) = (
+                dest.get_mut(..columns),
+                source.pixels.get(start..start + columns),
+            ) {
+                dest.copy_from_slice(src);
+            }
+        }
+    }
+
     /// Writes this buffer to `dest` enlarged `factor` times (nearest
     /// neighbor), resizing `dest` to fit and reusing its allocation.
     pub fn upscale_into(&self, factor: u32, dest: &mut FrameBuffer) {
@@ -252,6 +282,35 @@ mod tests {
             }
         }
         frame
+    }
+
+    #[test]
+    fn a_region_copy_takes_the_middle_of_a_wider_frame() {
+        let wide = gradient(16, 9);
+        let mut middle = FrameBuffer::new(10, 5);
+        middle.copy_region_from(&wide, 3, 2);
+        for y in 0..5 {
+            for x in 0..10 {
+                assert_eq!(middle.get_pixel(x, y), wide.get_pixel(x + 3, y + 2));
+            }
+        }
+    }
+
+    #[test]
+    fn a_region_copy_past_the_source_leaves_the_rest_alone() {
+        let wide = gradient(4, 3);
+        let mut frame = FrameBuffer::new(4, 4);
+        frame.clear(Color::rgb(9, 9, 9));
+        frame.copy_region_from(&wide, 2, 1);
+        assert_eq!(frame.get_pixel(0, 0), wide.get_pixel(2, 1));
+        assert_eq!(frame.get_pixel(1, 1), wide.get_pixel(3, 2));
+        // Beyond the source's width and height: untouched.
+        assert_eq!(frame.get_pixel(2, 0), Some(Color::rgb(9, 9, 9)));
+        assert_eq!(frame.get_pixel(0, 2), Some(Color::rgb(9, 9, 9)));
+        // A start outside the source copies nothing.
+        let mut untouched = FrameBuffer::new(2, 2);
+        untouched.copy_region_from(&wide, 9, 0);
+        assert_eq!(untouched, FrameBuffer::new(2, 2));
     }
 
     #[test]

@@ -474,8 +474,9 @@ fn patch_rows(store: &PatchStore, slug: &str) -> Vec<PatchRow> {
 const PROBE_TAPS: bool = true;
 
 /// What the settings modal does for `key`, as a hardware keyboard, a controller or the Back button
-/// sends it. The D-pad of a controller arrives as the arrows, and its centre as Enter. With
-/// `swapped` (the Nintendo layout) A goes back and B confirms.
+/// sends it. The arrows of a keyboard are named keys, but the D-pad of a controller arrives as
+/// `KEYCODE_DPAD_*` ([`pad::DPAD_UP`] to [`pad::DPAD_CENTER`]). With `swapped` (the right button
+/// confirms) A goes back and B confirms.
 fn settings_nav(key: &Key, swapped: bool) -> Option<SettingsNav> {
     let (confirm, back) = if swapped {
         (pad::B, pad::A)
@@ -490,6 +491,11 @@ fn settings_nav(key: &Key, swapped: bool) -> Option<SettingsNav> {
         Key::Unidentified(NativeKey::Android(pad::L1)) => Some(SettingsNav::PrevTab),
         Key::Unidentified(NativeKey::Android(pad::R1)) => Some(SettingsNav::NextTab),
         Key::Unidentified(NativeKey::Android(pad::SELECT)) => Some(SettingsNav::ResetDefaults),
+        Key::Unidentified(NativeKey::Android(pad::DPAD_UP)) => Some(SettingsNav::Up),
+        Key::Unidentified(NativeKey::Android(pad::DPAD_DOWN)) => Some(SettingsNav::Down),
+        Key::Unidentified(NativeKey::Android(pad::DPAD_LEFT)) => Some(SettingsNav::Left),
+        Key::Unidentified(NativeKey::Android(pad::DPAD_RIGHT)) => Some(SettingsNav::Right),
+        Key::Unidentified(NativeKey::Android(pad::DPAD_CENTER)) => Some(SettingsNav::Confirm),
         Key::Named(NamedKey::ArrowUp) => Some(SettingsNav::Up),
         Key::Named(NamedKey::ArrowDown) => Some(SettingsNav::Down),
         Key::Named(NamedKey::ArrowLeft) => Some(SettingsNav::Left),
@@ -540,8 +546,9 @@ enum LauncherKey {
     Sort(bool),
 }
 
-/// What `key` does on the library screen. The D-pad of a controller arrives as the arrows and its
-/// centre as Enter. With `swapped` (the Nintendo layout) B confirms and A cancels.
+/// What `key` does on the library screen. The arrows of a keyboard are named keys, but the D-pad of
+/// a controller arrives as `KEYCODE_DPAD_*` ([`pad::DPAD_UP`] to [`pad::DPAD_CENTER`]). With
+/// `swapped` (the right button confirms) B confirms and A cancels.
 fn launcher_key(key: &Key, swapped: bool) -> Option<LauncherKey> {
     let (confirm, cancel) = if swapped {
         (pad::B, pad::A)
@@ -559,6 +566,11 @@ fn launcher_key(key: &Key, swapped: bool) -> Option<LauncherKey> {
             Some(LauncherKey::Confirm)
         }
         Key::Unidentified(NativeKey::Android(code)) if *code == cancel => Some(LauncherKey::Cancel),
+        Key::Unidentified(NativeKey::Android(pad::DPAD_LEFT)) => Some(LauncherKey::Focus(-1, 0)),
+        Key::Unidentified(NativeKey::Android(pad::DPAD_RIGHT)) => Some(LauncherKey::Focus(1, 0)),
+        Key::Unidentified(NativeKey::Android(pad::DPAD_UP)) => Some(LauncherKey::Focus(0, -1)),
+        Key::Unidentified(NativeKey::Android(pad::DPAD_DOWN)) => Some(LauncherKey::Focus(0, 1)),
+        Key::Unidentified(NativeKey::Android(pad::DPAD_CENTER)) => Some(LauncherKey::Confirm),
         Key::Unidentified(NativeKey::Android(pad::X)) => Some(LauncherKey::Search),
         Key::Unidentified(NativeKey::Android(pad::Y)) => Some(LauncherKey::Details),
         Key::Unidentified(NativeKey::Android(pad::SELECT)) => Some(LauncherKey::Layout),
@@ -570,11 +582,13 @@ fn launcher_key(key: &Key, swapped: bool) -> Option<LauncherKey> {
 
 /// The hints the library shows once `key` is pressed: the keys of a keyboard hint at the keyboard
 /// bindings, the buttons of a controller (which Android reports as unidentified keys with their
-/// `KEYCODE_BUTTON_*` code) at the controller's. The system's keys (Back, the volume) say nothing
-/// of what the player holds.
+/// `KEYCODE_BUTTON_*` code) at the controller's, and so does its D-pad (`KEYCODE_DPAD_*`). The
+/// system's keys (Back, the volume) say nothing of what the player holds.
 fn hint_mode_for(key: &Key) -> Option<InputHintMode> {
     /// `KEYCODE_BUTTON_A` to `KEYCODE_BUTTON_MODE`.
     const GAMEPAD_BUTTONS: std::ops::RangeInclusive<u32> = 96..=110;
+    /// `KEYCODE_DPAD_UP` to `KEYCODE_DPAD_CENTER`.
+    const GAMEPAD_DPAD: std::ops::RangeInclusive<u32> = pad::DPAD_UP..=pad::DPAD_CENTER;
     match key {
         Key::Named(
             NamedKey::BrowserBack
@@ -582,7 +596,9 @@ fn hint_mode_for(key: &Key) -> Option<InputHintMode> {
             | NamedKey::AudioVolumeDown
             | NamedKey::AudioVolumeMute,
         ) => None,
-        Key::Unidentified(NativeKey::Android(code)) if GAMEPAD_BUTTONS.contains(code) => {
+        Key::Unidentified(NativeKey::Android(code))
+            if GAMEPAD_BUTTONS.contains(code) || GAMEPAD_DPAD.contains(code) =>
+        {
             Some(InputHintMode::Controller)
         }
         Key::Unidentified(_) => None,
@@ -745,8 +761,11 @@ impl MobileApp {
         if *self.tracker.options() != options {
             self.tracker.set_options(options);
         }
-        self.hardware_keys
-            .set_confirm_cancel_swap(self.session.settings().pad_confirm_cancel_swap);
+        let swapped = self.session.settings().pad_confirm_cancel_swap;
+        self.hardware_keys.set_confirm_cancel_swap(swapped);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_pad_swap(swapped);
+        }
         self.session
             .sync_host(&mut self.host, self.hardware_keys.no_clip());
         self.pointer.set_long_press_ms(self.host.long_press_ms);
@@ -5271,6 +5290,57 @@ mod tests {
         assert_eq!(
             settings_nav(&pad_key(pad::A), true),
             Some(SettingsNav::Back)
+        );
+    }
+
+    #[test]
+    fn the_controller_dpad_moves_the_library_the_settings_and_the_hints() {
+        let launcher = |code: u32, swapped: bool| launcher_key(&pad_key(code), swapped);
+        let settings = |code: u32, swapped: bool| settings_nav(&pad_key(code), swapped);
+        for swapped in [false, true] {
+            assert_eq!(
+                launcher(pad::DPAD_UP, swapped),
+                Some(LauncherKey::Focus(0, -1))
+            );
+            assert_eq!(
+                launcher(pad::DPAD_DOWN, swapped),
+                Some(LauncherKey::Focus(0, 1))
+            );
+            assert_eq!(
+                launcher(pad::DPAD_LEFT, swapped),
+                Some(LauncherKey::Focus(-1, 0))
+            );
+            assert_eq!(
+                launcher(pad::DPAD_RIGHT, swapped),
+                Some(LauncherKey::Focus(1, 0))
+            );
+            // The centre confirms whichever face button does.
+            assert_eq!(
+                launcher(pad::DPAD_CENTER, swapped),
+                Some(LauncherKey::Confirm)
+            );
+            assert_eq!(settings(pad::DPAD_UP, swapped), Some(SettingsNav::Up));
+            assert_eq!(settings(pad::DPAD_DOWN, swapped), Some(SettingsNav::Down));
+            assert_eq!(settings(pad::DPAD_LEFT, swapped), Some(SettingsNav::Left));
+            assert_eq!(settings(pad::DPAD_RIGHT, swapped), Some(SettingsNav::Right));
+            assert_eq!(
+                settings(pad::DPAD_CENTER, swapped),
+                Some(SettingsNav::Confirm)
+            );
+        }
+        // Pressing the D-pad is a controller in hand; the codes beside it are not.
+        for code in pad::DPAD_UP..=pad::DPAD_CENTER {
+            assert_eq!(
+                hint_mode_for(&pad_key(code)),
+                Some(InputHintMode::Controller),
+                "code {code}"
+            );
+        }
+        assert_eq!(hint_mode_for(&pad_key(pad::DPAD_UP - 1)), None);
+        assert_eq!(hint_mode_for(&pad_key(pad::DPAD_CENTER + 1)), None);
+        assert_eq!(
+            hint_mode_for(&Key::Named(NamedKey::ArrowUp)),
+            Some(InputHintMode::Keyboard)
         );
     }
 

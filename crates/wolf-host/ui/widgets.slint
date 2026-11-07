@@ -1219,6 +1219,38 @@ export component InfoBanner inherits Rectangle {
     }
 }
 
+// The row a pad or a keyboard has selected: `focused` draws a 2 pixel ring around whatever the frame
+// holds (a `Row`, a `ChoiceRow`, a `SliderTile`), a little outside it so no text touches the line.
+// The frame tells its `Page` when it takes the focus, to scroll the row into view.
+export component FocusFrame inherits Rectangle {
+    in property <bool> focused: false;
+    // The frame's top in the window and its height, when it takes the focus.
+    callback revealed(length, length);
+    init => {
+        if root.focused {
+            root.revealed(root.absolute-position.y, root.height);
+        }
+    }
+    changed focused => {
+        if root.focused {
+            root.revealed(root.absolute-position.y, root.height);
+        }
+    }
+    VerticalLayout {
+        @children
+    }
+    Rectangle {
+        visible: root.focused;
+        x: -6px;
+        width: parent.width + 12px;
+        height: parent.height;
+        background: transparent;
+        border-width: 2px;
+        border-color: Pal.focus-ring;
+        border-radius: 8px;
+    }
+}
+
 // A page of sections that scrolls when the card is too short for it. A Flickable takes a drag
 // anywhere on the page (between the rows too) and carries it on with momentum, which a thumb
 // expects of a touch screen; the slim bar at the right edge only shows where the page is.
@@ -1227,6 +1259,17 @@ export component Page inherits Flickable {
     content-height: max(content.preferred-height, self.height);
     property <length> overflow: self.content-height - self.height;
     property <length> thumb-height: max(28px, self.height * self.height / max(self.content-height, 1px));
+    // Scrolls just far enough to show a row of `row-height` whose top is at `window-top` in the
+    // window (a `FocusFrame` says so when a pad selects it), with a little room around it.
+    public function reveal(window-top: length, row-height: length) {
+        let top = window-top - root.absolute-position.y - root.content-y - 12px;
+        let bottom = top + row-height + 24px;
+        if (top < -root.content-y) {
+            root.content-y = -max(top, 0px);
+        } else if (bottom > -root.content-y + root.height) {
+            root.content-y = -min(bottom - root.height, max(root.overflow, 0px));
+        }
+    }
     content := VerticalLayout {
         spacing: 0px;
         padding-left: 12px;
