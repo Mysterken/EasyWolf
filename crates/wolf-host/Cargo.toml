@@ -6,8 +6,8 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# ZIP archive builders for the front ends' tests.
-test-support = []
+# ZIP, 7z and RAR archive builders for the front ends' tests.
+test-support = ["sevenz-rust2/compress", "rars/write"]
 # Byte accounting of what the host keeps (`EngineHost::memory_report`, `mem_stats`) and the
 # `mem_report` example; off in release builds.
 mem-stats = ["wolf-render/mem-stats"]
@@ -21,6 +21,11 @@ wolf-render = { path = "../wolf-render" }
 # Japanese archivers are Shift-JIS.
 miniz_oxide = "0.9"
 encoding_rs = "0.8"
+# `.7z` and `.rar` archives (games and patches) are read in pure Rust, no C bindings:
+# sevenz-rust2 without its default AES/PPMd codecs. RAR uses `rars` (reader only, no write,
+# recovery or crypto features, no threads) because `unrar-rs` does not build for wasm32.
+sevenz-rust2 = { version = "0.25", default-features = false, features = ["bzip2", "deflate"] }
+rars = { version = "0.12", default-features = false }
 # Diagnostics for the front ends' log streams; the host never installs a logger.
 log = "0.4"
 # The UI's own face (`FontLibrary::system_ui_font`) is a rasterizer font, the one wolf-render draws with.
@@ -47,6 +52,9 @@ rayon = "1.10"
 slint-build = "1.18"
 
 [dev-dependencies]
+# Writers for the `.7z` and `.rar` fixtures of the archive source tests (solid and non-solid).
+sevenz-rust2 = { version = "0.25", default-features = false, features = ["compress", "bzip2", "deflate"] }
+rars = { version = "0.12", default-features = false, features = ["write"] }
 # Synthetic `.wolf` archives for the container tests.
 wolf-parsers = { path = "../wolf-parsers", features = ["test-support"] }
 # Indexed (palette) PNG output for the golden tools' class masks; image writes none.

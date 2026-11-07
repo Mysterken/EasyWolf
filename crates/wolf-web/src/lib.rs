@@ -547,7 +547,7 @@ impl WebGame {
     }
 
     fn take_zip(&mut self, zip_bytes: &[u8]) -> Result<u32, SideloadError> {
-        let loaded = sideload::load_zip(zip_bytes)?;
+        let loaded = sideload::load_archive(zip_bytes)?;
         Ok(self.take_dropped(loaded))
     }
 

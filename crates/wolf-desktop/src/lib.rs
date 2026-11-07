@@ -2,7 +2,7 @@
 //! built-in container formats; a program that adds formats calls [`run`] with
 //! its own [`wolf_host::ContainerRegistry`].
 //!
-//! Usage: `wolf-desktop [OPTIONS] [GAME]` (`--help` lists the options), where `GAME` is a `.zip` archive (read into
+//! Usage: `wolf-desktop [OPTIONS] [GAME]` (`--help` lists the options), where `GAME` is a `.zip`, `.7z` or `.rar` archive (read into
 //! memory; its saves go to `<name>.saves` beside it) or a game folder of any
 //! shape (the `Data` folder is searched for below it). Without an argument
 //! the data directory comes from `EASYWOLF_DATA_DIR`, a `Data` folder (or
@@ -113,7 +113,7 @@ fn load_game_with(
     match launch::resolve(argument) {
         launch::Source::Archive(path) => {
             let wolf_host::zip_files::ZipGame { files, fonts, icon } =
-                wolf_host::zip_files::open_zip_game(&path, registry)?;
+                wolf_host::zip_files::open_archive_game(&path, registry)?;
             let files = wolf_host::use_basic_folder(files, &boot.basic_folders());
             let loaded = wolf_host::AssetLoader::load_from(Some(files.clone()));
             let slug =
@@ -425,6 +425,49 @@ mod tests {
         let junk = root.join("junk.zip");
         std::fs::write(&junk, b"nope").unwrap();
         assert!(load_game(Some(&junk), &ContainerRegistry::builtin()).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_7z_or_rar_argument_boots_from_memory_with_its_title_and_fonts() {
+        use wolf_host::archive_fixtures::{rar5, sevenz};
+        let root = std::env::temp_dir().join(format!("easywolf-main-7z-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let files = [
+            ("Sample/Data/BasicData/Game.dat", fixture_game_dat()),
+            ("Sample/Data/MapData/a.mps", b"map".to_vec()),
+            ("Sample/Font.ttf", b"font".to_vec()),
+        ];
+        for (name, bytes) in [
+            ("Sample Game.7z", sevenz(&files, true)),
+            ("Sample Game.rar", rar5(&files, true)),
+        ] {
+            let path = root.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let game = load_game(Some(&path), &ContainerRegistry::builtin())
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(game.loaded.title, "New Game", "{name}");
+            assert_eq!(game.data_dir, None, "{name}");
+            let archive = game.archive.expect("an archive");
+            assert_eq!(archive.fonts, vec![b"font".to_vec()], "{name}");
+            assert_eq!(
+                archive.save_dir,
+                Some(root.join("Sample Game.saves")),
+                "{name}"
+            );
+            assert!(archive.files.read("MapData/a.mps").is_some(), "{name}");
+        }
+
+        // An archive that cannot be read is an error, not a synthetic game.
+        for name in ["junk.7z", "junk.rar"] {
+            let junk = root.join(name);
+            std::fs::write(&junk, b"nope").unwrap();
+            assert!(
+                load_game(Some(&junk), &ContainerRegistry::builtin()).is_err(),
+                "{name}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

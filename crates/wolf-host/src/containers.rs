@@ -16,6 +16,7 @@ use wolf_parsers::{ByteSource, WolfArchive, WolfArchiveError};
 
 use crate::files::{GameFiles, MemoryFiles, data_path, is_archive_name};
 use crate::refusal::Refusal;
+use crate::sideload::ArchiveKind;
 
 /// A container that cannot be mounted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,10 +125,15 @@ pub struct ContainerRegistry {
 }
 
 impl ContainerRegistry {
-    /// ZIP and the editor's `.wolf` archives.
+    /// ZIP, 7z and RAR archives of a game, and the editor's `.wolf` archives.
     pub fn builtin() -> Self {
         Self {
-            providers: vec![Box::new(ZipProvider), Box::new(WolfArchiveProvider)],
+            providers: vec![
+                Box::new(ZipProvider),
+                Box::new(SevenZProvider),
+                Box::new(RarProvider),
+                Box::new(WolfArchiveProvider),
+            ],
             game_passphrase: RefCell::new(None),
         }
     }
@@ -333,6 +339,56 @@ impl ContainerProvider for ZipProvider {
     }
 }
 
+/// A 7z archive of a game folder, read in memory like a ZIP of one.
+struct SevenZProvider;
+
+impl ContainerProvider for SevenZProvider {
+    fn id(&self) -> &'static str {
+        "7z"
+    }
+
+    fn claims(&self, name: &str, head: &[u8]) -> bool {
+        ArchiveKind::from_magic(head) == Some(ArchiveKind::SevenZ)
+            || ArchiveKind::from_name(name) == Some(ArchiveKind::SevenZ)
+    }
+
+    fn mount(&self, _name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let loaded = crate::sideload::load_7z(bytes)
+            .map_err(|error| ContainerError::Unreadable(error.to_string()))?;
+        let files: MemoryFiles = loaded.files;
+        Ok(Rc::new(files))
+    }
+
+    fn mounts_inside_games(&self) -> bool {
+        false
+    }
+}
+
+/// A RAR archive of a game folder, read in memory like a ZIP of one.
+struct RarProvider;
+
+impl ContainerProvider for RarProvider {
+    fn id(&self) -> &'static str {
+        "rar"
+    }
+
+    fn claims(&self, name: &str, head: &[u8]) -> bool {
+        ArchiveKind::from_magic(head) == Some(ArchiveKind::Rar)
+            || ArchiveKind::from_name(name) == Some(ArchiveKind::Rar)
+    }
+
+    fn mount(&self, _name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let loaded = crate::sideload::load_rar(bytes)
+            .map_err(|error| ContainerError::Unreadable(error.to_string()))?;
+        let files: MemoryFiles = loaded.files;
+        Ok(Rc::new(files))
+    }
+
+    fn mounts_inside_games(&self) -> bool {
+        false
+    }
+}
+
 /// A `.wolf` archive read as a folder of the `Data` tree. `Data.wolf` mounts
 /// at the root (no prefix); another archive such as `SE.wolf` mounts as the
 /// folder of its name (`SE/…`).
@@ -507,14 +563,21 @@ mod tests {
     }
 
     #[test]
-    fn the_builtin_registry_holds_zip_and_the_editors_archives() {
+    fn the_builtin_registry_holds_the_game_archives_and_the_editors_archives() {
         let registry = ContainerRegistry::builtin();
-        assert_eq!(registry.ids(), ["zip", "wolf"]);
+        assert_eq!(registry.ids(), ["zip", "7z", "rar", "wolf"]);
         for name in ["Data.wolf", "SE.WOLF", "Sub/Voice.wolf"] {
             assert!(registry.is_container_name(name), "{name}");
         }
-        // A ZIP stands for a whole game, not for a folder inside one.
-        for name in ["Backup.zip", "Game.exe", "wolf", ".wolf"] {
+        // A ZIP, 7z or RAR stands for a whole game, not for a folder inside one.
+        for name in [
+            "Backup.zip",
+            "Backup.7z",
+            "Backup.RAR",
+            "Game.exe",
+            "wolf",
+            ".wolf",
+        ] {
             assert!(!registry.is_container_name(name), "{name}");
         }
         assert_eq!(
@@ -528,6 +591,61 @@ mod tests {
             Some("zip")
         );
         assert!(registry.provider_for("noname", b"junk").is_none());
+        for (name, head, id) in [
+            ("x.7Z", &b""[..], "7z"),
+            ("x.rar", &b""[..], "rar"),
+            (
+                "noname",
+                &[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0, 4][..],
+                "7z",
+            ),
+            ("noname", &b"Rar!\x1a\x07\x00"[..], "rar"),
+            ("noname", &b"Rar!\x1a\x07\x01\x00"[..], "rar"),
+        ] {
+            assert_eq!(
+                registry.provider_for(name, head).map(|p| p.id()),
+                Some(id),
+                "{name} {head:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_7z_or_rar_mounts_as_the_game_it_holds() {
+        use crate::archive_fixtures::{rar, sevenz};
+        let files = [
+            ("Game/Data/BasicData/Game.dat", b"packed".to_vec()),
+            ("Game/Data/MapData/Map001.mps", vec![5; 3000]),
+        ];
+        let registry = ContainerRegistry::builtin();
+        let archives = [
+            ("Game.7z", sevenz(&files, true)),
+            ("Game.rar", rar(&files, rars::ArchiveVersion::Rar50, true)),
+            ("Game.RAR", rar(&files, rars::ArchiveVersion::Rar29, false)),
+        ];
+        for (name, bytes) in archives {
+            let whole = registry.mount(name, bytes.clone()).unwrap();
+            let ranged = registry.mount_source(name, Rc::new(bytes)).unwrap();
+            for mounted in [whole, ranged] {
+                assert_eq!(
+                    mounted.read("BasicData/Game.dat"),
+                    Some(b"packed".to_vec()),
+                    "{name}"
+                );
+                assert_eq!(
+                    mounted.read("MapData/Map001.mps"),
+                    Some(vec![5; 3000]),
+                    "{name}"
+                );
+            }
+        }
+        for name in ["Broken.7z", "Broken.rar"] {
+            let error = registry.mount(name, b"junk".to_vec()).err().unwrap();
+            assert!(
+                matches!(error, ContainerError::Unreadable(_)),
+                "{name}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -698,7 +816,7 @@ mod tests {
     #[test]
     fn a_provider_added_to_the_registry_layers_below_the_loose_files() {
         let registry = ContainerRegistry::builtin().with(Box::new(PakProvider));
-        assert_eq!(registry.ids(), ["zip", "wolf", "pak"]);
+        assert_eq!(registry.ids(), ["zip", "7z", "rar", "wolf", "pak"]);
 
         let mut memory = MemoryFiles::new();
         memory.insert("BasicData/Game.dat", b"loose".to_vec());

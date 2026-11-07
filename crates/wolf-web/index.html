@@ -11,7 +11,7 @@
   Sample Game). `?game=URL/` without a manifest runs the synthetic room.
 
   With neither `?game=` nor a manifest the page asks for a game: drop a
-  `.zip` archive or a game folder (the `Data` folder may be anywhere inside,
+  `.zip`, `.7z` or `.rar` archive or a game folder (the `Data` folder may be anywhere inside,
   or be a `Data.wolf`) on it, or pick one with its buttons. Nothing is
   uploaded; the game is read in the browser. Dropping another game
   while one runs switches to it. Saves are kept per game title.
@@ -617,9 +617,9 @@
   <!-- Shown when the page has no game to fetch. -->
   <div id="dropzone" role="region" aria-label="Load a game" hidden>
     <div class="drop-target">
-      <p class="drop-title">Drop a WOLF RPG Editor game (.zip or folder) here to play</p>
+      <p class="drop-title">Drop a WOLF RPG Editor game (.zip, .7z, .rar or folder) here to play</p>
       <div class="drop-actions">
-        <button type="button" data-pick="zip">Choose .zip Archive</button>
+        <button type="button" data-pick="zip">Choose Archive (.zip / .7z / .rar)</button>
         <button type="button" data-pick="folder">Choose Game Folder</button>
       </div>
       <ul class="drop-badges" aria-label="Supported formats">
@@ -634,7 +634,7 @@
     </div>
   </div>
   <div id="file-pickers" hidden>
-    <input id="pick-zip" type="file" accept=".zip,application/zip" tabindex="-1">
+    <input id="pick-zip" type="file" accept=".zip,.7z,.rar,application/zip,application/x-7z-compressed,application/vnd.rar" tabindex="-1">
     <input id="pick-folder" type="file" webkitdirectory multiple tabindex="-1">
   </div>
 
@@ -1076,7 +1076,8 @@
     /** Lets the page paint (a progress message) before heavy work. */
     const paint = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
 
-    const isZip = (file) => /\.zip$/i.test(file.name);
+    /** A `.zip`, `.7z` or `.rar` archive: the game reads the format from the bytes. */
+    const isZip = (file) => /\.(zip|7z|rar)$/i.test(file.name);
 
     /** Every file below the directory `entry` as `{ path, entry }`, `path`
         starting with the directory's own name. The files are opened only

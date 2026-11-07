@@ -18,7 +18,7 @@ use std::sync::Arc;
 use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
 
-use crate::import::{GameSource, SourceEntry};
+use crate::game_source::{GameSource, SourceEntry};
 use crate::sideload::{LOCAL_HEADER_LEN, ZipEntry, local_data_start, read_zip_directory_from};
 
 /// How much of an entry's packed data is fetched at a time.

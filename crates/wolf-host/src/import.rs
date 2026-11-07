@@ -39,32 +39,7 @@ fn importing_name(slug: &str) -> String {
 /// The copy buffer's size.
 const CHUNK: usize = 256 * 1024;
 
-/// One file of a source: its place in the picked folder and its size.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceEntry {
-    /// `/` separated, relative to the picked folder.
-    pub path: String,
-    /// The size the provider reports; 0 when it does not.
-    pub size: u64,
-}
-
-/// Files that can be listed and opened one by one.
-pub trait GameSource: Sync {
-    /// The files of the source, in a fixed order that [`GameSource::open`]
-    /// indexes. A source may stop listing after [`MAX_ENTRIES`] + 1 entries.
-    ///
-    /// # Errors
-    ///
-    /// The source cannot be read; the message is for the player.
-    fn list(&self) -> Result<Vec<SourceEntry>, String>;
-
-    /// The content of entry `index` of the listing, read from the start.
-    ///
-    /// # Errors
-    ///
-    /// The file cannot be opened.
-    fn open(&self, index: usize) -> io::Result<Box<dyn Read>>;
-}
+pub use crate::game_source::{GameSource, SourceEntry};
 
 /// How far an import is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -232,7 +207,9 @@ pub fn import_game(
 
 /// The copy itself, into the empty folder `staging`: each of `copies` (an index into `entries`
 /// and a destination relative to `staging`) is written by `options.workers` threads at once.
-/// Shared with the patch import ([`crate::patches`]).
+/// The files are taken in the order of the source, whatever the order of `copies`: a solid
+/// archive is decoded forward, so a file that comes late must not be asked for before one that
+/// comes early. Shared with the patch import ([`crate::patches`]).
 pub(crate) fn copy_into(
     source: &dyn GameSource,
     staging: &Path,
@@ -254,6 +231,8 @@ pub(crate) fn copy_into(
         )));
     }
 
+    let mut in_source_order: Vec<&(usize, String)> = copies.iter().collect();
+    in_source_order.sort_by_key(|(index, _)| *index);
     let (next, files_done, bytes_done) =
         (AtomicUsize::new(0), AtomicUsize::new(0), AtomicU64::new(0));
     let first_error: Mutex<Option<ImportError>> = Mutex::new(None);
@@ -272,7 +251,7 @@ pub(crate) fn copy_into(
                 return;
             }
             let at = next.fetch_add(1, Ordering::Relaxed);
-            let Some((index, relative)) = copies.get(at) else {
+            let Some((index, relative)) = in_source_order.get(at).copied() else {
                 return;
             };
             let copied = copy_file(source, *index, &staging.join(relative), |chunk| {
@@ -940,6 +919,90 @@ mod tests {
                 "Font.ttf",
             ]
         );
+    }
+
+    #[test]
+    fn the_files_are_opened_in_the_order_of_the_source_not_of_their_names() {
+        // A solid archive is read forward: a file listed late and named early must not make the
+        // import go back to the start of the stream for it.
+        let temp = TempDir::new();
+        let files = [
+            ("Data/BasicData/Game.dat", game_dat()),
+            ("Data/Z/last-in-the-name.bin", b"1".to_vec()),
+            ("Data/M/middle.bin", b"2".to_vec()),
+            ("Data/A/first-in-the-name.bin", b"3".to_vec()),
+        ]
+        .map(|(path, bytes)| (path.to_owned(), bytes));
+        let source = memory(&files);
+        let cancel = AtomicBool::new(false);
+        let options = ImportOptions {
+            workers: 1,
+            cancel: &cancel,
+            free_bytes: ROOMY,
+        };
+        import_game(&source, &temp.0.join("g"), "g", &options, &|_| {}).unwrap();
+        let opened = source.opened();
+        let wanted: Vec<String> = files.iter().map(|(path, _)| path.clone()).collect();
+        assert_eq!(opened, wanted);
+    }
+
+    #[test]
+    fn a_7z_or_rar_imports_to_the_files_of_the_same_loose_layout() {
+        use crate::archive_fixtures::{rar, sevenz};
+        use crate::rar_source::RarSource;
+        use crate::sevenz_source::SevenZSource;
+        let temp = TempDir::new();
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            ("Data/BasicData/Game.dat".into(), game_dat()),
+            ("Data/MapData/a.mps".into(), b"map".to_vec()),
+            ("Data/MapData/big.mps".into(), patterned(150_000)),
+            ("Data/Pictures/deep/er/p.png".into(), b"pic".to_vec()),
+            ("Game.exe".into(), b"MZ".to_vec()),
+            ("readme.txt".into(), b"read me".to_vec()),
+            ("Font.ttf".into(), b"font".to_vec()),
+            ("Editor/Editor.exe".into(), b"MZ".to_vec()),
+        ];
+        files.sort();
+        let from_folder = run(&memory(&files), &temp.0.join("folder"), "g").unwrap();
+        let archives: Vec<(&str, Box<dyn GameSource>)> = {
+            let boxed = |bytes: Vec<u8>, seven: bool| -> Box<dyn GameSource> {
+                let len = bytes.len() as u64;
+                if seven {
+                    Box::new(SevenZSource::new(Arc::new(bytes), len).unwrap())
+                } else {
+                    Box::new(RarSource::new(Arc::new(bytes), len).unwrap())
+                }
+            };
+            let v5 = rars::ArchiveVersion::Rar50;
+            vec![
+                ("7z solid", boxed(sevenz(&files, true), true)),
+                ("7z", boxed(sevenz(&files, false), true)),
+                ("rar5 solid", boxed(rar(&files, v5, true), false)),
+                ("rar5", boxed(rar(&files, v5, false), false)),
+                (
+                    "rar4 solid",
+                    boxed(rar(&files, rars::ArchiveVersion::Rar29, true), false),
+                ),
+            ]
+        };
+        for (kind, source) in archives {
+            for workers in [1, 4] {
+                let dest = temp.0.join(format!("{}-{workers}", kind.replace(' ', "-")));
+                let cancel = AtomicBool::new(false);
+                let options = ImportOptions {
+                    workers,
+                    cancel: &cancel,
+                    free_bytes: ROOMY,
+                };
+                let imported = import_game(source.as_ref(), &dest, "g", &options, &|_| {})
+                    .unwrap_or_else(|error| panic!("{kind}, {workers} workers: {error}"));
+                assert_eq!(
+                    contents(&imported),
+                    contents(&from_folder),
+                    "{kind}, {workers}"
+                );
+            }
+        }
     }
 
     #[test]

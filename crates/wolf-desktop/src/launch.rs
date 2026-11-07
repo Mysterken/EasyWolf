@@ -1,15 +1,15 @@
 // crates/wolf-desktop/src/launch.rs
-//! What the command line names: a `.zip` archive, a game folder of any shape,
+//! What the command line names: a `.zip`, `.7z` or `.rar` archive, a game folder of any shape,
 //! or nothing (the probed defaults of [`crate::asset_loader`]).
 
 use std::path::{Path, PathBuf};
 
-use wolf_host::sideload::locate_game_dir;
+use wolf_host::sideload::{ArchiveKind, locate_game_dir};
 
 /// Where the game to run comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// A `.zip` file, read into memory.
+    /// A `.zip`, `.7z` or `.rar` file.
     Archive(PathBuf),
     /// A folder on disk, to be checked by [`crate::asset_loader::discover_data_dir`]:
     /// the data directory found below the folder given, else the folder
@@ -17,12 +17,9 @@ pub enum Source {
     Disk(Option<PathBuf>),
 }
 
-/// True if `path` names a `.zip` file.
-pub fn is_zip(path: &Path) -> bool {
-    path.is_file()
-        && path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+/// True if `path` names a `.zip`, `.7z` or `.rar` file.
+pub fn is_archive(path: &Path) -> bool {
+    path.is_file() && ArchiveKind::from_name(&path.to_string_lossy()).is_some()
 }
 
 /// The source the first command-line argument names. A game folder needs no
@@ -33,7 +30,7 @@ pub fn resolve(argument: Option<&Path>) -> Source {
     let Some(path) = argument else {
         return Source::Disk(None);
     };
-    if is_zip(path) {
+    if is_archive(path) {
         return Source::Archive(path.to_path_buf());
     }
     let found = path
@@ -136,6 +133,28 @@ mod tests {
     #[test]
     fn no_argument_keeps_the_probed_defaults() {
         assert_eq!(resolve(None), Source::Disk(None));
+    }
+
+    #[test]
+    fn a_7z_or_rar_file_is_an_archive_whatever_the_case() {
+        let root = scratch_dir("seven");
+        for name in ["game.7z", "GAME.7Z", "game.rar", "Game.RaR"] {
+            let path = root.join(name);
+            write(&path, b"x");
+            assert_eq!(
+                resolve(Some(&path)),
+                Source::Archive(path.clone()),
+                "{name}"
+            );
+        }
+        // Not an archive by name: a folder, or a file that is none of the three.
+        let folder = root.join("folder.rar");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(resolve(Some(&folder)), Source::Disk(Some(folder)));
+        let other = root.join("game.tar");
+        write(&other, b"x");
+        assert_eq!(resolve(Some(&other)), Source::Disk(Some(other)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
