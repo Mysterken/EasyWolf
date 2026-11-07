@@ -331,6 +331,7 @@ pub fn render_pictures_scaled(
         textures,
         images,
         scroll,
+        origin: (0, 0),
         scale,
         order: PictureOrder::AfterScene,
     };
@@ -349,11 +350,21 @@ pub struct PictureLayer<'a> {
     pub textures: &'a HashMap<String, Texture>,
     pub images: &'a InlineImages,
     pub scroll: (i32, i32),
+    /// Where the game's frame starts on the surface drawn on: `(0, 0)` for the frame itself, the
+    /// inset of the game's frame in a wider scene ("Extend Map").
+    pub origin: (i32, i32),
     pub scale: u32,
     pub order: PictureOrder,
 }
 
 impl PictureLayer<'_> {
+    /// This layer drawn on a surface where the game's frame starts at `origin`.
+    #[must_use]
+    pub fn with_origin(mut self, origin: (i32, i32)) -> Self {
+        self.origin = origin;
+        self
+    }
+
     /// Draws the pictures whose slot is `slot` onto `dest`, by ascending
     /// `(z_order, id)` as [`render_pictures_scaled`] does (the order inside
     /// a Game.exe bucket is its source vector's).
@@ -372,6 +383,7 @@ impl PictureLayer<'_> {
                 self.textures,
                 self.images,
                 self.scroll,
+                self.origin,
                 self.scale,
             );
         }
@@ -427,10 +439,11 @@ pub fn draw_picture(
     images: &InlineImages,
     scroll: (i32, i32),
 ) {
-    draw_picture_scaled(dest, fonts, picture, textures, images, scroll, 1);
+    draw_picture_scaled(dest, fonts, picture, textures, images, scroll, (0, 0), 1);
 }
 
 /// [`draw_picture`] onto a surface `scale` times larger ([`render_pictures_scaled`]).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_picture_scaled(
     dest: &mut FrameBuffer,
     fonts: &FontEngine,
@@ -438,6 +451,7 @@ pub fn draw_picture_scaled(
     textures: &HashMap<String, Texture>,
     images: &InlineImages,
     scroll: (i32, i32),
+    origin: (i32, i32),
     scale: u32,
 ) {
     let scale = scale.max(1);
@@ -466,13 +480,15 @@ pub fn draw_picture_scaled(
         } else {
             (px, py)
         };
-        match about {
+        let (px, py) = match about {
             Some(zoom) => (
                 spread(px, zoom.centre.0, zoom.percent),
                 spread(py, zoom.centre.1, zoom.percent),
             ),
             None => (px, py),
-        }
+        };
+        // Where the game's frame starts on the surface drawn on.
+        (px.saturating_add(origin.0), py.saturating_add(origin.1))
     };
     let (x, y) = to_frame((look.x, look.y));
     // Where the picture is on the surface drawn on.
@@ -1923,6 +1939,7 @@ mod tests {
             textures: &images,
             images: &HashMap::new(),
             scroll: (0, 0),
+            origin: (0, 0),
             scale: 1,
             order: PictureOrder::default(),
         };
