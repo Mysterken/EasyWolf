@@ -135,6 +135,10 @@ impl OverlayCanvas {
         for (row, colors) in (rect.y..rect.y + rect.height).zip(layer.rows(rect)) {
             self.row.clear();
             for color in colors {
+                // The layer is premultiplied; a canvas `ImageData` is straight alpha. Only the
+                // rows the overlay changed are converted, and the browser composites the page
+                // itself, so there is no GPU blend to leave this to.
+                let color = color.unpremultiplied();
                 self.row
                     .extend_from_slice(&[color.r, color.g, color.b, color.a]);
             }

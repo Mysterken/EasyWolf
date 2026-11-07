@@ -60,6 +60,69 @@ pub trait LibraryLocation {
     fn shared_folder(&self) -> SharedFolderState {
         SharedFolderState::Hidden
     }
+
+    /// Keeps the games in `dir`, a folder the player chose, instead of the shared folder's own
+    /// `Games` (`None` goes back to it). Returns whether this location can: only one with a shared
+    /// folder can, and the folder is in use only while the shared folder is. The default cannot.
+    fn set_custom_games_dir(&mut self, _dir: Option<PathBuf>) -> bool {
+        false
+    }
+
+    /// Whether the player can choose the folder of the games: the shared folder is in use.
+    fn can_choose_games_dir(&self) -> bool {
+        false
+    }
+}
+
+/// The folder a document tree address names, as a path on the device's storage: the address the
+/// system's folder picker answers with (`content://com.android.externalstorage.documents/tree/
+/// primary%3AGames%2FWolf`) is `<external storage>/Games/Wolf`, and one of a card
+/// (`1234-ABCD%3AGames`) is `/storage/1234-ABCD/Games`. `None` for a folder of any other
+/// provider (Downloads, a cloud drive), for the root of a volume (a games folder is a folder of
+/// it, not the whole storage) and for a path that climbs out of its volume.
+pub fn tree_uri_to_path(uri: &str, external_storage: &str) -> Option<PathBuf> {
+    const PREFIX: &str = "content://com.android.externalstorage.documents/tree/";
+    let id = percent_decode(uri.trim().strip_prefix(PREFIX)?)?;
+    let (volume, relative) = id.split_once(':')?;
+    let mut path = if volume == "primary" {
+        let storage = Path::new(external_storage.trim());
+        storage.is_absolute().then(|| storage.to_path_buf())?
+    } else if !volume.is_empty()
+        && volume
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        Path::new("/storage").join(volume)
+    } else {
+        return None;
+    };
+    let mut folders = 0;
+    for part in relative.split('/').filter(|part| !part.is_empty()) {
+        if part == "." || part == ".." || part.chars().any(char::is_control) {
+            return None;
+        }
+        path.push(part);
+        folders += 1;
+    }
+    (folders > 0).then_some(path)
+}
+
+/// `text` with its `%XX` escapes read as UTF-8; `None` for a bad escape or bytes that are no text.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hex = text.get(at + 1..at + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The shared library folder for the external storage at `external_storage`: `EasyWolf` inside
@@ -138,6 +201,8 @@ mod shared {
         /// `<external storage>/EasyWolf`; `None` when the system gave no external storage.
         shared_root: Option<PathBuf>,
         access: Box<dyn AccessProvider>,
+        /// The folder the player chose for the games, in place of `<shared root>/Games`.
+        custom: Option<PathBuf>,
     }
 
     impl SharedFolder {
@@ -150,7 +215,15 @@ mod shared {
                 app,
                 shared_root,
                 access,
+                custom: None,
             }
+        }
+
+        /// The folder of the games while the shared folder is in use: the player's choice, else
+        /// `Games` in the shared root.
+        fn games_dir(&self) -> Option<PathBuf> {
+            let root = self.active_root()?;
+            Some(self.custom.clone().unwrap_or_else(|| root.join(GAMES_DIR)))
         }
 
         /// The shared root while the shared folder is in use.
@@ -170,7 +243,9 @@ mod shared {
                 return SharedFolderState::Unavailable;
             };
             match self.access.access() {
-                AllFilesAccess::Granted => SharedFolderState::On(root.join(GAMES_DIR)),
+                AllFilesAccess::Granted => SharedFolderState::On(
+                    self.custom.clone().unwrap_or_else(|| root.join(GAMES_DIR)),
+                ),
                 AllFilesAccess::NotGranted => SharedFolderState::Off(root.join(GAMES_DIR)),
             }
         }
@@ -178,19 +253,29 @@ mod shared {
 
     impl LibraryLocation for SharedFolder {
         fn game_dirs(&self) -> Vec<PathBuf> {
-            let mut dirs: Vec<PathBuf> = self
-                .active_root()
-                .map(|root| root.join(GAMES_DIR))
-                .into_iter()
-                .collect();
+            let mut dirs: Vec<PathBuf> = self.games_dir().into_iter().collect();
             dirs.extend(self.app.game_dirs());
             dirs
         }
 
         fn media_marker_root(&self) -> Option<PathBuf> {
+            // A folder the player chose is theirs, and may hold more than games: no marker hides
+            // its pictures from the gallery.
+            if self.custom.is_some() {
+                return self.app.media_marker_root();
+            }
             self.active_root()
                 .map(Path::to_path_buf)
                 .or_else(|| self.app.media_marker_root())
+        }
+
+        fn set_custom_games_dir(&mut self, dir: Option<PathBuf>) -> bool {
+            self.custom = dir;
+            true
+        }
+
+        fn can_choose_games_dir(&self) -> bool {
+            self.active_root().is_some()
         }
 
         fn soundfont_dirs(&self) -> Vec<PathBuf> {
@@ -219,12 +304,14 @@ mod shared {
             let Some(root) = self.active_root() else {
                 return;
             };
-            let games = root.join(GAMES_DIR);
+            let games = self.games_dir().unwrap_or_else(|| root.join(GAMES_DIR));
             if let Err(e) = std::fs::create_dir_all(&games) {
                 log::error!("cannot create {}: {e}", games.display());
                 return;
             }
-            crate::files::hide_from_media_scanner(Some(root));
+            if self.custom.is_none() {
+                crate::files::hide_from_media_scanner(Some(root));
+            }
         }
 
         fn shared_folder(&self) -> SharedFolderState {
@@ -352,6 +439,67 @@ mod tests {
         assert_eq!(shared_root_in("sdcard"), None);
     }
 
+    #[test]
+    fn a_picked_folder_is_a_path_on_the_storage_it_names() {
+        const BASE: &str = "content://com.android.externalstorage.documents/tree/";
+        let external = "/storage/emulated/0";
+        for (id, path) in [
+            ("primary%3AGames", "/storage/emulated/0/Games"),
+            (
+                "primary%3AGames%2FWolf%20RPG",
+                "/storage/emulated/0/Games/Wolf RPG",
+            ),
+            ("primary%3AGames/Wolf", "/storage/emulated/0/Games/Wolf"),
+            ("1234-ABCD%3AGames", "/storage/1234-ABCD/Games"),
+            (
+                "primary%3A%E3%82%B2%E3%83%BC%E3%83%A0",
+                "/storage/emulated/0/ゲーム",
+            ),
+        ] {
+            assert_eq!(
+                tree_uri_to_path(&format!("{BASE}{id}"), external),
+                Some(PathBuf::from(path)),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_picked_folder_that_is_no_folder_of_the_storage_is_refused() {
+        const BASE: &str = "content://com.android.externalstorage.documents/tree/";
+        let external = "/storage/emulated/0";
+        for uri in [
+            // The whole of a volume is no games folder.
+            format!("{BASE}primary%3A"),
+            format!("{BASE}1234-ABCD%3A"),
+            // Climbing out of the volume.
+            format!("{BASE}primary%3A..%2F..%2Fdata"),
+            format!("{BASE}primary%3AGames%2F..%2F.."),
+            format!("{BASE}primary%3A%2E%2E"),
+            // Other providers and shapes.
+            "content://com.android.providers.downloads.documents/tree/downloads".to_owned(),
+            "content://com.google.android.apps.docs.storage/tree/abc".to_owned(),
+            format!("{BASE}no-colon"),
+            format!("{BASE}%3AGames"),
+            format!("{BASE}bad%2volume%3AGames"),
+            format!("{BASE}we%3Aird%3AGames%0Aevil"),
+            format!("{BASE}%FF%FE"),
+            "/storage/emulated/0/Games".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(tree_uri_to_path(&uri, external), None, "{uri}");
+        }
+        // Without an absolute external storage, the primary volume has no place.
+        assert_eq!(
+            tree_uri_to_path(&format!("{BASE}primary%3AGames"), ""),
+            None
+        );
+        assert_eq!(
+            tree_uri_to_path(&format!("{BASE}primary%3AGames"), "sdcard"),
+            None
+        );
+    }
+
     #[cfg(feature = "all-files")]
     mod shared {
         use super::*;
@@ -452,6 +600,86 @@ mod tests {
             assert_eq!(location.game_dirs().len(), 2);
             granted.set(false);
             assert_eq!(location.game_dirs().len(), 1);
+        }
+
+        #[test]
+        fn a_chosen_folder_takes_the_place_of_the_shared_games_folder_while_access_lasts() {
+            let (mut location, granted) = shared(34, true, Some("/sd/EasyWolf"));
+            assert!(location.can_choose_games_dir());
+            assert!(location.set_custom_games_dir(Some(PathBuf::from("/sd/Games/Wolf"))));
+            assert_eq!(
+                location.game_dirs(),
+                vec![
+                    PathBuf::from("/sd/Games/Wolf"),
+                    PathBuf::from("/ext/files/Games")
+                ]
+            );
+            assert_eq!(
+                location.shared_folder(),
+                SharedFolderState::On(PathBuf::from("/sd/Games/Wolf"))
+            );
+            assert_eq!(location.describe(), "Shared folder: /sd/Games/Wolf");
+            // The folder is the player's: the gallery's marker goes to the app's folder only.
+            assert_eq!(
+                location.media_marker_root(),
+                Some(PathBuf::from("/ext/files"))
+            );
+            // Without access the app's folder is all there is, and no choice can be made.
+            granted.set(false);
+            assert!(!location.can_choose_games_dir());
+            assert_eq!(
+                location.game_dirs(),
+                vec![PathBuf::from("/ext/files/Games")]
+            );
+            // The choice is still held for when access is back, and `None` gives the default.
+            granted.set(true);
+            assert_eq!(location.game_dirs()[0], PathBuf::from("/sd/Games/Wolf"));
+            assert!(location.set_custom_games_dir(None));
+            assert_eq!(location.game_dirs()[0], PathBuf::from("/sd/EasyWolf/Games"));
+            assert_eq!(
+                location.media_marker_root(),
+                Some(PathBuf::from("/sd/EasyWolf"))
+            );
+        }
+
+        #[test]
+        fn a_chosen_folder_is_made_but_gets_no_marker() {
+            let temp = std::env::temp_dir().join(format!(
+                "wolf-android-location-custom-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&temp);
+            std::fs::create_dir_all(&temp).unwrap();
+            let mut location = SharedFolder::new(
+                AppFolders::new(Some(temp.join("app"))),
+                Some(temp.join("sd/EasyWolf")),
+                Box::new(FakeAccess {
+                    sdk: 34,
+                    granted: Rc::new(Cell::new(true)),
+                }),
+            );
+            let chosen = temp.join("sd/Pictures/Games");
+            // The default folder exists already: a marker would be written in it if one were.
+            std::fs::create_dir_all(temp.join("sd/EasyWolf")).unwrap();
+            location.set_custom_games_dir(Some(chosen.clone()));
+            location.prepare();
+            assert!(chosen.is_dir());
+            assert!(!chosen.join(".nomedia").exists());
+            assert!(!temp.join("sd/Pictures/.nomedia").exists());
+            assert!(
+                !temp.join("sd/EasyWolf/.nomedia").exists(),
+                "the default folder is left alone"
+            );
+            assert!(!temp.join("sd/EasyWolf/Games").exists());
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+
+        #[test]
+        fn the_app_folders_alone_cannot_have_a_chosen_folder() {
+            let mut app = AppFolders::new(Some(PathBuf::from("/ext/files")));
+            assert!(!app.can_choose_games_dir());
+            assert!(!app.set_custom_games_dir(Some(PathBuf::from("/sd/Games"))));
+            assert_eq!(app.game_dirs(), vec![PathBuf::from("/ext/files/Games")]);
         }
 
         #[test]

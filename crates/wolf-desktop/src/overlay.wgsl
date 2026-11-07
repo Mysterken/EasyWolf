@@ -1,7 +1,7 @@
 // crates/wolf-desktop/src/overlay.wgsl
 // Draws the window-sized overlay layer over the game frame: a fullscreen triangle whose
-// fragments read the layer texel under them. The layer is straight (not premultiplied) RGBA and
-// the pipeline blends it with its alpha.
+// fragments read the layer texel under them. The layer is premultiplied RGBA (each color already
+// multiplied by its alpha) and the pipeline blends it with `One, OneMinusSrcAlpha`.
 
 @group(0) @binding(0) var layer: texture_2d<f32>;
 

@@ -24,8 +24,9 @@ use crate::settings::{
 };
 use crate::settings_overlay::{SettingsNav, SettingsOverlay, SettingsTab};
 use crate::slint_overlay::{
-    ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay,
+    About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay,
 };
+use crate::update_check::{REPOSITORY_URL, UpdateStatus};
 
 /// How far the modal's animations move on each frame that is drawn while one runs.
 const ANIMATION_STEP: Duration = Duration::from_millis(16);
@@ -120,6 +121,16 @@ pub struct SettingsSession {
     show_key_hints: bool,
     /// Whether the system asks for the light theme, for a player whose theme is the system's.
     system_light: Option<bool>,
+    /// What the About section says, when the front end set it up. Shown on the system settings
+    /// only: it is about the app, not about a game.
+    about: Option<About>,
+    /// Where the check for a newer release stands.
+    update_status: UpdateStatus,
+    /// A link the modal asked for that [`Self::take_open_url`] has not handed over yet.
+    open_url: Option<String>,
+    /// The modal's "Check for Updates" button was pressed and [`Self::take_update_check`] has not
+    /// told the front end yet.
+    update_check_requested: bool,
 }
 
 impl SettingsSession {
@@ -143,6 +154,54 @@ impl SettingsSession {
             presentation: SettingsPresentation::CenteredModal,
             show_key_hints: false,
             system_light: None,
+            about: None,
+            update_status: UpdateStatus::Unknown,
+            open_url: None,
+            update_check_requested: false,
+        }
+    }
+
+    /// Sets up the About section of the system settings (`None`, the default, takes it away): the
+    /// version it names and the buttons the front end can serve.
+    pub fn set_about(&mut self, about: Option<About>) {
+        self.about = about;
+        self.push_about();
+    }
+
+    /// Where the check for a newer release stands, shown in the About section. The front end that
+    /// made the check calls this with its outcome ([`crate::update_check::status_for`]).
+    pub fn set_update_status(&mut self, status: UpdateStatus) {
+        self.update_status = status;
+        if let Some(slint) = &mut self.slint {
+            slint.set_update_status(&self.update_status);
+        }
+    }
+
+    pub fn update_status(&self) -> &UpdateStatus {
+        &self.update_status
+    }
+
+    /// The link the player asked to open (the repository, a release), once. The front end opens it
+    /// in the system's browser.
+    pub fn take_open_url(&mut self) -> Option<String> {
+        self.open_url.take()
+    }
+
+    /// True once per press of "Check for Updates": the front end then looks for a newer release
+    /// and reports with [`Self::set_update_status`]. The modal already shows the check under way.
+    pub fn take_update_check(&mut self) -> bool {
+        std::mem::take(&mut self.update_check_requested)
+    }
+
+    /// Hands the open modal the About section, on the system settings only.
+    fn push_about(&mut self) {
+        let about = self
+            .about
+            .as_ref()
+            .filter(|_| matches!(self.context, SettingsContext::System));
+        if let Some(slint) = &mut self.slint {
+            slint.set_about(about);
+            slint.set_update_status(&self.update_status);
         }
     }
 
@@ -167,6 +226,7 @@ impl SettingsSession {
             let footer = self.context.footer(self.in_game);
             slint.set_context(eyebrow, title, subtitle, footer.label(), true);
         }
+        self.push_about();
     }
 
     /// True once per press of the modal's "Reset to Defaults" button: the front end then drops
@@ -267,6 +327,11 @@ impl SettingsSession {
         if !self.overlay.is_open() {
             self.overlay.toggle();
         }
+    }
+
+    /// Opens the modal on `tab` (or moves it there when it is open already).
+    pub fn open_tab(&mut self, tab: SettingsTab) {
+        self.overlay.open(tab);
     }
 
     pub fn close(&mut self) {
@@ -471,6 +536,22 @@ impl SettingsSession {
                     );
                 }
                 SlintEvent::OpenDiagnostic => self.overlay.request_diagnostic(),
+                SlintEvent::OpenRepository => {
+                    self.open_url = Some(REPOSITORY_URL.to_owned());
+                }
+                SlintEvent::ViewRelease => {
+                    if let UpdateStatus::Available(release) = &self.update_status {
+                        self.open_url = Some(release.url());
+                    }
+                }
+                SlintEvent::CheckForUpdates => {
+                    // One check at a time.
+                    if self.update_status != UpdateStatus::Checking {
+                        self.update_status = UpdateStatus::Checking;
+                        slint.set_update_status(&self.update_status);
+                        self.update_check_requested = true;
+                    }
+                }
             }
         }
         self.after_input(before);
@@ -1387,6 +1468,101 @@ mod tests {
         assert!(!session.is_open());
         session.sync_host(&mut host, false);
         assert_eq!(host.hud.tab(), HudTab::Engine);
+    }
+
+    /// Opens the Display tab of `session` as a drawer in a window tall enough to show all of it.
+    fn open_display(session: &mut SettingsSession) -> (u32, u32) {
+        session.overlay.open(SettingsTab::Display);
+        session.set_presentation(SettingsPresentation::SideDrawer);
+        let size = (1280, 4800);
+        session.compose(size.0, size.1, &HudStats::default());
+        size
+    }
+
+    fn about_of_this_app() -> About {
+        About {
+            version: crate::update_check::APP_VERSION.to_owned(),
+            links: true,
+            updates: true,
+        }
+    }
+
+    #[test]
+    fn the_repository_button_asks_the_front_end_to_open_the_repository_once() {
+        let mut session = SettingsSession::new(PlayerSettings::default());
+        session.set_about(Some(about_of_this_app()));
+        let (w, h) = open_display(&mut session);
+        assert_eq!(session.take_open_url(), None);
+        let (x, y) = session.modal_spot(w, h, ModalSpot::Repository).unwrap();
+        assert!(session.press(x, y, w, h));
+        assert!(session.release(x, y, w, h));
+        assert!(session.is_open(), "a link does not close the settings");
+        assert_eq!(
+            session.take_open_url().as_deref(),
+            Some("https://github.com/mysterken/EasyWolf")
+        );
+        assert_eq!(session.take_open_url(), None, "asked once");
+    }
+
+    #[test]
+    fn the_check_button_asks_for_a_check_and_shows_it_under_way() {
+        use crate::update_check::UpdateStatus;
+        let mut session = SettingsSession::new(PlayerSettings::default());
+        session.set_about(Some(about_of_this_app()));
+        let (w, h) = open_display(&mut session);
+        assert!(!session.take_update_check());
+        let (x, y) = session.modal_spot(w, h, ModalSpot::CheckUpdates).unwrap();
+        session.press(x, y, w, h);
+        session.release(x, y, w, h);
+        assert!(session.take_update_check());
+        assert!(!session.take_update_check(), "asked once");
+        assert_eq!(session.update_status(), &UpdateStatus::Checking);
+    }
+
+    #[test]
+    fn the_banner_opens_the_page_of_the_release_it_names() {
+        use crate::update_check::{Release, UpdateStatus};
+        let mut session = SettingsSession::new(PlayerSettings::default());
+        session.set_about(Some(about_of_this_app()));
+        session.set_update_status(UpdateStatus::Available(Release {
+            tag: "v9.9.9".to_owned(),
+        }));
+        let (w, h) = open_display(&mut session);
+        let (x, y) = session.modal_spot(w, h, ModalSpot::ViewRelease).unwrap();
+        session.press(x, y, w, h);
+        session.release(x, y, w, h);
+        assert_eq!(
+            session.take_open_url().as_deref(),
+            Some("https://github.com/mysterken/EasyWolf/releases/tag/v9.9.9")
+        );
+    }
+
+    #[test]
+    fn a_status_set_before_the_modal_opens_is_shown_when_it_does() {
+        use crate::update_check::{Release, UpdateStatus};
+        let mut session = SettingsSession::new(PlayerSettings::default());
+        session.set_about(Some(about_of_this_app()));
+        session.set_update_status(UpdateStatus::Available(Release {
+            tag: "v0.2.0".to_owned(),
+        }));
+        open_display(&mut session);
+        assert!(
+            session
+                .modal_spot(1280, 4800, ModalSpot::ViewRelease)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_games_own_settings_have_no_about() {
+        let mut session = SettingsSession::new(PlayerSettings::default());
+        session.set_about(Some(about_of_this_app()));
+        session.set_context(mad_father(), false);
+        session.overlay.open(SettingsTab::Display);
+        session.compose(1280, 4800, &HudStats::default());
+        assert!(!session.slint.as_ref().unwrap().is_about_shown());
+        session.set_context(SettingsContext::System, false);
+        assert!(session.slint.as_ref().unwrap().is_about_shown());
     }
 
     #[test]

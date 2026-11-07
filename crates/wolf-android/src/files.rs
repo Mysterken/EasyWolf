@@ -154,6 +154,13 @@ pub fn game_settings_dir(internal_files: &Path) -> PathBuf {
     internal_files.join("GameSettings")
 }
 
+/// The folder the games' own title, version and icon the player changed are kept in, in the app's
+/// internal files folder: `GameMetadata/<game slug>.ini` and `.icon`. Kept here for the reason the
+/// per-game settings are: a game may be a `.zip` or lie where the app cannot write.
+pub fn metadata_dir(internal_files: &Path) -> PathBuf {
+    internal_files.join("GameMetadata")
+}
+
 /// The folder the backup of a game's saves is kept in before an import changes them: `SavesBackup`,
 /// beside [`saves_dir`], at `SavesBackup/<game slug>/`.
 pub fn saves_backup_dir(internal_files: &Path) -> PathBuf {

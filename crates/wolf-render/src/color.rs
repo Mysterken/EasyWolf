@@ -66,6 +66,56 @@ impl Color {
             a: to_u8(out_a),
         }
     }
+
+    /// This color with each channel multiplied by its alpha (rounded): the form a GPU blends with
+    /// `One, OneMinusSrcAlpha`, and a renderer that draws coverage produces. A color with no alpha
+    /// has no channels left.
+    pub fn premultiplied(self) -> Self {
+        let scale = |channel: u8| to_u8((u32::from(channel) * u32::from(self.a) + 127) / 255);
+        Self {
+            r: scale(self.r),
+            g: scale(self.g),
+            b: scale(self.b),
+            a: self.a,
+        }
+    }
+
+    /// The straight-alpha color of this premultiplied one; transparent when it has no alpha. The
+    /// division is the cost [`Self::blend_premultiplied_over`] and the GPU's premultiplied blend
+    /// avoid: do it on a few pixels (a picture handed to a consumer that wants straight alpha), not
+    /// on a screenful per frame.
+    pub fn unpremultiplied(self) -> Self {
+        let alpha = u32::from(self.a);
+        if alpha == 0 {
+            return Self::TRANSPARENT;
+        }
+        let undo = |channel: u8| to_u8((u32::from(channel) * 255 + alpha / 2) / alpha);
+        Self {
+            r: undo(self.r),
+            g: undo(self.g),
+            b: undo(self.b),
+            a: self.a,
+        }
+    }
+
+    /// Composites `self`, a premultiplied color, over `bg`, which is premultiplied too (an opaque
+    /// color is both): `c_out = c_src + c_bg * (255 - a_src) / 255`, the same for alpha. No
+    /// division by the alpha, which is what the straight [`Self::blend_over`] pays per pixel.
+    pub fn blend_premultiplied_over(self, bg: Self) -> Self {
+        match self.a {
+            255 => return self,
+            0 => return bg,
+            _ => {}
+        }
+        let inv = 255 - u32::from(self.a);
+        let through = |src: u8, dst: u8| to_u8(u32::from(src) + (u32::from(dst) * inv + 127) / 255);
+        Self {
+            r: through(self.r, bg.r),
+            g: through(self.g, bg.g),
+            b: through(self.b, bg.b),
+            a: through(self.a, bg.a),
+        }
+    }
 }
 
 fn to_u8(value: u32) -> u8 {
@@ -129,5 +179,71 @@ mod tests {
         let out = Color::rgba(255, 0, 0, 128).blend_over(Color::rgba(0, 0, 255, 128));
         // a_out = 128 + 128 * 127 / 255 = 192.
         assert_eq!(out, Color::rgba(170, 0, 85, 192));
+    }
+
+    #[test]
+    fn premultiplying_scales_the_channels_by_the_alpha_and_back() {
+        let straight = Color::rgba(100, 199, 0, 128);
+        let premultiplied = straight.premultiplied();
+        assert_eq!(premultiplied, Color::rgba(50, 100, 0, 128));
+        assert_eq!(premultiplied.unpremultiplied(), straight);
+        // Opaque and transparent are the fixed points.
+        assert_eq!(Color::RED.premultiplied(), Color::RED);
+        assert_eq!(Color::RED.unpremultiplied(), Color::RED);
+        assert_eq!(
+            Color::rgba(9, 9, 9, 0).premultiplied(),
+            Color::TRANSPARENT,
+            "no alpha, no color"
+        );
+        assert_eq!(Color::TRANSPARENT.unpremultiplied(), Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn a_premultiplied_channel_never_exceeds_its_alpha() {
+        for alpha in 0..=255u8 {
+            let lit = Color::rgba(255, 255, 255, alpha).premultiplied();
+            assert!(
+                lit.r <= alpha && lit.g <= alpha && lit.b <= alpha,
+                "{alpha}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_premultiplied_source_over_an_opaque_background_is_the_straight_blend() {
+        for source in [
+            Color::rgba(255, 255, 255, 128),
+            Color::rgba(255, 0, 0, 64),
+            Color::rgba(10, 200, 90, 3),
+            Color::rgba(0, 0, 0, 200),
+        ] {
+            let background = Color::rgb(40, 90, 250);
+            let straight = source.blend_over(background);
+            let premultiplied = source.premultiplied().blend_premultiplied_over(background);
+            assert_eq!(premultiplied.a, 255);
+            for (a, b) in [
+                (straight.r, premultiplied.r),
+                (straight.g, premultiplied.g),
+                (straight.b, premultiplied.b),
+            ] {
+                assert!(
+                    a.abs_diff(b) <= 1,
+                    "{source:?}: {straight:?} vs {premultiplied:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_premultiplied_source_keeps_the_edge_cases_of_source_over() {
+        let background = Color::rgb(1, 2, 3);
+        assert_eq!(
+            Color::TRANSPARENT.blend_premultiplied_over(background),
+            background
+        );
+        assert_eq!(Color::RED.blend_premultiplied_over(background), Color::RED);
+        // Nothing underneath: the premultiplied color stays as it is.
+        let source = Color::rgba(100, 50, 0, 128);
+        assert_eq!(source.blend_premultiplied_over(Color::TRANSPARENT), source);
     }
 }

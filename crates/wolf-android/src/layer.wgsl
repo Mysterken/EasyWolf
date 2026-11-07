@@ -1,7 +1,8 @@
 // crates/wolf-android/src/layer.wgsl
 // Draws the window-sized overlay layer (the settings modal, the diagnostic badge, the gear) over
-// what the frame pass drew: straight RGBA from the layer's texture, blended with its alpha in the
-// target's own encoding, as the softbuffer path blends.
+// what the frame pass drew: premultiplied RGBA from the layer's texture (each color already
+// multiplied by its alpha), blended with `One, OneMinusSrcAlpha` in the target's own encoding, as
+// the softbuffer path blends.
 
 struct HudUniforms {
     // The layer's place on the target: x, y, width, height in pixels.

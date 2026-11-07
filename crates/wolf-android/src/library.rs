@@ -7,15 +7,17 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use wolf_host::game_metadata::{GameMetadata, MetadataStore};
 use wolf_host::saves::SaveStore;
 use wolf_host::sideload::{GameDescriptor, locate_game_dir};
+use wolf_host::slint_launcher::{DetailsForm, IconEdit};
 use wolf_host::zip_files::{ZipGame, open_zip_game};
 use wolf_host::{
     AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore,
 };
 
 use crate::audio::{AndroidAudio, AudioControl};
-use crate::files::{font_files_in, game_settings_dir, saves_backup_dir, saves_dir};
+use crate::files::{font_files_in, game_settings_dir, metadata_dir, saves_backup_dir, saves_dir};
 use crate::importer::RemoveJob;
 use crate::location::{LibraryLocation, SharedFolderState};
 use crate::midi::{SoundFontPlan, SoundFontSource};
@@ -108,6 +110,29 @@ pub trait GameLibrary {
         None
     }
 
+    /// Whether the player can choose the folder the games are kept in now (the shared folder is
+    /// in use). The default cannot.
+    fn can_choose_games_dir(&self) -> bool {
+        false
+    }
+
+    /// Keeps the games in `dir`, a folder the player chose (`None`: the default one again).
+    /// Returns whether the library can. The folder is made by [`GameLibrary::prepare`], which the
+    /// caller runs next.
+    fn set_custom_games_dir(&mut self, _dir: Option<PathBuf>) -> bool {
+        false
+    }
+
+    /// Keeps the title, version and icon the details sheet holds as `game`'s own from now on: a
+    /// field left as the game shows it is not an override, a blank one gives the game's own back.
+    ///
+    /// # Errors
+    ///
+    /// The library keeps no details, or they cannot be written; the message is for the player.
+    fn save_details(&mut self, _game: &GameDescriptor, _form: &DetailsForm) -> Result<(), String> {
+        Err("The details of this game cannot be changed here.".to_owned())
+    }
+
     /// Where the patches of the games are kept; `None` when the library takes none, and the app
     /// shows nothing about patches.
     fn patches(&self) -> Option<&PatchStore> {
@@ -118,6 +143,34 @@ pub trait GameLibrary {
     /// library keeps them nowhere the app can reach, and the app shows nothing about saves.
     fn saves(&self) -> Option<SaveStore> {
         None
+    }
+}
+
+/// The overrides of `game` once the details sheet `form` is saved over the `current` ones. The
+/// sheet starts from what the game shows, so a field equal to that is left as it was; a blank one
+/// is cleared; the icon is replaced, kept or taken away as the sheet says.
+fn edited_metadata(
+    current: &GameMetadata,
+    game: &GameDescriptor,
+    form: &DetailsForm,
+) -> GameMetadata {
+    let field = |typed: &str, shown: &str, kept: &Option<String>| {
+        if typed.trim().is_empty() {
+            None
+        } else if typed == shown {
+            kept.clone()
+        } else {
+            Some(typed.to_owned())
+        }
+    };
+    GameMetadata {
+        title: field(&form.title, &game.title, &current.title),
+        version: field(&form.version, &game.engine_version, &current.version),
+        icon: match &form.icon {
+            IconEdit::Keep => current.icon.clone(),
+            IconEdit::Replace(bytes) => Some(bytes.clone()),
+            IconEdit::Reset => None,
+        },
     }
 }
 
@@ -339,6 +392,11 @@ impl DiskLibrary {
         })
     }
 
+    /// Where the player's changes to the games' details are kept; `None` without a private folder.
+    fn metadata_store(&self) -> Option<MetadataStore> {
+        Some(MetadataStore::new(metadata_dir(self.saves_root.as_ref()?)))
+    }
+
     /// The SoundFont plan for a game starting now: the app's, with the folders the location adds.
     fn soundfont_plan(&self) -> SoundFontPlan {
         SoundFontPlan {
@@ -360,7 +418,21 @@ impl DiskLibrary {
 
 impl GameLibrary for DiskLibrary {
     fn scan(&mut self) -> Vec<GameDescriptor> {
-        scan_dirs(&self.location.game_dirs(), self.legacy.as_slice())
+        let mut games = scan_dirs(&self.location.game_dirs(), self.legacy.as_slice());
+        if let Some(store) = self.metadata_store() {
+            store.apply_all(&mut games);
+        }
+        games
+    }
+
+    fn save_details(&mut self, game: &GameDescriptor, form: &DetailsForm) -> Result<(), String> {
+        let store = self
+            .metadata_store()
+            .ok_or_else(|| "The details of this game cannot be changed here.".to_owned())?;
+        let edited = edited_metadata(&store.load(&game.slug), game, form);
+        store
+            .save(&game.slug, edited)
+            .map_err(|error| format!("The details could not be saved: {error}"))
     }
 
     fn import_dir(&self) -> Option<PathBuf> {
@@ -374,6 +446,14 @@ impl GameLibrary for DiskLibrary {
 
     fn prepare(&self) {
         self.location.prepare();
+    }
+
+    fn can_choose_games_dir(&self) -> bool {
+        self.location.can_choose_games_dir()
+    }
+
+    fn set_custom_games_dir(&mut self, dir: Option<PathBuf>) -> bool {
+        self.location.set_custom_games_dir(dir)
     }
 
     fn describe_location(&self) -> Option<String> {
@@ -909,6 +989,7 @@ mod tests {
             is_archive: false,
             engine_version: "WOLF RPG v3.50".to_owned(),
             is_installable: false,
+            is_favorite: false,
         };
         assert!(library.start(&gone).err().unwrap().contains("Missing"));
         let zipped = GameDescriptor {
@@ -1082,9 +1163,114 @@ mod tests {
             is_archive: false,
             engine_version: "WOLF RPG v3.50".to_owned(),
             is_installable: false,
+            is_favorite: false,
         };
         assert!(library.remove(&outside).is_err());
         assert!(temp.0.join("Elsewhere/Mine").is_dir());
+    }
+
+    /// A library of `library()`'s games whose overrides are kept below `internal`.
+    fn customizable_library(temp: &TempDir) -> DiskLibrary {
+        DiskLibrary {
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
+            legacy: None,
+            key_file: None,
+            saves_root: Some(temp.0.join("internal")),
+            with_audio: false,
+            registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
+            patches: None,
+        }
+    }
+
+    fn form(title: &str, version: &str, icon: IconEdit) -> DetailsForm {
+        DetailsForm {
+            title: title.to_owned(),
+            version: version.to_owned(),
+            icon,
+        }
+    }
+
+    #[test]
+    fn saved_details_show_in_the_next_scan_and_a_blank_field_gives_the_game_back() {
+        let temp = library();
+        let mut library = customizable_library(&temp);
+        let game = game_named(&mut library, "fixture-game");
+        let own = (game.title.clone(), game.engine_version.clone());
+
+        library
+            .save_details(&game, &form("My Title", "v1.05", IconEdit::Keep))
+            .unwrap();
+        let again = game_named(&mut library, "fixture-game");
+        assert_eq!(again.title, "My Title");
+        assert_eq!(again.engine_version, "v1.05");
+
+        // The sheet starts from what is shown: saving it unchanged keeps the override.
+        library
+            .save_details(&again, &form("My Title", "v1.05", IconEdit::Keep))
+            .unwrap();
+        assert_eq!(game_named(&mut library, "fixture-game").title, "My Title");
+
+        // Blank fields: the game's own again.
+        library
+            .save_details(&again, &form("", "", IconEdit::Keep))
+            .unwrap();
+        let back = game_named(&mut library, "fixture-game");
+        assert_eq!((back.title, back.engine_version), own);
+    }
+
+    #[test]
+    fn a_title_left_as_the_game_shows_it_is_no_override() {
+        let temp = library();
+        let mut library = customizable_library(&temp);
+        let game = game_named(&mut library, "fixture-game");
+        library
+            .save_details(
+                &game,
+                &form(&game.title, &game.engine_version, IconEdit::Keep),
+            )
+            .unwrap();
+        let store = MetadataStore::new(metadata_dir(&temp.0.join("internal")));
+        assert!(store.load("fixture-game").is_empty());
+    }
+
+    #[test]
+    fn a_replaced_icon_is_kept_with_the_game_and_reset_takes_it_away() {
+        let temp = library();
+        let mut library = customizable_library(&temp);
+        let game = game_named(&mut library, "fixture-game");
+        // The store checks the file's signature, not its pixels.
+        let png = b"\x89PNG\r\n\x1a\nicon".to_vec();
+        library
+            .save_details(
+                &game,
+                &form(&game.title, "", IconEdit::Replace(png.clone())),
+            )
+            .unwrap();
+        assert_eq!(
+            game_named(&mut library, "fixture-game").icon.as_deref(),
+            Some(png.as_slice())
+        );
+        library
+            .save_details(&game, &form(&game.title, "", IconEdit::Keep))
+            .unwrap();
+        assert!(game_named(&mut library, "fixture-game").icon.is_some());
+        library
+            .save_details(&game, &form(&game.title, "", IconEdit::Reset))
+            .unwrap();
+        assert_eq!(game_named(&mut library, "fixture-game").icon, game.icon);
+    }
+
+    #[test]
+    fn a_library_without_a_private_folder_keeps_no_details() {
+        let temp = library();
+        let mut library = customizable_library(&temp);
+        library.saves_root = None;
+        let game = game_named(&mut library, "fixture-game");
+        let error = library
+            .save_details(&game, &form("X", "", IconEdit::Keep))
+            .unwrap_err();
+        assert!(!error.is_empty());
     }
 
     #[test]

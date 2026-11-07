@@ -2,6 +2,13 @@
 //! A window-sized transparent pixel layer the overlay is drawn into, and the rectangles of it
 //! that changed.
 //!
+//! The layer's pixels are **premultiplied**: each color channel already multiplied by the
+//! pixel's alpha, so a GPU blends the layer with `One, OneMinusSrcAlpha` and a CPU presenter adds
+//! it to the dimmed pixel under it, neither dividing by the alpha. The settings modal's renderer
+//! draws premultiplied pixels and hands them over as they are ([`OverlayLayer::update_slice`]);
+//! the badge and the gamepad draw straight-alpha colors with an [`OverlayCanvas`], and the few
+//! rectangles they cover are converted once drawn ([`OverlayLayer::update`]).
+//!
 //! The overlay (the HUD badge, the gear, the settings modal) is small most of the time, so a
 //! presenter should not touch every window pixel for it: [`OverlayLayer::update`] clears and
 //! redraws only the rectangles the overlay occupies now or occupied on the previous update, and
@@ -114,20 +121,38 @@ impl OverlayLayer {
         font: Option<&fontdue::Font>,
         draw: impl FnOnce(&mut OverlayCanvas<'_>),
     ) {
-        self.update_slice(width, height, regions, |pixels| {
-            draw(&mut OverlayCanvas::from_slice(width, height, pixels).with_font(font));
-        });
+        self.update_inner(
+            width,
+            height,
+            regions,
+            |pixels| draw(&mut OverlayCanvas::from_slice(width, height, pixels).with_font(font)),
+            true,
+        );
     }
 
     /// Like [`Self::update`], with `draw` given the layer's pixels themselves (row-major,
     /// `width * height`) instead of a canvas: for a renderer that has its own idea of drawing, like
-    /// the settings modal's. It must stay inside `regions`.
+    /// the settings modal's. It must stay inside `regions`, and it writes **premultiplied** pixels
+    /// (see the [module](self)), which are kept exactly as given.
     pub fn update_slice(
         &mut self,
         width: u32,
         height: u32,
         regions: &[HudBounds],
         draw: impl FnOnce(&mut [Color]),
+    ) {
+        self.update_inner(width, height, regions, draw, false);
+    }
+
+    /// The update both of the above are. `draw_is_straight`: `draw` writes straight-alpha colors,
+    /// which are converted in the rectangles it was allowed to draw in.
+    fn update_inner(
+        &mut self,
+        width: u32,
+        height: u32,
+        regions: &[HudBounds],
+        draw: impl FnOnce(&mut [Color]),
+        draw_is_straight: bool,
     ) {
         let count = (width as usize).saturating_mul(height as usize);
         if count == 0 || count > MAX_PIXELS {
@@ -155,6 +180,11 @@ impl OverlayLayer {
             self.clear(*rect);
         }
         draw(&mut self.pixels);
+        if draw_is_straight {
+            for rect in &drawn {
+                self.premultiply(*rect);
+            }
+        }
         self.drawn = drawn;
         self.dirty = dirty;
     }
@@ -179,6 +209,19 @@ impl OverlayLayer {
         scratch
     }
 
+    /// Multiplies the color channels of the pixels of `rect` by their alpha.
+    fn premultiply(&mut self, rect: LayerRect) {
+        let width = self.width as usize;
+        for row in rect.y..rect.y + rect.height {
+            let start = row as usize * width + rect.x as usize;
+            if let Some(span) = self.pixels.get_mut(start..start + rect.width as usize) {
+                for pixel in span {
+                    *pixel = pixel.premultiplied();
+                }
+            }
+        }
+    }
+
     fn clear(&mut self, rect: LayerRect) {
         let width = self.width as usize;
         for row in rect.y..rect.y + rect.height {
@@ -194,7 +237,7 @@ impl OverlayLayer {
         (self.width, self.height)
     }
 
-    /// Row-major, `width * height` pixels; transparent wherever nothing is drawn.
+    /// Row-major, `width * height` premultiplied pixels; transparent wherever nothing is drawn.
     pub fn pixels(&self) -> &[Color] {
         &self.pixels
     }
@@ -220,8 +263,9 @@ impl OverlayLayer {
 }
 
 /// Blends `layer`'s drawn rectangles onto `target`, a `width` x `height` buffer of `u32` pixels
-/// written by `encode`. A pixel of the overlay with no alpha is left alone. The target is opaque,
-/// so the result is too.
+/// written by `encode`. A pixel of the overlay with no alpha is left alone. The layer is
+/// premultiplied, so a pixel is added to the target dimmed by its alpha, with no division. The
+/// target is opaque, so the result is too.
 pub fn composite_onto<T: Copy>(
     layer: &OverlayLayer,
     target: &mut [T],
@@ -243,7 +287,7 @@ pub fn composite_onto<T: Copy>(
                 match over.a {
                     0 => {}
                     255 => *pixel = encode(*over),
-                    _ => *pixel = encode(over.blend_over(decode(*pixel))),
+                    _ => *pixel = encode(over.blend_premultiplied_over(decode(*pixel))),
                 }
             }
         }
@@ -361,13 +405,13 @@ mod tests {
     fn rect_bytes_are_rgba_rows_borrowed_when_full_width() {
         let mut layer = OverlayLayer::new();
         layer.update(4, 3, &[bounds(0, 0, 4, 3)], |c| {
-            c.fill_rect(1, 1, 1, 1, Color::rgba(1, 2, 3, 4));
+            c.fill_rect(1, 1, 1, 1, Color::rgba(1, 2, 3, 255));
         });
         let mut scratch = Vec::new();
         let full = LayerRect::full(4, 3).unwrap();
         let bytes = layer.rect_bytes(full, &mut scratch).to_vec();
         assert_eq!(bytes.len(), 4 * 3 * 4);
-        assert_eq!(bytes[(4 + 1) * 4..(4 + 1) * 4 + 4], [1, 2, 3, 4]);
+        assert_eq!(bytes[(4 + 1) * 4..(4 + 1) * 4 + 4], [1, 2, 3, 255]);
         assert!(scratch.is_empty(), "a full-width run is not copied");
         // A narrower rectangle packs its rows.
         let part = LayerRect {
@@ -378,7 +422,7 @@ mod tests {
         };
         let bytes = layer.rect_bytes(part, &mut scratch).to_vec();
         assert_eq!(bytes.len(), 2 * 2 * 4);
-        assert_eq!(bytes[..4], [1, 2, 3, 4]);
+        assert_eq!(bytes[..4], [1, 2, 3, 255]);
         assert_eq!(bytes[4..], [0; 12]);
         // Full-width rows from the middle of the layer.
         let rows = LayerRect {
@@ -505,6 +549,46 @@ mod tests {
             target[4..].iter().all(|&p| p == back),
             "other rows untouched"
         );
+    }
+
+    #[test]
+    fn what_a_canvas_draws_is_stored_premultiplied() {
+        let mut layer = OverlayLayer::new();
+        layer.update(4, 2, &[bounds(0, 0, 4, 2)], |canvas| {
+            canvas.fill_rect(0, 0, 1, 1, Color::rgba(200, 100, 50, 128));
+            canvas.fill_rect(1, 0, 1, 1, INK);
+        });
+        assert_eq!(at(&layer, 0, 0), Color::rgba(100, 50, 25, 128));
+        assert_eq!(at(&layer, 1, 0), INK, "opaque is the same either way");
+        assert_eq!(at(&layer, 2, 0), Color::TRANSPARENT);
+        assert!(
+            layer
+                .pixels()
+                .iter()
+                .all(|p| p.r <= p.a && p.g <= p.a && p.b <= p.a),
+            "no channel is above its alpha"
+        );
+    }
+
+    #[test]
+    fn a_renderer_that_draws_premultiplied_pixels_is_stored_as_it_gave_them() {
+        let mut layer = OverlayLayer::new();
+        let given = Color::rgba(50, 100, 0, 128);
+        layer.update_slice(4, 2, &[bounds(0, 0, 4, 2)], |pixels| pixels[3] = given);
+        assert_eq!(at(&layer, 3, 0), given, "no division, no second multiply");
+    }
+
+    #[test]
+    fn compositing_a_premultiplied_pixel_dims_the_background_by_its_alpha() {
+        let mut layer = OverlayLayer::new();
+        layer.update_slice(2, 1, &[bounds(0, 0, 2, 1)], |pixels| {
+            pixels[0] = Color::rgba(50, 100, 0, 128);
+        });
+        let mut target = vec![pack(Color::rgb(200, 200, 200)); 2];
+        composite_onto(&layer, &mut target, 2, 1, opaque, pack);
+        // 50 + 200 * 127 / 255, 100 + 200 * 127 / 255, 0 + 200 * 127 / 255.
+        assert_eq!(opaque(target[0]), Color::rgb(150, 200, 100));
+        assert_eq!(target[1], pack(Color::rgb(200, 200, 200)));
     }
 
     #[test]

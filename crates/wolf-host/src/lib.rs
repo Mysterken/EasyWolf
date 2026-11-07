@@ -21,6 +21,7 @@ pub mod engine;
 pub mod file_source;
 pub mod files;
 pub mod fonts;
+pub mod game_metadata;
 pub mod game_source;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod import;
@@ -56,6 +57,7 @@ pub mod text_entry;
 mod texture_cache;
 pub mod timestep;
 mod touch_map;
+pub mod update_check;
 pub mod vsync_steps;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod zip_files;
@@ -116,6 +118,8 @@ pub use slint_launcher::{
     ImportShown, InputHintMode, LauncherSortMode, LauncherSpot, LauncherUiEvent, LayoutMode,
     PatchData, SlintLauncher,
 };
-pub use slint_overlay::{ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay};
+pub use slint_overlay::{
+    About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay,
+};
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

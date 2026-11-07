@@ -25,6 +25,7 @@ use crate::settings::{
 use crate::settings_overlay::{Setting, SettingsTab};
 use crate::slint_platform;
 use crate::slint_ui::{Pal, SettingsModal, SliderTrack};
+use crate::update_check::UpdateStatus;
 
 /// The logical short side a high-density phone (a long screen, 900 pixels or more across its
 /// short side) is laid out at: a `1080 x 2400` screen gets a roomy `440 x 978` canvas.
@@ -302,6 +303,24 @@ pub enum SlintEvent {
     ResetTab,
     /// The Display tab's "Diagnostic Panel" button (a developer row).
     OpenDiagnostic,
+    /// The About section's "GitHub Repository" button.
+    OpenRepository,
+    /// The About section's "Check for Updates" button.
+    CheckForUpdates,
+    /// The About section's "View Release" button, shown while a newer release is known.
+    ViewRelease,
+}
+
+/// What the About section of the Display tab says and offers. The section is there only while the
+/// host has set it up ([`SlintOverlay::set_about`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct About {
+    /// The running app's version: `0.1.0`.
+    pub version: String,
+    /// The front end can open a link: the repository button is offered.
+    pub links: bool,
+    /// The front end can look for a newer release: the check button is offered.
+    pub updates: bool,
 }
 
 /// The state of a pointer or finger on the modal.
@@ -691,6 +710,9 @@ impl SlintOverlay {
         ui.on_return_to_launcher_clicked(on(SlintEvent::ReturnToLauncher));
         ui.on_reset_tab_clicked(on(SlintEvent::ResetTab));
         ui.on_open_diagnostic_panel_clicked(on(SlintEvent::OpenDiagnostic));
+        ui.on_open_repository_clicked(on(SlintEvent::OpenRepository));
+        ui.on_check_updates_clicked(on(SlintEvent::CheckForUpdates));
+        ui.on_view_release_clicked(on(SlintEvent::ViewRelease));
         let names = soundfont_names(settings, soundfonts);
         let model: Vec<SharedString> = names.iter().map(SharedString::from).collect();
         ui.set_soundfont_names(ModelRc::new(VecModel::from(model)));
@@ -1082,6 +1104,51 @@ impl SlintOverlay {
         self.fresh = true;
     }
 
+    /// Sets up the About section of the Display tab (`None` takes it away): the version it names
+    /// and the buttons it offers.
+    pub fn set_about(&mut self, about: Option<&About>) {
+        let ui = &self.ui;
+        let (shown, version, links, updates) = about
+            .map_or((false, String::new(), false, false), |about| {
+                (true, about.version.clone(), about.links, about.updates)
+            });
+        if ui.get_show_about() == shown
+            && ui.get_app_version() == version.as_str()
+            && ui.get_show_links() == links
+            && ui.get_show_updates() == updates
+        {
+            return;
+        }
+        ui.set_show_about(shown);
+        ui.set_app_version(version.into());
+        ui.set_show_links(links);
+        ui.set_show_updates(updates);
+        self.fresh = true;
+    }
+
+    /// Whether the About section is part of the modal.
+    #[cfg(test)]
+    pub(crate) fn is_about_shown(&self) -> bool {
+        self.ui.get_show_about()
+    }
+
+    /// Tells the About section where the check for a newer release stands.
+    pub fn set_update_status(&mut self, status: &UpdateStatus) {
+        let (code, banner) = match status {
+            UpdateStatus::Unknown => (0, String::new()),
+            UpdateStatus::Checking => (1, String::new()),
+            UpdateStatus::UpToDate => (2, String::new()),
+            UpdateStatus::Available(release) => (3, release.banner()),
+            UpdateStatus::Failed => (4, String::new()),
+        };
+        if self.ui.get_update_status() == code && self.ui.get_update_banner() == banner.as_str() {
+            return;
+        }
+        self.ui.set_update_status(code);
+        self.ui.set_update_banner(banner.into());
+        self.fresh = true;
+    }
+
     /// Draws the modal if anything changed since the last draw and returns whether it did. The
     /// frame is then available from [`Self::copy_to_layer`] and [`Self::render`].
     pub fn refresh(&mut self) -> bool {
@@ -1120,11 +1187,14 @@ impl SlintOverlay {
         self.fresh
     }
 
-    /// Writes the last frame to the overlay layer's `pixels` (straight alpha) and marks it taken.
+    /// Writes the last frame to the overlay layer's `pixels` and marks it taken. The layer is
+    /// premultiplied like the frame (see [`crate::overlay_layer`]), so each pixel is copied as it
+    /// is: no division by the alpha, which on a phone's several million pixels was most of the
+    /// time of a frame.
     pub fn copy_to_layer(&mut self, pixels: &mut [Color]) {
         self.fresh = false;
         for (target, pixel) in pixels.iter_mut().zip(&self.buffer) {
-            *target = unpremultiply(*pixel);
+            *target = Color::rgba(pixel.red, pixel.green, pixel.blue, pixel.alpha);
         }
     }
 }
@@ -1148,6 +1218,12 @@ pub enum ModalSpot {
     OpacityRight,
     /// The Display tab's "Diagnostic Panel" button (a developer row).
     Diagnostic,
+    /// The About section's "GitHub Repository" button.
+    Repository,
+    /// The About section's "Check for Updates" button.
+    CheckUpdates,
+    /// The About section's "View Release" button.
+    ViewRelease,
     /// The backdrop beside the card: a press there closes the modal.
     Outside,
 }
@@ -1164,6 +1240,9 @@ impl SlintOverlay {
             ModalSpot::OpacityLeft => self.ui.get_opacity_left_spot(),
             ModalSpot::OpacityRight => self.ui.get_opacity_right_spot(),
             ModalSpot::Diagnostic => self.ui.get_diagnostic_spot(),
+            ModalSpot::Repository => self.ui.get_repository_spot(),
+            ModalSpot::CheckUpdates => self.ui.get_check_spot(),
+            ModalSpot::ViewRelease => self.ui.get_view_release_spot(),
             ModalSpot::Outside => self.ui.get_outside_spot(),
         };
         // A drawer that is still sliding in reports where its widgets will be.
@@ -1228,23 +1307,6 @@ impl SlintOverlay {
     pub(crate) fn shown_tab(&self) -> usize {
         usize::try_from(self.ui.get_active_tab()).unwrap_or(0)
     }
-}
-
-/// The straight-alpha color of a premultiplied pixel.
-fn unpremultiply(pixel: PremultipliedRgbaColor) -> Color {
-    let alpha = u32::from(pixel.alpha);
-    if alpha == 0 {
-        return Color::TRANSPARENT;
-    }
-    let undo = |channel: u8| {
-        u8::try_from((u32::from(channel) * 255 + alpha / 2) / alpha).unwrap_or(u8::MAX)
-    };
-    Color::rgba(
-        undo(pixel.red),
-        undo(pixel.green),
-        undo(pixel.blue),
-        pixel.alpha,
-    )
 }
 
 #[cfg(test)]
@@ -1509,6 +1571,137 @@ mod tests {
     }
 
     #[test]
+    fn the_display_note_sits_flush_under_diagnostics_while_the_developer_rows_are_off() {
+        let locked = PlayerSettings::default();
+        let unlocked = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        let mut overlay = SlintOverlay::new(&locked, &[], SettingsTab::Display);
+        overlay.resize(960, 1800);
+        let mut frame = vec![0u32; 960 * 1800];
+        overlay.render(&mut frame);
+        let gap = |overlay: &SlintOverlay| {
+            overlay.ui.get_display_note_y() - overlay.ui.get_diagnostics_end_y()
+        };
+        assert_eq!(
+            gap(&overlay),
+            0.0,
+            "hidden sections take no room, not even their margin"
+        );
+        overlay.show(&unlocked, SettingsTab::Display);
+        overlay.render(&mut frame);
+        assert!(
+            gap(&overlay) > 100.0,
+            "the DEVELOPER and OVERLAYS cards are between"
+        );
+        overlay.show(&locked, SettingsTab::Display);
+        overlay.render(&mut frame);
+        assert_eq!(gap(&overlay), 0.0, "and gone again with the gate");
+    }
+
+    fn about(updates: bool) -> About {
+        About {
+            version: "0.1.0".to_owned(),
+            links: true,
+            updates,
+        }
+    }
+
+    /// A Display tab in a window tall enough to show all of it.
+    fn display_tab() -> SlintOverlay {
+        let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Display);
+        // A drawer is as high as the window; a dialog would stop at 680 logical pixels.
+        overlay.set_presentation(SettingsPresentation::SideDrawer);
+        overlay.resize(960, 4800);
+        overlay
+    }
+
+    #[test]
+    fn the_about_section_names_the_version_and_opens_the_repository_and_the_check() {
+        let mut overlay = display_tab();
+        overlay.set_about(Some(&about(true)));
+        overlay.refresh();
+        assert_eq!(overlay.ui.get_app_version(), "0.1.0");
+        tap(&mut overlay, ModalSpot::Repository);
+        assert_eq!(overlay.take_events(), [SlintEvent::OpenRepository]);
+        tap(&mut overlay, ModalSpot::CheckUpdates);
+        assert_eq!(overlay.take_events(), [SlintEvent::CheckForUpdates]);
+    }
+
+    #[test]
+    fn a_front_end_that_cannot_check_shows_no_check_row() {
+        let mut overlay = display_tab();
+        overlay.set_about(Some(&about(false)));
+        overlay.refresh();
+        let with_check = {
+            let mut other = display_tab();
+            other.set_about(Some(&about(true)));
+            other.refresh();
+            other.ui.get_check_row_shown()
+        };
+        assert!(with_check);
+        assert!(!overlay.ui.get_check_row_shown());
+        assert!(overlay.ui.get_about_shown(), "the version still shows");
+    }
+
+    #[test]
+    fn no_about_means_no_section() {
+        let mut overlay = display_tab();
+        overlay.refresh();
+        assert!(!overlay.ui.get_about_shown(), "nothing set, nothing shown");
+        overlay.set_about(Some(&about(true)));
+        overlay.refresh();
+        assert!(overlay.ui.get_about_shown());
+        overlay.set_about(None);
+        overlay.refresh();
+        assert!(!overlay.ui.get_about_shown());
+    }
+
+    #[test]
+    fn a_newer_release_shows_a_banner_that_opens_its_page() {
+        use crate::update_check::{Release, UpdateStatus};
+        let mut overlay = display_tab();
+        overlay.set_about(Some(&about(true)));
+        overlay.refresh();
+        assert!(!overlay.ui.get_update_available());
+        overlay.set_update_status(&UpdateStatus::Available(Release {
+            tag: "v0.2.0".to_owned(),
+        }));
+        overlay.refresh();
+        // The row is new: its button reports where it stands once the frame has settled.
+        overlay.advance(Duration::from_millis(16));
+        overlay.refresh();
+        assert!(overlay.ui.get_update_available());
+        assert_eq!(
+            overlay.ui.get_update_banner(),
+            "EasyWolf v0.2.0 is available!"
+        );
+        tap(&mut overlay, ModalSpot::ViewRelease);
+        assert_eq!(overlay.take_events(), [SlintEvent::ViewRelease]);
+        overlay.set_update_status(&UpdateStatus::UpToDate);
+        overlay.refresh();
+        assert!(!overlay.ui.get_update_available());
+        assert_eq!(overlay.ui.get_update_status(), 2);
+    }
+
+    #[test]
+    fn the_check_reports_its_progress_in_the_row() {
+        use crate::update_check::UpdateStatus;
+        let mut overlay = display_tab();
+        overlay.set_about(Some(&about(true)));
+        for (status, shown) in [
+            (UpdateStatus::Unknown, 0),
+            (UpdateStatus::Checking, 1),
+            (UpdateStatus::UpToDate, 2),
+            (UpdateStatus::Failed, 4),
+        ] {
+            overlay.set_update_status(&status);
+            assert_eq!(overlay.ui.get_update_status(), shown, "{status:?}");
+        }
+    }
+
+    #[test]
     fn a_tab_of_the_developer_kind_no_longer_exists() {
         let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Audio);
         overlay.resize(SIZE.0, SIZE.1);
@@ -1635,7 +1828,7 @@ mod tests {
         tap(&mut overlay, ModalSpot::LeftHanded);
         assert!(overlay.render(&mut frame));
         assert_eq!(frame[0], corner);
-        // The card is nearly opaque slate; the layer form is straight alpha.
+        // The card is nearly opaque slate; the layer form is the same premultiplied pixels.
         let mut colors = vec![Color::TRANSPARENT; frame.len()];
         overlay.copy_to_layer(&mut colors);
         assert_eq!(colors[0].a, u8::try_from(alpha).unwrap());
@@ -1644,18 +1837,27 @@ mod tests {
     }
 
     #[test]
-    fn unpremultiplying_undoes_the_premultiplication() {
-        let pixel = PremultipliedRgbaColor {
-            red: 50,
-            green: 100,
-            blue: 0,
-            alpha: 128,
-        };
-        assert_eq!(unpremultiply(pixel), Color::rgba(100, 199, 0, 128));
-        assert_eq!(
-            unpremultiply(PremultipliedRgbaColor::default()),
-            Color::TRANSPARENT
+    fn the_layer_takes_the_frame_as_it_was_drawn_premultiplied() {
+        let mut overlay = overlay(&PlayerSettings::default());
+        let mut frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+        assert!(overlay.render(&mut frame));
+        let mut colors = vec![Color::TRANSPARENT; frame.len()];
+        overlay.copy_to_layer(&mut colors);
+        assert!(!overlay.has_fresh_frame(), "copying takes the frame");
+        let translucent = frame
+            .iter()
+            .filter(|p| !matches!(*p >> 24, 0 | 255))
+            .count();
+        assert!(
+            translucent > 0,
+            "the backdrop and the card edge are partly clear"
         );
+        for (at, (color, packed)) in colors.iter().zip(&frame).enumerate() {
+            // The same bytes, not a division of them: a straight-alpha layer would differ in
+            // every translucent pixel.
+            assert_eq!(color.to_u32_argb(), *packed, "pixel {at}");
+            assert!(color.r <= color.a && color.g <= color.a && color.b <= color.a);
+        }
     }
 
     #[test]
