@@ -192,6 +192,9 @@ pub struct MobileApp {
     awaiting_pick: Option<PickPurpose>,
     /// The game being copied into the library, if any.
     import: Option<ImportJob>,
+    /// The hand-placed `.7z` / `.rar` the running import unpacks; once it is unpacked, the
+    /// archive the player is asked about deleting.
+    pending_archive_cleanup: Option<std::path::PathBuf>,
     /// The game being deleted from the library, if any.
     remove_job: Option<RemoveJob>,
     /// The patch being copied into the store, if any.
@@ -411,6 +414,7 @@ impl MobileApp {
             picker: None,
             awaiting_pick: None,
             import: None,
+            pending_archive_cleanup: None,
             remove_job: None,
             patch_job: None,
             awaiting_create: None,
@@ -782,6 +786,11 @@ impl MobileApp {
         else {
             return;
         };
+        if game.is_installable {
+            // An archive is not played in place: Confirm on its card unpacks it.
+            self.install_game(index);
+            return;
+        }
         let scope = library.settings_file(&game).map(|file| GameScope {
             title: game.title.clone(),
             slug: game.slug.clone(),
@@ -981,6 +990,9 @@ impl MobileApp {
                     }
                 }
                 LauncherEvent::Remove(index) => self.remove_game(index),
+                LauncherEvent::InstallGame(index) => self.install_game(index),
+                LauncherEvent::KeepArchive => self.pending_archive_cleanup = None,
+                LauncherEvent::DeleteArchive => self.delete_archive(),
                 LauncherEvent::OpenSettings => self.open_settings(),
                 LauncherEvent::OpenGameSettings(index) => self.open_game_settings(index),
                 LauncherEvent::AllowSharedFolder => self.allow_shared_folder(),
@@ -1779,26 +1791,91 @@ impl MobileApp {
     }
 
     fn start_import(&mut self, picker: Arc<dyn Picker>, picked: Picked) {
+        self.pending_archive_cleanup = None;
+        self.begin_import(picker, picked);
+    }
+
+    /// Unpacks the hand-placed `.7z` / `.rar` card `index` of the list into the library, with the
+    /// progress bar of any import. When it is done the player is asked whether to delete the
+    /// archive ([`MobileApp::poll_import`]).
+    fn install_game(&mut self, index: usize) {
+        if self.import.is_some() {
+            return;
+        }
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let Some(game) = scene.games().get(index).cloned() else {
+            return;
+        };
+        if !game.is_installable {
+            return;
+        }
+        let Some(picker) = self.picker.clone() else {
+            scene.set_message(Some("Installing games is not possible here.".to_owned()));
+            return;
+        };
+        let name = game
+            .source_path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let picked = Picked {
+            kind: PickedKind::File,
+            uri: game.source_path.to_string_lossy().into_owned(),
+            name,
+        };
+        self.pending_archive_cleanup = None;
+        if self.begin_import(picker, picked) {
+            self.pending_archive_cleanup = Some(game.source_path);
+        }
+    }
+
+    /// Deletes the archive the player was asked about, through the library, which refuses
+    /// anything but a `.7z` / `.rar` file in its games folder; the unpacked game stays.
+    fn delete_archive(&mut self) {
+        let Some(archive) = self.pending_archive_cleanup.take() else {
+            return;
+        };
+        let result = match &mut self.library {
+            Some(library) => library.delete_archive_file(&archive),
+            None => Err("This archive cannot be deleted.".to_owned()),
+        };
+        self.refresh_games();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match result {
+            Ok(()) => scene.set_notice("Deleted the original archive.".to_owned()),
+            Err(why) => scene.set_message(Some(why)),
+        }
+    }
+
+    /// Starts the import of `picked`; whether it started.
+    fn begin_import(&mut self, picker: Arc<dyn Picker>, picked: Picked) -> bool {
         let dest = self
             .library
             .as_ref()
             .and_then(|library| library.import_dir());
         let Mode::Launcher(scene) = &mut self.mode else {
-            return;
+            return false;
         };
         if picked.kind == PickedKind::Cancelled {
-            return;
+            return false;
         }
         let Some(dest) = dest else {
             scene.set_message(Some("The app has no folder to keep games in.".to_owned()));
-            return;
+            return false;
         };
         match plan_for(&picked, &dest) {
-            Err(why) => scene.set_message(Some(why)),
+            Err(why) => {
+                scene.set_message(Some(why));
+                false
+            }
             Ok(plan) => {
                 let job = ImportJob::start(picker, picked, dest, plan);
                 scene.show_import(job.name());
                 self.import = Some(job);
+                true
             }
         }
     }
@@ -1825,6 +1902,7 @@ impl MobileApp {
             return;
         };
         scene.end_import();
+        let archive = self.pending_archive_cleanup.take();
         match outcome {
             Ok(path) => {
                 let title = scene
@@ -1838,6 +1916,12 @@ impl MobileApp {
                     })
                     .unwrap_or_default();
                 scene.set_notice(format!("Added {title}"));
+                // A game unpacked from an archive the player put in the library by hand: the
+                // archive is only taking room now, so the player is asked.
+                if let Some(archive) = archive {
+                    scene.ask_delete_archive(&title, &archive);
+                    self.pending_archive_cleanup = Some(archive);
+                }
             }
             Err(ImportError::Cancelled) => {
                 scene.set_notice("Adding the game was cancelled.".to_owned())
@@ -3829,6 +3913,7 @@ mod tests {
                     source_path: std::path::PathBuf::from(format!("/games/{index}")),
                     is_archive: false,
                     engine_version: "WOLF RPG v3.50".to_owned(),
+                    is_installable: false,
                 })
                 .collect()
         }
@@ -4378,6 +4463,158 @@ mod tests {
             tick(app);
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// A library over the real folder `dest/Games`, with a `Fixture Game.7z` the player put there
+    /// by hand and a picker that reads that archive.
+    fn hand_placed_archive_rig(dest: &Dest) -> (Rig, std::path::PathBuf, Arc<FakePicker>) {
+        use crate::location::AppFolders;
+        let files: Vec<(String, Vec<u8>)> = vec![
+            ("Fixture Game/Data/BasicData/Game.dat".into(), game_dat()),
+            ("Fixture Game/Data/MapData/a.mps".into(), b"map".to_vec()),
+            ("Fixture Game/Game.exe".into(), b"MZ".to_vec()),
+        ];
+        let bytes = wolf_host::archive_fixtures::sevenz(&files, true);
+        let games = dest.0.join("Games");
+        std::fs::create_dir_all(&games).unwrap();
+        let archive = games.join("Fixture Game.7z");
+        std::fs::write(&archive, &bytes).unwrap();
+        let picker = Arc::new(FakePicker {
+            free: Some(u64::MAX),
+            ..FakePicker::answering_zip(picked(PickedKind::File, "Fixture Game.7z"), &bytes)
+        });
+        let mut app = MobileApp::launcher(Box::new(crate::library::DiskLibrary {
+            location: Box::new(AppFolders::new(Some(dest.0.clone()))),
+            legacy: None,
+            key_file: None,
+            saves_root: Some(dest.0.join("internal")),
+            with_audio: false,
+            registry: std::rc::Rc::default(),
+            soundfonts: crate::midi::SoundFontPlan::default(),
+            patches: None,
+        }));
+        app.set_picker(picker.clone());
+        app.on_resize(PhysicalSize::new(W, H));
+        let rig = Rig {
+            app,
+            scans: std::rc::Rc::default(),
+            removed: Started::default(),
+            count: std::rc::Rc::default(),
+            hides: std::rc::Rc::default(),
+        };
+        (rig, archive, picker)
+    }
+
+    fn installed(app: &MobileApp) -> Vec<(String, bool)> {
+        app.scene()
+            .unwrap()
+            .games()
+            .iter()
+            .map(|game| (game.slug.clone(), game.is_installable))
+            .collect()
+    }
+
+    /// Taps the installable card and its "Install Game", and waits for the import to end.
+    fn install_the_only_card(app: &mut MobileApp) {
+        tap_card(app, 0);
+        tap_spot(app, LauncherSpot::Play);
+        tick(app);
+        assert!(app.import.is_some(), "the archive is being unpacked");
+        tick_until(app, |app| app.import.is_none());
+    }
+
+    #[test]
+    fn installing_a_hand_placed_archive_unpacks_it_and_asks_to_delete_it() {
+        let dest = Dest::new();
+        let (mut rig, archive, _picker) = hand_placed_archive_rig(&dest);
+        rig.app.refresh_games();
+        assert_eq!(installed(&rig.app), [("fixture-game".to_owned(), true)]);
+        install_the_only_card(&mut rig.app);
+        // The unpacked folder replaces the card, and the archive is still there.
+        assert_eq!(installed(&rig.app), [("fixture-game".to_owned(), false)]);
+        assert!(
+            dest.0
+                .join("Games/fixture-game/Data/BasicData/Game.dat")
+                .is_file()
+        );
+        assert!(archive.is_file());
+        let scene = rig.app.scene().unwrap();
+        assert!(scene.has_dialog(), "the question about the archive is up");
+        assert!(
+            scene
+                .dialog_text_for_test()
+                .contains("is installed and ready to play")
+        );
+    }
+
+    #[test]
+    fn deleting_the_original_archive_keeps_the_installed_game() {
+        let dest = Dest::new();
+        let (mut rig, archive, _picker) = hand_placed_archive_rig(&dest);
+        rig.app.refresh_games();
+        install_the_only_card(&mut rig.app);
+        tap_spot(&mut rig.app, LauncherSpot::DeleteArchive);
+        tick(&mut rig.app);
+        assert!(!archive.exists(), "the archive is deleted");
+        assert!(!rig.app.scene().unwrap().has_dialog());
+        assert!(
+            dest.0
+                .join("Games/fixture-game/Data/BasicData/Game.dat")
+                .is_file()
+        );
+        assert_eq!(installed(&rig.app), [("fixture-game".to_owned(), false)]);
+    }
+
+    #[test]
+    fn starting_an_installable_card_installs_it_instead_of_failing_to_play() {
+        let dest = Dest::new();
+        let (mut rig, archive, _picker) = hand_placed_archive_rig(&dest);
+        rig.app.refresh_games();
+        rig.app.start_game(0);
+        assert!(
+            rig.app.import.is_some(),
+            "a controller's Confirm installs it"
+        );
+        assert!(rig.app.scene().unwrap().message().is_none());
+        tick_until(&mut rig.app, |app| app.import.is_none());
+        assert!(archive.is_file());
+        assert_eq!(installed(&rig.app), [("fixture-game".to_owned(), false)]);
+    }
+
+    #[test]
+    fn keeping_the_original_archive_leaves_it_and_it_does_not_come_back_as_a_card() {
+        let dest = Dest::new();
+        let (mut rig, archive, _picker) = hand_placed_archive_rig(&dest);
+        rig.app.refresh_games();
+        install_the_only_card(&mut rig.app);
+        tap_spot(&mut rig.app, LauncherSpot::KeepArchive);
+        tick(&mut rig.app);
+        assert!(archive.is_file());
+        assert!(!rig.app.scene().unwrap().has_dialog());
+        rig.app.refresh_games();
+        assert_eq!(installed(&rig.app), [("fixture-game".to_owned(), false)]);
+    }
+
+    #[test]
+    fn a_cancelled_install_asks_nothing_and_keeps_the_card() {
+        let dest = Dest::new();
+        let (mut rig, archive, picker) = hand_placed_archive_rig(&dest);
+        rig.app.refresh_games();
+        picker
+            .hold
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        tap_card(&mut rig.app, 0);
+        tap_spot(&mut rig.app, LauncherSpot::Play);
+        tick(&mut rig.app);
+        assert!(rig.app.import.is_some());
+        rig.app.import.as_ref().unwrap().cancel();
+        picker
+            .hold
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        tick_until(&mut rig.app, |app| app.import.is_none());
+        assert!(archive.is_file());
+        assert!(!rig.app.scene().unwrap().has_dialog());
+        assert_eq!(installed(&rig.app), [("fixture-game".to_owned(), true)]);
     }
 
     #[test]
@@ -6159,6 +6396,7 @@ mod tests {
                 source_path: path.into(),
                 is_archive: false,
                 engine_version: "WOLF RPG v3.50".to_owned(),
+                is_installable: false,
             }
         }
 

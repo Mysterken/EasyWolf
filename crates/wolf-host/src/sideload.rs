@@ -1105,6 +1105,9 @@ pub struct GameDescriptor {
     /// The editor generation that made the game, as a label (`WOLF RPG v3.31`);
     /// `WOLF RPG` when it cannot be told ([`detect_engine_version`]).
     pub engine_version: String,
+    /// Whether the source is a `.7z` or `.rar` archive not yet unpacked: a card
+    /// the player installs (unpacks into the library) before playing it.
+    pub is_installable: bool,
 }
 
 impl GameDescriptor {
@@ -1191,7 +1194,33 @@ impl GameDescriptor {
             icon,
             source_path: source.to_path_buf(),
             is_archive,
+            is_installable: false,
         }
+    }
+
+    /// The card of the `.7z` or `.rar` file `path` that has not been unpacked: it
+    /// cannot be read in place (its files share compressed streams), so it
+    /// is titled by its name and offered for installing. `None` for any other
+    /// file.
+    pub fn from_unextracted_archive(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_string_lossy().to_ascii_lowercase();
+        let engine_version = match extension.as_str() {
+            "7z" => "Archive (.7z)",
+            "rar" => "Archive (.rar)",
+            _ => return None,
+        };
+        if !path.is_file() {
+            return None;
+        }
+        Some(Self {
+            title: source_stem(path, true),
+            slug: Self::slug_for(path, true, None),
+            icon: None,
+            source_path: path.to_path_buf(),
+            is_archive: true,
+            engine_version: engine_version.to_owned(),
+            is_installable: true,
+        })
     }
 
     /// The slug of the game at `source` (a `.zip` file when `is_archive`) with
@@ -2192,7 +2221,51 @@ mod tests {
                 source_path: path,
                 is_archive: false,
                 engine_version: "WOLF RPG v3.50".to_owned(),
+                is_installable: false,
             })
+        );
+    }
+
+    #[test]
+    fn an_unextracted_7z_or_rar_is_an_installable_card() {
+        let temp = TempDir::new();
+        let seven = temp.write("Fixture Game.7z", b"7z");
+        let rar = temp.write("Other v1.2.RAR", b"rar");
+        assert_eq!(
+            GameDescriptor::from_unextracted_archive(&seven),
+            Some(GameDescriptor {
+                title: "Fixture Game".to_owned(),
+                slug: "fixture-game".to_owned(),
+                icon: None,
+                source_path: seven,
+                is_archive: true,
+                engine_version: "Archive (.7z)".to_owned(),
+                is_installable: true,
+            })
+        );
+        let card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
+        assert_eq!(
+            (
+                card.title.as_str(),
+                card.slug.as_str(),
+                card.engine_version.as_str()
+            ),
+            ("Other v1.2", "other-v1-2", "Archive (.rar)")
+        );
+    }
+
+    #[test]
+    fn only_7z_and_rar_files_become_installable_cards() {
+        let temp = TempDir::new();
+        let zip = temp.write("a.zip", b"zip");
+        let text = temp.write("b.txt", b"txt");
+        let bare = temp.write("7z", b"x");
+        assert_eq!(GameDescriptor::from_unextracted_archive(&zip), None);
+        assert_eq!(GameDescriptor::from_unextracted_archive(&text), None);
+        assert_eq!(GameDescriptor::from_unextracted_archive(&bare), None);
+        assert_eq!(
+            GameDescriptor::from_unextracted_archive(&temp.0.join("missing.7z")),
+            None
         );
     }
 
@@ -2430,6 +2503,7 @@ mod tests {
                 source_path: path.clone(),
                 is_archive: true,
                 engine_version: "WOLF RPG v3.50".to_owned(),
+                is_installable: false,
             })
         );
         // A damaged entry that is not read does not matter.

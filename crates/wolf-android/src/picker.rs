@@ -117,6 +117,13 @@ pub trait Documents: Sync {
     fn open_document(&self, uri: &str) -> io::Result<File>;
 }
 
+/// The file at `uri` opened for reading when `uri` is a file-system path (`/storage/...`), as
+/// the library names an archive the player put in a games folder by hand; `None` for what the
+/// system's content resolver opens (`content://...`), which is not ours to open.
+pub fn open_local_path(uri: &str) -> Option<io::Result<File>> {
+    uri.starts_with('/').then(|| File::open(uri))
+}
+
 /// The system's file picker, started from the render loop and polled from it.
 pub trait Picker: Send + Sync {
     /// Opens the picker on a game folder.
@@ -512,6 +519,24 @@ mod tests {
         assert_eq!(Picked::parse("folder\tx").unwrap().name, "");
         assert_eq!(Picked::parse("sideways\tx\ty"), None);
         assert_eq!(Picked::parse("folder"), None);
+    }
+
+    #[test]
+    fn a_file_system_path_is_opened_directly_and_a_content_uri_is_left_to_the_system() {
+        let path =
+            std::env::temp_dir().join(format!("wolf-picker-local-{}.7z", std::process::id()));
+        std::fs::write(&path, b"archive").unwrap();
+        let mut opened = open_local_path(path.to_str().unwrap())
+            .expect("a path is opened here")
+            .unwrap();
+        let mut text = String::new();
+        io::Read::read_to_string(&mut opened, &mut text).unwrap();
+        assert_eq!(text, "archive");
+        std::fs::remove_file(&path).unwrap();
+        assert!(open_local_path(path.to_str().unwrap()).unwrap().is_err());
+        assert!(open_local_path("content://doc/1").is_none());
+        assert!(open_local_path("file:///x").is_none());
+        assert!(open_local_path("").is_none());
     }
 
     #[test]

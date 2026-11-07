@@ -247,6 +247,9 @@ impl Documents for JniPicker {
     }
 
     fn open_document(&self, uri: &str) -> io::Result<File> {
+        if let Some(opened) = crate::picker::open_local_path(uri) {
+            return opened;
+        }
         Self::file_from(self.call(|env, activity| {
             let uri = env.new_string(uri)?;
             env.call_method(

@@ -40,6 +40,12 @@ pub enum LauncherEvent {
     CancelImport,
     /// Remove game `n` of the list (confirmed).
     Remove(usize),
+    /// "Install Game" of the `.7z` / `.rar` card `n` of the list: unpack it into the library.
+    InstallGame(usize),
+    /// The player kept the archive that was unpacked ([`LauncherScene::ask_delete_archive`]).
+    KeepArchive,
+    /// The player chose to delete the archive that was unpacked.
+    DeleteArchive,
     /// The gear was tapped: open the settings modal.
     OpenSettings,
     /// Open the system's page where the player allows All files access (the shared folder).
@@ -336,6 +342,17 @@ impl LauncherScene {
         }
     }
 
+    /// Asks whether to delete `archive`, the file the game `title` was just unpacked from: the
+    /// answer comes as [`LauncherEvent::DeleteArchive`] or [`LauncherEvent::KeepArchive`].
+    pub fn ask_delete_archive(&mut self, title: &str, archive: &std::path::Path) {
+        let shown = archive.file_name().map_or_else(
+            || archive.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        self.screen.ask_delete_archive(title, &shown);
+        self.dirty = true;
+    }
+
     /// Asks once whether the games may be kept in `games_dir` (the shared folder): the answer
     /// comes as [`LauncherEvent::AllowSharedFolder`] or [`LauncherEvent::SkipSharedFolder`].
     /// Nothing is asked over another sheet.
@@ -538,6 +555,9 @@ impl LauncherScene {
                 LauncherUiEvent::AddGameFile => LauncherEvent::PickFile,
                 LauncherUiEvent::CancelImport => LauncherEvent::CancelImport,
                 LauncherUiEvent::Remove(at) => LauncherEvent::Remove(at),
+                LauncherUiEvent::InstallGame(at) => LauncherEvent::InstallGame(at),
+                LauncherUiEvent::KeepArchive => LauncherEvent::KeepArchive,
+                LauncherUiEvent::DeleteArchive => LauncherEvent::DeleteArchive,
                 LauncherUiEvent::OpenGameSettings(at) => LauncherEvent::OpenGameSettings(at),
                 LauncherUiEvent::OpenSaves(at) => LauncherEvent::OpenSaves(at),
                 LauncherUiEvent::OpenPatches(at) => LauncherEvent::OpenPatches(at),
@@ -785,6 +805,7 @@ mod tests {
             source_path: std::path::PathBuf::from(format!("/games/{title}")),
             is_archive: false,
             engine_version: "WOLF RPG v3.50".to_owned(),
+            is_installable: false,
         }
     }
 
@@ -809,6 +830,30 @@ mod tests {
         tap(&mut scene, LauncherSpot::Card(2));
         assert_eq!(scene.take_event(), Some(LauncherEvent::Launch(2)));
         assert_eq!(scene.take_event(), None);
+    }
+
+    #[test]
+    fn the_install_sheet_and_the_archive_question_come_out_as_events() {
+        let mut games = vec![descriptor("Plain")];
+        let mut packed = descriptor("Packed");
+        packed.is_archive = true;
+        packed.is_installable = true;
+        packed.source_path = std::path::PathBuf::from("/games/Packed.7z");
+        games.push(packed);
+        let mut scene = LauncherScene::new(games, SIZE.0, SIZE.1);
+        // "Packed" sorts before "Plain": card 0, the second of the list.
+        tap(&mut scene, LauncherSpot::Card(0));
+        assert_eq!(scene.take_event(), None, "a tap opens the sheet");
+        assert!(scene.has_dialog());
+        tap(&mut scene, LauncherSpot::Play);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::InstallGame(1)));
+        scene.ask_delete_archive("Packed", std::path::Path::new("/games/Packed.7z"));
+        assert!(scene.has_dialog());
+        tap(&mut scene, LauncherSpot::KeepArchive);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::KeepArchive));
+        scene.ask_delete_archive("Packed", std::path::Path::new("/games/Packed.7z"));
+        tap(&mut scene, LauncherSpot::DeleteArchive);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::DeleteArchive));
     }
 
     #[test]

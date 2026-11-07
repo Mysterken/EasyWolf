@@ -3,6 +3,7 @@
 //! `Games` folders, described without loading them ([`scan_dirs`]), and the
 //! engine started for the one the player picks ([`DiskLibrary::start`]).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -50,6 +51,18 @@ pub trait GameLibrary {
     /// start-up and after an import, which can find the marker gone (the app's data cleared by a
     /// file manager). Never fails; the default does nothing.
     fn hide_from_media_scanner(&self) {}
+
+    /// Deletes the `.7z` or `.rar` file `path`, the original of a game that was unpacked into
+    /// the library. Only such a file directly in a games folder is deleted; the unpacked game
+    /// is not touched.
+    ///
+    /// # Errors
+    ///
+    /// `path` is not a `.7z` or `.rar` file in a games folder, or cannot be deleted; the message
+    /// is for the player.
+    fn delete_archive_file(&mut self, _path: &Path) -> Result<(), String> {
+        Err("This archive cannot be deleted.".to_owned())
+    }
 
     /// Deletes the files of `game` from the library. Its saves are kept: adding the game again
     /// finds them.
@@ -152,8 +165,60 @@ pub fn scan_dirs(dirs: &[PathBuf], singles: &[PathBuf]) -> Vec<GameDescriptor> {
             games.push(game);
         }
     }
+    games.extend(unextracted_archives(dirs, &games));
     games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
     games
+}
+
+/// The slug of a source whose name has no Latin letters or digits: it names no game in
+/// particular, so it never says that an archive was unpacked.
+const GENERIC_SLUG: &str = "game";
+
+/// A card for each `.7z` or `.rar` file directly inside `dirs` whose game is not in `games`
+/// yet, as it was put there by hand and not unpacked. An archive is taken for unpacked when
+/// a listed game has its slug or when a game folder or `.zip` is named like it.
+fn unextracted_archives(dirs: &[PathBuf], games: &[GameDescriptor]) -> Vec<GameDescriptor> {
+    let source_names: HashSet<String> = games
+        .iter()
+        .filter_map(|game| {
+            let name = game.source_path.file_name()?.to_string_lossy();
+            let name = if game.is_archive {
+                wolf_host::patches::strip_archive_extension(&name)
+            } else {
+                &name
+            };
+            Some(name.to_lowercase())
+        })
+        .collect();
+    let slugs: HashSet<&str> = games.iter().map(|game| game.slug.as_str()).collect();
+
+    let mut cards: Vec<GameDescriptor> = Vec::new();
+    for dir in dirs {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .map(|entry| entry.path())
+            .collect();
+        files.sort();
+        for source in files {
+            let Some(card) = GameDescriptor::from_unextracted_archive(&source) else {
+                continue;
+            };
+            let stem = card.title.to_lowercase();
+            let unpacked = source_names.contains(&stem)
+                || (card.slug != GENERIC_SLUG && slugs.contains(card.slug.as_str()));
+            let listed = cards.iter().any(|other| {
+                std::fs::canonicalize(&other.source_path).ok()
+                    == std::fs::canonicalize(&card.source_path).ok()
+            });
+            if !unpacked && !listed {
+                cards.push(card);
+            }
+        }
+    }
+    cards
 }
 
 /// The engine for a game whose `files` are read as given: `data_dir` is the
@@ -257,8 +322,13 @@ impl DiskLibrary {
     /// True if `game` sits directly in one of the folders the app keeps its games in, which is
     /// what makes it the app's to delete.
     fn holds(&self, game: &GameDescriptor) -> bool {
+        self.holds_path(&game.source_path)
+    }
+
+    /// True if `path` sits directly in one of the folders the app keeps its games in.
+    fn holds_path(&self, path: &Path) -> bool {
         let dirs = self.location.game_dirs();
-        game.source_path.parent().is_some_and(|parent| {
+        path.parent().is_some_and(|parent| {
             dirs.iter().any(|dir| {
                 parent == dir.as_path()
                     || matches!(
@@ -349,6 +419,21 @@ impl GameLibrary for DiskLibrary {
                 )
             })?;
         }
+        Ok(())
+    }
+
+    fn delete_archive_file(&mut self, path: &Path) -> Result<(), String> {
+        let is_archive = path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("7z") || extension.eq_ignore_ascii_case("rar")
+        });
+        if !is_archive || !path.is_file() || !self.holds_path(path) {
+            return Err(
+                "Only a .7z or .rar archive in the games folder can be deleted.".to_owned(),
+            );
+        }
+        std::fs::remove_file(path)
+            .map_err(|error| format!("The archive could not be deleted: {error}"))?;
+        log::info!("Deleted original archive after import: {}", path.display());
         Ok(())
     }
 
@@ -493,6 +578,66 @@ mod tests {
         );
         assert_eq!(games[0].source_path, temp.0.join("Games/Fixture Game"));
         assert_eq!(games[1].source_path, temp.0.join("Games/Sample.zip"));
+    }
+
+    #[test]
+    fn a_hand_placed_7z_or_rar_is_listed_as_an_installable_card() {
+        let temp = TempDir::new();
+        let seven = temp.write("Games/Seven Game.7z", b"7z");
+        let rar = temp.write("Games/Rar Game.RAR", b"rar");
+        temp.write("Games/readme.txt", b"not a game");
+        let games = scan_dirs(&[temp.0.join("Games")], &[]);
+        let summary: Vec<(&str, &str, bool, bool)> = games
+            .iter()
+            .map(|game| {
+                (
+                    game.title.as_str(),
+                    game.slug.as_str(),
+                    game.is_archive,
+                    game.is_installable,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("Rar Game", "rar-game", true, true),
+                ("Seven Game", "seven-game", true, true),
+            ]
+        );
+        assert_eq!(games[0].source_path, rar);
+        assert_eq!(games[1].source_path, seven);
+    }
+
+    #[test]
+    fn an_archive_beside_its_extracted_folder_is_not_listed() {
+        let temp = library();
+        // "Fixture Game" is the folder of the library; its archives sit beside it.
+        temp.write("Games/Fixture Game.7z", b"7z");
+        temp.write("Games/fixture-game.rar", b"rar");
+        // Sample.zip is listed as a game of the slug "sample".
+        temp.write("Games/Sample.7z", b"7z");
+        let games = scan_dirs(&[temp.0.join("Games")], &[]);
+        assert!(games.iter().all(|game| !game.is_installable), "{games:?}");
+        assert_eq!(games.len(), 3);
+    }
+
+    #[test]
+    fn an_archive_is_listed_again_once_its_game_is_gone() {
+        let temp = library();
+        temp.write("Games/Fixture Game.7z", b"7z");
+        std::fs::remove_dir_all(temp.0.join("Games/Fixture Game")).unwrap();
+        let games = scan_dirs(&[temp.0.join("Games")], &[]);
+        assert_eq!(games.iter().filter(|game| game.is_installable).count(), 1);
+    }
+
+    #[test]
+    fn archives_named_without_latin_letters_do_not_hide_each_other() {
+        let temp = TempDir::new();
+        temp.write("Games/魔女の家.7z", b"7z");
+        temp.write("Games/game/Data/BasicData/Game.dat", &game_dat());
+        let games = scan_dirs(&[temp.0.join("Games")], &[]);
+        assert_eq!(games.iter().filter(|game| game.is_installable).count(), 1);
     }
 
     #[test]
@@ -763,6 +908,7 @@ mod tests {
             source_path: temp.0.join("Games/Missing"),
             is_archive: false,
             engine_version: "WOLF RPG v3.50".to_owned(),
+            is_installable: false,
         };
         assert!(library.start(&gone).err().unwrap().contains("Missing"));
         let zipped = GameDescriptor {
@@ -804,6 +950,52 @@ mod tests {
                 .is_file()
         );
         assert_eq!(library.scan().len(), 1);
+    }
+
+    fn disk_library(temp: &TempDir) -> DiskLibrary {
+        DiskLibrary {
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
+            legacy: None,
+            key_file: None,
+            saves_root: Some(temp.0.join("internal")),
+            with_audio: false,
+            registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
+            patches: None,
+        }
+    }
+
+    #[test]
+    fn the_original_archive_is_deleted_and_the_installed_game_stays() {
+        let temp = library();
+        let seven = temp.write("Games/Fixture Game.7z", b"7z");
+        let rar = temp.write("Games/Other.RAR", b"rar");
+        let mut library = disk_library(&temp);
+        library.delete_archive_file(&seven).unwrap();
+        library.delete_archive_file(&rar).unwrap();
+        assert!(!seven.exists() && !rar.exists());
+        assert!(temp.0.join("Games/Fixture Game/Game.exe").is_file());
+        assert_eq!(library.scan().len(), 3, "the games are all still listed");
+    }
+
+    #[test]
+    fn only_a_7z_or_rar_file_in_the_library_folder_is_deleted_as_an_archive() {
+        let temp = library();
+        let mut library = disk_library(&temp);
+        let elsewhere = temp.write("Elsewhere/Mine.7z", b"7z");
+        let notes = temp.0.join("Games/notes.txt");
+        let zip = temp.0.join("Games/Sample.zip");
+        let folder = temp.0.join("Games/Fixture Game");
+        let missing = temp.0.join("Games/missing.7z");
+        let nested = temp.write("Games/Fixture Game/inner.7z", b"7z");
+        let escaping = temp.0.join("Games/../Elsewhere/Mine.7z");
+        for refused in [
+            &elsewhere, &notes, &zip, &folder, &missing, &nested, &escaping,
+        ] {
+            assert!(library.delete_archive_file(refused).is_err(), "{refused:?}");
+        }
+        assert!(elsewhere.is_file() && notes.is_file() && zip.is_file() && nested.is_file());
+        assert!(folder.is_dir());
     }
 
     #[test]
@@ -889,6 +1081,7 @@ mod tests {
             source_path: temp.0.join("Games/../Elsewhere/Mine"),
             is_archive: false,
             engine_version: "WOLF RPG v3.50".to_owned(),
+            is_installable: false,
         };
         assert!(library.remove(&outside).is_err());
         assert!(temp.0.join("Elsewhere/Mine").is_dir());
