@@ -751,8 +751,8 @@ struct Runner {
     /// press is told from. `None` while the modal is closed.
     modal_pad: Option<InputSnapshot>,
     /// The pointers that went down on the open diagnostic panel, with the buffer y the last
-    /// scrolled line was measured from: the panel owns them until they lift.
-    panel_pointers: HashMap<u64, i32>,
+    /// scrolled line and the last pan were measured from: the panel owns them until they lift.
+    panel_pointers: HashMap<u64, (i32, i32)>,
     /// The overlay changed and has to be drawn again, ticks or not.
     overlay_dirty: bool,
     /// A Ctrl key is held: no-clip besides the developer setting.
@@ -1051,7 +1051,7 @@ impl Runner {
                     && !self.session.is_open()
                     && self.host.text_entry.is_none() =>
             {
-                self.panel_pointers.insert(id, y);
+                self.panel_pointers.insert(id, (x, y));
                 let _ = self
                     .presenter
                     .canvas()
@@ -1061,11 +1061,18 @@ impl Runner {
                 true
             }
             "pointermove" if self.panel_pointers.contains_key(&id) => {
-                if let Some(anchor) = self.panel_pointers.get(&id).copied()
-                    && self.host.hud_drag(y - anchor)
-                {
-                    self.panel_pointers.insert(id, y);
-                    self.overlay_dirty = true;
+                if let Some((anchor_x, anchor_y)) = self.panel_pointers.get(&id).copied() {
+                    // The drag that went further moves the panel: down scrolls, sideways pans.
+                    let (dx, dy) = (x - anchor_x, y - anchor_y);
+                    if dx.abs() > dy.abs() {
+                        if self.host.hud_pan(dx, self.session.hud_max_pan()) {
+                            self.panel_pointers.insert(id, (x, anchor_y));
+                            self.overlay_dirty = true;
+                        }
+                    } else if self.host.hud_drag(dy) {
+                        self.panel_pointers.insert(id, (anchor_x, y));
+                        self.overlay_dirty = true;
+                    }
                 }
                 true
             }

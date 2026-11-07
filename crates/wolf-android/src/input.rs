@@ -155,6 +155,48 @@ impl TouchControl {
     pub const BUTTONS: [Self; 4] = [Self::Confirm, Self::Cancel, Self::Sub, Self::Dash];
 }
 
+/// Which of the action buttons the gamepad shows, chosen by what the game reads
+/// ([`wolf_core::KeyRequirements`]). Sub and Dash are one input in the engine, so a game that
+/// reads Sub needs no second button for Dash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PadMode {
+    /// Confirm, Cancel, Sub and Dash: the pad of a game not yet scanned, or one that reads the
+    /// keyboard (which may want Shift).
+    #[default]
+    Classic,
+    /// Confirm and Cancel.
+    Two,
+    /// Confirm, Cancel and Sub.
+    Three,
+    /// Confirm, Cancel, Sub and pad button 4, which takes the place of Dash.
+    Four,
+}
+
+impl PadMode {
+    /// The pad for a game that reads `found`.
+    pub fn of(found: &wolf_core::KeyRequirements) -> Self {
+        if found.button_4 || found.extended_buttons {
+            Self::Four
+        } else if found.keyboard {
+            Self::Classic
+        } else if found.sub {
+            Self::Three
+        } else {
+            Self::Two
+        }
+    }
+
+    /// Whether the pad draws `control` and lets it be held.
+    pub fn shows(self, control: TouchControl) -> bool {
+        match control {
+            TouchControl::Confirm | TouchControl::Cancel => true,
+            TouchControl::Sub => self != Self::Two,
+            TouchControl::Dash => matches!(self, Self::Classic | Self::Four),
+            TouchControl::Dpad | TouchControl::GameArea => false,
+        }
+    }
+}
+
 /// A circle on the screen, in window pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Circle {
@@ -257,6 +299,8 @@ pub struct HudLayout {
     /// buttons are held whatever this says. The dynamic joystick is there only while a finger
     /// holds it, where that finger landed.
     pub dpad_visible: bool,
+    /// Which action buttons there are ([`PadMode`]).
+    pub mode: PadMode,
 }
 
 impl HudLayout {
@@ -307,12 +351,22 @@ impl HudLayout {
             visible: options.shows_controls(),
             style: options.style,
             dpad_visible: options.shows_dpad(),
+            mode: PadMode::Classic,
         }
     }
 
-    /// The circle drawn for an action button; `None` for the D-pad and the
-    /// game area.
+    /// This layout with the buttons of `mode`.
+    #[must_use]
+    pub fn with_mode(self, mode: PadMode) -> Self {
+        Self { mode, ..self }
+    }
+
+    /// The circle drawn for an action button; `None` for the D-pad, the
+    /// game area and a button the pad does not show ([`PadMode`]).
     pub fn button(&self, control: TouchControl) -> Option<Circle> {
+        if !self.mode.shows(control) {
+            return None;
+        }
         match control {
             TouchControl::Confirm => Some(self.confirm),
             TouchControl::Cancel => Some(self.cancel),
@@ -456,6 +510,8 @@ pub struct TouchTracker {
     /// The window the controls are laid out for.
     screen: (u32, u32),
     options: PadOptions,
+    /// Which action buttons the game wants.
+    mode: PadMode,
     /// In the order the fingers landed.
     touches: Vec<Touch>,
     /// While off (an input box is open), new touches are ignored.
@@ -473,6 +529,7 @@ impl TouchTracker {
             layout: HudLayout::new(width, height),
             screen: (width, height),
             options: PadOptions::default(),
+            mode: PadMode::Classic,
             touches: Vec::new(),
             enabled: true,
             gesture: Gesture::default(),
@@ -489,7 +546,7 @@ impl TouchTracker {
     /// they hold.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.screen = (width, height);
-        self.layout = HudLayout::with_options(width, height, &self.options);
+        self.layout = self.laid_out(&self.options);
         self.slop = tap_slop(width, height);
         self.sync_dynamic_joystick();
     }
@@ -506,7 +563,7 @@ impl TouchTracker {
             return;
         }
         self.options = options;
-        self.layout = HudLayout::with_options(self.screen.0, self.screen.1, &options);
+        self.layout = self.laid_out(&options);
         if !self.layout.visible {
             self.touches
                 .retain(|touch| touch.control == TouchControl::GameArea);
@@ -515,6 +572,32 @@ impl TouchTracker {
                 .retain(|touch| touch.control != TouchControl::Dpad);
         }
         self.sync_dynamic_joystick();
+    }
+
+    fn laid_out(&self, options: &PadOptions) -> HudLayout {
+        HudLayout::with_options(self.screen.0, self.screen.1, options).with_mode(self.mode)
+    }
+
+    /// The buttons the game wants. A finger on a button that is gone is let go of, as when the
+    /// player hides the pad.
+    pub fn set_mode(&mut self, mode: PadMode) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        self.layout = self.laid_out(&self.options);
+        let layout = self.layout;
+        self.touches.retain(|touch| match touch.control {
+            TouchControl::Confirm
+            | TouchControl::Cancel
+            | TouchControl::Sub
+            | TouchControl::Dash => layout.mode.shows(touch.control),
+            TouchControl::Dpad | TouchControl::GameArea => true,
+        });
+    }
+
+    pub fn mode(&self) -> PadMode {
+        self.mode
     }
 
     /// Whether the directional control is drawn and can be held: the gamepad shows
@@ -701,7 +784,10 @@ impl TouchTracker {
         let confirm = self.is_held(TouchControl::Confirm);
         let cancel = self.is_held(TouchControl::Cancel);
         let sub = self.is_held(TouchControl::Sub);
-        let dash = self.is_held(TouchControl::Dash);
+        let dash_held = self.is_held(TouchControl::Dash);
+        // Pad button 4 takes the place of Dash when the game reads it.
+        let button_4 = dash_held && self.layout.mode == PadMode::Four;
+        let dash = dash_held && !button_4;
 
         let mut snapshot = InputSnapshot {
             up: dpad.up,
@@ -711,6 +797,10 @@ impl TouchTracker {
             action: confirm,
             cancel,
             sub: sub || dash,
+            pad_buttons: u16::from(confirm)
+                | u16::from(cancel) << 1
+                | u16::from(sub) << 2
+                | u16::from(button_4) << 3,
             ..InputSnapshot::default()
         };
         let keys = [
@@ -765,6 +855,102 @@ mod tests {
 
     fn key_held(snapshot: &InputSnapshot, name: &str) -> bool {
         snapshot.keys.is_held(wolf_core::dik_code(name).unwrap())
+    }
+
+    fn reading(sub: bool, button_4: bool, keyboard: bool) -> wolf_core::KeyRequirements {
+        wolf_core::KeyRequirements {
+            confirm: true,
+            cancel: true,
+            sub,
+            button_4,
+            keyboard,
+            ..wolf_core::KeyRequirements::NONE
+        }
+    }
+
+    #[test]
+    fn the_pad_follows_what_the_game_reads() {
+        assert_eq!(PadMode::of(&reading(false, false, false)), PadMode::Two);
+        assert_eq!(PadMode::of(&reading(true, false, false)), PadMode::Three);
+        assert_eq!(PadMode::of(&reading(true, true, false)), PadMode::Four);
+        // The keyboard may want Shift: every button stays.
+        assert_eq!(PadMode::of(&reading(false, false, true)), PadMode::Classic);
+        let extended = wolf_core::KeyRequirements {
+            extended_buttons: true,
+            ..reading(false, false, false)
+        };
+        assert_eq!(PadMode::of(&extended), PadMode::Four);
+    }
+
+    #[test]
+    fn a_pad_shows_only_the_buttons_of_its_mode() {
+        let shown = |mode: PadMode| {
+            let layout = HudLayout::new(W, H).with_mode(mode);
+            TouchControl::BUTTONS
+                .into_iter()
+                .filter(|&control| layout.button(control).is_some())
+                .collect::<Vec<_>>()
+        };
+        use TouchControl::{Cancel, Confirm, Dash, Sub};
+        assert_eq!(shown(PadMode::Classic), [Confirm, Cancel, Sub, Dash]);
+        assert_eq!(shown(PadMode::Two), [Confirm, Cancel]);
+        assert_eq!(shown(PadMode::Three), [Confirm, Cancel, Sub]);
+        assert_eq!(shown(PadMode::Four), [Confirm, Cancel, Sub, Dash]);
+    }
+
+    #[test]
+    fn a_button_that_is_gone_is_the_game_and_its_finger_is_let_go() {
+        let mut t = tracker();
+        let dash = center(t.layout().dash);
+        t.press(1, dash.0, dash.1);
+        assert!(t.is_held(TouchControl::Dash));
+        t.set_mode(PadMode::Two);
+        assert!(!t.is_held(TouchControl::Dash));
+        assert_eq!(t.layout().classify(dash.0, dash.1), TouchControl::GameArea);
+        assert_eq!(t.mode(), PadMode::Two);
+        // The mode outlives a resize and a change of the player's options.
+        t.resize(W / 2, H / 2);
+        assert_eq!(t.layout().mode, PadMode::Two);
+        t.set_options(PadOptions {
+            scale: 1.2,
+            ..PadOptions::default()
+        });
+        assert_eq!(t.layout().mode, PadMode::Two);
+    }
+
+    #[test]
+    fn the_fourth_button_is_pad_button_4_and_not_dash() {
+        let mut t = tracker();
+        t.set_mode(PadMode::Four);
+        let fourth = center(t.layout().dash);
+        t.press(1, fourth.0, fourth.1);
+        let snapshot = t.snapshot();
+        assert_eq!(snapshot.pad_buttons, 0b1000);
+        assert!(!snapshot.sub, "button 4 is not Sub");
+        assert!(!key_held(&snapshot, "ShiftLeft"));
+
+        // In the classic pad that circle is Dash, which is Sub for the game.
+        let mut t = tracker();
+        let dash = center(t.layout().dash);
+        t.press(1, dash.0, dash.1);
+        let snapshot = t.snapshot();
+        assert!(snapshot.sub && key_held(&snapshot, "ShiftLeft"));
+        assert_eq!(snapshot.pad_buttons, 0);
+    }
+
+    #[test]
+    fn the_buttons_are_pad_buttons_1_to_3() {
+        let mut t = tracker();
+        for (id, circle, bit) in [
+            (1, t.layout().confirm, 0b001),
+            (2, t.layout().cancel, 0b010),
+            (3, t.layout().sub, 0b100),
+        ] {
+            let at = center(circle);
+            t.press(id, at.0, at.1);
+            assert_eq!(t.snapshot().pad_buttons, bit);
+            t.release(id);
+        }
     }
 
     #[test]
@@ -983,6 +1169,8 @@ mod tests {
                 up: true,
                 action: true,
                 sub: true,
+                // Confirm is pad button 1; Dash is no pad button.
+                pad_buttons: 0b1,
                 ..InputSnapshot::default()
             }
         );

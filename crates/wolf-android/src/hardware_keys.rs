@@ -18,7 +18,15 @@
 //! | pad Y (`KEYCODE_BUTTON_Y`, 100) | pad button 4                 |
 //! | pad L1 (`KEYCODE_BUTTON_L1`, 102) | pad button 5               |
 //! | pad R1 (`KEYCODE_BUTTON_R1`, 103) | pad button 6 and the developer fast-forward |
+//! | pad L2 (`KEYCODE_BUTTON_L2`, 104) | pad button 7              |
+//! | pad R2 (`KEYCODE_BUTTON_R2`, 105) | pad button 8              |
+//! | pad Select (`KEYCODE_BUTTON_SELECT`, 109) | pad button 9      |
 //! | pad Start (`KEYCODE_BUTTON_START`, 108) | `Escape` (the app takes it first, to open the settings) |
+//! | left stick ([`HardwareKeys::set_stick`]) | `up` / `down` / `left` / `right` |
+//!
+//! winit hands the D-pad of a controller over as the arrow keys (and its centre as `Enter`), so
+//! the D-pad needs no code of its own here. The left stick arrives as a touch (see
+//! `MobileApp::on_touch`).
 //!
 //! The Back button is not here: it is the cancel key through the app's own hold.
 
@@ -27,15 +35,24 @@ use winit::keyboard::{Key, NamedKey, NativeKey};
 use wolf_core::{InputSnapshot, KeyboardKeys, dik_code};
 
 /// The `KEYCODE_BUTTON_*` codes of an Android controller, which winit reports as unidentified keys.
-mod pad {
+pub(crate) mod pad {
     pub const A: u32 = 96;
     pub const B: u32 = 97;
     pub const X: u32 = 99;
     pub const Y: u32 = 100;
     pub const L1: u32 = 102;
     pub const R1: u32 = 103;
+    pub const L2: u32 = 104;
+    pub const R2: u32 = 105;
     pub const START: u32 = 108;
+    pub const SELECT: u32 = 109;
 }
+
+/// A stick axis past this holds its direction.
+const STICK_PRESS: f64 = 0.35;
+/// A held stick axis lets go below this: between the two it keeps what it held, so a stick
+/// resting near the edge of a direction does not flutter.
+const STICK_RELEASE: f64 = 0.25;
 
 /// Whether `key` is the Start button of a controller.
 pub fn is_pad_start(key: &Key) -> bool {
@@ -67,10 +84,17 @@ enum Held {
     PadL1,
     PadR1,
     PadStart,
+    PadL2,
+    PadR2,
+    PadSelect,
+    StickUp,
+    StickDown,
+    StickLeft,
+    StickRight,
 }
 
 impl Held {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 28] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -92,6 +116,13 @@ impl Held {
         Self::PadL1,
         Self::PadR1,
         Self::PadStart,
+        Self::PadL2,
+        Self::PadR2,
+        Self::PadSelect,
+        Self::StickUp,
+        Self::StickDown,
+        Self::StickLeft,
+        Self::StickRight,
     ];
 
     fn of(key: &Key) -> Option<Self> {
@@ -113,6 +144,9 @@ impl Held {
                 pad::Y => Some(Self::PadY),
                 pad::L1 => Some(Self::PadL1),
                 pad::R1 => Some(Self::PadR1),
+                pad::L2 => Some(Self::PadL2),
+                pad::R2 => Some(Self::PadR2),
+                pad::SELECT => Some(Self::PadSelect),
                 pad::START => Some(Self::PadStart),
                 _ => None,
             },
@@ -147,7 +181,19 @@ impl Held {
             Self::F5 => "F5",
             Self::Backquote => "Backquote",
             Self::PadStart => "Escape",
-            Self::PadA | Self::PadB | Self::PadX | Self::PadY | Self::PadL1 | Self::PadR1 => "",
+            Self::PadA
+            | Self::PadB
+            | Self::PadX
+            | Self::PadY
+            | Self::PadL1
+            | Self::PadR1
+            | Self::PadL2
+            | Self::PadR2
+            | Self::PadSelect
+            | Self::StickUp
+            | Self::StickDown
+            | Self::StickLeft
+            | Self::StickRight => "",
         }
     }
 }
@@ -180,6 +226,44 @@ impl HardwareKeys {
     /// confirms). Keys already held keep their place.
     pub fn set_confirm_cancel_swap(&mut self, swap: bool) {
         self.swap_confirm_cancel = swap;
+    }
+
+    /// The layout is the Nintendo one: the right-hand button confirms and the bottom one cancels.
+    pub fn confirm_cancel_swapped(&self) -> bool {
+        self.swap_confirm_cancel
+    }
+
+    /// The left stick is at `(x, y)`, each from -1 to 1 (y is positive downward, as on the
+    /// screen): an axis past 35% holds its direction until it comes back under 25%. Lets go of
+    /// the direction when the stick is released.
+    pub fn set_stick(&mut self, x: f64, y: f64) {
+        let axis = |value: f64, negative: Held, positive: Held, held: &mut u32| {
+            for (key, toward) in [(negative, -value), (positive, value)] {
+                let on = *held & key.bit() != 0;
+                let now = if on {
+                    toward > STICK_RELEASE
+                } else {
+                    toward > STICK_PRESS
+                };
+                if now {
+                    *held |= key.bit();
+                } else {
+                    *held &= !key.bit();
+                }
+            }
+        };
+        // An axis that is no number (a broken driver) is a stick at rest.
+        let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
+        let (x, y) = (finite(x), finite(y));
+        let mut held = self.held;
+        axis(x, Held::StickLeft, Held::StickRight, &mut held);
+        axis(y, Held::StickUp, Held::StickDown, &mut held);
+        self.held = held;
+    }
+
+    /// Lets go of the stick: its directions are up, whatever else is held.
+    pub fn release_stick(&mut self) {
+        self.set_stick(0.0, 0.0);
     }
 
     /// Lets go of every key: their releases will not come (the window lost the focus, or a modal
@@ -225,10 +309,10 @@ impl HardwareKeys {
             }
         }
         InputSnapshot {
-            up: self.is(Held::Up),
-            down: self.is(Held::Down),
-            left: self.is(Held::Left),
-            right: self.is(Held::Right),
+            up: self.is(Held::Up) || self.is(Held::StickUp),
+            down: self.is(Held::Down) || self.is(Held::StickDown),
+            left: self.is(Held::Left) || self.is(Held::StickLeft),
+            right: self.is(Held::Right) || self.is(Held::StickRight),
             action,
             cancel,
             sub,
@@ -238,7 +322,10 @@ impl HardwareKeys {
                 | u16::from(sub) << 2
                 | u16::from(self.is(Held::PadY)) << 3
                 | u16::from(self.is(Held::PadL1)) << 4
-                | u16::from(self.is(Held::PadR1)) << 5,
+                | u16::from(self.is(Held::PadR1)) << 5
+                | u16::from(self.is(Held::PadL2)) << 6
+                | u16::from(self.is(Held::PadR2)) << 7
+                | u16::from(self.is(Held::PadSelect)) << 8,
             ..InputSnapshot::default()
         }
     }
@@ -258,6 +345,93 @@ pub fn merge(own: InputSnapshot, other: &InputSnapshot) -> InputSnapshot {
         keys: own.keys.union(&other.keys),
         pad_buttons: own.pad_buttons | other.pad_buttons,
         mouse: own.mouse,
+    }
+}
+
+/// A way the focus of the library steps with the left stick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StickDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl StickDirection {
+    /// How far the stick leans this way, from -1 to 1 (y is positive downward).
+    fn lean(self, x: f64, y: f64) -> f64 {
+        match self {
+            Self::Up => -y,
+            Self::Down => y,
+            Self::Left => -x,
+            Self::Right => x,
+        }
+    }
+}
+
+/// Milliseconds before a stick held to one side steps again, and between the steps after that.
+const STICK_FIRST_REPEAT_MS: u64 = 350;
+const STICK_REPEAT_MS: u64 = 180;
+
+/// The left stick as steps of the library's focus: one step when the stick leans to a side, then
+/// more while it is held. A stick sends a position when it moves and nothing while it rests, so
+/// the repeats come from [`Self::repeat`], asked every frame.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StickSteps {
+    direction: Option<StickDirection>,
+    next_ms: u64,
+}
+
+impl StickSteps {
+    /// The stick is at `(x, y)` at time `now_ms`. The step to take now, when it just leaned to a
+    /// new side.
+    pub fn set(&mut self, x: f64, y: f64, now_ms: u64) -> Option<StickDirection> {
+        let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
+        let (x, y) = (finite(x), finite(y));
+        // The side the stick leans to most, if it leans past 35%; a side already held is kept
+        // until the stick is back under 25%.
+        let leaning = if x.abs() >= y.abs() {
+            if x > 0.0 {
+                StickDirection::Right
+            } else {
+                StickDirection::Left
+            }
+        } else if y > 0.0 {
+            StickDirection::Down
+        } else {
+            StickDirection::Up
+        };
+        let held = self
+            .direction
+            .filter(|direction| direction.lean(x, y) > STICK_RELEASE);
+        let next = if leaning.lean(x, y) > STICK_PRESS {
+            Some(leaning)
+        } else {
+            held
+        };
+        if next == self.direction {
+            return None;
+        }
+        self.direction = next;
+        self.next_ms = now_ms.saturating_add(STICK_FIRST_REPEAT_MS);
+        next
+    }
+
+    /// The step to take at `now_ms` for a stick held to one side.
+    pub fn repeat(&mut self, now_ms: u64) -> Option<StickDirection> {
+        let direction = self.direction.filter(|_| now_ms >= self.next_ms)?;
+        self.next_ms = now_ms.saturating_add(STICK_REPEAT_MS);
+        Some(direction)
+    }
+
+    /// The stick is let go.
+    pub fn release(&mut self) {
+        self.direction = None;
+    }
+
+    /// Whether the stick leans to a side now.
+    pub fn is_held(&self) -> bool {
+        self.direction.is_some()
     }
 }
 
@@ -449,10 +623,74 @@ mod tests {
     }
 
     #[test]
+    fn the_triggers_and_select_are_the_pad_buttons_seven_to_nine() {
+        let mut keys = HardwareKeys::default();
+        for (code, bit) in [(104, 6), (105, 7), (109, 8)] {
+            assert!(press(&mut keys, &pad(code)), "code {code}");
+            assert_eq!(keys.snapshot().pad_buttons, 1 << bit, "code {code}");
+            release(&mut keys, &pad(code));
+        }
+        assert!(!keys.any());
+        assert_eq!(keys.snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn the_stick_holds_a_direction_past_35_percent_and_lets_go_under_25() {
+        let mut keys = HardwareKeys::default();
+        let held = |keys: &HardwareKeys| {
+            let seen = keys.snapshot();
+            (seen.up, seen.down, seen.left, seen.right)
+        };
+        // Inside the dead zone nothing is held.
+        keys.set_stick(0.30, -0.34);
+        assert_eq!(held(&keys), (false, false, false, false));
+        keys.set_stick(0.36, 0.0);
+        assert_eq!(held(&keys), (false, false, false, true));
+        // Easing back between the two limits keeps the direction ...
+        keys.set_stick(0.30, 0.0);
+        assert_eq!(held(&keys), (false, false, false, true));
+        // ... and under 25% lets go.
+        keys.set_stick(0.20, 0.0);
+        assert_eq!(held(&keys), (false, false, false, false));
+        // Diagonals hold both axes; y is down on the screen.
+        keys.set_stick(-0.9, -0.9);
+        assert_eq!(held(&keys), (true, false, true, false));
+        keys.set_stick(0.9, 0.9);
+        assert_eq!(held(&keys), (false, true, false, true));
+        keys.release_stick();
+        assert_eq!(held(&keys), (false, false, false, false));
+        assert!(!keys.any());
+    }
+
+    #[test]
+    fn the_stick_joins_the_keys_without_taking_theirs() {
+        let mut keys = HardwareKeys::default();
+        press(&mut keys, &named(NamedKey::ArrowUp));
+        keys.set_stick(0.0, 1.0);
+        let seen = keys.snapshot();
+        assert!(seen.up && seen.down);
+        keys.release_stick();
+        assert!(keys.snapshot().up, "the arrow is still held");
+        // A stick direction is not a keyboard key of command 123.
+        keys.set_stick(1.0, 0.0);
+        assert!(
+            !keys
+                .snapshot()
+                .keys
+                .is_held(dik_code("ArrowRight").unwrap())
+        );
+        keys.release_all();
+        assert!(!keys.any());
+        // Axes that are no number hold nothing.
+        keys.set_stick(f64::NAN, f64::INFINITY);
+        assert!(!keys.any());
+    }
+
+    #[test]
     fn the_other_controller_codes_are_not_the_games() {
         let mut keys = HardwareKeys::default();
-        // L2, R2, the thumbs, Select and Mode are not mapped.
-        for code in [104, 105, 106, 107, 109, 110, 0, 4] {
+        // The thumbs and Mode are not mapped.
+        for code in [106, 107, 110, 0, 4] {
             assert!(!press(&mut keys, &pad(code)), "code {code}");
         }
         assert!(!keys.any());
@@ -489,5 +727,37 @@ mod tests {
         assert!(merged.up && merged.action);
         assert_eq!(merged.pad_buttons, 0b1001);
         assert_eq!(merged.mouse.x, 4);
+    }
+
+    #[test]
+    fn the_launcher_steps_once_when_the_stick_leans_and_again_while_it_is_held() {
+        let mut steps = StickSteps::default();
+        assert_eq!(steps.set(0.2, 0.1, 0), None, "inside the dead zone");
+        assert_eq!(steps.set(0.8, 0.1, 100), Some(StickDirection::Right));
+        assert_eq!(
+            steps.set(0.9, 0.0, 120),
+            None,
+            "the same side is not a new step"
+        );
+        assert_eq!(steps.repeat(300), None, "the first repeat waits");
+        assert_eq!(steps.repeat(450), Some(StickDirection::Right));
+        assert_eq!(steps.repeat(500), None);
+        assert_eq!(steps.repeat(630), Some(StickDirection::Right));
+        // Easing off between 25% and 35% keeps the side; under 25% lets go.
+        assert_eq!(steps.set(0.3, 0.0, 640), None);
+        assert!(steps.is_held());
+        assert_eq!(steps.set(0.2, 0.0, 650), None);
+        assert!(!steps.is_held());
+        assert_eq!(steps.repeat(10_000), None);
+        // A new side steps at once, with the long wait again.
+        assert_eq!(steps.set(0.0, -0.9, 700), Some(StickDirection::Up));
+        assert_eq!(steps.set(0.0, 0.9, 710), Some(StickDirection::Down));
+        assert_eq!(steps.repeat(760), None);
+        steps.release();
+        assert_eq!(steps.repeat(10_000), None);
+        // The stronger axis decides; an axis that is no number is a stick at rest.
+        assert_eq!(steps.set(-0.6, 0.5, 0), Some(StickDirection::Left));
+        steps.release();
+        assert_eq!(steps.set(f64::NAN, f64::NAN, 0), None);
     }
 }

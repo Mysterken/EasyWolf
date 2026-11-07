@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use wolf_host::game_controls::ControlsCache;
 use wolf_host::game_metadata::{GameMetadata, MetadataStore};
 use wolf_host::saves::SaveStore;
 use wolf_host::sideload::{GameDescriptor, locate_game_dir};
@@ -17,7 +18,9 @@ use wolf_host::{
 };
 
 use crate::audio::{AndroidAudio, AudioControl};
-use crate::files::{font_files_in, game_settings_dir, metadata_dir, saves_backup_dir, saves_dir};
+use crate::files::{
+    controls_dir, font_files_in, game_settings_dir, metadata_dir, saves_backup_dir, saves_dir,
+};
 use crate::importer::RemoveJob;
 use crate::location::{LibraryLocation, SharedFolderState};
 use crate::midi::{SoundFontPlan, SoundFontSource};
@@ -85,6 +88,18 @@ pub trait GameLibrary {
     ///
     /// The game is not one the library holds; the message is for the player.
     fn removal(&self, _game: &GameDescriptor) -> Option<Result<RemoveJob, String>> {
+        None
+    }
+
+    /// Where what was found of the controls each game reads is kept; `None` when the library keeps
+    /// nothing, and a game is scanned at each start.
+    fn controls_cache(&self) -> Option<ControlsCache> {
+        None
+    }
+
+    /// The files of `game` for the scan of the controls it reads, without the patches; `None`
+    /// when the library cannot open them (the game is then not scanned).
+    fn scan_files(&self, _game: &GameDescriptor) -> Option<Rc<dyn GameFiles>> {
         None
     }
 
@@ -519,6 +534,23 @@ impl GameLibrary for DiskLibrary {
             .map_err(|error| format!("The archive could not be deleted: {error}"))?;
         log::info!("Deleted original archive after import: {}", path.display());
         Ok(())
+    }
+
+    fn controls_cache(&self) -> Option<ControlsCache> {
+        Some(ControlsCache::new(controls_dir(self.saves_root.as_ref()?)))
+    }
+
+    fn scan_files(&self, game: &GameDescriptor) -> Option<Rc<dyn GameFiles>> {
+        if game.is_archive {
+            return open_zip_game(&game.source_path, &self.registry)
+                .ok()
+                .map(|zip| zip.files);
+        }
+        let found = locate_game_dir(&game.source_path)?;
+        Some(wolf_host::open_dir_files_with(
+            &found.data_dir,
+            &self.registry,
+        ))
     }
 
     fn settings_file(&self, game: &GameDescriptor) -> Option<PathBuf> {

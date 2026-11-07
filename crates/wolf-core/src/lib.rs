@@ -80,7 +80,10 @@ pub use interpreter::{
     ChoiceCancel, ChoiceColor, ChoicePrompt, ControlInput, EventInterpreter, EventWorld,
     InterpreterSignal, UnsupportedCommand,
 };
-pub use key_input::{BasicKeyRead, BasicKeyReads, KeyDevice, KeyInput, MouseReadMode};
+pub use key_input::{
+    BasicKeyRead, BasicKeyReads, KeyDevice, KeyInput, KeyRequirements, MouseReadMode,
+    scan_key_requirements,
+};
 pub use key_permissions::{KeyMask, KeyPermissions};
 pub use map_info::{CharacterInfo, EventInfo, MapGrid, MapInfo};
 pub use panorama::{MapPanoramaSpec, PANORAMA_IMAGE_TYPE, map_panorama};

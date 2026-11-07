@@ -161,6 +161,13 @@ pub fn metadata_dir(internal_files: &Path) -> PathBuf {
     internal_files.join("GameMetadata")
 }
 
+/// The folder what was found of the controls each game reads is kept in, in the app's internal
+/// files folder: `GameControls/<game slug>.controls`. A cache: deleting it only has the games
+/// scanned again.
+pub fn controls_dir(internal_files: &Path) -> PathBuf {
+    internal_files.join("GameControls")
+}
+
 /// The folder the backup of a game's saves is kept in before an import changes them: `SavesBackup`,
 /// beside [`saves_dir`], at `SavesBackup/<game slug>/`.
 pub fn saves_backup_dir(internal_files: &Path) -> PathBuf {

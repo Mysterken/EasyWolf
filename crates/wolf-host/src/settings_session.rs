@@ -787,6 +787,12 @@ impl SettingsSession {
         self.edited();
     }
 
+    /// How many characters the rows of the developer panel can be panned to the left now: the
+    /// widest row past the card. 0 while the rows fit or the panel is not up.
+    pub fn hud_max_pan(&self) -> u32 {
+        self.hud.as_ref().map_or(0, SlintHud::max_pan)
+    }
+
     /// The Developer HUD as the settings and the host's panel ask for it. True when the HUD is on
     /// the layer (a pill, or the panel); false when there is nothing of it to show.
     fn compose_hud(
@@ -816,6 +822,7 @@ impl SettingsSession {
                 ui_scale,
                 &snapshot,
                 host.hud.scroll(),
+                host.hud.pan(),
                 tools,
             );
         } else if !hud.show_pill((width, height), ui_scale, mode, corner, stats) {

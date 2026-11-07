@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,15 +23,15 @@ use winit::keyboard::{Key, NamedKey, NativeKey};
 use winit::window::{Theme, Window, WindowAttributes, WindowId};
 use wolf_core::NullAudio;
 use wolf_host::{
-    AssetLoader, EngineHost, EntryKey, FixedTimestep, HudMode, InputHintMode, MappedPoint,
-    MemoryPressureLevel, PlayerSettings, PointerInput, SettingsContext, SettingsNav,
+    AssetLoader, EngineHost, EntryKey, FixedTimestep, GameFiles, HudMode, InputHintMode,
+    MappedPoint, MemoryPressureLevel, PlayerSettings, PointerInput, SettingsContext, SettingsNav,
     SettingsPresentation, SettingsSession,
 };
 
 use crate::audio::AudioControl;
-use crate::hardware_keys::{HardwareKeys, is_pad_start, merge};
+use crate::hardware_keys::{HardwareKeys, StickDirection, StickSteps, is_pad_start, merge, pad};
 use crate::importer::{ImportJob, PatchJob, RemoveJob, patch_name_for, plan_for};
-use crate::input::{PadOptions, TouchControl, TouchTracker};
+use crate::input::{PadMode, PadOptions, TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene, OptionRow, PatchRow, SavesView};
 use crate::library::{GameLibrary, Session};
 use crate::location::SharedFolderState;
@@ -396,7 +397,26 @@ pub struct MobileApp {
     epoch: Instant,
     /// The device's UI face the overlay and the library screen draw their text with.
     ui_font: Option<Arc<fontdue::Font>>,
+    /// Where each finger on the screen last was: a touch that jumps to the corner of the unit
+    /// square from elsewhere is the left stick of a controller ([`stick_event`]).
+    touch_positions: HashMap<u64, (f64, f64)>,
+    /// The left stick as steps of the library's focus and of the settings drawer's rows.
+    stick_steps: StickSteps,
+    /// What the running game reads, found while it plays; `None` when it is not scanned
+    /// ([`ControlsScan`]).
+    controls_scan: Option<ControlsScan>,
+    /// What each game scanned in this run was found to read, by slug.
+    controls_found: HashMap<String, wolf_core::KeyRequirements>,
 }
+
+/// The scan of the controls the running game reads, stepped a little each frame.
+struct ControlsScan {
+    slug: String,
+    scanner: wolf_host::game_controls::ControlsScanner,
+}
+
+/// The files the scan reads each frame: a map or two, a few milliseconds.
+const CONTROLS_SCAN_FILES_PER_FRAME: usize = 2;
 
 /// A finger on the diagnostic panel: a tap that stays put presses what is under where it
 /// landed when it lifts, a drag scrolls the list.
@@ -406,6 +426,8 @@ struct PanelFinger {
     start: (f64, f64),
     /// The y the last scrolled line was measured from.
     anchor_y: f64,
+    /// Where the finger last panned the rows sideways from.
+    anchor_x: f64,
     /// The finger scrolled: its lift is not a tap.
     scrolled: bool,
 }
@@ -451,9 +473,23 @@ fn patch_rows(store: &PatchStore, slug: &str) -> Vec<PatchRow> {
 /// player settings (P4) will make it a saved choice.
 const PROBE_TAPS: bool = true;
 
-/// What the settings modal does for `key`, as a hardware keyboard or the Back button sends it.
-fn settings_nav(key: &Key) -> Option<SettingsNav> {
+/// What the settings modal does for `key`, as a hardware keyboard, a controller or the Back button
+/// sends it. The D-pad of a controller arrives as the arrows, and its centre as Enter. With
+/// `swapped` (the Nintendo layout) A goes back and B confirms.
+fn settings_nav(key: &Key, swapped: bool) -> Option<SettingsNav> {
+    let (confirm, back) = if swapped {
+        (pad::B, pad::A)
+    } else {
+        (pad::A, pad::B)
+    };
     match key {
+        Key::Unidentified(NativeKey::Android(code)) if *code == confirm => {
+            Some(SettingsNav::Confirm)
+        }
+        Key::Unidentified(NativeKey::Android(code)) if *code == back => Some(SettingsNav::Back),
+        Key::Unidentified(NativeKey::Android(pad::L1)) => Some(SettingsNav::PrevTab),
+        Key::Unidentified(NativeKey::Android(pad::R1)) => Some(SettingsNav::NextTab),
+        Key::Unidentified(NativeKey::Android(pad::SELECT)) => Some(SettingsNav::ResetDefaults),
         Key::Named(NamedKey::ArrowUp) => Some(SettingsNav::Up),
         Key::Named(NamedKey::ArrowDown) => Some(SettingsNav::Down),
         Key::Named(NamedKey::ArrowLeft) => Some(SettingsNav::Left),
@@ -463,6 +499,71 @@ fn settings_nav(key: &Key) -> Option<SettingsNav> {
         Key::Named(NamedKey::Tab | NamedKey::PageDown) => Some(SettingsNav::NextTab),
         Key::Named(NamedKey::PageUp) => Some(SettingsNav::PrevTab),
         Key::Named(NamedKey::Delete) => Some(SettingsNav::ResetDefaults),
+        _ => None,
+    }
+}
+
+/// A touch that is the left stick of a controller, as the position the stick is at: winit hands
+/// the stick over as a touch whose position is the stick's axes, each from -1 to 1 (y is positive
+/// downward), and which never lands, so it is a move of a finger the screen has not seen land, or a
+/// move that jumps from where the finger was. Its release is a lift of such a finger. `known` is
+/// where the finger `id` last was, if the screen has seen it land.
+fn stick_event(known: Option<(f64, f64)>, phase: TouchPhase, x: f64, y: f64) -> Option<(f64, f64)> {
+    /// A finger cannot move this far between two events of the screen's pixels.
+    const TELEPORT: f64 = 4.0;
+    match phase {
+        TouchPhase::Moved if x.abs() <= 1.0 && y.abs() <= 1.0 => {
+            let far = known.is_none_or(|(kx, ky)| (kx - x).hypot(ky - y) > TELEPORT);
+            far.then_some((x, y))
+        }
+        TouchPhase::Ended | TouchPhase::Cancelled if known.is_none() => Some((0.0, 0.0)),
+        _ => None,
+    }
+}
+
+/// What a key does on the library screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LauncherKey {
+    /// Moves the focus: the D-pad, the arrows.
+    Focus(i32, i32),
+    /// A, Enter: starts the game under the focus, or answers the sheet that is up.
+    Confirm,
+    /// B, Escape: closes the sheet or the search.
+    Cancel,
+    /// X: the search row.
+    Search,
+    /// Y: the sheet of the game under the focus.
+    Details,
+    /// Select: the shelf or the list.
+    Layout,
+    /// L1 and R1: the order of the games (`true` steps on).
+    Sort(bool),
+}
+
+/// What `key` does on the library screen. The D-pad of a controller arrives as the arrows and its
+/// centre as Enter. With `swapped` (the Nintendo layout) B confirms and A cancels.
+fn launcher_key(key: &Key, swapped: bool) -> Option<LauncherKey> {
+    let (confirm, cancel) = if swapped {
+        (pad::B, pad::A)
+    } else {
+        (pad::A, pad::B)
+    };
+    match key {
+        Key::Named(NamedKey::ArrowLeft) => Some(LauncherKey::Focus(-1, 0)),
+        Key::Named(NamedKey::ArrowRight) => Some(LauncherKey::Focus(1, 0)),
+        Key::Named(NamedKey::ArrowUp) => Some(LauncherKey::Focus(0, -1)),
+        Key::Named(NamedKey::ArrowDown) => Some(LauncherKey::Focus(0, 1)),
+        Key::Named(NamedKey::Enter) => Some(LauncherKey::Confirm),
+        Key::Named(NamedKey::Escape) => Some(LauncherKey::Cancel),
+        Key::Unidentified(NativeKey::Android(code)) if *code == confirm => {
+            Some(LauncherKey::Confirm)
+        }
+        Key::Unidentified(NativeKey::Android(code)) if *code == cancel => Some(LauncherKey::Cancel),
+        Key::Unidentified(NativeKey::Android(pad::X)) => Some(LauncherKey::Search),
+        Key::Unidentified(NativeKey::Android(pad::Y)) => Some(LauncherKey::Details),
+        Key::Unidentified(NativeKey::Android(pad::SELECT)) => Some(LauncherKey::Layout),
+        Key::Unidentified(NativeKey::Android(pad::L1)) => Some(LauncherKey::Sort(false)),
+        Key::Unidentified(NativeKey::Android(pad::R1)) => Some(LauncherKey::Sort(true)),
         _ => None,
     }
 }
@@ -589,6 +690,10 @@ impl MobileApp {
             panel_fingers: HashMap::new(),
             epoch,
             ui_font: None,
+            touch_positions: HashMap::new(),
+            stick_steps: StickSteps::default(),
+            controls_scan: None,
+            controls_found: HashMap::new(),
         };
         app.install_settings();
         app
@@ -824,6 +929,7 @@ impl MobileApp {
                     PanelFinger {
                         start: (x, y),
                         anchor_y: y,
+                        anchor_x: x,
                         scrolled: false,
                     },
                 );
@@ -837,12 +943,27 @@ impl MobileApp {
                     return;
                 };
                 #[allow(clippy::cast_possible_truncation)]
-                let dy = (y - finger.anchor_y).round() as i32;
-                if !self.tracker.is_hud_gesture()
-                    && self.host.hud_drag(dy)
-                    && let Some(finger) = self.panel_fingers.get_mut(&id)
-                {
-                    finger.anchor_y = y;
+                let (dx, dy) = (
+                    (x - finger.anchor_x).round() as i32,
+                    (y - finger.anchor_y).round() as i32,
+                );
+                if self.tracker.is_hud_gesture() {
+                    return;
+                }
+                // The stronger of the two drags is the one that moves the panel, so a finger
+                // going down a list is not also panning it by its wobble sideways.
+                let max_pan = self.session.hud_max_pan();
+                let moved = if dx.abs() > dy.abs() {
+                    self.host.hud_pan(dx, max_pan).then_some(true)
+                } else {
+                    self.host.hud_drag(dy).then_some(false)
+                };
+                if let (Some(sideways), Some(finger)) = (moved, self.panel_fingers.get_mut(&id)) {
+                    if sideways {
+                        finger.anchor_x = x;
+                    } else {
+                        finger.anchor_y = y;
+                    }
                     finger.scrolled = true;
                 }
             }
@@ -1096,9 +1217,95 @@ impl MobileApp {
             slug: game.slug.clone(),
             file,
         });
+        let cache = library.controls_cache();
+        let known = self
+            .controls_found
+            .get(&game.slug)
+            .copied()
+            .or_else(|| cache.as_ref()?.load(&game.slug));
+        // A game not yet scanned is scanned while it plays; the pad shows every button until then.
+        let scan_files = if known.is_none() {
+            library.scan_files(&game)
+        } else {
+            None
+        };
         match library.start(&game) {
-            Ok(session) => self.begin(session, scope),
+            Ok(session) => {
+                self.begin(session, scope);
+                self.begin_controls(&game.slug, known, scan_files);
+            }
             Err(message) => scene.set_message(Some(format!("{}: {message}", game.title))),
+        }
+    }
+
+    /// Sets the pad for the game that began: from what is known of it, else from a scan that the
+    /// frames of the game step.
+    fn begin_controls(
+        &mut self,
+        slug: &str,
+        known: Option<wolf_core::KeyRequirements>,
+        files: Option<Rc<dyn GameFiles>>,
+    ) {
+        self.controls_scan = None;
+        match known {
+            Some(found) => {
+                self.controls_found.insert(slug.to_owned(), found);
+                self.tracker.set_mode(PadMode::of(&found));
+            }
+            None => {
+                self.tracker.set_mode(PadMode::Classic);
+                self.controls_scan = files.map(|files| ControlsScan {
+                    slug: slug.to_owned(),
+                    scanner: wolf_host::game_controls::ControlsScanner::new(files),
+                });
+            }
+        }
+    }
+
+    /// Reads a few more files of the running game's scan; once it is done the pad follows it and
+    /// the result is kept so the game is not scanned again.
+    fn step_controls_scan(&mut self) {
+        let Some(scan) = &mut self.controls_scan else {
+            return;
+        };
+        let Some(found) = scan.scanner.step(CONTROLS_SCAN_FILES_PER_FRAME) else {
+            // A game with nothing to read stays as it is: every button.
+            if scan.scanner.progress() >= 1.0 {
+                self.controls_scan = None;
+            }
+            return;
+        };
+        let Some(scan) = self.controls_scan.take() else {
+            return;
+        };
+        if let Some(cache) = self
+            .library
+            .as_ref()
+            .and_then(|library| library.controls_cache())
+            && let Err(error) = cache.save(&scan.slug, found)
+        {
+            log::warn!("The controls of {} were not kept: {error}", scan.slug);
+        }
+        self.controls_found.insert(scan.slug, found);
+        self.tracker.set_mode(PadMode::of(&found));
+    }
+
+    /// Tells the details sheet of game `index` what the game reads, when that is known.
+    fn show_controls_for(&mut self, index: usize) {
+        let Some(slug) = self
+            .scene()
+            .and_then(|scene| scene.games().get(index))
+            .map(|game| game.slug.clone())
+        else {
+            return;
+        };
+        let found = self
+            .controls_found
+            .get(&slug)
+            .copied()
+            .or_else(|| self.library.as_ref()?.controls_cache()?.load(&slug));
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_controls(&slug, found.map(|found| found.summary()).as_deref());
         }
     }
 
@@ -1153,6 +1360,7 @@ impl MobileApp {
         self.modal_fingers.clear();
         self.panel_fingers.clear();
         self.release_touches();
+        self.controls_scan = None;
 
         // The game's music must not outlive it: stop every sink, and let go of the volume handle
         // that keeps the audio engine (and its output stream) alive.
@@ -1258,6 +1466,7 @@ impl MobileApp {
             };
             match event {
                 LauncherEvent::Launch(index) => self.start_game(index),
+                LauncherEvent::OpenDetails(index) => self.show_controls_for(index),
                 LauncherEvent::PickFolder | LauncherEvent::PickFile => {
                     if let Some(picker) = &self.picker {
                         if event == LauncherEvent::PickFolder {
@@ -2613,6 +2822,8 @@ impl MobileApp {
         self.tracker.release_all();
         self.pointer.release_all();
         self.hardware_keys.release_all();
+        self.stick_steps.release();
+        self.touch_positions.clear();
         self.game_fingers.clear();
         self.long_press_ticks = 0;
         if let Mode::Launcher(scene) = &mut self.mode {
@@ -2643,6 +2854,21 @@ impl MobileApp {
     /// Confirm and Cancel buttons submit and cancel it, so hiding the soft
     /// keyboard never leaves the player stuck; other touches do nothing.
     pub fn on_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
+        // The left stick of a controller is not a finger.
+        if let Some((stick_x, stick_y)) =
+            stick_event(self.touch_positions.get(&id).copied(), phase, x, y)
+        {
+            self.on_stick(stick_x, stick_y);
+            return;
+        }
+        match phase {
+            TouchPhase::Started | TouchPhase::Moved => {
+                self.touch_positions.insert(id, (x, y));
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.touch_positions.remove(&id);
+            }
+        }
         if matches!(self.mode, Mode::Launcher(_)) {
             // A finger on the screen takes the keyboard's and the controller's hints down.
             if let (TouchPhase::Started, Mode::Launcher(scene)) = (phase, &mut self.mode) {
@@ -2730,6 +2956,70 @@ impl MobileApp {
                     self.host.assist_tap(tap);
                 }
             }
+        }
+    }
+
+    /// The left stick of a controller is at `(x, y)`. In the game it walks the hero like the
+    /// D-pad does; on the library and in the settings drawer it steps the focus, then again
+    /// while it is held.
+    fn on_stick(&mut self, x: f64, y: f64) {
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_input_hint_mode(InputHintMode::Controller);
+        }
+        if self.stick_navigates() {
+            let now = self.now_ms();
+            if let Some(direction) = self.stick_steps.set(x, y, now) {
+                self.step_with_stick(direction);
+            }
+            return;
+        }
+        self.stick_steps.release();
+        if self.host.text_entry.is_none() && !self.host.hud.is_open() {
+            self.hardware_keys.set_stick(x, y);
+        }
+    }
+
+    /// Whether the stick steps a focus (the library, the settings drawer) and does not walk.
+    fn stick_navigates(&self) -> bool {
+        matches!(self.mode, Mode::Launcher(_)) || self.session.is_open()
+    }
+
+    /// Milliseconds since the app began.
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Takes the steps a held stick is due, as the clock goes on.
+    fn repeat_stick(&mut self) {
+        if !self.stick_navigates() {
+            return;
+        }
+        let now = self.now_ms();
+        if let Some(direction) = self.stick_steps.repeat(now) {
+            self.step_with_stick(direction);
+        }
+    }
+
+    /// One step of the focus toward `direction`.
+    fn step_with_stick(&mut self, direction: StickDirection) {
+        if self.session.is_open() {
+            let was_open = true;
+            let nav = match direction {
+                StickDirection::Up => SettingsNav::Up,
+                StickDirection::Down => SettingsNav::Down,
+                StickDirection::Left => SettingsNav::Left,
+                StickDirection::Right => SettingsNav::Right,
+            };
+            self.session.nav(nav);
+            self.settings_touched(was_open);
+        } else if let Mode::Launcher(scene) = &mut self.mode {
+            let (dx, dy) = match direction {
+                StickDirection::Up => (0, -1),
+                StickDirection::Down => (0, 1),
+                StickDirection::Left => (-1, 0),
+                StickDirection::Right => (1, 0),
+            };
+            scene.move_focus(dx, dy);
         }
     }
 
@@ -2960,26 +3250,60 @@ impl MobileApp {
         if self.session.is_open() && self.settings_key(logical, state, repeat) {
             return;
         }
-        let Mode::Launcher(scene) = &mut self.mode else {
-            return;
-        };
         if !state.is_pressed() {
             return;
         }
-        match logical {
-            Key::Named(NamedKey::BrowserBack) if !repeat => {
+        let typing = matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input());
+        // F2 and the Start button of a controller open the settings.
+        let start = matches!(logical, Key::Named(NamedKey::F2)) || is_pad_start(logical);
+        if start && !typing {
+            if !repeat {
+                self.open_settings();
+            }
+            return;
+        }
+        let swapped = self.hardware_keys.confirm_cancel_swapped();
+        let key = launcher_key(logical, swapped);
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match (key, logical) {
+            // B and Escape close the search row, with its keyboard.
+            (Some(LauncherKey::Cancel), _) if typing => {
+                if !repeat {
+                    scene.cancel();
+                }
+            }
+            (_, Key::Named(NamedKey::BrowserBack)) if !repeat => {
                 if scene.back() {
                     self.run_launcher_events();
                 } else {
                     self.exit_requested = true;
                 }
             }
-            Key::Named(NamedKey::Backspace) if scene.wants_text_input() => scene.backspace(),
-            _ if scene.wants_text_input() => {
+            (_, Key::Named(NamedKey::Backspace)) if typing => scene.backspace(),
+            _ if typing => {
                 if let Some(text) = text.filter(|text| text.chars().all(|c| !c.is_control())) {
                     scene.type_text(text);
                 }
             }
+            // The focus follows a held arrow; the other buttons act once.
+            (Some(LauncherKey::Focus(dx, dy)), _) => scene.move_focus(dx, dy),
+            (Some(_), _) if repeat => {}
+            (Some(LauncherKey::Confirm), _) => {
+                scene.press_primary();
+                self.run_launcher_events();
+            }
+            (Some(LauncherKey::Cancel), _) => {
+                scene.cancel();
+                self.run_launcher_events();
+            }
+            (Some(LauncherKey::Search), _) => scene.toggle_search(),
+            (Some(LauncherKey::Details), _) => {
+                scene.open_focused_actions();
+            }
+            (Some(LauncherKey::Layout), _) => scene.toggle_layout(),
+            (Some(LauncherKey::Sort(forward)), _) => scene.step_sort(forward),
             _ => {}
         }
     }
@@ -3004,7 +3328,7 @@ impl MobileApp {
             }
             return true;
         }
-        if let Some(nav) = settings_nav(logical) {
+        if let Some(nav) = settings_nav(logical, self.hardware_keys.confirm_cancel_swapped()) {
             self.session.nav(nav);
             self.settings_touched(was_open);
         }
@@ -3054,6 +3378,7 @@ impl MobileApp {
     /// [`LONG_PRESS_SECONDS`] return to the library.
     pub fn tick(&mut self, now: Instant) -> TickReport {
         self.poll_update_check();
+        self.repeat_stick();
         let ticks = self.timestep.advance(now);
         if matches!(self.mode, Mode::Launcher(_)) {
             self.tick_launcher(self.timestep.elapsed(ticks));
@@ -3062,6 +3387,7 @@ impl MobileApp {
                 text_entry: None,
             };
         }
+        self.step_controls_scan();
         // The settings are put to work on every tick, so an edit of the pad (opacity, size, side,
         // layout) or of the host's switches shows on the very next frame, whichever way it was
         // made. Unchanged settings cost a comparison.
@@ -3266,7 +3592,7 @@ impl ApplicationHandler for MobileApp {
                             settings.filter_mode,
                         );
                         presenter.set_vsync(settings.vsync_mode);
-                        presenter.set_target_fps(settings.target_fps);
+                        presenter.set_target_fps(settings.target_fps, Some(self.fps));
                         let (width, height) = self.screen;
                         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                         let stats = self.host.overlay_stats(detailed);
@@ -3277,7 +3603,7 @@ impl ApplicationHandler for MobileApp {
                 }
                 Mode::Launcher(scene) => {
                     if let Some(presenter) = &mut self.presenter {
-                        presenter.set_target_fps(self.session.settings().target_fps);
+                        presenter.set_target_fps(self.session.settings().target_fps, None);
                         let (width, height) = self.screen;
                         // The settings modal is the only thing drawn over the library.
                         let layer = self.session.is_open().then(|| {
@@ -4013,11 +4339,11 @@ mod tests {
         });
         app.sync_extend_aspect();
         app.host.render();
-        // A 2400 x 1080 screen over the 320 x 240 game: 533 columns of map.
-        assert_eq!(app.host().scene_size(), (533, 240));
+        // A 2400 x 1080 screen over the 320 x 240 game: 533 columns of map, made 534.
+        assert_eq!(app.host().scene_size(), (534, 240));
         // Small games draw their windows larger: the frame has the scene's shape at that scale.
         let shown = app.host().shown_frame();
-        assert_eq!(shown.width * 240, 533 * shown.height);
+        assert_eq!(shown.width * 240, 534 * shown.height);
         let middle = app.map_point(1200.0, 540.0).unwrap();
         assert!(middle.inside);
         assert!((159..=161).contains(&middle.position.0), "{middle:?}");
@@ -4894,6 +5220,232 @@ mod tests {
         assert!(app.wants_exit());
     }
 
+    fn pad_key(code: u32) -> Key {
+        Key::Unidentified(NativeKey::Android(code))
+    }
+
+    #[test]
+    fn the_library_reads_a_controller_as_the_issue_lays_it_out() {
+        let nav = |key: Key| launcher_key(&key, false);
+        assert_eq!(
+            nav(Key::Named(NamedKey::ArrowLeft)),
+            Some(LauncherKey::Focus(-1, 0))
+        );
+        assert_eq!(
+            nav(Key::Named(NamedKey::ArrowDown)),
+            Some(LauncherKey::Focus(0, 1))
+        );
+        assert_eq!(nav(pad_key(pad::A)), Some(LauncherKey::Confirm));
+        assert_eq!(nav(pad_key(pad::B)), Some(LauncherKey::Cancel));
+        assert_eq!(nav(pad_key(pad::X)), Some(LauncherKey::Search));
+        assert_eq!(nav(pad_key(pad::Y)), Some(LauncherKey::Details));
+        assert_eq!(nav(pad_key(pad::SELECT)), Some(LauncherKey::Layout));
+        assert_eq!(nav(pad_key(pad::L1)), Some(LauncherKey::Sort(false)));
+        assert_eq!(nav(pad_key(pad::R1)), Some(LauncherKey::Sort(true)));
+        assert_eq!(nav(Key::Character("q".into())), None);
+        // The Nintendo layout swaps A and B.
+        assert_eq!(
+            launcher_key(&pad_key(pad::B), true),
+            Some(LauncherKey::Confirm)
+        );
+        assert_eq!(
+            launcher_key(&pad_key(pad::A), true),
+            Some(LauncherKey::Cancel)
+        );
+    }
+
+    #[test]
+    fn the_settings_drawer_reads_the_pad_and_the_shoulders() {
+        let nav = |key: Key| settings_nav(&key, false);
+        assert_eq!(nav(Key::Named(NamedKey::ArrowUp)), Some(SettingsNav::Up));
+        assert_eq!(nav(pad_key(pad::A)), Some(SettingsNav::Confirm));
+        assert_eq!(nav(pad_key(pad::B)), Some(SettingsNav::Back));
+        assert_eq!(nav(pad_key(pad::L1)), Some(SettingsNav::PrevTab));
+        assert_eq!(nav(pad_key(pad::R1)), Some(SettingsNav::NextTab));
+        assert_eq!(nav(pad_key(pad::SELECT)), Some(SettingsNav::ResetDefaults));
+        assert_eq!(nav(pad_key(pad::X)), None);
+        assert_eq!(
+            settings_nav(&pad_key(pad::B), true),
+            Some(SettingsNav::Confirm)
+        );
+        assert_eq!(
+            settings_nav(&pad_key(pad::A), true),
+            Some(SettingsNav::Back)
+        );
+    }
+
+    #[test]
+    fn a_stick_is_a_move_of_a_finger_the_screen_never_saw_land() {
+        // A move of a finger that never landed, inside the unit square: a stick.
+        assert_eq!(
+            stick_event(None, TouchPhase::Moved, 0.5, -0.25),
+            Some((0.5, -0.25))
+        );
+        // A real finger moving a little is not.
+        assert_eq!(
+            stick_event(Some((640.0, 360.0)), TouchPhase::Moved, 642.0, 361.0),
+            None
+        );
+        // A finger known at a pixel that jumps into the unit square is the stick, which shares
+        // its id.
+        assert_eq!(
+            stick_event(Some((640.0, 360.0)), TouchPhase::Moved, 1.0, 0.0),
+            Some((1.0, 0.0))
+        );
+        assert_eq!(stick_event(None, TouchPhase::Moved, 640.0, 360.0), None);
+        // The stick let go.
+        assert_eq!(
+            stick_event(None, TouchPhase::Ended, 0.0, 0.0),
+            Some((0.0, 0.0))
+        );
+        assert_eq!(
+            stick_event(Some((10.0, 10.0)), TouchPhase::Ended, 10.0, 10.0),
+            None
+        );
+    }
+
+    /// The library of [`FakeLibrary`] with a folder to keep what it finds of the controls in, and
+    /// the files of a real game to scan (none when the checkout has none).
+    struct ControlsLibrary {
+        inner: FakeLibrary,
+        cache: std::path::PathBuf,
+        data: Option<std::path::PathBuf>,
+        /// How many times the scan was asked for the files.
+        scans_asked: std::rc::Rc<std::cell::Cell<u32>>,
+    }
+
+    impl GameLibrary for ControlsLibrary {
+        fn scan(&mut self) -> Vec<wolf_host::sideload::GameDescriptor> {
+            self.inner.scan()
+        }
+
+        fn start(&mut self, game: &wolf_host::sideload::GameDescriptor) -> Result<Session, String> {
+            self.inner.start(game)
+        }
+
+        fn controls_cache(&self) -> Option<wolf_host::game_controls::ControlsCache> {
+            Some(wolf_host::game_controls::ControlsCache::new(&self.cache))
+        }
+
+        fn scan_files(
+            &self,
+            _game: &wolf_host::sideload::GameDescriptor,
+        ) -> Option<Rc<dyn GameFiles>> {
+            self.scans_asked.set(self.scans_asked.get() + 1);
+            self.data
+                .as_ref()
+                .map(|data| wolf_host::open_dir_files(data))
+        }
+    }
+
+    fn controls_app(
+        name: &str,
+        data: Option<std::path::PathBuf>,
+    ) -> (
+        MobileApp,
+        std::path::PathBuf,
+        std::rc::Rc<std::cell::Cell<u32>>,
+    ) {
+        let cache = std::env::temp_dir().join(format!(
+            "easywolf-app-controls-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache);
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut app = MobileApp::launcher(Box::new(ControlsLibrary {
+            inner: FakeLibrary {
+                count: std::rc::Rc::new(std::cell::Cell::new(3)),
+                started: Started::default(),
+                scans: std::rc::Rc::default(),
+                import_dir: None,
+                removed: Started::default(),
+                hides: std::rc::Rc::default(),
+                game_settings: None,
+            },
+            cache: cache.clone(),
+            data,
+            scans_asked: std::rc::Rc::clone(&asked),
+        }));
+        app.on_resize(PhysicalSize::new(W, H));
+        (app, cache, asked)
+    }
+
+    fn real_game_data() -> Option<std::path::PathBuf> {
+        let data =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data");
+        data.is_dir().then_some(data)
+    }
+
+    #[test]
+    fn a_game_is_scanned_while_it_plays_and_the_pad_follows_what_it_reads() {
+        let Some(data) = real_game_data() else {
+            eprintln!("skipped: the UTF-8 3.x game is not in .targets");
+            return;
+        };
+        let (mut app, cache, asked) = controls_app("scan", Some(data));
+        tap_card(&mut app, 0);
+        assert!(!app.is_launcher());
+        assert_eq!(asked.get(), 1);
+        assert_eq!(
+            app.tracker().mode(),
+            PadMode::Classic,
+            "every button until the scan is done"
+        );
+        let mut frames = 0;
+        while app.controls_scan.is_some() {
+            frames += 1;
+            assert!(frames < 100_000, "the scan must end");
+            tick(&mut app);
+        }
+        let found = app.controls_found.get("game-0").copied().expect("found");
+        assert_eq!(app.tracker().mode(), PadMode::of(&found));
+        assert_eq!(
+            wolf_host::game_controls::ControlsCache::new(&cache).load("game-0"),
+            Some(found),
+            "kept for the next start"
+        );
+        // Another start of the same game is not scanned again, and the pad is right at once.
+        app.show_library();
+        assert!(app.controls_scan.is_none());
+        tap_card(&mut app, 0);
+        assert_eq!(asked.get(), 1, "the files were not asked for again");
+        assert_eq!(app.tracker().mode(), PadMode::of(&found));
+        // A game never scanned starts with every button.
+        app.show_library();
+        tap_card(&mut app, 2);
+        assert_eq!(app.tracker().mode(), PadMode::Classic);
+        assert_eq!(asked.get(), 2);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn a_game_with_nothing_to_scan_keeps_every_button_and_is_dropped_from_the_scan() {
+        let (mut app, cache, asked) = controls_app("empty", None);
+        tap_card(&mut app, 0);
+        assert!(!app.is_launcher());
+        assert_eq!(asked.get(), 1);
+        assert!(app.controls_scan.is_none(), "no files: no scan");
+        assert_eq!(app.tracker().mode(), PadMode::Classic);
+        tick(&mut app);
+        assert!(app.controls_found.is_empty());
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn leaving_a_game_drops_its_scan() {
+        let Some(data) = real_game_data() else {
+            eprintln!("skipped: the UTF-8 3.x game is not in .targets");
+            return;
+        };
+        let (mut app, cache, _) = controls_app("leave", Some(data));
+        tap_card(&mut app, 0);
+        assert!(app.controls_scan.is_some());
+        app.show_library();
+        assert!(app.controls_scan.is_none());
+        assert!(app.controls_found.is_empty());
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
     #[test]
     fn the_library_hints_at_keys_only_after_a_key_and_at_a_controller_after_its_button() {
         let (mut app, _, _) = launcher(2);
@@ -4938,9 +5490,10 @@ mod tests {
         app.on_touch(1, TouchPhase::Started, at.0, at.1);
         assert_eq!(hints(&app), InputHintMode::Touch);
         app.on_touch(1, TouchPhase::Ended, at.0, at.1);
-        // A button of a controller, which Android reports as an unidentified key with its code.
-        let button_a = Key::Unidentified(NativeKey::Android(96));
-        app.on_key(&button_a, None, ElementState::Pressed, false);
+        // A button of a controller, which Android reports as an unidentified key with its code
+        // (Select, which only switches the layout: A would start the focused game).
+        let select = Key::Unidentified(NativeKey::Android(109));
+        app.on_key(&select, None, ElementState::Pressed, false);
         assert_eq!(hints(&app), InputHintMode::Controller);
         // And a key of a keyboard after it.
         app.on_key(

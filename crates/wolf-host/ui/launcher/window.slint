@@ -48,6 +48,11 @@ export component LauncherWindow inherits Window {
 
     // Which controls the player is using, for the hints: 0 touch (none shown), 1 keyboard, 2 controller.
     in property <int> input-hint-mode: 0;
+    // The card a controller's D-pad has reached (a place among the cards shown), -1 for none. The
+    // ring is drawn only while the hints are a keyboard's or a controller's: a finger has no focus.
+    in property <int> focused-index: -1;
+    // The columns of the shelf (1 in the list): a controller's up and down step by this many.
+    out property <int> columns: root.cols;
 
     // ----- how the library shows -----
     // 0 the shelf of covers, 1 the compact list.
@@ -232,6 +237,19 @@ export component LauncherWindow inherits Window {
             x: root.content-x + Math.mod(index, root.cols) * (root.card-w + root.gap) + (root.list-mode ? root.card-w - 28px : root.card-w / 2),
             y: root.bar-h + root.search-h + root.sub-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + (root.list-mode ? root.card-h / 2 : root.card-w / 2) + grid.content-y,
         };
+    }
+    // Scrolls the shelf, if it must, so that the card shown at `index` is wholly in view.
+    public function reveal-card(index: int) {
+        if (index < 0) {
+            return;
+        }
+        let top = root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap);
+        let bottom = top + root.card-h;
+        if (top - root.gap < -grid.content-y) {
+            grid.content-y = -Math.max(0px, top - root.gap);
+        } else if (bottom + root.gap > -grid.content-y + grid.height) {
+            grid.content-y = -(bottom + root.gap - grid.height);
+        }
     }
     // Opens the search row and puts the cursor in it.
     public function open-search() {
@@ -664,6 +682,7 @@ export component LauncherWindow inherits Window {
                         width: parent.width;
                         height: parent.height;
                         game: game;
+                        is-focused: root.focused-index == i && root.input-hint-mode > 0;
                         title-h: root.title-h;
                         launch => {
                             if (game.is-installable) {
@@ -682,6 +701,7 @@ export component LauncherWindow inherits Window {
                         width: parent.width;
                         height: parent.height;
                         game: game;
+                        is-focused: root.focused-index == i && root.input-hint-mode > 0;
                         launch => {
                             if (game.is-installable) {
                                 root.action-item = game;

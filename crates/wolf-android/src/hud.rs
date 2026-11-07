@@ -9,7 +9,7 @@ use std::f64::consts::{FRAC_PI_4, PI, TAU};
 use wolf_core::Direction;
 use wolf_host::DpadStyle;
 
-use crate::input::{Circle, DpadDirections, HudLayout, TouchControl, TouchTracker};
+use crate::input::{Circle, DpadDirections, HudLayout, PadMode, TouchControl, TouchTracker};
 
 /// Idle control fills: subtle frosted acrylic.
 const IDLE_FILL: [u8; 4] = [20, 20, 26, 65];
@@ -53,11 +53,14 @@ enum Glyph {
     C,
     /// An upward arrow: Dash.
     Shift,
+    /// A Y: pad button 4.
+    Y,
 }
 
-/// The glyph printed on an action button.
-fn label(control: TouchControl) -> Option<Glyph> {
+/// The glyph printed on an action button of a pad in `mode`.
+fn label(mode: PadMode, control: TouchControl) -> Option<Glyph> {
     match control {
+        TouchControl::Dash if mode == PadMode::Four => Some(Glyph::Y),
         TouchControl::Confirm => Some(Glyph::Z),
         TouchControl::Cancel => Some(Glyph::X),
         TouchControl::Sub => Some(Glyph::C),
@@ -331,6 +334,11 @@ impl Canvas<'_> {
                     .collect();
                 chain(&points)
             }
+            Glyph::Y => vec![
+                (at(-0.75, -0.9), at(0.0, 0.0)),
+                (at(0.75, -0.9), at(0.0, 0.0)),
+                (at(0.0, 0.0), at(0.0, 0.95)),
+            ],
             // A hollow upward arrow: a head over a shaft.
             Glyph::Shift => chain(&[
                 at(0.0, -0.95),
@@ -423,7 +431,7 @@ pub(crate) fn draw_controls(
     draw_dpad(canvas, layout, dpad);
     for control in TouchControl::BUTTONS {
         if let Some(circle) = layout.button(control) {
-            draw_button(canvas, circle, label(control), held(control));
+            draw_button(canvas, circle, label(layout.mode, control), held(control));
         }
     }
 }

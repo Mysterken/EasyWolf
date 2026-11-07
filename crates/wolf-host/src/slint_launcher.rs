@@ -105,6 +105,9 @@ pub enum LauncherUiEvent {
     SaveDetails(usize),
     /// The message at the bottom was dismissed.
     DismissMessage,
+    /// The details sheet of game `n` came up: the host may tell what controls the game reads
+    /// ([`SlintLauncher::set_controls`]).
+    OpenDetails(usize),
 }
 
 /// A widget of the launcher a front end (or a test) can aim a pointer at.
@@ -334,6 +337,8 @@ pub struct ImportShown {
 
 /// What the launcher keeps of a game to draw it again at another size.
 struct Game {
+    /// The name the game's files are kept under.
+    slug: String,
     title: String,
     source_label: &'static str,
     path: String,
@@ -433,6 +438,9 @@ fn index(value: usize) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
 
+/// How many orders the sub-header's sort chip steps through ([`LauncherSortMode`]).
+const SORT_MODES: i32 = 5;
+
 /// A component index as a place in a list, `None` for the "none" of -1.
 fn place(value: i32) -> Option<usize> {
     usize::try_from(value).ok()
@@ -452,6 +460,12 @@ pub struct SlintLauncher {
     shown_favorites_only: bool,
     /// The image the details sheet was given by [`Self::set_details_icon`].
     details_icon: Option<Vec<u8>>,
+    /// The card a controller's D-pad stands on, a place among the cards shown; -1 for none.
+    focused: i32,
+    /// What each game (by slug) was found to read, in words ([`Self::set_controls`]).
+    controls: std::collections::HashMap<String, String>,
+    /// The details sheet has been up since [`LauncherUiEvent::OpenDetails`] was raised.
+    details_announced: bool,
     patches: Vec<PatchData>,
     texts: Texts,
     message_is_notice: bool,
@@ -505,6 +519,9 @@ impl SlintLauncher {
             shown_sort: 0,
             shown_favorites_only: false,
             details_icon: None,
+            focused: -1,
+            controls: std::collections::HashMap::new(),
+            details_announced: false,
             patches: Vec::new(),
             texts: Texts::default(),
             message_is_notice: false,
@@ -604,6 +621,7 @@ impl SlintLauncher {
             .iter()
             .enumerate()
             .map(|(at, game)| Game {
+                slug: game.slug.clone(),
                 title: game.title.clone(),
                 source_label: if game.is_archive { "Archive" } else { "Folder" },
                 path: game.source_path.display().to_string(),
@@ -736,6 +754,197 @@ impl SlintLauncher {
     /// The order the games are listed in.
     pub fn sort_mode(&self) -> LauncherSortMode {
         LauncherSortMode::from_index(self.ui.get_sort_mode())
+    }
+
+    // ----- what the game reads -----
+
+    /// Says what the game `slug` reads, in words (`None` forgets it): the details sheet lists it.
+    pub fn set_controls(&mut self, slug: &str, summary: Option<&str>) {
+        match summary {
+            Some(summary) => {
+                self.controls.insert(slug.to_owned(), summary.to_owned());
+            }
+            None => {
+                self.controls.remove(slug);
+            }
+        }
+        self.rebuild_games();
+    }
+
+    // ----- a controller on the shelf -----
+
+    /// The card a controller's D-pad stands on, a place among the cards shown; -1 when there is
+    /// no card.
+    pub fn focused_index(&self) -> i32 {
+        self.focused
+    }
+
+    /// How many cards a row of the shelf holds (1 in the list): a controller's up and down step
+    /// by this many.
+    pub fn columns(&self) -> usize {
+        usize::try_from(self.ui.get_columns()).unwrap_or(1).max(1)
+    }
+
+    fn shown_count(&self) -> i32 {
+        index(slint::Model::row_count(&self.ui.get_games()))
+    }
+
+    /// Puts the focus on card `at` (kept among the cards shown) and scrolls it into view.
+    pub fn set_focused_index(&mut self, at: i32) {
+        let count = self.shown_count();
+        let at = if count == 0 {
+            -1
+        } else {
+            at.clamp(0, count - 1)
+        };
+        if at != self.focused {
+            self.focused = at;
+            self.ui.set_focused_index(at);
+            self.ui.invoke_reveal_card(at);
+            self.fresh = true;
+        }
+    }
+
+    /// The focus moves to the next card.
+    pub fn focus_next(&mut self) {
+        self.set_focused_index(self.focused.saturating_add(1));
+    }
+
+    /// The focus moves to the previous card.
+    pub fn focus_prev(&mut self) {
+        self.set_focused_index(self.focused.saturating_sub(1));
+    }
+
+    /// The focus moves up a row of `cols` cards (to the first card from the first row).
+    pub fn focus_up(&mut self, cols: usize) {
+        let step = index(cols.max(1));
+        self.set_focused_index(self.focused.saturating_sub(step));
+    }
+
+    /// The focus moves down a row of `cols` cards; the last row's short end takes it to the last
+    /// card.
+    pub fn focus_down(&mut self, cols: usize) {
+        let step = index(cols.max(1));
+        self.set_focused_index(self.focused.saturating_add(step));
+    }
+
+    /// The place in the library of the game the focus is on.
+    pub fn activate_focused(&self) -> Option<usize> {
+        let games = self.ui.get_games();
+        let row = usize::try_from(self.focused).ok()?;
+        place(slint::Model::row_data(&games, row)?.id)
+    }
+
+    /// The controller's confirm button: it answers the sheet or the question that is up with its
+    /// main button (play, install, allow, keep), and with none up it starts the game under the
+    /// focus, or opens the sheet of an archive to install. A question whose main button deletes
+    /// something is not answered: that stays a touch. True when it did something.
+    pub fn press_primary(&mut self) -> bool {
+        let ui = &self.ui;
+        let mut events = self.events.borrow_mut();
+        if ui.get_action_open() {
+            let item = ui.get_action_item();
+            let Some(at) = place(item.id) else {
+                return false;
+            };
+            events.push(if item.is_installable {
+                LauncherUiEvent::InstallGame(at)
+            } else {
+                LauncherUiEvent::Launch(at)
+            });
+        } else if ui.get_shared_ask_open() {
+            ui.set_shared_ask_open(false);
+            events.push(LauncherUiEvent::AllowSharedFolder);
+        } else if ui.get_post_extract_archive_open() {
+            // The archive is kept; deleting it is for a finger.
+            ui.set_post_extract_archive_open(false);
+            events.push(LauncherUiEvent::KeepArchive);
+        } else if self.has_dialog() {
+            return false;
+        } else {
+            drop(events);
+            let Some(at) = self.activate_focused() else {
+                return false;
+            };
+            let Some(game) = self.games.get(at) else {
+                return false;
+            };
+            if game.installable {
+                self.set_action_game(at);
+                self.ui.set_action_open(true);
+            } else {
+                self.events.borrow_mut().push(LauncherUiEvent::Launch(at));
+            }
+        }
+        self.fresh = true;
+        true
+    }
+
+    /// The controller's Y button: the sheet of the game under the focus.
+    pub fn open_focused_actions(&mut self) -> bool {
+        if self.has_dialog() {
+            return false;
+        }
+        let Some(at) = self.activate_focused() else {
+            return false;
+        };
+        self.set_action_game(at);
+        self.ui.set_action_open(true);
+        self.fresh = true;
+        true
+    }
+
+    /// The controller's X button: opens the search row, or closes it with its text cleared.
+    pub fn toggle_search(&mut self) {
+        if self.has_dialog() || self.ui.get_library_count() == 0 {
+            return;
+        }
+        if self.ui.get_search_open() {
+            self.ui.set_search_open(false);
+            self.ui.set_search_text(SharedString::new());
+            self.apply_search();
+        } else {
+            self.ui.invoke_open_search();
+        }
+        self.fresh = true;
+    }
+
+    /// The controller's Select button: the shelf becomes the list and the list the shelf.
+    pub fn toggle_layout(&mut self) {
+        let next = match self.layout_mode() {
+            LayoutMode::Grid => LayoutMode::List,
+            LayoutMode::List => LayoutMode::Grid,
+        };
+        self.set_layout_mode(next);
+        let at = self.focused;
+        self.ui.invoke_reveal_card(at);
+    }
+
+    /// The controller's shoulder buttons: the order of the games steps on (`forward`) or back.
+    pub fn step_sort(&mut self, forward: bool) {
+        let modes = SORT_MODES;
+        let now = self.ui.get_sort_mode().rem_euclid(modes);
+        let next = if forward {
+            (now + 1) % modes
+        } else {
+            (now + modes - 1) % modes
+        };
+        self.ui.set_sort_mode(next);
+        self.apply_search();
+        self.fresh = true;
+    }
+
+    /// Keeps the focus on a card that is shown: the first when there was none, the last when the
+    /// cards got fewer.
+    fn keep_focus(&mut self) {
+        let count = self.shown_count();
+        let at = if count == 0 {
+            -1
+        } else {
+            self.focused.clamp(0, count - 1)
+        };
+        self.focused = at;
+        self.ui.set_focused_index(at);
     }
 
     /// Says whether the work shown can be cancelled: its cancel button shows only then. Taking
@@ -968,8 +1177,16 @@ impl SlintLauncher {
 
     /// What the player pressed since the last call.
     pub fn take_events(&mut self) -> Vec<LauncherUiEvent> {
-        let events = std::mem::take(&mut *self.events.borrow_mut());
+        let mut events = std::mem::take(&mut *self.events.borrow_mut());
         self.apply_search();
+        // The details sheet coming up is one event, however long it stays.
+        let editing = self.ui.get_edit_open();
+        if editing && !self.details_announced {
+            self.details_announced = true;
+            events.extend(place(self.ui.get_action_item().id).map(LauncherUiEvent::OpenDetails));
+        } else if !editing {
+            self.details_announced = false;
+        }
         events
     }
 
@@ -1101,6 +1318,12 @@ impl SlintLauncher {
                 game.engine.as_str()
             }),
             version_label: SharedString::from(game.version.as_deref().unwrap_or_default()),
+            controls_label: SharedString::from(
+                self.controls
+                    .get(&game.slug)
+                    .map(String::as_str)
+                    .unwrap_or_default(),
+            ),
             saves_count: i32::try_from(game.saves).unwrap_or(i32::MAX),
             patches_count: i32::try_from(game.patches).unwrap_or(i32::MAX),
             has_icon: game.icon.is_some(),
@@ -1173,6 +1396,7 @@ impl SlintLauncher {
             .map(|(at, game)| self.game_item(at, game, 15.0))
             .collect();
         self.ui.set_games(ModelRc::new(VecModel::from(items)));
+        self.keep_focus();
         self.refresh_action_game();
         self.fresh = true;
     }
@@ -1561,6 +1785,88 @@ mod tests {
         }
         launcher.dispatch_pointer(x, y, PointerPhase::Release);
         launcher.refresh();
+    }
+
+    #[test]
+    fn a_controller_walks_the_cards_and_stops_at_the_ends() {
+        let mut launcher = launcher(5, (960, 540));
+        assert_eq!(launcher.focused_index(), 0, "the first card has the focus");
+        launcher.focus_prev();
+        assert_eq!(launcher.focused_index(), 0, "not before the first");
+        launcher.focus_next();
+        launcher.focus_next();
+        assert_eq!(launcher.focused_index(), 2);
+        launcher.focus_down(2);
+        assert_eq!(launcher.focused_index(), 4);
+        launcher.focus_down(2);
+        assert_eq!(launcher.focused_index(), 4, "the last card holds");
+        launcher.focus_up(2);
+        assert_eq!(launcher.focused_index(), 2);
+        launcher.focus_up(9);
+        assert_eq!(
+            launcher.focused_index(),
+            0,
+            "a row past the top is the first card"
+        );
+        launcher.set_focused_index(99);
+        assert_eq!(launcher.focused_index(), 4);
+        assert!(launcher.columns() >= 1);
+    }
+
+    #[test]
+    fn a_library_with_no_games_has_nothing_to_focus() {
+        let mut launcher = launcher(0, (960, 540));
+        assert_eq!(launcher.focused_index(), -1);
+        launcher.focus_next();
+        launcher.focus_down(3);
+        assert_eq!(launcher.focused_index(), -1);
+        assert_eq!(launcher.activate_focused(), None);
+        assert!(!launcher.press_primary());
+        assert!(!launcher.open_focused_actions());
+        assert!(launcher.take_events().is_empty());
+    }
+
+    #[test]
+    fn confirm_starts_the_game_under_the_focus_and_answers_a_sheet_with_its_main_button() {
+        let mut launcher = launcher(4, (960, 540));
+        launcher.set_focused_index(2);
+        assert_eq!(launcher.activate_focused(), Some(2));
+        assert!(launcher.press_primary());
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(2)]);
+        // The sheet of a game, then confirm on it plays that game.
+        launcher.set_focused_index(0);
+        assert!(launcher.open_focused_actions());
+        assert!(launcher.has_dialog());
+        assert!(launcher.press_primary());
+        assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(0)]);
+        // While a sheet is up the sheet is answered, not another card started.
+        assert!(!launcher.open_focused_actions());
+    }
+
+    #[test]
+    fn select_swaps_the_layout_and_the_shoulders_step_the_order() {
+        let mut launcher = launcher(3, (960, 540));
+        let first = launcher.layout_mode();
+        launcher.toggle_layout();
+        assert_ne!(launcher.layout_mode(), first);
+        launcher.toggle_layout();
+        assert_eq!(launcher.layout_mode(), first);
+        let sort = launcher.sort_mode();
+        launcher.step_sort(true);
+        let next = launcher.sort_mode();
+        assert_ne!(next, sort);
+        launcher.step_sort(false);
+        assert_eq!(launcher.sort_mode(), sort);
+    }
+
+    #[test]
+    fn the_search_row_opens_and_closes_with_the_x_button() {
+        let mut launcher = launcher(3, (960, 540));
+        assert!(!launcher.is_search_open());
+        launcher.toggle_search();
+        assert!(launcher.is_search_open());
+        launcher.toggle_search();
+        assert!(!launcher.is_search_open());
     }
 
     /// Writes the frame as a PNG when `LAUNCHER_DUMP` names a folder (a look at the layout).
@@ -2603,7 +2909,16 @@ mod tests {
         tap(&mut launcher, LauncherSpot::CardMenu(0));
         tap(&mut launcher, LauncherSpot::EditRow);
         tap(&mut launcher, LauncherSpot::ChangeIcon);
-        assert_eq!(launcher.take_events(), [LauncherUiEvent::ChangeIcon]);
+        // The sheet asked what the game reads when it opened, and the icon was asked for.
+        let events = launcher.take_events();
+        assert!(events.contains(&LauncherUiEvent::ChangeIcon), "{events:?}");
+        assert!(
+            events.iter().all(|event| matches!(
+                event,
+                LauncherUiEvent::ChangeIcon | LauncherUiEvent::OpenDetails(_)
+            )),
+            "{events:?}"
+        );
         assert!(
             launcher.has_dialog(),
             "the sheet waits for the picked image"

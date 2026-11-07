@@ -3486,14 +3486,21 @@ impl EngineHost {
     /// the game's own frame ([`Self::presentation`]) in its middle. [`Self::render`] does this
     /// whenever the scene is extended.
     fn composite_extended_output(&mut self) {
+        let factor = self.ui_scale.max(1);
+        // The game's frame in the scene's own pixels: it is drawn over the middle of the output,
+        // so only the margins around it are enlarged from the scene.
+        let (inner_w, inner_h) = {
+            let shown = self.presentation();
+            (shown.width / factor, shown.height / factor)
+        };
         let Some(scene) = self.extended_scene.as_ref() else {
             return;
         };
-        let factor = self.ui_scale.max(1);
-        scene.upscale_into(factor, &mut self.extended_output);
-        let shown = self.presentation();
-        let left = self.extended_output.width.saturating_sub(shown.width) / 2;
-        let top = self.extended_output.height.saturating_sub(shown.height) / 2;
+        scene.upscale_margins_into(factor, (inner_w, inner_h), &mut self.extended_output);
+        // The margin is a whole number of scene pixels ([`Camera2D::extended_size`] extends by an
+        // even number), so the game's frame meets the enlarged margins exactly.
+        let left = scene.width.saturating_sub(inner_w) / 2 * factor;
+        let top = scene.height.saturating_sub(inner_h) / 2 * factor;
         let (left, top) = (
             i32::try_from(left).unwrap_or(i32::MAX),
             i32::try_from(top).unwrap_or(i32::MAX),
@@ -3697,6 +3704,13 @@ impl EngineHost {
     pub fn hud_drag(&mut self, dy: i32) -> bool {
         let extent = self.hud_scroll_extent();
         self.hud.handle_drag(dy, extent)
+    }
+
+    /// A finger or pointer moved `dx` pixels to the right since the panel last panned; see
+    /// [`DiagnosticHud::handle_pan`]. `max_pan` is how many characters the rows overflow the card
+    /// ([`crate::SettingsSession::hud_max_pan`]). True when it panned.
+    pub fn hud_pan(&mut self, dx: i32, max_pan: u32) -> bool {
+        self.hud.handle_pan(dx, max_pan)
     }
 
     /// The mouse wheel moved `lines` lines, positive toward the end of the list; see
@@ -4743,16 +4757,17 @@ mod tests {
         host.render();
         assert!(host.extended_frame().is_none(), "off by default");
 
-        // A 20:9 screen over the 320 x 240 game: 533 columns, the game's frame in the middle.
+        // A 20:9 screen over the 320 x 240 game: 533 columns, made 534; the game's frame is in the
+        // middle.
         host.set_extend_aspect(Some(20.0 / 9.0));
         host.render();
         let shown = host.presentation().clone();
         let frame = host.extended_frame().expect("an extended frame").clone();
-        assert_eq!((frame.width, frame.height), (533, 240));
+        assert_eq!((frame.width, frame.height), (534, 240));
         for y in 0..shown.height {
             for x in 0..shown.width {
                 assert_eq!(
-                    frame.get_pixel(x + 106, y),
+                    frame.get_pixel(x + 107, y),
                     shown.get_pixel(x, y),
                     "({x}, {y})"
                 );
@@ -4763,7 +4778,7 @@ mod tests {
         host.set_extend_aspect(Some(9.0 / 16.0));
         host.render();
         let tall = host.extended_frame().expect("an extended frame");
-        assert_eq!((tall.width, tall.height), (320, 569));
+        assert_eq!((tall.width, tall.height), (320, 570));
 
         // Back to the game's own shape, bad shapes and off: nothing extra.
         for aspect in [Some(4.0 / 3.0), Some(0.0), Some(f32::NAN), None] {
@@ -4780,16 +4795,16 @@ mod tests {
         let tile = host.tile_size as f32;
         let map_w = host.map.width as f32 * tile;
         host.set_extend_aspect(Some(20.0 / 9.0));
-        let widened_left = host.camera.x - 106.0;
-        if map_w >= 533.0 {
+        let widened_left = host.camera.x - 107.0;
+        if map_w >= 534.0 {
             assert!(
-                (0.0..=map_w - 533.0).contains(&widened_left),
+                (0.0..=map_w - 534.0).contains(&widened_left),
                 "the widened view stays inside the map: {widened_left}"
             );
         } else {
             assert_eq!(
                 widened_left,
-                -(533.0 - map_w) / 2.0,
+                -(534.0 - map_w) / 2.0,
                 "a small map is centered"
             );
         }
@@ -4813,14 +4828,14 @@ mod tests {
 
         host.set_extend_aspect(Some(20.0 / 9.0));
         host.render();
-        assert_eq!(host.scene_size(), (533, 240));
+        assert_eq!(host.scene_size(), (534, 240));
         let shown = host.shown_frame().clone();
-        assert_eq!((shown.width, shown.height), (533, 240));
+        assert_eq!((shown.width, shown.height), (534, 240));
         let game = host.presentation();
         for y in 0..game.height {
             for x in 0..game.width {
                 assert_eq!(
-                    shown.get_pixel(x + 106, y),
+                    shown.get_pixel(x + 107, y),
                     game.get_pixel(x, y),
                     "({x}, {y})"
                 );
@@ -4840,16 +4855,52 @@ mod tests {
     }
 
     #[test]
+    fn the_enlarged_margins_meet_the_games_frame_without_a_seam() {
+        for ui_scale in [1, 2, 3] {
+            let mut host = host_with_a_parallel_event();
+            host.clear_color = Color::RED;
+            host.set_ui_scale(ui_scale);
+            host.set_extend_aspect(Some(20.0 / 9.0));
+            host.step();
+            host.render();
+            let factor = ui_scale.max(1);
+            let scene = host.extended_scene.clone().expect("an extended scene");
+            let shown = host.shown_frame().clone();
+            let game = host.presentation().clone();
+            let left = (shown.width - game.width) / 2;
+            // The margin is a whole number of the scene's pixels on both sides.
+            assert_eq!(left % factor, 0, "ui scale {factor}");
+            assert_eq!(shown.width - game.width, 2 * left, "ui scale {factor}");
+            // Everything outside the game's frame is the scene enlarged, to the pixel.
+            for y in 0..shown.height {
+                for x in 0..shown.width {
+                    let in_game = x >= left && x < left + game.width;
+                    let expected = if in_game {
+                        game.get_pixel(x - left, y)
+                    } else {
+                        scene.get_pixel(x / factor, y / factor)
+                    };
+                    assert_eq!(
+                        shown.get_pixel(x, y),
+                        expected,
+                        "({x}, {y}) at ui scale {factor}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_extended_frame_is_at_the_ui_scale_and_its_scene_is_not() {
         let mut host = host_with_a_parallel_event();
         host.set_ui_scale(2);
         host.set_extend_aspect(Some(20.0 / 9.0));
         host.step();
         host.render();
-        assert_eq!(host.scene_size(), (533, 240));
+        assert_eq!(host.scene_size(), (534, 240));
         assert_eq!(
             (host.shown_frame().width, host.shown_frame().height),
-            (1066, 480)
+            (1068, 480)
         );
     }
 
@@ -4924,9 +4975,9 @@ mod tests {
         host.render();
         let shown = host.presentation().clone();
         let frame = host.extended_frame().expect("an extended frame").clone();
-        assert_eq!((frame.width, frame.height), (1066, 480));
-        assert_eq!(frame.get_pixel(212, 0), shown.get_pixel(0, 0));
-        assert_eq!(frame.get_pixel(212 + 639, 479), shown.get_pixel(639, 479));
+        assert_eq!((frame.width, frame.height), (1068, 480));
+        assert_eq!(frame.get_pixel(214, 0), shown.get_pixel(0, 0));
+        assert_eq!(frame.get_pixel(214 + 639, 479), shown.get_pixel(639, 479));
 
         host.events.world.map_zoom.change(0, 0, 150, 0);
         host.step();
