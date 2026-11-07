@@ -288,6 +288,27 @@ impl PictureOrder {
     }
 }
 
+impl PictureOrder {
+    /// The IDs of the pictures in `slot`, the inverse of [`Self::slot_of`]; `None` for a slot
+    /// this order does not have.
+    pub fn id_range(self, slot: PictureSlot) -> Option<std::ops::RangeInclusive<i32>> {
+        match (self, slot) {
+            (Self::AfterScene, PictureSlot::UnderneathAll) => Some(i32::MIN..=-400_000),
+            (Self::AfterScene, PictureSlot::AbovePanorama) => Some(-399_999..=-300_000),
+            (Self::AfterScene, PictureSlot::AboveBaseTiles) => Some(-299_999..=-200_000),
+            (Self::AfterScene, PictureSlot::AboveCharacters) => Some(-199_999..=-100_000),
+            (Self::AfterScene, PictureSlot::AboveStars) => Some(-99_999..=-1),
+            (Self::AfterScene | Self::Legacy, PictureSlot::AfterScene) => Some(0..=99_999),
+            (Self::AfterScene | Self::Legacy, PictureSlot::AfterWindows) => {
+                Some(100_000..=i32::MAX)
+            }
+            (Self::Legacy, PictureSlot::BehindGround) => Some(i32::MIN..=-100_000),
+            (Self::Legacy, PictureSlot::OverGround) => Some(-99_999..=-1),
+            _ => None,
+        }
+    }
+}
+
 /// Draws every picture of `pictures` onto `dest` by ascending
 /// `(z_order, id)`, as Game.exe sorts them (the comparator): a higher Z-order draws above, and among equal Z-orders the
 /// higher ID. Images come from `textures`, keyed by file name, and the
@@ -369,24 +390,39 @@ impl PictureLayer<'_> {
     /// `(z_order, id)` as [`render_pictures_scaled`] does (the order inside
     /// a Game.exe bucket is its source vector's).
     pub fn draw(&self, dest: &mut FrameBuffer, slot: PictureSlot) {
-        let mut ordered: Vec<(i32, &Picture)> = self
-            .pictures
-            .iter()
-            .filter(|&(id, _)| self.order.slot_of(id) == slot)
-            .collect();
+        let Some(bounds) = self.order.id_range(slot) else {
+            return;
+        };
+        let mut slot_pictures = self.pictures.range(bounds.clone()).peekable();
+        let Some(&(_, first)) = slot_pictures.peek() else {
+            return;
+        };
+        let z_order = first.z_order;
+        if slot_pictures.all(|(_, picture)| picture.z_order == z_order) {
+            // One Z-order: the IDs' ascending order is the drawing order.
+            for (_, picture) in self.pictures.range(bounds) {
+                self.draw_one(dest, picture);
+            }
+            return;
+        }
+        let mut ordered: Vec<(i32, &Picture)> = self.pictures.range(bounds).collect();
         ordered.sort_by_key(|&(id, picture)| (picture.z_order, id));
         for (_, picture) in ordered {
-            draw_picture_scaled(
-                dest,
-                self.fonts,
-                picture,
-                self.textures,
-                self.images,
-                self.scroll,
-                self.origin,
-                self.scale,
-            );
+            self.draw_one(dest, picture);
         }
+    }
+
+    fn draw_one(&self, dest: &mut FrameBuffer, picture: &Picture) {
+        draw_picture_scaled(
+            dest,
+            self.fonts,
+            picture,
+            self.textures,
+            self.images,
+            self.scroll,
+            self.origin,
+            self.scale,
+        );
     }
 }
 
@@ -1724,6 +1760,64 @@ mod tests {
     use wolf_core::picture::{Anchor, PictureAction, PictureChange, PictureCommand, PictureSource};
     use wolf_core::picture_effect::PictureEffect;
     use wolf_core::text_codes::expand;
+
+    #[test]
+    fn id_ranges_are_the_slots_of_their_ids() {
+        let boundaries = [
+            i32::MIN,
+            -400_001,
+            -400_000,
+            -399_999,
+            -300_000,
+            -299_999,
+            -200_000,
+            -199_999,
+            -100_001,
+            -100_000,
+            -99_999,
+            -1,
+            0,
+            99_999,
+            100_000,
+            i32::MAX,
+        ];
+        let slots = [
+            PictureSlot::UnderneathAll,
+            PictureSlot::AbovePanorama,
+            PictureSlot::AboveBaseTiles,
+            PictureSlot::AboveCharacters,
+            PictureSlot::AboveStars,
+            PictureSlot::AfterScene,
+            PictureSlot::AfterWindows,
+            PictureSlot::BehindGround,
+            PictureSlot::OverGround,
+        ];
+        for order in [PictureOrder::AfterScene, PictureOrder::Legacy] {
+            for id in boundaries {
+                let slot = order.slot_of(id);
+                assert!(
+                    order
+                        .id_range(slot)
+                        .is_some_and(|range| range.contains(&id)),
+                    "{id} in {order:?}"
+                );
+                // And in no other slot of the order.
+                for other in slots.into_iter().filter(|&other| other != slot) {
+                    assert!(
+                        !order
+                            .id_range(other)
+                            .is_some_and(|range| range.contains(&id)),
+                        "{id} is not in {other:?} of {order:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(PictureOrder::Legacy.id_range(PictureSlot::AboveStars), None);
+        assert_eq!(
+            PictureOrder::AfterScene.id_range(PictureSlot::OverGround),
+            None
+        );
+    }
 
     /// `draw_scaled` as it was before the scanline path: every pixel through
     /// [`Paint::put`].

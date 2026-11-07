@@ -86,27 +86,11 @@ pub fn render_autotile(
     frame_index: u32,
 ) {
     let half = tile_size / 2;
-    if half == 0 {
-        return;
-    }
-    let pattern = raw % AUTOTILE_ID_BASE;
-    let row = |divisor: u32| ((pattern / divisor) % 10).min(AUTOTILE_ROWS - 1);
-    let frames = (texture.width / tile_size).max(1);
-    let frame_x = (frame_index % frames).saturating_mul(tile_size);
     let offset = i32::try_from(half).unwrap_or(i32::MAX);
-    let quarters = [
-        (1000, 0, 0),    // top-left
-        (100, half, 0),  // top-right
-        (10, 0, half),   // bottom-left
-        (1, half, half), // bottom-right
-    ];
-    for (divisor, qx, qy) in quarters {
-        let source = Rect::new(
-            frame_x.saturating_add(qx),
-            row(divisor).saturating_mul(tile_size).saturating_add(qy),
-            half,
-            half,
-        );
+    let Some(quarters) = autotile_quarters(texture, raw, tile_size, frame_index) else {
+        return;
+    };
+    for (source, qx, qy) in quarters {
         let dx = if qx == 0 { 0 } else { offset };
         let dy = if qy == 0 { 0 } else { offset };
         texture.blit_rect(
@@ -116,6 +100,59 @@ pub fn render_autotile(
             source,
         );
     }
+}
+
+/// The four quarters of the autotile `raw` in `texture`, top-left first: the source rectangle
+/// and the quarter's offset `(qx, qy)` inside the tile; `None` when the tile is too small to
+/// have quarters.
+fn autotile_quarters(
+    texture: &Texture,
+    raw: u32,
+    tile_size: u32,
+    frame_index: u32,
+) -> Option<[(Rect, u32, u32); 4]> {
+    let half = tile_size / 2;
+    if half == 0 {
+        return None;
+    }
+    let pattern = raw % AUTOTILE_ID_BASE;
+    let row = |divisor: u32| ((pattern / divisor) % 10).min(AUTOTILE_ROWS - 1);
+    let frames = (texture.width / tile_size).max(1);
+    let frame_x = (frame_index % frames).saturating_mul(tile_size);
+    let quarter = |divisor: u32, qx: u32, qy: u32| {
+        let source = Rect::new(
+            frame_x.saturating_add(qx),
+            row(divisor).saturating_mul(tile_size).saturating_add(qy),
+            half,
+            half,
+        );
+        (source, qx, qy)
+    };
+    Some([
+        quarter(1000, 0, 0),    // top-left
+        quarter(100, half, 0),  // top-right
+        quarter(10, 0, half),   // bottom-left
+        quarter(1, half, half), // bottom-right
+    ])
+}
+
+/// True when the four quarters of the autotile `raw` are fully opaque and cover the whole tile,
+/// so that nothing drawn under it shows.
+fn autotile_covers_tile_opaquely(
+    texture: &Texture,
+    raw: u32,
+    tile_size: u32,
+    frame_index: u32,
+) -> bool {
+    // With an odd size the quarters leave the last row and column uncovered.
+    if tile_size == 0 || !tile_size.is_multiple_of(2) {
+        return false;
+    }
+    autotile_quarters(texture, raw, tile_size, frame_index).is_some_and(|quarters| {
+        quarters
+            .iter()
+            .all(|&(source, _, _)| texture.is_rect_opaque(source))
+    })
 }
 
 /// Column and row ranges of the tiles that intersect the camera's viewport,
@@ -175,6 +212,25 @@ pub fn render_layer_rows(
         return;
     };
 
+    // Nothing to draw: an omitted grid has no tiles above the ground, and a set without star or
+    // triangle tiles has no tile for those passes.
+    let tileset = view.tileset;
+    let nothing = match filter {
+        _ if layer_index > 0 && map.tiles.is_empty() => true,
+        StarFilter::StarChipsOnly => !tileset.has_star_tiles(),
+        StarFilter::TriangleChipsOnly => !tileset.has_triangle_tiles(),
+        StarFilter::StarOnly => !tileset.has_star_tiles() && !tileset.has_triangle_tiles(),
+        _ => false,
+    };
+    if nothing {
+        return;
+    }
+    // Base tile 0 shows through the autotiles of the ground layer, unless it is transparent.
+    let ground_source = tile_source_rect(0, tile_size);
+    let need_ground_under_autotile = layer_index == 0
+        && matches!(filter, StarFilter::NonStarOnly | StarFilter::GroundPass)
+        && !view.texture.is_rect_transparent(ground_source);
+
     let (cols, rows) = visible_tiles(camera, tile_size, map.width, map.height);
     for row in rows {
         if only_rows.as_ref().is_some_and(|only| !only.contains(&row)) {
@@ -212,10 +268,14 @@ pub fn render_layer_rows(
                 if let Some(texture) = texture {
                     // On the ground, base tile 0 shows through the
                     // autotile's transparent pixels.
-                    if layer_index == 0
-                        && matches!(filter, StarFilter::NonStarOnly | StarFilter::GroundPass)
+                    if need_ground_under_autotile
+                        && !autotile_covers_tile_opaquely(
+                            texture,
+                            raw,
+                            tile_size,
+                            view.autotile_frame,
+                        )
                     {
-                        let ground_source = tile_source_rect(0, tile_size);
                         view.texture
                             .blit_rect(dest, screen_x, screen_y, ground_source);
                     }
@@ -805,5 +865,180 @@ mod tests {
             row,
             vec![Color::GREEN, Color::GREEN, Color::RED, Color::RED]
         );
+    }
+
+    /// What the ground layer drew before the shortcut: base tile 0, then every autotile.
+    fn ground_with_base_tile_zero_always(
+        view: &TileMapView<'_>,
+        camera: &Camera2D,
+        size: (u32, u32),
+    ) -> FrameBuffer {
+        let mut fb = FrameBuffer::new(size.0, size.1);
+        let tile = view.tile_size;
+        for col in 0..view.map.width {
+            let (x, y) = camera.world_to_screen((col * tile) as f32, 0.0);
+            let raw = view.map.tiles[col as usize];
+            if raw >= AUTOTILE_ID_BASE {
+                view.texture
+                    .blit_rect(&mut fb, x, y, tile_source_rect(0, tile));
+                let slot = MapCollision::tile_slot(raw);
+                if let Some(Some(texture)) = view.autotile_textures.get(slot - 1) {
+                    render_autotile(&mut fb, texture, raw, x, y, tile, view.autotile_frame);
+                }
+            }
+        }
+        fb
+    }
+
+    #[test]
+    fn base_tile_zero_is_skipped_only_under_opaque_autotiles() {
+        let half_clear = |tile: u32| {
+            Texture::from_rgba(
+                tile,
+                AUTOTILE_ROWS * tile,
+                (0..AUTOTILE_ROWS * tile * tile)
+                    .map(|i| {
+                        if i % tile < tile / 2 {
+                            Color::TRANSPARENT
+                        } else {
+                            Color::RED
+                        }
+                    })
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let translucent = |tile: u32| {
+            Texture::from_rgba(
+                tile,
+                AUTOTILE_ROWS * tile,
+                vec![Color::rgba(255, 0, 0, 128); (AUTOTILE_ROWS * tile * tile) as usize],
+            )
+            .unwrap()
+        };
+        for tile in [4, 5] {
+            let opaque = autotile_texture(tile, 1);
+            // Whether the shortcut may hold: opaque quarters over an even tile only.
+            for (name, texture, covers) in [
+                ("opaque", opaque, tile % 2 == 0),
+                ("half clear", half_clear(tile), false),
+                ("translucent", translucent(tile), false),
+            ] {
+                assert_eq!(
+                    autotile_covers_tile_opaquely(&texture, 2 * AUTOTILE_ID_BASE + 4321, tile, 0),
+                    covers,
+                    "{name} at tile size {tile}"
+                );
+                let map = test_map(
+                    2,
+                    1,
+                    &[&[2 * AUTOTILE_ID_BASE + 4321, 2 * AUTOTILE_ID_BASE + 1]],
+                );
+                let tileset = test_tileset();
+                let ground = solid_tiles_texture(tile);
+                let autotiles = [Some(texture)];
+                let view = TileMapView {
+                    map: &map,
+                    tileset: &tileset,
+                    texture: &ground,
+                    autotile_textures: &autotiles,
+                    autotile_frame: 0,
+                    tile_size: tile,
+                };
+                let camera = Camera2D::new(2 * tile, tile);
+                let mut fb = FrameBuffer::new(2 * tile, tile);
+                render_layer(&mut fb, &camera, &view, 0, StarFilter::NonStarOnly);
+                assert_eq!(
+                    fb,
+                    ground_with_base_tile_zero_always(&view, &camera, (2 * tile, tile)),
+                    "{name} at tile size {tile}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_transparent_base_tile_zero_is_never_drawn_under_autotiles() {
+        // The image's first tile is clear: nothing for the autotile's holes to show.
+        let mut ground = solid_tiles_texture(4);
+        for y in 0..4 {
+            for x in 0..4 {
+                ground.pixels[(y * ground.width + x) as usize] = Color::TRANSPARENT;
+            }
+        }
+        let hole = Texture::from_rgba(
+            4,
+            AUTOTILE_ROWS * 4,
+            vec![Color::TRANSPARENT; (AUTOTILE_ROWS * 16) as usize],
+        )
+        .unwrap();
+        let map = test_map(1, 1, &[&[2 * AUTOTILE_ID_BASE + 4444]]);
+        let tileset = test_tileset();
+        let autotiles = [Some(hole)];
+        let view = TileMapView {
+            map: &map,
+            tileset: &tileset,
+            texture: &ground,
+            autotile_textures: &autotiles,
+            autotile_frame: 0,
+            tile_size: 4,
+        };
+        let mut fb = FrameBuffer::new(4, 4);
+        render_layer(
+            &mut fb,
+            &Camera2D::new(4, 4),
+            &view,
+            0,
+            StarFilter::NonStarOnly,
+        );
+        assert_eq!(fb, FrameBuffer::new(4, 4));
+    }
+
+    #[test]
+    fn passes_without_their_tiles_or_layers_draw_nothing() {
+        // No star or triangle in the set: those passes draw nothing, tiles 1 and 2 are still
+        // drawn by the others.
+        let mut plain = test_tileset();
+        plain.passability_flags.fill(0);
+        let map = test_map(2, 1, &[&[1, 2]]);
+        let texture = solid_tiles_texture(4);
+        let view = TileMapView {
+            map: &map,
+            tileset: &plain,
+            texture: &texture,
+            autotile_textures: &[],
+            autotile_frame: 0,
+            tile_size: 4,
+        };
+        let camera = Camera2D::new(8, 4);
+        for filter in [
+            StarFilter::StarOnly,
+            StarFilter::StarChipsOnly,
+            StarFilter::TriangleChipsOnly,
+        ] {
+            let mut fb = FrameBuffer::new(8, 4);
+            render_layer(&mut fb, &camera, &view, 0, filter);
+            assert_eq!(fb, FrameBuffer::new(8, 4), "{filter:?}");
+        }
+        let mut fb = FrameBuffer::new(8, 4);
+        render_layer(&mut fb, &camera, &view, 0, StarFilter::NonStarOnly);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::GREEN));
+        assert_eq!(fb.get_pixel(4, 0), Some(Color::BLUE));
+        // A map that omits its tiles has only the ground layer: base tile 0.
+        let empty = WolfMap {
+            tiles: Vec::new(),
+            layer_count: 2,
+            ..test_map(2, 1, &[&[0, 0]])
+        };
+        let view = TileMapView {
+            map: &empty,
+            ..view
+        };
+        let mut upper = FrameBuffer::new(8, 4);
+        render_layer(&mut upper, &camera, &view, 1, StarFilter::NonStarOnly);
+        assert_eq!(upper, FrameBuffer::new(8, 4));
+        let mut ground = FrameBuffer::new(8, 4);
+        render_layer(&mut ground, &camera, &view, 0, StarFilter::NonStarOnly);
+        assert_eq!(ground.get_pixel(0, 0), Some(Color::WHITE));
     }
 }

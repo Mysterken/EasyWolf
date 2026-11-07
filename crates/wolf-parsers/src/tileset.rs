@@ -115,6 +115,21 @@ impl WolfTileSet {
             && !self.has_attribute(tile_id, passability::STAR_ABOVE)
     }
 
+    /// True if any tile of the set is a star (★).
+    pub fn has_star_tiles(&self) -> bool {
+        self.passability_flags
+            .iter()
+            .any(|&flags| flags & passability::STAR_ABOVE != 0)
+    }
+
+    /// True if any tile of the set is a triangle (▲) without a star
+    /// ([`Self::is_triangle_above`]).
+    pub fn has_triangle_tiles(&self) -> bool {
+        self.passability_flags.iter().any(|&flags| {
+            flags & passability::TRIANGLE_ABOVE != 0 && flags & passability::STAR_ABOVE == 0
+        })
+    }
+
     /// True if the tile takes its passability from the layer below.
     pub fn matches_layer_below(&self, tile_id: usize) -> bool {
         self.has_attribute(tile_id, passability::MATCH_LAYER_BELOW)
@@ -361,6 +376,27 @@ mod tests {
         let squares: Vec<bool> = (0..6).map(|tile| set.is_square(tile)).collect();
         // The tile past the flags is no square.
         assert_eq!(squares, [false, true, true, false, false, false]);
+    }
+
+    #[test]
+    fn star_and_triangle_tiles_are_found_in_the_set() {
+        let with = |flags: &[u32]| WolfTileSet {
+            name: WolfString::new("set"),
+            base_tileset_file: WolfString::default(),
+            auto_tile_files: Vec::new(),
+            tag_numbers: vec![0; flags.len()],
+            passability_flags: flags.to_vec(),
+        };
+        let plain = with(&[0, passability::SQUARE, passability::COUNTER]);
+        assert!(!plain.has_star_tiles() && !plain.has_triangle_tiles());
+        assert!(!with(&[]).has_star_tiles() && !with(&[]).has_triangle_tiles());
+        let star = with(&[0, passability::STAR_ABOVE]);
+        assert!(star.has_star_tiles() && !star.has_triangle_tiles());
+        let triangle = with(&[passability::TRIANGLE_ABOVE]);
+        assert!(!triangle.has_star_tiles() && triangle.has_triangle_tiles());
+        // A tile with both is a star, which wins.
+        let both = with(&[passability::STAR_ABOVE | passability::TRIANGLE_ABOVE]);
+        assert!(both.has_star_tiles() && !both.has_triangle_tiles());
     }
 
     #[test]
