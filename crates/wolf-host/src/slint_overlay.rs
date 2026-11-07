@@ -364,6 +364,8 @@ pub enum PointerPhase {
 #[derive(Debug, Clone, PartialEq)]
 struct Values {
     tab: i32,
+    /// The row a pad or a keyboard has selected on the tab, `-1` for none.
+    focused_row: i32,
     pad_layout: i32,
     dpad_style: i32,
     pad_opacity: f32,
@@ -417,16 +419,18 @@ fn pick<T: Copy>(at: i32, all: &[T]) -> Option<T> {
     usize::try_from(at).ok().and_then(|at| all.get(at)).copied()
 }
 
-/// The options of the component's `gamepad-layout` chips: Type A (Nintendo) and Type B (Xbox).
-const GAMEPAD_NINTENDO: i32 = 0;
-const GAMEPAD_XBOX: i32 = 1;
+/// The options of the component's `gamepad-layout` chips: the right face button confirms, or the
+/// bottom one.
+const GAMEPAD_RIGHT_CONFIRMS: i32 = 0;
+const GAMEPAD_BOTTOM_CONFIRMS: i32 = 1;
 
-/// The chip of the controller layout the player has: Nintendo when confirm and cancel are swapped.
+/// The chip of the controller layout the player has: the right button confirms when confirm and
+/// cancel are swapped.
 fn gamepad_layout(swap_confirm_cancel: bool) -> i32 {
     if swap_confirm_cancel {
-        GAMEPAD_NINTENDO
+        GAMEPAD_RIGHT_CONFIRMS
     } else {
-        GAMEPAD_XBOX
+        GAMEPAD_BOTTOM_CONFIRMS
     }
 }
 
@@ -500,7 +504,12 @@ fn soundfont_names(settings: &PlayerSettings, soundfonts: &[String]) -> Vec<Stri
 }
 
 impl Values {
-    fn of_settings(settings: &PlayerSettings, names: &[String], tab: SettingsTab) -> Self {
+    fn of_settings(
+        settings: &PlayerSettings,
+        names: &[String],
+        tab: SettingsTab,
+        focused_row: Option<usize>,
+    ) -> Self {
         let slider = |setting: Setting| setting.units(settings) / per_unit(setting);
         let soundfont = match &settings.soundfont {
             SoundFontChoice::Builtin => 0,
@@ -508,6 +517,7 @@ impl Values {
         };
         Self {
             tab: index(tab.index()),
+            focused_row: focused_row.map_or(-1, index),
             pad_layout: place(&settings.pad_layout, &PAD_LAYOUTS),
             dpad_style: place(&settings.dpad_style, &DPAD_STYLES),
             pad_opacity: slider(Setting::PadOpacity),
@@ -546,6 +556,7 @@ impl Values {
     fn of_ui(ui: &SettingsModal) -> Self {
         Self {
             tab: ui.get_active_tab(),
+            focused_row: ui.get_focused_row(),
             pad_layout: ui.get_pad_layout(),
             dpad_style: ui.get_dpad_style(),
             pad_opacity: ui.get_pad_opacity(),
@@ -592,6 +603,7 @@ impl Values {
             };
         }
         put!(tab, set_active_tab);
+        put!(focused_row, set_focused_row);
         put!(pad_layout, set_pad_layout);
         put!(dpad_style, set_dpad_style);
         put!(pad_opacity, set_pad_opacity);
@@ -697,8 +709,8 @@ impl Values {
         slider!(fast_forward, Setting::FastForward);
         flag!(fast_forward_latch, Setting::FastForwardLatch);
         if self.gamepad_layout != loaded.gamepad_layout {
-            // Type A is the Nintendo layout (the first option), Type B the Xbox one.
-            settings.pad_confirm_cancel_swap = self.gamepad_layout == GAMEPAD_NINTENDO;
+            // The first option has the right button confirm, which is the swapped layout.
+            settings.pad_confirm_cancel_swap = self.gamepad_layout == GAMEPAD_RIGHT_CONFIRMS;
         }
         flag!(show_collision, Setting::ShowCollision);
         flag!(show_event_ids, Setting::ShowEventIds);
@@ -790,18 +802,36 @@ impl SlintOverlay {
             swiped: false,
             drawer: DrawerSlide::open(),
         };
-        overlay.show(settings, tab);
+        overlay.show(settings, tab, None);
         overlay
     }
 
     /// Shows `settings` on `tab`: what differs from what the component holds is written into it.
     /// Call it after the settings changed behind the modal's back (the keyboard, a reset).
-    pub fn show(&mut self, settings: &PlayerSettings, tab: SettingsTab) {
-        let wanted = Values::of_settings(settings, &self.names, tab);
+    /// `focused_row` is the row of `tab` that a pad or a keyboard has selected, as the overlay
+    /// numbers them ([`SettingsOverlay::selected_row`]): it gets a ring, and the page scrolls to it.
+    /// `None` draws no ring, as when a finger drives the modal.
+    pub fn show(
+        &mut self,
+        settings: &PlayerSettings,
+        tab: SettingsTab,
+        focused_row: Option<usize>,
+    ) {
+        let wanted = Values::of_settings(settings, &self.names, tab, focused_row);
         wanted.show_in(&self.shown, &self.ui);
         self.shown = wanted;
         self.follow_theme(settings.theme_mode);
         self.follow_ui_scale(settings.ui_scale);
+    }
+
+    /// Rings row `focused_row` of the shown tab (`None` for no ring) without touching the values:
+    /// a press of a finger takes the ring away at once.
+    pub fn set_focused_row(&mut self, focused_row: Option<usize>) {
+        let wanted = focused_row.map_or(-1, index);
+        if self.shown.focused_row != wanted {
+            self.ui.set_focused_row(wanted);
+            self.shown.focused_row = wanted;
+        }
     }
 
     /// Carries what the player changed in the modal into `settings` and returns the tab the
@@ -814,7 +844,8 @@ impl SlintOverlay {
         let tab = SettingsTab::from_index(usize::try_from(now.tab).unwrap_or(0));
         self.shown = now;
         if settle {
-            self.show(settings, tab);
+            let focused_row = usize::try_from(self.shown.focused_row).ok();
+            self.show(settings, tab, focused_row);
         } else {
             self.follow_theme(settings.theme_mode);
             // The modal does not resize under a finger that is dragging the size slider: it
@@ -1692,13 +1723,13 @@ mod tests {
             frame
         };
         let without = tall(&mut overlay);
-        overlay.show(&unlocked, SettingsTab::System);
+        overlay.show(&unlocked, SettingsTab::System, None);
         assert_ne!(
             tall(&mut overlay),
             without,
             "the developer rows appear under the switch"
         );
-        overlay.show(&locked, SettingsTab::System);
+        overlay.show(&locked, SettingsTab::System, None);
         assert_eq!(tall(&mut overlay), without, "and go again with the switch");
     }
 
@@ -1744,7 +1775,7 @@ mod tests {
             developer_options: true,
             ..PlayerSettings::default()
         };
-        overlay.show(&unlocked, SettingsTab::Display);
+        overlay.show(&unlocked, SettingsTab::Display, None);
         overlay.render(&mut frame);
         assert_eq!(gap(&overlay), 0.0, "the Display tab has no developer rows");
     }
@@ -1798,7 +1829,7 @@ mod tests {
     fn the_automatic_update_check_switch_shows_and_edits_the_setting() {
         let mut settings = PlayerSettings::default();
         let mut overlay = display_tab();
-        overlay.show(&settings, SettingsTab::System);
+        overlay.show(&settings, SettingsTab::System, None);
         assert!(overlay.ui.get_auto_check_updates(), "on by default");
         overlay.ui.set_auto_check_updates(false);
         overlay.store(&mut settings, true);
@@ -1807,7 +1838,7 @@ mod tests {
         assert_eq!(settings.last_update_check_epoch, 0);
         // A settings change from outside is shown.
         settings.auto_check_updates = true;
-        overlay.show(&settings, SettingsTab::System);
+        overlay.show(&settings, SettingsTab::System, None);
         assert!(overlay.ui.get_auto_check_updates());
     }
 
@@ -2013,7 +2044,7 @@ mod tests {
         overlay.store(&mut settings, true);
         assert_eq!(settings.fast_forward_speed, 10);
         // On another tab the same spot is no slider.
-        overlay.show(&settings, SettingsTab::Display);
+        overlay.show(&settings, SettingsTab::Display, None);
         assert!(overlay.slider_at(track.left + 20.0, track.y).is_none());
     }
 
@@ -2170,7 +2201,7 @@ mod tests {
         assert_eq!(settings.portrait_position, PortraitPosition::Center);
         // A reset from outside is shown and the scale follows it.
         settings.ui_scale = 0.85;
-        overlay.show(&settings, SettingsTab::Display);
+        overlay.show(&settings, SettingsTab::Display, None);
         assert!((overlay.scale - before * 0.85).abs() < 1e-3);
     }
 
@@ -2216,7 +2247,7 @@ mod tests {
         for pick in [1.0, 0.85, 1.15, 0.85, 1.0, 1.15] {
             settings.ui_scale = pick;
             let before = overlay.scale;
-            overlay.show(&settings, SettingsTab::Display);
+            overlay.show(&settings, SettingsTab::Display, None);
             let changed = (scale_for(width, height, pick) - before).abs() > f32::EPSILON;
             assert_eq!(
                 overlay.render(&mut frame),
@@ -2395,23 +2426,119 @@ mod tests {
         assert!(dialog.take_events().is_empty());
     }
 
+    /// The bounding box `(left, top, right, bottom)` of what differs between two frames.
+    #[allow(clippy::cast_possible_truncation)]
+    fn changed_box(before: &[u32], after: &[u32]) -> Option<(u32, u32, u32, u32)> {
+        let mut found: Option<(u32, u32, u32, u32)> = None;
+        for (at, (a, b)) in before.iter().zip(after).enumerate() {
+            if a != b {
+                let (x, y) = (at as u32 % SIZE.0, at as u32 / SIZE.0);
+                found = Some(found.map_or((x, y, x, y), |(l, t, r, bt)| {
+                    (l.min(x), t.min(y), r.max(x), bt.max(y))
+                }));
+            }
+        }
+        found
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn the_selected_row_gets_a_ring_that_moves_nothing() {
+        let settings = PlayerSettings::default();
+        let mut overlay = overlay(&settings);
+        let plain = frame(&mut overlay);
+        let track = overlay.ui.get_pad_opacity_track();
+        let (before_left, before_scale) = (
+            overlay.spot(ModalSpot::OpacityLeft),
+            overlay.ui.get_pad_scale_track(),
+        );
+
+        // Row 1 of the Controls tab is Pad Opacity.
+        overlay.show(&settings, SettingsTab::Controls, Some(1));
+        assert_eq!(overlay.ui.get_focused_row(), 1);
+        let ringed = frame(&mut overlay);
+        let (left, top, right, bottom) = changed_box(&plain, &ringed).expect("a ring is drawn");
+        // Around the opacity slider and nothing else: the row above and the one below are not touched.
+        let (slider_y, scale_y) = (track.y as u32, before_scale.y as u32);
+        assert!(
+            top < slider_y && slider_y < bottom,
+            "{top}..{bottom} holds {slider_y}"
+        );
+        assert!(
+            bottom < scale_y,
+            "the ring ends above the next row's slider: {bottom} < {scale_y}"
+        );
+        assert!(right - left > 100, "the ring is as wide as the row");
+        // The ring is drawn over the layout: no row moved.
+        assert_eq!(overlay.spot(ModalSpot::OpacityLeft), before_left);
+        assert_eq!(overlay.ui.get_pad_scale_track().y, before_scale.y);
+
+        // No row, no ring: the first frame again.
+        overlay.show(&settings, SettingsTab::Controls, None);
+        assert_eq!(overlay.ui.get_focused_row(), -1);
+        assert!(frame(&mut overlay) == plain);
+    }
+
+    #[test]
+    fn only_the_shown_tab_takes_the_focus_and_the_ring_scrolls_into_view() {
+        let settings = PlayerSettings::default();
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+        overlay.resize(SIZE.0, SIZE.1);
+        overlay.refresh();
+        let (top, bottom) = (overlay.ui.get_pages_top(), overlay.ui.get_pages_bottom());
+        let track_y = |overlay: &SlintOverlay| overlay.ui.get_ui_scale_track().y;
+        assert!(
+            track_y(&overlay) > bottom,
+            "the UI scale slider starts below the page's fold"
+        );
+
+        // Row 5 of the Display tab is UI Scaling Factor.
+        overlay.show(&settings, SettingsTab::Display, Some(5));
+        overlay.refresh();
+        let y = track_y(&overlay);
+        assert!(
+            top < y && y < bottom,
+            "{top} < {y} < {bottom}: the page scrolled to the row"
+        );
+
+        // Back to the first row: the page returns to its top.
+        overlay.show(&settings, SettingsTab::Display, Some(0));
+        overlay.refresh();
+        assert!(track_y(&overlay) > bottom);
+    }
+
+    #[test]
+    fn a_finger_on_the_modal_takes_the_ring_away() {
+        let settings = PlayerSettings::default();
+        let mut overlay = overlay(&settings);
+        overlay.show(&settings, SettingsTab::Controls, Some(2));
+        assert_eq!(overlay.ui.get_focused_row(), 2);
+        overlay.set_focused_row(None);
+        assert_eq!(overlay.ui.get_focused_row(), -1);
+        // A settle (a tap's release) keeps what the host last said.
+        overlay.show(&settings, SettingsTab::Controls, Some(3));
+        let mut edited = settings.clone();
+        overlay.store(&mut edited, true);
+        assert_eq!(overlay.ui.get_focused_row(), 3);
+    }
+
     #[test]
     fn the_fast_forward_switch_and_the_gamepad_layout_reach_the_settings_and_back() {
         let mut settings = PlayerSettings::default();
         let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::System);
         overlay.resize(SIZE.0, SIZE.1);
         assert!(!overlay.ui.get_fast_forward_latch());
-        assert_eq!(overlay.ui.get_gamepad_layout(), GAMEPAD_XBOX);
+        assert_eq!(overlay.ui.get_gamepad_layout(), GAMEPAD_BOTTOM_CONFIRMS);
         overlay.ui.set_fast_forward_latch(true);
-        overlay.ui.set_gamepad_layout(GAMEPAD_NINTENDO);
+        overlay.ui.set_gamepad_layout(GAMEPAD_RIGHT_CONFIRMS);
         overlay.store(&mut settings, true);
         assert!(settings.fast_forward_latch);
         assert!(settings.pad_confirm_cancel_swap);
         settings.fast_forward_latch = false;
         settings.pad_confirm_cancel_swap = false;
-        overlay.show(&settings, SettingsTab::System);
+        overlay.show(&settings, SettingsTab::System, None);
         assert!(!overlay.ui.get_fast_forward_latch());
-        assert_eq!(overlay.ui.get_gamepad_layout(), GAMEPAD_XBOX);
+        assert_eq!(overlay.ui.get_gamepad_layout(), GAMEPAD_BOTTOM_CONFIRMS);
         // Picking the same layer again changes nothing.
         overlay.store(&mut settings, true);
         assert!(!settings.pad_confirm_cancel_swap);
@@ -2461,14 +2588,14 @@ mod tests {
         let mut dark_frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
         overlay.render(&mut dark_frame);
         settings.theme_mode = ThemeMode::Light;
-        overlay.show(&settings, SettingsTab::Display);
+        overlay.show(&settings, SettingsTab::Display, None);
         assert!(light(&overlay));
         let mut light_frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
         assert!(overlay.render(&mut light_frame), "drawn again");
         assert!(light_frame != dark_frame);
         // The system's theme follows what the window says; unknown is dark.
         settings.theme_mode = ThemeMode::System;
-        overlay.show(&settings, SettingsTab::Display);
+        overlay.show(&settings, SettingsTab::Display, None);
         assert!(!light(&overlay));
         overlay.set_system_light(Some(true));
         assert!(light(&overlay));
@@ -2694,7 +2821,7 @@ mod tests {
         assert_eq!(settings.dpad_style, DpadStyle::Joystick);
         // A reset from outside is shown.
         settings.dpad_style = DpadStyle::DynamicJoystick;
-        overlay.show(&settings, SettingsTab::Controls);
+        overlay.show(&settings, SettingsTab::Controls, None);
         assert_eq!(overlay.ui.get_dpad_style(), 3);
     }
 }

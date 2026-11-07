@@ -3,11 +3,14 @@
 // The Controls page of the settings.
 
 import { SliderTrack, Spot } from "../palette.slint";
-import { ChoiceRow, Divider, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
+import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
 
 export component ControlsTab inherits Page {
     in-out property <int> dpad-style;
-    // 0 Type A (Nintendo: B confirms, A cancels), 1 Type B (Xbox: A confirms, B cancels).
+    // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
+    // (Layout 0, Pad Opacity 1, Pad Size 2, Left-Handed 3, Haptics 4, Control Type 5); -1 for none.
+    in property <int> focused-row: -1;
+    // Which face button confirms: 0 the right one (B), 1 the bottom one (A).
     in-out property <int> gamepad-layout;
     in-out property <bool> haptics;
     in-out property <bool> left-handed;
@@ -28,52 +31,88 @@ export component ControlsTab inherits Page {
 
     Section {
         title: "VIRTUAL GAMEPAD";
-        dpad-style-row := ChoiceRow {
-            avail: root.row-width;
-            label: "Control Type";
-            option-width: 70px;
-            options: ["4-Way", "8-Way", "Joystick", "Dynamic Joystick"];
-            current-index <=> root.dpad-style;
-        }
-        Divider { }
-        ChoiceRow {
-            avail: root.row-width;
-            label: "Layout";
-            options: ["Classic", "Off"];
-            current-index <=> root.pad-layout;
-        }
-        Divider { }
-        Row {
-            label: "Left-Handed";
-            left-handed-switch := MonoSwitch {
-                checked <=> root.left-handed;
+        FocusFrame {
+            focused: root.focused-row == 5;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            dpad-style-row := ChoiceRow {
+                avail: root.row-width;
+                label: "Control Type";
+                option-width: 70px;
+                options: ["4-Way", "8-Way", "Joystick", "Dynamic Joystick"];
+                current-index <=> root.dpad-style;
             }
         }
         Divider { }
-        opacity-row := SliderTile {
-            label: "Pad Opacity";
-            min-label: "10%";
-            max-label: "100%";
-            value-text: Math.round(root.pad-opacity * 100) + "%";
-            minimum: 0.1;
-            maximum: 1.0;
-            value <=> root.pad-opacity;
+        FocusFrame {
+            focused: root.focused-row == 0;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            ChoiceRow {
+                avail: root.row-width;
+                label: "Layout";
+                options: ["Classic", "Off"];
+                current-index <=> root.pad-layout;
+            }
         }
         Divider { }
-        pad-scale-row := SliderTile {
-            label: "Pad Size";
-            min-label: "0.6x";
-            max-label: "1.5x";
-            value-text: Math.round(root.pad-scale * 100) / 100 + "x";
-            minimum: 0.6;
-            maximum: 1.5;
-            value <=> root.pad-scale;
+        FocusFrame {
+            focused: root.focused-row == 3;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Left-Handed";
+                left-handed-switch := MonoSwitch {
+                    checked <=> root.left-handed;
+                }
+            }
         }
         Divider { }
-        Row {
-            label: "Haptics";
-            MonoSwitch {
-                checked <=> root.haptics;
+        FocusFrame {
+            focused: root.focused-row == 1;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            opacity-row := SliderTile {
+                label: "Pad Opacity";
+                min-label: "10%";
+                max-label: "100%";
+                value-text: Math.round(root.pad-opacity * 100) + "%";
+                minimum: 0.1;
+                maximum: 1.0;
+                value <=> root.pad-opacity;
+            }
+        }
+        Divider { }
+        FocusFrame {
+            focused: root.focused-row == 2;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            pad-scale-row := SliderTile {
+                label: "Pad Size";
+                min-label: "0.6x";
+                max-label: "1.5x";
+                value-text: Math.round(root.pad-scale * 100) / 100 + "x";
+                minimum: 0.6;
+                maximum: 1.5;
+                value <=> root.pad-scale;
+            }
+        }
+        Divider { }
+        FocusFrame {
+            focused: root.focused-row == 4;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Haptics";
+                MonoSwitch {
+                    checked <=> root.haptics;
+                }
             }
         }
     }
@@ -81,10 +120,9 @@ export component ControlsTab inherits Page {
         title: "BUTTON MAPPING";
         ChoiceRow {
             avail: root.row-width;
-            label: "Gamepad Layout";
-            caption: "Which controller button confirms and which cancels";
-            option-width: 260px;
-            options: ["Type A (Nintendo: B=Decide, A=Cancel)", "Type B (Xbox: A=Decide, B=Cancel)"];
+            label: "Confirm Button";
+            caption: "Choose which face button confirms selections and interacts";
+            options: ["Right Button (B)", "Bottom Button (A)"];
             current-index <=> root.gamepad-layout;
         }
     }

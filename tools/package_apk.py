@@ -117,6 +117,12 @@ BLANK_ORIENTATION = "fullSensor"
 GAME_ORIENTATION = "sensorLandscape"
 # android:screenOrientation as aapt prints it (`ActivityInfo.SCREEN_ORIENTATION_*`).
 ORIENTATION_NAMES = {0x6: "sensorLandscape", 0xA: "fullSensor"}
+# The activity's `launch_mode` and `always_retain_task_state` in Cargo.toml, kept in every APK:
+# tapping the launcher icon while a game runs brings that task back instead of resetting it to the
+# library. android:launchMode as aapt prints it (`ActivityInfo.LAUNCH_*`).
+ACTIVITY_LAUNCH_MODE = "singleTask"
+LAUNCH_MODE_NAMES = {0x0: "standard", 0x1: "singleTop", 0x2: "singleTask", 0x3: "singleInstance"}
+ACTIVITY_SECTION = "[package.metadata.android.application.activity]"
 
 # The SoundFont the blank app carries: microGM, the web client's (WTFPL 2.0, attribution in
 # crates/wolf-web/assets/README.md). A tracked file, 2.6 MB.
@@ -644,6 +650,27 @@ def set_orientation(cargo_text, orientation):
     raise ValueError(f"no `orientation` line in {section}")
 
 
+def check_task_lines(cargo_text):
+    """The ways the activity's section of Cargo.toml lacks the lines that keep the running task when
+    the launcher icon is tapped: `launch_mode = "singleTask"` and `always_retain_task_state = true`."""
+    in_section = False
+    found = {}
+    for line in cargo_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_section = stripped == ACTIVITY_SECTION
+        elif in_section:
+            match = re.match(r"(launch_mode|always_retain_task_state)\s*=\s*(.*?)\s*(#.*)?$", stripped)
+            if match:
+                found[match.group(1)] = match.group(2)
+    wrong = []
+    if found.get("launch_mode") != f'"{ACTIVITY_LAUNCH_MODE}"':
+        wrong.append(f'`launch_mode = "{ACTIVITY_LAUNCH_MODE}"` is not in {ACTIVITY_SECTION}')
+    if found.get("always_retain_task_state") != "true":
+        wrong.append(f"`always_retain_task_state = true` is not in {ACTIVITY_SECTION}")
+    return wrong
+
+
 def set_package_id(cargo_text, package):
     """`cargo_text` with the `package = "..."` line of `[package.metadata.android]` set."""
     lines = cargo_text.splitlines(keepends=True)
@@ -822,6 +849,9 @@ def write_identity(build, identity):
     orientation and extra permissions, the name, the icon. The blank app's are the committed ones,
     left as they are."""
     manifest = CARGO_TOML.read_bytes().decode("utf-8")
+    problems = check_task_lines(manifest)
+    if problems:
+        fail("; ".join(problems))
     changed = set_orientation(manifest, identity.orientation)
     if identity.package != BLANK_PACKAGE:
         changed = set_package_id(changed, identity.package)
@@ -900,6 +930,36 @@ def check_orientation(xmltree, identity):
     return []
 
 
+def parse_launch_mode(xmltree):
+    """The `android:launchMode` of the activity in `aapt dump xmltree` of the manifest, by name; the
+    hex value when it is none of the four; None when it has none (the default, `standard`)."""
+    match = re.search(r"android:launchMode\([^)]*\)=\(type 0x\w+\)0x([0-9a-fA-F]+)", xmltree)
+    if not match:
+        return None
+    value = int(match.group(1), 16)
+    return LAUNCH_MODE_NAMES.get(value, f"0x{value:x}")
+
+
+def parse_always_retain_task_state(xmltree):
+    """Whether the activity has `android:alwaysRetainTaskState` on; None when it has none."""
+    match = re.search(r"android:alwaysRetainTaskState\([^)]*\)=\(type 0x\w+\)0x([0-9a-fA-F]+)", xmltree)
+    if not match:
+        return None
+    return int(match.group(1), 16) != 0
+
+
+def check_task_behavior(xmltree):
+    """The ways the manifest's activity would not keep the running task when the launcher icon is
+    tapped: it is `singleTask` and always retains its task state."""
+    wrong = []
+    launch_mode = parse_launch_mode(xmltree)
+    if launch_mode != ACTIVITY_LAUNCH_MODE:
+        wrong.append(f"launch mode {launch_mode or 'standard'!r}, expected {ACTIVITY_LAUNCH_MODE!r}")
+    if parse_always_retain_task_state(xmltree) is not True:
+        wrong.append("alwaysRetainTaskState is not on")
+    return wrong
+
+
 def smoke_check_identity(apk_path, identity, env):
     """Asserts with aapt that the APK's package, label, icon and screen orientation are the ones
     written for it. Skipped, with a note, when the SDK has no aapt."""
@@ -921,14 +981,19 @@ def smoke_check_identity(apk_path, identity, env):
     )
     if tree.returncode == 0:
         wrong += check_orientation(tree.stdout, identity)
+        wrong += check_task_behavior(tree.stdout)
     else:
-        print(f"Smoke check: aapt could not read the manifest ({tree.stderr.strip()}); orientation not checked")
+        print(
+            f"Smoke check: aapt could not read the manifest ({tree.stderr.strip()}); "
+            "orientation and launch mode not checked"
+        )
     if wrong:
         fail(f"{apk_path}: " + "; ".join(wrong))
     print(
         f"Smoke check passed: package {badging['package']}, label {badging['label']!r}, "
         f"icon {badging['icon']}, launchable {badging['launchable_activity']}, "
-        f"permissions {', '.join(badging['permissions'])}, orientation {identity.orientation}"
+        f"permissions {', '.join(badging['permissions'])}, orientation {identity.orientation}, "
+        f"launch mode {ACTIVITY_LAUNCH_MODE}"
     )
 
 

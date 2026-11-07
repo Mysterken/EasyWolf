@@ -18,6 +18,20 @@ pub struct Fog<'a> {
     pub alpha: u8,
 }
 
+impl Fog<'_> {
+    /// This fog for a frame whose pixel `(inset.0, inset.1)` is the top-left of the frame the fog
+    /// is anchored to, so the wider frame's middle shows the same fog as the nominal one.
+    pub fn inset_by(&self, inset: (i32, i32)) -> Self {
+        Self {
+            shift: (
+                self.shift.0.saturating_add(inset.0),
+                self.shift.1.saturating_add(inset.1),
+            ),
+            ..*self
+        }
+    }
+}
+
 /// Tiles the fog's image over `dest`, shifted by `fog.shift`, wrapping at
 /// the image's size, each pixel blended with `fog.blend` and `fog.alpha`.
 pub fn render_fog(dest: &mut FrameBuffer, fog: &Fog<'_>) {
@@ -269,6 +283,23 @@ mod tests {
         assert_eq!(draw((3, 2)), draw((0, 0)));
         // The extremes wrap too, without a panic.
         let _ = draw((i32::MIN, i32::MAX));
+    }
+
+    #[test]
+    fn an_inset_fog_matches_the_nominal_frame_in_the_wider_ones_middle() {
+        let texture = gradient();
+        let fog = Fog {
+            texture: &texture,
+            shift: (2, -1),
+            blend: FogBlend::Add,
+            alpha: 255,
+        };
+        let nominal = draw(fog.shift);
+        let mut wide = FrameBuffer::new(11, 9);
+        render_fog(&mut wide, &fog.inset_by((2, 2)));
+        let mut middle = FrameBuffer::new(7, 5);
+        middle.copy_region_from(&wide, 2, 2);
+        assert_eq!(middle, nominal);
     }
 
     #[test]

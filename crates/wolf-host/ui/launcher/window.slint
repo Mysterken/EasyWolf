@@ -48,6 +48,11 @@ export component LauncherWindow inherits Window {
 
     // Which controls the player is using, for the hints: 0 touch (none shown), 1 keyboard, 2 controller.
     in property <int> input-hint-mode: 0;
+    // The controller's right button confirms (B) and the bottom one cancels (A), as the settings
+    // choose; the hints name the buttons the pad has.
+    in property <bool> pad-swap: false;
+    // A sheet or the search field has the controller: its hints are for going back.
+    property <bool> back-up: root.action-open || root.confirm-remove-open || root.add-open || root.options-open || root.saves-game >= 0 || root.import-saves-open || root.patches-game >= 0 || root.add-patch-open || root.confirm-remove-patch >= 0 || root.confirm-saves-open || root.shared-ask-open || root.post-extract-archive-open || root.edit-open || root.search-focused;
     // The card a controller's D-pad has reached (a place among the cards shown), -1 for none. The
     // ring is drawn only while the hints are a keyboard's or a controller's: a finger has no focus.
     in property <int> focused-index: -1;
@@ -877,17 +882,25 @@ export component LauncherWindow inherits Window {
                             key: "F2";
                             action: "Options";
                         }
-                        if root.input-hint-mode == 2: Hint {
-                            key: "A";
+                        if root.input-hint-mode == 2 && !root.back-up: Hint {
+                            key: root.pad-swap ? "B" : "A";
                             action: "Launch";
                         }
-                        if root.input-hint-mode == 2: Hint {
-                            key: "Y";
+                        if root.input-hint-mode == 2 && !root.back-up: Hint {
+                            key: "X";
                             action: "Search";
                         }
-                        if root.input-hint-mode == 2: Hint {
+                        if root.input-hint-mode == 2 && !root.back-up: Hint {
+                            key: "Y";
+                            action: "Details";
+                        }
+                        if root.input-hint-mode == 2 && !root.back-up: Hint {
                             key: "Start";
                             action: "Options";
+                        }
+                        if root.input-hint-mode == 2 && root.back-up: Hint {
+                            key: root.pad-swap ? "A" : "B";
+                            action: "Back";
                         }
                     }
                 }

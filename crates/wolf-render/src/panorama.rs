@@ -1,7 +1,7 @@
 //! The panorama (遠景画像) pass: a background image tiled over the screen
 //! beneath the tilemap.
 
-use crate::camera::round_to_i32;
+use crate::camera::{Camera2D, round_to_i32};
 use crate::framebuffer::FrameBuffer;
 use crate::texture::{Rect, Texture};
 
@@ -12,6 +12,38 @@ pub struct Panorama<'a> {
     pub texture: &'a Texture,
     pub accum: (f32, f32),
     pub scroll_flag: i32,
+}
+
+impl Panorama<'_> {
+    /// This panorama for a frame drawn with `wide`, whose pixel `(inset.0, inset.1)` is the top-left
+    /// of the frame `nominal` would draw, so the wide frame's middle shows exactly the pixels of
+    /// the nominal one. A fixed or slowly scrolling panorama is anchored to the frame's own
+    /// corner, which the wider frame moves by `inset`; the auto-scroll accumulator absorbs that.
+    pub fn for_wider_view(&self, nominal: &Camera2D, wide: &Camera2D, inset: (i32, i32)) -> Self {
+        let (base_x, base_y) = scroll_base(self.scroll_flag, nominal.x, nominal.y);
+        let (wide_x, wide_y) = scroll_base(self.scroll_flag, wide.x, wide.y);
+        #[allow(clippy::cast_precision_loss)]
+        let (inset_x, inset_y) = (inset.0 as f32, inset.1 as f32);
+        Self {
+            accum: (
+                base_x + self.accum.0 - inset_x - wide_x,
+                base_y + self.accum.1 - inset_y - wide_y,
+            ),
+            ..*self
+        }
+    }
+}
+
+/// How far the camera scrolls the panorama, per `scroll_flag` (see [`render_panorama`]).
+fn scroll_base(scroll_flag: i32, camera_x: f32, camera_y: f32) -> (f32, f32) {
+    match scroll_flag {
+        0 => (0.0, 0.0),
+        divisor if divisor > 1 => {
+            let divisor = divisor as f32;
+            ((camera_x * 2.0) / divisor, (camera_y * 2.0) / divisor)
+        }
+        _ => (camera_x, camera_y),
+    }
 }
 
 /// Tiles `texture` over `dest`, scrolled by `camera` (in pixels, coupled by
@@ -29,14 +61,7 @@ pub fn render_panorama(
     if texture.width == 0 || texture.height == 0 {
         return;
     }
-    let (base_x, base_y) = match scroll_flag {
-        0 => (0.0, 0.0),
-        divisor if divisor > 1 => {
-            let divisor = divisor as f32;
-            ((camera_x * 2.0) / divisor, (camera_y * 2.0) / divisor)
-        }
-        _ => (camera_x, camera_y),
-    };
+    let (base_x, base_y) = scroll_base(scroll_flag, camera_x, camera_y);
 
     let (tex_w, tex_h) = (texture.width as f32, texture.height as f32);
     let start_x = (-(base_x + accum_x)).rem_euclid(tex_w) - tex_w;
@@ -173,5 +198,54 @@ mod tests {
         let empty = Texture::from_rgba(0, 0, Vec::new()).unwrap();
         render_panorama(&mut dest, &empty, 1.0, 1.0, 0.0, 0.0, 1);
         assert!(dest.pixels.iter().all(|&p| p == Color::BLACK));
+    }
+
+    /// The wide frame's middle equals the nominal frame, whatever the scroll flag.
+    #[test]
+    fn a_wider_view_shows_the_nominal_frame_in_its_middle() {
+        let nominal_camera = Camera2D {
+            x: 13.0,
+            y: 7.0,
+            viewport_width: 10,
+            viewport_height: 5,
+        };
+        let wide_camera = Camera2D {
+            x: nominal_camera.x - 3.0,
+            y: nominal_camera.y - 2.0,
+            viewport_width: 16,
+            viewport_height: 9,
+        };
+        let texture = texture();
+        for flag in [0, 1, 2, 3, 5] {
+            let panorama = Panorama {
+                texture: &texture,
+                accum: (1.5, 0.0),
+                scroll_flag: flag,
+            };
+            let mut nominal = FrameBuffer::new(10, 5);
+            render_panorama(
+                &mut nominal,
+                &texture,
+                nominal_camera.x,
+                nominal_camera.y,
+                panorama.accum.0,
+                panorama.accum.1,
+                flag,
+            );
+            let adjusted = panorama.for_wider_view(&nominal_camera, &wide_camera, (3, 2));
+            let mut wide = FrameBuffer::new(16, 9);
+            render_panorama(
+                &mut wide,
+                &texture,
+                wide_camera.x,
+                wide_camera.y,
+                adjusted.accum.0,
+                adjusted.accum.1,
+                flag,
+            );
+            let mut middle = FrameBuffer::new(10, 5);
+            middle.copy_region_from(&wide, 3, 2);
+            assert_eq!(middle, nominal, "scroll flag {flag}");
+        }
     }
 }

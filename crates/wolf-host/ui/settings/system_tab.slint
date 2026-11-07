@@ -5,9 +5,13 @@
 // settings have none of them but the developer card.
 
 import { SliderTrack, Spot } from "../palette.slint";
-import { Divider, InfoBanner, ModalButton, MonoSwitch, Page, Row, Section, SliderTile, SpotButton } from "../widgets.slint";
+import { Divider, FocusFrame, InfoBanner, ModalButton, MonoSwitch, Page, Row, Section, SliderTile, SpotButton } from "../widgets.slint";
 
 export component SystemTab inherits Page {
+    // The row a pad or a keyboard has selected, as the overlay numbers the rows of the Developer card
+    // (Developer Mode 0, No-Clip Mode 1, Fast-Forward 2, Show Collision 3, Show Event IDs 4,
+    // Diagnostic Panel 5); -1 for none.
+    in property <int> focused-row: -1;
     // The app's identity and its updates (the host sets what it can offer).
     in property <bool> show-about;
     in property <bool> show-links;
@@ -160,70 +164,106 @@ export component SystemTab inherits Page {
     }
     Section {
         title: "DEVELOPER";
-        Row {
-            label: "Developer Mode";
-            hint: "Enables in-game Developer HUD (F1/F3/F9 or 3-finger tap), No-Clip, Collision Overlay, and diagnostic tools.";
-            developer-switch := MonoSwitch {
-                checked <=> root.developer-options;
+        FocusFrame {
+            focused: root.focused-row == 0;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Developer Mode";
+                hint: "Enables in-game Developer HUD (F1/F3/F9 or 3-finger tap), No-Clip, Collision Overlay, and diagnostic tools.";
+                developer-switch := MonoSwitch {
+                    checked <=> root.developer-options;
+                }
             }
         }
         if root.developer-options: Divider { }
-        if root.developer-options: Row {
-            label: "Diagnostic Panel";
-            diagnostic-frame := Rectangle {
-                width: 72px;
-                height: 34px;
-                property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
-                init => {
-                    root.diagnostic-spot = self.spot;
-                }
-                changed spot => {
-                    root.diagnostic-spot = self.spot;
-                }
-                ModalButton {
-                    text: "Open";
-                    width: parent.width;
-                    height: parent.height;
-                    clicked => {
-                        root.open-diagnostic-panel-clicked();
+        if root.developer-options: FocusFrame {
+            focused: root.focused-row == 5;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Diagnostic Panel";
+                diagnostic-frame := Rectangle {
+                    width: 72px;
+                    height: 34px;
+                    property <Spot> spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+                    init => {
+                        root.diagnostic-spot = self.spot;
+                    }
+                    changed spot => {
+                        root.diagnostic-spot = self.spot;
+                    }
+                    ModalButton {
+                        text: "Open";
+                        width: parent.width;
+                        height: parent.height;
+                        clicked => {
+                            root.open-diagnostic-panel-clicked();
+                        }
                     }
                 }
             }
         }
         if root.developer-options: Divider { }
-        if root.developer-options: Row {
-            label: "No-Clip Mode";
-            hint: "Walk through walls and events";
-            MonoSwitch {
-                checked <=> root.no-clip;
+        if root.developer-options: FocusFrame {
+            focused: root.focused-row == 1;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "No-Clip Mode";
+                hint: "Walk through walls and events";
+                MonoSwitch {
+                    checked <=> root.no-clip;
+                }
             }
         }
         if root.developer-options: Divider { }
-        if root.developer-options: SliderTile {
-            reported <=> root.fast-forward-track;
-            label: "Fast-Forward (Hotkey Multiplier)";
-            hint: "Speed when holding the fast-forward button or key (F9 / Tab / Trigger).";
-            min-label: "2x";
-            max-label: "10x";
-            value-text: Math.round(root.fast-forward) + "x";
-            minimum: 2;
-            maximum: 10;
-            value <=> root.fast-forward;
-        }
-        if root.developer-options: Divider { }
-        if root.developer-options: Row {
-            label: "Show Collision";
-            hint: "Outlines the cells the hero cannot enter";
-            MonoSwitch {
-                checked <=> root.show-collision;
+        if root.developer-options: FocusFrame {
+            focused: root.focused-row == 2;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            SliderTile {
+                reported <=> root.fast-forward-track;
+                label: "Fast-Forward (Hotkey Multiplier)";
+                hint: "Speed when holding the fast-forward button or key (F9 / Tab / Trigger).";
+                min-label: "2x";
+                max-label: "10x";
+                value-text: Math.round(root.fast-forward) + "x";
+                minimum: 2;
+                maximum: 10;
+                value <=> root.fast-forward;
             }
         }
         if root.developer-options: Divider { }
-        if root.developer-options: Row {
-            label: "Show Event IDs";
-            hint: "Numbers every event on the map";
-            MonoSwitch {
-                checked <=> root.show-event-ids;
+        if root.developer-options: FocusFrame {
+            focused: root.focused-row == 3;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Show Collision";
+                hint: "Outlines the cells the hero cannot enter";
+                MonoSwitch {
+                    checked <=> root.show-collision;
+                }
+            }
+        }
+        if root.developer-options: Divider { }
+        if root.developer-options: FocusFrame {
+            focused: root.focused-row == 4;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Show Event IDs";
+                hint: "Numbers every event on the map";
+                MonoSwitch {
+                    checked <=> root.show-event-ids;
+                }
             }
         }
     }

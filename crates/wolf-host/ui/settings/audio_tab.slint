@@ -3,10 +3,13 @@
 // The Audio page of the settings.
 
 import { SliderTrack } from "../palette.slint";
-import { Divider, Page, Row, Section, SliderTile, Stepper } from "../widgets.slint";
+import { Divider, FocusFrame, Page, Row, Section, SliderTile, Stepper } from "../widgets.slint";
 
 export component AudioTab inherits Page {
     in-out property <float> bgm-volume;
+    // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
+    // (Master Volume 0, BGM Volume 1, SE Volume 2, SoundFont 3); -1 for none.
+    in property <int> focused-row: -1;
     in-out property <float> master-volume;
     in-out property <float> se-volume;
     in-out property <int> soundfont-index;
@@ -20,48 +23,72 @@ export component AudioTab inherits Page {
 
     Section {
         title: "VOLUME";
-        master-row := SliderTile {
-            label: "Master Volume";
-            min-label: "0%";
-            max-label: "100%";
-            value-text: Math.round(root.master-volume * 100) + "%";
-            minimum: 0;
-            maximum: 1;
-            value <=> root.master-volume;
+        FocusFrame {
+            focused: root.focused-row == 0;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            master-row := SliderTile {
+                label: "Master Volume";
+                min-label: "0%";
+                max-label: "100%";
+                value-text: Math.round(root.master-volume * 100) + "%";
+                minimum: 0;
+                maximum: 1;
+                value <=> root.master-volume;
+            }
         }
         Divider { }
-        bgm-row := SliderTile {
-            label: "BGM Volume";
-            min-label: "0%";
-            max-label: "100%";
-            value-text: Math.round(root.bgm-volume * 100) + "%";
-            minimum: 0;
-            maximum: 1;
-            value <=> root.bgm-volume;
+        FocusFrame {
+            focused: root.focused-row == 1;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            bgm-row := SliderTile {
+                label: "BGM Volume";
+                min-label: "0%";
+                max-label: "100%";
+                value-text: Math.round(root.bgm-volume * 100) + "%";
+                minimum: 0;
+                maximum: 1;
+                value <=> root.bgm-volume;
+            }
         }
         Divider { }
-        se-row := SliderTile {
-            label: "SE Volume";
-            min-label: "0%";
-            max-label: "100%";
-            value-text: Math.round(root.se-volume * 100) + "%";
-            minimum: 0;
-            maximum: 1;
-            value <=> root.se-volume;
+        FocusFrame {
+            focused: root.focused-row == 2;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            se-row := SliderTile {
+                label: "SE Volume";
+                min-label: "0%";
+                max-label: "100%";
+                value-text: Math.round(root.se-volume * 100) + "%";
+                minimum: 0;
+                maximum: 1;
+                value <=> root.se-volume;
+            }
         }
     }
     Section {
         title: "MUSIC";
-        Row {
-            label: "SoundFont";
-            // The names differ in length: a width of its own keeps the right edge
-            // in line with the switches and the options above.
-            Stepper {
-                model: root.soundfont-names;
-                current-index <=> root.soundfont-index;
-                preferred-width: 170px;
-                min-width: 160px;
-                max-width: 180px;
+        FocusFrame {
+            focused: root.focused-row == 3;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "SoundFont";
+                // The names differ in length: a width of its own keeps the right edge
+                // in line with the switches and the options above.
+                Stepper {
+                    model: root.soundfont-names;
+                    current-index <=> root.soundfont-index;
+                    preferred-width: 170px;
+                    min-width: 160px;
+                    max-width: 180px;
+                }
             }
         }
     }

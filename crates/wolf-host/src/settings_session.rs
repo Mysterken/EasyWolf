@@ -148,6 +148,8 @@ pub struct SettingsSession {
     hud_drawn: Option<HudBounds>,
     /// The Fast-Forward the panel's stepper set, 1 for none. Not saved: a session's own.
     hud_speed: u32,
+    /// The selected row has its ring: a keyboard or a pad drove the modal last, not a finger.
+    focus_visible: bool,
 }
 
 /// What the Storage card of the System tab asks of the front end, which owns the games' folder.
@@ -190,6 +192,7 @@ impl SettingsSession {
             hud: None,
             hud_drawn: None,
             hud_speed: 1,
+            focus_visible: false,
         }
     }
 
@@ -299,9 +302,16 @@ impl SettingsSession {
         self.settings = settings;
         self.revision += 1;
         self.unsaved = false;
+        let focused_row = self.focused_row();
         if let (Some(slint), Some(tab)) = (&mut self.slint, self.overlay.active_tab()) {
-            slint.show(&self.settings, tab);
+            slint.show(&self.settings, tab, focused_row);
         }
+    }
+
+    /// The row to ring on the modal: the one the overlay has selected, while a keyboard or a pad is
+    /// what drives the modal.
+    fn focused_row(&self) -> Option<usize> {
+        self.overlay.selected_row().filter(|_| self.focus_visible)
     }
 
     /// Draws the overlay's text (the modal, the HUD, the developer panel's chrome) with
@@ -450,8 +460,10 @@ impl SettingsSession {
         let taken = self
             .overlay
             .handle_nav(nav, &mut self.settings, &self.soundfonts);
+        self.focus_visible = taken;
+        let focused_row = self.focused_row();
         if let (Some(slint), Some(tab)) = (&mut self.slint, self.overlay.active_tab()) {
-            slint.show(&self.settings, tab);
+            slint.show(&self.settings, tab, focused_row);
         }
         self.after_input(&before);
         self.hand_over_to_diagnostic();
@@ -512,6 +524,11 @@ impl SettingsSession {
         let Some(slint) = &mut self.slint else {
             return false;
         };
+        // A finger took over from the pad: its ring goes.
+        if phase == PointerPhase::Press {
+            self.focus_visible = false;
+            slint.set_focused_row(None);
+        }
         slint.resize(width, height);
         // Pixel coordinates are far below what an `f32` holds exactly.
         #[allow(clippy::cast_precision_loss)]
@@ -541,6 +558,7 @@ impl SettingsSession {
             slint.set_system_light(self.system_light);
             slint.set_presentation(self.presentation);
             slint.set_show_key_hints(self.show_key_hints);
+            slint.set_focused_row(self.focused_row());
             self.slint = Some(slint);
             self.push_context();
             self.layer_is_slint = false;
@@ -591,6 +609,7 @@ impl SettingsSession {
                     slint.show(
                         &self.settings,
                         self.overlay.active_tab().unwrap_or_default(),
+                        self.overlay.selected_row().filter(|_| self.focus_visible),
                     );
                 }
                 SlintEvent::OpenDiagnostic => self.overlay.request_diagnostic(),
