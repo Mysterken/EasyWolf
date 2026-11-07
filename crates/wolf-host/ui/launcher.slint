@@ -805,35 +805,35 @@ component Thumb inherits Rectangle {
     }
 }
 
-// A game on the shelf: its cover and its title. A tap launches it; a long press or the dots open
-// its actions.
+// A game on the shelf, as a console tile: a square well with its icon and, under it, its title.
+// A tap launches it (or opens the sheet of an archive to install); a long press opens its actions.
 component GameCard inherits Rectangle {
     in property <GameItem> game;
-    // The height of the title's block under the hero well.
-    in property <length> title-h: 60px;
+    // The height of the title's block under the square well.
+    in property <length> title-h: 46px;
     callback launch();
     callback actions();
+    // The middle of the tile; the tile has no button of its own for the actions.
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
-    out property <Spot> menu-spot: { x: menu.absolute-position.x + menu.width / 2, y: menu.absolute-position.y + menu.height / 2 };
     property <bool> long-fired: false;
     property <bool> has-activity: root.game.saves-count > 0 || root.game.patches-count > 0;
-    property <string> saves-part: GameText.saves(root.game.saves-count);
-    property <string> patches-part: GameText.patches(root.game.patches-count);
-    background: touch.pressed ? Pal.surface-hi : Pal.surface;
-    animate background { duration: 140ms; }
-    border-radius: 12px;
-    clip: true;
-    // The hero well: the game's icon, crisp, on a recessed surface; the card clips its top corners.
-    Rectangle {
+    background: transparent;
+    // The well: the game's icon, crisp, on a recessed surface, as wide as the tile is.
+    well := Rectangle {
+        x: 0px;
         y: 0px;
-        height: root.height - root.title-h;
-        background: Pal.surface-raised;
+        width: parent.width;
+        height: parent.width;
+        border-radius: 16px;
+        background: touch.pressed ? Pal.surface-hi : Pal.surface-raised;
+        animate background { duration: 140ms; }
+        clip: true;
         if root.game.has-icon: Image {
             source: root.game.icon;
             image-rendering: pixelated;
             image-fit: contain;
-            width: 76px;
-            height: 76px;
+            width: min(84px, parent.width - 24px);
+            height: min(84px, parent.height - 24px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
         }
@@ -858,88 +858,39 @@ component GameCard inherits Rectangle {
                 y: (parent.height - self.height) / 2;
             }
         }
-        // The amber light of a game with saves or patches, beside the menu button.
+        // The amber light of a game with saves or patches.
         if root.has-activity: Dot {
-            x: parent.width - 36px - 14px;
-            y: 17px;
+            x: parent.width - 14px;
+            y: 10px;
             size: 6px;
             fg: Pal.amber;
         }
-        Rectangle {
-            y: parent.height - 1px;
-            height: 1px;
-            background: Pal.outline;
-        }
     }
-    // The title, and under it what the library knows of the game, across the whole card.
+    // The title under the well, on two lines at the most; an archive says what a tap does.
     VerticalLayout {
-        y: root.height - root.title-h;
+        y: root.width;
         height: root.title-h;
-        padding-left: 10px;
-        padding-right: 10px;
-        padding-top: 10px;
-        padding-bottom: 8px;
-        spacing: 4px;
-        HorizontalLayout {
-            height: 20px;
-            LabelView {
-                label: root.game.title;
-                font-size: 14px;
-                weight: 700;
-                horizontal-stretch: 1;
-            }
+        padding-top: 6px;
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 2px;
+        LabelView {
+            label: root.game.title;
+            font-size: 13px;
+            weight: 600;
+            centered: true;
+            two-lines: true;
+            vertical-stretch: 1;
         }
-        if root.game.is-installable: HorizontalLayout {
-            height: 16px;
-            spacing: 6px;
-            Text {
-                text: "ARCHIVE";
-                color: Pal.primary;
-                font-size: 10.5px;
-                font-weight: 700;
-                vertical-alignment: center;
-            }
-            VerticalLayout {
-                alignment: center;
-                Dot {
-                    size: 3px;
-                    fg: Pal.dim;
-                }
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: "TAP TO INSTALL";
-                color: Pal.primary;
-                font-size: 10.5px;
-                font-weight: 700;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-        if !root.game.is-installable: HorizontalLayout {
-            height: 16px;
-            spacing: 6px;
-            Text {
-                text: root.saves-part;
-                color: Pal.muted;
-                font-size: 11px;
-                vertical-alignment: center;
-            }
-            VerticalLayout {
-                alignment: center;
-                Dot {
-                    size: 3px;
-                    fg: Pal.dim;
-                }
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: root.patches-part;
-                color: Pal.muted;
-                font-size: 11px;
-                vertical-alignment: center;
-                overflow: elide;
-            }
+        if root.game.is-installable: Text {
+            height: 14px;
+            text: "TAP TO INSTALL";
+            color: Pal.primary;
+            font-size: 10.5px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
         }
     }
     Timer {
@@ -962,29 +913,13 @@ component GameCard inherits Rectangle {
             }
         }
     }
-    menu := Rectangle {
-        x: parent.width - 36px;
-        y: 4px;
-        width: 32px;
-        height: 32px;
-        border-radius: 8px;
-        border-width: 1px;
-        border-color: #ffffff1a;
-        background: menu-touch.pressed ? #08090c : #08090ccc;
-        animate background { duration: 120ms; }
-        DotsIcon {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-        }
-        menu-touch := TouchArea {
-            clicked => {
-                root.actions();
-            }
-        }
-    }
-    // The frame, over the cover: a hairline, and a white ring while the card is pressed.
+    // The frame, over the well: a hairline, and a white ring while the tile is pressed.
     Rectangle {
-        border-radius: 12px;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.width;
+        border-radius: 16px;
         border-width: touch.pressed ? 2px : 1px;
         border-color: touch.pressed ? Pal.focus-ring : Pal.outline;
     }
@@ -1541,16 +1476,23 @@ export component LauncherWindow inherits Window {
     property <length> pad: 16px;
     property <length> avail: root.width - 2 * root.pad;
     property <bool> list-mode: root.layout-mode == 1;
-    // The shelf: 2 columns on a phone, 3 unfolded, 4 on a handheld or landscape, 5 on a desktop.
+    // The shelf: tiles of about 130 to 150 pixels, so 2 columns on a small phone, 3 on a phone, 4 to 5
+    // unfolded or on a handheld, 6 to 7 on a tablet or a desktop.
     property <length> gap: root.width < 520px ? 14px : 16px;
-    property <int> cols: root.list-mode ? 1 : root.width < 340px ? 1 : root.width < 520px ? 2 : root.width < 840px ? 3 : root.width < 1160px ? 4 : 5;
+    property <int> cols: root.list-mode ? 1 :
+        root.width < 340px ? 2 :
+        root.width < 500px ? 3 :
+        root.width < 720px ? 4 :
+        root.width < 960px ? 5 :
+        root.width < 1200px ? 6 : 7;
     // The width the cards share: the list stays a readable column on a wide window.
     property <length> content-w: root.list-mode ? min(root.avail, 800px) : root.avail;
     property <length> content-x: (root.width - root.content-w) / 2;
     property <length> card-w: (root.content-w - (root.cols - 1) * root.gap) / root.cols;
-    property <length> title-h: 60px;
-    // A hero card: an 80px well for the icon, and the 60px strip of the title and its counts under it.
-    property <length> grid-row-h: 140px;
+    // The strip of the title (two lines) under a tile's square well.
+    property <length> title-h: 46px;
+    // A console tile: a square well as wide as the tile, and the title strip under it.
+    property <length> grid-row-h: root.card-w + root.title-h;
     property <length> card-h: root.list-mode ? 68px : root.grid-row-h;
     property <length> row-gap: root.list-mode ? 8px : root.gap;
     property <int> rows: Math.ceil(root.games.length / root.cols);
@@ -1599,10 +1541,12 @@ export component LauncherWindow inherits Window {
             y: root.bar-h + root.search-h + root.sub-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + root.card-h / 2 + grid.content-y,
         };
     }
+    // The dots of a list row; a tile has none, so its spot is the tile's own, which a long press
+    // turns into the actions.
     public function menu-spot(index: int) -> Spot {
         return {
-            x: root.content-x + Math.mod(index, root.cols) * (root.card-w + root.gap) + root.card-w - (root.list-mode ? 28px : 20px),
-            y: root.bar-h + root.search-h + root.sub-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + (root.list-mode ? root.card-h / 2 : 20px) + grid.content-y,
+            x: root.content-x + Math.mod(index, root.cols) * (root.card-w + root.gap) + (root.list-mode ? root.card-w - 28px : root.card-w / 2),
+            y: root.bar-h + root.search-h + root.sub-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + (root.list-mode ? root.card-h / 2 : root.card-w / 2) + grid.content-y,
         };
     }
     // The controls of patch row `index`, in window pixels: the switch, up, down and remove.

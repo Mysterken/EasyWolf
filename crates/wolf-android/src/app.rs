@@ -3983,9 +3983,30 @@ mod tests {
         }
     }
 
+    /// Taps `which`. A shelf tile has no dots: its `CardMenu` spot is the tile's well, which is
+    /// held until the action sheet is up and then let go, as a finger does.
     fn tap_spot(app: &mut MobileApp, which: LauncherSpot) {
         let at = spot(app, which);
+        if let LauncherSpot::CardMenu(index) = which
+            && spot(app, LauncherSpot::Card(index)).0 == at.0
+        {
+            hold_at(app, at);
+            app.on_touch(1, TouchPhase::Ended, at.0, at.1);
+            return;
+        }
         tap_at(app, at);
+    }
+
+    /// Presses `at` and holds until the action sheet is up, the finger still down.
+    fn hold_at(app: &mut MobileApp, at: (f64, f64)) {
+        app.on_touch(1, TouchPhase::Started, at.0, at.1);
+        // Slint's long press runs on the wall clock: tick until the sheet is up.
+        let until = Instant::now() + Duration::from_secs(5);
+        while !app.scene().unwrap().has_dialog() {
+            assert!(Instant::now() < until, "no long press");
+            tick(app);
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn tap_card(app: &mut MobileApp, index: usize) {
@@ -3996,14 +4017,7 @@ mod tests {
     /// finger is still down, at the returned place.
     fn hold_card(app: &mut MobileApp, index: usize) -> (f64, f64) {
         let at = spot(app, LauncherSpot::Card(index));
-        app.on_touch(1, TouchPhase::Started, at.0, at.1);
-        // Slint's long press runs on the wall clock: tick until the sheet is up.
-        let until = Instant::now() + Duration::from_secs(5);
-        while !app.scene().unwrap().has_dialog() {
-            assert!(Instant::now() < until, "no long press");
-            tick(app);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        hold_at(app, at);
         at
     }
 
@@ -4869,8 +4883,9 @@ mod tests {
     }
 
     #[test]
-    fn the_card_menu_opens_the_same_action_sheet_without_a_long_press() {
+    fn the_dots_of_a_list_row_open_the_same_action_sheet_without_a_long_press() {
         let (mut app, started, _) = launcher(3);
+        tap_spot(&mut app, LauncherSpot::LayoutToggle);
         tap_spot(&mut app, LauncherSpot::CardMenu(2));
         assert!(app.scene().unwrap().has_dialog());
         assert!(app.is_launcher());

@@ -1190,7 +1190,7 @@ impl GameDescriptor {
         Self {
             engine_version,
             slug: Self::slug_for(source, is_archive, title.as_deref()),
-            title: title.unwrap_or_else(|| source_stem(source, is_archive)),
+            title: title.unwrap_or_else(|| humanize_slug(&source_stem(source, is_archive))),
             icon,
             source_path: source.to_path_buf(),
             is_archive,
@@ -1213,7 +1213,7 @@ impl GameDescriptor {
             return None;
         }
         Some(Self {
-            title: source_stem(path, true),
+            title: humanize_slug(&source_stem(path, true)),
             slug: Self::slug_for(path, true, None),
             icon: None,
             source_path: path.to_path_buf(),
@@ -1245,6 +1245,112 @@ fn source_stem(source: &Path, is_archive: bool) -> String {
     }
     .map(|name| name.to_string_lossy().into_owned())
     .unwrap_or_default()
+}
+
+/// Lower-case words that stay lower-case inside a humanized title.
+const MINOR_WORDS: [&str; 12] = [
+    "a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to",
+];
+
+/// A readable title from a folder or file name such as
+/// `brave-alchemist-colette-v1-05`: words split on `-`, `_`, `.` and spaces,
+/// all-lower-case words capitalized (minor words after the first stay lower
+/// case), and a version run (`v1-05`, `ver1-4-002`, `Ver.1.05`) written as
+/// `(v1.05)`. Words with a capital, CJK text and names that already carry
+/// brackets are kept as written. Build numbers (`002`) after the version's
+/// first two parts are dropped.
+pub fn humanize_slug(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.contains(['(', ')', '[', ']', '{', '}']) {
+        return raw.to_owned();
+    }
+    let tokens: Vec<&str> = raw
+        .split(|c: char| matches!(c, '-' | '_' | '.') || c.is_whitespace())
+        .filter(|token| !token.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return raw.to_owned();
+    }
+    let mut words: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        if let Some((version, used)) = version_run(&tokens[index..]) {
+            words.push(format!("({version})"));
+            index += used;
+            continue;
+        }
+        let word = tokens[index];
+        let minor = !words.is_empty() && MINOR_WORDS.contains(&word);
+        words.push(if minor {
+            word.to_owned()
+        } else {
+            capitalize(word)
+        });
+        index += 1;
+    }
+    words.join(" ")
+}
+
+/// Upper-cases the first letter of an all-lower-case `word`; any other word
+/// is returned as written.
+fn capitalize(word: &str) -> String {
+    if word.chars().any(char::is_uppercase) {
+        return word.to_owned();
+    }
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The version at the start of `tokens` as `v1.05` and how many tokens it
+/// spans: `v`, `ver` or `version` joined to a number (`v1`, `ver1`) or standing
+/// before one (`ver`, `1`), then the number's further parts (`05`, `85t`, ...).
+fn version_run(tokens: &[&str]) -> Option<(String, usize)> {
+    let head = tokens[0].to_ascii_lowercase();
+    let prefix = ["version", "ver", "v"]
+        .into_iter()
+        .find(|prefix| head.starts_with(prefix))?;
+    let rest = &head[prefix.len()..];
+    let (first, mut used) = if rest.is_empty() {
+        (tokens.get(1)?.to_ascii_lowercase(), 2)
+    } else {
+        (rest.to_owned(), 1)
+    };
+    if !first.starts_with(|c: char| c.is_ascii_digit()) || !is_version_part(&first) {
+        return None;
+    }
+    let mut parts = vec![first];
+    while !parts.last().is_some_and(|part| has_suffix(part)) {
+        let Some(next) = tokens.get(used).map(|token| token.to_ascii_lowercase()) else {
+            break;
+        };
+        if !next.starts_with(|c: char| c.is_ascii_digit()) || !is_version_part(&next) {
+            break;
+        }
+        parts.push(next);
+        used += 1;
+    }
+    // Major and minor are always kept; later parts only while they read as a
+    // patch number (`3`), not as a zero-padded or long build number (`002`).
+    let keep = 2 + parts[2.min(parts.len())..]
+        .iter()
+        .take_while(|part| part.len() < 3 && !part.starts_with('0') && !has_suffix(part))
+        .count();
+    parts.truncate(keep.min(parts.len()));
+    Some((format!("v{}", parts.join(".")), used))
+}
+
+/// A run of digits with an optional letters tail (`05`, `85t`).
+fn is_version_part(part: &str) -> bool {
+    let digits = part.chars().take_while(char::is_ascii_digit).count();
+    part[digits..].chars().all(|c| c.is_ascii_alphabetic())
+}
+
+/// Whether a version part ends in letters (`85t`), which ends the version.
+fn has_suffix(part: &str) -> bool {
+    part.ends_with(|c: char| c.is_ascii_alphabetic())
 }
 
 const GAME_EXE: &str = "Game.exe";
@@ -2250,8 +2356,102 @@ mod tests {
                 card.slug.as_str(),
                 card.engine_version.as_str()
             ),
-            ("Other v1.2", "other-v1-2", "Archive (.rar)")
+            ("Other (v1.2)", "other-v1-2", "Archive (.rar)")
         );
+    }
+
+    #[test]
+    fn humanize_slug_title_cases_kebab_and_snake_slugs() {
+        for (raw, want) in [
+            (
+                "niplheims-hunter-branded-azel",
+                "Niplheims Hunter Branded Azel",
+            ),
+            ("some_snake_case_game", "Some Snake Case Game"),
+            (
+                "warrior-maiden-lecia-and-the-lost",
+                "a Wolf game and the Lost",
+            ),
+            ("the-last-stand", "The Last Stand"),
+        ] {
+            assert_eq!(humanize_slug(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn humanize_slug_formats_version_tokens() {
+        for (raw, want) in [
+            (
+                "brave-alchemist-colette-v1-05",
+                "a Wolf game (v1.05)",
+            ),
+            (
+                "brave_alchemist_colette_v1_05",
+                "a Wolf game (v1.05)",
+            ),
+            ("yado-kasegi-v0-85t", "a Wolf game (v0.85t)"),
+            (
+                "rignettas-adventure-ver1-4-002",
+                "Rignettas Adventure (v1.4)",
+            ),
+            ("Other v1.2", "Other (v1.2)"),
+            ("tiny-quest-v2", "Tiny Quest (v2)"),
+            ("tiny-quest-Ver.1.05", "Tiny Quest (v1.05)"),
+            ("tiny-quest-version-3-1", "Tiny Quest (v3.1)"),
+            ("tiny-quest-v1-2-3", "Tiny Quest (v1.2.3)"),
+        ] {
+            assert_eq!(humanize_slug(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn humanize_slug_does_not_mistake_words_for_versions() {
+        assert_eq!(humanize_slug("vampire-vault-2"), "Vampire Vault 2");
+        assert_eq!(humanize_slug("very-good-game"), "Very Good Game");
+    }
+
+    #[test]
+    fn humanize_slug_keeps_existing_capitals_cjk_and_authored_titles() {
+        for (raw, want) in [
+            ("Fixture Game", "Fixture Game"),
+            ("Wolfarl's Sample Game", "Wolfarl's Sample Game"),
+            ("WOLF-rpg-demo", "WOLF Rpg Demo"),
+            ("魔女の旅-v1-02", "魔女の旅 (v1.02)"),
+            ("ゲーム_体験版", "ゲーム 体験版"),
+            ("Game (Final)", "Game (Final)"),
+            ("Game (v1.2)", "Game (v1.2)"),
+            ("", ""),
+            ("---", "---"),
+        ] {
+            assert_eq!(humanize_slug(raw), want, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_game_without_a_title_is_titled_by_its_humanized_name_but_keeps_the_raw_slug() {
+        let temp = TempDir::new();
+        let rar = temp.write("brave-alchemist-colette-v1-05.rar", b"rar");
+        let card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
+        assert_eq!(card.title, "a Wolf game (v1.05)");
+        assert_eq!(card.slug, "brave-alchemist-colette-v1-05");
+
+        let untitled = GameDescriptor::new(
+            Path::new("yado-kasegi-v0-85t"),
+            None,
+            None,
+            false,
+            String::new(),
+        );
+        assert_eq!(untitled.title, "a Wolf game (v0.85t)");
+        assert_eq!(untitled.slug, "yado-kasegi-v0-85t");
+        let titled = GameDescriptor::new(
+            Path::new("yado-kasegi-v0-85t"),
+            Some("my-title".to_owned()),
+            None,
+            false,
+            String::new(),
+        );
+        assert_eq!(titled.title, "my-title");
     }
 
     #[test]
