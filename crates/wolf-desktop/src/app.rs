@@ -959,7 +959,10 @@ impl ApplicationHandler for DesktopApp {
                     if event.state.is_pressed() && !event.repeat {
                         self.system_key(key);
                     }
-                } else if !self.hud_input(&event) {
+                } else if !self.hud_input(&event) && !event.repeat {
+                    // The OS's typematic repeat is not a press: the game has its own key
+                    // repeat (system variables 59 / 60), and a held key must not answer
+                    // every message as a fresh press.
                     self.input_map.handle_key(event.physical_key, event.state);
                 }
             }

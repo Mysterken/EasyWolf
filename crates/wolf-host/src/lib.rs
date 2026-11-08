@@ -60,6 +60,7 @@ mod texture_cache;
 pub mod timestep;
 mod touch_map;
 pub mod update_check;
+pub mod vorbis_comments;
 pub mod vsync_steps;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod zip_files;

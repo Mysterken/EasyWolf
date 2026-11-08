@@ -67,7 +67,7 @@ const PILL_MARGIN: f32 = 12.0;
 /// The logical size of the pill of each mode.
 const PILL_MINIMAL: (f32, f32) = (96.0, 30.0);
 const PILL_STANDARD: (f32, f32) = (178.0, 30.0);
-const PILL_DETAILED: (f32, f32) = (380.0, 52.0);
+const PILL_DETAILED: (f32, f32) = (450.0, 52.0);
 /// The card of the panel is this wide at most, in logical pixels, and is "narrow" under
 /// [`NARROW_CARD`] (the tools then take two rows).
 const CARD_MAX_WIDTH: f32 = 760.0;
@@ -240,15 +240,15 @@ impl SlintHud {
             HudMode::Standard => (format!("{fps:.1} FPS | {frame:.1}ms"), String::new()),
             HudMode::Detailed => {
                 let mut detail = format!(
-                    "tick: {}\u{b5}s | draw: {}\u{b5}s",
+                    "tick: {:>4}\u{b5}s | draw: {:>5}\u{b5}s",
                     stats.tick_time_us, stats.draw_time_us
                 );
                 if let Some(ms) = stats.audio_latency_ms {
                     let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
-                    detail.push_str(&format!(" | audio: {ms:.1}ms"));
+                    detail.push_str(&format!(" | audio: {ms:>4.1}ms"));
                 }
                 if let Some(bytes) = stats.heap_bytes {
-                    detail.push_str(&format!(" | RAM: {}MB", bytes >> 20));
+                    detail.push_str(&format!(" | RAM: {:>4}MB", bytes >> 20));
                 }
                 (format!("{fps:.1} FPS ({frame:.1}ms)"), detail)
             }
@@ -615,7 +615,7 @@ mod tests {
         for (mode, width, height) in [
             (HudMode::Minimal, 96.0, 30.0),
             (HudMode::Standard, 178.0, 30.0),
-            (HudMode::Detailed, 380.0, 52.0),
+            (HudMode::Detailed, 450.0, 52.0),
         ] {
             assert!(hud.show_pill(window, 1.0, mode, HudCorner::TopLeft, &stats()));
             let scale = scale_for(window.0, window.1, 1.0);
@@ -661,7 +661,7 @@ mod tests {
         show(&mut hud, &with_audio);
         assert_eq!(
             hud.detail,
-            "tick: 120\u{b5}s | draw: 340\u{b5}s | audio: 12.3ms | RAM: 48MB"
+            "tick:  120\u{b5}s | draw:   340\u{b5}s | audio: 12.3ms | RAM:   48MB"
         );
         // The shorter modes keep their one line.
         assert!(hud.show_pill(

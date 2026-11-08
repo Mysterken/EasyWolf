@@ -1172,7 +1172,10 @@ mod tests {
             tracks,
             [
                 ("BGM/Town05_Kagamiyomi.mid".to_owned(), 1.0),
-                ("BGM/Dungeon02_Koya.mid".to_owned(), 0.8),
+                (
+                    "BGM/Dungeon02_Koya.mid".to_owned(),
+                    wolf_core::audio::volume_gain(80, 4.0)
+                ),
             ]
         );
     }

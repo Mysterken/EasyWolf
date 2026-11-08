@@ -789,14 +789,17 @@ impl DesktopAudio {
         Some(bytes)
     }
 
-    /// The bytes of the file [`Self::resolve`] found at `path`.
+    /// The bytes of the file [`Self::resolve`] found at `path`, an Ogg file's
+    /// comments that are not UTF-8 made ASCII (the decoder refuses them).
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
-        let Some(files) = &self.files else {
-            return std::fs::read(path);
+        let bytes = match &self.files {
+            None => std::fs::read(path)?,
+            Some(files) => path
+                .to_str()
+                .and_then(|path| files.read(path))
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?,
         };
-        path.to_str()
-            .and_then(|path| files.read(path))
-            .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+        Ok(wolf_host::vorbis_comments::repaired(bytes))
     }
 
     /// Queues the file as unplayable, once; the host warns of it and records
@@ -954,6 +957,58 @@ pub(crate) mod tests {
             eprintln!("skipped: {} not found", dir.display());
             None
         }
+    }
+
+    /// The Ogg CRC of one page, bit by bit.
+    fn ogg_crc(page: &[u8]) -> u32 {
+        let mut crc = 0u32;
+        for (i, &byte) in page.iter().enumerate() {
+            let byte = if (22..26).contains(&i) { 0 } else { byte };
+            crc ^= u32::from(byte) << 24;
+            for _ in 0..8 {
+                crc = if crc & 0x8000_0000 != 0 {
+                    (crc << 1) ^ 0x04C1_1DB7
+                } else {
+                    crc << 1
+                };
+            }
+        }
+        crc
+    }
+
+    /// The size of the Ogg page at `at`.
+    fn ogg_page_len(bytes: &[u8], at: usize) -> usize {
+        let segments = usize::from(bytes[at + 26]);
+        27 + segments
+            + bytes[at + 27..at + 27 + segments]
+                .iter()
+                .map(|&n| usize::from(n))
+                .sum::<usize>()
+    }
+
+    #[test]
+    fn an_ogg_file_with_a_shift_jis_vendor_string_plays_once_repaired() {
+        // A game's music file: the vendor string of the comment header
+        // (the second page) is not UTF-8, which the decoder refuses.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/wolf_game_v3733_ja/Data/SystemFile/SE_Cursor.ogg");
+        let Ok(mut bytes) = std::fs::read(&path) else {
+            eprintln!("skipped: {} not found", path.display());
+            return;
+        };
+        assert!(Decoder::new(Cursor::new(bytes.clone())).is_ok());
+        let second = ogg_page_len(&bytes, 0);
+        let vendor = second + 27 + usize::from(bytes[second + 26]) + 7 + 4;
+        bytes[vendor] = 0x83;
+        let end = second + ogg_page_len(&bytes, second);
+        let crc = ogg_crc(&bytes[second..end]);
+        bytes[second + 22..second + 26].copy_from_slice(&crc.to_le_bytes());
+        assert!(
+            Decoder::new(Cursor::new(bytes.clone())).is_err(),
+            "the damaged file must be refused for the repair to mean anything"
+        );
+        let repaired = wolf_host::vorbis_comments::repaired(bytes);
+        assert!(Decoder::new(Cursor::new(repaired)).is_ok());
     }
 
     fn sound(file: &str) -> SoundEffect {

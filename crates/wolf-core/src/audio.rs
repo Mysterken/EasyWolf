@@ -30,7 +30,8 @@ pub const BGM_FROM_FILENAME: i32 = -3;
 pub struct SoundEffect {
     /// Path relative to the `Data` directory, such as `SE/System_Get2_wolf.ogg`.
     pub file: String,
-    /// Gain: `1.0` plays the file as is (WOLF's 100 %).
+    /// Gain: `1.0` plays the file as is (WOLF's 100 %); the volume follows
+    /// [`volume_gain`]'s curve.
     pub volume: f32,
     /// Playback speed: `1.0` is the file's own pitch (WOLF's 100 %).
     pub pitch: f32,
@@ -50,7 +51,7 @@ impl SoundEffect {
     pub fn from_percents(file: String, volume: i32, pitch: i32, pan: f32) -> Self {
         Self {
             file,
-            volume: percent(volume, 2.0),
+            volume: volume_gain(volume, 2.0),
             pitch: percent(pitch, 2.0).max(0.5),
             pan,
             delay: 0,
@@ -81,7 +82,7 @@ impl BgmTrack {
     pub fn from_percents(file: String, volume: i32, pitch: i32) -> Self {
         Self {
             file,
-            volume: percent(volume, 4.0),
+            volume: volume_gain(volume, 4.0),
             pitch: percent(pitch, 4.0),
             pan: 0.0,
             start: 0,
@@ -523,6 +524,14 @@ pub fn percent(value: i32, max: f32) -> f32 {
     (value as f32 / 100.0).clamp(0.0, max)
 }
 
+/// The gain of a volume of `value` %, clamped to `0..=max` before the curve: its
+/// square root, `DxLib`'s volume curve (a volume of 2 % plays at 14 % of the
+/// amplitude, not 2 %, which is how Game.exe's quiet footsteps stay audible). 100 % is
+/// still the file as it is.
+pub fn volume_gain(value: i32, max: f32) -> f32 {
+    percent(value, max).sqrt()
+}
+
 /// The track map `map_id` plays: its map settings row in the system
 /// database either names a file (`BGM_FROM_FILENAME`, "file\r\nvolume\r\n
 /// pitch\r\n..." in the "BGM Filename" field) or a row of the BGM list.
@@ -775,7 +784,7 @@ mod tests {
         assert_eq!(sound("SE/a.ogg"), Some(("SE/a.ogg".to_owned(), 1.0, 1.0)));
         assert_eq!(
             sound("<VOL=50,FREQ=150>SE/a.ogg"),
-            Some(("SE/a.ogg".to_owned(), 0.5, 1.5))
+            Some(("SE/a.ogg".to_owned(), volume_gain(50, 2.0), 1.5))
         );
         assert_eq!(
             sound("<FREQ=80>SE/a.ogg"),
@@ -860,7 +869,7 @@ mod tests {
             map_bgm(&dbs, 1),
             Some(BgmTrack {
                 file: "BGM/Battle.ogg".to_owned(),
-                volume: 1.1,
+                volume: volume_gain(110, 4.0),
                 pitch: 0.9,
                 pan: 0.0,
                 start: 0,
@@ -899,6 +908,30 @@ mod tests {
         );
         assert_eq!(percent(250, 2.0), 2.0);
         assert_eq!(percent(-5, 2.0), 0.0);
+    }
+
+    #[test]
+    fn volumes_follow_the_square_root_curve() {
+        // A footstep played at 2 % has 14 % of the amplitude.
+        assert!((volume_gain(2, 2.0) - 0.141_421).abs() < 1e-5);
+        assert_eq!(volume_gain(100, 2.0), 1.0);
+        assert_eq!(volume_gain(0, 2.0), 0.0);
+        assert_eq!(volume_gain(-5, 2.0), 0.0);
+        assert_eq!(
+            volume_gain(400, 2.0),
+            2.0_f32.sqrt(),
+            "held to the maximum first"
+        );
+        let effect = SoundEffect::from_percents("SE/step.ogg".to_owned(), 25, 150, 0.0);
+        assert_eq!(
+            (effect.volume, effect.pitch),
+            (0.5, 1.5),
+            "the pitch stays linear"
+        );
+        assert_eq!(
+            BgmTrack::from_percents("BGM/a.ogg".to_owned(), 25, 100).volume,
+            0.5
+        );
     }
 
     #[test]

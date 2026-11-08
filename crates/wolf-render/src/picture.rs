@@ -772,9 +772,16 @@ fn draw_text_box(
         let face = if glyph.style.font_color == 0 {
             color
         } else {
+            // The game's own "Text Colors" first (a game may define a row the defaults lack,
+            // like row 16, which can be black).
+            let row = glyph.style.font_color;
             Color {
                 a: paint.opacity,
-                ..paint.tinted(skin.text_color(glyph.style.font_color))
+                ..paint.tinted(
+                    fonts
+                        .palette_color(row)
+                        .unwrap_or_else(|| skin.text_color(row)),
+                )
             }
         };
         let painted = fonts.paint_for(&glyph.style, face);
@@ -3577,6 +3584,35 @@ mod tests {
             (12, 8)
         );
         assert_eq!(text_size(&bitmap(), &text, |_| None), (8, 8));
+    }
+
+    #[test]
+    fn text_pictures_take_their_colors_from_the_games_palette() {
+        // A game may define row 16 of "Text Colors" (black); the defaults have
+        // no such row and would draw white.
+        let mut pictures = Pictures::new();
+        let text = expand("\\c[16]I", |_, _| None);
+        show(&mut pictures, 1, PictureSource::Text(text), at(0, 0));
+        let draw = |fonts: &FontEngine| {
+            let mut fb = FrameBuffer::new(8, 8);
+            render_pictures(
+                &mut fb,
+                fonts,
+                &pictures,
+                &HashMap::new(),
+                &HashMap::new(),
+                (0, 0),
+            );
+            fb.get_pixel(3, 0)
+        };
+        assert_eq!(draw(&bitmap()), Some(PICTURE_TEXT), "no palette: white");
+        let mut fonts = bitmap();
+        let mut colors = vec![PICTURE_TEXT; 16];
+        colors.push(Color::RED);
+        fonts.set_palette(colors);
+        assert_eq!(fonts.palette_color(16), Some(Color::RED));
+        assert_eq!(fonts.palette_color(17), None);
+        assert_eq!(draw(&fonts), Some(Color::RED), "row 16 of the palette");
     }
 
     /// Draws `pictures` onto a `size` buffer at presentation `scale`.

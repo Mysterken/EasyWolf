@@ -767,12 +767,16 @@ struct GameStart {
     /// The title fields the title bar template names ([`LoadedGame::title_main`]).
     title_main: String,
     title_plus: String,
+    /// The hero's sheet and its layout at boot, which the title shows again.
+    player_texture: Option<Texture>,
+    player_layout: SheetLayout,
 }
 
 impl EngineHost {
     /// Places the player at `loaded.player_start` and aims the camera at it.
     pub fn new(loaded: LoadedGame) -> Self {
         let player = Player::new(loaded.player_start.0, loaded.player_start.1);
+        let boot_player_texture = loaded.player_texture.clone();
         let mut host = Self {
             player,
             map: loaded.map,
@@ -827,7 +831,11 @@ impl EngineHost {
             continue_icon: ContinueIconState::default(),
             choice_center: loaded.system_info.choice_center(),
             legacy_choice_window: loaded.system_info.legacy_choice_window,
+            // "Picture Behavior Ver 1": a v2.x game (its `Game.dat` settings stop short of byte
+            // 35, which the Ver 2 stack needs) draws its negative pictures under the
+            // characters.
             picture_order: if loaded.system_info.legacy_windows
+                || loaded.system_info.short_settings
                 || target_for(&loaded.title).negative_pictures_in_scene
             {
                 PictureOrder::Legacy
@@ -864,6 +872,8 @@ impl EngineHost {
                 title: loaded.title.clone(),
                 title_main: loaded.title_main.clone(),
                 title_plus: loaded.title_plus.clone(),
+                player_texture: boot_player_texture,
+                player_layout: loaded.player_layout,
             },
             game_fonts: FontLibrary::new(),
             system_fonts: None,
@@ -1484,6 +1494,16 @@ impl EngineHost {
         self.play_time.new_game(variables);
         self.frozen_frame = None;
         self.text_entry = None;
+        // The party is the game's again, so the hero shows the boot graphic and no follower
+        // of the game left behind stays on the title.
+        self.player_texture = self.start.player_texture.clone();
+        self.leader_layout = self.start.player_layout;
+        self.leader_sprite = String::new();
+        self.leader_waiting = false;
+        self.follower_sprites = Default::default();
+        self.follower_layouts = Default::default();
+        self.follower_waiting = Default::default();
+        self.follower_textures = Default::default();
         self.mixer.request(
             self.audio.as_ref(),
             AudioRequest::Bgm(BgmChange::Stop { fade: 0 }),
@@ -4728,6 +4748,29 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_the_title_restores_the_boot_graphic_and_drops_the_followers() {
+        // F12: the play's leader sheet and followers must not stay on the title.
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let boot = host.player_texture.clone();
+        assert!(boot.is_some());
+        let boot_layout = host.leader_layout;
+        host.player_texture = Some(Texture::from_rgba(1, 1, vec![Color::RED]).unwrap());
+        host.leader_sprite = "CharaChip/Hero.png".to_owned();
+        host.leader_layout = SheetLayout::from_path("CharaChip/$Hero.png");
+        host.follower_sprites[0] = "CharaChip/Friend.png".to_owned();
+        host.follower_textures[0] = host.player_texture.clone();
+        host.return_to_title();
+        assert_eq!(host.player_texture, boot);
+        assert_eq!(host.leader_layout, boot_layout);
+        assert_eq!(host.leader_sprite, "");
+        assert!(host.follower_textures.iter().all(Option::is_none));
+        assert!(host.follower_sprites.iter().all(String::is_empty));
+        // The party being the game's again does not blank the hero on the next frame.
+        host.load_leader_sprite();
+        assert_eq!(host.player_texture, boot);
+    }
+
+    #[test]
     fn follower_textures_follow_the_party_slots() {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
         // Unused slots have no sheet.
@@ -7452,6 +7495,16 @@ mod tests {
         assert_eq!(
             EngineHost::new(mad_father).picture_order,
             PictureOrder::Legacy
+        );
+        let mut v2 = loaded.clone();
+        // A v2.x game's `Game.dat` stops short of settings byte 35: its negative pictures are
+        // under the characters (a background picture is behind the characters).
+        v2.system_info.short_settings = true;
+        let host = EngineHost::new(v2);
+        assert_eq!(host.picture_order, PictureOrder::Legacy);
+        assert_eq!(
+            host.picture_order.slot_of(-100),
+            wolf_render::PictureSlot::OverGround
         );
         loaded.system_info = loaded.system_info.with_legacy_windows(true);
         assert_eq!(EngineHost::new(loaded).picture_order, PictureOrder::Legacy);

@@ -2,9 +2,10 @@
 //!
 //! Layout (little-endian): `u8` indicator (`0x00` = unencrypted),
 //! `b"W\0\0OL?FC\0"` magic (byte 5 is `0x55` for UTF-8), `u8` version; with
-//! version `0x93` an LZ4 envelope follows. The payload is `event_count: u32`, the
+//! version `0x93` (or the Pro `0xCC`) an LZ4 envelope follows. The payload is `event_count: u32`, the
 //! events, and a footer equal to the version (`0x8F`), `0x91` (versions `0x90` /
-//! `0x91`) or `0x92`.
+//! `0x91`) or `0x92`. The Pro versions `0xC9..=0xCB` are plain, their commands have no
+//! footer byte, and their footer is `0x90 + (version - 0xC9)`.
 //!
 //! Each event: `0x8E`, ID, trigger/condition, argument counts, name, the command
 //! stream, description, memo, `0x8F`, argument names, special modes, manual option
@@ -39,6 +40,12 @@ const MID_COMMON_EVENT_FOOTER_BYTE: u8 = 0x91;
 pub const COMMON_EVENT_COMPRESSED_VERSION: u8 = 0x93;
 /// The version the Pro editor writes: the same LZ4 envelope as 0x93.
 pub const COMMON_EVENT_COMPRESSED_VERSION_PRO: u8 = 0xCC;
+/// The first of the Pro editor's v2.2x versions (0xC9 and 0xCA are seen in games, 0xCB follows):
+/// uncompressed, commands without a footer byte, and a file footer of
+/// `0x90 + (version - 0xC9)`.
+pub const COMMON_EVENT_PRO_PLAIN_VERSION_FIRST: u8 = 0xC9;
+/// The last of the Pro versions that are stored plain (0xCC is the LZ4 one above).
+pub const COMMON_EVENT_PRO_PLAIN_VERSION_LAST: u8 = 0xCB;
 pub const COMMON_EVENT_HEADER_BYTE: u8 = 0x8E;
 pub const COMMON_EVENT_SEP1: u8 = 0x8F;
 pub const COMMON_EVENT_SEP2: u8 = 0x90;
@@ -160,7 +167,10 @@ impl WolfCommonEventData {
                 details: format!("CommonEvent version {version:#04X} is older than supported"),
             });
         }
-        let command_footer = if version < FOOTERED_COMMAND_VERSION {
+        let pro_plain = (COMMON_EVENT_PRO_PLAIN_VERSION_FIRST
+            ..=COMMON_EVENT_PRO_PLAIN_VERSION_LAST)
+            .contains(&version);
+        let command_footer = if version < FOOTERED_COMMAND_VERSION || pro_plain {
             CommandFooter::Absent
         } else {
             CommandFooter::Present
@@ -186,6 +196,7 @@ impl WolfCommonEventData {
             MIN_COMMON_EVENT_VERSION => MIN_COMMON_EVENT_VERSION,
             0x90 => 0x90,
             0x91 => MID_COMMON_EVENT_FOOTER_BYTE,
+            v if pro_plain => 0x90 + (v - COMMON_EVENT_PRO_PLAIN_VERSION_FIRST),
             _ => COMMON_EVENT_FOOTER_BYTE,
         };
         expect_byte(footer_byte, expected_footer)?;
@@ -515,6 +526,64 @@ mod tests {
 
         *bytes.last_mut().unwrap() = 0x91;
         assert_invalid_magic(&bytes);
+    }
+
+    #[test]
+    fn pro_versions_0xc9_to_0xcb_are_plain_with_footerless_commands() {
+        // Pro games ship 0xC9 (ending 0x90) and 0xCA.
+        for version in 0xC9..=0xCB {
+            let footer = 0x90 + (version - 0xC9);
+            let mut bytes = v2_file();
+            bytes[HEADER_LEN - 1] = version;
+            *bytes.last_mut().unwrap() = footer;
+            let data = WolfCommonEventData::from_bytes(&bytes).unwrap();
+            assert_eq!(data.footer_byte, footer, "version {version:#04X}");
+            assert_eq!(data.events[0].commands[0].int_args, vec![42]);
+
+            // Another version's footer is refused.
+            *bytes.last_mut().unwrap() = footer ^ 1;
+            assert_invalid_magic(&bytes);
+        }
+    }
+
+    #[test]
+    fn pro_plain_common_events_of_the_local_corpus_parse() {
+        // Every Pro 0xC9..=0xCB file of the local corpus (not checked in).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
+        let groups: Vec<_> = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        // Games sit one folder down in each group of the corpus.
+        let games: Vec<_> = groups
+            .iter()
+            .flat_map(|group| {
+                std::fs::read_dir(group.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+            })
+            .collect();
+        if games.is_empty() {
+            eprintln!("skipped: the corpus is not in .targets");
+            return;
+        }
+        for game in games {
+            let Ok(bytes) = std::fs::read(game.path().join("Data/BasicData/CommonEvent.dat"))
+            else {
+                continue;
+            };
+            let Some(&version) = bytes.get(HEADER_LEN - 1) else {
+                continue;
+            };
+            if !(0xC9..=0xCB).contains(&version) {
+                continue;
+            }
+            let data = WolfCommonEventData::from_bytes(&bytes).unwrap();
+            assert_eq!(data.footer_byte, 0x90 + (version - 0xC9));
+            assert!(!data.events.is_empty());
+        }
     }
 
     #[test]

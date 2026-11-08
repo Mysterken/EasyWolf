@@ -829,6 +829,14 @@ impl FontEngine {
         self.palette = colors;
     }
 
+    /// The color of row `row` of the game's "Text Colors", `None` for a row it lacks.
+    pub fn palette_color(&self, row: i32) -> Option<Color> {
+        usize::try_from(row)
+            .ok()
+            .and_then(|row| self.palette.get(row))
+            .copied()
+    }
+
     /// The color of border or shadow color index `row`: black for -1, the
     /// default, and for a row the palette lacks.
     pub fn edge_color(&self, row: i32) -> Color {

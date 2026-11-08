@@ -850,6 +850,9 @@ impl WgpuPresenter {
         if (self.config.width, self.config.height) != (width, height) {
             self.config.width = width;
             self.config.height = height;
+            // The work still using the old swapchain ends first: WSLg's Wayland compositor
+            // drops the socket when a surface is reconfigured under frames in flight.
+            self.device.poll(wgpu::Maintain::Wait);
             self.surface.configure(&self.device, &self.config);
             return true;
         }

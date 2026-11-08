@@ -349,8 +349,24 @@ pub fn run(
         Preferences { session, store },
     );
     app.set_audio_probe(audio_probe);
-    EventLoop::new()?.run_app(&mut app)?;
+    event_loop()?.run_app(&mut app)?;
     Ok(())
+}
+
+/// The window system's event loop. On Linux it is X11's whenever there is an X server to talk to
+/// (`DISPLAY`): `WSLg`'s Wayland compositor drops its socket (`Broken pipe`) while a window is
+/// being resized, which `XWayland` survives. Without `DISPLAY` winit chooses as it always did.
+fn event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut builder = EventLoop::builder();
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        if std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty()) {
+            builder.with_x11();
+        }
+    }
+    builder.build()
 }
 
 /// The fonts text is drawn with, for the boot log: each slot's family, the

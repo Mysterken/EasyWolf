@@ -313,7 +313,8 @@ impl Databases {
     ///
     /// The special index `-3` reads a name, as a string; both together read
     /// the type's index, as a number: a field of `-3` the
-    /// data row's name and a data of `-3` the type's name (the v2 game's
+    /// data row's name and a data of `-3` the name of the field when one is
+    /// given, else the type's name (the v2 game's
     /// CE 5 and CE 21 read an item name with `[1, 1600000, -3, ..]`).
     /// A name given for the part wins over the index, as it does for a cell.
     /// The field name read of `-2` is not decoded: the spec's form names no
@@ -347,6 +348,13 @@ impl Databases {
             return Some(DbCell::Int(i32::try_from(type_index).unwrap_or(0)));
         }
         if address.data_index == DB_NAME && address.data_name.is_none() {
+            // A field that is there names itself (command 250 reading the
+            // field names of a type); the other fields read the type's name.
+            if let Ok(field) = usize::try_from(address.field_index)
+                && address.field_name.is_none()
+            {
+                return self.field_name(kind, type_index, field).map(DbCell::Str);
+            }
             return name(&db_type.name);
         }
         if address.field_index == DB_NAME && address.field_name.is_none() {
@@ -1130,11 +1138,23 @@ mod tests {
             dbs.get(DbKind::Variable, &items(1, -3)),
             Some(DbCell::Str("Herb".to_owned()))
         );
-        // Data -3: the type's name, whatever the field.
+        // Data -3 with a field of -2: the type's name.
         assert_eq!(
-            dbs.get(DbKind::Variable, &items(-3, 0)),
+            dbs.get(DbKind::Variable, &items(-3, -2)),
             Some(DbCell::Str("Items".to_owned()))
         );
+        // Data -3 with a field that is there: the field's name (a
+        // game's voice and sprite names are built from the field names this way).
+        assert_eq!(
+            dbs.get(DbKind::Variable, &items(-3, 1)),
+            dbs.field_name(DbKind::Variable, 1, 1).map(DbCell::Str)
+        );
+        assert_eq!(
+            dbs.get(DbKind::Variable, &items(-3, 1)),
+            Some(DbCell::Str("Price".to_owned()))
+        );
+        // A field that is not there reads nothing, not the type's name.
+        assert_eq!(dbs.get(DbKind::Variable, &items(-3, 99)), None);
         // Both -3: the type's own index (a game finds its type `[9, -3, -3, ..]`
         // by name), as a number.
         assert_eq!(

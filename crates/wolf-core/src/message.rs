@@ -738,7 +738,11 @@ mod tests {
         message.update(false);
         assert_eq!(
             files(message.take_sounds()),
-            [("SE/b.ogg".to_owned(), 0.5, 1.2)]
+            [(
+                "SE/b.ogg".to_owned(),
+                crate::audio::volume_gain(50, 2.0),
+                1.2
+            )]
         );
         // Each plays once, though every draw reaches it.
         for _ in 0..5 {
