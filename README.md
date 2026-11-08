@@ -88,7 +88,7 @@ Pre-built binaries are generated for each release on GitHub:
 
 * [Rust](https://rustup.rs/) **1.99** or newer
 * [`just`](https://github.com/casey/just) command runner
-* **Linux:** `libasound2-dev` and `pkg-config`
+* **Linux:** `libasound2-dev`, `libxkbcommon-x11-0` (or `libxkbcommon-x11-dev`), and `pkg-config`
 * **Web:** `rustup target add wasm32-unknown-unknown`
 * **Android:** Android SDK/NDK and `cargo install cargo-apk --locked`
 
