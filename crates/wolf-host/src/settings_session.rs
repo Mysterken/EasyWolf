@@ -50,14 +50,17 @@ enum Footer {
     Close,
     /// Ends the running game for the library (a game's settings, opened in the game).
     ReturnToLauncher,
+    /// Ends the running game and the app with it (opened in the game, with no library to return to).
+    QuitGame,
     /// Drops the game's overrides (a game's settings, opened from the library).
     ResetToDefaults,
 }
 
 impl SettingsContext {
-    fn footer(&self, in_game: bool) -> Footer {
+    fn footer(&self, in_game: bool, has_launcher: bool) -> Footer {
         match (self, in_game) {
-            (_, true) => Footer::ReturnToLauncher,
+            (_, true) if has_launcher => Footer::ReturnToLauncher,
+            (_, true) => Footer::QuitGame,
             (Self::System, false) => Footer::Close,
             (Self::Game { .. }, false) => Footer::ResetToDefaults,
         }
@@ -81,6 +84,7 @@ impl Footer {
         match self {
             Self::Close => "Close",
             Self::ReturnToLauncher => "Return to Launcher",
+            Self::QuitGame => "Quit Game",
             Self::ResetToDefaults => "Reset to Defaults",
         }
     }
@@ -116,6 +120,9 @@ pub struct SettingsSession {
     /// The modal is opened over a running game, not over the library. The default, as a front end
     /// without a library (the desktop, the web) only ever opens it over the game.
     in_game: bool,
+    /// A library exists to return to. False for a front end that is the game alone (the desktop
+    /// runs one game per process), whose in-game button then reads "Quit Game".
+    has_launcher: bool,
     /// The modal's "Reset to Defaults" button was pressed and [`Self::take_reset_to_defaults`]
     /// has not told the front end yet.
     reset_to_defaults: bool,
@@ -179,6 +186,7 @@ impl SettingsSession {
             drawer_drawn: None,
             context: SettingsContext::System,
             in_game: true,
+            has_launcher: true,
             reset_to_defaults: false,
             presentation: SettingsPresentation::CenteredModal,
             show_key_hints: false,
@@ -275,6 +283,14 @@ impl SettingsSession {
         self.push_context();
     }
 
+    /// Says whether a library exists to return to. Without one the in-game button reads "Quit
+    /// Game"; it is taken through [`Self::take_return_to_launcher`] like the other, and the front
+    /// end ends the app on it.
+    pub fn set_has_launcher(&mut self, has_launcher: bool) {
+        self.has_launcher = has_launcher;
+        self.push_context();
+    }
+
     pub fn context(&self) -> &SettingsContext {
         &self.context
     }
@@ -283,7 +299,7 @@ impl SettingsSession {
     fn push_context(&mut self) {
         if let Some(slint) = &mut self.slint {
             let (eyebrow, title, subtitle) = self.context.header();
-            let footer = self.context.footer(self.in_game);
+            let footer = self.context.footer(self.in_game, self.has_launcher);
             slint.set_context(eyebrow, title, subtitle, footer.label(), true);
         }
         self.push_about();
@@ -599,11 +615,15 @@ impl SettingsSession {
         for event in slint.take_events() {
             match event {
                 SlintEvent::Close => self.overlay.close(),
-                SlintEvent::ReturnToLauncher => match self.context.footer(self.in_game) {
-                    Footer::Close => self.overlay.close(),
-                    Footer::ReturnToLauncher => self.overlay.request_return_to_launcher(),
-                    Footer::ResetToDefaults => self.reset_to_defaults = true,
-                },
+                SlintEvent::ReturnToLauncher => {
+                    match self.context.footer(self.in_game, self.has_launcher) {
+                        Footer::Close => self.overlay.close(),
+                        Footer::ReturnToLauncher | Footer::QuitGame => {
+                            self.overlay.request_return_to_launcher();
+                        }
+                        Footer::ResetToDefaults => self.reset_to_defaults = true,
+                    }
+                }
                 SlintEvent::ResetTab => {
                     self.overlay.reset_current_tab(&mut self.settings);
                     slint.show(
@@ -1199,6 +1219,29 @@ mod tests {
         assert!(!session.is_open());
         assert!(!session.take_return_to_launcher());
         assert!(!session.take_reset_to_defaults());
+    }
+
+    #[test]
+    fn without_a_launcher_the_in_game_button_quits_the_game() {
+        for context in [SettingsContext::System, mad_father()] {
+            let mut session = session();
+            session.set_context(context.clone(), true);
+            assert_eq!(context.footer(true, true).label(), "Return to Launcher");
+            assert_eq!(context.footer(true, false).label(), "Quit Game");
+            session.set_has_launcher(false);
+            session.toggle();
+            compose_once(&mut session);
+            tap(&mut session, ModalSpot::Return);
+            assert!(!session.is_open());
+            // Taken as the other button is: the front end ends the app on it.
+            assert!(session.take_return_to_launcher());
+            assert!(!session.take_reset_to_defaults());
+        }
+        // Over a library the button is not the quit button, launcher or not.
+        assert_eq!(
+            SettingsContext::System.footer(false, false).label(),
+            "Close"
+        );
     }
 
     #[test]

@@ -56,9 +56,15 @@ pub trait GameFiles: fmt::Debug {
 }
 
 /// A WOLF path relative to the `Data` folder, which may use `\` separators,
-/// in the `/` form [`GameFiles`] takes.
+/// in the `/` form [`GameFiles`] takes. A leading `./` or `/` (a game's `\\Material\\Title.png`) is
+/// dropped: the path is relative to the `Data` folder, and a rooted one would make
+/// [`std::path::Path::join`] discard the folder it is joined to.
 pub fn data_path(relative: &str) -> String {
-    relative.replace('\\', "/")
+    let normalized = relative.replace('\\', "/");
+    normalized
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_owned()
 }
 
 /// `file` (a WOLF path) inside folder `dir` of the `Data` folder.
@@ -868,6 +874,8 @@ impl GameFiles for DirFiles {
     /// The file, or the one whose path differs only in case: the game's
     /// names come from a case-insensitive Windows disk.
     fn read(&self, path: &str) -> Option<Vec<u8>> {
+        // A rooted path would make `join` drop `root` (and read from the host's own filesystem).
+        let path = path.trim_start_matches('/');
         std::fs::read(self.root.join(path))
             .ok()
             .or_else(|| std::fs::read(resolve_ignoring_case(&self.root, path)?).ok())
@@ -876,6 +884,7 @@ impl GameFiles for DirFiles {
     /// The open file, found as [`DirFiles::read`] finds it; a path that steps out of the folder
     /// is not offered.
     fn open_source(&self, path: &str) -> Option<Rc<dyn ByteSource>> {
+        let path = path.trim_start_matches('/');
         let inside = !path
             .split('/')
             .any(|part| part == ".." || part.contains(':'));
@@ -892,6 +901,7 @@ impl GameFiles for DirFiles {
     /// spelling by sorted name: [`DirFiles::read`] finds either, and the game
     /// would otherwise see a file twice.
     fn list(&self, dir: &str) -> Vec<String> {
+        let dir = dir.trim_start_matches('/');
         let folder = Some(self.root.join(dir))
             .filter(|folder| folder.is_dir())
             .or_else(|| resolve_ignoring_case(&self.root, dir));
@@ -1031,6 +1041,39 @@ pub fn open_archive_files(archive: &Path) -> Option<Rc<dyn GameFiles>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn data_path_drops_a_leading_separator() {
+        assert_eq!(
+            data_path(r"\Material\Disclaimer.png"),
+            "Material/Disclaimer.png"
+        );
+        assert_eq!(data_path(r"\\Material\Title.png"), "Material/Title.png");
+        assert_eq!(data_path("./Material/Title.png"), "Material/Title.png");
+        assert_eq!(data_path(r"MapChip\a.png"), "MapChip/a.png");
+        assert_eq!(data_path(""), "");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_rooted_path_reads_inside_the_data_folder() {
+        let root = std::env::temp_dir().join(format!("easywolf-rooted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Material")).unwrap();
+        std::fs::write(root.join("Material/Disclaimer.png"), b"png").unwrap();
+        let files = DirFiles::new(&root);
+        assert_eq!(
+            files.read("/Material/Disclaimer.png"),
+            Some(b"png".to_vec())
+        );
+        assert_eq!(
+            files.read(&data_path(r"\Material\Disclaimer.png")),
+            Some(b"png".to_vec())
+        );
+        assert!(files.open_source("/Material/Disclaimer.png").is_some());
+        assert_eq!(files.list("/Material"), ["Material/Disclaimer.png"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     use super::*;
     use pretty_assertions::assert_eq;
     use std::path::Path;
