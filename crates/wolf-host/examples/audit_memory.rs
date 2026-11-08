@@ -3,8 +3,8 @@
 //! checks the heap and the process's resident peak against hard ceilings.
 //!
 //! ```text
-//! cargo run -p wolf-host --release --features mem-stats --example audit_memory
-//! cargo run -p wolf-host --release --features mem-stats --example audit_memory -- \
+//! cargo run -p wolf-host --profile audit --features mem-stats --example audit_memory
+//! cargo run -p wolf-host --profile audit --features mem-stats --example audit_memory -- \
 //!     [--targets DIR] [--only NAME]...
 //! ```
 //!

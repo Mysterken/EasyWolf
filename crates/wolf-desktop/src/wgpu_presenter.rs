@@ -1,6 +1,6 @@
 // crates/wolf-desktop/src/wgpu_presenter.rs
 //! GPU presentation: the frame is uploaded as a texture and scaled into the
-//! window by a fullscreen pass, instead of the CPU copy loop in `scaler`.
+//! window by a fullscreen pass, instead of the CPU copy loop in `wolf_host::scaler`.
 
 use std::fmt;
 use std::future::Future;

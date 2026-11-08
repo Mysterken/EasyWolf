@@ -16,7 +16,9 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use wolf_host::import::{GameSource, SourceEntry};
+#[cfg(feature = "archive-rar")]
 use wolf_host::rar_source::RarSource;
+#[cfg(feature = "archive-7z")]
 use wolf_host::sevenz_source::SevenZSource;
 use wolf_host::sideload::ArchiveKind;
 use wolf_host::zip_source::ZipSource;
@@ -293,8 +295,24 @@ fn archive_source<'a>(
     let unreadable = |error: String| format!("{} could not be read: {error}", picked.name);
     Ok(match kind {
         ArchiveKind::Zip => Box::new(ZipSource::from_file(file).map_err(unreadable)?),
+        #[cfg(feature = "archive-7z")]
         ArchiveKind::SevenZ => Box::new(SevenZSource::from_file(file).map_err(unreadable)?),
+        #[cfg(feature = "archive-rar")]
         ArchiveKind::Rar => Box::new(RarSource::from_file(file).map_err(unreadable)?),
+        #[cfg(not(feature = "archive-7z"))]
+        ArchiveKind::SevenZ => {
+            return Err(format!(
+                "{} is a .7z, which this build does not read.",
+                picked.name
+            ));
+        }
+        #[cfg(not(feature = "archive-rar"))]
+        ArchiveKind::Rar => {
+            return Err(format!(
+                "{} is a .rar, which this build does not read.",
+                picked.name
+            ));
+        }
     })
 }
 

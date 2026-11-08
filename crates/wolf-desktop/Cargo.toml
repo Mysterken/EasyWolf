@@ -5,12 +5,20 @@ edition = "2024"
 rust-version.workspace = true
 publish = false
 
+[features]
+default = ["archive-7z", "archive-rar"]
+# Archive formats and the sample game, passed to `wolf-host`. A standalone game package builds with
+# `--no-default-features` (plus `entry` on Android) and keeps only ZIP.
+archive-7z = ["wolf-host/archive-7z"]
+archive-rar = ["wolf-host/archive-rar"]
+bundled-sample = ["wolf-host/bundled-sample"]
+
 [dependencies]
 log = { version = "0.4", features = ["std"] }
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
-wolf-host = { path = "../wolf-host" }
+wolf-host = { path = "../wolf-host", default-features = false, features = ["archive-zip", "native-audio", "winit-keys"] }
 # Linux needs at least one windowing backend; with default features off, winit
 # refuses to build without x11 or wayland. These are winit's defaults minus
 # wayland-csd-adwaita (client-side decorations), whose subsurfaces are the

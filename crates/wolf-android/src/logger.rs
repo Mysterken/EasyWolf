@@ -1,4 +1,3 @@
-// crates/wolf-android/src/logger.rs
 //! Which of the engine's `log` output reaches logcat, and at what level.
 //!
 //! The filter is asked for in the order of the desktop's (`EASYWOLF_LOG`, then
@@ -18,11 +17,9 @@
 //! `android_main`'s, since `android_logger` builds only for Android.
 
 use log::LevelFilter;
+use wolf_host::log_filter::Filter;
+pub use wolf_host::log_filter::{ENGINE_PREFIX, ENGINE_VAR, FALLBACK_VAR};
 
-/// The environment variable of the engine's own filter.
-pub const ENGINE_VAR: &str = "EASYWOLF_LOG";
-/// The conventional filter variable, the fallback.
-pub const FALLBACK_VAR: &str = "RUST_LOG";
 /// Where a filter can be left on the device's shared storage, in order.
 pub const FILTER_FILES: [&str; 2] = [
     "/sdcard/EasyWolf/log.txt",
@@ -30,9 +27,6 @@ pub const FILTER_FILES: [&str; 2] = [
 ];
 /// The logcat tag of every record.
 pub const TAG: &str = "EasyWolf";
-
-/// The prefix of every engine crate's log target.
-const ENGINE_PREFIX: &str = "wolf_";
 
 /// What `android_main` configures `android_logger` with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,46 +51,14 @@ impl LogConfig {
     /// A bare level applies to targets starting with `bare_prefix`, or to
     /// every target when that is empty.
     fn from_spec(spec: &str, bare_prefix: &str) -> Option<Self> {
-        let mut parts = Vec::new();
-        let mut max_level = LevelFilter::Off;
-        let mut has_global = false;
-        for word in spec.split(',').map(str::trim).filter(|w| !w.is_empty()) {
-            let (prefix, level) = match word {
-                "vm" => ("wolf_vm", LevelFilter::Trace),
-                "var" => ("wolf_var", LevelFilter::Debug),
-                "xfer" => ("wolf_xfer", LevelFilter::Info),
-                "1" | "true" => (bare_prefix, LevelFilter::Trace),
-                _ => match word.split_once('=') {
-                    Some((target, level)) => match level.trim().parse() {
-                        Ok(level) if !target.trim().is_empty() => (target.trim(), level),
-                        _ => continue,
-                    },
-                    None => match word.parse() {
-                        Ok(level) => (bare_prefix, level),
-                        Err(_) => continue,
-                    },
-                },
-            };
-            has_global |= prefix.is_empty();
-            max_level = max_level.max(level);
-            parts.push(if prefix.is_empty() {
-                level.to_string()
-            } else {
-                format!("{prefix}={level}")
-            });
-        }
-        if parts.is_empty() {
+        let filter = Filter::parse(spec, bare_prefix);
+        if filter.directives.is_empty() {
             return None;
         }
-        // The app's own `Info` records (which game it opened) stay on under a
-        // filter that names only engine targets.
-        if !has_global {
-            parts.insert(0, LevelFilter::Info.to_string());
-            max_level = max_level.max(LevelFilter::Info);
-        }
+        let (max_level, directives) = filter.env_filter();
         Some(Self {
             max_level,
-            directives: Some(parts.join(",")),
+            directives: Some(directives),
         })
     }
 

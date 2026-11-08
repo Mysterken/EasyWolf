@@ -1,4 +1,3 @@
-// crates/wolf-android/src/midi.rs
 //! MIDI background music: Standard MIDI Files synthesized through a
 //! SoundFont with `rustysynth` and streamed as a `rodio` source.
 //!
@@ -12,29 +11,18 @@
 //! file the player chose in Settings, else `EASYWOLF_SOUNDFONT` (development), else one the game
 //! carries, else the app's own (microGM, an asset of the APK).
 
-use std::cell::OnceCell;
 use std::ffi::CStr;
-use std::fs::File;
-use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::Arc;
 
-use rodio::Source;
-use rustysynth::{MidiFile, MidiFileSequencer, SoundFont, Synthesizer, SynthesizerSettings};
+use wolf_host::native_audio::{SoundFontCandidate, SoundFontInput, SoundFontLoader};
 use wolf_host::{GameFiles, Settings, SoundFontChoice};
 
-use crate::block_ring::{BlockProducer, BlockRing, Starved};
 use crate::files::AssetSource;
 
-/// Output rate of the synthesizer, in Hz.
-pub const MIDI_SAMPLE_RATE: u32 = SYNTH_SAMPLE_RATE as u32;
-/// The synthesizer renders stereo.
-pub const MIDI_CHANNELS: u16 = 2;
-/// Environment variable naming the SoundFont to use, ahead of every other
-/// location.
-pub const SOUNDFONT_ENV: &str = "EASYWOLF_SOUNDFONT";
+pub use wolf_host::native_audio::SOUNDFONT_ENV;
+
 /// The SoundFont's file name beside a game, in the game's files and in the
 /// APK.
 const SOUNDFONT_FILE: &str = "soundfont.sf2";
@@ -42,10 +30,6 @@ const SOUNDFONT_FILE: &str = "soundfont.sf2";
 const APP_SOUNDFONT: &CStr = c"soundfont.sf2";
 /// Where the APK may carry the SoundFont, through [`GameFiles`].
 const BUNDLED_SOUNDFONTS: [&str; 2] = ["soundfont.sf2", "Data/soundfont.sf2"];
-
-const SYNTH_SAMPLE_RATE: i32 = 44_100;
-/// Frames rendered per block (about 12 ms).
-const BLOCK_FRAMES: usize = 512;
 
 /// Where a SoundFont is read from.
 #[derive(Debug, Clone)]
@@ -264,279 +248,34 @@ fn bundled_soundfont(files: &Rc<dyn GameFiles>) -> Option<SoundFontSource> {
     })
 }
 
-/// A SoundFont shared by every MIDI track: empty while it loads, then
-/// `Some(soundfont)`, or `None` when it could not be loaded.
-pub type SoundFontSlot = Arc<OnceLock<Option<Arc<SoundFont>>>>;
-
-/// Loads a SoundFont once, on a background thread, on first use.
-pub struct SoundFontLoader {
-    source: SoundFontSource,
-    slot: OnceCell<SoundFontSlot>,
-}
-
-impl SoundFontLoader {
-    pub fn new(source: SoundFontSource) -> Self {
-        Self {
-            source,
-            slot: OnceCell::new(),
-        }
-    }
-
-    pub fn source(&self) -> &SoundFontSource {
-        &self.source
-    }
-
-    /// The shared slot; the first call starts loading.
-    pub fn slot(&self) -> SoundFontSlot {
-        Arc::clone(self.slot.get_or_init(|| {
-            let slot = SoundFontSlot::default();
-            let description = self.source.describe();
-            // The game's files are not `Send`: their bytes are read here,
-            // the parsing is what takes the time.
-            let input = match &self.source {
-                SoundFontSource::File(path) => Ok(Input::File(path.clone())),
-                SoundFontSource::Bundled(files, name) => files
-                    .read(name)
-                    .map(Input::Bytes)
-                    .ok_or_else(|| "cannot read the asset".to_owned()),
-                SoundFontSource::App(asset) => Ok(Input::Asset(asset.clone())),
-            };
-            // Whoever runs first (the thread, else this call) takes the input.
-            let input = Arc::new(Mutex::new(Some(input)));
-            let load = {
-                let (target, input) = (Arc::clone(&slot), Arc::clone(&input));
-                move || {
-                    let input = input.lock().ok().and_then(|mut input| input.take());
-                    if let Some(input) = input {
-                        fill_slot(&target, &description, input);
-                    }
-                }
-            };
-            if let Err(error) = std::thread::Builder::new()
-                .name("soundfont-loader".to_owned())
-                .spawn(load.clone())
-            {
-                // No thread: load here, accepting the one-time hitch.
-                log::warn!("no thread for the SoundFont loader ({error})");
-                load();
+/// The loader of the SoundFont at `source`: the file is read on the loader's thread (the game's
+/// files, which are not `Send`, are read here, where the first `slot()` call is made).
+pub fn soundfont_loader(source: &SoundFontSource) -> SoundFontLoader {
+    let source = source.clone();
+    SoundFontLoader::new(move || {
+        let input = match &source {
+            SoundFontSource::File(path) => SoundFontInput::File(path.clone()),
+            SoundFontSource::Bundled(files, name) => match files.read(name) {
+                Some(bytes) => SoundFontInput::Bytes(bytes),
+                None => SoundFontInput::Read(Box::new(|| None)),
+            },
+            SoundFontSource::App(asset) => {
+                let asset = asset.clone();
+                SoundFontInput::Read(Box::new(move || asset.read()))
             }
-            slot
-        }))
-    }
-
-    /// Whether loading finished and failed.
-    pub fn failed(&self) -> bool {
-        self.slot
-            .get()
-            .is_some_and(|slot| matches!(slot.get(), Some(None)))
-    }
-}
-
-/// What the loading thread parses.
-enum Input {
-    File(PathBuf),
-    Bytes(Vec<u8>),
-    /// The app's asset, read here on the loader's thread.
-    Asset(AppAsset),
-}
-
-fn fill_slot(
-    slot: &OnceLock<Option<Arc<SoundFont>>>,
-    description: &str,
-    input: Result<Input, String>,
-) {
-    let soundfont = input
-        .and_then(|input| match input {
-            Input::File(path) => load_soundfont(&mut BufReader::new(
-                File::open(path).map_err(|e| e.to_string())?,
-            )),
-            Input::Bytes(bytes) => load_soundfont(&mut Cursor::new(bytes)),
-            Input::Asset(asset) => {
-                let bytes = asset.read().ok_or("cannot read the asset")?;
-                load_soundfont(&mut Cursor::new(bytes))
-            }
-        })
-        .map_err(|error| {
-            log::warn!("cannot load SoundFont {description}: {error}; MIDI music is skipped");
-        })
-        .ok();
-    let _ = slot.set(soundfont.map(Arc::new));
-}
-
-/// Parses the SoundFont in `reader`.
-pub fn load_soundfont(reader: &mut impl Read) -> Result<SoundFont, String> {
-    SoundFont::new(reader).map_err(|error| error.to_string())
-}
-
-/// Blocks the ring holds ahead of the audio callback: 3 blocks of 512 frames, about 35 ms of music
-/// at 44.1 kHz (8 held it 93 ms behind the game, on top of the stream's own delay).
-const RING_BLOCKS: usize = 3;
-
-/// Renders a MIDI file through a SoundFont, one block at a time, on the ring's thread: the
-/// synthesizer is built there too, so neither it nor a block costs the audio callback anything.
-struct SynthBlocks {
-    midi: Arc<MidiFile>,
-    soundfont: Arc<SoundFont>,
-    looping: bool,
-    sequencer: Option<MidiFileSequencer>,
-    left: Vec<f32>,
-    right: Vec<f32>,
-}
-
-impl BlockProducer for SynthBlocks {
-    fn render(&mut self, block: &mut Vec<f32>) -> bool {
-        if self.sequencer.is_none() {
-            let settings = SynthesizerSettings::new(SYNTH_SAMPLE_RATE);
-            match Synthesizer::new(&self.soundfont, &settings) {
-                Ok(synthesizer) => {
-                    let mut sequencer = MidiFileSequencer::new(synthesizer);
-                    sequencer.play(&self.midi, self.looping);
-                    self.sequencer = Some(sequencer);
-                }
-                Err(error) => {
-                    log::warn!("MIDI synthesizer: {error}");
-                    return false;
-                }
-            }
-        }
-        let Some(sequencer) = self.sequencer.as_mut() else {
-            return false;
         };
-        if !self.looping && sequencer.end_of_sequence() {
-            return false;
-        }
-        sequencer.render(&mut self.left, &mut self.right);
-        block.clear();
-        block.extend(
-            self.left
-                .iter()
-                .zip(&self.right)
-                .flat_map(|(left, right)| [*left, *right]),
-        );
-        true
-    }
-}
-
-/// A MIDI file rendered as interleaved stereo `f32` samples at
-/// [`MIDI_SAMPLE_RATE`]. Silent while the SoundFont loads; ends at once
-/// when it failed to load, and at the end of the track unless looping.
-///
-/// The blocks are rendered ahead by a thread of their own ([`BlockRing`]), so the audio callback,
-/// however small, only copies samples out.
-pub struct MidiSource {
-    midi: Arc<MidiFile>,
-    soundfont: SoundFontSlot,
-    looping: bool,
-    starved: Starved,
-    ring: Option<BlockRing>,
-    finished: bool,
-}
-
-impl MidiSource {
-    /// Plays `midi` with the SoundFont in `soundfont`; `looping` restarts it
-    /// at its loop start (CC #111, else the beginning) after the end. A block that is late
-    /// plays as silence: the audio callback never waits.
-    pub fn new(midi: Arc<MidiFile>, soundfont: SoundFontSlot, looping: bool) -> Self {
-        Self::with_starvation(midi, soundfont, looping, Starved::Silence)
-    }
-
-    /// Like [`Self::new`], for reading faster than real time: a late block is waited for.
-    #[cfg(test)]
-    pub fn offline(midi: Arc<MidiFile>, soundfont: SoundFontSlot, looping: bool) -> Self {
-        Self::with_starvation(midi, soundfont, looping, Starved::Wait)
-    }
-
-    fn with_starvation(
-        midi: Arc<MidiFile>,
-        soundfont: SoundFontSlot,
-        looping: bool,
-        starved: Starved,
-    ) -> Self {
-        Self {
-            midi,
-            soundfont,
-            looping,
-            starved,
-            ring: None,
-            finished: false,
-        }
-    }
-
-    /// Starts rendering once the SoundFont is there. `false` when the source ended instead;
-    /// until the SoundFont is loaded the ring stays unset and the source plays silence.
-    fn start_ring(&mut self) -> bool {
-        let soundfont = match self.soundfont.get() {
-            None => return true,
-            Some(None) => {
-                self.finished = true;
-                return false;
-            }
-            Some(Some(soundfont)) => Arc::clone(soundfont),
-        };
-        let producer = SynthBlocks {
-            midi: Arc::clone(&self.midi),
-            soundfont,
-            looping: self.looping,
-            sequencer: None,
-            left: vec![0.0; BLOCK_FRAMES],
-            right: vec![0.0; BLOCK_FRAMES],
-        };
-        match BlockRing::spawn(producer, RING_BLOCKS, self.starved) {
-            Ok(ring) => self.ring = Some(ring),
-            Err(error) => {
-                log::warn!("MIDI render thread: {error}");
-                self.finished = true;
-                return false;
-            }
-        }
-        true
-    }
-}
-
-impl Iterator for MidiSource {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<f32> {
-        if self.finished {
-            return None;
-        }
-        if self.ring.is_none() && !self.start_ring() {
-            return None;
-        }
-        let Some(ring) = self.ring.as_mut() else {
-            return Some(0.0);
-        };
-        let sample = ring.next_sample();
-        self.finished = sample.is_none();
-        sample
-    }
-}
-
-impl Source for MidiSource {
-    fn current_frame_len(&self) -> Option<usize> {
-        None
-    }
-
-    fn channels(&self) -> u16 {
-        MIDI_CHANNELS
-    }
-
-    fn sample_rate(&self) -> u32 {
-        MIDI_SAMPLE_RATE
-    }
-
-    fn total_duration(&self) -> Option<Duration> {
-        None
-    }
+        vec![SoundFontCandidate::new(source.describe(), input)]
+    })
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use rustysynth::MidiFileLoopType;
     use std::ffi::CString;
     use wolf_host::MemoryFiles;
+    use wolf_host::native_audio::MidiSource;
+    use wolf_host::native_audio::test_support::{one_note_midi, system_soundfont, wait_for};
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir =
@@ -766,7 +505,7 @@ pub(crate) mod tests {
     #[test]
     fn the_apps_asset_is_read_and_parsed_on_the_loader_thread() {
         let asset = app_asset(vec![("soundfont.sf2", micro_gm())]);
-        let loader = SoundFontLoader::new(SoundFontSource::App(asset));
+        let loader = soundfont_loader(&SoundFontSource::App(asset));
         assert!(!loader.failed());
         let slot = loader.slot();
         wait_for(&slot);
@@ -781,41 +520,28 @@ pub(crate) mod tests {
         // Listed, and then not readable (or not a SoundFont): the loader fails once.
         for bytes in [b"not a soundfont".to_vec(), Vec::new()] {
             let asset = app_asset(vec![("soundfont.sf2", bytes)]);
-            let loader = SoundFontLoader::new(SoundFontSource::App(asset));
+            let loader = soundfont_loader(&SoundFontSource::App(asset));
             let slot = loader.slot();
             wait_for(&slot);
             assert!(loader.failed());
-            let mut source = MidiSource::new(parse(&one_note_midi()), slot, true);
+            let midi = rustysynth::MidiFile::new_with_loop_type(
+                &mut std::io::Cursor::new(one_note_midi()),
+                rustysynth::MidiFileLoopType::RpgMaker,
+            )
+            .unwrap();
+            let mut source = MidiSource::new(Arc::new(midi), slot, true);
             assert_eq!(source.next(), None);
         }
         let gone = AppAsset::new(Arc::new(FakeAssets(Vec::new())));
-        let loader = SoundFontLoader::new(SoundFontSource::App(gone));
+        let loader = soundfont_loader(&SoundFontSource::App(gone));
         wait_for(&loader.slot());
         assert!(loader.failed());
-    }
-
-    fn wait_for(slot: &SoundFontSlot) {
-        while slot.get().is_none() {
-            std::thread::yield_now();
-        }
-    }
-
-    #[test]
-    fn loader_reports_a_missing_file_as_failed() {
-        let loader = SoundFontLoader::new(SoundFontSource::File(PathBuf::from(
-            "/nonexistent/easywolf.sf2",
-        )));
-        assert!(!loader.failed());
-        let slot = loader.slot();
-        wait_for(&slot);
-        assert!(loader.failed());
-        assert!(Arc::ptr_eq(&slot, &loader.slot()), "loaded once");
     }
 
     #[test]
     fn loader_reports_a_bundled_file_that_is_not_a_soundfont_as_failed() {
         let apk = bundled(&["soundfont.sf2"]);
-        let loader = SoundFontLoader::new(SoundFontSource::Bundled(apk, "soundfont.sf2"));
+        let loader = soundfont_loader(&SoundFontSource::Bundled(apk, "soundfont.sf2"));
         wait_for(&loader.slot());
         assert!(loader.failed());
     }
@@ -827,174 +553,10 @@ pub(crate) mod tests {
         };
         let mut files = MemoryFiles::new();
         files.insert("soundfont.sf2", std::fs::read(path).unwrap());
-        let loader =
-            SoundFontLoader::new(SoundFontSource::Bundled(Rc::new(files), "soundfont.sf2"));
+        let loader = soundfont_loader(&SoundFontSource::Bundled(Rc::new(files), "soundfont.sf2"));
         let slot = loader.slot();
         wait_for(&slot);
         assert!(!loader.failed());
         assert!(matches!(slot.get(), Some(Some(_))));
-    }
-
-    /// A General MIDI SoundFont of the development host, if it has one.
-    fn system_soundfont() -> Option<PathBuf> {
-        let found = [
-            "/usr/share/sounds/sf2/FluidR3_GM.sf2",
-            "/usr/share/sounds/sf2/default-GM.sf2",
-        ]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|path| path.is_file());
-        if found.is_none() {
-            eprintln!("skipped: no SoundFont found");
-        }
-        found
-    }
-
-    /// A format 0 Standard MIDI File: middle C on piano for one beat at
-    /// 120 BPM (0.5 s), then the end of the track.
-    pub(crate) fn one_note_midi() -> Vec<u8> {
-        let track: &[u8] = &[
-            0x00, 0x90, 60, 100, // note on
-            0x83, 0x60, 0x80, 60, 0, // 480 ticks later, note off
-            0x00, 0xFF, 0x2F, 0x00, // end of track
-        ];
-        let mut smf = b"MThd\0\0\0\x06\0\0\0\x01\x01\xE0MTrk".to_vec();
-        smf.extend_from_slice(&u32::try_from(track.len()).unwrap().to_be_bytes());
-        smf.extend_from_slice(track);
-        smf
-    }
-
-    fn parse(bytes: &[u8]) -> Arc<MidiFile> {
-        let midi =
-            MidiFile::new_with_loop_type(&mut Cursor::new(bytes), MidiFileLoopType::RpgMaker)
-                .unwrap();
-        Arc::new(midi)
-    }
-
-    fn loaded_slot() -> Option<SoundFontSlot> {
-        let file = File::open(system_soundfont()?).ok()?;
-        let soundfont = load_soundfont(&mut BufReader::new(file)).ok()?;
-        Some(Arc::new(OnceLock::from(Some(Arc::new(soundfont)))))
-    }
-
-    fn peak(samples: impl Iterator<Item = f32>) -> f32 {
-        samples.fold(0.0, |peak, sample| peak.max(sample.abs()))
-    }
-
-    #[test]
-    fn reports_stereo_at_44_1_khz_and_plays_silence_while_loading() {
-        let source = MidiSource::new(parse(&one_note_midi()), SoundFontSlot::default(), false);
-        assert_eq!(source.channels(), 2);
-        assert_eq!(source.sample_rate(), 44_100);
-        assert_eq!(source.total_duration(), None);
-        let samples: Vec<f32> = source.take(44_100 * 2 * 2).collect();
-        assert_eq!(samples.len(), 44_100 * 2 * 2);
-        assert_eq!(peak(samples.into_iter()), 0.0);
-    }
-
-    #[test]
-    fn a_failed_soundfont_ends_the_source() {
-        let mut source = MidiSource::new(
-            parse(&one_note_midi()),
-            Arc::new(OnceLock::from(None)),
-            true,
-        );
-        assert_eq!(source.next(), None);
-        assert_eq!(source.next(), None);
-    }
-
-    #[test]
-    fn one_note_renders_audible_samples_then_ends() {
-        let Some(slot) = loaded_slot() else {
-            return;
-        };
-        let samples: Vec<f32> = MidiSource::offline(parse(&one_note_midi()), slot, false).collect();
-        assert!(samples.len() >= 44_100, "{} samples", samples.len());
-        assert!(samples.len() < 44_100 * 2, "{} samples", samples.len());
-        assert!(peak(samples.into_iter()) > 0.01);
-    }
-
-    #[test]
-    fn the_end_of_a_file_is_exactly_the_blocks_the_sequencer_renders() {
-        let Some(slot) = loaded_slot() else {
-            return;
-        };
-        let midi = parse(&one_note_midi());
-        // What the producer renders: whole blocks until the sequencer says it is over.
-        let soundfont = slot.get().unwrap().clone().unwrap();
-        let settings = SynthesizerSettings::new(SYNTH_SAMPLE_RATE);
-        let mut sequencer =
-            MidiFileSequencer::new(Synthesizer::new(&soundfont, &settings).unwrap());
-        sequencer.play(&midi, false);
-        let (mut left, mut right) = (vec![0.0; BLOCK_FRAMES], vec![0.0; BLOCK_FRAMES]);
-        let mut expected = Vec::new();
-        while !sequencer.end_of_sequence() {
-            sequencer.render(&mut left, &mut right);
-            expected.extend(left.iter().zip(&right).flat_map(|(l, r)| [*l, *r]));
-        }
-        let mut source = MidiSource::offline(midi, slot, false);
-        let played: Vec<f32> = source.by_ref().collect();
-        // No silence is appended after the last block, and the source stays ended.
-        assert_eq!(played.len(), expected.len());
-        assert!(played == expected, "the samples differ");
-        assert_eq!(source.next(), None);
-        assert_eq!(source.ring.as_ref().map(BlockRing::underruns), Some(0));
-    }
-
-    /// The synthesizer's output for `midi`, rendered in blocks straight from the sequencer.
-    fn rendered_directly(midi: &Arc<MidiFile>, slot: &SoundFontSlot, frames: usize) -> Vec<f32> {
-        let soundfont = slot.get().unwrap().clone().unwrap();
-        let settings = SynthesizerSettings::new(SYNTH_SAMPLE_RATE);
-        let mut sequencer =
-            MidiFileSequencer::new(Synthesizer::new(&soundfont, &settings).unwrap());
-        sequencer.play(midi, true);
-        let (mut left, mut right) = (vec![0.0; BLOCK_FRAMES], vec![0.0; BLOCK_FRAMES]);
-        let mut out = Vec::new();
-        while out.len() < frames * 2 {
-            sequencer.render(&mut left, &mut right);
-            out.extend(left.iter().zip(&right).flat_map(|(l, r)| [*l, *r]));
-        }
-        out.truncate(frames * 2);
-        out
-    }
-
-    #[test]
-    fn the_source_stays_continuous_for_callbacks_smaller_and_larger_than_a_block() {
-        let Some(slot) = loaded_slot() else {
-            return;
-        };
-        let midi = parse(&one_note_midi());
-        let frames = BLOCK_FRAMES * 7 + 100;
-        let expected = rendered_directly(&midi, &slot, frames);
-        assert!(peak(expected.iter().copied()) > 0.01);
-        // A callback of 96 or 240 frames (the device's bursts), one of exactly a block, and
-        // larger ones that straddle several.
-        for callback in [
-            96,
-            240,
-            BLOCK_FRAMES - 1,
-            BLOCK_FRAMES,
-            1000,
-            BLOCK_FRAMES * 3,
-        ] {
-            let mut source = MidiSource::offline(Arc::clone(&midi), slot.clone(), true);
-            let mut played = Vec::new();
-            while played.len() < frames * 2 {
-                let want = (callback * 2).min(frames * 2 - played.len());
-                played.extend(source.by_ref().take(want));
-            }
-            assert_eq!(played, expected, "callbacks of {callback} frames");
-        }
-    }
-
-    #[test]
-    fn the_loop_flag_makes_the_source_infinite() {
-        let Some(slot) = loaded_slot() else {
-            return;
-        };
-        let source = MidiSource::offline(parse(&one_note_midi()), slot, true);
-        let tail: Vec<f32> = source.skip(44_100 * 2 * 10).take(44_100).collect();
-        assert_eq!(tail.len(), 44_100);
-        assert!(peak(tail.into_iter()) > 0.01);
     }
 }

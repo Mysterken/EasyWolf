@@ -1,27 +1,15 @@
-//! Aspect-preserving integer scaling with letterbox / pillarbox margins.
+//! Aspect-preserving whole-number scaling with letterbox / pillarbox margins (and a centered crop
+//! when the window is smaller than the frame).
 
-use wolf_host::ViewRect;
-use wolf_render::{Color, FrameBuffer};
+use wolf_render::FrameBuffer;
 
-/// Black, for the margins around the scaled image.
-pub const MARGIN_PIXEL: u32 = 0;
+use super::{MARGIN_PIXEL, to_surface_pixel};
+use crate::ViewRect;
 
-/// Converts a color to softbuffer's pixel format, `0x00RRGGBB`: the top byte
-/// must be zero, so alpha is dropped (the frame is composited over an opaque clear).
-pub const fn to_surface_pixel(color: Color) -> u32 {
-    color.to_u32_argb() & 0x00FF_FFFF
-}
-
-/// The color of a softbuffer pixel, `0x00RRGGBB`, fully opaque.
-pub const fn from_surface_pixel(pixel: u32) -> Color {
-    let [_, r, g, b] = pixel.to_be_bytes();
-    Color::rgb(r, g, b)
-}
-
-/// How [`scale_framebuffer`] places a `src` image in a `dst` window, both in
+/// How [`blit_framebuffer_integer`] places a `src` image in a `dst` window, both in
 /// pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Layout {
+struct IntegerLayout {
     /// Whole-number factor, at least 1.
     scale: usize,
     /// Margins when the image is smaller than the window...
@@ -32,7 +20,7 @@ struct Layout {
     view: (usize, usize),
 }
 
-impl Layout {
+impl IntegerLayout {
     /// `None` if either size has a zero side.
     fn new(src: (usize, usize), dst: (usize, usize)) -> Option<Self> {
         let ((sw, sh), (dw, dh)) = (src, dst);
@@ -50,13 +38,13 @@ impl Layout {
     }
 }
 
-/// Where [`scale_framebuffer`] draws a `frame` (width, height) image in a
+/// Where [`blit_framebuffer_integer`] draws a `frame` (width, height) image in a
 /// `window` of this many pixels: the rectangle that maps a window pixel to
 /// the frame's pixels, which starts before the window's edge when the image
 /// is cropped. Empty for an empty frame or window.
-pub fn view_rect(frame: (u32, u32), window: (u32, u32)) -> ViewRect {
+pub fn integer_view_rect(frame: (u32, u32), window: (u32, u32)) -> ViewRect {
     let size = |(w, h): (u32, u32)| (w as usize, h as usize);
-    let Some(layout) = Layout::new(size(frame), size(window)) else {
+    let Some(layout) = IntegerLayout::new(size(frame), size(window)) else {
         return ViewRect::from_pixels(0, 0, 0, 0);
     };
     let origin = |offset: usize, crop: usize| {
@@ -76,7 +64,12 @@ pub fn view_rect(frame: (u32, u32), window: (u32, u32)) -> ViewRect {
 /// The factor is at least 1: a destination smaller than `src` shows the center
 /// of the image at 1x. Nothing is written if `dst` holds fewer than
 /// `dst_width * dst_height` pixels.
-pub fn scale_framebuffer(src: &FrameBuffer, dst: &mut [u32], dst_width: u32, dst_height: u32) {
+pub fn blit_framebuffer_integer(
+    src: &FrameBuffer,
+    dst: &mut [u32],
+    dst_width: u32,
+    dst_height: u32,
+) {
     let (dw, dh) = (dst_width as usize, dst_height as usize);
     let Some(dst) = dw.checked_mul(dh).and_then(|len| dst.get_mut(..len)) else {
         return;
@@ -87,12 +80,12 @@ pub fn scale_framebuffer(src: &FrameBuffer, dst: &mut [u32], dst_width: u32, dst
     if src.pixels.len() < sw * sh {
         return;
     }
-    let Some(Layout {
+    let Some(IntegerLayout {
         scale,
         offset: (offset_x, offset_y),
         crop: (crop_x, crop_y),
         view: (view_w, view_h),
-    }) = Layout::new((sw, sh), (dw, dh))
+    }) = IntegerLayout::new((sw, sh), (dw, dh))
     else {
         return;
     };
@@ -121,6 +114,7 @@ pub fn scale_framebuffer(src: &FrameBuffer, dst: &mut [u32], dst_width: u32, dst
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use wolf_render::Color;
 
     const GARBAGE: u32 = 0xDEAD_BEEF;
 
@@ -133,7 +127,7 @@ mod tests {
 
     fn scaled(src: &FrameBuffer, w: u32, h: u32) -> Vec<u32> {
         let mut dst = vec![GARBAGE; (w * h) as usize];
-        scale_framebuffer(src, &mut dst, w, h);
+        blit_framebuffer_integer(src, &mut dst, w, h);
         dst
     }
 
@@ -226,9 +220,9 @@ mod tests {
 
     #[test]
     fn zero_dimensions_are_safe() {
-        scale_framebuffer(&quad(), &mut [], 0, 0);
-        scale_framebuffer(&quad(), &mut [], 0, 10);
-        scale_framebuffer(&quad(), &mut [], 10, 0);
+        blit_framebuffer_integer(&quad(), &mut [], 0, 0);
+        blit_framebuffer_integer(&quad(), &mut [], 0, 10);
+        blit_framebuffer_integer(&quad(), &mut [], 10, 0);
         // An empty source only clears the destination.
         let empty = FrameBuffer::new(0, 0);
         assert_eq!(scaled(&empty, 3, 2), vec![M; 6]);
@@ -237,11 +231,11 @@ mod tests {
     #[test]
     fn short_destination_is_left_untouched() {
         let mut dst = vec![GARBAGE; 15];
-        scale_framebuffer(&quad(), &mut dst, 4, 4);
+        blit_framebuffer_integer(&quad(), &mut dst, 4, 4);
         assert!(dst.iter().all(|&p| p == GARBAGE));
         // A longer slice is only written up to width * height.
         let mut dst = vec![GARBAGE; 17];
-        scale_framebuffer(&quad(), &mut dst, 4, 4);
+        blit_framebuffer_integer(&quad(), &mut dst, 4, 4);
         assert_eq!(dst[16], GARBAGE);
         assert_eq!(dst[15], W);
     }
@@ -283,7 +277,7 @@ mod tests {
             (1, 1),
         ] {
             let drawn = scaled(&frame, w, h);
-            let view = view_rect((4, 3), (w, h));
+            let view = integer_view_rect((4, 3), (w, h));
             for y in 0..h {
                 for x in 0..w {
                     let at = view.logical((f64::from(x), f64::from(y)), (4, 3));
@@ -304,7 +298,10 @@ mod tests {
     #[test]
     fn the_view_rect_of_nothing_is_empty() {
         for (frame, window) in [((0, 3), (4, 4)), ((4, 3), (0, 4)), ((4, 0), (4, 0))] {
-            assert_eq!(view_rect(frame, window).logical((1.0, 1.0), (4, 3)), None);
+            assert_eq!(
+                integer_view_rect(frame, window).logical((1.0, 1.0), (4, 3)),
+                None
+            );
         }
     }
 }

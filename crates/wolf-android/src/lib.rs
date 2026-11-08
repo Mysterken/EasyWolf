@@ -50,7 +50,6 @@ mod aaudio_raw;
 pub mod all_files;
 pub mod app;
 pub mod audio;
-pub mod block_ring;
 pub mod files;
 pub mod gpu;
 pub mod gpu_layout;
@@ -73,10 +72,8 @@ pub mod preferences;
 pub mod presenter;
 pub mod reopen;
 pub mod saves_jobs;
-pub mod scaler;
 pub mod soundfonts;
 pub mod system_ui;
-pub mod text_entry;
 
 #[cfg(target_os = "android")]
 mod entry {

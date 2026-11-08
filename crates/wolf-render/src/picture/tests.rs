@@ -1,0 +1,2225 @@
+use super::*;
+use crate::test_support::bitmap_fonts as bitmap;
+use pretty_assertions::assert_eq;
+use wolf_core::picture::{Anchor, PictureAction, PictureChange, PictureCommand, PictureSource};
+use wolf_core::picture_effect::PictureEffect;
+use wolf_core::text_codes::expand;
+
+#[test]
+fn id_ranges_are_the_slots_of_their_ids() {
+    let boundaries = [
+        i32::MIN,
+        -400_001,
+        -400_000,
+        -399_999,
+        -300_000,
+        -299_999,
+        -200_000,
+        -199_999,
+        -100_001,
+        -100_000,
+        -99_999,
+        -1,
+        0,
+        99_999,
+        100_000,
+        i32::MAX,
+    ];
+    let slots = [
+        PictureSlot::UnderneathAll,
+        PictureSlot::AbovePanorama,
+        PictureSlot::AboveBaseTiles,
+        PictureSlot::AboveCharacters,
+        PictureSlot::AboveStars,
+        PictureSlot::AfterScene,
+        PictureSlot::AfterWindows,
+        PictureSlot::BehindGround,
+        PictureSlot::OverGround,
+    ];
+    for order in [PictureOrder::AfterScene, PictureOrder::Legacy] {
+        for id in boundaries {
+            let slot = order.slot_of(id);
+            assert!(
+                order
+                    .id_range(slot)
+                    .is_some_and(|range| range.contains(&id)),
+                "{id} in {order:?}"
+            );
+            // And in no other slot of the order.
+            for other in slots.into_iter().filter(|&other| other != slot) {
+                assert!(
+                    !order
+                        .id_range(other)
+                        .is_some_and(|range| range.contains(&id)),
+                    "{id} is not in {other:?} of {order:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(PictureOrder::Legacy.id_range(PictureSlot::AboveStars), None);
+    assert_eq!(
+        PictureOrder::AfterScene.id_range(PictureSlot::OverGround),
+        None
+    );
+}
+
+/// `draw_scaled` as it was before the scanline path: every pixel through
+/// [`Paint::put`].
+fn draw_scaled_per_pixel(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    (x, y): (i32, i32),
+    (w, h): (u32, u32),
+    paint: Paint,
+) {
+    for row in 0..h {
+        let dy = y + i32::try_from(row).unwrap();
+        let sy = src.y + row * src.height / h;
+        for col in 0..w {
+            let sx = src.x + col * src.width / w;
+            paint.put(
+                dest,
+                x + i32::try_from(col).unwrap(),
+                dy,
+                texture.get_pixel(sx, sy),
+            );
+        }
+    }
+}
+
+#[test]
+fn scaled_pictures_match_the_per_pixel_reference() {
+    let pixels = (0..7 * 5)
+        .map(|i: u8| Color {
+            r: i.wrapping_mul(37),
+            g: i.wrapping_mul(91),
+            b: i.wrapping_mul(13),
+            a: [255, 255, 128, 0, 200][usize::from(i) % 5],
+        })
+        .collect();
+    let texture = Texture::from_rgba(7, 5, pixels).unwrap();
+    let backdrop = (0..24 * 20)
+        .map(|i: u32| Color::rgba((i * 7).to_le_bytes()[0], (i * 3).to_le_bytes()[0], 90, 255))
+        .collect();
+    let backdrop = FrameBuffer {
+        width: 24,
+        height: 20,
+        pixels: backdrop,
+    };
+    let plain = Paint {
+        opacity: 255,
+        color: [FULL_PERCENT; 3],
+        tint: [0; 3],
+        blend: BlendMode::Normal,
+    };
+    let paints = [
+        plain,
+        Paint {
+            opacity: 130,
+            ..plain
+        },
+        Paint {
+            blend: BlendMode::Add,
+            ..plain
+        },
+        Paint {
+            blend: BlendMode::Multiply,
+            opacity: 200,
+            ..plain
+        },
+        Paint {
+            color: [50, 100, 150],
+            tint: [10, 0, 30],
+            ..plain
+        },
+    ];
+    let sources = [
+        Rect::new(0, 0, 7, 5),
+        Rect::new(1, 1, 4, 3),
+        Rect::new(3, 2, 9, 9),
+    ];
+    // 2x, 3x, a non-integer scale and a shrink; placed inside, clipped on
+    // every side and off the frame.
+    let sizes = [(14, 10), (21, 15), (11, 8), (3, 2)];
+    let places = [
+        (0, 0),
+        (5, 4),
+        (-6, -3),
+        (15, 12),
+        (-40, 0),
+        (30, 25),
+        (-3, 14),
+    ];
+    for paint in paints {
+        for src in sources {
+            for size in sizes {
+                for at in places {
+                    let (w, h) = size;
+                    let mut expected = backdrop.clone();
+                    draw_scaled_per_pixel(&mut expected, &texture, src, at, size, paint);
+                    let mut actual = backdrop.clone();
+                    draw_scaled(&mut actual, &texture, src, at.0, at.1, size, paint);
+                    assert!(expected == actual, "{paint:?} {src:?} {w}x{h} at {at:?}");
+                }
+            }
+        }
+    }
+}
+
+fn show(pictures: &mut Pictures, id: i32, source: PictureSource, change: PictureChange) {
+    pictures.apply(PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show { source, change },
+    });
+}
+
+fn at(x: i32, y: i32) -> PictureChange {
+    PictureChange {
+        x: Some(x),
+        y: Some(y),
+        ..PictureChange::default()
+    }
+}
+
+fn solid(width: u32, height: u32, color: Color) -> Texture {
+    let pixels = vec![color; (width * height) as usize];
+    Texture::from_rgba(width, height, pixels).unwrap()
+}
+
+fn textures(entries: &[(&str, Texture)]) -> HashMap<String, Texture> {
+    entries
+        .iter()
+        .map(|(name, texture)| ((*name).to_owned(), texture.clone()))
+        .collect()
+}
+
+fn file(name: &str) -> PictureSource {
+    PictureSource::File(name.to_owned())
+}
+
+fn effect(pictures: &mut Pictures, id: i32, effect: PictureEffect) {
+    pictures.apply(PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Effect(effect),
+    });
+}
+
+fn channels(r: i32, g: i32, b: i32) -> [i32; 3] {
+    [r, g, b].map(PictureEffect::channel)
+}
+
+#[test]
+fn the_legacy_order_puts_pictures_in_four_slots_by_id() {
+    use PictureSlot::{AfterScene, AfterWindows, BehindGround, OverGround};
+    let legacy = PictureOrder::Legacy;
+    for (id, slot) in [
+        (i32::MIN, BehindGround),
+        (-100_000, BehindGround),
+        (-99_999, OverGround),
+        (-1_825, OverGround),
+        (-1, OverGround),
+        (0, AfterScene),
+        (99_999, AfterScene),
+        (100_000, AfterWindows),
+        (i32::MAX, AfterWindows),
+    ] {
+        assert_eq!(legacy.slot_of(id), slot, "picture {id}");
+    }
+}
+
+#[test]
+fn the_default_order_has_seven_layers_by_hundred_thousands() {
+    use PictureSlot::{
+        AboveBaseTiles, AboveCharacters, AbovePanorama, AboveStars, AfterScene, AfterWindows,
+        UnderneathAll,
+    };
+    for (id, slot) in [
+        (i32::MIN, UnderneathAll),
+        (-400_000, UnderneathAll),
+        (-399_999, AbovePanorama),
+        (-300_000, AbovePanorama),
+        (-299_999, AboveBaseTiles),
+        (-200_000, AboveBaseTiles),
+        (-199_999, AboveCharacters),
+        (-100_000, AboveCharacters),
+        (-99_999, AboveStars),
+        (-1, AboveStars),
+        (0, AfterScene),
+        (99_999, AfterScene),
+        (100_000, AfterWindows),
+        (i32::MAX, AfterWindows),
+    ] {
+        assert_eq!(PictureOrder::default().slot_of(id), slot, "picture {id}");
+    }
+    // The stack lists the slots bottom to top, one per layer.
+    let ids = [
+        -500_000, -350_000, -250_000, -150_000, -50_000, 50_000, 150_000,
+    ];
+    assert_eq!(
+        PictureSlot::VER2_STACK,
+        ids.map(|id| PictureOrder::default().slot_of(id))
+    );
+}
+
+#[test]
+fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
+    let images = textures(&[("gray.png", solid(2, 2, Color::rgb(100, 100, 100)))]);
+    let mut pictures = Pictures::new();
+    show(&mut pictures, -1, file("gray.png"), at(0, 0));
+    show(&mut pictures, -250_000, file("gray.png"), at(2, 2));
+    show(&mut pictures, 1, file("gray.png"), at(4, 0));
+    let layer = PictureLayer {
+        fonts: &bitmap(),
+        pictures: &pictures,
+        textures: &images,
+        images: &HashMap::new(),
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::default(),
+    };
+    let mut fb = FrameBuffer::new(8, 4);
+    // The host's frame: the scene with the map-object pictures in it,
+    // the tone, then the screen-space pictures.
+    for slot in [
+        PictureSlot::UnderneathAll,
+        PictureSlot::AbovePanorama,
+        PictureSlot::AboveBaseTiles,
+        PictureSlot::AboveCharacters,
+        PictureSlot::AboveStars,
+    ] {
+        layer.draw(&mut fb, slot);
+    }
+    crate::apply_screen_tone(&mut fb, [-100, -100, -100]);
+    layer.draw(&mut fb, PictureSlot::AfterScene);
+    layer.draw(&mut fb, PictureSlot::AfterWindows);
+    assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(60, 60, 60)), "tinted");
+    assert_eq!(fb.get_pixel(2, 2), Some(Color::rgb(60, 60, 60)), "tinted");
+    assert_eq!(
+        fb.get_pixel(4, 0),
+        Some(Color::rgb(100, 100, 100)),
+        "untouched"
+    );
+}
+
+#[test]
+fn effects_shift_and_tint_pictures() {
+    let images = textures(&[("gray.png", solid(2, 2, Color::rgb(100, 100, 100)))]);
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 1, file("gray.png"), at(0, 0));
+    effect(
+        &mut pictures,
+        1,
+        PictureEffect::Shift {
+            x: 4,
+            y: 3,
+            duration: 0,
+        },
+    );
+    effect(
+        &mut pictures,
+        1,
+        PictureEffect::AdjustColor {
+            color: channels(100, 0, -100),
+            duration: 0,
+        },
+    );
+    let mut fb = FrameBuffer::new(8, 8);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK), "moved away");
+    // The tint scales the brightness (`SetDrawBright`): +254 red
+    // is 509/255 of the texture's 100 (the part above 255 is the second
+    // additive pass), -254 blue is 1/255 of it.
+    assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(199, 100, 0)));
+    assert_eq!(fb.get_pixel(5, 4), Some(Color::rgb(199, 100, 0)));
+}
+
+/// A 100 x 50 white picture at the origin of a black 300 x 200 frame,
+/// pulsing by `(x, y)` percent points, drawn after `ticks` frames, with the
+/// extent of the white part.
+fn pulsed_extent(zoom: i32, (x, y): (i32, i32), ticks: usize) -> (u32, u32) {
+    let images = textures(&[("box.png", solid(100, 50, Color::WHITE))]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        zoom_width: Some(zoom),
+        zoom_height: Some(zoom),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, file("box.png"), change);
+    effect(
+        &mut pictures,
+        1,
+        PictureEffect::AutoScale {
+            x,
+            y,
+            half_period: 10,
+            rest: 2,
+        },
+    );
+    for _ in 0..ticks {
+        pictures.tick();
+    }
+    let mut fb = FrameBuffer::new(300, 200);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    let white = |x, y| fb.get_pixel(x, y) == Some(Color::WHITE);
+    let width = (0..300).take_while(|&x| white(x, 0)).count();
+    let height = (0..200).take_while(|&y| white(0, y)).count();
+    (
+        u32::try_from(width).unwrap(),
+        u32::try_from(height).unwrap(),
+    )
+}
+
+#[test]
+fn auto_scale_draws_a_picture_larger_at_the_peak_of_its_pulse() {
+    assert_eq!(pulsed_extent(100, (12, 12), 0), (100, 50), "at rest");
+    // 112 % of 100 x 50.
+    assert_eq!(pulsed_extent(100, (12, 12), 10), (112, 56));
+    assert_eq!(pulsed_extent(100, (12, 12), 20), (100, 50), "and back");
+}
+
+#[test]
+fn auto_scale_adds_to_the_zoom_and_scales_each_axis_alone() {
+    assert_eq!(pulsed_extent(200, (12, 40), 10), (212, 120));
+    // A halfway frame lands on a whole percent point: 106 %.
+    assert_eq!(pulsed_extent(100, (12, 12), 5), (106, 53));
+}
+
+#[test]
+fn auto_scale_rounds_the_zoom_to_the_nearest_percent() {
+    // Frame 1: 1.2 points, 101 %; frame 3: 3.6 points, 104 %.
+    assert_eq!(pulsed_extent(100, (12, 12), 21 + 2).0, 101);
+    assert_eq!(pulsed_extent(100, (12, 12), 3).0, 104);
+}
+
+/// A 100 x 50 white picture at `(100, 80)` of a black 600 x 400 frame
+/// (surface `scale` times larger), its own zoom `own` percent, zoomed at
+/// once by `percent` about `centre`: the box the white part fills as
+/// `(left, top, width, height)`.
+fn zoomed_box(own: i32, centre: (i32, i32), percent: i32, scale: u32) -> (u32, u32, u32, u32) {
+    let images = textures(&[("box.png", solid(100, 50, Color::WHITE))]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        zoom_width: Some(own),
+        zoom_height: Some(own),
+        ..at(100, 80)
+    };
+    show(&mut pictures, 1, file("box.png"), change);
+    effect(
+        &mut pictures,
+        1,
+        PictureEffect::Zoom {
+            x: centre.0,
+            y: centre.1,
+            percent,
+            duration: 0,
+        },
+    );
+    let mut fb = FrameBuffer::new(600 * scale, 400 * scale);
+    render_pictures_scaled(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+        scale,
+    );
+    let white: Vec<(u32, u32)> = (0..fb.height)
+        .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| fb.get_pixel(x, y) == Some(Color::WHITE))
+        .collect();
+    let left = white.iter().map(|p| p.0).min().unwrap();
+    let top = white.iter().map(|p| p.1).min().unwrap();
+    let right = white.iter().map(|p| p.0).max().unwrap();
+    let bottom = white.iter().map(|p| p.1).max().unwrap();
+    (left, top, right - left + 1, bottom - top + 1)
+}
+
+#[test]
+fn a_zoom_about_the_pictures_own_corner_only_grows_it() {
+    assert_eq!(zoomed_box(100, (100, 80), 100, 1), (100, 80, 100, 50));
+    assert_eq!(zoomed_box(100, (100, 80), 200, 1), (100, 80, 200, 100));
+}
+
+#[test]
+fn a_zoom_about_another_point_moves_the_picture_away_from_it() {
+    // (P - centre) * (percent - 100) / 100 is added to the position:
+    // (100, 80) -> (200, 160) about the origin at 200 %.
+    assert_eq!(zoomed_box(100, (0, 0), 200, 1), (200, 160, 200, 100));
+    // About (150, 120), halfway across the box, at 300 %: the corner
+    // goes from -50 / -40 to -100 / -80 around that point.
+    assert_eq!(zoomed_box(100, (150, 120), 300, 1), (0, 0, 300, 150));
+}
+
+#[test]
+fn a_zoom_below_natural_size_pulls_the_picture_toward_the_point() {
+    assert_eq!(zoomed_box(100, (0, 0), 50, 1), (50, 40, 50, 25));
+}
+
+#[test]
+fn a_zoom_multiplies_the_pictures_own_zoom() {
+    // 200 % of its own, then 150 % about its corner: 300 %.
+    assert_eq!(zoomed_box(200, (100, 80), 150, 1), (100, 80, 300, 150));
+}
+
+#[test]
+fn a_zoom_centre_is_in_game_pixels_before_the_surface_scale() {
+    assert_eq!(zoomed_box(100, (0, 0), 200, 2), (400, 320, 400, 200));
+}
+
+/// A 3 x 2 picture of six distinct reds (`10 * (1 + index)`, row by row) drawn at the
+/// origin with the zoom `(width, height)` percent on a `size` frame, as its red channel rows.
+fn zoomed_reds(zoom: (i32, i32), size: (u32, u32)) -> Vec<Vec<u8>> {
+    let pixels = (0..6u8).map(|i| Color::rgb(10 * (1 + i), 0, 0)).collect();
+    let images = textures(&[("reds.png", Texture::from_rgba(3, 2, pixels).unwrap())]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        zoom_width: Some(zoom.0),
+        zoom_height: Some(zoom.1),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, file("reds.png"), change);
+    let mut fb = FrameBuffer::new(size.0, size.1);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    (0..size.1)
+        .map(|y| (0..size.0).map(|x| fb.get_pixel(x, y).unwrap().r).collect())
+        .collect()
+}
+
+#[test]
+fn test_picture_scaled_horizontal_flip() {
+    assert_eq!(
+        zoomed_reds((100, 100), (3, 2)),
+        [[10, 20, 30], [40, 50, 60]]
+    );
+    // -100 %: the same box, its columns back to front.
+    assert_eq!(
+        zoomed_reds((-100, 100), (3, 2)),
+        [[30, 20, 10], [60, 50, 40]]
+    );
+    // A magnitude other than 100 sizes the box and mirrors it the same way.
+    assert_eq!(
+        zoomed_reds((-200, 100), (6, 2)),
+        [[30, 30, 20, 20, 10, 10], [60, 60, 50, 50, 40, 40]]
+    );
+}
+
+#[test]
+fn test_picture_scaled_vertical_flip() {
+    assert_eq!(
+        zoomed_reds((100, -100), (3, 2)),
+        [[40, 50, 60], [10, 20, 30]]
+    );
+    assert_eq!(
+        zoomed_reds((100, -200), (3, 4)),
+        [[40, 50, 60], [40, 50, 60], [10, 20, 30], [10, 20, 30]]
+    );
+    // Both at once: a half turn of the picture.
+    assert_eq!(
+        zoomed_reds((-100, -100), (3, 2)),
+        [[60, 50, 40], [30, 20, 10]]
+    );
+}
+
+#[test]
+fn a_mirrored_picture_matches_the_per_pixel_path() {
+    // The scanline path and the general one (a tinted paint) mirror alike.
+    let pixels = (0..6u8).map(|i| Color::rgb(10 * (1 + i), 0, 0)).collect();
+    let texture = Texture::from_rgba(3, 2, pixels).unwrap();
+    let src = Rect::new(0, 0, 3, 2);
+    let plain = Paint {
+        opacity: 255,
+        color: [FULL_PERCENT; 3],
+        tint: [0; 3],
+        blend: BlendMode::Normal,
+    };
+    let tinted = Paint {
+        tint: [1, 0, 0],
+        ..plain
+    };
+    for flip in [(true, false), (false, true), (true, true)] {
+        for size in [(3, 2), (6, 4), (2, 3)] {
+            let drawn = |paint: Paint| {
+                let mut fb = FrameBuffer::new(8, 8);
+                draw_scaled_flipped(&mut fb, &texture, src, (1, 1), size, paint, flip);
+                fb.pixels.iter().map(|c| c.r).collect::<Vec<_>>()
+            };
+            let general = drawn(tinted);
+            let fast = drawn(plain);
+            // A one-step tint shifts the red by at most that step.
+            for (a, b) in fast.iter().zip(&general) {
+                assert!(a.abs_diff(*b) <= 1, "{flip:?} {size:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mirrored_rotation_turns_the_image_back_to_front() {
+    let pixels = (0..8u8).map(|i| Color::rgb(10 * (1 + i), 0, 0)).collect();
+    let texture = Texture::from_rgba(4, 2, pixels).unwrap();
+    let src = Rect::new(0, 0, 4, 2);
+    let paint = Paint {
+        opacity: 255,
+        color: [FULL_PERCENT; 3],
+        tint: [0; 3],
+        blend: BlendMode::Normal,
+    };
+    let drawn = |flip: (bool, bool)| {
+        let mut fb = FrameBuffer::new(4, 2);
+        let turn = Rotation {
+            pivot: (2, 1),
+            scale: (1.0, 1.0),
+            flip,
+            angle: 0,
+        };
+        draw_rotated(&mut fb, &texture, src, turn, paint);
+        fb.pixels.iter().map(|c| c.r).collect::<Vec<_>>()
+    };
+    assert_eq!(drawn((false, false)), [10, 20, 30, 40, 50, 60, 70, 80]);
+    assert_eq!(drawn((true, false)), [40, 30, 20, 10, 80, 70, 60, 50]);
+    assert_eq!(drawn((false, true)), [50, 60, 70, 80, 10, 20, 30, 40]);
+}
+
+#[test]
+fn a_picture_color_is_the_base_brightness_a_blink_raises() {
+    // CE 94's cursor: color 0 %, additive. At rest it adds nothing; a
+    // positive tint (Blink A) lifts it from black up to the texture
+    let images = textures(&[("gray.png", solid(1, 1, Color::rgb(100, 100, 100)))]);
+    let base = Color::rgb(50, 120, 200);
+    let drawn = |color: Option<[i32; 3]>, tint: Option<[i32; 3]>| {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            blend: BlendMode::from_code(1),
+            color,
+            ..at(0, 0)
+        };
+        show(&mut pictures, 1, file("gray.png"), change);
+        if let Some(color) = tint {
+            effect(
+                &mut pictures,
+                1,
+                PictureEffect::AdjustColor { color, duration: 0 },
+            );
+        }
+        let mut fb = FrameBuffer::new(1, 1);
+        fb.clear(base);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        fb.get_pixel(0, 0).unwrap()
+    };
+    let black = Some([0; 3]);
+    assert_eq!(drawn(black, None), base, "unselected: invisible");
+    let lit = drawn(black, Some(channels(50, 50, 50)));
+    assert!(lit.r > base.r && lit.r < base.r + 100, "{lit:?}");
+    let full = drawn(black, Some(channels(100, 100, 100)));
+    assert_eq!(full, Color::rgb(149, 219, 255));
+    // Half color is half the texture.
+    assert_eq!(drawn(Some([50; 3]), None), Color::rgb(99, 169, 249));
+}
+
+#[test]
+fn a_blink_over_full_color_brightens_toward_white() {
+    // Game.exe draws the brightness above 255 in a second additive pass:
+    // color 100 % with a positive tint
+    // (CE 179's Blink A `[100, 100, 100]`) lifts a texture toward white.
+    let paint = |color: i32, tint: i32| Paint {
+        opacity: u8::MAX,
+        color: [color; 3],
+        tint: [tint; 3],
+        blend: BlendMode::Normal,
+    };
+    let texture = Color::rgb(100, 60, 0);
+    assert_eq!(paint(100, 0).tinted(texture), texture, "at rest");
+    let lit = paint(100, 255).tinted(texture);
+    assert_eq!(lit, Color::rgb(200, 120, 0), "twice the texture");
+    assert_eq!(
+        paint(100, 255).tinted(Color::rgb(200, 255, 0)),
+        Color::rgb(255, 255, 0),
+        "saturating at white"
+    );
+    // Color 0 % has no base to exceed: a full tint is the texture as is.
+    assert_eq!(paint(0, 255).tinted(texture), texture);
+}
+
+#[test]
+fn a_tint_below_full_color_dims() {
+    let images = textures(&[("gray.png", solid(2, 2, Color::rgb(100, 100, 100)))]);
+    let draw = |tint: [i32; 3]| {
+        let mut pictures = Pictures::new();
+        show(&mut pictures, 1, file("gray.png"), at(0, 0));
+        effect(
+            &mut pictures,
+            1,
+            PictureEffect::AdjustColor {
+                color: tint.map(PictureEffect::channel),
+                duration: 0,
+            },
+        );
+        let mut fb = FrameBuffer::new(8, 8);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        fb.get_pixel(0, 0).unwrap()
+    };
+    let half = draw([-50, -50, -50]);
+    assert!(half.r < 100 && half.r > 0, "{half:?}");
+    assert_eq!(draw([-100, -100, -100]), Color::rgb(0, 0, 0));
+}
+
+#[test]
+fn z_order_draws_over_higher_ids() {
+    // SampleMapA event 20: pictures 10, 11 and 12 overlap; 290 type 28
+    // lifts 10 (Z-order 1) over 11 and 12 (Z-order 0),.
+    let images = textures(&[
+        ("red.png", solid(4, 4, Color::rgb(255, 0, 0))),
+        ("green.png", solid(4, 4, Color::rgb(0, 255, 0))),
+        ("blue.png", solid(4, 4, Color::rgb(0, 0, 255))),
+    ]);
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 10, file("red.png"), at(0, 0));
+    show(&mut pictures, 11, file("green.png"), at(1, 0));
+    show(&mut pictures, 12, file("blue.png"), at(2, 0));
+    let drawn = |pictures: &Pictures| {
+        let mut fb = FrameBuffer::new(8, 4);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        [1, 2, 4, 5].map(|x| fb.get_pixel(x, 0).unwrap())
+    };
+    let (red, green, blue) = (
+        Color::rgb(255, 0, 0),
+        Color::rgb(0, 255, 0),
+        Color::rgb(0, 0, 255),
+    );
+    // Equal Z-orders: the higher ID on top.
+    assert_eq!(drawn(&pictures), [green, blue, blue, blue]);
+    effect(&mut pictures, 10, PictureEffect::ZOrder(1));
+    assert_eq!(drawn(&pictures), [red, red, blue, blue]);
+    // A negative Z-order goes under every picture at 0.
+    effect(&mut pictures, 10, PictureEffect::ZOrder(0));
+    effect(&mut pictures, 12, PictureEffect::ZOrder(-1));
+    assert_eq!(drawn(&pictures), [green, green, green, blue]);
+}
+
+#[test]
+fn blend_modes_add_subtract_and_multiply() {
+    let images = textures(&[("gray.png", solid(1, 1, Color::rgb(100, 100, 100)))]);
+    let base = Color::rgb(50, 120, 200);
+    let drawn = |code: i32, tint: Option<[i32; 3]>| {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            blend: BlendMode::from_code(code),
+            ..at(0, 0)
+        };
+        show(&mut pictures, 1, file("gray.png"), change);
+        if let Some(color) = tint {
+            effect(
+                &mut pictures,
+                1,
+                PictureEffect::AdjustColor { color, duration: 0 },
+            );
+        }
+        let mut fb = FrameBuffer::new(1, 1);
+        fb.clear(base);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        fb.get_pixel(0, 0).unwrap()
+    };
+    assert_eq!(drawn(1, None), Color::rgb(150, 220, 255), "add");
+    assert_eq!(drawn(2, None), Color::rgb(0, 20, 100), "subtract");
+    assert_eq!(drawn(3, None), Color::rgb(19, 47, 78), "multiply");
+    // The Base System hides add-blended cursors by tinting them black.
+    assert_eq!(drawn(1, Some(channels(-100, -100, -100))), base);
+}
+
+#[test]
+fn higher_ids_draw_on_top() {
+    let images = textures(&[
+        ("red.png", solid(4, 4, Color::RED)),
+        ("blue.png", solid(4, 4, Color::BLUE)),
+    ]);
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 9, file("blue.png"), at(2, 2));
+    show(&mut pictures, 3, file("red.png"), at(0, 0));
+    let mut fb = FrameBuffer::new(8, 8);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
+    assert_eq!(fb.get_pixel(3, 3), Some(Color::BLUE), "9 over 3");
+    assert_eq!(fb.get_pixel(6, 6), Some(Color::BLACK));
+}
+
+#[test]
+fn anchor_zoom_and_opacity_place_file_pictures() {
+    let images = textures(&[("face.png", solid(4, 2, Color::WHITE))]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        anchor: Some(Anchor::Center),
+        zoom_width: Some(200),
+        zoom_height: Some(200),
+        opacity: Some(128),
+        ..at(10, 10)
+    };
+    show(&mut pictures, 1, file("face.png"), change);
+    let mut fb = FrameBuffer::new(20, 20);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    // 8 x 4 centered on (10, 10): x 6..14, y 8..12, half white.
+    let half = fb.get_pixel(6, 8).unwrap();
+    assert_eq!((half.r, half.a), (128, 255));
+    assert_eq!(fb.get_pixel(13, 11), Some(half));
+    for (x, y) in [(5, 8), (14, 8), (6, 7), (6, 12)] {
+        assert_eq!(fb.get_pixel(x, y), Some(Color::BLACK), "({x}, {y})");
+    }
+}
+
+/// A 4 x 2 image whose pixel `(x, y)` is `rgb(10 + 60x, 10 + 100y, 7)`.
+fn numbered() -> Texture {
+    let pixels = (0..2)
+        .flat_map(|y| (0..4).map(move |x| texel(x, y)))
+        .collect();
+    Texture::from_rgba(4, 2, pixels).unwrap()
+}
+
+fn texel(x: u8, y: u8) -> Color {
+    Color::rgb(10 + 60 * x, 10 + 100 * y, 7)
+}
+
+/// `numbered()` drawn with `anchor` at `(x, y)` and `angle` on a black
+/// 24 x 24 frame.
+fn turned(anchor: Anchor, (x, y): (i32, i32), angle: i32) -> FrameBuffer {
+    let images = textures(&[("n.png", numbered())]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        anchor: Some(anchor),
+        angle: Some(angle),
+        ..at(x, y)
+    };
+    show(&mut pictures, 1, file("n.png"), change);
+    let mut fb = FrameBuffer::new(24, 24);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    fb
+}
+
+/// The smallest box `(left, top, right, bottom)`, exclusive, around the
+/// non-black pixels.
+fn drawn_box(fb: &FrameBuffer) -> (u32, u32, u32, u32) {
+    let mut found = (u32::MAX, u32::MAX, 0, 0);
+    for y in 0..fb.height {
+        for x in 0..fb.width {
+            if fb.get_pixel(x, y) != Some(Color::BLACK) {
+                found = (
+                    found.0.min(x),
+                    found.1.min(y),
+                    found.2.max(x + 1),
+                    found.3.max(y + 1),
+                );
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_quarter_turn_swaps_width_and_height_clockwise() {
+    // Top-left anchor: the 4 x 2 box at (10, 10) turns about its center
+    // (12, 11) into a 2 x 4 box.
+    let fb = turned(Anchor::TopLeft, (10, 10), 900);
+    assert_eq!(drawn_box(&fb), (11, 9, 13, 13));
+    // Clockwise: the top-left pixel goes to the top-right corner, the
+    // bottom-right one to the bottom-left.
+    assert_eq!(fb.get_pixel(12, 9), Some(texel(0, 0)));
+    assert_eq!(fb.get_pixel(11, 9), Some(texel(0, 1)));
+    assert_eq!(fb.get_pixel(12, 12), Some(texel(3, 0)));
+    assert_eq!(fb.get_pixel(11, 12), Some(texel(3, 1)));
+    // A quarter turn the other way mirrors that.
+    let back = turned(Anchor::TopLeft, (10, 10), -900);
+    assert_eq!(drawn_box(&back), (11, 9, 13, 13));
+    assert_eq!(back.get_pixel(11, 12), Some(texel(0, 0)));
+    assert_eq!(back.get_pixel(12, 9), Some(texel(3, 1)));
+}
+
+#[test]
+fn a_half_turn_inverts_the_image_in_place() {
+    let fb = turned(Anchor::TopLeft, (10, 10), 1800);
+    assert_eq!(drawn_box(&fb), (10, 10, 14, 12));
+    for y in 0..2 {
+        for x in 0..4 {
+            assert_eq!(
+                fb.get_pixel(13 - u32::from(x), 11 - u32::from(y)),
+                Some(texel(x, y)),
+                "({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn whole_turns_draw_like_no_angle() {
+    let plain = turned(Anchor::TopLeft, (10, 10), 0);
+    assert_eq!(plain.get_pixel(10, 10), Some(texel(0, 0)));
+    for angle in [3600, -3600, 7200] {
+        assert_eq!(turned(Anchor::TopLeft, (10, 10), angle), plain, "{angle}");
+    }
+}
+
+#[test]
+fn rotation_pivots_on_the_anchored_box_center() {
+    // Centered: the pivot is the anchor point itself.
+    let fb = turned(Anchor::Center, (10, 10), 900);
+    assert_eq!(drawn_box(&fb), (9, 8, 11, 12));
+    assert_eq!(fb.get_pixel(10, 8), Some(texel(0, 0)));
+    // Bottom-center: the box above (10, 10), center (10, 9).
+    let fb = turned(Anchor::BottomCenter, (10, 10), 900);
+    assert_eq!(drawn_box(&fb), (9, 7, 11, 11));
+    assert_eq!(fb.get_pixel(10, 7), Some(texel(0, 0)));
+    // Half a turn keeps every anchor's box where it was.
+    for (anchor, at) in [
+        (Anchor::TopLeft, (6, 8)),
+        (Anchor::Center, (8, 9)),
+        (Anchor::BottomCenter, (8, 10)),
+        (Anchor::BottomRight, (10, 10)),
+    ] {
+        let fb = turned(anchor, at, 1800);
+        assert_eq!(drawn_box(&fb), (6, 8, 10, 10), "{anchor:?}");
+    }
+}
+
+#[test]
+fn rotation_pivot_follows_game_exe_rounding() {
+    // An odd 5 x 3 box: centered-top / bottom anchors truncate their
+    // half sizes on their own.
+    let pivot = |anchor, at| rotation_pivot(anchor, at, (5, 3), (100, 100));
+    assert_eq!(pivot(Anchor::TopLeft, (10, 10)), (12, 11));
+    assert_eq!(pivot(Anchor::BottomRight, (10, 10)), (7, 8));
+    assert_eq!(pivot(Anchor::TopCenter, (10, 10)), (10, 11));
+    assert_eq!(pivot(Anchor::BottomCenter, (10, 10)), (10, 8));
+    // Truncation is toward zero, as `cvttss2si`.
+    assert_eq!(pivot(Anchor::TopLeft, (-4, -4)), (-1, -2));
+    // Zoom scales the box first.
+    let zoomed = rotation_pivot(Anchor::TopLeft, (0, 0), (4, 2), (200, 300));
+    assert_eq!(zoomed, (4, 3));
+}
+
+#[test]
+fn rotated_pictures_clip_at_the_frame_and_keep_their_paint() {
+    let images = textures(&[("n.png", numbered())]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        angle: Some(450),
+        opacity: Some(128),
+        zoom_width: Some(300),
+        zoom_height: Some(300),
+        blend: BlendMode::from_code(1),
+        ..at(-6, -3)
+    };
+    show(&mut pictures, 1, file("n.png"), change);
+    let mut fb = FrameBuffer::new(8, 8);
+    fb.clear(Color::rgb(0, 0, 100));
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    // Around the pivot (0, 0), half of the 12 x 6 image lands on the
+    // frame, added at half strength.
+    let at_pivot = fb.get_pixel(0, 0).unwrap();
+    assert_ne!(at_pivot, Color::rgb(0, 0, 100));
+    assert!(at_pivot.b > 100 && at_pivot.b < 110, "{at_pivot:?}");
+    assert_eq!(fb.get_pixel(7, 7), Some(Color::rgb(0, 0, 100)));
+}
+
+#[test]
+fn patterns_pick_a_cell() {
+    // Two cells across: left red, right green.
+    let mut pixels = vec![Color::RED; 8];
+    for (i, pixel) in pixels.iter_mut().enumerate() {
+        if i % 4 >= 2 {
+            *pixel = Color::GREEN;
+        }
+    }
+    let sheet = Texture::from_rgba(4, 2, pixels).unwrap();
+    let images = textures(&[("sheet.png", sheet)]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        divisions: Some((2, 1)),
+        pattern: Some(2),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, file("sheet.png"), change);
+    let mut fb = FrameBuffer::new(4, 2);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    assert_eq!(fb.get_pixel(0, 0), Some(Color::GREEN));
+    assert_eq!(fb.get_pixel(2, 0), Some(Color::BLACK), "one cell wide");
+}
+
+#[test]
+fn an_auto_pattern_switch_picks_the_cell_over_the_pictures_own_pattern() {
+    use wolf_core::picture::{PictureAction, PictureCommand};
+    use wolf_core::picture_effect::{PatternMode, PictureEffect};
+    let mut pixels = vec![Color::RED; 8];
+    for (i, pixel) in pixels.iter_mut().enumerate() {
+        if i % 4 >= 2 {
+            *pixel = Color::GREEN;
+        }
+    }
+    let images = textures(&[("sheet.png", Texture::from_rgba(4, 2, pixels).unwrap())]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        divisions: Some((2, 1)),
+        pattern: Some(1),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, file("sheet.png"), change);
+    // From cell 2 (green) to 1 (red) every frame, once.
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Effect(PictureEffect::AutoPattern {
+            first: 2,
+            last: 1,
+            interval: 1,
+            mode: PatternMode::Once,
+        }),
+    });
+    let draw = |pictures: &Pictures| {
+        let mut fb = FrameBuffer::new(4, 2);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        fb.get_pixel(0, 0)
+    };
+    assert_eq!(draw(&pictures), Some(Color::GREEN));
+    pictures.tick();
+    assert_eq!(draw(&pictures), Some(Color::RED));
+}
+
+#[test]
+fn windows_stretch_their_middle_and_keep_corners() {
+    // 3 x 3 image: white corners, grey edges, blue middle.
+    let grey = Color::rgb(128, 128, 128);
+    let pixels = (0..9)
+        .map(|i| match i {
+            4 => Color::BLUE,
+            0 | 2 | 6 | 8 => Color::WHITE,
+            _ => grey,
+        })
+        .collect();
+    let base = Texture::from_rgba(3, 3, pixels).unwrap();
+    let images = textures(&[("SystemFile/WindowBase.png", base)]);
+    let mut pictures = Pictures::new();
+    let window = PictureSource::Window {
+        file: "SystemFile/WindowBase.png".to_owned(),
+        width: 10,
+        height: 6,
+    };
+    show(&mut pictures, 1, window, at(1, 1));
+    let mut fb = FrameBuffer::new(12, 8);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    assert_eq!(fb.get_pixel(1, 1), Some(Color::WHITE));
+    assert_eq!(fb.get_pixel(10, 6), Some(Color::WHITE));
+    assert_eq!(fb.get_pixel(5, 1), Some(grey));
+    assert_eq!(fb.get_pixel(1, 4), Some(grey));
+    assert_eq!(fb.get_pixel(5, 3), Some(Color::BLUE));
+    assert_eq!(fb.get_pixel(11, 7), Some(Color::BLACK));
+}
+
+/// `skin` as the window picture `"w.png"` of `size` at the origin, drawn
+/// on a `frame`-sized surface.
+fn window_pixels(skin: Texture, size: (i32, i32), frame: (u32, u32)) -> FrameBuffer {
+    let images = textures(&[("w.png", skin)]);
+    let window = PictureSource::Window {
+        file: "w.png".to_owned(),
+        width: size.0,
+        height: size.1,
+    };
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 1, window, at(0, 0));
+    render_scaled(&pictures, &images, &HashMap::new(), frame, 1)
+}
+
+#[test]
+fn a_window_shorter_than_two_cells_overlaps_its_corners() {
+    // 6 x 6 skin, cells of 2 pixels: a red top-left piece, a blue
+    // bottom-left one, a green top-right one, a yellow bottom-right
+    // one, and white elsewhere. A window 3 high is shorter than two
+    // cells: the bottom pieces are drawn at full size over the top ones
+    // from row 1 on, not the image squeezed into 3 rows.
+    let mut pixels = vec![Color::WHITE; 36];
+    let mut fill = |column: usize, row: usize, color: Color| {
+        for y in 0..2 {
+            for x in 0..2 {
+                pixels[(row * 2 + y) * 6 + column * 2 + x] = color;
+            }
+        }
+    };
+    fill(0, 0, Color::RED);
+    fill(0, 2, Color::BLUE);
+    fill(2, 0, Color::GREEN);
+    fill(2, 2, Color::rgb(255, 255, 0));
+    let fb = window_pixels(Texture::from_rgba(6, 6, pixels).unwrap(), (8, 3), (10, 5));
+    assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
+    assert_eq!(fb.get_pixel(1, 0), Some(Color::RED));
+    assert_eq!(fb.get_pixel(0, 1), Some(Color::BLUE), "bottom over top");
+    assert_eq!(fb.get_pixel(1, 2), Some(Color::BLUE));
+    assert_eq!(fb.get_pixel(7, 0), Some(Color::GREEN));
+    assert_eq!(fb.get_pixel(7, 1), Some(Color::rgb(255, 255, 0)));
+    assert_eq!(fb.get_pixel(0, 3), Some(Color::BLACK), "no row 3");
+}
+
+#[test]
+fn window_edges_stretch_their_piece_along_the_side() {
+    // 12 x 12 skin, cells of 4: the top edge's piece (columns 4..8 of
+    // row 0) holds four distinct levels, a gradient the frame spreads
+    // over the whole side (the Sample Games' `WindowBase.png`).
+    let mut pixels = vec![Color::WHITE; 144];
+    for x in 0..4u8 {
+        pixels[4 + usize::from(x)] = Color::rgb(10 * (x + 1), 0, 0);
+    }
+    let skin = Texture::from_rgba(12, 12, pixels).unwrap();
+    // 20 wide: the edge spans x = 4..16, three destination pixels per
+    // source column.
+    let fb = window_pixels(skin, (20, 10), (22, 12));
+    let top: Vec<_> = (4..16)
+        .map(|x| fb.get_pixel(x, 0).map(|c| c.r / 10))
+        .collect();
+    assert_eq!(top, [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4].map(Some));
+}
+
+#[test]
+fn shapes_are_read_from_window_names() {
+    let filled = Some(Shape::Square { filled: true });
+    assert_eq!(shape("<SQUARE>"), filled);
+    assert_eq!(shape("<SQUARE>Box"), filled);
+    assert_eq!(
+        shape("<SQUARE>FRAME"),
+        Some(Shape::Square { filled: false })
+    );
+    // Sample Game CE 90: digits are worth 29, with 9 capped at 255.
+    assert_eq!(
+        shape("<GRADX-744-400>"),
+        Some(Shape::GradientX([203, 116, 116], [116, 0, 0]))
+    );
+    assert_eq!(
+        shape("<GRADX-999-274>"),
+        Some(Shape::GradientX([255, 255, 255], [58, 203, 116]))
+    );
+    assert_eq!(
+        shape("<GRADY-779-111>"),
+        Some(Shape::GradientY([203, 203, 255], [29, 29, 29]))
+    );
+    // The six digits are one `atoi` number: a letter ends it, so
+    // "9a9274" reads 9, the last digit.
+    assert_eq!(
+        shape("<GRADY-9a9-274>"),
+        Some(Shape::GradientY([0, 0, 0], [0, 0, 255]))
+    );
+    // Only 15-byte names are gradients; the separators are not read.
+    assert_eq!(shape("<GRADX-99-274>"), None);
+    assert_eq!(
+        shape("<GRADX-744x400>"),
+        Some(Shape::GradientX([203, 116, 116], [116, 0, 0]))
+    );
+    assert_eq!(shape("Picture/Box.png"), None);
+    assert_eq!(shape("<square>"), None);
+}
+
+#[test]
+fn lines_circles_and_triangles_are_read_from_window_names() {
+    let line = |width| Some(Shape::Line { width });
+    assert_eq!(shape("<LINE>"), line(1));
+    assert_eq!(shape("<LINE>FRAME"), line(1), "lines have no outline");
+    // `atoi` of the rest after `<LINE-`, 1 below 1.
+    assert_eq!(shape("<LINE-3>"), line(3));
+    assert_eq!(shape("<LINE-12>"), line(12));
+    assert_eq!(shape("<LINE-0>"), line(1));
+    assert_eq!(shape("<LINE--4>"), line(1));
+    assert_eq!(shape("<LINE-x>"), line(1));
+    assert_eq!(shape("<CIRCLE>"), Some(Shape::Circle { filled: true }));
+    assert_eq!(
+        shape("<CIRCLE>FRAME"),
+        Some(Shape::Circle { filled: false })
+    );
+    let triangle = |direction, filled| Some(Shape::Triangle { direction, filled });
+    assert_eq!(
+        shape("<TRI-DOWN>"),
+        triangle(Some(TriangleDirection::Down), true)
+    );
+    assert_eq!(
+        shape("<TRI-LEFT>"),
+        triangle(Some(TriangleDirection::Left), true)
+    );
+    assert_eq!(
+        shape("<TRI-RIGHT>"),
+        triangle(Some(TriangleDirection::Right), true)
+    );
+    assert_eq!(
+        shape("<TRI-UP>"),
+        triangle(Some(TriangleDirection::Up), true)
+    );
+    assert_eq!(
+        shape("<TRI-UP>FRAME"),
+        triangle(Some(TriangleDirection::Up), false)
+    );
+    // The direction must follow `<TRI-` at once; others are a load
+    // error in Game.exe and draw nothing.
+    assert_eq!(shape("<TRI-SIDE>"), triangle(None, true));
+    assert_eq!(shape("<TRI- UP>"), triangle(None, true));
+}
+
+/// Draws the window shape `name` of `size` at `origin` on a black
+/// `w` x `h` frame, as rows of `#` (drawn) and `.` (black).
+fn shape_rows(name: &str, size: (i32, i32), origin: (i32, i32), w: u32, h: u32) -> Vec<String> {
+    let mut pictures = Pictures::new();
+    let window = PictureSource::Window {
+        file: name.to_owned(),
+        width: size.0,
+        height: size.1,
+    };
+    show(&mut pictures, 1, window, at(origin.0, origin.1));
+    let mut fb = FrameBuffer::new(w, h);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+    );
+    (0..h)
+        .map(|y| {
+            (0..w)
+                .map(|x| match fb.get_pixel(x, y) {
+                    Some(Color::BLACK) => '.',
+                    _ => '#',
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn lines_run_from_corner_to_corner_without_the_last_pixel() {
+    // CE 95's underlines are 0 pixels high: the top row, `w` long.
+    assert_eq!(
+        shape_rows("<LINE>", (6, 0), (1, 2), 8, 4),
+        ["........", "........", ".######.", "........"]
+    );
+    assert_eq!(
+        shape_rows("<LINE>", (3, 3), (0, 0), 4, 4),
+        ["#...", ".#..", "..#.", "...."]
+    );
+    // Odd widths across a straight line: a box centered on it.
+    assert_eq!(
+        shape_rows("<LINE-3>", (4, 0), (0, 2), 5, 5),
+        [".....", "####.", "####.", "####.", "....."]
+    );
+    assert_eq!(
+        shape_rows("<LINE-3>", (0, 3), (2, 0), 5, 4),
+        [".###.", ".###.", ".###.", "....."]
+    );
+    // Even widths: the line's corners moved width / 2 either way.
+    assert_eq!(
+        shape_rows("<LINE-2>", (4, 0), (0, 2), 5, 4),
+        [".....", "####.", "####.", "....."]
+    );
+    // Width 0 is read as 1.
+    assert_eq!(
+        shape_rows("<LINE-0>", (3, 0), (0, 1), 4, 3),
+        ["....", "###.", "...."]
+    );
+}
+
+#[test]
+fn circles_fill_or_outline_the_ellipse_in_the_window() {
+    // Center (2, 2), radii 2: every offset with dx² + dy² <= 4.
+    assert_eq!(
+        shape_rows("<CIRCLE>", (4, 4), (0, 0), 6, 6),
+        ["..#...", ".###..", "#####.", ".###..", "..#...", "......"]
+    );
+    assert_eq!(
+        shape_rows("<CIRCLE>FRAME", (4, 4), (0, 0), 6, 6),
+        ["..#...", ".#.#..", "#...#.", ".#.#..", "..#...", "......"]
+    );
+    // Center (4, 1), radii 3 and 1.
+    assert_eq!(
+        shape_rows("<CIRCLE>", (6, 2), (1, 0), 9, 3),
+        ["....#....", ".#######.", "....#...."]
+    );
+    // A radius below 1 draws nothing.
+    assert_eq!(
+        shape_rows("<CIRCLE>", (1, 4), (0, 0), 3, 5),
+        ["...", "...", "...", "...", "..."]
+    );
+}
+
+#[test]
+fn triangles_point_their_way_across_the_window() {
+    let filled = |name| shape_rows(name, (4, 4), (0, 0), 5, 5);
+    assert_eq!(
+        filled("<TRI-DOWN>"),
+        ["####.", ".##..", ".##..", ".....", "....."]
+    );
+    assert_eq!(
+        filled("<TRI-UP>"),
+        [".....", ".##..", ".##..", "####.", "....."]
+    );
+    assert_eq!(
+        filled("<TRI-LEFT>"),
+        ["...#.", ".###.", ".###.", "...#.", "....."]
+    );
+    assert_eq!(
+        filled("<TRI-RIGHT>"),
+        ["#....", "###..", "###..", "#....", "....."]
+    );
+    assert_eq!(
+        filled("<TRI-SIDE>"),
+        [".....", ".....", ".....", ".....", "....."]
+    );
+    // Outlines join the corners (left, bottom), (right, bottom) and
+    // (center, top), which lie on the window's far edges.
+    let frame = filled("<TRI-UP>FRAME");
+    let at = |x: usize, y: usize| frame[y].as_bytes()[x] == b'#';
+    assert!(at(2, 0), "apex");
+    assert_eq!(frame[4], "#####", "base");
+    assert!(at(1, 2) && at(3, 2), "sides");
+    assert!(!at(2, 2) && !at(2, 3), "hollow");
+}
+
+#[test]
+fn line_circle_and_triangle_shapes_are_tinted() {
+    let mut pictures = Pictures::new();
+    let half_red = |x, y| PictureChange {
+        color: Some([50, 100, 100]),
+        ..at(x, y)
+    };
+    let window = |file: &str, width, height| PictureSource::Window {
+        file: file.to_owned(),
+        width,
+        height,
+    };
+    show(&mut pictures, 1, window("<LINE>", 2, 0), half_red(0, 0));
+    show(&mut pictures, 2, window("<CIRCLE>", 2, 2), half_red(0, 2));
+    show(&mut pictures, 3, window("<TRI-DOWN>", 2, 2), half_red(4, 0));
+    let mut fb = FrameBuffer::new(8, 8);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+    );
+    let pink = Some(Color::rgb(127, 255, 255));
+    for (x, y) in [(0, 0), (1, 3), (4, 0)] {
+        assert_eq!(fb.get_pixel(x, y), pink, "({x}, {y})");
+    }
+}
+
+#[test]
+fn frames_and_gradients_are_drawn_tinted() {
+    let window = |file: &str, width, height| PictureSource::Window {
+        file: file.to_owned(),
+        width,
+        height,
+    };
+    let mut pictures = Pictures::new();
+    // A 4 x 3 frame at 50 % red: the outline only.
+    let half_red = PictureChange {
+        color: Some([50, 100, 100]),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, window("<SQUARE>FRAME", 4, 3), half_red);
+    // White to black over 4 columns: 255 - i * 255 / 4.
+    show(&mut pictures, 2, window("<GRADX-999-000>", 4, 2), at(0, 4));
+    show(&mut pictures, 3, window("<GRADY-000-999>", 1, 3), at(6, 0));
+    let mut fb = FrameBuffer::new(8, 8);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+    );
+    let pink = Some(Color::rgb(127, 255, 255));
+    for (x, y) in [(0, 0), (3, 0), (0, 2), (3, 2), (0, 1), (3, 1), (1, 2)] {
+        assert_eq!(fb.get_pixel(x, y), pink, "edge ({x}, {y})");
+    }
+    assert_eq!(fb.get_pixel(1, 1), Some(Color::BLACK), "hollow");
+    let row: Vec<u8> = (0..4).map(|x| fb.get_pixel(x, 5).unwrap().r).collect();
+    assert_eq!(row, [255, 192, 128, 64]);
+    let column: Vec<u8> = (0..3).map(|y| fb.get_pixel(6, y).unwrap().g).collect();
+    assert_eq!(column, [0, 85, 170]);
+}
+
+/// `numbered()` stretched to `corners` on a black 12 x 12 frame.
+fn quad(corners: Corners) -> FrameBuffer {
+    let images = textures(&[("n.png", numbered())]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        free_transform: Some(corners),
+        ..PictureChange::default()
+    };
+    show(&mut pictures, 1, file("n.png"), change);
+    let mut fb = FrameBuffer::new(12, 12);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    fb
+}
+
+#[test]
+fn free_transform_stretches_the_cell_to_its_corners() {
+    // Twice the 4 x 2 image's size: each texel covers 2 x 2 pixels.
+    let fb = quad([(2, 2), (10, 2), (2, 6), (10, 6)]);
+    for (x, y) in [(2, 2), (3, 3), (9, 5), (6, 4)] {
+        let expected = texel(
+            u8::try_from((x - 2) / 2).unwrap(),
+            u8::try_from((y - 2) / 2).unwrap(),
+        );
+        assert_eq!(fb.get_pixel(x, y), Some(expected), "({x}, {y})");
+    }
+    assert_eq!(drawn_box(&fb), (2, 2, 10, 6));
+    // A parallelogram leaning right: frame (u + v, v), affine.
+    let fb = quad([(0, 0), (4, 0), (2, 2), (6, 2)]);
+    assert_eq!(fb.get_pixel(1, 0), Some(texel(1, 0)));
+    assert_eq!(fb.get_pixel(3, 1), Some(texel(2, 1)));
+    assert_eq!(fb.get_pixel(5, 1), Some(texel(3, 1)));
+    assert_eq!(fb.get_pixel(0, 1), Some(Color::BLACK), "left of the lean");
+    assert_eq!(fb.get_pixel(5, 0), Some(Color::BLACK));
+}
+
+/// `numbered()` stretched to `corners` and zoomed by effect 4 to
+/// `percent` about `centre`, on a black 12 x 12 frame.
+fn zoomed_quad(corners: Corners, centre: (i32, i32), percent: i32) -> FrameBuffer {
+    let images = textures(&[("n.png", numbered())]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        free_transform: Some(corners),
+        ..PictureChange::default()
+    };
+    show(&mut pictures, 1, file("n.png"), change);
+    effect(
+        &mut pictures,
+        1,
+        PictureEffect::Zoom {
+            x: centre.0,
+            y: centre.1,
+            percent,
+            duration: 0,
+        },
+    );
+    let mut fb = FrameBuffer::new(12, 12);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    fb
+}
+
+#[test]
+fn a_zoom_effect_scales_the_corners_of_a_free_transform() {
+    // The 4 x 2 cell stretched to 8 x 4 at (2, 2), then halved about the
+    // origin: each corner is pulled toward it, to (1, 1)..(5, 3), which
+    // is the cell at its natural size.
+    let fb = zoomed_quad([(2, 2), (10, 2), (2, 6), (10, 6)], (0, 0), 50);
+    assert_eq!(drawn_box(&fb), (1, 1, 5, 3));
+    assert_eq!(fb.get_pixel(1, 1), Some(texel(0, 0)));
+    assert_eq!(fb.get_pixel(4, 2), Some(texel(3, 1)));
+    // The 2 x 1 quad at (2, 2) doubled about the origin: (4, 4)..(8, 6).
+    let small = [(2, 2), (4, 2), (2, 3), (4, 3)];
+    let fb = zoomed_quad(small, (0, 0), 200);
+    assert_eq!(drawn_box(&fb), (4, 4, 8, 6));
+    assert_eq!(fb.get_pixel(4, 4), Some(texel(0, 0)));
+    assert_eq!(fb.get_pixel(7, 5), Some(texel(3, 1)));
+    // About (1, 1) at 300 %: (p - 1) * 3 + 1, so (4, 4)..(10, 7).
+    let fb = zoomed_quad(small, (1, 1), 300);
+    assert_eq!(drawn_box(&fb), (4, 4, 10, 7));
+}
+
+#[test]
+fn free_transform_quads_draw_their_diagonal_once_and_clip() {
+    let images = textures(&[("red.png", solid(2, 2, Color::RED))]);
+    let mut pictures = Pictures::new();
+    // Linked to the scroll: (3, 3)..(7, 7) on the map, (-1, -1)..(3, 3)
+    // on the frame; half opacity shows a second pass on the diagonal.
+    let change = PictureChange {
+        free_transform: Some([(3, 3), (7, 3), (3, 7), (7, 7)]),
+        opacity: Some(128),
+        link_to_scroll: true,
+        ..PictureChange::default()
+    };
+    show(&mut pictures, 1, file("red.png"), change);
+    let mut fb = FrameBuffer::new(8, 8);
+    fb.clear(Color::rgb(0, 0, 200));
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (4, 4),
+    );
+    let first = fb.get_pixel(0, 0).unwrap();
+    assert_ne!(first, Color::rgb(0, 0, 200));
+    for (x, y) in [(1, 1), (2, 2), (0, 2), (2, 0)] {
+        assert_eq!(fb.get_pixel(x, y), Some(first), "({x}, {y})");
+    }
+    assert_eq!(fb.get_pixel(3, 3), Some(Color::rgb(0, 0, 200)));
+}
+
+/// "II" in a text picture centered at (20, 20) with `angle` and
+/// `opacity` on a black 40 x 40 frame.
+fn turned_text(angle: i32, opacity: i32) -> FrameBuffer {
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        anchor: Some(Anchor::Center),
+        angle: Some(angle),
+        opacity: Some(opacity),
+        ..at(20, 20)
+    };
+    let text = expand("II", |_, _| None);
+    show(&mut pictures, 1, PictureSource::Text(text), change);
+    let mut fb = FrameBuffer::new(40, 40);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+    );
+    fb
+}
+
+#[test]
+fn text_pictures_turn_about_their_box_center() {
+    let plain = turned_text(0, 255);
+    let (left, top, right, bottom) = drawn_box(&plain);
+    // A quarter turn clockwise: the lit area's width and height swap.
+    let quarter = turned_text(900, 255);
+    let (l, t, r, b) = drawn_box(&quarter);
+    assert_eq!((r - l, b - t), (bottom - top, right - left));
+    // The 16 x 8 box turns about (20, 20): it stays within 16 rows.
+    assert!(t >= 12 && b <= 28, "{:?}", (l, t, r, b));
+    // Whole turns keep the axis-aligned drawing.
+    for angle in [3600, -3600, 7200] {
+        assert_eq!(turned_text(angle, 255), plain, "{angle}");
+    }
+    // Opacity still applies to the turned text.
+    let faded = turned_text(900, 128);
+    let lit = faded.pixels.iter().find(|&&c| c != Color::BLACK).unwrap();
+    assert!(lit.r > 100 && lit.r < 160, "{lit:?}");
+}
+
+/// "II" in a text picture centered at (20, 20) with the zoom
+/// `(width, height)` percent and `angle` on a black 40 x 40 frame.
+fn zoomed_text(zoom: (i32, i32), angle: i32) -> FrameBuffer {
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        anchor: Some(Anchor::Center),
+        angle: Some(angle),
+        zoom_width: Some(zoom.0),
+        zoom_height: Some(zoom.1),
+        ..at(20, 20)
+    };
+    let text = expand("II", |_, _| None);
+    show(&mut pictures, 1, PictureSource::Text(text), change);
+    let mut fb = FrameBuffer::new(40, 40);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+    );
+    fb
+}
+
+#[test]
+fn text_pictures_zoom_horizontally_and_vertically() {
+    // CE 64 shrinks "Machine Gun [49]" to fit with zoom mode 3, and
+    // moves its right tab to meet the zoomed edge.
+    let size = |fb: &FrameBuffer| {
+        let (l, t, r, b) = drawn_box(fb);
+        (r - l, b - t)
+    };
+    let plain = zoomed_text((100, 100), 0);
+    assert_eq!(plain, turned_text(0, 255));
+    let (w, h) = size(&plain);
+    // The 16 x 8 box about (20, 20) stays centered when it is zoomed.
+    let narrow = zoomed_text((50, 100), 0);
+    let (nw, nh) = size(&narrow);
+    assert_eq!(nh, h);
+    assert!(nw < w && nw >= w / 2 - 1, "{nw} of {w}");
+    let (l, _, r, _) = drawn_box(&narrow);
+    assert!(l >= 16 && r <= 24, "{l}..{r}");
+    let tall = zoomed_text((100, 200), 0);
+    let (tw, th) = size(&tall);
+    assert_eq!(tw, w);
+    assert!(th >= 2 * h - 2 && th <= 2 * h + 2, "{th} of {h}");
+    // A zoom of 0 draws nothing.
+    assert_eq!(zoomed_text((0, 100), 0), {
+        let mut fb = FrameBuffer::new(40, 40);
+        fb.clear(Color::BLACK);
+        fb
+    });
+}
+
+#[test]
+fn a_text_picture_zoom_is_a_percentage_of_the_scaled_box() {
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        zoom_width: Some(50),
+        ..at(0, 0)
+    };
+    show(
+        &mut pictures,
+        1,
+        PictureSource::Text(expand("II", |_, _| None)),
+        change,
+    );
+    let mut fb = FrameBuffer::new(40, 24);
+    render_pictures_scaled(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+        2,
+    );
+    // The 32 x 16 box at 2 x is halved to 16 wide, not 8.
+    let (_, _, right, bottom) = drawn_box(&fb);
+    assert!(right > 8 && right <= 16, "{right}");
+    assert!(bottom > 8 && bottom <= 16, "{bottom}");
+}
+
+#[test]
+fn turned_text_pictures_keep_their_zoom() {
+    let (l, t, r, b) = drawn_box(&zoomed_text((100, 100), 900));
+    let (zl, zt, zr, zb) = drawn_box(&zoomed_text((200, 100), 900));
+    // Zoomed wider, the quarter turn is that much taller.
+    assert_eq!(zr - zl, r - l);
+    let (height, zoomed) = (b - t, zb - zt);
+    assert!(zoomed >= 2 * height - 2 && zoomed <= 2 * height + 2);
+}
+
+#[test]
+fn squares_and_text_need_no_image() {
+    let mut pictures = Pictures::new();
+    let square = PictureSource::Window {
+        file: SQUARE.to_owned(),
+        width: 4,
+        height: 4,
+    };
+    show(&mut pictures, 1, square, at(0, 0));
+    let text = expand("<R>I\nII", |_, _| None);
+    let change = PictureChange {
+        anchor: Some(Anchor::TopRight),
+        ..at(40, 0)
+    };
+    show(&mut pictures, 2, PictureSource::Text(text), change);
+    let mut fb = FrameBuffer::new(40, 24);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+    );
+    assert_eq!(fb.get_pixel(3, 3), Some(Color::WHITE));
+    // "II" is 16 px wide, right edge at 40: x 24..40. The right-aligned
+    // "I" sits in its second cell (x 32..40); "I" lights columns 2..6.
+    let lit = |x: u32, y: u32| fb.get_pixel(x, y) == Some(PICTURE_TEXT);
+    assert!((0..8).any(|y| (32..40).any(|x| lit(x, y))));
+    assert!(
+        !(0..8).any(|y| (24..32).any(|x| lit(x, y))),
+        "first line right-aligned"
+    );
+    assert!((10..18).any(|y| (24..32).any(|x| lit(x, y))));
+}
+
+#[test]
+fn text_pictures_draw_their_icons() {
+    // "I", icon 2 (4 x 4 red) at half size, "I": the icon at x 8..10 on
+    // the bottom of the 8-pixel line, the second "I" right after it.
+    let icons = HashMap::from([(InlineImage::Icon(2), solid(4, 4, Color::RED))]);
+    let mut pictures = Pictures::new();
+    let text = expand("I\\isize[50]\\i[2]I\\i[3]", |_, _| None);
+    show(&mut pictures, 1, PictureSource::Text(text), at(0, 0));
+    let mut fb = FrameBuffer::new(24, 8);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &HashMap::new(),
+        &icons,
+        (0, 0),
+    );
+    assert_eq!(fb.get_pixel(8, 6), Some(Color::RED));
+    assert_eq!(fb.get_pixel(9, 7), Some(Color::RED));
+    assert_eq!(fb.get_pixel(10, 6), Some(Color::BLACK));
+    assert_eq!(fb.get_pixel(8, 5), Some(Color::BLACK));
+    // 'I' lights columns 1..=4 of its cell.
+    assert_eq!(fb.get_pixel(11, 0), Some(PICTURE_TEXT));
+    // Command 124's size counts the icon; icon 3 has no image.
+    let text = expand("I\\i[2]\\i[3]", |_, _| None);
+    assert_eq!(
+        text_size(&bitmap(), &text, |image| image_size(&icons, image)),
+        (12, 8)
+    );
+    assert_eq!(text_size(&bitmap(), &text, |_| None), (8, 8));
+}
+
+#[test]
+fn text_pictures_take_their_colors_from_the_games_palette() {
+    // A game may define row 16 of "Text Colors" (black); the defaults have
+    // no such row and would draw white.
+    let mut pictures = Pictures::new();
+    let text = expand("\\c[16]I", |_, _| None);
+    show(&mut pictures, 1, PictureSource::Text(text), at(0, 0));
+    let draw = |fonts: &FontEngine| {
+        let mut fb = FrameBuffer::new(8, 8);
+        render_pictures(
+            &mut fb,
+            fonts,
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+        );
+        fb.get_pixel(3, 0)
+    };
+    assert_eq!(draw(&bitmap()), Some(PICTURE_TEXT), "no palette: white");
+    let mut fonts = bitmap();
+    let mut colors = vec![PICTURE_TEXT; 16];
+    colors.push(Color::RED);
+    fonts.set_palette(colors);
+    assert_eq!(fonts.palette_color(16), Some(Color::RED));
+    assert_eq!(fonts.palette_color(17), None);
+    assert_eq!(draw(&fonts), Some(Color::RED), "row 16 of the palette");
+}
+
+/// Draws `pictures` onto a `size` buffer at presentation `scale`.
+fn render_scaled(
+    pictures: &Pictures,
+    textures: &HashMap<String, Texture>,
+    icons: &InlineImages,
+    size: (u32, u32),
+    scale: u32,
+) -> FrameBuffer {
+    let mut fb = FrameBuffer::new(size.0, size.1);
+    render_pictures_scaled(&mut fb, &bitmap(), pictures, textures, icons, (0, 0), scale);
+    fb
+}
+
+#[test]
+fn scaled_file_pictures_are_placed_and_zoomed_by_the_scale() {
+    // A 2 x 2 red image at (3, 3) fills 6..10 on a 2x surface.
+    let images = textures(&[("a.png", solid(2, 2, Color::RED))]);
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 1, file("a.png"), at(3, 3));
+    let fb = render_scaled(&pictures, &images, &HashMap::new(), (16, 16), 2);
+    let red = |x: u32, y: u32| fb.get_pixel(x, y) == Some(Color::RED);
+    assert!(red(6, 6) && red(9, 9));
+    assert!(!red(5, 6) && !red(10, 6) && !red(6, 10));
+}
+
+#[test]
+fn scaled_window_pictures_keep_their_frame_in_scaled_cells() {
+    // A 3 x 3 skin of one pixel per cell, as a 6 x 6 window at (1, 1):
+    // on a 2x surface the corner cells are 2 pixels, the middle 8.
+    let mut skin = vec![Color::WHITE; 9];
+    skin[0] = Color::RED;
+    skin[4] = Color::GREEN;
+    let images = textures(&[("w.png", Texture::from_rgba(3, 3, skin).unwrap())]);
+    let window = PictureSource::Window {
+        file: "w.png".to_owned(),
+        width: 6,
+        height: 6,
+    };
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 1, window, at(1, 1));
+    let fb = render_scaled(&pictures, &images, &HashMap::new(), (16, 16), 2);
+    assert_eq!(fb.get_pixel(2, 2), Some(Color::RED));
+    assert_eq!(fb.get_pixel(3, 3), Some(Color::RED));
+    assert_eq!(fb.get_pixel(4, 4), Some(Color::GREEN));
+    assert_eq!(fb.get_pixel(1, 1), Some(Color::BLACK));
+}
+
+#[test]
+fn scaled_shapes_and_lines_grow_with_the_scale() {
+    let shape = |name: &str, width, height| PictureSource::Window {
+        file: name.to_owned(),
+        width,
+        height,
+    };
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 1, shape(SQUARE, 4, 4), at(1, 1));
+    show(&mut pictures, 2, shape("<SQUARE>FRAME", 6, 6), at(8, 8));
+    let fb = render_scaled(&pictures, &HashMap::new(), &HashMap::new(), (32, 32), 2);
+    let white = |x: u32, y: u32| fb.get_pixel(x, y) == Some(Color::WHITE);
+    assert!(white(2, 2) && white(9, 9));
+    assert!(!white(1, 2) && !white(10, 2) && !white(2, 10));
+    // The outline is one pixel thick whatever the scale, around the 12 x 12 box.
+    assert!(white(16, 16) && white(16, 27) && white(27, 16) && white(27, 27));
+    assert!(!white(17, 17), "hollow");
+    assert!(!white(16, 28) && !white(15, 16), "inside the box");
+}
+
+#[test]
+fn a_square_outline_is_one_pixel_thick_at_every_scale() {
+    // The portrait box of the Sample's menu, at the draw multipliers a game can have: the
+    // outline is the ring of the box's own border pixels, rows `top` and `top + h - 1`.
+    for scale in 1..=3u32 {
+        let window = PictureSource::Window {
+            file: "<SQUARE>FRAME".to_owned(),
+            width: 8,
+            height: 6,
+        };
+        let mut pictures = Pictures::new();
+        show(&mut pictures, 1, window, at(5, 3));
+        let fb = render_scaled(&pictures, &HashMap::new(), &HashMap::new(), (40, 40), scale);
+        let (w, h) = (8 * scale, 6 * scale);
+        let (x, y) = (5 * scale, 3 * scale);
+        let lit = (0..fb.height)
+            .flat_map(|py| (0..fb.width).map(move |px| (px, py)))
+            .filter(|&(px, py)| fb.get_pixel(px, py) == Some(Color::WHITE))
+            .count();
+        let ring = usize::try_from(2 * (w + h) - 4).unwrap();
+        assert_eq!(lit, ring, "scale {scale}");
+        let white = |px: u32, py: u32| fb.get_pixel(px, py) == Some(Color::WHITE);
+        assert!(white(x, y) && white(x + w - 1, y + h - 1), "scale {scale}");
+        assert!(white(x + w / 2, y) && white(x + w / 2, y + h - 1));
+        assert!(white(x, y + h / 2) && white(x + w - 1, y + h / 2));
+    }
+}
+
+#[test]
+fn scaled_text_pictures_are_enlarged_from_the_logical_layer() {
+    // "I" at (2, 1): its cell is 8 x 8 at scale 1 and 16 x 16 at (4, 2)
+    // at scale 2.
+    let mut pictures = Pictures::new();
+    let text = expand("I", |_, _| None);
+    show(&mut pictures, 1, PictureSource::Text(text), at(2, 1));
+    let ink = |fb: &FrameBuffer| {
+        let lit: Vec<(u32, u32)> = (0..fb.height)
+            .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| fb.get_pixel(x, y) == Some(PICTURE_TEXT))
+            .collect();
+        let bound = |pick: fn(&(u32, u32)) -> u32| {
+            (
+                lit.iter().map(pick).min().unwrap(),
+                lit.iter().map(pick).max().unwrap(),
+            )
+        };
+        (bound(|p| p.0), bound(|p| p.1))
+    };
+    let one = render_scaled(&pictures, &HashMap::new(), &HashMap::new(), (32, 32), 1);
+    let two = render_scaled(&pictures, &HashMap::new(), &HashMap::new(), (32, 32), 2);
+    let (x1, y1) = ink(&one);
+    let (x2, y2) = ink(&two);
+    assert!(x1.0 >= 2 && x1.1 < 10 && y1.0 >= 1 && y1.1 < 9);
+    assert!(x2.0 >= 4 && x2.1 < 20 && y2.0 >= 2 && y2.1 < 18);
+    assert!(x2.1 - x2.0 > x1.1 - x1.0, "wider glyph, not just moved");
+    assert!(y2.1 - y2.0 > y1.1 - y1.0, "taller glyph, not just moved");
+}
+
+#[test]
+fn scaled_picture_text_is_one_bit_with_a_presentation_pixel_shadow() {
+    // Picture text is rasterised on the logical layer and the layer
+    // enlarged nearest, so every face pixel is a 2 x 2 block at scale 2;
+    // the shadow is that face moved one presentation pixel down and
+    // right, not a block (the save menu's text natively shows 2 x 2
+    // blocks with a 1-pixel shadow).
+    let mut fonts = bitmap();
+    fonts.set_font_mode(FontMode::Retro);
+    fonts.set_shadow_variable(1);
+    let mut pictures = Pictures::new();
+    let text = expand("I", |_, _| None);
+    show(&mut pictures, 1, PictureSource::Text(text), at(2, 1));
+    let mut fb = FrameBuffer::new(32, 32);
+    fb.clear(Color::RED);
+    render_pictures_scaled(
+        &mut fb,
+        &fonts,
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+        2,
+    );
+    let at = |x: u32, y: u32| fb.get_pixel(x, y).unwrap();
+    let mut faces = 0;
+    let mut shadows = 0;
+    for y in 0..32 {
+        for x in 0..32 {
+            let color = at(x, y);
+            assert!(
+                [PICTURE_TEXT, Color::BLACK, Color::RED].contains(&color),
+                "no partial coverage at ({x}, {y}): {color:?}"
+            );
+            if color == PICTURE_TEXT {
+                assert_eq!(color, at(x - x % 2, y - y % 2), "2 x 2 block at ({x}, {y})");
+            }
+            faces += u32::from(color == PICTURE_TEXT);
+            shadows += u32::from(color == Color::BLACK);
+        }
+    }
+    assert!(faces > 0 && shadows > 0, "{faces} face, {shadows} shadow");
+    // 'I' lights columns 1..=4 of the logical cell's top row: its face
+    // spans x 6..14 and y 2..4 at scale 2, and the shadow one pixel to
+    // the right and below it, under the face.
+    assert_eq!(at(6, 2), PICTURE_TEXT);
+    assert_eq!(at(13, 3), PICTURE_TEXT, "the face over its shadow");
+    assert_eq!(at(14, 3), Color::BLACK);
+    assert_eq!(at(14, 2), Color::RED, "the shadow starts one pixel down");
+    assert_eq!(at(7, 4), Color::BLACK);
+    assert_eq!(at(6, 4), Color::RED, "and one pixel right");
+    assert_eq!(at(15, 3), Color::RED, "not two pixels right");
+}
+
+#[test]
+fn picture_text_is_drawn_on_the_logical_layer_only_in_retro_mode() {
+    // `Game.dat` settings byte 14: smooth games (Sample, v3) lay text pictures out at
+    // the presentation size and smooth them; the retro game rasterises them one bit per
+    // pixel at the logical size and doubles them; the 1-bit mode keeps the layout and
+    // loses the smoothing.
+    let render = |mode: FontMode, raw: &str| {
+        let mut fonts = FontEngine::new().with_base_size(8);
+        fonts
+            .load_font_bytes(0, &crate::test_support::synthetic_font("Test Sans"))
+            .unwrap();
+        fonts.set_font_mode(mode);
+        let mut pictures = Pictures::new();
+        show(
+            &mut pictures,
+            1,
+            PictureSource::Text(expand(raw, |_, _| None)),
+            at(2, 1),
+        );
+        let mut fb = FrameBuffer::new(48, 48);
+        fb.clear(Color::RED);
+        render_pictures_scaled(
+            &mut fb,
+            &fonts,
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+            2,
+        );
+        fb
+    };
+    let pixels = |fb: &FrameBuffer| -> Vec<Color> {
+        (0..fb.height)
+            .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+            .filter_map(|(x, y)| fb.get_pixel(x, y))
+            .collect()
+    };
+    let partial = |fb: &FrameBuffer| {
+        pixels(fb)
+            .iter()
+            .filter(|c| ![Color::RED, PICTURE_TEXT, Color::BLACK].contains(c))
+            .count()
+    };
+    let blocks = |fb: &FrameBuffer| {
+        (0..fb.height / 2).all(|by| {
+            (0..fb.width / 2).all(|bx| {
+                let first = fb.get_pixel(bx * 2, by * 2);
+                first == fb.get_pixel(bx * 2 + 1, by * 2)
+                    && first == fb.get_pixel(bx * 2, by * 2 + 1)
+                    && first == fb.get_pixel(bx * 2 + 1, by * 2 + 1)
+            })
+        })
+    };
+    let smooth = render(FontMode::Smooth, "m");
+    assert!(partial(&smooth) > 0, "smoothed edges");
+    assert!(!blocks(&smooth));
+    // `\A-` makes a string 1-bit in a smooth game.
+    assert_eq!(partial(&render(FontMode::Smooth, "\\A-m")), 0);
+    for mode in [FontMode::OneBit, FontMode::Retro] {
+        assert_eq!(partial(&render(mode, "m")), 0, "{mode:?} has no smoothing");
+    }
+    // The logical layer's glyphs are 2 x 2 blocks; the 1-bit mode's steps are one pixel.
+    let retro = render(FontMode::Retro, "m");
+    let one_bit = render(FontMode::OneBit, "m");
+    assert!(blocks(&retro));
+    assert!(!blocks(&one_bit));
+}
+
+#[test]
+fn scaled_text_pictures_anchor_by_their_scaled_size() {
+    // Right-anchored at 8: the 8-pixel cell ends at 8 on a 1x surface,
+    // the 16-pixel one at 16 on a 2x surface.
+    let mut pictures = Pictures::new();
+    let text = expand("I", |_, _| None);
+    let change = PictureChange {
+        anchor: Some(Anchor::TopRight),
+        ..at(8, 0)
+    };
+    show(&mut pictures, 1, PictureSource::Text(text), change);
+    let fb = render_scaled(&pictures, &HashMap::new(), &HashMap::new(), (32, 16), 2);
+    let lit = |x0: u32, x1: u32| {
+        (x0..x1).any(|x| (0..16).any(|y| fb.get_pixel(x, y) == Some(PICTURE_TEXT)))
+    };
+    assert!(lit(0, 16));
+    assert!(!lit(16, 32));
+}
+
+#[test]
+fn centered_picture_text_anchors_on_the_enlarged_box() {
+    // A line 9 pixels tall is 18 on a 2x surface: centered at logical
+    // y 10 its top is 20 - 9 = 11, half a logical pixel above
+    // where halving the odd height first (2 * (10 - 4) = 12) puts it.
+    let mut fonts = FontEngine::new().with_base_size(9);
+    fonts
+        .load_font_bytes(0, &crate::test_support::synthetic_font("Test Sans"))
+        .unwrap();
+    let top = |anchor, y| {
+        let mut pictures = Pictures::new();
+        let text = expand("i", |_, _| None);
+        let change = PictureChange {
+            anchor: Some(anchor),
+            ..at(4, y)
+        };
+        show(&mut pictures, 1, PictureSource::Text(text), change);
+        let mut fb = FrameBuffer::new(32, 48);
+        fb.clear(Color::RED);
+        render_pictures_scaled(
+            &mut fb,
+            &fonts,
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+            2,
+        );
+        (0..48)
+            .find(|&row| (0..32).any(|x| fb.get_pixel(x, row) != Some(Color::RED)))
+            .unwrap()
+    };
+    assert_eq!(top(Anchor::Center, 10), top(Anchor::TopLeft, 0) + 11);
+}
+
+#[test]
+fn scroll_linked_pictures_follow_the_camera() {
+    let images = textures(&[("a.png", solid(2, 2, Color::RED))]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        link_to_scroll: true,
+        ..at(10, 10)
+    };
+    show(&mut pictures, 1, file("a.png"), change);
+    let mut fb = FrameBuffer::new(8, 8);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (8, 8),
+    );
+    assert_eq!(fb.get_pixel(2, 2), Some(Color::RED));
+    assert_eq!(fb.get_pixel(1, 1), Some(Color::BLACK));
+}
+
+#[test]
+fn a_box_misses_the_frame_only_when_it_shares_no_pixel() {
+    let fb = FrameBuffer::new(10, 8);
+    let misses = |at, size| misses_frame(&fb, at, size);
+    // Inside, and touching the frame by one pixel on each side.
+    assert!(!misses((0, 0), (10, 8)));
+    assert!(!misses((9, 7), (5, 5)));
+    assert!(!misses((-4, -4), (5, 5)));
+    assert!(!misses((-100, 3), (101, 1)));
+    // Beside it: the box's edge is exclusive, the frame's too.
+    assert!(misses((10, 0), (3, 3)));
+    assert!(misses((0, 8), (3, 3)));
+    assert!(misses((-5, 0), (5, 3)));
+    assert!(misses((0, -5), (3, 5)));
+    // Nothing to draw.
+    assert!(misses((2, 2), (0, 4)));
+    assert!(misses((2, 2), (4, 0)));
+    // Far away, and past what an `i32` edge can hold.
+    assert!(misses((i32::MAX, i32::MAX), (u32::MAX, u32::MAX)));
+    assert!(misses((i32::MIN, 0), (u32::MAX / 2, 3)));
+    assert!(!misses((i32::MIN, 0), (u32::MAX, 3)));
+}
+
+#[test]
+fn pictures_clipped_by_the_frame_draw_what_a_larger_canvas_shows() {
+    // A frame drawn on directly against the middle of a larger canvas
+    // the same pictures were placed on: skipping what lies outside must
+    // not lose a pixel of what reaches in.
+    let skin = Texture::from_rgba(
+        3,
+        3,
+        (0..9u8)
+            .map(|i| Color::rgb(30 * i + 10, 255 - 20 * i, 90))
+            .collect(),
+    )
+    .unwrap();
+    let images = textures(&[("face.png", numbered()), ("skin.png", skin)]);
+    let (frame, pad) = ((12u32, 9u32), 30i32);
+    let anchors = [Anchor::TopLeft, Anchor::Center, Anchor::BottomRight];
+    for scale in [1u32, 2] {
+        for (zoom, opacity) in [(100, 255), (350, 128)] {
+            for anchor in anchors {
+                for window in [false, true] {
+                    for x in (-14..28).step_by(3) {
+                        for y in (-12..24).step_by(5) {
+                            let change = |x: i32, y: i32| PictureChange {
+                                anchor: Some(anchor),
+                                zoom_width: Some(zoom),
+                                zoom_height: Some(zoom),
+                                opacity: Some(opacity),
+                                ..at(x, y)
+                            };
+                            let source = if window {
+                                PictureSource::Window {
+                                    file: "skin.png".to_owned(),
+                                    width: 7,
+                                    height: 5,
+                                }
+                            } else {
+                                file("face.png")
+                            };
+                            let render = |size: (u32, u32), shift: i32| {
+                                let mut pictures = Pictures::new();
+                                show(
+                                    &mut pictures,
+                                    1,
+                                    source.clone(),
+                                    change(x + shift, y + shift),
+                                );
+                                render_scaled(&pictures, &images, &HashMap::new(), size, scale)
+                            };
+                            let small = render((frame.0 * scale, frame.1 * scale), 0);
+                            let big = render(
+                                (
+                                    (frame.0 + 2 * pad as u32) * scale,
+                                    (frame.1 + 2 * pad as u32) * scale,
+                                ),
+                                pad,
+                            );
+                            let offset = pad as u32 * scale;
+                            for py in 0..small.height {
+                                for px in 0..small.width {
+                                    assert_eq!(
+                                        small.get_pixel(px, py),
+                                        big.get_pixel(px + offset, py + offset),
+                                        "scale {scale} zoom {zoom} {anchor:?} window {window} \
+                                         at ({x}, {y}) pixel ({px}, {py})"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

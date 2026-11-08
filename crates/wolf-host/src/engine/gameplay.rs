@@ -1,0 +1,747 @@
+//! Gameplay: tap-to-walk, map transfers and scene transitions, and the camera.
+
+use super::*;
+
+impl EngineHost {
+    /// The interaction a tap walk is going to make, until the hero has pressed Confirm, or the
+    /// walk was ended.
+    pub fn tap_interaction(&self) -> Option<TapInteraction> {
+        self.tap_interaction
+    }
+
+    /// Whether the hero is walking to a tapped tile.
+    pub fn is_tap_walking(&self) -> bool {
+        self.tap_route.is_some()
+    }
+
+    /// Walks the hero to `target_tile` by auto-move (route command 61, the
+    /// large search budget, "Skip" when blocked). Returns `false`, doing
+    /// nothing, while an event runs or the input box is open: dialogue and
+    /// choices are never interrupted.
+    ///
+    /// With [`Self::tap_interact`] on, a tap on a tile that holds a map event with an active
+    /// action-key page (trigger 0, the page shown now) instead walks to the tile, nearest by path
+    /// length, from which pressing the action key would reach that event
+    /// ([`Self::plan_tap_interaction`]), turns the hero toward it and presses Confirm once, as
+    /// if the player had walked there, faced it and pressed the key. The ring stays on the
+    /// tapped tile. A tap on such an event with no reachable stand tile walks as a tap always
+    /// did, and does not interact. A hero already standing where the key would reach the event
+    /// turns and presses at once, without a walk.
+    ///
+    /// An `EASYWolf` host rule, not Game.exe behaviour. The press is made by
+    /// [`Self::update_tap_to_walk`] when the walk ends.
+    pub fn start_tap_to_walk(&mut self, target_tile: (i32, i32)) -> bool {
+        if self.events.is_busy() || self.text_entry.is_some() {
+            return false;
+        }
+        self.tap_interaction = None;
+        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
+        let plan = self
+            .tap_interact
+            .then(|| self.plan_tap_interaction(target_tile))
+            .flatten();
+        let goal = plan.map_or(target_tile, |plan| plan.stand);
+        if let Some(plan) = plan {
+            self.tap_ring = Some(TapRing::at_tile(target_tile, tile_size));
+            if self.hero_rests_on(plan.stand) {
+                self.cancel_tap_to_walk();
+                self.press_for(plan);
+                return true;
+            }
+            self.tap_interaction = Some(plan);
+        }
+        let route = MovementRoute {
+            unknown: [0; 5],
+            flags: ROUTE_SKIP,
+            commands: vec![RouteCommand {
+                id: route::AUTO_MOVE_LARGE,
+                args: vec![goal.0, goal.1],
+            }],
+        };
+        // A step an earlier route of the hero's tried is not this walk's.
+        self.events.hero.take_step_attempt();
+        self.events.hero.force_route(route.clone());
+        self.tap_route = Some(route);
+        self.tap_ring = Some(TapRing::at_tile(target_tile, tile_size));
+        true
+    }
+
+    /// The direction key the parallel interpreters' key reads (command 123, basic keys) see as
+    /// held this tick: the direction of the hero's step while a tap walk
+    /// ([`Self::start_tap_to_walk`]) is under way and the hero is stepping, else none. A game
+    /// that waits for "any direction" on a map (a v2.x Wolf game's room-name label, Common Event 76)
+    /// is written for a player on the keys; a tap walk sends none, so without this its label
+    /// would never end.
+    ///
+    /// An `EASYWolf` host rule, not Game.exe behaviour. It feeds only that read
+    /// ([`EventRunner::set_walk_key`]): not the hero's own input (the walk would drive itself),
+    /// not [`Self::update_tap_to_walk`] (it would cancel the walk), not the confirm, cancel and
+    /// sub keys, the keyboard and pad devices or the mouse. A read still counts as a basic-key
+    /// read ([`EventWorld::basic_key_reads`]), as for a real key.
+    pub(super) fn tap_walk_step_key(&self) -> Option<Direction> {
+        (self.tap_route.is_some() && self.player.is_moving).then_some(self.player.facing)
+    }
+
+    /// Stops a walk begun by [`Self::start_tap_to_walk`], and the interaction it was going to
+    /// make; a route an event gave the hero is left alone.
+    pub fn cancel_tap_to_walk(&mut self) {
+        self.tap_interaction = None;
+        if let Some(route) = self.tap_route.take()
+            && self.events.hero.forced_route() == Some(&route)
+        {
+            self.events.hero.cancel_forced_route();
+        }
+    }
+
+    /// Whether the hero stands at rest exactly on the middle of `tile`.
+    pub(super) fn hero_rests_on(&self, tile: (i32, i32)) -> bool {
+        let player = &self.player;
+        !player.is_moving && player.half == (0, 0) && (player.tile_x, player.tile_y) == tile
+    }
+
+    /// Where the hero would stand to reach the event on `tile` with the action key, if a tap on
+    /// `tile` is one on a map event with an active action-key page and some tile can be reached
+    /// from which the key reaches it.
+    ///
+    /// "The event holds the tile" is [`EventRunner::event_tiles`], the cells the path search
+    /// holds for it; "the key reaches it" is [`EventRunner::action_targets`], asked of a copy of
+    /// the hero placed on each tile within [`TAP_INTERACT_RADIUS`] of `tile` that it can stand on
+    /// (the map lets it land and no solid event holds it), facing each way. The nearest by path
+    /// length wins ([`EventRunner::hero_walk_length`], the search the walk's own route starts
+    /// with), then the nearest to `tile` by Manhattan distance, then the facing in the order up,
+    /// down, left, right, then the tile in row order. At most [`TAP_INTERACT_SEARCHES`] stand
+    /// tiles are searched, the nearest to the hero by Manhattan distance first.
+    pub(super) fn plan_tap_interaction(&self, tile: (i32, i32)) -> Option<TapInteraction> {
+        let events = &self.map.events;
+        let holders: Vec<usize> = (0..events.len())
+            .filter(|&index| {
+                let action = self
+                    .events
+                    .active_page_at(index, &events[index])
+                    .is_some_and(|page| page.trigger_type == TRIGGER_ACTION_KEY);
+                action
+                    && self
+                        .events
+                        .actors
+                        .get(index)
+                        .is_some_and(|actor| !actor.is_erased())
+                    && self.events.event_tiles(events, index).contains(&tile)
+            })
+            .collect();
+        if holders.is_empty() {
+            return None;
+        }
+        let world = MapCollision::new(&self.map, &self.tileset);
+        let solid = self.events.solid_event_tiles(events);
+        let mut stands: Vec<((i32, i32), Direction)> = Vec::new();
+        for dy in -TAP_INTERACT_RADIUS..=TAP_INTERACT_RADIUS {
+            for dx in -(TAP_INTERACT_RADIUS - dy.abs())..=(TAP_INTERACT_RADIUS - dy.abs()) {
+                let stand = (tile.0 + dx, tile.1 + dy);
+                if !world.can_land(stand.0, stand.1) || solid.contains(&stand) {
+                    continue;
+                }
+                for facing in TAP_INTERACT_FACINGS {
+                    let mut hero = self.player.clone();
+                    hero.warp_to(HalfPoint::of_tile(stand.0, stand.1));
+                    hero.facing = facing;
+                    let reached = self.events.action_targets(events, &world, &hero);
+                    if holders.iter().any(|index| reached.contains(index)) {
+                        stands.push((stand, facing));
+                    }
+                }
+            }
+        }
+        let hero = (self.player.tile_x, self.player.tile_y);
+        let apart = |a: (i32, i32), b: (i32, i32)| a.0.abs_diff(b.0) + a.1.abs_diff(b.1);
+        let mut tiles: Vec<(i32, i32)> = stands.iter().map(|&(stand, _)| stand).collect();
+        tiles.sort_by_key(|&stand| (apart(stand, hero), stand.1, stand.0));
+        tiles.dedup();
+        if tiles.len() > TAP_INTERACT_SEARCHES {
+            log::debug!(
+                "tap on {tile:?}: {} stand tiles, only the nearest {TAP_INTERACT_SEARCHES} searched",
+                tiles.len()
+            );
+            tiles.truncate(TAP_INTERACT_SEARCHES);
+        }
+        let lengths: HashMap<(i32, i32), usize> = tiles
+            .into_iter()
+            .filter_map(|stand| {
+                let length = if self.hero_rests_on(stand) {
+                    Some(0)
+                } else {
+                    self.events
+                        .hero_walk_length(events, &world, &self.player, stand)
+                };
+                length.map(|length| (stand, length))
+            })
+            .collect();
+        let (stand, facing) = stands
+            .into_iter()
+            .filter(|(stand, _)| lengths.contains_key(stand))
+            .min_by_key(|&(stand, facing)| {
+                let order = TAP_INTERACT_FACINGS
+                    .iter()
+                    .position(|&candidate| candidate == facing);
+                (lengths[&stand], apart(stand, tile), order, stand.1, stand.0)
+            })?;
+        let event = *holders.iter().find(|&&index| {
+            let mut hero = self.player.clone();
+            hero.warp_to(HalfPoint::of_tile(stand.0, stand.1));
+            hero.facing = facing;
+            self.events
+                .action_targets(events, &world, &hero)
+                .contains(&index)
+        })?;
+        Some(TapInteraction {
+            event,
+            stand,
+            facing,
+            tile,
+        })
+    }
+
+    /// Turns the hero as `plan` says and, if the action key would still reach the event from
+    /// here, presses Confirm once (the pulse the next tick reads). If it would not (an event that
+    /// moves has left, the hero is elsewhere) nothing is done at all: no turn, no press.
+    pub(super) fn press_for(&mut self, plan: TapInteraction) {
+        if !self.hero_rests_on(plan.stand) || self.events.is_busy() {
+            return;
+        }
+        let mut hero = self.player.clone();
+        hero.facing = plan.facing;
+        let world = MapCollision::new(&self.map, &self.tileset);
+        if self
+            .events
+            .action_targets(&self.map.events, &world, &hero)
+            .contains(&plan.event)
+        {
+            self.player.facing = plan.facing;
+            self.assist_pulse.0 = true;
+        }
+    }
+
+    /// One tick of tap-to-walk, before the events run: an event that
+    /// started since the last tick, a direction key or cancel ends the walk,
+    /// a finished route clears it, and a new press of the left button on an
+    /// idle map starts one. The tap's pulse moves on a tick.
+    ///
+    /// A walk to an event ([`Self::tap_interact`], see [`Self::start_tap_to_walk`]) that ends
+    /// with the hero at rest on the planned stand tile turns the hero and presses Confirm once
+    /// if the action key still reaches the event from there, so a moving event that has left
+    /// is not talked to. A walk that was cancelled (a direction key, Cancel, an event, a new tap,
+    /// a map change, the title), one an event's route took over, and one that ended anywhere
+    /// else make no press and no turn. A click on a desktop goes through the same mouse state,
+    /// so it interacts too.
+    ///
+    /// A walk whose last step was refused (a blocked tile, a solid event) bumps what a held key
+    /// would ([`EventRunner::bump_refused_hero_step`]): an event whose player-touch area covers
+    /// tiles the hero cannot enter starts. Only this walk does; a route an event gave the hero
+    /// does not.
+    ///
+    /// An `EASYWolf` host rule, not Game.exe behaviour. "An event starts" is
+    /// the main event's busy flag rising ([`EventRunner::is_busy`], the flag
+    /// that also refuses a new walk): a parallel map or common event runs on
+    /// its own interpreters and never raises it. The walk also ends in
+    /// [`Self::load_transfer`] and [`Self::return_to_title`].
+    pub(super) fn update_tap_to_walk(&mut self, input: &InputSnapshot) {
+        let running = self.events.is_busy();
+        if running && !self.event_was_running {
+            self.cancel_tap_to_walk();
+        }
+        self.event_was_running = running;
+        if let Some(ring) = &mut self.tap_ring {
+            ring.tick();
+            if ring.is_finished() {
+                self.tap_ring = None;
+            }
+        }
+        if let Some(route) = &self.tap_route {
+            if input.up || input.down || input.left || input.right || input.cancel {
+                self.cancel_tap_to_walk();
+            } else {
+                // The step the walk tried last is the hero's own while the slot holds the walk's
+                // route, or nothing (the route ended with it): the walk ran into a blocked tile or
+                // a solid event and ends, so it bumps what a held key would.
+                let hero_route = self.events.hero.forced_route();
+                let ours = hero_route.is_none() || hero_route == Some(route);
+                let kept = hero_route == Some(route);
+                if ours {
+                    let world = MapCollision::new(&self.map, &self.tileset);
+                    self.events.bump_refused_hero_step(&self.map.events, &world);
+                }
+                if !kept {
+                    // The route ended, or an event gave the hero its own.
+                    self.tap_route = None;
+                    if !ours {
+                        self.tap_interaction = None;
+                    }
+                }
+            }
+        }
+        // The walk to an event is over: once the hero has come to rest, it talks (or, if the
+        // event has gone, does nothing). A key or an event ends the wait.
+        if self.tap_route.is_none()
+            && let Some(plan) = self.tap_interaction
+        {
+            let keyed = input.up || input.down || input.left || input.right || input.cancel;
+            if keyed || self.events.is_busy() {
+                self.tap_interaction = None;
+            } else if !self.player.is_moving {
+                self.tap_interaction = None;
+                self.press_for(plan);
+            }
+        }
+        let pressed = input.mouse.left && !self.mouse_was_down;
+        self.mouse_was_down = input.mouse.left;
+        // A game that reads the mouse has its own click handling, for a while after its last read
+        // (the flag tells what the previous tick did: the events run after this).
+        self.mouse_hold = if self.events.world.mouse_polled {
+            MOUSE_OWNERSHIP_TICKS
+        } else {
+            self.mouse_hold.saturating_sub(1)
+        };
+        if !(self.tap_to_walk && pressed) || self.mouse_hold > 0 {
+            return;
+        }
+        // Pixels of the logical screen to a tile of the map; a camera is a
+        // few thousand pixels at most, so the whole-pixel cast is exact.
+        #[allow(clippy::cast_possible_truncation)]
+        let camera = (self.camera.x as i32, self.camera.y as i32);
+        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX).max(1);
+        let world_x = input.mouse.x.saturating_add(camera.0);
+        let world_y = input.mouse.y.saturating_add(camera.1);
+        self.start_tap_to_walk((world_x.div_euclid(tile_size), world_y.div_euclid(tile_size)));
+    }
+
+    /// Transfers the hero to `at` on map `map_id` and then does `follow_up`.
+    /// A map in the archive of a streamed game that is not fetched yet is
+    /// waited for ([`Self::pending_transfer`]): the game holds still and the
+    /// follow-up is done when [`Self::resume_pending_transfer`] moves the
+    /// hero, or when the transfer is given up on. A map that cannot be loaded
+    /// is skipped with a warning, the follow-up done all the same.
+    pub(super) fn transfer_waiting(&mut self, map_id: u32, at: HalfPoint, follow_up: FollowUp) {
+        match self.transfer_to(map_id, at) {
+            Err(TransferError::PendingHydration { .. }) => {
+                self.pending_follow_up = Some(follow_up);
+            }
+            Ok(()) => self.finish_transfer(follow_up, true),
+            Err(error) => {
+                let skipped = match follow_up {
+                    FollowUp::LoadedGame { .. } => "loaded position",
+                    FollowUp::ReturnToTitle => "return to title",
+                };
+                self.record_fault(
+                    FaultCategory::ScriptError,
+                    format!("{skipped} skipped: {error:?}"),
+                );
+                self.finish_transfer(follow_up, false);
+            }
+        }
+    }
+
+    /// Does what follows a transfer that `moved` the hero or did not.
+    pub(super) fn finish_transfer(&mut self, follow_up: FollowUp, moved: bool) {
+        match follow_up {
+            FollowUp::LoadedGame {
+                events,
+                tiles,
+                direction,
+                hero_opacity,
+            } => {
+                if moved {
+                    if let Some(tiles) = tiles {
+                        tiles.apply_to(&mut self.map);
+                    }
+                    self.events.restore_events(&events, &self.map.events);
+                }
+                if let Some(facing) = Direction::from_numpad(direction) {
+                    self.player.facing = facing;
+                }
+                // The event that ended in the load may have hidden the hero (the game over
+                // fades her out): she is as the save held her, not as that event left her.
+                if let Some(opacity) = hero_opacity {
+                    self.events.hero.opacity = opacity;
+                }
+            }
+            FollowUp::ReturnToTitle => self.finish_return_to_title(),
+        }
+    }
+
+    /// Writes the rectangles command 242 overwrote into the map, and
+    /// reconnects the autotiles around them.
+    pub(super) fn apply_map_chip_overwrites(&mut self) {
+        let overwrites = std::mem::take(&mut self.events.world.map_chip_overwrites);
+        if overwrites.is_empty() {
+            return;
+        }
+        let mut grid = TileGrid {
+            tiles: &mut self.map.tiles,
+            width: i32::try_from(self.map.width).unwrap_or(i32::MAX),
+            height: i32::try_from(self.map.height).unwrap_or(i32::MAX),
+        };
+        for overwrite in &overwrites {
+            grid.overwrite(overwrite);
+        }
+    }
+
+    /// Gives the map on screen the tileset command 241 named: its
+    /// passability, base image and autotile images. The map's events keep
+    /// their sheets. Without game files only the map's ID changes.
+    pub(super) fn apply_tileset_request(&mut self) {
+        let Some(tileset_id) = self.events.world.tileset_request.take() else {
+            return;
+        };
+        if tileset_id == self.map.tileset_id {
+            return;
+        }
+        self.map.tileset_id = tileset_id;
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        let assets =
+            AssetLoader::load_map_assets(files, &self.map, self.tile_size, &mut Vec::new());
+        self.tileset = assets.tileset;
+        self.base_texture = assets.base_texture;
+        self.autotile_textures = assets.autotile_textures;
+    }
+
+    /// Moves the characters in the game's own unit: half tiles
+    /// when Game.dat settings byte 8 is not 1, as in the Sample Game. That is
+    /// already the unit from [`Self::new`]; this restores it after a caller
+    /// changed `events.step_unit`.
+    pub fn use_game_step_unit(&mut self) {
+        self.events.step_unit = self.game_step_unit;
+    }
+
+    /// Answers a keyboard input the events wait on: through the input box
+    /// when [`Self::interactive_text_input`], else with
+    /// [`Self::text_input_answer`] at once.
+    pub(super) fn answer_text_input(&mut self) {
+        let Some(request) = self.events.world.text_input.request() else {
+            self.text_entry = None;
+            return;
+        };
+        if !self.interactive_text_input {
+            let answer = self
+                .text_input_answer
+                .clone()
+                .map_or(TextInputAnswer::Cancelled, TextInputAnswer::Entered);
+            self.events.world.text_input.answer(answer);
+            return;
+        }
+        let entry = self
+            .text_entry
+            .get_or_insert_with(|| TextEntry::new(request));
+        self.events.world.text_input.set_typed(entry.text());
+    }
+
+    /// A key or typed text for the open input box; ignored without one.
+    /// Enter answers the input with the text, Escape cancels it when the
+    /// command allows (flag `0x1000`).
+    pub fn text_entry_key(&mut self, key: EntryKey) {
+        let Some(entry) = self.text_entry.as_mut() else {
+            return;
+        };
+        let answer = entry.apply(key);
+        self.events.world.text_input.set_typed(entry.text());
+        if let Some(answer) = answer {
+            self.events.world.text_input.answer(answer);
+            self.text_entry = None;
+        }
+    }
+
+    /// Loads the rule image command 160 chose (Game.exe loads it with the
+    /// command), once per file.
+    pub(super) fn load_transition_image(&mut self) {
+        let world = &self.events.world;
+        let rows = [
+            world.transition.image,
+            world.screen_transition.overlay().and_then(|o| o.image),
+        ];
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        let mut missing = Vec::new();
+        for file in rows
+            .into_iter()
+            .flatten()
+            .filter_map(|row| world.transition_image_file(row))
+        {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.transition_images.entry(file)
+            {
+                let texture = load_picture_texture(files, slot.key());
+                if texture.is_none() {
+                    missing.push(format!("transition image {:?} not found", slot.key()));
+                }
+                slot.insert(texture);
+            }
+        }
+        for message in missing {
+            self.record_fault(FaultCategory::MissingImage, message);
+        }
+    }
+
+    /// Commands 130 and 162: the frozen frame fades out over
+    /// the framebuffer, evenly or through command 160's rule image
+    pub(super) fn draw_transition(&mut self) {
+        let (Some(overlay), Some(frozen)) = (
+            self.events.world.screen_transition.overlay(),
+            &self.frozen_frame,
+        ) else {
+            return;
+        };
+        let images = &self.transition_images;
+        let rule = overlay
+            .image
+            .and_then(|row| self.events.world.transition_image_file(row))
+            .and_then(|file| images.get(&file)?.as_ref());
+        let shown = if self.ui_scale > 1 {
+            &mut self.presentation
+        } else {
+            &mut self.framebuffer
+        };
+        match rule {
+            Some(rule) => apply_rule_transition(shown, frozen, rule, overlay.alpha),
+            None => apply_transition(shown, frozen, overlay.alpha),
+        }
+    }
+
+    /// Keeps the frame last drawn when the screen freezes (Game.exe copies
+    /// the screen), until the transition that follows ends.
+    /// Command 130 copies the frame shown at its start, and mode 2's second
+    /// run the cleared screen.
+    pub(super) fn capture_frozen_frame(&mut self) {
+        // The frame shown, at its resolution; before the first
+        // render the presentation is not drawn yet.
+        if self.ui_scale > 1 && self.presentation.width == 0 {
+            self.upscale_scene();
+        }
+        let shown = if self.ui_scale > 1 {
+            &self.presentation
+        } else {
+            &self.framebuffer
+        };
+        let screen = &mut self.events.world.screen_transition;
+        match screen.take_capture() {
+            Some(ScreenCapture::Shown) => self.frozen_frame = Some(shown.clone()),
+            Some(ScreenCapture::Cleared) => {
+                let mut cleared = shown.clone();
+                cleared.clear(self.clear_color);
+                self.frozen_frame = Some(cleared);
+            }
+            None if !screen.frozen && !screen.is_running() => self.frozen_frame = None,
+            None if self.frozen_frame.is_none() => {
+                self.frozen_frame = Some(shown.clone());
+            }
+            None => {}
+        }
+    }
+
+    /// The files the map on screen refers to: where it transfers to and
+    /// which character sheets, pictures and sounds its events use (see
+    /// [`wolf_core::extract_scene_dependencies`]). A streaming host fetches
+    /// them ahead of the player.
+    pub fn current_scene_dependencies(&self) -> wolf_core::SceneDependencies {
+        wolf_core::extract_scene_dependencies(&self.map)
+    }
+
+    /// Moves the player to tile `(x, y)` on map `map_id`, loading the map
+    /// with its tileset and images from [`Self::files`]. On error nothing
+    /// changes.
+    ///
+    /// A map still being fetched is an error ([`TransferError::PendingHydration`]),
+    /// as a missing one is: [`Self::transfer_to`] waits for it, and so do the
+    /// transfers of command 220 (loading a save) and 174 (back to the title),
+    /// which are made through it.
+    pub fn transfer(&mut self, map_id: u32, x: i32, y: i32) -> Result<(), TransferError> {
+        self.load_transfer(map_id, HalfPoint::of_tile(x, y))
+    }
+
+    /// [`Self::transfer`] to `at`, in half tiles (command 130). When
+    /// the map is in the archive of a streamed game and not fetched yet, the
+    /// transfer is kept ([`Self::pending_transfer`]) and the game holds still
+    /// until [`Self::resume_pending_transfer`] finds the map.
+    pub fn transfer_to(&mut self, map_id: u32, at: HalfPoint) -> Result<(), TransferError> {
+        // The pulse marks a tile of the map left.
+        self.tap_ring = None;
+        let result = self.load_transfer(map_id, at);
+        if let Err(TransferError::PendingHydration { map_id }) = result {
+            self.pending_transfer = Some(PendingTransfer {
+                target_map_id: map_id,
+                at,
+            });
+        }
+        result
+    }
+
+    /// The transfer waiting for its map, if any.
+    pub fn pending_transfer(&self) -> Option<PendingTransfer> {
+        self.pending_transfer
+    }
+
+    /// Carries out the pending transfer if its map can be read now. `Ok(true)`
+    /// when it moved, `Ok(false)` when there is none or the map is still on
+    /// its way.
+    ///
+    /// # Errors
+    ///
+    /// The map arrived and cannot be used (it does not parse, or the hero's
+    /// position is outside it); the transfer is dropped, as a skipped one is.
+    pub fn resume_pending_transfer(&mut self) -> Result<bool, TransferError> {
+        let Some(pending) = self.pending_transfer else {
+            return Ok(false);
+        };
+        match self.load_transfer(pending.target_map_id, pending.at) {
+            Ok(()) => {
+                self.pending_transfer = None;
+                self.finish_pending(true);
+                Ok(true)
+            }
+            Err(TransferError::PendingHydration { .. }) => Ok(false),
+            Err(error) => {
+                self.pending_transfer = None;
+                self.finish_pending(false);
+                Err(error)
+            }
+        }
+    }
+
+    /// Drops the pending transfer, as if the map were missing: the game goes
+    /// on where it is.
+    pub fn cancel_pending_transfer(&mut self) {
+        if self.pending_transfer.take().is_some() {
+            self.finish_pending(false);
+        }
+    }
+
+    /// Does what the pending transfer left for after it, if anything.
+    pub(super) fn finish_pending(&mut self, moved: bool) {
+        if let Some(follow_up) = self.pending_follow_up.take() {
+            self.finish_transfer(follow_up, moved);
+        }
+    }
+
+    pub(super) fn load_transfer(
+        &mut self,
+        map_id: u32,
+        at: HalfPoint,
+    ) -> Result<(), TransferError> {
+        // A tap walk aims at a tile of the map left (an EASYWolf host rule).
+        self.cancel_tap_to_walk();
+        let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
+        if map_id == self.events.map_id {
+            return self.transfer_within_map(at);
+        }
+        let files = self
+            .files
+            .as_deref()
+            .ok_or(TransferError::NoDataDirectory)?;
+        let Some(map) = AssetLoader::load_map_by_id(files, map_id) else {
+            let pending = AssetLoader::map_file_candidates(files, map_id)
+                .iter()
+                .any(|path| files.is_pending(path));
+            return Err(if pending {
+                TransferError::PendingHydration { map_id }
+            } else {
+                TransferError::MapNotFound { map_id }
+            });
+        };
+        if !tile_inside(x, map.width) || !tile_inside(y, map.height) {
+            return Err(TransferError::OutOfBounds { map_id, x, y });
+        }
+        let MapAssets {
+            tileset,
+            base_texture,
+            autotile_textures,
+            event_textures,
+        } = AssetLoader::load_map_assets(files, &map, self.tile_size, &mut Vec::new());
+        self.map = map;
+        self.tileset = tileset;
+        self.base_texture = base_texture;
+        self.autotile_textures = autotile_textures;
+        self.event_textures = event_textures;
+        self.watch_event_sheets();
+        self.events.map_id = map_id;
+        self.events.refresh_map_loop();
+        self.events.reset_actors(&self.map.events);
+        self.change_bgm(map_id);
+        self.change_panorama(map_id);
+        self.player.warp_to(at);
+        self.update_camera();
+        Ok(())
+    }
+
+    /// A transfer to the map already loaded: no reload,
+    /// no actor reset, the pictures stay. The hero is placed, the camera
+    /// recentred on it (a locked one too), and one map update runs. The party
+    /// has no followers to re-seat yet.
+    pub(super) fn transfer_within_map(&mut self, at: HalfPoint) -> Result<(), TransferError> {
+        let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
+        if !tile_inside(x, self.map.width) || !tile_inside(y, self.map.height) {
+            return Err(TransferError::OutOfBounds {
+                map_id: self.events.map_id,
+                x,
+                y,
+            });
+        }
+        self.player.warp_to(at);
+        self.events.update_map(&self.map.events);
+        self.recenter_camera();
+        Ok(())
+    }
+
+    /// Pins a locked camera on the hero again, after a transfer.
+    pub(super) fn recenter_camera(&mut self) {
+        self.follow_hero();
+        let followed = (self.camera.x, self.camera.y);
+        self.events.world.screen_scroll.recenter(followed);
+        self.update_camera();
+    }
+
+    /// Switches to map `map_id`'s music unless it is already playing; a
+    /// map that names no music keeps the current track.
+    pub(super) fn change_bgm(&mut self, map_id: u32) {
+        let Some(bgm) = self.events.world.start_map_bgm(map_id) else {
+            return;
+        };
+        if self.mixer.bgm() != Some(&bgm) {
+            self.mixer.play_bgm_now(self.audio.as_ref(), bgm);
+        }
+    }
+
+    /// Centers the camera on the middle of the hero's tile, clamped to the map. With "Extend Map"
+    /// on (and the map not zoomed) it is the widened view that is clamped, so the map's edges stick
+    /// to the screen's edges instead of the nominal view's and no void shows outside a map big
+    /// enough to fill the screen.
+    pub(super) fn follow_hero(&mut self) {
+        let tile = self.tile_size as f32;
+        let (x, y) = self.player.render_position(tile);
+        let (target_x, target_y) = (x + tile / 2.0, y + tile / 2.0);
+        let (map_w, map_h) = (self.map.width as f32 * tile, self.map.height as f32 * tile);
+        let nominal = (self.framebuffer.width, self.framebuffer.height);
+        let extended = self
+            .extend_aspect
+            .filter(|_| self.events.world.map_zoom.is_neutral())
+            .map(|aspect| Camera2D::extended_size(aspect, nominal.0, nominal.1));
+        match extended {
+            Some(extended) => self
+                .camera
+                .update_extended(target_x, target_y, map_w, map_h, extended),
+            None => self.camera.update(target_x, target_y, map_w, map_h),
+        }
+    }
+
+    /// Centers the camera on the middle of the player's tile.
+    pub(super) fn update_camera(&mut self) {
+        self.follow_hero();
+        // The scroll of command 281 moves it, or a lock pins it.
+        let (x, y) = self
+            .events
+            .world
+            .screen_scroll
+            .camera((self.camera.x, self.camera.y));
+        self.camera.x = x;
+        self.camera.y = y;
+    }
+}

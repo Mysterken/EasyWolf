@@ -29,14 +29,14 @@ use crate::input_map::{
 use crate::options::PacingOptions;
 use crate::pacing_session::{PacingSession, PresentTiming};
 use crate::pointer_map::{Geometry, button_bit, view_rect};
-use crate::scaler::{from_surface_pixel, scale_framebuffer, to_surface_pixel};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
-use crate::settings_store::SettingsStore;
-use crate::text_entry::entry_key;
 use crate::tick_source::{
     TickChoice, TimerTicks, choose_tick_source, describe_monitor, describe_tick_source,
 };
 use crate::wgpu_presenter::{self, PresenterSettings, ScaleLook, WgpuPresenter};
+use wolf_host::preferences::SettingsStore;
+use wolf_host::scaler::{blit_framebuffer_integer, from_surface_pixel, to_surface_pixel};
+use wolf_host::winit_keys::entry_key;
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
@@ -89,7 +89,7 @@ impl SoftbufferPresenter {
         };
         let acquire = acquiring.elapsed();
         let presenting = Instant::now();
-        scale_framebuffer(
+        blit_framebuffer_integer(
             host.shown_frame(),
             &mut buffer,
             self.size.width,

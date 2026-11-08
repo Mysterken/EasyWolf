@@ -1,14 +1,17 @@
-// crates/wolf-android/src/scaler.rs
-//! Letterboxing / pillarboxing of the presentation surface into the screen,
-//! and the blit into softbuffer's `0x00RRGGBB` pixels.
+//! Letterboxing / pillarboxing of the presentation surface into the screen, and the blit into
+//! softbuffer's `0x00RRGGBB` pixels, shared by every native front end's software presenter.
 //!
 //! The scale is the fractional factor that just fits the surface in the screen, keeping the
 //! aspect ratio, so that it touches the screen's edges along one axis (and along both when the
 //! surface has the screen's aspect, as an extended map does). The player's whole-number scale
 //! is [`ScaleMode::IntegerScale`]. Everything outside the viewport is black.
 
-use wolf_host::{FilterMode, PortraitPosition, ScaleMode, ViewRect};
+use crate::{FilterMode, PortraitPosition, ScaleMode, ViewRect};
 use wolf_render::{Color, FrameBuffer};
+
+mod integer;
+
+pub use integer::{blit_framebuffer_integer, integer_view_rect};
 
 /// Black, for the margins around the viewport.
 pub const MARGIN_PIXEL: u32 = 0;

@@ -1,0 +1,292 @@
+//! Operand resolution: the `Scope` an interpreted command reads and writes variables through.
+
+use super::*;
+
+/// Variable access for one frame: references resolve against the store,
+/// the map event's self variables, the common self variables (the frame's
+/// own, and any common event's by `15_000_000 + 100 * id + n`), and
+/// the databases (`1e9` user, `1.1e9` variable, `1.3e9` system cells).
+pub(super) struct Scope<'a> {
+    pub(super) vars: &'a mut VariableStore,
+    pub(super) common_selves: &'a mut CommonSelves,
+    /// The common event the frame runs (none for a map event): the owner
+    /// of the `1_600_000 + n` references.
+    pub(super) current_common_event: Option<u32>,
+    pub(super) event: EventScope,
+    pub(super) dbs: &'a mut Databases,
+}
+
+/// The address of the database cell `cell` names.
+pub(super) fn cell_address(cell: DbRef) -> DbAddress<'static> {
+    let index = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+    DbAddress {
+        type_name: None,
+        type_index: index(cell.type_index),
+        data_name: None,
+        data_index: index(cell.data_index),
+        field_name: None,
+        field_index: index(cell.field_index),
+    }
+}
+impl Scope<'_> {
+    /// The databases, for what reads them besides variable references.
+    pub(super) fn databases(&self) -> &Databases {
+        self.dbs
+    }
+
+    /// The integer `raw` refers to. A database cell reads its number; a
+    /// cell that is missing or holds a string reads 0.
+    pub(super) fn get_int(&self, raw: i32) -> i32 {
+        let reference = VarRef::decode(raw);
+        if let Some((kind, cell)) = reference.database() {
+            return match self.dbs.get(kind, &cell_address(cell)) {
+                Some(DbCell::Int(value)) => value,
+                _ => 0,
+            };
+        }
+        match reference {
+            VarRef::CommonSelf(n) => self
+                .current_common_event
+                .map_or(0, |id| self.common_selves.int(id, n)),
+            VarRef::OtherCommonSelf { common_event, slot } => {
+                self.common_selves.int(common_event, slot)
+            }
+            _ => self.vars.get_int(self.event, raw),
+        }
+    }
+
+    /// Stores `value` in the number `raw` refers to; false, changing
+    /// nothing, when it is not one (a database cell that is missing or holds
+    /// a string included).
+    pub(super) fn set_int(&mut self, raw: i32, value: i32) -> bool {
+        let reference = VarRef::decode(raw);
+        if log::log_enabled!(target: "wolf_var", log::Level::Debug) {
+            log::debug!(target: "wolf_var", "{reference:?} = {} -> {value}", self.get_int(raw));
+        }
+        if let Some((kind, cell)) = reference.database() {
+            return self.dbs.set(kind, &cell_address(cell), DbCell::Int(value));
+        }
+        match reference {
+            VarRef::CommonSelf(n) => match self.current_common_event {
+                Some(id) => self.common_selves.get_mut(id).set_int(n, value),
+                None => false,
+            },
+            VarRef::OtherCommonSelf { .. } if reference.is_string_slot() => false,
+            VarRef::OtherCommonSelf { common_event, slot } => self
+                .common_selves
+                .get_mut(common_event)
+                .set_int(slot, value),
+            _ => self.vars.set_int(self.event, raw, value),
+        }
+    }
+
+    /// The string `raw` refers to: a string variable, a string slot of
+    /// the common self variables, or a database string. A database cell
+    /// that is missing reads as the empty string; one holding a number is
+    /// no string (`None`).
+    pub(super) fn get_string(&self, raw: i32) -> Option<String> {
+        let reference = VarRef::decode(raw);
+        if let Some((kind, cell)) = reference.database() {
+            return match self.dbs.get(kind, &cell_address(cell)) {
+                Some(DbCell::Str(text)) => Some(text),
+                Some(DbCell::Int(_)) => None,
+                None => Some(String::new()),
+            };
+        }
+        match reference {
+            VarRef::String(n) => Some(self.vars.string(n).to_owned()),
+            VarRef::SystemString(n) => Some(self.vars.system_string(n).to_owned()),
+            VarRef::CommonSelf(n) if COMMON_SELF_STRINGS.contains(&n) => {
+                let id = self.current_common_event?;
+                Some(
+                    self.common_selves
+                        .get(id)
+                        .map_or("", |c| c.string(n))
+                        .to_owned(),
+                )
+            }
+            // A set never written reads as the empty string.
+            VarRef::OtherCommonSelf { common_event, slot }
+                if COMMON_SELF_STRINGS.contains(&slot) =>
+            {
+                Some(
+                    self.common_selves
+                        .get(common_event)
+                        .map_or("", |c| c.string(slot))
+                        .to_owned(),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_string(&mut self, raw: i32, value: &str) -> bool {
+        let reference = VarRef::decode(raw);
+        if let Some((kind, cell)) = reference.database() {
+            return self
+                .dbs
+                .set(kind, &cell_address(cell), DbCell::Str(value.to_owned()));
+        }
+        match reference {
+            VarRef::CommonSelf(n) => match self.current_common_event {
+                Some(id) => self.common_selves.get_mut(id).set_string(n, value),
+                None => false,
+            },
+            VarRef::OtherCommonSelf { .. } if !reference.is_string_slot() => false,
+            VarRef::OtherCommonSelf { common_event, slot } => self
+                .common_selves
+                .get_mut(common_event)
+                .set_string(slot, value),
+            _ => self.vars.set_string(raw, value),
+        }
+    }
+
+    /// `raw` as message text: its face line dropped and its text codes
+    /// expanded ([`Self::value`]), a line's alignment kept.
+    pub(super) fn text_lines(&self, raw: &str) -> ExpandedText {
+        display_lines_with(raw, |name, arg| self.value(name, arg))
+    }
+
+    /// [`Self::text_lines`] as the message window shows
+    /// it.
+    /// The window's typewriter takes system variable 9 as it opens,
+    /// its rubies system variable 23.
+    pub(super) fn message(
+        &self,
+        raw: &str,
+        encoding: WolfEncoding,
+        frame_step: u32,
+    ) -> ShownMessage {
+        let typewriter = Typewriter {
+            speed: self.vars.system_var(SYSTEM_MESSAGE_SPEED),
+            encoding,
+            frame_step,
+        };
+        let mut message = ShownMessage::new(raw, |name, arg| self.value(name, arg), typewriter);
+        message.lines.ruby_size = self.ruby_size();
+        message
+    }
+
+    /// `raw` with its text codes expanded, as lines (text pictures), its
+    /// rubies taking system variable 23.
+    pub(super) fn expanded(&self, raw: &str) -> ExpandedText {
+        ExpandedText {
+            ruby_size: self.ruby_size(),
+            ..expand(raw, |name, arg| self.value(name, arg))
+        }
+    }
+
+    /// System variable 23 "Ruby Font Size", as its setter stores it
+    /// (negatives as 0).
+    pub(super) fn ruby_size(&self) -> i32 {
+        self.vars.system_var(SYSTEM_RUBY_FONT_SIZE).max(0)
+    }
+
+    /// The XY array codes `\xy[a:x:y]` (array number `a`) and
+    /// `\xyN[name:x:y]`: the number at column `x`, row `y`, 0 where nothing
+    /// is stored. Without the row, `[a:x]` and `[name:x]` give the whole
+    /// column, a row to a line; with the array alone, `[a]` and `[name]`
+    /// give the whole matrix ([`crate::xy_array::XyArray::dump`]). `None` for a malformed argument.
+    pub(super) fn xy_value(&self, named: bool, arg: &str) -> Option<String> {
+        let number = |text: &str| text.trim().parse::<i32>().ok();
+        let mut parts = arg.split(':');
+        let array = parts.next()?;
+        let x = match parts.next() {
+            Some(text) => Some(number(text)?),
+            None => None,
+        };
+        let row = match parts.next() {
+            Some(text) => Some(number(text)?),
+            None => None,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        let target = if named {
+            XyTarget::Named(array.to_owned())
+        } else {
+            XyTarget::Numeric(u32::try_from(number(array)?).ok()?)
+        };
+        let array = self.dbs.xy_arrays.array(&target);
+        Some(match (x, row) {
+            (Some(x), Some(y)) => array.map_or(0, |array| array.get(x, y)).to_string(),
+            (Some(x), None) => {
+                let rows = array.map_or_else(Vec::new, |array| array.column(x));
+                let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+                rows.join("\n")
+            }
+            (None, _) => array.map_or_else(String::new, |array| array.dump()),
+        })
+    }
+
+    /// The value of text code `\name[arg]`: `v`, `s`, `sys`, `self`,
+    /// `cself`, a database cell `udb` / `cdb` / `sdb` `[type:data:field]`, or
+    /// an XY array cell (`xy`, `xyN`). `None` for other codes and malformed
+    /// arguments.
+    pub(super) fn value(&self, name: &str, arg: &str) -> Option<String> {
+        let number = |text: &str| text.trim().parse::<i32>().ok();
+        if let Some(kind) = match name {
+            "udb" => Some(DbKind::User),
+            "cdb" => Some(DbKind::Variable),
+            "sdb" => Some(DbKind::System),
+            _ => None,
+        } {
+            let mut parts = arg.split(':').map(number);
+            let (Some(Some(t)), Some(Some(d)), Some(Some(f)), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return None;
+            };
+            let address = DbAddress {
+                type_name: None,
+                type_index: t,
+                data_name: None,
+                data_index: d,
+                field_name: None,
+                field_index: f,
+            };
+            return Some(match self.dbs.get(kind, &address)? {
+                DbCell::Int(value) => value.to_string(),
+                DbCell::Str(text) => text,
+            });
+        }
+        if matches!(name, "xy" | "xyN") {
+            return self.xy_value(name == "xyN", arg);
+        }
+        let n = u32::try_from(number(arg)?).ok()?;
+        let index = usize::try_from(n).ok()?;
+        // `\v1[n]`..`\v9[n]` read spare variable slot `100_000 * digit + n`.
+        if let Some(digit) = name
+            .strip_prefix('v')
+            .and_then(|d| d.parse::<u32>().ok())
+            .filter(|_| name.len() == 2)
+        {
+            let slot = digit.checked_mul(100_000)?.checked_add(n)?;
+            return Some(
+                self.vars
+                    .globals
+                    .get(&slot)
+                    .copied()
+                    .unwrap_or(0)
+                    .to_string(),
+            );
+        }
+        match name {
+            "v" => Some(self.vars.globals.get(&n).copied().unwrap_or(0).to_string()),
+            "sys" => Some(self.vars.system_var(n).to_string()),
+            "self" => Some(self.vars.self_var(self.event, index).to_string()),
+            "s" => Some(self.vars.string(n).to_owned()),
+            "cself" => {
+                let cself = self
+                    .current_common_event
+                    .and_then(|id| self.common_selves.get(id));
+                Some(if COMMON_SELF_STRINGS.contains(&index) {
+                    cself.map_or("", |c| c.string(index)).to_owned()
+                } else {
+                    cself.map_or(0, |c| c.int(index)).to_string()
+                })
+            }
+            _ => None,
+        }
+    }
+}

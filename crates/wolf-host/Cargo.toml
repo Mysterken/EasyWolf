@@ -6,13 +6,31 @@ rust-version.workspace = true
 publish = false
 
 [features]
+default = ["archive-zip", "archive-7z", "archive-rar"]
+# Archive formats a game can be opened from. ZIP is always built in; a standalone game package
+# can build with `--no-default-features --features archive-zip` and leave the `.7z` and `.rar`
+# readers (and their dependencies) out of the binary.
+archive-zip = []
+archive-7z = ["dep:sevenz-rust2"]
+archive-rar = ["dep:rars"]
+# The sample game a front end can bundle; off in standalone game packages and launcher builds.
+bundled-sample = []
+# `winit_keys`: winit key events to the keyboard input box's edits, for the winit front ends (the
+# browser front end has no winit).
+winit-keys = ["dep:winit"]
+# `native_audio`: the `rodio` sources, MIDI synthesizer and sound library of the native front ends
+# (the browser plays through Web Audio).
+native-audio = ["dep:rodio", "dep:rustysynth"]
 # ZIP, 7z and RAR archive builders for the front ends' tests.
-test-support = ["sevenz-rust2/compress", "rars/write"]
+test-support = ["archive-7z", "archive-rar", "sevenz-rust2/compress", "rars/write"]
 # Byte accounting of what the host keeps (`EngineHost::memory_report`, `mem_stats`) and the
 # `mem_report` example; off in release builds.
 mem-stats = ["wolf-render/mem-stats"]
 
 [dependencies]
+winit = { version = "0.30", default-features = false, optional = true }
+rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav", "minimp3"], optional = true }
+rustysynth = { version = "1.3", optional = true }
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
@@ -24,8 +42,8 @@ encoding_rs = "0.8"
 # `.7z` and `.rar` archives (games and patches) are read in pure Rust, no C bindings:
 # sevenz-rust2 without its default AES/PPMd codecs. RAR uses `rars` (reader only, no write,
 # recovery or crypto features, no threads) because `unrar-rs` does not build for wasm32.
-sevenz-rust2 = { version = "0.25", default-features = false, features = ["bzip2", "deflate"] }
-rars = { version = "0.12", default-features = false }
+sevenz-rust2 = { version = "0.25", default-features = false, features = ["bzip2", "deflate"], optional = true }
+rars = { version = "0.12", default-features = false, optional = true }
 # Diagnostics for the front ends' log streams; the host never installs a logger.
 log = "0.4"
 # The UI's own face (`FontLibrary::system_ui_font`) is a rasterizer font, the one wolf-render draws with.

@@ -33,6 +33,25 @@ undocumented_unsafe_blocks = "deny"
 cast_possible_truncation = "warn"
 doc_markdown = "warn"
 
+# Shipping binaries (desktop, Android, web) are built for the smallest size on disk. Abort-on-panic
+# drops the unwinding tables; nothing in a shipped binary catches a panic.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The verification tools (`just audit-corpus`, `just audit-mem`) are optimized for speed and keep
+# unwinding: the corpus sweeps catch the panic of one game and go on with the next.
+[profile.audit]
+inherits = "release"
+opt-level = 3
+lto = false
+codegen-units = 16
+panic = "unwind"
+strip = false
+
 # Line tables without variable info: panics keep their file:line backtraces,
 # the symbol tables (and compile and link times) shrink.
 [profile.dev]

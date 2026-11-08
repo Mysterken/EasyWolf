@@ -24,7 +24,7 @@ use crate::gpu::{GpuPresenter, Outcome, set_display_frame_rate};
 use crate::hud::draw_hud;
 use crate::input::TouchTracker;
 use crate::launcher_scene::LauncherScene;
-use crate::scaler::{
+use wolf_host::scaler::{
     apply_filter_effect, blit_framebuffer_mode, from_surface_pixel, to_surface_pixel,
 };
 
