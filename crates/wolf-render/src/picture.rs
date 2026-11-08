@@ -529,8 +529,9 @@ pub fn draw_picture_scaled(
     let (x, y) = to_frame((look.x, look.y));
     // Where the picture is on the surface drawn on.
     let (at_x, at_y) = grow((x, y));
+    // A negative percentage mirrors the picture on that axis and sizes it by its magnitude.
     let zoom = |size: u32, percent: i32| {
-        let scaled = i64::from(size) * i64::from(percent.max(0)) / 100;
+        let scaled = i64::from(size) * i64::from(percent.unsigned_abs()) / 100;
         u32::try_from(scaled).unwrap_or(0).saturating_mul(scale)
     };
     match &picture.source {
@@ -555,7 +556,8 @@ pub fn draw_picture_scaled(
             );
             if look.angle % FULL_TURN != 0 {
                 let zoom = (look.zoom_width, look.zoom_height);
-                let percent = |percent: i32| f64::from(percent.max(0)) * 0.01 * f64::from(scale);
+                let percent =
+                    |percent: i32| f64::from(percent.unsigned_abs()) * 0.01 * f64::from(scale);
                 let turn = Rotation {
                     pivot: grow(rotation_pivot(
                         picture.anchor,
@@ -564,6 +566,7 @@ pub fn draw_picture_scaled(
                         zoom,
                     )),
                     scale: (percent(zoom.0), percent(zoom.1)),
+                    flip: (zoom.0 < 0, zoom.1 < 0),
                     angle: look.angle,
                 };
                 draw_rotated(dest, texture, cell, turn, paint);
@@ -573,7 +576,16 @@ pub fn draw_picture_scaled(
             if misses_frame(dest, (at_x + dx, at_y + dy), (w, h)) {
                 return;
             }
-            draw_scaled(dest, texture, cell, at_x + dx, at_y + dy, (w, h), paint);
+            let flip = (look.zoom_width < 0, look.zoom_height < 0);
+            draw_scaled_flipped(
+                dest,
+                texture,
+                cell,
+                (at_x + dx, at_y + dy),
+                (w, h),
+                paint,
+                flip,
+            );
         }
         PictureSource::Window {
             file,
@@ -617,6 +629,7 @@ pub fn draw_picture_scaled(
                 let turn = Rotation {
                     pivot: rotation_pivot(picture.anchor, (at_x, at_y), (w, h), zoomed),
                     scale: (percent(zoomed.0), percent(zoomed.1)),
+                    flip: (false, false),
                     angle: look.angle,
                 };
                 draw_rotated(
@@ -854,6 +867,7 @@ fn draw_logical_text(
         let turn = Rotation {
             pivot: grow(rotation_pivot(picture.anchor, (x, y), (w, h), zoomed)),
             scale: (percent(zoomed.0), percent(zoomed.1)),
+            flip: (false, false),
             angle: look.angle,
         };
         draw_rotated(dest, &texture, whole, turn, paint);
@@ -968,18 +982,32 @@ fn draw_scaled(
     size: (u32, u32),
     paint: Paint,
 ) {
+    draw_scaled_flipped(dest, texture, src, (x, y), size, paint, (false, false));
+}
+
+/// [`draw_scaled`] mirrored on the axes `flip` names (width, height): a picture with a negative
+/// zoom is drawn back to front on that axis, in the box its magnitude gives.
+fn draw_scaled_flipped(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    (x, y): (i32, i32),
+    size: (u32, u32),
+    paint: Paint,
+    flip: (bool, bool),
+) {
     let (w, h) = size;
     if w == 0 || h == 0 || src.width == 0 || src.height == 0 {
         return;
     }
-    if (w, h) == (src.width, src.height) && paint.is_plain() {
+    if (w, h) == (src.width, src.height) && paint.is_plain() && flip == (false, false) {
         texture.blit_rect_with_opacity(dest, x, y, src, paint.opacity);
         return;
     }
     let inside_texture = u64::from(src.x) + u64::from(src.width) <= u64::from(texture.width)
         && u64::from(src.y) + u64::from(src.height) <= u64::from(texture.height);
     if paint.is_plain() && inside_texture {
-        draw_scaled_plain(dest, texture, src, (x, y), size, paint.opacity);
+        draw_scaled_plain(dest, texture, src, (x, y), size, (paint.opacity, flip));
         return;
     }
     for row in 0..h {
@@ -987,9 +1015,11 @@ fn draw_scaled(
         if dy < 0 || u32::try_from(dy).is_ok_and(|dy| dy >= dest.height) {
             continue;
         }
-        let sy = src.y + row * src.height / h;
+        let row_index = if flip.1 { h - 1 - row } else { row };
+        let sy = src.y + row_index * src.height / h;
         for col in 0..w {
-            let sx = src.x + col * src.width / w;
+            let col_index = if flip.0 { w - 1 - col } else { col };
+            let sx = src.x + col_index * src.width / w;
             paint.put(
                 dest,
                 x.saturating_add(to_i32(col)),
@@ -1011,7 +1041,7 @@ fn draw_scaled_plain(
     src: Rect,
     (x, y): (i32, i32),
     (w, h): (u32, u32),
-    opacity: u8,
+    (opacity, (flip_x, flip_y)): (u8, (bool, bool)),
 ) {
     let clip = |origin: i32, extent: u32, limit: u32| {
         let start = i64::from(origin).max(0);
@@ -1021,8 +1051,9 @@ fn draw_scaled_plain(
     let (Some((x0, x1)), Some((y0, y1))) = (clip(x, w, dest.width), clip(y, h, dest.height)) else {
         return;
     };
-    let doubled =
-        u64::from(w) == u64::from(src.width) * 2 && u64::from(h) == u64::from(src.height) * 2;
+    let doubled = !flip_x
+        && u64::from(w) == u64::from(src.width) * 2
+        && u64::from(h) == u64::from(src.height) * 2;
     let dest_width = dest.width as usize;
     let texture_width = texture.width as usize;
     // Destination column -> source column, for the scales that need a division.
@@ -1032,6 +1063,11 @@ fn draw_scaled_plain(
         (x0..x1)
             .map(|dx| {
                 let col = u64::try_from(dx - i64::from(x)).unwrap_or(0);
+                let col = if flip_x {
+                    u64::from(w).saturating_sub(1).saturating_sub(col)
+                } else {
+                    col
+                };
                 src.x as usize
                     + usize::try_from(col * u64::from(src.width) / u64::from(w)).unwrap_or(0)
             })
@@ -1044,6 +1080,11 @@ fn draw_scaled_plain(
     let first_col = usize::try_from(i64::try_from(x0).unwrap_or(0) - i64::from(x)).unwrap_or(0);
     for dy in y0..y1 {
         let row = u64::try_from(dy - i64::from(y)).unwrap_or(0);
+        let row = if flip_y {
+            u64::from(h).saturating_sub(1).saturating_sub(row)
+        } else {
+            row
+        };
         let sy = src.y as usize
             + usize::try_from(row * u64::from(src.height) / u64::from(h)).unwrap_or(0);
         let source_row = &texture.pixels[sy * texture_width..(sy + 1) * texture_width];
@@ -1070,8 +1111,10 @@ fn draw_scaled_plain(
 struct Rotation {
     /// Frame point the image's middle pixel `(w / 2, h / 2)` goes to.
     pivot: (i32, i32),
-    /// Width and height factors.
+    /// Width and height factors (magnitudes).
     scale: (f64, f64),
+    /// Mirrors the image about its middle pixel on the width and height axes.
+    flip: (bool, bool),
     /// Tenths of a degree, clockwise on screen.
     angle: i32,
 }
@@ -1092,7 +1135,8 @@ fn rotation_pivot(
     cell: (u32, u32),
     zoom: (i32, i32),
 ) -> (i32, i32) {
-    let half = |size: u32, percent: i32| f64::from(size) * 0.5 * f64::from(percent.max(0)) / 100.0;
+    let half =
+        |size: u32, percent: i32| f64::from(size) * 0.5 * f64::from(percent.unsigned_abs()) / 100.0;
     let (half_w, half_h) = (half(cell.0, zoom.0), half(cell.1, zoom.1));
     let (x, y) = (f64::from(x), f64::from(y));
     let (cx, cy) = match anchor {
@@ -1126,6 +1170,7 @@ fn draw_rotated(
     let Rotation {
         pivot,
         scale: (scale_x, scale_y),
+        flip: (flip_x, flip_y),
         angle,
     } = rotation;
     if src.width == 0 || src.height == 0 || scale_x <= 0.0 || scale_y <= 0.0 {
@@ -1137,8 +1182,13 @@ fn draw_rotated(
     let (px, py) = (f64::from(pivot.0), f64::from(pivot.1));
     // The four corners on the frame: `x' = x + dx cos - dy sin`,
     // `y' = y + dx sin + dy cos` with `dx`, `dy` the scaled offsets.
+    // A mirrored axis reverses the offset's sign, which is a negative factor.
+    let (signed_x, signed_y) = (
+        if flip_x { -scale_x } else { scale_x },
+        if flip_y { -scale_y } else { scale_y },
+    );
     let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(u, v)| {
-        let (dx, dy) = ((u - origin.0) * scale_x, (v - origin.1) * scale_y);
+        let (dx, dy) = ((u - origin.0) * signed_x, (v - origin.1) * signed_y);
         (px + dx * cos - dy * sin, py + dx * sin + dy * cos)
     });
     let span = |pick: fn(&(f64, f64)) -> f64, limit: u32| {
@@ -1155,8 +1205,8 @@ fn draw_rotated(
         for col in columns.clone() {
             let rx = f64::from(col) + 0.5 - px;
             // The inverse turn, then the inverse scale.
-            let u = (rx * cos + ry * sin) / scale_x + origin.0;
-            let v = (ry * cos - rx * sin) / scale_y + origin.1;
+            let u = (rx * cos + ry * sin) / signed_x + origin.0;
+            let v = (ry * cos - rx * sin) / signed_y + origin.1;
             if !(0.0..w).contains(&u) || !(0.0..h).contains(&v) {
                 continue;
             }
@@ -2239,6 +2289,127 @@ mod tests {
     #[test]
     fn a_zoom_centre_is_in_game_pixels_before_the_surface_scale() {
         assert_eq!(zoomed_box(100, (0, 0), 200, 2), (400, 320, 400, 200));
+    }
+
+    /// A 3 x 2 picture of six distinct reds (`10 * (1 + index)`, row by row) drawn at the
+    /// origin with the zoom `(width, height)` percent on a `size` frame, as its red channel rows.
+    fn zoomed_reds(zoom: (i32, i32), size: (u32, u32)) -> Vec<Vec<u8>> {
+        let pixels = (0..6u8).map(|i| Color::rgb(10 * (1 + i), 0, 0)).collect();
+        let images = textures(&[("reds.png", Texture::from_rgba(3, 2, pixels).unwrap())]);
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            zoom_width: Some(zoom.0),
+            zoom_height: Some(zoom.1),
+            ..at(0, 0)
+        };
+        show(&mut pictures, 1, file("reds.png"), change);
+        let mut fb = FrameBuffer::new(size.0, size.1);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        (0..size.1)
+            .map(|y| (0..size.0).map(|x| fb.get_pixel(x, y).unwrap().r).collect())
+            .collect()
+    }
+
+    #[test]
+    fn test_picture_scaled_horizontal_flip() {
+        assert_eq!(
+            zoomed_reds((100, 100), (3, 2)),
+            [[10, 20, 30], [40, 50, 60]]
+        );
+        // -100 %: the same box, its columns back to front.
+        assert_eq!(
+            zoomed_reds((-100, 100), (3, 2)),
+            [[30, 20, 10], [60, 50, 40]]
+        );
+        // A magnitude other than 100 sizes the box and mirrors it the same way.
+        assert_eq!(
+            zoomed_reds((-200, 100), (6, 2)),
+            [[30, 30, 20, 20, 10, 10], [60, 60, 50, 50, 40, 40]]
+        );
+    }
+
+    #[test]
+    fn test_picture_scaled_vertical_flip() {
+        assert_eq!(
+            zoomed_reds((100, -100), (3, 2)),
+            [[40, 50, 60], [10, 20, 30]]
+        );
+        assert_eq!(
+            zoomed_reds((100, -200), (3, 4)),
+            [[40, 50, 60], [40, 50, 60], [10, 20, 30], [10, 20, 30]]
+        );
+        // Both at once: a half turn of the picture.
+        assert_eq!(
+            zoomed_reds((-100, -100), (3, 2)),
+            [[60, 50, 40], [30, 20, 10]]
+        );
+    }
+
+    #[test]
+    fn a_mirrored_picture_matches_the_per_pixel_path() {
+        // The scanline path and the general one (a tinted paint) mirror alike.
+        let pixels = (0..6u8).map(|i| Color::rgb(10 * (1 + i), 0, 0)).collect();
+        let texture = Texture::from_rgba(3, 2, pixels).unwrap();
+        let src = Rect::new(0, 0, 3, 2);
+        let plain = Paint {
+            opacity: 255,
+            color: [FULL_PERCENT; 3],
+            tint: [0; 3],
+            blend: BlendMode::Normal,
+        };
+        let tinted = Paint {
+            tint: [1, 0, 0],
+            ..plain
+        };
+        for flip in [(true, false), (false, true), (true, true)] {
+            for size in [(3, 2), (6, 4), (2, 3)] {
+                let drawn = |paint: Paint| {
+                    let mut fb = FrameBuffer::new(8, 8);
+                    draw_scaled_flipped(&mut fb, &texture, src, (1, 1), size, paint, flip);
+                    fb.pixels.iter().map(|c| c.r).collect::<Vec<_>>()
+                };
+                let general = drawn(tinted);
+                let fast = drawn(plain);
+                // A one-step tint shifts the red by at most that step.
+                for (a, b) in fast.iter().zip(&general) {
+                    assert!(a.abs_diff(*b) <= 1, "{flip:?} {size:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mirrored_rotation_turns_the_image_back_to_front() {
+        let pixels = (0..8u8).map(|i| Color::rgb(10 * (1 + i), 0, 0)).collect();
+        let texture = Texture::from_rgba(4, 2, pixels).unwrap();
+        let src = Rect::new(0, 0, 4, 2);
+        let paint = Paint {
+            opacity: 255,
+            color: [FULL_PERCENT; 3],
+            tint: [0; 3],
+            blend: BlendMode::Normal,
+        };
+        let drawn = |flip: (bool, bool)| {
+            let mut fb = FrameBuffer::new(4, 2);
+            let turn = Rotation {
+                pivot: (2, 1),
+                scale: (1.0, 1.0),
+                flip,
+                angle: 0,
+            };
+            draw_rotated(&mut fb, &texture, src, turn, paint);
+            fb.pixels.iter().map(|c| c.r).collect::<Vec<_>>()
+        };
+        assert_eq!(drawn((false, false)), [10, 20, 30, 40, 50, 60, 70, 80]);
+        assert_eq!(drawn((true, false)), [40, 30, 20, 10, 80, 70, 60, 50]);
+        assert_eq!(drawn((false, true)), [50, 60, 70, 80, 10, 20, 30, 40]);
     }
 
     #[test]

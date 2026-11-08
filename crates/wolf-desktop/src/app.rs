@@ -401,6 +401,8 @@ impl DesktopApp {
         } = pacing;
         let Preferences { mut session, store } = preferences;
         host.interactive_text_input = true;
+        // One game per process: there is no library to return to, so the modal offers to quit.
+        session.set_has_launcher(false);
         // The mouse and touch screens drive menus as a finger does on a phone: a click is a
         // tap, a drag or a hover selects, on choice windows and script screens.
         host.touch_navigation = true;
@@ -649,7 +651,7 @@ impl DesktopApp {
         if self.session.take_save(held && is_open) {
             self.store.save(self.session.settings());
         }
-        // "Return to Launcher": the desktop has no launcher, so the game ends and the app with it.
+        // "Quit Game" (the desktop has no launcher): the game ends and the app with it.
         // The edits are written first, whatever a held button deferred.
         if self.session.take_return_to_launcher() {
             if self.session.take_save(false) {

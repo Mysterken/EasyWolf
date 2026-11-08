@@ -67,7 +67,7 @@ const PILL_MARGIN: f32 = 12.0;
 /// The logical size of the pill of each mode.
 const PILL_MINIMAL: (f32, f32) = (96.0, 30.0);
 const PILL_STANDARD: (f32, f32) = (178.0, 30.0);
-const PILL_DETAILED: (f32, f32) = (292.0, 52.0);
+const PILL_DETAILED: (f32, f32) = (380.0, 52.0);
 /// The card of the panel is this wide at most, in logical pixels, and is "narrow" under
 /// [`NARROW_CARD`] (the tools then take two rows).
 const CARD_MAX_WIDTH: f32 = 760.0;
@@ -615,7 +615,7 @@ mod tests {
         for (mode, width, height) in [
             (HudMode::Minimal, 96.0, 30.0),
             (HudMode::Standard, 178.0, 30.0),
-            (HudMode::Detailed, 292.0, 52.0),
+            (HudMode::Detailed, 380.0, 52.0),
         ] {
             assert!(hud.show_pill(window, 1.0, mode, HudCorner::TopLeft, &stats()));
             let scale = scale_for(window.0, window.1, 1.0);

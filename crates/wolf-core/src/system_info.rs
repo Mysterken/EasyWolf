@@ -735,8 +735,12 @@ impl SystemInfo {
                 directions: setting(SETTING_MOVE_DIRECTIONS)
                     .unwrap_or(defaults.character_settings.directions),
             },
-            zero_volume_is_full: setting(SETTING_ZERO_VOLUME_IS_FULL)
-                .map_or(defaults.zero_volume_is_full, |b| b == 1),
+            // Settings that stop short of byte 39 (v2.0x to v2.30) predate the switch, and those
+            // games' volume 0 already plays at full.
+            zero_volume_is_full: setting(SETTING_ZERO_VOLUME_IS_FULL).map_or(
+                game.settings_bytes.len() <= SETTING_ZERO_VOLUME_IS_FULL,
+                |b| b == 1,
+            ),
             shadows: setting(SETTING_SHADOWS).map_or(defaults.shadows, |b| b == 1),
             legacy_choice_window: game.footer_byte == V2_GAME_DAT_FOOTER
                 || word(WORD_ADJUSTED_VERSION, defaults.adjusted_version) < CHOICE_MARGIN_VERSION,
@@ -1083,7 +1087,8 @@ mod tests {
                     diagonal_sprites: true,
                     directions: 8,
                 },
-                zero_volume_is_full: false,
+                // The ten settings bytes stop short of byte 39: v2 games play volume 0 at full.
+                zero_volume_is_full: true,
                 shadows: true,
                 legacy_choice_window: false,
                 legacy_windows: false,
@@ -1603,6 +1608,22 @@ mod tests {
         assert_eq!(size(640), Some(22));
         assert_eq!(size(799), Some(22));
         assert_eq!(size(800), Some(28));
+    }
+
+    #[test]
+    fn settings_that_stop_short_of_byte_39_play_volume_zero_at_full() {
+        // A v2 `Game.dat` (21 or 22 settings bytes) has no such byte: its volume 0 is full.
+        for len in [10, 21, 22, 39] {
+            let info = SystemInfo::from_game_dat(&game_dat(vec![0; len], Vec::new()));
+            assert!(info.zero_volume_is_full, "{len} settings bytes");
+        }
+        // With the byte present, it decides.
+        for (byte, expected) in [(0, false), (1, true)] {
+            let mut settings = vec![0; 40];
+            settings[SETTING_ZERO_VOLUME_IS_FULL] = byte;
+            let info = SystemInfo::from_game_dat(&game_dat(settings, Vec::new()));
+            assert_eq!(info.zero_volume_is_full, expected, "byte {byte}");
+        }
     }
 
     #[test]
