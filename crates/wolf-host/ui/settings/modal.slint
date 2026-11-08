@@ -58,7 +58,6 @@ export component SettingsModal inherits Window {
     in-out property <int> theme-mode: 0; // 0 Dark, 1 Light, 2 System
     in-out property <int> portrait-position: 0; // 0 Top (Handheld), 1 Center
     in-out property <int> vsync-mode: 0; // 0 Auto, 1 Mailbox, 2 VRR (adaptive), 3 Off
-    in-out property <int> target-fps: 0; // 0 Auto, 1 60 Hz, 2 90 Hz, 3 120 Hz
 
     // Audio
     in-out property <float> master-volume: 1.0;
@@ -371,7 +370,6 @@ export component SettingsModal inherits Window {
                 texture-filter <=> root.texture-filter;
                 theme-mode <=> root.theme-mode;
                 ui-scale <=> root.ui-scale;
-                target-fps <=> root.target-fps;
                 vsync-mode <=> root.vsync-mode;
             }
 

@@ -1284,7 +1284,8 @@ impl EventRunner {
         self.world.map_zoom.tick();
         self.world.screen_scroll.tick();
         let map_parallel = self.update_map_events(player, events, collision, read_control);
-        self.move_hero(player, events, collision);
+        let steering = self.hero_direction(control);
+        self.move_hero(player, steering, events, collision);
         self.refresh_map_info(player, events, collision);
         let mut running = std::mem::take(&mut self.world.routes_running);
         self.routes_running_into(events, &mut running);
@@ -1599,8 +1600,17 @@ impl EventRunner {
     /// a hero that arrives on a tile while no event runs marks the
     /// player-touch events whose area holds it (trigger 3),
     /// and every tick it is on a tile, the event-touch ones (trigger 4).
-    fn move_hero(&mut self, player: &mut Player, events: &[WolfMapEvent], map: &MapCollision<'_>) {
+    fn move_hero(
+        &mut self,
+        player: &mut Player,
+        steering: Option<Direction>,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) {
         let (was_moving, from) = (player.is_moving, player.position());
+        // A step the hero committed on the tick it arrived, which a released key (or a key no
+        // longer allowed) leaves unsteered, is taken back before it runs a tick.
+        player.begin_tick(self.hero.has_forced_route() || steering.is_some());
         if self.hero.has_forced_route() {
             self.tick_hero(player, events, map);
         } else {
@@ -1620,6 +1630,16 @@ impl EventRunner {
         if !player.is_moving {
             self.mark_at_hero(events, player, &[TRIGGER_EVENT_TOUCH]);
         }
+    }
+
+    /// The direction `control` walks the hero in by the settled code of settings byte 2's mode,
+    /// with the directions command 126 disabled for movement taken out.
+    fn hero_direction(&self, control: ControlInput) -> Option<Direction> {
+        let movement = self.world.key_permissions.movement;
+        control
+            .directions
+            .hero(self.character_settings.directions)
+            .and_then(|direction| movement.walkable(direction))
     }
 
     /// The hero's input half (Game.exe, after the main
@@ -1664,10 +1684,7 @@ impl EventRunner {
         // step, no turn, no check. A diagonal
         // keeps its enabled part.
         let movement = self.world.key_permissions.movement;
-        let direction = control
-            .directions
-            .hero(self.character_settings.directions)
-            .and_then(|direction| movement.walkable(direction));
+        let direction = self.hero_direction(control);
         let control = movement.filter_control(control);
         let bumped = if self.step_unit == StepUnit::Half {
             self.with_unit_occupants(events, None, None, |this, occupants| {
@@ -4344,6 +4361,85 @@ mod tests {
         assert_eq!(
             (player.tile_x, player.target_x, player.is_moving),
             (5, 6, true)
+        );
+    }
+
+    #[test]
+    fn a_key_let_go_on_the_tick_after_an_arrival_stops_the_hero_on_that_tile() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let right = held(Some(Direction::Right), false);
+        for _ in 0..=DEFAULT_WALK_TICKS {
+            runner.tick(&mut player, &right, &[], &world);
+        }
+        // Arrived on (5, 4) and committed the next step, which has not run a tick.
+        assert_eq!(
+            (player.tile_x, player.target_x, player.is_moving),
+            (5, 6, true)
+        );
+        assert!(player.is_unstarted_chained_step());
+        assert!(player.followers[0].is_moving);
+
+        // The key is up on the next tick: the step is taken back before it runs.
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        assert!(!player.is_moving);
+        assert_eq!(
+            (player.tile_x, player.target_x, player.step_progress),
+            (5, 5, 0)
+        );
+        assert_eq!(player.animation_column(), crate::player::NEUTRAL_COLUMN);
+        assert!(player.followers.iter().all(|follower| !follower.is_moving));
+        for _ in 0..DEFAULT_WALK_TICKS {
+            runner.tick(&mut player, &held(None, false), &[], &world);
+        }
+        assert_eq!(player.position(), HalfPoint::of_tile(5, 4));
+    }
+
+    #[test]
+    fn a_held_key_or_a_tap_still_walks_whole_steps() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        // A key held on: the chain goes on past the arrival.
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let right = held(Some(Direction::Right), false);
+        for _ in 0..=2 * DEFAULT_WALK_TICKS {
+            runner.tick(&mut player, &right, &[], &world);
+        }
+        assert_eq!(
+            (player.tile_x, player.target_x, player.is_moving),
+            (6, 7, true)
+        );
+        // A tap of one tick from standstill walks its whole step after the key is up.
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &right, &[], &world);
+        for _ in 0..=DEFAULT_WALK_TICKS {
+            runner.tick(&mut player, &held(None, false), &[], &world);
+        }
+        assert_eq!(player.position(), HalfPoint::of_tile(5, 4));
+        assert!(!player.is_moving);
+    }
+
+    #[test]
+    fn a_step_chained_toward_a_direction_command_126_disables_is_taken_back() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let right = held(Some(Direction::Right), false);
+        for _ in 0..=DEFAULT_WALK_TICKS {
+            runner.tick(&mut player, &right, &[], &world);
+        }
+        assert!(player.is_unstarted_chained_step());
+        // The key is still down, but the hero may no longer walk that way: nothing steers it.
+        runner.world.key_permissions.movement.right = false;
+        runner.tick(&mut player, &right, &[], &world);
+        assert_eq!(
+            (player.tile_x, player.is_moving, player.step_progress),
+            (5, false, 0)
         );
     }
 

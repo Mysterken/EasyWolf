@@ -763,6 +763,17 @@ impl TouchTracker {
             .map(|touch| self.layout.knob_offset(touch.x, touch.y))
     }
 
+    /// The control the finger `id` took hold of when it landed, or `None` for a finger the
+    /// tracker does not hold (not landed, lifted, or ignored while the tracker is off). Under the
+    /// dynamic joystick a finger in the directional half holds [`TouchControl::Dpad`] although
+    /// nothing was drawn there when it landed.
+    pub fn control_of(&self, id: u64) -> Option<TouchControl> {
+        self.touches
+            .iter()
+            .find(|touch| touch.id == id)
+            .map(|touch| touch.control)
+    }
+
     /// True while a finger holds `control`.
     pub fn is_held(&self, control: TouchControl) -> bool {
         match control {

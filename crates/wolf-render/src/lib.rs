@@ -51,7 +51,6 @@ pub use dialog::{
 };
 pub use entity::{
     EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, event_entities_indexed,
-    event_entities_indexed_at, render_entities, visible_entities,
 };
 pub use error::RenderError;
 pub use fog::{Fog, render_fog};

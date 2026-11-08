@@ -469,8 +469,6 @@ impl WebGame {
             host,
             keys: KeyMap::new(),
             clock: TickClock::new(fps),
-            fps,
-            last_presented: f64::NEG_INFINITY,
             presenter,
             document,
             ime_input,
@@ -709,21 +707,11 @@ fn game_title_of(files: &dyn GameFiles) -> Option<String> {
 
 const IME_SENTINEL: &str = "\u{200B}";
 
-/// How much earlier than a whole interval of the target rate an extra frame may come: the
-/// display's frames land a little off the ideal times, and a frame that misses by a millisecond
-/// would wait for the next one.
-const EXTRA_FRAME_SLACK_MS: f64 = 1.5;
-
 /// The running game and what it is shown on.
 struct Runner {
     host: EngineHost,
     keys: KeyMap,
     clock: TickClock,
-    /// The game's frame rate, which a higher target rate draws extra frames above.
-    fps: u32,
-    /// When a frame was last presented (`requestAnimationFrame` milliseconds), which spaces the
-    /// extra frames of a target rate below the display's.
-    last_presented: f64,
     presenter: Presenter,
     document: Document,
     /// The hidden `<input>` that has the focus while the input box is open.
@@ -862,9 +850,6 @@ impl Runner {
         // The modal stands the game still; the time that passes is not caught up afterwards.
         if ticks == 0 || self.session.freezes_game() {
             self.audio.pump();
-            if ticks == 0 && self.extra_frame_due(now) {
-                self.draw_between_ticks(now);
-            }
             // A switch still sliding on the open modal asks for frames as well.
             if std::mem::take(&mut self.overlay_dirty) || self.session.is_animating() {
                 self.refresh_overlay();
@@ -903,64 +888,23 @@ impl Runner {
             self.session.settings().extend_map,
             (canvas.client_width(), canvas.client_height()),
         ));
-        // The tick just moved the state: the frame shows it, not a fraction of the next step.
-        self.host.set_render_alpha(0.0);
         let began = now_ms();
         self.host.render();
         self.host.record_draw(Duration::from_secs_f64(
             (now_ms() - began).max(0.0) / 1000.0,
         ));
-        self.present_frame(now);
+        self.present_frame();
         self.overlay_dirty = false;
         self.refresh_overlay();
     }
 
-    /// Whether a frame between two ticks is due at `now`: the target rate is above the game's own,
-    /// the game is running, and the frame before is a whole interval of that rate back (a target
-    /// below the display's refresh skips some of its frames).
-    fn extra_frame_due(&self, now: f64) -> bool {
-        let Some(hz) = self.session.settings().target_fps.hz() else {
-            return false;
-        };
-        hz > self.fps
-            && !self.session.freezes_game()
-            && now - self.last_presented >= 1000.0 / f64::from(hz) - EXTRA_FRAME_SLACK_MS
-    }
-
-    /// Draws and presents the game part way along its step, between two ticks.
-    fn draw_between_ticks(&mut self, now: f64) {
-        self.host.set_render_alpha(self.clock.alpha(now));
-        let canvas = self.presenter.canvas();
-        self.host.set_extend_aspect(extend_aspect(
-            self.session.settings().extend_map,
-            (canvas.client_width(), canvas.client_height()),
-        ));
-        let began = now_ms();
-        self.host.render();
-        self.host.record_draw(Duration::from_secs_f64(
-            (now_ms() - began).max(0.0) / 1000.0,
-        ));
-        self.present_frame(now);
-    }
-
-    /// Shows the host's frame and notes it, for the rate of frames shown the HUD reads.
-    fn present_frame(&mut self, now: f64) {
+    /// Shows the host's frame; a frame already uploaded is not uploaded again.
+    fn present_frame(&mut self) {
         if let Err(error) = self
             .presenter
             .present_generation(self.host.shown_frame(), self.host.frame_generation())
         {
             web_sys::console::error_1(&error);
-        }
-        self.last_presented = now;
-        if self
-            .session
-            .settings()
-            .target_fps
-            .hz()
-            .is_some_and(|hz| hz > self.fps)
-        {
-            self.host
-                .record_frame_presented(Duration::from_secs_f64(now.max(0.0) / 1000.0));
         }
     }
 

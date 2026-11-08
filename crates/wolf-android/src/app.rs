@@ -29,6 +29,7 @@ use wolf_host::{
 };
 
 use crate::audio::AudioControl;
+use crate::gpu::{LOCKED_GAME_FRAME_RATE_HZ, NO_FRAME_RATE_PREFERENCE_HZ};
 use crate::hardware_keys::{HardwareKeys, StickDirection, StickSteps, is_pad_start, merge, pad};
 use crate::importer::{ImportJob, PatchJob, RemoveJob, patch_name_for, plan_for};
 use crate::input::{PadMode, PadOptions, TouchControl, TouchTracker};
@@ -321,9 +322,6 @@ pub struct MobileApp {
     frozen_frame_for: Option<((u32, u32), bool)>,
     fps: u32,
     timestep: FixedTimestep,
-    /// The extra frames between ticks of a display that refreshes faster than the game ticks
-    /// (the chosen target rate and its schedule); `None` presents once per tick.
-    render_timestep: Option<(u32, FixedTimestep)>,
     presenter: Option<Presenter>,
     /// Pauses the host's audio while the activity is in the background.
     audio: AudioControl,
@@ -679,7 +677,6 @@ impl MobileApp {
             frozen_frame_for: None,
             fps,
             timestep: FixedTimestep::new(fps, epoch),
-            render_timestep: None,
             presenter: None,
             audio: AudioControl::default(),
             mode: Mode::Game,
@@ -1367,7 +1364,6 @@ impl MobileApp {
         self.audio = session.audio;
         self.fps = session.fps;
         self.timestep = FixedTimestep::new(session.fps, Instant::now());
-        self.render_timestep = None;
         self.pacing = PacingStats::new(PACING_FRAMES);
         self.mode = Mode::Game;
         self.host.set_window_active(self.presenter.is_some());
@@ -2943,16 +2939,22 @@ impl MobileApp {
         match phase {
             TouchPhase::Started => {
                 self.feed_pointer_scale();
+                // The tracker takes the finger first: under the dynamic joystick a finger in the
+                // directional half holds the joystick, which no drawn control says before it lands.
+                self.tracker.press(id, x, y);
                 // Only a finger that lands on the game drives the mouse; one
                 // that lands on a control of the gamepad holds that control.
-                if self.tracker.layout().classify(x, y) == TouchControl::GameArea {
+                if self
+                    .tracker
+                    .control_of(id)
+                    .is_none_or(|control| control == TouchControl::GameArea)
+                {
                     let at = self.map_point(x, y);
                     self.pointer.touch_start(id, at);
                     // Touching a choice row highlights it at once.
                     self.host.assist_drag(&mut self.pointer);
                     self.game_fingers.insert(id);
                 }
-                self.tracker.press(id, x, y);
                 // Three fingers are the HUD gesture, not a click: the one that
                 // already drove the mouse lets go.
                 if self.tracker.is_hud_gesture() {
@@ -3203,32 +3205,6 @@ impl MobileApp {
         }
     }
 
-    /// Whether a frame between two ticks is due: the chosen target rate is above the game's own
-    /// and the game is running. Keeps the schedule of those frames in step with the settings.
-    fn render_due(&mut self, now: Instant) -> bool {
-        let wanted = self
-            .session
-            .settings()
-            .target_fps
-            .hz()
-            .filter(|hz| *hz > self.fps && !self.session.freezes_game());
-        let Mode::Game = self.mode else {
-            self.render_timestep = None;
-            return false;
-        };
-        match (wanted, &mut self.render_timestep) {
-            (None, slot) => {
-                *slot = None;
-                false
-            }
-            (Some(hz), Some((current, render))) if *current == hz => render.advance(now) > 0,
-            (Some(hz), slot) => {
-                *slot = Some((hz, FixedTimestep::new(hz, now)));
-                true
-            }
-        }
-    }
-
     /// Draws the game's frame for a redraw. The settings stand the game still, so the frame shown
     /// is the one it froze on, and drawing it again at every frame of a drag on the drawer is
     /// what a phone cannot afford. It is drawn again only for what shapes it: the screen it fills
@@ -3238,13 +3214,6 @@ impl MobileApp {
         let frame_for = (self.screen, self.session.settings().extend_map);
         let draw = !frozen || self.frozen_frame_for != Some(frame_for);
         if draw {
-            // Between two ticks of a faster display the moving things are drawn part way along.
-            let alpha = if frozen || self.render_timestep.is_none() {
-                0.0
-            } else {
-                self.timestep.alpha(Instant::now())
-            };
-            self.host.set_render_alpha(alpha);
             let began = Instant::now();
             self.host.render();
             let spent = began.elapsed();
@@ -3589,7 +3558,6 @@ impl MobileApp {
         self.host.set_window_active(true);
         self.audio.resume();
         self.timestep.reset(Instant::now());
-        self.render_timestep = None;
         // The gap while the app was away is not a frame interval.
         self.pacing = PacingStats::new(PACING_FRAMES);
         Ok(())
@@ -3672,7 +3640,7 @@ impl ApplicationHandler for MobileApp {
                             settings.filter_mode,
                         );
                         presenter.set_vsync(settings.vsync_mode);
-                        presenter.set_target_fps(settings.target_fps, Some(self.fps));
+                        presenter.set_frame_rate(LOCKED_GAME_FRAME_RATE_HZ);
                         let (width, height) = self.screen;
                         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                         self.host.set_pacing(Some(self.pacing.hud()));
@@ -3683,9 +3651,6 @@ impl ApplicationHandler for MobileApp {
                         let presenting = Instant::now();
                         presenter.present(&self.host, &self.tracker, self.session.layer());
                         let present = presenting.elapsed();
-                        if self.render_timestep.is_some() {
-                            self.host.record_frame_presented(self.epoch.elapsed());
-                        }
                         self.pacing.end_frame(PresentTimes {
                             at: self.epoch.elapsed(),
                             acquire: Duration::ZERO,
@@ -3695,7 +3660,7 @@ impl ApplicationHandler for MobileApp {
                 }
                 Mode::Launcher(scene) => {
                     if let Some(presenter) = &mut self.presenter {
-                        presenter.set_target_fps(self.session.settings().target_fps, None);
+                        presenter.set_frame_rate(NO_FRAME_RATE_PREFERENCE_HZ);
                         let (width, height) = self.screen;
                         // The settings modal is the only thing drawn over the library.
                         let layer = self.session.is_open().then(|| {
@@ -3720,9 +3685,7 @@ impl ApplicationHandler for MobileApp {
             event_loop.set_control_flow(self.background_flow());
             return;
         }
-        let now = Instant::now();
-        let report = self.tick(now);
-        let render_due = self.render_due(now);
+        let report = self.tick(Instant::now());
         if self.wants_exit() {
             self.flush_settings();
             event_loop.exit();
@@ -3764,15 +3727,11 @@ impl ApplicationHandler for MobileApp {
             // Taken every turn, whatever the other reasons: a request is never left for later.
             let dirty = std::mem::take(&mut self.overlay_dirty);
             let session_open = self.session.is_open();
-            if report.ticks > 0 || render_due || dirty || animating || (session_open && dirty) {
+            if report.ticks > 0 || dirty || animating || (session_open && dirty) {
                 presenter.window.request_redraw();
             }
         }
-        let next = match &self.render_timestep {
-            Some((_, render)) => render.next_tick().min(self.timestep.next_tick()),
-            None => self.timestep.next_tick(),
-        };
-        event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.timestep.next_tick()));
     }
 }
 
@@ -3792,36 +3751,6 @@ mod tests {
         let mut app = MobileApp::new(EngineHost::new(AssetLoader::load_from(None)), 60);
         app.on_resize(PhysicalSize::new(W, H));
         app
-    }
-
-    #[test]
-    fn a_target_rate_above_the_game_rate_schedules_frames_between_ticks() {
-        use wolf_host::TargetFps;
-        let mut app = app();
-        let start = Instant::now();
-        // Auto presents once per tick, and so does a rate the game already runs at.
-        assert!(!app.render_due(start));
-        app.session.replace_settings(PlayerSettings {
-            target_fps: TargetFps::Hz60,
-            ..PlayerSettings::default()
-        });
-        assert!(!app.render_due(start));
-        assert!(app.render_timestep.is_none());
-
-        app.session.replace_settings(PlayerSettings {
-            target_fps: TargetFps::Hz120,
-            ..PlayerSettings::default()
-        });
-        assert!(app.render_due(start), "the schedule opens with a frame");
-        assert!(matches!(app.render_timestep, Some((120, _))));
-        // 120 Hz is a frame every 8.3 ms: none a millisecond on, one by the next.
-        assert!(!app.render_due(start + Duration::from_millis(1)));
-        assert!(app.render_due(start + Duration::from_millis(9)));
-
-        // Back to Auto drops the schedule.
-        app.session.replace_settings(PlayerSettings::default());
-        assert!(!app.render_due(start + Duration::from_millis(20)));
-        assert!(app.render_timestep.is_none());
     }
 
     #[test]
@@ -9377,6 +9306,32 @@ mod tests {
             assert!(!app.pointer.mouse().left);
             app.on_touch(2, TouchPhase::Ended, 100.0, 100.0);
             assert!(app.game_fingers.is_empty());
+        }
+
+        #[test]
+        fn a_finger_on_the_dynamic_joystick_is_not_a_finger_on_the_game() {
+            let (mut app, _kept) = app_with(Some("dpad_style=dynamic_joystick\n"));
+            let (left, right) = (f64::from(W) * 0.25, f64::from(W) * 0.75);
+            let y = f64::from(H) * 0.5;
+            // The left half takes hold of the joystick: it never drives the mouse, so the
+            // release is no tap and walks nowhere.
+            app.on_touch(1, TouchPhase::Started, left, y);
+            assert_eq!(app.tracker().control_of(1), Some(TouchControl::Dpad));
+            assert!(app.game_fingers.is_empty(), "the joystick's finger");
+            assert!(!app.pointer.mouse().left);
+            app.on_touch(1, TouchPhase::Ended, left, y);
+            assert!(app.pointer.take_tap().is_none());
+            assert!(app.game_fingers.is_empty());
+            // The right half is the game's, as it is without the joystick.
+            app.on_touch(2, TouchPhase::Started, right, y);
+            assert_eq!(app.tracker().control_of(2), Some(TouchControl::GameArea));
+            assert!(app.game_fingers.contains(&2));
+            app.on_touch(2, TouchPhase::Ended, right, y);
+            // A second finger in the left half while the joystick is held is the game's.
+            app.on_touch(3, TouchPhase::Started, left, y);
+            app.on_touch(4, TouchPhase::Started, 50.0, 50.0);
+            assert!(!app.game_fingers.contains(&3));
+            assert!(app.game_fingers.contains(&4));
         }
 
         #[test]

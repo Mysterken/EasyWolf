@@ -142,6 +142,15 @@ pub struct Player {
     /// Where the hero started its latest steps, newest first: the step
     /// history the followers trail along.
     step_history: Vec<HalfPoint>,
+    /// The oldest position the latest step pushed out of [`Self::step_history`], put back if
+    /// that step is cancelled ([`Self::cancel_unstarted_chained_step`]).
+    pushed_out: Option<HalfPoint>,
+    /// Whether the latest [`Self::advance_step_by`] brought a step to its target, so that a step
+    /// the hero starts before the next advance follows on from it.
+    arrived: bool,
+    /// Whether the step under way started on the very tick the one before arrived (a held
+    /// direction chaining steps), and has not yet run a tick.
+    chained_step: bool,
     /// Frame steps counted toward the next walk pattern.
     pub accumulator: f64,
     /// Step of the walk cycle ([`WALK_CYCLE_SEQUENCE`]).
@@ -178,6 +187,9 @@ impl Player {
                 follower
             }),
             step_history: vec![HalfPoint::of_tile(tile_x, tile_y)],
+            pushed_out: None,
+            arrived: false,
+            chained_step: false,
             accumulator: 0.0,
             cycle_index: 0,
             animation_frequency: DEFAULT_ANIMATION_FREQUENCY,
@@ -217,22 +229,12 @@ impl Player {
     /// Pixel position for rendering, interpolated between tiles while
     /// moving, plus the [`Self::pixel`] offsets.
     pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
-        self.render_position_at(tile_size, 0.0)
-    }
-
-    /// [`Self::render_position`] a fraction `alpha` (`0.0..=1.0`, clamped) of a tick
-    /// after the last one, for a display that refreshes faster than the game ticks: the step
-    /// under way is drawn that much further along, never past its end. At `0.0` it is
-    /// [`Self::render_position`] itself.
-    pub fn render_position_at(&self, tile_size: f32, alpha: f32) -> (f32, f32) {
         let unit = tile_size / UNITS_PER_TILE as f32;
         let at = self.position();
         let (mut x, mut y) = (at.x as f32, at.y as f32);
         if self.is_moving && self.step_duration > 0 {
             let to = self.target_position();
-            let progress = (f32::from(self.step_progress) + sub_tick(alpha))
-                .min(f32::from(self.step_duration));
-            let t = progress / f32::from(self.step_duration);
+            let t = f32::from(self.step_progress) / f32::from(self.step_duration);
             x += (to.x - at.x) as f32 * t;
             y += (to.y - at.y) as f32 * t;
         }
@@ -293,7 +295,9 @@ impl Player {
     fn lead_followers(&mut self, from: HalfPoint) {
         let spacing = self.follower_spacing();
         self.step_history.insert(0, from);
-        self.step_history.truncate(spacing * FOLLOWER_COUNT);
+        let kept = spacing * FOLLOWER_COUNT;
+        self.pushed_out = self.step_history.get(kept).copied();
+        self.step_history.truncate(kept);
         if !self.following {
             return;
         }
@@ -347,7 +351,9 @@ impl Player {
     /// the drawn position moves the same distance per frame whatever the
     /// unit, so half a tile takes half as long.
     fn unit_duration(duration: u8, units: i32) -> u8 {
-        let scaled = i32::from(duration) * units / STEP_UNITS;
+        // Rounded up: a whole tile of an odd number of ticks (5 for a 40 pixel tile) takes the
+        // 3rd tick for its half, as the walk of Game.exe does, and an even one halves exactly.
+        let scaled = (i32::from(duration) * units + (STEP_UNITS - 1)) / STEP_UNITS;
         u8::try_from(scaled.max(1)).unwrap_or(u8::MAX)
     }
 
@@ -361,6 +367,8 @@ impl Player {
         self.target_half = (0, 0);
         self.is_moving = false;
         self.step_progress = 0;
+        self.chained_step = false;
+        self.arrived = false;
         self.cycle_index = 0;
         self.accumulator = 0.0;
         let (facing, tile) = (self.facing, (self.tile_x, self.tile_y));
@@ -373,6 +381,7 @@ impl Player {
     /// Advances the player by one 60 Hz tick: [`Self::advance_step`], then
     /// [`Self::walk`].
     pub fn tick<C: CollisionWorld>(&mut self, input: &InputSnapshot, collision: &C) {
+        self.begin_tick(input.direction().is_some());
         if self.is_moving && !self.advance_step() {
             return;
         }
@@ -425,12 +434,15 @@ impl Player {
     /// [`Self::advance_step`] with the step taking `frame_step` ticks of
     /// progress at once, Game.exe; the walk animation counts the same.
     pub fn advance_step_by(&mut self, frame_step: u32) -> bool {
+        self.arrived = false;
         for follower in self.followers.iter_mut().filter(|f| !f.routed) {
             follower.advance_step_by(frame_step);
         }
         if !self.is_moving {
             return false;
         }
+        // The step runs: it is no longer one that has yet to start.
+        self.chained_step = false;
         let step = u8::try_from(frame_step.max(1)).unwrap_or(u8::MAX);
         self.step_progress = self.step_progress.saturating_add(step);
         self.advance_animation(frame_step);
@@ -442,7 +454,51 @@ impl Player {
         self.half = self.target_half;
         self.is_moving = false;
         self.step_progress = 0;
+        self.arrived = true;
         true
+    }
+
+    /// Whether the step under way started on the tick the one before arrived (a held direction
+    /// chaining steps) and has not run a tick yet: the hero stands on the tile it arrived on, with
+    /// the next step already committed.
+    pub const fn is_unstarted_chained_step(&self) -> bool {
+        self.is_moving && self.step_progress == 0 && self.chained_step
+    }
+
+    /// Takes back the step [`Self::is_unstarted_chained_step`] says is committed but not begun,
+    /// before the tick advances it: the hero stays on the tile it arrived on, at rest, and the
+    /// followers that were sent after it stay where they are. Returns whether it did.
+    ///
+    /// A step started from standstill is never taken back, so a tap of one tick still walks its
+    /// whole step.
+    pub fn cancel_unstarted_chained_step(&mut self) -> bool {
+        if !self.is_unstarted_chained_step() {
+            return false;
+        }
+        self.target_x = self.tile_x;
+        self.target_y = self.tile_y;
+        self.target_half = self.half;
+        self.is_moving = false;
+        self.chained_step = false;
+        // The step pushed its origin on the history the followers trail along.
+        if !self.step_history.is_empty() {
+            self.step_history.remove(0);
+        }
+        self.step_history.extend(self.pushed_out.take());
+        for follower in self.followers.iter_mut().filter(|f| !f.routed) {
+            follower.cancel_unstarted_step();
+        }
+        self.reset_animation();
+        true
+    }
+
+    /// What a tick does before the step advances. The arrival of the tick before no longer
+    /// counts, and a step committed on that tick that nothing steers now (`steered` false: no
+    /// direction held, no forced route walking the hero) is taken back
+    /// ([`Self::cancel_unstarted_chained_step`]). Returns whether it was.
+    pub fn begin_tick(&mut self, steered: bool) -> bool {
+        self.arrived = false;
+        !steered && self.cancel_unstarted_chained_step()
     }
 
     /// Where a step toward `direction` leads, in half tiles.
@@ -500,6 +556,7 @@ impl Player {
         self.set_target(to);
         self.is_moving = true;
         self.step_progress = 0;
+        self.chained_step = false;
         self.step_duration = match self.step_units {
             None => duration.max(1),
             Some(units) => Self::unit_duration(duration, units),
@@ -628,6 +685,8 @@ impl Player {
         self.set_target(self.step_target(step));
         self.is_moving = true;
         self.step_progress = 0;
+        // Started on the tick the last step arrived, it is one a released key can still take back.
+        self.chained_step = std::mem::take(&mut self.arrived);
         // The drawn position moves the same distance per frame whatever the
         // unit, so a half-tile step takes half the ticks of a tile: the
         // keyboard walks at the speed of routes and tap-to-walk
@@ -637,15 +696,6 @@ impl Player {
             Some(units) => Self::unit_duration(self.step_ticks(), units),
         };
         self.lead_followers(from);
-    }
-}
-
-/// `alpha` as a fraction of a tick: `0.0..=1.0`, and `0.0` for what is not a number.
-pub(crate) fn sub_tick(alpha: f32) -> f32 {
-    if alpha.is_nan() {
-        0.0
-    } else {
-        alpha.clamp(0.0, 1.0)
     }
 }
 
@@ -797,6 +847,176 @@ mod tests {
         assert_eq!((player.tile_x, player.is_moving), (3, false));
     }
 
+    /// Holds `Right` until the hero has arrived on tile 1 and chained the step to tile 2.
+    fn hero_with_a_chained_step(world: &Grid) -> Player {
+        let mut player = Player::new(0, 0);
+        ticks(&mut player, hold(Direction::Right), 9, world);
+        assert_eq!((player.tile_x, player.target_x), (1, 2));
+        assert!(player.is_unstarted_chained_step());
+        player
+    }
+
+    #[test]
+    fn a_step_chained_on_the_arrival_tick_is_taken_back_by_a_released_key() {
+        let world = open_grid();
+        let mut player = hero_with_a_chained_step(&world);
+        let history = player.step_history.clone();
+        let follower_before = player.followers[0].clone();
+        assert!(player.followers[0].is_moving, "led after the hero");
+
+        // The key is let go on the tick after the arrival: the step never begins.
+        player.tick(&IDLE, &world);
+        assert!(!player.is_moving);
+        assert!(!player.is_unstarted_chained_step());
+        assert_eq!(player.position(), HalfPoint::of_tile(1, 0));
+        assert_eq!(player.target_position(), HalfPoint::of_tile(1, 0));
+        assert_eq!(player.step_progress, 0);
+        assert_eq!((player.cycle_index, player.accumulator), (0, 0.0));
+        assert_eq!(player.animation_column(), NEUTRAL_COLUMN);
+        // The step's origin leaves the history the followers trail along.
+        assert_eq!(player.step_history.len(), history.len() - 1);
+        assert_eq!(player.step_history[0], HalfPoint::of_tile(0, 0));
+        // A follower that was sent after it stays where it stood.
+        assert!(!player.followers[0].is_moving);
+        assert_eq!(player.followers[0].position(), follower_before.position());
+        // And the hero stays put.
+        ticks(&mut player, IDLE, 20, &world);
+        assert_eq!(player.position(), HalfPoint::of_tile(1, 0));
+    }
+
+    #[test]
+    fn a_taken_back_step_gives_the_history_its_oldest_position_back() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        // Seven steps fill the history (five followers) and push the oldest out.
+        ticks(&mut player, hold(Direction::Right), 7 * 8 + 1, &world);
+        assert!(player.is_unstarted_chained_step());
+        let full = player.step_history.clone();
+        assert_eq!(full.len(), FOLLOWER_COUNT);
+        player.tick(&IDLE, &world);
+        assert!(!player.is_moving);
+        assert_eq!(player.step_history.len(), FOLLOWER_COUNT);
+        // The step before the cancelled one is the newest again, and nothing is lost behind it.
+        assert_eq!(player.step_history[0], full[1]);
+        assert_eq!(player.step_history[1..FOLLOWER_COUNT - 1], full[2..]);
+        let oldest = full[FOLLOWER_COUNT - 1];
+        assert_eq!(
+            player.step_history[FOLLOWER_COUNT - 1],
+            HalfPoint {
+                x: oldest.x - STEP_UNITS,
+                ..oldest
+            },
+            "the position the cancelled step had pushed out is back"
+        );
+        // A new step from the rest leads the followers as it would have.
+        player.tick(&hold(Direction::Right), &world);
+        assert_eq!(player.step_history.len(), FOLLOWER_COUNT);
+        assert_eq!(player.step_history[0], player.position());
+    }
+
+    #[test]
+    fn a_step_started_from_standstill_is_never_taken_back() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        // A tap of one tick: the step starts at rest, the key is up on the next tick.
+        player.tick(&hold(Direction::Right), &world);
+        assert!(player.is_moving);
+        assert!(
+            !player.is_unstarted_chained_step(),
+            "not chained from standstill"
+        );
+        ticks(&mut player, IDLE, 7, &world);
+        assert_eq!(player.position(), HalfPoint::of_tile(0, 0));
+        player.tick(&IDLE, &world);
+        assert_eq!(
+            player.position(),
+            HalfPoint::of_tile(1, 0),
+            "the whole step"
+        );
+        assert!(!player.is_moving);
+    }
+
+    #[test]
+    fn a_step_that_has_run_a_tick_is_not_taken_back() {
+        let world = open_grid();
+        let mut player = hero_with_a_chained_step(&world);
+        // Held on: the chained step runs, and it is no longer an unstarted one.
+        player.tick(&hold(Direction::Right), &world);
+        assert_eq!(player.step_progress, 1);
+        assert!(!player.is_unstarted_chained_step());
+        assert!(!player.begin_tick(false), "a step under way is finished");
+        ticks(&mut player, IDLE, 8, &world);
+        assert_eq!(player.position(), HalfPoint::of_tile(2, 0));
+    }
+
+    #[test]
+    fn a_held_key_keeps_the_chain_and_a_step_after_a_rest_is_not_chained() {
+        let world = open_grid();
+        let mut player = hero_with_a_chained_step(&world);
+        assert!(
+            !player.begin_tick(true),
+            "something steers: nothing is taken back"
+        );
+        assert!(player.is_unstarted_chained_step());
+        // Arrived with nothing held, then a key: the new step starts from standstill.
+        let mut player = Player::new(0, 0);
+        ticks(&mut player, hold(Direction::Right), 8, &world);
+        ticks(&mut player, IDLE, 1, &world);
+        assert!(!player.is_moving);
+        player.tick(&hold(Direction::Right), &world);
+        assert!(player.is_moving && !player.is_unstarted_chained_step());
+        // A blocked step on the arrival tick leaves nothing stale for the next one.
+        let walled = Grid {
+            walls: vec![(2, 0)],
+            ..open_grid()
+        };
+        let mut player = Player::new(0, 0);
+        ticks(&mut player, hold(Direction::Right), 9, &walled);
+        assert!(!player.is_moving, "blocked by the wall at (2, 0)");
+        player.tick(&IDLE, &walled);
+        player.tick(&hold(Direction::Down), &walled);
+        assert!(player.is_moving && !player.is_unstarted_chained_step());
+    }
+
+    #[test]
+    fn route_and_warp_steps_are_never_chained() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        assert!(player.begin_step_to(HalfPoint::of_tile(1, 0), 4));
+        assert!(!player.is_unstarted_chained_step());
+        let mut player = hero_with_a_chained_step(&world);
+        player.warp(5, 5);
+        assert!(!player.is_unstarted_chained_step());
+        assert!(!player.begin_tick(false));
+        assert_eq!(player.position(), HalfPoint::of_tile(5, 5));
+    }
+
+    #[test]
+    fn half_tile_steps_round_their_ticks_up() {
+        // (whole-tile ticks, ticks of a half tile): even counts halve exactly, odd ones take
+        // the tick the half leaves over.
+        for (whole, half) in [(8u8, 4u8), (4, 2), (2, 1), (6, 3), (5, 3), (3, 2), (1, 1)] {
+            assert_eq!(Player::unit_duration(whole, 1), half, "{whole}");
+            assert_eq!(Player::unit_duration(whole, 2), whole, "{whole} whole");
+            let mut player = Player::new(1, 1);
+            player.step_units = Some(1);
+            assert!(player.begin_step_to(HalfPoint { x: 3, y: 2 }, whole));
+            assert_eq!(player.step_duration, half, "{whole} by a route");
+        }
+        // A 40 pixel tile at move speed 4 takes 5 ticks; the keyboard's half tile takes 3.
+        let world = open_grid();
+        let mut player = Player::new(1, 1);
+        player.step_units = Some(1);
+        player.tile_size = 40;
+        player.step_duration = 0;
+        let ticks_of_a_tile = player.step_ticks();
+        player.tick(&hold(Direction::Right), &world);
+        assert_eq!(
+            player.step_duration,
+            Player::unit_duration(ticks_of_a_tile, 1)
+        );
+    }
+
     #[test]
     fn held_input_chains_steps_without_stopping() {
         let world = open_grid();
@@ -891,45 +1111,6 @@ mod tests {
         assert_eq!(player.animation_column(), 1, "no early change");
         ticks(&mut player, hold(Direction::Down), 1, &world);
         assert_eq!(player.animation_column(), 2, "cycle restarted: right foot");
-    }
-
-    #[test]
-    fn render_position_at_interpolates_sub_tick_movement() {
-        let world = open_grid();
-        let mut player = Player::new(2, 3);
-        player.tick(&hold(Direction::Right), &world);
-        player.tick(&IDLE, &world);
-        // A tick moves the hero four pixels at 32-pixel tiles.
-        let base = player.render_position(32.0);
-        assert_eq!(base, (68.0, 96.0));
-        for (alpha, x) in [
-            (0.0, 68.0),
-            (0.25, 69.0),
-            (0.5, 70.0),
-            (0.75, 71.0),
-            (1.0, 72.0),
-        ] {
-            assert_eq!(player.render_position_at(32.0, alpha), (x, 96.0), "{alpha}");
-        }
-        assert_eq!(player.render_position_at(32.0, 0.0), base);
-        // Out of range or not a number: the nearest tick, never past the next.
-        assert_eq!(player.render_position_at(32.0, 3.0), (72.0, 96.0));
-        assert_eq!(player.render_position_at(32.0, -1.0), base);
-        assert_eq!(player.render_position_at(32.0, f32::NAN), base);
-        // At rest nothing moves, whatever the fraction.
-        let rest = Player::new(2, 3);
-        assert_eq!(
-            rest.render_position_at(32.0, 0.9),
-            rest.render_position(32.0)
-        );
-        // Never past the end of the step.
-        for _ in 0..20 {
-            player.tick(&IDLE, &world);
-        }
-        assert_eq!(
-            player.render_position_at(32.0, 1.0),
-            player.render_position(32.0)
-        );
     }
 
     #[test]

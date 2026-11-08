@@ -75,13 +75,7 @@ pub struct RenderEntity<'a> {
 impl<'a> RenderEntity<'a> {
     /// The player's current frame at its interpolated position.
     pub fn player(player: &Player, texture: &'a Texture, tile_size: u32) -> Self {
-        Self::player_at(player, texture, tile_size, 0.0)
-    }
-
-    /// [`Self::player`] a fraction `alpha` of a tick after the last one
-    /// ([`Player::render_position_at`]), for a display that refreshes faster than the game ticks.
-    pub fn player_at(player: &Player, texture: &'a Texture, tile_size: u32, alpha: f32) -> Self {
-        let (world_x, world_y) = player.render_position_at(tile_size as f32, alpha);
+        let (world_x, world_y) = player.render_position(tile_size as f32);
         Self {
             world_x,
             world_y,
@@ -103,18 +97,7 @@ impl<'a> RenderEntity<'a> {
 
     /// A party follower's current frame at its interpolated position.
     pub fn follower(follower: &Follower, texture: &'a Texture, tile_size: u32) -> Self {
-        Self::follower_at(follower, texture, tile_size, 0.0)
-    }
-
-    /// [`Self::follower`] a fraction `alpha` of a tick after the last one
-    /// ([`Follower::render_position_at`]).
-    pub fn follower_at(
-        follower: &Follower,
-        texture: &'a Texture,
-        tile_size: u32,
-        alpha: f32,
-    ) -> Self {
-        let (world_x, world_y) = follower.render_position_at(tile_size as f32, alpha);
+        let (world_x, world_y) = follower.render_position(tile_size as f32);
         Self {
             world_x,
             world_y,
@@ -215,20 +198,6 @@ impl<'a> RenderEntity<'a> {
         shadows: &'a [Option<Texture>],
         tile_size: u32,
     ) -> Option<Self> {
-        Self::from_event_page_at(event, page, actor, textures, shadows, tile_size, 0.0)
-    }
-
-    /// [`Self::from_event_page`] a fraction `alpha` of a tick after the last one
-    /// ([`EventActor::render_position_at`]); an event without an actor does not move.
-    pub fn from_event_page_at(
-        event: &WolfMapEvent,
-        page: &WolfEventPage,
-        actor: Option<&EventActor>,
-        textures: &'a HashMap<String, Texture>,
-        shadows: &'a [Option<Texture>],
-        tile_size: u32,
-        alpha: f32,
-    ) -> Option<Self> {
         let name = actor.map_or_else(
             || page.graphic_name.as_str(),
             |actor| actor.sprite_name(page),
@@ -256,7 +225,7 @@ impl<'a> RenderEntity<'a> {
                     event.y as f32 * tile + at.y as f32 * unit,
                 )
             },
-            |actor| actor.render_position_at(tile, alpha),
+            |actor| actor.render_position(tile),
         );
         let shadow = matches!(graphic, EntityGraphic::Sheet { .. })
             .then(|| shadows.get(usize::from(page.shadow_graphic))?.as_ref())
@@ -412,41 +381,14 @@ pub fn event_entities_indexed<'a>(
     tile_size: u32,
     diagonal_sprites: bool,
 ) -> Vec<RenderEntity<'a>> {
-    event_entities_indexed_at(
-        events,
-        actors,
-        active_page,
-        textures,
-        shadows,
-        tile_size,
-        diagonal_sprites,
-        0.0,
-    )
-}
-
-/// [`event_entities_indexed`] with every actor drawn a fraction `alpha` of a tick after the
-/// last one ([`RenderEntity::from_event_page_at`]).
-#[allow(clippy::too_many_arguments)]
-pub fn event_entities_indexed_at<'a>(
-    events: &[WolfMapEvent],
-    actors: &[EventActor],
-    active_page: impl Fn(usize, &WolfMapEvent) -> Option<usize>,
-    textures: &'a HashMap<String, Texture>,
-    shadows: &'a [Option<Texture>],
-    tile_size: u32,
-    diagonal_sprites: bool,
-    alpha: f32,
-) -> Vec<RenderEntity<'a>> {
     events
         .iter()
         .enumerate()
         .filter_map(|(index, event)| {
             let page = event.pages.get(active_page(index, event)?)?;
             let actor = actors.get(index);
-            RenderEntity::from_event_page_at(
-                event, page, actor, textures, shadows, tile_size, alpha,
-            )
-            .map(|entity| entity.with_diagonal_sprites(diagonal_sprites))
+            RenderEntity::from_event_page(event, page, actor, textures, shadows, tile_size)
+                .map(|entity| entity.with_diagonal_sprites(diagonal_sprites))
         })
         .collect()
 }
@@ -1013,40 +955,6 @@ mod tests {
         assert_eq!(
             crate::sprite::facing_frame_rect(72, 128, column, facing, false),
             Some(Rect::new(24, 32, 24, 32))
-        );
-    }
-
-    #[test]
-    fn the_at_constructors_draw_a_fraction_of_a_tick_further_along() {
-        use wolf_core::contact::HalfPoint;
-        use wolf_core::follower::Follower;
-        let sheet = solid_sheet(Color::RED);
-        let mut player = Player::new(2, 5);
-        player.begin_step_to(HalfPoint::of_tile(3, 5), 8);
-        player.advance_step_by(2);
-        let now = RenderEntity::player(&player, &sheet, 16);
-        assert_eq!(now.world_x, 36.0);
-        // Two pixels a tick at 16-pixel tiles over an 8-tick step.
-        for (alpha, x) in [(0.0, 36.0), (0.5, 37.0), (1.0, 38.0)] {
-            let entity = RenderEntity::player_at(&player, &sheet, 16, alpha);
-            assert_eq!((entity.world_x, entity.world_y), (x, 80.0), "{alpha}");
-        }
-        assert_eq!(
-            RenderEntity::player_at(&player, &sheet, 16, 0.0).world_x,
-            now.world_x
-        );
-
-        let mut follower = Follower::new(1);
-        follower.warp(2, 5, wolf_core::Direction::Down);
-        follower.start_step(HalfPoint::of_tile(3, 5), 8);
-        follower.advance_step_by(2);
-        for (alpha, x) in [(0.0, 36.0), (0.5, 37.0), (1.0, 38.0)] {
-            let entity = RenderEntity::follower_at(&follower, &sheet, 16, alpha);
-            assert_eq!(entity.world_x, x, "{alpha}");
-        }
-        assert_eq!(
-            RenderEntity::follower_at(&follower, &sheet, 16, 0.0).world_x,
-            RenderEntity::follower(&follower, &sheet, 16).world_x
         );
     }
 
