@@ -50,6 +50,21 @@ impl Color {
         }
         let src_a = u32::from(self.a);
         let inv_a = 255 - src_a;
+        if bg.a == 255 {
+            // An opaque background weighs exactly `255 - a_src` and `a_out` is 255, so the
+            // division by `a_out` below becomes one by the constant 255, which LLVM turns into a
+            // multiply and a shift (and vectorizes).
+            let channel = |src: u8, dst: u8| {
+                let num = u32::from(src) * src_a + u32::from(dst) * inv_a;
+                to_u8((num + 127) / 255)
+            };
+            return Self {
+                r: channel(self.r, bg.r),
+                g: channel(self.g, bg.g),
+                b: channel(self.b, bg.b),
+                a: 255,
+            };
+        }
         // Background alpha that shows through the source, scaled to 0..=255.
         let bg_weight = (u32::from(bg.a) * inv_a + 127) / 255;
         let out_a = src_a + bg_weight;
@@ -126,6 +141,35 @@ fn to_u8(value: u32) -> u8 {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    /// The general formula, with the division by the output alpha, as the opaque fast path must match.
+    fn blend_over_general(src: Color, bg: Color) -> Color {
+        let src_a = u32::from(src.a);
+        let bg_weight = (u32::from(bg.a) * (255 - src_a) + 127) / 255;
+        let out_a = src_a + bg_weight;
+        let channel = |s: u8, d: u8| {
+            to_u8((u32::from(s) * src_a + u32::from(d) * bg_weight + out_a / 2) / out_a)
+        };
+        Color::rgba(
+            channel(src.r, bg.r),
+            channel(src.g, bg.g),
+            channel(src.b, bg.b),
+            to_u8(out_a),
+        )
+    }
+
+    #[test]
+    fn opaque_background_blend_matches_the_general_formula() {
+        for src_a in 1..=254 {
+            for src in (0..=255).step_by(5) {
+                for dst in (0..=255).step_by(3) {
+                    let top = Color::rgba(src, 255 - src, src / 2, src_a);
+                    let bg = Color::rgb(dst, 255 - dst, dst / 2);
+                    assert_eq!(top.blend_over(bg), blend_over_general(top, bg));
+                }
+            }
+        }
+    }
 
     #[test]
     fn packs_integers() {
