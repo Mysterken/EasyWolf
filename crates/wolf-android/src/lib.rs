@@ -56,24 +56,25 @@ pub mod gpu_layout;
 pub mod haptics;
 pub mod hardware_keys;
 pub mod hud;
-pub mod importer;
 pub mod input;
 #[cfg(target_os = "android")]
 mod jni_picker;
 pub mod launcher_scene;
-pub mod library;
+#[cfg(test)]
+mod library_tests;
 pub mod location;
 pub mod logger;
 pub mod memory;
 pub mod midi;
 pub mod out_stream;
-pub mod picker;
+pub mod platform;
 pub mod preferences;
 pub mod presenter;
 pub mod reopen;
-pub mod saves_jobs;
 pub mod soundfonts;
 pub mod system_ui;
+
+pub use wolf_host::{importer, library, picker, saves_jobs};
 
 #[cfg(target_os = "android")]
 mod entry {
@@ -87,14 +88,16 @@ mod entry {
 
     use crate::app::MobileApp;
     use crate::files::{
-        ApkFiles, Boot, archive_key_file, decide_boot, find_sideloaded_data, font_files_in,
-        hide_from_media_scanner, patches_dir, read_archive_key, settings_file, soundfonts_dir,
+        ApkFiles, Boot, app_folders, archive_key_file, decide_boot, find_sideloaded_data,
+        font_files_in, hide_from_media_scanner, library_root, patches_dir, read_archive_key,
+        settings_file, soundfonts_dir,
     };
     use crate::jni_picker::JniPicker;
-    use crate::library::{DiskLibrary, scan_dirs, start_session};
+    use crate::library::{DiskLibrary, LibraryPaths, SessionSetup, scan_dirs, start_session};
     use crate::location::{AppFolders, LibraryLocation};
     use crate::midi::{AppAsset, SoundFontPlan};
     use crate::picker::Picker;
+    use crate::platform::AndroidPlatform;
     use wolf_host::ContainerRegistry;
 
     /// The app's one game, read from `files` (`data_dir` its sideloaded
@@ -112,13 +115,16 @@ mod entry {
             .unwrap_or_default();
         let saves = app.internal_data_path();
         let session = start_session(
-            Some(files),
-            data_dir,
-            fonts,
-            saves.as_deref(),
-            true,
-            key_file,
-            &SoundFontPlan::from_environment(None, None, None),
+            SessionSetup {
+                files: Some(files),
+                data_dir,
+                fonts,
+                save_folder: saves.as_deref(),
+                with_audio: true,
+                key_file,
+                extra_soundfont_dirs: Vec::new(),
+            },
+            &AndroidPlatform::new(SoundFontPlan::from_environment(None, None, None)),
         )?;
         let mut mobile = MobileApp::new(session.host, session.fps);
         mobile.set_audio_control(session.audio);
@@ -163,7 +169,7 @@ mod entry {
         let registry = Rc::new(registry);
         #[cfg(feature = "all-files")]
         log::info!("All files access: {:?}", crate::all_files::query(&app));
-        let app_folders = AppFolders::from_dirs(external.as_deref(), internal.as_deref());
+        let app_folders = app_folders(external.as_deref(), internal.as_deref());
         // Where an added game is copied to; made now so that it can be found from a file manager.
         if let Some(dir) = app_folders.game_dirs().first()
             && let Err(e) = std::fs::create_dir_all(dir)
@@ -213,10 +219,14 @@ mod entry {
                 location,
                 key_file: key_file.clone(),
                 legacy,
-                saves_root: app.internal_data_path(),
+                paths: app.internal_data_path().map(|private| {
+                    let root = library_root(external.as_deref(), internal.as_deref())
+                        .unwrap_or(private.as_path());
+                    LibraryPaths::under(root, &private)
+                }),
                 with_audio: true,
                 registry: registry.clone(),
-                soundfonts: soundfonts.clone(),
+                platform: Rc::new(AndroidPlatform::new(soundfonts.clone())),
                 patches: patches_dir(external.as_deref(), internal.as_deref())
                     .map(wolf_host::PatchStore::new),
             }))

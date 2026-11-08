@@ -8,10 +8,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use rodio::dynamic_mixer::{DynamicMixer, DynamicMixerController, mixer};
+use rodio::dynamic_mixer::DynamicMixerController;
 use rodio::source::ChannelVolume;
 use rodio::{OutputStream, OutputStreamHandle, PlayError, Sink, Source};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
@@ -20,77 +19,32 @@ use wolf_host::{GameFiles, resolve_ignoring_case};
 
 pub use wolf_host::native_audio::{DecodedSound, PcmSource, pan_gains};
 
+use wolf_host::native_audio::output::StreamLink;
+
+use crate::cpal_out;
 use crate::midi::{SoundFontSource, find_soundfont, soundfont_loader};
-
-/// The buffer sizes, in frames, tried for the output stream, in order: about
-/// 21, 11 and 43 ms at 48 kHz. Smaller ones starve when a frame is late and
-/// ALSA reports an underrun; the devices' defaults (2048 to 8192 frames)
-/// delay a menu sound by 50 to 200 ms.
-const LOW_LATENCY_FRAMES: [u32; 3] = [1024, 512, 2048];
-
-/// The variable that names a buffer size, in frames, to try first.
-const BUFFER_VARIABLE: &str = "EASYWOLF_AUDIO_BUFFER";
-
-/// The sample rate and channel count the low-latency stream asks for when
-/// the device names no default.
-const STEREO: u16 = 2;
-
-/// What a low-latency stream was opened with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StreamFacts {
-    sample_rate: u32,
-    buffer_frames: u32,
-}
 
 /// A handle on what the output stream reports, which the app reads once per frame for the
 /// developer HUD while the host owns the audio engine itself.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AudioProbe {
-    opened: StreamFacts,
-    errors: Arc<AtomicU32>,
+    link: StreamLink,
 }
 
 impl AudioProbe {
-    /// The stream's figures as of now.
+    /// The stream's figures as of now: the buffer's length is the delay of a sound (the device's own
+    /// latency is not reported through this stream), the errors it has reported and the times it was
+    /// opened again.
     pub fn telemetry(&self) -> wolf_render::AudioTelemetry {
-        self.opened.telemetry(self.errors.load(Ordering::Relaxed))
-    }
-}
-
-impl StreamFacts {
-    /// The figures the developer HUD shows: the buffer's length is the delay of a sound (the
-    /// device's own latency is not reported through this stream), and the errors it has reported.
-    fn telemetry(self, errors: u32) -> wolf_render::AudioTelemetry {
-        let buffer_ms = if self.sample_rate == 0 {
-            0.0
-        } else {
-            self.buffer_frames as f32 * 1000.0 / self.sample_rate as f32
-        };
-        wolf_render::AudioTelemetry {
-            latency_ms: buffer_ms,
-            buffer_ms,
-            sample_rate: self.sample_rate,
-            burst_frames: self.buffer_frames,
-            buffer_frames: self.buffer_frames,
-            low_latency: true,
-            xruns: errors,
-            reopens: 0,
-        }
+        self.link.telemetry()
     }
 }
 
 /// How sinks reach the output device.
 enum Backend {
-    /// A stream opened here with a small fixed buffer ([`open_low_latency`]).
-    LowLatency {
-        /// Dropping the stream stops all audio, so it lives as long as the host.
-        _stream: cpal::Stream,
-        mixer: Arc<DynamicMixerController<f32>>,
-        /// What the stream was opened with, for the developer HUD.
-        opened: StreamFacts,
-        /// Errors the stream has reported (underruns among them), counted by its callback.
-        errors: Arc<AtomicU32>,
-    },
+    /// A stream opened here with a small fixed buffer and kept alive by a supervisor
+    /// ([`cpal_out::open`]): a device that goes away and comes back gets its sound back.
+    LowLatency(cpal_out::LowLatency),
     /// rodio's default stream, with the device's own buffer size.
     Default {
         _stream: OutputStream,
@@ -102,8 +56,8 @@ impl Backend {
     /// Opens the low-latency stream on the default device, else rodio's
     /// default one.
     fn open() -> Result<Self, rodio::StreamError> {
-        if let Some(backend) = open_low_latency() {
-            return Ok(backend);
+        if let Some(stream) = cpal_out::open() {
+            return Ok(Self::LowLatency(stream));
         }
         let (stream, handle) = OutputStream::try_default()?;
         Ok(Self::Default {
@@ -123,7 +77,11 @@ impl Backend {
         S: Source<Item = f32> + Send + 'static,
     {
         match self {
-            Self::LowLatency { mixer, .. } => Ok(play_direct_on_mixer(mixer, source)),
+            Self::LowLatency(stream) => {
+                // A sound wanted while the device is away asks for a new stream at once.
+                stream.link.wake_if_down();
+                Ok(play_direct_on_mixer(&stream.mixer, source))
+            }
             Self::Default { handle, .. } => {
                 let state = Arc::new(SoundState::default());
                 handle.play_raw(Tracked {
@@ -150,7 +108,10 @@ impl Backend {
         S: Source<Item = f32> + Send + 'static,
     {
         match self {
-            Self::LowLatency { mixer, .. } => Ok(play_on_mixer(mixer, source)),
+            Self::LowLatency(stream) => {
+                stream.link.wake_if_down();
+                Ok(play_on_mixer(&stream.mixer, source))
+            }
             Self::Default { handle, .. } => {
                 let (sink, queue) = Sink::new_idle();
                 sink.append(source);
@@ -256,125 +217,6 @@ where
     sink.append(source);
     mixer.add(queue);
     sink
-}
-
-/// The buffer size `value`, the content of [`BUFFER_VARIABLE`], asks for.
-fn requested_buffer(value: Option<&str>) -> Option<u32> {
-    value?.trim().parse().ok().filter(|&frames| frames > 0)
-}
-
-/// The buffer sizes to try, in order: `requested` first, then those of
-/// [`LOW_LATENCY_FRAMES`]; of these, those within the range the device names,
-/// all of them when it names none.
-fn low_latency_buffers(supported: &cpal::SupportedBufferSize, requested: Option<u32>) -> Vec<u32> {
-    requested
-        .into_iter()
-        .chain(LOW_LATENCY_FRAMES)
-        .filter(|frames| match supported {
-            cpal::SupportedBufferSize::Range { min, max } => (*min..=*max).contains(frames),
-            cpal::SupportedBufferSize::Unknown => true,
-        })
-        .fold(Vec::new(), |mut sizes, frames| {
-            if !sizes.contains(&frames) {
-                sizes.push(frames);
-            }
-            sizes
-        })
-}
-
-/// Opens the default output device with a small fixed buffer: stereo at the
-/// device's sample rate, the first of [`low_latency_buffers`] it takes.
-/// `None` when there is no device, it names no usable format, or it refuses
-/// every size; the caller then falls back to a default stream.
-fn open_low_latency() -> Option<Backend> {
-    let device = cpal::default_host().default_output_device()?;
-    let default = device.default_output_config().ok()?;
-    let sample_rate = default.sample_rate();
-    let supported = device
-        .supported_output_configs()
-        .ok()?
-        .find(|range| {
-            range.channels() == STEREO
-                && range.sample_format() == default.sample_format()
-                && (range.min_sample_rate()..=range.max_sample_rate()).contains(&sample_rate)
-        })?
-        .with_sample_rate(sample_rate);
-    let requested = requested_buffer(std::env::var(BUFFER_VARIABLE).ok().as_deref());
-    for frames in low_latency_buffers(supported.buffer_size(), requested) {
-        let config = cpal::StreamConfig {
-            channels: STEREO,
-            sample_rate,
-            buffer_size: cpal::BufferSize::Fixed(frames),
-        };
-        let (controller, source) = mixer::<f32>(STEREO, sample_rate.0);
-        let errors = Arc::new(AtomicU32::new(0));
-        match build_stream(
-            &device,
-            &config,
-            supported.sample_format(),
-            source,
-            Arc::clone(&errors),
-        ) {
-            Ok(stream) if stream.play().is_ok() => {
-                log::info!("audio: {frames}-frame buffer at {} Hz", sample_rate.0);
-                return Some(Backend::LowLatency {
-                    _stream: stream,
-                    mixer: controller,
-                    opened: StreamFacts {
-                        sample_rate: sample_rate.0,
-                        buffer_frames: frames,
-                    },
-                    errors,
-                });
-            }
-            Ok(_) => {}
-            Err(error) => log::debug!("audio: a {frames}-frame buffer is refused: {error}"),
-        }
-    }
-    log::info!("audio: no small buffer accepted; using the default stream");
-    None
-}
-
-/// An output stream on `device` that plays `source`, converted to the
-/// device's sample format (the common ones; another is refused).
-fn build_stream(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    format: cpal::SampleFormat,
-    source: DynamicMixer<f32>,
-    errors: Arc<AtomicU32>,
-) -> Result<cpal::Stream, cpal::BuildStreamError> {
-    match format {
-        cpal::SampleFormat::F32 => stream_of::<f32>(device, config, source, errors),
-        cpal::SampleFormat::I16 => stream_of::<i16>(device, config, source, errors),
-        cpal::SampleFormat::U16 => stream_of::<u16>(device, config, source, errors),
-        _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
-    }
-}
-
-fn stream_of<T>(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    mut source: DynamicMixer<f32>,
-    errors: Arc<AtomicU32>,
-) -> Result<cpal::Stream, cpal::BuildStreamError>
-where
-    T: cpal::SizedSample + cpal::FromSample<f32>,
-{
-    device.build_output_stream(
-        config,
-        move |data: &mut [T], _| {
-            for out in data {
-                // Silence when no sound is playing.
-                *out = T::from_sample(source.next().unwrap_or(0.0));
-            }
-        },
-        move |error| {
-            errors.fetch_add(1, Ordering::Relaxed);
-            eprintln!("an error occurred on the audio output stream: {error}");
-        },
-        None,
-    )
 }
 
 /// An open output device.
@@ -496,9 +338,8 @@ impl DesktopAudio {
     /// default stream plays (it reports nothing) or there is no device.
     pub fn probe(&self) -> Option<AudioProbe> {
         match &self.output.as_ref()?.backend {
-            Backend::LowLatency { opened, errors, .. } => Some(AudioProbe {
-                opened: *opened,
-                errors: Arc::clone(errors),
+            Backend::LowLatency(stream) => Some(AudioProbe {
+                link: stream.link.clone(),
             }),
             Backend::Default { .. } => None,
         }
@@ -676,6 +517,7 @@ pub(crate) mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use rodio::Decoder;
+    use rodio::dynamic_mixer::mixer;
     use std::io::Cursor;
     use wolf_host::native_audio::{
         BGM_CACHE_LIMIT, MidiSource, NO_SOUNDFONT, SOUND_CACHE_LIMIT, SoundBytes, TaggedLoop,
@@ -832,49 +674,6 @@ pub(crate) mod tests {
         dir
     }
 
-    #[test]
-    fn small_buffers_are_those_the_device_takes() {
-        use cpal::SupportedBufferSize::{Range, Unknown};
-        let range = |min, max| Range { min, max };
-        assert_eq!(
-            low_latency_buffers(&range(64, 8192), None),
-            [1024, 512, 2048]
-        );
-        assert_eq!(low_latency_buffers(&range(256, 512), None), [512]);
-        assert_eq!(
-            low_latency_buffers(&range(300, 4096), None),
-            [1024, 512, 2048]
-        );
-        assert_eq!(low_latency_buffers(&range(1024, 8192), None), [1024, 2048]);
-        assert_eq!(
-            low_latency_buffers(&range(16, 128), None),
-            Vec::<u32>::new()
-        );
-        assert_eq!(low_latency_buffers(&Unknown, None), [1024, 512, 2048]);
-    }
-
-    #[test]
-    fn a_requested_buffer_is_tried_first() {
-        use cpal::SupportedBufferSize::{Range, Unknown};
-        let range = Range { min: 64, max: 8192 };
-        assert_eq!(
-            low_latency_buffers(&range, Some(256)),
-            [256, 1024, 512, 2048]
-        );
-        assert_eq!(low_latency_buffers(&range, Some(512)), [512, 1024, 2048]);
-        // One the device refuses is dropped; none asks nothing of it.
-        assert_eq!(low_latency_buffers(&range, Some(16384)), [1024, 512, 2048]);
-        assert_eq!(
-            low_latency_buffers(&Unknown, Some(4096)),
-            [4096, 1024, 512, 2048]
-        );
-        assert_eq!(requested_buffer(Some("256")), Some(256));
-        assert_eq!(requested_buffer(Some(" 2048 ")), Some(2048));
-        assert_eq!(requested_buffer(Some("0")), None);
-        assert_eq!(requested_buffer(Some("fast")), None);
-        assert_eq!(requested_buffer(None), None);
-    }
-
     fn stereo(samples: &[f32]) -> DecodedSound {
         DecodedSound {
             channels: 2,
@@ -1015,15 +814,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_stream_facts_become_the_buffer_delay() {
-        let facts = StreamFacts {
-            sample_rate: 48_000,
-            buffer_frames: 480,
-        };
-        let telemetry = facts.telemetry(3);
-        assert!((telemetry.latency_ms - 10.0).abs() < 1e-3);
-        assert_eq!(telemetry.xruns, 3);
-        assert!(telemetry.low_latency);
+    fn a_silent_engine_has_no_stream_to_probe() {
         assert!(DesktopAudio::silent(None).probe().is_none());
     }
 

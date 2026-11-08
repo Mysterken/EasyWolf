@@ -5,6 +5,7 @@
 
 mod library;
 mod midi;
+pub mod output;
 mod sources;
 
 pub use library::{NO_SOUNDFONT, SoundFiles, SoundLibrary};

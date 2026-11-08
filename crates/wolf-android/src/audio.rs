@@ -99,6 +99,20 @@ impl AudioControl {
     }
 }
 
+impl wolf_host::library::AudioHandle for AudioControl {
+    fn pause(&self) {
+        AudioControl::pause(self);
+    }
+
+    fn resume(&self) {
+        AudioControl::resume(self);
+    }
+
+    fn telemetry(&self) -> Option<wolf_render::AudioTelemetry> {
+        AudioControl::telemetry(self)
+    }
+}
+
 /// Plays audio on the default output device, or nothing when there is none
 /// (headless runs, no permission): every call is then a no-op.
 pub struct AndroidAudio {
