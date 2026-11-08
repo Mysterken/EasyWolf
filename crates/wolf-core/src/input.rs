@@ -183,6 +183,13 @@ pub struct MouseState {
     /// The wheel notches since the last frame, positive up; system variable
     /// 76 collects them.
     pub wheel: i32,
+    /// How far the pointer moved since the last frame, in the same pixels
+    /// (command 124's mouse X / Y delta).
+    pub dx: i32,
+    pub dy: i32,
+    /// The pointer is over the game's window (a finger on a touch screen
+    /// counts).
+    pub inside: bool,
 }
 
 impl MouseState {
@@ -194,6 +201,9 @@ impl MouseState {
         right: false,
         middle: false,
         wheel: 0,
+        dx: 0,
+        dy: 0,
+        inside: false,
     };
 }
 

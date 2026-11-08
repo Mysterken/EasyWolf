@@ -45,7 +45,9 @@ use crate::choice_hit::{ChoiceHitLayout, ChoiceHitSettings};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::direction::Direction;
-use crate::input::{DirectionCodes, DirectionState, HeldFrames, InputSnapshot, WaitCodes};
+use crate::input::{
+    DirectionCodes, DirectionState, HeldFrames, InputSnapshot, MouseState, WaitCodes,
+};
 use crate::key_input::{BasicKeyRead, BasicKeyReads, KeyInput};
 use crate::key_permissions::{KeyMask, KeyPermissions};
 use crate::map_edit::{ChipOverwrite, literal_chip_slot, slot_tile};
@@ -73,7 +75,8 @@ use crate::system_info::{
     SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE,
     SYSTEM_CHOICE_CURSOR_SE, SYSTEM_FACE_GRAPHIC_INDEX, SYSTEM_INITIAL_CHOICE,
     SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y,
-    SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE, is_read_only_system,
+    SYSTEM_RUBY_FONT_SIZE, SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH, SYSTEM_TILE_SIZE,
+    is_read_only_system,
 };
 use crate::text_codes::{
     Align, ExpandedText, FormatCode, TextSpan, expand, expand_regex_values, expand_values,
@@ -2001,7 +2004,9 @@ impl EventInterpreter {
                         pictures,
                         metrics: metrics.get(),
                         screen: ScreenSpace::new(map_info, map_zoom),
+                        mouse: input.held.mouse,
                     };
+                    *mouse_polled |= reads_mouse_info(command);
                     apply_info_operation(command, &mut scope, &sources)
                 }
                 OPCODE_PICTURE => match picture_command(command, &scope) {
@@ -2374,6 +2379,12 @@ impl EventInterpreter {
                     // command's check counts it down.
                     if let Ok(ticks) = u32::try_from(ticks) {
                         event.wait = ticks;
+                    }
+                    // A wait that sets no count still ends the turn: a loop with a
+                    // `Wait 0` runs once a frame instead of spinning through the
+                    // frame (the counted waits end it on the next command's check).
+                    if event.wait == 0 {
+                        return None;
                     }
                     true
                 }
@@ -3723,6 +3734,10 @@ fn run_special(scope: &mut Scope<'_>, sources: &StringSources<'_>, text: &str) -
 /// engine does not know, and the `\` markers Game.exe puts in place before
 /// searching. Source 3 (keyboard input) is
 /// [`open_text_input`]'s.
+/// What Game.exe reads from a command 122 source "variable named by" when the
+/// variable it lands on is not a string one.
+const STRING_SOURCE_ERROR: &str = "<<\"ERROR\">>";
+
 fn apply_string_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
@@ -3782,9 +3797,11 @@ fn apply_string_operation(
                 Some(_) => src,
                 None => variable_named_by(scope, src),
             };
+            // A variable that is not a string one reads as Game.exe's error
+            // text, and the command still runs.
             match scope.get_string(src) {
                 Some(text) => (text, Some(src)),
-                None => return false,
+                None => (STRING_SOURCE_ERROR.to_string(), None),
             }
         }
         _ => return false,
@@ -4088,7 +4105,18 @@ fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>) -> bo
                 }
                 Some(DbCell::Str(cell)) => match op {
                     0 => {
-                        scope.set_string(dest, &cell);
+                        // A number takes the index of the field whose name a
+                        // read of data `-3` gives (Game.exe, command 250).
+                        let field = (address.data_index == DB_FIELD_NAME_DATA
+                            && address.data_name.is_none()
+                            && address.field_name.is_none())
+                        .then_some(address.field_index)
+                        .filter(|field| *field >= 0);
+                        if !scope.set_string(dest, &cell)
+                            && let Some(field) = field
+                        {
+                            scope.set_int(dest, field);
+                        }
                     }
                     1 => {
                         let mut current = scope.get_string(dest).unwrap_or_default();
@@ -4436,6 +4464,8 @@ fn apply_database_lottery(
 
 /// Command 250's data or field index meaning "all" in a write.
 const DB_RESET: i32 = -2;
+/// Command 250's data index that reads a name instead of a cell.
+const DB_FIELD_NAME_DATA: i32 = -3;
 
 /// A command 250 write whose data or field is `-2`:
 /// a reset to the field defaults, whatever the value,
@@ -5521,6 +5551,8 @@ struct InfoSources<'a> {
     metrics: Option<&'a dyn PictureMetrics>,
     /// The camera, tile size and zoom the screen conversions read.
     screen: ScreenSpace,
+    /// The pointer as the frame's input holds it.
+    mouse: MouseState,
 }
 
 /// Command 124 header bits other than the source (bits 12..16) and the
@@ -5660,6 +5692,22 @@ fn info_value(
                 system_field::MAP_WIDTH => Some(map.size.0),
                 system_field::MAP_HEIGHT => Some(map.size.1),
                 system_field::THIS_COMMON_EVENT => or_none(sources.common_event),
+                system_field::MOUSE_LEFT => Some(i32::from(sources.mouse.left)),
+                system_field::MOUSE_RIGHT => Some(i32::from(sources.mouse.right)),
+                system_field::MOUSE_MIDDLE => Some(i32::from(sources.mouse.middle)),
+                system_field::MOUSE_WHEEL => Some(sources.mouse.wheel),
+                system_field::MOUSE_DX => Some(sources.mouse.dx),
+                system_field::MOUSE_DY => Some(sources.mouse.dy),
+                system_field::MOUSE_EVENT => Some(event_under_mouse(sources)),
+                system_field::MOUSE_X => Some(mouse_in_screen(
+                    sources.mouse.x,
+                    scope.get_int(SYSTEM_VARIABLE_REF + SYSTEM_SCREEN_WIDTH.cast_signed()),
+                )),
+                system_field::MOUSE_Y => Some(mouse_in_screen(
+                    sources.mouse.y,
+                    scope.get_int(SYSTEM_VARIABLE_REF + SYSTEM_SCREEN_HEIGHT.cast_signed()),
+                )),
+                system_field::MOUSE_INSIDE => Some(i32::from(sources.mouse.inside)),
                 // The other cases of the table (0..=35) and the
                 // fields past it read 0.
                 _ => Some(0),
@@ -5724,6 +5772,50 @@ fn info_value(
     }
 }
 
+/// Whether command 124 `command` reads the pointer (system information
+/// fields 7..=13, 20, 21 and 29): the game then handles the mouse itself.
+fn reads_mouse_info(command: &EventCommand) -> bool {
+    use system_field as f;
+    let source = command.int_args.get(1).map(|header| (header >> 12) & 0x0F);
+    let field = command.int_args.get(2).copied();
+    source == Some(3)
+        && field.is_some_and(|field| {
+            (f::MOUSE_LEFT..=f::MOUSE_EVENT).contains(&field)
+                || [f::MOUSE_X, f::MOUSE_Y, f::MOUSE_INSIDE].contains(&field)
+        })
+}
+
+/// The ID of the map event on the tile under the pointer, 0 for the hero when no
+/// event stands there, -1 for no one (the pointer off the map included).
+///
+/// Provisional: the event is looked for before the hero, on the tile the
+/// screen point lands on ([`ScreenSpace`], so the camera and zoom count).
+fn event_under_mouse(sources: &InfoSources<'_>) -> i32 {
+    let (x, y) = (sources.mouse.x, sources.mouse.y);
+    let tile = |mode| sources.screen.read_screen_point(mode, x, y);
+    let (Some(tile_x), Some(tile_y)) = (tile(SubMode::TileX), tile(SubMode::TileY)) else {
+        return -1;
+    };
+    if let Some(id) = sources.map.event_at(tile_x, tile_y) {
+        return i32::try_from(id).unwrap_or(-1);
+    }
+    let hero = sources.map.hero.position;
+    if (hero.x.div_euclid(2), hero.y.div_euclid(2)) == (tile_x, tile_y) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// `position` held to `0..size` pixels (`size` unknown, 0 or less: as it is).
+fn mouse_in_screen(position: i32, size: i32) -> i32 {
+    if size > 0 {
+        position.clamp(0, size - 1)
+    } else {
+        position
+    }
+}
+
 /// Command 124 system information fields, in the editor's order ("Current
 /// Map ID; Playing BGM Number; Playing BGS Number; BGM Playback Position;
 /// BGS Playback Position; Current BGM Length; Current BGS Length; Mouse
@@ -5738,10 +5830,26 @@ mod system_field {
     pub const BGS_POSITION: i32 = 4;
     pub const BGM_LENGTH: i32 = 5;
     pub const BGS_LENGTH: i32 = 6;
+    /// The buttons held (1) or not (0).
+    pub const MOUSE_LEFT: i32 = 7;
+    pub const MOUSE_RIGHT: i32 = 8;
+    pub const MOUSE_MIDDLE: i32 = 9;
+    /// The wheel notches this frame, positive up.
+    pub const MOUSE_WHEEL: i32 = 10;
+    /// How far the pointer moved this frame.
+    pub const MOUSE_DX: i32 = 11;
+    pub const MOUSE_DY: i32 = 12;
+    /// The ID of the map event under the pointer.
+    pub const MOUSE_EVENT: i32 = 13;
     pub const THIS_EVENT: i32 = 14;
     pub const MAP_WIDTH: i32 = 15;
     pub const MAP_HEIGHT: i32 = 16;
     pub const THIS_COMMON_EVENT: i32 = 17;
+    /// The pointer's position in the game's pixels.
+    pub const MOUSE_X: i32 = 20;
+    pub const MOUSE_Y: i32 = 21;
+    /// 1 while the pointer is over the game's window.
+    pub const MOUSE_INSIDE: i32 = 29;
 }
 
 /// Command 130's arguments: target, x, y, map ID, flags. Checked on the
@@ -6522,6 +6630,20 @@ mod tests {
         interpreter.start(SCOPE, &[clear, append("x"), append("y")]);
         interpreter.resume(NONE, &mut vars);
         assert_eq!(vars.variables.string(0), "xy");
+    }
+
+    #[test]
+    fn a_source_two_that_names_no_string_variable_writes_the_error_text() {
+        // A common event's `122` on a variable that holds a number:
+        // `[S0, 2, 1600023]` where 1600023 holds a number.
+        let (mut interpreter, mut world) = run(&[command(122, &[3_000_000, 2, 1_600_023])]);
+        world.variables.set_int(SCOPE, 1_600_023, 100);
+        world.variables.set_string(3_000_000, "old");
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(world.variables.string(0), "<<\"ERROR\">>");
     }
 
     #[test]
@@ -7945,6 +8067,7 @@ mod tests {
                 right,
                 middle: false,
                 wheel: 0,
+                ..crate::input::MouseState::NONE
             },
             ..InputSnapshot::NONE
         })
@@ -8429,9 +8552,27 @@ mod tests {
             assert_eq!(interpreter.resume(NONE, &mut world), None, "tick {tick}");
         }
         assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
-        // A wait of 0 does not pause.
+        // A wait of 0 still ends the frame, and holds no longer.
         let (mut interpreter, mut world) = run(&[command(180, &[0]), message("now")]);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
         assert_eq!(interpreter.resume(NONE, &mut world), shown("now"));
+    }
+
+    #[test]
+    fn a_loop_with_a_wait_of_0_runs_once_a_frame() {
+        // A footstep loop `Loop { SE; Wait 0 }` played its sound 50,000 times a
+        // frame before the wait ended the frame.
+        let body = [
+            command(170, &[]),
+            at(1, add(0, 1)),
+            at(1, command(180, &[0])),
+            command(498, &[]),
+        ];
+        let (mut interpreter, mut world) = run(&body);
+        for frame in 1..=3 {
+            assert_eq!(interpreter.resume(NONE, &mut world), None);
+            assert_eq!(v(&world, 0), frame, "frame {frame}");
+        }
     }
 
     #[test]
@@ -8485,6 +8626,7 @@ mod tests {
         world.variables.set_int(SCOPE, 1_100_000, -255);
         world.variables.set_int(SCOPE, 2_000_000, 1);
         interpreter.resume(NONE, &mut world);
+        let gain = |percent| crate::audio::volume_gain(percent, 2.0);
         let effect = |file: &str, volume, pitch, pan, delay| SoundEffect {
             file: file.to_owned(),
             volume,
@@ -8497,10 +8639,10 @@ mod tests {
             interpreter.take_sounds(),
             [
                 effect("SE/System_Get2_wolf.ogg", 1.0, 1.0, 0.0, 0),
-                effect("SE/Effect_Bomb1_panop.ogg", 0.6, 0.7, 0.0, 0),
-                effect("SystemFile/SE_Cursor.ogg", 0.5, 1.2, -1.0, 0),
+                effect("SE/Effect_Bomb1_panop.ogg", gain(60), 0.7, 0.0, 0),
+                effect("SystemFile/SE_Cursor.ogg", gain(50), 1.2, -1.0, 0),
                 // `int_args[1]` is a sound effect's delay.
-                effect("SystemFile/SE_Cursor.ogg", 0.5, 1.2, 0.0, 9),
+                effect("SystemFile/SE_Cursor.ogg", gain(50), 1.2, 0.0, 9),
             ]
         );
         assert!(interpreter.take_sounds().is_empty());
@@ -9037,10 +9179,11 @@ mod tests {
         let sounds = interpreter.take_sounds();
         assert_eq!(sounds.len(), 1);
         assert_eq!(sounds[0].file, "SE/Hit.ogg");
-        // 300 % volume caps at 2.0, 20 % pitch at 0.5, pan 999 at 1.0.
+        // 300 % volume caps at 2.0 (then the volume curve), 20 % pitch at 0.5,
+        // pan 999 at 1.0.
         assert_eq!(
             (sounds[0].volume, sounds[0].pitch, sounds[0].pan),
-            (2.0, 0.5, 1.0)
+            (2.0_f32.sqrt(), 0.5, 1.0)
         );
     }
 
@@ -9335,6 +9478,27 @@ mod tests {
             str_args: vec![WolfString::new(text)],
             ..command(122, &[dest, 0, 0])
         }
+    }
+
+    #[test]
+    fn command_250_reads_a_field_name_with_data_minus_3() {
+        // A common event reading field names: `[type, -3, field, 0x1000, dest]`.
+        let name = db_world()
+            .databases
+            .field_name(crate::database::DbKind::Variable, 0, 0)
+            .expect("field 0 of type 0");
+        let into_string = command(250, &[0, -3, 0, 0x1000, 3_000_000]);
+        let world = run_to_end(&[into_string], db_world());
+        assert_eq!(world.variables.string(0), name);
+        // A number takes the field's index instead.
+        let into_number = command(250, &[0, -3, 0, 0x1000, 2_000_000]);
+        let mut start = db_world();
+        start.variables.set_int(SCOPE, 2_000_000, 77);
+        let world = run_to_end(&[into_number], start);
+        assert_eq!(v(&world, 0), 0);
+        let into_number = command(250, &[1, -3, 1, 0x1000, 2_000_000]);
+        let world = run_to_end(&[into_number], db_world());
+        assert_eq!(v(&world, 0), 1);
     }
 
     #[test]
@@ -10479,6 +10643,77 @@ mod tests {
         );
         assert_eq!(values, [3, 7, 20, 15, -1, 0, -1, 0]);
         assert_eq!(skipped, []);
+    }
+
+    #[test]
+    fn info_reads_the_mouse() {
+        // A mouse-driven game polls the pointer with source 3 fields
+        // 7..=13, 20, 21 and 29.
+        let map = MapInfo {
+            tile_size: 32,
+            ..info_map()
+        };
+        let read = |i: i32, field| command(124, &[2_000_000 + i, 0x3000, field]);
+        let fields = [7, 8, 9, 10, 11, 12, 13, 20, 21, 29];
+        let commands: Vec<_> = (0..).zip(fields).map(|(i, field)| read(i, field)).collect();
+        let run = |mouse: MouseState| {
+            let mut world = EventWorld {
+                map_info: map.clone(),
+                ..EventWorld::default()
+            };
+            world.variables.system.insert(SYSTEM_SCREEN_WIDTH, 640);
+            world.variables.system.insert(SYSTEM_SCREEN_HEIGHT, 480);
+            let mut interpreter = EventInterpreter::new();
+            interpreter.start(SCOPE, &commands);
+            let input = ControlInput::press(InputSnapshot {
+                mouse,
+                ..InputSnapshot::NONE
+            });
+            interpreter.resume(input, &mut world);
+            let values: Vec<i32> = (0..10)
+                .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
+                .collect();
+            (
+                values,
+                interpreter.take_unsupported().len(),
+                world.mouse_polled,
+            )
+        };
+        // Over map event 7's tile (4, 3): the buttons, wheel, moves, event, the
+        // position and "inside".
+        let on_event = MouseState {
+            x: 4 * 32 + 5,
+            y: 3 * 32 + 5,
+            left: true,
+            right: false,
+            middle: true,
+            wheel: -2,
+            dx: 6,
+            dy: -3,
+            inside: true,
+        };
+        let (values, skipped, polled) = run(on_event);
+        assert_eq!(values, [1, 0, 1, -2, 6, -3, 7, 133, 101, 1]);
+        assert_eq!((skipped, polled), (0, true));
+        // Event 12's tile (2, 2), the hero's tile (7, 11), and a tile of no one.
+        let at = |tile: (i32, i32)| MouseState {
+            x: tile.0 * 32 + 1,
+            y: tile.1 * 32 + 1,
+            ..MouseState::NONE
+        };
+        assert_eq!(run(at((2, 2))).0[6], 12);
+        assert_eq!(run(at((7, 11))).0[6], 0);
+        assert_eq!(run(at((18, 0))).0[6], -1);
+        // Outside the window: the position held to the screen, "inside" 0.
+        let (values, ..) = run(MouseState {
+            x: 700,
+            y: -5,
+            ..MouseState::NONE
+        });
+        assert_eq!((values[7], values[8], values[9]), (639, 0, 0));
+        // A read of another field is not a read of the mouse.
+        assert!(!reads_mouse_info(&read(0, 14)));
+        assert!(reads_mouse_info(&read(0, 29)));
     }
 
     #[test]
@@ -12165,7 +12400,7 @@ mod tests {
         let battle = world.start_map_bgm(1).unwrap();
         assert_eq!(
             (battle.file.as_str(), battle.volume),
-            ("BGM/Battle.ogg", 1.1)
+            ("BGM/Battle.ogg", crate::audio::volume_gain(110, 4.0))
         );
         assert_eq!(bgm_levels(&world), (110, 90));
         assert_eq!(world.playing_bgm, Some(1));

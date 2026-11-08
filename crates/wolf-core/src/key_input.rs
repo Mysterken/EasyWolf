@@ -918,6 +918,7 @@ mod tests {
                 right,
                 middle,
                 wheel: 0,
+                ..MouseState::NONE
             },
             ..InputSnapshot::default()
         };

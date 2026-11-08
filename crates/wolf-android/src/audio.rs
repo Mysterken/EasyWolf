@@ -467,7 +467,8 @@ impl AndroidAudio {
         if found.is_none() {
             self.report(relative, "file not found");
         }
-        found
+        // An Ogg file's comments that are not UTF-8 are made ASCII: the decoder refuses them.
+        found.map(|(path, bytes)| (path, wolf_host::vorbis_comments::repaired(bytes)))
     }
 
     fn report(&self, file: &str, reason: &str) {

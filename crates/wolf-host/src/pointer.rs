@@ -136,6 +136,9 @@ impl Pointer {
             right: held(POINTER_RIGHT),
             middle: held(POINTER_MIDDLE),
             wheel: before.wheel,
+            dx: before.dx,
+            dy: before.dy,
+            inside: before.inside,
         };
         self.pressed.left |= self.held.left && !before.left;
         self.pressed.right |= self.held.right && !before.right;
@@ -154,17 +157,31 @@ impl Pointer {
         }
     }
 
+    /// Whether the pointer is over the game ([`MouseState::inside`]).
+    pub fn set_inside(&mut self, inside: bool) {
+        self.held.inside = inside;
+    }
+
+    /// The pointer moved by `(dx, dy)`; the next frame's mouse carries the moves it has not
+    /// seen yet, added up ([`Self::mouse`]).
+    pub fn add_move(&mut self, dx: i32, dy: i32) {
+        self.held.dx = self.held.dx.saturating_add(dx);
+        self.held.dy = self.held.dy.saturating_add(dy);
+    }
+
     /// The wheel turned `ticks` notches (positive up); the next frame's mouse
     /// carries them ([`Self::mouse`]).
     pub fn add_wheel(&mut self, ticks: i32) {
         self.held.wheel = self.held.wheel.saturating_add(ticks);
     }
 
-    /// Forgets the presses and wheel notches a frame has now seen; call after a
+    /// Forgets the presses, wheel notches and moves a frame has now seen; call after a
     /// frame ran its ticks.
     pub fn end_frame(&mut self) {
         self.pressed = MouseState::NONE;
         self.held.wheel = 0;
+        self.held.dx = 0;
+        self.held.dy = 0;
     }
 }
 
@@ -692,7 +709,16 @@ impl PointerInput {
             (Some(_), false) => POINTER_LEFT,
             (Some(_), true) => POINTER_RIGHT,
         };
+        let inside = self.cursor_inside || self.finger.is_some();
+        let before = self.pointer.mouse();
         self.pointer.set(self.position, self.buttons | touch);
+        // A move counts when the pointer was over the game before and is now: one that comes
+        // from or goes to the margin has no place to be measured from.
+        if before.inside && inside {
+            self.pointer
+                .add_move(self.position.0 - before.x, self.position.1 - before.y);
+        }
+        self.pointer.set_inside(inside);
     }
 }
 
@@ -850,6 +876,7 @@ mod tests {
             MouseState {
                 x: 10,
                 y: 20,
+                inside: true,
                 ..MouseState::NONE
             }
         );
@@ -882,6 +909,7 @@ mod tests {
             MouseState {
                 x: 5,
                 y: 120,
+                inside: true,
                 ..MouseState::NONE
             }
         );
@@ -1056,6 +1084,35 @@ mod tests {
         input.advance(MS(1));
         let mouse = frame(&mut input);
         assert!(mouse.right && !mouse.left, "right again");
+    }
+
+    #[test]
+    fn the_mouse_reports_its_moves_and_whether_it_is_over_the_game() {
+        let mut input = PointerInput::new();
+        assert!(!input.mouse().inside, "no mouse seen yet");
+        // Entering the game moves from nowhere: no delta, then the moves add up.
+        input.cursor(on_game(10, 20));
+        let seen = frame(&mut input);
+        assert_eq!((seen.inside, seen.dx, seen.dy), (true, 0, 0));
+        input.cursor(on_game(15, 18));
+        input.cursor(on_game(25, 30));
+        let seen = frame(&mut input);
+        assert_eq!((seen.x, seen.y, seen.dx, seen.dy), (25, 30, 15, 10));
+        let seen = frame(&mut input);
+        assert_eq!((seen.dx, seen.dy), (0, 0), "seen once");
+        // In the margin of the window the pointer is not over the game; coming back
+        // starts no jump.
+        input.cursor(in_margin(400, 400));
+        assert!(!input.mouse().inside);
+        input.cursor(None);
+        assert!(!input.mouse().inside);
+        input.cursor(on_game(30, 30));
+        let seen = frame(&mut input);
+        assert_eq!((seen.inside, seen.dx, seen.dy), (true, 0, 0));
+        // A finger is over the game as well.
+        input.cursor(None);
+        input.touch_start(1, on_game(40, 60));
+        assert!(input.mouse().inside);
     }
 
     #[test]

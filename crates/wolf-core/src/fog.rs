@@ -132,6 +132,15 @@ pub fn fog_row(databases: &Databases, number: i32) -> Option<FogSpec> {
     })
 }
 
+/// Whether row `number` of the fog list is there with an empty file name (the row that
+/// clears the fog).
+fn fog_row_is_blank(databases: &Databases, number: i32) -> bool {
+    i32::try_from(PANORAMA_IMAGE_TYPE)
+        .ok()
+        .and_then(|list| system_cell(databases, list, number, 0))
+        .is_some_and(|cell| matches!(cell, DbCell::Str(file) if file.is_empty()))
+}
+
 /// What the host must do after [`FogLayer::sync`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FogLoad {
@@ -214,7 +223,12 @@ impl FogLayer {
             return Some(FogLoad::Clear);
         }
         let Some(spec) = fog_row(databases, number) else {
-            return Some(FogLoad::RowMissing(number));
+            // A row that is there and names no file is how a game clears its fog.
+            return Some(if fog_row_is_blank(databases, number) {
+                FogLoad::Clear
+            } else {
+                FogLoad::RowMissing(number)
+            });
         };
         variables.system.insert(SYSTEM_FOG_SPEED_X, spec.speed_x);
         variables.system.insert(SYSTEM_FOG_SPEED_Y, spec.speed_y);
@@ -469,6 +483,22 @@ mod tests {
         );
         assert_eq!(layer.accumulators(), (0, 0));
         assert!(!layer.is_drawn());
+    }
+
+    #[test]
+    fn a_row_with_no_file_clears_the_fog_without_a_missing_row() {
+        // A game switches to a blank row to clear the fog.
+        let mut variables = vars(0);
+        let mut layer = FogLayer::new();
+        let dbs = databases(&[("", 1, 1, 1), ("Fog/a.png", 1, 1, 1)], true);
+        assert_eq!(layer.sync(&mut variables, &dbs), Some(FogLoad::Clear));
+        assert!(!layer.is_drawn());
+        // A row past the list stays a missing one.
+        variables.system.insert(SYSTEM_FOG_NUMBER, 2);
+        assert_eq!(
+            layer.sync(&mut variables, &dbs),
+            Some(FogLoad::RowMissing(2))
+        );
     }
 
     #[test]

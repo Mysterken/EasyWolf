@@ -685,12 +685,21 @@ pub fn load_databases(data: &dyn GameFiles) -> Databases {
     )
 }
 
-/// `BasicData/CommonEvent.dat`, or no common events when missing or unparsable.
+/// `BasicData/CommonEvent.dat`, or no common events when missing or unparsable
+/// (an unparsable file is logged: a game without its common events does not run).
 pub fn load_common_events(data: &dyn GameFiles) -> CommonEvents {
-    data.read("BasicData/CommonEvent.dat")
-        .and_then(|bytes| WolfCommonEventData::from_bytes(&bytes).ok())
-        .map(|data| CommonEvents::new(&data.events))
-        .unwrap_or_default()
+    let Some(bytes) = data.read("BasicData/CommonEvent.dat") else {
+        return CommonEvents::default();
+    };
+    match WolfCommonEventData::from_bytes(&bytes) {
+        Ok(data) => CommonEvents::new(&data.events),
+        Err(err) => {
+            log::warn!(
+                "BasicData/CommonEvent.dat cannot be read, no common events are loaded: {err}"
+            );
+            CommonEvents::default()
+        }
+    }
 }
 
 /// The images the engine loads for `map` (map `map_id`, if known) as it

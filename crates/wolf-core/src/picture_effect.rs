@@ -60,7 +60,8 @@ pub enum PictureEffect {
     /// Types 8 ("Auto Switch Pattern (One)"), 9 (Loop) and 10 (Round Trip),
     /// `[header, interval, first ID, last ID, first, last, _]`: the
     /// pattern goes from `first` to `last` one step every `interval` frames
-    /// (already divided by the frame step); 0 never steps.
+    /// (already divided by the frame step); 0 stops the switch, and the
+    /// picture shows its own pattern.
     AutoPattern {
         first: i32,
         last: i32,
@@ -579,7 +580,12 @@ impl PictureEffects {
                 last,
                 interval,
                 mode,
-            } => self.auto_pattern = Some(AutoPattern::new(first, last, interval, mode)),
+            } => {
+                // An interval of 0 stops the switch: the picture shows
+                // its own pattern again, not the first cell of the range.
+                self.auto_pattern =
+                    (interval > 0).then(|| AutoPattern::new(first, last, interval, mode));
+            }
             PictureEffect::AutoScale {
                 x,
                 y,
@@ -920,6 +926,19 @@ mod tests {
     }
 
     #[test]
+    fn auto_pattern_with_an_interval_of_0_stops_the_switch() {
+        // A mouth animation: a 290 with interval 0 gives the picture its
+        // own pattern back instead of cell `first`.
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_pattern(3, 3, 0, PatternMode::Loop));
+        assert_eq!(patterns(&mut effects, 2), [None; 3]);
+        effects.apply(auto_pattern(1, 4, 1, PatternMode::Loop));
+        assert_eq!(patterns(&mut effects, 1), [1, 2].map(Some));
+        effects.apply(auto_pattern(1, 4, 0, PatternMode::Loop));
+        assert_eq!(patterns(&mut effects, 2), [None; 3]);
+    }
+
+    #[test]
     fn auto_pattern_loop_wraps_from_the_last_to_the_first() {
         // The UTF-8 3.x game's TV: `290 [144, 5, -1520, -1520, 1, 4, 0]`.
         let mut effects = PictureEffects::default();
@@ -955,15 +974,16 @@ mod tests {
     }
 
     #[test]
-    fn auto_pattern_of_one_pattern_or_no_interval_stays_put() {
+    fn auto_pattern_of_one_pattern_stays_put_and_no_interval_stops_it() {
         let mut effects = PictureEffects::default();
         for mode in [PatternMode::Once, PatternMode::Loop, PatternMode::RoundTrip] {
             effects.apply(auto_pattern(2, 2, 1, mode));
             assert_eq!(patterns(&mut effects, 3), [Some(2); 4], "{mode:?}");
         }
-        // An interval of 0 never steps, but the first pattern shows.
+        // An interval of 0 stops the switch: the picture's own pattern shows (Game.exe
+        // draws the picture when no effect runs).
         effects.apply(auto_pattern(1, 4, 0, PatternMode::Loop));
-        assert_eq!(patterns(&mut effects, 3), [Some(1); 4]);
+        assert_eq!(patterns(&mut effects, 3), [None; 4]);
     }
 
     #[test]
