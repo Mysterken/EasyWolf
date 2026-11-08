@@ -146,35 +146,12 @@ impl Texture {
             }
             return;
         }
-        let toning = offsets != [0; 3];
-        let lut = if toning {
-            tone_lut(offsets)
-        } else {
-            [[0; 256]; 3]
-        };
-        let [r_lut, g_lut, b_lut] = &lut;
+        let lut = (offsets != [0; 3]).then(|| tone_lut(offsets));
         for (src_row, d0) in rows {
             let Some(dst_row) = dest.pixels.get_mut(d0..d0 + len) else {
                 continue;
             };
-            for (&src_px, dst_px) in src_row.iter().zip(dst_row.iter_mut()) {
-                // Toning keeps alpha, and a zero alpha stays zero under any opacity.
-                if src_px.a == 0 {
-                    continue;
-                }
-                let mut color = src_px;
-                if toning {
-                    color.r = r_lut[usize::from(color.r)];
-                    color.g = g_lut[usize::from(color.g)];
-                    color.b = b_lut[usize::from(color.b)];
-                }
-                let color = with_opacity(color, opacity);
-                match color.a {
-                    0 => {}
-                    u8::MAX => *dst_px = color,
-                    _ => *dst_px = color.blend_over(*dst_px),
-                }
-            }
+            blit_row_toned(src_row, dst_row, lut.as_ref(), opacity);
         }
     }
 
@@ -318,6 +295,44 @@ fn blit_row_untoned(src: &[Color], dst: &mut [Color]) {
     for (&src_px, dst_px) in src_rest.iter().zip(dst_rest.iter_mut()) {
         blit_pixel(src_px, dst_px);
     }
+}
+
+/// One row of a toned or translucent blit. A chunk of four transparent pixels is skipped without
+/// touching `dst` or the tone tables (toning keeps alpha, and a zero alpha stays zero under any
+/// opacity); the other chunks, and the up to three pixels left over, go pixel by pixel.
+fn blit_row_toned(src: &[Color], dst: &mut [Color], lut: Option<&[[u8; 256]; 3]>, opacity: u8) {
+    let (src_chunks, src_rest) = src.as_chunks::<4>();
+    let (dst_chunks, dst_rest) = dst.as_chunks_mut::<4>();
+    for (s, d) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+        let alphas = u32::from(s[0].a)
+            | (u32::from(s[1].a) << 8)
+            | (u32::from(s[2].a) << 16)
+            | (u32::from(s[3].a) << 24);
+        if alphas == 0 {
+            continue;
+        }
+        for (&src_px, dst_px) in s.iter().zip(d.iter_mut()) {
+            blit_pixel_toned(src_px, dst_px, lut, opacity);
+        }
+    }
+    for (&src_px, dst_px) in src_rest.iter().zip(dst_rest.iter_mut()) {
+        blit_pixel_toned(src_px, dst_px, lut, opacity);
+    }
+}
+
+/// `src`, toned by `lut` when there is one and scaled by `opacity`, over `dst`.
+#[inline]
+fn blit_pixel_toned(src: Color, dst: &mut Color, lut: Option<&[[u8; 256]; 3]>, opacity: u8) {
+    if src.a == 0 {
+        return;
+    }
+    let mut color = src;
+    if let Some([r_lut, g_lut, b_lut]) = lut {
+        color.r = r_lut[usize::from(color.r)];
+        color.g = g_lut[usize::from(color.g)];
+        color.b = b_lut[usize::from(color.b)];
+    }
+    blit_pixel(with_opacity(color, opacity), dst);
 }
 
 /// `src` over `dst`, leaving `dst` alone where `src` is transparent.

@@ -42,6 +42,11 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# The software rasteriser is the per-frame hot loop: it keeps full vectorization, unrolling and
+# inlining while the rest of the workspace stays size-optimized.
+[profile.release.package.wolf-render]
+opt-level = 3
+
 # The verification tools (`just audit-corpus`, `just audit-mem`) are optimized for speed and keep
 # unwinding: the corpus sweeps catch the panic of one game and go on with the next.
 [profile.audit]
