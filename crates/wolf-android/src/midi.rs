@@ -368,8 +368,9 @@ pub fn load_soundfont(reader: &mut impl Read) -> Result<SoundFont, String> {
     SoundFont::new(reader).map_err(|error| error.to_string())
 }
 
-/// Blocks the ring holds ahead of the audio callback: about 93 ms of music.
-const RING_BLOCKS: usize = 8;
+/// Blocks the ring holds ahead of the audio callback: 3 blocks of 512 frames, about 35 ms of music
+/// at 44.1 kHz (8 held it 93 ms behind the game, on top of the stream's own delay).
+const RING_BLOCKS: usize = 3;
 
 /// Renders a MIDI file through a SoundFont, one block at a time, on the ring's thread: the
 /// synthesizer is built there too, so neither it nor a block costs the audio callback anything.

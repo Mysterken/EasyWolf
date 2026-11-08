@@ -49,6 +49,8 @@ pub struct HudStats {
     pub draw_time_us: u64,
     /// Heap in use, where the platform can report it.
     pub heap_bytes: Option<usize>,
+    /// Audio output latency in milliseconds, where the platform's stream reports it.
+    pub audio_latency_ms: Option<f32>,
 }
 
 /// The UI scale for a window: whole multiples of the 480-pixel short side, at least 1. One
@@ -848,6 +850,9 @@ fn hud_lines(mode: HudMode, stats: &HudStats) -> Vec<String> {
                     stats.tick_time_us, stats.draw_time_us
                 ),
             ];
+            if let Some(ms) = stats.audio_latency_ms {
+                lines.push(format!("Audio: {:.1}ms", finite_or_zero(ms)));
+            }
             if let Some(bytes) = stats.heap_bytes {
                 lines.push(format!("RAM: {}", mebibytes(bytes)));
             }
@@ -1009,6 +1014,7 @@ mod tests {
             tick_time_us: 120,
             draw_time_us: 350,
             heap_bytes: Some(50_541_363),
+            audio_latency_ms: None,
         }
     }
 
@@ -1341,6 +1347,33 @@ mod tests {
     }
 
     #[test]
+    fn audio_telemetry_renders_in_the_detailed_hud() {
+        let with_audio = HudStats {
+            audio_latency_ms: Some(12.34),
+            ..stats()
+        };
+        assert_eq!(
+            hud_lines(HudMode::Detailed, &with_audio),
+            [
+                "FPS: 59.9 (16.6ms)",
+                "Tick: 120us | Draw: 350us",
+                "Audio: 12.3ms",
+                "RAM: 48.2 MiB"
+            ]
+        );
+        // The shorter modes do not carry it; neither does a stream that reports nothing.
+        for mode in [HudMode::Minimal, HudMode::Standard] {
+            assert_eq!(hud_lines(mode, &with_audio), hud_lines(mode, &stats()));
+        }
+        assert_eq!(hud_lines(HudMode::Detailed, &stats()).len(), 3);
+        let broken = HudStats {
+            audio_latency_ms: Some(f32::NAN),
+            ..stats()
+        };
+        assert_eq!(hud_lines(HudMode::Detailed, &broken)[2], "Audio: 0.0ms");
+    }
+
+    #[test]
     fn hud_text_survives_non_finite_stats() {
         let s = HudStats {
             fps: f32::NAN,
@@ -1490,6 +1523,7 @@ mod tests {
             tick_time_us: 5,
             draw_time_us: 7,
             heap_bytes: Some(1 << 20),
+            audio_latency_ms: Some(4.5),
         };
         let wide = HudStats {
             fps: 144.4,
@@ -1497,6 +1531,7 @@ mod tests {
             tick_time_us: 99_999,
             draw_time_us: 12_345,
             heap_bytes: Some(1 << 30),
+            audio_latency_ms: Some(123.4),
         };
         for (w, h) in [(640, 480), (1920, 1080), (2400, 1080)] {
             for mode in MODES {

@@ -9,7 +9,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::dynamic_mixer::{DynamicMixer, DynamicMixerController, mixer};
@@ -25,6 +25,11 @@ use crate::midi::{MidiSource, SoundFontLoader, SoundFontSource, find_soundfont};
 /// Files kept in memory (decoded sound effects, encoded music); each cache
 /// is emptied when it grows past this.
 pub const SOUND_CACHE_LIMIT: usize = 64;
+
+/// How many encoded music files stay in memory: the track playing, the one before it that a
+/// scene change returns to, and room for a battle theme and a jingle. A track is megabytes, so
+/// the cache is kept short (the sound effects, which are small, have [`SOUND_CACHE_LIMIT`]).
+pub const BGM_CACHE_LIMIT: usize = 4;
 
 /// Encoded file bytes, shared between plays.
 type SoundBytes = Arc<[u8]>;
@@ -172,6 +177,50 @@ const BUFFER_VARIABLE: &str = "EASYWOLF_AUDIO_BUFFER";
 /// the device names no default.
 const STEREO: u16 = 2;
 
+/// What a low-latency stream was opened with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StreamFacts {
+    sample_rate: u32,
+    buffer_frames: u32,
+}
+
+/// A handle on what the output stream reports, which the app reads once per frame for the
+/// developer HUD while the host owns the audio engine itself.
+#[derive(Debug, Clone)]
+pub struct AudioProbe {
+    opened: StreamFacts,
+    errors: Arc<AtomicU32>,
+}
+
+impl AudioProbe {
+    /// The stream's figures as of now.
+    pub fn telemetry(&self) -> wolf_render::AudioTelemetry {
+        self.opened.telemetry(self.errors.load(Ordering::Relaxed))
+    }
+}
+
+impl StreamFacts {
+    /// The figures the developer HUD shows: the buffer's length is the delay of a sound (the
+    /// device's own latency is not reported through this stream), and the errors it has reported.
+    fn telemetry(self, errors: u32) -> wolf_render::AudioTelemetry {
+        let buffer_ms = if self.sample_rate == 0 {
+            0.0
+        } else {
+            self.buffer_frames as f32 * 1000.0 / self.sample_rate as f32
+        };
+        wolf_render::AudioTelemetry {
+            latency_ms: buffer_ms,
+            buffer_ms,
+            sample_rate: self.sample_rate,
+            burst_frames: self.buffer_frames,
+            buffer_frames: self.buffer_frames,
+            low_latency: true,
+            xruns: errors,
+            reopens: 0,
+        }
+    }
+}
+
 /// How sinks reach the output device.
 enum Backend {
     /// A stream opened here with a small fixed buffer ([`open_low_latency`]).
@@ -179,6 +228,10 @@ enum Backend {
         /// Dropping the stream stops all audio, so it lives as long as the host.
         _stream: cpal::Stream,
         mixer: Arc<DynamicMixerController<f32>>,
+        /// What the stream was opened with, for the developer HUD.
+        opened: StreamFacts,
+        /// Errors the stream has reported (underruns among them), counted by its callback.
+        errors: Arc<AtomicU32>,
     },
     /// rodio's default stream, with the device's own buffer size.
     Default {
@@ -396,12 +449,24 @@ fn open_low_latency() -> Option<Backend> {
             buffer_size: cpal::BufferSize::Fixed(frames),
         };
         let (controller, source) = mixer::<f32>(STEREO, sample_rate.0);
-        match build_stream(&device, &config, supported.sample_format(), source) {
+        let errors = Arc::new(AtomicU32::new(0));
+        match build_stream(
+            &device,
+            &config,
+            supported.sample_format(),
+            source,
+            Arc::clone(&errors),
+        ) {
             Ok(stream) if stream.play().is_ok() => {
                 log::info!("audio: {frames}-frame buffer at {} Hz", sample_rate.0);
                 return Some(Backend::LowLatency {
                     _stream: stream,
                     mixer: controller,
+                    opened: StreamFacts {
+                        sample_rate: sample_rate.0,
+                        buffer_frames: frames,
+                    },
+                    errors,
                 });
             }
             Ok(_) => {}
@@ -419,11 +484,12 @@ fn build_stream(
     config: &cpal::StreamConfig,
     format: cpal::SampleFormat,
     source: DynamicMixer<f32>,
+    errors: Arc<AtomicU32>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError> {
     match format {
-        cpal::SampleFormat::F32 => stream_of::<f32>(device, config, source),
-        cpal::SampleFormat::I16 => stream_of::<i16>(device, config, source),
-        cpal::SampleFormat::U16 => stream_of::<u16>(device, config, source),
+        cpal::SampleFormat::F32 => stream_of::<f32>(device, config, source, errors),
+        cpal::SampleFormat::I16 => stream_of::<i16>(device, config, source, errors),
+        cpal::SampleFormat::U16 => stream_of::<u16>(device, config, source, errors),
         _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
     }
 }
@@ -432,6 +498,7 @@ fn stream_of<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     mut source: DynamicMixer<f32>,
+    errors: Arc<AtomicU32>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError>
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
@@ -444,7 +511,10 @@ where
                 *out = T::from_sample(source.next().unwrap_or(0.0));
             }
         },
-        |error| eprintln!("an error occurred on the audio output stream: {error}"),
+        move |error| {
+            errors.fetch_add(1, Ordering::Relaxed);
+            eprintln!("an error occurred on the audio output stream: {error}");
+        },
         None,
     )
 }
@@ -504,6 +574,19 @@ impl DesktopAudio {
         Self {
             output,
             ..Self::silent(data_dir).with_soundfont(Some(soundfont))
+        }
+    }
+
+    /// A handle on what the output stream reports of its timing and health, for the developer
+    /// HUD, that stays valid after the audio engine has moved into the host; `None` when rodio's
+    /// default stream plays (it reports nothing) or there is no device.
+    pub fn probe(&self) -> Option<AudioProbe> {
+        match &self.output.as_ref()?.backend {
+            Backend::LowLatency { opened, errors, .. } => Some(AudioProbe {
+                opened: *opened,
+                errors: Arc::clone(errors),
+            }),
+            Backend::Default { .. } => None,
         }
     }
 
@@ -699,7 +782,7 @@ impl DesktopAudio {
             .ok()?
             .into();
         let mut cache = self.music_bytes.borrow_mut();
-        if cache.len() >= SOUND_CACHE_LIMIT {
+        if cache.len() >= BGM_CACHE_LIMIT {
             cache.clear();
         }
         cache.insert(path, Arc::clone(&bytes));
@@ -1119,6 +1202,40 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(audio.cache.borrow().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bgm_cache_respects_four_track_limit() {
+        let dir = scratch_dir("bgm-bound");
+        std::fs::create_dir_all(dir.join("BGM")).unwrap();
+        for n in 0..=BGM_CACHE_LIMIT {
+            std::fs::write(dir.join(format!("BGM/{n}.wav")), wav(1, 8_000, &[0, 1])).unwrap();
+        }
+        let audio = DesktopAudio::silent(Some(dir.clone()));
+        assert_eq!(BGM_CACHE_LIMIT, 4);
+        for n in 0..BGM_CACHE_LIMIT {
+            audio.bytes(&format!("BGM/{n}.wav"), "BGM").unwrap();
+        }
+        assert_eq!(audio.music_bytes.borrow().len(), BGM_CACHE_LIMIT);
+        // A fifth track empties the cache before it is kept.
+        audio
+            .bytes(&format!("BGM/{BGM_CACHE_LIMIT}.wav"), "BGM")
+            .unwrap();
+        assert_eq!(audio.music_bytes.borrow().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_stream_facts_become_the_buffer_delay() {
+        let facts = StreamFacts {
+            sample_rate: 48_000,
+            buffer_frames: 480,
+        };
+        let telemetry = facts.telemetry(3);
+        assert!((telemetry.latency_ms - 10.0).abs() < 1e-3);
+        assert_eq!(telemetry.xruns, 3);
+        assert!(telemetry.low_latency);
+        assert!(DesktopAudio::silent(None).probe().is_none());
     }
 
     fn track(file: &str) -> BgmTrack {

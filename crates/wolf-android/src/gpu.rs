@@ -925,6 +925,9 @@ pub struct GpuPresenter {
     layer: LayerOverlay,
     game: Option<Picture>,
     launcher: Option<Picture>,
+    /// The generation of the frame the game texture holds ([`EngineHost::frame_generation`]) and
+    /// its size, when the texture holds one that can be shown again as it is.
+    uploaded: Option<(u64, (u32, u32))>,
     /// The frame, packed for upload; kept to be reused.
     bytes: Vec<u8>,
     /// The launcher's pixels, as the scene draws them; empty outside the launcher.
@@ -1055,6 +1058,7 @@ impl GpuPresenter {
             layer,
             game: None,
             launcher: None,
+            uploaded: None,
             bytes: Vec::new(),
             launcher_pixels: Vec::new(),
             lost_frames: 0,
@@ -1127,16 +1131,19 @@ impl GpuPresenter {
 
     /// Uploads `frame`, scales it into the screen and blends `tracker`'s gamepad and then the
     /// overlay `layer` over it.
+    ///
+    /// `generation` says which frame of the host `frame` is ([`EngineHost::frame_generation`]):
+    /// the texture already holds it when it is the one uploaded last, at the same size, and then
+    /// neither the packing of its pixels nor the upload is done again (a menu open over a frozen
+    /// game, a frame drawn again for the gamepad). `None` always uploads.
     pub fn present_game(
         &mut self,
         frame: &FrameBuffer,
+        generation: Option<u64>,
         tracker: &TouchTracker,
         layer: &OverlayLayer,
     ) -> Outcome {
         if !self.configured || frame.width == 0 || frame.height == 0 {
-            return Outcome::Skipped;
-        }
-        if pack_frame(frame, &mut self.bytes).is_none() {
             return Outcome::Skipped;
         }
         // The launcher's screen-sized pixels are not needed while a game runs.
@@ -1149,11 +1156,19 @@ impl GpuPresenter {
         if self.pass.set_filter(&self.device, self.filter_mode) {
             self.game = None;
             self.launcher = None;
+            self.uploaded = None;
         }
-        let picture = self
-            .pass
-            .picture(&self.device, &mut self.game, "game frame", size);
-        write_texture(&self.queue, &picture.texture, size, 4, &self.bytes);
+        let current = generation.zip(Some(size)) == self.uploaded && self.game.is_some();
+        if !current {
+            if pack_frame(frame, &mut self.bytes).is_none() {
+                return Outcome::Skipped;
+            }
+            let picture = self
+                .pass
+                .picture(&self.device, &mut self.game, "game frame", size);
+            write_texture(&self.queue, &picture.texture, size, 4, &self.bytes);
+            self.uploaded = generation.map(|generation| (generation, size));
+        }
         let screen = (self.config.width, self.config.height);
         self.hud
             .update(&self.device, &self.queue, HudState::of(tracker), screen);
@@ -1173,6 +1188,8 @@ impl GpuPresenter {
             return Outcome::Skipped;
         }
         let size = (self.config.width, self.config.height);
+        // Whatever game comes next is not the one whose frame the game texture holds.
+        self.uploaded = None;
         self.launcher_pixels
             .resize(size.0 as usize * size.1 as usize, 0);
         scene.draw(&mut self.launcher_pixels, size.0, size.1);

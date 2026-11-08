@@ -217,12 +217,22 @@ impl Player {
     /// Pixel position for rendering, interpolated between tiles while
     /// moving, plus the [`Self::pixel`] offsets.
     pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
+        self.render_position_at(tile_size, 0.0)
+    }
+
+    /// [`Self::render_position`] a fraction `alpha` (`0.0..=1.0`, clamped) of a tick
+    /// after the last one, for a display that refreshes faster than the game ticks: the step
+    /// under way is drawn that much further along, never past its end. At `0.0` it is
+    /// [`Self::render_position`] itself.
+    pub fn render_position_at(&self, tile_size: f32, alpha: f32) -> (f32, f32) {
         let unit = tile_size / UNITS_PER_TILE as f32;
         let at = self.position();
         let (mut x, mut y) = (at.x as f32, at.y as f32);
         if self.is_moving && self.step_duration > 0 {
             let to = self.target_position();
-            let t = f32::from(self.step_progress) / f32::from(self.step_duration);
+            let progress = (f32::from(self.step_progress) + sub_tick(alpha))
+                .min(f32::from(self.step_duration));
+            let t = progress / f32::from(self.step_duration);
             x += (to.x - at.x) as f32 * t;
             y += (to.y - at.y) as f32 * t;
         }
@@ -630,6 +640,15 @@ impl Player {
     }
 }
 
+/// `alpha` as a fraction of a tick: `0.0..=1.0`, and `0.0` for what is not a number.
+pub(crate) fn sub_tick(alpha: f32) -> f32 {
+    if alpha.is_nan() {
+        0.0
+    } else {
+        alpha.clamp(0.0, 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -872,6 +891,45 @@ mod tests {
         assert_eq!(player.animation_column(), 1, "no early change");
         ticks(&mut player, hold(Direction::Down), 1, &world);
         assert_eq!(player.animation_column(), 2, "cycle restarted: right foot");
+    }
+
+    #[test]
+    fn render_position_at_interpolates_sub_tick_movement() {
+        let world = open_grid();
+        let mut player = Player::new(2, 3);
+        player.tick(&hold(Direction::Right), &world);
+        player.tick(&IDLE, &world);
+        // A tick moves the hero four pixels at 32-pixel tiles.
+        let base = player.render_position(32.0);
+        assert_eq!(base, (68.0, 96.0));
+        for (alpha, x) in [
+            (0.0, 68.0),
+            (0.25, 69.0),
+            (0.5, 70.0),
+            (0.75, 71.0),
+            (1.0, 72.0),
+        ] {
+            assert_eq!(player.render_position_at(32.0, alpha), (x, 96.0), "{alpha}");
+        }
+        assert_eq!(player.render_position_at(32.0, 0.0), base);
+        // Out of range or not a number: the nearest tick, never past the next.
+        assert_eq!(player.render_position_at(32.0, 3.0), (72.0, 96.0));
+        assert_eq!(player.render_position_at(32.0, -1.0), base);
+        assert_eq!(player.render_position_at(32.0, f32::NAN), base);
+        // At rest nothing moves, whatever the fraction.
+        let rest = Player::new(2, 3);
+        assert_eq!(
+            rest.render_position_at(32.0, 0.9),
+            rest.render_position(32.0)
+        );
+        // Never past the end of the step.
+        for _ in 0..20 {
+            player.tick(&IDLE, &world);
+        }
+        assert_eq!(
+            player.render_position_at(32.0, 1.0),
+            player.render_position(32.0)
+        );
     }
 
     #[test]

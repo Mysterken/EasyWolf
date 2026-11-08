@@ -93,6 +93,19 @@ impl VsyncSteps {
         self.last_tick.map(|last| last + self.interval)
     }
 
+    /// How far the frame just presented is from the last tick to the next, in `0.0..=1.0`: `0.0`
+    /// on the frame that ran a tick, and `k / n` on the `k`-th of the `n` frames a tick spans (a
+    /// 120 Hz display of a 60 fps game: `0.0`, `0.5`). Always `0.0` when a tick takes one frame.
+    /// The renderer draws the moving things that fraction of a step further along.
+    #[allow(clippy::cast_precision_loss)] // a handful of frames
+    pub fn alpha(&self) -> f32 {
+        if self.frames_per_tick <= 1 {
+            0.0
+        } else {
+            (self.frames_since_tick as f32 / self.frames_per_tick as f32).clamp(0.0, 1.0)
+        }
+    }
+
     /// Forgets the frames seen, e.g. after the window was created: the next
     /// frame only anchors the schedule.
     pub fn reset(&mut self) {
@@ -127,6 +140,50 @@ impl VsyncSteps {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn vsync_steps_alpha_interpolates_subframes() {
+        let start = Instant::now();
+        let frame = Duration::from_secs(1) / 240;
+        let mut steps = VsyncSteps::new(4, 60);
+        assert_eq!(steps.alpha(), 0.0, "before the first frame");
+        assert_eq!(steps.frame(start), 0, "anchors the schedule");
+        assert_eq!(steps.alpha(), 0.0);
+        let mut seen = Vec::new();
+        for n in 1..=8 {
+            let ticks = steps.frame(start + frame * n);
+            seen.push((ticks, steps.alpha()));
+        }
+        assert_eq!(
+            seen,
+            [
+                (0, 0.25),
+                (0, 0.5),
+                (0, 0.75),
+                (1, 0.0),
+                (0, 0.25),
+                (0, 0.5),
+                (0, 0.75),
+                (1, 0.0),
+            ]
+        );
+        // Two frames to a tick (a 120 Hz display): even frames at 0.0, odd frames at 0.5.
+        let mut steps = VsyncSteps::new(2, 60);
+        steps.frame(start);
+        let frame = Duration::from_secs(1) / 120;
+        let alphas: Vec<f32> = (1..=4)
+            .map(|n| {
+                steps.frame(start + frame * n);
+                steps.alpha()
+            })
+            .collect();
+        assert_eq!(alphas, [0.5, 0.0, 0.5, 0.0]);
+        // One frame to a tick: nothing between the ticks to interpolate.
+        let mut steps = VsyncSteps::new(1, 60);
+        steps.frame(start);
+        steps.frame(start + Duration::from_secs(1) / 60);
+        assert_eq!(steps.alpha(), 0.0);
+    }
 
     fn locked(refresh_millihertz: u32, fps: u32) -> Option<u32> {
         match plan(Some(refresh_millihertz), fps) {

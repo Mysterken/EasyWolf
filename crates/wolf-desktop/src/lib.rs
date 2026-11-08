@@ -329,6 +329,7 @@ pub fn run(
         Some(source) => println!("  SoundFont:   {source}"),
         None => println!("  SoundFont:   none (MIDI music skipped)"),
     }
+    let audio_probe = audio.probe();
     host.set_audio(session.wrap_audio(Box::new(audio)));
     println!("  Pacing:      {}", command.pacing.summary());
     // Held until the window closes: the resolution goes back when it drops.
@@ -347,6 +348,7 @@ pub fn run(
         },
         Preferences { session, store },
     );
+    app.set_audio_probe(audio_probe);
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())
 }
