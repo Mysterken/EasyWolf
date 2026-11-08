@@ -17,8 +17,7 @@ use std::sync::Arc;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 use wolf_host::{
-    EngineHost, FilterMode, OverlayLayer, PortraitPosition, ScaleMode, TargetFps, VsyncMode,
-    composite_onto,
+    EngineHost, FilterMode, OverlayLayer, PortraitPosition, ScaleMode, VsyncMode, composite_onto,
 };
 
 use crate::gpu::{GpuPresenter, Outcome, set_display_frame_rate};
@@ -142,9 +141,9 @@ pub(crate) struct Presenter {
     filter_mode: FilterMode,
     /// How the GPU presents a frame (the player's vsync setting); the CPU path has no choice.
     vsync_mode: VsyncMode,
-    /// The refresh rate the system was last asked for on this window (the target and the rate of
-    /// the game that runs); `None` until the first request, which a new window always gets.
-    target_fps: Option<(TargetFps, Option<u32>)>,
+    /// The refresh rate the system was last asked for on this window; `None` until the first
+    /// request, which a new window always gets.
+    frame_rate: Option<f32>,
 }
 
 impl Presenter {
@@ -160,7 +159,7 @@ impl Presenter {
             portrait_position: PortraitPosition::default(),
             filter_mode: FilterMode::default(),
             vsync_mode: VsyncMode::default(),
-            target_fps: None,
+            frame_rate: None,
         };
         presenter.resize(presenter.window.inner_size());
         Ok(presenter)
@@ -192,13 +191,12 @@ impl Presenter {
         }
     }
 
-    /// Asks the display for the player's target refresh rate: at once for a new window, then when
-    /// the target or the game's rate (`game_fps`, `None` in the library) changes. Cheap enough to
-    /// give on every frame.
-    pub(crate) fn set_target_fps(&mut self, target: TargetFps, game_fps: Option<u32>) {
-        if self.target_fps != Some((target, game_fps)) {
-            self.target_fps = Some((target, game_fps));
-            set_display_frame_rate(&self.window, target, game_fps);
+    /// Asks the display for `rate` frames per second (0 for no preference): at once for a new
+    /// window, then when the rate changes. Cheap enough to give on every frame.
+    pub(crate) fn set_frame_rate(&mut self, rate: f32) {
+        if self.frame_rate != Some(rate) {
+            self.frame_rate = Some(rate);
+            set_display_frame_rate(&self.window, rate);
         }
     }
 

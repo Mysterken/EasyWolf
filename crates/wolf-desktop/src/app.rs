@@ -14,7 +14,6 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Icon, Window, WindowAttributes, WindowId};
 use wolf_core::InputSnapshot;
-use wolf_host::FixedTimestep;
 use wolf_host::pacing::DisplayFacts;
 use wolf_host::precise_wait::SystemWaitClock;
 use wolf_host::vsync_steps::VsyncSteps;
@@ -337,9 +336,6 @@ pub struct DesktopApp {
     /// The frame-locked schedule, when `--tick-source vsync` applies: ticks run on
     /// presented frames and `timestep` is idle. `None`: the timer schedules ticks.
     vsync: Option<VsyncSteps>,
-    /// The extra frames between ticks of the timer schedule when the target rate is above the
-    /// game's own (the rate and its schedule); `None` presents once per tick.
-    render_timestep: Option<(u32, FixedTimestep)>,
     /// What the output stream reports, for the HUD; `None` without a low-latency stream.
     audio_probe: Option<crate::audio::AudioProbe>,
     /// The frame generation the settings froze the game on, once that frame was drawn: drawing
@@ -432,7 +428,6 @@ impl DesktopApp {
             timestep: TimerTicks::new(fps, Instant::now(), options.spin()),
             fps,
             vsync: None,
-            render_timestep: None,
             audio_probe: None,
             frozen_at: None,
             options,
@@ -1149,14 +1144,6 @@ impl ApplicationHandler for DesktopApp {
                 let draw = !frozen || self.frozen_at != Some(self.host.frame_generation());
                 let mut rendered = Duration::ZERO;
                 if draw {
-                    // Between two ticks the moving things are drawn part way along their step.
-                    let alpha = match (&self.vsync, &self.render_timestep) {
-                        _ if frozen => 0.0,
-                        (Some(steps), _) => steps.alpha(),
-                        (None, Some(_)) => self.timestep.alpha(Instant::now()),
-                        (None, None) => 0.0,
-                    };
-                    self.host.set_render_alpha(alpha);
                     let began = Instant::now();
                     self.host.render();
                     rendered = began.elapsed();
@@ -1184,14 +1171,6 @@ impl ApplicationHandler for DesktopApp {
                     if timing.shown {
                         if draw {
                             self.pacing.note_render(rendered);
-                        }
-                        // A display that shows more frames than the game ticks reads its own rate.
-                        let between = self.render_timestep.is_some()
-                            || self.vsync.as_ref().is_some_and(|s| s.frames_per_tick() > 1);
-                        if between {
-                            self.host.record_frame_presented(
-                                Instant::now().saturating_duration_since(self.started),
-                            );
                         }
                         let figures = self.pacing.frame_presented(
                             Instant::now(),
@@ -1225,18 +1204,13 @@ impl ApplicationHandler for DesktopApp {
         } else {
             let due = self.timestep.next_tick();
             let (ticks, wake) = self.timestep.due(Instant::now(), &SystemWaitClock);
-            let between = self.render_due(Instant::now());
-            if ticks > 0 || between {
+            if ticks > 0 {
                 self.run_ticks(ticks, due);
                 if let Some(presenter) = &self.presenter {
                     presenter.window().request_redraw();
                 }
             }
-            // A target rate above the game's wakes for its own frames too.
-            Some(match &self.render_timestep {
-                Some((_, render)) => wake.min(render.next_tick()),
-                None => wake,
-            })
+            Some(wake)
         };
         if self.host.should_exit {
             event_loop.exit();
@@ -1290,26 +1264,6 @@ impl DesktopApp {
             describe_tick_source(self.options.tick_source, choice),
         );
         facts
-    }
-
-    /// Whether a frame between two ticks is due: the timer schedules the ticks, the target rate is
-    /// above the game's own and the game is running. Keeps that schedule in step with the settings.
-    fn render_due(&mut self, now: Instant) -> bool {
-        let wanted =
-            self.session.settings().target_fps.hz().filter(|hz| {
-                *hz > self.fps && self.vsync.is_none() && !self.session.freezes_game()
-            });
-        match (wanted, &mut self.render_timestep) {
-            (None, slot) => {
-                *slot = None;
-                false
-            }
-            (Some(hz), Some((current, render))) if *current == hz => render.advance(now) > 0,
-            (Some(hz), slot) => {
-                *slot = Some((hz, FixedTimestep::new(hz, now)));
-                true
-            }
-        }
     }
 
     /// Reads the output stream's figures for the HUD from `probe` from now on.
@@ -1531,34 +1485,6 @@ mod tests {
 
     fn rig(tag: &str) -> Rig {
         rig_with(tag, PlayerSettings::default())
-    }
-
-    #[test]
-    fn a_target_rate_above_the_game_rate_schedules_frames_between_timer_ticks() {
-        use wolf_host::TargetFps;
-        let mut rig = rig_with(
-            "target-rate",
-            PlayerSettings {
-                target_fps: TargetFps::Hz120,
-                ..PlayerSettings::default()
-            },
-        );
-        let start = Instant::now();
-        assert!(rig.app.render_due(start), "the schedule opens with a frame");
-        assert!(!rig.app.render_due(start + Duration::from_millis(1)));
-        assert!(rig.app.render_due(start + Duration::from_millis(9)));
-
-        // The frame-locked schedule already shows every display frame; no second one is run.
-        rig.app.vsync = Some(VsyncSteps::new(2, 60));
-        assert!(!rig.app.render_due(start + Duration::from_millis(30)));
-        assert!(rig.app.render_timestep.is_none());
-    }
-
-    #[test]
-    fn the_automatic_rate_presents_once_per_tick() {
-        let mut rig = rig("auto-rate");
-        assert!(!rig.app.render_due(Instant::now()));
-        assert!(rig.app.render_timestep.is_none());
     }
 
     fn key(app: &mut DesktopApp, code: KeyCode) -> bool {

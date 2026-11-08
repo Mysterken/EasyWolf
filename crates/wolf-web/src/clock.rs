@@ -72,21 +72,6 @@ impl TickClock {
         // At most MAX_CATCH_UP_TICKS here.
         u32::try_from(due).unwrap_or(MAX_CATCH_UP_TICKS)
     }
-
-    /// How far `now` (milliseconds) is from the last tick run to the next, in `0.0..=1.0`: the
-    /// fraction of a step the renderer of a display that refreshes faster than the game ticks
-    /// draws the moving things further along. `0.0` before the first frame.
-    pub fn alpha(&self, now: f64) -> f32 {
-        let Some(start) = self.start else {
-            return 0.0;
-        };
-        #[allow(clippy::cast_precision_loss)]
-        let past = (now - start) * self.fps / 1000.0 - self.ticks as f64;
-        // In `0.0..=1.0`, which `f32` holds to its own precision.
-        #[allow(clippy::cast_possible_truncation)]
-        let alpha = past.clamp(0.0, 1.0) as f32;
-        alpha
-    }
 }
 
 #[cfg(test)]
@@ -103,22 +88,6 @@ mod tests {
         assert_eq!(clock.advance(5000.0 + INTERVAL - 0.01), 0);
         assert_eq!(clock.advance(5000.0 + INTERVAL), 1);
         assert_eq!(clock.advance(5000.0 + INTERVAL), 0, "counted once");
-    }
-
-    #[test]
-    fn the_alpha_is_the_fraction_of_the_step_since_the_last_tick() {
-        let mut clock = TickClock::new(60);
-        assert_eq!(clock.alpha(100.0), 0.0, "before the first frame");
-        clock.advance(1000.0);
-        assert_eq!(clock.alpha(1000.0), 0.0);
-        assert!((clock.alpha(1000.0 + INTERVAL / 2.0) - 0.5).abs() < 1e-4);
-        // A late tick that has not run yet reads as a whole step.
-        assert_eq!(clock.alpha(1000.0 + INTERVAL * 3.0), 1.0);
-        // Once the tick ran the fraction starts over.
-        assert_eq!(clock.advance(1000.0 + INTERVAL * 1.25), 1);
-        assert!((clock.alpha(1000.0 + INTERVAL * 1.25) - 0.25).abs() < 1e-4);
-        // Time going backwards is not before the tick.
-        assert_eq!(clock.alpha(0.0), 0.0);
     }
 
     #[test]

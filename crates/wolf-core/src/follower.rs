@@ -184,6 +184,20 @@ impl Follower {
         true
     }
 
+    /// Takes back a step that has not run a tick yet ([`crate::Player::cancel_unstarted_chained_step`]):
+    /// the follower stays on the tile it stands on. A step that has begun is left alone.
+    pub fn cancel_unstarted_step(&mut self) -> bool {
+        if !self.is_moving || self.step_progress != 0 {
+            return false;
+        }
+        self.target_x = self.tile_x;
+        self.target_y = self.tile_y;
+        self.target_half = self.half;
+        self.is_moving = false;
+        self.reset_animation();
+        true
+    }
+
     /// Counts `frame_step` toward the next walk pattern, as
     /// [`crate::Player`] does for the hero.
     fn advance_animation(&mut self, frame_step: u32) {
@@ -211,20 +225,12 @@ impl Follower {
 
     /// Pixel position for rendering, interpolated between tiles while moving.
     pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
-        self.render_position_at(tile_size, 0.0)
-    }
-
-    /// [`Self::render_position`] a fraction `alpha` (`0.0..=1.0`, clamped) of a tick after the
-    /// last one: the step under way is drawn that much further along, never past its end.
-    pub fn render_position_at(&self, tile_size: f32, alpha: f32) -> (f32, f32) {
         let unit = tile_size / UNITS_PER_TILE as f32;
         let at = self.position();
         let (mut x, mut y) = (at.x as f32, at.y as f32);
         if self.is_moving && self.step_duration > 0 {
             let to = self.target_position();
-            let progress = (f32::from(self.step_progress) + crate::player::sub_tick(alpha))
-                .min(f32::from(self.step_duration));
-            let t = progress / f32::from(self.step_duration);
+            let t = f32::from(self.step_progress) / f32::from(self.step_duration);
             x += (to.x - at.x) as f32 * t;
             y += (to.y - at.y) as f32 * t;
         }
@@ -328,40 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn render_position_at_interpolates_sub_tick_movement() {
-        let mut follower = Follower::new(1);
-        follower.warp(2, 3, Direction::Down);
-        follower.start_step(tile(3, 3), 8);
-        follower.advance_step_by(2);
-        for (alpha, x) in [
-            (0.0, 72.0),
-            (0.25, 73.0),
-            (0.5, 74.0),
-            (0.75, 75.0),
-            (1.0, 76.0),
-        ] {
-            assert_eq!(
-                follower.render_position_at(32.0, alpha),
-                (x, 96.0),
-                "{alpha}"
-            );
-        }
-        assert_eq!(
-            follower.render_position_at(32.0, 0.0),
-            follower.render_position(32.0)
-        );
-        // The last tick of the step ends on the target, not past it.
-        follower.advance_step_by(5);
-        assert_eq!(follower.render_position_at(32.0, 1.0), (96.0, 96.0));
-        // At rest the fraction changes nothing.
-        let rest = Follower::new(0);
-        assert_eq!(
-            rest.render_position_at(32.0, 0.5),
-            rest.render_position(32.0)
-        );
-    }
-
-    #[test]
     fn render_position_interpolates() {
         let mut follower = Follower::new(1);
         follower.warp(2, 3, Direction::Down);
@@ -375,5 +347,25 @@ mod tests {
         follower.start_step(tile(3, 2), 8);
         follower.advance_step_by(4);
         assert_eq!(follower.render_position(32.0), (96.0, 80.0));
+    }
+
+    #[test]
+    fn a_step_that_has_not_run_a_tick_can_be_taken_back_and_one_that_has_cannot() {
+        let mut follower = Follower::new(1);
+        follower.warp(2, 3, Direction::Down);
+        // At rest: nothing to take back.
+        assert!(!follower.cancel_unstarted_step());
+        follower.start_step(HalfPoint::of_tile(3, 3), 8);
+        follower.cycle_index = 2;
+        assert!(follower.cancel_unstarted_step());
+        assert!(!follower.is_moving);
+        assert_eq!(follower.target_position(), follower.position());
+        assert_eq!(follower.position(), HalfPoint::of_tile(2, 3));
+        assert_eq!(follower.cycle_index, 0);
+        // Once it has run a tick the step is its own.
+        follower.start_step(HalfPoint::of_tile(3, 3), 8);
+        follower.advance_step_by(1);
+        assert!(!follower.cancel_unstarted_step());
+        assert!(follower.is_moving);
     }
 }

@@ -132,12 +132,6 @@ impl TimerTicks {
         self.timestep.elapsed(ticks)
     }
 
-    /// How far `now` is from the last tick to the next, in `0.0..=1.0`: what the renderer of a
-    /// display that refreshes faster than the game ticks draws the moving things along by.
-    pub fn alpha(&self, now: Instant) -> f32 {
-        self.timestep.alpha(now)
-    }
-
     /// How many ticks are due at `now`, and when to wake next. Within the spin margin
     /// of the deadline it spins on `clock` up to it and counts the ticks due then.
     pub fn due(&mut self, now: Instant, clock: &impl WaitClock) -> (u32, Instant) {
@@ -194,15 +188,6 @@ mod tests {
 
     fn interval() -> Duration {
         Duration::from_nanos(16_666_666)
-    }
-
-    #[test]
-    fn the_timer_schedule_says_how_far_it_is_between_ticks() {
-        let start = Instant::now();
-        let ticks = TimerTicks::new(60, start, Duration::from_millis(2));
-        assert!(ticks.alpha(start) < 0.001);
-        assert!((ticks.alpha(start + interval() / 2) - 0.5).abs() < 0.01);
-        assert!((ticks.alpha(start + interval() * 3) - 1.0).abs() < 0.001);
     }
 
     #[test]

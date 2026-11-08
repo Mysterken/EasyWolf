@@ -781,13 +781,7 @@ impl EventActor {
     /// the half-tile shift, which Game.exe applies to the drawing as it does
     /// to [`Self::position`].
     pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
-        self.render_position_at(tile_size, 0.0)
-    }
-
-    /// [`Self::render_position`] a fraction `alpha` (`0.0..=1.0`, clamped) of a tick after the
-    /// last one ([`Player::render_position_at`]).
-    pub fn render_position_at(&self, tile_size: f32, alpha: f32) -> (f32, f32) {
-        let (x, y) = self.body.render_position_at(tile_size, alpha);
+        let (x, y) = self.body.render_position(tile_size);
         let unit = tile_size / contact::UNITS_PER_TILE as f32;
         (
             x - self.shift.0 as f32 * unit,
@@ -2172,28 +2166,6 @@ mod tests {
         let mut tiles = vec![0; 81];
         tiles[4 * 9 + 4] = 1;
         (map(9, 9, &[&tiles]), tileset(&[(1, ALL_BLOCKED)]))
-    }
-
-    #[test]
-    fn render_position_at_interpolates_sub_tick_movement() {
-        let event = test_event(0, 2, 3, 0, Vec::new());
-        let mut actor = EventActor::new(&event);
-        actor.body.begin_step_to(HalfPoint::of_tile(3, 3), 8);
-        actor.body.advance_step_by(2);
-        assert_eq!(actor.render_position(32.0), (72.0, 96.0));
-        for (alpha, x) in [
-            (0.0, 72.0),
-            (0.25, 73.0),
-            (0.5, 74.0),
-            (0.75, 75.0),
-            (1.0, 76.0),
-        ] {
-            assert_eq!(actor.render_position_at(32.0, alpha), (x, 96.0), "{alpha}");
-        }
-        // The half-tile shift of the event is applied to the interpolated position too.
-        actor.shift = (1, 0);
-        // One unit of shift is a half tile: 16 pixels at 32-pixel tiles.
-        assert_eq!(actor.render_position_at(32.0, 0.5), (74.0 - 16.0, 96.0));
     }
 
     fn cmd(id: u8, args: &[i32]) -> RouteCommand {

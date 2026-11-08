@@ -254,34 +254,6 @@ pub enum PortraitPosition {
 
 text_enum!(PortraitPosition { Top => "top", Center => "center" });
 
-/// The frame rate the player asks the display to be driven at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TargetFps {
-    /// What the display runs at by default (60, 120, ...).
-    #[default]
-    Auto,
-    /// 60 Hz, the battery saver.
-    Hz60,
-    /// 90 Hz.
-    Hz90,
-    /// 120 Hz.
-    Hz120,
-}
-
-text_enum!(TargetFps { Auto => "auto", Hz60 => "60", Hz90 => "90", Hz120 => "120" });
-
-impl TargetFps {
-    /// The rate in frames per second, `None` for the display's own.
-    pub const fn hz(self) -> Option<u32> {
-        match self {
-            Self::Auto => None,
-            Self::Hz60 => Some(60),
-            Self::Hz90 => Some(90),
-            Self::Hz120 => Some(120),
-        }
-    }
-}
-
 /// How the GPU presents a frame: the player's pick between tearing, latency and power.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VsyncMode {
@@ -367,8 +339,6 @@ pub struct PlayerSettings {
     pub theme_mode: ThemeMode,
     /// Where the game sits on a portrait screen. Default top.
     pub portrait_position: PortraitPosition,
-    /// The refresh rate the host paces the frames at. Default auto.
-    pub target_fps: TargetFps,
     /// How the GPU presents a frame. Default auto vsync.
     pub vsync_mode: VsyncMode,
 
@@ -443,7 +413,6 @@ impl Default for PlayerSettings {
             ui_scale: UI_SCALE.2,
             theme_mode: ThemeMode::default(),
             portrait_position: PortraitPosition::default(),
-            target_fps: TargetFps::default(),
             vsync_mode: VsyncMode::default(),
             master_volume: VOLUME.2,
             bgm_volume: VOLUME.2,
@@ -603,10 +572,9 @@ impl PlayerSettings {
                     settings.portrait_position =
                         PortraitPosition::from_text(value).unwrap_or(defaults.portrait_position);
                 }
-                "target_fps" => {
-                    settings.target_fps =
-                        TargetFps::from_text(value).unwrap_or(defaults.target_fps);
-                }
+                // Written by builds that had a target refresh rate: read and ignored, so an
+                // old file loads as it is.
+                "target_fps" => {}
                 "vsync_mode" => {
                     settings.vsync_mode =
                         VsyncMode::from_text(value).unwrap_or(defaults.vsync_mode);
@@ -690,7 +658,6 @@ impl PlayerSettings {
              ui_scale={:.2}\n\
              theme_mode={}\n\
              portrait_position={}\n\
-             target_fps={}\n\
              vsync_mode={}\n\
              master_volume={}\n\
              bgm_volume={}\n\
@@ -721,7 +688,6 @@ impl PlayerSettings {
             clamp_float(self.ui_scale, UI_SCALE),
             self.theme_mode.as_text(),
             self.portrait_position.as_text(),
-            self.target_fps.as_text(),
             self.vsync_mode.as_text(),
             self.master_volume.clamp(VOLUME.0, VOLUME.1),
             self.bgm_volume.clamp(VOLUME.0, VOLUME.1),
@@ -1033,7 +999,6 @@ mod tests {
              ui_scale=1.00\n\
              theme_mode=system\n\
              portrait_position=top\n\
-             target_fps=auto\n\
              vsync_mode=auto\n\
              master_volume=100\n\
              bgm_volume=100\n\
@@ -1070,7 +1035,6 @@ mod tests {
             ui_scale: 1.25,
             theme_mode: ThemeMode::Light,
             portrait_position: PortraitPosition::Center,
-            target_fps: TargetFps::Hz90,
             vsync_mode: VsyncMode::FifoRelaxed,
             master_volume: 80,
             bgm_volume: 60,
@@ -1176,20 +1140,9 @@ mod tests {
     }
 
     #[test]
-    fn the_refresh_and_vsync_settings_read_their_words_and_fall_back_on_an_unknown_one() {
-        let text = "target_fps=120\nvsync_mode=adaptive\n";
-        let read = PlayerSettings::parse(text);
-        assert_eq!(read.target_fps, TargetFps::Hz120);
+    fn the_vsync_setting_reads_its_words_and_falls_back_on_an_unknown_one() {
+        let read = PlayerSettings::parse("vsync_mode=adaptive\n");
         assert_eq!(read.vsync_mode, VsyncMode::FifoRelaxed);
-        for (word, fps) in [
-            ("auto", TargetFps::Auto),
-            ("60", TargetFps::Hz60),
-            ("90", TargetFps::Hz90),
-            ("120", TargetFps::Hz120),
-        ] {
-            let read = PlayerSettings::parse(&format!("target_fps={word}\n"));
-            assert_eq!(read.target_fps, fps, "{word}");
-        }
         for (word, mode) in [
             ("auto", VsyncMode::AutoVsync),
             ("mailbox", VsyncMode::Mailbox),
@@ -1199,11 +1152,21 @@ mod tests {
             let read = PlayerSettings::parse(&format!("vsync_mode={word}\n"));
             assert_eq!(read.vsync_mode, mode, "{word}");
         }
-        let unknown = PlayerSettings::parse("target_fps=144\nvsync_mode=turbo\n");
-        assert_eq!(unknown.target_fps, TargetFps::Auto);
+        let unknown = PlayerSettings::parse("vsync_mode=turbo\n");
         assert_eq!(unknown.vsync_mode, VsyncMode::AutoVsync);
-        assert_eq!(TargetFps::Hz90.hz(), Some(90));
-        assert_eq!(TargetFps::Auto.hz(), None);
+    }
+
+    #[test]
+    fn the_retired_target_refresh_rate_key_is_ignored_and_not_written_back() {
+        let old = PlayerSettings::parse("target_fps=120\nvsync_mode=mailbox\nui_scale=1.50\n");
+        assert_eq!(old.vsync_mode, VsyncMode::Mailbox);
+        assert!((old.ui_scale - 1.5).abs() < 1e-6);
+        assert!(!old.to_text().contains("target_fps"));
+        assert_eq!(
+            PlayerSettings::parse(&old.to_text()),
+            old,
+            "an old file reads as the same settings after a save"
+        );
     }
 
     #[test]
