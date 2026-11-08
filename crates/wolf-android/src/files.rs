@@ -63,53 +63,19 @@ pub fn library_dirs(external_files: Option<&Path>, internal_files: Option<&Path>
         .collect()
 }
 
-/// The name of the marker file that tells the system's media scanner to skip a folder and
-/// everything below it.
-pub const NOMEDIA_NAME: &str = ".nomedia";
+pub use wolf_host::library::{
+    NOMEDIA_NAME, NoMedia, ensure_nomedia_file, font_files_in, hide_from_media_scanner,
+};
 
-/// What [`ensure_nomedia_file`] found or did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoMedia {
-    /// The marker was missing and is written now.
-    Created,
-    /// The marker was already there and is left as it is.
-    Present,
-}
-
-/// Makes sure the folder `root` holds an empty [`NOMEDIA_NAME`] file, so that the media scanner
-/// skips `root` and the folders below it (`Games`, `Soundfonts`): the images and sounds of an
-/// added game would otherwise fill the gallery. A file already there is not touched.
-///
-/// # Errors
-///
-/// The marker cannot be written: `root` is missing or read-only.
-pub fn ensure_nomedia_file(root: &Path) -> std::io::Result<NoMedia> {
-    // `create_new` makes the check and the creation one step, so that nothing is overwritten.
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(root.join(NOMEDIA_NAME))
-    {
-        Ok(_) => Ok(NoMedia::Created),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(NoMedia::Present),
-        Err(e) => Err(e),
-    }
-}
-
-/// [`ensure_nomedia_file`] for the app's files root, for the places that must not fail on it: a
-/// failure is logged at error level (the phone's logcat shows only errors) and the app goes on.
-/// `None`, the system giving no external folder, does nothing: the app's internal storage is not
-/// scanned.
-pub fn hide_from_media_scanner(root: Option<&Path>) {
-    let Some(root) = root else { return };
-    match ensure_nomedia_file(root) {
-        Ok(NoMedia::Created) => log::info!("wrote {}", root.join(NOMEDIA_NAME).display()),
-        Ok(NoMedia::Present) => {}
-        Err(e) => log::error!(
-            "cannot write {} (the media scanner may list the games' files): {e}",
-            root.join(NOMEDIA_NAME).display()
-        ),
-    }
+/// The app's library folders for the external and the internal files folder the system gave
+/// ([`library_root`] chooses between them).
+pub fn app_folders(
+    external_files: Option<&Path>,
+    internal_files: Option<&Path>,
+) -> wolf_host::library::AppFolders {
+    wolf_host::library::AppFolders::new(
+        library_root(external_files, internal_files).map(Path::to_path_buf),
+    )
 }
 
 /// The file the player's settings are kept in, in the app's internal files folder.
@@ -216,30 +182,6 @@ pub fn find_sideloaded_data(external_files: Option<&Path>) -> Option<PathBuf> {
         .into_iter()
         .chain(SIDELOAD_DIRS.iter().map(PathBuf::from))
         .find(|dir| is_data_dir(dir))
-}
-
-/// The font files (`*.ttf`, `*.otf`, `*.ttc`) directly inside `dir`, with
-/// their bytes, in path order: the fonts a game ships beside its `Data`
-/// folder, which Game.exe registers at start.
-pub fn font_files_in(dir: &Path) -> Vec<Vec<u8>> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension().is_some_and(|extension| {
-                ["ttf", "otf", "ttc"]
-                    .iter()
-                    .any(|known| extension.eq_ignore_ascii_case(known))
-            })
-        })
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .filter_map(|path| std::fs::read(path).ok())
-        .collect()
 }
 
 /// The assets of an APK as the NDK's asset manager serves them: a name is a UTF-8 C string,

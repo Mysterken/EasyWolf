@@ -28,6 +28,10 @@ pub mod game_metadata;
 pub mod game_source;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod import;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod importer;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod library;
 pub mod log_filter;
 pub mod mem_budget;
 #[cfg(feature = "mem-stats")]
@@ -39,6 +43,8 @@ pub mod overlay_layer;
 pub mod pacing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod patches;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod picker;
 pub mod pointer;
 pub mod precise_wait;
 pub mod preferences;
@@ -51,6 +57,8 @@ pub mod refusal;
 pub mod reopen;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod saves;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod saves_jobs;
 pub mod scaler;
 pub mod settings;
 pub mod settings_overlay;

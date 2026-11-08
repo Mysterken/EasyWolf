@@ -1,0 +1,543 @@
+// crates/wolf-android/src/app/mod.rs
+//! winit application for Android: the activity's window and its presentation
+//! (GPU, else softbuffer; see [`crate::presenter`]) come and go with its
+//! lifecycle, a fixed 60 Hz tick loop drives the engine, and the touch gamepad
+//! is drawn over each presented frame.
+//!
+//! Android destroys the `ANativeWindow` when the activity stops
+//! (`Suspended`); drawing to it afterwards crashes the process, so the
+//! presenter and the window are dropped there and rebuilt on `Resumed`. The
+//! engine itself lives on across the gap.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::{ElementState, Ime, MouseScrollDelta, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::keyboard::{Key, NamedKey, NativeKey};
+use winit::window::{Theme, Window, WindowAttributes, WindowId};
+use wolf_core::NullAudio;
+use wolf_host::{
+    AssetLoader, EngineHost, EntryKey, FixedTimestep, GameFiles, HudMode, InputHintMode,
+    MappedPoint, MemoryPressureLevel, PlayerSettings, PointerInput, SettingsContext, SettingsNav,
+    SettingsPresentation, SettingsSession,
+};
+
+use crate::gpu::{LOCKED_GAME_FRAME_RATE_HZ, NO_FRAME_RATE_PREFERENCE_HZ};
+use crate::hardware_keys::{HardwareKeys, StickDirection, StickSteps, is_pad_start, merge, pad};
+use crate::importer::{ImportJob, PatchJob, RemoveJob, patch_name_for, plan_for};
+use crate::input::{PadMode, PadOptions, TouchControl, TouchTracker};
+use crate::launcher_scene::{LauncherEvent, LauncherScene, OptionRow, PatchRow, SavesView};
+use crate::library::{GameLibrary, Session};
+use crate::location::SharedFolderState;
+use crate::picker::{Picked, PickedKind, Picker};
+use crate::preferences::{SettingsStore, shared_folder_row};
+use crate::presenter::{Presenter, PresenterError};
+use crate::saves_jobs::{
+    ExportDetails, SavesExportJob, SavesImportJob, SavesPlanJob, export_file_name, saves_pick_name,
+};
+use crate::soundfonts::{SoundFontError, SoundFontJob, is_soundfont_name};
+use wolf_host::calendar::Civil;
+use wolf_host::import::ImportError;
+use wolf_host::library::{AudioHandle, NoAudioHandle};
+use wolf_host::pacing::{PacingStats, PresentTimes, TickBatch};
+use wolf_host::saves::{SaveError, SaveStore};
+use wolf_host::scaler::Viewport;
+use wolf_host::winit_keys::entry_key;
+use wolf_host::{PatchError, PatchStore};
+use wolf_render::HudKey;
+
+mod jobs;
+mod launcher;
+mod lifecycle;
+mod render;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod touch;
+
+use jobs::*;
+pub use lifecycle::memory_pressure_for_trim_level;
+use lifecycle::*;
+use touch::*;
+
+/// What a batch of ticks changed that the window must follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickReport {
+    /// Simulation ticks that ran.
+    pub ticks: u32,
+    /// The input box opened (`Some(true)`) or closed (`Some(false)`) during
+    /// them: the soft keyboard follows.
+    pub text_entry: Option<bool>,
+}
+
+/// The BGS channels the library screen stops when a game ends (a game plays on `0..8`).
+const BGS_CHANNELS: i32 = 8;
+
+/// The rate the library follows its background work at: an import, a removal or a restore shows
+/// its progress as it happens.
+const LIBRARY_HZ: u32 = 60;
+
+/// The frames the developer HUD's pacing line is measured over: a few seconds.
+const PACING_FRAMES: usize = 240;
+
+/// What the app shows: a running game, or the library to pick one from.
+enum Mode {
+    Game,
+    Launcher(Box<LauncherScene>),
+}
+
+/// The game whose overrides of the settings the modal edits, or the running game: where its
+/// overrides are kept. The modal edits them only when the library keeps a file for the game.
+#[derive(Debug, Clone)]
+struct GameScope {
+    title: String,
+    slug: String,
+    file: PathBuf,
+}
+
+/// The mobile host: touches and keys to the engine, ticked at a fixed rate,
+/// each new frame presented scaled to the screen. With a [`GameLibrary`] it
+/// starts as the library screen and returns to it from a game's title.
+pub struct MobileApp {
+    host: EngineHost,
+    tracker: TouchTracker,
+    /// The first finger on the game: a tap is the mouse's left button, a
+    /// long press its right one.
+    pointer: PointerInput,
+    /// The screen's size in pixels, as the surface presents it.
+    screen: (u32, u32),
+    /// The keys of a hardware keyboard or controller held, which play beside the touch gamepad.
+    hardware_keys: HardwareKeys,
+    /// What the frozen game frame was last drawn for (the screen and the extended map), so that
+    /// a frame shown behind the settings is drawn again only when one of them changes.
+    frozen_frame_for: Option<((u32, u32), bool)>,
+    fps: u32,
+    timestep: FixedTimestep,
+    presenter: Option<Presenter>,
+    /// Pauses the host's audio while the activity is in the background.
+    audio: Box<dyn AudioHandle>,
+    mode: Mode,
+    /// The games to pick from, when the app has a library.
+    library: Option<Box<dyn GameLibrary>>,
+    /// The system's file picker, which adds games to the library.
+    picker: Option<Arc<dyn Picker>>,
+    /// The picker is open for this purpose: its answer is polled for.
+    awaiting_pick: Option<PickPurpose>,
+    /// The request for the newest release that is under way, answered with its text.
+    update_check: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// The game being copied into the library, if any.
+    import: Option<ImportJob>,
+    /// The hand-placed `.7z` / `.rar` the running import unpacks; once it is unpacked, the
+    /// archive the player is asked about deleting.
+    pending_archive_cleanup: Option<std::path::PathBuf>,
+    /// The game being deleted from the library, if any.
+    remove_job: Option<RemoveJob>,
+    /// What the notification of the import shows, and when it was posted.
+    import_notice: NoticeThrottle,
+    /// What the notification of the removal shows, and when it was posted.
+    remove_notice: NoticeThrottle,
+    /// The wake lock is held, for a running import or removal.
+    wake_lock_held: bool,
+    /// The patch being copied into the store, if any.
+    patch_job: Option<PatchJob>,
+    /// The save-to dialog is open for the saves of this game (its slug).
+    awaiting_create: Option<String>,
+    /// The pick being read to count its saves, if any.
+    saves_plan: Option<SavesPlanJob>,
+    /// The pick the player is asked to confirm, or that is being read.
+    saves_pending: Option<PendingSaves>,
+    /// The saves being restored, if any.
+    saves_import: Option<SavesImportJob>,
+    /// The saves being written to a document, if any.
+    saves_export: Option<SavesExportJob>,
+    /// The player's settings, when the app can keep them.
+    settings: Option<SettingsStore>,
+    /// The SoundFont being checked and copied, if any.
+    soundfont_job: Option<SoundFontJob>,
+    /// The library's shared folder as it was last looked at: a change (the player allowed or
+    /// revoked All files access in the system's settings) makes the library scan again.
+    shared_state: SharedFolderState,
+    title: TitleWatch,
+    /// The fingers down on the game itself, not on a control.
+    game_fingers: HashSet<u64>,
+    /// Ticks that two fingers have rested on the game.
+    long_press_ticks: u32,
+    /// Back was pressed on the library: the app ends.
+    exit_requested: bool,
+    /// Hides the system bars again ([`crate::system_ui`]); run at start, on
+    /// focus gain, on resume and when the screen changes size.
+    system_ui: Option<Box<dyn Fn()>>,
+    /// Buzzes the vibrator once ([`crate::haptics`]); run when ticks of the touch selection
+    /// were made.
+    haptics: Option<Box<dyn Fn()>>,
+    /// The player's settings as the game applies them, and the in-game modal that edits them: the gear opens it, the game stands still while it is open.
+    session: SettingsSession,
+    /// The game whose overrides `session` edits while its context is [`SettingsContext::Game`]:
+    /// the running game, or the one whose "Game Settings" the library opened.
+    game_scope: Option<GameScope>,
+    /// The fingers that went down on the gear or the modal: the settings own them until they lift.
+    modal_fingers: HashSet<u64>,
+    /// The overlay changed and the screen has to be drawn again, whether or not a tick ran.
+    overlay_dirty: bool,
+    /// Where the pointer (a mouse, or the last finger) last was, in window pixels: the wheel
+    /// scrolls what is under it.
+    pointer_at: (f64, f64),
+    /// Whether the system asks for the light theme, `None` when the window cannot say.
+    system_light: Option<bool>,
+    /// The soft keyboard was raised for the library's search field.
+    launcher_ime: bool,
+    /// The fingers that went down on the open diagnostic panel: it owns them until they lift.
+    panel_fingers: HashMap<u64, PanelFinger>,
+    /// When the app began: the monotonic clock the host's frame-rate window is measured on
+    /// ([`EngineHost::record_ticks`]).
+    epoch: Instant,
+    /// The frames the game ran and presented lately: the pacing line of the developer HUD
+    /// (the present interval's p95, the late ticks and the wake-ups that caught up).
+    pacing: PacingStats,
+    /// The device's UI face the overlay and the library screen draw their text with.
+    ui_font: Option<Arc<fontdue::Font>>,
+    /// Where each finger on the screen last was: a touch that jumps to the corner of the unit
+    /// square from elsewhere is the left stick of a controller ([`stick_event`]).
+    touch_positions: HashMap<u64, (f64, f64)>,
+    /// The left stick as steps of the library's focus and of the settings drawer's rows.
+    stick_steps: StickSteps,
+    /// What the running game reads, found while it plays; `None` when it is not scanned
+    /// ([`ControlsScan`]).
+    controls_scan: Option<ControlsScan>,
+    /// What each game scanned in this run was found to read, by slug.
+    controls_found: HashMap<String, wolf_core::KeyRequirements>,
+}
+
+/// Whether a tap or a drag on a script screen is read by probing a copy of the game: a tap
+/// selects the item under the finger and a second tap confirms, a drag moves the selection with the
+/// finger ([`EngineHost::probe_taps`]), an `EASYWolf` host option. On here; not persisted, the
+/// player settings (P4) will make it a saved choice.
+const PROBE_TAPS: bool = true;
+
+fn idle_host() -> EngineHost {
+    EngineHost::new(AssetLoader::load_from(None))
+}
+
+/// `host` as the touch screen drives it: keyboard inputs open the input box,
+/// the windows and their text are drawn at the screen's resolution, a tap
+/// on a message or a choice presses for a game that ignores the mouse, and on
+/// a script screen waiting for the basic keys a swipe presses a direction and
+/// a tap presses Confirm (touch navigation).
+fn prepared(mut host: EngineHost) -> EngineHost {
+    host.interactive_text_input = true;
+    host.tap_assist = true;
+    host.touch_navigation = true;
+    host.probe_taps = PROBE_TAPS;
+    host.use_high_res_ui();
+    host
+}
+
+impl MobileApp {
+    /// The mobile host for `host`, ticking at `fps`: keyboard inputs
+    /// (command 122 source 3) open the input box and wait for the player.
+    pub fn new(host: EngineHost, fps: u32) -> Self {
+        let host = prepared(host);
+        // The touch screen has always assisted taps; the defaults keep that on every target.
+        let session = SettingsSession::new(PlayerSettings {
+            tap_assist: true,
+            ..PlayerSettings::default()
+        });
+        let epoch = Instant::now();
+        let mut app = Self {
+            title: TitleWatch::of(&host),
+            host,
+            tracker: TouchTracker::new(0, 0),
+            pointer: PointerInput::new(),
+            screen: (0, 0),
+            hardware_keys: HardwareKeys::default(),
+            frozen_frame_for: None,
+            fps,
+            timestep: FixedTimestep::new(fps, epoch),
+            presenter: None,
+            audio: Box::new(NoAudioHandle),
+            mode: Mode::Game,
+            library: None,
+            picker: None,
+            awaiting_pick: None,
+            update_check: None,
+            import: None,
+            pending_archive_cleanup: None,
+            remove_job: None,
+            import_notice: NoticeThrottle::default(),
+            remove_notice: NoticeThrottle::default(),
+            wake_lock_held: false,
+            patch_job: None,
+            awaiting_create: None,
+            saves_plan: None,
+            saves_pending: None,
+            saves_import: None,
+            saves_export: None,
+            settings: None,
+            soundfont_job: None,
+            shared_state: SharedFolderState::Hidden,
+            game_fingers: HashSet::new(),
+            long_press_ticks: 0,
+            exit_requested: false,
+            system_ui: None,
+            haptics: None,
+            session,
+            game_scope: None,
+            modal_fingers: HashSet::new(),
+            overlay_dirty: false,
+            pointer_at: (0.0, 0.0),
+            system_light: None,
+            launcher_ime: false,
+            panel_fingers: HashMap::new(),
+            epoch,
+            pacing: PacingStats::new(PACING_FRAMES),
+            ui_font: None,
+            touch_positions: HashMap::new(),
+            stick_steps: StickSteps::default(),
+            controls_scan: None,
+            controls_found: HashMap::new(),
+        };
+        app.install_settings();
+        app
+    }
+
+    /// Draws the app's own text (the settings modal, the HUD, the library screen) with `font`, a
+    /// face of the device ([`wolf_host::FontLibrary::system_ui_font`]); `None`, or a character the
+    /// face lacks, is the built-in 8x8 font.
+    pub fn set_ui_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+        self.session.set_font(font.clone());
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_font(font.clone());
+        }
+        self.ui_font = font;
+        self.overlay_dirty = true;
+    }
+
+    /// Sets what hides the system bars: `apply` runs whenever the activity
+    /// may have shown them again (start, resume, focus gain, a new screen
+    /// size).
+    pub fn set_system_ui(&mut self, apply: impl Fn() + 'static) {
+        self.system_ui = Some(Box::new(apply));
+    }
+
+    /// Sets what buzzes the vibrator, run once for the haptic ticks of a frame
+    /// ([`EngineHost::take_haptics`]) while the player's haptics setting is on.
+    pub fn set_haptics(&mut self, buzz: impl Fn() + 'static) {
+        self.haptics = Some(Box::new(buzz));
+    }
+
+    fn buzz_for_haptics(&mut self) {
+        let ticks = self.host.take_haptics();
+        if crate::haptics::wants_buzz(ticks, self.session.settings().haptics)
+            && let Some(buzz) = &self.haptics
+        {
+            buzz();
+        }
+    }
+
+    /// True while the library is showing instead of a game.
+    pub fn is_launcher(&self) -> bool {
+        matches!(self.mode, Mode::Launcher(_))
+    }
+
+    /// The library screen, while it shows.
+    pub fn scene(&self) -> Option<&LauncherScene> {
+        match &self.mode {
+            Mode::Launcher(scene) => Some(scene),
+            Mode::Game => None,
+        }
+    }
+
+    /// Pauses `audio` on `Suspended` and resumes it on `Resumed`.
+    pub fn set_audio_control(&mut self, audio: Box<dyn AudioHandle>) {
+        self.audio = audio;
+    }
+
+    pub fn host(&self) -> &EngineHost {
+        &self.host
+    }
+
+    /// Opens the settings of the running game as a drawer from the right edge; a game's fingers
+    /// and keys are let go, as the game stands still while it is open.
+    fn open_game_drawer(&mut self) {
+        let was_open = self.session.is_open();
+        self.session.open();
+        self.settings_touched(was_open);
+    }
+}
+
+impl ApplicationHandler for MobileApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.presenter.is_some() {
+            return;
+        }
+        let window = match event_loop.create_window(WindowAttributes::default()) {
+            Ok(window) => Arc::new(window),
+            Err(e) => {
+                log::error!("Failed to create window: {e}");
+                event_loop.exit();
+                return;
+            }
+        };
+        if let Err(e) = self.resume(window) {
+            log::error!("Failed to create presentation surface: {e}");
+            event_loop.exit();
+        }
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.suspend();
+    }
+
+    /// The system's `onLowMemory`, the one memory signal the activity layer passes on: as severe
+    /// as `TRIM_MEMORY_RUNNING_CRITICAL`.
+    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
+        self.trim_memory(MemoryPressureLevel::Critical);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                self.flush_settings();
+                event_loop.exit();
+            }
+            WindowEvent::Touch(touch) => {
+                self.pointer_at = (touch.location.x, touch.location.y);
+                self.on_touch(touch.id, touch.phase, touch.location.x, touch.location.y);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer_at = (position.x, position.y);
+            }
+            WindowEvent::MouseWheel { delta, .. } => self.on_wheel(delta),
+            WindowEvent::ThemeChanged(theme) => {
+                self.set_system_theme(Some(theme));
+                self.overlay_dirty = true;
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.on_key(
+                    &event.logical_key,
+                    event.text.as_deref(),
+                    event.state,
+                    event.repeat,
+                );
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => self.on_ime_commit(text),
+            // Lifts are not delivered once the window loses focus.
+            WindowEvent::Focused(focused) => self.on_focus(focused),
+            WindowEvent::Resized(size) => {
+                self.on_resize(size);
+                if let Some(presenter) = &self.presenter {
+                    presenter.window.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => match &mut self.mode {
+                Mode::Game => {
+                    self.sync_extend_aspect();
+                    self.draw_game_frame();
+                    if let Some(presenter) = &mut self.presenter {
+                        let settings = self.session.settings();
+                        presenter.set_display(
+                            settings.scale_mode,
+                            settings.portrait_position,
+                            settings.filter_mode,
+                        );
+                        presenter.set_vsync(settings.vsync_mode);
+                        presenter.set_frame_rate(LOCKED_GAME_FRAME_RATE_HZ);
+                        let (width, height) = self.screen;
+                        let detailed = self.session.settings().hud_mode == HudMode::Detailed;
+                        self.host.set_pacing(Some(self.pacing.hud()));
+                        self.host.set_audio_telemetry(self.audio.telemetry());
+                        let stats = self.host.overlay_stats(detailed);
+                        self.session
+                            .compose_with_host(width, height, &stats, Some(&self.host));
+                        let presenting = Instant::now();
+                        presenter.present(&self.host, &self.tracker, self.session.layer());
+                        let present = presenting.elapsed();
+                        self.pacing.end_frame(PresentTimes {
+                            at: self.epoch.elapsed(),
+                            acquire: Duration::ZERO,
+                            present,
+                        });
+                    }
+                }
+                Mode::Launcher(scene) => {
+                    if let Some(presenter) = &mut self.presenter {
+                        presenter.set_frame_rate(NO_FRAME_RATE_PREFERENCE_HZ);
+                        let (width, height) = self.screen;
+                        // The settings modal is the only thing drawn over the library.
+                        let layer = self.session.is_open().then(|| {
+                            self.session.compose(
+                                width,
+                                height,
+                                &wolf_render::overlay::HudStats::default(),
+                            )
+                        });
+                        presenter.present_launcher(scene, layer);
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    /// Runs the ticks that are due, requests a redraw if any ran, and sleeps
+    /// until the next one. With no window the loop just waits for `Resumed`.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.presenter.is_none() {
+            event_loop.set_control_flow(self.background_flow());
+            return;
+        }
+        let report = self.tick(Instant::now());
+        if self.wants_exit() {
+            self.flush_settings();
+            event_loop.exit();
+            return;
+        }
+        if let Mode::Launcher(scene) = &mut self.mode
+            && scene.take_dirty()
+            && let Some(presenter) = &self.presenter
+        {
+            presenter.window.request_redraw();
+        }
+        // The OS may never send `Resized` after `Resumed` reported no size.
+        let unreported = self
+            .presenter
+            .as_ref()
+            .and_then(|p| unreported_size(p.size, p.window.inner_size()));
+        if let Some(size) = unreported {
+            self.on_resize(size);
+            if let Some(presenter) = &self.presenter {
+                presenter.window.request_redraw();
+            }
+        }
+        if let Some(presenter) = &self.presenter {
+            if let Some(opened) = report.text_entry {
+                presenter.window.set_ime_allowed(opened);
+            }
+            // The library's search field raises the soft keyboard while it has the focus.
+            let typing = !self.session.is_open()
+                && matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input());
+            if typing != self.launcher_ime {
+                self.launcher_ime = typing;
+                presenter
+                    .window
+                    .set_ime_allowed(typing || self.host.text_entry.is_some());
+            }
+            // The modal freezes the game, so its own changes ask for the redraw.
+            // A switch that is still sliding on the open modal asks for frames as well.
+            let animating = self.session.is_animating();
+            // Taken every turn, whatever the other reasons: a request is never left for later.
+            let dirty = std::mem::take(&mut self.overlay_dirty);
+            let session_open = self.session.is_open();
+            if report.ticks > 0 || dirty || animating || (session_open && dirty) {
+                presenter.window.request_redraw();
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.timestep.next_tick()));
+    }
+}

@@ -1,0 +1,722 @@
+// crates/wolf-host/src/library/mod.rs
+//! The library of games on the device: the folders and `.zip` archives in the
+//! `Games` folders, described without loading them ([`scan_dirs`]), and the
+//! engine started for the one the player picks ([`DiskLibrary::start`]).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use wolf_core::AudioEngine;
+
+use crate::game_controls::ControlsCache;
+use crate::game_metadata::{GameMetadata, MetadataStore};
+use crate::importer::RemoveJob;
+use crate::saves::SaveStore;
+use crate::sideload::{GameDescriptor, locate_game_dir};
+use crate::slint_launcher::{DetailsForm, IconEdit};
+use crate::zip_files::{ZipGame, open_zip_game};
+use crate::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore};
+
+mod location;
+mod paths;
+
+#[cfg(any(test, feature = "test-support"))]
+pub use location::test_support;
+pub use location::{AppFolders, GAMES_DIR, LibraryLocation, SharedFolderState};
+pub use paths::{
+    LibraryPaths, NOMEDIA_NAME, NoMedia, ensure_nomedia_file, font_files_in,
+    hide_from_media_scanner,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// What pauses and resumes the sound of a running game: the activity going to the background must
+/// not keep the speaker busy.
+pub trait AudioHandle {
+    /// Silences the output, keeping what plays.
+    fn pause(&self);
+
+    /// Plays on; where the output stream was lost meanwhile, asks for a new one at once.
+    fn resume(&self);
+
+    /// What the output stream reports of its timing and health, for the developer HUD; `None`
+    /// where it reports none.
+    fn telemetry(&self) -> Option<wolf_render::AudioTelemetry> {
+        None
+    }
+}
+
+/// The handle of a game that plays no sound.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoAudioHandle;
+
+impl AudioHandle for NoAudioHandle {
+    fn pause(&self) {}
+    fn resume(&self) {}
+}
+
+/// What a platform is asked to make the sound of a game with.
+pub struct AudioRequest<'a> {
+    /// The game's files, which hold its sounds; `None` for a game that has none.
+    pub files: Option<Rc<dyn GameFiles>>,
+    /// The game's `Data` folder on disk, if that is where its files are.
+    pub data_dir: Option<&'a Path>,
+    /// Folders to look for a SoundFont in, besides the game's own ([`LibraryLocation::soundfont_dirs`]).
+    pub extra_soundfont_dirs: Vec<PathBuf>,
+    /// Whether the game plays sound at all (off in tests: no output device).
+    pub with_audio: bool,
+}
+
+/// The sound a platform made for a game.
+pub struct GameAudio {
+    /// What plays the game's sounds; `None` leaves the host's silent default.
+    pub engine: Option<Box<dyn AudioEngine>>,
+    /// The handle that pauses it with the activity.
+    pub handle: Box<dyn AudioHandle>,
+    /// The SoundFont the game's MIDI music plays through, as a line for the log; `None` when none
+    /// was found.
+    pub soundfont: Option<String>,
+}
+
+impl GameAudio {
+    /// No sound.
+    pub fn silent() -> Self {
+        Self {
+            engine: None,
+            handle: Box::new(NoAudioHandle),
+            soundfont: None,
+        }
+    }
+}
+
+/// What differs between the platforms in starting a game: the sound, and how much memory the
+/// textures may take.
+pub trait SessionPlatform {
+    /// The sound of the game `request` describes.
+    fn audio(&self, request: AudioRequest<'_>) -> GameAudio;
+
+    /// The bytes the game's textures may take; `None` for no limit.
+    fn texture_budget(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// A platform with no sound and no limit on the textures.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SilentPlatform;
+
+impl SessionPlatform for SilentPlatform {
+    fn audio(&self, _request: AudioRequest<'_>) -> GameAudio {
+        GameAudio::silent()
+    }
+}
+
+/// A running game: its engine, its tick rate and the handle that pauses its
+/// audio with the activity.
+pub struct Session {
+    pub host: EngineHost,
+    pub fps: u32,
+    pub audio: Box<dyn AudioHandle>,
+    /// The SoundFont the game's MIDI music plays through, if any was found, as the log names it.
+    pub soundfont: Option<String>,
+}
+
+/// What the launcher lists and starts.
+pub trait GameLibrary {
+    /// The games now in the library, by title.
+    fn scan(&mut self) -> Vec<GameDescriptor>;
+
+    /// The engine for `game`, saves isolated from the other games'.
+    ///
+    /// # Errors
+    ///
+    /// The game cannot be read; the message is for the player.
+    fn start(&mut self, game: &GameDescriptor) -> Result<Session, String>;
+
+    /// The folder an added game is copied into; `None` when the library takes no new game.
+    fn import_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Keeps the library's files out of the system's media scanner, whenever that is needed: at
+    /// start-up and after an import, which can find the marker gone (the app's data cleared by a
+    /// file manager). Never fails; the default does nothing.
+    fn hide_from_media_scanner(&self) {}
+
+    /// Deletes the `.7z` or `.rar` file `path`, the original of a game that was unpacked into
+    /// the library. Only such a file directly in a games folder is deleted; the unpacked game
+    /// is not touched.
+    ///
+    /// # Errors
+    ///
+    /// `path` is not a `.7z` or `.rar` file in a games folder, or cannot be deleted; the message
+    /// is for the player.
+    fn delete_archive_file(&mut self, _path: &Path) -> Result<(), String> {
+        Err("This archive cannot be deleted.".to_owned())
+    }
+
+    /// Deletes the files of `game` from the library. Its saves are kept: adding the game again
+    /// finds them.
+    ///
+    /// # Errors
+    ///
+    /// The game is not one the library holds, or its files cannot be deleted; the message is for
+    /// the player.
+    fn remove(&mut self, _game: &GameDescriptor) -> Result<(), String> {
+        Err("This game cannot be removed.".to_owned())
+    }
+
+    /// Starts deleting `game` on a worker thread, with what [`GameLibrary::remove`] deletes, so
+    /// that the screen shows the progress instead of waiting; `None` when the library cannot
+    /// remove in the background, and the app falls back to [`GameLibrary::remove`].
+    ///
+    /// # Errors
+    ///
+    /// The game is not one the library holds; the message is for the player.
+    fn removal(&self, _game: &GameDescriptor) -> Option<Result<RemoveJob, String>> {
+        None
+    }
+
+    /// Where what was found of the controls each game reads is kept; `None` when the library keeps
+    /// nothing, and a game is scanned at each start.
+    fn controls_cache(&self) -> Option<ControlsCache> {
+        None
+    }
+
+    /// The files of `game` for the scan of the controls it reads, without the patches; `None`
+    /// when the library cannot open them (the game is then not scanned).
+    fn scan_files(&self, _game: &GameDescriptor) -> Option<Rc<dyn GameFiles>> {
+        None
+    }
+
+    /// Makes the folders the library needs and its media-scanner marker. Run at start-up and
+    /// whenever [`GameLibrary::shared_folder`] changes; the default does nothing.
+    fn prepare(&self) {}
+
+    /// One line saying where the games are kept ("App folder", "Shared folder: ..."); `None` for
+    /// a library that has no such place to tell.
+    fn describe_location(&self) -> Option<String> {
+        None
+    }
+
+    /// What the Settings screen says of the shared folder, asked each time it matters; the
+    /// default has none and the app shows nothing about it.
+    fn shared_folder(&self) -> SharedFolderState {
+        SharedFolderState::Hidden
+    }
+
+    /// The file the settings `game` overrides are kept in; `None` when the library keeps none, and
+    /// the game follows the system settings.
+    fn settings_file(&self, _game: &GameDescriptor) -> Option<PathBuf> {
+        None
+    }
+
+    /// Whether the player can choose the folder the games are kept in now (the shared folder is
+    /// in use). The default cannot.
+    fn can_choose_games_dir(&self) -> bool {
+        false
+    }
+
+    /// Keeps the games in `dir`, a folder the player chose (`None`: the default one again).
+    /// Returns whether the library can. The folder is made by [`GameLibrary::prepare`], which the
+    /// caller runs next.
+    fn set_custom_games_dir(&mut self, _dir: Option<PathBuf>) -> bool {
+        false
+    }
+
+    /// Keeps the title, version and icon the details sheet holds as `game`'s own from now on: a
+    /// field left as the game shows it is not an override, a blank one gives the game's own back.
+    ///
+    /// # Errors
+    ///
+    /// The library keeps no details, or they cannot be written; the message is for the player.
+    fn save_details(&mut self, _game: &GameDescriptor, _form: &DetailsForm) -> Result<(), String> {
+        Err("The details of this game cannot be changed here.".to_owned())
+    }
+
+    /// Where the patches of the games are kept; `None` when the library takes none, and the app
+    /// shows nothing about patches.
+    fn patches(&self) -> Option<&PatchStore> {
+        None
+    }
+
+    /// Where the saves of the games are kept, for exporting and importing them; `None` when the
+    /// library keeps them nowhere the app can reach, and the app shows nothing about saves.
+    fn saves(&self) -> Option<SaveStore> {
+        None
+    }
+}
+
+/// The overrides of `game` once the details sheet `form` is saved over the `current` ones. The
+/// sheet starts from what the game shows, so a field equal to that is left as it was; a blank one
+/// is cleared; the icon is replaced, kept or taken away as the sheet says.
+fn edited_metadata(
+    current: &GameMetadata,
+    game: &GameDescriptor,
+    form: &DetailsForm,
+) -> GameMetadata {
+    let field = |typed: &str, shown: &str, kept: &Option<String>| {
+        if typed.trim().is_empty() {
+            None
+        } else if typed == shown {
+            kept.clone()
+        } else {
+            Some(typed.to_owned())
+        }
+    };
+    GameMetadata {
+        title: field(&form.title, &game.title, &current.title),
+        version: field(
+            &form.version,
+            game.game_version.as_deref().unwrap_or_default(),
+            &current.version,
+        ),
+        icon: match &form.icon {
+            IconEdit::Keep => current.icon.clone(),
+            IconEdit::Replace(bytes) => Some(bytes.clone()),
+            IconEdit::Reset => None,
+        },
+    }
+}
+
+/// True if `path` names a `.zip` file.
+fn is_zip_name(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+}
+
+/// The games in `dirs`, one per folder or `.zip` file directly inside them
+/// that holds a WOLF game, then each of `singles` (a game folder given as
+/// it is), sorted by title and then path. A game reached twice (`dirs` or
+/// links naming one place) is listed once. Hidden entries are skipped.
+pub fn scan_dirs(dirs: &[PathBuf], singles: &[PathBuf]) -> Vec<GameDescriptor> {
+    let mut sources: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .map(|entry| entry.path())
+            .collect();
+        entries.sort();
+        sources.extend(entries);
+    }
+    sources.extend(singles.iter().cloned());
+
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut games = Vec::new();
+    for source in sources {
+        let canonical = std::fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
+        if seen.contains(&canonical) {
+            continue;
+        }
+        let game = if source.is_dir() {
+            GameDescriptor::from_dir(&source)
+        } else if source.is_file() && is_zip_name(&source) {
+            GameDescriptor::from_zip(&source)
+        } else {
+            None
+        };
+        if let Some(game) = game {
+            seen.push(canonical);
+            games.push(game);
+        }
+    }
+    games.extend(unextracted_archives(dirs, &games));
+    games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
+    games
+}
+
+/// The slug of a source whose name has no Latin letters or digits: it names no game in
+/// particular, so it never says that an archive was unpacked.
+const GENERIC_SLUG: &str = "game";
+
+/// A card for each `.7z` or `.rar` file directly inside `dirs` whose game is not in `games`
+/// yet, as it was put there by hand and not unpacked. An archive is taken for unpacked when
+/// a listed game has its slug or when a game folder or `.zip` is named like it.
+fn unextracted_archives(dirs: &[PathBuf], games: &[GameDescriptor]) -> Vec<GameDescriptor> {
+    let source_names: HashSet<String> = games
+        .iter()
+        .filter_map(|game| {
+            let name = game.source_path.file_name()?.to_string_lossy();
+            let name = if game.is_archive {
+                crate::patches::strip_archive_extension(&name)
+            } else {
+                &name
+            };
+            Some(name.to_lowercase())
+        })
+        .collect();
+    let slugs: HashSet<&str> = games.iter().map(|game| game.slug.as_str()).collect();
+
+    let mut cards: Vec<GameDescriptor> = Vec::new();
+    for dir in dirs {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .map(|entry| entry.path())
+            .collect();
+        files.sort();
+        for source in files {
+            let Some(card) = GameDescriptor::from_unextracted_archive(&source) else {
+                continue;
+            };
+            let stem = card.title.to_lowercase();
+            let unpacked = source_names.contains(&stem)
+                || (card.slug != GENERIC_SLUG && slugs.contains(card.slug.as_str()));
+            let listed = cards.iter().any(|other| {
+                std::fs::canonicalize(&other.source_path).ok()
+                    == std::fs::canonicalize(&card.source_path).ok()
+            });
+            if !unpacked && !listed {
+                cards.push(card);
+            }
+        }
+    }
+    cards
+}
+
+/// What [`start_session`] starts a game from.
+pub struct SessionSetup<'a> {
+    /// The game's files; `None` starts the synthetic game.
+    pub files: Option<Rc<dyn GameFiles>>,
+    /// The sideloaded `Data` folder, if that is where the files are.
+    pub data_dir: Option<&'a Path>,
+    /// The font files shipped beside the `Data` folder.
+    pub fonts: Vec<Vec<u8>>,
+    /// Where the game's saves go; `None` keeps none.
+    pub save_folder: Option<&'a Path>,
+    /// Whether the game plays sound.
+    pub with_audio: bool,
+    /// Where the player leaves the key of a game its creator keyed ([`refusal_message`]).
+    pub key_file: Option<&'a Path>,
+    /// Folders a SoundFont is looked for in besides the game's own.
+    pub extra_soundfont_dirs: Vec<PathBuf>,
+}
+
+/// The engine for a game whose files are read as `setup` says, with the sound and the memory limit
+/// of `platform`.
+///
+/// # Errors
+///
+/// The game is refused (locked, unreadable); the message is for the player.
+pub fn start_session(
+    setup: SessionSetup<'_>,
+    platform: &dyn SessionPlatform,
+) -> Result<Session, String> {
+    let SessionSetup {
+        files,
+        data_dir,
+        fonts,
+        save_folder,
+        with_audio,
+        key_file,
+        extra_soundfont_dirs,
+    } = setup;
+    let audio = platform.audio(AudioRequest {
+        files: files.clone(),
+        data_dir,
+        extra_soundfont_dirs,
+        with_audio,
+    });
+    let loaded = AssetLoader::load_from(files);
+    if let Some(refusal) = loaded.refusal {
+        return Err(refusal_message(refusal, key_file));
+    }
+    let fps = loaded.fps;
+    let mut host = EngineHost::new(loaded);
+    host.set_clock(Rc::new(crate::InstantClock::new()));
+    host.set_texture_budget(platform.texture_budget());
+    if let Some(engine) = audio.engine {
+        host.set_audio(engine);
+    }
+    if let Some(dir) = save_folder {
+        host.set_game_folder(Rc::new(DiskGameFolder::with_data(dir, host.files.clone())));
+    }
+    host.add_game_fonts(fonts);
+    host.use_system_fonts();
+    // A new run rolls new numbers; tests keep the default seed.
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    #[allow(clippy::cast_possible_truncation)]
+    let seed = seed as u64;
+    host.events
+        .world
+        .set_random(wolf_core::SeededRandom::new(seed));
+    Ok(Session {
+        host,
+        fps,
+        audio: audio.handle,
+        soundfont: audio.soundfont,
+    })
+}
+
+/// What a player is told when `refusal` stops a game. A key can lift some refusals: it is left
+/// in `key_file` (a file in the app's own folder).
+pub fn refusal_message(refusal: crate::Refusal, key_file: Option<&Path>) -> String {
+    match key_file {
+        Some(file) if refusal.wants_key() => {
+            format!(
+                "{refusal} Put its key in hexadecimal in {}.",
+                file.display()
+            )
+        }
+        _ => refusal.to_string(),
+    }
+}
+
+/// The library on the device's storage.
+pub struct DiskLibrary {
+    /// Where the library lives, asked each time it scans, imports, hides its files from the media
+    /// scanner, removes a game or starts one ([`LibraryLocation`]).
+    pub location: Box<dyn LibraryLocation>,
+    /// Where the player leaves the key of a game its creator keyed, for the message that asks for
+    /// it.
+    pub key_file: Option<PathBuf>,
+    /// The legacy single `Data` folder, listed too when games are installed.
+    pub legacy: Option<PathBuf>,
+    /// Where the library keeps what is not the games (saves, details, settings); `None` for a
+    /// library that keeps none of it. Each game's saves go to `<saves_dir>/<slug>`.
+    pub paths: Option<LibraryPaths>,
+    /// Whether the games play sound (off in tests: no output device).
+    pub with_audio: bool,
+    /// The container formats the games' files are read from.
+    pub registry: Rc<ContainerRegistry>,
+    /// What differs between the platforms in starting a game: its sound and its memory limit.
+    pub platform: Rc<dyn SessionPlatform>,
+    /// The patches laid over the games ([`LibraryPaths::patches_dir`]); `None` for a library
+    /// that takes none.
+    pub patches: Option<PatchStore>,
+}
+
+impl DiskLibrary {
+    /// Where the saves of `game` live: `<saves_dir>/<slug>`.
+    pub fn save_folder(&self, game: &GameDescriptor) -> Option<PathBuf> {
+        Some(self.paths.as_ref()?.saves_dir.join(&game.slug))
+    }
+
+    /// True if `game` sits directly in one of the folders the app keeps its games in, which is
+    /// what makes it the app's to delete.
+    fn holds(&self, game: &GameDescriptor) -> bool {
+        self.holds_path(&game.source_path)
+    }
+
+    /// True if `path` sits directly in one of the folders the app keeps its games in.
+    fn holds_path(&self, path: &Path) -> bool {
+        let dirs = self.location.game_dirs();
+        path.parent().is_some_and(|parent| {
+            dirs.iter().any(|dir| {
+                parent == dir.as_path()
+                    || matches!(
+                        (std::fs::canonicalize(parent), std::fs::canonicalize(dir)),
+                        (Ok(a), Ok(b)) if a == b
+                    )
+            })
+        })
+    }
+
+    /// Where the player's changes to the games' details are kept; `None` without a private folder.
+    fn metadata_store(&self) -> Option<MetadataStore> {
+        Some(MetadataStore::new(
+            self.paths.as_ref()?.metadata_dir.clone(),
+        ))
+    }
+
+    /// `files`, the files of `game`, with the patches of the game that are on laid over them:
+    /// `files` itself when there are none. Read when the game starts, so a change made later
+    /// shows at the next start.
+    fn patched(&self, game: &GameDescriptor, files: Rc<dyn GameFiles>) -> Rc<dyn GameFiles> {
+        match &self.patches {
+            Some(store) => store.with_patches(&game.slug, files),
+            None => files,
+        }
+    }
+}
+
+impl GameLibrary for DiskLibrary {
+    fn scan(&mut self) -> Vec<GameDescriptor> {
+        let mut games = scan_dirs(&self.location.game_dirs(), self.legacy.as_slice());
+        if let Some(store) = self.metadata_store() {
+            store.apply_all(&mut games);
+        }
+        games
+    }
+
+    fn save_details(&mut self, game: &GameDescriptor, form: &DetailsForm) -> Result<(), String> {
+        let store = self
+            .metadata_store()
+            .ok_or_else(|| "The details of this game cannot be changed here.".to_owned())?;
+        let edited = edited_metadata(&store.load(&game.slug), game, form);
+        store
+            .save(&game.slug, edited)
+            .map_err(|error| format!("The details could not be saved: {error}"))
+    }
+
+    fn import_dir(&self) -> Option<PathBuf> {
+        self.location.game_dirs().into_iter().next()
+    }
+
+    fn hide_from_media_scanner(&self) {
+        // The root holding `Games` (and `Soundfonts`).
+        hide_from_media_scanner(self.location.media_marker_root().as_deref());
+    }
+
+    fn prepare(&self) {
+        self.location.prepare();
+    }
+
+    fn can_choose_games_dir(&self) -> bool {
+        self.location.can_choose_games_dir()
+    }
+
+    fn set_custom_games_dir(&mut self, dir: Option<PathBuf>) -> bool {
+        self.location.set_custom_games_dir(dir)
+    }
+
+    fn describe_location(&self) -> Option<String> {
+        Some(self.location.describe())
+    }
+
+    fn shared_folder(&self) -> SharedFolderState {
+        self.location.shared_folder()
+    }
+
+    fn removal(&self, game: &GameDescriptor) -> Option<Result<RemoveJob, String>> {
+        if !self.holds(game) {
+            return Some(Err(
+                "Only a game added to the app can be removed.".to_owned()
+            ));
+        }
+        Some(Ok(RemoveJob::start(
+            game.title.clone(),
+            game.source_path.clone(),
+            self.patches
+                .as_ref()
+                .map(|store| store.root().to_path_buf()),
+            game.slug.clone(),
+        )))
+    }
+
+    fn remove(&mut self, game: &GameDescriptor) -> Result<(), String> {
+        if !self.holds(game) {
+            return Err("Only a game added to the app can be removed.".to_owned());
+        }
+        let removed = if game.source_path.is_dir() {
+            std::fs::remove_dir_all(&game.source_path)
+        } else {
+            std::fs::remove_file(&game.source_path)
+        };
+        removed.map_err(|error| format!("{} could not be removed: {error}", game.title))?;
+        // The game's patches go with it; its saves stay.
+        if let Some(store) = &self.patches {
+            store.remove_game(&game.slug).map_err(|error| {
+                format!(
+                    "{} was removed, but its patches could not be: {error}",
+                    game.title
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn delete_archive_file(&mut self, path: &Path) -> Result<(), String> {
+        let is_archive = path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("7z") || extension.eq_ignore_ascii_case("rar")
+        });
+        if !is_archive || !path.is_file() || !self.holds_path(path) {
+            return Err(
+                "Only a .7z or .rar archive in the games folder can be deleted.".to_owned(),
+            );
+        }
+        std::fs::remove_file(path)
+            .map_err(|error| format!("The archive could not be deleted: {error}"))?;
+        log::info!("Deleted original archive after import: {}", path.display());
+        Ok(())
+    }
+
+    fn controls_cache(&self) -> Option<ControlsCache> {
+        Some(ControlsCache::new(
+            self.paths.as_ref()?.controls_dir.clone(),
+        ))
+    }
+
+    fn scan_files(&self, game: &GameDescriptor) -> Option<Rc<dyn GameFiles>> {
+        if game.is_archive {
+            return open_zip_game(&game.source_path, &self.registry)
+                .ok()
+                .map(|zip| zip.files);
+        }
+        let found = locate_game_dir(&game.source_path)?;
+        Some(crate::open_dir_files_with(&found.data_dir, &self.registry))
+    }
+
+    fn settings_file(&self, game: &GameDescriptor) -> Option<PathBuf> {
+        let paths = self.paths.as_ref()?;
+        Some(paths.settings_dir.join(format!("{}.ini", game.slug)))
+    }
+
+    fn patches(&self) -> Option<&PatchStore> {
+        self.patches.as_ref()
+    }
+
+    fn saves(&self) -> Option<SaveStore> {
+        let paths = self.paths.as_ref()?;
+        Some(SaveStore::new(
+            paths.saves_dir.clone(),
+            paths.saves_backup_dir.clone(),
+        ))
+    }
+
+    fn start(&mut self, game: &GameDescriptor) -> Result<Session, String> {
+        let save_folder = self.save_folder(game);
+        let extra_soundfont_dirs = self.location.soundfont_dirs();
+        if game.is_archive {
+            // Served from the zip file: only its directory stays in memory.
+            let ZipGame { files, fonts, .. } = open_zip_game(&game.source_path, &self.registry)
+                .map_err(|error| error.to_string())?;
+            let files = self.patched(game, files);
+            return start_session(
+                SessionSetup {
+                    files: Some(files),
+                    data_dir: None,
+                    fonts,
+                    save_folder: save_folder.as_deref(),
+                    with_audio: self.with_audio,
+                    key_file: self.key_file.as_deref(),
+                    extra_soundfont_dirs,
+                },
+                self.platform.as_ref(),
+            );
+        }
+        let found = locate_game_dir(&game.source_path).ok_or_else(|| {
+            crate::sideload::disk_refusal(&game.source_path).map_or_else(
+                || format!("{} holds no game", game.source_path.display()),
+                |refusal| refusal.to_string(),
+            )
+        })?;
+        let fonts = found
+            .game_dirs
+            .first()
+            .map(|dir| font_files_in(dir))
+            .unwrap_or_default();
+        let files = crate::open_dir_files_with(&found.data_dir, &self.registry);
+        start_session(
+            SessionSetup {
+                files: Some(self.patched(game, files)),
+                data_dir: Some(&found.data_dir),
+                fonts,
+                save_folder: save_folder.as_deref(),
+                with_audio: self.with_audio,
+                key_file: self.key_file.as_deref(),
+                extra_soundfont_dirs,
+            },
+            self.platform.as_ref(),
+        )
+    }
+}

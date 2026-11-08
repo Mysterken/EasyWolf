@@ -13,66 +13,10 @@
 
 use std::path::{Path, PathBuf};
 
+pub use wolf_host::library::{AppFolders, GAMES_DIR, LibraryLocation, SharedFolderState};
+
 /// The folder of the shared library, below the external storage: `<external storage>/EasyWolf`.
 pub const SHARED_DIR_NAME: &str = "EasyWolf";
-/// The folder inside a library root that holds the games.
-const GAMES_DIR: &str = "Games";
-
-/// What the Settings screen says of the shared folder.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum SharedFolderState {
-    /// This build has no shared folder (the restricted build): nothing about it is shown.
-    #[default]
-    Hidden,
-    /// The device is older than Android 11, which has no All files access.
-    NeedsAndroid11,
-    /// The system gave no external storage folder: there is no shared folder to use.
-    Unavailable,
-    /// All files access is not granted; the games are in the app's folder. The folder they would
-    /// be kept in if it were (`.../EasyWolf/Games`).
-    Off(PathBuf),
-    /// All files access is granted: the games are kept in this folder (`.../EasyWolf/Games`).
-    On(PathBuf),
-}
-
-/// Where the library lives.
-pub trait LibraryLocation {
-    /// The folders that hold games, the first one taking the games that are added.
-    fn game_dirs(&self) -> Vec<PathBuf>;
-
-    /// The folder the media scanner's `.nomedia` marker goes in: the one holding the games'
-    /// folder, so that the marker covers it and the folders beside it.
-    fn media_marker_root(&self) -> Option<PathBuf>;
-
-    /// Folders searched for a SoundFont, in order, besides the game's own files and before the
-    /// app's own SoundFont: the one named `soundfont.sf2` in a folder, else its first `.sf2` by
-    /// name (as a game's own folder is searched).
-    fn soundfont_dirs(&self) -> Vec<PathBuf>;
-
-    /// One line that says where the games are, for the player.
-    fn describe(&self) -> String;
-
-    /// Makes the folders the library needs and the marker in them. Done at start-up and when the
-    /// answer changes; nothing is moved or deleted. A failure is logged and the app goes on.
-    fn prepare(&self) {}
-
-    /// What the Settings screen says of the shared folder.
-    fn shared_folder(&self) -> SharedFolderState {
-        SharedFolderState::Hidden
-    }
-
-    /// Keeps the games in `dir`, a folder the player chose, instead of the shared folder's own
-    /// `Games` (`None` goes back to it). Returns whether this location can: only one with a shared
-    /// folder can, and the folder is in use only while the shared folder is. The default cannot.
-    fn set_custom_games_dir(&mut self, _dir: Option<PathBuf>) -> bool {
-        false
-    }
-
-    /// Whether the player can choose the folder of the games: the shared folder is in use.
-    fn can_choose_games_dir(&self) -> bool {
-        false
-    }
-}
 
 /// The folder a document tree address names, as a path on the device's storage: the address the
 /// system's folder picker answers with (`content://com.android.externalstorage.documents/tree/
@@ -130,44 +74,6 @@ fn percent_decode(text: &str) -> Option<String> {
 pub fn shared_root_in(external_storage: &str) -> Option<PathBuf> {
     let path = Path::new(external_storage.trim());
     (path.is_absolute()).then(|| path.join(SHARED_DIR_NAME))
-}
-
-/// The restricted build's rule, and the shared build's while its permission is off: the games are
-/// in `Games` below the app's files folder ([`crate::files::library_root`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppFolders {
-    root: Option<PathBuf>,
-}
-
-impl AppFolders {
-    /// The app folders below `root`; `None` when the system gives no folder at all.
-    pub fn new(root: Option<PathBuf>) -> Self {
-        Self { root }
-    }
-
-    /// The app folders for the external and the internal files folder the system gave
-    /// ([`crate::files::library_root`] chooses between them).
-    pub fn from_dirs(external_files: Option<&Path>, internal_files: Option<&Path>) -> Self {
-        Self::new(crate::files::library_root(external_files, internal_files).map(Path::to_path_buf))
-    }
-}
-
-impl LibraryLocation for AppFolders {
-    fn game_dirs(&self) -> Vec<PathBuf> {
-        self.root.iter().map(|root| root.join(GAMES_DIR)).collect()
-    }
-
-    fn media_marker_root(&self) -> Option<PathBuf> {
-        self.root.clone()
-    }
-
-    fn soundfont_dirs(&self) -> Vec<PathBuf> {
-        Vec::new()
-    }
-
-    fn describe(&self) -> String {
-        "App folder".to_owned()
-    }
 }
 
 #[cfg(feature = "all-files")]
@@ -320,18 +226,16 @@ mod shared {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all-files"))]
 pub(crate) mod test_support {
     use super::*;
 
     /// An access the test flips, and an API level it fixes.
-    #[cfg(feature = "all-files")]
     pub struct FakeAccess {
         pub sdk: i32,
         pub granted: std::rc::Rc<std::cell::Cell<bool>>,
     }
 
-    #[cfg(feature = "all-files")]
     impl AccessProvider for FakeAccess {
         fn sdk_int(&self) -> i32 {
             self.sdk
@@ -339,30 +243,6 @@ pub(crate) mod test_support {
 
         fn access(&self) -> crate::all_files::AllFilesAccess {
             crate::all_files::AllFilesAccess::from_flag(self.granted.get())
-        }
-    }
-
-    /// A location with the folders it is given, for the tests that need two game folders or none.
-    pub struct FixedDirs(pub Vec<PathBuf>);
-
-    impl LibraryLocation for FixedDirs {
-        fn game_dirs(&self) -> Vec<PathBuf> {
-            self.0.clone()
-        }
-
-        fn media_marker_root(&self) -> Option<PathBuf> {
-            self.0
-                .first()
-                .and_then(|dir| dir.parent())
-                .map(Path::to_path_buf)
-        }
-
-        fn soundfont_dirs(&self) -> Vec<PathBuf> {
-            Vec::new()
-        }
-
-        fn describe(&self) -> String {
-            "Fixed folders".to_owned()
         }
     }
 }
@@ -375,7 +255,7 @@ mod tests {
     #[test]
     fn app_folders_keep_games_below_the_external_folder_and_the_marker_above_them() {
         let location =
-            AppFolders::from_dirs(Some(Path::new("/ext/files")), Some(Path::new("/int/files")));
+            crate::files::app_folders(Some(Path::new("/ext/files")), Some(Path::new("/int/files")));
         assert_eq!(
             location.game_dirs(),
             vec![PathBuf::from("/ext/files/Games")]
@@ -391,7 +271,7 @@ mod tests {
 
     #[test]
     fn app_folders_fall_back_to_the_internal_folder_and_to_nothing() {
-        let internal = AppFolders::from_dirs(None, Some(Path::new("/int/files")));
+        let internal = crate::files::app_folders(None, Some(Path::new("/int/files")));
         assert_eq!(
             internal.game_dirs(),
             vec![PathBuf::from("/int/files/Games")]
@@ -400,7 +280,7 @@ mod tests {
             internal.media_marker_root(),
             Some(PathBuf::from("/int/files"))
         );
-        let none = AppFolders::from_dirs(None, None);
+        let none = crate::files::app_folders(None, None);
         assert_eq!(none.game_dirs(), Vec::<PathBuf>::new());
         assert_eq!(none.media_marker_root(), None);
     }
@@ -413,7 +293,7 @@ mod tests {
             (Some(Path::new("/e")), None),
             (None, None),
         ] {
-            let location = AppFolders::from_dirs(external, internal);
+            let location = crate::files::app_folders(external, internal);
             assert_eq!(
                 location.game_dirs(),
                 crate::files::library_dirs(external, internal)

@@ -1,0 +1,155 @@
+// crates/wolf-android/src/app/settings.rs
+//! The player's settings: reading them, applying them to the host and writing them back.
+
+use super::*;
+impl MobileApp {
+    /// The player's settings as the app holds them now.
+    pub fn player_settings(&self) -> &PlayerSettings {
+        self.session.settings()
+    }
+
+    /// Puts the player's settings to work: the gamepad's size, side and look, then what the host
+    /// owns (volumes, tap switches, no-clip). Cheap enough to run on every tick.
+    pub(super) fn apply_settings(&mut self) {
+        let options = PadOptions::from_settings(self.session.settings());
+        if *self.tracker.options() != options {
+            self.tracker.set_options(options);
+        }
+        let swapped = self.session.settings().pad_confirm_cancel_swap;
+        self.hardware_keys.set_confirm_cancel_swap(swapped);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_pad_swap(swapped);
+        }
+        self.session
+            .sync_host(&mut self.host, self.hardware_keys.no_clip());
+        self.pointer.set_long_press_ms(self.host.long_press_ms);
+        self.pointer
+            .set_touch_conversion(self.host.touch_conversion());
+    }
+
+    /// Puts the volume settings in front of the host's audio. The new host starts from a clean
+    /// slate, so everything is applied again.
+    pub(super) fn install_settings(&mut self) {
+        let inner = std::mem::replace(&mut self.host.audio, Box::new(NullAudio));
+        self.host.audio = self.session.wrap_audio(inner);
+        self.session.rebind();
+        self.apply_settings();
+    }
+
+    /// Writes the settings to their file when an edit is waiting. `held` is a finger still on the
+    /// modal, which defers the write so a slider drag saves once.
+    pub(super) fn save_settings(&mut self, held: bool) {
+        if !self.session.take_save(held) {
+            return;
+        }
+        let edited = self.session.settings().clone();
+        let Some(store) = &mut self.settings else {
+            return;
+        };
+        // A game's settings write only what differs from the system's, to the game's own file;
+        // the system's go to theirs.
+        let result = match (self.session.context(), &self.game_scope) {
+            (SettingsContext::Game { .. }, Some(scope)) => edited
+                .save_override(store.settings(), &scope.file)
+                .map_err(|error| format!("The game's settings could not be saved: {error}")),
+            _ => store.save_settings(edited),
+        };
+        if let Err(message) = result {
+            log::warn!("{message}");
+        }
+    }
+
+    /// The settings the modal edits now: the system's, with the overrides of the game in
+    /// [`Self::game_scope`] over them while the context is that game's.
+    pub(super) fn effective_settings(&self) -> Option<PlayerSettings> {
+        let base = self.settings.as_ref()?.settings();
+        Some(match (self.session.context(), &self.game_scope) {
+            (SettingsContext::Game { .. }, Some(scope)) => {
+                PlayerSettings::load_override(base, &scope.file)
+            }
+            _ => base.clone(),
+        })
+    }
+
+    /// Drops the overrides of the game whose settings the library opened, and shows the system
+    /// settings in the modal, which stays open.
+    pub(super) fn reset_game_settings(&mut self) {
+        if let Some(scope) = &self.game_scope
+            && let Err(error) = wolf_host::settings::delete_override(&scope.file)
+        {
+            log::warn!("The game's settings could not be reset: {error}");
+        }
+        if let Some(store) = &self.settings {
+            self.session.apply_defaults(store.settings().clone());
+        }
+    }
+
+    /// Saves whatever is left, at the moments the app can end without notice.
+    pub(super) fn flush_settings(&mut self) {
+        self.save_settings(false);
+    }
+
+    /// Takes the settings the library screen's jobs wrote to the store as the player's.
+    pub(super) fn adopt_stored_settings(&mut self) {
+        if let Some(settings) = self.effective_settings() {
+            self.session.adopt(settings);
+        }
+    }
+
+    /// The modal opened or closed, or an edit was made: the game lets go of its fingers when the
+    /// modal opens, the settings reach the host, and the screen is drawn again.
+    pub(super) fn settings_touched(&mut self, was_open: bool) {
+        // "Reset to Defaults" of a game's settings, opened from the library, drops the overrides
+        // and keeps the modal open on the system settings.
+        if self.session.take_reset_to_defaults() {
+            self.reset_game_settings();
+        }
+        // "Return to Launcher" ends the game for the library; with no library to return to the
+        // press only closes the modal.
+        if self.session.take_return_to_launcher()
+            && self.library.is_some()
+            && matches!(self.mode, Mode::Game)
+        {
+            self.show_library();
+            return;
+        }
+        self.serve_about();
+        let open = self.session.is_open();
+        if open && !was_open {
+            self.release_touches();
+        }
+        self.apply_settings();
+        self.save_settings(open && !self.modal_fingers.is_empty());
+        // The library's modal is closed: a game's settings were opened over it, and the system's
+        // are what it shows again.
+        if !open
+            && matches!(self.mode, Mode::Launcher(_))
+            && matches!(self.session.context(), SettingsContext::Game { .. })
+        {
+            self.leave_game_scope();
+        }
+        self.overlay_dirty = true;
+    }
+
+    /// Keeps the player's settings in `file`, and the SoundFont they choose in the folder
+    /// `soundfonts_dir`. The settings are read now; a missing or corrupt file gives the defaults.
+    pub fn set_settings(&mut self, file: std::path::PathBuf, soundfonts_dir: std::path::PathBuf) {
+        let store = SettingsStore::load(file, soundfonts_dir);
+        self.session.adopt(store.settings().clone());
+        let chosen = store.settings().shared_games_dir.clone();
+        self.settings = Some(store);
+        self.sync_favorites();
+        self.setup_about();
+        self.setup_storage();
+        // The folder the player chose for the games last time.
+        if let (Some(dir), Some(library)) = (chosen, &mut self.library)
+            && library.set_custom_games_dir(Some(PathBuf::from(dir)))
+        {
+            library.prepare();
+            self.refresh_games();
+        }
+        // A packaged game is running already: its audio and gamepad follow the file now.
+        self.apply_settings();
+        self.refresh_settings();
+    }
+}

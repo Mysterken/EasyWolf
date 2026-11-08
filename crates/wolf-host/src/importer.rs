@@ -1,7 +1,7 @@
-// crates/wolf-android/src/importer.rs
+// crates/wolf-host/src/importer.rs
 //! An import running on a worker thread, so that the render loop never waits for the picker's
 //! files: [`ImportJob`] copies what the player picked into the library folder with
-//! [`wolf_host::import`], and shows how far it is. A folder, a `.zip`, `.7z` or `.rar` and a `Data.wolf` all end as
+//! [`crate::import`], and shows how far it is. A folder, a `.zip`, `.7z` or `.rar` and a `Data.wolf` all end as
 //! a game folder in the library: what the game needs is copied, or inflated out of the archive,
 //! once, and the game is read from disk from then on.
 
@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use wolf_host::import::{ImportError, ImportOptions, Progress, import_game};
-use wolf_host::sideload::{ArchiveKind, GameDescriptor};
-use wolf_host::{ImportedPatch, PatchError, PatchStore, display_name_for};
+use crate::import::{ImportError, ImportOptions, Progress, import_game};
+use crate::sideload::{ArchiveKind, GameDescriptor};
+use crate::{ImportedPatch, PatchError, PatchStore, display_name_for};
 
 use crate::picker::{Picked, PickedKind, Picker};
 
@@ -435,10 +435,10 @@ mod tests {
     use super::*;
     use crate::library::scan_dirs;
     use crate::picker::fake::FakePicker;
+    use crate::sideload::test_support::zip;
     use pretty_assertions::assert_eq;
     use std::sync::atomic::AtomicU32;
     use std::time::{Duration, Instant};
-    use wolf_host::sideload::test_support::zip;
 
     struct TempDir(PathBuf);
 
@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn a_picked_7z_or_rar_is_unpacked_to_a_game_folder_the_catalog_lists_with_its_icon() {
-        use wolf_host::archive_fixtures::{rar5, sevenz};
+        use crate::archive_fixtures::{rar5, sevenz};
         let files = game_files_to_pack();
         for (name, bytes) in [
             ("Fixture Game.7z", sevenz(&files, true)),
@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn a_7z_or_rar_put_in_the_folder_by_hand_counts_as_added() {
-        use wolf_host::archive_fixtures::sevenz;
+        use crate::archive_fixtures::sevenz;
         let files = game_files_to_pack();
         for hand_made in ["fixture-game.7z", "fixture-game.rar"] {
             let temp = TempDir::new();
@@ -679,7 +679,7 @@ mod tests {
 
     #[test]
     fn a_picked_7z_or_rar_patch_is_copied_into_the_patch_store() {
-        use wolf_host::archive_fixtures::{rar5, sevenz};
+        use crate::archive_fixtures::{rar5, sevenz};
         let files = [
             ("Data/MapData/マップ.mps", b"map".to_vec()),
             ("Data/Pictures/a.png", b"png".repeat(3000)),
@@ -1022,9 +1022,9 @@ mod tests {
     fn a_picked_zip_with_shift_jis_names_is_a_patch() {
         // `Data/MapData/マップ.mps` in Shift-JIS, without the UTF-8 flag.
         let name: &[u8] = b"Data/MapData/\x83}\x83b\x83v.mps";
-        let archive = wolf_host::sideload::test_support::zip_files(&[
-            wolf_host::sideload::test_support::ZipFile::new(name, b"sjis map", true),
-            wolf_host::sideload::test_support::ZipFile::new(b"readme.txt", b"hi", true),
+        let archive = crate::sideload::test_support::zip_files(&[
+            crate::sideload::test_support::ZipFile::new(name, b"sjis map", true),
+            crate::sideload::test_support::ZipFile::new(b"readme.txt", b"hi", true),
         ]);
         let temp = TempDir::new();
         let picker = Arc::new(FakePicker {

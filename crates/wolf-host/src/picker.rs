@@ -1,7 +1,7 @@
-// crates/wolf-android/src/picker.rs
+// crates/wolf-host/src/picker.rs
 //! Getting a game from the system's file picker, which needs no storage permission: the player
 //! picks a folder, or a `.zip`, `.7z`, `.rar` or `Data.wolf` file, and the app copies the game into its own
-//! storage ([`wolf_host::import`]).
+//! storage ([`crate::import`]).
 //!
 //! The picker is the platform's ([`Picker`]; on Android the Java activity, reached through JNI in
 //! `jni_picker`). What it hands out is read through [`Documents`]: a folder is listed once and its
@@ -15,13 +15,13 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Mutex;
 
-use wolf_host::import::{GameSource, SourceEntry};
+use crate::import::{GameSource, SourceEntry};
 #[cfg(feature = "archive-rar")]
-use wolf_host::rar_source::RarSource;
+use crate::rar_source::RarSource;
 #[cfg(feature = "archive-7z")]
-use wolf_host::sevenz_source::SevenZSource;
-use wolf_host::sideload::ArchiveKind;
-use wolf_host::zip_source::ZipSource;
+use crate::sevenz_source::SevenZSource;
+use crate::sideload::ArchiveKind;
+use crate::zip_source::ZipSource;
 
 /// What the player did in the picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +97,7 @@ pub fn parse_tree_listing(text: &str) -> Vec<TreeEntry> {
 /// What the picker's documents are read with.
 pub trait Documents: Sync {
     /// The listing of every file below the folder `tree_uri` ([`parse_tree_listing`]); the walk
-    /// stops past [`wolf_host::import::MAX_ENTRIES`].
+    /// stops past [`crate::import::MAX_ENTRIES`].
     ///
     /// # Errors
     ///
@@ -163,8 +163,8 @@ pub trait Picker: Send + Sync {
     fn open_url(&self, _url: &str) {}
 
     /// The text GitHub answers to a request for the latest release
-    /// ([`wolf_host::update_check::LATEST_RELEASE_API`], sent with
-    /// [`wolf_host::update_check::USER_AGENT`]); `None` when there is no answer. Blocks until it
+    /// ([`crate::update_check::LATEST_RELEASE_API`], sent with
+    /// [`crate::update_check::USER_AGENT`]); `None` when there is no answer. Blocks until it
     /// comes or times out, so it is called from a thread of its own.
     fn fetch_latest_release(&self) -> Option<String> {
         None
@@ -382,11 +382,11 @@ impl GameSource for FileSource<'_> {
 }
 
 /// A picker for the tests: it answers with what it was given and reads in-memory files.
-#[cfg(test)]
-pub(crate) mod fake {
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake {
     use super::*;
+    use crate::import::test_support::MemorySource;
     use std::path::PathBuf;
-    use wolf_host::import::test_support::MemorySource;
 
     #[derive(Default)]
     pub struct FakePicker {
@@ -849,7 +849,7 @@ mod tests {
     #[test]
     fn a_picked_zip_is_listed_from_its_one_opened_file_and_a_data_wolf_stays_one_entry() {
         use crate::picker::fake::FakePicker;
-        use wolf_host::sideload::test_support::zip;
+        use crate::sideload::test_support::zip;
 
         let archive = zip(&[
             (b"Game/", b"", false),
@@ -898,8 +898,8 @@ mod tests {
 
     #[test]
     fn a_picked_7z_or_rar_is_listed_from_its_one_opened_file() {
+        use crate::archive_fixtures::{rar5, sevenz};
         use crate::picker::fake::FakePicker;
-        use wolf_host::archive_fixtures::{rar5, sevenz};
 
         let files = [
             ("Game/Data/BasicData/Game.dat", b"dat".to_vec()),

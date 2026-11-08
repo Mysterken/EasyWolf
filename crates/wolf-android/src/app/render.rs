@@ -1,0 +1,158 @@
+// crates/wolf-android/src/app/render.rs
+//! Frames: the library tick, the game frame with the overlays drawn over it, and the presentation
+//! settings of the library screen.
+
+use super::*;
+impl MobileApp {
+    /// The system's theme as the window reports it (`None` when it cannot): for the player whose
+    /// theme mode is "System".
+    pub(super) fn set_system_theme(&mut self, theme: Option<Theme>) {
+        self.system_light = theme.map(|theme| theme == Theme::Light);
+        self.session.set_system_light(self.system_light);
+    }
+
+    /// Opens the settings over the library as a drawer on a wide window and as a dialog on a
+    /// narrow one ([`SettingsPresentation::for_library`]).
+    pub(super) fn set_library_presentation(&mut self) {
+        let (width, height) = self.screen;
+        self.session
+            .set_presentation(SettingsPresentation::for_library(
+                width,
+                height,
+                self.session.settings().ui_scale,
+            ));
+    }
+
+    /// The library screen's clock and its background work: a long press, the picker's answer, the
+    /// import's progress and end.
+    pub(super) fn tick_launcher(&mut self, elapsed: Duration) {
+        if let Mode::Launcher(scene) = &mut self.mode {
+            let settings = self.session.settings();
+            scene.set_ui_scale(settings.ui_scale);
+            scene.set_theme(settings.theme_mode, self.system_light);
+            scene.advance(elapsed);
+        }
+        self.poll_picker();
+        self.poll_import();
+        self.poll_remove();
+        self.poll_patch_job();
+        self.poll_created();
+        self.poll_saves_plan();
+        self.poll_saves_import();
+        self.poll_saves_export();
+        self.poll_soundfont();
+    }
+
+    pub(super) fn request_redraw(&self) {
+        if let Some(presenter) = &self.presenter {
+            presenter.window.request_redraw();
+        }
+    }
+
+    /// True while the window and its surface exist.
+    pub fn is_presenting(&self) -> bool {
+        self.presenter.is_some()
+    }
+
+    /// Draws the game's frame for a redraw. The settings stand the game still, so the frame shown
+    /// is the one it froze on, and drawing it again at every frame of a drag on the drawer is
+    /// what a phone cannot afford. It is drawn again only for what shapes it: the screen it fills
+    /// and the extended map. Returns whether it drew.
+    pub(super) fn draw_game_frame(&mut self) -> bool {
+        let frozen = self.session.freezes_game();
+        let frame_for = (self.screen, self.session.settings().extend_map);
+        let draw = !frozen || self.frozen_frame_for != Some(frame_for);
+        if draw {
+            let began = Instant::now();
+            self.host.render();
+            let spent = began.elapsed();
+            self.host.record_draw(spent);
+            self.pacing.note_render(spent);
+        }
+        self.frozen_frame_for = frozen.then_some(frame_for);
+        draw
+    }
+
+    /// Runs the ticks that are due at `now` with the current input. While the
+    /// library shows nothing runs. Two fingers resting on the game for
+    /// [`LONG_PRESS_SECONDS`] return to the library.
+    pub fn tick(&mut self, now: Instant) -> TickReport {
+        self.poll_update_check();
+        self.repeat_stick();
+        // When the first of the ticks this wake-up runs is due.
+        let due = self.timestep.next_tick();
+        let ticks = self.timestep.advance(now);
+        if matches!(self.mode, Mode::Launcher(_)) {
+            self.tick_launcher(self.timestep.elapsed(ticks));
+            return TickReport {
+                ticks: 0,
+                text_entry: None,
+            };
+        }
+        self.step_controls_scan();
+        // The settings are put to work on every tick, so an edit of the pad (opacity, size, side,
+        // layout) or of the host's switches shows on the very next frame, whichever way it was
+        // made. Unchanged settings cost a comparison.
+        self.apply_settings();
+        // The modal stands the game still; the time that passes is not caught up afterwards.
+        if self.session.freezes_game() {
+            return TickReport {
+                ticks: 0,
+                text_entry: None,
+            };
+        }
+        let mut text_entry = None;
+        if ticks > 0 {
+            let typing = self.host.text_entry.is_some();
+            // A finger resting on the game turns into a right click.
+            self.pointer.advance(self.timestep.elapsed(ticks));
+            self.host.input = self.input();
+            let began = Instant::now();
+            // The developer fast-forward runs several ticks for each one that is due.
+            let simulated = ticks.saturating_mul(
+                self.session
+                    .tick_multiplier(self.hardware_keys.fast_forward_held()),
+            );
+            for _ in 0..simulated {
+                self.host.step();
+            }
+            let spent = began.elapsed();
+            self.host
+                .record_ticks(now.saturating_duration_since(self.epoch), simulated, spent);
+            self.pacing.note_ticks(TickBatch {
+                due: due.saturating_duration_since(self.epoch),
+                interval: self.timestep.elapsed(1),
+                ran_at: began.saturating_duration_since(self.epoch),
+                ticks: simulated,
+                spent,
+            });
+            // The game's ExitGame ends the game, not the app, when there is a library to return to.
+            if self.host.should_exit && self.library.is_some() {
+                self.show_library();
+                return TickReport {
+                    ticks,
+                    text_entry: None,
+                };
+            }
+            self.tracker.advance(ticks);
+            self.buzz_for_haptics();
+            // A tap made between ticks has now been seen by one.
+            self.pointer.end_frame();
+            text_entry = self.follow_text_entry(typing);
+            self.title.observe(&self.host);
+            if self.library.is_some() && self.game_fingers.len() >= 2 {
+                self.long_press_ticks += ticks;
+                if self.long_press_ticks >= LONG_PRESS_SECONDS * self.fps {
+                    self.show_library();
+                    return TickReport {
+                        ticks,
+                        text_entry: None,
+                    };
+                }
+            } else {
+                self.long_press_ticks = 0;
+            }
+        }
+        TickReport { ticks, text_entry }
+    }
+}

@@ -19,6 +19,7 @@
 mod app;
 mod asset_loader;
 mod audio;
+mod cpal_out;
 mod engine;
 mod icon;
 mod input_map;
@@ -31,6 +32,7 @@ mod pacing_log;
 mod pacing_session;
 mod pointer_map;
 mod settings_keys;
+mod shelf;
 mod tick_source;
 mod timer;
 mod wgpu_presenter;
@@ -39,6 +41,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use winit::event_loop::EventLoop;
+use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use wolf_host::ContainerRegistry;
 
 use app::{DesktopApp, PacingSetup, Preferences};
@@ -197,7 +200,36 @@ pub fn run(
         Some(key) => registry.with_game_passphrase(wolf_host::parse_game_passphrase(&key)?),
         None => registry,
     };
-    let argument = command.game;
+    let registry = std::rc::Rc::new(registry);
+    // With no game named and none to be found, the console shelf is shown and the player chooses
+    // one: its path is then the argument. The shelf and the game share one event loop.
+    let mut shelf_loop = None;
+    let argument = match command.game {
+        None if needs_shelf(&registry) => {
+            let mut event_loop = event_loop()?;
+            let root = shelf::library_root(
+                std::env::current_exe()
+                    .ok()
+                    .as_deref()
+                    .and_then(std::path::Path::parent),
+                launch::data_home().as_deref(),
+            );
+            let Some(root) = root else {
+                return Err(MISSING_GAME_DATA.into());
+            };
+            match shelf::run(
+                &mut event_loop,
+                shelf::disk_library(root, std::rc::Rc::clone(&registry)),
+            )? {
+                shelf::Choice::Game(path) => {
+                    shelf_loop = Some(event_loop);
+                    Some(path)
+                }
+                shelf::Choice::Quit => return Ok(()),
+            }
+        }
+        argument => argument,
+    };
     let game = load_game_with(
         argument.as_deref(),
         &registry,
@@ -347,8 +379,18 @@ pub fn run(
         Preferences { session, store },
     );
     app.set_audio_probe(audio_probe);
-    event_loop()?.run_app(&mut app)?;
+    match shelf_loop {
+        Some(mut event_loop) => event_loop.run_app_on_demand(&mut app)?,
+        None => event_loop()?.run_app(&mut app)?,
+    }
     Ok(())
+}
+
+/// Whether there is no game to play at all, so the shelf is what the player should see: no
+/// `EASYWOLF_DATA_DIR`, and no `Data` folder or `Data.wolf` where the player looks.
+fn needs_shelf(registry: &ContainerRegistry) -> bool {
+    std::env::var_os(asset_loader::DATA_DIR_ENV).is_none()
+        && asset_loader::discover_data_dir(None, registry).is_none()
 }
 
 /// The window system's event loop. On Linux it is X11's whenever there is an X server to talk to

@@ -1,0 +1,987 @@
+// crates/wolf-android/src/app/jobs.rs
+//! The background work the library starts: patches, saves export and import, adding, installing and
+//! removing games, and the notifications that say how far each is.
+
+use super::*;
+/// The bytes of the image `picked` names, for an icon: at most
+/// [`wolf_host::game_metadata::MAX_ICON_BYTES`] of them.
+pub(super) fn read_picked_image(picker: &dyn Picker, picked: &Picked) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let unreadable =
+        |error: &dyn std::fmt::Display| format!("{} could not be read: {error}", picked.name);
+    let max = wolf_host::game_metadata::MAX_ICON_BYTES;
+    let source = picker.open_source(picked)?;
+    let reader = source.open(0).map_err(|error| unreadable(&error))?;
+    let mut bytes = Vec::new();
+    reader
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unreadable(&error))?;
+    if bytes.len() > max {
+        return Err(format!("{} is too large for an icon.", picked.name));
+    }
+    Ok(bytes)
+}
+
+/// What the picker that is open is for: the answer is read accordingly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PickPurpose {
+    /// A game to add to the library.
+    Game,
+    /// A SoundFont to play MIDI music through.
+    SoundFont,
+    /// A patch for the game whose patches the screen shows.
+    Patch,
+    /// Saves to restore into the game whose saves the screen shows.
+    SavesImport,
+    /// An image for the icon of the game whose details sheet is open.
+    Icon,
+    /// The folder the games are kept in.
+    GamesFolder,
+}
+
+/// The pick whose saves the player is asked about, with the game they would go to.
+pub(super) struct PendingSaves {
+    pub(super) picked: Picked,
+    /// As the pick shows to the player.
+    pub(super) name: String,
+    pub(super) slug: String,
+}
+
+/// The id of the notification that follows an import.
+pub(super) const NOTIFICATION_IMPORT: u32 = 1001;
+
+/// The id of the notification that follows a removal.
+pub(super) const NOTIFICATION_REMOVE: u32 = 1002;
+
+/// The least time between two posts of one job's notification: the system's notification service
+/// is a Binder call away, and a copy reports hundreds of times a second.
+pub(super) const NOTIFICATION_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How often the loop wakes to follow a job while the app has no window (in the background).
+pub(super) const BACKGROUND_POLL: Duration = Duration::from_millis(250);
+
+/// What was last posted to the notification of one job, so that the next post waits for a change
+/// and for [`NOTIFICATION_INTERVAL`].
+#[derive(Debug, Default)]
+pub(super) struct NoticeThrottle {
+    pub(super) posted: Option<(Instant, String)>,
+}
+
+impl NoticeThrottle {
+    /// Whether `status` is to be posted at `now`: the first one always, then only a different one
+    /// and not before the interval has passed. Remembers what it allows.
+    pub(super) fn allows(&mut self, now: Instant, status: &str) -> bool {
+        let due = match &self.posted {
+            None => true,
+            Some((at, last)) => {
+                last != status && now.saturating_duration_since(*at) >= NOTIFICATION_INTERVAL
+            }
+        };
+        if due {
+            self.posted = Some((now, status.to_owned()));
+        }
+        due
+    }
+
+    /// Forgets the job: the next one posts at once.
+    pub(super) fn reset(&mut self) {
+        self.posted = None;
+    }
+}
+
+/// How far a job is, in whole percent: of the bytes when the total is known, else of the files.
+pub(super) fn percent_of(progress: &wolf_host::import::Progress, by_bytes: bool) -> u32 {
+    let (done, total) = if by_bytes && progress.bytes_total > 0 {
+        (progress.bytes_done, progress.bytes_total)
+    } else {
+        (progress.files_done as u64, progress.files_total as u64)
+    };
+    if total == 0 {
+        return 0;
+    }
+    u32::try_from((u128::from(done.min(total)) * 100 / u128::from(total)).min(100)).unwrap_or(100)
+}
+
+/// The line under the title of the notification of an import under way.
+pub(super) fn import_status(progress: &wolf_host::import::Progress) -> String {
+    if progress.bytes_total > 0 {
+        const MB: f64 = 1024.0 * 1024.0;
+        format!(
+            "{}% \u{2022} {:.1} MB / {:.1} MB ({}/{} files)",
+            percent_of(progress, true),
+            progress.bytes_done as f64 / MB,
+            progress.bytes_total as f64 / MB,
+            progress.files_done,
+            progress.files_total,
+        )
+    } else {
+        format!("Extracting files ({} files)...", progress.files_done)
+    }
+}
+
+/// The line under the title of the notification of a removal under way.
+pub(super) fn removal_status(progress: &wolf_host::import::Progress) -> String {
+    format!(
+        "{}% \u{2022} Deleting files ({}/{})",
+        percent_of(progress, false),
+        progress.files_done,
+        progress.files_total,
+    )
+}
+
+/// The scan of the controls the running game reads, stepped a little each frame.
+pub(super) struct ControlsScan {
+    pub(super) slug: String,
+    pub(super) scanner: wolf_host::game_controls::ControlsScanner,
+}
+
+/// The files the scan reads each frame: a map or two, a few milliseconds.
+pub(super) const CONTROLS_SCAN_FILES_PER_FRAME: usize = 2;
+
+/// What a patch's dialog asks of the store.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum PatchChange {
+    Toggle,
+    /// One place up (true) or down.
+    Move(bool),
+    Remove,
+}
+
+/// The seconds since 1970-01-01 UTC now; 0 if the clock is set before that.
+pub(super) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// "1 file", "12 files".
+pub(super) fn files_text(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "file" } else { "files" })
+}
+
+/// The rows of the patches screen for the patches of game `slug`: the store's list, top first.
+pub(super) fn patch_rows(store: &PatchStore, slug: &str) -> Vec<PatchRow> {
+    store
+        .list(slug)
+        .into_iter()
+        .map(|entry| PatchRow {
+            name: entry.name,
+            enabled: entry.enabled,
+        })
+        .collect()
+}
+
+impl MobileApp {
+    /// The store of patches and the game whose patches the screen shows; `None` when the library
+    /// keeps none or another screen shows.
+    pub(super) fn patch_target(&self) -> Option<(PatchStore, wolf_host::sideload::GameDescriptor)> {
+        let Mode::Launcher(scene) = &self.mode else {
+            return None;
+        };
+        let game = scene.games().get(scene.patches_game()?)?.clone();
+        Some((self.library.as_ref()?.patches()?.clone(), game))
+    }
+
+    /// Tells the screen whether the library keeps patches and which games have one on.
+    pub(super) fn sync_patches(&mut self) {
+        let store = self
+            .library
+            .as_ref()
+            .and_then(|library| library.patches())
+            .cloned();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.set_patches_available(store.is_some());
+        let counts = scene
+            .games()
+            .iter()
+            .map(|game| {
+                store.as_ref().map_or(0, |store| {
+                    u32::try_from(store.enabled_count(&game.slug)).unwrap_or(u32::MAX)
+                })
+            })
+            .collect();
+        scene.set_patch_counts(counts);
+    }
+
+    /// Shows the patches of game `index` of the list.
+    pub(super) fn open_patches(&mut self, index: usize) {
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let Some(store) = self.library.as_ref().and_then(|library| library.patches()) else {
+            return;
+        };
+        let Some(game) = scene.games().get(index) else {
+            return;
+        };
+        scene.show_patches(index, patch_rows(store, &game.slug));
+    }
+
+    /// Shows the patch rows again, and the cards' markers, as the patches changed.
+    pub(super) fn refresh_patches(&mut self) {
+        if let Some((store, game)) = self.patch_target()
+            && let Mode::Launcher(scene) = &mut self.mode
+        {
+            scene.set_patch_rows(patch_rows(&store, &game.slug));
+        }
+        self.sync_patches();
+    }
+
+    /// Carries out `change` on patch `at` of the screen.
+    pub(super) fn change_patch(&mut self, at: usize, change: PatchChange) {
+        let Some((store, game)) = self.patch_target() else {
+            return;
+        };
+        let Some(entry) = store.list(&game.slug).into_iter().nth(at) else {
+            self.refresh_patches();
+            return;
+        };
+        let done = match change {
+            PatchChange::Toggle => store.set_enabled(&game.slug, &entry.id, !entry.enabled),
+            PatchChange::Move(up) => store.move_patch(&game.slug, &entry.id, up),
+            PatchChange::Remove => store.remove(&game.slug, &entry.id),
+        };
+        self.refresh_patches();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match (done, change) {
+            (Err(error), _) => {
+                scene.set_message(Some(format!("The patch could not be changed: {error}")));
+            }
+            (Ok(()), PatchChange::Remove) => {
+                scene.set_notice(format!("Removed patch {}.", entry.name));
+            }
+            (Ok(()), _) => {}
+        }
+    }
+
+    /// Turns every patch of the game off.
+    pub(super) fn reset_patches(&mut self) {
+        let Some((store, game)) = self.patch_target() else {
+            return;
+        };
+        let done = store.reset(&game.slug);
+        self.refresh_patches();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match done {
+            Ok(_) => scene.set_notice(format!(
+                "{} is back to its original files. The patches are kept.",
+                game.title
+            )),
+            Err(error) => {
+                scene.set_message(Some(format!("The patches could not be reset: {error}")))
+            }
+        }
+    }
+
+    /// Starts copying what `picked` is as a patch of the game the screen shows.
+    pub(super) fn start_patch_job(&mut self, picker: Arc<dyn Picker>, picked: Picked) {
+        if picked.kind == PickedKind::Cancelled {
+            return;
+        }
+        let target = self.patch_target();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let Some((store, game)) = target else {
+            scene.set_message(Some("The app cannot keep patches here.".to_owned()));
+            return;
+        };
+        match patch_name_for(&picked) {
+            Err(why) => scene.set_message(Some(why)),
+            Ok(name) => {
+                let job = PatchJob::start(picker, picked, store, game.slug, name);
+                scene.show_import(job.name());
+                self.patch_job = Some(job);
+            }
+        }
+    }
+
+    /// Follows the patch import: the progress bar, then its end, which shows the patches again.
+    pub(super) fn poll_patch_job(&mut self) {
+        let Some(job) = &mut self.patch_job else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.patch_job = None;
+        self.refresh_patches();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        match outcome {
+            Ok(added) => scene.set_notice(added.summary()),
+            Err(PatchError::Cancelled) => {
+                scene.set_notice("Adding the patch was cancelled.".to_owned());
+            }
+            Err(error) => scene.set_message(Some(error.to_string())),
+        }
+    }
+
+    // ----- saves -----
+
+    /// Tells the screen whether the library keeps saves it can export and import.
+    pub(super) fn sync_saves(&mut self) {
+        let kept = self
+            .library
+            .as_ref()
+            .is_some_and(|library| library.saves().is_some());
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_saves_available(kept);
+        }
+    }
+
+    /// The store of saves and the game whose saves the screen shows; `None` when the library
+    /// keeps none or another screen shows.
+    pub(super) fn saves_target(&self) -> Option<(SaveStore, wolf_host::sideload::GameDescriptor)> {
+        let Mode::Launcher(scene) = &self.mode else {
+            return None;
+        };
+        let game = scene.games().get(scene.saves_game()?)?.clone();
+        Some((self.library.as_ref()?.saves()?, game))
+    }
+
+    /// How far the device's local time is from UTC at `unix`, in seconds east.
+    pub(super) fn utc_offset(&self, unix: i64) -> i32 {
+        self.picker
+            .as_ref()
+            .map_or(0, |picker| picker.utc_offset_seconds(unix))
+    }
+
+    /// What the Saves screen of `slug` shows.
+    pub(super) fn saves_view(&self, store: &SaveStore, slug: &str) -> SavesView {
+        let offset = self.utc_offset(unix_now());
+        SavesView {
+            summary: store.summary(slug).text(offset),
+            can_undo: store.has_backup(slug),
+        }
+    }
+
+    /// Shows the Saves screen of game `index` of the list.
+    pub(super) fn open_saves(&mut self, index: usize) {
+        let Some(store) = self.library.as_ref().and_then(|library| library.saves()) else {
+            self.say("The app cannot keep saves here.");
+            return;
+        };
+        let Mode::Launcher(scene) = &self.mode else {
+            return;
+        };
+        let Some(game) = scene.games().get(index) else {
+            return;
+        };
+        let view = self.saves_view(&store, &game.slug);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.show_saves(index, view);
+        }
+    }
+
+    /// Shows the summary and the Undo row again, as the saves changed.
+    pub(super) fn refresh_saves(&mut self) {
+        if let Some((store, game)) = self.saves_target() {
+            let view = self.saves_view(&store, &game.slug);
+            if let Mode::Launcher(scene) = &mut self.mode {
+                scene.set_saves_view(view);
+            }
+        }
+    }
+
+    /// Opens the save-to dialog for an export of the saves the screen shows.
+    pub(super) fn ask_saves_export(&mut self) {
+        let Some((store, game)) = self.saves_target() else {
+            self.say("The app cannot keep saves here.");
+            return;
+        };
+        let Some(picker) = self.picker.clone() else {
+            self.say("Exporting saves is not possible here.");
+            return;
+        };
+        if store.summary(&game.slug).files == 0 {
+            self.say(SaveError::NothingToExport.to_string());
+            return;
+        }
+        let now = unix_now();
+        let day = Civil::from_unix(now, picker.utc_offset_seconds(now)).compact_date();
+        picker.create_zip(&export_file_name(&game.slug, &day));
+        self.awaiting_create = Some(game.slug);
+    }
+
+    /// Takes the save-to dialog's answer when it has come: a document to write the export to. A
+    /// dialog the player backed out of changes nothing and says nothing.
+    pub(super) fn poll_created(&mut self) {
+        let Some(slug) = self.awaiting_create.clone() else {
+            return;
+        };
+        let Some(picker) = self.picker.clone() else {
+            self.awaiting_create = None;
+            return;
+        };
+        let Some(created) = picker.take_created() else {
+            return;
+        };
+        self.awaiting_create = None;
+        match created.kind {
+            PickedKind::Cancelled => {}
+            PickedKind::File => self.start_saves_export(picker, created, &slug),
+            _ => self.say("The file to export to could not be created."),
+        }
+    }
+
+    /// Starts writing the saves of game `slug` into the document `created`.
+    pub(super) fn start_saves_export(
+        &mut self,
+        picker: Arc<dyn Picker>,
+        created: Picked,
+        slug: &str,
+    ) {
+        let target = self.saves_target();
+        let Some((store, game)) = target.filter(|(_, game)| game.slug == slug) else {
+            self.say("The saves to export are no longer on the screen.");
+            return;
+        };
+        let now = unix_now();
+        let date = Civil::from_unix(now, picker.utc_offset_seconds(now)).date();
+        let details = ExportDetails {
+            slug: game.slug,
+            title: game.title,
+            date,
+            engine: env!("CARGO_PKG_VERSION").to_owned(),
+            now,
+        };
+        let name = if created.name.is_empty() {
+            "the file".to_owned()
+        } else {
+            created.name.clone()
+        };
+        let job = SavesExportJob::start(picker, created, store, details, name);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.show_task("Exporting saves".to_owned());
+        }
+        self.saves_export = Some(job);
+    }
+
+    /// Follows the export: the progress bar, then its end.
+    pub(super) fn poll_saves_export(&mut self) {
+        let Some(job) = &mut self.saves_export else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.saves_export = None;
+        self.refresh_saves();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        match outcome {
+            Ok(done) => scene.set_notice(format!("Saves exported ({}).", files_text(done.files))),
+            Err(SaveError::Cancelled) => {
+                scene.set_notice("Exporting the saves was cancelled.".to_owned());
+            }
+            Err(error) => scene.set_message(Some(error.to_string())),
+        }
+    }
+
+    /// Opens the picker on saves to restore into the game the screen shows.
+    pub(super) fn ask_saves_import(&mut self, folder: bool) {
+        if self.saves_target().is_none() {
+            self.say("The app cannot keep saves here.");
+            return;
+        }
+        let Some(picker) = &self.picker else {
+            self.say("Importing saves is not possible here.");
+            return;
+        };
+        if folder {
+            picker.pick_folder();
+        } else {
+            picker.pick_file();
+        }
+        self.awaiting_pick = Some(PickPurpose::SavesImport);
+    }
+
+    /// Starts reading what `picked` holds, to ask whether to replace the saves with it.
+    pub(super) fn start_saves_plan(&mut self, picker: Arc<dyn Picker>, picked: Picked) {
+        if picked.kind == PickedKind::Cancelled {
+            return;
+        }
+        let name = match saves_pick_name(&picked) {
+            Ok(name) => name,
+            Err(why) => {
+                self.say(why);
+                return;
+            }
+        };
+        let Some((_, game)) = self.saves_target() else {
+            self.say("The app cannot keep saves here.");
+            return;
+        };
+        let job = SavesPlanJob::start(picker, picked.clone(), name.clone());
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.show_task(format!("Reading {name}"));
+        }
+        self.saves_pending = Some(PendingSaves {
+            picked,
+            name,
+            slug: game.slug,
+        });
+        self.saves_plan = Some(job);
+    }
+
+    /// Follows the reading of the pick; at its end the player is asked, or told what is wrong.
+    pub(super) fn poll_saves_plan(&mut self) {
+        let Some(job) = &mut self.saves_plan else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.saves_plan = None;
+        let name = self
+            .saves_pending
+            .as_ref()
+            .map(|pending| pending.name.clone());
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        match (outcome, name) {
+            (Ok(files), Some(name)) => scene.ask_import_saves(files, &name),
+            (Err(SaveError::Cancelled), _) => {
+                self.saves_pending = None;
+                scene.set_notice("Nothing was changed.".to_owned());
+            }
+            (Err(error), _) => {
+                self.saves_pending = None;
+                scene.set_message(Some(error.to_string()));
+            }
+            (Ok(_), None) => {}
+        }
+    }
+
+    /// The player confirmed: restores the pick, keeping the current saves as a backup.
+    pub(super) fn start_saves_import(&mut self) {
+        let Some(pending) = self.saves_pending.take() else {
+            return;
+        };
+        let Some(picker) = self.picker.clone() else {
+            return;
+        };
+        let target = self.saves_target();
+        let Some((store, game)) = target.filter(|(_, game)| game.slug == pending.slug) else {
+            self.say("The saves to replace are no longer on the screen.");
+            return;
+        };
+        let job = SavesImportJob::start(picker, pending.picked, store, game.slug, pending.name);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.show_task("Restoring saves".to_owned());
+        }
+        self.saves_import = Some(job);
+    }
+
+    /// Follows the restoring of the saves: the progress bar, then its end.
+    pub(super) fn poll_saves_import(&mut self) {
+        let Some(job) = &mut self.saves_import else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.saves_import = None;
+        self.refresh_saves();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        match outcome {
+            Ok(done) => scene.set_notice(done.summary()),
+            Err(SaveError::Cancelled) => scene
+                .set_notice("Restoring the saves was cancelled. Nothing was changed.".to_owned()),
+            Err(error) => scene.set_message(Some(error.to_string())),
+        }
+    }
+
+    /// Brings back the saves the last import replaced.
+    pub(super) fn undo_saves(&mut self) {
+        let Some((store, game)) = self.saves_target() else {
+            self.say("The app cannot keep saves here.");
+            return;
+        };
+        let outcome = store.undo(&game.slug);
+        self.refresh_saves();
+        match outcome {
+            Ok(files) => self.tell(format!(
+                "Your previous saves are back ({}).",
+                files_text(files)
+            )),
+            Err(error) => self.say(error.to_string()),
+        }
+    }
+
+    pub(super) fn start_import(&mut self, picker: Arc<dyn Picker>, picked: Picked) {
+        self.pending_archive_cleanup = None;
+        self.begin_import(picker, picked);
+    }
+
+    /// Unpacks the hand-placed `.7z` / `.rar` card `index` of the list into the library, with the
+    /// progress bar of any import. When it is done the player is asked whether to delete the
+    /// archive ([`MobileApp::poll_import`]).
+    pub(super) fn install_game(&mut self, index: usize) {
+        if self.import.is_some() {
+            return;
+        }
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let Some(game) = scene.games().get(index).cloned() else {
+            return;
+        };
+        if !game.is_installable {
+            return;
+        }
+        let Some(picker) = self.picker.clone() else {
+            scene.set_message(Some("Installing games is not possible here.".to_owned()));
+            return;
+        };
+        let name = game
+            .source_path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let picked = Picked {
+            kind: PickedKind::File,
+            uri: game.source_path.to_string_lossy().into_owned(),
+            name,
+        };
+        self.pending_archive_cleanup = None;
+        if self.begin_import(picker, picked) {
+            self.pending_archive_cleanup = Some(game.source_path);
+        }
+    }
+
+    /// Deletes the archive the player was asked about, through the library, which refuses
+    /// anything but a `.7z` / `.rar` file in its games folder; the unpacked game stays.
+    pub(super) fn delete_archive(&mut self) {
+        let Some(archive) = self.pending_archive_cleanup.take() else {
+            return;
+        };
+        let result = match &mut self.library {
+            Some(library) => library.delete_archive_file(&archive),
+            None => Err("This archive cannot be deleted.".to_owned()),
+        };
+        self.refresh_games();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match result {
+            Ok(()) => scene.set_notice("Deleted the original archive.".to_owned()),
+            Err(why) => scene.set_message(Some(why)),
+        }
+    }
+
+    /// Starts the import of `picked`; whether it started.
+    pub(super) fn begin_import(&mut self, picker: Arc<dyn Picker>, picked: Picked) -> bool {
+        let dest = self
+            .library
+            .as_ref()
+            .and_then(|library| library.import_dir());
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return false;
+        };
+        if picked.kind == PickedKind::Cancelled {
+            return false;
+        }
+        let Some(dest) = dest else {
+            scene.set_message(Some("The app has no folder to keep games in.".to_owned()));
+            return false;
+        };
+        match plan_for(&picked, &dest) {
+            Err(why) => {
+                scene.set_message(Some(why));
+                false
+            }
+            Ok(plan) => {
+                let job = ImportJob::start(picker.clone(), picked, dest, plan);
+                scene.show_import(job.name());
+                let title = format!("Importing {}...", job.name());
+                self.import = Some(job);
+                self.import_notice.reset();
+                picker.ensure_notification_permission();
+                picker.show_job_notification(
+                    NOTIFICATION_IMPORT,
+                    &title,
+                    "Starting...",
+                    0,
+                    0,
+                    true,
+                );
+                self.sync_wake_lock();
+                true
+            }
+        }
+    }
+
+    /// Follows the import: the progress bar, then its end, which rescans the library.
+    pub(super) fn poll_import(&mut self) {
+        let Some(job) = &mut self.import else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        let name = job.name().to_owned();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            let status = import_status(&progress);
+            if self.import_notice.allows(Instant::now(), &status)
+                && let Some(picker) = &self.picker
+            {
+                let max = if progress.bytes_total > 0 || progress.files_total > 0 {
+                    100
+                } else {
+                    0
+                };
+                let percent = percent_of(&progress, true);
+                picker.show_job_notification(
+                    NOTIFICATION_IMPORT,
+                    &format!("Importing {name}..."),
+                    &status,
+                    percent,
+                    max,
+                    true,
+                );
+            }
+            return;
+        };
+        self.import = None;
+        self.sync_wake_lock();
+        if let Some(library) = &self.library {
+            library.hide_from_media_scanner();
+        }
+        self.refresh_games();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        let archive = self.pending_archive_cleanup.take();
+        // Dismissible, whatever came of it; a cancelled import leaves a note too.
+        let (done_title, done_status) = match &outcome {
+            Ok(path) => {
+                let added = scene
+                    .games()
+                    .iter()
+                    .find(|game| game.source_path == *path)
+                    .map_or_else(|| name.clone(), |game| game.title.clone());
+                ("Import complete".to_owned(), format!("Added {added}"))
+            }
+            Err(ImportError::Cancelled) => (
+                "Import cancelled".to_owned(),
+                format!("{name} import cancelled"),
+            ),
+            Err(error) => ("Import failed".to_owned(), error.to_string()),
+        };
+        if let Some(picker) = &self.picker {
+            picker.show_job_notification(
+                NOTIFICATION_IMPORT,
+                &done_title,
+                &done_status,
+                0,
+                0,
+                false,
+            );
+        }
+        match outcome {
+            Ok(path) => {
+                let title = scene
+                    .games()
+                    .iter()
+                    .find(|game| game.source_path == path)
+                    .map(|game| game.title.clone())
+                    .or_else(|| {
+                        path.file_stem()
+                            .map(|name| name.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_default();
+                scene.set_notice(format!("Added {title}"));
+                // A game unpacked from an archive the player put in the library by hand: the
+                // archive is only taking room now, so the player is asked.
+                if let Some(archive) = archive {
+                    scene.ask_delete_archive(&title, &archive);
+                    self.pending_archive_cleanup = Some(archive);
+                }
+            }
+            Err(ImportError::Cancelled) => {
+                scene.set_notice("Adding the game was cancelled.".to_owned())
+            }
+            Err(error) => scene.set_message(Some(error.to_string())),
+        }
+    }
+
+    /// Deletes game `index` of the list from the library; its saves stay. A library that can
+    /// delete in the background does so with a progress bar and no Cancel button; the others
+    /// delete before the call returns.
+    pub(super) fn remove_game(&mut self, index: usize) {
+        if self.remove_job.is_some() {
+            return;
+        }
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let (Some(game), Some(library)) = (scene.games().get(index).cloned(), &mut self.library)
+        else {
+            return;
+        };
+        match library.removal(&game) {
+            Some(Ok(job)) => {
+                scene.show_removal(job.name());
+                let title = format!("Removing {}...", job.name());
+                self.remove_job = Some(job);
+                self.remove_notice.reset();
+                if let Some(picker) = &self.picker {
+                    picker.ensure_notification_permission();
+                    picker.show_job_notification(
+                        NOTIFICATION_REMOVE,
+                        &title,
+                        "Starting...",
+                        0,
+                        0,
+                        true,
+                    );
+                }
+                self.sync_wake_lock();
+            }
+            Some(Err(why)) => scene.set_message(Some(why)),
+            None => {
+                let removed = library.remove(&game);
+                self.finish_removal(&game.title, removed);
+            }
+        }
+    }
+
+    /// Holds the wake lock while an import or a removal runs and lets it go when the last one
+    /// ends, so that a copy goes on with the screen off.
+    pub(super) fn sync_wake_lock(&mut self) {
+        let wanted = self.import.is_some() || self.remove_job.is_some();
+        if wanted == self.wake_lock_held {
+            return;
+        }
+        self.wake_lock_held = wanted;
+        if let Some(picker) = &self.picker {
+            if wanted {
+                picker.acquire_wake_lock();
+            } else {
+                picker.release_wake_lock();
+            }
+        }
+    }
+
+    /// What the loop does with no window (the app is in the background): follows a running import
+    /// or removal, so that its notification moves and its end is noticed, and wakes again soon
+    /// while one runs. Otherwise it waits for the window to come back.
+    pub(super) fn background_flow(&mut self) -> ControlFlow {
+        if self.import.is_some() || self.remove_job.is_some() {
+            self.poll_import();
+            self.poll_remove();
+        }
+        if self.import.is_some() || self.remove_job.is_some() {
+            ControlFlow::WaitUntil(Instant::now() + BACKGROUND_POLL)
+        } else {
+            ControlFlow::Wait
+        }
+    }
+
+    /// Follows the removal: the progress bar, then its end, which rescans the library.
+    pub(super) fn poll_remove(&mut self) {
+        let Some(job) = &mut self.remove_job else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        let title = job.name().to_owned();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            let status = removal_status(&progress);
+            if self.remove_notice.allows(Instant::now(), &status)
+                && let Some(picker) = &self.picker
+            {
+                let max = if progress.files_total > 0 { 100 } else { 0 };
+                picker.show_job_notification(
+                    NOTIFICATION_REMOVE,
+                    &format!("Removing {title}..."),
+                    &status,
+                    percent_of(&progress, false),
+                    max,
+                    true,
+                );
+            }
+            return;
+        };
+        self.remove_job = None;
+        self.sync_wake_lock();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.end_import();
+        }
+        if let Some(picker) = &self.picker {
+            let (done_title, done_status) = match &outcome {
+                Ok(()) => (
+                    "Removal complete".to_owned(),
+                    format!("Removed {title}. Saves preserved."),
+                ),
+                Err(why) => ("Removal failed".to_owned(), why.clone()),
+            };
+            picker.show_job_notification(
+                NOTIFICATION_REMOVE,
+                &done_title,
+                &done_status,
+                0,
+                0,
+                false,
+            );
+        }
+        self.finish_removal(&title, outcome);
+    }
+
+    /// Lists the library again after the removal of `title` and says how it went.
+    pub(super) fn finish_removal(&mut self, title: &str, removed: Result<(), String>) {
+        self.refresh_games();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match removed {
+            Ok(()) => scene.set_notice(format!("Removed {title}. Its saves are kept.")),
+            Err(why) => scene.set_message(Some(why)),
+        }
+    }
+}
