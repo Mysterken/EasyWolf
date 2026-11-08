@@ -48,7 +48,7 @@ use crate::direction::Direction;
 use crate::input::{
     DirectionCodes, DirectionState, HeldFrames, InputSnapshot, MouseState, WaitCodes,
 };
-use crate::key_input::{BasicKeyRead, BasicKeyReads, KeyInput};
+use crate::key_input::{self, BasicKeyRead, BasicKeyReads, KeyInput};
 use crate::key_permissions::{KeyMask, KeyPermissions};
 use crate::map_edit::{ChipOverwrite, literal_chip_slot, slot_tile};
 use crate::map_info::{CharacterLookup, MapInfo};
@@ -311,6 +311,10 @@ pub const OPCODE_NETWORK: u32 = 260;
 pub const OPCODE_CASE_402: u32 = 402;
 /// Command 1001: the Pro Editor's runtime initialisation.
 pub const OPCODE_PRO_INIT: u32 = 1001;
+/// Command 1000: the Pro Editor's save thumbnail snapshot (a no-op here).
+pub const OPCODE_PRO_SAVE_THUMBNAIL: u32 = 1000;
+/// Command 1002: the Pro Editor's event skip marker (a no-op here).
+pub const OPCODE_PRO_SKIP_MARKER: u32 = 1002;
 /// An empty line (every command list ends with one).
 pub const OPCODE_BLANK: u32 = 0;
 pub const OPCODE_BRANCH_END: u32 = 499;
@@ -911,6 +915,10 @@ struct RunningEvent {
     wait: u32,
     /// A command 123 waiting for a key.
     key_wait: Option<KeyInput>,
+    /// The code the last command 123 wait answered with, while that key
+    /// stays down: a wait does not answer with it again until it is
+    /// released.
+    consumed_key: Option<i32>,
     /// A command 201 waiting for this character's forced route to end.
     route_wait: Option<RouteTarget>,
     /// A command 202 waiting for every forced route to end.
@@ -1676,6 +1684,7 @@ impl EventInterpreter {
             choice: None,
             wait: 0,
             key_wait: None,
+            consumed_key: None,
             route_wait: None,
             all_routes_wait: false,
             text_wait: None,
@@ -1704,6 +1713,13 @@ impl EventInterpreter {
     ) -> Option<InterpreterSignal> {
         let mut input = input;
         let event = self.running.as_mut()?;
+        // The consumed key is forgotten once it is let go.
+        if event
+            .consumed_key
+            .is_some_and(|code| !key_input::code_is_held(&input, code))
+        {
+            event.consumed_key = None;
+        }
         if event.is_held(&Holds::of(world)) {
             return None;
         }
@@ -1784,7 +1800,7 @@ impl EventInterpreter {
             if key.reads_basic_keys() {
                 basic_key_reads.record(self.parallel, BasicKeyRead::Waiting);
             }
-            let code = key.wait_code(&input, false);
+            let code = key.wait_code_except(&input, false, event.consumed_key);
             if code != 0 {
                 let frame = event.frames.last_mut()?;
                 let mut scope = Scope {
@@ -1796,6 +1812,7 @@ impl EventInterpreter {
                 };
                 scope.set_int(key.dest, code);
                 event.key_wait = None;
+                event.consumed_key = key_input::consumable(code).then_some(code);
             }
             return None;
         } else if let Some(wait) = &event.text_wait {
@@ -1974,11 +1991,12 @@ impl EventInterpreter {
                         // check reads the keys at once and
                         // ends the turn, answered or not.
                         Some(key) if key.wait => {
-                            let code = key.wait_code(&input, true);
+                            let code = key.wait_code_except(&input, true, event.consumed_key);
                             if code == 0 {
                                 event.key_wait = Some(key);
                             } else {
                                 scope.set_int(key.dest, code);
+                                event.consumed_key = key_input::consumable(code).then_some(code);
                             }
                             return None;
                         }
@@ -2547,7 +2565,9 @@ impl EventInterpreter {
                 | OPCODE_BRANCH_END
                 | OPCODE_LABEL
                 | OPCODE_CHECKPOINT
-                | OPCODE_PRO_INIT => true,
+                | OPCODE_PRO_INIT
+                | OPCODE_PRO_SAVE_THUMBNAIL
+                | OPCODE_PRO_SKIP_MARKER => true,
                 _ => false,
             };
             if !supported {
@@ -9856,6 +9876,112 @@ mod tests {
         assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
         assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 10);
         assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    }
+
+    /// Confirm held on a tick where system variable 59 makes it repeat.
+    fn repeating_confirm() -> ControlInput {
+        let mut input = held(keys(|k| k.action = true));
+        input.wait.confirm = true;
+        input
+    }
+
+    #[test]
+    fn key_wait_held_key_does_not_skip_subsequent_wait() {
+        // Two back-to-back waits for confirm or cancel (a page-by-page text
+        // engine): the press that answers the first one, still held and
+        // repeating when the second starts, does not answer it too.
+        let commands = [
+            command(123, &[2_000_001, 176]),
+            command(123, &[2_000_002, 176]),
+            message("after"),
+        ];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 10);
+        for _ in 0..4 {
+            assert_eq!(interpreter.resume(repeating_confirm(), &mut world), None);
+            assert!(interpreter.is_waiting_for_key());
+            assert_eq!(world.variables.get_int(SCOPE, 2_000_002), 0);
+        }
+        // Let go, and the next press answers the second wait.
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert!(interpreter.is_waiting_for_key());
+        assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+        assert!(!interpreter.is_waiting_for_key());
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_002), 10);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    }
+
+    #[test]
+    fn key_wait_held_key_does_not_answer_a_wait_that_starts_later() {
+        // The consumed key is also refused by a wait that starts while it
+        // is still repeating, but another key answers it at once.
+        let commands = [
+            command(123, &[2_000_001, 176]),
+            command(121, &[2_000_003, 1, 0, 0]),
+            command(123, &[2_000_002, 176]),
+        ];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+        assert_eq!(interpreter.resume(repeating_confirm(), &mut world), None);
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_003), 1);
+        assert!(interpreter.is_waiting_for_key());
+        let mut both = held(keys(|k| {
+            k.action = true;
+            k.cancel = true;
+        }));
+        both.wait.confirm = true;
+        both.pressed.cancel = true;
+        assert_eq!(interpreter.resume(both, &mut world), None);
+        assert!(!interpreter.is_waiting_for_key());
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_002), 11);
+    }
+
+    #[test]
+    fn key_wait_consumes_press_edge() {
+        // The press that answers a wait ends the turn: a command after it
+        // (a "pressed" poll) runs on the next tick and sees none of it.
+        let poll_pressed = command(123, &[2_000_002, 0x2_0010]);
+        let commands = [command(123, &[2_000_001, 176]), poll_pressed];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 10);
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_002), 0);
+        assert_eq!(
+            interpreter.resume(held(keys(|k| k.action = true)), &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_002), 0);
+    }
+
+    #[test]
+    fn held_directions_are_not_consumed_so_they_keep_repeating() {
+        assert!(!key_input::consumable(2));
+        assert!(!key_input::consumable(9));
+        assert!(key_input::consumable(crate::key_input::KEY_CONFIRM));
+        assert!(key_input::consumable(100 + 0x2C));
+    }
+
+    #[test]
+    fn pro_thumbnail_and_skip_marker_opcodes_are_silent_no_ops() {
+        for opcode in [OPCODE_PRO_SAVE_THUMBNAIL, OPCODE_PRO_SKIP_MARKER] {
+            let commands = [command(opcode, &[]), command(121, &[2_000_001, 7, 0, 0])];
+            let (mut interpreter, mut world) = run(&commands);
+            assert_eq!(
+                interpreter.resume(NONE, &mut world),
+                Some(InterpreterSignal::Completed),
+                "opcode {opcode}"
+            );
+            assert_eq!(v(&world, 1), 7, "opcode {opcode}");
+            assert!(interpreter.take_unsupported().is_empty(), "opcode {opcode}");
+        }
+        assert_eq!(
+            (OPCODE_PRO_SAVE_THUMBNAIL, OPCODE_PRO_SKIP_MARKER),
+            (1000, 1002)
+        );
     }
 
     #[test]

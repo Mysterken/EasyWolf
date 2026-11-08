@@ -305,6 +305,36 @@ impl DirectionKeys {
     }
 }
 
+/// Whether a wait that answered with `code` can be answered by the same key
+/// again while it stays down. The direction codes (1 to 9) cannot: a held
+/// direction repeats by system variables 15 and 16, so each repeat answers.
+pub fn consumable(code: i32) -> bool {
+    !(1..=9).contains(&code)
+}
+
+/// Whether the key a wait answered with `code` is still down in `input`:
+/// confirm, cancel or Sub, a mouse button (20 to 22), a keyboard key
+/// (`100 +` its code) or a pad button (301 to 315). The codes 301 to 355
+/// name a keyboard key or a pad button, so either one down counts.
+pub fn code_is_held(input: &ControlInput, code: i32) -> bool {
+    let held = &input.held;
+    match code {
+        KEY_CONFIRM => held.action,
+        KEY_CANCEL => held.cancel,
+        KEY_SUB => held.sub,
+        20 => held.mouse.left,
+        21 => held.mouse.right,
+        22 => held.mouse.middle,
+        _ => {
+            let keyboard = u8::try_from(code.wrapping_sub(KEYBOARD_CODE_BASE))
+                .is_ok_and(|key| held.keys.is_held(key));
+            let pad = (PAD_CODE_FIRST..PAD_CODE_FIRST + PAD_BUTTONS).contains(&code)
+                && held.pad_buttons & (1u16 << (code - PAD_CODE_FIRST)) != 0;
+            keyboard || pad
+        }
+    }
+}
+
 /// A decoded command 123.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyInput {
@@ -383,7 +413,25 @@ impl KeyInput {
     /// `first` is the command's own frame, on which the
     /// keyboard and pad reads first note the keys already down.
     pub fn wait_code(&self, input: &ControlInput, first: bool) -> i32 {
-        self.read_code(input, Some(first))
+        self.wait_code_except(input, first, None)
+    }
+
+    /// [`Self::wait_code`] with the key of code `consumed` (the one that
+    /// answered the last wait, still down) read as not pressed: another key
+    /// can answer, the consumed one cannot.
+    pub fn wait_code_except(
+        &self,
+        input: &ControlInput,
+        first: bool,
+        consumed: Option<i32>,
+    ) -> i32 {
+        if self.read != KeyRead::FramesHeld && self.device == KeyDevice::Basic {
+            return self.basic_code(input, true, consumed);
+        }
+        match self.read_code(input, Some(first)) {
+            code if Some(code) == consumed => 0,
+            code => code,
+        }
     }
 
     /// The key read, `wait` being `Some(first)` for a wait.
@@ -393,7 +441,7 @@ impl KeyInput {
             return if frames == NO_KEY_RESULT { 0 } else { frames };
         }
         match self.device {
-            KeyDevice::Basic => self.basic_code(input, wait.is_some()),
+            KeyDevice::Basic => self.basic_code(input, wait.is_some(), None),
             KeyDevice::Keyboard { key } => keyboard_code(input, key, self.read, wait),
             KeyDevice::Pad { key } => pad_code(input, key, self.read, wait),
             KeyDevice::Mouse { mode } => mouse_code(input, mode, self.read, wait.is_some()),
@@ -451,7 +499,7 @@ impl KeyInput {
     /// press, or for confirm / cancel a repeat when system
     /// variable 59 / 60 is 1; the pressed
     /// and released reads are the same either way.
-    fn basic_code(&self, input: &ControlInput, wait: bool) -> i32 {
+    fn basic_code(&self, input: &ControlInput, wait: bool, consumed: Option<i32>) -> i32 {
         let released = input.previous.pressed_since(&input.held);
         let read = |key: KeyOf, repeats: bool| match self.read {
             KeyRead::Held if wait => key(&input.pressed) || repeats,
@@ -467,7 +515,9 @@ impl KeyInput {
         ];
         buttons
             .iter()
-            .find_map(|&(on, key, code, repeats)| (on && read(key, repeats)).then_some(code))
+            .find_map(|&(on, key, code, repeats)| {
+                (on && Some(code) != consumed && read(key, repeats)).then_some(code)
+            })
             .or_else(|| self.direction_code(input, &released, wait))
             .unwrap_or(0)
     }
