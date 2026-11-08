@@ -1,4 +1,3 @@
-// crates/wolf-android/src/audio.rs
 //! Android audio through `rodio`: sound effects and looping
 //! background music and sounds (Ogg, or MIDI through a SoundFont) read
 //! through the game's [`GameFiles`], so APK assets and a sideloaded `Data`
@@ -7,163 +6,23 @@
 //! Android, `rodio`'s default stream where that does not open.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
-use std::path::Path;
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use rodio::source::ChannelVolume;
-use rodio::{Decoder, Sink, Source};
-use rustysynth::{MidiFile, MidiFileLoopType};
-use wolf_core::audio_loop::{LoopedSamples, loop_region, loop_tags};
+use rodio::{Sink, Source};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
+use wolf_host::native_audio::{SoundFiles, SoundLibrary};
 
-use crate::midi::{MidiSource, SOUNDFONT_ENV, SoundFontLoader, SoundFontSource};
+pub use wolf_host::native_audio::{
+    BGM_CACHE_LIMIT, BgmSource, DecodedSound, PcmSource, SOUND_CACHE_LIMIT, TaggedLoop, is_midi,
+    pan_gains,
+};
+
+use crate::midi::{SoundFontSource, soundfont_loader};
 use crate::out_stream;
-
-/// Sound effects kept in memory (decoded); the cache is emptied when it grows past this.
-pub const SOUND_CACHE_LIMIT: usize = 64;
-
-/// Encoded music files kept in memory; the cache is emptied when it grows past this. A track is
-/// megabytes, where an effect is kilobytes, so far fewer are kept (a long session keeps 4 tracks,
-/// 15 to 20 MB, not 64).
-pub const BGM_CACHE_LIMIT: usize = 4;
-
-/// Encoded file bytes, shared between plays.
-type SoundBytes = Arc<[u8]>;
-
-/// A sound effect decoded to PCM once, so each play only streams samples
-/// (`Game.exe` preloads sounds into memory buffers too).
-#[derive(Clone)]
-pub struct DecodedSound {
-    pub channels: u16,
-    pub sample_rate: u32,
-    /// Interleaved samples.
-    pub samples: Arc<[f32]>,
-}
-
-/// Streams a [`DecodedSound`]'s shared samples without copying them.
-#[derive(Clone)]
-pub struct PcmSource {
-    samples: Arc<[f32]>,
-    pos: usize,
-    channels: u16,
-    sample_rate: u32,
-}
-
-impl PcmSource {
-    pub fn new(sound: &DecodedSound) -> Self {
-        Self {
-            samples: Arc::clone(&sound.samples),
-            pos: 0,
-            channels: sound.channels,
-            sample_rate: sound.sample_rate,
-        }
-    }
-}
-
-impl Iterator for PcmSource {
-    type Item = f32;
-
-    #[inline]
-    fn next(&mut self) -> Option<f32> {
-        let sample = self.samples.get(self.pos).copied()?;
-        self.pos += 1;
-        Some(sample)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = self.samples.len() - self.pos;
-        (left, Some(left))
-    }
-}
-
-impl Source for PcmSource {
-    /// The format never changes, so the frame lasts until the sound ends.
-    fn current_frame_len(&self) -> Option<usize> {
-        None
-    }
-
-    fn channels(&self) -> u16 {
-        self.channels
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        let frames = self.samples.len() / usize::from(self.channels.max(1));
-        Some(std::time::Duration::from_secs_f64(
-            frames as f64 / f64::from(self.sample_rate.max(1)),
-        ))
-    }
-}
-
-/// A looping music track ready for a sink.
-pub type BgmSource = Box<dyn Source<Item = f32> + Send>;
-
-/// Music decoded whole and played once, then forever between the loop points
-/// its file's own tags give ([`wolf_core::audio_loop`]).
-pub struct TaggedLoop {
-    samples: LoopedSamples,
-    channels: u16,
-    sample_rate: u32,
-}
-
-impl Iterator for TaggedLoop {
-    type Item = f32;
-
-    #[inline]
-    fn next(&mut self) -> Option<f32> {
-        self.samples.next()
-    }
-}
-
-impl Source for TaggedLoop {
-    fn current_frame_len(&self) -> Option<usize> {
-        None
-    }
-
-    fn channels(&self) -> u16 {
-        self.channels
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    /// It never ends.
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        None
-    }
-}
-
-impl TaggedLoop {
-    /// `bytes` played to its end once, then looped over the region its
-    /// `LOOPSTART` / `LOOPLENGTH` tags name. `None` when the file carries no
-    /// loop tags, the tags name nothing inside the sound, or the file does not
-    /// decode (the caller then loops the whole file).
-    fn new(bytes: &SoundBytes) -> Option<Self> {
-        let tags = loop_tags(bytes)?;
-        let decoder = Decoder::new(Cursor::new(Arc::clone(bytes))).ok()?;
-        let (channels, sample_rate) = (decoder.channels(), decoder.sample_rate());
-        let samples: Arc<[f32]> = decoder.convert_samples().collect::<Vec<f32>>().into();
-        let frames = samples.len() / usize::from(channels.max(1));
-        let region = loop_region(&tags, sample_rate, frames)?;
-        Some(Self {
-            samples: LoopedSamples::new(samples, channels, region)?,
-            channels,
-            sample_rate,
-        })
-    }
-}
-
-/// Key of the warning given when MIDI music has no SoundFont.
-const NO_SOUNDFONT: &str = "<no SoundFont>";
 
 /// The sinks playing now.
 #[derive(Default)]
@@ -243,17 +102,29 @@ impl AudioControl {
 /// Plays audio on the default output device, or nothing when there is none
 /// (headless runs, no permission): every call is then a no-op.
 pub struct AndroidAudio {
-    files: Option<Rc<dyn GameFiles>>,
+    library: SoundLibrary<AndroidFiles>,
     output: Option<Output>,
-    /// Sound effects by file, decoded on first play.
-    cache: RefCell<HashMap<String, DecodedSound>>,
-    /// Encoded music files, which play looped from the bytes.
-    music_bytes: RefCell<HashMap<String, SoundBytes>>,
-    /// Synthesizes MIDI music; `None` skips it.
-    soundfont: Option<SoundFontLoader>,
-    /// Warnings already given (unplayable files by name), so each is given
-    /// once.
-    reported: RefCell<HashSet<String>>,
+    /// Where MIDI music's SoundFont comes from; `None` skips it.
+    soundfont: Option<SoundFontSource>,
+}
+
+/// The game's files, as the sound library reads them: a sound named by the game is `Data/<name>`,
+/// else its file name in the `fallback` folder.
+struct AndroidFiles {
+    files: Option<Rc<dyn GameFiles>>,
+}
+
+impl SoundFiles for AndroidFiles {
+    fn candidates(&self, relative: &str, fallback: &str) -> Vec<String> {
+        candidates(relative, fallback).into()
+    }
+
+    fn read(&self, key: &str) -> Result<Vec<u8>, String> {
+        self.files
+            .as_ref()
+            .and_then(|files| files.read(key))
+            .ok_or_else(|| "file not found".to_owned())
+    }
 }
 
 impl AndroidAudio {
@@ -285,18 +156,17 @@ impl AndroidAudio {
     /// until [`AndroidAudio::with_soundfont`] names a SoundFont.
     pub fn silent(files: Option<Rc<dyn GameFiles>>) -> Self {
         Self {
-            files,
+            library: SoundLibrary::new(AndroidFiles { files }),
             output: None,
-            cache: RefCell::new(HashMap::new()),
-            music_bytes: RefCell::new(HashMap::new()),
             soundfont: None,
-            reported: RefCell::new(HashSet::new()),
         }
     }
 
     /// Synthesizes MIDI with the SoundFont at `source` (read on first use).
     pub fn with_soundfont(mut self, source: Option<SoundFontSource>) -> Self {
-        self.soundfont = source.map(SoundFontLoader::new);
+        self.library
+            .set_soundfont(source.as_ref().map(soundfont_loader));
+        self.soundfont = source;
         self
     }
 
@@ -325,159 +195,33 @@ impl AndroidAudio {
 
     /// The SoundFont MIDI music uses, if any.
     pub fn soundfont_source(&self) -> Option<&SoundFontSource> {
-        self.soundfont.as_ref().map(SoundFontLoader::source)
+        self.soundfont.as_ref()
     }
 
     /// The sound effect at `relative` decoded to PCM, or `None` (reported
     /// once) when it is missing or not a format `rodio` decodes (MIDI
     /// included). Decoded on first use only.
     pub fn decode(&self, relative: &str, fallback: &str) -> Option<DecodedSound> {
-        let candidates = candidates(relative, fallback);
-        if let Some(sound) = candidates
-            .iter()
-            .find_map(|path| self.cache.borrow().get(path).cloned())
-        {
-            return Some(sound);
-        }
-        let (path, bytes) = self.read(relative, candidates)?;
-        let decoder = Decoder::new(Cursor::new(bytes))
-            .map_err(|error| self.report(relative, &error.to_string()))
-            .ok()?;
-        let (channels, sample_rate) = (decoder.channels(), decoder.sample_rate());
-        let samples: Vec<f32> = decoder.convert_samples().collect();
-        let sound = DecodedSound {
-            channels,
-            sample_rate,
-            samples: samples.into(),
-        };
-        let mut cache = self.cache.borrow_mut();
-        if cache.len() >= SOUND_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(path, sound.clone());
-        Some(sound)
+        self.library.decode(relative, fallback)
     }
 
     /// `bgm` as a looping source with its volume and pitch, or `None`
     /// (reported once) when it cannot play. MIDI without a SoundFont gives
     /// one warning for all tracks.
     pub fn bgm_source(&self, bgm: &BgmTrack) -> Option<BgmSource> {
-        let source: BgmSource = if is_midi(&bgm.file) {
-            Box::new(self.midi(&bgm.file)?)
-        } else {
-            let bytes = self.bytes(&bgm.file, "BGM")?;
-            // A loop start of 0 takes the loop points from the file's tags.
-            match (bgm.loop_start == 0)
-                .then(|| TaggedLoop::new(&bytes))
-                .flatten()
-            {
-                Some(tagged) => Box::new(tagged),
-                None => match Decoder::new_looped(Cursor::new(bytes)) {
-                    Ok(looped) => Box::new(looped.convert_samples()),
-                    Err(error) => {
-                        self.report(&bgm.file, &error.to_string());
-                        return None;
-                    }
-                },
-            }
-        };
-        let source = source.amplify(bgm.volume).speed(bgm.pitch);
-        let source: BgmSource = match u64::try_from(bgm.start) {
-            Ok(ms @ 1..) if !is_midi(&bgm.file) => {
-                Box::new(source.skip_duration(std::time::Duration::from_millis(ms)))
-            }
-            _ => Box::new(source),
-        };
-        if bgm.pan == 0.0 || is_midi(&bgm.file) {
-            return Some(source);
-        }
-        let (left, right) = pan_gains(bgm.pan);
-        Some(Box::new(ChannelVolume::new(source, vec![left, right])))
+        self.library.bgm_source(bgm)
     }
 
     /// A sink playing `bgm` looped on `output`, or `None` (reported).
     fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Sink> {
-        let source = self.bgm_source(bgm)?;
+        let source = self.library.bgm_source(bgm)?;
         // The source is queued before the mixer can poll the sink: see `Mixing::sink_with`.
         match output.stream.mixing.sink_with(source) {
             Ok(sink) => Some(sink),
             Err(error) => {
-                self.report(&bgm.file, &error.to_string());
+                self.library.report(&bgm.file, &error.to_string());
                 None
             }
-        }
-    }
-
-    /// The MIDI file at `relative` as a looping source. WOLF plays MIDI
-    /// through `GuruGuruSMF4.dll` with its loop flag, and CC #111 marks the loop
-    /// start, as in RPG Maker.
-    fn midi(&self, relative: &str) -> Option<MidiSource> {
-        let Some(loader) = &self.soundfont else {
-            self.warn_once(
-                NO_SOUNDFONT,
-                &format!(
-                    "no SoundFont found; MIDI music is skipped (set {} to a .sf2 file)",
-                    SOUNDFONT_ENV
-                ),
-            );
-            return None;
-        };
-        if loader.failed() {
-            return None;
-        }
-        let midi = self.parse_midi(relative)?;
-        Some(MidiSource::new(Arc::new(midi), loader.slot(), true))
-    }
-
-    /// The MIDI file at `relative`, with CC #111 as its loop start.
-    fn parse_midi(&self, relative: &str) -> Option<MidiFile> {
-        let bytes = self.bytes(relative, "BGM")?;
-        MidiFile::new_with_loop_type(&mut Cursor::new(&bytes[..]), MidiFileLoopType::RpgMaker)
-            .map_err(|error| self.report(relative, &error.to_string()))
-            .ok()
-    }
-
-    /// Music file bytes, cached.
-    fn bytes(&self, relative: &str, fallback: &str) -> Option<SoundBytes> {
-        let candidates = candidates(relative, fallback);
-        if let Some(bytes) = candidates
-            .iter()
-            .find_map(|path| self.music_bytes.borrow().get(path).map(Arc::clone))
-        {
-            return Some(bytes);
-        }
-        let (path, bytes) = self.read(relative, candidates)?;
-        let bytes: SoundBytes = bytes.into();
-        let mut cache = self.music_bytes.borrow_mut();
-        if cache.len() >= BGM_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(path, Arc::clone(&bytes));
-        Some(bytes)
-    }
-
-    /// The first of `candidates` the game files have, with its path;
-    /// `None` (reported once) when none does.
-    fn read(&self, relative: &str, candidates: [String; 2]) -> Option<(String, Vec<u8>)> {
-        let found = self.files.as_ref().and_then(|files| {
-            candidates
-                .into_iter()
-                .find_map(|path| Some((path.clone(), files.read(&path)?)))
-        });
-        if found.is_none() {
-            self.report(relative, "file not found");
-        }
-        // An Ogg file's comments that are not UTF-8 are made ASCII: the decoder refuses them.
-        found.map(|(path, bytes)| (path, wolf_host::vorbis_comments::repaired(bytes)))
-    }
-
-    fn report(&self, file: &str, reason: &str) {
-        self.warn_once(file, &format!("cannot play {file}: {reason}"));
-    }
-
-    fn warn_once(&self, key: &str, message: &str) {
-        if self.reported.borrow_mut().insert(key.to_owned()) {
-            log::warn!("{message}");
         }
     }
 }
@@ -524,7 +268,7 @@ impl AudioEngine for AndroidAudio {
                 sounds.retain(|(_, sink)| !sink.empty());
                 sounds.push((sound.channel, sink));
             }
-            Err(error) => self.report(&sound.file, &error.to_string()),
+            Err(error) => self.library.report(&sound.file, &error.to_string()),
         }
     }
 
@@ -604,28 +348,16 @@ fn candidates(relative: &str, fallback: &str) -> [String; 2] {
     [normalized, in_fallback]
 }
 
-fn is_midi(file: &str) -> bool {
-    Path::new(file)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))
-}
-
-/// Left and right gains for `pan` (`-1.0` left .. `1.0` right): the far
-/// side fades out, the near side stays at full gain.
-pub fn pan_gains(pan: f32) -> (f32, f32) {
-    let pan = pan.clamp(-1.0, 1.0);
-    ((1.0 - pan).min(1.0), (1.0 + pan).min(1.0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use crate::files::DirFiles;
     use pretty_assertions::assert_eq;
     use wolf_host::MemoryFiles;
+    use wolf_host::native_audio::{NO_SOUNDFONT, SoundBytes};
 
     fn sample_data() -> Option<PathBuf> {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
@@ -727,32 +459,35 @@ mod tests {
             assert!(audio.decode("SE/bad.ogg", "SE").is_none());
         }
         assert!(audio.decode("BGM/Town.mid", "BGM").is_none());
-        let mut reported: Vec<String> = audio.reported.borrow().iter().cloned().collect();
+        let mut reported: Vec<String> = audio.library.reported();
         reported.sort();
         assert_eq!(reported, ["BGM/Town.mid", "SE/bad.ogg", "SE/missing.ogg"]);
     }
 
     #[test]
     fn midi_without_a_soundfont_warns_once_for_all_tracks() {
-        let files = memory(&[("BGM/A.mid", &crate::midi::tests::one_note_midi())]);
+        let files = memory(&[(
+            "BGM/A.mid",
+            &wolf_host::native_audio::test_support::one_note_midi(),
+        )]);
         let audio = AndroidAudio::silent(Some(files));
         assert_eq!(audio.soundfont_source(), None);
         assert!(audio.bgm_source(&track("BGM/A.mid")).is_none());
         assert!(audio.bgm_source(&track("BGM/B.mid")).is_none());
         audio.play_bgm(&track("BGM/A.mid"));
-        assert_eq!(
-            audio.reported.borrow().iter().collect::<Vec<_>>(),
-            [NO_SOUNDFONT]
-        );
+        assert_eq!(audio.library.reported(), [NO_SOUNDFONT]);
         // Ogg is unaffected: a missing file is its own warning.
         assert!(audio.bgm_source(&track("BGM/C.ogg")).is_none());
-        assert_eq!(audio.reported.borrow().len(), 2);
+        assert_eq!(audio.library.reported().len(), 2);
     }
 
     #[test]
     fn midi_with_a_soundfont_becomes_a_stereo_source() {
         let files = memory(&[
-            ("BGM/A.mid", &crate::midi::tests::one_note_midi()),
+            (
+                "BGM/A.mid",
+                &wolf_host::native_audio::test_support::one_note_midi(),
+            ),
             ("BGM/Bad.mid", b"MThd"),
         ]);
         // The SoundFont is read in the background; a missing one only ends
@@ -764,19 +499,31 @@ mod tests {
         assert_eq!((source.channels(), source.sample_rate()), (2, 44_100));
         // Bad SMF data is reported, checked through the parser: once the
         // missing SoundFont has failed to load, MIDI tracks skip parsing.
-        assert!(audio.parse_midi("BGM/Bad.mid").is_none());
-        assert!(audio.reported.borrow().contains("BGM/Bad.mid"));
+        assert!(audio.library.parse_midi("BGM/Bad.mid").is_none());
+        assert!(audio.library.reported().iter().any(|r| r == "BGM/Bad.mid"));
     }
 
     #[test]
     fn files_resolve_relative_to_data_or_their_folder() {
         let files = memory(&[("SE/Get.ogg", b"a"), ("BGM/Town.mid", b"b")]);
         let audio = AndroidAudio::silent(Some(files));
-        assert_eq!(audio.bytes("SE/Get.ogg", "SE").as_deref(), Some(&b"a"[..]));
-        assert_eq!(audio.bytes(r"SE\Get.ogg", "SE").as_deref(), Some(&b"a"[..]));
-        assert_eq!(audio.bytes("Get.ogg", "SE").as_deref(), Some(&b"a"[..]));
-        assert_eq!(audio.bytes("Town.mid", "BGM").as_deref(), Some(&b"b"[..]));
-        assert_eq!(audio.bytes("SE/Nope.ogg", "SE"), None);
+        assert_eq!(
+            audio.library.bytes("SE/Get.ogg", "SE").as_deref(),
+            Some(&b"a"[..])
+        );
+        assert_eq!(
+            audio.library.bytes(r"SE\Get.ogg", "SE").as_deref(),
+            Some(&b"a"[..])
+        );
+        assert_eq!(
+            audio.library.bytes("Get.ogg", "SE").as_deref(),
+            Some(&b"a"[..])
+        );
+        assert_eq!(
+            audio.library.bytes("Town.mid", "BGM").as_deref(),
+            Some(&b"b"[..])
+        );
+        assert_eq!(audio.library.bytes("SE/Nope.ogg", "SE"), None);
     }
 
     #[test]
@@ -791,20 +538,16 @@ mod tests {
         }
         let audio = AndroidAudio::silent(Some(Rc::new(memory_files)));
         for n in 0..BGM_CACHE_LIMIT {
-            audio.bytes(&format!("BGM/{n}.ogg"), "BGM").unwrap();
+            audio.library.bytes(&format!("BGM/{n}.ogg"), "BGM").unwrap();
         }
-        assert_eq!(audio.music_bytes.borrow().len(), 4);
-        audio.bytes("BGM/4.ogg", "BGM").unwrap();
-        assert_eq!(
-            audio.music_bytes.borrow().len(),
-            1,
-            "the fifth track made room"
-        );
+        assert_eq!(audio.library.cached_music(), 4);
+        audio.library.bytes("BGM/4.ogg", "BGM").unwrap();
+        assert_eq!(audio.library.cached_music(), 1, "the fifth track made room");
         // Sound effects keep their own, larger, bound: a music track does not count in it.
         for n in 0..SOUND_CACHE_LIMIT {
             audio.decode(&format!("SE/{n}.ogg"), "SE");
         }
-        assert_eq!(audio.music_bytes.borrow().len(), 1);
+        assert_eq!(audio.library.cached_music(), 1);
     }
 
     #[test]
@@ -814,20 +557,21 @@ mod tests {
             memory_files.insert(&format!("BGM/{n}.ogg"), vec![0]);
         }
         let audio = AndroidAudio::silent(Some(Rc::new(memory_files)));
-        let first = audio.bytes("BGM/0.ogg", "BGM").unwrap();
+        let first = audio.library.bytes("BGM/0.ogg", "BGM").unwrap();
         assert!(Arc::ptr_eq(
             &first,
-            &audio.bytes("BGM/0.ogg", "BGM").unwrap()
+            &audio.library.bytes("BGM/0.ogg", "BGM").unwrap()
         ));
         for n in 1..BGM_CACHE_LIMIT {
-            audio.bytes(&format!("BGM/{n}.ogg"), "BGM").unwrap();
+            audio.library.bytes(&format!("BGM/{n}.ogg"), "BGM").unwrap();
         }
-        assert_eq!(audio.music_bytes.borrow().len(), BGM_CACHE_LIMIT);
+        assert_eq!(audio.library.cached_music(), BGM_CACHE_LIMIT);
         // One more than the limit empties the cache before inserting.
         audio
+            .library
             .bytes(&format!("BGM/{BGM_CACHE_LIMIT}.ogg"), "BGM")
             .unwrap();
-        assert_eq!(audio.music_bytes.borrow().len(), 1);
+        assert_eq!(audio.library.cached_music(), 1);
     }
 
     /// A 16-bit PCM WAV file of `samples` (interleaved).
@@ -909,7 +653,7 @@ mod tests {
         // Found by file name in the fallback folder, it is the same entry.
         let third = audio.decode("Beep.wav", "SE").expect("cache hit");
         assert!(Arc::ptr_eq(&first.samples, &third.samples));
-        assert_eq!(audio.cache.borrow().len(), 1);
+        assert_eq!(audio.library.cached_sounds(), 1);
     }
 
     #[test]
@@ -922,12 +666,12 @@ mod tests {
         for n in 0..SOUND_CACHE_LIMIT {
             audio.decode(&format!("SE/{n}.wav"), "SE").unwrap();
         }
-        assert_eq!(audio.cache.borrow().len(), SOUND_CACHE_LIMIT);
+        assert_eq!(audio.library.cached_sounds(), SOUND_CACHE_LIMIT);
         // One more than the limit empties the cache before inserting.
         audio
             .decode(&format!("SE/{SOUND_CACHE_LIMIT}.wav"), "SE")
             .unwrap();
-        assert_eq!(audio.cache.borrow().len(), 1);
+        assert_eq!(audio.library.cached_sounds(), 1);
     }
 
     #[test]
@@ -948,7 +692,7 @@ mod tests {
         }
         // Decoded twice, decoded once: the second comes from the cache.
         audio.decode("SE/System_Get2_wolf.ogg", "SE").unwrap();
-        assert_eq!(audio.cache.borrow().len(), 4);
+        assert_eq!(audio.library.cached_sounds(), 4);
     }
 
     /// A silent MPEG-1 Layer III file of `frames` frames (stereo, 44.1 kHz),
@@ -1021,12 +765,15 @@ mod tests {
         for entry in std::fs::read_dir(dir.join("BGM")).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             if is_midi(&name) {
-                assert!(audio.parse_midi(&format!("BGM/{name}")).is_some(), "{name}");
+                assert!(
+                    audio.library.parse_midi(&format!("BGM/{name}")).is_some(),
+                    "{name}"
+                );
                 tracks += 1;
             }
         }
         assert_eq!(tracks, 72);
-        assert!(audio.reported.borrow().is_empty());
+        assert!(audio.library.reported().is_empty());
     }
 
     #[test]

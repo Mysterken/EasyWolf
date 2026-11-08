@@ -2,7 +2,7 @@
 //! The arithmetic of the GPU presenter, apart from the GPU: where the frame
 //! lands on the screen, which source pixel each screen pixel shows, and the
 //! patches of screen the gamepad is drawn on. Everything here mirrors what the
-//! softbuffer path does ([`blit_framebuffer`](crate::scaler::blit_framebuffer),
+//! softbuffer path does ([`blit_framebuffer`](wolf_host::scaler::blit_framebuffer),
 //! [`draw_hud`](crate::hud::draw_hud)), so the tests can hold the two to the
 //! same result on any host.
 //!
@@ -28,7 +28,7 @@ use wolf_render::FrameBuffer;
 
 use crate::hud::{Canvas, DpadView, draw_controls};
 use crate::input::{Circle, DpadDirections, HudLayout, TouchControl, TouchTracker};
-use crate::scaler::Viewport;
+use wolf_host::scaler::Viewport;
 use wolf_host::{DpadStyle, FilterMode, PortraitPosition, ScaleMode};
 
 /// What the frame shader reads: where the frame is drawn and how big it and
@@ -332,8 +332,8 @@ pub fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::Text
 mod tests {
     use super::*;
     use crate::hud::draw_hud;
-    use crate::scaler::{blit_framebuffer, blit_framebuffer_mode, to_surface_pixel};
     use pretty_assertions::assert_eq;
+    use wolf_host::scaler::{blit_framebuffer, blit_framebuffer_mode, to_surface_pixel};
     use wolf_render::Color;
 
     /// The inner display both ways, the outer one, and the screens the scaler's own

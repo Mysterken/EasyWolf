@@ -10,12 +10,16 @@
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+#[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
 use std::sync::Arc;
 
 use crate::files::MemoryFiles;
+#[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
 use crate::game_source::GameSource;
+#[cfg(feature = "archive-rar")]
 use crate::rar_source::RarSource;
 use crate::refusal::{Refusal, renamed_data_beside_gamepro};
+#[cfg(feature = "archive-7z")]
 use crate::sevenz_source::SevenZSource;
 use wolf_parsers::extract_pe_icon;
 
@@ -1063,9 +1067,17 @@ impl ArchiveKind {
 ///
 /// The archive cannot be read, or an entry the game needs cannot.
 pub fn load_7z(bytes: Vec<u8>) -> Result<Sideloaded, SideloadError> {
-    let len = bytes.len() as u64;
-    let source = SevenZSource::new(Arc::new(bytes), len).map_err(SideloadError::new)?;
-    load_source(&source)
+    #[cfg(feature = "archive-7z")]
+    {
+        let len = bytes.len() as u64;
+        let source = SevenZSource::new(Arc::new(bytes), len).map_err(SideloadError::new)?;
+        load_source(&source)
+    }
+    #[cfg(not(feature = "archive-7z"))]
+    {
+        drop(bytes);
+        Err(SideloadError::new("this build does not read .7z archives"))
+    }
 }
 
 /// The game in the `.rar` archive `bytes` (RAR 1.3 to 7).
@@ -1074,9 +1086,17 @@ pub fn load_7z(bytes: Vec<u8>) -> Result<Sideloaded, SideloadError> {
 ///
 /// As [`load_7z`].
 pub fn load_rar(bytes: Vec<u8>) -> Result<Sideloaded, SideloadError> {
-    let len = bytes.len() as u64;
-    let source = RarSource::new(Arc::new(bytes), len).map_err(SideloadError::new)?;
-    load_source(&source)
+    #[cfg(feature = "archive-rar")]
+    {
+        let len = bytes.len() as u64;
+        let source = RarSource::new(Arc::new(bytes), len).map_err(SideloadError::new)?;
+        load_source(&source)
+    }
+    #[cfg(not(feature = "archive-rar"))]
+    {
+        drop(bytes);
+        Err(SideloadError::new("this build does not read .rar archives"))
+    }
 }
 
 /// The game in the archive `bytes`, whichever of `.zip`, `.7z` and `.rar` it is, told from the
@@ -1095,6 +1115,7 @@ pub fn load_archive(bytes: &[u8]) -> Result<Sideloaded, SideloadError> {
 }
 
 /// The game in `source`, every file of it read into memory.
+#[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
 fn load_source(source: &dyn GameSource) -> Result<Sideloaded, SideloadError> {
     let listing = source.list().map_err(SideloadError::new)?;
     ingest(
@@ -2221,6 +2242,7 @@ mod tests {
 
     /// The Sample Game's `Game.exe` holds an icon (`.targets`, not checked in).
     #[test]
+    #[cfg(all(feature = "archive-7z", feature = "archive-rar"))]
     fn the_icon_of_a_real_game_exe_is_harvested() {
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game");

@@ -16,8 +16,13 @@ crate-type = ["cdylib", "rlib"]
 # The `NativeActivity` entry point (`android_main`, with the built-in
 # container formats). An app that adds formats turns it off and calls `run`
 # from its own entry point.
-default = ["entry"]
+default = ["entry", "archive-7z", "archive-rar"]
 entry = []
+# Archive formats and the sample game, passed to `wolf-host`. A standalone game package builds with
+# `--no-default-features` (plus `entry` on Android) and keeps only ZIP.
+archive-7z = ["wolf-host/archive-7z"]
+archive-rar = ["wolf-host/archive-rar"]
+bundled-sample = ["wolf-host/bundled-sample"]
 # The "storage" flavour: the code that asks whether All files access (`MANAGE_EXTERNAL_STORAGE`) is
 # granted. Off by default and not in `default`: the permission itself is added to the manifest only
 # by `tools/package_apk.py --storage`, which builds with this feature, so a default build holds neither.
@@ -27,7 +32,7 @@ all-files = []
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
-wolf-host = { path = "../wolf-host" }
+wolf-host = { path = "../wolf-host", default-features = false, features = ["archive-zip", "native-audio", "winit-keys"] }
 # The device's UI face the library screen draws its text with (`wolf_host::FontLibrary::system_ui_font`).
 fontdue = "0.9"
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }

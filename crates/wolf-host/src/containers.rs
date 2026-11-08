@@ -16,6 +16,7 @@ use wolf_parsers::{ByteSource, WolfArchive, WolfArchiveError};
 
 use crate::files::{GameFiles, MemoryFiles, data_path, is_archive_name};
 use crate::refusal::Refusal;
+#[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
 use crate::sideload::ArchiveKind;
 
 /// A container that cannot be mounted.
@@ -130,7 +131,9 @@ impl ContainerRegistry {
         Self {
             providers: vec![
                 Box::new(ZipProvider),
+                #[cfg(feature = "archive-7z")]
                 Box::new(SevenZProvider),
+                #[cfg(feature = "archive-rar")]
                 Box::new(RarProvider),
                 Box::new(WolfArchiveProvider),
             ],
@@ -340,8 +343,10 @@ impl ContainerProvider for ZipProvider {
 }
 
 /// A 7z archive of a game folder, read in memory like a ZIP of one.
+#[cfg(feature = "archive-7z")]
 struct SevenZProvider;
 
+#[cfg(feature = "archive-7z")]
 impl ContainerProvider for SevenZProvider {
     fn id(&self) -> &'static str {
         "7z"
@@ -365,8 +370,10 @@ impl ContainerProvider for SevenZProvider {
 }
 
 /// A RAR archive of a game folder, read in memory like a ZIP of one.
+#[cfg(feature = "archive-rar")]
 struct RarProvider;
 
+#[cfg(feature = "archive-rar")]
 impl ContainerProvider for RarProvider {
     fn id(&self) -> &'static str {
         "rar"
@@ -611,6 +618,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "archive-7z", feature = "archive-rar"))]
     fn a_7z_or_rar_mounts_as_the_game_it_holds() {
         use crate::archive_fixtures::{rar, sevenz};
         let files = [

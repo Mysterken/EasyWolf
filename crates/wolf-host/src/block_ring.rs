@@ -1,4 +1,3 @@
-// crates/wolf-android/src/block_ring.rs
 //! A ring of blocks rendered ahead of the audio callback.
 //!
 //! The device's callback asks for as few as a hundred frames at a time, much less than the block a

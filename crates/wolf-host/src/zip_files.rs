@@ -260,6 +260,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "archive-7z", feature = "archive-rar"))]
     fn a_7z_or_rar_game_opens_by_its_signature_with_its_archives_mounted_and_its_fonts() {
         use crate::archive_fixtures::{rar5, sevenz};
         let se = stored_v3_archive(&[("Step.ogg", b"OggS-step"), ("Jump.ogg", b"OggS-jump")]);

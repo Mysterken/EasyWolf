@@ -4,7 +4,7 @@
 //! table and, on request, writes it as JSON and as a Markdown dashboard.
 //!
 //! ```text
-//! cargo run -p wolf-host --release --example audit_corpus -- [--dir DIR] [--filter SUBSTR]
+//! cargo run -p wolf-host --profile audit --example audit_corpus -- [--dir DIR] [--filter SUBSTR]
 //!     [--explore-ticks N] [--sweep-ticks N] [--jobs N] [--timeout SECS] [--json FILE]
 //!     [--markdown FILE] [--strict-static] [--no-build]
 //! ```
@@ -26,8 +26,8 @@
 //! `BasicData.wolf`. A Pro game (`GamePro.exe`, `.wolfx` files) with readable
 //! data is audited like any other; it is only labelled "Pro" in the report.
 //!
-//! The tools are the examples beside this one; they are built first (release
-//! when this is) unless `--no-build`. The exit code is 1 when a game panics,
+//! The tools are the examples beside this one; they are built first (in the profile
+//! this is built in) unless `--no-build`. The exit code is 1 when a game panics,
 //! skips an opcode, meets an engine fault or fails a sweep; `--strict-static`
 //! also fails it on static errors.
 
@@ -743,13 +743,31 @@ fn render_markdown(reports: &[GameReport]) -> String {
 // Main
 // ---------------------------------------------------------------------------
 
-/// Builds the tools, in release when this binary is one.
+/// The Cargo profile this binary was built in, read from `target/<profile>/examples/`; the tools are
+/// built in the same one.
+fn own_profile() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let profile = exe.parent()?.parent()?.file_name()?.to_str()?;
+    Some(profile.to_owned())
+}
+
+/// Builds the tools, in the profile this binary was built in.
 fn build_tools() -> Result<(), String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let mut command = Command::new(cargo);
     command.args(["build", "-p", "wolf-host"]);
-    if !cfg!(debug_assertions) {
-        command.arg("--release");
+    match own_profile().as_deref() {
+        Some("debug") => {}
+        Some("release") => {
+            command.arg("--release");
+        }
+        Some(other) => {
+            command.args(["--profile", other]);
+        }
+        None if !cfg!(debug_assertions) => {
+            command.arg("--release");
+        }
+        None => {}
     }
     for tool in TOOLS {
         command.args(["--example", tool]);

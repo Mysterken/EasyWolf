@@ -1,0 +1,4022 @@
+use super::*;
+use crate::files::MemoryFiles;
+use pretty_assertions::assert_eq;
+use wolf_core::TextInputRequest;
+use wolf_parsers::{EventCommand, WolfString};
+
+/// A 1 x 1 opaque red PNG.
+const RED_PNG: [u8; 70] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+fn panorama(file: &str, speed_x: i32, speed_y: i32, scroll_flag: i32) -> MapPanoramaSpec {
+    MapPanoramaSpec {
+        file: file.to_owned(),
+        speed_x,
+        speed_y,
+        scroll_flag,
+    }
+}
+
+/// A synthetic game whose `Data` folder holds `Fog/sky.png`.
+fn host_with_fog() -> EngineHost {
+    let mut files = MemoryFiles::new();
+    files.insert("Fog/sky.png", RED_PNG.to_vec());
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Rc::new(files));
+    EngineHost::new(game)
+}
+
+#[test]
+fn a_new_panorama_is_loaded_and_restarts_its_scroll() {
+    let mut host = host_with_fog();
+    host.panorama_accum = (5.0, 5.0);
+    host.apply_panorama(Some(Some(panorama("Fog/sky.png", 8, 0, 1))));
+    assert_eq!(host.panorama_spec, Some(panorama("Fog/sky.png", 8, 0, 1)));
+    assert_eq!(host.panorama_texture.as_ref().map(|t| t.width), Some(1));
+    assert_eq!(host.panorama_accum, (0.0, 0.0));
+}
+
+#[test]
+fn the_same_panorama_keeps_its_scroll() {
+    let mut host = host_with_fog();
+    host.apply_panorama(Some(Some(panorama("Fog/sky.png", 8, 0, 1))));
+    host.panorama_accum = (5.0, 2.0);
+    host.apply_panorama(Some(Some(panorama("Fog/sky.png", 8, 0, 1))));
+    assert_eq!(host.panorama_accum, (5.0, 2.0));
+}
+
+#[test]
+fn a_disabled_panorama_is_cleared() {
+    let mut host = host_with_fog();
+    host.apply_panorama(Some(Some(panorama("Fog/sky.png", 0, 0, 1))));
+    host.apply_panorama(Some(None));
+    assert_eq!(host.panorama_spec, None);
+    assert!(host.panorama_texture.is_none());
+}
+
+#[test]
+fn a_keep_leaves_the_panorama_unchanged() {
+    let mut host = host_with_fog();
+    host.apply_panorama(Some(Some(panorama("Fog/sky.png", 0, 0, 1))));
+    host.apply_panorama(None);
+    assert_eq!(host.panorama_spec, Some(panorama("Fog/sky.png", 0, 0, 1)));
+    assert!(host.panorama_texture.is_some());
+}
+
+#[test]
+fn a_panorama_file_that_does_not_load_draws_nothing() {
+    let mut host = host_with_fog();
+    host.apply_panorama(Some(Some(panorama("Fog/missing.png", 0, 0, 1))));
+    assert!(host.panorama_texture.is_none());
+}
+
+#[test]
+fn the_panorama_scrolls_by_an_eighth_of_its_speed_each_tick() {
+    let mut host = host_with_fog();
+    host.apply_panorama(Some(Some(panorama("Fog/sky.png", 4, -16, 1))));
+    host.step();
+    host.step();
+    assert_eq!(host.panorama_accum, (1.0, -4.0));
+}
+
+#[test]
+fn the_panorama_shows_where_the_ground_is_empty() {
+    let mut host = host_with_fog();
+    host.map.tiles.fill(u32::MAX);
+    host.render();
+    assert_ne!(host.framebuffer.get_pixel(0, 0), Some(Color::RED));
+    host.apply_panorama(Some(Some(panorama("Fog/sky.png", 0, 0, 0))));
+    host.render();
+    assert_eq!(host.framebuffer.get_pixel(0, 0), Some(Color::RED));
+}
+
+/// A `width` x `height` PNG whose top-left pixel is opaque white and
+/// the rest transparent.
+fn fog_png(width: u32, height: u32) -> Vec<u8> {
+    let mut image = image::RgbaImage::new(width, height);
+    image.put_pixel(0, 0, image::Rgba([255, 255, 255, 255]));
+    let mut bytes = Vec::new();
+    image
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    bytes
+}
+
+/// The synthetic host (a 320 x 240 screen) with `Fog/dust.png` of
+/// `size` in its files and a fog list in its system database: row 0
+/// names `Fog/dust.png` (speeds 20 and -30, link 0), row 1 a file that
+/// is not there.
+fn host_with_fog_list(size: (u32, u32)) -> EngineHost {
+    use wolf_parsers::{
+        DbDataEntry, DbFieldSchema, DbType, DbValueIndex, WolfDatabase, WolfString,
+    };
+    let mut files = MemoryFiles::new();
+    files.insert("Fog/dust.png", fog_png(size.0, size.1));
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Rc::new(files));
+    let mut host = EngineHost::new(game);
+    let field = |name: &str, value_index| DbFieldSchema {
+        name: WolfString::new(name),
+        field_type: 0,
+        unknown1: WolfString::default(),
+        string_args: Vec::new(),
+        int_args: Vec::new(),
+        default_value: 0,
+        value_index,
+    };
+    let row = |file: &str, x, y, link| DbDataEntry {
+        name: WolfString::default(),
+        int_values: vec![x, y, link],
+        string_values: vec![WolfString::new(file)],
+    };
+    let mut types: Vec<DbType> = (0..=wolf_core::PANORAMA_IMAGE_TYPE)
+        .map(|n| DbType {
+            name: WolfString::new(format!("Type {n}")),
+            description: WolfString::default(),
+            fields: Vec::new(),
+            data: Vec::new(),
+            unknown1: 0,
+            index_infos: Vec::new(),
+        })
+        .collect();
+    types[wolf_core::PANORAMA_IMAGE_TYPE].fields = vec![
+        field("File", DbValueIndex::String(0)),
+        field("Speed X", DbValueIndex::Int(0)),
+        field("Speed Y", DbValueIndex::Int(1)),
+        field("Link", DbValueIndex::Int(2)),
+    ];
+    types[wolf_core::PANORAMA_IMAGE_TYPE].data = vec![
+        row("Fog/dust.png", 20, -30, 0),
+        row("Fog/gone.png", 1, 1, 0),
+    ];
+    host.events.world.databases.system = Some(WolfDatabase {
+        is_utf8: true,
+        types,
+    });
+    host
+}
+
+fn set_fog(host: &mut EngineHost, number: i32) {
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::SYSTEM_FOG_NUMBER, number);
+}
+
+#[test]
+fn a_game_with_no_fog_number_draws_no_fog() {
+    let mut host = host_with_fog_list((320, 240));
+    host.step();
+    assert!(host.fog_texture.is_none());
+    assert!(!host.fog.is_drawn());
+    assert!(host.faults().is_empty());
+}
+
+#[test]
+fn a_fog_number_loads_its_image_and_writes_the_row_speeds() {
+    let mut host = host_with_fog_list((320, 240));
+    set_fog(&mut host, 0);
+    host.step();
+    assert_eq!(host.fog_texture.as_ref().map(|t| t.width), Some(320));
+    assert!(host.fog.is_drawn());
+    let variables = &host.events.world.variables;
+    assert_eq!(variables.system_var(wolf_core::SYSTEM_FOG_SPEED_X), 20);
+    assert_eq!(variables.system_var(wolf_core::SYSTEM_FOG_SPEED_Y), -30);
+}
+
+#[test]
+fn the_fog_scrolls_each_tick_by_its_speed_variables() {
+    let mut host = host_with_fog_list((320, 240));
+    set_fog(&mut host, 0);
+    host.step();
+    host.step();
+    // Two ticks of 20 eighths across: 40. Down, each tick adds 1920 - 30
+    // eighths: 3780, and (3780 + 1920) mod 1920 = 1860.
+    assert_eq!(host.fog.output(), (40, 1860));
+    assert_eq!(host.fog.shift(), (5, 232));
+}
+
+#[test]
+fn a_fog_image_that_is_not_there_is_reported_and_draws_nothing() {
+    let mut host = host_with_fog_list((320, 240));
+    set_fog(&mut host, 1);
+    host.step();
+    assert!(host.fog_texture.is_none());
+    assert!(!host.fog.is_drawn());
+    assert_eq!(host.faults().len(), 1, "{:?}", host.faults());
+    assert_eq!(host.faults()[0].category, FaultCategory::MissingImage);
+    // It does not complain every tick.
+    host.step();
+    assert_eq!(host.faults().len(), 1);
+}
+
+#[test]
+fn a_fog_number_past_the_list_is_reported_and_draws_nothing() {
+    let mut host = host_with_fog_list((320, 240));
+    set_fog(&mut host, 7);
+    host.step();
+    assert!(!host.fog.is_drawn());
+    assert_eq!(host.faults().len(), 1, "{:?}", host.faults());
+}
+
+#[test]
+fn a_fog_image_not_larger_than_the_screen_is_reported() {
+    let mut host = host_with_fog_list((319, 240));
+    set_fog(&mut host, 0);
+    host.step();
+    assert!(host.fog_texture.is_none());
+    assert!(!host.fog.is_drawn());
+    assert_eq!(host.faults().len(), 1, "{:?}", host.faults());
+}
+
+#[test]
+fn minus_one_takes_the_fog_away() {
+    let mut host = host_with_fog_list((320, 240));
+    set_fog(&mut host, 0);
+    host.step();
+    set_fog(&mut host, -1);
+    host.step();
+    assert!(host.fog_texture.is_none());
+    assert!(!host.fog.is_drawn());
+}
+
+#[test]
+fn the_fog_is_drawn_over_the_map_with_the_blend_and_opacity_variables() {
+    let mut host = host_with_fog_list((320, 240));
+    host.map.tiles.fill(u32::MAX);
+    set_fog(&mut host, 0);
+    // Tick 1 puts the output at (20, 1890) eighths: the image's
+    // white corner lands at screen (2, 236).
+    host.step();
+    host.render();
+    assert_eq!(host.fog.shift(), (2, 236));
+    assert_eq!(host.framebuffer.get_pixel(2, 236), Some(Color::WHITE));
+    // Opacity 0 draws nothing.
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::SYSTEM_FOG_OPACITY, 0);
+    host.render();
+    assert_ne!(host.framebuffer.get_pixel(2, 236), Some(Color::WHITE));
+}
+
+#[test]
+fn synthetic_games_run_without_files() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    assert_eq!((host.player.tile_x, host.player.tile_y), (10, 7));
+    host.input.right = true;
+    for _ in 0..wolf_core::DEFAULT_WALK_TICKS {
+        host.step();
+    }
+    host.input.right = false;
+    host.step(); // released: the step completes
+    assert_eq!(host.player.tile_x, 11);
+    host.render();
+    assert_eq!(
+        (host.framebuffer.width, host.framebuffer.height),
+        (320, 240)
+    );
+    assert_eq!(host.transfer(0, 1, 1), Err(TransferError::NoDataDirectory));
+}
+
+#[test]
+fn the_hero_and_its_shadow_are_not_drawn_without_a_graphic_or_when_transparent() {
+    // `hero.graphic` empty or an opacity of 0 draws nothing.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.render();
+    let visible = host.framebuffer.pixels.clone();
+    host.events.hero.opacity = 0;
+    host.render();
+    let transparent = host.framebuffer.pixels.clone();
+    assert_ne!(visible, transparent, "the hero was drawn");
+    host.events.hero.opacity = u8::MAX;
+    host.player_texture = None;
+    host.render();
+    assert_eq!(host.framebuffer.pixels, transparent);
+}
+
+#[test]
+fn the_player_texture_follows_the_party_leader() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    // An empty leader the party never changed keeps the starting graphic.
+    host.load_leader_sprite();
+    assert!(host.player_texture.is_some());
+    // A leader taken away leaves the hero without one.
+    host.leader_sprite = "CharaChip/Hero.png".to_owned();
+    host.load_leader_sprite();
+    assert!(host.player_texture.is_none());
+    assert_eq!(host.leader_sprite, "");
+}
+
+#[test]
+fn returning_to_the_title_restores_the_boot_graphic_and_drops_the_followers() {
+    // F12: the play's leader sheet and followers must not stay on the title.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let boot = host.player_texture.clone();
+    assert!(boot.is_some());
+    let boot_layout = host.leader_layout;
+    host.player_texture = Some(Texture::from_rgba(1, 1, vec![Color::RED]).unwrap());
+    host.leader_sprite = "CharaChip/Hero.png".to_owned();
+    host.leader_layout = SheetLayout::from_path("CharaChip/$Hero.png");
+    host.follower_sprites[0] = "CharaChip/Friend.png".to_owned();
+    host.follower_textures[0] = host.player_texture.clone();
+    host.return_to_title();
+    assert_eq!(host.player_texture, boot);
+    assert_eq!(host.leader_layout, boot_layout);
+    assert_eq!(host.leader_sprite, "");
+    assert!(host.follower_textures.iter().all(Option::is_none));
+    assert!(host.follower_sprites.iter().all(String::is_empty));
+    // The party being the game's again does not blank the hero on the next frame.
+    host.load_leader_sprite();
+    assert_eq!(host.player_texture, boot);
+}
+
+#[test]
+fn follower_textures_follow_the_party_slots() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    // Unused slots have no sheet.
+    host.load_follower_sprites();
+    assert!(host.follower_textures.iter().all(Option::is_none));
+    // A slot filled with a sprite the host cannot load warns and keeps
+    // none, without asking again until the slot changes.
+    // (Party position 1 is the leader, 2 the first follower.)
+    host.events.world.party.insert(2, "CharaChip/Friend.png");
+    host.load_follower_sprites();
+    assert_eq!(host.follower_sprites[0], "CharaChip/Friend.png");
+    assert!(host.follower_textures[0].is_none());
+    // A slot taken away is forgotten.
+    host.events.world.party.remove(2);
+    host.load_follower_sprites();
+    assert_eq!(host.follower_sprites[0], "");
+}
+
+#[test]
+fn follower_route_44_sheet_overrides_party_sprite_in_host() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.events.world.party.insert(2, "CharaChip/Friend.png");
+    host.load_follower_sprites();
+    assert_eq!(host.follower_sprites[0], "CharaChip/Friend.png");
+    // Route command 44 on the follower sets its own sheet, which wins
+    // over the party slot.
+    host.events
+        .follower_actor_mut(0)
+        .expect("follower 0")
+        .sprite = Some("CharaChip/Mask.png".to_owned());
+    host.load_follower_sprites();
+    assert_eq!(host.follower_sprites[0], "CharaChip/Mask.png");
+    // An emptied party slot still draws the sheet the route assigned.
+    host.events.world.party.remove(2);
+    host.load_follower_sprites();
+    assert_eq!(host.follower_sprites[0], "CharaChip/Mask.png");
+}
+
+#[test]
+fn followers_are_drawn_beside_the_hero_while_it_shows() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.events.world.party.insert(2, "CharaChip/Friend.png");
+    // Borrow the hero's sheet for the follower, one tile off the hero.
+    host.follower_sprites[0] = "CharaChip/Friend.png".to_owned();
+    host.follower_textures[0].clone_from(&host.player_texture);
+    let (x, y) = (host.player.tile_x, host.player.tile_y);
+    host.player.followers[0].warp(x - 1, y, host.player.facing);
+    host.render();
+    let with_follower = host.framebuffer.pixels.clone();
+    host.follower_textures[0] = None;
+    host.render();
+    assert_ne!(host.framebuffer.pixels, with_follower, "follower drawn");
+
+    // A transparent hero takes the party with it.
+    host.follower_textures[0].clone_from(&host.player_texture);
+    host.events.hero.opacity = 0;
+    host.render();
+    let hidden = host.framebuffer.pixels.clone();
+    host.follower_textures[0] = None;
+    host.render();
+    assert_eq!(host.framebuffer.pixels, hidden);
+}
+
+#[test]
+fn a_follower_is_drawn_at_its_own_opacity() {
+    use wolf_core::actor::RouteTarget;
+    use wolf_core::{CharacterChange, CharacterChangeRequest};
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.events.world.party.insert(2, "CharaChip/Friend.png");
+    host.follower_sprites[0] = "CharaChip/Friend.png".to_owned();
+    host.follower_textures[0].clone_from(&host.player_texture);
+    let (x, y) = (host.player.tile_x, host.player.tile_y);
+    host.player.followers[0].warp(x - 1, y, host.player.facing);
+    host.render();
+    let opaque = host.framebuffer.pixels.clone();
+
+    // Command 290 on the first follower: opacity 0 hides it alone.
+    host.events
+        .world
+        .character_changes
+        .push(CharacterChangeRequest {
+            target: RouteTarget::Follower(0),
+            change: CharacterChange::Opacity(0),
+        });
+    host.step();
+    let (x, y) = (host.player.tile_x, host.player.tile_y);
+    host.player.followers[0].warp(x - 1, y, host.player.facing);
+    host.render();
+    let hidden = host.framebuffer.pixels.clone();
+    host.follower_textures[0] = None;
+    host.render();
+    assert_eq!(host.framebuffer.pixels, hidden, "follower not drawn");
+    assert_ne!(hidden, opaque);
+}
+
+#[test]
+fn map_chip_overwrites_reach_the_map_and_reconnect_autotiles() {
+    // Command 242 queues rectangles; the host writes them into
+    // its map, where collision and drawing read them.
+    use wolf_core::map_edit::ChipOverwrite;
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let (w, h) = (host.map.width as usize, host.map.height as usize);
+    let at = |layer: usize, x: usize, y: usize| (layer * h + y) * w + x;
+    for y in 3..=5 {
+        for x in 3..=5 {
+            host.map.tiles[at(1, x, y)] = 304_444;
+        }
+    }
+    host.events.world.map_chip_overwrites.push(ChipOverwrite {
+        layer: 1,
+        x: 5,
+        y: 4,
+        width: 1,
+        height: 1,
+        tile: 7,
+    });
+    host.step();
+    assert_eq!(host.map.tiles[at(1, 5, 4)], 7);
+    assert_eq!(
+        host.map.tiles[at(1, 4, 4)],
+        304_141,
+        "an edge faces the gap"
+    );
+    assert!(host.events.world.map_chip_overwrites.is_empty());
+}
+
+#[test]
+fn a_tileset_request_changes_the_maps_tileset() {
+    // Command 241 asks; without game files only the map's ID changes.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let before = host.map.tileset_id;
+    host.events.world.tileset_request = Some(before + 1);
+    host.step();
+    assert_eq!(host.map.tileset_id, before + 1);
+    assert_eq!(host.events.world.tileset_request, None);
+}
+
+#[test]
+fn the_camera_follows_the_screen_scroll() {
+    use wolf_core::screen::SCROLL_INSTANT;
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.step();
+    let still = (host.camera.x, host.camera.y);
+    host.events
+        .world
+        .screen_scroll
+        .scroll_by(16, 8, SCROLL_INSTANT);
+    host.step();
+    assert_eq!(
+        (host.camera.x, host.camera.y),
+        (still.0 + 16.0, still.1 + 8.0)
+    );
+    // A lock keeps it there while the hero walks.
+    host.events.world.screen_scroll.lock();
+    host.step();
+    let locked = (host.camera.x, host.camera.y);
+    host.player.warp_to(HalfPoint::of_tile(15, 10));
+    host.step();
+    assert_eq!((host.camera.x, host.camera.y), locked);
+}
+
+#[test]
+fn extend_map_draws_more_map_around_the_games_own_frame() {
+    let mut host = host_with_a_parallel_event();
+    host.clear_color = Color::RED;
+    host.step();
+    host.render();
+    assert!(host.extended_frame().is_none(), "off by default");
+
+    // A 20:9 screen over the 320 x 240 game: 533 columns, made 534; the game's frame is in the
+    // middle.
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    host.render();
+    let shown = host.presentation().clone();
+    let frame = host.extended_frame().expect("an extended frame").clone();
+    assert_eq!((frame.width, frame.height), (534, 240));
+    for y in 0..shown.height {
+        for x in 0..shown.width {
+            assert_eq!(
+                frame.get_pixel(x + 107, y),
+                shown.get_pixel(x, y),
+                "({x}, {y})"
+            );
+        }
+    }
+
+    // A tall screen gets rows instead.
+    host.set_extend_aspect(Some(9.0 / 16.0));
+    host.render();
+    let tall = host.extended_frame().expect("an extended frame");
+    assert_eq!((tall.width, tall.height), (320, 570));
+
+    // Back to the game's own shape, bad shapes and off: nothing extra.
+    for aspect in [Some(4.0 / 3.0), Some(0.0), Some(f32::NAN), None] {
+        host.set_extend_aspect(aspect);
+        host.render();
+        assert!(host.extended_frame().is_none(), "{aspect:?}");
+    }
+}
+
+#[test]
+fn extend_map_clamps_the_widened_view_to_the_map() {
+    let mut host = host_with_a_parallel_event();
+    host.step();
+    let tile = host.tile_size as f32;
+    let map_w = host.map.width as f32 * tile;
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    let widened_left = host.camera.x - 107.0;
+    if map_w >= 534.0 {
+        assert!(
+            (0.0..=map_w - 534.0).contains(&widened_left),
+            "the widened view stays inside the map: {widened_left}"
+        );
+    } else {
+        assert_eq!(
+            widened_left,
+            -(534.0 - map_w) / 2.0,
+            "a small map is centered"
+        );
+    }
+    // Nothing widens a zoomed map or one without the option: the nominal clamp is back.
+    host.set_extend_aspect(None);
+    let nominal_left = host.camera.x;
+    if map_w >= 320.0 {
+        assert!((0.0..=map_w - 320.0).contains(&nominal_left));
+    }
+}
+
+#[test]
+fn render_composes_the_extended_frame_and_the_front_end_shows_it() {
+    let mut host = host_with_a_parallel_event();
+    host.clear_color = Color::RED;
+    host.step();
+    host.render();
+    assert_eq!(host.scene_size(), host.resolution());
+    assert_eq!(host.resolution(), (320, 240));
+    assert_eq!(host.shown_frame(), host.presentation(), "off by default");
+
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    host.render();
+    assert_eq!(host.scene_size(), (534, 240));
+    let shown = host.shown_frame().clone();
+    assert_eq!((shown.width, shown.height), (534, 240));
+    let game = host.presentation();
+    for y in 0..game.height {
+        for x in 0..game.width {
+            assert_eq!(
+                shown.get_pixel(x + 107, y),
+                game.get_pixel(x, y),
+                "({x}, {y})"
+            );
+        }
+    }
+
+    // Off again, or a frame with no scene to extend: the game's own frame.
+    host.set_extend_aspect(None);
+    host.render();
+    assert_eq!(host.shown_frame(), host.presentation());
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    host.render();
+    host.events.world.screen_transition.frozen = true;
+    host.frozen_frame = Some(host.framebuffer.clone());
+    host.render();
+    assert_eq!(host.shown_frame(), host.presentation(), "frozen");
+}
+
+#[test]
+fn the_enlarged_margins_meet_the_games_frame_without_a_seam() {
+    for ui_scale in [1, 2, 3] {
+        let mut host = host_with_a_parallel_event();
+        host.clear_color = Color::RED;
+        host.set_ui_scale(ui_scale);
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        host.step();
+        host.render();
+        let factor = ui_scale.max(1);
+        let scene = host.extended_scene.clone().expect("an extended scene");
+        let shown = host.shown_frame().clone();
+        let game = host.presentation().clone();
+        let left = (shown.width - game.width) / 2;
+        // The margin is a whole number of the scene's pixels on both sides.
+        assert_eq!(left % factor, 0, "ui scale {factor}");
+        assert_eq!(shown.width - game.width, 2 * left, "ui scale {factor}");
+        // Everything outside the game's frame is the scene enlarged, to the pixel.
+        for y in 0..shown.height {
+            for x in 0..shown.width {
+                let in_game = x >= left && x < left + game.width;
+                let expected = if in_game {
+                    game.get_pixel(x - left, y)
+                } else {
+                    scene.get_pixel(x / factor, y / factor)
+                };
+                assert_eq!(
+                    shown.get_pixel(x, y),
+                    expected,
+                    "({x}, {y}) at ui scale {factor}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_extended_frame_is_at_the_ui_scale_and_its_scene_is_not() {
+    let mut host = host_with_a_parallel_event();
+    host.set_ui_scale(2);
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    host.step();
+    host.render();
+    assert_eq!(host.scene_size(), (534, 240));
+    assert_eq!(
+        (host.shown_frame().width, host.shown_frame().height),
+        (1068, 480)
+    );
+}
+
+/// The part of `scene` that starts at `(left, top)` and is `size` large.
+fn middle_of(scene: &FrameBuffer, size: (u32, u32), at: (u32, u32)) -> FrameBuffer {
+    let mut middle = FrameBuffer::new(size.0, size.1);
+    middle.copy_region_from(scene, at.0, at.1);
+    middle
+}
+
+#[test]
+fn the_wide_scene_alone_gives_the_games_frame_its_middle() {
+    let mut host = host_with_a_parallel_event();
+    host.clear_color = Color::RED;
+    host.events.world.screen_tone.change([130, 90, 120], 0);
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    host.step();
+    host.render();
+    let scene = host.extended_scene.clone().expect("an extended scene");
+    // One pass: the game's frame is cut out of the wide scene, tone included.
+    assert_eq!(host.framebuffer, middle_of(&scene, (320, 240), (107, 0)));
+    // And it is what a screen of the game's own shape draws, from the same camera.
+    let wide_frame = host.framebuffer.clone();
+    host.extend_aspect = None;
+    host.render();
+    assert_eq!(host.framebuffer, wide_frame);
+}
+
+#[test]
+fn pictures_inside_the_scene_are_drawn_once_into_the_wide_scene() {
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+    for order in [PictureOrder::AfterScene, PictureOrder::Legacy] {
+        for link_to_scroll in [false, true] {
+            let mut host = host_with_a_parallel_event();
+            host.picture_order = order;
+            host.clear_color = Color::RED;
+            host.events.world.screen_tone.change([130, 90, 120], 0);
+            host.set_extend_aspect(Some(20.0 / 9.0));
+            host.step();
+            host.render();
+            let bare = host.framebuffer.clone();
+            for (id, x, y) in [(-1, 12, 20), (-150_000, 60, 8), (-300_000, 4, 4)] {
+                host.events.world.pictures.apply(PictureCommand {
+                    ids: (id, id),
+                    delay: 0,
+                    action: PictureAction::Show {
+                        source: PictureSource::Window {
+                            file: "<SQUARE>".to_owned(),
+                            width: 30,
+                            height: 30,
+                        },
+                        change: PictureChange {
+                            x: Some(x),
+                            y: Some(y),
+                            link_to_scroll,
+                            ..PictureChange::default()
+                        },
+                    },
+                });
+            }
+            host.step();
+            host.render();
+            let wide_frame = host.framebuffer.clone();
+            let scene = host.extended_scene.clone().expect("an extended scene");
+            assert_eq!((scene.width, scene.height), (534, 240));
+            assert_ne!(wide_frame, bare, "the pictures are in the game's frame");
+            assert_eq!(
+                wide_frame,
+                middle_of(&scene, (320, 240), (107, 0)),
+                "one pass: {order:?}, linked {link_to_scroll}"
+            );
+            // The game's frame is what a screen of its own shape draws, pictures and tone
+            // included.
+            host.extend_aspect = None;
+            host.render();
+            assert_eq!(
+                host.framebuffer, wide_frame,
+                "{order:?}, linked {link_to_scroll}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_extended_frame_is_the_scene_itself_at_ui_scale_1_and_the_output_above() {
+    for ui_scale in [1, 2] {
+        let mut host = host_with_a_parallel_event();
+        host.clear_color = Color::RED;
+        host.set_ui_scale(ui_scale);
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        host.step();
+        host.render();
+        let scene = host.extended_scene.clone().expect("an extended scene");
+        let game = host.presentation().clone();
+        let factor = ui_scale.max(1);
+        let shown = host.shown_frame().clone();
+        assert_eq!(
+            (shown.width, shown.height),
+            (scene.width * factor, scene.height * factor),
+            "ui scale {ui_scale}"
+        );
+        // The game's frame is in the middle, drawn over what the scene held there.
+        let left = (shown.width - game.width) / 2;
+        let top = (shown.height - game.height) / 2;
+        assert_eq!(
+            middle_of(&shown, (game.width, game.height), (left, top)),
+            game,
+            "ui scale {ui_scale}"
+        );
+        // The margins are the scene's, enlarged.
+        assert_eq!(
+            shown.get_pixel(0, 0),
+            scene.get_pixel(0, 0),
+            "ui scale {ui_scale}"
+        );
+        let extended = host.extended_frame().expect("an extended frame").clone();
+        assert_eq!(extended, shown, "ui scale {ui_scale}");
+        if ui_scale == 1 {
+            // No copy at this scale: the scene is what is shown.
+            assert!(std::ptr::eq(
+                host.shown_frame(),
+                host.extended_scene.as_ref().unwrap()
+            ));
+            assert!(std::ptr::eq(
+                host.extended_frame().unwrap(),
+                host.extended_scene.as_ref().unwrap()
+            ));
+        } else {
+            assert!(std::ptr::eq(host.shown_frame(), &host.extended_output));
+        }
+    }
+}
+
+#[test]
+fn the_scene_keeps_its_margins_when_the_ui_scale_changes_without_a_render() {
+    let mut host = host_with_a_parallel_event();
+    host.clear_color = Color::RED;
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    host.step();
+    host.render();
+    let scene = host.extended_scene.clone().expect("an extended scene");
+    host.set_ui_scale(2);
+    let frame = host.extended_frame().expect("an extended frame").clone();
+    assert_eq!(
+        (frame.width, frame.height),
+        (scene.width * 2, scene.height * 2)
+    );
+    // The margins on the left are the scene's left columns, enlarged.
+    for y in [0, frame.height / 2, frame.height - 1] {
+        for x in [0, 1, 100] {
+            assert_eq!(
+                frame.get_pixel(x, y),
+                scene.get_pixel(x / 2, y / 2),
+                "({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_tap_ring_is_drawn_on_the_extended_map_too() {
+    let mut host = host_with_a_parallel_event();
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    host.step();
+    host.render();
+    let before = host.extended_scene.clone().expect("an extended scene");
+    host.tap_ring = Some(TapRing::at_tile((1, 1), 16));
+    host.render();
+    assert_ne!(host.extended_scene.as_ref(), Some(&before));
+}
+
+#[test]
+fn a_two_finger_tap_is_a_cancel_unless_the_setting_is_off() {
+    let mut host = script_screen();
+    assert!(host.two_finger_cancel);
+    host.two_finger_cancel = false;
+    assert!(!host.assist_tap(Tap::Two));
+    run(&mut host, 3);
+    assert_eq!(pressed(&host, 0), 0, "no cancel was pressed");
+    // A one-finger tap is still a confirm.
+    assert!(host.assist_tap(Tap::One((100, 100))));
+    run(&mut host, 3);
+    assert_eq!(pressed(&host, 0), 10);
+    host.two_finger_cancel = true;
+    assert!(host.assist_tap(Tap::Two));
+    run(&mut host, 3);
+    assert_eq!(pressed(&host, 1), 11);
+}
+
+#[test]
+fn the_developer_overlays_draw_only_when_asked() {
+    let mut host = host_with_a_parallel_event();
+    host.step();
+    host.render();
+    let plain = host.framebuffer.clone();
+    host.show_collision = true;
+    host.render();
+    let collision = host.framebuffer.clone();
+    assert_ne!(collision, plain, "blocked tiles are tinted");
+    host.show_collision = false;
+    host.show_event_ids = true;
+    host.render();
+    let ids = host.framebuffer.clone();
+    assert_ne!(ids, plain, "event IDs are drawn");
+    host.show_event_ids = false;
+    host.render();
+    assert_eq!(host.framebuffer, plain, "and gone with the switches");
+}
+
+#[test]
+fn the_developer_overlays_follow_into_the_extended_map() {
+    let mut host = host_with_a_parallel_event();
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    host.step();
+    host.render();
+    let plain = host.extended_scene.clone().expect("an extended scene");
+    host.show_collision = true;
+    host.render();
+    assert_ne!(host.extended_scene.as_ref(), Some(&plain));
+}
+
+#[test]
+fn extend_map_follows_the_ui_scale_and_leaves_a_zoomed_map_alone() {
+    let mut host = host_with_a_parallel_event();
+    host.step();
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    host.set_ui_scale(2);
+    host.render();
+    let shown = host.presentation().clone();
+    let frame = host.extended_frame().expect("an extended frame").clone();
+    assert_eq!((frame.width, frame.height), (1068, 480));
+    assert_eq!(frame.get_pixel(214, 0), shown.get_pixel(0, 0));
+    assert_eq!(frame.get_pixel(214 + 639, 479), shown.get_pixel(639, 479));
+
+    host.events.world.map_zoom.change(0, 0, 150, 0);
+    host.step();
+    host.render();
+    assert!(!host.events.world.map_zoom.is_neutral());
+    assert!(host.extended_frame().is_none(), "a zoomed map stays inside");
+}
+
+/// A host on map 7 of a 50 x 50 tile map with one parallel event (ID 7)
+/// that adds 1 to a variable and waits 5 ticks; the 320 x 240 screen.
+fn host_with_a_parallel_event() -> EngineHost {
+    use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+    use wolf_parsers::{EventCommand, WolfString};
+    let command = |command_type, int_args: &[i32]| EventCommand {
+        command_type,
+        int_args: int_args.to_vec(),
+        branch_depth: 0,
+        str_args: Vec::new(),
+        route: None,
+    };
+    let page = WolfEventPage {
+        graphic_tile_id: -1,
+        graphic_name: WolfString::default(),
+        direction: 2,
+        frame: 1,
+        opacity: 255,
+        render_mode: 0,
+        trigger_type: wolf_core::event::TRIGGER_PARALLEL,
+        condition_operators: [0x20; 4],
+        condition_variables: [0; 4],
+        condition_values: [0; 4],
+        movement_settings: [3; 3],
+        move_type: 0,
+        flags: 0x23,
+        route_flags: 0,
+        route: Vec::new(),
+        commands: vec![command(121, &[2_000_000, 1, 0, 0x100]), command(180, &[5])],
+        shadow_graphic: 0,
+        contact_width: 0,
+        contact_height: 0,
+        extra_settings: Vec::new(),
+    };
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.map.width = 50;
+    host.map.height = 50;
+    host.map.events = vec![WolfMapEvent {
+        id: 7,
+        name: WolfString::new("pulse"),
+        x: 1,
+        y: 1,
+        pages: vec![page],
+    }];
+    host.events.map_id = 7;
+    host.events.reset_actors(&host.map.events);
+    host
+}
+
+#[test]
+fn the_frame_generation_counts_frames_and_changes_of_the_shown_frame() {
+    let mut host = host_with_a_parallel_event();
+    let first = host.frame_generation();
+    host.render();
+    assert_eq!(host.frame_generation(), first + 1);
+    host.render();
+    assert_eq!(host.frame_generation(), first + 2);
+    // Nothing but a tick or a read changes the frame: the generation stays.
+    host.step();
+    let _ = host.shown_frame();
+    let _ = host.presentation();
+    assert_eq!(host.frame_generation(), first + 2);
+    // The frame shown changes without a render when its scale or its shape does.
+    host.set_ui_scale(2);
+    assert_eq!(host.frame_generation(), first + 3);
+    host.set_ui_scale(2);
+    assert_eq!(
+        host.frame_generation(),
+        first + 3,
+        "the same scale is no change"
+    );
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    assert_eq!(host.frame_generation(), first + 4);
+    host.set_extend_aspect(Some(20.0 / 9.0));
+    assert_eq!(host.frame_generation(), first + 4);
+    host.render();
+    assert_eq!(host.frame_generation(), first + 5);
+    // Another host counts from a number of its own: its frame 1 is not this host's.
+    let mut other = host_with_a_parallel_event();
+    other.render();
+    assert_ne!(other.frame_generation(), host.frame_generation());
+    assert_ne!(other.frame_generation(), first + 1);
+}
+
+#[test]
+fn audio_telemetry_reaches_the_overlay_and_the_panel() {
+    let mut host = host_with_a_parallel_event();
+    assert_eq!(host.overlay_stats(false).audio_latency_ms, None);
+    let telemetry = AudioTelemetry {
+        latency_ms: 17.5,
+        buffer_ms: 4.0,
+        sample_rate: 48_000,
+        burst_frames: 96,
+        buffer_frames: 192,
+        low_latency: true,
+        xruns: 0,
+        reopens: 1,
+    };
+    host.set_audio_telemetry(Some(telemetry));
+    assert_eq!(host.overlay_stats(false).audio_latency_ms, Some(17.5));
+    let seen = host.with_hud_view(|view| view.audio.telemetry);
+    assert_eq!(seen, Some(telemetry));
+    host.set_audio_telemetry(None);
+    assert_eq!(host.overlay_stats(false).audio_latency_ms, None);
+}
+
+#[test]
+fn the_scene_dependencies_are_those_of_the_map_on_screen() {
+    use wolf_parsers::{EventCommand, WolfString};
+    let mut host = host_with_a_parallel_event();
+    host.map.events[0].pages[0].graphic_name = WolfString::new("CharaChip/Hero.png");
+    host.map.events[0].pages[0].commands.push(EventCommand {
+        command_type: 130,
+        int_args: vec![-1, 1, 2, 4, 0],
+        branch_depth: 0,
+        str_args: Vec::new(),
+        route: None,
+    });
+    let deps = host.current_scene_dependencies();
+    assert_eq!(deps.transfer_map_ids, [4]);
+    assert_eq!(deps.character_sheets, ["CharaChip/Hero.png"]);
+    // Another map brings its own.
+    host.map.events.clear();
+    assert_eq!(
+        host.current_scene_dependencies(),
+        wolf_core::SceneDependencies::default()
+    );
+}
+
+/// A host on a streamed game whose archive holds map 7 (`Map007.mps`,
+/// a blank map), not fetched yet; the `Rc` is the way to fetch it.
+fn streamed_host() -> (EngineHost, Rc<crate::streaming::StreamingVfs>, Vec<u8>) {
+    use crate::sideload::{read_zip_directory, test_support::zip};
+    let blank = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+    )
+    .unwrap();
+    let archive = zip(&[
+        (b"Data/BasicData/Game.dat", b"game", true),
+        (b"Data/MapData/Map007.mps", &blank, true),
+    ]);
+    let index = crate::streaming::StreamingIndex::new(
+        read_zip_directory(&archive).unwrap(),
+        archive.len() as u64,
+    );
+    let vfs = Rc::new(crate::streaming::StreamingVfs::new(Some(index)));
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(vfs.clone());
+    (EngineHost::new(game), vfs, blank)
+}
+
+#[test]
+fn a_transfer_to_a_map_still_downloading_waits_for_it() {
+    let (mut host, vfs, blank) = streamed_host();
+    let at = HalfPoint { x: 6, y: 8 };
+    assert_eq!(
+        host.transfer_to(7, at),
+        Err(TransferError::PendingHydration { map_id: 7 })
+    );
+    assert_eq!(
+        host.pending_transfer(),
+        Some(PendingTransfer {
+            target_map_id: 7,
+            at
+        })
+    );
+    // Nothing moved, and the game holds still while it waits.
+    let before = host.tick_count;
+    host.step();
+    host.step();
+    assert_eq!(host.tick_count, before);
+    assert_ne!(host.events.map_id, 7);
+    assert_eq!(host.resume_pending_transfer(), Ok(false), "not here yet");
+    assert!(host.pending_transfer().is_some());
+
+    vfs.insert("MapData/Map007.mps", blank);
+    assert_eq!(host.resume_pending_transfer(), Ok(true));
+    assert_eq!(host.events.map_id, 7);
+    assert_eq!((host.player.tile_x, host.player.tile_y), (3, 4));
+    assert_eq!(host.pending_transfer(), None);
+    assert_eq!(host.resume_pending_transfer(), Ok(false), "nothing pending");
+    host.step();
+    assert_eq!(host.tick_count, before + 1, "the game runs again");
+}
+
+#[test]
+fn a_map_the_archive_lacks_is_not_waited_for() {
+    let (mut host, _, _) = streamed_host();
+    assert_eq!(
+        host.transfer_to(8, HalfPoint { x: 0, y: 0 }),
+        Err(TransferError::MapNotFound { map_id: 8 })
+    );
+    assert_eq!(host.pending_transfer(), None);
+}
+
+#[test]
+fn only_a_hero_transfer_waits_and_it_can_be_given_up() {
+    let (mut host, _, _) = streamed_host();
+    // A loaded save or a return to the title carries on at once.
+    assert_eq!(
+        host.transfer(7, 1, 1),
+        Err(TransferError::PendingHydration { map_id: 7 })
+    );
+    assert_eq!(host.pending_transfer(), None);
+    let _ = host.transfer_to(7, HalfPoint { x: 2, y: 2 });
+    assert!(host.pending_transfer().is_some());
+    host.cancel_pending_transfer();
+    assert_eq!(host.pending_transfer(), None);
+}
+
+#[test]
+fn a_pending_map_that_cannot_be_read_is_given_up() {
+    let (mut host, vfs, _) = streamed_host();
+    let _ = host.transfer_to(7, HalfPoint { x: 2, y: 2 });
+    vfs.insert("MapData/Map007.mps", b"not a map".to_vec());
+    assert_eq!(
+        host.resume_pending_transfer(),
+        Err(TransferError::MapNotFound { map_id: 7 })
+    );
+    assert_eq!(host.pending_transfer(), None);
+}
+
+#[test]
+fn a_transfer_to_the_same_map_keeps_erased_events_erased() {
+    let mut host = host_with_a_parallel_event();
+    host.events.actors[0].erase(0);
+    host.step();
+    host.step();
+    assert!(host.events.actors[0].is_erased());
+    host.transfer_to(7, HalfPoint { x: 6, y: 8 }).unwrap();
+    assert!(host.events.actors[0].is_erased(), "no reload");
+}
+
+#[test]
+fn a_transfer_to_the_same_map_keeps_parallel_events_running() {
+    let mut host = host_with_a_parallel_event();
+    for _ in 0..3 {
+        host.step();
+    }
+    assert!(host.events.parallel_events.is_running(7));
+    let before = host.events.parallel_events.clone();
+    host.transfer_to(7, HalfPoint { x: 6, y: 8 }).unwrap();
+    assert_eq!(host.events.parallel_events, before, "its wait goes on");
+}
+
+#[test]
+fn a_transfer_to_the_same_map_keeps_the_pictures() {
+    let mut host = host_with_a_parallel_event();
+    host.events
+        .world
+        .pictures
+        .apply(wolf_core::picture::PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: wolf_core::picture::PictureAction::Show {
+                source: PictureSource::File("Picture/a.png".to_owned()),
+                change: Default::default(),
+            },
+        });
+    host.transfer_to(7, HalfPoint { x: 6, y: 8 }).unwrap();
+    assert_eq!(host.events.world.pictures.len(), 1);
+}
+
+#[test]
+fn a_transfer_to_the_same_map_recentres_the_camera_on_the_hero() {
+    // The UTF-8 3.x game map 187's `130 [-1, 37, 19, -1, 1]`: hero half
+    // tile (37, 19) on the 320 x 240 screen puts the camera at (144, 40).
+    let mut host = host_with_a_parallel_event();
+    host.transfer_to(7, HalfPoint { x: 37, y: 19 }).unwrap();
+    assert_eq!((host.camera.x, host.camera.y), (144.0, 40.0));
+}
+
+#[test]
+fn a_transfer_to_the_same_map_overrides_a_locked_camera_once() {
+    use wolf_core::screen::SCROLL_INSTANT;
+    let mut host = host_with_a_parallel_event();
+    host.player.warp_to(HalfPoint { x: 20, y: 20 });
+    host.step();
+    host.events
+        .world
+        .screen_scroll
+        .scroll_by(16, 8, SCROLL_INSTANT);
+    host.events.world.screen_scroll.lock();
+    host.step();
+    host.transfer_to(7, HalfPoint { x: 37, y: 19 }).unwrap();
+    assert_eq!((host.camera.x, host.camera.y), (144.0, 40.0));
+    // The lock goes on from the new place.
+    host.player.warp_to(HalfPoint { x: 60, y: 60 });
+    host.step();
+    assert_eq!((host.camera.x, host.camera.y), (144.0, 40.0));
+}
+
+#[test]
+fn returning_to_the_title_restarts_the_game_state() {
+    // Command 174: variables, pictures, the party and the
+    // screen are reset, the hero goes back to the start; the system
+    // variables stay.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let tile_size_variable = host.system_var(118);
+    host.events.world.variables.globals.insert(5, 9);
+    host.events.world.party.insert(1, "CharaChip/Other.png");
+    host.events.world.screen_tone.change([200, 100, 100], 0);
+    host.events
+        .world
+        .screen_scroll
+        .scroll_by(16, 16, wolf_core::screen::SCROLL_INSTANT);
+    host.player.warp_to(HalfPoint::of_tile(3, 3));
+    host.return_to_title();
+    assert_eq!(host.events.world.variables.globals.get(&5), None);
+    assert_eq!(host.events.world.party, wolf_core::party::Party::default());
+    assert!(host.events.world.screen_tone.is_neutral());
+    assert_eq!(host.events.world.screen_scroll.offset(), (0, 0));
+    assert_eq!(host.system_var(118), tile_size_variable);
+    assert_eq!((host.player.tile_x, host.player.tile_y), (10, 7));
+}
+
+#[test]
+fn warnings_reach_the_installed_sink() {
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Rc::new(MemoryFiles::new()));
+    let mut host = EngineHost::new(game);
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let sink = warnings.clone();
+    host.set_warning_sink(Box::new(move |message| {
+        sink.borrow_mut().push(message.to_owned());
+    }));
+    assert!(host.events.world.party.insert(1, "CharaChip/Nope.png"));
+    host.step();
+    assert_eq!(
+        *warnings.borrow(),
+        ["leader sprite \"CharaChip/Nope.png\" not found"]
+    );
+}
+
+/// A synthetic host with its warnings silenced.
+fn quiet_host() -> EngineHost {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.set_warning_sink(Box::new(|_| {}));
+    host
+}
+
+/// A path for a log file no other test uses.
+fn scratch_log(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("easywolf-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch folder");
+    dir.join("easywolf_errors.log")
+}
+
+#[test]
+fn a_fault_keeps_where_and_when_it_happened() {
+    let mut host = quiet_host();
+    host.events.map_id = 7;
+    host.player.tile_x = 3;
+    host.player.tile_y = 4;
+    host.tick_count = 120;
+    host.record_fault(FaultCategory::MissingPicture, "picture \"a.png\" not found");
+    host.tick_count = 121;
+    host.record_fault(FaultCategory::Hang, "event never ended");
+    assert_eq!(
+        host.faults(),
+        [
+            EngineFault {
+                tick: 120,
+                map_id: 7,
+                tile: (3, 4),
+                category: FaultCategory::MissingPicture,
+                message: "picture \"a.png\" not found".to_owned(),
+            },
+            EngineFault {
+                tick: 121,
+                map_id: 7,
+                tile: (3, 4),
+                category: FaultCategory::Hang,
+                message: "event never ended".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_fault_is_also_warned_of() {
+    let mut host = quiet_host();
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let sink = warnings.clone();
+    host.set_warning_sink(Box::new(move |message| {
+        sink.borrow_mut().push(message.to_owned());
+    }));
+    host.record_fault(FaultCategory::ScriptError, "map transfer skipped");
+    assert_eq!(*warnings.borrow(), ["map transfer skipped"]);
+}
+
+#[test]
+fn the_engine_records_what_it_cannot_find() {
+    let (mut host, _) = host_with_sheets(&[]);
+    host.events.actors[0].sprite = Some("CharaChip/Nope.png".to_owned());
+    host.step();
+    let faults = host.faults();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!(faults[0].category, FaultCategory::MissingSprite);
+    assert_eq!(faults[0].tick, 1);
+    assert_eq!(
+        faults[0].message,
+        "character sprite \"CharaChip/Nope.png\" not found"
+    );
+    host.step();
+    assert_eq!(host.faults().len(), 1, "a sheet is only looked for once");
+}
+
+#[test]
+fn audio_errors_become_faults() {
+    struct BrokenAudio(RefCell<Vec<String>>);
+    impl AudioEngine for BrokenAudio {
+        fn play_sound(&self, _sound: &wolf_core::audio::SoundEffect) {}
+        fn play_bgm(&self, _bgm: &wolf_core::audio::BgmTrack) {}
+        fn stop_bgm(&self) {}
+        fn take_errors(&self) -> Vec<String> {
+            std::mem::take(&mut *self.0.borrow_mut())
+        }
+    }
+    let mut host = quiet_host();
+    host.set_audio(Box::new(BrokenAudio(RefCell::new(vec![
+        "cannot play SE/Boom.ogg: not found".to_owned(),
+    ]))));
+    host.step();
+    host.step();
+    let faults = host.faults();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!(faults[0].category, FaultCategory::MissingAudio);
+    assert_eq!(faults[0].message, "cannot play SE/Boom.ogg: not found");
+}
+
+#[test]
+fn faults_are_appended_to_the_error_log() {
+    let path = scratch_log("append");
+    drop(std::fs::remove_file(&path));
+    let mut host = quiet_host();
+    host.error_log_path = Some(path.clone());
+    assert!(!path.exists(), "nothing is written before a fault");
+    host.events.map_id = 12;
+    host.player.tile_x = 5;
+    host.player.tile_y = 6;
+    host.tick_count = 42;
+    host.record_fault(FaultCategory::SkippedOpcode, "skipped command 999");
+    host.tick_count = 43;
+    host.record_fault(FaultCategory::MissingAudio, "cannot play SE/Boom.ogg");
+    let text = std::fs::read_to_string(&path).expect("the log was created");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text:?}");
+    // `[YYYY-MM-DDTHH:MM:SSZ] ` precedes the rest of the line.
+    let (stamp, rest) = lines[0].split_at(23);
+    assert!(
+        stamp.starts_with("[20") && stamp.ends_with("Z] "),
+        "{stamp:?}"
+    );
+    assert_eq!(
+        rest,
+        "[Tick 42] [Map 12 at (5, 6)] [SkippedOpcode] skipped command 999"
+    );
+    assert!(
+        lines[1].ends_with("[Tick 43] [Map 12 at (5, 6)] [MissingAudio] cannot play SE/Boom.ogg"),
+        "{text:?}"
+    );
+    // A later run appends to the same ledger.
+    let mut again = quiet_host();
+    again.error_log_path = Some(path.clone());
+    again.record_fault(FaultCategory::Hang, "event never ended");
+    let text = std::fs::read_to_string(&path).expect("the log");
+    assert_eq!(text.lines().count(), 3);
+    drop(std::fs::remove_dir_all(path.parent().expect("a folder")));
+}
+
+#[test]
+fn an_unwritable_error_log_is_given_up_on_with_a_warning() {
+    let mut host = quiet_host();
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let sink = warnings.clone();
+    host.set_warning_sink(Box::new(move |message| {
+        sink.borrow_mut().push(message.to_owned());
+    }));
+    // A folder that does not exist cannot hold the file.
+    host.error_log_path = Some(scratch_log("gone").with_file_name("nowhere/x.log"));
+    host.record_fault(FaultCategory::Hang, "first");
+    host.record_fault(FaultCategory::Hang, "second");
+    assert_eq!(host.error_log_path, None);
+    let warnings = warnings.borrow();
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(warnings[1].starts_with("error log "), "{warnings:?}");
+    assert_eq!(host.faults().len(), 2);
+}
+
+#[test]
+fn timestamps_are_utc_dates() {
+    assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
+    assert_eq!(utc_timestamp(951_782_400), "2000-02-29T00:00:00Z");
+    assert_eq!(utc_timestamp(1_761_696_000 + 3_723), "2025-10-29T01:02:03Z");
+}
+
+/// A host with one event and the warnings it gives, on files holding
+/// `sheets` as `CharaChip` PNGs.
+fn host_with_sheets(sheets: &[&str]) -> (EngineHost, Rc<RefCell<Vec<String>>>) {
+    let mut files = MemoryFiles::new();
+    for sheet in sheets {
+        files.insert(sheet, sheet_png(96, 128));
+    }
+    let mut host = host_with_a_parallel_event();
+    host.files = Some(Rc::new(files));
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let sink = warnings.clone();
+    host.set_warning_sink(Box::new(move |message| {
+        sink.borrow_mut().push(message.to_owned());
+    }));
+    (host, warnings)
+}
+
+#[test]
+fn a_sheet_set_by_route_44_on_an_event_is_loaded() {
+    let (mut host, warnings) = host_with_sheets(&["CharaChip/Swapped.png"]);
+    host.events.actors[0].sprite = Some("CharaChip/Swapped.png".to_owned());
+    assert!(!host.event_textures.contains_key("CharaChip/Swapped.png"));
+    host.step();
+    assert!(host.event_textures.contains_key("CharaChip/Swapped.png"));
+    assert!(host.missing_sprites().is_empty());
+    assert_eq!(*warnings.borrow(), Vec::<String>::new());
+}
+
+#[test]
+fn a_sheet_set_by_route_44_on_the_hero_is_loaded() {
+    let (mut host, warnings) = host_with_sheets(&["CharaChip/Disguise.png"]);
+    host.events.hero.sprite = Some("CharaChip/Disguise.png".to_owned());
+    host.load_event_sheets();
+    assert!(host.event_textures.contains_key("CharaChip/Disguise.png"));
+    assert_eq!(*warnings.borrow(), Vec::<String>::new());
+}
+
+#[test]
+fn a_missing_character_sheet_is_recorded_and_reported_once() {
+    let (mut host, warnings) = host_with_sheets(&[]);
+    host.events.actors[0].sprite = Some("CharaChip/Nope.png".to_owned());
+    host.step();
+    host.step();
+    assert_eq!(
+        *warnings.borrow(),
+        ["character sprite \"CharaChip/Nope.png\" not found"]
+    );
+    assert!(host.missing_sprites().contains("CharaChip/Nope.png"));
+    assert!(!host.event_textures.contains_key("CharaChip/Nope.png"));
+}
+
+#[test]
+fn a_page_graphic_the_map_load_missed_is_reported() {
+    use wolf_parsers::WolfString;
+    let (mut host, warnings) = host_with_sheets(&[]);
+    host.map.events[0].pages[0].graphic_name = WolfString::new("CharaChip/Gone.png");
+    host.step();
+    assert_eq!(
+        *warnings.borrow(),
+        ["character sprite \"CharaChip/Gone.png\" not found"]
+    );
+    assert!(host.missing_sprites().contains("CharaChip/Gone.png"));
+}
+
+#[test]
+fn transfers_read_maps_from_the_files() {
+    let mut files = MemoryFiles::new();
+    let blank = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+    )
+    .unwrap();
+    files.insert("MapData/Map007.mps", blank);
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Rc::new(files));
+    let mut host = EngineHost::new(game);
+    assert_eq!(host.transfer(7, 3, 4), Ok(()));
+    assert_eq!((host.player.tile_x, host.player.tile_y), (3, 4));
+    assert_eq!(host.events.map_id, 7);
+    assert_eq!(
+        host.transfer(8, 0, 0),
+        Err(TransferError::MapNotFound { map_id: 8 })
+    );
+}
+
+#[test]
+fn fonts_of_the_data_folder_fill_the_slots_game_dat_names() {
+    use crate::assets::GameFonts;
+    use wolf_render::test_font::synthetic_font;
+    let mut files = MemoryFiles::new();
+    files.insert("Custom.ttf", synthetic_font("Custom Sans"));
+    files.insert("Bold.otf", synthetic_font("Custom Bold"));
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Rc::new(files));
+    game.fonts = GameFonts {
+        base_size: 20,
+        names: ["Custom Sans", "Custom Bold", "Not Installed", ""].map(str::to_owned),
+    };
+    let host = EngineHost::new(game);
+    let fonts = host.fonts.borrow();
+    assert_eq!(fonts.base_size(), 20);
+    assert_eq!(fonts.loaded_slots(), [0, 1]);
+    assert_eq!(fonts.font_name(1), Some("Custom Bold"));
+    assert_eq!(host.font_name(2), "Not Installed");
+    assert_eq!(host.font_name(9), "");
+}
+
+#[test]
+fn games_start_at_the_default_base_size_without_fonts() {
+    let host = EngineHost::new(AssetLoader::load_from(None));
+    assert_eq!(host.fonts.borrow().base_size(), 16);
+    assert!(host.fonts.borrow().loaded_slots().is_empty());
+}
+
+#[test]
+fn the_line_break_follows_system_variable_158() {
+    use wolf_core::system_info::LineSpacing;
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.fonts
+        .borrow_mut()
+        .set_line_spacing(LineSpacing::GameDat {
+            tile: 16,
+            legacy: false,
+        });
+    let break_px = |host: &EngineHost| {
+        let fonts = host.fonts.borrow();
+        fonts.line_spacing_px(fonts.message_line_spacing(2), 2)
+    };
+    host.events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_LINE_SPACING, 3);
+    host.step();
+    assert_eq!(break_px(&host), 6, "trunc(4 * 3 / 2)");
+    // Whatever sets the variable (events cannot: it is read-only to them),
+    // the next break moves by the new amount.
+    host.events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_LINE_SPACING, 5);
+    host.render();
+    assert_eq!(break_px(&host), 10, "trunc(4 * 5 / 2)");
+}
+
+/// A host with the mouse allowed on windows, two choices open.
+fn mouse_choices() -> EngineHost {
+    choices_open(&["Full recovery", "Do nothing"])
+}
+
+/// A host with the mouse allowed on windows and the choices `texts` open.
+fn choices_open(texts: &[&str]) -> EngineHost {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let choices = EventCommand {
+        command_type: 102,
+        int_args: vec![0x10 | i32::try_from(texts.len()).unwrap()],
+        branch_depth: 0,
+        str_args: texts.iter().map(|text| WolfString::new(*text)).collect(),
+        route: None,
+    };
+    let end = EventCommand {
+        command_type: 499,
+        int_args: Vec::new(),
+        branch_depth: 0,
+        str_args: Vec::new(),
+        route: None,
+    };
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &[choices, end]);
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 1);
+    host.step();
+    assert!(host.events.interpreter.choices().is_some());
+    host
+}
+
+/// The point in the middle of shown row `row` of the choice window.
+fn row_center(host: &EngineHost, row: usize) -> (i32, i32) {
+    let hit = host.choice_hit_layout().expect("a choice window is open");
+    let row = hit.rows[row];
+    let margin_y = host.system_var(SYSTEM_CHOICE_MARGIN_Y);
+    (
+        hit.x + hit.width / 2,
+        hit.y + margin_y + row.offset + row.height / 2,
+    )
+}
+
+fn mouse_at((x, y): (i32, i32), left: bool) -> InputSnapshot {
+    InputSnapshot {
+        mouse: wolf_core::input::MouseState {
+            x,
+            y,
+            left,
+            ..wolf_core::input::MouseState::NONE
+        },
+        ..InputSnapshot::default()
+    }
+}
+
+#[test]
+fn the_codes_of_a_choice_are_neither_measured_nor_hit() {
+    // a v2.x Wolf game's `\c[\self[6]]GALLERY`: the window, the mouse's rows and the width they
+    // hit are those of the word alone.
+    let coded = choices_open(&["Start", "\\c[2]Load", "\\c[\\self[6]]GALLERY"]);
+    let plain = choices_open(&["Start", "Load", "GALLERY"]);
+    assert_eq!(coded.choice_hit_layout(), plain.choice_hit_layout());
+    let prompt = coded.events.interpreter.choices().unwrap();
+    assert_eq!(prompt.options, ["Start", "Load", "GALLERY"]);
+}
+
+#[test]
+fn a_choice_row_is_drawn_in_the_color_its_code_names() {
+    let red = Color::rgb(255, 0, 0);
+    let mut host = choices_open(&["\\c[1]Aaa", "Bbb"]);
+    host.window_skin.text_colors = vec![Color::WHITE, red];
+    host.render();
+    let hit = host.choice_hit_layout().unwrap();
+    let margin_y = host.system_var(SYSTEM_CHOICE_MARGIN_Y);
+    let fb = host.presentation();
+    let count = |row: usize, color: Color| {
+        let top = u32::try_from(hit.y + margin_y + hit.rows[row].offset).unwrap();
+        let height = u32::try_from(hit.rows[row].height).unwrap();
+        (top..top + height)
+            .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| fb.get_pixel(x, y) == Some(color))
+            .count()
+    };
+    assert!(count(0, red) > 0, "the first row is red");
+    assert_eq!(count(1, red), 0, "the second row is not");
+    assert!(count(1, Color::WHITE) > 0, "it is in the default color");
+}
+
+#[test]
+fn the_mouse_hovers_the_choice_row_it_is_over() {
+    let mut host = mouse_choices();
+    let second = row_center(&host, 1);
+    host.input = mouse_at(second, false);
+    host.step();
+    assert_eq!(host.events.interpreter.choices().map(|p| p.cursor), Some(1));
+    host.input = mouse_at(row_center(&host, 0), false);
+    host.step();
+    assert_eq!(host.events.interpreter.choices().map(|p| p.cursor), Some(0));
+}
+
+#[test]
+fn a_click_answers_the_row_under_the_mouse() {
+    let mut host = mouse_choices();
+    host.input = mouse_at(row_center(&host, 1), true);
+    host.step();
+    assert_eq!(host.events.interpreter.choices(), None);
+}
+
+#[test]
+fn the_mouse_is_ignored_while_system_variable_73_is_0() {
+    let mut host = mouse_choices();
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 0);
+    host.input = mouse_at(row_center(&host, 1), true);
+    host.step();
+    assert_eq!(host.events.interpreter.choices().map(|p| p.cursor), Some(0));
+}
+
+/// `mouse_choices` for a game that leaves variable 73 at 0, the tap
+/// assist on, with a prompt that has a cancel case (`header` 0x32).
+fn assisted_choices(header: i32) -> EngineHost {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let choices = EventCommand {
+        command_type: 102,
+        int_args: vec![header],
+        branch_depth: 0,
+        str_args: vec![
+            WolfString::new("Full recovery"),
+            WolfString::new("Do nothing"),
+        ],
+        route: None,
+    };
+    let end = EventCommand {
+        command_type: 499,
+        int_args: Vec::new(),
+        branch_depth: 0,
+        str_args: Vec::new(),
+        route: None,
+    };
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &[choices, end]);
+    host.tap_assist = true;
+    host.step();
+    assert!(host.events.interpreter.choices().is_some());
+    host
+}
+
+fn cursor(host: &EngineHost) -> Option<usize> {
+    host.events
+        .interpreter
+        .choices()
+        .map(|prompt| prompt.cursor)
+}
+
+/// A message open and typed out, the tap assist on.
+fn assisted_message() -> EngineHost {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let message = EventCommand {
+        command_type: 101,
+        int_args: Vec::new(),
+        branch_depth: 0,
+        str_args: vec![WolfString::new("Welcome, traveller!")],
+        route: None,
+    };
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &[message]);
+    host.tap_assist = true;
+    for _ in 0..100 {
+        host.step();
+    }
+    assert!(host.events.shown_message().is_some_and(|m| m.is_complete()));
+    host
+}
+
+fn middle_of_the_message(host: &EngineHost) -> (i32, i32) {
+    let (left, top, width, height) = host.message_window_box().expect("a message is shown");
+    (left + width / 2, top + height / 2)
+}
+
+#[test]
+fn a_tap_on_a_choice_row_moves_the_cursor_there_and_confirms() {
+    let mut host = assisted_choices(0x32);
+    let row = row_center(&host, 1);
+    assert!(host.assist_tap(Tap::One(row)));
+    assert_eq!(cursor(&host), Some(1), "the cursor is on the tapped row");
+    host.step();
+    assert_eq!(host.events.interpreter.choices(), None, "answered");
+}
+
+#[test]
+fn a_tap_outside_the_choice_window_does_nothing() {
+    let mut host = assisted_choices(0x32);
+    assert!(!host.assist_tap(Tap::One((3, 3))));
+    host.step();
+    assert_eq!(cursor(&host), Some(0));
+}
+
+/// `assisted_choices` with three options, so the cursor has a row above and below.
+fn drag_choices(header: i32) -> EngineHost {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let choices = EventCommand {
+        command_type: 102,
+        int_args: vec![header],
+        branch_depth: 0,
+        str_args: vec![
+            WolfString::new("First"),
+            WolfString::new("Second"),
+            WolfString::new("Third"),
+        ],
+        route: None,
+    };
+    let end = EventCommand {
+        command_type: 499,
+        int_args: Vec::new(),
+        branch_depth: 0,
+        str_args: Vec::new(),
+        route: None,
+    };
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &[choices, end]);
+    host.tap_assist = true;
+    for _ in 0..4 {
+        host.step();
+    }
+    assert!(host.events.interpreter.choices().is_some());
+    host
+}
+
+/// A finger as a front end feeds it: 3 window pixels to the millimetre and a view that is the
+/// game's own size, so a swipe step is 24 game pixels.
+struct Finger {
+    pointer: PointerInput,
+}
+
+impl Finger {
+    fn at(host: &mut EngineHost, (x, y): (i32, i32)) -> Self {
+        let mut pointer = PointerInput::new();
+        pointer.set_pixels_per_mm(3.0);
+        let mut finger = Self { pointer };
+        finger.pointer.touch_start(1, Self::point(x, y));
+        host.assist_drag(&mut finger.pointer);
+        finger.frame(host);
+        finger
+    }
+
+    fn point(x: i32, y: i32) -> Option<crate::pointer::MappedPoint> {
+        Some(crate::pointer::MappedPoint {
+            position: (x, y),
+            inside: true,
+        })
+    }
+
+    /// One 60 Hz frame: the clock, one tick.
+    fn frame(&mut self, host: &mut EngineHost) {
+        self.pointer.advance(Duration::from_micros(16_700));
+        host.step();
+        self.pointer.end_frame();
+    }
+
+    /// The finger moves to `to`: one move, one `assist_drag`, one frame.
+    fn move_to(&mut self, host: &mut EngineHost, (x, y): (i32, i32)) {
+        self.pointer.touch_move(1, Self::point(x, y));
+        host.assist_drag(&mut self.pointer);
+        self.frame(host);
+    }
+
+    /// The finger travels to `to` in steps of at most `px` a frame.
+    fn drag_to(&mut self, host: &mut EngineHost, to: (i32, i32), px: i32) {
+        let from = self.pointer.dragging().unwrap_or(to);
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let frames = (dx.abs().max(dy.abs()) / px).max(1);
+        for frame in 1..=frames {
+            self.move_to(
+                host,
+                (from.0 + dx * frame / frames, from.1 + dy * frame / frames),
+            );
+        }
+    }
+
+    fn lift(&mut self, host: &mut EngineHost) {
+        self.pointer.touch_end(1);
+        host.assist_drag(&mut self.pointer);
+        if let Some(tap) = self.pointer.take_tap() {
+            host.assist_tap(tap);
+        }
+        for _ in 0..8 {
+            self.frame(host);
+        }
+    }
+}
+
+/// A point `by` pixels below the last row (negative: above the first) in the window's column.
+fn off_the_rows(host: &EngineHost, below: bool, by: i32) -> (i32, i32) {
+    let hit = host.choice_hit_layout().expect("a choice window is open");
+    let (x, _) = row_center(host, 0);
+    let last = hit.rows.last().expect("rows");
+    let y = if below {
+        hit.y + last.offset + last.height + by
+    } else {
+        hit.y + hit.rows[0].offset - by
+    };
+    (x, y)
+}
+
+#[test]
+fn a_drag_over_the_next_row_moves_the_cursor_and_never_confirms() {
+    let mut host = drag_choices(0x33);
+    let from = row_center(&host, 0);
+    let mut finger = Finger::at(&mut host, from);
+    let to = row_center(&host, 1);
+    finger.drag_to(&mut host, to, 2);
+    assert_eq!(cursor(&host), Some(1), "the cursor follows the finger");
+    finger.lift(&mut host);
+    assert_eq!(cursor(&host), Some(1), "lifting leaves it");
+    assert!(host.events.interpreter.choices().is_some(), "no Confirm");
+}
+
+/// A mouse as a desktop or browser front end feeds it: one move or button, one `assist_drag`,
+/// one frame.
+struct Mouse {
+    pointer: PointerInput,
+}
+
+impl Mouse {
+    fn new() -> Self {
+        let mut pointer = PointerInput::new();
+        pointer.set_pixels_per_mm(3.0);
+        Self { pointer }
+    }
+
+    fn frame(&mut self, host: &mut EngineHost) {
+        self.pointer.advance(Duration::from_micros(16_700));
+        host.step();
+        self.pointer.end_frame();
+    }
+
+    fn move_to(&mut self, host: &mut EngineHost, (x, y): (i32, i32)) {
+        self.pointer.cursor(Finger::point(x, y));
+        host.assist_drag(&mut self.pointer);
+        self.frame(host);
+    }
+
+    fn button(&mut self, host: &mut EngineHost, bit: u16, pressed: bool, at: (i32, i32)) {
+        self.pointer.button(bit, pressed, Finger::point(at.0, at.1));
+        host.assist_drag(&mut self.pointer);
+        if !pressed && let Some(tap) = self.pointer.take_tap() {
+            host.assist_tap(tap);
+        }
+        self.frame(host);
+    }
+
+    fn click(&mut self, host: &mut EngineHost, at: (i32, i32)) {
+        self.button(host, crate::pointer::POINTER_LEFT, true, at);
+        self.button(host, crate::pointer::POINTER_LEFT, false, at);
+        for _ in 0..8 {
+            self.frame(host);
+        }
+    }
+}
+
+#[test]
+fn hovering_the_mouse_over_a_row_moves_the_cursor_silently_and_clicking_confirms_it() {
+    let mut host = drag_choices(0x33);
+    host.events.take_sounds();
+    let mut mouse = Mouse::new();
+    let (second, third) = (row_center(&host, 1), row_center(&host, 2));
+    mouse.move_to(&mut host, second);
+    assert_eq!(cursor(&host), Some(1), "the hovered row is selected");
+    mouse.move_to(&mut host, third);
+    assert_eq!(cursor(&host), Some(2));
+    assert_eq!(host.events.take_sounds(), Vec::new(), "a hover is silent");
+    assert_eq!(
+        host.take_haptics(),
+        0,
+        "no finger or button, no haptic tick"
+    );
+    assert!(host.events.interpreter.choices().is_some(), "no Confirm");
+    mouse.move_to(&mut host, second);
+    mouse.click(&mut host, second);
+    assert_eq!(host.events.interpreter.choices(), None, "the click answers");
+}
+
+/// A settings screen no map can be built for, with the mouse hovering over it and the
+/// failure recorded.
+fn failed_hover() -> (EngineHost, Mouse) {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.touch_navigation = true;
+    host.tap_assist = true;
+    host.probe_taps = true;
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    let screen = crate::probe::tests::Screen::value_screen(3);
+    host.events.interpreter.start(scope, &screen.commands());
+    run(&mut host, 8);
+    assert!(host.script_ui_active());
+    let mut mouse = Mouse::new();
+    for _ in 0..40 {
+        mouse.move_to(&mut host, (40, 11));
+        if matches!(host.touch_map, TouchMap::Failed { .. }) {
+            break;
+        }
+    }
+    assert!(matches!(host.touch_map, TouchMap::Failed { .. }));
+    assert!(host.failed_probe_root.is_some(), "the failure is noted");
+    (host, mouse)
+}
+
+/// The screen's pictures change kind: the failed map is dropped, as `advance_touch_map` does.
+fn drop_the_map(host: &mut EngineHost) {
+    host.touch_map = TouchMap::None;
+    host.drag = DragMode::Idle;
+}
+
+#[test]
+fn a_hover_does_not_probe_again_while_the_cooldown_of_a_failed_probe_runs() {
+    let (mut host, mut mouse) = failed_hover();
+    drop_the_map(&mut host);
+    for _ in 0..10 {
+        mouse.move_to(&mut host, (40, 11));
+        assert!(
+            matches!(host.touch_map, TouchMap::None),
+            "no probe was started"
+        );
+        drop_the_map(&mut host);
+    }
+    // The cooldown runs out, and the next hover probes.
+    run(
+        &mut host,
+        usize::try_from(FAILED_PROBE_COOLDOWN_TICKS).unwrap(),
+    );
+    assert_eq!(host.failed_probe_root, None);
+    mouse.move_to(&mut host, (40, 11));
+    assert!(!matches!(host.touch_map, TouchMap::None), "probed again");
+}
+
+#[test]
+fn a_tap_ends_the_cooldown_of_a_failed_probe_at_once() {
+    let (mut host, mut mouse) = failed_hover();
+    drop_the_map(&mut host);
+    assert!(host.assist_tap(Tap::One((40, 11))));
+    assert_eq!(host.failed_probe_root, None);
+    mouse.move_to(&mut host, (40, 11));
+    assert!(!matches!(host.touch_map, TouchMap::None));
+}
+
+#[test]
+fn a_key_press_ends_the_cooldown_of_a_failed_probe_at_once() {
+    let (mut host, _) = failed_hover();
+    host.input.down = true;
+    host.step();
+    assert_eq!(host.failed_probe_root, None);
+}
+
+#[test]
+fn a_hover_over_a_screen_with_an_ignored_or_waiting_drag_keeps_its_place() {
+    // Not a script screen (the keys are not awaited): the drag's state is kept while the
+    // screen is the same one, whichever way it was read.
+    for mode in [DragMode::Waiting, DragMode::Ignored] {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.touch_map = TouchMap::Failed {
+            screen: ScreenSignature::of(&host.events),
+        };
+        host.drag = mode;
+        let mut mouse = Mouse::new();
+        mouse.pointer.cursor(Finger::point(30, 40));
+        host.assist_drag(&mut mouse.pointer);
+        assert_eq!(host.drag, mode);
+        assert_eq!(host.drag_at, Some((30, 40)));
+    }
+}
+
+#[test]
+fn hovering_outside_the_rows_presses_nothing() {
+    let mut host = drag_choices(0x33);
+    let mut mouse = Mouse::new();
+    let first = row_center(&host, 0);
+    mouse.move_to(&mut host, first);
+    let below = off_the_rows(&host, true, 40);
+    let settings = ChoiceHitSettings::of(&host.events.world.variables);
+    let hit = host.choice_hit_layout().expect("a choice window is open");
+    assert_eq!(hit.option_at(below, settings), None, "below every row");
+    for frame in 0..200 {
+        mouse.move_to(&mut host, (below.0, below.1 + frame % 20));
+    }
+    assert_eq!(cursor(&host), Some(0), "stepping by distance is a drag's");
+    assert_eq!(host.take_haptics(), 0);
+}
+
+#[test]
+fn a_pressed_mouse_follows_the_rows_and_a_slide_to_another_row_is_no_click() {
+    let mut host = drag_choices(0x33);
+    let mut mouse = Mouse::new();
+    let (first, third) = (row_center(&host, 0), row_center(&host, 2));
+    mouse.button(&mut host, crate::pointer::POINTER_LEFT, true, first);
+    let mut at = first;
+    while at != third {
+        at.1 += (third.1 - at.1).clamp(-2, 2);
+        mouse.move_to(&mut host, at);
+    }
+    assert_eq!(
+        cursor(&host),
+        Some(2),
+        "the cursor follows the pressed mouse"
+    );
+    assert!(host.take_haptics() >= 1, "a button down ticks");
+    mouse.button(&mut host, crate::pointer::POINTER_LEFT, false, third);
+    for _ in 0..8 {
+        mouse.frame(&mut host);
+    }
+    assert_eq!(cursor(&host), Some(2), "lifting leaves it");
+    assert!(host.events.interpreter.choices().is_some(), "no Confirm");
+}
+
+#[test]
+fn a_press_that_slides_from_a_row_to_the_next_inside_the_slop_selects_it_without_a_tap() {
+    let mut host = drag_choices(0x33);
+    let hit = host.choice_hit_layout().expect("a choice window is open");
+    let margin_y = host.system_var(SYSTEM_CHOICE_MARGIN_Y);
+    let x = hit.x + hit.width / 2;
+    let row_top = |row: usize| hit.y + margin_y + hit.rows[row].offset;
+    let bottom_of_first = (x, row_top(0) + hit.rows[0].height - 1);
+    let top_of_second = (x, row_top(1));
+    assert!(
+        top_of_second.1 - bottom_of_first.1 <= crate::pointer::TAP_SLOP,
+        "the two points are one tap's wander apart"
+    );
+    let mut finger = Finger::at(&mut host, bottom_of_first);
+    assert_eq!(cursor(&host), Some(0));
+    finger.move_to(&mut host, top_of_second);
+    assert_eq!(cursor(&host), Some(1), "the slide selects the new row");
+    finger.lift(&mut host);
+    assert_eq!(cursor(&host), Some(1));
+    assert!(
+        host.events.interpreter.choices().is_some(),
+        "lifting after a slide confirms nothing"
+    );
+}
+
+#[test]
+fn touching_down_on_a_row_selects_it_before_the_finger_has_dragged_a_slop_and_lifting_confirms() {
+    let mut host = drag_choices(0x33);
+    let third = row_center(&host, 2);
+    let mut finger = Finger::at(&mut host, third);
+    assert_eq!(cursor(&host), Some(2), "selected on touch-down");
+    assert_eq!(host.take_haptics(), 1, "one tick for the move");
+    finger.lift(&mut host);
+    assert_eq!(
+        host.events.interpreter.choices(),
+        None,
+        "a tap on the row answers"
+    );
+}
+
+#[test]
+fn a_drag_over_a_row_plays_no_cursor_sound() {
+    let mut host = drag_choices(0x33);
+    let from = row_center(&host, 0);
+    let mut finger = Finger::at(&mut host, from);
+    host.events.take_sounds();
+    let to = row_center(&host, 2);
+    finger.drag_to(&mut host, to, 2);
+    assert_eq!(cursor(&host), Some(2));
+    assert_eq!(host.events.take_sounds(), Vec::new(), "a hover is silent");
+}
+
+#[test]
+fn a_drag_below_the_last_row_presses_nothing() {
+    let mut host = drag_choices(0x33);
+    let from = row_center(&host, 2);
+    let mut finger = Finger::at(&mut host, from);
+    let start = off_the_rows(&host, true, 4);
+    finger.drag_to(&mut host, start, 2);
+    host.take_haptics();
+    // 3 s of travel straight down in empty space: a thumb there does not scroll the window.
+    for frame in 1..=180 {
+        finger.move_to(&mut host, (start.0, start.1 + frame));
+        assert_eq!(cursor(&host), Some(2), "frame {frame}");
+    }
+    for _ in 0..8 {
+        finger.frame(&mut host);
+    }
+    assert_eq!(cursor(&host), Some(2));
+    assert_eq!(host.take_haptics(), 0);
+}
+
+#[test]
+fn a_drag_above_the_first_row_presses_nothing() {
+    let mut host = drag_choices(0x33);
+    let from = row_center(&host, 0);
+    let mut finger = Finger::at(&mut host, from);
+    let start = off_the_rows(&host, false, 4);
+    finger.drag_to(&mut host, start, 2);
+    host.take_haptics();
+    for frame in 1..=120 {
+        finger.move_to(&mut host, (start.0, start.1 - frame));
+        assert_eq!(cursor(&host), Some(0), "frame {frame}");
+    }
+    for _ in 0..8 {
+        finger.frame(&mut host);
+    }
+    assert_eq!(cursor(&host), Some(0));
+    assert_eq!(host.take_haptics(), 0);
+}
+
+#[test]
+fn a_three_second_up_and_down_drag_never_stops_following() {
+    let mut host = drag_choices(0x33);
+    let from = row_center(&host, 0);
+    let mut finger = Finger::at(&mut host, from);
+    let top = off_the_rows(&host, false, crate::pointer::TAP_SLOP);
+    let bottom = off_the_rows(&host, true, crate::pointer::TAP_SLOP);
+    finger.drag_to(&mut host, top, 2);
+    let mut changes = 0;
+    let mut last = cursor(&host);
+    // Three sweeps of the whole column and back, past 3 s at 60 Hz.
+    for _ in 0..3 {
+        for target in [bottom, top] {
+            let from = finger.pointer.dragging().expect("still dragging");
+            let frames = 40;
+            for frame in 1..=frames {
+                let y = from.1 + (target.1 - from.1) * frame / frames;
+                finger.move_to(&mut host, (from.0, y));
+                if cursor(&host) != last {
+                    changes += 1;
+                    last = cursor(&host);
+                }
+            }
+        }
+    }
+    assert!(finger.pointer.dragging().is_some(), "not a long press");
+    assert!(changes >= 12, "the cursor followed all along: {changes}");
+    finger.lift(&mut host);
+    assert!(host.events.interpreter.choices().is_some(), "no Confirm");
+}
+
+#[test]
+fn a_drag_that_starts_outside_the_window_snaps_to_the_row_it_enters() {
+    let mut host = drag_choices(0x33);
+    let mut finger = Finger::at(&mut host, (2, 2));
+    let to = row_center(&host, 2);
+    finger.drag_to(&mut host, to, 3);
+    assert_eq!(cursor(&host), Some(2));
+    finger.lift(&mut host);
+    assert!(host.events.interpreter.choices().is_some());
+}
+
+#[test]
+fn horizontal_swipes_press_nothing_on_a_choice_window() {
+    let mut host = drag_choices(0x33);
+    let start = off_the_rows(&host, true, 60);
+    let mut finger = Finger::at(&mut host, start);
+    finger.drag_to(&mut host, (start.0 + 150, start.1), 2);
+    finger.drag_to(&mut host, (start.0 - 150, start.1), 2);
+    finger.lift(&mut host);
+    assert_eq!(cursor(&host), Some(0));
+    assert_eq!(host.take_haptics(), 0);
+}
+
+#[test]
+fn the_drag_does_nothing_new_with_the_tap_assist_off_or_the_mouse_on_windows() {
+    let mut host = drag_choices(0x33);
+    host.tap_assist = false;
+    let from = row_center(&host, 0);
+    let mut finger = Finger::at(&mut host, from);
+    let to = row_center(&host, 2);
+    finger.drag_to(&mut host, to, 2);
+    let to = off_the_rows(&host, true, 80);
+    finger.drag_to(&mut host, to, 2);
+    assert_eq!(cursor(&host), Some(0), "tap assist off");
+
+    let mut host = drag_choices(0x33);
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 1);
+    let from = row_center(&host, 0);
+    let mut finger = Finger::at(&mut host, from);
+    let to = row_center(&host, 2);
+    finger.drag_to(&mut host, to, 2);
+    let to = off_the_rows(&host, true, 80);
+    finger.drag_to(&mut host, to, 2);
+    assert_eq!(cursor(&host), Some(0), "variable 73 is 1");
+    assert_eq!(host.take_haptics(), 0);
+}
+
+#[test]
+fn a_haptic_tick_for_each_cursor_change_and_none_for_a_drag_over_the_same_row() {
+    let mut host = drag_choices(0x33);
+    host.take_haptics();
+    let center = row_center(&host, 0);
+    let mut finger = Finger::at(&mut host, center);
+    finger.drag_to(&mut host, (center.0 + 30, center.1), 2);
+    finger.drag_to(&mut host, (center.0 - 30, center.1 + 2), 2);
+    assert_eq!(cursor(&host), Some(0));
+    assert_eq!(host.take_haptics(), 0, "the same row: nothing changed");
+    let to = row_center(&host, 1);
+    finger.drag_to(&mut host, to, 2);
+    assert_eq!(host.take_haptics(), 1, "one change");
+    let to = row_center(&host, 2);
+    finger.drag_to(&mut host, to, 2);
+    assert_eq!(host.take_haptics(), 1, "another");
+}
+
+#[test]
+fn a_tap_on_a_row_and_the_two_finger_cancel_work_as_before_the_drag_existed() {
+    let mut host = drag_choices(0x33);
+    assert!(host.assist_tap(Tap::One(row_center(&host, 1))));
+    host.step();
+    assert_eq!(host.events.interpreter.choices(), None, "a tap answers");
+    let mut host = drag_choices(0x33);
+    assert!(host.assist_tap(Tap::Two));
+    host.step();
+    assert_eq!(host.events.interpreter.choices(), None, "a Cancel answers");
+}
+
+/// A corner of the screen well outside the message window.
+fn far_from_the_message(host: &EngineHost) -> (i32, i32) {
+    let (left, top, width, height) = host.message_window_box().expect("a message is shown");
+    let far = (0, 0);
+    assert!(
+        !((left..left + width).contains(&far.0) && (top..top + height).contains(&far.1)),
+        "the corner is off the message"
+    );
+    far
+}
+
+#[test]
+fn a_tap_anywhere_closes_a_shown_message() {
+    let mut host = assisted_message();
+    assert!(host.assist_tap(Tap::One(far_from_the_message(&host))));
+    host.step();
+    assert_eq!(host.events.shown_message(), None, "closed by the press");
+    let mut host = assisted_message();
+    assert!(host.assist_tap(Tap::One(middle_of_the_message(&host))));
+    host.step();
+    assert_eq!(host.events.shown_message(), None, "the box still works");
+}
+
+#[test]
+fn a_tap_with_no_message_shown_is_the_mouses_alone() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.tap_assist = true;
+    assert!(!host.assist_tap(Tap::One((0, 0))));
+    assert_eq!(host.assist_pulse, (false, false));
+}
+
+/// A host whose game has one parallel common event, running while V[9] is 0, that reads the
+/// mouse's left button (command 123, device 3).
+fn mouse_reading_game() -> EngineHost {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let read = EventCommand {
+        command_type: 123,
+        int_args: vec![2_000_000, 0x20310],
+        branch_depth: 0,
+        str_args: Vec::new(),
+        route: None,
+    };
+    let reader = wolf_parsers::CommonEvent {
+        id: 1,
+        // Parallel (2), and while the variable equals the value (2).
+        condition_flags: 0x22,
+        condition_variable: 2_000_009,
+        condition_value: 0,
+        arg_num_count: 0,
+        arg_str_count: 0,
+        name: WolfString::new("Reader"),
+        commands: vec![read],
+        description: WolfString::default(),
+        memo: WolfString::default(),
+        arg_names: Vec::new(),
+        spec_modes: Vec::new(),
+        manual_option_strings: Vec::new(),
+        manual_option_values: Vec::new(),
+        arg_num_default_values: vec![0, 1, 2, 3, 4],
+        color: 0,
+        cself_names: Vec::new(),
+        return_var_name: WolfString::default(),
+        return_value: None,
+    };
+    host.events.world.common_events = wolf_core::CommonEvents::new(&[reader]);
+    host
+}
+
+/// Lets the game read the mouse (`true`) or not (`false`) from the next tick on.
+fn game_reads_mouse(host: &mut EngineHost, reads: bool) {
+    let scope = wolf_core::EventScope {
+        map_id: host.events.map_id,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events
+        .world
+        .variables
+        .set_int(scope, 2_000_009, i32::from(!reads));
+}
+
+/// Presses the left button for one tick, then lets go; whether the host started a tap walk.
+fn host_taps(host: &mut EngineHost) -> bool {
+    host.input.mouse.left = true;
+    host.step();
+    let walked = host.tap_ring.take().is_some();
+    host.cancel_tap_to_walk();
+    host.input.mouse.left = false;
+    host.step();
+    walked
+}
+
+#[test]
+fn a_game_that_never_reads_the_mouse_leaves_the_tap_walk_alone() {
+    let mut host = mouse_reading_game();
+    game_reads_mouse(&mut host, false);
+    run(&mut host, 5);
+    assert!(!host.events.world.mouse_polled);
+    assert!(host_taps(&mut host));
+}
+
+#[test]
+fn the_tap_walk_steps_aside_while_a_game_reads_the_mouse_and_returns_after_the_hold() {
+    let mut host = mouse_reading_game();
+    game_reads_mouse(&mut host, true);
+    run(&mut host, 5);
+    assert!(host.events.world.mouse_polled);
+    assert!(!host_taps(&mut host));
+    // The game stops: the hold keeps the walk out for a while...
+    game_reads_mouse(&mut host, false);
+    run(&mut host, 3);
+    assert!(!host.events.world.mouse_polled, "the flag follows the tick");
+    run(&mut host, MOUSE_OWNERSHIP_TICKS as usize / 2);
+    assert!(!host_taps(&mut host), "still held");
+    // ...and then the host's tap walk is back.
+    run(&mut host, MOUSE_OWNERSHIP_TICKS as usize);
+    assert!(host_taps(&mut host));
+}
+
+#[test]
+fn a_game_that_reads_the_mouse_every_10th_tick_keeps_the_tap_walk_out() {
+    let mut host = mouse_reading_game();
+    for tick in 0..300 {
+        game_reads_mouse(&mut host, tick % 10 == 0);
+        host.step();
+        if tick > 100 && tick % 25 == 0 {
+            assert!(!host_taps(&mut host), "tick {tick}");
+        }
+    }
+}
+
+#[test]
+fn the_reset_history_tells_f12_from_the_title_command() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let history = |host: &EngineHost| {
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        host.events.world.variables.get_int(scope, 9_000_000 + 120)
+    };
+    assert_eq!(history(&host), 0, "nothing reset yet");
+    host.soft_reset();
+    assert_eq!(history(&host), 1, "F12");
+    // The title command: command 174 in a started event.
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(
+        scope,
+        &[EventCommand {
+            command_type: wolf_core::interpreter::OPCODE_RETURN_TO_TITLE,
+            int_args: Vec::new(),
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        }],
+    );
+    run(&mut host, 2);
+    assert_eq!(history(&host), 2, "the title command");
+    host.soft_reset();
+    assert_eq!(history(&host), 1, "F12 again");
+}
+
+#[test]
+fn a_new_game_after_the_title_return_starts_without_a_hold() {
+    let mut host = mouse_reading_game();
+    game_reads_mouse(&mut host, true);
+    run(&mut host, 5);
+    host.return_to_title();
+    game_reads_mouse(&mut host, false);
+    run(&mut host, 3);
+    assert!(host_taps(&mut host));
+}
+
+#[test]
+fn a_tap_anywhere_releases_a_hold() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let message = EventCommand {
+        command_type: 101,
+        int_args: Vec::new(),
+        branch_depth: 0,
+        str_args: vec![WolfString::new("Wait\\!for it")],
+        route: None,
+    };
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &[message]);
+    host.tap_assist = true;
+    for _ in 0..60 {
+        host.step();
+    }
+    let held = |host: &EngineHost| {
+        host.events
+            .shown_message()
+            .is_some_and(wolf_core::message::ShownMessage::awaits_confirm)
+    };
+    assert!(held(&host));
+    assert!(host.assist_tap(Tap::One(far_from_the_message(&host))));
+    host.step();
+    assert!(!held(&host), "released");
+}
+
+#[test]
+fn a_tap_on_a_message_starts_no_walk_and_the_hero_stays() {
+    let mut host = assisted_message();
+    let start = (host.player.tile_x, host.player.tile_y);
+    // What the front end does with a tap: the mouse press and the assist.
+    host.input.mouse = wolf_core::input::MouseState {
+        x: 0,
+        y: 0,
+        left: true,
+        ..wolf_core::input::MouseState::default()
+    };
+    assert!(host.assist_tap(Tap::One((0, 0))));
+    host.step();
+    host.input.mouse.left = false;
+    assert_eq!(host.events.shown_message(), None, "the tap closed it");
+    assert!(!host.is_tap_walking(), "no walk from a Confirm tap");
+    assert!(!host.events.hero.has_forced_route());
+    assert_eq!(host.tap_ring, None);
+    for _ in 0..30 {
+        host.step();
+    }
+    assert_eq!((host.player.tile_x, host.player.tile_y), start);
+}
+
+#[test]
+fn a_two_finger_tap_is_one_cancel_press() {
+    let mut host = assisted_choices(0x32);
+    assert!(host.assist_tap(Tap::Two));
+    host.step();
+    assert_eq!(host.events.interpreter.choices(), None, "the cancel case");
+    // One press: the next tick has none.
+    let mut host = assisted_message();
+    assert!(host.assist_tap(Tap::Two));
+    host.step();
+    assert_eq!(host.events.shown_message(), None);
+}
+
+#[test]
+fn a_tap_is_nothing_while_variable_73_lets_the_windows_read_the_mouse() {
+    let mut host = assisted_choices(0x32);
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 1);
+    assert!(!host.assist_tap(Tap::One(row_center(&host, 1))));
+    assert!(!host.assist_tap(Tap::Two));
+    host.step();
+    assert_eq!(cursor(&host), Some(0));
+    let mut host = assisted_message();
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 1);
+    assert!(!host.assist_tap(Tap::One(middle_of_the_message(&host))));
+    host.step();
+    assert!(host.events.shown_message().is_some());
+}
+
+#[test]
+fn a_tap_is_nothing_with_the_assist_off() {
+    let mut host = assisted_choices(0x32);
+    host.tap_assist = false;
+    assert!(!host.assist_tap(Tap::One(row_center(&host, 1))));
+    assert!(!host.assist_tap(Tap::Two));
+    host.step();
+    assert_eq!(cursor(&host), Some(0));
+    let mut host = assisted_message();
+    host.tap_assist = false;
+    assert!(!host.assist_tap(Tap::One(middle_of_the_message(&host))));
+    host.step();
+    assert!(host.events.shown_message().is_some());
+}
+
+#[test]
+fn a_tap_on_the_message_above_choices_only_releases_a_hold() {
+    // "\!" holds the text; the choices wait for it.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let message = EventCommand {
+        command_type: 101,
+        int_args: Vec::new(),
+        branch_depth: 0,
+        str_args: vec![WolfString::new("Pick\\!one of the two below, please")],
+        route: None,
+    };
+    let choices = EventCommand {
+        command_type: 102,
+        int_args: vec![0x12],
+        branch_depth: 0,
+        str_args: vec![WolfString::new("One"), WolfString::new("Two")],
+        route: None,
+    };
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &[message, choices]);
+    host.tap_assist = true;
+    for _ in 0..60 {
+        host.step();
+    }
+    let holding = |host: &EngineHost| {
+        host.events
+            .shown_message()
+            .is_some_and(wolf_core::message::ShownMessage::awaits_confirm)
+    };
+    assert!(holding(&host));
+    // A row is not tappable while the message holds the window.
+    assert!(host.assist_tap(Tap::One(middle_of_the_message(&host))));
+    host.step();
+    assert!(!holding(&host), "released");
+    assert!(host.events.interpreter.choices().is_some(), "not answered");
+}
+
+#[test]
+fn a_drag_does_nothing_while_a_hold_is_above_the_choices() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let message = EventCommand {
+        command_type: 101,
+        int_args: Vec::new(),
+        branch_depth: 0,
+        str_args: vec![WolfString::new("Pick\\!one of the three below, please")],
+        route: None,
+    };
+    let choices = EventCommand {
+        command_type: 102,
+        int_args: vec![0x33],
+        branch_depth: 0,
+        str_args: vec![
+            WolfString::new("One"),
+            WolfString::new("Two"),
+            WolfString::new("Three"),
+        ],
+        route: None,
+    };
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &[message, choices]);
+    host.tap_assist = true;
+    for _ in 0..60 {
+        host.step();
+    }
+    assert!(host.message_awaits_confirm());
+    assert!(host.events.interpreter.choices().is_some());
+    host.take_haptics();
+    let from = row_center(&host, 0);
+    let mut finger = Finger::at(&mut host, from);
+    let to = row_center(&host, 2);
+    finger.drag_to(&mut host, to, 2);
+    let below = off_the_rows(&host, true, 60);
+    finger.drag_to(&mut host, below, 2);
+    assert_eq!(cursor(&host), Some(0));
+    assert_eq!(host.take_haptics(), 0);
+    finger.lift(&mut host);
+    assert!(
+        host.message_awaits_confirm(),
+        "a drag does not release the hold"
+    );
+    assert_eq!(cursor(&host), Some(0));
+}
+
+#[test]
+fn a_drag_with_a_message_and_no_choice_window_is_dropped() {
+    let mut host = assisted_message();
+    host.take_haptics();
+    let mut finger = Finger::at(&mut host, (100, 100));
+    finger.drag_to(&mut host, (100, 300), 2);
+    finger.lift(&mut host);
+    assert_eq!(host.take_haptics(), 0);
+    assert!(
+        host.events.shown_message().is_some(),
+        "a drag is no tap: the message stays"
+    );
+}
+
+// ---- touch navigation of script screens --------------------------------
+
+/// Command 123 on the basic keys, waiting for a direction, confirm or
+/// cancel, into variable `n` of the map's scope.
+fn key_wait(n: i32) -> EventCommand {
+    EventCommand {
+        command_type: 123,
+        int_args: vec![2_000_000 + n, 0xB1],
+        branch_depth: 0,
+        str_args: Vec::new(),
+        route: None,
+    }
+}
+
+fn pressed(host: &EngineHost, n: i32) -> i32 {
+    host.events.world.variables.get_int(
+        wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        },
+        2_000_000 + n,
+    )
+}
+
+/// A script screen: eight key waits, each into its own variable, with
+/// touch navigation on and one tick run so the first wait is up.
+fn script_screen() -> EngineHost {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    let waits: Vec<_> = (0..8).map(key_wait).collect();
+    host.events.interpreter.start(scope, &waits);
+    host.touch_navigation = true;
+    host.step();
+    assert!(host.script_ui_active());
+    host
+}
+
+fn run(host: &mut EngineHost, ticks: usize) {
+    for _ in 0..ticks {
+        host.step();
+    }
+}
+
+/// A list of fourteen rows whose cursor stops at the ends, with a tap-select to row 9 made
+/// with `ticks` ticks allowed to a call of `step`: the calls it took and the bar's place.
+fn tap_select_row_nine(ticks: u32) -> (u32, (i32, i32)) {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.touch_navigation = true;
+    host.tap_assist = true;
+    host.probe_taps = true;
+    host.replay_ticks_per_step = ticks;
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    let screen = crate::probe::tests::Screen::new(14);
+    host.events.interpreter.start(scope, &screen.commands());
+    run(&mut host, 8);
+    assert!(host.script_ui_active());
+    let row = (40, 11 + 12 * 9);
+    assert!(host.assist_tap(Tap::One(row)));
+    assert!(host.is_probe_replaying(), "nine presses to make");
+    let mut calls = 0;
+    while host.is_probe_replaying() {
+        host.step();
+        calls += 1;
+        assert!(calls < 1000);
+    }
+    run(&mut host, 20);
+    let bar = host
+        .events
+        .world
+        .pictures
+        .get(10)
+        .expect("the bar")
+        .target();
+    assert_eq!(host.take_haptics(), 1, "one tick for the whole path");
+    (calls, (bar.x, bar.y))
+}
+
+#[test]
+fn a_tap_select_nine_rows_down_takes_a_few_calls_and_lands_on_the_row() {
+    let (walked, bar) = tap_select_row_nine(1);
+    assert_eq!(bar, (40, 11 + 12 * 9));
+    let (calls, bar) = tap_select_row_nine(REPLAY_TICKS_PER_STEP);
+    assert_eq!(bar, (40, 11 + 12 * 9), "the cursor is on the row");
+    // Nine presses are more than one batch and far fewer than one call a tick.
+    assert_eq!(calls, walked.div_ceil(REPLAY_TICKS_PER_STEP));
+    assert!((2..=4).contains(&calls), "{calls} calls for {walked} ticks");
+}
+
+#[test]
+fn swipes_on_a_script_screen_press_their_directions_in_order() {
+    let mut host = script_screen();
+    assert!(host.assist_swipes(&[Swipe::Down, Swipe::Down, Swipe::Right, Swipe::Up]));
+    run(&mut host, 12);
+    // Numpad codes: 2 down, 6 right, 8 up. The same direction twice is
+    // two presses.
+    assert_eq!(
+        (0..5).map(|n| pressed(&host, n)).collect::<Vec<_>>(),
+        [2, 2, 6, 8, 0]
+    );
+}
+
+#[test]
+fn a_tap_on_a_script_screen_is_one_confirm_and_two_fingers_are_cancel() {
+    let mut host = script_screen();
+    assert!(host.assist_tap(Tap::One((100, 100))));
+    run(&mut host, 3);
+    assert!(host.assist_tap(Tap::Two));
+    run(&mut host, 3);
+    assert_eq!(
+        (pressed(&host, 0), pressed(&host, 1), pressed(&host, 2)),
+        (10, 11, 0)
+    );
+}
+
+#[test]
+fn a_tap_on_a_script_screen_starts_no_tap_walk() {
+    let mut host = script_screen();
+    host.tap_assist = true;
+    host.input.mouse = wolf_core::MouseState {
+        x: 120,
+        y: 90,
+        left: true,
+        ..wolf_core::MouseState::default()
+    };
+    assert!(host.assist_tap(Tap::One((120, 90))));
+    run(&mut host, 3);
+    assert!(!host.is_tap_walking());
+    assert_eq!(pressed(&host, 0), 10);
+}
+
+#[test]
+fn navigation_does_nothing_with_the_option_off() {
+    let mut host = script_screen();
+    host.touch_navigation = false;
+    host.tap_assist = true;
+    assert!(!host.script_ui_active());
+    assert!(!host.assist_swipes(&[Swipe::Down]));
+    assert!(!host.assist_tap(Tap::One((100, 100))));
+    // The two-finger Cancel belongs to the tap assist (P3), not to this
+    // option.
+    host.tap_assist = false;
+    assert!(!host.assist_tap(Tap::Two));
+    run(&mut host, 6);
+    assert_eq!(pressed(&host, 0), 0, "nothing answered the wait");
+}
+
+#[test]
+fn navigation_does_nothing_outside_a_script_screen() {
+    // The map: no main event, only a parallel event polling the keys.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.touch_navigation = true;
+    host.tap_assist = true;
+    host.events.world.basic_key_reads.parallel = Some(wolf_core::BasicKeyRead::Polled);
+    assert!(!host.script_ui_active());
+    assert!(!host.assist_swipes(&[Swipe::Down]));
+    assert!(!host.assist_tap(Tap::One((100, 100))));
+    host.tap_assist = false;
+    assert!(!host.assist_tap(Tap::Two));
+    assert_eq!(host.assist_pulse, (false, false));
+    assert!(host.swipe_queue.is_empty());
+}
+
+#[test]
+fn a_message_or_choice_window_is_not_a_script_screen() {
+    // The rules of the windows own the tap, whatever was read last.
+    let mut host = assisted_message();
+    host.touch_navigation = true;
+    host.events.world.basic_key_reads.main = Some(wolf_core::BasicKeyRead::Waiting);
+    assert!(!host.script_ui_active());
+    assert!(!host.assist_swipes(&[Swipe::Down]));
+    let mut host = assisted_choices(0x32);
+    host.touch_navigation = true;
+    host.events.world.basic_key_reads.main = Some(wolf_core::BasicKeyRead::Waiting);
+    assert!(!host.script_ui_active());
+    assert!(!host.assist_swipes(&[Swipe::Down]));
+}
+
+#[test]
+fn swipes_not_pressed_when_the_screen_ends_are_dropped() {
+    // A press that arrived on the map would walk the hero.
+    let mut host = script_screen();
+    assert!(host.assist_swipes(&[Swipe::Left, Swipe::Left, Swipe::Left]));
+    // The event ends at once: the first wait is answered, the rest are
+    // taken away.
+    host.events.interpreter = wolf_core::EventInterpreter::new();
+    run(&mut host, 2);
+    assert!(host.swipe_queue.is_empty());
+    assert!(!host.swipe_gap);
+}
+
+#[test]
+fn windows_start_their_text_at_system_variable_8() {
+    // `Game.dat`'s base font size (20) is not what windows use: they
+    // read system variable 8, 12 on the default 320 x 240 screen, as
+    // events set it.
+    let mut game = AssetLoader::load_from(None);
+    game.fonts.base_size = 20;
+    let mut host = EngineHost::new(game);
+    assert_eq!(host.fonts.borrow().base_size(), 20);
+    host.render_windows();
+    assert_eq!(host.fonts.borrow().base_size(), 12);
+    host.events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_BASE_FONT_SIZE, 22);
+    host.render_windows();
+    assert_eq!(host.fonts.borrow().base_size(), 22);
+}
+
+#[test]
+fn set_font_replaces_a_slot_and_warns_about_bad_bytes() {
+    use wolf_render::test_font::synthetic_font;
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let sink = warnings.clone();
+    host.set_warning_sink(Box::new(move |message| {
+        sink.borrow_mut().push(message.to_owned());
+    }));
+    host.set_font(2, &synthetic_font("Injected"));
+    assert_eq!(host.fonts.borrow().font_name(2), Some("Injected"));
+    host.set_font(7, &synthetic_font("Injected"));
+    host.set_font(0, b"junk");
+    let warnings = warnings.borrow();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("font slot 7 not loaded"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[1].starts_with("font slot 0 not loaded"),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn the_scene_is_upscaled_and_the_ui_drawn_at_presentation_size() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.text_entry = Some(TextEntry::new(&TextInputRequest {
+        max_chars: 8,
+        initial: None,
+        cancellable: true,
+    }));
+    host.render();
+    assert_eq!(
+        host.presentation(),
+        &host.framebuffer,
+        "no upscale by default"
+    );
+
+    host.use_high_res_ui();
+    host.render();
+    let (scene, shown) = (&host.framebuffer, host.presentation());
+    assert_eq!((scene.width, scene.height), (320, 240));
+    assert_eq!((shown.width, shown.height), (640, 480));
+    // The scene is enlarged 2x, nearest neighbor, above the windows.
+    for (x, y) in [(0, 0), (160, 100), (319, 3)] {
+        let pixel = scene.get_pixel(x, y);
+        assert_eq!(shown.get_pixel(2 * x, 2 * y), pixel);
+        assert_eq!(shown.get_pixel(2 * x + 1, 2 * y + 1), pixel);
+    }
+    // The input box is at presentation resolution: the outer frame is
+    // 8 pixels in from the edges, and the scene itself has none.
+    let height = 2 * 18 + 2 * 12;
+    let top = 480 - 8 - height;
+    assert_eq!(
+        shown.get_pixel(8, top),
+        Some(wolf_render::dialog::WINDOW_OUTER)
+    );
+    assert_eq!(
+        shown.get_pixel(631, top),
+        Some(wolf_render::dialog::WINDOW_OUTER)
+    );
+    assert_ne!(
+        scene.get_pixel(4, 194),
+        Some(wolf_render::dialog::WINDOW_OUTER)
+    );
+}
+
+/// Shows a 4 x 4 white square picture at (5, 5).
+fn show_square(host: &mut EngineHost) {
+    show_square_as(host, 1);
+}
+
+/// [`show_square`] as picture `id`.
+fn show_square_as(host: &mut EngineHost, id: i32) {
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+    host.events.world.pictures.apply(PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::Window {
+                file: "<SQUARE>".to_owned(),
+                width: 4,
+                height: 4,
+            },
+            change: PictureChange {
+                x: Some(5),
+                y: Some(5),
+                ..PictureChange::default()
+            },
+        },
+    });
+}
+
+#[test]
+fn pictures_are_drawn_on_the_presentation_at_its_scale() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.use_high_res_ui();
+    show_square(&mut host);
+    host.render();
+    let white = Some(Color::WHITE);
+    let shown = host.presentation();
+    assert_eq!((shown.width, shown.height), (640, 480));
+    // 10..18 on the 2x surface, not the 5..9 enlarged afterwards from a
+    // scene that held them.
+    assert_eq!(shown.get_pixel(10, 10), white);
+    assert_eq!(shown.get_pixel(17, 17), white);
+    assert_ne!(shown.get_pixel(18, 10), white);
+    assert_ne!(host.framebuffer.get_pixel(6, 6), white, "not in the scene");
+
+    let mut plain = EngineHost::new(AssetLoader::load_from(None));
+    show_square(&mut plain);
+    plain.render();
+    assert_eq!(plain.presentation().get_pixel(5, 5), white);
+    assert_ne!(plain.presentation().get_pixel(9, 5), white);
+}
+
+/// A full-screen white picture `id`.
+fn show_screen_picture(host: &mut EngineHost, id: i32) {
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+    host.events.world.pictures.apply(PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::Window {
+                file: "<SQUARE>".to_owned(),
+                width: 320,
+                height: 240,
+            },
+            change: PictureChange {
+                x: Some(0),
+                y: Some(0),
+                ..PictureChange::default()
+            },
+        },
+    });
+}
+
+/// Whether any pixel of the frame shown is not the white picture's.
+fn shows_scene_through(host: &EngineHost) -> bool {
+    let shown = host.presentation();
+    (0..shown.height).any(|y| (0..shown.width).any(|x| shown.get_pixel(x, y) != Some(Color::WHITE)))
+}
+
+#[test]
+fn the_legacy_order_draws_negative_pictures_under_the_hero() {
+    // An opaque -1 picture over the whole screen: the hero, drawn after
+    // it, shows; one behind the ground is covered by the
+    // opaque tiles. The default order covers it all, and so does a
+    // picture at 0 or 100000 in either order.
+    for (order, id, hero_shows) in [
+        (PictureOrder::Legacy, -1, true),
+        (PictureOrder::Legacy, -100_000, true),
+        (PictureOrder::AfterScene, -1, false),
+        (PictureOrder::Legacy, 0, false),
+        (PictureOrder::Legacy, 100_000, false),
+        // The pictures from 100,000 are drawn after the windows in the
+        // Ver 2 order as well: the loading screen (799901) and the
+        // battle scenes of the Basic System are made of them.
+        (PictureOrder::AfterScene, 0, false),
+        (PictureOrder::AfterScene, 100_000, false),
+        (PictureOrder::AfterScene, 799_901, false),
+    ] {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.picture_order = order;
+        show_screen_picture(&mut host, id);
+        host.render();
+        assert_eq!(
+            shows_scene_through(&host),
+            hero_shows,
+            "{order:?} picture {id}"
+        );
+    }
+}
+
+#[test]
+fn a_game_takes_the_picture_order_of_its_target() {
+    let mut loaded = AssetLoader::load_from(None);
+    assert_eq!(
+        EngineHost::new(loaded.clone()).picture_order,
+        PictureOrder::AfterScene
+    );
+    let mut mad_father = loaded.clone();
+    mad_father.title = "a v2.x Wolf game".to_owned();
+    assert!(!mad_father.system_info.legacy_windows);
+    assert_eq!(
+        EngineHost::new(mad_father).picture_order,
+        PictureOrder::Legacy
+    );
+    let mut v2 = loaded.clone();
+    // A v2.x game's `Game.dat` stops short of settings byte 35: its negative pictures are
+    // under the characters (a background picture is behind the characters).
+    v2.system_info.short_settings = true;
+    let host = EngineHost::new(v2);
+    assert_eq!(host.picture_order, PictureOrder::Legacy);
+    assert_eq!(
+        host.picture_order.slot_of(-100),
+        wolf_render::PictureSlot::OverGround
+    );
+    loaded.system_info = loaded.system_info.with_legacy_windows(true);
+    assert_eq!(EngineHost::new(loaded).picture_order, PictureOrder::Legacy);
+}
+
+#[test]
+fn the_map_zoom_does_not_scale_pictures() {
+    // 200 % around (0, 0): the 4 x 4 square at (5, 5) keeps its rect,
+    // drawn after the scene or inside it.
+    for (order, id) in [
+        (PictureOrder::AfterScene, 1),
+        (PictureOrder::Legacy, 1),
+        (PictureOrder::Legacy, -1),
+    ] {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.picture_order = order;
+        host.events.world.map_zoom.change(0, 0, 200, 0);
+        assert_eq!(host.events.world.map_zoom.percent(), 200);
+        show_square_as(&mut host, id);
+        host.render();
+        let white = Some(Color::WHITE);
+        let shown = host.presentation();
+        assert_eq!(shown.get_pixel(5, 5), white, "{order:?} {id}");
+        assert_eq!(shown.get_pixel(8, 8), white, "{order:?} {id}");
+        assert_ne!(shown.get_pixel(9, 5), white, "{order:?} {id}: not enlarged");
+        assert_ne!(shown.get_pixel(5, 9), white, "{order:?} {id}: not enlarged");
+    }
+}
+
+#[test]
+fn the_frozen_screen_keeps_the_pictures_at_presentation_size() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.use_high_res_ui();
+    show_square(&mut host);
+    host.render();
+    host.events.world.screen_transition.frozen = true;
+    host.capture_frozen_frame();
+    host.events.world.pictures = Default::default();
+    host.render();
+    let shown = host.presentation();
+    assert_eq!((shown.width, shown.height), (640, 480));
+    assert_eq!(shown.get_pixel(10, 10), Some(Color::WHITE));
+}
+
+#[test]
+fn the_text_shadow_variable_darkens_the_text() {
+    use wolf_render::test_font::synthetic_font;
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.set_font(0, &synthetic_font("Shadowed"));
+    host.render();
+    assert!(!host.fonts.borrow().text_shadow());
+    host.events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_TEXT_SHADOW, 1);
+    host.render();
+    assert!(host.fonts.borrow().text_shadow());
+}
+
+fn paint_diagnostic(host: &EngineHost, width: u32, height: u32) -> Vec<Color> {
+    let mut pixels = vec![Color::TRANSPARENT; width as usize * height as usize];
+    host.render_diagnostic_overlay(&mut OverlayCanvas::from_slice(width, height, &mut pixels));
+    pixels
+}
+
+#[test]
+fn the_panel_draws_at_window_resolution_and_leaves_the_game_frame_alone() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.render();
+    let plain = host.framebuffer.clone();
+    let plain_presentation = host.presentation().clone();
+    let blank = vec![Color::TRANSPARENT; 640 * 480];
+    assert_eq!(paint_diagnostic(&host, 640, 480), blank, "closed: nothing");
+
+    host.hud.toggle(wolf_render::HudTab::Engine);
+    host.render();
+    assert_eq!(host.framebuffer, plain, "the game frame stays pristine");
+    assert_eq!(*host.presentation(), plain_presentation);
+    assert_ne!(
+        paint_diagnostic(&host, 640, 480),
+        blank,
+        "the overlay is drawn"
+    );
+
+    host.hud.close();
+    assert_eq!(
+        paint_diagnostic(&host, 640, 480),
+        blank,
+        "closing leaves no trace"
+    );
+}
+
+#[test]
+fn the_scroll_extent_follows_the_open_tab() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    assert_eq!(host.hud_scroll_extent(), 0, "closed");
+    host.hud.toggle(wolf_render::HudTab::Engine);
+    assert!(host.hud_scroll_extent() > 0);
+    host.hud.toggle(wolf_render::HudTab::Pictures);
+    assert_eq!(host.hud_scroll_extent(), 0, "no pictures to list");
+}
+
+#[test]
+fn the_audio_tab_shows_the_levels_the_front_end_set() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.hud.toggle(wolf_render::HudTab::Audio);
+    let without = paint_diagnostic(&host, 800, 600);
+    host.set_audio_levels(
+        Some(AudioLevels {
+            master: 80,
+            bgm: 70,
+            se: 60,
+        }),
+        Some("Built-in".to_owned()),
+    );
+    assert_ne!(paint_diagnostic(&host, 800, 600), without);
+}
+
+#[test]
+fn the_frame_rate_is_read_over_half_a_second_of_ticks() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let ms = Duration::from_millis;
+    host.record_ticks(ms(0), 1, ms(2));
+    host.record_ticks(ms(250), 15, ms(30));
+    assert_eq!(host.perf.fps, 0.0, "not yet a whole window");
+    host.record_ticks(ms(500), 15, ms(30));
+    assert_eq!(host.perf.fps, 62.0, "31 ticks in 0.5 s");
+    assert_eq!(host.perf.tick_us, 2000);
+    host.record_draw(ms(3));
+    assert_eq!(host.perf.draw_us, 3000);
+}
+
+#[test]
+fn the_overlay_shows_the_pacing_a_front_end_measured() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.hud.toggle(wolf_render::HudTab::Engine);
+    let without = paint_diagnostic(&host, 800, 600);
+    host.set_pacing(Some(wolf_render::PacingHud {
+        present_p95_us: 16_900,
+        late_1ms: 4,
+        late_4ms: 1,
+        double_ticks: 2,
+    }));
+    assert_ne!(
+        paint_diagnostic(&host, 800, 600),
+        without,
+        "the pacing line is drawn"
+    );
+    assert!(host.perf.pacing.is_some());
+    host.set_pacing(None);
+    // Not compared to `without` pixel for pixel: the overlay's memory line shows the live
+    // resident size of the process, which moves between two renders.
+    assert!(host.perf.pacing.is_none(), "and goes with the measurement");
+}
+
+fn sheet_png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::RgbaImage::new(width, height)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    bytes
+}
+
+/// A host on a streamed game whose archive holds `paths` (of the `Data`
+/// folder), none fetched yet, with the warnings it gives.
+fn host_waiting_for(
+    paths: &[&str],
+) -> (
+    EngineHost,
+    Rc<crate::streaming::StreamingVfs>,
+    Rc<RefCell<Vec<String>>>,
+) {
+    use crate::sideload::{read_zip_directory, test_support::zip};
+    let mut names = vec!["Data/BasicData/Game.dat".to_owned()];
+    names.extend(paths.iter().map(|path| format!("Data/{path}")));
+    let entries: Vec<(&[u8], &[u8], bool)> = names
+        .iter()
+        .map(|name| (name.as_bytes(), b"x".as_slice(), false))
+        .collect();
+    let archive = zip(&entries);
+    let index = crate::streaming::StreamingIndex::new(
+        read_zip_directory(&archive).unwrap(),
+        archive.len() as u64,
+    );
+    let vfs = Rc::new(crate::streaming::StreamingVfs::new(Some(index)));
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(vfs.clone());
+    let mut host = EngineHost::new(game);
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let sink = warnings.clone();
+    host.set_warning_sink(Box::new(move |message| {
+        sink.borrow_mut().push(message.to_owned());
+    }));
+    (host, vfs, warnings)
+}
+
+fn size(texture: &Option<Texture>) -> Option<(u32, u32)> {
+    texture
+        .as_ref()
+        .map(|texture| (texture.width, texture.height))
+}
+
+#[test]
+fn a_leader_sheet_still_downloading_is_waited_for() {
+    let (mut host, vfs, warnings) = host_waiting_for(&["CharaChip/Late.png"]);
+    host.events.world.party.insert(1, "CharaChip/Late.png");
+    host.step();
+    host.step();
+    assert_eq!(*warnings.borrow(), Vec::<String>::new());
+    // Asking for it is what gets it fetched.
+    assert_eq!(vfs.take_demanded(), ["CharaChip/Late.png"]);
+    vfs.insert("CharaChip/Late.png", sheet_png(96, 128));
+    host.step();
+    assert_eq!(size(&host.player_texture), Some((96, 128)));
+    assert_eq!(*warnings.borrow(), Vec::<String>::new());
+}
+
+#[test]
+fn a_leader_sheet_the_archive_lacks_is_reported_once() {
+    let (mut host, _vfs, warnings) = host_waiting_for(&[]);
+    host.events.world.party.insert(1, "CharaChip/Nope.png");
+    host.step();
+    host.step();
+    assert_eq!(
+        *warnings.borrow(),
+        ["leader sprite \"CharaChip/Nope.png\" not found"]
+    );
+}
+
+#[test]
+fn a_follower_sheet_still_downloading_is_waited_for() {
+    let (mut host, vfs, warnings) = host_waiting_for(&["CharaChip/Friend.png"]);
+    host.events.world.party.insert(2, "CharaChip/Friend.png");
+    host.step();
+    host.step();
+    assert_eq!(*warnings.borrow(), Vec::<String>::new());
+    assert!(host.follower_textures[0].is_none());
+    vfs.insert("CharaChip/Friend.png", sheet_png(48, 64));
+    host.step();
+    assert_eq!(size(&host.follower_textures[0]), Some((48, 64)));
+}
+
+/// A `side` x `side` PNG of one `color`.
+fn flat_png(side: u32, color: [u8; 4]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::RgbaImage::from_pixel(side, side, image::Rgba(color))
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    bytes
+}
+
+fn show_picture(host: &mut EngineHost, id: i32, file: &str) {
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+    host.events.world.pictures.apply(PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::File(file.to_owned()),
+            change: PictureChange::default(),
+        },
+    });
+}
+
+fn erase_picture(host: &mut EngineHost, id: i32) {
+    use wolf_core::picture::{PictureAction, PictureCommand};
+    host.events.world.pictures.apply(PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Erase { duration: 0 },
+    });
+}
+
+/// A host whose game folder holds the 32 x 32 pictures `Picture/A.png`, `B.png` and `C.png`
+/// (4096 bytes decoded each), each of its own color.
+fn host_with_pictures() -> EngineHost {
+    let mut memory = crate::files::MemoryFiles::new();
+    for (name, color) in [
+        ("A", [255, 0, 0, 255]),
+        ("B", [0, 255, 0, 255]),
+        ("C", [0, 0, 255, 255]),
+    ] {
+        memory.insert(&format!("Picture/{name}.png"), flat_png(32, color));
+    }
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(crate::files::open_memory_files(memory));
+    EngineHost::new(game)
+}
+
+#[test]
+fn a_video_picture_is_a_blank_stand_in_not_a_missing_file() {
+    // Some games show movies as pictures; the engine plays none, and the file is not an image to decode.
+    let mut host = host_with_pictures();
+    for (id, file) in ["Movie/a.ogv", "Movie/b.MP4", "Movie/c.avi", "Movie/d.wmv"]
+        .into_iter()
+        .enumerate()
+    {
+        show_picture(&mut host, i32::try_from(id).unwrap() + 1, file);
+    }
+    host.step();
+    assert_eq!(host.faults(), []);
+    assert!(host.missing_pictures().is_empty());
+    let stand_in = &host.picture_textures["Movie/a.ogv"];
+    assert_eq!((stand_in.width, stand_in.height), (1, 1));
+    assert!(host.picture_textures.contains_key("Movie/b.MP4"));
+}
+
+#[test]
+fn a_picture_that_is_not_a_video_and_not_there_is_still_a_fault() {
+    let mut host = host_with_pictures();
+    show_picture(&mut host, 1, "Picture/Nope.png");
+    host.step();
+    assert_eq!(host.faults().len(), 1);
+    assert_eq!(host.faults()[0].category, FaultCategory::MissingPicture);
+}
+
+#[test]
+fn a_map_without_size_takes_a_transfer_to_its_origin() {
+    // An event-only controller map has a size of 0 x 0 and only tile (0, 0) to stand on.
+    let mut host = quiet_host();
+    host.map.width = 0;
+    host.map.height = 0;
+    let map_id = host.events.map_id;
+    assert_eq!(host.transfer(map_id, 0, 0), Ok(()));
+    assert!(matches!(
+        host.transfer(map_id, 1, 0),
+        Err(TransferError::OutOfBounds { .. })
+    ));
+    assert!(matches!(
+        host.transfer(map_id, 0, -1),
+        Err(TransferError::OutOfBounds { .. })
+    ));
+}
+
+#[test]
+fn only_a_missing_sprite_or_image_is_a_warning_not_a_fault_of_the_engine() {
+    assert!(FaultCategory::MissingSprite.is_warning());
+    assert!(FaultCategory::MissingImage.is_warning());
+    for category in [
+        FaultCategory::MissingPicture,
+        FaultCategory::MissingAudio,
+        FaultCategory::SkippedOpcode,
+        FaultCategory::ScriptError,
+        FaultCategory::Hang,
+    ] {
+        assert!(!category.is_warning(), "{category}");
+    }
+}
+
+/// Shows picture `id` of `file` at `opacity`.
+fn show_picture_at(host: &mut EngineHost, id: i32, file: &str, opacity: i32) {
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+    host.events.world.pictures.apply(PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::File(file.to_owned()),
+            change: PictureChange {
+                opacity: Some(opacity),
+                ..PictureChange::default()
+            },
+        },
+    });
+}
+
+#[test]
+fn an_invisible_picture_is_not_decoded_until_it_shows() {
+    let mut host = host_with_pictures();
+    show_picture_at(&mut host, 1, "Picture/A.png", 0);
+    host.step();
+    assert!(
+        host.picture_textures.is_empty(),
+        "opacity 0 decodes nothing"
+    );
+    assert!(host.missing_pictures().is_empty());
+    // An opacity change that fades it in decodes it for the fade.
+    {
+        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Move(PictureChange {
+                opacity: Some(255),
+                duration: 30,
+                ..PictureChange::default()
+            }),
+        });
+    }
+    host.step();
+    assert!(host.picture_textures.contains_key("Picture/A.png"));
+}
+
+#[test]
+fn a_missing_file_behind_an_invisible_picture_is_no_fault() {
+    let mut host = host_with_pictures();
+    show_picture_at(&mut host, 1, "Picture/Nope.png", 0);
+    host.step();
+    assert!(host.missing_pictures().is_empty());
+    assert_eq!(host.faults(), []);
+}
+
+#[test]
+fn screenshot_pictures_bind_the_framebuffer_without_a_file() {
+    let mut host = host_with_pictures();
+    host.framebuffer.pixels.fill(Color::rgb(10, 20, 30));
+    show_picture(&mut host, 1, "<SCREENSHOT>");
+    show_picture(&mut host, 2, "<MAP_SCREENSHOT>");
+    host.step();
+    assert!(host.missing_pictures().is_empty());
+    assert_eq!(host.faults(), []);
+    for name in ["<SCREENSHOT>", "<MAP_SCREENSHOT>"] {
+        let texture = &host.picture_textures[name];
+        assert_eq!(
+            (texture.width, texture.height),
+            (host.framebuffer.width, host.framebuffer.height)
+        );
+    }
+    // Once erased, the capture goes, and the next showing takes a new one.
+    erase_picture(&mut host, 1);
+    host.step();
+    assert!(!host.picture_textures.contains_key("<SCREENSHOT>"));
+    assert!(host.picture_textures.contains_key("<MAP_SCREENSHOT>"));
+}
+
+#[test]
+fn pictures_over_the_texture_budget_are_dropped_unless_shown() {
+    let mut host = host_with_pictures();
+    let mib = 1024 * 1024;
+    let default = if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+        128 * mib
+    } else {
+        512 * mib
+    };
+    assert_eq!(host.texture_budget(), Some(default));
+    host.set_texture_budget(Some(2 * 4096));
+    assert_eq!(host.texture_budget(), Some(2 * 4096));
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    erase_picture(&mut host, 1);
+    show_picture(&mut host, 2, "Picture/B.png");
+    host.step();
+    assert_eq!(host.picture_textures.len(), 2);
+    // C makes three, over the budget: A, shown longest ago, goes.
+    erase_picture(&mut host, 2);
+    show_picture(&mut host, 3, "Picture/C.png");
+    host.step();
+    let mut kept: Vec<&str> = host.picture_textures.keys().map(String::as_str).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, ["Picture/B.png", "Picture/C.png"]);
+    assert_eq!(host.texture_evictions(), 1);
+    // A picture on screen stays even when the budget cannot hold it.
+    host.set_texture_budget(Some(1));
+    host.step();
+    let kept: Vec<&str> = host.picture_textures.keys().map(String::as_str).collect();
+    assert_eq!(kept, ["Picture/C.png"]);
+}
+
+#[test]
+fn the_overlay_memory_figures_count_the_pictures_the_budget_and_the_glyphs() {
+    const MIB: f32 = 1024.0 * 1024.0;
+    let mut host = host_with_pictures();
+    let none = host.hud_memory();
+    assert_eq!(none.texture_used_mib, 0.0);
+    let default_mib = if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+        128.0
+    } else {
+        512.0
+    };
+    assert_eq!(none.texture_budget_mib, Some(default_mib));
+    assert_eq!(none.texture_evictions, 0);
+
+    host.set_texture_budget(Some(2 * 4096));
+    for (id, file) in [(1, "A"), (2, "B"), (3, "C")] {
+        show_picture(&mut host, id, &format!("Picture/{file}.png"));
+        host.step();
+        erase_picture(&mut host, id);
+    }
+    let memory = host.hud_memory();
+    assert_eq!(memory.texture_budget_mib, Some(2.0 * 4096.0 / MIB));
+    assert_eq!(
+        memory.texture_used_mib,
+        2.0 * 4096.0 / MIB,
+        "two of three kept"
+    );
+    assert_eq!(memory.texture_evictions, 1);
+    assert_eq!(
+        memory.glyph_cache_count,
+        host.fonts.borrow().glyph_cache_count()
+    );
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let (rss, hwm) = (memory.vm_rss_mib.unwrap(), memory.vm_hwm_mib.unwrap());
+        assert!(rss > 0.0 && hwm >= rss, "{rss} {hwm}");
+    }
+}
+
+#[test]
+fn a_dropped_picture_is_decoded_again_exactly_when_shown_again() {
+    let mut host = host_with_pictures();
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    let first = host.picture_textures["Picture/A.png"].clone();
+    host.set_texture_budget(Some(1));
+    erase_picture(&mut host, 1);
+    show_picture(&mut host, 2, "Picture/B.png");
+    host.step();
+    assert!(!host.picture_textures.contains_key("Picture/A.png"));
+    assert!(host.missing_pictures().is_empty());
+    erase_picture(&mut host, 2);
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    assert_eq!(host.picture_textures["Picture/A.png"], first);
+    assert!(host.missing_pictures().is_empty());
+}
+
+#[test]
+fn the_texture_budget_does_not_change_the_frame() {
+    let draw = |budget: Option<usize>| {
+        let mut host = host_with_pictures();
+        host.set_texture_budget(budget);
+        let mut frames = Vec::new();
+        for (tick, file) in ["A", "B", "A", "C", "B", "A"].into_iter().enumerate() {
+            if tick > 0 {
+                erase_picture(&mut host, 1);
+            }
+            show_picture(&mut host, 1, &format!("Picture/{file}.png"));
+            host.step();
+            host.render();
+            frames.push(host.framebuffer.clone());
+        }
+        (frames, host.texture_evictions())
+    };
+    let (unbounded, none) = draw(None);
+    let (bounded, dropped) = draw(Some(1));
+    assert_eq!(none, 0);
+    assert!(dropped >= 4, "{dropped}");
+    assert_eq!(bounded, unbounded);
+}
+
+fn kept_pictures(host: &EngineHost) -> Vec<&str> {
+    let mut kept: Vec<&str> = host.picture_textures.keys().map(String::as_str).collect();
+    kept.sort_unstable();
+    kept
+}
+
+#[test]
+fn critical_pressure_drops_every_picture_off_the_scene() {
+    let mut host = host_with_pictures();
+    // No budget: nothing is ever dropped but by the operating system's call.
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    erase_picture(&mut host, 1);
+    show_picture(&mut host, 2, "Picture/B.png");
+    show_picture(&mut host, 3, "Picture/C.png");
+    host.step();
+    assert_eq!(
+        kept_pictures(&host),
+        ["Picture/A.png", "Picture/B.png", "Picture/C.png"]
+    );
+    for level in [MemoryPressureLevel::Critical, MemoryPressureLevel::Hidden] {
+        let mut host = host_with_pictures();
+        show_picture(&mut host, 1, "Picture/A.png");
+        show_picture(&mut host, 2, "Picture/B.png");
+        host.step();
+        erase_picture(&mut host, 1);
+        host.step();
+        assert_eq!(host.trim_memory(level), 1, "{level:?}");
+        assert_eq!(kept_pictures(&host), ["Picture/B.png"], "{level:?}");
+        assert_eq!(host.texture_evictions(), 1);
+        // Nothing more is off the scene.
+        assert_eq!(host.trim_memory(level), 0, "{level:?}");
+    }
+}
+
+#[test]
+fn moderate_pressure_drops_only_pictures_idle_for_ten_seconds() {
+    let mut host = host_with_pictures();
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    erase_picture(&mut host, 1);
+    show_picture(&mut host, 2, "Picture/B.png");
+    for _ in 0..300 {
+        host.step();
+    }
+    assert_eq!(host.trim_memory(MemoryPressureLevel::Moderate), 0);
+    assert_eq!(kept_pictures(&host), ["Picture/A.png", "Picture/B.png"]);
+    for _ in 0..400 {
+        host.step();
+    }
+    // A was last on screen more than 600 ticks ago, B is on screen now.
+    assert_eq!(host.trim_memory(MemoryPressureLevel::Moderate), 1);
+    assert_eq!(kept_pictures(&host), ["Picture/B.png"]);
+}
+
+#[test]
+fn a_steady_scene_still_refreshes_the_recency_of_its_pictures() {
+    let mut host = host_with_pictures();
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    let first = host.picture_budget.last_shown("Picture/A.png").unwrap();
+    // Loaded already: the later frames take the early return, and the
+    // picture is still noted as shown.
+    for _ in 0..5 {
+        host.step();
+    }
+    let later = host.picture_budget.last_shown("Picture/A.png").unwrap();
+    assert!(later >= first + 5, "{first} -> {later}");
+    assert!(host.missing_pictures().is_empty());
+}
+
+#[test]
+fn a_trimmed_picture_comes_back_and_the_frame_does_not_change() {
+    let mut host = host_with_pictures();
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    host.render();
+    let before = host.framebuffer.clone();
+    let decoded = host.picture_textures["Picture/A.png"].clone();
+    // The picture on screen is kept, and so is the frame.
+    host.trim_memory(MemoryPressureLevel::Critical);
+    host.render();
+    assert_eq!(host.framebuffer, before);
+    // Off the scene it goes, and when shown again it is decoded the same.
+    erase_picture(&mut host, 1);
+    host.step();
+    host.trim_memory(MemoryPressureLevel::Hidden);
+    assert!(host.picture_textures.is_empty());
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    assert_eq!(host.picture_textures["Picture/A.png"], decoded);
+    assert!(host.missing_pictures().is_empty());
+    host.render();
+    assert_eq!(host.framebuffer, before);
+}
+
+#[test]
+fn a_picture_still_downloading_is_not_given_up_on() {
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+    let (mut host, vfs, warnings) = host_waiting_for(&["Picture/Late.png"]);
+    host.events.world.pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::File("Picture/Late.png".to_owned()),
+            change: PictureChange::default(),
+        },
+    });
+    host.step();
+    host.step();
+    assert_eq!(*warnings.borrow(), Vec::<String>::new());
+    assert!(host.missing_pictures().is_empty());
+    vfs.insert("Picture/Late.png", sheet_png(32, 32));
+    host.step();
+    assert!(host.picture_textures.contains_key("Picture/Late.png"));
+}
+
+#[test]
+fn a_picture_the_archive_lacks_is_given_up_on_with_a_warning() {
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+    let (mut host, _vfs, warnings) = host_waiting_for(&[]);
+    host.events.world.pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::File("Picture/Nope.png".to_owned()),
+            change: PictureChange::default(),
+        },
+    });
+    host.step();
+    assert_eq!(
+        *warnings.borrow(),
+        ["picture \"Picture/Nope.png\" not found"]
+    );
+    assert!(host.missing_pictures().contains("Picture/Nope.png"));
+}
+
+#[test]
+fn an_icon_still_downloading_is_not_given_up_on() {
+    let (mut host, vfs, warnings) = host_waiting_for(&["SystemFile/Late.png"]);
+    let image = InlineImage::File("SystemFile/Late.png".to_owned());
+    host.load_inline_images(vec![image.clone()]);
+    host.load_inline_images(vec![image.clone()]);
+    assert_eq!(*warnings.borrow(), Vec::<String>::new());
+    vfs.insert("SystemFile/Late.png", sheet_png(16, 16));
+    host.load_inline_images(vec![image.clone()]);
+    assert!(host.inline_images.contains_key(&image));
+}
+
+#[test]
+fn an_event_sheet_still_downloading_is_loaded_when_it_arrives() {
+    use wolf_parsers::WolfString;
+    let (_, vfs, _) = host_waiting_for(&["CharaChip/Late.png"]);
+    let mut host = host_with_a_parallel_event();
+    host.files = Some(vfs.clone());
+    host.map.events[0].pages[0].graphic_name = WolfString::new("CharaChip/Late.png");
+    host.watch_event_sheets();
+    host.step();
+    assert!(!host.event_textures.contains_key("CharaChip/Late.png"));
+    vfs.insert("CharaChip/Late.png", sheet_png(96, 128));
+    host.step();
+    assert!(host.event_textures.contains_key("CharaChip/Late.png"));
+    // Once it is here nothing waits for it.
+    assert!(host.waiting_sheets.is_empty());
+}
+
+#[test]
+fn a_loaded_game_whose_map_is_still_downloading_waits_for_it() {
+    let (mut host, vfs, blank) = streamed_host();
+    host.transfer_waiting(
+        7,
+        HalfPoint::of_tile(3, 4),
+        FollowUp::LoadedGame {
+            events: Vec::new(),
+            tiles: None,
+            direction: 4,
+            hero_opacity: None,
+        },
+    );
+    assert_eq!(
+        host.pending_transfer(),
+        Some(PendingTransfer {
+            target_map_id: 7,
+            at: HalfPoint::of_tile(3, 4)
+        })
+    );
+    // Nothing moved or turned yet, and the game holds still.
+    let facing = host.player.facing;
+    host.step();
+    assert_ne!(host.events.map_id, 7);
+    assert_eq!(host.player.facing, facing);
+    vfs.insert("MapData/Map007.mps", blank);
+    assert_eq!(host.resume_pending_transfer(), Ok(true));
+    assert_eq!(host.events.map_id, 7);
+    assert_eq!(host.player.facing, Direction::Left);
+    assert_eq!(host.pending_transfer(), None);
+}
+
+#[test]
+fn a_loaded_game_given_up_on_still_faces_where_it_was_saved() {
+    let (mut host, _vfs, _blank) = streamed_host();
+    host.transfer_waiting(
+        7,
+        HalfPoint::of_tile(3, 4),
+        FollowUp::LoadedGame {
+            events: Vec::new(),
+            tiles: None,
+            direction: 6,
+            hero_opacity: None,
+        },
+    );
+    host.cancel_pending_transfer();
+    assert_eq!(host.pending_transfer(), None);
+    assert_eq!(host.player.facing, Direction::Right);
+}
+
+#[test]
+fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
+    let (mut host, vfs, blank) = streamed_host();
+    vfs.insert("MapData/Map007.mps", blank);
+    // The game over faded her out; the save held her opaque.
+    host.events.hero.opacity = 0;
+    host.transfer_waiting(
+        7,
+        HalfPoint::of_tile(3, 4),
+        FollowUp::LoadedGame {
+            events: Vec::new(),
+            tiles: None,
+            direction: 2,
+            hero_opacity: Some(u8::MAX),
+        },
+    );
+    assert_eq!(host.events.hero.opacity, u8::MAX);
+    // A save made while she was half faded gives that back, and an engine save (no
+    // opacity) leaves her as she is.
+    for (saved, shown, want) in [(Some(40), 0, 40), (None, 90, 90)] {
+        host.events.hero.opacity = shown;
+        host.transfer_waiting(
+            7,
+            HalfPoint::of_tile(3, 4),
+            FollowUp::LoadedGame {
+                events: Vec::new(),
+                tiles: None,
+                direction: 2,
+                hero_opacity: saved,
+            },
+        );
+        assert_eq!(host.events.hero.opacity, want, "saved {saved:?}");
+    }
+}
+
+#[test]
+fn a_loaded_game_waiting_for_its_map_gives_the_hero_her_opacity_when_it_arrives() {
+    let (mut host, vfs, blank) = streamed_host();
+    host.events.hero.opacity = 0;
+    host.transfer_waiting(
+        7,
+        HalfPoint::of_tile(3, 4),
+        FollowUp::LoadedGame {
+            events: Vec::new(),
+            tiles: None,
+            direction: 2,
+            hero_opacity: Some(u8::MAX),
+        },
+    );
+    assert_eq!(host.events.hero.opacity, 0, "not before the map is there");
+    vfs.insert("MapData/Map007.mps", blank);
+    assert_eq!(host.resume_pending_transfer(), Ok(true));
+    assert_eq!(host.events.hero.opacity, u8::MAX);
+}
+
+#[test]
+fn a_loaded_game_whose_map_the_archive_lacks_is_skipped_at_once() {
+    let (mut host, _vfs, _blank) = streamed_host();
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let sink = warnings.clone();
+    host.set_warning_sink(Box::new(move |message| {
+        sink.borrow_mut().push(message.to_owned());
+    }));
+    host.transfer_waiting(
+        40,
+        HalfPoint::of_tile(3, 4),
+        FollowUp::LoadedGame {
+            events: Vec::new(),
+            tiles: None,
+            direction: 8,
+            hero_opacity: None,
+        },
+    );
+    assert_eq!(host.pending_transfer(), None);
+    assert_eq!(
+        *warnings.borrow(),
+        ["loaded position skipped: MapNotFound { map_id: 40 }"]
+    );
+    assert_eq!(host.player.facing, Direction::Up);
+}
+
+#[test]
+fn a_return_to_the_title_waits_for_the_start_map() {
+    let (mut host, vfs, blank) = streamed_host();
+    host.start.map_id = Some(7);
+    host.start.at = (2, 2);
+    host.player.facing = Direction::Left;
+    host.return_to_title();
+    assert_eq!(
+        host.pending_transfer(),
+        Some(PendingTransfer {
+            target_map_id: 7,
+            at: HalfPoint::of_tile(2, 2)
+        })
+    );
+    // The start map is not on screen until it is here.
+    assert_ne!(host.events.map_id, 7);
+    vfs.insert("MapData/Map007.mps", blank);
+    assert_eq!(host.resume_pending_transfer(), Ok(true));
+    assert_eq!(host.events.map_id, 7);
+    assert_eq!(host.player.facing, Direction::Down);
+}
+
+/// A clock the test moves by hand.
+#[derive(Default)]
+struct FakeClock(std::cell::Cell<u64>);
+
+impl wolf_core::play_time::MonotonicClock for FakeClock {
+    fn now_ms(&self) -> u64 {
+        self.0.get()
+    }
+}
+
+fn host_with_clock() -> (EngineHost, Rc<FakeClock>) {
+    let clock = Rc::new(FakeClock::default());
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.set_clock(clock.clone());
+    (host, clock)
+}
+
+fn system(host: &EngineHost, n: u32) -> i32 {
+    host.events.world.variables.system_var(n)
+}
+
+const FRAMES: u32 = 28;
+const SECONDS: u32 = 29;
+const MILLIS: u32 = 30;
+
+#[test]
+fn the_play_time_follows_the_clock_whatever_the_tick_count() {
+    let (mut host, clock) = host_with_clock();
+    for _ in 0..100 {
+        host.step();
+    }
+    assert_eq!((system(&host, FRAMES), system(&host, SECONDS)), (100, 0));
+    clock.0.set(1000);
+    host.step();
+    assert_eq!((system(&host, FRAMES), system(&host, SECONDS)), (101, 1));
+    assert_eq!(system(&host, MILLIS), 1000);
+    // Ten seconds in a single tick: a slow device does not slow the time.
+    clock.0.set(11_000);
+    host.step();
+    assert_eq!((system(&host, FRAMES), system(&host, SECONDS)), (102, 11));
+}
+
+#[test]
+fn an_event_write_to_the_play_time_is_counted_on_from() {
+    let (mut host, clock) = host_with_clock();
+    clock.0.set(1000);
+    host.step();
+    let scope = wolf_core::variables::EventScope {
+        map_id: 0,
+        event_id: 0,
+    };
+    assert!(host.events.world.variables.set_int(scope, 9_000_029, 3600));
+    clock.0.set(3000);
+    host.step();
+    assert_eq!(system(&host, SECONDS), 3602);
+}
+
+#[test]
+fn a_window_that_is_not_active_does_not_count() {
+    let (mut host, clock) = host_with_clock();
+    clock.0.set(2000);
+    host.step();
+    host.set_window_active(false);
+    clock.0.set(600_000);
+    host.step();
+    assert_eq!(system(&host, SECONDS), 2);
+    host.set_window_active(true);
+    clock.0.set(601_000);
+    host.step();
+    assert_eq!(system(&host, SECONDS), 3);
+}
+
+#[test]
+fn returning_to_the_title_keeps_the_play_time() {
+    let (mut host, clock) = host_with_clock();
+    clock.0.set(5000);
+    host.step();
+    host.return_to_title();
+    assert_eq!(system(&host, SECONDS), 5);
+    clock.0.set(6000);
+    host.step();
+    assert_eq!(system(&host, SECONDS), 6);
+}

@@ -26,7 +26,7 @@ const USAGE_GAME: i32 = 14;
 /// `AAUDIO_CONTENT_TYPE_SONIFICATION`: short sounds of an interface or game, not a media player.
 const CONTENT_TYPE_SONIFICATION: i32 = 4;
 
-// The codes this module reads by number (see `reopen::StreamError::from_aaudio`) are the NDK's.
+// The codes this module reads by number (see `reopen::stream_error_from_aaudio`) are the NDK's.
 const _: () = {
     assert!(sys::AAUDIO_ERROR_DISCONNECTED == -899);
     assert!(sys::AAUDIO_ERROR_INVALID_RATE == -880);
@@ -55,7 +55,7 @@ pub struct Code(pub i32);
 impl Code {
     /// What a loss with this code means for reopening.
     pub fn error(self) -> StreamError {
-        StreamError::from_aaudio(self.0)
+        crate::reopen::stream_error_from_aaudio(self.0)
     }
 }
 

@@ -271,7 +271,7 @@ render-map GAME=game MAP="3" *EXTRA:
 [group('audit')]
 [doc('Stress-test the entire game corpus in parallel')]
 audit-corpus DIR=".targets/woditor_games" *EXTRA:
-    cargo run -p wolf-host --release --example audit_corpus -- --dir {{quote(DIR)}} {{EXTRA}}
+    cargo run -p wolf-host --profile audit --example audit_corpus -- --dir {{quote(DIR)}} {{EXTRA}}
 
 # Plays 300 ticks (title, menu, first map) of each reference game under .targets/ in a process of its
 # own and checks the heap peak and VmHWM against hard ceilings; a game that is not there is skipped.
@@ -279,7 +279,7 @@ audit-corpus DIR=".targets/woditor_games" *EXTRA:
 [group('audit')]
 [doc("Verify engine memory usage against hard ceiling budgets")]
 audit-mem:
-    cargo run -p wolf-host --release --features mem-stats --example audit_memory
+    cargo run -p wolf-host --profile audit --features mem-stats --example audit_memory
 
 # --- maintenance --------------------------------------------------------------------------------
 

@@ -8,10 +8,12 @@
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod archive_fixtures;
+#[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
 mod archive_window;
 pub mod assets;
 pub mod audio_length;
 pub mod audio_volume;
+pub mod block_ring;
 pub mod calendar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clock;
@@ -26,9 +28,12 @@ pub mod game_metadata;
 pub mod game_source;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod import;
+pub mod log_filter;
 pub mod mem_budget;
 #[cfg(feature = "mem-stats")]
 pub mod mem_stats;
+#[cfg(feature = "native-audio")]
+pub mod native_audio;
 pub mod opt_out;
 pub mod overlay_layer;
 pub mod pacing;
@@ -36,16 +41,21 @@ pub mod pacing;
 pub mod patches;
 pub mod pointer;
 pub mod precise_wait;
+pub mod preferences;
 pub mod probe;
 mod probe_cursor;
 pub mod process_memory;
+#[cfg(feature = "archive-rar")]
 pub mod rar_source;
 pub mod refusal;
+pub mod reopen;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod saves;
+pub mod scaler;
 pub mod settings;
 pub mod settings_overlay;
 pub mod settings_session;
+#[cfg(feature = "archive-7z")]
 pub mod sevenz_source;
 pub mod sideload;
 pub mod slint_hud;
@@ -62,6 +72,8 @@ mod touch_map;
 pub mod update_check;
 pub mod vorbis_comments;
 pub mod vsync_steps;
+#[cfg(feature = "winit-keys")]
+pub mod winit_keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod zip_files;
 pub mod zip_source;

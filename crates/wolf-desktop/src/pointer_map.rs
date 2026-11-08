@@ -8,7 +8,6 @@
 use winit::event::MouseButton;
 use wolf_host::{POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT, ViewRect};
 
-use crate::scaler;
 use crate::wgpu_presenter;
 
 /// How a presenter places the game in the window.
@@ -32,7 +31,7 @@ pub fn view_rect(geometry: Geometry, window: (u32, u32), frame: (u32, u32)) -> V
     match geometry {
         Geometry::Fractional => wgpu_presenter::view_rect(window, frame),
         Geometry::Whole => wgpu_presenter::view_rect_with(window, frame, true),
-        Geometry::Integer => scaler::view_rect(frame, window),
+        Geometry::Integer => wolf_host::scaler::integer_view_rect(frame, window),
         Geometry::Stretch => wgpu_presenter::view_rect_stretch(window, frame),
     }
 }

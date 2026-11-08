@@ -1,5 +1,4 @@
-// crates/wolf-desktop/src/settings_store.rs
-//! Where the desktop keeps the player's settings, and reading and writing them there.
+//! Where a native front end keeps the player's settings, and reading and writing them there.
 //!
 //! The file is `settings.ini` in the platform's per-user configuration folder, one `EasyWolf`
 //! folder of its own: `$XDG_CONFIG_HOME/easywolf` (else `~/.config/easywolf`) on Linux,
@@ -8,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use wolf_host::PlayerSettings;
+use crate::PlayerSettings;
 
 /// The file name of the settings.
 const FILE_NAME: &str = "settings.ini";
@@ -188,7 +187,7 @@ mod tests {
             se_volume: 10,
             developer_options: true,
             no_clip: true,
-            hud_mode: wolf_host::HudMode::Detailed,
+            hud_mode: crate::HudMode::Detailed,
             unknown: vec![("from_the_future".to_owned(), "1".to_owned())],
             ..PlayerSettings::default()
         };

@@ -1,0 +1,558 @@
+//! Control-flow commands: conditions, loops, labels, cases, common event and map event calls.
+
+use super::*;
+
+/// The target of command 211 or 210, already resolved as a reference,
+/// in the running interpreter whose top frame runs
+/// `common_event`, with `count` common events:
+/// - below 500,000: a map event ID (negative IDs name none);
+/// - 500,000 up to 600,000: common event `target % 500000`;
+/// - from 600,000: relative, `600100` being the running common event (-1
+///   outside one): `current + target - 600100`, clamped to
+///   `0..=count - 1` (negative first, then the last), then `% 500000`.
+///
+/// The common event is not checked against the list here: 211 checks none
+/// at all (the runner starts it only if it exists), 210 shows an error and
+/// calls nothing when it is not below `count`.
+pub(super) fn event_target(target: i32, common_event: Option<u32>, count: usize) -> EventTarget {
+    if target < COMMON_EVENT_BASE {
+        return u32::try_from(target).map_or(EventTarget::None, EventTarget::MapEvent);
+    }
+    let id = if target >= RELATIVE_COMMON_EVENT_BASE {
+        let current = common_event
+            .and_then(|id| i32::try_from(id).ok())
+            .unwrap_or(-1);
+        let wanted = current
+            .wrapping_add(target)
+            .wrapping_sub(RELATIVE_COMMON_EVENT_SELF)
+            .max(0);
+        let last = i32::try_from(count).unwrap_or(i32::MAX).saturating_sub(1);
+        wanted.min(last).wrapping_add(COMMON_EVENT_BASE)
+    } else {
+        target
+    };
+    u32::try_from(id % COMMON_EVENT_BASE).map_or(EventTarget::None, EventTarget::CommonEvent)
+}
+/// Records `command`, skipped at `location` (`(common event, map event,
+/// index)`), unless that place was reported before.
+pub(super) fn report(
+    unsupported: &mut Vec<UnsupportedCommand>,
+    reported: &mut HashSet<(Option<u32>, Option<EventScope>, usize)>,
+    command: &EventCommand,
+    (common_event, scope, index): (Option<u32>, EventScope, usize),
+) {
+    // A common event's command is the same place whichever map event runs it.
+    let key = (common_event, common_event.is_none().then_some(scope), index);
+    if reported.insert(key) {
+        log::warn!(
+            "unsupported command {} {:?} (common event {:?}, event {}, index {}): skipped",
+            command.command_type,
+            command.int_args,
+            common_event,
+            scope.event_id,
+            index
+        );
+        unsupported.push(UnsupportedCommand {
+            opcode: command.command_type,
+            int_args: command.int_args.clone(),
+            scope,
+            common_event,
+            index,
+        });
+    }
+}
+/// Pops the top frame, handing a common event's return value to its
+/// caller; the event completes when no frame is left.
+pub(super) fn return_from_frame(
+    event: &mut RunningEvent,
+    vars: &mut VariableStore,
+    selves: &mut CommonSelves,
+    dbs: &mut Databases,
+) {
+    let Some(finished) = event.frames.pop() else {
+        return;
+    };
+    let (Some((index, destination)), Some(callee)) = (finished.returns, finished.common_event)
+    else {
+        return;
+    };
+    let Some(caller) = event.frames.last_mut() else {
+        return;
+    };
+    // Read before the caller's variables are borrowed: a recursive call
+    // shares them.
+    let cself = selves.get_mut(callee);
+    let value = if COMMON_SELF_STRINGS.contains(&index) {
+        DbCell::Str(cself.string(index).to_owned())
+    } else {
+        DbCell::Int(cself.int(index))
+    };
+    let mut scope = Scope {
+        vars,
+        common_selves: selves,
+        current_common_event: caller.common_event,
+        event: event.scope,
+        dbs,
+    };
+    match value {
+        DbCell::Str(text) => scope.set_string(destination, &text),
+        DbCell::Int(number) => scope.set_int(destination, number),
+    };
+}
+/// A 210 / 300 call about to enter its callee: the arguments, resolved in
+/// the caller's scope, wait to be written into the callee's common self
+/// variables.
+pub(super) struct Call {
+    pub(super) frame: Frame,
+    /// `C[0..5]`: the numbers passed, else the callee's defaults.
+    pub(super) numbers: [i32; MAX_NUMBER_ARGS],
+    /// `C[5..5 + s]`: the strings passed.
+    pub(super) strings: Vec<String>,
+}
+impl Call {
+    /// Writes the arguments into the callee's common self variables (its
+    /// other variables keep their values) and returns its frame.
+    pub(super) fn enter(self, selves: &mut CommonSelves) -> Frame {
+        if let Some(id) = self.frame.common_event {
+            let cself = selves.get_mut(id);
+            for (slot, &value) in self.numbers.iter().enumerate() {
+                cself.set_int(slot, value);
+            }
+            for (j, text) in self.strings.iter().enumerate() {
+                cself.set_string(COMMON_SELF_STRINGS.start + j, text);
+            }
+        }
+        self.frame
+    }
+}
+/// The frame for a 210 or 300 call from a frame running `common_event`, or
+/// `None` when the callee is unknown.
+///
+/// 210 names the callee by `int_args[0]`, resolved as a reference and then
+/// as [`event_target`] (Sample Game CE 127 line 136 calls `[C24, 0]` after
+/// adding 500,000 to `C[24]`; CE 75 calls itself with `600100`). Calls to
+/// map events (below 500,000) are [`map_event_call`]'s. `int_args[1]` packs the call: bits 0..4 the numeric argument count `n`,
+/// bits 4..8 the string argument count `s`, bit `12 + j` string argument `j`
+/// given literally (in `str_args`, after the callee name for 300) rather
+/// than as a reference, and bit 24 a return destination. `int_args[2..]`
+/// then holds `n` numbers, `s` string references (placeholders when
+/// literal) and the destination. Checked against the declared argument
+/// counts of every callee in the Sample Game. Numbers resolve in the
+/// caller's scope, as do the value codes of literal strings; arguments left
+/// out take the callee's defaults.
+/// Command 242's arguments: layer, x, y, width, height, chip.
+pub(super) const OVERWRITE_ARGS: usize = 6;
+/// Whether command 300's expanded name matches a common event.
+pub(super) fn named_event_exists(
+    command: &EventCommand,
+    caller: &Scope<'_>,
+    events: &CommonEvents,
+) -> bool {
+    called_name(command, caller).is_some_and(|name| events.by_name(&name).is_some())
+}
+/// Command 210's call of a map event: the target is `int_args[0]` resolved as
+/// a reference, below 500,000 a map event ID of the map shown (`-1` the
+/// running event), and `int_args[2]` the page, 0 when left out (provisional:
+/// the page is not confirmed beyond Game.exe's reading it there).
+///
+/// `None` when the target is not a map event (a common event, or an ID
+/// below -1, which are [`call_frame`]'s). `Some(None)` when the event, or
+/// its page, is not on the map: Game.exe's routine leaves with status 1,
+/// so the command is understood and does nothing. `Some(Some(commands))`
+/// when there is a page to run.
+pub(super) fn map_event_call(
+    command: &EventCommand,
+    caller: &Scope<'_>,
+    map: &MapInfo,
+    this_event: Option<u32>,
+) -> Option<Option<Rc<Vec<EventCommand>>>> {
+    let args = &command.int_args;
+    let target = caller.get_int(*args.first()?);
+    if target >= COMMON_EVENT_BASE {
+        return None;
+    }
+    let id = match target {
+        -1 => this_event,
+        _ => Some(u32::try_from(target).ok()?),
+    };
+    let page = args.get(2).map_or(0, |&raw| caller.get_int(raw));
+    let commands = id
+        .and_then(|id| map.pages.event(id))
+        .zip(usize::try_from(page).ok())
+        .and_then(|(record, page)| record.pages.get(page))
+        .map(|page| Rc::new(page.commands.to_vec()))
+        .filter(|commands| !commands.is_empty());
+    Some(commands)
+}
+pub(super) fn call_frame(
+    command: &EventCommand,
+    caller: &Scope<'_>,
+    common_event: Option<u32>,
+    events: &CommonEvents,
+) -> Option<Call> {
+    let args = &command.int_args;
+    let callee = if command.command_type == OPCODE_CALL {
+        let target = caller.get_int(*args.first()?);
+        let EventTarget::CommonEvent(id) = event_target(target, common_event, events.len()) else {
+            return None;
+        };
+        events.get(id)?
+    } else {
+        events.by_name(&called_name(command, caller)?)?
+    };
+    let header = args.get(1).copied().unwrap_or(0);
+    let numbers = usize::try_from(header & 0x0F).unwrap_or(0);
+    let strings = usize::try_from((header >> 4) & 0x0F).unwrap_or(0);
+    let values = args.get(2..).unwrap_or(&[]);
+    // `Game.exe` reads literal `j` as `str_args.at(j + 1)` in both 210
+    // and 300: slot 0 is the called event's
+    // name, empty in 210. Hand-built commands without that slot
+    // start at 0.
+    let literal_offset = usize::from(command.str_args.len() > strings);
+
+    let mut number_args = callee.default_numbers;
+    for (slot, value) in number_args.iter_mut().enumerate().take(numbers) {
+        if let Some(&raw) = values.get(slot) {
+            *value = caller.get_int(raw);
+        }
+    }
+    let mut string_args = Vec::new();
+    for j in 0..strings.min(MAX_STRING_ARGS) {
+        let literal = header & (1 << (12 + j)) != 0;
+        let text = if literal {
+            // Game.exe runs a literal through the value-code expander
+            // in the caller's scope, so "\\cself[9]?" reaches the
+            // callee as "Skills?". Formatting codes stay for the
+            // callee to show.
+            command
+                .str_args
+                .get(literal_offset + j)
+                .map(|s| expand_values(s.as_str(), |name, arg| caller.value(name, arg)))
+        } else {
+            values
+                .get(numbers + j)
+                .and_then(|&raw| caller.get_string(raw))
+        };
+        string_args.push(text.unwrap_or_default());
+    }
+    let destination = (header & CALL_RETURN_FLAG != 0)
+        .then(|| values.get(numbers + strings).copied())
+        .flatten();
+    let mut frame = Frame::new(Rc::clone(&callee.commands), Some(callee.id));
+    frame.returns = callee.return_index.zip(destination);
+    Some(Call {
+        frame,
+        numbers: number_args,
+        strings: string_args,
+    })
+}
+/// The index just past the `212` label that the `213` `jump` names, in the
+/// same command list; `None` when there is none. Both names are expanded:
+/// "Return Point \cself[40]" jumps to "Return Point 1" when `C[40]` is 1.
+/// Each of the Sample Game's 134 jumps names exactly one label of its own
+/// event. Not emulated: the editor's caution that a jump into a branch of a
+/// condition with an else case runs the else case after it.
+pub(super) fn find_label(
+    jump: &EventCommand,
+    commands: &[EventCommand],
+    scope: &Scope<'_>,
+) -> Option<usize> {
+    let name = |command: &EventCommand| {
+        let raw = command.str_args.first().map_or("", |s| s.as_str());
+        scope.expanded(raw).plain()
+    };
+    let wanted = name(jump);
+    commands
+        .iter()
+        .position(|c| c.command_type == OPCODE_LABEL && name(c) == wanted)
+        .map(|index| index + 1)
+}
+/// A 213 at `at` jumping to `target` (the command after its label), as
+/// Game.exe does: the loop stack pops one loop for each loop
+/// around the jump but not the label (innermost first), then pushes each
+/// loop around the label but not the jump (outermost first). Game.exe
+/// matches loops by their place in the list, not by what ran: a loop
+/// entered this way starts afresh, forever for a 170 (count 2,000,000,000)
+/// and on its last pass for a 179 (count 0, ended by its `498`), whatever
+/// count it had when a jump left it.
+pub(super) fn jump_to_label(frame: &mut Frame, at: usize, target: usize) {
+    let label = target - 1;
+    let commands = &frame.commands;
+    let around = |opener: usize, end: usize, at: usize| opener < at && at < end;
+    let static_loops: Vec<OpenLoop> = commands
+        .iter()
+        .enumerate()
+        .take(at.max(label))
+        .filter_map(|(opener, command)| {
+            let remaining = match command.command_type {
+                OPCODE_LOOP => None,
+                OPCODE_LOOP_COUNT => Some(1),
+                _ => return None,
+            };
+            let end = loop_end(commands, opener)?;
+            (around(opener, end, at) != around(opener, end, label)).then_some(OpenLoop {
+                opener,
+                end,
+                remaining,
+            })
+        })
+        .collect();
+    for open in static_loops.iter().rev() {
+        if around(open.opener, open.end, at) {
+            frame.loops.pop();
+        }
+    }
+    frame.loops.extend(
+        static_loops
+            .into_iter()
+            .filter(|open| around(open.opener, open.end, label)),
+    );
+    frame.pc = target;
+}
+/// Opens the loop at `at`: forever (170, `count` `None`) or `count` times
+/// (179). Skipped when its end is missing or the count is not positive.
+pub(super) fn open_loop(frame: &mut Frame, at: usize, count: Option<i32>) {
+    let Some(end) = loop_end(&frame.commands, at) else {
+        frame.pc = skip_block(&frame.commands, at);
+        return;
+    };
+    if count.is_some_and(|count| count <= 0) {
+        frame.pc = end + 1;
+        return;
+    }
+    let remaining = count;
+    frame.loops.push(OpenLoop {
+        opener: at,
+        end,
+        remaining,
+    });
+}
+/// At the `498` at `at`: back to the start of its loop for another pass,
+/// else on past it.
+pub(super) fn close_loop(frame: &mut Frame, at: usize) {
+    // Loops left by a jump are closed with the first end reached outside them.
+    while frame.loops.last().is_some_and(|open| open.end < at) {
+        frame.loops.pop();
+    }
+    let Some(open) = frame.loops.last_mut() else {
+        return;
+    };
+    if open.end != at {
+        return;
+    }
+    match &mut open.remaining {
+        Some(remaining) if *remaining <= 1 => {
+            frame.loops.pop();
+        }
+        Some(remaining) => {
+            *remaining -= 1;
+            frame.pc = open.opener + 1;
+        }
+        None => frame.pc = open.opener + 1,
+    }
+}
+/// Index of the `498` closing the loop opened at `opener`: the first
+/// command after it back at the opener's depth.
+pub(super) fn loop_end(commands: &[EventCommand], opener: usize) -> Option<usize> {
+    let depth = commands.get(opener)?.branch_depth;
+    let (index, command) = commands
+        .iter()
+        .enumerate()
+        .skip(opener + 1)
+        .find(|(_, c)| c.branch_depth <= depth)?;
+    (command.branch_depth == depth && command.command_type == OPCODE_LOOP_END).then_some(index)
+}
+/// The first command after the block opened at `opener` (its body is deeper).
+pub(super) fn skip_block(commands: &[EventCommand], opener: usize) -> usize {
+    let depth = commands.get(opener).map_or(0, |c| c.branch_depth);
+    commands
+        .iter()
+        .enumerate()
+        .skip(opener + 1)
+        .find(|(_, c)| c.branch_depth <= depth)
+        .map_or(commands.len(), |(index, _)| index)
+}
+/// The prompt for command 102: `int_args[0]` holds the choice count (low
+/// nibble) and the cancel rule (high nibble); `str_args` the choice texts.
+/// Choices whose text is empty once substituted are hidden ("If the string is
+/// blank, it won't be displayed in the choices", Sample Game "Cook"); `None`
+/// when none is left. A choice keeps the alignment of its first line as a
+/// `<C>` or `<R>` tag (left is the default): the window places the row
+/// by it.
+///
+/// The cursor opens where system variable 7 "Initial Choice" says, which the
+/// window takes and resets to 0 every time it opens: a
+/// number past the last choice sits on the last one, a negative one on the
+/// first, and a hidden choice is passed over for the next shown one, wrapping.
+pub(super) fn choice_prompt(
+    command: &EventCommand,
+    at: usize,
+    scope: &mut Scope<'_>,
+) -> Option<ChoicePrompt> {
+    let header = command.int_args.first().copied().unwrap_or(0);
+    let count = usize::try_from(header & 0x0F).unwrap_or(0);
+    let initial = scope.vars.system_var(SYSTEM_INITIAL_CHOICE);
+    scope.vars.system.insert(SYSTEM_INITIAL_CHOICE, 0);
+    let (mut options, mut colors, mut cases) = (Vec::new(), Vec::new(), Vec::new());
+    // Per choice as written, shown or hidden.
+    let mut shown = Vec::new();
+    for (case, raw) in (FIRST_CHOICE_CASE..).zip(command.str_args.iter().take(count)) {
+        let expanded = scope.text_lines(raw.as_str());
+        let text = expanded.plain();
+        shown.push(!text.is_empty());
+        if !text.is_empty() {
+            options.push(match expanded.lines.first().map(|line| line.align) {
+                Some(Align::Center) => format!("<C>{text}"),
+                Some(Align::Right) => format!("<R>{text}"),
+                _ => text,
+            });
+            colors.push(choice_colors(&expanded));
+            cases.push(case);
+        }
+    }
+    let mut cursor = usize::try_from(initial)
+        .unwrap_or(0)
+        .min(shown.len().saturating_sub(1));
+    if let Some(enabled) = (0..shown.len())
+        .map(|step| (cursor + step) % shown.len())
+        .find(|&index| shown[index])
+    {
+        cursor = enabled;
+    }
+    // The shown choices before it.
+    let cursor = shown[..cursor].iter().filter(|&&shown| shown).count();
+    (!options.is_empty()).then_some(ChoicePrompt {
+        options,
+        colors,
+        cursor,
+        cancel: ChoiceCancel::from_code((header >> 4) & 0x0F),
+        cases,
+        at,
+    })
+}
+/// Command 112, confirmed in Game.exe: `int_args[0]`
+/// holds the condition count (low nibble) and the else flag (`0x10`), as in
+/// 111; then one descriptor per condition `i`:
+///
+/// - bits 0..24: the string tested, a variable reference (`C[9]` is
+///   `1600009`);
+/// - bits 24..28: `0` compares it with the literal `str_args[i]`, any other
+///   value with the string `int_args[count + 1 + i]` refers to;
+/// - bits 28..32: the operator ([`string_holds`]).
+///
+/// The right side's value codes are expanded first (as 122
+/// does), whether literal or read from a variable; for operator 6 only
+/// those inside `<<..>>` ([`expand_regex_values`]). The left
+/// side is used as it is. The first condition that holds picks case
+/// `i + 1`; with none, the else case if flagged.
+///
+/// `None` (skipped) when a side does not name a string (how Game.exe reads
+/// a number as a string is not confirmed) or for an operator above 6.
+pub(super) fn evaluate_string_condition(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+) -> Option<Option<CaseTarget>> {
+    let args = &command.int_args;
+    let header = args.first().copied()?;
+    let count = usize::try_from(header & 0x0F).unwrap_or(0);
+    for i in 0..count {
+        let descriptor = *args.get(1 + i)?;
+        let left = scope.get_string(descriptor & 0x00FF_FFFF)?;
+        let right = if (descriptor >> 24) & 0x0F == 0 {
+            command
+                .str_args
+                .get(i)
+                .map_or("", |s| s.as_str())
+                .to_owned()
+        } else {
+            scope.get_string(*args.get(1 + count + i)?)?
+        };
+        let op = (descriptor >> 28) & 0x0F;
+        let value = |name: &str, arg: &str| scope.value(name, arg);
+        let holds = if op == STRING_REGEX_MATCH {
+            regex_matches(&left, &expand_regex_values(&right, value))
+        } else {
+            string_holds(op, &left, &expand_values(&right, value))?
+        };
+        let case = i32::try_from(i + 1).ok()?;
+        if holds {
+            return Some(Some(CaseTarget::Case(case)));
+        }
+    }
+    Some((header & CONDITION_ELSE_FLAG != 0).then_some(CaseTarget::Else))
+}
+/// String operator `op` of command 112 (jump table): `0`
+/// equal, `1` not equal, `2` `left` contains `right`, `3` starts with it, `4`
+/// does not contain it, `5` ends with it. Game.exe compares bytes (`find`
+/// on the Shift-JIS strings); this compares the decoded text. `None` for 6
+/// ([`regex_matches`]) and above.
+pub(super) fn string_holds(op: i32, left: &str, right: &str) -> Option<bool> {
+    Some(match op {
+        0 => left == right,
+        1 => left != right,
+        2 => left.contains(right),
+        3 => left.starts_with(right),
+        4 => !left.contains(right),
+        5 => left.ends_with(right),
+        _ => return None,
+    })
+}
+/// Operator 6 of command 112: the regular expression match.
+pub(super) const STRING_REGEX_MATCH: i32 = 6;
+/// Command 112's operator 6: whether all of `text` matches
+/// `pattern`. Game.exe widens both strings, builds a
+/// `std::wregex` from the pattern with the default (ECMAScript) syntax
+/// and calls `std::regex_match`
+/// (`_Matcher::_Match` with `_Full` set), so a pattern found inside the text
+/// is not enough: `"W.*"` holds for `"Wolf"`, `"ol"` does not.
+///
+/// An invalid pattern throws `std::regex_error`; the handler's catch block
+/// shows the error text and goes on with the next condition,
+/// this one not holding. Patterns are read by the `regex` crate, which
+/// rejects what it lacks (backreferences, lookaround): those conditions do
+/// not hold either. Classes such as `\d` and `\w` follow Unicode here; what
+/// `regex_traits<wchar_t>` puts in them is not confirmed.
+pub(super) fn regex_matches(text: &str, pattern: &str) -> bool {
+    // Checked alone first: wrapping an unbalanced pattern (`a)|(b`) could
+    // make it valid.
+    if Regex::new(pattern).is_err() {
+        return false;
+    }
+    Regex::new(&format!(r"\A(?:{pattern})\z")).is_ok_and(|whole| whole.is_match(text))
+}
+/// Where a branch opened at `opener` continues for `target`: just past the
+/// matching case marker, else past the branch's `499` end.
+pub(super) fn jump_to_case(
+    commands: &[EventCommand],
+    opener: usize,
+    target: Option<CaseTarget>,
+) -> usize {
+    let depth = commands.get(opener).map_or(0, |c| c.branch_depth);
+    for (index, command) in commands.iter().enumerate().skip(opener + 1) {
+        if command.branch_depth < depth {
+            return index;
+        }
+        if command.branch_depth > depth {
+            continue;
+        }
+        let matches = match (command.command_type, target) {
+            (OPCODE_CASE, Some(CaseTarget::Case(n))) => command.int_args.first() == Some(&n),
+            (OPCODE_ELSE, Some(CaseTarget::Else)) | (OPCODE_CANCEL, Some(CaseTarget::Cancel)) => {
+                true
+            }
+            (OPCODE_CASE | OPCODE_CASE_402 | OPCODE_ELSE | OPCODE_CANCEL, _) => false,
+            (OPCODE_BRANCH_END, _) => return index + 1,
+            // Not a marker at the branch's depth: malformed, resume here.
+            _ => return index,
+        };
+        if matches {
+            return index + 1;
+        }
+    }
+    commands.len()
+}
+/// The π Game.exe's angle functions use (a stored double, less
+/// precise than [`std::f64::consts::PI`]).
+// The shorter value is the point: it changes truncated results.
+#[allow(clippy::approx_constant)]
+pub(super) const ANGLE_PI: f64 = 3.141_592_653_5;

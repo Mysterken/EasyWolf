@@ -1,17 +1,18 @@
-// crates/wolf-desktop/src/text_entry.rs
-//! The desktop's keys for the keyboard input box (command 122 source 3,
-//! [`wolf_host::TextEntry`]): winit key events to [`EntryKey`] edits.
+//! The keys of the keyboard input box (command 122 source 3, [`crate::TextEntry`]) on the winit
+//! front ends: key events from a physical, soft or hardware keyboard to [`EntryKey`] edits.
 
 use winit::keyboard::{Key, NamedKey};
-use wolf_host::EntryKey;
 
-/// The edit a pressed key makes: Enter / Escape (not their repeats, so a
-/// key held from the message before does not end the input), the editing
-/// keys, else the text the key types.
+use crate::EntryKey;
+
+/// The edit a pressed key makes: Enter / Escape / Back (not their repeats, so a key held from the
+/// message before does not end the input), the editing keys, else the text the key types.
 pub fn entry_key(logical: &Key, text: Option<&str>, repeat: bool) -> Option<EntryKey> {
     match logical {
         Key::Named(NamedKey::Enter) => (!repeat).then_some(EntryKey::Submit),
-        Key::Named(NamedKey::Escape) => (!repeat).then_some(EntryKey::Cancel),
+        Key::Named(NamedKey::Escape | NamedKey::BrowserBack) => {
+            (!repeat).then_some(EntryKey::Cancel)
+        }
         Key::Named(NamedKey::Backspace) => Some(EntryKey::Backspace),
         Key::Named(NamedKey::Delete) => Some(EntryKey::Delete),
         Key::Named(NamedKey::ArrowLeft) => Some(EntryKey::Left),
@@ -58,5 +59,12 @@ mod tests {
             Some(typed(" "))
         );
         assert_eq!(entry_key(&named(NamedKey::Shift), None, false), None);
+    }
+
+    #[test]
+    fn the_back_button_cancels_the_input() {
+        let back = Key::Named(NamedKey::BrowserBack);
+        assert_eq!(entry_key(&back, None, false), Some(EntryKey::Cancel));
+        assert_eq!(entry_key(&back, None, true), None);
     }
 }

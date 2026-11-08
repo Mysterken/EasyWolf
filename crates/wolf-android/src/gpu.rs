@@ -6,8 +6,8 @@
 //! falls from scaling and copying a screen's worth of pixels (about 5 million
 //! on the foldable) to packing the frame's 307 thousand.
 //!
-//! The scaling is exactly [`blit_framebuffer`](crate::scaler::blit_framebuffer)'s:
-//! the viewport is [`Viewport::fit`](crate::scaler::Viewport::fit) and each
+//! The scaling is exactly [`blit_framebuffer`](wolf_host::scaler::blit_framebuffer)'s:
+//! the viewport is [`Viewport::fit`](wolf_host::scaler::Viewport::fit) and each
 //! screen pixel reads the texel `x * source / width` (`frame.wgsl`), so the
 //! picture is the same pixels. The arithmetic and the gamepad's masks are in
 //! [`gpu_layout`](crate::gpu_layout), where the tests hold them to the

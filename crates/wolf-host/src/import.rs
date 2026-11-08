@@ -1004,6 +1004,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "archive-7z", feature = "archive-rar"))]
     fn a_7z_or_rar_imports_to_the_files_of_the_same_loose_layout() {
         use crate::archive_fixtures::{rar, sevenz};
         use crate::rar_source::RarSource;

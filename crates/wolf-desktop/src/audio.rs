@@ -4,8 +4,7 @@
 //! volumes.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,155 +13,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::dynamic_mixer::{DynamicMixer, DynamicMixerController, mixer};
 use rodio::source::ChannelVolume;
-use rodio::{Decoder, OutputStream, OutputStreamHandle, PlayError, Sink, Source};
-use rustysynth::{MidiFile, MidiFileLoopType};
-use wolf_core::audio_loop::{LoopedSamples, loop_region, loop_tags};
+use rodio::{OutputStream, OutputStreamHandle, PlayError, Sink, Source};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
+use wolf_host::native_audio::{SoundFiles, SoundLibrary};
 use wolf_host::{GameFiles, resolve_ignoring_case};
 
-use crate::midi::{MidiSource, SoundFontLoader, SoundFontSource, find_soundfont};
+pub use wolf_host::native_audio::{DecodedSound, PcmSource, pan_gains};
 
-/// Files kept in memory (decoded sound effects, encoded music); each cache
-/// is emptied when it grows past this.
-pub const SOUND_CACHE_LIMIT: usize = 64;
-
-/// How many encoded music files stay in memory: the track playing, the one before it that a
-/// scene change returns to, and room for a battle theme and a jingle. A track is megabytes, so
-/// the cache is kept short (the sound effects, which are small, have [`SOUND_CACHE_LIMIT`]).
-pub const BGM_CACHE_LIMIT: usize = 4;
-
-/// Encoded file bytes, shared between plays.
-type SoundBytes = Arc<[u8]>;
-
-/// A sound effect decoded to PCM once, so each play only streams samples
-/// (`Game.exe` preloads sounds into memory buffers too).
-#[derive(Clone)]
-pub struct DecodedSound {
-    pub channels: u16,
-    pub sample_rate: u32,
-    /// Interleaved samples.
-    pub samples: Arc<[f32]>,
-}
-
-/// Streams a [`DecodedSound`]'s shared samples without copying them.
-#[derive(Clone)]
-pub struct PcmSource {
-    samples: Arc<[f32]>,
-    pos: usize,
-    channels: u16,
-    sample_rate: u32,
-}
-
-impl PcmSource {
-    pub fn new(sound: &DecodedSound) -> Self {
-        Self {
-            samples: Arc::clone(&sound.samples),
-            pos: 0,
-            channels: sound.channels,
-            sample_rate: sound.sample_rate,
-        }
-    }
-}
-
-impl Iterator for PcmSource {
-    type Item = f32;
-
-    #[inline]
-    fn next(&mut self) -> Option<f32> {
-        let sample = self.samples.get(self.pos).copied()?;
-        self.pos += 1;
-        Some(sample)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = self.samples.len() - self.pos;
-        (left, Some(left))
-    }
-}
-
-impl Source for PcmSource {
-    /// The format never changes, so the frame lasts until the sound ends.
-    fn current_frame_len(&self) -> Option<usize> {
-        None
-    }
-
-    fn channels(&self) -> u16 {
-        self.channels
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        let frames = self.samples.len() / usize::from(self.channels.max(1));
-        Some(std::time::Duration::from_secs_f64(
-            frames as f64 / f64::from(self.sample_rate.max(1)),
-        ))
-    }
-}
-
-/// A looping music track ready for a sink.
-pub type BgmSource = Box<dyn Source<Item = f32> + Send>;
-
-/// Music decoded whole and played once, then forever between the loop points
-/// its file's own tags give ([`wolf_core::audio_loop`]).
-pub struct TaggedLoop {
-    samples: LoopedSamples,
-    channels: u16,
-    sample_rate: u32,
-}
-
-impl Iterator for TaggedLoop {
-    type Item = f32;
-
-    #[inline]
-    fn next(&mut self) -> Option<f32> {
-        self.samples.next()
-    }
-}
-
-impl Source for TaggedLoop {
-    fn current_frame_len(&self) -> Option<usize> {
-        None
-    }
-
-    fn channels(&self) -> u16 {
-        self.channels
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    /// It never ends.
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        None
-    }
-}
-
-impl TaggedLoop {
-    /// `bytes` played to its end once, then looped over the region its
-    /// `LOOPSTART` / `LOOPLENGTH` tags name. `None` when the file carries no
-    /// loop tags, the tags name nothing inside the sound, or the file does not
-    /// decode (the caller then loops the whole file).
-    fn new(bytes: &SoundBytes) -> Option<Self> {
-        let tags = loop_tags(bytes)?;
-        let decoder = Decoder::new(Cursor::new(Arc::clone(bytes))).ok()?;
-        let (channels, sample_rate) = (decoder.channels(), decoder.sample_rate());
-        let samples: Arc<[f32]> = decoder.convert_samples().collect::<Vec<f32>>().into();
-        let frames = samples.len() / usize::from(channels.max(1));
-        let region = loop_region(&tags, sample_rate, frames)?;
-        Some(Self {
-            samples: LoopedSamples::new(samples, channels, region)?,
-            channels,
-            sample_rate,
-        })
-    }
-}
-
-/// Key of the warning given when MIDI music has no SoundFont.
-const NO_SOUNDFONT: &str = "<no SoundFont>";
+use crate::midi::{SoundFontSource, find_soundfont, soundfont_loader};
 
 /// The buffer sizes, in frames, tried for the output stream, in order: about
 /// 21, 11 and 43 ms at 48 kHz. Smaller ones starve when a frame is late and
@@ -533,23 +391,79 @@ struct Output {
 /// Plays audio on the default output device, or nothing when there is none
 /// (headless machines, containers): every call is then a no-op.
 pub struct DesktopAudio {
+    library: SoundLibrary<DesktopFiles>,
+    output: Option<Output>,
+    /// Where MIDI music's SoundFont comes from; `None` skips it (only a [`DesktopAudio::silent`]
+    /// player without [`DesktopAudio::with_soundfont`]).
+    soundfont: Option<SoundFontSource>,
+}
+
+/// The game's files, as the sound library reads them: on disk under the data directory, or in
+/// memory when the game is a sideloaded archive.
+struct DesktopFiles {
     data_dir: Option<PathBuf>,
     /// The game's files when they are not on disk (a sideloaded archive);
     /// they are then read from here, and `data_dir` only places the SoundFont.
     files: Option<Rc<dyn GameFiles>>,
-    output: Option<Output>,
-    /// Sound effects by file, decoded on first play.
-    cache: RefCell<HashMap<PathBuf, DecodedSound>>,
-    /// Encoded music files, which play looped from the bytes.
-    music_bytes: RefCell<HashMap<PathBuf, SoundBytes>>,
-    /// Synthesizes MIDI music; `None` skips it (only a [`DesktopAudio::silent`]
-    /// player without [`DesktopAudio::with_soundfont`]).
-    soundfont: Option<SoundFontLoader>,
-    /// Warnings already given (unplayable files by name), so each is given
-    /// once.
-    reported: RefCell<HashSet<String>>,
     /// Unplayable files not yet taken by [`AudioEngine::take_errors`].
     errors: RefCell<Vec<String>>,
+}
+
+impl DesktopFiles {
+    /// The file `relative` names: `Data/<relative>` (WOLF `\\` separators
+    /// allowed), else its file name inside `Data/<fallback>/`. Each is
+    /// tried as spelled, then ignoring case: the game's paths come from a
+    /// case-insensitive Windows disk.
+    fn resolve(&self, relative: &str, fallback: &str) -> Option<PathBuf> {
+        let normalized = relative.replace('\\', "/");
+        let file_name = Path::new(&normalized).file_name()?.to_str()?;
+        let in_fallback = format!("{fallback}/{file_name}");
+        if let Some(files) = &self.files {
+            return [normalized, in_fallback]
+                .into_iter()
+                .find_map(|path| listed_ignoring_case(files.as_ref(), &path))
+                .map(PathBuf::from);
+        }
+        let dir = self.data_dir.as_deref()?;
+        [normalized.as_str(), in_fallback.as_str()]
+            .into_iter()
+            .map(|path| dir.join(path))
+            .find(|path| path.is_file())
+            .or_else(|| {
+                [normalized.as_str(), in_fallback.as_str()]
+                    .into_iter()
+                    .filter_map(|path| resolve_ignoring_case(dir, path))
+                    .find(|path| path.is_file())
+            })
+    }
+}
+
+impl SoundFiles for DesktopFiles {
+    fn candidates(&self, relative: &str, fallback: &str) -> Vec<String> {
+        self.resolve(relative, fallback)
+            .map(|path| path.to_string_lossy().into_owned())
+            .into_iter()
+            .collect()
+    }
+
+    fn read(&self, key: &str) -> Result<Vec<u8>, String> {
+        match &self.files {
+            None => std::fs::read(key).map_err(|error| error.to_string()),
+            Some(files) => files
+                .read(key)
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound).to_string()),
+        }
+    }
+
+    /// Queues the file as unplayable; the host warns of it and records the fault
+    /// ([`AudioEngine::take_errors`]).
+    fn unplayable(&self, message: &str) {
+        self.errors.borrow_mut().push(message.to_owned());
+    }
+
+    fn warn(&self, message: &str) {
+        eprintln!("warning: {message}");
+    }
 }
 
 impl DesktopAudio {
@@ -594,32 +508,29 @@ impl DesktopAudio {
     /// until [`DesktopAudio::with_soundfont`] names a SoundFont.
     pub fn silent(data_dir: Option<PathBuf>) -> Self {
         Self {
-            data_dir,
-            files: None,
+            library: SoundLibrary::new(DesktopFiles {
+                data_dir,
+                files: None,
+                errors: RefCell::new(Vec::new()),
+            }),
             output: None,
-            cache: RefCell::new(HashMap::new()),
-            music_bytes: RefCell::new(HashMap::new()),
             soundfont: None,
-            reported: RefCell::new(HashSet::new()),
-            errors: RefCell::new(Vec::new()),
         }
     }
 
     /// Reads the sounds from `files` instead of the disk, for a game held in
     /// memory.
-    pub fn with_files(self, files: Rc<dyn GameFiles>) -> Self {
-        Self {
-            files: Some(files),
-            ..self
-        }
+    pub fn with_files(mut self, files: Rc<dyn GameFiles>) -> Self {
+        self.library.files.files = Some(files);
+        self
     }
 
     /// Synthesizes MIDI with the SoundFont from `source` (read on first use).
-    pub fn with_soundfont(self, source: Option<SoundFontSource>) -> Self {
-        Self {
-            soundfont: source.map(SoundFontLoader::new),
-            ..self
-        }
+    pub fn with_soundfont(mut self, source: Option<SoundFontSource>) -> Self {
+        self.library
+            .set_soundfont(source.as_ref().map(soundfont_loader));
+        self.soundfont = source;
+        self
     }
 
     pub fn has_output(&self) -> bool {
@@ -628,200 +539,30 @@ impl DesktopAudio {
 
     /// The SoundFont MIDI music uses, if any.
     pub fn soundfont_source(&self) -> Option<&SoundFontSource> {
-        self.soundfont.as_ref().map(SoundFontLoader::source)
-    }
-
-    /// The file `relative` names: `Data/<relative>` (WOLF `\\` separators
-    /// allowed), else its file name inside `Data/<fallback>/`. Each is
-    /// tried as spelled, then ignoring case: the game's paths come from a
-    /// case-insensitive Windows disk.
-    pub fn resolve(&self, relative: &str, fallback: &str) -> Option<PathBuf> {
-        let normalized = relative.replace('\\', "/");
-        let file_name = Path::new(&normalized).file_name()?.to_str()?;
-        let in_fallback = format!("{fallback}/{file_name}");
-        if let Some(files) = &self.files {
-            return [normalized, in_fallback]
-                .into_iter()
-                .find_map(|path| listed_ignoring_case(files.as_ref(), &path))
-                .map(PathBuf::from);
-        }
-        let dir = self.data_dir.as_deref()?;
-        [normalized.as_str(), in_fallback.as_str()]
-            .into_iter()
-            .map(|path| dir.join(path))
-            .find(|path| path.is_file())
-            .or_else(|| {
-                [normalized.as_str(), in_fallback.as_str()]
-                    .into_iter()
-                    .filter_map(|path| resolve_ignoring_case(dir, path))
-                    .find(|path| path.is_file())
-            })
+        self.soundfont.as_ref()
     }
 
     /// The sound effect at `relative` decoded to PCM, or `None` (reported
     /// once) when it is missing or not a format `rodio` decodes (MIDI
     /// included). Decoded on first use only.
     pub fn decode(&self, relative: &str, fallback: &str) -> Option<DecodedSound> {
-        let Some(path) = self.resolve(relative, fallback) else {
-            self.report(relative, "file not found");
-            return None;
-        };
-        if let Some(sound) = self.cache.borrow().get(&path) {
-            return Some(sound.clone());
-        }
-        let bytes = self
-            .read(&path)
-            .map_err(|error| self.report(relative, &error.to_string()))
-            .ok()?;
-        let decoder = Decoder::new(Cursor::new(bytes))
-            .map_err(|error| self.report(relative, &error.to_string()))
-            .ok()?;
-        let (channels, sample_rate) = (decoder.channels(), decoder.sample_rate());
-        let samples: Vec<f32> = decoder.convert_samples().collect();
-        let sound = DecodedSound {
-            channels,
-            sample_rate,
-            samples: samples.into(),
-        };
-        let mut cache = self.cache.borrow_mut();
-        if cache.len() >= SOUND_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(path, sound.clone());
-        Some(sound)
-    }
-
-    /// `bgm` as a looping source with its volume and pitch, or `None`
-    /// (reported once) when it cannot play. MIDI without a SoundFont gives
-    /// one warning for all tracks.
-    pub fn bgm_source(&self, bgm: &BgmTrack) -> Option<BgmSource> {
-        let source: BgmSource = if is_midi(&bgm.file) {
-            Box::new(self.midi(&bgm.file)?)
-        } else {
-            let bytes = self.bytes(&bgm.file, "BGM")?;
-            // A loop start of 0 takes the loop points from the file's tags.
-            match (bgm.loop_start == 0)
-                .then(|| TaggedLoop::new(&bytes))
-                .flatten()
-            {
-                Some(tagged) => Box::new(tagged),
-                None => match Decoder::new_looped(Cursor::new(bytes)) {
-                    Ok(looped) => Box::new(looped.convert_samples()),
-                    Err(error) => {
-                        self.report(&bgm.file, &error.to_string());
-                        return None;
-                    }
-                },
-            }
-        };
-        let source = source.amplify(bgm.volume).speed(bgm.pitch);
-        let source: BgmSource = match u64::try_from(bgm.start) {
-            Ok(ms @ 1..) if !is_midi(&bgm.file) => {
-                Box::new(source.skip_duration(std::time::Duration::from_millis(ms)))
-            }
-            _ => Box::new(source),
-        };
-        if bgm.pan == 0.0 || is_midi(&bgm.file) {
-            return Some(source);
-        }
-        let (left, right) = pan_gains(bgm.pan);
-        Some(Box::new(ChannelVolume::new(source, vec![left, right])))
+        self.library.decode(relative, fallback)
     }
 
     /// A sink playing `bgm` looped on `output`, or `None` (reported).
     fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Sink> {
-        let source = self.bgm_source(bgm)?;
+        let source = self.library.bgm_source(bgm)?;
         output
             .backend
             .play(source)
-            .map_err(|error| self.report(&bgm.file, &error.to_string()))
+            .map_err(|error| self.library.report(&bgm.file, &error.to_string()))
             .ok()
-    }
-
-    /// The MIDI file at `relative` as a looping source. WOLF plays MIDI
-    /// through `GuruGuruSMF4.dll` with its loop flag, and CC #111 marks the loop
-    /// start, as in RPG Maker.
-    fn midi(&self, relative: &str) -> Option<MidiSource> {
-        let Some(loader) = &self.soundfont else {
-            self.warn_once(
-                NO_SOUNDFONT,
-                &format!(
-                    "no SoundFont found; MIDI music is skipped (set {} to a .sf2 file)",
-                    crate::midi::SOUNDFONT_ENV
-                ),
-            );
-            return None;
-        };
-        if loader.failed() {
-            return None;
-        }
-        let midi = self.parse_midi(relative)?;
-        Some(MidiSource::new(Arc::new(midi), loader.slot(), true))
-    }
-
-    /// The MIDI file at `relative`, with CC #111 as its loop start.
-    fn parse_midi(&self, relative: &str) -> Option<MidiFile> {
-        let bytes = self.bytes(relative, "BGM")?;
-        MidiFile::new_with_loop_type(&mut Cursor::new(&bytes[..]), MidiFileLoopType::RpgMaker)
-            .map_err(|error| self.report(relative, &error.to_string()))
-            .ok()
-    }
-
-    /// Music file bytes, cached.
-    fn bytes(&self, relative: &str, fallback: &str) -> Option<SoundBytes> {
-        let Some(path) = self.resolve(relative, fallback) else {
-            self.report(relative, "file not found");
-            return None;
-        };
-        if let Some(bytes) = self.music_bytes.borrow().get(&path) {
-            return Some(Arc::clone(bytes));
-        }
-        let bytes: SoundBytes = self
-            .read(&path)
-            .map_err(|error| self.report(relative, &error.to_string()))
-            .ok()?
-            .into();
-        let mut cache = self.music_bytes.borrow_mut();
-        if cache.len() >= BGM_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(path, Arc::clone(&bytes));
-        Some(bytes)
-    }
-
-    /// The bytes of the file [`Self::resolve`] found at `path`, an Ogg file's
-    /// comments that are not UTF-8 made ASCII (the decoder refuses them).
-    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
-        let bytes = match &self.files {
-            None => std::fs::read(path)?,
-            Some(files) => path
-                .to_str()
-                .and_then(|path| files.read(path))
-                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?,
-        };
-        Ok(wolf_host::vorbis_comments::repaired(bytes))
-    }
-
-    /// Queues the file as unplayable, once; the host warns of it and records
-    /// the fault ([`AudioEngine::take_errors`]).
-    fn report(&self, file: &str, reason: &str) {
-        if self.reported.borrow_mut().insert(file.to_owned()) {
-            self.errors
-                .borrow_mut()
-                .push(format!("cannot play {file}: {reason}"));
-        }
-    }
-
-    fn warn_once(&self, key: &str, message: &str) {
-        if self.reported.borrow_mut().insert(key.to_owned()) {
-            eprintln!("warning: {message}");
-        }
     }
 }
 
 impl AudioEngine for DesktopAudio {
     fn take_errors(&self) -> Vec<String> {
-        std::mem::take(&mut *self.errors.borrow_mut())
+        std::mem::take(&mut *self.library.files.errors.borrow_mut())
     }
 
     fn active_sounds(&self) -> usize {
@@ -853,7 +594,7 @@ impl AudioEngine for DesktopAudio {
                 sounds.retain(|(_, sound)| sound.is_playing());
                 sounds.push((sound.channel, handle));
             }
-            Err(error) => self.report(&sound.file, &error.to_string()),
+            Err(error) => self.library.report(&sound.file, &error.to_string()),
         }
     }
 
@@ -930,24 +671,16 @@ fn listed_ignoring_case(files: &dyn GameFiles, path: &str) -> Option<String> {
         .find(|listed| listed.eq_ignore_ascii_case(path))
 }
 
-fn is_midi(file: &str) -> bool {
-    Path::new(file)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))
-}
-
-/// Left and right gains for `pan` (`-1.0` left .. `1.0` right): the far
-/// side fades out, the near side stays at full gain.
-pub fn pan_gains(pan: f32) -> (f32, f32) {
-    let pan = pan.clamp(-1.0, 1.0);
-    ((1.0 - pan).min(1.0), (1.0 + pan).min(1.0))
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use rodio::Decoder;
+    use std::io::Cursor;
+    use wolf_host::native_audio::{
+        BGM_CACHE_LIMIT, MidiSource, NO_SOUNDFONT, SOUND_CACHE_LIMIT, SoundBytes, TaggedLoop,
+        is_midi,
+    };
 
     fn sample_data() -> Option<PathBuf> {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
@@ -1028,14 +761,14 @@ pub(crate) mod tests {
             ("BGM/THEME.wav", "BGM", "BGM/theme.wav"),
         ] {
             assert_eq!(
-                audio.resolve(relative, fallback),
+                audio.library.files.resolve(relative, fallback),
                 Some(PathBuf::from(found))
             );
         }
-        assert_eq!(audio.resolve("SE/Nope.wav", "SE"), None);
+        assert_eq!(audio.library.files.resolve("SE/Nope.wav", "SE"), None);
         let decoded = audio.decode("SE/step.wav", "SE").expect("decodes");
         assert_eq!((decoded.channels, decoded.sample_rate), (1, 8000));
-        assert!(audio.bytes("BGM/theme.wav", "BGM").is_some());
+        assert!(audio.library.bytes("BGM/theme.wav", "BGM").is_some());
         assert!(audio.decode("SE/Nope.wav", "SE").is_none());
     }
 
@@ -1068,7 +801,7 @@ pub(crate) mod tests {
         assert!(audio.decode("SE/missing.ogg", "SE").is_none());
         assert!(audio.decode("SE/bad.ogg", "SE").is_none());
         assert!(audio.decode("BGM/Town.mid", "BGM").is_none());
-        assert!(audio.reported.borrow().contains("BGM/Town.mid"));
+        assert!(audio.library.reported().iter().any(|r| r == "BGM/Town.mid"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1236,7 +969,7 @@ pub(crate) mod tests {
         std::fs::write(&file, wav(1, 8_000, &[1, 2, 3])).unwrap();
         let second = audio.decode("SE/Beep.wav", "SE").expect("cache hit");
         assert!(Arc::ptr_eq(&first.samples, &second.samples));
-        assert_eq!(audio.cache.borrow().len(), 1);
+        assert_eq!(audio.library.cached_sounds(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1250,12 +983,12 @@ pub(crate) mod tests {
         for n in 0..SOUND_CACHE_LIMIT {
             audio.decode(&format!("SE/{n}.wav"), "SE").unwrap();
         }
-        assert_eq!(audio.cache.borrow().len(), SOUND_CACHE_LIMIT);
+        assert_eq!(audio.library.cached_sounds(), SOUND_CACHE_LIMIT);
         // One more than the limit empties the cache before inserting.
         audio
             .decode(&format!("SE/{SOUND_CACHE_LIMIT}.wav"), "SE")
             .unwrap();
-        assert_eq!(audio.cache.borrow().len(), 1);
+        assert_eq!(audio.library.cached_sounds(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1269,14 +1002,15 @@ pub(crate) mod tests {
         let audio = DesktopAudio::silent(Some(dir.clone()));
         assert_eq!(BGM_CACHE_LIMIT, 4);
         for n in 0..BGM_CACHE_LIMIT {
-            audio.bytes(&format!("BGM/{n}.wav"), "BGM").unwrap();
+            audio.library.bytes(&format!("BGM/{n}.wav"), "BGM").unwrap();
         }
-        assert_eq!(audio.music_bytes.borrow().len(), BGM_CACHE_LIMIT);
+        assert_eq!(audio.library.cached_music(), BGM_CACHE_LIMIT);
         // A fifth track empties the cache before it is kept.
         audio
+            .library
             .bytes(&format!("BGM/{BGM_CACHE_LIMIT}.wav"), "BGM")
             .unwrap();
-        assert_eq!(audio.music_bytes.borrow().len(), 1);
+        assert_eq!(audio.library.cached_music(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1301,19 +1035,20 @@ pub(crate) mod tests {
     fn midi_without_a_soundfont_warns_once_for_all_tracks() {
         let dir = std::env::temp_dir().join(format!("easywolf-midi-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("BGM")).unwrap();
-        std::fs::write(dir.join("BGM/A.mid"), crate::midi::tests::one_note_midi()).unwrap();
+        std::fs::write(
+            dir.join("BGM/A.mid"),
+            wolf_host::native_audio::test_support::one_note_midi(),
+        )
+        .unwrap();
         let audio = DesktopAudio::silent(Some(dir.clone()));
         assert_eq!(audio.soundfont_source(), None);
-        assert!(audio.bgm_source(&track("BGM/A.mid")).is_none());
-        assert!(audio.bgm_source(&track("BGM/B.mid")).is_none());
+        assert!(audio.library.bgm_source(&track("BGM/A.mid")).is_none());
+        assert!(audio.library.bgm_source(&track("BGM/B.mid")).is_none());
         audio.play_bgm(&track("BGM/A.mid"));
-        assert_eq!(
-            audio.reported.borrow().iter().collect::<Vec<_>>(),
-            [NO_SOUNDFONT]
-        );
+        assert_eq!(audio.library.reported(), [NO_SOUNDFONT]);
         // Ogg is unaffected: a missing file is its own warning.
-        assert!(audio.bgm_source(&track("BGM/C.ogg")).is_none());
-        assert_eq!(audio.reported.borrow().len(), 2);
+        assert!(audio.library.bgm_source(&track("BGM/C.ogg")).is_none());
+        assert_eq!(audio.library.reported().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1321,19 +1056,26 @@ pub(crate) mod tests {
     fn midi_with_a_soundfont_becomes_a_stereo_source() {
         let dir = std::env::temp_dir().join(format!("easywolf-midi-sf-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("BGM")).unwrap();
-        std::fs::write(dir.join("BGM/A.mid"), crate::midi::tests::one_note_midi()).unwrap();
+        std::fs::write(
+            dir.join("BGM/A.mid"),
+            wolf_host::native_audio::test_support::one_note_midi(),
+        )
+        .unwrap();
         std::fs::write(dir.join("BGM/Bad.mid"), b"MThd").unwrap();
         // The SoundFont is read in the background; a missing one only
         // ends the source once the load fails.
         let missing = SoundFontSource::File(dir.join("missing.sf2"));
         let audio = DesktopAudio::silent(Some(dir.clone())).with_soundfont(Some(missing.clone()));
         assert_eq!(audio.soundfont_source(), Some(&missing));
-        let source = audio.bgm_source(&track("A.mid")).expect("MIDI source");
+        let source = audio
+            .library
+            .bgm_source(&track("A.mid"))
+            .expect("MIDI source");
         assert_eq!((source.channels(), source.sample_rate()), (2, 44_100));
         // Bad SMF data is reported. Checked through the parser: once the
         // missing SoundFont has failed to load, MIDI tracks skip parsing.
-        assert!(audio.parse_midi("BGM/Bad.mid").is_none());
-        assert!(audio.reported.borrow().contains("BGM/Bad.mid"));
+        assert!(audio.library.parse_midi("BGM/Bad.mid").is_none());
+        assert!(audio.library.reported().iter().any(|r| r == "BGM/Bad.mid"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1341,18 +1083,24 @@ pub(crate) mod tests {
     fn midi_plays_through_the_built_in_soundfont() {
         let dir = std::env::temp_dir().join(format!("easywolf-midi-emb-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("BGM")).unwrap();
-        std::fs::write(dir.join("BGM/A.mid"), crate::midi::tests::one_note_midi()).unwrap();
+        std::fs::write(
+            dir.join("BGM/A.mid"),
+            wolf_host::native_audio::test_support::one_note_midi(),
+        )
+        .unwrap();
         let audio =
             DesktopAudio::silent(Some(dir.clone())).with_soundfont(Some(SoundFontSource::Embedded));
         assert_eq!(audio.soundfont_source(), Some(&SoundFontSource::Embedded));
-        let source = audio.bgm_source(&track("A.mid")).expect("MIDI source");
+        assert!(audio.library.bgm_source(&track("A.mid")).is_some());
         // Wait for the background load, then the looping note is audible.
-        let loader = audio.soundfont.as_ref().unwrap();
+        let loader = audio.library.soundfont().unwrap();
         let slot = loader.slot();
         while slot.get().is_none() {
             std::thread::yield_now();
         }
         assert!(!loader.failed());
+        let midi = audio.library.parse_midi("BGM/A.mid").unwrap();
+        let source = MidiSource::offline(Arc::new(midi), slot, true);
         let peak = source
             .take(44_100 * 2)
             .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
@@ -1366,7 +1114,7 @@ pub(crate) mod tests {
         let data = dir.join("Data");
         std::fs::create_dir_all(&data).unwrap();
         // The variable outranks every file, so the check needs it unset.
-        if std::env::var_os(crate::midi::SOUNDFONT_ENV).is_some() {
+        if std::env::var_os(wolf_host::native_audio::SOUNDFONT_ENV).is_some() {
             return;
         }
         let loose = data.join("Mine.sf2");
@@ -1383,15 +1131,21 @@ pub(crate) mod tests {
         let audio = DesktopAudio::silent(Some(dir.clone()));
         let get = dir.join("SE/System_Get2_wolf.ogg");
         assert_eq!(
-            audio.resolve("SE/System_Get2_wolf.ogg", "SE"),
+            audio.library.files.resolve("SE/System_Get2_wolf.ogg", "SE"),
             Some(get.clone())
         );
         assert_eq!(
-            audio.resolve(r"SE\System_Get2_wolf.ogg", "SE"),
+            audio
+                .library
+                .files
+                .resolve(r"SE\System_Get2_wolf.ogg", "SE"),
             Some(get.clone())
         );
-        assert_eq!(audio.resolve("System_Get2_wolf.ogg", "SE"), Some(get));
-        assert_eq!(audio.resolve("SE/Nope.ogg", "SE"), None);
+        assert_eq!(
+            audio.library.files.resolve("System_Get2_wolf.ogg", "SE"),
+            Some(get)
+        );
+        assert_eq!(audio.library.files.resolve("SE/Nope.ogg", "SE"), None);
     }
 
     #[test]
@@ -1407,12 +1161,16 @@ pub(crate) mod tests {
         std::fs::write(dir.join("BGM/Theme.OGG"), b"x").unwrap();
         let audio = DesktopAudio::silent(Some(dir.clone()));
         let step = Some(dir.join("se/Step.ogg"));
-        assert_eq!(audio.resolve("SE/STEP.ogg", "SE"), step);
-        assert_eq!(audio.resolve(r"SE\step.OGG", "SE"), step);
-        assert_eq!(audio.resolve("step.ogg", "SE"), step, "fallback folder");
+        assert_eq!(audio.library.files.resolve("SE/STEP.ogg", "SE"), step);
+        assert_eq!(audio.library.files.resolve(r"SE\step.OGG", "SE"), step);
+        assert_eq!(
+            audio.library.files.resolve("step.ogg", "SE"),
+            step,
+            "fallback folder"
+        );
         let theme = Some(dir.join("BGM/Theme.OGG"));
-        assert_eq!(audio.resolve("bgm/theme.ogg", "BGM"), theme);
-        assert_eq!(audio.resolve("SE/Nope.ogg", "SE"), None);
+        assert_eq!(audio.library.files.resolve("bgm/theme.ogg", "BGM"), theme);
+        assert_eq!(audio.library.files.resolve("SE/Nope.ogg", "SE"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1434,7 +1192,7 @@ pub(crate) mod tests {
         }
         // Decoded twice, decoded once: the second comes from the cache.
         audio.decode("SE/System_Get2_wolf.ogg", "SE").unwrap();
-        assert_eq!(audio.cache.borrow().len(), 4);
+        assert_eq!(audio.library.cached_sounds(), 4);
     }
 
     /// A silent MPEG-1 Layer III file of `frames` frames (stereo, 44.1 kHz),
@@ -1487,6 +1245,7 @@ pub(crate) mod tests {
         };
         let audio = DesktopAudio::silent(Some(dir));
         let source = audio
+            .library
             .bgm_source(&BgmTrack::from_percents(
                 "SE/System_Get2_wolf.ogg".to_owned(),
                 50,
@@ -1508,19 +1267,25 @@ pub(crate) mod tests {
         for entry in std::fs::read_dir(dir.join("BGM")).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             if is_midi(&name) {
-                assert!(audio.parse_midi(&format!("BGM/{name}")).is_some(), "{name}");
+                assert!(
+                    audio.library.parse_midi(&format!("BGM/{name}")).is_some(),
+                    "{name}"
+                );
                 tracks += 1;
             }
         }
         assert_eq!(tracks, 72);
-        assert!(audio.reported.borrow().is_empty());
+        assert!(audio.library.reported().is_empty());
 
         // SampleMapA's track (Map Settings): one second of music.
         let Some(soundfont) = crate::midi::tests::test_soundfont() else {
             return;
         };
-        let midi = audio.parse_midi("BGM/Town05_Kagamiyomi.mid").unwrap();
-        let source = MidiSource::new(
+        let midi = audio
+            .library
+            .parse_midi("BGM/Town05_Kagamiyomi.mid")
+            .unwrap();
+        let source = MidiSource::offline(
             Arc::new(midi),
             crate::midi::tests::loaded_slot(soundfont),
             true,

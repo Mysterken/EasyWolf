@@ -42,13 +42,13 @@ use crate::presenter::{Presenter, PresenterError};
 use crate::saves_jobs::{
     ExportDetails, SavesExportJob, SavesImportJob, SavesPlanJob, export_file_name, saves_pick_name,
 };
-use crate::scaler::Viewport;
 use crate::soundfonts::{SoundFontError, SoundFontJob, is_soundfont_name};
-use crate::text_entry::entry_key;
 use wolf_host::calendar::Civil;
 use wolf_host::import::ImportError;
 use wolf_host::pacing::{PacingStats, PresentTimes, TickBatch};
 use wolf_host::saves::{SaveError, SaveStore};
+use wolf_host::scaler::Viewport;
+use wolf_host::winit_keys::entry_key;
 use wolf_host::{PatchError, PatchStore};
 use wolf_render::HudKey;
 

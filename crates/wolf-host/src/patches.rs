@@ -1366,6 +1366,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "archive-7z", feature = "archive-rar"))]
     fn a_7z_or_rar_patch_imports_with_the_game_importers_rules() {
         use crate::archive_fixtures::{rar, sevenz};
         use crate::rar_source::RarSource;
@@ -1428,6 +1429,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "archive-7z", feature = "archive-rar"))]
     fn a_zip_slip_7z_is_refused_and_writes_nothing() {
         use crate::archive_fixtures::sevenz;
         use crate::sevenz_source::SevenZSource;

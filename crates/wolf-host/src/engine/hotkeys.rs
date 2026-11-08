@@ -1,0 +1,169 @@
+//! Player hotkeys and the diagnostic HUD controls: the F12 title reset and the HUD scroll keys.
+
+use super::*;
+
+impl EngineHost {
+    /// Restarts the game as it began (command 174): events, variables,
+    /// party and screen effects are reset, the music stops, and the hero is
+    /// back where a new game starts, facing down. The system variables are
+    /// those `Game.dat` gave.
+    pub fn return_to_title(&mut self) {
+        self.title_returns = self.title_returns.wrapping_add(1);
+        self.cancel_tap_to_walk();
+        self.tap_ring = None;
+        self.event_was_running = false;
+        self.mouse_hold = 0;
+        self.events.reset_game();
+        let info = self.start.system_info;
+        let variables = &mut self.events.world.variables;
+        info.apply(variables);
+        info.apply_window_defaults(variables);
+        // Whether a new game starts the play time over is not confirmed; see `PlayTime`.
+        self.play_time.new_game(variables);
+        self.frozen_frame = None;
+        self.text_entry = None;
+        // The party is the game's again, so the hero shows the boot graphic and no follower
+        // of the game left behind stays on the title.
+        self.player_texture = self.start.player_texture.clone();
+        self.leader_layout = self.start.player_layout;
+        self.leader_sprite = String::new();
+        self.leader_waiting = false;
+        self.follower_sprites = Default::default();
+        self.follower_layouts = Default::default();
+        self.follower_waiting = Default::default();
+        self.follower_textures = Default::default();
+        self.mixer.request(
+            self.audio.as_ref(),
+            AudioRequest::Bgm(BgmChange::Stop { fade: 0 }),
+        );
+        let (x, y) = self.start.at;
+        match self.start.map_id {
+            Some(map_id) if self.events.map_id != map_id => {
+                self.transfer_waiting(map_id, HalfPoint::of_tile(x, y), FollowUp::ReturnToTitle);
+            }
+            _ => {
+                self.player.warp_to(HalfPoint::of_tile(x, y));
+                self.events.reset_actors(&self.map.events);
+                self.finish_return_to_title();
+            }
+        }
+    }
+
+    /// The player's F12: back to the title as command 174 does it, and
+    /// system variable 120 reads 1 so the title's events can tell.
+    pub fn soft_reset(&mut self) {
+        self.return_to_title();
+        self.record_reset(RESET_BY_F12);
+    }
+
+    /// Writes system variable 120 ([`SYSTEM_RESET_HISTORY`]) after a reset
+    /// set the system variables back to their boot values.
+    pub(super) fn record_reset(&mut self, by: i32) {
+        self.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_RESET_HISTORY, by);
+    }
+
+    /// What a return to the title does once the hero is on the start map.
+    pub(super) fn finish_return_to_title(&mut self) {
+        self.events.map_id = self.start.map_id.unwrap_or(UNKNOWN_MAP_ID);
+        self.events.refresh_map_loop();
+        self.player.facing = Direction::Down;
+        self.update_camera();
+    }
+
+    /// How many lines the open tab of the developer panel scrolls through, for
+    /// [`DiagnosticHud::handle_drag`] and [`DiagnosticHud::handle_scroll`]; 0 while closed.
+    pub fn hud_scroll_extent(&self) -> u32 {
+        if !self.hud.is_open() {
+            return 0;
+        }
+        self.with_hud_view(|view| {
+            if self.hud.is_external() {
+                // The rows the Slint panel lists; a card with little room across lists more.
+                let rows = self.hud.snapshot(view, self.hud.is_narrow()).rows.len();
+                u32::try_from(rows).unwrap_or(u32::MAX)
+            } else {
+                self.hud.scroll_extent(view)
+            }
+        })
+    }
+
+    /// The open tab of the developer panel as data for the Slint panel
+    /// ([`wolf_render::HudSnapshot`]); empty while closed. `narrow` puts a label and its figure on
+    /// a row of their own.
+    pub fn hud_snapshot(&self, narrow: bool) -> wolf_render::HudSnapshot {
+        if !self.hud.is_open() {
+            return wolf_render::HudSnapshot::default();
+        }
+        self.with_hud_view(|view| self.hud.snapshot(view, narrow))
+    }
+
+    /// Applies a panel key a front end mapped; true when the panel took it, so the game must not
+    /// see it. Like [`DiagnosticHud::handle`], but the scroll keys stop at the end of the list.
+    pub fn hud_key(&mut self, key: wolf_render::HudKey) -> bool {
+        match key {
+            wolf_render::HudKey::ScrollUp if self.hud.is_open() => self.hud_scroll(-1),
+            wolf_render::HudKey::ScrollDown if self.hud.is_open() => self.hud_scroll(1),
+            _ => self.hud.handle(key),
+        }
+    }
+
+    /// A finger or pointer moved `dy` pixels down since the panel last scrolled; see
+    /// [`DiagnosticHud::handle_drag`]. True when it scrolled.
+    pub fn hud_drag(&mut self, dy: i32) -> bool {
+        let extent = self.hud_scroll_extent();
+        self.hud.handle_drag(dy, extent)
+    }
+
+    /// A finger or pointer moved `dx` pixels to the right since the panel last panned; see
+    /// [`DiagnosticHud::handle_pan`]. `max_pan` is how many characters the rows overflow the card
+    /// ([`crate::SettingsSession::hud_max_pan`]). True when it panned.
+    pub fn hud_pan(&mut self, dx: i32, max_pan: u32) -> bool {
+        self.hud.handle_pan(dx, max_pan)
+    }
+
+    /// The mouse wheel moved `lines` lines, positive toward the end of the list; see
+    /// [`DiagnosticHud::handle_scroll`]. True while the panel is open.
+    pub fn hud_scroll(&mut self, lines: i32) -> bool {
+        let extent = self.hud_scroll_extent();
+        self.hud.handle_scroll(lines, extent)
+    }
+
+    /// Builds the panel's read-only view of the live state and hands it to `f`.
+    pub(super) fn with_hud_view<R>(&self, f: impl FnOnce(&HudView<'_>) -> R) -> R {
+        let memory = self.hud_memory();
+        let recent: Vec<String> = self
+            .faults
+            .iter()
+            .rev()
+            .take(HUD_RECENT_FAULTS)
+            .rev()
+            .map(EngineFault::summary)
+            .collect();
+        let view = HudView {
+            runner: &self.events,
+            player: &self.player,
+            perf: PerfStats {
+                ticks: self.tick_count,
+                memory: Some(memory),
+                ..self.perf
+            },
+            audio: AudioStatus {
+                telemetry: self.audio_telemetry,
+                bgm: self.mixer.bgm(),
+                bgs: self.mixer.bgs(0),
+                se_voices: self.audio.active_sounds(),
+                levels: self.audio_levels,
+                soundfont: self.soundfont_name.as_deref(),
+            },
+            textures: Some(&self.picture_textures),
+            stream: self.stream,
+            fault_count: self.faults.len(),
+            recent_faults: &recent,
+        };
+        f(&view)
+    }
+}
