@@ -43,6 +43,18 @@ impl FixedTimestep {
         self.next_tick
     }
 
+    /// How far `now` is from the last tick to the next, in `0.0..=1.0`: `0.0` at a tick, `0.5`
+    /// halfway to the next, `1.0` when it is due. The renderer of a display that refreshes
+    /// faster than the game ticks draws the moving things that fraction of a step further along.
+    pub fn alpha(&self, now: Instant) -> f32 {
+        let interval = self.interval.as_secs_f32();
+        if interval <= 0.0 {
+            return 0.0;
+        }
+        let remaining = self.next_tick.saturating_duration_since(now).as_secs_f32();
+        (1.0 - remaining / interval).clamp(0.0, 1.0)
+    }
+
     /// Restarts the schedule from `now`, e.g. after the window was created.
     pub fn reset(&mut self, now: Instant) {
         self.next_tick = now + self.interval;
@@ -140,6 +152,28 @@ mod tests {
         assert_eq!(ts.advance(later), MAX_CATCH_UP_TICKS);
         assert_eq!(ts.next_tick(), later + ts.interval());
         assert_eq!(ts.advance(later + ts.interval()), 1);
+    }
+
+    #[test]
+    fn timestep_alpha_interpolates_between_ticks() {
+        let start = Instant::now();
+        let mut ts = FixedTimestep::new(60, start);
+        let step = ts.interval();
+        // The tick is due one interval after the start: the start is the previous tick.
+        assert_eq!(ts.alpha(start), 0.0);
+        let midpoint = ts.alpha(start + step / 2);
+        assert!((midpoint - 0.5).abs() < 1e-3, "{midpoint}");
+        let quarter = ts.alpha(start + step / 4);
+        assert!((quarter - 0.25).abs() < 1e-3, "{quarter}");
+        assert_eq!(ts.alpha(start + step), 1.0);
+        // A late wake-up, or a time before the schedule, stays inside the range.
+        assert_eq!(ts.alpha(start + step * 3), 1.0);
+        assert_eq!(ts.alpha(start - Duration::from_secs(1)), 0.0);
+        // Right after a tick ran, the next is a whole interval away.
+        assert_eq!(ts.advance(start + step), 1);
+        assert_eq!(ts.alpha(start + step), 0.0);
+        let half = ts.alpha(start + step + step / 2);
+        assert!((half - 0.5).abs() < 1e-3, "{half}");
     }
 
     #[test]

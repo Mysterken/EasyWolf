@@ -142,13 +142,7 @@ impl Texture {
                 let Some(dst_row) = dest.pixels.get_mut(d0..d0 + len) else {
                     continue;
                 };
-                for (&src_px, dst_px) in src_row.iter().zip(dst_row.iter_mut()) {
-                    match src_px.a {
-                        0 => {}
-                        u8::MAX => *dst_px = src_px,
-                        _ => *dst_px = src_px.blend_over(*dst_px),
-                    }
-                }
+                blit_row_untoned(src_row, dst_row);
             }
             return;
         }
@@ -295,6 +289,47 @@ fn with_opacity(color: Color, opacity: u8) -> Color {
     }
 }
 
+/// One row of an untoned, fully opaque blit: transparent pixels leave `dst` alone, opaque ones
+/// replace, the ones between blend.
+///
+/// Four pixels go at a time: their alphas are packed into one word, so that a run of four
+/// transparent pixels is skipped without touching the destination and a run of four opaque ones
+/// is one 16-byte copy (a single vector store on NEON and SSE2). Only a chunk with a
+/// semi-transparent pixel, and the up to three pixels left over, take the pixel-by-pixel path.
+fn blit_row_untoned(src: &[Color], dst: &mut [Color]) {
+    let (src_chunks, src_rest) = src.as_chunks::<4>();
+    let (dst_chunks, dst_rest) = dst.as_chunks_mut::<4>();
+    for (s, d) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+        let alphas = u32::from(s[0].a)
+            | (u32::from(s[1].a) << 8)
+            | (u32::from(s[2].a) << 16)
+            | (u32::from(s[3].a) << 24);
+        if alphas == 0 {
+            continue;
+        }
+        if alphas == u32::MAX {
+            *d = *s;
+            continue;
+        }
+        for (&src_px, dst_px) in s.iter().zip(d.iter_mut()) {
+            blit_pixel(src_px, dst_px);
+        }
+    }
+    for (&src_px, dst_px) in src_rest.iter().zip(dst_rest.iter_mut()) {
+        blit_pixel(src_px, dst_px);
+    }
+}
+
+/// `src` over `dst`, leaving `dst` alone where `src` is transparent.
+#[inline]
+fn blit_pixel(src: Color, dst: &mut Color) {
+    match src.a {
+        0 => {}
+        u8::MAX => *dst = src,
+        _ => *dst = src.blend_over(*dst),
+    }
+}
+
 /// Clips a span of `len` pixels placed at `pos` against `0..limit`.
 /// Returns `(source pixels skipped, first destination pixel, visible length)`,
 /// or `None` when nothing is visible.
@@ -429,6 +464,63 @@ mod tests {
                 }
             }
             assert_eq!(fast, slow, "opacity {opacity}, tone {offsets:?}");
+        }
+    }
+
+    #[test]
+    fn blit_rect_toned_four_pixel_fast_path_matches_reference() {
+        for width in 1..=19u32 {
+            // Row 0 is clear, row 1 opaque, row 2 mixes whole clear and opaque runs of four with
+            // half-transparent pixels, row 3 is every kind in turn.
+            let mut pixels = vec![Color::TRANSPARENT; width as usize];
+            for x in 0..width {
+                pixels.push(Color::rgb(10 + u8::try_from(x).unwrap(), 20, 30));
+            }
+            for x in 0..width {
+                pixels.push(match (x / 4) % 3 {
+                    0 => Color::TRANSPARENT,
+                    1 => Color::rgb(200, u8::try_from(x).unwrap(), 7),
+                    _ if x % 2 == 0 => Color::rgba(90, 80, 70, 100),
+                    _ => Color::rgba(5, 6, 7, 255),
+                });
+            }
+            for x in 0..width {
+                pixels.push(match x % 4 {
+                    0 => Color::TRANSPARENT,
+                    1 => Color::rgba(1, 2, 3, 1),
+                    2 => Color::rgba(250, 251, 252, 254),
+                    _ => Color::rgb(9, 9, 9),
+                });
+            }
+            let t = Texture::from_rgba(width, 4, pixels).unwrap();
+            let background = |fb: &mut FrameBuffer| {
+                for y in 0..fb.height as i32 {
+                    for x in 0..fb.width as i32 {
+                        fb.set_pixel(
+                            x,
+                            y,
+                            Color::rgb(
+                                u8::try_from(x).unwrap() * 3,
+                                u8::try_from(y).unwrap() * 5,
+                                77,
+                            ),
+                        );
+                    }
+                }
+            };
+            // At the edge, inside, and clipped on both sides.
+            for dest_x in [0, 2, -3] {
+                let mut fast = FrameBuffer::new(width + 6, 6);
+                background(&mut fast);
+                let mut slow = fast.clone();
+                t.blit_rect_toned(&mut fast, dest_x, 1, Rect::new(0, 0, width, 4), 255, [0; 3]);
+                for y in 0..4 {
+                    for x in 0..width {
+                        slow.blend_pixel(dest_x + x as i32, 1 + y as i32, t.get_pixel(x, y));
+                    }
+                }
+                assert_eq!(fast, slow, "width {width}, x {dest_x}");
+            }
         }
     }
 

@@ -243,6 +243,10 @@ impl SlintHud {
                     "tick: {}\u{b5}s | draw: {}\u{b5}s",
                     stats.tick_time_us, stats.draw_time_us
                 );
+                if let Some(ms) = stats.audio_latency_ms {
+                    let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+                    detail.push_str(&format!(" | audio: {ms:.1}ms"));
+                }
                 if let Some(bytes) = stats.heap_bytes {
                     detail.push_str(&format!(" | RAM: {}MB", bytes >> 20));
                 }
@@ -552,6 +556,7 @@ mod tests {
             tick_time_us: 120,
             draw_time_us: 340,
             heap_bytes: Some(48 << 20),
+            audio_latency_ms: None,
         }
     }
 
@@ -633,6 +638,40 @@ mod tests {
         let margin = pixels(12.0 * scale_for(window.0, window.1, 1.0));
         assert_eq!(bounds.x as u32 + bounds.width + margin, window.0);
         assert_eq!(bounds.y as u32 + bounds.height + margin, window.1);
+    }
+
+    #[test]
+    fn the_detailed_pill_shows_the_audio_delay_before_the_memory() {
+        let mut hud = SlintHud::new();
+        let show = |hud: &mut SlintHud, stats: &HudStats| {
+            assert!(hud.show_pill(
+                (1280, 720),
+                1.0,
+                HudMode::Detailed,
+                HudCorner::TopLeft,
+                stats
+            ));
+        };
+        show(&mut hud, &stats());
+        assert!(!hud.detail.contains("audio"), "{}", hud.detail);
+        let with_audio = HudStats {
+            audio_latency_ms: Some(12.34),
+            ..stats()
+        };
+        show(&mut hud, &with_audio);
+        assert_eq!(
+            hud.detail,
+            "tick: 120\u{b5}s | draw: 340\u{b5}s | audio: 12.3ms | RAM: 48MB"
+        );
+        // The shorter modes keep their one line.
+        assert!(hud.show_pill(
+            (1280, 720),
+            1.0,
+            HudMode::Standard,
+            HudCorner::TopLeft,
+            &with_audio
+        ));
+        assert_eq!(hud.detail, "");
     }
 
     #[test]

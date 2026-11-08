@@ -211,12 +211,20 @@ impl Follower {
 
     /// Pixel position for rendering, interpolated between tiles while moving.
     pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
+        self.render_position_at(tile_size, 0.0)
+    }
+
+    /// [`Self::render_position`] a fraction `alpha` (`0.0..=1.0`, clamped) of a tick after the
+    /// last one: the step under way is drawn that much further along, never past its end.
+    pub fn render_position_at(&self, tile_size: f32, alpha: f32) -> (f32, f32) {
         let unit = tile_size / UNITS_PER_TILE as f32;
         let at = self.position();
         let (mut x, mut y) = (at.x as f32, at.y as f32);
         if self.is_moving && self.step_duration > 0 {
             let to = self.target_position();
-            let t = f32::from(self.step_progress) / f32::from(self.step_duration);
+            let progress = (f32::from(self.step_progress) + crate::player::sub_tick(alpha))
+                .min(f32::from(self.step_duration));
+            let t = progress / f32::from(self.step_duration);
             x += (to.x - at.x) as f32 * t;
             y += (to.y - at.y) as f32 * t;
         }
@@ -317,6 +325,40 @@ mod tests {
         assert_eq!(follower.animation_column(), 1);
         follower.start_step(tile(1, 0), 8);
         assert_eq!(follower.animation_column(), 1, "the cycle starts over");
+    }
+
+    #[test]
+    fn render_position_at_interpolates_sub_tick_movement() {
+        let mut follower = Follower::new(1);
+        follower.warp(2, 3, Direction::Down);
+        follower.start_step(tile(3, 3), 8);
+        follower.advance_step_by(2);
+        for (alpha, x) in [
+            (0.0, 72.0),
+            (0.25, 73.0),
+            (0.5, 74.0),
+            (0.75, 75.0),
+            (1.0, 76.0),
+        ] {
+            assert_eq!(
+                follower.render_position_at(32.0, alpha),
+                (x, 96.0),
+                "{alpha}"
+            );
+        }
+        assert_eq!(
+            follower.render_position_at(32.0, 0.0),
+            follower.render_position(32.0)
+        );
+        // The last tick of the step ends on the target, not past it.
+        follower.advance_step_by(5);
+        assert_eq!(follower.render_position_at(32.0, 1.0), (96.0, 96.0));
+        // At rest the fraction changes nothing.
+        let rest = Follower::new(0);
+        assert_eq!(
+            rest.render_position_at(32.0, 0.5),
+            rest.render_position(32.0)
+        );
     }
 
     #[test]

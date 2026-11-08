@@ -44,6 +44,8 @@
 //! build never holds the permission. For now the storage flavour only asks whether the access is
 //! granted (`all_files`, logged) and keeps the restricted library root either way.
 
+#[cfg(target_os = "android")]
+mod aaudio_raw;
 #[cfg(feature = "all-files")]
 pub mod all_files;
 pub mod app;

@@ -21,7 +21,7 @@ use wolf_render::overlay::HudBounds;
 
 use crate::settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
-    ScaleMode, SoundFontChoice, ThemeMode, VsyncMode, is_plain_file_name,
+    ScaleMode, SoundFontChoice, TargetFps, ThemeMode, VsyncMode, is_plain_file_name,
 };
 use crate::settings_overlay::{Setting, SettingsTab};
 use crate::slint_platform;
@@ -386,6 +386,7 @@ struct Values {
     theme_mode: i32,
     portrait_position: i32,
     vsync_mode: i32,
+    target_fps: i32,
     master_volume: f32,
     bgm_volume: f32,
     se_volume: f32,
@@ -469,6 +470,13 @@ const HUD_CORNERS: [HudCorner; 4] = [
     HudCorner::BottomRight,
 ];
 const PORTRAIT_POSITIONS: [PortraitPosition; 2] = [PortraitPosition::Top, PortraitPosition::Center];
+/// The "Target Refresh Rate" choices, in the order of the picker.
+const TARGET_FPS: [TargetFps; 4] = [
+    TargetFps::Auto,
+    TargetFps::Hz60,
+    TargetFps::Hz90,
+    TargetFps::Hz120,
+];
 const VSYNC_MODES: [VsyncMode; 4] = [
     VsyncMode::AutoVsync,
     VsyncMode::Mailbox,
@@ -538,6 +546,7 @@ impl Values {
             theme_mode: place(&settings.theme_mode, &THEME_MODES),
             portrait_position: place(&settings.portrait_position, &PORTRAIT_POSITIONS),
             vsync_mode: place(&settings.vsync_mode, &VSYNC_MODES),
+            target_fps: place(&settings.target_fps, &TARGET_FPS),
             master_volume: slider(Setting::MasterVolume),
             bgm_volume: slider(Setting::BgmVolume),
             se_volume: slider(Setting::SeVolume),
@@ -577,6 +586,7 @@ impl Values {
             theme_mode: ui.get_theme_mode(),
             portrait_position: ui.get_portrait_position(),
             vsync_mode: ui.get_vsync_mode(),
+            target_fps: ui.get_target_fps(),
             master_volume: ui.get_master_volume(),
             bgm_volume: ui.get_bgm_volume(),
             se_volume: ui.get_se_volume(),
@@ -624,6 +634,7 @@ impl Values {
         put!(theme_mode, set_theme_mode);
         put!(portrait_position, set_portrait_position);
         put!(vsync_mode, set_vsync_mode);
+        put!(target_fps, set_target_fps);
         put!(master_volume, set_master_volume);
         put!(bgm_volume, set_bgm_volume);
         put!(se_volume, set_se_volume);
@@ -690,6 +701,7 @@ impl Values {
             settings.portrait_position
         );
         choice!(vsync_mode, VSYNC_MODES, settings.vsync_mode);
+        choice!(target_fps, TARGET_FPS, settings.target_fps);
         slider!(master_volume, Setting::MasterVolume);
         slider!(bgm_volume, Setting::BgmVolume);
         slider!(se_volume, Setting::SeVolume);
@@ -1495,6 +1507,38 @@ mod tests {
         let (x, y) = (x as f32, y as f32);
         overlay.dispatch_pointer(x, y, PointerPhase::Press);
         overlay.dispatch_pointer(x, y, PointerPhase::Release);
+    }
+
+    #[test]
+    fn slint_overlay_round_trips_target_fps() {
+        for fps in [
+            TargetFps::Auto,
+            TargetFps::Hz60,
+            TargetFps::Hz90,
+            TargetFps::Hz120,
+        ] {
+            let index = TARGET_FPS
+                .iter()
+                .position(|choice| *choice == fps)
+                .and_then(|place| i32::try_from(place).ok())
+                .expect("every choice is in the picker");
+            // Shown: the picker opens on the setting, and nothing is carried over unedited.
+            let shown = PlayerSettings {
+                target_fps: fps,
+                ..PlayerSettings::default()
+            };
+            let mut opened = overlay(&shown);
+            assert_eq!(opened.ui.get_target_fps(), index, "{fps:?}");
+            let mut read = PlayerSettings::default();
+            opened.store(&mut read, true);
+            assert_eq!(read, PlayerSettings::default(), "{fps:?}");
+            // Picked from another setting: written back.
+            let mut settings = PlayerSettings::default();
+            let mut edited = overlay(&settings);
+            edited.ui.set_target_fps(index);
+            edited.store(&mut settings, true);
+            assert_eq!(settings.target_fps, fps);
+        }
     }
 
     #[test]

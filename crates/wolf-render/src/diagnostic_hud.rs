@@ -32,6 +32,8 @@ const TITLE: Color = Color::rgb(0xFA, 0xCC, 0x15);
 const LABEL: Color = Color::rgb(0x94, 0xA3, 0xB8);
 const VALUE: Color = Color::WHITE;
 const WARN: Color = Color::rgb(0xF8, 0x71, 0x71);
+const GOOD: Color = Color::rgb(0x4A, 0xDE, 0x80);
+const CAUTION: Color = Color::rgb(0xFA, 0xCC, 0x15);
 
 // Layout metrics in units of the panel's scale pixels (one glyph pixel).
 const PAD: u32 = 6;
@@ -918,9 +920,100 @@ pub struct AudioLevels {
     pub se: u32,
 }
 
+/// Live output-stream timing and health figures for the developer HUD.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AudioTelemetry {
+    /// Estimated output latency in milliseconds (the hardware presentation latency when the OS
+    /// audio stream reports it, otherwise `buffer_ms`).
+    pub latency_ms: f32,
+    /// Software/device buffer latency (`buffer_frames * 1000 / sample_rate`), in milliseconds.
+    pub buffer_ms: f32,
+    /// Output stream sample rate in Hz (`48000`, `44100` ...).
+    pub sample_rate: u32,
+    /// Hardware burst size in frames.
+    pub burst_frames: u32,
+    /// Active stream buffer size in frames.
+    pub buffer_frames: u32,
+    /// Whether the stream was granted a low-latency path.
+    pub low_latency: bool,
+    /// Underruns (`XRun`s) counted on the active stream.
+    pub xruns: u32,
+    /// Times the output stream has been reopened after a route change.
+    pub reopens: u32,
+}
+
+impl AudioTelemetry {
+    /// The latency up to which the delay of the sound reads as good, in milliseconds.
+    pub const GOOD_LATENCY_MS: f32 = 45.0;
+    /// The latency up to which it reads as a warning; above it, as bad.
+    pub const WARN_LATENCY_MS: f32 = 100.0;
+
+    /// The color the delay is shown in.
+    fn latency_color(self) -> Color {
+        if self.latency_ms <= Self::GOOD_LATENCY_MS {
+            GOOD
+        } else if self.latency_ms <= Self::WARN_LATENCY_MS {
+            CAUTION
+        } else {
+            WARN
+        }
+    }
+
+    /// `Audio Latency: 12.3 ms (buf 4.0 ms, 48000 Hz, xruns 0, reopens 1)`.
+    fn performance_line(self) -> Line {
+        vec![
+            Span::new(LABEL, "Audio Latency: "),
+            Span::new(
+                self.latency_color(),
+                format!(
+                    "{:.1} ms (buf {:.1} ms, {} Hz, xruns {}, reopens {})",
+                    self.latency_ms, self.buffer_ms, self.sample_rate, self.xruns, self.reopens
+                ),
+            ),
+        ]
+    }
+
+    /// The `Stream & Latency` section of the audio tab.
+    fn stream_lines(self) -> Vec<Line> {
+        let mode = if self.low_latency {
+            Span::new(GOOD, "LowLatency")
+        } else {
+            Span::new(CAUTION, "Standard / Shared")
+        };
+        vec![
+            plain(TITLE, "Stream & Latency"),
+            vec![
+                Span::new(LABEL, "  Audio Delay: "),
+                Span::new(
+                    self.latency_color(),
+                    format!(
+                        "{:.1} ms (buffer {:.1} ms)",
+                        self.latency_ms, self.buffer_ms
+                    ),
+                ),
+            ],
+            vec![Span::new(LABEL, "  Performance Mode: "), mode],
+            pairs(&[(
+                "  Stream Format:",
+                format!(
+                    "{} Hz \u{2022} burst {}f \u{2022} buf {}f",
+                    self.sample_rate, self.burst_frames, self.buffer_frames
+                ),
+            )]),
+            pairs(&[(
+                "  Stream Health:",
+                format!("xruns: {} \u{2022} reopens: {}", self.xruns, self.reopens),
+            )]),
+            Line::new(),
+        ]
+    }
+}
+
 /// The audio the host is playing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AudioStatus<'a> {
+    /// The output stream's timing and health, for a host whose stream reports them.
+    pub telemetry: Option<AudioTelemetry>,
     pub bgm: Option<&'a BgmTrack>,
     /// The track of BGS channel 0.
     pub bgs: Option<&'a BgmTrack>,
@@ -1116,6 +1209,9 @@ fn engine_sections(view: &HudView<'_>) -> EngineSections {
     }
     if let Some(memory) = perf.memory {
         performance.push(memory.line());
+    }
+    if let Some(telemetry) = view.audio.telemetry {
+        performance.push(telemetry.performance_line());
     }
     let mut world = vec![
         pairs(&[
@@ -1501,7 +1597,7 @@ fn audio_lines(view: &HudView<'_>) -> Vec<Line> {
     let audio = view.audio;
     let percent = |value: Option<u32>| value.map_or_else(|| "-".to_owned(), |v| format!("{v}%"));
     let levels = audio.levels;
-    vec![
+    let mut lines = vec![
         plain(TITLE, "Audio Mixer"),
         track_line("  BGM:", audio.bgm),
         track_line("  BGS (ch 0):", audio.bgs),
@@ -1516,7 +1612,12 @@ fn audio_lines(view: &HudView<'_>) -> Vec<Line> {
         Line::new(),
         plain(TITLE, "MIDI"),
         pairs(&[("  SoundFont:", audio.soundfont.unwrap_or("-").to_owned())]),
-    ]
+    ];
+    if let Some(telemetry) = audio.telemetry {
+        lines.push(Line::new());
+        lines.extend(telemetry.stream_lines());
+    }
+    lines
 }
 
 /// The columns of the event table: the title and the characters the legacy console gives it.
@@ -2607,6 +2708,7 @@ mod tests {
                 se: 60,
             }),
             soundfont: Some("Built-in"),
+            telemetry: None,
         };
         let lines = texts(&audio_lines(&hud_view));
         assert!(lines[1].contains("\"BGM/Town01.mid\""), "{lines:?}");
@@ -2617,6 +2719,71 @@ mod tests {
         assert!(all.contains("SoundFont: Built-in"), "{all}");
         let bare = texts(&audio_lines(&view(&runner, &player))).join("\n");
         assert!(bare.contains("Master: - BGM: - SE: -"), "{bare}");
+    }
+
+    #[test]
+    fn audio_telemetry_renders_in_engine_and_audio_tabs() {
+        let runner = EventRunner::new();
+        let player = Player::new(0, 0);
+        let telemetry = AudioTelemetry {
+            latency_ms: 12.34,
+            buffer_ms: 4.0,
+            sample_rate: 48_000,
+            burst_frames: 96,
+            buffer_frames: 192,
+            low_latency: true,
+            xruns: 2,
+            reopens: 1,
+        };
+        let mut hud_view = view(&runner, &player);
+        // A host without telemetry shows none of it.
+        let bare = texts(&engine_lines(&hud_view)).join("\n");
+        assert!(!bare.contains("Audio Latency"), "{bare}");
+        let bare = texts(&audio_lines(&hud_view)).join("\n");
+        assert!(!bare.contains("Stream & Latency"), "{bare}");
+
+        hud_view.audio.telemetry = Some(telemetry);
+        let engine = texts(&engine_lines(&hud_view)).join("\n");
+        assert!(
+            engine.contains("Audio Latency: 12.3 ms (buf 4.0 ms, 48000 Hz, xruns 2, reopens 1)"),
+            "{engine}"
+        );
+        let audio = texts(&audio_lines(&hud_view)).join("\n");
+        assert!(audio.contains("Stream & Latency"), "{audio}");
+        assert!(
+            audio.contains("Audio Delay: 12.3 ms (buffer 4.0 ms)"),
+            "{audio}"
+        );
+        assert!(audio.contains("Performance Mode: LowLatency"), "{audio}");
+        assert!(
+            audio.contains("Stream Format: 48000 Hz \u{2022} burst 96f \u{2022} buf 192f"),
+            "{audio}"
+        );
+        assert!(
+            audio.contains("Stream Health: xruns: 2 \u{2022} reopens: 1"),
+            "{audio}"
+        );
+        // The panel's cards carry the same rows.
+        let cards = engine_cards(&hud_view, false);
+        assert!(
+            cards.iter().any(|row| row.text().contains("Audio Latency")),
+            "the Performance card shows the delay"
+        );
+    }
+
+    #[test]
+    fn the_audio_delay_is_colored_by_how_long_it_is() {
+        let at = |latency_ms: f32| AudioTelemetry {
+            latency_ms,
+            ..AudioTelemetry::default()
+        };
+        assert_eq!(at(10.0).latency_color(), GOOD);
+        assert_eq!(at(45.0).latency_color(), GOOD);
+        assert_eq!(at(45.1).latency_color(), CAUTION);
+        assert_eq!(at(100.0).latency_color(), CAUTION);
+        assert_eq!(at(180.0).latency_color(), WARN);
+        let standard = AudioTelemetry::default().stream_lines();
+        assert!(texts(&standard).join("\n").contains("Standard / Shared"));
     }
 
     #[test]

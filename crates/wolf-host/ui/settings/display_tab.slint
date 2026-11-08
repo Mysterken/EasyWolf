@@ -21,6 +21,7 @@ export component DisplayTab inherits Page {
     in-out property <int> theme-mode;
     in-out property <float> ui-scale;
     in-out property <int> vsync-mode;
+    in-out property <int> target-fps;
 
     out property <SliderTrack> ui-scale-track: { left: ui-scale-row.track-left, right: ui-scale-row.track-right, y: ui-scale-row.track-y, minimum: ui-scale-row.minimum, maximum: ui-scale-row.maximum };
 
@@ -122,6 +123,14 @@ export component DisplayTab inherits Page {
             badge: ["Auto", "Mailbox", "VRR", "Off"][root.vsync-mode];
             options: ["Auto", "Mailbox", "VRR", "Off"];
             current-index <=> root.vsync-mode;
+        }
+        ChoiceRow {
+            avail: root.row-width;
+            label: "Target Refresh Rate";
+            gauge: true;
+            badge: ["Auto", "60 Hz", "90 Hz", "120 Hz"][root.target-fps];
+            options: ["Auto", "60 Hz", "90 Hz", "120 Hz"];
+            current-index <=> root.target-fps;
         }
     }
     diagnostics-section := Section {

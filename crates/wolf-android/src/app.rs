@@ -321,6 +321,9 @@ pub struct MobileApp {
     frozen_frame_for: Option<((u32, u32), bool)>,
     fps: u32,
     timestep: FixedTimestep,
+    /// The extra frames between ticks of a display that refreshes faster than the game ticks
+    /// (the chosen target rate and its schedule); `None` presents once per tick.
+    render_timestep: Option<(u32, FixedTimestep)>,
     presenter: Option<Presenter>,
     /// Pauses the host's audio while the activity is in the background.
     audio: AudioControl,
@@ -676,6 +679,7 @@ impl MobileApp {
             frozen_frame_for: None,
             fps,
             timestep: FixedTimestep::new(fps, epoch),
+            render_timestep: None,
             presenter: None,
             audio: AudioControl::default(),
             mode: Mode::Game,
@@ -1363,6 +1367,7 @@ impl MobileApp {
         self.audio = session.audio;
         self.fps = session.fps;
         self.timestep = FixedTimestep::new(session.fps, Instant::now());
+        self.render_timestep = None;
         self.pacing = PacingStats::new(PACING_FRAMES);
         self.mode = Mode::Game;
         self.host.set_window_active(self.presenter.is_some());
@@ -3198,6 +3203,32 @@ impl MobileApp {
         }
     }
 
+    /// Whether a frame between two ticks is due: the chosen target rate is above the game's own
+    /// and the game is running. Keeps the schedule of those frames in step with the settings.
+    fn render_due(&mut self, now: Instant) -> bool {
+        let wanted = self
+            .session
+            .settings()
+            .target_fps
+            .hz()
+            .filter(|hz| *hz > self.fps && !self.session.freezes_game());
+        let Mode::Game = self.mode else {
+            self.render_timestep = None;
+            return false;
+        };
+        match (wanted, &mut self.render_timestep) {
+            (None, slot) => {
+                *slot = None;
+                false
+            }
+            (Some(hz), Some((current, render))) if *current == hz => render.advance(now) > 0,
+            (Some(hz), slot) => {
+                *slot = Some((hz, FixedTimestep::new(hz, now)));
+                true
+            }
+        }
+    }
+
     /// Draws the game's frame for a redraw. The settings stand the game still, so the frame shown
     /// is the one it froze on, and drawing it again at every frame of a drag on the drawer is
     /// what a phone cannot afford. It is drawn again only for what shapes it: the screen it fills
@@ -3207,6 +3238,13 @@ impl MobileApp {
         let frame_for = (self.screen, self.session.settings().extend_map);
         let draw = !frozen || self.frozen_frame_for != Some(frame_for);
         if draw {
+            // Between two ticks of a faster display the moving things are drawn part way along.
+            let alpha = if frozen || self.render_timestep.is_none() {
+                0.0
+            } else {
+                self.timestep.alpha(Instant::now())
+            };
+            self.host.set_render_alpha(alpha);
             let began = Instant::now();
             self.host.render();
             let spent = began.elapsed();
@@ -3551,6 +3589,7 @@ impl MobileApp {
         self.host.set_window_active(true);
         self.audio.resume();
         self.timestep.reset(Instant::now());
+        self.render_timestep = None;
         // The gap while the app was away is not a frame interval.
         self.pacing = PacingStats::new(PACING_FRAMES);
         Ok(())
@@ -3637,12 +3676,16 @@ impl ApplicationHandler for MobileApp {
                         let (width, height) = self.screen;
                         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                         self.host.set_pacing(Some(self.pacing.hud()));
+                        self.host.set_audio_telemetry(self.audio.telemetry());
                         let stats = self.host.overlay_stats(detailed);
                         self.session
                             .compose_with_host(width, height, &stats, Some(&self.host));
                         let presenting = Instant::now();
                         presenter.present(&self.host, &self.tracker, self.session.layer());
                         let present = presenting.elapsed();
+                        if self.render_timestep.is_some() {
+                            self.host.record_frame_presented(self.epoch.elapsed());
+                        }
                         self.pacing.end_frame(PresentTimes {
                             at: self.epoch.elapsed(),
                             acquire: Duration::ZERO,
@@ -3677,7 +3720,9 @@ impl ApplicationHandler for MobileApp {
             event_loop.set_control_flow(self.background_flow());
             return;
         }
-        let report = self.tick(Instant::now());
+        let now = Instant::now();
+        let report = self.tick(now);
+        let render_due = self.render_due(now);
         if self.wants_exit() {
             self.flush_settings();
             event_loop.exit();
@@ -3719,11 +3764,15 @@ impl ApplicationHandler for MobileApp {
             // Taken every turn, whatever the other reasons: a request is never left for later.
             let dirty = std::mem::take(&mut self.overlay_dirty);
             let session_open = self.session.is_open();
-            if report.ticks > 0 || dirty || animating || (session_open && dirty) {
+            if report.ticks > 0 || render_due || dirty || animating || (session_open && dirty) {
                 presenter.window.request_redraw();
             }
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.timestep.next_tick()));
+        let next = match &self.render_timestep {
+            Some((_, render)) => render.next_tick().min(self.timestep.next_tick()),
+            None => self.timestep.next_tick(),
+        };
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next));
     }
 }
 
@@ -3743,6 +3792,36 @@ mod tests {
         let mut app = MobileApp::new(EngineHost::new(AssetLoader::load_from(None)), 60);
         app.on_resize(PhysicalSize::new(W, H));
         app
+    }
+
+    #[test]
+    fn a_target_rate_above_the_game_rate_schedules_frames_between_ticks() {
+        use wolf_host::TargetFps;
+        let mut app = app();
+        let start = Instant::now();
+        // Auto presents once per tick, and so does a rate the game already runs at.
+        assert!(!app.render_due(start));
+        app.session.replace_settings(PlayerSettings {
+            target_fps: TargetFps::Hz60,
+            ..PlayerSettings::default()
+        });
+        assert!(!app.render_due(start));
+        assert!(app.render_timestep.is_none());
+
+        app.session.replace_settings(PlayerSettings {
+            target_fps: TargetFps::Hz120,
+            ..PlayerSettings::default()
+        });
+        assert!(app.render_due(start), "the schedule opens with a frame");
+        assert!(matches!(app.render_timestep, Some((120, _))));
+        // 120 Hz is a frame every 8.3 ms: none a millisecond on, one by the next.
+        assert!(!app.render_due(start + Duration::from_millis(1)));
+        assert!(app.render_due(start + Duration::from_millis(9)));
+
+        // Back to Auto drops the schedule.
+        app.session.replace_settings(PlayerSettings::default());
+        assert!(!app.render_due(start + Duration::from_millis(20)));
+        assert!(app.render_timestep.is_none());
     }
 
     #[test]

@@ -391,6 +391,9 @@ struct DisplayPass {
     texture_format: wgpu::TextureFormat,
     look: ScaleLook,
     rgba: Vec<u8>,
+    /// The frame generation and size the texture holds, when the engine numbered it: the same
+    /// frame offered again (a 120 Hz display of a still scene) is not converted and uploaded again.
+    uploaded: Option<(u64, (u32, u32))>,
 }
 
 impl DisplayPass {
@@ -483,6 +486,7 @@ impl DisplayPass {
             texture_format,
             look,
             rgba: Vec::new(),
+            uploaded: None,
         }
     }
 
@@ -568,11 +572,26 @@ impl DisplayPass {
     /// Uploads `frame` (reallocating the texture if its size changed) and
     /// positions it in a `viewport` sized target. False if there is nothing to
     /// draw.
+    #[cfg(test)]
     fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: &FrameBuffer,
+        viewport: (u32, u32),
+    ) -> bool {
+        self.prepare_generation(device, queue, frame, None, viewport)
+    }
+
+    /// [`Self::prepare`] for a frame the engine numbered: a `generation` that is the one already
+    /// in the texture (at the same size) skips the conversion and the upload, and only places the
+    /// frame in the viewport.
+    fn prepare_generation(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &FrameBuffer,
+        generation: Option<u64>,
         viewport: (u32, u32),
     ) -> bool {
         let size = (frame.width, frame.height);
@@ -590,27 +609,32 @@ impl DisplayPass {
                 &self.sampler,
             );
             self.texture_size = size;
+            self.uploaded = None;
         }
-        fill_rgba_bytes(frame, &mut self.rgba);
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &self.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * size.0),
-                rows_per_image: Some(size.1),
-            },
-            wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-        );
+        let stamp = generation.map(|generation| (generation, size));
+        if stamp.is_none() || stamp != self.uploaded {
+            fill_rgba_bytes(frame, &mut self.rgba);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &self.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * size.0),
+                    rows_per_image: Some(size.1),
+                },
+                wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.uploaded = stamp;
+        }
         let uniforms = DisplayUniforms {
             display_rect: placement_for(viewport, size, self.look),
             sampling: [self.look.shader_code(), 0, 0, 0],
@@ -844,10 +868,11 @@ impl WgpuPresenter {
         if let Some(size) = self.pending_resize.take() {
             self.apply_size(size);
         }
-        if !self.display.prepare(
+        if !self.display.prepare_generation(
             &self.device,
             &self.queue,
             host.presentation(),
+            Some(host.frame_generation()),
             (self.config.width, self.config.height),
         ) {
             return none;
@@ -1584,5 +1609,39 @@ mod tests {
         let mut short = FrameBuffer::new(2, 2);
         short.pixels.truncate(3);
         assert!(!display.prepare(&device, &queue, &short, (64, 32)));
+    }
+
+    #[test]
+    fn a_frame_generation_already_in_the_texture_is_not_uploaded_again() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the generation test");
+            return;
+        };
+        let mut display = DisplayPass::new(
+            &device,
+            TextureFormat::Rgba8UnormSrgb,
+            (2, 2),
+            ScaleLook::default(),
+        );
+        let mut frame = FrameBuffer::new(2, 2);
+        frame.pixels.fill(Color::rgb(0x11, 0x22, 0x33));
+        assert!(display.prepare_generation(&device, &queue, &frame, Some(7), (64, 32)));
+        let first = display.rgba.clone();
+        assert_eq!(display.uploaded, Some((7, (2, 2))));
+
+        // The same generation with other pixels: the texture is kept, nothing is converted.
+        frame.pixels.fill(Color::rgb(0x44, 0x55, 0x66));
+        assert!(display.prepare_generation(&device, &queue, &frame, Some(7), (64, 32)));
+        assert_eq!(display.rgba, first);
+
+        // A new generation uploads, and so does a frame the engine did not number.
+        assert!(display.prepare_generation(&device, &queue, &frame, Some(8), (64, 32)));
+        assert_ne!(display.rgba, first);
+        assert_eq!(display.uploaded, Some((8, (2, 2))));
+        let second = display.rgba.clone();
+        frame.pixels.fill(Color::rgb(0x77, 0x88, 0x99));
+        assert!(display.prepare(&device, &queue, &frame, (64, 32)));
+        assert_ne!(display.rgba, second);
+        assert_eq!(display.uploaded, None);
     }
 }

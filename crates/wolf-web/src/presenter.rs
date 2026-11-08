@@ -389,6 +389,9 @@ pub struct WebGl2Presenter {
     resources: Option<Resources>,
     /// The frame as RGBA bytes, kept between frames to avoid reallocating.
     rgba: Vec<u8>,
+    /// The frame generation and size the texture holds, when the engine numbered it: the same
+    /// frame offered again (a 120 Hz display of a still scene) is not converted and uploaded again.
+    uploaded: Option<(u64, (u32, u32))>,
     /// Where the frame went at the last [`Self::present`], and the buffer
     /// that was.
     last: Option<(Letterbox, (u32, u32))>,
@@ -442,6 +445,7 @@ impl WebGl2Presenter {
             gl,
             resources: Some(resources),
             rgba: Vec::new(),
+            uploaded: None,
             last: None,
             scale: query_scale_mode().unwrap_or_default(),
             query_scale: query_scale_mode(),
@@ -502,12 +506,28 @@ impl WebGl2Presenter {
     /// The context cannot be made to draw: its resources cannot be rebuilt
     /// after a loss, or the texture upload is refused.
     pub fn present(&mut self, frame: &FrameBuffer) -> Result<(), JsValue> {
+        self.present_generation(frame, None)
+    }
+
+    /// [`Self::present`] for a frame the engine numbered: a `generation` that is the one already
+    /// in the texture (at the same size) skips the conversion and the upload, and only draws the
+    /// texture again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::present`].
+    pub fn present_generation(
+        &mut self,
+        frame: &FrameBuffer,
+        generation: Option<u64>,
+    ) -> Result<(), JsValue> {
         if self.lost.get() {
             if self.gl.is_context_lost() {
                 return Ok(());
             }
             // Restored: what it held is gone.
             self.resources = None;
+            self.uploaded = None;
             self.lost.set(false);
         }
         let size = (frame.width, frame.height);
@@ -515,33 +535,49 @@ impl WebGl2Presenter {
             Some(mut resources) => {
                 if resources.frame != size {
                     resources.resize(size)?;
+                    self.uploaded = None;
                 }
                 resources
             }
-            None => Resources::new(&self.gl, size, self.filter)?,
+            None => {
+                self.uploaded = None;
+                Resources::new(&self.gl, size, self.filter)?
+            }
         };
-        let outcome = self.draw(&resources, frame);
+        let outcome = self.draw(
+            &resources,
+            frame,
+            generation.map(|generation| (generation, size)),
+        );
         self.resources = Some(resources);
         outcome
     }
 
-    fn draw(&mut self, resources: &Resources, frame: &FrameBuffer) -> Result<(), JsValue> {
+    fn draw(
+        &mut self,
+        resources: &Resources,
+        frame: &FrameBuffer,
+        stamp: Option<(u64, (u32, u32))>,
+    ) -> Result<(), JsValue> {
         let gl = &self.gl;
         let buffer = self.fit_buffer();
         let (width, height) = (frame.width, frame.height);
-        fill_rgba(frame, &mut self.rgba);
         gl.bind_texture(Gl::TEXTURE_2D, Some(&resources.texture));
-        gl.tex_sub_image_2d_with_i32_and_i32_and_u32_and_type_and_opt_u8_array(
-            Gl::TEXTURE_2D,
-            0,
-            0,
-            0,
-            i32::try_from(width).unwrap_or(i32::MAX),
-            i32::try_from(height).unwrap_or(i32::MAX),
-            Gl::RGBA,
-            Gl::UNSIGNED_BYTE,
-            Some(&self.rgba),
-        )?;
+        if stamp.is_none() || stamp != self.uploaded {
+            fill_rgba(frame, &mut self.rgba);
+            gl.tex_sub_image_2d_with_i32_and_i32_and_u32_and_type_and_opt_u8_array(
+                Gl::TEXTURE_2D,
+                0,
+                0,
+                0,
+                i32::try_from(width).unwrap_or(i32::MAX),
+                i32::try_from(height).unwrap_or(i32::MAX),
+                Gl::RGBA,
+                Gl::UNSIGNED_BYTE,
+                Some(&self.rgba),
+            )?;
+            self.uploaded = stamp;
+        }
         gl.viewport(
             0,
             0,
@@ -643,6 +679,23 @@ impl Presenter {
     pub fn present(&mut self, frame: &FrameBuffer) -> Result<(), JsValue> {
         match self {
             Self::Gl(presenter) => presenter.present(frame),
+            Self::Canvas(presenter) => presenter.present(frame),
+        }
+    }
+
+    /// [`Self::present`] for a frame the engine numbered: the WebGL2 path keeps the texture when
+    /// `generation` is the one it already holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::present`].
+    pub fn present_generation(
+        &mut self,
+        frame: &FrameBuffer,
+        generation: u64,
+    ) -> Result<(), JsValue> {
+        match self {
+            Self::Gl(presenter) => presenter.present_generation(frame, Some(generation)),
             Self::Canvas(presenter) => presenter.present(frame),
         }
     }

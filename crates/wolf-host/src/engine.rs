@@ -37,13 +37,13 @@ use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
 use wolf_render::debug_overlay;
 use wolf_render::{
-    AudioLevels, AudioStatus, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement,
-    Color, ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook, CursorPulse,
-    DiagnosticHud, FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin,
-    OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder, PictureSlot, PictureStack,
-    RenderEntity, Scene, SceneInsets, Shadow, SheetLayout, StreamProgress, TapRing, Texture,
-    TileMapView, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
-    apply_screen_tone, apply_transition, event_entities_indexed, message_window_rect,
+    AudioLevels, AudioStatus, AudioTelemetry, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook,
+    ChoicePlacement, Color, ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook,
+    CursorPulse, DiagnosticHud, FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages,
+    MessageOrigin, OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder, PictureSlot,
+    PictureStack, RenderEntity, Scene, SceneInsets, Shadow, SheetLayout, StreamProgress, TapRing,
+    Texture, TileMapView, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
+    apply_screen_tone, apply_transition, event_entities_indexed_at, message_window_rect,
     render_choices_colored, render_message, render_scene_stacked, render_scene_with,
     render_text_entry,
 };
@@ -591,6 +591,26 @@ pub struct EngineHost {
     stream: Option<StreamProgress>,
     /// Where the current frame-rate window began and the ticks run since.
     perf_window: Option<(Duration, u32)>,
+    /// Where the current presented-frame window began and the frames shown since, while a front
+    /// end draws more frames than the game has ticks ([`Self::record_frame_presented`]).
+    present_window: Option<(Duration, u32)>,
+    /// The frames per second shown on the overlay in place of the tick rate, while the front end
+    /// presents between ticks; `None` when it does not.
+    presented_fps: Option<f32>,
+    /// When the last frame was presented, on the clock of [`Self::record_ticks`].
+    last_presented: Duration,
+    /// Counts the frames [`Self::render`] has produced, and the changes of the shown frame: a front
+    /// end that has uploaded the frame of generation `n` need not upload it again. It starts
+    /// from a number of its own for each host ([`next_generation_base`]), so that a front end
+    /// that goes from one game to the next never mistakes the frame of the new one for the frame
+    /// it uploaded of the old.
+    frame_generation: u64,
+    /// The fraction of a tick, in `0.0..=1.0`, the moving things are drawn past the last tick
+    /// ([`Self::set_render_alpha`]).
+    render_alpha: f32,
+    /// What the output stream reports of its timing, for the overlay and the panel
+    /// ([`Self::set_audio_telemetry`]).
+    audio_telemetry: Option<AudioTelemetry>,
     /// Whether a click or tap on the map walks the hero to that tile (an
     /// engine feature: Game.exe has no such input). On by default, and
     /// idle while a game reads the mouse itself ([`MOUSE_OWNERSHIP_TICKS`]).
@@ -714,6 +734,13 @@ const MAP_TICK_BUDGET_US: u64 = 4_000;
 
 /// How long the ticks of a frame rate reading are counted over.
 const PERF_WINDOW: Duration = Duration::from_millis(500);
+
+/// The number the frame generations of the next host start from: each host takes a range of its
+/// own, 2^40 frames wide, so no two hosts of a process ever share a generation.
+fn next_generation_base() -> u64 {
+    static HOSTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    HOSTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 40
+}
 
 /// `duration` in whole microseconds, saturating.
 fn duration_us(duration: Duration) -> u64 {
@@ -857,6 +884,12 @@ impl EngineHost {
             perf: PerfStats::default(),
             stream: None,
             perf_window: None,
+            present_window: None,
+            presented_fps: None,
+            last_presented: Duration::ZERO,
+            frame_generation: next_generation_base(),
+            render_alpha: 0.0,
+            audio_telemetry: None,
             tap_to_walk: true,
             mouse_hold: 0,
             tap_interact: true,
@@ -3451,7 +3484,12 @@ impl EngineHost {
     /// Draws the windows `scale` times larger than the scene (at least 1);
     /// [`Self::presentation`] is the frame to show.
     pub fn set_ui_scale(&mut self, scale: u32) {
-        self.ui_scale = scale.max(1);
+        let scale = scale.max(1);
+        if scale != self.ui_scale {
+            // The frame shown is another one, rendered or not.
+            self.frame_generation = self.frame_generation.wrapping_add(1);
+        }
+        self.ui_scale = scale;
     }
 
     /// Turns "Extend Map" on for a screen of shape `aspect` (width over height), or off with `None`.
@@ -3460,6 +3498,9 @@ impl EngineHost {
     pub fn set_extend_aspect(&mut self, aspect: Option<f32>) {
         let aspect = aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0);
         let changed = aspect != self.extend_aspect;
+        if changed {
+            self.frame_generation = self.frame_generation.wrapping_add(1);
+        }
         self.extend_aspect = aspect;
         if self.extend_aspect.is_none() {
             self.extended_scene = None;
@@ -3584,6 +3625,58 @@ impl EngineHost {
             // A frozen screen or a transition's first run has no map to extend.
             self.extended_scene = None;
         }
+        self.frame_generation = self.frame_generation.wrapping_add(1);
+    }
+
+    /// Which frame [`Self::render`] last produced, counting up from a number that is this host's
+    /// own and not another's: a front end
+    /// that uploaded the frame of this generation (at the size it still has) shows the same pixels
+    /// again without uploading them again. Changes too when the frame shown changes without a
+    /// render (the UI scale, "Extend Map").
+    pub fn frame_generation(&self) -> u64 {
+        self.frame_generation
+    }
+
+    /// Draws the moving things (the hero, the followers, the map's characters) `alpha` of a tick
+    /// further along their step than the last tick left them, and the camera with the hero, for a
+    /// front end that presents more often than the game ticks (a 90 or 120 Hz display of a 60 fps
+    /// game). `0.0..=1.0`, and the default `0.0` draws the state of the last tick exactly.
+    pub fn set_render_alpha(&mut self, alpha: f32) {
+        self.render_alpha = if alpha.is_nan() {
+            0.0
+        } else {
+            alpha.clamp(0.0, 1.0)
+        };
+    }
+
+    /// The fraction of a tick the next [`Self::render`] draws past the last tick.
+    pub fn render_alpha(&self) -> f32 {
+        self.render_alpha
+    }
+
+    /// Sets what the output stream reports of its timing (the overlay's audio delay, the panel's
+    /// engine and audio tabs); `None` for a front end whose stream reports nothing.
+    pub fn set_audio_telemetry(&mut self, telemetry: Option<AudioTelemetry>) {
+        self.audio_telemetry = telemetry;
+    }
+
+    /// Notes that a frame was presented at `now` (the clock of [`Self::record_ticks`]), for a front
+    /// end that presents between ticks: the overlay then shows the rate of frames shown instead of
+    /// the tick rate, so a 120 Hz display reads 120. A front end that presents once per tick need
+    /// not call it.
+    pub fn record_frame_presented(&mut self, now: Duration) {
+        self.last_presented = now;
+        // The frame that opens a window starts the count; those after it are counted.
+        let Some((start, counted)) = &mut self.present_window else {
+            self.present_window = Some((now, 0));
+            return;
+        };
+        *counted = counted.saturating_add(1);
+        let elapsed = now.saturating_sub(*start);
+        if elapsed >= PERF_WINDOW {
+            self.presented_fps = Some(*counted as f32 / elapsed.as_secs_f32());
+            self.present_window = Some((now, 0));
+        }
     }
 
     /// Notes that `ticks` simulation ticks took `spent` in all, `now` being
@@ -3592,6 +3685,11 @@ impl EngineHost {
     pub fn record_ticks(&mut self, now: Duration, ticks: u32, spent: Duration) {
         if ticks == 0 {
             return;
+        }
+        // A front end that stopped presenting between ticks shows the tick rate again.
+        if self.presented_fps.is_some() && now.saturating_sub(self.last_presented) > PERF_WINDOW {
+            self.presented_fps = None;
+            self.present_window = None;
         }
         self.perf.tick_us = duration_us(spent) / u64::from(ticks);
         let (start, counted) = self.perf_window.get_or_insert((now, 0));
@@ -3625,7 +3723,7 @@ impl EngineHost {
     /// rate the host measures, the time of a tick and of a draw, and with `with_heap` the
     /// resident memory where the platform reports it (reading it costs a system call).
     pub fn overlay_stats(&self, with_heap: bool) -> wolf_render::overlay::HudStats {
-        let fps = self.perf.fps;
+        let fps = self.presented_fps.unwrap_or(self.perf.fps);
         wolf_render::overlay::HudStats {
             fps,
             frame_time_ms: if fps > 0.0 { 1000.0 / fps } else { 0.0 },
@@ -3637,6 +3735,7 @@ impl EngineHost {
             } else {
                 None
             },
+            audio_latency_ms: self.audio_telemetry.map(|telemetry| telemetry.latency_ms),
         }
     }
 
@@ -3756,9 +3855,11 @@ impl EngineHost {
             perf: PerfStats {
                 ticks: self.tick_count,
                 memory: Some(memory),
+                fps: self.presented_fps.unwrap_or(self.perf.fps),
                 ..self.perf
             },
             audio: AudioStatus {
+                telemetry: self.audio_telemetry,
                 bgm: self.mixer.bgm(),
                 bgs: self.mixer.bgs(0),
                 se_voices: self.audio.active_sounds(),
@@ -3780,8 +3881,9 @@ impl EngineHost {
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
         let scale = self.ui_scale;
+        let camera = self.render_camera();
         #[allow(clippy::cast_possible_truncation)]
-        let scroll = (self.camera.x as i32, self.camera.y as i32);
+        let scroll = (camera.x as i32, camera.y as i32);
         let shown = if scale > 1 {
             &mut self.presentation
         } else {
@@ -3836,7 +3938,8 @@ impl EngineHost {
         }
         let events = &self.events;
         let diagonal_sprites = events.character_settings.diagonal_sprites;
-        let mut entities = event_entities_indexed(
+        let alpha = self.render_alpha;
+        let mut entities = event_entities_indexed_at(
             &self.map.events,
             &self.events.actors,
             |index, event| events.shown_page_index_at(index, event),
@@ -3844,6 +3947,7 @@ impl EngineHost {
             &self.shadow_textures,
             self.tile_size,
             diagonal_sprites,
+            alpha,
         );
         // The hero's shadow is number 0 (every character's
         // starts as one zero byte).
@@ -3860,7 +3964,7 @@ impl EngineHost {
         // No graphic or no opacity: neither the hero nor its shadow.
         if let Some(texture) = self.player_texture.as_ref().filter(|_| hero.opacity > 0) {
             entities.push(
-                RenderEntity::player(&self.player, texture, self.tile_size)
+                RenderEntity::player_at(&self.player, texture, self.tile_size, alpha)
                     .with_opacity(hero.opacity)
                     .with_diagonal_sprites(diagonal_sprites)
                     .with_layout(self.leader_layout)
@@ -3891,7 +3995,7 @@ impl EngineHost {
                     .and_then(Option::as_ref)
                     .map(|texture| Shadow { texture, height: 0 });
                 entities.push(
-                    RenderEntity::follower(follower, texture, self.tile_size)
+                    RenderEntity::follower_at(follower, texture, self.tile_size, alpha)
                         .with_opacity(opacity)
                         .with_diagonal_sprites(diagonal_sprites)
                         .with_layout(self.follower_layouts[slot])
@@ -3948,8 +4052,10 @@ impl EngineHost {
         // Not borrowed from `self`, which the transition drawing needs.
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
+        // Between two ticks the camera goes with the hero, as the hero's sprite does.
+        let camera = self.render_camera();
         #[allow(clippy::cast_possible_truncation)]
-        let scroll = (self.camera.x as i32, self.camera.y as i32);
+        let scroll = (camera.x as i32, camera.y as i32);
         let layer = |scale| PictureLayer {
             fonts: &fonts,
             pictures: &self.events.world.pictures,
@@ -3962,7 +4068,7 @@ impl EngineHost {
         };
         let zoom = &self.events.world.map_zoom;
         let nominal = (self.framebuffer.width, self.framebuffer.height);
-        let shaken = self.camera.shifted(shake);
+        let shaken = camera.shifted(shake);
         let tone = self.events.world.screen_tone.offsets();
         let extended_camera = extended_view(
             self.extend_aspect.filter(|_| zoom.is_neutral()),
@@ -4253,8 +4359,14 @@ impl EngineHost {
     /// to the screen's edges instead of the nominal view's and no void shows outside a map big
     /// enough to fill the screen.
     fn follow_hero(&mut self) {
+        self.camera = self.followed_camera(self.camera.clone(), 0.0);
+    }
+
+    /// `camera` moved to follow the hero as the hero is drawn `alpha` of a tick past the last one
+    /// ([`Self::follow_hero`] for `0.0`).
+    fn followed_camera(&self, mut camera: Camera2D, alpha: f32) -> Camera2D {
         let tile = self.tile_size as f32;
-        let (x, y) = self.player.render_position(tile);
+        let (x, y) = self.player.render_position_at(tile, alpha);
         let (target_x, target_y) = (x + tile / 2.0, y + tile / 2.0);
         let (map_w, map_h) = (self.map.width as f32 * tile, self.map.height as f32 * tile);
         let nominal = (self.framebuffer.width, self.framebuffer.height);
@@ -4263,11 +4375,26 @@ impl EngineHost {
             .filter(|_| self.events.world.map_zoom.is_neutral())
             .map(|aspect| Camera2D::extended_size(aspect, nominal.0, nominal.1));
         match extended {
-            Some(extended) => self
-                .camera
-                .update_extended(target_x, target_y, map_w, map_h, extended),
-            None => self.camera.update(target_x, target_y, map_w, map_h),
+            Some(extended) => camera.update_extended(target_x, target_y, map_w, map_h, extended),
+            None => camera.update(target_x, target_y, map_w, map_h),
         }
+        camera
+    }
+
+    /// The camera the next frame is drawn with: the one of the last tick, or, between ticks
+    /// ([`Self::set_render_alpha`]), the one that follows the hero as the hero is then drawn,
+    /// moved by the scroll of command 281 as [`Self::update_camera`] moves it.
+    fn render_camera(&self) -> Camera2D {
+        if self.render_alpha <= 0.0 {
+            return self.camera.clone();
+        }
+        let mut camera = self.followed_camera(self.camera.clone(), self.render_alpha);
+        // A copy: drawing a frame between ticks must not move the scroll's own state.
+        let mut scroll = self.events.world.screen_scroll;
+        let (x, y) = scroll.camera((camera.x, camera.y));
+        camera.x = x;
+        camera.y = y;
+        camera
     }
 
     /// Centers the camera on the middle of the player's tile.
@@ -5285,6 +5412,151 @@ mod tests {
         host.events.map_id = 7;
         host.events.reset_actors(&host.map.events);
         host
+    }
+
+    #[test]
+    fn the_frame_generation_counts_frames_and_changes_of_the_shown_frame() {
+        let mut host = host_with_a_parallel_event();
+        let first = host.frame_generation();
+        host.render();
+        assert_eq!(host.frame_generation(), first + 1);
+        host.render();
+        assert_eq!(host.frame_generation(), first + 2);
+        // Nothing but a tick or a read changes the frame: the generation stays.
+        host.step();
+        let _ = host.shown_frame();
+        let _ = host.presentation();
+        assert_eq!(host.frame_generation(), first + 2);
+        // The frame shown changes without a render when its scale or its shape does.
+        host.set_ui_scale(2);
+        assert_eq!(host.frame_generation(), first + 3);
+        host.set_ui_scale(2);
+        assert_eq!(
+            host.frame_generation(),
+            first + 3,
+            "the same scale is no change"
+        );
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        assert_eq!(host.frame_generation(), first + 4);
+        host.set_extend_aspect(Some(20.0 / 9.0));
+        assert_eq!(host.frame_generation(), first + 4);
+        host.render();
+        assert_eq!(host.frame_generation(), first + 5);
+        // Another host counts from a number of its own: its frame 1 is not this host's.
+        let mut other = host_with_a_parallel_event();
+        other.render();
+        assert_ne!(other.frame_generation(), host.frame_generation());
+        assert_ne!(other.frame_generation(), first + 1);
+    }
+
+    /// A host with the hero in the middle of a big map, in the second tick of a step to the right
+    /// that takes eight.
+    fn host_with_a_walking_hero() -> EngineHost {
+        let mut host = host_with_a_parallel_event();
+        host.player_texture =
+            Some(Texture::from_rgba(72, 128, vec![Color::rgb(200, 30, 30); 72 * 128]).unwrap());
+        host.clear_color = Color::rgb(10, 10, 60);
+        host.player.warp_to(HalfPoint::of_tile(20, 20));
+        host.update_camera();
+        host.player.begin_step_to(HalfPoint::of_tile(21, 20), 8);
+        host.player.advance_step_by(2);
+        host
+    }
+
+    #[test]
+    fn the_render_alpha_draws_the_hero_and_the_camera_further_along_the_step() {
+        let mut host = host_with_a_walking_hero();
+        let tile = host.tile_size as f32;
+        host.set_render_alpha(0.0);
+        host.render();
+        let at_the_tick = host.shown_frame().clone();
+        // A tick moves the hero an eighth of a tile; the camera goes with it.
+        let camera =
+            |host: &EngineHost, alpha: f32| host.followed_camera(host.camera.clone(), alpha).x;
+        let step = camera(&host, 1.0) - camera(&host, 0.0);
+        assert!((step - tile / 8.0).abs() < 1e-3, "{step}");
+        host.set_render_alpha(1.0);
+        host.render();
+        let a_tick_on = host.shown_frame().clone();
+        assert_ne!(a_tick_on, at_the_tick, "the hero and the map moved");
+        // Back at 0.0 the frame is bit for bit the one of the tick, and the camera was never moved.
+        let camera_x = host.camera.x;
+        host.set_render_alpha(0.0);
+        host.render();
+        assert_eq!(*host.shown_frame(), at_the_tick);
+        assert_eq!(host.camera.x, camera_x);
+        // And it is the frame a host that never heard of the alpha draws.
+        let mut plain = host_with_a_walking_hero();
+        plain.render();
+        assert_eq!(*plain.shown_frame(), at_the_tick);
+    }
+
+    #[test]
+    fn the_render_alpha_is_a_fraction_of_a_tick() {
+        let mut host = host_with_a_parallel_event();
+        assert_eq!(host.render_alpha(), 0.0);
+        for (set, got) in [(0.5, 0.5), (3.0, 1.0), (-1.0, 0.0), (f32::NAN, 0.0)] {
+            host.set_render_alpha(set);
+            assert_eq!(host.render_alpha(), got, "{set}");
+        }
+    }
+
+    #[test]
+    fn a_camera_between_ticks_does_not_move_the_scroll_state() {
+        let mut host = host_with_a_walking_hero();
+        // A locked camera stays where it was pinned however far along the step is drawn.
+        host.events.world.screen_scroll.lock();
+        host.update_camera();
+        let pinned = (host.camera.x, host.camera.y);
+        let before = host.events.world.screen_scroll;
+        host.set_render_alpha(0.75);
+        let drawn = host.render_camera();
+        assert_eq!((drawn.x, drawn.y), pinned);
+        assert_eq!(host.events.world.screen_scroll, before);
+    }
+
+    #[test]
+    fn the_presented_frame_rate_replaces_the_tick_rate_while_frames_are_shown_between_ticks() {
+        let mut host = host_with_a_parallel_event();
+        let at = |micros: u64| Duration::from_micros(micros);
+        // 60 ticks a second.
+        for n in 0..=120u64 {
+            host.record_ticks(at(n * 16_667), 1, Duration::from_micros(100));
+        }
+        assert!((host.overlay_stats(false).fps - 60.0).abs() < 1.5);
+        // Presented at 120 a second, the overlay reads that.
+        for n in 0..=240u64 {
+            host.record_frame_presented(at(n * 8_333));
+        }
+        let fps = host.overlay_stats(false).fps;
+        assert!((fps - 120.0).abs() < 2.0, "{fps}");
+        // The front end goes back to a frame a tick (and says no more of them): the tick rate.
+        for n in 121..=240u64 {
+            host.record_ticks(at(n * 16_667), 1, Duration::from_micros(100));
+        }
+        assert!((host.overlay_stats(false).fps - 60.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn audio_telemetry_reaches_the_overlay_and_the_panel() {
+        let mut host = host_with_a_parallel_event();
+        assert_eq!(host.overlay_stats(false).audio_latency_ms, None);
+        let telemetry = AudioTelemetry {
+            latency_ms: 17.5,
+            buffer_ms: 4.0,
+            sample_rate: 48_000,
+            burst_frames: 96,
+            buffer_frames: 192,
+            low_latency: true,
+            xruns: 0,
+            reopens: 1,
+        };
+        host.set_audio_telemetry(Some(telemetry));
+        assert_eq!(host.overlay_stats(false).audio_latency_ms, Some(17.5));
+        let seen = host.with_hud_view(|view| view.audio.telemetry);
+        assert_eq!(seen, Some(telemetry));
+        host.set_audio_telemetry(None);
+        assert_eq!(host.overlay_stats(false).audio_latency_ms, None);
     }
 
     #[test]

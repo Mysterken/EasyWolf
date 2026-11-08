@@ -24,9 +24,13 @@ use wolf_host::files::{data_path, join};
 use crate::midi::{MidiSource, SOUNDFONT_ENV, SoundFontLoader, SoundFontSource};
 use crate::out_stream;
 
-/// Files kept in memory (decoded sound effects, encoded music); each cache
-/// is emptied when it grows past this.
+/// Sound effects kept in memory (decoded); the cache is emptied when it grows past this.
 pub const SOUND_CACHE_LIMIT: usize = 64;
+
+/// Encoded music files kept in memory; the cache is emptied when it grows past this. A track is
+/// megabytes, where an effect is kilobytes, so far fewer are kept (a long session keeps 4 tracks,
+/// 15 to 20 MB, not 64).
+pub const BGM_CACHE_LIMIT: usize = 4;
 
 /// Encoded file bytes, shared between plays.
 type SoundBytes = Arc<[u8]>;
@@ -207,6 +211,8 @@ struct Output {
 #[derive(Clone, Default)]
 pub struct AudioControl {
     playing: Option<Rc<Playing>>,
+    /// The output stream's figures and the way to ask for a new one.
+    link: Option<out_stream::StreamLink>,
 }
 
 impl AudioControl {
@@ -216,10 +222,21 @@ impl AudioControl {
         }
     }
 
+    /// Plays on, and asks for a new output stream at once if the old one was lost while the app
+    /// was away (earbuds put in or taken out): the supervisor would otherwise wait out its delay.
     pub fn resume(&self) {
         if let Some(playing) = &self.playing {
             playing.set_paused(false);
         }
+        if let Some(link) = &self.link {
+            link.wake();
+        }
+    }
+
+    /// What the output stream reports of its timing and health, for the developer HUD; `None`
+    /// for the default stream and for a run without a device.
+    pub fn telemetry(&self) -> Option<wolf_render::AudioTelemetry> {
+        self.link.as_ref().map(out_stream::StreamLink::telemetry)
     }
 }
 
@@ -295,7 +312,15 @@ impl AndroidAudio {
                 .output
                 .as_ref()
                 .map(|output| Rc::clone(&output.playing)),
+            link: self.output.as_ref().and_then(|output| output.stream.link()),
         }
+    }
+
+    /// What the output stream reports of its timing and health, for the developer HUD.
+    pub fn telemetry(&self) -> Option<wolf_render::AudioTelemetry> {
+        self.output
+            .as_ref()
+            .and_then(|output| output.stream.telemetry())
     }
 
     /// The SoundFont MIDI music uses, if any.
@@ -373,11 +398,9 @@ impl AndroidAudio {
     /// A sink playing `bgm` looped on `output`, or `None` (reported).
     fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Sink> {
         let source = self.bgm_source(bgm)?;
-        match output.stream.mixing.sink() {
-            Ok(sink) => {
-                sink.append(source);
-                Some(sink)
-            }
+        // The source is queued before the mixer can poll the sink: see `Mixing::sink_with`.
+        match output.stream.mixing.sink_with(source) {
+            Ok(sink) => Some(sink),
             Err(error) => {
                 self.report(&bgm.file, &error.to_string());
                 None
@@ -426,7 +449,7 @@ impl AndroidAudio {
         let (path, bytes) = self.read(relative, candidates)?;
         let bytes: SoundBytes = bytes.into();
         let mut cache = self.music_bytes.borrow_mut();
-        if cache.len() >= SOUND_CACHE_LIMIT {
+        if cache.len() >= BGM_CACHE_LIMIT {
             cache.clear();
         }
         cache.insert(path, Arc::clone(&bytes));
@@ -494,9 +517,8 @@ impl AudioEngine for AndroidAudio {
             .amplify(sound.volume)
             .speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
-        match output.stream.mixing.sink() {
+        match output.stream.mixing.sink_with(panned) {
             Ok(sink) => {
-                sink.append(panned);
                 let mut sounds = output.playing.sounds.borrow_mut();
                 sounds.retain(|(_, sink)| !sink.empty());
                 sounds.push((sound.channel, sink));
@@ -757,21 +779,52 @@ mod tests {
     }
 
     #[test]
-    fn music_files_are_read_once_and_their_cache_is_bounded() {
+    fn bgm_cache_respects_four_track_limit() {
+        // Four tracks of music, where sixty-four sounds are kept: music is megabytes a file.
+        assert_eq!(BGM_CACHE_LIMIT, 4);
+        assert_eq!(SOUND_CACHE_LIMIT, 64);
         let mut memory_files = MemoryFiles::new();
         for n in 0..=SOUND_CACHE_LIMIT {
             memory_files.insert(&format!("SE/{n}.ogg"), vec![0]);
+            memory_files.insert(&format!("BGM/{n}.ogg"), vec![0]);
         }
         let audio = AndroidAudio::silent(Some(Rc::new(memory_files)));
-        let first = audio.bytes("SE/0.ogg", "SE").unwrap();
-        assert!(Arc::ptr_eq(&first, &audio.bytes("SE/0.ogg", "SE").unwrap()));
-        for n in 1..SOUND_CACHE_LIMIT {
-            audio.bytes(&format!("SE/{n}.ogg"), "SE").unwrap();
+        for n in 0..BGM_CACHE_LIMIT {
+            audio.bytes(&format!("BGM/{n}.ogg"), "BGM").unwrap();
         }
-        assert_eq!(audio.music_bytes.borrow().len(), SOUND_CACHE_LIMIT);
+        assert_eq!(audio.music_bytes.borrow().len(), 4);
+        audio.bytes("BGM/4.ogg", "BGM").unwrap();
+        assert_eq!(
+            audio.music_bytes.borrow().len(),
+            1,
+            "the fifth track made room"
+        );
+        // Sound effects keep their own, larger, bound: a music track does not count in it.
+        for n in 0..SOUND_CACHE_LIMIT {
+            audio.decode(&format!("SE/{n}.ogg"), "SE");
+        }
+        assert_eq!(audio.music_bytes.borrow().len(), 1);
+    }
+
+    #[test]
+    fn music_files_are_read_once_and_their_cache_is_bounded() {
+        let mut memory_files = MemoryFiles::new();
+        for n in 0..=BGM_CACHE_LIMIT {
+            memory_files.insert(&format!("BGM/{n}.ogg"), vec![0]);
+        }
+        let audio = AndroidAudio::silent(Some(Rc::new(memory_files)));
+        let first = audio.bytes("BGM/0.ogg", "BGM").unwrap();
+        assert!(Arc::ptr_eq(
+            &first,
+            &audio.bytes("BGM/0.ogg", "BGM").unwrap()
+        ));
+        for n in 1..BGM_CACHE_LIMIT {
+            audio.bytes(&format!("BGM/{n}.ogg"), "BGM").unwrap();
+        }
+        assert_eq!(audio.music_bytes.borrow().len(), BGM_CACHE_LIMIT);
         // One more than the limit empties the cache before inserting.
         audio
-            .bytes(&format!("SE/{SOUND_CACHE_LIMIT}.ogg"), "SE")
+            .bytes(&format!("BGM/{BGM_CACHE_LIMIT}.ogg"), "BGM")
             .unwrap();
         assert_eq!(audio.music_bytes.borrow().len(), 1);
     }
