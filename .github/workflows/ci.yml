@@ -97,13 +97,8 @@ jobs:
       # The tests that need the reference games (.targets/) skip when they are absent.
       # Exclude wolf-android (tested in android-check) and wolf-web (checked in wasm-check).
       # Pass --lib --tests to skip compiling the 17 heavy examples in crates/wolf-host/examples.
-      # Drop opt-level on wolf-render/core/host from 3 to 1 to skip expensive vectorization in tests.
       - name: Test core and desktop crates
-        run: >
-          cargo test --workspace --exclude wolf-android --exclude wolf-web --lib --tests
-          --config profile.test.package.wolf-render.opt-level=1
-          --config profile.test.package.wolf-core.opt-level=1
-          --config profile.test.package.wolf-host.opt-level=1
+        run: cargo test --workspace --exclude wolf-android --exclude wolf-web --lib --tests
 
   wasm-check:
     name: WebAssembly check
@@ -150,11 +145,7 @@ jobs:
       - name: Run wolf-android unit tests
         env:
           RUSTFLAGS: -C linker=clang -C link-arg=-fuse-ld=mold
-        run: >
-          cargo test -p wolf-android
-          --config profile.test.package.wolf-render.opt-level=1
-          --config profile.test.package.wolf-core.opt-level=1
-          --config profile.test.package.wolf-host.opt-level=1
+        run: cargo test -p wolf-android
 
   audit-corpus:
     name: Audit corpus

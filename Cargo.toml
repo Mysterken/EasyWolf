@@ -66,6 +66,12 @@ debug = 1
 [profile.test]
 debug = 1
 
+# Test builds don't need heavy optimization across the dependency graph.
+# opt-level = 1 keeps compilation fast (avoids expensive LLVM vectorization in wgpu/image/etc.)
+# while still running test assertions efficiently.
+[profile.test.package."*"]
+opt-level = 1
+
 # MIDI synthesis runs in real time on the audio thread; unoptimized it uses
 # a third of a core per track (10 s of music in 3.1 s), so dev builds
 # optimize the synthesizer alone.

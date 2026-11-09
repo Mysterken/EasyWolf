@@ -7,12 +7,13 @@ on:
       - "docs/public/**"
       - "crates/**"
       - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
 concurrency:
-  group: "pages-docs"
-  cancel-in-progress: true
+  group: "pages"
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -21,11 +22,15 @@ permissions:
 
 jobs:
   build:
-    name: Build Documentation
+    name: Build Documentation & Web Player Portal
     runs-on: ubuntu-24.04
+    env:
+      BINARYEN_VERSION: version_133
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -37,21 +42,77 @@ jobs:
         run: |
           MDBOOK_VERSION="v0.4.40"
           curl -fsSL --retry 5 "https://github.com/rust-lang/mdBook/releases/download/${MDBOOK_VERSION}/mdbook-${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C /usr/local/bin
+      - name: Install wasm-bindgen and wasm-opt
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          echo "wasm-bindgen $version, binaryen $BINARYEN_VERSION"
+          mkdir -p "$HOME/tools"
+          cd "$RUNNER_TEMP"
+
+          wb="wasm-bindgen-${version}-x86_64-unknown-linux-musl"
+          base="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}"
+          curl -fsSL --retry 5 -O "$base/$wb.tar.gz" -O "$base/$wb.tar.gz.sha256sum"
+          echo "$(cut -d' ' -f1 "$wb.tar.gz.sha256sum")  $wb.tar.gz" | sha256sum -c -
+          tar -xzf "$wb.tar.gz"
+          cp "$wb/wasm-bindgen" "$HOME/tools/"
+
+          bin="binaryen-${BINARYEN_VERSION}-x86_64-linux"
+          base="https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}"
+          curl -fsSL --retry 5 -O "$base/$bin.tar.gz" -O "$base/$bin.tar.gz.sha256"
+          sha256sum -c "$bin.tar.gz.sha256"
+          tar -xzf "$bin.tar.gz"
+          cp "binaryen-${BINARYEN_VERSION}/bin/wasm-opt" "$HOME/tools/"
+
+          echo "$HOME/tools" >> "$GITHUB_PATH"
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
       - name: Build mdBook portal
         run: mdbook build docs/public
+
+      - name: Build Web Player (wasm32)
+        run: |
+          cargo build --release -p wolf-web --target wasm32-unknown-unknown
+          mkdir -p docs/public/book/play
+          wasm-bindgen --target web --no-typescript \
+            --remove-name-section --remove-producers-section \
+            --out-dir docs/public/book/play/pkg target/wasm32-unknown-unknown/release/wolf_web.wasm
+          size_before=$(stat -c %s docs/public/book/play/pkg/wolf_web_bg.wasm)
+          wasm-opt -O3 \
+            --enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int \
+            --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types \
+            docs/public/book/play/pkg/wolf_web_bg.wasm -o docs/public/book/play/pkg/wolf_web_bg.opt.wasm
+          mv docs/public/book/play/pkg/wolf_web_bg.opt.wasm docs/public/book/play/pkg/wolf_web_bg.wasm
+          size_after=$(stat -c %s docs/public/book/play/pkg/wolf_web_bg.wasm)
+          echo "wasm: $size_before -> $size_after bytes"
+          cp crates/wolf-web/{index.html,sw.js,manifest.webmanifest,icon-192.png,icon-512.png} docs/public/book/play/
+          cp -r crates/wolf-web/assets docs/public/book/play/
+
       - name: Build rustdoc API reference
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps
-      - name: Integrate API docs into mdBook
-        run: cp -r target/doc docs/public/book/api
+        run: |
+          cargo doc --workspace --no-deps
+          cp -r target/doc docs/public/book/api
+
+      - name: Generate Code Coverage Dashboard
+        run: |
+          cargo llvm-cov --workspace --html --output-dir docs/public/book/coverage --no-fail-fast || true
+
+      - name: Verify Portal Assets
+        run: |
+          test -s docs/public/book/index.html || { echo "missing mdbook index.html" >&2; exit 1; }
+          test -s docs/public/book/play/index.html || { echo "missing web player index.html" >&2; exit 1; }
+          test -s docs/public/book/play/pkg/wolf_web_bg.wasm || { echo "missing web wasm" >&2; exit 1; }
+          test -s docs/public/book/api/wolf_core/index.html || { echo "missing rustdoc" >&2; exit 1; }
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
           path: docs/public/book
 
   deploy:
-    name: Deploy Docs to GitHub Pages
+    name: Deploy Docs & Web Player to GitHub Pages
     if: github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-24.04
