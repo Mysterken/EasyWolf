@@ -30,6 +30,7 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -41,8 +42,58 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-24.04
+    outputs:
+      global: ${{ steps.filter.outputs.global }}
+      core: ${{ steps.filter.outputs.core }}
+      desktop: ${{ steps.filter.outputs.desktop }}
+      web: ${{ steps.filter.outputs.web }}
+      android: ${{ steps.filter.outputs.android }}
+      tools: ${{ steps.filter.outputs.tools }}
+      rust_any: ${{ steps.filter.outputs.rust_any }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          token: ${{ github.token }}
+          filters: |
+            global:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'deny.toml'
+              - 'rust-toolchain.toml'
+              - '.github/workflows/ci.yml'
+              - 'third_party/**'
+            core:
+              - 'crates/wolf-parsers/**'
+              - 'crates/wolf-core/**'
+              - 'crates/wolf-render/**'
+              - 'crates/wolf-host/**'
+            desktop:
+              - 'crates/wolf-desktop/**'
+            web:
+              - 'crates/wolf-web/**'
+            android:
+              - 'crates/wolf-android/**'
+            tools:
+              - 'tools/**'
+              - 'STATUS.md'
+            rust_any:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'deny.toml'
+              - 'rust-toolchain.toml'
+              - '.github/workflows/ci.yml'
+              - 'third_party/**'
+              - 'crates/**'
+
   lint:
     name: Lint (fmt, clippy, doc)
+    needs: changes
+    if: needs.changes.outputs.rust_any == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -67,6 +118,8 @@ jobs:
 
   test-matrix:
     name: Test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.desktop == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -102,6 +155,8 @@ jobs:
 
   wasm-check:
     name: WebAssembly check
+    needs: changes
+    if: needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.web == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -117,6 +172,8 @@ jobs:
 
   android-check:
     name: Android check (aarch64)
+    needs: changes
+    if: needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -153,7 +210,8 @@ jobs:
     # GitHub-hosted runner has nothing to audit. Set the repository variable AUDIT_CORPUS to
     # `true` and register a self-hosted runner labelled `corpus` that has the games under
     # .targets/; until then the job is skipped.
-    if: vars.AUDIT_CORPUS == 'true'
+    needs: changes
+    if: vars.AUDIT_CORPUS == 'true' && (needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.desktop == 'true')
     runs-on: [self-hosted, corpus]
     timeout-minutes: 120
     steps:
@@ -172,6 +230,8 @@ jobs:
 
   boundary-lint:
     name: Boundary lint and tool tests
+    needs: changes
+    if: needs.changes.outputs.global == 'true' || needs.changes.outputs.rust_any == 'true' || needs.changes.outputs.tools == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -186,6 +246,8 @@ jobs:
 
   deny:
     name: Dependency policy (cargo-deny)
+    needs: changes
+    if: needs.changes.outputs.global == 'true' || needs.changes.outputs.rust_any == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -195,6 +257,8 @@ jobs:
 
   machete:
     name: Unused dependencies (cargo-machete)
+    needs: changes
+    if: needs.changes.outputs.global == 'true' || needs.changes.outputs.rust_any == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -205,3 +269,24 @@ jobs:
       # Pinned, and the same tool as `just machete`.
       - run: cargo install cargo-machete --locked --version 0.9.2
       - run: cargo machete
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, lint, test-matrix, wasm-check, android-check, boundary-lint, deny, machete]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify all executed jobs passed
+        run: |
+          results='${{ toJSON(needs) }}'
+          python3 -c "
+          import json, sys
+          data = json.loads('''$results''')
+          failed = [k for k, v in data.items() if v.get('result') in ('failure', 'cancelled')]
+          for k, v in data.items():
+              print(f'{k}: {v.get(\"result\")}')
+          if failed:
+              print(f'::error::Failed or cancelled jobs: {failed}', file=sys.stderr)
+              sys.exit(1)
+          print('All checks passed (unneeded jobs safely bypassed by path filter).')
+          "
