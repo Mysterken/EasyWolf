@@ -812,6 +812,7 @@ fn the_primary_weight_is_what_gdi_matches_for_lf_weight_500() {
 }
 
 #[test]
+#[cfg(target_os = "windows")]
 fn the_japanese_fallback_is_loaded_in_the_regular_weight() {
     // GDI font linking of Segoe UI points to the Regular faces; the Semibold
     // of a UI face is wider and overflows CE 143's 584 px lines.

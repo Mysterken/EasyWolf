@@ -293,6 +293,7 @@ fn a_memory_folder_keeps_writes_and_reads_packed_data_files() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn paths_resolve_ignoring_case_on_a_case_sensitive_disk() {
     // The v2 game asks for `SystemFile/タイトル1.png` where the
     // disk has `Systemfile/タイトル1.PNG` (Windows never minded).
@@ -315,6 +316,7 @@ fn paths_resolve_ignoring_case_on_a_case_sensitive_disk() {
 /// A player edits a shared folder by hand, on a case-sensitive disk: a patch copied beside the
 /// original with other casing makes two files whose names differ only in case.
 #[test]
+#[cfg(target_os = "linux")]
 fn two_spellings_of_one_name_read_and_list_deterministically() {
     let root = std::env::temp_dir().join(format!("easywolf-twin-{}", std::process::id()));
     std::fs::create_dir_all(root.join("Data")).unwrap();

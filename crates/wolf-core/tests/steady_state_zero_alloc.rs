@@ -9,7 +9,6 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wolf_core::variables::EventScope;
 use wolf_core::{
@@ -20,18 +19,22 @@ use wolf_parsers::{
     CommonEvent, CommonEventReturnValue, EventCommand, WolfMap, WolfString, WolfTileSet,
 };
 
-/// Heap allocations (`alloc`, `alloc_zeroed` and every `realloc`) made while this thread counts.
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-
 thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
+    /// Heap allocations (`alloc`, `alloc_zeroed` and every `realloc`) made while this thread
+    /// counts. Per thread, so a test counting on another thread cannot disturb this one.
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
 fn note_allocation() {
     // `try_with`: the thread-local may be gone while a thread exits.
-    if COUNTING.try_with(Cell::get).unwrap_or(false) {
-        ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-    }
+    let _ = COUNTING.try_with(|counting| {
+        if counting.get() {
+            let _ = ALLOC_COUNT.try_with(|count| {
+                count.set(count.get() + 1);
+            });
+        }
+    });
 }
 
 struct Counting;
@@ -69,9 +72,9 @@ static ALLOCATOR: Counting = Counting;
 /// Heap allocations `work` makes on this thread.
 fn allocations_in<R>(work: impl FnOnce() -> R) -> (R, usize) {
     COUNTING.with(|counting| counting.set(true));
-    let start = ALLOC_COUNT.load(Ordering::Relaxed);
+    let start = ALLOC_COUNT.with(Cell::get);
     let result = work();
-    let allocs = ALLOC_COUNT.load(Ordering::Relaxed) - start;
+    let allocs = ALLOC_COUNT.with(Cell::get) - start;
     COUNTING.with(|counting| counting.set(false));
     (result, allocs)
 }
