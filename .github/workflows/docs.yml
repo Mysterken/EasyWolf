@@ -94,7 +94,9 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: |
           cargo doc --workspace --no-deps
-          cp -r target/doc docs/public/book/api
+          rm -rf docs/public/book/api
+          mkdir -p docs/public/book/api
+          cp -r target/doc/* docs/public/book/api/
           cat << 'EOF' > docs/public/book/api/index.html
           <!DOCTYPE html>
           <html>
@@ -111,8 +113,15 @@ jobs:
 
       - name: Generate Code Coverage Dashboard
         run: |
-          cargo llvm-cov --workspace --html --output-dir docs/public/book/coverage --no-fail-fast || true
-          rm -rf target/
+          rm -rf docs/public/book/coverage
+          cargo llvm-cov --workspace --html --output-dir docs/public/book/cov-tmp --no-fail-fast || true
+          if [ -d docs/public/book/cov-tmp/html ]; then
+            mv docs/public/book/cov-tmp/html docs/public/book/coverage
+          else
+            mkdir -p docs/public/book/coverage
+            echo "<h1>Coverage report generated on test suite runs</h1>" > docs/public/book/coverage/index.html
+          fi
+          rm -rf docs/public/book/cov-tmp target/
 
       - name: Verify Portal Assets
         run: |
@@ -121,6 +130,9 @@ jobs:
           test -s docs/public/book/play/pkg/wolf_web_bg.wasm || { echo "missing web wasm" >&2; exit 1; }
           test -s docs/public/book/api/index.html || { echo "missing api index.html" >&2; exit 1; }
           test -s docs/public/book/api/wolf_core/index.html || { echo "missing rustdoc" >&2; exit 1; }
+          test -s docs/public/book/coverage/index.html || { echo "missing coverage index.html" >&2; exit 1; }
+          grep -qi "<html" docs/public/book/api/wolf_core/index.html || { echo "wolf_core index.html is not HTML" >&2; exit 1; }
+          grep -qi "<html" docs/public/book/coverage/index.html || { echo "coverage index.html is not HTML" >&2; exit 1; }
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
