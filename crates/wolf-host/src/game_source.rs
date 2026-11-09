@@ -1,4 +1,3 @@
-// crates/wolf-host/src/game_source.rs
 //! Files that can be listed and opened one by one: the shape the importers, the `.zip`, `.7z` and
 //! `.rar` readers and the in-memory sideloader share. It knows no file system, so it compiles for
 //! the browser too; [`crate::import`] re-exports both types.

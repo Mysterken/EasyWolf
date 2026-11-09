@@ -1,4 +1,3 @@
-// crates/wolf-render/src/lazy_face.rs
 //! A font face that is built when a glyph of it is drawn, with only the glyphs drawn so far.
 //!
 //! `fontdue::Font::from_bytes` outlines every glyph the font's `cmap` names and keeps all of the

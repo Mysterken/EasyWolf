@@ -1,4 +1,3 @@
-// crates/wolf-host/src/text_entry.rs
 //! The keyboard input box for command 122 source 3: the
 //! text being typed, its cursor, and the edits keys make to it. Each host
 //! maps its own key events to [`EntryKey`].

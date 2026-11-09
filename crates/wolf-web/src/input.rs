@@ -1,4 +1,3 @@
-// crates/wolf-web/src/input.rs
 //! Browser keyboard events, the page's touch gamepad and connected
 //! gamepads to [`InputSnapshot`], and keys to input box edits.
 //!

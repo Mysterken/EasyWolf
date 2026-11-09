@@ -1,4 +1,3 @@
-// crates/wolf-android/src/hardware_keys.rs
 //! The keys of a hardware keyboard or gamepad (a controller that Android reports as keys)
 //! while a game runs: the arrows or D-pad, the confirm, cancel and sub keys, and Ctrl (no-clip).
 //! They join the on-screen gamepad's input for the game ([`HardwareKeys::snapshot`]), so a

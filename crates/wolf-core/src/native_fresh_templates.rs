@@ -1,4 +1,3 @@
-// crates/wolf-core/src/native_fresh_templates.rs
 //! The system blocks a fresh stream starts from: one per decoded layout, probed
 //! across the slot saves of the three builds. Each is the block of a game
 //! at its first frame: the play time and counter 0, no music playing, the

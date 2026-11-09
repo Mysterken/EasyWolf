@@ -1,4 +1,3 @@
-// crates/wolf-host/src/game_controls.rs
 //! Which controls a game reads, found without playing it: the key input commands (command 123) of
 //! its common events and maps ([`wolf_core::scan_key_requirements`]). The touch gamepad shows the
 //! buttons the game uses and the library's details sheet lists them.

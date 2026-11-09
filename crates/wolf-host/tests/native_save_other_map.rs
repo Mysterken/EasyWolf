@@ -1,4 +1,3 @@
-// crates/wolf-host/tests/native_save_other_map.rs
 //! A save written on another map than the one it was loaded on: a real save is loaded, the
 //! hero is transferred to another map, the engine saves, and the map record,
 //! hero, variables and changeable database of the written file are the

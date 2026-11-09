@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/probe_taps.rs
 //! Measures the tap probe (`wolf_host::probe`, an `EASYWolf` host experiment)
 //! on the script screens of the v3.691 Sample Game, headless: for each text
 //! picture of a screen, the probe is asked for the key presses that bring the

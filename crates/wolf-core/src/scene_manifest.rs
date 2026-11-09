@@ -1,4 +1,3 @@
-// crates/wolf-core/src/scene_manifest.rs
 //! The files a map's events refer to, read from the map alone: where its
 //! transfers lead and which character sheets, pictures and sounds its events
 //! use. A host that streams a game fetches these before the player gets

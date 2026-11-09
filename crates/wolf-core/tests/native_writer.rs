@@ -1,4 +1,3 @@
-// crates/wolf-core/tests/native_writer.rs
 //! The native save writer against every slot save under `.targets`: a save loaded
 //! and saved again with no change gives the base's stream back, and a change
 //! to one engine-owned value changes only that field. Skipped when

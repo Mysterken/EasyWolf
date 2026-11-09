@@ -1,4 +1,3 @@
-// crates/wolf-android/src/all_files.rs
 //! The "storage" flavour's question: is All files access granted? Built only with the `all-files`
 //! feature, which `tools/package_apk.py --storage` turns on together with the
 //! `MANAGE_EXTERNAL_STORAGE` permission in the manifest.

@@ -1,4 +1,3 @@
-// crates/wolf-host/src/library/mod.rs
 //! The library of games on the device: the folders and `.zip` archives in the
 //! `Games` folders, described without loading them ([`scan_dirs`]), and the
 //! engine started for the one the player picks ([`DiskLibrary::start`]).

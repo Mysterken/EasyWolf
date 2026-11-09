@@ -1,4 +1,3 @@
-// crates/wolf-core/src/native_characters.rs
 //! The character of a map event, built from the event's pages.
 //!
 //! A save on a map the base does not hold has no character to patch for the

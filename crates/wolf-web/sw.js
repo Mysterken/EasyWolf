@@ -1,4 +1,3 @@
-// crates/wolf-web/sw.js
 //
 // The offline shell of the browser client: index.html, the wasm module that
 // pkg/ holds, the manifest and the icons are kept in the `easywolf-shell:v1`

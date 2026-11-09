@@ -1,4 +1,3 @@
-// crates/wolf-parsers/src/pe_icon.rs
 //! The icon embedded in a Windows executable's PE resources (`RT_GROUP_ICON` +
 //! `RT_ICON`), read without running or loading the executable.
 

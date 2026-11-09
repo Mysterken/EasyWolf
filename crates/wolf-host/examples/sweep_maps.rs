@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/sweep_maps.rs
 //! Isolated map sweeper: puts the hero on every map of a game, each on a
 //! fresh engine, and runs it for a second of game time. The story walls that
 //! stop a walking bot (`explore_game`) do not matter here: each room is

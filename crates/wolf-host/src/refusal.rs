@@ -1,4 +1,3 @@
-// crates/wolf-host/src/refusal.rs
 //! Games the player does not play, and why.
 //!
 //! A game is refused when its data is locked in a way the player does not

@@ -1,4 +1,3 @@
-// crates/wolf-web/src/platform.rs
 //! What a phone or laptop offers a game being played: keeping the screen on
 //! ([`WakeLock`]) and a short buzz under the thumb ([`vibrate`]). Both are
 //! courtesies, so a browser without them, or one that refuses, gets no error.

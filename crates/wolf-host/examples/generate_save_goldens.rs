@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/generate_save_goldens.rs
 //! Generates the save-state catalog of a game: for each
 //! map of the game it finds a tile to stand on, a tile facing an event that talks, and a tile with
 //! an open step in front, puts a fresh game's hero there with command 130 as an event would, saves

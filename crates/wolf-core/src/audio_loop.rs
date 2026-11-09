@@ -1,4 +1,3 @@
-// crates/wolf-core/src/audio_loop.rs
 //! Loop points a music file carries in its own tags.
 //!
 //! The editor's manual (`04ev_sound`, "hidden feature"): when a BGM or BGS

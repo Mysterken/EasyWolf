@@ -1,4 +1,3 @@
-// crates/wolf-core/examples/save_invariants.rs
 //! Per layout, which bytes of a character (map events at rest, hero, followers) and of the
 //! system block are equal in every native save under `.targets`, and which differ
 //! (the input of the fresh stream's constants table).

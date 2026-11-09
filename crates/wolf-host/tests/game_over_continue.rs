@@ -1,4 +1,3 @@
-// crates/wolf-host/tests/game_over_continue.rs
 //! a v2.x Wolf game's game over, then CONTINUE: the map 102 event hides the hero (command 270 and a
 //! route fading her to opacity 0) and calls CE 39, whose CONTINUE answer loads `Save/AutoSave.sav`.
 //! The load puts back the hero as the save held her, visible, and leaves the system variables the

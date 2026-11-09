@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/verify_support/mod.rs
 //! Shared by the autonomous verification tools (`audit_game_static`,
 //! `sweep_maps` and `fuzz_common_events`): the `--target` aliases, the flag
 //! parser, a case-insensitive index of the game's files and the list of the

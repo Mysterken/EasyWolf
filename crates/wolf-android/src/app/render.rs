@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/render.rs
 //! Frames: the library tick, the game frame with the overlays drawn over it, and the presentation
 //! settings of the library screen.
 

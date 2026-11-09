@@ -1,4 +1,3 @@
-// crates/wolf-host/src/engine/mem_report.rs
 //! [`EngineHost::memory_report`]: the bytes the host keeps, by owner (feature `mem-stats`).
 
 use super::EngineHost;

@@ -1,4 +1,3 @@
-// crates/wolf-host/src/slint_ui.rs
 //! The Rust side of the `.slint` files: one compilation (`ui/main.slint`, see `build.rs`) holds the
 //! settings modal and the game launcher, because `slint::include_modules!` reads a single output.
 

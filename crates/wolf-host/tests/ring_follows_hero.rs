@@ -1,4 +1,3 @@
-// crates/wolf-host/tests/ring_follows_hero.rs
 //! a v2.x Wolf game's flashlight ring (Common Event 40, picture 500) follows the hero by command 124's
 //! screen X / Y (character fields 6 and 7), which are the character's drawn pixel position on the
 //! screen, not the tile it steps to: the ring moves with the hero's 4 pixels a tick instead of

@@ -1,4 +1,3 @@
-// crates/wolf-host/src/opt_out.rs
 //! Games whose developer asked that they not be played with `EASYWolf`.
 //!
 //! A request from a game's developer is honoured for that game: the game is

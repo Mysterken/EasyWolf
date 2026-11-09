@@ -1,0 +1,57 @@
+# Credits
+
+EASYWolf stands on the work of other people. This page thanks them.
+
+## The original creators
+
+**WOLF RPG Editor** is made by **SmokingWOLF** and **SilverSecond**. Every game EASYWolf plays
+exists because of their editor, and the formats and behavior EASYWolf reproduces are theirs.
+EASYWolf is an independent project and is not affiliated with, endorsed by or sponsored by them.
+*WOLF RPG Editor* is their software and trademark (see [LEGAL.md](LEGAL.md)).
+
+## Open-source software
+
+EASYWolf is written in Rust and is built on these libraries. Each one is distributed under its own
+license; see its project page for the terms.
+
+| Area | Libraries |
+| --- | --- |
+| Launcher and settings interface | [Slint](https://slint.dev) |
+| Graphics and windowing | [wgpu](https://wgpu.rs), [winit](https://github.com/rust-windowing/winit), [softbuffer](https://github.com/rust-windowing/softbuffer) |
+| Audio | [rodio](https://github.com/RustAudio/rodio), [cpal](https://github.com/RustAudio/cpal), [symphonia](https://github.com/pdeljanov/Symphonia), [rustysynth](https://github.com/sinshu/rustysynth) |
+| File formats and text | [binrw](https://binrw.rs), [encoding_rs](https://github.com/hsivonen/encoding_rs), [lz4_flex](https://github.com/PSeitz/lz4_flex), [miniz_oxide](https://github.com/Frommi/miniz_oxide) |
+| Fonts | [fontdue](https://github.com/mooman219/fontdue), [ttf-parser](https://github.com/harfbuzz/ttf-parser) (a patched copy is in `third_party/ttf-parser`) |
+| Memory and byte handling | [bytemuck](https://github.com/Lokathor/bytemuck) |
+| Android | [ndk](https://github.com/rust-mobile/ndk) |
+| Tests | [pretty_assertions](https://github.com/rust-pretty-assertions/rust-pretty-assertions) |
+
+The complete list, with exact versions, is in `Cargo.lock`.
+
+### Reference material
+
+The binary formats are described in the community's open schemas. These projects were read for
+their structure and are not dependencies; EASYWolf's parsers are its own:
+
+- [Kaitai Struct](https://kaitai.io) descriptions of the editor's file formats.
+- Community converters and translation tools for the formats, whose notes on text encoding and
+  string padding helped.
+
+### Bundled assets
+
+- **microGM**, the SoundFont that plays the MIDI music of games that bring none, is by Bruno
+  Lopez and is licensed under the WTFPL 2.0. Its attribution is in
+  [`crates/wolf-web/assets/README.md`](crates/wolf-web/assets/README.md).
+
+## The community
+
+- The **Woditor** reverse-engineering wiki contributors, who documented how the editor and its
+  games behave long before this project existed.
+- The **translation community**, whose tools and notes on the formats are a standing reference.
+- The **beta testers**, who played games on real devices and reported what did not match the
+  original.
+
+## License
+
+EASYWolf is an independent, clean-room implementation of the WOLF RPG Editor player. It is
+distributed under the terms of both the **MIT License** and the **Apache License (Version 2.0)**,
+at your option: see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

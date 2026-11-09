@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/inspect_typography.rs
 //! Typography inspector and autonomous game auditor.
 //!
 //! ```text

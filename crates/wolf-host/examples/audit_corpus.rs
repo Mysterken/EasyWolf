@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/audit_corpus.rs
 //! Corpus-wide verification: finds every playable game under a folder and runs
 //! the three autonomous tools on each, several games at a time, then prints one
 //! table and, on request, writes it as JSON and as a Markdown dashboard.

@@ -1,4 +1,3 @@
-// crates/wolf-web/src/sideload.rs
 //! A game dropped on the page: a `.zip`, `.7z` or `.rar` archive or an unpacked folder of any
 //! shape. The reading of both lives in [`wolf_host::sideload`], which the
 //! desktop and Android front ends share; it is re-exported here.

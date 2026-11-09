@@ -1,4 +1,3 @@
-// crates/wolf-host/src/clock.rs
 //! The monotonic clock of the desktop and Android hosts, for the play time
 //! (system variables 28 to 31). The browser has no `std::time::Instant`, so
 //! `wolf-web` brings its own from `performance.now()`.

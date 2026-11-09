@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/lifecycle.rs
 //! The app's life: starting and leaving a game, the surface, resizes, focus, memory trim, suspend and
 //! resume.
 

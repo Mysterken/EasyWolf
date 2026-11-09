@@ -1,4 +1,3 @@
-// crates/wolf-android/src/files.rs
 //! Where the game's files live on the device: the `Data` folder
 //! sideloaded onto the storage or packed into the APK.
 

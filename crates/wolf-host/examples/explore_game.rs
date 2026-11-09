@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/explore_game.rs
 //! Autonomous game explorer: a headless bot that boots a game, answers its
 //! title prompts, walks its maps toward every event it can reach, reads the
 //! dialogue and logs the room-to-room transitions it finds.

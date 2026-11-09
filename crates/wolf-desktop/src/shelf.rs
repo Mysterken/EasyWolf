@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/shelf.rs
 //! The console shelf: what the desktop player shows when it is started with no game to play (no
 //! command line game, no `EASYWOLF_DATA_DIR`, no `Data` folder or `Data.wolf` to be found). It is
 //! the launcher of the other front ends ([`SlintLauncher`]) over a [`DiskLibrary`] of the games in

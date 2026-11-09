@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/tests.rs
 use super::launcher::is_project_link;
 use super::*;
 use pretty_assertions::assert_eq;

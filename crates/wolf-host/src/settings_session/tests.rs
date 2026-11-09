@@ -1,0 +1,1167 @@
+use super::*;
+use pretty_assertions::assert_eq;
+use wolf_core::RecordingAudio;
+use wolf_render::Color;
+use wolf_render::overlay::HudCorner;
+
+use crate::settings::HudMode;
+use crate::settings_overlay::SettingsTab;
+
+fn session() -> SettingsSession {
+    SettingsSession::new(PlayerSettings::default())
+}
+
+fn open_on_audio(session: &mut SettingsSession) {
+    session.overlay.open(SettingsTab::Audio);
+}
+
+fn host() -> EngineHost {
+    EngineHost::new(crate::AssetLoader::load_from(None))
+}
+
+/// A face with a glyph for every printable ASCII character.
+fn ascii_face() -> Arc<fontdue::Font> {
+    use wolf_render::test_font::{TestGlyph, synthetic_font_with};
+    let glyphs: Vec<TestGlyph> = (' '..='~')
+        .map(|c| TestGlyph {
+            c,
+            advance: 600,
+            bottom: 0,
+        })
+        .collect();
+    let bytes = synthetic_font_with("Ascii", &glyphs, 800);
+    Arc::new(fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap())
+}
+
+/// The window of a pointer test, and a layer drawn once so the Slint modal has its size.
+const WINDOW: (u32, u32) = (1280, 720);
+
+/// Opens the modal's frame for `session` (it is sized and laid out by its first compose).
+fn compose_once(session: &mut SettingsSession) {
+    session.compose(WINDOW.0, WINDOW.1, &HudStats::default());
+}
+
+/// A tap on the widget `spot` of the open modal: press and release at the same place.
+fn tap(session: &mut SettingsSession, spot: ModalSpot) {
+    let (x, y) = session
+        .slint
+        .as_ref()
+        .expect("the modal is open")
+        .spot(spot);
+    assert!(session.press(x, y, WINDOW.0, WINDOW.1));
+    assert!(session.release(x, y, WINDOW.0, WINDOW.1));
+}
+
+#[test]
+fn the_pill_is_slints_and_the_overlay_font_leaves_it_as_it_is() {
+    let (w, h) = (960, 540);
+    let stats = HudStats {
+        fps: 60.0,
+        ..HudStats::default()
+    };
+    let mut session = SettingsSession::new(PlayerSettings {
+        hud_mode: HudMode::Standard,
+        hud_corner: HudCorner::TopRight,
+        ..PlayerSettings::default()
+    });
+    let pill = session.compose(w, h, &stats).pixels().to_vec();
+    let drawn: Vec<usize> = (0..pill.len()).filter(|i| pill[*i].a != 0).collect();
+    assert!(!drawn.is_empty(), "the pill is drawn");
+    // Only the capsule in the top right corner: nothing in the left half or the lower half.
+    let (columns, rows): (Vec<usize>, Vec<usize>) = drawn
+        .iter()
+        .map(|i| (i % w as usize, i / w as usize))
+        .unzip();
+    assert!(*columns.iter().min().unwrap() > w as usize / 2);
+    assert!(*rows.iter().max().unwrap() < h as usize / 4);
+    // A translucent fill and some opaque text.
+    assert!(pill.iter().any(|p| p.a != 0 && p.a < 255));
+
+    // The overlay's font is for the console's text; the Slint pill is the same in either.
+    session.set_font(Some(ascii_face()));
+    assert!(session.font().is_some());
+    assert_eq!(session.compose(w, h, &stats).pixels(), pill);
+    session.set_font(None);
+    assert_eq!(session.compose(w, h, &stats).pixels(), pill);
+}
+
+#[test]
+fn the_pill_moves_with_its_corner_and_goes_when_switched_off() {
+    let (w, h) = (960, 540);
+    let stats = HudStats::default();
+    let mut session = SettingsSession::new(PlayerSettings {
+        hud_mode: HudMode::Minimal,
+        hud_corner: HudCorner::TopLeft,
+        ..PlayerSettings::default()
+    });
+    let top_left = session.compose(w, h, &stats).pixels().to_vec();
+    assert!(top_left[(20 * w as usize) + 40].a != 0, "in the top left");
+    session.settings.hud_corner = HudCorner::BottomRight;
+    let bottom_right = session.compose(w, h, &stats).pixels().to_vec();
+    assert!(
+        top_left[(20 * w as usize) + 40].a != 0 && bottom_right[(20 * w as usize) + 40].a == 0,
+        "the old corner is cleared"
+    );
+    assert!(
+        bottom_right
+            .iter()
+            .rev()
+            .take(w as usize * 40)
+            .any(|p| p.a != 0)
+    );
+    session.settings.hud_mode = HudMode::Off;
+    assert!(
+        session
+            .compose(w, h, &stats)
+            .pixels()
+            .iter()
+            .all(|p| p.a == 0),
+        "nothing of the pill is left"
+    );
+}
+
+#[test]
+fn an_open_panel_is_slints_and_a_press_outside_its_card_closes_it() {
+    let (w, h) = (1280, 720);
+    let mut session = SettingsSession::new(PlayerSettings {
+        developer_options: true,
+        ..PlayerSettings::default()
+    });
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    assert!(host.hud.is_external(), "the session draws the panel");
+    host.hud.toggle(wolf_render::HudTab::Engine);
+    let dimmed = session
+        .compose_with_host(w, h, &HudStats::default(), Some(&host))
+        .pixels()
+        .to_vec();
+    assert!(dimmed[0].a > 0, "the backdrop covers the game's corner");
+    assert!(
+        dimmed[(h as usize / 2) * w as usize + w as usize / 2].a > 200,
+        "the card is nearly opaque"
+    );
+    // A press in the corner is the panel's; the next sync lets the Slint panel answer it.
+    assert!(host.hud.handle_click(2, 2, w, h));
+    assert!(host.hud.is_open(), "answered by the next tick");
+    session.sync_host(&mut host, false);
+    assert!(!host.hud.is_open());
+    let cleared = session.compose_with_host(w, h, &HudStats::default(), Some(&host));
+    assert!(cleared.pixels().iter().all(|p| p.a == 0));
+}
+
+#[test]
+fn the_quick_tools_flip_the_developer_settings_only_while_it_is_unlocked() {
+    let mut session = SettingsSession::new(PlayerSettings::default());
+    session.toggle_tool(HudTool::NoClip);
+    session.toggle_tool(HudTool::Collisions);
+    assert!(!session.settings().no_clip, "locked: nothing");
+    assert!(!session.settings().show_collision);
+    assert!(!session.has_unsaved());
+
+    session.settings.developer_options = true;
+    let mut host = host();
+    session.toggle_tool(HudTool::NoClip);
+    session.toggle_tool(HudTool::Collisions);
+    session.toggle_tool(HudTool::EventIds);
+    assert!(session.no_clip());
+    assert!(session.has_unsaved(), "an edit to save");
+    session.sync_host(&mut host, false);
+    assert!(host.events.world.no_clip);
+    assert!(host.show_collision && host.show_event_ids);
+    session.toggle_tool(HudTool::NoClip);
+    session.sync_host(&mut host, false);
+    assert!(!host.events.world.no_clip);
+}
+
+#[test]
+fn the_panels_stepper_speeds_the_game_up_without_a_key() {
+    let mut session = SettingsSession::new(PlayerSettings {
+        developer_options: true,
+        fast_forward_speed: 3,
+        ..PlayerSettings::default()
+    });
+    assert_eq!(session.tick_multiplier(false), 1);
+    session.hud_speed = 5;
+    assert_eq!(session.tick_multiplier(false), 5);
+    assert_eq!(session.tick_multiplier(true), 5, "the faster of the two");
+    session.hud_speed = 2;
+    assert_eq!(session.tick_multiplier(true), 3);
+    session.settings.developer_options = false;
+    assert_eq!(session.tick_multiplier(true), 1, "locked: none");
+}
+
+#[test]
+fn the_launcher_button_closes_the_modal_and_is_taken_once() {
+    let mut session = session();
+    assert!(!session.take_return_to_launcher());
+    session.toggle();
+    compose_once(&mut session);
+    tap(&mut session, ModalSpot::Return);
+    assert!(!session.is_open());
+    assert!(session.take_return_to_launcher());
+    assert!(!session.take_return_to_launcher());
+}
+
+fn owned(texts: [&str; 4]) -> (String, String, String, String) {
+    let [a, b, c, d] = texts.map(str::to_owned);
+    (a, b, c, d)
+}
+
+fn mad_father() -> SettingsContext {
+    SettingsContext::Game {
+        title: "a v2.x Wolf game".to_owned(),
+        game_id: "mad-father".to_owned(),
+    }
+}
+
+#[test]
+fn the_system_settings_over_the_library_have_a_close_button_that_only_closes() {
+    let mut session = session();
+    session.set_context(SettingsContext::System, false);
+    session.toggle();
+    compose_once(&mut session);
+    tap(&mut session, ModalSpot::Return);
+    assert!(!session.is_open());
+    assert!(!session.take_return_to_launcher());
+    assert!(!session.take_reset_to_defaults());
+}
+
+#[test]
+fn without_a_launcher_the_in_game_button_quits_the_game() {
+    for context in [SettingsContext::System, mad_father()] {
+        let mut session = session();
+        session.set_context(context.clone(), true);
+        assert_eq!(context.footer(true, true).label(), "Return to Launcher");
+        assert_eq!(context.footer(true, false).label(), "Quit Game");
+        session.set_has_launcher(false);
+        session.toggle();
+        compose_once(&mut session);
+        tap(&mut session, ModalSpot::Return);
+        assert!(!session.is_open());
+        // Taken as the other button is: the front end ends the app on it.
+        assert!(session.take_return_to_launcher());
+        assert!(!session.take_reset_to_defaults());
+    }
+    // Over a library the button is not the quit button, launcher or not.
+    assert_eq!(
+        SettingsContext::System.footer(false, false).label(),
+        "Close"
+    );
+}
+
+#[test]
+fn a_games_settings_in_the_game_return_to_the_launcher() {
+    let mut session = session();
+    session.set_context(mad_father(), true);
+    session.toggle();
+    compose_once(&mut session);
+    tap(&mut session, ModalSpot::Return);
+    assert!(!session.is_open());
+    assert!(session.take_return_to_launcher());
+    assert!(!session.take_reset_to_defaults());
+}
+
+#[test]
+fn a_games_settings_over_the_library_reset_and_stay_open_showing_the_defaults() {
+    let mut session = SettingsSession::new(PlayerSettings {
+        master_volume: 20,
+        ..PlayerSettings::default()
+    });
+    session.set_context(mad_father(), false);
+    session.toggle();
+    compose_once(&mut session);
+    tap(&mut session, ModalSpot::Return);
+    assert!(session.is_open());
+    assert!(!session.take_return_to_launcher());
+    assert!(session.take_reset_to_defaults());
+    assert!(!session.take_reset_to_defaults());
+    // Nothing was edited: the reset is the front end's to carry out.
+    assert!(!session.has_unsaved());
+    session.apply_defaults(PlayerSettings::default());
+    assert_eq!(session.settings().master_volume, 100);
+    assert!(!session.has_unsaved());
+    compose_once(&mut session);
+    assert_eq!(session.settings().master_volume, 100);
+}
+
+#[test]
+fn the_modal_is_headed_by_its_context_from_the_first_frame() {
+    let mut session = session();
+    session.set_context(mad_father(), false);
+    assert_eq!(session.context(), &mad_father());
+    session.toggle();
+    compose_once(&mut session);
+    let slint = session.slint.as_ref().unwrap();
+    assert_eq!(
+        slint.context(),
+        owned([
+            "GAME OVERRIDE",
+            "Game Settings",
+            "a v2.x Wolf game",
+            "Reset to Defaults"
+        ])
+    );
+    // Switching while it is open changes the header at once.
+    session.set_context(SettingsContext::System, false);
+    let slint = session.slint.as_ref().unwrap();
+    assert_eq!(
+        slint.context(),
+        owned([
+            "EASYWOLF SYSTEM",
+            "System Settings",
+            "Global defaults applied to all games",
+            "Close"
+        ])
+    );
+}
+
+#[test]
+fn the_modal_toggles_and_freezes_the_game() {
+    let mut session = session();
+    assert!(!session.is_open() && !session.freezes_game());
+    session.toggle();
+    assert!(session.is_open() && session.freezes_game());
+    session.toggle();
+    assert!(!session.freezes_game());
+}
+
+#[test]
+fn open_opens_once_and_never_closes() {
+    let mut session = session();
+    session.open();
+    assert!(session.is_open());
+    session.open();
+    assert!(session.is_open(), "opening an open modal leaves it open");
+    session.close();
+    assert!(!session.is_open());
+}
+
+#[test]
+fn input_is_taken_only_while_open() {
+    let mut session = session();
+    assert!(!session.nav(SettingsNav::Down));
+    assert!(!session.press(5, 5, 1280, 720));
+    session.toggle();
+    assert!(session.nav(SettingsNav::Down));
+    compose_once(&mut session);
+    assert!(session.press(5, 5, 1280, 720), "the backdrop is taken too");
+    assert!(
+        session.is_open(),
+        "a press only closes the modal once it is lifted"
+    );
+    assert!(session.release(5, 5, 1280, 720));
+    assert!(!session.is_open(), "a tap outside the card closes it");
+}
+
+#[test]
+fn a_closed_modal_has_no_gear_to_press_and_takes_every_touch_to_the_game() {
+    let mut session = session();
+    let (w, h) = (1280, 720);
+    // The corners where the gear sat, with the HUD in either corner, and the middle.
+    for corner in [HudCorner::TopRight, HudCorner::TopLeft] {
+        session.settings.hud_mode = HudMode::Standard;
+        session.settings.hud_corner = corner;
+        for (x, y) in [
+            (w - 40, 40),
+            (40, 40),
+            (40, h - 40),
+            (w - 40, h - 40),
+            (640, 360),
+        ] {
+            let (x, y) = (i32::try_from(x).unwrap(), i32::try_from(y).unwrap());
+            assert!(!session.press(x, y, w, h), "({x}, {y}) goes to the game");
+            assert!(!session.is_open());
+        }
+    }
+    // The key still opens it, and a press then belongs to the modal.
+    session.toggle();
+    assert!(session.is_open());
+}
+
+#[test]
+fn the_modal_stands_as_a_dialog_until_it_is_made_a_drawer() {
+    let mut session = session();
+    assert_eq!(session.presentation(), SettingsPresentation::CenteredModal);
+    session.set_presentation(SettingsPresentation::SideDrawer);
+    assert_eq!(session.presentation(), SettingsPresentation::SideDrawer);
+    let (w, h) = (1280, 720);
+    session.toggle();
+    let drawn = |session: &mut SettingsSession| {
+        session
+            .compose(w, h, &HudStats::default())
+            .pixels()
+            .to_vec()
+    };
+    let drawer = drawn(&mut session);
+    // The top right corner of the window is the drawer's card, not the backdrop.
+    let corner = drawer[w as usize - 3 + 2 * w as usize];
+    assert_eq!(corner.a, 255, "the drawer reaches the corner");
+    // Changing the stance while it is open takes effect on the next frame.
+    session.set_presentation(SettingsPresentation::CenteredModal);
+    let dialog = drawn(&mut session);
+    assert!(dialog[w as usize - 3 + 2 * w as usize].a < 255);
+    // And a modal opened afterwards keeps the stance chosen.
+    session.set_presentation(SettingsPresentation::SideDrawer);
+    session.close();
+    session.toggle();
+    assert_eq!(drawn(&mut session)[w as usize - 3 + 2 * w as usize].a, 255);
+}
+
+#[test]
+fn an_edit_is_reported_for_saving_once() {
+    let mut session = session();
+    assert!(!session.take_save(false));
+    session.toggle();
+    session.nav(SettingsNav::NextTab);
+    assert!(!session.has_unsaved(), "moving between tabs edits nothing");
+    open_on_audio(&mut session);
+    session.nav(SettingsNav::Left);
+    assert_eq!(session.settings().master_volume, 95);
+    assert!(session.has_unsaved());
+    assert!(!session.take_save(true), "a held pointer defers the save");
+    assert!(session.take_save(false));
+    assert!(!session.take_save(false), "once per edit");
+    session.nav(SettingsNav::Left);
+    assert!(session.take_save(false));
+}
+
+#[test]
+fn a_tap_on_the_modal_can_edit_the_settings() {
+    let mut session = session();
+    session.toggle();
+    compose_once(&mut session);
+    tap(&mut session, ModalSpot::LeftHanded);
+    assert!(session.settings().left_handed);
+    assert!(session.take_save(false));
+    tap(&mut session, ModalSpot::LeftHanded);
+    assert_eq!(session.settings(), &PlayerSettings::default());
+}
+
+#[test]
+fn a_drag_edits_a_slider_and_nothing_else() {
+    let (w, h) = WINDOW;
+    let mut session = session();
+    // Closed: no drag.
+    assert!(!session.drag(640, 360, w, h));
+
+    // A tap flips the switch once; a finger that presses it and slides away to lift elsewhere
+    // edits nothing more.
+    session.overlay.open(SettingsTab::Controls);
+    compose_once(&mut session);
+    tap(&mut session, ModalSpot::LeftHanded);
+    assert!(session.settings().left_handed);
+    assert!(session.take_save(false));
+    let (x, y) = session.modal_spot(w, h, ModalSpot::LeftHanded).unwrap();
+    assert!(session.press(x, y, w, h));
+    for step in (0..=400).step_by(20) {
+        session.drag(x - step, y, w, h);
+    }
+    session.release(x - 400, y, w, h);
+    assert!(session.settings().left_handed);
+    assert!(!session.has_unsaved(), "sliding off a switch is no edit");
+
+    // Over a slider it follows the pointer, and is an edit.
+    assert!(session.take_save(false) || !session.has_unsaved());
+    let (left, y) = session.modal_spot(w, h, ModalSpot::OpacityLeft).unwrap();
+    let (right, _) = session.modal_spot(w, h, ModalSpot::OpacityRight).unwrap();
+    assert!(session.press(left, y, w, h));
+    // The page scrolls, and a scrolling page holds a press back for a moment (to tell a drag of
+    // the page from a touch of a control) before it reaches the slider.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    compose_once(&mut session);
+    assert!(session.drag(right + 40, y, w, h));
+    assert_eq!(session.settings().pad_opacity, 1.0, "the ends hold");
+    assert!(session.has_unsaved());
+    assert!(!session.take_save(true), "a held pointer defers the save");
+    session.release(right, y, w, h);
+    assert!(session.take_save(false));
+}
+
+#[test]
+fn reset_tab_puts_back_only_the_shown_tab() {
+    let mut session = SettingsSession::new(PlayerSettings {
+        left_handed: true,
+        master_volume: 40,
+        ..PlayerSettings::default()
+    });
+    session.toggle();
+    compose_once(&mut session);
+    tap(&mut session, ModalSpot::Reset);
+    assert!(session.is_open());
+    assert!(
+        !session.settings().left_handed,
+        "the Controls tab was reset"
+    );
+    assert_eq!(
+        session.settings().master_volume,
+        40,
+        "the Audio tab was not"
+    );
+    assert!(session.take_save(false));
+}
+
+#[test]
+fn the_close_buttons_close_the_modal() {
+    for spot in [ModalSpot::CloseX, ModalSpot::Close] {
+        let mut session = session();
+        session.toggle();
+        compose_once(&mut session);
+        tap(&mut session, spot);
+        assert!(!session.is_open(), "{spot:?}");
+        assert!(!session.take_return_to_launcher());
+    }
+}
+
+#[test]
+fn keyboard_edits_show_in_the_modal_and_a_slider_keeps_its_steps() {
+    let mut session = session();
+    open_on_audio(&mut session);
+    compose_once(&mut session);
+    session.nav(SettingsNav::Left);
+    assert_eq!(session.settings().master_volume, 95);
+    let shown = session.slint.as_ref().unwrap().shown_master_volume();
+    assert!((shown - 0.95).abs() < 1e-6);
+    // The modal is on the Audio tab; the System tab comes next, then the first one again.
+    session.nav(SettingsNav::NextTab);
+    assert_eq!(
+        session.slint.as_ref().unwrap().shown_tab(),
+        SettingsTab::System.index()
+    );
+    session.nav(SettingsNav::NextTab);
+    assert_eq!(
+        session.slint.as_ref().unwrap().shown_tab(),
+        SettingsTab::Controls.index()
+    );
+}
+
+#[test]
+fn replacing_the_settings_is_an_edit_only_when_they_differ() {
+    let mut session = session();
+    session.replace_settings(PlayerSettings::default());
+    assert!(!session.has_unsaved());
+    session.replace_settings(PlayerSettings {
+        master_volume: 10,
+        ..PlayerSettings::default()
+    });
+    assert!(session.has_unsaved());
+    assert_eq!(session.settings().master_volume, 10);
+}
+
+#[test]
+fn the_volumes_follow_the_edits_through_the_wrapped_audio() {
+    let recording = RecordingAudio::new();
+    let mut session = SettingsSession::new(PlayerSettings {
+        master_volume: 50,
+        ..PlayerSettings::default()
+    });
+    let audio = session.wrap_audio(Box::new(recording.clone()));
+    audio.play_bgm(&wolf_core::BgmTrack::from_percents(
+        "BGM/a.ogg".into(),
+        100,
+        100,
+    ));
+    assert!((recording.log().bgm.unwrap().volume - 0.5).abs() < 1e-6);
+
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    assert!(recording.log().bgm_levels.is_empty(), "unchanged volumes");
+    session.replace_settings(PlayerSettings {
+        master_volume: 100,
+        ..session.settings().clone()
+    });
+    session.sync_host(&mut host, false);
+    assert_eq!(recording.log().bgm_levels, vec![2.0]);
+    session.sync_host(&mut host, false);
+    assert_eq!(recording.log().bgm_levels.len(), 1, "applied once per edit");
+}
+
+#[test]
+fn clearing_the_audio_lets_go_of_the_wrapped_engine() {
+    struct Probe(std::rc::Rc<std::cell::Cell<bool>>);
+    impl wolf_core::AudioEngine for Probe {
+        fn play_sound(&self, _: &wolf_core::audio::SoundEffect) {}
+        fn play_bgm(&self, _: &wolf_core::BgmTrack) {}
+        fn stop_bgm(&self) {}
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    let dropped = std::rc::Rc::<std::cell::Cell<bool>>::default();
+    let mut session = session();
+    let audio = session.wrap_audio(Box::new(Probe(dropped.clone())));
+    drop(audio);
+    assert!(!dropped.get(), "the volume handle still holds the engine");
+    session.clear_audio();
+    assert!(dropped.get(), "the engine is gone with its handle");
+    // A second clear, or a sync with no audio, is harmless.
+    session.clear_audio();
+    session.sync_host(&mut host(), false);
+}
+
+#[test]
+fn the_host_follows_the_tap_switches_and_no_clip() {
+    let mut session = session();
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    assert!(host.tap_to_walk && host.tap_interact);
+    assert!(!host.events.world.no_clip);
+
+    session.replace_settings(PlayerSettings {
+        tap_to_walk: false,
+        tap_to_interact: false,
+        tap_assist: true,
+        ..PlayerSettings::default()
+    });
+    session.sync_host(&mut host, false);
+    assert!(!host.tap_to_walk && !host.tap_interact && host.tap_assist);
+
+    // No-clip counts only with the developer options unlocked, and a held key adds to it.
+    session.replace_settings(PlayerSettings {
+        no_clip: true,
+        ..PlayerSettings::default()
+    });
+    session.sync_host(&mut host, false);
+    assert!(!host.events.world.no_clip, "locked");
+    session.sync_host(&mut host, true);
+    assert!(host.events.world.no_clip, "the held key");
+    session.replace_settings(PlayerSettings {
+        no_clip: true,
+        developer_options: true,
+        ..PlayerSettings::default()
+    });
+    session.sync_host(&mut host, false);
+    assert!(host.events.world.no_clip, "unlocked");
+    session.sync_host(&mut host, false);
+    assert!(session.no_clip());
+}
+
+#[test]
+fn the_host_follows_the_pointer_settings_and_the_overlays_only_when_unlocked() {
+    let mut session = session();
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    assert!(host.two_finger_cancel);
+    assert_eq!(host.long_press_ms, 500);
+    assert!(!host.show_collision && !host.show_event_ids);
+
+    session.replace_settings(PlayerSettings {
+        two_finger_cancel: false,
+        long_press_ms: 900,
+        show_collision: true,
+        show_event_ids: true,
+        ..PlayerSettings::default()
+    });
+    session.sync_host(&mut host, false);
+    assert!(!host.two_finger_cancel);
+    assert_eq!(host.long_press_ms, 900);
+    assert!(
+        !host.show_collision && !host.show_event_ids,
+        "the developer options are locked"
+    );
+
+    session.replace_settings(PlayerSettings {
+        developer_options: true,
+        show_collision: true,
+        show_event_ids: false,
+        ..PlayerSettings::default()
+    });
+    session.sync_host(&mut host, false);
+    assert!(host.show_collision && !host.show_event_ids);
+}
+
+#[test]
+fn the_fast_forward_multiplier_needs_the_developer_options_and_a_held_key() {
+    for speed in 2..=8 {
+        let mut session = session();
+        session.replace_settings(PlayerSettings {
+            developer_options: true,
+            fast_forward_speed: speed,
+            ..PlayerSettings::default()
+        });
+        assert_eq!(session.tick_multiplier(true), speed);
+        assert_eq!(session.tick_multiplier(false), 1, "key up");
+    }
+    let mut locked = session();
+    locked.replace_settings(PlayerSettings {
+        fast_forward_speed: 5,
+        ..PlayerSettings::default()
+    });
+    assert_eq!(locked.tick_multiplier(true), 1, "locked");
+    // The setting's own range is the limit.
+    let mut wild = session();
+    wild.replace_settings(PlayerSettings {
+        developer_options: true,
+        fast_forward_speed: 99,
+        ..PlayerSettings::default()
+    });
+    assert_eq!(wild.tick_multiplier(true), 10);
+    wild.replace_settings(PlayerSettings {
+        developer_options: true,
+        fast_forward_speed: 0,
+        ..PlayerSettings::default()
+    });
+    assert_eq!(wild.tick_multiplier(true), 2);
+}
+
+#[test]
+fn the_fast_forward_switch_runs_the_game_fast_without_a_key_or_developer_mode() {
+    let mut session = session();
+    assert_eq!(session.tick_multiplier(false), 1);
+    session.replace_settings(PlayerSettings {
+        fast_forward_latch: true,
+        fast_forward_speed: 5,
+        ..PlayerSettings::default()
+    });
+    assert_eq!(
+        session.tick_multiplier(false),
+        5,
+        "no key, no developer mode"
+    );
+    assert_eq!(session.tick_multiplier(true), 5);
+    session.replace_settings(PlayerSettings {
+        fast_forward_latch: true,
+        developer_options: true,
+        fast_forward_speed: 4,
+        ..PlayerSettings::default()
+    });
+    assert_eq!(session.tick_multiplier(false), 4);
+    assert_eq!(session.tick_multiplier(true), 4);
+    session.replace_settings(PlayerSettings {
+        fast_forward_latch: true,
+        fast_forward_speed: 99,
+        ..PlayerSettings::default()
+    });
+    assert_eq!(session.tick_multiplier(false), 10, "the range is the limit");
+}
+
+#[test]
+fn a_drawer_in_place_redraws_only_its_own_strip() {
+    let mut session = session();
+    session.set_presentation(SettingsPresentation::SideDrawer);
+    session.open();
+    compose_once(&mut session);
+    let whole = session.layer().dirty().to_vec();
+    assert_eq!(whole.len(), 1);
+    assert_eq!(
+        whole[0].width, WINDOW.0,
+        "a drawer that slides is copied whole"
+    );
+    std::thread::sleep(Duration::from_millis(220));
+    for _ in 0..4 {
+        compose_once(&mut session);
+    }
+    assert!(!session.slint.as_ref().unwrap().drawer_is_moving());
+    let backdrop = session.layer().pixels()[0];
+    assert!(backdrop.a > 0, "the game is dimmed beside the drawer");
+    // Changes inside the drawer, one after another.
+    for _ in 0..3 {
+        tap(&mut session, ModalSpot::LeftHanded);
+        compose_once(&mut session);
+    }
+    let strip = session.layer().dirty().to_vec();
+    assert_eq!(strip.len(), 1);
+    let strip = strip[0];
+    assert!(strip.x > 0 && strip.width < WINDOW.0, "{strip:?}");
+    assert_eq!(
+        strip.x + strip.width,
+        WINDOW.0,
+        "the strip ends at the edge"
+    );
+    assert_eq!((strip.y, strip.height), (0, WINDOW.1));
+    assert_eq!(
+        session.layer().pixels()[0],
+        backdrop,
+        "the backdrop is kept"
+    );
+    // The drawer holds the strip: the widest it is, 480 logical pixels.
+    let bounds = session.slint.as_ref().unwrap().drawer_bounds().unwrap();
+    assert_eq!(i64::from(bounds.x), i64::from(strip.x));
+    // A dialog is copied whole.
+    let mut dialog = SettingsSession::new(PlayerSettings::default());
+    dialog.open();
+    compose_once(&mut dialog);
+    assert_eq!(dialog.layer().dirty()[0].width, WINDOW.0);
+}
+
+#[test]
+fn compose_draws_the_hud_and_then_the_modal_and_never_a_gear() {
+    let mut session = session();
+    let (w, h) = (1280, 720);
+    let stats = HudStats {
+        fps: 60.0,
+        ..HudStats::default()
+    };
+    let layer = session.compose(w, h, &stats);
+    assert!(
+        layer.drawn().is_empty(),
+        "nothing over the game while the HUD is off"
+    );
+    assert!(
+        layer
+            .pixels()
+            .iter()
+            .all(|pixel| *pixel == Color::TRANSPARENT)
+    );
+
+    session.settings.hud_mode = HudMode::Minimal;
+    let layer = session.compose(w, h, &stats);
+    assert_eq!(layer.drawn().len(), 1, "the HUD alone");
+    let inked = layer
+        .pixels()
+        .iter()
+        .filter(|pixel| **pixel != Color::TRANSPARENT)
+        .count();
+    assert!(inked > 0);
+
+    session.toggle();
+    let layer = session.compose(w, h, &stats);
+    assert_eq!(layer.drawn().len(), 1);
+    assert_eq!(layer.drawn()[0].width, w, "the modal covers the window");
+
+    session.toggle();
+    let layer = session.compose(w, h, &stats);
+    let covered = layer.pixels()[(h as usize / 2) * w as usize + w as usize / 2];
+    assert_eq!(covered, Color::TRANSPARENT, "the backdrop is gone");
+}
+
+#[test]
+fn compose_with_a_closed_panel_matches_compose() {
+    let (w, h) = (1280, 720);
+    let stats = HudStats::default();
+    let mut plain = session();
+    let expected = plain.compose(w, h, &stats).pixels().to_vec();
+    let mut with_host = session();
+    let host = host();
+    let layer = with_host.compose_with_host(w, h, &stats, Some(&host));
+    assert_eq!(layer.pixels(), expected.as_slice());
+}
+
+#[test]
+fn an_open_panel_takes_the_window_in_place_of_the_hud() {
+    use wolf_render::HudTab;
+    let mut session = session();
+    session.settings.hud_mode = HudMode::Minimal;
+    let mut host = host();
+    host.hud.toggle(HudTab::Engine);
+    let (w, h) = (1280, 720);
+    let stats = HudStats::default();
+    let layer = session.compose_with_host(w, h, &stats, Some(&host));
+    let [whole] = layer.drawn() else {
+        panic!("one full-window region");
+    };
+    assert_eq!((whole.width, whole.height), (w, h));
+    let corner = layer.pixels()[0];
+    assert_ne!(corner, Color::TRANSPARENT, "the backdrop dims the window");
+
+    host.hud.close();
+    let layer = session.compose_with_host(w, h, &stats, Some(&host));
+    assert_eq!(layer.drawn().len(), 1, "the HUD is back");
+    assert_eq!(layer.pixels()[0], Color::TRANSPARENT);
+}
+
+#[test]
+fn the_modal_wins_over_the_panel() {
+    use wolf_render::HudTab;
+    let mut session = session();
+    let mut host = host();
+    host.hud.toggle(HudTab::Engine);
+    session.toggle();
+    let (w, h) = (1280, 720);
+    let with_both = session
+        .compose_with_host(w, h, &HudStats::default(), Some(&host))
+        .pixels()
+        .to_vec();
+    let modal_alone = session
+        .compose(w, h, &HudStats::default())
+        .pixels()
+        .to_vec();
+    assert_eq!(with_both, modal_alone);
+}
+
+#[test]
+fn the_developer_row_closes_the_modal_and_opens_the_panel_on_the_engine_tab() {
+    use wolf_render::HudTab;
+    let mut session = SettingsSession::new(PlayerSettings {
+        developer_options: true,
+        ..PlayerSettings::default()
+    });
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    session.overlay.open(SettingsTab::System);
+    assert!(session.nav(SettingsNav::Up), "wraps to the last row");
+    assert!(session.is_open());
+    assert!(!host.hud.is_open());
+
+    assert!(session.nav(SettingsNav::Confirm));
+    assert!(!session.is_open(), "the modal is closed at once");
+    assert!(!host.hud.is_open(), "the panel opens with the next sync");
+    session.sync_host(&mut host, false);
+    assert_eq!(host.hud.tab(), HudTab::Engine);
+
+    // The request is spent: another sync does not toggle the panel off.
+    session.sync_host(&mut host, false);
+    assert_eq!(host.hud.tab(), HudTab::Engine);
+}
+
+#[test]
+fn a_tap_on_the_developer_button_opens_the_panel_even_over_another_tab() {
+    use wolf_render::HudTab;
+    let mut session = SettingsSession::new(PlayerSettings {
+        developer_options: true,
+        ..PlayerSettings::default()
+    });
+    let mut host = host();
+    host.hud.toggle(HudTab::Audio);
+    session.overlay.open(SettingsTab::System);
+    // A drawer in a window tall enough that the foot of the System page, where the developer
+    // rows are, shows without scrolling (a dialog is at most 680 logical pixels high).
+    session.set_presentation(SettingsPresentation::SideDrawer);
+    let (w, h) = (1280, 4800);
+    session.compose(w, h, &HudStats::default());
+    let (x, y) = session
+        .modal_spot(w, h, ModalSpot::Diagnostic)
+        .expect("the modal is open");
+    assert!(session.press(x, y, w, h));
+    assert!(session.release(x, y, w, h));
+    assert!(!session.is_open());
+    session.sync_host(&mut host, false);
+    assert_eq!(host.hud.tab(), HudTab::Engine);
+}
+
+/// Opens the System tab of `session` as a drawer in a window tall enough to show all of it.
+fn open_system(session: &mut SettingsSession) -> (u32, u32) {
+    session.overlay.open(SettingsTab::System);
+    session.set_presentation(SettingsPresentation::SideDrawer);
+    let size = (1280, 4800);
+    session.compose(size.0, size.1, &HudStats::default());
+    size
+}
+
+fn about_of_this_app() -> About {
+    About {
+        version: crate::update_check::APP_VERSION.to_owned(),
+        links: true,
+        updates: true,
+    }
+}
+
+#[test]
+fn the_repository_button_asks_the_front_end_to_open_the_repository_once() {
+    let mut session = SettingsSession::new(PlayerSettings::default());
+    session.set_about(Some(about_of_this_app()));
+    let (w, h) = open_system(&mut session);
+    assert_eq!(session.take_open_url(), None);
+    let (x, y) = session.modal_spot(w, h, ModalSpot::Repository).unwrap();
+    assert!(session.press(x, y, w, h));
+    assert!(session.release(x, y, w, h));
+    assert!(session.is_open(), "a link does not close the settings");
+    assert_eq!(
+        session.take_open_url().as_deref(),
+        Some("https://github.com/mysterken/EasyWolf")
+    );
+    assert_eq!(session.take_open_url(), None, "asked once");
+}
+
+#[test]
+fn the_check_button_asks_for_a_check_and_shows_it_under_way() {
+    use crate::update_check::UpdateStatus;
+    let mut session = SettingsSession::new(PlayerSettings::default());
+    session.set_about(Some(about_of_this_app()));
+    let (w, h) = open_system(&mut session);
+    assert!(!session.take_update_check());
+    let (x, y) = session.modal_spot(w, h, ModalSpot::CheckUpdates).unwrap();
+    session.press(x, y, w, h);
+    session.release(x, y, w, h);
+    assert!(session.take_update_check());
+    assert!(!session.take_update_check(), "asked once");
+    assert_eq!(session.update_status(), &UpdateStatus::Checking);
+}
+
+#[test]
+fn the_banner_opens_the_page_of_the_release_it_names() {
+    use crate::update_check::{Release, UpdateStatus};
+    let mut session = SettingsSession::new(PlayerSettings::default());
+    session.set_about(Some(about_of_this_app()));
+    session.set_update_status(UpdateStatus::Available(Release {
+        tag: "v9.9.9".to_owned(),
+    }));
+    let (w, h) = open_system(&mut session);
+    let (x, y) = session.modal_spot(w, h, ModalSpot::ViewRelease).unwrap();
+    session.press(x, y, w, h);
+    session.release(x, y, w, h);
+    assert_eq!(
+        session.take_open_url().as_deref(),
+        Some("https://github.com/mysterken/EasyWolf/releases/tag/v9.9.9")
+    );
+}
+
+#[test]
+fn a_status_set_before_the_modal_opens_is_shown_when_it_does() {
+    use crate::update_check::{Release, UpdateStatus};
+    let mut session = SettingsSession::new(PlayerSettings::default());
+    session.set_about(Some(about_of_this_app()));
+    session.set_update_status(UpdateStatus::Available(Release {
+        tag: "v0.2.0".to_owned(),
+    }));
+    open_system(&mut session);
+    assert!(
+        session
+            .modal_spot(1280, 4800, ModalSpot::ViewRelease)
+            .is_some()
+    );
+}
+
+#[test]
+fn a_games_own_settings_have_no_about() {
+    let mut session = SettingsSession::new(PlayerSettings::default());
+    session.set_about(Some(about_of_this_app()));
+    session.set_context(mad_father(), false);
+    session.overlay.open(SettingsTab::Display);
+    session.compose(1280, 4800, &HudStats::default());
+    assert!(!session.slint.as_ref().unwrap().is_about_shown());
+    session.set_context(SettingsContext::System, false);
+    assert!(session.slint.as_ref().unwrap().is_about_shown());
+}
+
+#[test]
+fn the_audio_tab_gets_the_players_levels() {
+    let mut session = session();
+    session.settings.master_volume = 40;
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    host.hud.toggle(wolf_render::HudTab::Audio);
+    // The same panel with other levels differs, so the levels reached it.
+    let paint = |host: &EngineHost| {
+        let mut pixels = vec![Color::TRANSPARENT; 800 * 600];
+        host.render_diagnostic_overlay(&mut OverlayCanvas::from_slice(800, 600, &mut pixels));
+        pixels
+    };
+    let first = paint(&host);
+    session.settings.master_volume = 90;
+    session.edited();
+    session.sync_host(&mut host, false);
+    assert_ne!(paint(&host), first);
+}
+
+#[test]
+fn adopted_settings_apply_without_asking_to_be_saved() {
+    let mut session = session();
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    session.adopt(PlayerSettings {
+        tap_to_walk: false,
+        ..PlayerSettings::default()
+    });
+    assert!(!session.has_unsaved());
+    session.sync_host(&mut host, false);
+    assert!(!host.tap_to_walk);
+    session.adopt(session.settings().clone());
+    assert!(!session.take_save(false));
+}
+
+#[test]
+fn a_new_host_gets_everything_again_after_a_rebind() {
+    let mut session = SettingsSession::new(PlayerSettings {
+        tap_to_walk: false,
+        ..PlayerSettings::default()
+    });
+    let mut first = host();
+    session.sync_host(&mut first, false);
+    assert!(!first.tap_to_walk);
+    let mut second = host();
+    session.sync_host(&mut second, false);
+    assert!(second.tap_to_walk, "nothing changed, nothing applied");
+    session.rebind();
+    session.sync_host(&mut second, false);
+    assert!(!second.tap_to_walk);
+}
+
+#[test]
+fn overlay_stats_come_from_the_host_measurements() {
+    let mut host = host();
+    let idle = host.overlay_stats(false);
+    assert_eq!((idle.fps, idle.frame_time_ms), (0.0, 0.0));
+    assert_eq!(idle.heap_bytes, None);
+    host.record_ticks(
+        std::time::Duration::ZERO,
+        1,
+        std::time::Duration::from_micros(40),
+    );
+    host.record_ticks(
+        std::time::Duration::from_secs(1),
+        60,
+        std::time::Duration::from_micros(2400),
+    );
+    host.record_draw(std::time::Duration::from_micros(700));
+    let stats = host.overlay_stats(false);
+    assert!(stats.fps > 55.0 && stats.fps < 65.0, "{}", stats.fps);
+    assert!((stats.frame_time_ms - 1000.0 / stats.fps).abs() < 1e-3);
+    assert_eq!((stats.tick_time_us, stats.draw_time_us), (40, 700));
+}
+
+#[test]
+fn the_modal_reopens_on_the_tab_it_showed_last() {
+    let mut session = session();
+    assert_eq!(session.last_tab(), SettingsTab::Controls);
+    session.toggle();
+    assert!(session.nav(SettingsNav::NextTab));
+    assert!(session.nav(SettingsNav::NextTab));
+    assert_eq!(session.last_tab(), SettingsTab::Display);
+    session.close();
+    assert!(!session.is_open());
+    session.open();
+    assert_eq!(session.overlay().active_tab(), Some(SettingsTab::Display));
+    session
+        .modal_spot(WINDOW.0, WINDOW.1, ModalSpot::Close)
+        .expect("open");
+    assert_eq!(session.slint.as_ref().unwrap().shown_tab(), 2);
+    // A tab picked on the modal itself is remembered too.
+    session.toggle();
+    session.toggle();
+    assert_eq!(session.overlay().active_tab(), Some(SettingsTab::Display));
+}
+
+#[test]
+fn a_drawer_slides_out_before_its_modal_is_dropped() {
+    let mut session = session();
+    session.set_presentation(SettingsPresentation::SideDrawer);
+    session.open();
+    compose_once(&mut session);
+    assert!(session.slint.is_some());
+    assert!(session.is_animating(), "it slides in");
+    session.close();
+    assert!(!session.is_open(), "the game does not wait for the slide");
+    compose_once(&mut session);
+    assert!(session.slint.is_some(), "still on its way out");
+    assert!(session.is_animating());
+    std::thread::sleep(Duration::from_millis(220));
+    for _ in 0..4 {
+        compose_once(&mut session);
+    }
+    assert!(session.slint.is_none(), "gone once it has slid out");
+    assert!(!session.is_animating());
+    // Opened again while it goes out: a fresh drawer.
+    session.open();
+    compose_once(&mut session);
+    session.close();
+    compose_once(&mut session);
+    session.open();
+    compose_once(&mut session);
+    assert!(
+        session
+            .slint
+            .as_ref()
+            .is_some_and(|slint| !slint.is_closing())
+    );
+}
+
+#[test]
+fn the_wheel_scrolls_the_open_modal_and_nothing_while_it_is_closed() {
+    let mut session = session();
+    assert!(!session.scroll(100, 100, 0.0, -50.0, WINDOW.0, WINDOW.1));
+    session.overlay.open(SettingsTab::Display);
+    assert!(session.scroll(640, 360, 0.0, -50.0, WINDOW.0, WINDOW.1));
+}

@@ -1,4 +1,3 @@
-// crates/wolf-core/src/native_patch.rs
 //! Writing the engine's state over a Game.exe state stream.
 //!
 //! [`NativeStream::patch`] starts from a base stream (the save the game was

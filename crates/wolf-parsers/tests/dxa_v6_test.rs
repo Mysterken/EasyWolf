@@ -1,4 +1,3 @@
-// crates/wolf-parsers/tests/dxa_v6_test.rs
 //! The archives of `DXArchive` v6 under `.targets/woditor_games` (not checked
 //! in): each opens, every file read decodes to the size its record names, and
 //! the game's `Game.dat` parses. The archives are found by their headers,

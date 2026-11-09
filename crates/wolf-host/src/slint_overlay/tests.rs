@@ -1,0 +1,1347 @@
+use super::*;
+use pretty_assertions::assert_eq;
+
+const SIZE: (u32, u32) = (960, 540);
+
+fn overlay(settings: &PlayerSettings) -> SlintOverlay {
+    let mut overlay = SlintOverlay::new(settings, &[], SettingsTab::Controls);
+    overlay.resize(SIZE.0, SIZE.1);
+    overlay
+}
+
+/// Presses and lifts the pointer at the spot of `which`.
+fn tap(overlay: &mut SlintOverlay, which: ModalSpot) {
+    overlay.refresh();
+    let (x, y) = overlay.spot(which);
+    #[allow(clippy::cast_precision_loss)]
+    let (x, y) = (x as f32, y as f32);
+    overlay.dispatch_pointer(x, y, PointerPhase::Press);
+    overlay.dispatch_pointer(x, y, PointerPhase::Release);
+}
+
+#[test]
+fn what_is_shown_is_read_back_unchanged() {
+    let shown = PlayerSettings {
+        pad_opacity: 0.35,
+        pad_scale: 1.2,
+        long_press_ms: 650,
+        master_volume: 45,
+        bgm_volume: 0,
+        fast_forward_speed: 7,
+        left_handed: true,
+        hud_mode: HudMode::Detailed,
+        hud_corner: HudCorner::BottomLeft,
+        scale_mode: ScaleMode::Stretch,
+        filter_mode: FilterMode::Linear,
+        pad_layout: PadLayout::Off,
+        developer_options: true,
+        ui_scale: 0.85,
+        theme_mode: ThemeMode::Light,
+        portrait_position: PortraitPosition::Center,
+        ..PlayerSettings::default()
+    };
+    let mut overlay = overlay(&shown);
+    let mut read = PlayerSettings::default();
+    // Nothing was edited, so nothing is carried over: a value that sits between steps (an
+    // edited file) is not snapped by merely opening the modal.
+    overlay.store(&mut read, true);
+    assert_eq!(read, PlayerSettings::default());
+    let mut again = shown.clone();
+    overlay.store(&mut again, true);
+    assert_eq!(again, shown);
+}
+
+#[test]
+fn the_soundfont_choice_lists_the_built_in_one_the_files_and_a_missing_choice() {
+    let settings = PlayerSettings {
+        soundfont: SoundFontChoice::File("gone.sf2".to_owned()),
+        ..PlayerSettings::default()
+    };
+    let names = soundfont_names(
+        &settings,
+        &[
+            "a.sf2".to_owned(),
+            "../escape.sf2".to_owned(),
+            "b.sf2".to_owned(),
+        ],
+    );
+    assert_eq!(names, ["Built-in", "a.sf2", "b.sf2", "gone.sf2"]);
+    let none = soundfont_names(&PlayerSettings::default(), &[]);
+    assert_eq!(none, ["Built-in"]);
+}
+
+#[test]
+fn a_tap_on_a_switch_is_an_edit_and_a_second_one_undoes_it() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    tap(&mut overlay, ModalSpot::LeftHanded);
+    overlay.store(&mut settings, true);
+    assert!(settings.left_handed);
+    tap(&mut overlay, ModalSpot::LeftHanded);
+    overlay.store(&mut settings, true);
+    assert_eq!(settings, PlayerSettings::default());
+}
+
+/// Every tab at a phone's and an unfolded foldable's size, composited over the launcher's
+/// canvas and written out when `LAUNCHER_DUMP` names a folder (a look at the layout).
+#[test]
+fn the_console_settings_are_dumped_for_a_look() {
+    let Ok(folder) = std::env::var("LAUNCHER_DUMP") else {
+        return;
+    };
+    let settings = PlayerSettings {
+        developer_options: true,
+        ..PlayerSettings::default()
+    };
+    let sound_fonts = vec!["Built-in".to_owned(), "GeneralUser.sf2".to_owned()];
+    for (tag, (width, height)) in [
+        ("phone", (1080u32, 2400u32)),
+        ("foldable", (2156, 2344)),
+        ("small", (960, 540)),
+    ] {
+        for (name, tab) in [
+            ("controls", SettingsTab::Controls),
+            ("touch", SettingsTab::Touch),
+            ("display", SettingsTab::Display),
+            ("audio", SettingsTab::Audio),
+        ] {
+            let mut overlay = SlintOverlay::new(&settings, &sound_fonts, tab);
+            overlay.resize(width, height);
+            let mut frame = vec![0u32; width as usize * height as usize];
+            overlay.render(&mut frame);
+            let mut rgb = Vec::with_capacity(frame.len() * 3);
+            for pixel in frame {
+                let [alpha, red, green, blue] = pixel.to_be_bytes();
+                let behind = [0x08u32, 0x09, 0x0c];
+                for (channel, back) in [red, green, blue].into_iter().zip(behind) {
+                    let covered = u32::from(channel) + back * (255 - u32::from(alpha)) / 255;
+                    rgb.push(u8::try_from(covered.min(255)).unwrap());
+                }
+            }
+            let file =
+                std::fs::File::create(format!("{folder}/settings_{name}_{tag}.png")).unwrap();
+            let mut encoder = png::Encoder::new(file, width, height);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&rgb)
+                .unwrap();
+        }
+    }
+}
+
+/// The frame the modal draws now, in full.
+fn frame(overlay: &mut SlintOverlay) -> Vec<u32> {
+    let mut frame = vec![0u32; SIZE.0 as usize * SIZE.1 as usize];
+    overlay.render(&mut frame);
+    frame
+}
+
+/// Lets the animations that run finish: the clock moves by wall time off the web.
+fn settle(overlay: &mut SlintOverlay) {
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(60));
+        overlay.advance(Duration::from_millis(60));
+        overlay.refresh();
+    }
+}
+
+#[test]
+fn a_tab_and_a_choice_change_in_the_frame_they_are_drawn_in() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    overlay.refresh();
+    settle(&mut overlay);
+    // A tab and a choice switch at once: nothing is left to interpolate, so the first frame is
+    // the last and no further frame is asked for.
+    overlay.ui.set_active_tab(2);
+    overlay.ui.set_scale_mode(2);
+    overlay.ui.set_texture_filter(1);
+    assert!(overlay.refresh());
+    assert!(!overlay.is_animating());
+    std::thread::sleep(Duration::from_millis(150));
+    overlay.advance(Duration::from_millis(150));
+    assert!(!overlay.refresh(), "a second frame would still be moving");
+}
+
+#[test]
+fn a_lifted_finger_leaves_no_hover_behind() {
+    let mut fresh = overlay(&PlayerSettings::default());
+    fresh.refresh();
+    settle(&mut fresh);
+    let untouched = frame(&mut fresh);
+    let mut tapped = overlay(&PlayerSettings::default());
+    tap(&mut tapped, ModalSpot::Reset);
+    assert_eq!(tapped.take_events(), [SlintEvent::ResetTab]);
+    settle(&mut tapped);
+    assert!(
+        frame(&mut tapped) == untouched,
+        "a tint stayed on the button"
+    );
+}
+
+#[test]
+fn the_modal_says_what_it_is_about() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    assert_eq!(overlay.ui.get_context_eyebrow(), "EASYWOLF SYSTEM");
+    assert_eq!(overlay.ui.get_context_title(), "System Settings");
+    assert_eq!(
+        overlay.ui.get_context_subtitle(),
+        "Global defaults applied to all games"
+    );
+    assert_eq!(overlay.ui.get_return_button_text(), "Close");
+    overlay.set_context(
+        "GAME OVERRIDE",
+        "Game Settings",
+        "a v2.x Wolf game",
+        "Return to Launcher",
+        true,
+    );
+    assert_eq!(overlay.ui.get_context_eyebrow(), "GAME OVERRIDE");
+    assert_eq!(overlay.ui.get_context_title(), "Game Settings");
+    assert_eq!(overlay.ui.get_context_subtitle(), "a v2.x Wolf game");
+    assert_eq!(overlay.ui.get_return_button_text(), "Return to Launcher");
+    assert!(overlay.ui.get_show_return_button());
+    overlay.set_context("GAME OVERRIDE", "Game Settings", "a v2.x Wolf game", "", false);
+    assert!(!overlay.ui.get_show_return_button());
+}
+
+#[test]
+fn the_buttons_report_what_was_pressed_once() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    for (which, event) in [
+        (ModalSpot::Return, SlintEvent::ReturnToLauncher),
+        (ModalSpot::Reset, SlintEvent::ResetTab),
+        (ModalSpot::Close, SlintEvent::Close),
+        (ModalSpot::CloseX, SlintEvent::Close),
+    ] {
+        tap(&mut overlay, which);
+        assert_eq!(overlay.take_events(), [event], "{which:?}");
+        assert!(overlay.take_events().is_empty());
+    }
+}
+
+/// The alpha of the pixel at (`x`, `y`) of `frame`, one of the modal's at `SIZE`.
+fn alpha_at(frame: &[u32], x: u32, y: u32) -> u32 {
+    frame[(y * SIZE.0 + x) as usize] >> 24
+}
+
+#[test]
+fn the_modal_has_five_tabs_and_the_developer_rows_follow_the_switch_on_the_system_tab() {
+    let locked = PlayerSettings::default();
+    let unlocked = PlayerSettings {
+        developer_options: true,
+        ..PlayerSettings::default()
+    };
+    let mut overlay = SlintOverlay::new(&locked, &[], SettingsTab::System);
+    overlay.resize(SIZE.0, SIZE.1);
+    assert_eq!(overlay.ui.get_tab_count(), 5);
+    // Tall enough that the whole System page shows without scrolling.
+    overlay.resize(960, 1800);
+    let tall = |overlay: &mut SlintOverlay| {
+        let mut frame = vec![0u32; 960 * 1800];
+        overlay.render(&mut frame);
+        frame
+    };
+    let without = tall(&mut overlay);
+    overlay.show(&unlocked, SettingsTab::System, None);
+    assert_ne!(
+        tall(&mut overlay),
+        without,
+        "the developer rows appear under the switch"
+    );
+    overlay.show(&locked, SettingsTab::System, None);
+    assert_eq!(tall(&mut overlay), without, "and go again with the switch");
+}
+
+#[test]
+fn the_developer_mode_switch_edits_the_setting_without_the_settings_file() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::System);
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    overlay.resize(960, 4800);
+    overlay.refresh();
+    assert!(!overlay.ui.get_developer_options());
+    tap(&mut overlay, ModalSpot::DeveloperSwitch);
+    assert!(overlay.ui.get_developer_options(), "the press flipped it");
+    overlay.store(&mut settings, true);
+    assert!(settings.developer_options);
+    // The rows it unlocks are there at once, and the panel button reports where it is.
+    overlay.advance(Duration::from_millis(16));
+    overlay.refresh();
+    tap(&mut overlay, ModalSpot::Diagnostic);
+    assert_eq!(overlay.take_events(), [SlintEvent::OpenDiagnostic]);
+    tap(&mut overlay, ModalSpot::DeveloperSwitch);
+    overlay.store(&mut settings, true);
+    assert!(!settings.developer_options);
+}
+
+#[test]
+fn the_display_note_sits_flush_under_diagnostics() {
+    let settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+    overlay.resize(960, 1800);
+    let mut frame = vec![0u32; 960 * 1800];
+    overlay.render(&mut frame);
+    let gap = |overlay: &SlintOverlay| {
+        overlay.ui.get_display_note_y() - overlay.ui.get_diagnostics_end_y()
+    };
+    assert_eq!(
+        gap(&overlay),
+        0.0,
+        "nothing is between the last card and the note"
+    );
+    // The developer switch lives on the System tab: turning it on moves nothing here.
+    let unlocked = PlayerSettings {
+        developer_options: true,
+        ..PlayerSettings::default()
+    };
+    overlay.show(&unlocked, SettingsTab::Display, None);
+    overlay.render(&mut frame);
+    assert_eq!(gap(&overlay), 0.0, "the Display tab has no developer rows");
+}
+
+fn about(updates: bool) -> About {
+    About {
+        version: "0.1.0".to_owned(),
+        links: true,
+        updates,
+    }
+}
+
+/// A System tab in a window tall enough to show all of it.
+fn display_tab() -> SlintOverlay {
+    let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::System);
+    // A drawer is as high as the window; a dialog would stop at 680 logical pixels.
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    overlay.resize(960, 4800);
+    overlay
+}
+
+#[test]
+fn the_about_section_names_the_version_and_opens_the_repository_and_the_check() {
+    let mut overlay = display_tab();
+    overlay.set_about(Some(&about(true)));
+    overlay.refresh();
+    assert_eq!(overlay.ui.get_app_version(), "0.1.0");
+    tap(&mut overlay, ModalSpot::Repository);
+    assert_eq!(overlay.take_events(), [SlintEvent::OpenRepository]);
+    tap(&mut overlay, ModalSpot::CheckUpdates);
+    assert_eq!(overlay.take_events(), [SlintEvent::CheckForUpdates]);
+}
+
+#[test]
+fn a_front_end_that_cannot_check_shows_no_check_row() {
+    let mut overlay = display_tab();
+    overlay.set_about(Some(&about(false)));
+    overlay.refresh();
+    let with_check = {
+        let mut other = display_tab();
+        other.set_about(Some(&about(true)));
+        other.refresh();
+        other.ui.get_check_row_shown()
+    };
+    assert!(with_check);
+    assert!(!overlay.ui.get_check_row_shown());
+    assert!(overlay.ui.get_about_shown(), "the version still shows");
+}
+
+#[test]
+fn the_automatic_update_check_switch_shows_and_edits_the_setting() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = display_tab();
+    overlay.show(&settings, SettingsTab::System, None);
+    assert!(overlay.ui.get_auto_check_updates(), "on by default");
+    overlay.ui.set_auto_check_updates(false);
+    overlay.store(&mut settings, true);
+    assert!(!settings.auto_check_updates);
+    // The check time is the app's, not an edit of the modal.
+    assert_eq!(settings.last_update_check_epoch, 0);
+    // A settings change from outside is shown.
+    settings.auto_check_updates = true;
+    overlay.show(&settings, SettingsTab::System, None);
+    assert!(overlay.ui.get_auto_check_updates());
+}
+
+#[test]
+fn no_about_means_no_section() {
+    let mut overlay = display_tab();
+    overlay.refresh();
+    assert!(!overlay.ui.get_about_shown(), "nothing set, nothing shown");
+    overlay.set_about(Some(&about(true)));
+    overlay.refresh();
+    assert!(overlay.ui.get_about_shown());
+    overlay.set_about(None);
+    overlay.refresh();
+    assert!(!overlay.ui.get_about_shown());
+}
+
+#[test]
+fn a_newer_release_shows_a_banner_that_opens_its_page() {
+    use crate::update_check::{Release, UpdateStatus};
+    let mut overlay = display_tab();
+    overlay.set_about(Some(&about(true)));
+    overlay.refresh();
+    assert!(!overlay.ui.get_update_available());
+    overlay.set_update_status(&UpdateStatus::Available(Release {
+        tag: "v0.2.0".to_owned(),
+    }));
+    overlay.refresh();
+    // The row is new: its button reports where it stands once the frame has settled.
+    overlay.advance(Duration::from_millis(16));
+    overlay.refresh();
+    assert!(overlay.ui.get_update_available());
+    assert_eq!(
+        overlay.ui.get_update_banner(),
+        "EasyWolf v0.2.0 is available!"
+    );
+    tap(&mut overlay, ModalSpot::ViewRelease);
+    assert_eq!(overlay.take_events(), [SlintEvent::ViewRelease]);
+    overlay.set_update_status(&UpdateStatus::UpToDate);
+    overlay.refresh();
+    assert!(!overlay.ui.get_update_available());
+    assert_eq!(overlay.ui.get_update_status(), 2);
+}
+
+#[test]
+fn the_check_reports_its_progress_in_the_row() {
+    use crate::update_check::UpdateStatus;
+    let mut overlay = display_tab();
+    overlay.set_about(Some(&about(true)));
+    for (status, shown) in [
+        (UpdateStatus::Unknown, 0),
+        (UpdateStatus::Checking, 1),
+        (UpdateStatus::UpToDate, 2),
+        (UpdateStatus::Failed, 4),
+    ] {
+        overlay.set_update_status(&status);
+        assert_eq!(overlay.ui.get_update_status(), shown, "{status:?}");
+    }
+}
+
+#[test]
+fn a_place_past_the_last_tab_falls_back_to_the_first() {
+    let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Audio);
+    overlay.resize(SIZE.0, SIZE.1);
+    let mut settings = PlayerSettings::default();
+    // The fourth place is Audio, the fifth System, and a place past it falls back to the first
+    // tab.
+    overlay.ui.set_active_tab(3);
+    assert_eq!(overlay.store(&mut settings, false), SettingsTab::Audio);
+    overlay.ui.set_active_tab(4);
+    assert_eq!(overlay.store(&mut settings, false), SettingsTab::System);
+    overlay.ui.set_active_tab(5);
+    assert_eq!(overlay.store(&mut settings, false), SettingsTab::Controls);
+}
+
+#[test]
+fn a_drawer_hugs_the_right_edge_and_a_dialog_floats_in_the_middle() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    assert_eq!(overlay.presentation(), SettingsPresentation::CenteredModal);
+    // The top right corner of the window: backdrop around a dialog.
+    let dialog = frame(&mut overlay);
+    assert!(alpha_at(&dialog, SIZE.0 - 2, 2) < 255);
+    assert_eq!(alpha_at(&dialog, SIZE.0 / 2, SIZE.1 / 2), 255);
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    overlay.settle_drawer_open();
+    assert_eq!(overlay.presentation(), SettingsPresentation::SideDrawer);
+    let drawer = frame(&mut overlay);
+    assert_eq!(
+        alpha_at(&drawer, SIZE.0 - 2, 2),
+        255,
+        "the drawer is as high as the window"
+    );
+    assert_eq!(alpha_at(&drawer, SIZE.0 - 2, SIZE.1 - 2), 255);
+    assert!(
+        alpha_at(&drawer, 4, SIZE.1 / 2) < 255,
+        "the game shows at the left"
+    );
+    overlay.set_presentation(SettingsPresentation::CenteredModal);
+    assert!(alpha_at(&frame(&mut overlay), SIZE.0 - 2, 2) < 255);
+}
+
+#[test]
+fn a_press_outside_closes_a_dialog_and_a_drawer_alike() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    for mode in [
+        SettingsPresentation::CenteredModal,
+        SettingsPresentation::SideDrawer,
+    ] {
+        overlay.set_presentation(mode);
+        overlay.settle_drawer_open();
+        tap(&mut overlay, ModalSpot::Outside);
+        assert_eq!(overlay.take_events(), [SlintEvent::Close], "{mode:?}");
+    }
+}
+
+#[test]
+fn the_back_hint_is_for_a_keyboard_or_a_pad() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    let bare = frame(&mut overlay);
+    overlay.set_show_key_hints(true);
+    assert_ne!(frame(&mut overlay), bare, "[B] BACK shows");
+    overlay.set_show_key_hints(false);
+    assert_eq!(frame(&mut overlay), bare);
+}
+
+#[test]
+fn a_press_on_the_card_is_not_a_press_on_the_backdrop() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    overlay.refresh();
+    // The middle of the card holds no widget of its own.
+    overlay.dispatch_pointer(480.0, 330.0, PointerPhase::Press);
+    overlay.dispatch_pointer(480.0, 330.0, PointerPhase::Release);
+    assert!(!overlay.take_events().contains(&SlintEvent::Close));
+    // A corner of the window is the backdrop.
+    overlay.dispatch_pointer(4.0, 4.0, PointerPhase::Press);
+    overlay.dispatch_pointer(4.0, 4.0, PointerPhase::Release);
+    assert_eq!(overlay.take_events(), [SlintEvent::Close]);
+}
+
+#[test]
+fn a_slider_dragged_in_small_moves_keeps_going_and_settles_on_a_step_at_the_lift() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    overlay.refresh();
+    let (left, y) = overlay.spot(ModalSpot::OpacityLeft);
+    let (right, _) = overlay.spot(ModalSpot::OpacityRight);
+    #[allow(clippy::cast_precision_loss)]
+    let (y, mut x) = (y as f32, left as f32);
+    overlay.dispatch_pointer(x, y, PointerPhase::Press);
+    // The page scrolls, and a scrolling page holds a press back for a moment (to tell a drag of
+    // the page from a touch of a control) before it reaches the slider.
+    std::thread::sleep(Duration::from_millis(150));
+    overlay.advance(Duration::from_millis(150));
+    #[allow(clippy::cast_precision_loss)]
+    while x < right as f32 {
+        x += 3.0;
+        overlay.dispatch_pointer(x, y, PointerPhase::Move);
+        overlay.store(&mut settings, false);
+    }
+    assert!(settings.pad_opacity > 0.9, "{}", settings.pad_opacity);
+    overlay.dispatch_pointer(x, y, PointerPhase::Release);
+    overlay.store(&mut settings, true);
+    let steps = settings.pad_opacity * 20.0;
+    assert!(
+        (steps - steps.round()).abs() < 1e-3,
+        "{}",
+        settings.pad_opacity
+    );
+    assert!((overlay.shown_master_volume() - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn the_fast_forward_slider_belongs_to_the_system_tab_and_follows_a_drag() {
+    assert_eq!(
+        SliderKind::FastForward.tab(),
+        index(SettingsTab::System.index())
+    );
+    let mut settings = PlayerSettings {
+        developer_options: true,
+        fast_forward_speed: 2,
+        ..PlayerSettings::default()
+    };
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::System);
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    overlay.resize(960, 4800);
+    overlay.settle_drawer_open();
+    overlay.refresh();
+    overlay.advance(Duration::from_millis(16));
+    overlay.refresh();
+    let track = overlay.ui.get_fast_forward_track();
+    assert!(track.right > track.left, "the tile reports its track");
+    let scale = overlay.scale;
+    // A press at the far end of the track sets the top speed, as the slider itself would.
+    overlay.dispatch_pointer(
+        (track.right - SLIDER_INSET) * scale,
+        track.y * scale,
+        PointerPhase::Press,
+    );
+    overlay.dispatch_pointer(
+        (track.right - SLIDER_INSET) * scale,
+        track.y * scale,
+        PointerPhase::Release,
+    );
+    overlay.store(&mut settings, true);
+    assert_eq!(settings.fast_forward_speed, 10);
+    // On another tab the same spot is no slider.
+    overlay.show(&settings, SettingsTab::Display, None);
+    assert!(overlay.slider_at(track.left + 20.0, track.y).is_none());
+}
+
+#[test]
+fn the_frame_has_a_translucent_backdrop_that_does_not_darken_with_each_draw() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    let mut frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+    assert!(overlay.render(&mut frame), "the first frame is drawn");
+    let corner = frame[0];
+    // Premultiplied 0xAARRGGBB: the backdrop is black at a partial alpha.
+    assert_eq!(corner & 0x00ff_ffff, 0);
+    let alpha = corner >> 24;
+    assert!(alpha > 0 && alpha < 255, "{alpha}");
+    assert!(
+        !overlay.render(&mut frame),
+        "nothing changed, nothing is drawn"
+    );
+
+    // A change draws again over a cleared buffer, and the backdrop is as it was.
+    tap(&mut overlay, ModalSpot::LeftHanded);
+    assert!(overlay.render(&mut frame));
+    assert_eq!(frame[0], corner);
+    // The card is nearly opaque slate; the layer form is the same premultiplied pixels.
+    let mut colors = vec![Color::TRANSPARENT; frame.len()];
+    overlay.copy_to_layer(&mut colors);
+    assert_eq!(colors[0].a, u8::try_from(alpha).unwrap());
+    let middle = colors[(SIZE.1 as usize / 2) * SIZE.0 as usize + 40];
+    assert_eq!(middle.a, colors[0].a, "outside the card it is the backdrop");
+}
+
+#[test]
+fn the_layer_takes_the_frame_as_it_was_drawn_premultiplied() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    let mut frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+    assert!(overlay.render(&mut frame));
+    let mut colors = vec![Color::TRANSPARENT; frame.len()];
+    overlay.copy_to_layer(&mut colors);
+    assert!(!overlay.has_fresh_frame(), "copying takes the frame");
+    let translucent = frame
+        .iter()
+        .filter(|p| !matches!(*p >> 24, 0 | 255))
+        .count();
+    assert!(
+        translucent > 0,
+        "the backdrop and the card edge are partly clear"
+    );
+    for (at, (color, packed)) in colors.iter().zip(&frame).enumerate() {
+        // The same bytes, not a division of them: a straight-alpha layer would differ in
+        // every translucent pixel.
+        assert_eq!(color.to_u32_argb(), *packed, "pixel {at}");
+        assert!(color.r <= color.a && color.g <= color.a && color.b <= color.a);
+    }
+}
+
+#[test]
+fn the_library_settings_are_a_drawer_on_a_wide_window_and_a_dialog_on_a_narrow_one() {
+    use SettingsPresentation::{CenteredModal, SideDrawer};
+    // A landscape phone, a desktop window and an unfolded foldable are wide.
+    assert_eq!(
+        SettingsPresentation::for_library(2400, 1080, 1.0),
+        SideDrawer
+    );
+    assert_eq!(
+        SettingsPresentation::for_library(1280, 720, 1.0),
+        SideDrawer
+    );
+    assert_eq!(
+        SettingsPresentation::for_library(2560, 1600, 1.0),
+        SideDrawer
+    );
+    // A near-square foldable is 680 logical pixels across at the default size, just short of
+    // the 700 a drawer needs; a smaller interface makes room for one.
+    assert_eq!(
+        SettingsPresentation::for_library(2156, 2344, 1.0),
+        CenteredModal
+    );
+    assert_eq!(
+        SettingsPresentation::for_library(2156, 2344, 0.75),
+        SideDrawer
+    );
+    // A portrait phone is narrow: 1080 x 2400 is 440 logical pixels across.
+    assert_eq!(
+        SettingsPresentation::for_library(1080, 2400, 1.0),
+        CenteredModal
+    );
+    // Too tall for its width, however wide it is in logical pixels.
+    assert_eq!(
+        SettingsPresentation::for_library(1000, 1300, 1.0),
+        CenteredModal
+    );
+    assert_eq!(SettingsPresentation::for_library(0, 0, 1.0), CenteredModal);
+}
+
+#[test]
+fn a_resize_draws_the_modal_again_and_the_scale_follows_the_short_side() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    let mut frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+    assert!(overlay.render(&mut frame));
+    overlay.resize(SIZE.0, SIZE.1);
+    assert!(!overlay.render(&mut frame), "the same size is left alone");
+    overlay.resize(1060, 2376);
+    assert_eq!(overlay.size(), (1060, 2376));
+    assert!((overlay.scale - 1060.0 / LOGICAL_PHONE_SHORT_SIDE).abs() < 1e-3);
+    let mut tall = vec![0u32; 1060 * 2376];
+    assert!(overlay.render(&mut tall));
+}
+
+#[test]
+fn each_form_factor_gets_a_canvas_of_its_own_proportions() {
+    let normal = 1.0;
+    // A dense phone, in portrait or landscape: a logical short side of 440.
+    assert!((scale_for(1080, 2400, normal) - 1080.0 / 440.0).abs() < 1e-3);
+    assert!((scale_for(2400, 1080, normal) - 1080.0 / 440.0).abs() < 1e-3);
+    // The unfolded foldable and a tablet: 680.
+    assert!((scale_for(2156, 2344, normal) - 2156.0 / 680.0).abs() < 1e-3);
+    assert!((scale_for(1000, 1000, normal) - 1000.0 / 680.0).abs() < 1e-3);
+    // A small window keeps one logical pixel to a pixel up to twice that.
+    assert!((scale_for(960, 540, normal) - 540.0 / 520.0).abs() < 1e-3);
+    assert_eq!(scale_for(640, 480, normal), 1.0);
+    assert_eq!(scale_for(1600, 880, normal), 880.0 / 520.0);
+    // The edge between a phone's aspect and a tablet's.
+    assert!((scale_for(1000, 1700, normal) - 1000.0 / 440.0).abs() < 1e-3);
+    assert!((scale_for(1000, 1690, normal) - 1000.0 / 680.0).abs() < 1e-3);
+}
+
+#[test]
+fn the_player_factor_applies_and_the_result_fits_the_window() {
+    let base = scale_for(2156, 2344, 1.0);
+    assert!((scale_for(2156, 2344, 0.75) - base * 0.75).abs() < 1e-3);
+    assert!((scale_for(2156, 2344, 1.25) - base * 1.25).abs() < 1e-3);
+    // A factor outside the slider is held to its ends.
+    assert_eq!(scale_for(2156, 2344, 9.0), scale_for(2156, 2344, 1.5));
+    assert_eq!(scale_for(2156, 2344, 0.0), scale_for(2156, 2344, 0.75));
+    // A tiny window keeps a canvas the modal fits in; a huge one stops growing.
+    assert_eq!(scale_for(200, 100, 0.75), 0.5);
+    assert_eq!(scale_for(1500, 3000, 1.5), 4.5);
+    assert_eq!(scale_for(0, 10, 1.0), 1.0);
+}
+
+#[test]
+fn picking_a_ui_scale_resizes_the_modal_and_is_carried_into_the_settings() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+    overlay.resize(1060, 2376);
+    let before = overlay.scale;
+    // The player's pick, as the component holds it.
+    overlay.ui.set_ui_scale(1.25);
+    overlay.store(&mut settings, true);
+    assert_eq!(settings.ui_scale, 1.25);
+    assert!((overlay.scale - before * 1.25).abs() < 1e-3);
+    assert!(overlay.has_fresh_frame(), "the modal is drawn again");
+    overlay.ui.set_portrait_position(1);
+    overlay.store(&mut settings, true);
+    assert_eq!(settings.portrait_position, PortraitPosition::Center);
+    // A reset from outside is shown and the scale follows it.
+    settings.ui_scale = 0.85;
+    overlay.show(&settings, SettingsTab::Display, None);
+    assert!((overlay.scale - before * 0.85).abs() < 1e-3);
+}
+
+#[test]
+fn a_drag_on_the_page_between_the_rows_scrolls_it() {
+    // A window short enough that the Display page does not fit the card.
+    let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Display);
+    overlay.resize(1280, 400);
+    let mut before = vec![0u32; 1280 * 400];
+    assert!(overlay.render(&mut before));
+    // A finger drags up over the page from its left padding, where no widget lies: the
+    // drawer is the right 480 pixels of the window, and its page pads 12 from its edge.
+    let (x, mut y) = (1280.0 - 480.0 + 6.0, 280.0);
+    overlay.dispatch_pointer(x, y, PointerPhase::Press);
+    overlay.advance(Duration::from_millis(16));
+    while y > 120.0 {
+        y -= 10.0;
+        overlay.dispatch_pointer(x, y, PointerPhase::Move);
+        overlay.advance(Duration::from_millis(16));
+    }
+    overlay.dispatch_pointer(x, y, PointerPhase::Release);
+    let mut after = vec![0u32; 1280 * 400];
+    assert!(overlay.render(&mut after), "the page moved");
+    assert!(before != after);
+    // The drag was a scroll, not a press on anything.
+    assert!(overlay.take_events().is_empty());
+}
+
+#[test]
+fn cycling_the_ui_scale_keeps_the_backdrop_full_size_and_the_render_inside_the_buffer() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+    // A drawer, whose card reaches the bottom-right corner.
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    overlay.settle_drawer_open();
+    let (width, height) = (1060, 2376);
+    overlay.resize(width, height);
+    let mut frame = vec![0u32; width as usize * height as usize];
+    assert!(overlay.render(&mut frame));
+    let backdrop = frame[0];
+    assert!(backdrop >> 24 > 0, "the backdrop is drawn");
+    let last = frame.len() - 1;
+    for pick in [1.0, 0.85, 1.15, 0.85, 1.0, 1.15] {
+        settings.ui_scale = pick;
+        let before = overlay.scale;
+        overlay.show(&settings, SettingsTab::Display, None);
+        let changed = (scale_for(width, height, pick) - before).abs() > f32::EPSILON;
+        assert_eq!(
+            overlay.render(&mut frame),
+            changed,
+            "{pick:?} redraws on a change"
+        );
+        // The scale went through, the buffer did not change, and the backdrop still reaches
+        // the top-left corner of it (it used to shrink towards it); the drawer, at the right
+        // edge, is what fills the bottom-right one.
+        let wanted = scale_for(width, height, pick);
+        assert!((overlay.scale - wanted).abs() < 1e-3, "{pick:?}");
+        assert_eq!(overlay.size(), (width, height));
+        assert_eq!(frame[0], backdrop, "{pick:?} top-left corner");
+        assert_ne!(frame[last], backdrop, "{pick:?} bottom-right corner");
+    }
+}
+
+/// A slider is the host's from the press: it takes the value at once, follows the pointer
+/// wherever it drifts across the page, and the page never scrolls under it.
+#[test]
+fn a_slider_takes_the_press_and_the_drag_at_once_and_the_page_never_sees_them() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    overlay.refresh();
+    let (left, y) = overlay.spot(ModalSpot::OpacityLeft);
+    let (right, _) = overlay.spot(ModalSpot::OpacityRight);
+    #[allow(clippy::cast_precision_loss)]
+    let (left, right, y) = (left as f32, right as f32, y as f32);
+    // No time passes between the events: no 100 ms for a scroll to be told from a press.
+    overlay.dispatch_pointer(right, y, PointerPhase::Press);
+    assert!(
+        (overlay.ui.get_pad_opacity() - 1.0).abs() < 1e-6,
+        "at the press"
+    );
+    let before = overlay.ui.get_pad_scale();
+    overlay.dispatch_pointer(left, y + 150.0, PointerPhase::Move);
+    assert!(
+        (overlay.ui.get_pad_opacity() - 0.1).abs() < 1e-6,
+        "across the page too"
+    );
+    overlay.dispatch_pointer((left + right) / 2.0, y - 150.0, PointerPhase::Move);
+    let middle = overlay.ui.get_pad_opacity();
+    assert!(middle > 0.4 && middle < 0.7, "{middle}");
+    overlay.dispatch_pointer((left + right) / 2.0, y, PointerPhase::Release);
+    assert_eq!(overlay.ui.get_pad_scale(), before, "no other slider moved");
+    assert!(overlay.take_events().is_empty());
+    // The page stayed where it was.
+    let (_, after) = overlay.spot(ModalSpot::OpacityLeft);
+    #[allow(clippy::cast_precision_loss)]
+    let after = after as f32;
+    assert_eq!(after, y);
+}
+
+/// The modal does not resize under a finger that drags the size slider; it does when the
+/// finger comes up.
+#[test]
+fn dragging_the_ui_scale_defers_the_relayout_to_the_release() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+    overlay.resize(2156, 2344);
+    overlay.refresh();
+    let scale = overlay.scale;
+    let track = overlay.ui.get_ui_scale_track();
+    let (y, left, right) = (track.y * scale, track.left * scale, track.right * scale);
+    overlay.dispatch_pointer((left + right) / 2.0, y, PointerPhase::Press);
+    overlay.store(&mut settings, false);
+    for step in 1..=10u8 {
+        let x = (left + right) / 2.0 + (right - (left + right) / 2.0) * f32::from(step) / 10.0;
+        overlay.dispatch_pointer(x, y, PointerPhase::Move);
+        overlay.store(&mut settings, false);
+        assert_eq!(overlay.scale, scale, "the modal holds still at step {step}");
+    }
+    assert_eq!(
+        settings.ui_scale, 1.5,
+        "the setting and the chip move at once"
+    );
+    assert_eq!(overlay.ui.get_ui_scale(), 1.5);
+    overlay.dispatch_pointer(right, y, PointerPhase::Release);
+    overlay.store(&mut settings, true);
+    assert!(
+        (overlay.scale - scale_for(2156, 2344, 1.5)).abs() < 1e-3,
+        "the release applies it"
+    );
+    assert!(overlay.scale > scale);
+}
+
+#[test]
+fn the_wheel_scrolls_the_page_under_the_pointer() {
+    let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Display);
+    overlay.resize(960, 540);
+    let mut before = vec![0u32; 960 * 540];
+    assert!(overlay.render(&mut before));
+    assert!(overlay.scroll(480, 300, 0.0, -300.0));
+    let mut after = vec![0u32; 960 * 540];
+    assert!(overlay.render(&mut after), "the page moved");
+    assert!(before != after);
+    // Back up: the page returns to where it was.
+    assert!(overlay.scroll(480, 300, 0.0, 3000.0));
+    let mut again = vec![0u32; 960 * 540];
+    overlay.render(&mut again);
+    assert!(again == before);
+    assert!(overlay.take_events().is_empty());
+    // Nothing to take it before the modal has a size.
+    let mut unsized_overlay =
+        SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Display);
+    assert!(!unsized_overlay.scroll(1, 1, 0.0, -10.0));
+}
+
+#[test]
+fn a_drawer_slides_in_and_out_over_a_moment() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    assert_eq!(overlay.drawer_progress(), 0.0);
+    assert!(overlay.is_animating());
+    std::thread::sleep(Duration::from_millis(90));
+    overlay.advance(Duration::from_millis(16));
+    let half = overlay.drawer_progress();
+    assert!(half > 0.3 && half < 1.0, "{half}");
+    std::thread::sleep(Duration::from_millis(150));
+    overlay.advance(Duration::from_millis(16));
+    assert_eq!(overlay.drawer_progress(), 1.0);
+    assert!(!overlay.has_closed() && !overlay.is_closing());
+    // Out again: it is going until the slide is done.
+    assert!(overlay.begin_close());
+    assert!(overlay.is_closing() && !overlay.has_closed());
+    assert!(!overlay.begin_close(), "once");
+    std::thread::sleep(Duration::from_millis(200));
+    overlay.advance(Duration::from_millis(16));
+    assert_eq!(overlay.drawer_progress(), 0.0);
+    assert!(overlay.has_closed());
+    // A dialog goes at once: there is no slide to wait for.
+    let mut dialog = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+    dialog.resize(SIZE.0, SIZE.1);
+    assert!(!dialog.begin_close());
+}
+
+/// A touch on a drawer that is coming in is aimed at where it will be, so a press at once
+/// after opening reaches what it aims at.
+#[test]
+fn a_touch_on_a_drawer_still_coming_in_lands_where_it_will_be() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    assert_eq!(overlay.drawer_progress(), 0.0);
+    tap(&mut overlay, ModalSpot::LeftHanded);
+    assert_eq!(overlay.drawer_progress(), 1.0);
+    assert!(overlay.ui.get_left_handed());
+}
+
+#[test]
+fn a_swipe_to_the_right_closes_a_drawer_and_a_vertical_one_does_not() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    overlay.settle_drawer_open();
+    overlay.refresh();
+    // Below the bar of tabs, which a swipe cannot start from.
+    let (x, y) = (SIZE.0 as f32 - 300.0, SWIPE_EXCLUDED_TOP + 20.0);
+    overlay.dispatch_pointer(x, y, PointerPhase::Press);
+    overlay.dispatch_pointer(x + 60.0, y + 2.0, PointerPhase::Move);
+    assert!(overlay.take_events().is_empty(), "too short");
+    overlay.dispatch_pointer(x + 20.0, y + 200.0, PointerPhase::Move);
+    overlay.dispatch_pointer(x + 120.0, y + 200.0, PointerPhase::Move);
+    assert!(overlay.take_events().is_empty(), "mostly down is a scroll");
+    overlay.dispatch_pointer(x + 120.0, y + 200.0, PointerPhase::Release);
+    overlay.dispatch_pointer(x, y, PointerPhase::Press);
+    overlay.dispatch_pointer(x + 100.0, y + 60.0, PointerPhase::Move);
+    assert!(overlay.take_events().is_empty(), "too slanted");
+    overlay.dispatch_pointer(x + 200.0, y + 20.0, PointerPhase::Move);
+    assert_eq!(overlay.take_events(), [SlintEvent::Close]);
+    overlay.dispatch_pointer(x + 220.0, y + 20.0, PointerPhase::Release);
+    assert!(overlay.take_events().is_empty(), "one close for one swipe");
+    // A dialog has no such swipe.
+    let mut dialog = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+    dialog.resize(SIZE.0, SIZE.1);
+    dialog.refresh();
+    dialog.dispatch_pointer(x, y + 80.0, PointerPhase::Press);
+    dialog.dispatch_pointer(x + 200.0, y + 80.0, PointerPhase::Move);
+    assert!(dialog.take_events().is_empty());
+}
+
+/// The bounding box `(left, top, right, bottom)` of what differs between two frames.
+#[allow(clippy::cast_possible_truncation)]
+fn changed_box(before: &[u32], after: &[u32]) -> Option<(u32, u32, u32, u32)> {
+    let mut found: Option<(u32, u32, u32, u32)> = None;
+    for (at, (a, b)) in before.iter().zip(after).enumerate() {
+        if a != b {
+            let (x, y) = (at as u32 % SIZE.0, at as u32 / SIZE.0);
+            found = Some(found.map_or((x, y, x, y), |(l, t, r, bt)| {
+                (l.min(x), t.min(y), r.max(x), bt.max(y))
+            }));
+        }
+    }
+    found
+}
+
+#[test]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn the_selected_row_gets_a_ring_that_moves_nothing() {
+    let settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    let plain = frame(&mut overlay);
+    let track = overlay.ui.get_pad_opacity_track();
+    let (before_left, before_scale) = (
+        overlay.spot(ModalSpot::OpacityLeft),
+        overlay.ui.get_pad_scale_track(),
+    );
+
+    // Row 1 of the Controls tab is Pad Opacity.
+    overlay.show(&settings, SettingsTab::Controls, Some(1));
+    assert_eq!(overlay.ui.get_focused_row(), 1);
+    let ringed = frame(&mut overlay);
+    let (left, top, right, bottom) = changed_box(&plain, &ringed).expect("a ring is drawn");
+    // Around the opacity slider and nothing else: the row above and the one below are not touched.
+    let (slider_y, scale_y) = (track.y as u32, before_scale.y as u32);
+    assert!(
+        top < slider_y && slider_y < bottom,
+        "{top}..{bottom} holds {slider_y}"
+    );
+    assert!(
+        bottom < scale_y,
+        "the ring ends above the next row's slider: {bottom} < {scale_y}"
+    );
+    assert!(right - left > 100, "the ring is as wide as the row");
+    // The ring is drawn over the layout: no row moved.
+    assert_eq!(overlay.spot(ModalSpot::OpacityLeft), before_left);
+    assert_eq!(overlay.ui.get_pad_scale_track().y, before_scale.y);
+
+    // No row, no ring: the first frame again.
+    overlay.show(&settings, SettingsTab::Controls, None);
+    assert_eq!(overlay.ui.get_focused_row(), -1);
+    assert!(frame(&mut overlay) == plain);
+}
+
+#[test]
+fn only_the_shown_tab_takes_the_focus_and_the_ring_scrolls_into_view() {
+    let settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+    overlay.resize(SIZE.0, SIZE.1);
+    overlay.refresh();
+    let (top, bottom) = (overlay.ui.get_pages_top(), overlay.ui.get_pages_bottom());
+    let track_y = |overlay: &SlintOverlay| overlay.ui.get_ui_scale_track().y;
+    assert!(
+        track_y(&overlay) > bottom,
+        "the UI scale slider starts below the page's fold"
+    );
+
+    // Row 5 of the Display tab is UI Scaling Factor.
+    overlay.show(&settings, SettingsTab::Display, Some(5));
+    overlay.refresh();
+    let y = track_y(&overlay);
+    assert!(
+        top < y && y < bottom,
+        "{top} < {y} < {bottom}: the page scrolled to the row"
+    );
+
+    // Back to the first row: the page returns to its top.
+    overlay.show(&settings, SettingsTab::Display, Some(0));
+    overlay.refresh();
+    assert!(track_y(&overlay) > bottom);
+}
+
+#[test]
+fn a_finger_on_the_modal_takes_the_ring_away() {
+    let settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    overlay.show(&settings, SettingsTab::Controls, Some(2));
+    assert_eq!(overlay.ui.get_focused_row(), 2);
+    overlay.set_focused_row(None);
+    assert_eq!(overlay.ui.get_focused_row(), -1);
+    // A settle (a tap's release) keeps what the host last said.
+    overlay.show(&settings, SettingsTab::Controls, Some(3));
+    let mut edited = settings.clone();
+    overlay.store(&mut edited, true);
+    assert_eq!(overlay.ui.get_focused_row(), 3);
+}
+
+#[test]
+fn the_fast_forward_switch_and_the_gamepad_layout_reach_the_settings_and_back() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::System);
+    overlay.resize(SIZE.0, SIZE.1);
+    assert!(!overlay.ui.get_fast_forward_latch());
+    assert_eq!(overlay.ui.get_gamepad_layout(), GAMEPAD_BOTTOM_CONFIRMS);
+    overlay.ui.set_fast_forward_latch(true);
+    overlay.ui.set_gamepad_layout(GAMEPAD_RIGHT_CONFIRMS);
+    overlay.store(&mut settings, true);
+    assert!(settings.fast_forward_latch);
+    assert!(settings.pad_confirm_cancel_swap);
+    settings.fast_forward_latch = false;
+    settings.pad_confirm_cancel_swap = false;
+    overlay.show(&settings, SettingsTab::System, None);
+    assert!(!overlay.ui.get_fast_forward_latch());
+    assert_eq!(overlay.ui.get_gamepad_layout(), GAMEPAD_BOTTOM_CONFIRMS);
+    // Picking the same layer again changes nothing.
+    overlay.store(&mut settings, true);
+    assert!(!settings.pad_confirm_cancel_swap);
+}
+
+#[test]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn the_drawer_bounds_follow_the_scale_and_a_dialog_has_none() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    assert_eq!(overlay.drawer_bounds(), None, "a dialog");
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    let bounds = overlay.drawer_bounds().unwrap();
+    let logical = (SIZE.0 as f32 / overlay.scale * DRAWER_SHARE).min(DRAWER_MAX_WIDTH);
+    let expected = (logical * overlay.scale).ceil() as u32 + DRAWER_BLEED;
+    assert_eq!(bounds.width, expected);
+    assert_eq!(bounds.x as u32 + bounds.width, SIZE.0);
+    assert_eq!((bounds.y, bounds.height), (0, SIZE.1));
+    // The card is inside the strip, to its left edge.
+    assert!(bounds.width as f32 >= logical * overlay.scale);
+}
+
+#[test]
+fn a_drag_along_the_bar_of_tabs_does_not_close_the_drawer() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    overlay.settle_drawer_open();
+    overlay.refresh();
+    // The header, the banner and the bar of tabs: a long, flat drag to the right.
+    for y in [20.0, 70.0, SWIPE_EXCLUDED_TOP - 10.0] {
+        let x = SIZE.0 as f32 - 400.0;
+        overlay.dispatch_pointer(x, y, PointerPhase::Press);
+        overlay.dispatch_pointer(x + 150.0, y, PointerPhase::Move);
+        overlay.dispatch_pointer(x + 300.0, y, PointerPhase::Move);
+        assert!(!overlay.take_events().contains(&SlintEvent::Close), "y {y}");
+        overlay.dispatch_pointer(x + 300.0, y, PointerPhase::Release);
+        assert!(!overlay.take_events().contains(&SlintEvent::Close), "y {y}");
+    }
+}
+
+#[test]
+fn the_theme_mode_switches_the_palette() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+    overlay.resize(SIZE.0, SIZE.1);
+    let light = |overlay: &SlintOverlay| overlay.ui.global::<Pal>().get_light();
+    assert!(!light(&overlay));
+    let mut dark_frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+    overlay.render(&mut dark_frame);
+    settings.theme_mode = ThemeMode::Light;
+    overlay.show(&settings, SettingsTab::Display, None);
+    assert!(light(&overlay));
+    let mut light_frame = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+    assert!(overlay.render(&mut light_frame), "drawn again");
+    assert!(light_frame != dark_frame);
+    // The system's theme follows what the window says; unknown is dark.
+    settings.theme_mode = ThemeMode::System;
+    overlay.show(&settings, SettingsTab::Display, None);
+    assert!(!light(&overlay));
+    overlay.set_system_light(Some(true));
+    assert!(light(&overlay));
+    overlay.set_system_light(Some(false));
+    assert!(!light(&overlay));
+    // The player's pick on the chips reaches the settings.
+    overlay.ui.set_theme_mode(1);
+    overlay.store(&mut settings, true);
+    assert_eq!(settings.theme_mode, ThemeMode::Light);
+    assert!(light(&overlay));
+}
+
+#[test]
+fn a_second_modal_on_the_same_thread_works() {
+    let first = overlay(&PlayerSettings::default());
+    let mut second = overlay(&PlayerSettings::default());
+    assert!(second.refresh());
+    drop(first);
+}
+
+#[test]
+fn every_spot_is_inside_the_window_in_the_wide_and_the_compact_layout() {
+    // Windows of a desktop, a phone and a tablet-class screen, the dialog and the drawer alike.
+    for (width, height) in [(960, 540), (1280, 720), (1060, 2376), (2156, 2344)] {
+        let settings = PlayerSettings {
+            developer_options: true,
+            ..PlayerSettings::default()
+        };
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Controls);
+        overlay.resize(width, height);
+        overlay.refresh();
+        let mut seen = Vec::new();
+        for which in [
+            ModalSpot::CloseX,
+            ModalSpot::Reset,
+            ModalSpot::Return,
+            ModalSpot::Close,
+            ModalSpot::LeftHanded,
+            ModalSpot::OpacityLeft,
+            ModalSpot::OpacityRight,
+            ModalSpot::Outside,
+        ] {
+            let (x, y) = overlay.spot(which);
+            let inside = (0..i32::try_from(width).unwrap()).contains(&x)
+                && (0..i32::try_from(height).unwrap()).contains(&y);
+            assert!(inside, "{which:?} at ({x}, {y}) of {width}x{height}");
+            seen.push((x, y));
+        }
+        // The buttons do not sit on one another.
+        for (a, b) in [(1, 2), (1, 3), (2, 3), (0, 3)] {
+            assert_ne!(seen[a], seen[b], "{width}x{height}");
+        }
+    }
+}
+
+#[test]
+fn the_buttons_work_in_the_compact_layout_too() {
+    let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+    overlay.resize(1060, 2376);
+    for (which, event) in [
+        (ModalSpot::Return, SlintEvent::ReturnToLauncher),
+        (ModalSpot::Reset, SlintEvent::ResetTab),
+        (ModalSpot::Close, SlintEvent::Close),
+        (ModalSpot::CloseX, SlintEvent::Close),
+    ] {
+        tap(&mut overlay, which);
+        assert_eq!(overlay.take_events(), [event], "{which:?}");
+    }
+}
+
+#[test]
+fn a_switch_works_on_the_compact_layout_too() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Controls);
+    overlay.resize(1060, 2376);
+    tap(&mut overlay, ModalSpot::LeftHanded);
+    overlay.store(&mut settings, true);
+    assert!(settings.left_handed);
+}
+
+/// The frame of `overlay` at `(width, height)`, as straight pixels.
+fn frame_of(overlay: &mut SlintOverlay, width: u32, height: u32) -> Vec<u32> {
+    let mut frame = vec![0u32; width as usize * height as usize];
+    overlay.refresh();
+    overlay.render(&mut frame);
+    frame
+}
+
+#[test]
+fn a_drawer_is_480_logical_pixels_wide_on_the_right_edge_and_as_high_as_the_window() {
+    let (width, height) = (1280u32, 720u32);
+    let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+    overlay.set_presentation(SettingsPresentation::SideDrawer);
+    overlay.settle_drawer_open();
+    overlay.resize(width, height);
+    let frame = frame_of(&mut overlay, width, height);
+    let at = |x: u32, y: u32| frame[(y * width + x) as usize];
+    let scrim = at(10, height / 2);
+    assert!(scrim >> 24 > 0 && scrim >> 24 < 0xFF, "a translucent scrim");
+    // The drawer is opaque from its left edge to the window's right edge, top to bottom:
+    // 480 logical pixels of the window's scale wide.
+    let scale = scale_for(width, height, 1.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let left_edge = width - (480.0 * scale).round() as u32;
+    for y in [0, height / 2, height - 1] {
+        assert_eq!(at(width - 1, y) >> 24, 0xFF, "right edge at {y}");
+        assert_eq!(at(left_edge + 30, y) >> 24, 0xFF, "inside, at {y}");
+    }
+    assert_eq!(
+        at(left_edge - 4, height / 2),
+        scrim,
+        "the scrim ends at the drawer"
+    );
+    assert_eq!(at(width / 4, 5), scrim);
+    // Its two left corners are rounded: the very corner pixels show the scrim still.
+    assert_eq!(at(left_edge, 0), scrim);
+    assert_eq!(at(left_edge, height - 1), scrim);
+}
+
+#[test]
+fn a_narrow_window_gets_a_dialog_inset_by_a_margin_and_no_bottom_sheet() {
+    let (width, height) = (1060u32, 2376u32);
+    let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+    overlay.resize(width, height);
+    let frame = frame_of(&mut overlay, width, height);
+    let at = |x: u32, y: u32| frame[(y * width + x) as usize];
+    let scrim = at(10, 10);
+    assert!(scrim >> 24 > 0 && scrim >> 24 < 0xFF);
+    // At the phone's scale the window is 440 logical pixels wide: the dialog is 416 of them,
+    // 12 from each side, and 680 high, in the middle of the height.
+    let scale = scale_for(width, height, 1.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let dialog_height = (680.0 * scale).round() as u32;
+    let top = (height - dialog_height) / 2;
+    assert_eq!(at(width / 2, top - 8), scrim, "scrim above the dialog");
+    assert_eq!(at(width / 2, height / 2) >> 24, 0xFF, "the dialog");
+    assert_eq!(at(10, height / 2), scrim, "a margin at the left");
+    assert_eq!(at(width - 10, height / 2), scrim, "and at the right");
+    assert_eq!(
+        at(width / 2, height - 1),
+        scrim,
+        "no sheet across the bottom"
+    );
+    // All four corners are rounded.
+    assert_eq!(at(30, top), scrim);
+    assert_eq!(at(width - 30, top + dialog_height - 1), scrim);
+}
+
+#[test]
+fn a_press_beside_the_card_closes_it_and_one_on_it_does_not() {
+    for (width, height, outside, inside, mode) in [
+        // A drawer: the game to the left of it; its header (empty near its middle).
+        (
+            1280,
+            720,
+            (100.0, 400.0),
+            (900.0, 40.0),
+            SettingsPresentation::SideDrawer,
+        ),
+        // A dialog: the game above it; its middle.
+        (
+            1060,
+            2376,
+            (500.0, 300.0),
+            (700.0, 1200.0),
+            SettingsPresentation::CenteredModal,
+        ),
+    ] {
+        let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+        overlay.set_presentation(mode);
+        overlay.settle_drawer_open();
+        overlay.resize(width, height);
+        overlay.refresh();
+        overlay.dispatch_pointer(inside.0, inside.1, PointerPhase::Press);
+        overlay.dispatch_pointer(inside.0, inside.1, PointerPhase::Release);
+        assert_eq!(overlay.take_events(), [], "{width}x{height}: on the drawer");
+        overlay.dispatch_pointer(outside.0, outside.1, PointerPhase::Press);
+        overlay.dispatch_pointer(outside.0, outside.1, PointerPhase::Release);
+        assert_eq!(
+            overlay.take_events(),
+            [SlintEvent::Close],
+            "{width}x{height}: beside the drawer"
+        );
+    }
+}
+
+#[test]
+fn the_dpad_style_is_shown_and_carried_back() {
+    for (style, index) in [
+        (DpadStyle::Cross4Way, 0),
+        (DpadStyle::Octagon8Way, 1),
+        (DpadStyle::Joystick, 2),
+        (DpadStyle::DynamicJoystick, 3),
+    ] {
+        let mut settings = PlayerSettings {
+            dpad_style: style,
+            ..PlayerSettings::default()
+        };
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Controls);
+        assert_eq!(overlay.ui.get_dpad_style(), index, "{style:?} is shown");
+        // Read back unchanged: nothing is an edit.
+        let before = settings.clone();
+        overlay.store(&mut settings, true);
+        assert_eq!(settings, before);
+    }
+    // The player's pick on the chips, as the component holds it, lands in the settings and
+    // only that.
+    let mut settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Controls);
+    overlay.ui.set_dpad_style(2);
+    overlay.store(&mut settings, true);
+    assert_eq!(
+        settings,
+        PlayerSettings {
+            dpad_style: DpadStyle::Joystick,
+            ..PlayerSettings::default()
+        }
+    );
+    // An index outside the chips is no pick.
+    overlay.ui.set_dpad_style(9);
+    overlay.store(&mut settings, true);
+    assert_eq!(settings.dpad_style, DpadStyle::Joystick);
+    // A reset from outside is shown.
+    settings.dpad_style = DpadStyle::DynamicJoystick;
+    overlay.show(&settings, SettingsTab::Controls, None);
+    assert_eq!(overlay.ui.get_dpad_style(), 3);
+}

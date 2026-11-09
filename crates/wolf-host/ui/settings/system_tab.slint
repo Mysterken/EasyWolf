@@ -1,4 +1,3 @@
-// crates/wolf-host/ui/settings/system_tab.slint
 //
 // The System page of the settings: the app itself (version, repository, updates, where the games
 // are kept) and Developer Mode. Each card shows only when the host sets it up: a game's own
@@ -90,6 +89,28 @@ export component SystemTab inherits Page {
                     root.open-repository-clicked();
                 }
             }
+        }
+    }
+    if root.show-about: Section {
+        title: "CREDITS";
+        Row {
+            label: "WOLF RPG Editor";
+            hint: "By SmokingWOLF and SilverSecond, whose editor and games EasyWolf exists to play. EasyWolf is not affiliated with them.";
+        }
+        Divider { }
+        Row {
+            label: "Open-Source Software";
+            hint: "Slint, wgpu, winit, rodio, rustysynth, symphonia, binrw, encoding_rs, bytemuck, miniz_oxide, fontdue and more, each under its own license.";
+        }
+        Divider { }
+        Row {
+            label: "Community";
+            hint: "The Woditor wiki contributors, the translation community and the beta testers.";
+        }
+        Divider { }
+        Row {
+            label: "License";
+            hint: "An independent clean-room implementation under MIT or Apache-2.0. Full credits are in CREDITS.md.";
         }
     }
     if root.show-about && root.show-updates: Section {

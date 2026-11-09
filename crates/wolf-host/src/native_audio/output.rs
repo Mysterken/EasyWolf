@@ -1,4 +1,3 @@
-// crates/wolf-host/src/native_audio/output.rs
 //! The audio output the sinks of a front end's audio engine play into.
 //!
 //! `rodio`'s own stream (`OutputStream::try_default`, over `cpal`) asks the device for nothing: on

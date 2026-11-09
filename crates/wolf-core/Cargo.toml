@@ -10,7 +10,13 @@ wolf-parsers = { path = "../wolf-parsers" }
 regex = "1.13"
 log = "0.4"
 
+[features]
+# Synthetic maps, tilesets and commands for tests; the integration tests switch it on through the
+# self dev-dependency below.
+test-support = []
+
 [dev-dependencies]
+wolf-core = { path = ".", features = ["test-support"] }
 pretty_assertions = "1.4"
 rayon = "1.10"
 

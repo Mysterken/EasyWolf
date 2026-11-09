@@ -1,4 +1,3 @@
-// crates/wolf-web/src/clock.rs
 //! Fixed-rate tick scheduler on `requestAnimationFrame` timestamps, so the
 //! game runs at its own rate (60 Hz) whatever the display refreshes at.
 

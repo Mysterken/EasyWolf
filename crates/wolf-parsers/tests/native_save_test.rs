@@ -1,7 +1,7 @@
 //! Native Game.exe `.sav` container: the 3-pass cipher, the v2
 //! checksum, the header record, and the v3 checksum.
 //!
-//! The authentic fixture is `.targets/v200/Save/System.sav` (not
+//! The authentic fixture is `.targets/owner_saves/v200/System.sav` (not
 //! checked in); that test is skipped when it is absent.
 
 use std::path::PathBuf;
@@ -12,8 +12,8 @@ use wolf_parsers::save_cipher::{
 };
 
 fn system_sav() -> Option<Vec<u8>> {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200/Save/System.sav");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.targets/owner_saves/v200/System.sav");
     match std::fs::read(&path) {
         Ok(bytes) => Some(bytes),
         Err(_) => {

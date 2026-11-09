@@ -1,4 +1,3 @@
-// crates/wolf-android/src/gpu_layout.rs
 //! The arithmetic of the GPU presenter, apart from the GPU: where the frame
 //! lands on the screen, which source pixel each screen pixel shows, and the
 //! patches of screen the gamepad is drawn on. Everything here mirrors what the

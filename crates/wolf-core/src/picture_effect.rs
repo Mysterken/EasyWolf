@@ -623,7 +623,7 @@ impl PictureEffects {
     }
 
     /// The pattern an auto switch shows, or `None` when the picture has
-    /// none and shows its own. The original's step writes the displayed
+    /// none and shows its own. The original step writes the displayed
     /// pattern only for One; the draw is taken to read the
     /// switch's own pattern for all three modes **[INFERRED,]**.
     pub fn pattern(&self) -> Option<i32> {

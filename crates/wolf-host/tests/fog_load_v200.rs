@@ -1,4 +1,3 @@
-// crates/wolf-host/tests/fog_load_v200.rs
 //! a v2.x Wolf game's fog (system variables 61 to 65) and the game's own load: the title shows the
 //! dust (variable 61 = 4), a `0x7D` save holds the fog variables in its system record, and the
 //! load brings them back, so CONTINUE leaves the title without the dust while a save made with a

@@ -1,4 +1,3 @@
-// crates/wolf-host/src/library/paths.rs
 //! Where a library keeps what is not the games: the saves and their backups, the details the player
 //! changed, the per-game settings, the controls cache and the patches. A front end decides the roots
 //! once ([`LibraryPaths::under`]) and the library asks here for every name.

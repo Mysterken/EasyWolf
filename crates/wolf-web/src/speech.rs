@@ -1,4 +1,3 @@
-// crates/wolf-web/src/speech.rs
 //! Command 122's `<<MS_VOICE_PLAY` through the Web
 //! Speech API: Game.exe renders the text with SAPI and plays it as a
 //! sound, one at a time (stopping the voice still speaking); the

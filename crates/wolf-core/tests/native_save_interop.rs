@@ -1,6 +1,6 @@
 //! Game.exe's `System.sav` and the engine's encrypted saves.
 //!
-//! The authentic fixture is `.targets/v200/Save/System.sav` (not
+//! The authentic fixture is `.targets/owner_saves/v200/System.sav` (not
 //! checked in); those tests are skipped when it is absent.
 
 use std::path::PathBuf;
@@ -15,8 +15,8 @@ use wolf_parsers::save_cipher::{NATIVE_HEADER_LEN, NativeSaveCipher};
 const SYSTEM_PATH: &str = "Save/System.sav";
 
 fn system_sav() -> Option<Vec<u8>> {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200/Save/System.sav");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.targets/owner_saves/v200/System.sav");
     match std::fs::read(&path) {
         Ok(bytes) => Some(bytes),
         Err(_) => {
@@ -27,8 +27,8 @@ fn system_sav() -> Option<Vec<u8>> {
 }
 
 fn save_data_01() -> Option<Vec<u8>> {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200/Save/SaveData01.sav");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.targets/owner_saves/v200/SaveData01.sav");
     match std::fs::read(&path) {
         Ok(bytes) => Some(bytes),
         Err(_) => {

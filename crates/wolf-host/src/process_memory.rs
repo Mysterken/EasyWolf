@@ -1,4 +1,3 @@
-// crates/wolf-host/src/process_memory.rs
 //! The operating system's view of the process's memory (`VmRSS` and `VmHWM` of
 //! `/proc/self/status`): the diagnostic overlay shows it, and the `mem-stats` tools report it.
 

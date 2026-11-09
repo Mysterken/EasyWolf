@@ -1,4 +1,3 @@
-// crates/wolf-android/src/launcher_scene.rs
 //! The game library screen. What the player sees and touches is the Slint launcher of
 //! `wolf_host::SlintLauncher` (`ui/launcher/window.slint`): a grid of game cards, an action sheet per game
 //! (play, saves, patches, remove), the Add game sheet and the import's progress. This module holds

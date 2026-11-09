@@ -1,4 +1,3 @@
-// crates/wolf-android/src/out_stream.rs
 //! The audio output the sinks of [`crate::audio`] play into.
 //!
 //! `rodio`'s own stream (`OutputStream::try_default`, over `cpal`) asks the device for nothing: on

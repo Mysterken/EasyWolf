@@ -182,10 +182,11 @@ pub struct MapInfo {
     pub screen: (i32, i32),
     /// The map's tiles, for command 124's map coordinate form.
     pub grid: Arc<MapGrid>,
-    /// The hero has the "1x1 Hitbox" (the search obstacle table's, [`crate::find_path`]).
+    /// The hero has the "1x1 Hitbox" (the search obstacle table's entry for the hero,
+    /// [`crate::find_path`]).
     pub hero_full_hitbox: bool,
-    /// The map wraps on its x / y axis,
-    /// which `FIND_PATH_DIR` follows when the command names no loop.
+    /// The map wraps on its x / y axis, which `FIND_PATH_DIR` follows when the
+    /// command names no loop.
     pub map_loop: (bool, bool),
     /// `Game.dat`'s adjusted version (`sys 114`), which the historical
     /// gates read; [`LATEST_ADJUSTED_VERSION`] opens them all.

@@ -1,4 +1,3 @@
-// crates/wolf-host/tests/native_characters.rs
 //! The map record rebuilt from the map file against the map record Game.exe
 //! saved: for every slot save
 //! under `.targets` of the three decoded layouts, the characters of the map's

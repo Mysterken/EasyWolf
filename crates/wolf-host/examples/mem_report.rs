@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/mem_report.rs
 //! Where a game's memory goes, headless (feature `mem-stats`).
 //!
 //! ```text

@@ -1,4 +1,3 @@
-// crates/wolf-parsers/tests/corpus_verification_test.rs
 //! The acceptance gate for every archive generation: the `.wolf` files of the
 //! reference games under `.targets/woditor_games` (not checked in, skipped
 //! when absent).

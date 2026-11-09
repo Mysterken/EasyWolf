@@ -1,4 +1,3 @@
-// crates/wolf-core/src/native_stream.rs
 //! The decoded state stream of a Game.exe save as a typed, lossless tree.
 //!
 //! [`NativeStream::parse`] reads the whole stream in the layout the header
@@ -2266,7 +2265,7 @@ impl<'a> StateReader<'a> {
             }
             Ok(())
         });
-        raw!("+0xd9c +0x984", 3 * 4);
+        raw!("+0xd9c global +0x984", 3 * 4);
         if self.layout == StateLayout::Version300 {
             raw!("+0xdb0", 4);
         }

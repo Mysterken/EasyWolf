@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/audit_game_static.rs
 //! Static bytecode and asset linter: walks every command of every map page
 //! and common event without running a tick, and checks what the data alone
 //! can tell: opcodes the interpreter does not implement, variable

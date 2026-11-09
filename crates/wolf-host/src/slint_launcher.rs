@@ -1,4 +1,3 @@
-// crates/wolf-host/src/slint_launcher.rs
 //! The game launcher drawn by Slint: the Matte Obsidian console library screen of `ui/launcher/window.slint`,
 //! rendered by Slint's software renderer into a pixel buffer the front end presents.
 //!

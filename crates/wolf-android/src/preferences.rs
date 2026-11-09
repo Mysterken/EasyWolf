@@ -1,4 +1,3 @@
-// crates/wolf-android/src/preferences.rs
 //! The player's settings as the app holds them: [`SettingsStore`] keeps the [`Settings`] read from
 //! the settings file and builds the rows the settings screen shows ([`SettingsRow`]). A new
 //! setting is a new field of [`Settings`] and a new row here.

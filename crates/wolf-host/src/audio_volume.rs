@@ -1,4 +1,3 @@
-// crates/wolf-host/src/audio_volume.rs
 //! The player's volume sliders in front of any [`AudioEngine`].
 //!
 //! [`scaled`] wraps a platform's audio so that sound effects play at `master x se` and music

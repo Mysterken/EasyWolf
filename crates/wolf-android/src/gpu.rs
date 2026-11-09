@@ -1,4 +1,3 @@
-// crates/wolf-android/src/gpu.rs
 //! GPU presentation: the engine's 640x480 frame is uploaded as a texture and
 //! drawn scaled into the screen by one small quad, the gamepad is blended over
 //! it from two small masks, and the launcher's screen (drawn by the CPU as it

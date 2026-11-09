@@ -1,4 +1,3 @@
-// crates/wolf-android/src/presenter.rs
 //! The window and what presents into it. The GPU path ([`GpuPresenter`]) is
 //! tried first; when the GPU cannot start (no adapter, no surface, no format
 //! that leaves the picture as it is) or gives up later, the CPU path

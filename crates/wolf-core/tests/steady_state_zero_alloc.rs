@@ -1,4 +1,3 @@
-// crates/wolf-core/tests/steady_state_zero_alloc.rs
 //! A gameplay tick with nothing starting (no transfer, no dialog, no new event) takes no heap
 //! allocation once the runner has settled: what a tick needs for its characters, their tiles, the
 //! parallel pages and the map snapshot lives in buffers the runner keeps.

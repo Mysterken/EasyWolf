@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/write_seed.rs
 //! Writes an engine-written seed slot: loads a native save into the engine as the slot game does
 //! (command 220), applies edits to the engine's state, and saves the slot again (command 220,
 //! the E2 native writer).

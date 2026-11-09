@@ -1,4 +1,3 @@
-// crates/wolf-android/src/frame.wgsl
 // Draws the game frame (or the launcher's screen) into the viewport of the
 // target: a quad over the viewport whose pixels read the texel the softbuffer
 // blit would have copied there, `x * source / width` in whole numbers, or with

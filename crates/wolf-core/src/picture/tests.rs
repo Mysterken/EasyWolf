@@ -1,0 +1,1118 @@
+use super::*;
+use pretty_assertions::assert_eq;
+
+fn file(name: &str) -> PictureSource {
+    PictureSource::File(name.to_owned())
+}
+
+fn show(id: i32, x: i32, y: i32) -> PictureCommand {
+    PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change: PictureChange {
+                x: Some(x),
+                y: Some(y),
+                ..PictureChange::default()
+            },
+        },
+    }
+}
+
+fn moved(id: i32, change: PictureChange) -> PictureCommand {
+    PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Move(change),
+    }
+}
+
+fn erase(ids: (i32, i32), duration: u32) -> PictureCommand {
+    PictureCommand {
+        ids,
+        delay: 0,
+        action: PictureAction::Erase { duration },
+    }
+}
+
+fn look(pictures: &Pictures, id: i32) -> PictureLook {
+    pictures.get(id).unwrap().look
+}
+
+fn linked(x: i32, y: i32) -> PictureChange {
+    PictureChange {
+        x: Some(x),
+        y: Some(y),
+        link_to_scroll: true,
+        ..PictureChange::default()
+    }
+}
+
+fn show_with(id: i32, change: PictureChange) -> PictureCommand {
+    PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change,
+        },
+    }
+}
+
+fn at(pictures: &Pictures, id: i32) -> (i32, i32) {
+    (look(pictures, id).x, look(pictures, id).y)
+}
+
+#[test]
+fn a_linked_show_stores_the_given_position_plus_the_camera() {
+    // The UTF-8 3.x game: screen coordinates in, map
+    // coordinates stored.
+    let mut pictures = Pictures::new();
+    pictures.set_camera((0, 48));
+    pictures.apply(show_with(1, linked(0, -16)));
+    assert_eq!(at(&pictures, 1), (0, 32));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+    // Map 187's event 0 on a later run, the camera elsewhere: the same
+    // stored position.
+    pictures.set_camera((229, 2));
+    pictures.apply(show_with(1, linked(-229, 30)));
+    assert_eq!(at(&pictures, 1), (0, 32));
+}
+
+#[test]
+fn a_show_without_the_link_stores_the_given_position() {
+    let mut pictures = Pictures::new();
+    pictures.set_camera((50, 60));
+    pictures.apply(show(1, 10, 20));
+    assert_eq!(at(&pictures, 1), (10, 20));
+    assert!(!pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn an_absolute_linked_move_gives_the_position_plus_the_camera() {
+    // Only a relative offset of a picture that is already
+    // linked is kept as it is.
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(0, 0)));
+    pictures.set_camera((300, 40));
+    pictures.apply(moved(1, linked(150, 25)));
+    assert_eq!(at(&pictures, 1), (450, 65));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn a_relative_linked_move_of_a_linked_picture_keeps_its_offset() {
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(0, 0)));
+    assert_eq!(at(&pictures, 1), (100, 10));
+    pictures.set_camera((130, 15));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            relative: true,
+            ..linked(5, 7)
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (105, 17));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn a_relative_linked_move_of_an_unlinked_picture_adds_the_camera() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 5, 5));
+    pictures.set_camera((100, 10));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            relative: true,
+            ..linked(2, 3)
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (107, 18));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn a_move_with_the_link_of_an_unlinked_picture_links_it_at_the_camera() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 5, 5));
+    pictures.set_camera((100, 10));
+    pictures.apply(moved(1, linked(20, 30)));
+    assert_eq!(at(&pictures, 1), (120, 40));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn an_absolute_move_that_clears_the_link_stores_the_given_position() {
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(0, 0)));
+    pictures.set_camera((130, 15));
+    let unlink = PictureChange {
+        x: Some(250),
+        y: Some(50),
+        ..PictureChange::default()
+    };
+    pictures.apply(moved(1, unlink));
+    assert_eq!(at(&pictures, 1), (250, 50));
+    assert!(!pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn a_relative_move_that_clears_the_link_keeps_the_picture_on_screen() {
+    // The UTF-8 3.x game map 187 event 2, "自販機明かり": `150` relative, no link,
+    // x and y not given, on picture -1945 shown linked at map (0, 32).
+    // The offset is 0, so the picture goes to `0 - cam` from (0, 32):
+    // the screen position it had, (-cam_x, 32 - cam_y).
+    let mut pictures = Pictures::new();
+    pictures.set_camera((0, 48));
+    pictures.apply(show_with(1, linked(0, -16)));
+    assert_eq!(at(&pictures, 1), (0, 32));
+    pictures.set_camera((141, 26));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            relative: true,
+            ..PictureChange::default()
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (-141, 6));
+    assert!(!pictures.get(1).unwrap().link_to_scroll);
+    // It stays where it is while the camera moves on.
+    pictures.set_camera((229, 2));
+    pictures.tick();
+    assert_eq!(at(&pictures, 1), (-141, 6));
+}
+
+#[test]
+fn a_relative_move_that_clears_the_link_converts_the_offset() {
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(0, 0)));
+    pictures.set_camera((130, 15));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(4),
+            y: Some(6),
+            relative: true,
+            ..PictureChange::default()
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (100 + 4 - 130, 10 + 6 - 15));
+}
+
+#[test]
+fn a_show_over_a_linked_picture_follows_the_same_rules() {
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(0, 0)));
+    pictures.set_camera((130, 15));
+    pictures.apply(show(1, 7, 8));
+    assert_eq!(at(&pictures, 1), (7, 8), "absolute: as given");
+    assert!(!pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn a_delayed_linked_show_uses_the_camera_when_it_runs() {
+    let mut pictures = Pictures::new();
+    pictures.set_camera((10, 10));
+    let mut command = show_with(1, linked(1, 2));
+    command.delay = 2;
+    pictures.apply(command);
+    pictures.set_camera((40, 50));
+    pictures.tick();
+    pictures.tick();
+    assert_eq!(at(&pictures, 1), (41, 52));
+}
+
+#[test]
+fn z_order_survives_shows_and_moves_until_erased() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(5, 10, 20));
+    assert_eq!(pictures.get(5).unwrap().z_order, 0, "a new picture");
+    pictures.apply(PictureCommand {
+        ids: (4, 6),
+        delay: 0,
+        action: PictureAction::Effect(PictureEffect::ZOrder(3)),
+    });
+    assert_eq!(pictures.get(4), None, "not shown: not created");
+    let x = |x| PictureChange {
+        x: Some(x),
+        ..PictureChange::default()
+    };
+    // Neither a move (command 150) nor a show over the picture writes
+    // Game.exe's order.
+    pictures.apply(moved(5, x(30)));
+    pictures.apply(show(5, 0, 0));
+    assert_eq!(pictures.get(5).unwrap().z_order, 3);
+    // Erased and shown again: a new picture.
+    pictures.apply(erase((5, 5), 0));
+    pictures.apply(show(5, 0, 0));
+    assert_eq!(pictures.get(5).unwrap().z_order, 0);
+}
+
+#[test]
+fn shows_moves_and_erases() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(5, 10, 20));
+    assert_eq!((look(&pictures, 5).x, look(&pictures, 5).y), (10, 20));
+    assert_eq!(look(&pictures, 5).opacity, 255);
+    pictures.apply(moved(
+        5,
+        PictureChange {
+            x: Some(30),
+            ..PictureChange::default()
+        },
+    ));
+    assert_eq!(look(&pictures, 5).x, 30, "a 0-tick move is instant");
+    assert_eq!(look(&pictures, 5).y, 20, "unset values are kept");
+    pictures.apply(erase((5, 5), 0));
+    assert!(pictures.is_empty());
+    // Moving or erasing a missing picture does nothing.
+    pictures.apply(moved(9, PictureChange::default()));
+    pictures.apply(erase((9, 9), 4));
+    assert!(pictures.is_empty());
+}
+
+#[test]
+fn moves_interpolate_over_their_ticks() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 100));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(40),
+            opacity: Some(55),
+            duration: 4,
+            ..PictureChange::default()
+        },
+    ));
+    assert!(pictures.get(1).unwrap().is_moving());
+    let mut xs = Vec::new();
+    for _ in 0..5 {
+        pictures.tick();
+        xs.push((look(&pictures, 1).x, look(&pictures, 1).opacity));
+    }
+    assert_eq!(xs, [(10, 205), (20, 155), (30, 105), (40, 55), (40, 55)]);
+    assert!(!pictures.get(1).unwrap().is_moving());
+    // Relative moves add to the position; a later move starts from the
+    // target of an unfinished one.
+    let step = PictureChange {
+        x: Some(-5),
+        y: Some(5),
+        relative: true,
+        duration: 10,
+        ..PictureChange::default()
+    };
+    pictures.apply(moved(1, step.clone()));
+    pictures.apply(moved(1, step));
+    assert_eq!(pictures.get(1).unwrap().target().x, 30);
+    assert_eq!(pictures.get(1).unwrap().target().y, 110);
+}
+
+#[test]
+fn moves_delays_and_effects_count_down_by_the_frame_step() {
+    // 30 frames a second halve
+    // every picture countdown.
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 100));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(40),
+            duration: 4,
+            ..PictureChange::default()
+        },
+    ));
+    let mut xs = Vec::new();
+    for _ in 0..3 {
+        pictures.tick_measured_by(None, 2);
+        xs.push(look(&pictures, 1).x);
+    }
+    assert_eq!(xs, [20, 40, 40], "four frames in two ticks");
+    assert!(!pictures.get(1).unwrap().is_moving());
+    // A delay of 4 frames runs on the second tick, not the fourth.
+    let mut delayed = erase((1, 1), 0);
+    delayed.delay = 4;
+    pictures.apply(delayed);
+    pictures.tick_measured_by(None, 2);
+    assert!(pictures.get(1).is_some());
+    pictures.tick_measured_by(None, 2);
+    assert!(pictures.get(1).is_none());
+    // A step of 0 counts as 1, as the engine never divides by it.
+    pictures.apply(show(2, 0, 0));
+    pictures.apply(erase((2, 2), 2));
+    pictures.tick_measured_by(None, 0);
+    assert!(pictures.get(2).is_some());
+    pictures.tick_measured_by(None, 0);
+    assert!(pictures.get(2).is_none());
+}
+
+#[test]
+fn auto_pattern_switches_the_shown_pattern_of_existing_pictures_in_range() {
+    use crate::picture_effect::{PatternMode, PictureEffect};
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(show(2, 0, 0));
+    // Pictures 1..=3, 3 not shown: it gets nothing, and shows later
+    // as it would have anyway.
+    pictures.apply(PictureCommand {
+        ids: (1, 3),
+        delay: 0,
+        action: PictureAction::Effect(PictureEffect::AutoPattern {
+            first: 2,
+            last: 4,
+            interval: 2,
+            mode: PatternMode::Loop,
+        }),
+    });
+    pictures.apply(show(3, 0, 0));
+    let shown = |pictures: &Pictures, id| pictures.get(id).unwrap().shown_pattern();
+    assert_eq!(
+        (
+            shown(&pictures, 1),
+            shown(&pictures, 2),
+            shown(&pictures, 3)
+        ),
+        (2, 2, 1)
+    );
+    for _ in 0..2 {
+        pictures.tick();
+    }
+    assert_eq!(
+        (
+            shown(&pictures, 1),
+            shown(&pictures, 2),
+            shown(&pictures, 3)
+        ),
+        (3, 3, 1)
+    );
+    // An erase removes the effect with the picture.
+    pictures.apply(erase((1, 1), 0));
+    pictures.apply(show(1, 0, 0));
+    assert_eq!(shown(&pictures, 1), 1);
+    // A move's pattern is kept under the switch, which still shows.
+    pictures.apply(moved(
+        2,
+        PictureChange {
+            pattern: Some(7),
+            ..PictureChange::default()
+        },
+    ));
+    assert_eq!(pictures.get(2).unwrap().pattern, 7);
+    assert_eq!(shown(&pictures, 2), 3);
+}
+
+#[test]
+fn timed_erase_fades_then_removes() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(erase((1, 1), 2));
+    pictures.tick();
+    assert_eq!(look(&pictures, 1).opacity, 128);
+    pictures.tick();
+    assert!(pictures.get(1).is_none());
+}
+
+#[test]
+fn a_move_does_not_bring_back_a_picture_that_is_fading_out() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(erase((1, 1), 2));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            duration: 4,
+            ..PictureChange::default()
+        },
+    ));
+    pictures.tick();
+    assert_eq!(look(&pictures, 1).opacity, 128, "the fade goes on");
+    pictures.tick();
+    assert!(pictures.get(1).is_none(), "erased all the same");
+}
+
+#[test]
+fn ranges_and_delays() {
+    let mut pictures = Pictures::new();
+    for id in [10, 11, 12, 20] {
+        pictures.apply(show(id, id, 0));
+    }
+    pictures.apply(erase((12, 10), 0));
+    let ids: Vec<i32> = pictures.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, [20], "ranges include both ends, in either order");
+    // A delayed erase waits its ticks; reset delay cancels it.
+    let mut delayed = erase((20, 20), 0);
+    delayed.delay = 2;
+    pictures.apply(delayed.clone());
+    pictures.tick();
+    assert!(pictures.get(20).is_some());
+    pictures.tick();
+    assert!(pictures.get(20).is_none());
+    pictures.apply(show(20, 0, 0));
+    pictures.apply(delayed);
+    pictures.apply(PictureCommand {
+        ids: (0, 99),
+        delay: 0,
+        action: PictureAction::ResetDelay,
+    });
+    for _ in 0..5 {
+        pictures.tick();
+    }
+    assert!(pictures.get(20).is_some());
+}
+
+#[test]
+fn erase_move_effect_and_reset_delay_reach_pictures_past_the_show_cap() {
+    let mut pictures = Pictures::new();
+    for id in [100, 250_000, 3_900_000] {
+        pictures.apply(show(id, 1, 1));
+    }
+    pictures.apply(show(5, 1, 1));
+    // A wide move and effect reach every existing picture in the range.
+    pictures.apply(PictureCommand {
+        ids: (100, 3_999_999),
+        delay: 0,
+        action: PictureAction::Move(PictureChange {
+            x: Some(77),
+            ..PictureChange::default()
+        }),
+    });
+    pictures.apply(PictureCommand {
+        ids: (100, 3_999_999),
+        delay: 0,
+        action: PictureAction::Effect(PictureEffect::ZOrder(9)),
+    });
+    for id in [100, 250_000, 3_900_000] {
+        let picture = pictures.get(id).unwrap();
+        assert_eq!(picture.target().x, 77, "moved {id}");
+        assert_eq!(picture.z_order, 9, "effect {id}");
+    }
+    assert_ne!(pictures.get(5).unwrap().target().x, 77, "outside the range");
+    // A delayed command on a far picture is cancelled by a wide reset.
+    let mut delayed = erase((3_900_000, 3_900_000), 0);
+    delayed.delay = 2;
+    pictures.apply(delayed);
+    pictures.apply(PictureCommand {
+        ids: (100, 3_999_999),
+        delay: 0,
+        action: PictureAction::ResetDelay,
+    });
+    for _ in 0..3 {
+        pictures.tick();
+    }
+    assert!(pictures.get(3_900_000).is_some());
+    // A wide erase removes them all, and nothing outside it.
+    pictures.apply(erase((100, 3_999_999), 0));
+    let ids: Vec<i32> = pictures.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, [5]);
+}
+
+#[test]
+fn a_range_show_stays_bounded() {
+    let mut pictures = Pictures::new();
+    let mut command = show(0, 0, 0);
+    command.ids = (0, 3_000_000);
+    pictures.apply(command);
+    assert_eq!(pictures.len(), 100_000, "only Show creates pictures");
+}
+
+#[test]
+fn shows_fade_in_and_keep_values_over_an_existing_picture() {
+    let mut pictures = Pictures::new();
+    let mut command = show(3, 8, 8);
+    if let PictureAction::Show { change, .. } = &mut command.action {
+        change.duration = 2;
+        change.anchor = Some(Anchor::Center);
+    }
+    pictures.apply(command);
+    assert_eq!(look(&pictures, 3).opacity, 0);
+    assert_eq!(pictures.get(3).unwrap().anchor, Anchor::Center);
+    pictures.tick();
+    pictures.tick();
+    assert_eq!(look(&pictures, 3).opacity, 255);
+    // Shown again with "same" values: position and anchor stay, the
+    // source changes.
+    pictures.apply(PictureCommand {
+        ids: (3, 3),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/B.png"),
+            change: PictureChange::default(),
+        },
+    });
+    let picture = pictures.get(3).unwrap();
+    assert_eq!((picture.look.x, picture.anchor), (8, Anchor::Center));
+    assert_eq!(picture.source, file("Picture/B.png"));
+}
+
+#[test]
+fn effects_reach_shown_pictures_and_end_with_them() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(show(2, 0, 0));
+    let mut shift = PictureCommand {
+        ids: (1, 5),
+        delay: 0,
+        action: PictureAction::Effect(PictureEffect::Shift {
+            x: 7,
+            y: 3,
+            duration: 0,
+        }),
+    };
+    pictures.apply(shift.clone());
+    assert_eq!(pictures.get(1).unwrap().effects.offset(), (7, 3));
+    assert_eq!(pictures.get(2).unwrap().effects.offset(), (7, 3));
+    // Delayed like any picture command.
+    shift.ids = (1, 1);
+    shift.delay = 1;
+    shift.action = PictureAction::Effect(PictureEffect::Shift {
+        x: 0,
+        y: 0,
+        duration: 0,
+    });
+    pictures.apply(shift);
+    assert_eq!(pictures.get(1).unwrap().effects.offset(), (7, 3));
+    pictures.tick();
+    assert_eq!(pictures.get(1).unwrap().effects.offset(), (0, 0));
+    // Erased and shown again: a fresh picture without effects.
+    pictures.apply(erase((2, 2), 0));
+    pictures.apply(show(2, 0, 0));
+    assert!(pictures.get(2).unwrap().effects.is_idle());
+}
+
+/// Field 8 over a centered 64 x 32 picture at (100, 50) zoomed to 50 %:
+/// the box is x 84..116, y 42..58.
+fn hover_pictures(free: Option<Corners>) -> Pictures {
+    let mut pictures = Pictures::new();
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change: PictureChange {
+                anchor: Some(Anchor::Center),
+                x: Some(100),
+                y: Some(50),
+                zoom_width: Some(50),
+                zoom_height: Some(50),
+                ..PictureChange::default()
+            },
+        },
+    });
+    if let Some(corners) = free {
+        pictures.apply_measured(moved(1, self::free(corners, 0)), Some(&FixedMetrics));
+    }
+    pictures
+}
+
+fn hover(pictures: &Pictures, id: i32, mouse: (i32, i32)) -> Option<i32> {
+    picture_info(
+        pictures.get(id),
+        picture_field::MOUSE_HOVER,
+        Some(&FixedMetrics),
+        mouse,
+    )
+}
+
+#[test]
+fn hover_is_one_inside_the_anchored_zoomed_box() {
+    let pictures = hover_pictures(None);
+    assert_eq!(hover(&pictures, 1, (100, 50)), Some(1));
+    // The top-left edge is in, the bottom-right edge is out.
+    assert_eq!(hover(&pictures, 1, (84, 42)), Some(1));
+    assert_eq!(hover(&pictures, 1, (115, 57)), Some(1));
+    assert_eq!(hover(&pictures, 1, (116, 50)), Some(0));
+    assert_eq!(hover(&pictures, 1, (100, 58)), Some(0));
+    assert_eq!(hover(&pictures, 1, (83, 50)), Some(0));
+    assert_eq!(hover(&pictures, 1, (100, 41)), Some(0));
+}
+
+#[test]
+fn hover_reads_minus_one_without_a_picture() {
+    let pictures = hover_pictures(None);
+    assert_eq!(hover(&pictures, 2, (100, 50)), Some(-1));
+}
+
+#[test]
+fn hover_is_zero_when_the_picture_cannot_be_measured() {
+    let pictures = hover_pictures(None);
+    let blind = picture_info(pictures.get(1), picture_field::MOUSE_HOVER, None, (100, 50));
+    assert_eq!(blind, Some(0));
+}
+
+#[test]
+fn hover_follows_the_corners_of_a_free_transform() {
+    // A parallelogram: top edge 0..40 at y 0, bottom edge 20..60 at y 30.
+    let pictures = hover_pictures(Some([(0, 0), (40, 0), (20, 30), (60, 30)]));
+    assert_eq!(hover(&pictures, 1, (30, 15)), Some(1));
+    assert_eq!(hover(&pictures, 1, (45, 15)), Some(1));
+    // Inside the bounding box but outside the slanted left edge.
+    assert_eq!(hover(&pictures, 1, (5, 25)), Some(0));
+    assert_eq!(hover(&pictures, 1, (100, 15)), Some(0));
+}
+
+#[test]
+fn anchors_offset_the_box() {
+    assert_eq!(Anchor::TopLeft.top_left_offset(10, 6), (0, 0));
+    assert_eq!(Anchor::Center.top_left_offset(10, 6), (-5, -3));
+    assert_eq!(Anchor::BottomLeft.top_left_offset(10, 6), (0, -6));
+    assert_eq!(Anchor::TopRight.top_left_offset(10, 6), (-10, 0));
+    assert_eq!(Anchor::BottomRight.top_left_offset(10, 6), (-10, -6));
+    assert_eq!(Anchor::TopCenter.top_left_offset(10, 6), (-5, 0));
+    assert_eq!(Anchor::BottomCenter.top_left_offset(10, 6), (-5, -6));
+    assert_eq!(Anchor::from_code(7), None);
+}
+
+/// Images 64 x 32 ("Picture/A.png") and nothing else; text 8 px per
+/// character, 8 px per line.
+struct FixedMetrics;
+
+impl PictureMetrics for FixedMetrics {
+    fn image_size(&self, file: &str) -> Option<(u32, u32)> {
+        (file == "Picture/A.png").then_some((64, 32))
+    }
+
+    fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
+        let widest = text.lines.iter().map(|l| l.text.len()).max().unwrap_or(0);
+        let width = u32::try_from(widest).unwrap() * 8;
+        (width, u32::try_from(text.lines.len()).unwrap() * 8)
+    }
+}
+
+fn info(pictures: &Pictures, id: i32, field: i32) -> Option<i32> {
+    picture_info(pictures.get(id), field, Some(&FixedMetrics), (0, 0))
+}
+
+#[test]
+fn info_reads_a_missing_picture_as_minus_one_but_not_in_use() {
+    let pictures = Pictures::new();
+    assert_eq!(info(&pictures, 5, picture_field::X), Some(-1));
+    assert_eq!(info(&pictures, 5, picture_field::WIDTH), Some(-1));
+    assert_eq!(info(&pictures, 5, picture_field::IN_USE), Some(0));
+    // Answered without metrics too.
+    assert_eq!(
+        picture_info(None, picture_field::HEIGHT, None, (0, 0)),
+        Some(-1)
+    );
+}
+
+#[test]
+fn info_reads_the_current_look() {
+    use picture_field::{ANGLE, IN_USE, OPACITY, PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH, X, Y};
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 10, 20));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(30),
+            pattern: Some(3),
+            zoom_width: Some(100),
+            zoom_height: Some(50),
+            angle: Some(90),
+            duration: 2,
+            ..PictureChange::default()
+        },
+    ));
+    pictures.tick();
+    // Halfway through the move.
+    let read = |field| info(&pictures, 1, field);
+    assert_eq!((read(X), read(Y)), (Some(20), Some(20)));
+    assert_eq!(
+        (read(PATTERN), read(OPACITY), read(ANGLE)),
+        (Some(3), Some(255), Some(45))
+    );
+    assert_eq!(
+        (read(SCALE_WIDTH), read(SCALE_HEIGHT)),
+        (Some(100), Some(75))
+    );
+    // The width scale is 100: the height scale is read instead.
+    assert_eq!(read(SCALE), Some(75));
+    assert_eq!(read(IN_USE), Some(1));
+    // Not a string picture.
+    assert_eq!(read(picture_field::STRING_DONE), Some(-1));
+}
+
+#[test]
+fn info_sizes_cells_and_text_unscaled_and_windows_by_their_target_zoom() {
+    use picture_field::{HEIGHT, WIDTH};
+    let mut pictures = Pictures::new();
+    let zoomed = PictureChange {
+        divisions: Some((4, 2)),
+        zoom_width: Some(200),
+        zoom_height: Some(50),
+        ..PictureChange::default()
+    };
+    let show_source = |id, source| PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source,
+            change: zoomed.clone(),
+        },
+    };
+    pictures.apply(show_source(1, file("Picture/A.png")));
+    pictures.apply(show_source(2, file("Picture/Missing.png")));
+    let text = crate::text_codes::expand("HP\n2000", |_, _| None);
+    pictures.apply(show_source(3, PictureSource::Text(text)));
+    let window = PictureSource::Window {
+        file: "SystemFile/WindowBase.png".to_owned(),
+        width: 120,
+        height: 33,
+    };
+    pictures.apply(show_source(4, window));
+    let size = |id| (info(&pictures, id, WIDTH), info(&pictures, id, HEIGHT));
+    // One cell of 64 x 32 cut 4 x 2, zoom ignored.
+    assert_eq!(size(1), (Some(16), Some(16)));
+    assert_eq!(size(2), (Some(0), Some(0)), "image not measured");
+    // Two lines, the widest 4 characters.
+    assert_eq!(size(3), (Some(32), Some(16)));
+    // "String Display Done?": -1 unless a string picture, whose
+    // gradual display is not modelled: always done.
+    let done = |id| info(&pictures, id, picture_field::STRING_DONE);
+    assert_eq!((done(1), done(3), done(4)), (Some(-1), Some(1), Some(-1)));
+    // 120 x 200 % and 33 x 50 %, truncated.
+    assert_eq!(size(4), (Some(240), Some(16)));
+    // No host to measure with: 0, not an unanswered read.
+    assert_eq!(picture_info(pictures.get(1), WIDTH, None, (0, 0)), Some(0));
+    assert_eq!(picture_info(pictures.get(1), HEIGHT, None, (0, 0)), Some(0));
+}
+
+#[test]
+fn info_reads_the_z_order_at_23_and_no_video_state() {
+    use picture_field::{VIDEO_DURATION, VIDEO_POSITION, Z_ORDER};
+    assert_eq!(
+        (VIDEO_POSITION, VIDEO_DURATION, Z_ORDER),
+        (21, 22, 23),
+        "the editor's order"
+    );
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Effect(PictureEffect::ZOrder(7)),
+    });
+    assert_eq!(info(&pictures, 1, Z_ORDER), Some(7));
+    // The engine plays no video: its position and length read 0.
+    assert_eq!(info(&pictures, 1, VIDEO_POSITION), Some(0));
+    assert_eq!(info(&pictures, 1, VIDEO_DURATION), Some(0));
+    // Past the table: still unanswered.
+    assert_eq!(info(&pictures, 1, 24), None);
+}
+
+const QUAD: Corners = [(0, 0), (40, 0), (0, 30), (40, 30)];
+
+fn free(corners: Corners, duration: u32) -> PictureChange {
+    PictureChange {
+        free_transform: Some(corners),
+        duration,
+        ..PictureChange::default()
+    }
+}
+
+fn corner_fields(pictures: &Pictures, id: i32) -> Vec<Option<i32>> {
+    (13..=20).map(|field| info(pictures, id, field)).collect()
+}
+
+#[test]
+fn a_new_free_transform_picture_fades_in_with_its_corners_in_place() {
+    let mut pictures = Pictures::new();
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change: free(QUAD, 4),
+        },
+    });
+    let picture = pictures.get(1).unwrap();
+    assert_eq!(picture.look.free_transform, Some(QUAD));
+    assert_eq!(picture.look.opacity, 0);
+    assert_eq!(
+        corner_fields(&pictures, 1),
+        [0, 0, 40, 0, 0, 30, 40, 30].map(Some)
+    );
+    // X and Y: the middle of the corners.
+    assert_eq!(info(&pictures, 1, picture_field::X), Some(20));
+    assert_eq!(info(&pictures, 1, picture_field::Y), Some(15));
+    // A plain picture reads -1 there.
+    pictures.apply(show(2, 5, 5));
+    assert_eq!(corner_fields(&pictures, 2), [Some(-1); 8]);
+}
+
+#[test]
+fn free_transform_moves_interpolate_every_corner_toward_the_target() {
+    let mut pictures = Pictures::new();
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change: free(QUAD, 0),
+        },
+    });
+    let target = [(-3, 0), (43, 0), (0, 33), (40, 30)];
+    pictures.apply(moved(1, free(target, 2)));
+    pictures.tick();
+    // Drawn: `dest + (start - dest) * 1 / 2` in integers (toward the
+    // target); read by 124 in floating point, then truncated.
+    let picture = pictures.get(1).unwrap();
+    assert_eq!(
+        picture.look.free_transform,
+        Some([(-2, 0), (42, 0), (0, 32), (40, 30)])
+    );
+    assert_eq!(
+        corner_fields(&pictures, 1),
+        [-1, 0, 41, 0, 0, 31, 40, 30].map(Some)
+    );
+    pictures.tick();
+    assert_eq!(pictures.get(1).unwrap().look.free_transform, Some(target));
+    assert_eq!(
+        corner_fields(&pictures, 1),
+        [-3, 0, 43, 0, 0, 33, 40, 30].map(Some)
+    );
+}
+
+#[test]
+fn a_picture_turned_free_transform_starts_from_its_box() {
+    let mut pictures = Pictures::new();
+    // 64 x 32 centered at (100, 50), zoomed 50 %: a 32 x 16 box.
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change: PictureChange {
+                anchor: Some(Anchor::Center),
+                x: Some(100),
+                y: Some(50),
+                zoom_width: Some(50),
+                zoom_height: Some(50),
+                ..PictureChange::default()
+            },
+        },
+    });
+    let command = moved(1, free(QUAD, 4));
+    pictures.apply_measured(command, Some(&FixedMetrics));
+    let picture = pictures.get(1).unwrap();
+    // Far edges half a pixel further, truncated: 100 - 16 + 32 + 0.5.
+    assert_eq!(
+        picture.look.free_transform,
+        Some([(84, 42), (116, 42), (84, 58), (116, 58)])
+    );
+    assert_eq!(picture.target().free_transform, Some(QUAD));
+    // The position, zoom and angle stay.
+    assert_eq!((picture.target().x, picture.target().zoom_width), (100, 50));
+}
+
+#[test]
+fn free_transform_boxes_follow_game_exe_anchor_rules() {
+    // The box a 64 x 32 picture at (100, 50) starts a 1-tick move from.
+    let start_box = |anchor| {
+        let mut pictures = Pictures::new();
+        pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: file("Picture/A.png"),
+                change: PictureChange {
+                    anchor: Some(anchor),
+                    x: Some(100),
+                    y: Some(50),
+                    ..PictureChange::default()
+                },
+            },
+        });
+        pictures.apply_measured(moved(1, free(QUAD, 1)), Some(&FixedMetrics));
+        pictures.get(1).unwrap().look.free_transform.unwrap()
+    };
+    let corners = |(l, t), (r, b)| [(l, t), (r, t), (l, b), (r, b)];
+    assert_eq!(start_box(Anchor::TopLeft), corners((100, 50), (164, 82)));
+    assert_eq!(start_box(Anchor::BottomLeft), corners((100, 18), (164, 50)));
+    assert_eq!(start_box(Anchor::TopRight), corners((36, 50), (100, 82)));
+    assert_eq!(start_box(Anchor::BottomRight), corners((36, 18), (100, 50)));
+    // The centered-top and -bottom anchors take the top-right branch.
+    assert_eq!(start_box(Anchor::TopCenter), corners((36, 50), (100, 82)));
+    assert_eq!(
+        start_box(Anchor::BottomCenter),
+        corners((36, 50), (100, 82))
+    );
+}
+
+#[test]
+fn plain_moves_keep_free_transform_and_plain_shows_end_it() {
+    let mut pictures = Pictures::new();
+    let show_free = PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change: free(QUAD, 0),
+        },
+    };
+    pictures.apply(show_free);
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(500),
+            opacity: Some(100),
+            ..PictureChange::default()
+        },
+    ));
+    let picture = pictures.get(1).unwrap();
+    assert_eq!(picture.look.free_transform, Some(QUAD));
+    assert_eq!(picture.look.opacity, 100);
+    assert_eq!(info(&pictures, 1, picture_field::X), Some(20));
+    // A show without corners: the position becomes their middle.
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change: PictureChange::default(),
+        },
+    });
+    let picture = pictures.get(1).unwrap();
+    assert_eq!(picture.look.free_transform, None);
+    assert_eq!((picture.look.x, picture.look.y), (20, 15));
+    assert_eq!(corner_fields(&pictures, 1), [Some(-1); 8]);
+}
+
+#[test]
+fn text_and_window_pictures_move_instead_of_taking_corners() {
+    let mut pictures = Pictures::new();
+    let text = crate::text_codes::expand("Hi", |_, _| None);
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::Text(text),
+            change: PictureChange::default(),
+        },
+    });
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(12),
+            y: Some(34),
+            ..free(QUAD, 0)
+        },
+    ));
+    let picture = pictures.get(1).unwrap();
+    assert_eq!(picture.look.free_transform, None);
+    assert_eq!((picture.look.x, picture.look.y), (12, 34));
+}
+
+#[test]
+fn restorable_pictures_are_the_settled_state_at_their_targets() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 5, 6));
+    pictures.apply(show(2, 0, 0));
+    pictures.apply(moved(
+        2,
+        PictureChange {
+            x: Some(100),
+            duration: 20,
+            ..PictureChange::default()
+        },
+    ));
+    pictures.tick();
+    assert!(pictures.get(2).unwrap().is_moving());
+    // A picture on its way out is going away, so a save leaves it out.
+    pictures.apply(show(3, 1, 1));
+    pictures.apply(erase((3, 3), 10));
+    let restorable = pictures.restorable();
+    let summary: Vec<_> = restorable
+        .iter()
+        .map(|p| (p.id, p.look.x, p.look.y, p.pattern, p.z_order))
+        .collect();
+    assert_eq!(summary, [(1, 5, 6, 1, 0), (2, 100, 0, 1, 0)]);
+    // Putting them back and asking again gives the same list.
+    let mut again = Pictures::new();
+    again.replace(restorable.clone());
+    assert_eq!(again.restorable(), restorable);
+}
+
+#[test]
+fn replace_makes_the_restored_pictures_the_whole_table() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 5, 6));
+    pictures.apply(PictureCommand {
+        delay: 30,
+        ..show(2, 0, 0)
+    });
+    pictures.replace([RestoredPicture {
+        id: 5000,
+        source: file("Picture/COM_Black.png"),
+        pattern: 2,
+        look: PictureLook {
+            x: -3,
+            opacity: 128,
+            ..PictureLook::default()
+        },
+        z_order: 4,
+        show_order: 10,
+    }]);
+    assert_eq!(pictures.len(), 1);
+    let black = pictures.get(5000).unwrap();
+    assert_eq!(black.pattern, 2);
+    assert_eq!(
+        (black.look.x, black.look.opacity, black.z_order),
+        (-3, 128, 4)
+    );
+    assert!(!black.is_moving());
+    // The delayed show of the old table never runs.
+    for _ in 0..40 {
+        pictures.tick();
+    }
+    assert_eq!(pictures.len(), 1);
+    pictures.replace([]);
+    assert!(pictures.is_empty());
+}
+fn orders(pictures: &Pictures) -> Vec<(i32, i32)> {
+    pictures
+        .restorable()
+        .iter()
+        .map(|p| (p.id, p.show_order))
+        .collect()
+}
+
+#[test]
+fn the_show_order_is_the_rank_of_creation_and_the_list_is_by_id() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(7, 0, 0));
+    pictures.apply(show(3, 0, 0));
+    assert_eq!(orders(&pictures), [(3, 1), (7, 0)]);
+    // A show over a shown picture keeps its place.
+    pictures.apply(show(7, 5, 5));
+    assert_eq!(orders(&pictures), [(3, 1), (7, 0)]);
+    // The order is among the pictures held: an erased one leaves none,
+    // and a new picture is the last.
+    pictures.apply(erase((7, 7), 0));
+    pictures.apply(show(1, 0, 0));
+    assert_eq!(orders(&pictures), [(1, 1), (3, 0)]);
+}
+
+#[test]
+fn a_loaded_picture_keeps_the_order_its_save_gives() {
+    let restored = |id, show_order| RestoredPicture {
+        id,
+        source: file("Picture/A.png"),
+        pattern: 1,
+        look: PictureLook::default(),
+        z_order: 0,
+        show_order,
+    };
+    let mut pictures = Pictures::new();
+    pictures.replace([restored(3, 1), restored(7, 0)]);
+    assert_eq!(orders(&pictures), [(3, 1), (7, 0)]);
+    // A picture shown after the load is the last shown.
+    pictures.apply(show(1, 0, 0));
+    assert_eq!(orders(&pictures), [(1, 2), (3, 1), (7, 0)]);
+}

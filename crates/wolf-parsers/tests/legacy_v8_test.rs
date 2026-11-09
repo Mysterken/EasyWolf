@@ -1,4 +1,3 @@
-// crates/wolf-parsers/tests/legacy_v8_test.rs
 //! The older `DXArchive` v8 families (crypt versions `0x000`, `0x12C`,
 //! `0x13A` and `0x064`), against two corpora that are not checked in and are
 //! skipped when absent:

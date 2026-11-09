@@ -1,4 +1,3 @@
-// crates/wolf-android/src/platform.rs
 //! What the Android front end adds to starting a game: its sound (`AAudio` through `rodio`, with the
 //! SoundFont search of the app) and the share of the device's memory the textures may take.
 

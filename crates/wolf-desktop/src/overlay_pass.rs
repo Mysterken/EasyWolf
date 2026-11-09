@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/overlay_pass.rs
 //! The overlay layer on the GPU: the window-sized RGBA layer of `wolf_host::OverlayLayer` lives in
 //! a texture, only the rectangles that changed are uploaded, and a fullscreen pass blends it over
 //! the scaled game frame.

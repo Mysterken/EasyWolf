@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/cpal_out.rs
 //! The desktop's low-latency output: a `cpal` stereo stream with a small fixed buffer, fed from a
 //! `rodio` mixer through the feed the front ends share ([`wolf_host::native_audio::output`]).
 //!

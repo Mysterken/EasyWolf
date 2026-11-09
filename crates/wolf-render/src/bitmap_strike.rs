@@ -1,4 +1,3 @@
-// crates/wolf-render/src/bitmap_strike.rs
 //! Embedded 1-bit bitmap strikes of an `OpenType` font: the `EBLC` (location)
 //! and `EBDT` (data) tables, read from the font's own bytes. Windows' MS
 //! Gothic carries a strike for every size from 7 to 22 pixels, which GDI draws

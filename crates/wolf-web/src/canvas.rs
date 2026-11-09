@@ -1,4 +1,3 @@
-// crates/wolf-web/src/canvas.rs
 //! Presents the software renderer's frame on a `<canvas>`: the canvas runs
 //! at the game's resolution and the page scales it with CSS.
 

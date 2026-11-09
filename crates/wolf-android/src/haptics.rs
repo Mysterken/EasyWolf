@@ -1,4 +1,3 @@
-// crates/wolf-android/src/haptics.rs
 //! A short buzz under the thumb for each step of a touch selection: a swipe press, a selection a
 //! drag moved to another item, a tap that moved the cursor ([`wolf_host::EngineHost::take_haptics`]).
 //! An `EASYWolf` host feature, not Game.exe behaviour.

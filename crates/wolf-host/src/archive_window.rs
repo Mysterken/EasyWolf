@@ -1,4 +1,3 @@
-// crates/wolf-host/src/archive_window.rs
 //! The decoded-window cache of the solid archive sources ([`crate::sevenz_source`],
 //! [`crate::rar_source`]).
 //!

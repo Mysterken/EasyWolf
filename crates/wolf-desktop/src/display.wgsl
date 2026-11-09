@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/display.wgsl
 // Scales the game frame into the window: a fullscreen triangle whose fragments
 // inside `display_rect` sample the frame, and whose margins are black.
 

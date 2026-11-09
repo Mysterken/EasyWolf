@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/settings_keys.rs
 //! The keyboard side of the in-game settings modal.
 //!
 //! | Keys                      | Does                     |

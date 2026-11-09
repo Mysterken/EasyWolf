@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/settings.rs
 //! The player's settings: reading them, applying them to the host and writing them back.
 
 use super::*;

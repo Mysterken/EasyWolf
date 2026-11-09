@@ -1,4 +1,3 @@
-// crates/wolf-host/src/containers.rs
 //! Container formats: the files a game is packaged in, read as a folder of
 //! its `Data` tree.
 //!

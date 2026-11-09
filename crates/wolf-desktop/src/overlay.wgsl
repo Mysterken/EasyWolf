@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/overlay.wgsl
 // Draws the window-sized overlay layer over the game frame: a fullscreen triangle whose
 // fragments read the layer texel under them. The layer is premultiplied RGBA (each color already
 // multiplied by its alpha) and the pipeline blends it with `One, OneMinusSrcAlpha`.
