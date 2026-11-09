@@ -1069,7 +1069,7 @@ impl StreamingSource {
     /// Starts fetching, without waiting, the files the engine asked for that
     /// were not here ([`demanded_queue`]): what the scan of a scene did not
     /// foresee. Call once a frame. A file that fails is handled by
-    /// [`Self::settle`].
+    /// `Self::settle`.
     pub fn fetch_demanded(&self) {
         self.release_due();
         let queue = demanded_queue(&self.vfs);
@@ -1172,7 +1172,7 @@ pub fn idle_for_step(time_remaining_ms: f64, did_timeout: bool, starved: bool, t
 
 /// How long the saturator waits after a batch, with `urgent` fetches of the
 /// player under way: it yields the network to them, else it carries on at
-/// once ([`PIPELINE_DELAY_MS`], or none in `turbo` mode).
+/// once (`PIPELINE_DELAY_MS`, or none in `turbo` mode).
 pub fn continuation_delay_ms(urgent: u32, turbo: bool) -> i32 {
     if urgent > 0 {
         BUSY_RECHECK_MS
@@ -1321,7 +1321,7 @@ struct Saturator {
 /// link's speed sets, only in idle periods of the page and on a connection fit
 /// for it). Once it has them all the game needs
 /// the network no more. Persisting to the browser's cache is done by the
-/// fetches themselves ([`fetch_entries`]).
+/// fetches themselves (`fetch_entries`).
 pub struct ArchiveSaturator {
     shared: Rc<Saturator>,
 }

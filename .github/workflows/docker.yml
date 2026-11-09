@@ -1,0 +1,55 @@
+# .github/workflows/docker.yml
+#
+# Publishes the packager image (the default stage of the Dockerfile; see the Dockerfile's header
+# for how it is used) to the GitHub Container Registry as
+#
+#   ghcr.io/<owner>/<repository>/easywolf-pack
+#
+# on every `v*` tag, and on demand from the Actions tab. The image tags come from the git ref: the
+# version (`v1.2.3`, `1.2`, `1`) of a tag, and `latest` for the newest tag. The release binaries
+# are built by release.yml; this workflow only ships the container.
+name: docker
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    name: Build and push the packager image
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The action lowercases the image name, which a registry requires and a repository's
+      # mixed-case owner name would break.
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}/easywolf-pack
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=ref,event=tag
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=sha
+      # No `target`: the default (last) stage of the Dockerfile is the packager.
+      - uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

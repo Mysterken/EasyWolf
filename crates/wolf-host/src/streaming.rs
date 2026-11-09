@@ -167,7 +167,7 @@ impl StreamingIndex {
 
     /// The bytes of the archive, first to last, that hold the entry at
     /// `path`: its local header, name, extra field and data, with
-    /// [`RANGE_SLACK`] bytes to spare but not into the next entry. A header
+    /// `RANGE_SLACK` bytes to spare but not into the next entry. A header
     /// with a longer extra field than that needs [`Self::full_range_for`].
     pub fn range_for(&self, path: &str) -> Option<(u64, u64)> {
         let entry = self.get(path)?;
@@ -527,7 +527,7 @@ fn start_map(vfs: &StreamingVfs, index: &StreamingIndex) -> Option<(u32, String)
     Some((map_id, target_map_path(vfs, index, map_id)?))
 }
 
-/// The file of the map a new game starts on ([`start_map`]).
+/// The file of the map a new game starts on (`start_map`).
 pub fn start_map_path(vfs: &StreamingVfs, index: &StreamingIndex) -> Option<String> {
     start_map(vfs, index).map(|(_, path)| path)
 }
@@ -613,7 +613,7 @@ const BOOT_SE_BUDGET: u64 = 2 * 1024 * 1024;
 /// is played is lost, so they are in the boot set ([`boot_visual_paths`])
 /// before the first menu key. A file is found where the engine looks: at its
 /// path, else by name in `SE/`. The list stops before the row that would take
-/// the files past [`BOOT_SE_BUDGET`]. Empty before the system database is
+/// the files past `BOOT_SE_BUDGET`. Empty before the system database is
 /// fetched.
 pub fn boot_system_se_paths(vfs: &StreamingVfs, index: &StreamingIndex) -> Vec<String> {
     se_within_budget(

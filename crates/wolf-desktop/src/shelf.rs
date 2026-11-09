@@ -3,6 +3,10 @@
 //! the launcher of the other front ends ([`SlintLauncher`]) over a [`DiskLibrary`] of the games in
 //! the `Games` folder beside the executable, or in the player's data folder when there is none.
 //! Choosing a game ends the shelf and the player boots it as if its path had been the argument.
+//!
+//! The gear of the top bar and `F2` open the system settings over the shelf: the modal the game has
+//! (the player's settings, the Diagnostics card with "Export Logs", the About section with the
+//! credits), kept in the file the games read, so what is changed here holds when one starts.
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -14,12 +18,20 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Window, WindowId};
 use wolf_host::library::{AppFolders, DiskLibrary, GameLibrary, LibraryPaths, SilentPlatform};
+use wolf_host::preferences::SettingsStore;
+use wolf_host::scaler::{from_surface_pixel, to_surface_pixel};
 use wolf_host::sideload::GameDescriptor;
-use wolf_host::{ContainerRegistry, LauncherUiEvent, PointerPhase, SlintLauncher};
+use wolf_host::{
+    About, ContainerRegistry, LauncherUiEvent, PointerPhase, SettingsContext, SettingsSession,
+    SlintLauncher, composite_onto,
+};
+use wolf_render::overlay::HudStats;
+
+use crate::settings_keys::{is_toggle_key, nav_key, repeats};
 
 /// The window's size, in logical pixels, when it opens.
 const WINDOW_SIZE: (f64, f64) = (1280.0, 720.0);
@@ -72,6 +84,9 @@ pub enum Choice {
     Quit,
 }
 
+/// What "Export Logs" does: writes the log and says where it went, or why it could not.
+type LogExporter = Box<dyn FnMut() -> String>;
+
 /// What the shelf knows, apart from the window.
 pub struct Shelf {
     library: DiskLibrary,
@@ -79,19 +94,44 @@ pub struct Shelf {
     screen: SlintLauncher,
     /// Where an added game goes; `None` when the library takes none.
     games_dir: Option<PathBuf>,
+    /// The player's settings and the modal that edits them (the system settings: no game is
+    /// running).
+    session: SettingsSession,
+    /// Where the settings are kept: the file the games read.
+    store: SettingsStore,
+    /// The left button went down on the modal and has not come up: moves drag its sliders.
+    modal_held: bool,
+    export_logs: LogExporter,
 }
 
 impl Shelf {
-    pub fn new(library: DiskLibrary) -> Self {
+    /// The shelf of `library`, with the settings kept in `store`.
+    pub fn new(library: DiskLibrary, store: SettingsStore) -> Self {
         library.location.prepare();
         let games_dir = library.location.game_dirs().into_iter().next();
         let mut screen = SlintLauncher::new();
-        screen.set_font(wolf_host::FontLibrary::system_ui_font());
+        let font = wolf_host::FontLibrary::system_ui_font();
+        screen.set_font(font.clone());
+        let mut session = SettingsSession::new(store.load());
+        // A keyboard is behind the window: the header of the modal hints at its Back key.
+        session.set_show_key_hints(true);
+        session.set_font(font);
+        // The About section and its credits; the desktop opens no links and checks for no
+        // release, so the buttons of those are not offered.
+        session.set_about(Some(About {
+            version: wolf_host::update_check::APP_VERSION.to_owned(),
+            links: false,
+            updates: false,
+        }));
         let mut shelf = Self {
             library,
             games: Vec::new(),
             screen,
             games_dir,
+            session,
+            store,
+            modal_held: false,
+            export_logs: Box::new(|| crate::diagnostics::export_logs(None)),
         };
         shelf.refresh();
         shelf
@@ -161,10 +201,7 @@ impl Shelf {
             LauncherUiEvent::AddGameFolder | LauncherUiEvent::AddGameFile => {
                 self.say_where_games_go();
             }
-            LauncherUiEvent::OpenSettings => self.screen.set_message(
-                Some("Settings open from the menu of a running game."),
-                false,
-            ),
+            LauncherUiEvent::OpenSettings => self.open_settings(),
             LauncherUiEvent::ToggleFavorite(_) => self.screen.set_message(
                 Some("Favorites are not kept by the desktop shelf yet."),
                 false,
@@ -184,6 +221,143 @@ impl Shelf {
             chosen = chosen.or(self.handle(event));
         }
         chosen
+    }
+
+    /// Whether the settings modal is open over the shelf: it then takes every key and press.
+    pub fn settings_are_open(&self) -> bool {
+        self.session.is_open()
+    }
+
+    /// Whether the pointer belongs to the modal: it is open, or a press that began on it has not
+    /// come up yet (a press can close the modal, its release is still the modal's).
+    pub fn settings_have_the_pointer(&self) -> bool {
+        self.session.is_open() || self.modal_held
+    }
+
+    /// Opens the system settings over the shelf (the gear of the top bar).
+    pub fn open_settings(&mut self) {
+        if self.session.is_open() {
+            return;
+        }
+        // The shelf edits the settings every game starts from, not one game's overrides.
+        self.session.set_context(SettingsContext::System, false);
+        self.screen.set_message(None, false);
+        self.session.open();
+    }
+
+    /// What has to follow a change the player made in the modal: the file is written (a held
+    /// button defers it, so a slider drag saves once) and "Export Logs" is answered.
+    fn settings_touched(&mut self, held: bool) {
+        if self.session.take_save(held) {
+            self.store.save(self.session.settings());
+        }
+        if self.session.take_log_export() {
+            let status = (self.export_logs)();
+            self.session.set_export_status(status);
+        }
+    }
+
+    /// Writes the edits that are still waiting; called when the shelf ends.
+    pub fn flush_settings(&mut self) {
+        self.modal_held = false;
+        self.settings_touched(false);
+    }
+
+    /// A key for the settings modal: `F2` opens and closes it, and while it is open it takes every
+    /// key. True when the key was taken.
+    pub fn settings_key(&mut self, code: KeyCode, repeat: bool) -> bool {
+        let was_open = self.session.is_open();
+        if is_toggle_key(code) {
+            if !repeat {
+                if was_open {
+                    self.session.toggle();
+                } else {
+                    self.open_settings();
+                }
+                self.settings_touched(false);
+            }
+            return true;
+        }
+        if !was_open {
+            return false;
+        }
+        if let Some(nav) = nav_key(code)
+            && (!repeat || repeats(nav))
+        {
+            self.session.nav(nav);
+            self.settings_touched(false);
+        }
+        true
+    }
+
+    /// The left button went down at window pixel `(x, y)` of a window of `size`. True when the
+    /// open modal took it.
+    pub fn modal_press(&mut self, (x, y): (i32, i32), (width, height): (u32, u32)) -> bool {
+        if !self.session.is_open() {
+            return false;
+        }
+        self.modal_held = true;
+        self.session.press(x, y, width, height);
+        self.settings_touched(true);
+        true
+    }
+
+    /// The pointer moved with the left button held on the modal: a drag over a slider.
+    pub fn modal_drag(&mut self, (x, y): (i32, i32), (width, height): (u32, u32)) {
+        if self.modal_held && self.session.drag(x, y, width, height) {
+            self.settings_touched(true);
+        }
+    }
+
+    /// The left button came up: lifting is what activates a button, a switch or a tab. True when
+    /// the press it ends was the modal's.
+    pub fn modal_release(&mut self, (x, y): (i32, i32), (width, height): (u32, u32)) -> bool {
+        if !std::mem::take(&mut self.modal_held) {
+            return false;
+        }
+        self.session.release(x, y, width, height);
+        self.settings_touched(false);
+        true
+    }
+
+    /// The pointer left the window, or the system took the press back.
+    pub fn modal_cancel(&mut self) {
+        if std::mem::take(&mut self.modal_held) {
+            self.session.cancel();
+            self.settings_touched(false);
+        }
+    }
+
+    /// A turn of the wheel at window pixel `(x, y)`. True when the open modal took it.
+    pub fn modal_scroll(
+        &mut self,
+        (x, y): (i32, i32),
+        (dx, dy): (f32, f32),
+        (width, height): (u32, u32),
+    ) -> bool {
+        self.session.scroll(x, y, dx, dy, width, height)
+    }
+
+    /// Whether something of the modal moves, so the window must be drawn again.
+    pub fn settings_are_animating(&self) -> bool {
+        self.session.is_open() && self.session.is_animating()
+    }
+
+    /// Draws the shelf into `buffer` (`width` x `height` softbuffer pixels) with the modal over
+    /// it when it is open.
+    pub fn render(&mut self, buffer: &mut [u32], width: u32, height: u32) {
+        self.screen.render(buffer, width, height);
+        if self.session.is_open() {
+            let layer = self.session.compose(width, height, &HudStats::default());
+            composite_onto(
+                layer,
+                buffer,
+                width,
+                height,
+                from_surface_pixel,
+                to_surface_pixel,
+            );
+        }
     }
 }
 
@@ -264,6 +438,7 @@ impl ShelfApp {
     }
 
     fn finish(&mut self, event_loop: &ActiveEventLoop, choice: Choice) {
+        self.shelf.flush_settings();
         self.choice = choice;
         event_loop.exit();
     }
@@ -298,13 +473,22 @@ impl ShelfApp {
                 return;
             }
         };
-        self.shelf
-            .screen
-            .render(&mut buffer, size.width, size.height);
+        self.shelf.render(&mut buffer, size.width, size.height);
         window.pre_present_notify();
         if let Err(error) = buffer.present() {
             eprintln!("Failed to present frame: {error}");
         }
+    }
+
+    /// The window's size and the pointer on it, in the whole pixels the modal is hit with.
+    fn modal_spot(&self) -> ((i32, i32), (u32, u32)) {
+        let size = self.window.as_ref().map_or((0, 0), |window| {
+            let size = window.inner_size();
+            (size.width, size.height)
+        });
+        #[allow(clippy::cast_possible_truncation)]
+        let spot = (self.pointer.0 as i32, self.pointer.1 as i32);
+        (spot, size)
     }
 
     fn key(&mut self, key: &Key, text: Option<&str>) {
@@ -380,12 +564,20 @@ impl ApplicationHandler for ShelfApp {
                 #[allow(clippy::cast_possible_truncation)]
                 let spot = (position.x as f32, position.y as f32);
                 self.pointer = spot;
-                if self.pressed {
+                if self.shelf.settings_have_the_pointer() {
+                    let (at, size) = self.modal_spot();
+                    self.shelf.modal_drag(at, size);
+                    self.redraw();
+                } else if self.pressed {
                     self.shelf
                         .screen
                         .dispatch_pointer(spot.0, spot.1, PointerPhase::Move);
                     self.redraw();
                 }
+            }
+            WindowEvent::CursorLeft { .. } if self.shelf.settings_have_the_pointer() => {
+                self.shelf.modal_cancel();
+                self.redraw();
             }
             WindowEvent::CursorLeft { .. } if self.pressed => {
                 self.pressed = false;
@@ -401,6 +593,16 @@ impl ApplicationHandler for ShelfApp {
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.shelf.settings_have_the_pointer() {
+                    let (at, size) = self.modal_spot();
+                    if state == ElementState::Pressed {
+                        self.shelf.modal_press(at, size);
+                    } else {
+                        self.shelf.modal_release(at, size);
+                    }
+                    self.answer(event_loop);
+                    return;
+                }
                 let (x, y) = self.pointer;
                 let phase = if state == ElementState::Pressed {
                     self.pressed = true;
@@ -420,14 +622,22 @@ impl ApplicationHandler for ShelfApp {
                     #[allow(clippy::cast_possible_truncation)]
                     MouseScrollDelta::PixelDelta(pixels) => (pixels.x as f32, pixels.y as f32),
                 };
-                #[allow(clippy::cast_possible_truncation)]
-                let (x, y) = (self.pointer.0 as i32, self.pointer.1 as i32);
-                if self.shelf.screen.scroll(x, y, dx, dy) {
+                let (at, size) = self.modal_spot();
+                if self.shelf.settings_are_open() {
+                    self.shelf.modal_scroll(at, (dx, dy), size);
+                    self.redraw();
+                } else if self.shelf.screen.scroll(at.0, at.1, dx, dy) {
                     self.redraw();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.key(&event.logical_key, event.text.as_deref());
+                let taken = match event.physical_key {
+                    PhysicalKey::Code(code) => self.shelf.settings_key(code, event.repeat),
+                    PhysicalKey::Unidentified(_) => false,
+                };
+                if !taken {
+                    self.key(&event.logical_key, event.text.as_deref());
+                }
                 self.answer(event_loop);
             }
             _ => {}
@@ -438,7 +648,7 @@ impl ApplicationHandler for ShelfApp {
         // Slint's timers (a long press) and animations (a flick) move with the clock, not with
         // events: look at them a few times a second, and draw while something moves.
         self.shelf.screen.advance(Duration::ZERO);
-        if self.shelf.screen.is_animating() {
+        if self.shelf.screen.is_animating() || self.shelf.settings_are_animating() {
             self.redraw();
         }
         self.answer_timers(event_loop);
@@ -456,7 +666,7 @@ impl ShelfApp {
 }
 
 /// Shows the shelf of `library` on `event_loop` until the player chooses a game or closes the
-/// window.
+/// window. The settings the player edits there are kept in `store`.
 ///
 /// # Errors
 ///
@@ -464,9 +674,10 @@ impl ShelfApp {
 pub fn run(
     event_loop: &mut EventLoop<()>,
     library: DiskLibrary,
+    store: SettingsStore,
 ) -> Result<Choice, Box<dyn std::error::Error>> {
     let mut app = ShelfApp {
-        shelf: Shelf::new(library),
+        shelf: Shelf::new(library, store),
         window: None,
         surface: None,
         pointer: (0.0, 0.0),
@@ -485,6 +696,7 @@ pub fn run(
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use wolf_host::{ModalSpot, SettingsPresentation, SettingsTab};
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -494,11 +706,27 @@ mod tests {
         dir
     }
 
+    fn store_in(root: &Path) -> SettingsStore {
+        SettingsStore::new(root.join("settings.json"))
+    }
+
     fn shelf_in(root: &Path) -> Shelf {
-        Shelf::new(disk_library(
-            root.to_path_buf(),
-            Rc::new(ContainerRegistry::default()),
-        ))
+        Shelf::new(
+            disk_library(root.to_path_buf(), Rc::new(ContainerRegistry::default())),
+            store_in(root),
+        )
+    }
+
+    /// A shelf whose "Export Logs" records its calls instead of writing a file.
+    fn exporting_shelf(root: &Path) -> (Shelf, Rc<std::cell::Cell<u32>>) {
+        let mut shelf = shelf_in(root);
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let counted = Rc::clone(&calls);
+        shelf.export_logs = Box::new(move || {
+            counted.set(counted.get() + 1);
+            "Saved to ~/easywolf.log".to_owned()
+        });
+        (shelf, calls)
     }
 
     #[test]
@@ -555,6 +783,144 @@ mod tests {
         assert_eq!(shelf.handle(LauncherUiEvent::Launch(3)), None);
         assert_eq!(shelf.handle(LauncherUiEvent::Remove(0)), None);
         assert_eq!(shelf.handle(LauncherUiEvent::AddGameFolder), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_gear_opens_the_system_settings_over_the_shelf() {
+        let root = scratch("gear");
+        let mut shelf = shelf_in(&root);
+        assert!(!shelf.settings_are_open());
+        assert_eq!(shelf.handle(LauncherUiEvent::OpenSettings), None);
+        assert!(shelf.settings_are_open());
+        assert_eq!(shelf.session.context(), &SettingsContext::System);
+        // A second press of the gear leaves the modal as it is.
+        assert_eq!(shelf.handle(LauncherUiEvent::OpenSettings), None);
+        assert!(shelf.settings_are_open());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn f2_toggles_the_settings_and_an_open_modal_takes_every_key() {
+        let root = scratch("f2");
+        let mut shelf = shelf_in(&root);
+        // Closed, only F2 is the settings' key; the others are the shelf's.
+        assert!(!shelf.settings_key(KeyCode::ArrowDown, false));
+        assert!(!shelf.settings_key(KeyCode::Escape, false));
+        assert!(shelf.settings_key(KeyCode::F2, false));
+        assert!(shelf.settings_are_open());
+        // Holding F2 repeats the press; the modal stays as the first press left it.
+        assert!(shelf.settings_key(KeyCode::F2, true));
+        assert!(shelf.settings_are_open());
+        // Open, a key the modal does not use is taken all the same: the shelf sees none.
+        assert!(shelf.settings_key(KeyCode::KeyQ, false));
+        assert!(shelf.settings_key(KeyCode::ArrowDown, false));
+        // Back closes it, and F2 opens it again, and closes it.
+        assert!(shelf.settings_key(KeyCode::Escape, false));
+        assert!(!shelf.settings_are_open());
+        assert!(shelf.settings_key(KeyCode::F2, false));
+        assert!(shelf.settings_are_open());
+        assert!(shelf.settings_key(KeyCode::F2, false));
+        assert!(!shelf.settings_are_open());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn export_logs_runs_once_per_press_and_the_modal_shows_where_it_went() {
+        let root = scratch("export");
+        let (mut shelf, calls) = exporting_shelf(&root);
+        shelf.open_settings();
+        shelf.session.open_tab(SettingsTab::System);
+        shelf
+            .session
+            .set_presentation(SettingsPresentation::SideDrawer);
+        // The whole page in view, so the button is where `modal_spot` says.
+        let size = (1280, 4800);
+        shelf.session.compose(size.0, size.1, &HudStats::default());
+        let (x, y) = shelf
+            .session
+            .modal_spot(size.0, size.1, ModalSpot::ExportLogs)
+            .expect("the Diagnostics card has its button");
+        assert_eq!(calls.get(), 0);
+        assert!(shelf.modal_press((x, y), size));
+        assert!(shelf.modal_release((x, y), size));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(shelf.session.export_status(), "Saved to ~/easywolf.log");
+        assert!(shelf.settings_are_open(), "an export does not close it");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_about_section_is_offered_without_buttons_the_desktop_cannot_serve() {
+        let root = scratch("about");
+        let mut shelf = shelf_in(&root);
+        shelf.open_settings();
+        shelf.session.open_tab(SettingsTab::System);
+        shelf
+            .session
+            .set_presentation(SettingsPresentation::SideDrawer);
+        let size = (1280, 4800);
+        shelf.session.compose(size.0, size.1, &HudStats::default());
+        // No link is opened and no release is looked up on the desktop: the two buttons are not
+        // offered, so pressing where they would be asks for nothing.
+        for spot in [ModalSpot::Repository, ModalSpot::CheckUpdates] {
+            if let Some((x, y)) = shelf.session.modal_spot(size.0, size.1, spot) {
+                shelf.modal_press((x, y), size);
+                shelf.modal_release((x, y), size);
+            }
+        }
+        assert_eq!(shelf.session.take_open_url(), None);
+        assert!(!shelf.session.take_update_check());
+        // The credits card and the version are part of the page, so the modal draws more than a
+        // closed shelf does.
+        let mut closed = vec![0; 1280 * 720];
+        let mut open = closed.clone();
+        let mut other = shelf_in(&root);
+        other.render(&mut closed, 1280, 720);
+        shelf.render(&mut open, 1280, 720);
+        assert_ne!(closed, open);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn what_the_player_changes_in_the_modal_is_written_to_the_settings_file() {
+        let root = scratch("save");
+        let store = store_in(&root);
+        store.save(&wolf_host::PlayerSettings {
+            master_volume: 40,
+            ..Default::default()
+        });
+        let mut shelf = shelf_in(&root);
+        assert_eq!(shelf.session.settings().master_volume, 40);
+        shelf.open_settings();
+        shelf.session.open_tab(SettingsTab::Audio);
+        // Reset to defaults acts on the tab shown: the master volume goes back to its default.
+        assert!(shelf.settings_key(KeyCode::Delete, false));
+        let default_volume = wolf_host::PlayerSettings::default().master_volume;
+        assert_eq!(store.load().master_volume, default_volume);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_press_that_began_on_the_modal_ends_on_it() {
+        let root = scratch("pointer");
+        let mut shelf = shelf_in(&root);
+        let size = (1280, 720);
+        // Nothing is the modal's while it is closed.
+        assert!(!shelf.modal_press((10, 10), size));
+        assert!(!shelf.modal_release((10, 10), size));
+        assert!(!shelf.settings_have_the_pointer());
+        shelf.open_settings();
+        assert!(shelf.settings_have_the_pointer());
+        assert!(shelf.modal_press((10, 10), size));
+        shelf.session.close();
+        assert!(!shelf.settings_are_open());
+        assert!(
+            shelf.settings_have_the_pointer(),
+            "the release is still its"
+        );
+        assert!(shelf.modal_release((10, 10), size));
+        assert!(!shelf.settings_have_the_pointer());
         let _ = std::fs::remove_dir_all(root);
     }
 

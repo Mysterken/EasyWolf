@@ -27,7 +27,7 @@
 //!
 //! A keyboard's arrows arrive as the arrow keys, but the D-pad of a controller does not: Android
 //! sends it as `KEYCODE_DPAD_*`, which winit reports as unidentified keys, so it has codes of its
-//! own here ([`pad`]). The left stick arrives as a touch (see `MobileApp::on_touch`).
+//! own here (`pad`). The left stick arrives as a touch (see `MobileApp::on_touch`).
 //!
 //! The Back button is not here: it is the cancel key through the app's own hold.
 

@@ -4,7 +4,7 @@
 //! answer is never cached, so a change of permission takes effect without a restart.
 //!
 //! [`AppFolders`] is the restricted build's rule: the games are in the app's own folder, which
-//! needs no permission. [`SharedFolder`] (the `all-files` feature, the "storage" build) keeps
+//! needs no permission. `SharedFolder` (the `all-files` feature, the "storage" build) keeps
 //! them in a public folder, `<external storage>/EasyWolf/Games`, that the player fills and patches
 //! by hand with any file manager, but only while All files access is granted and the device has
 //! it at all (Android 11 or newer); otherwise it answers as [`AppFolders`]. Granting never moves

@@ -8,7 +8,7 @@ use wolf_parsers::map::WolfEventPage;
 pub(crate) const IDLE_ACCUMULATION: f64 = 0.75;
 
 /// What a moving character with "Walk Animation" adds to its accumulator
-/// per frame step (the same double as [`IDLE_ACCUMULATION`]).
+/// per frame step (the same double as `IDLE_ACCUMULATION`).
 pub const WALK_ACCUMULATION: f64 = 0.75;
 
 /// What a moving character with "Idle Animation", the hero's default, adds

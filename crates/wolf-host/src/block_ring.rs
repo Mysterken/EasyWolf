@@ -5,7 +5,7 @@
 //! thread and keeps the ring full; the callback only takes finished blocks out of it, reads them in
 //! pieces of any size, and gives them back for reuse.
 //!
-//! The end of the source is announced through the ring itself ([`Item::End`], sent after the last
+//! The end of the source is announced through the ring itself (`Item::End`, sent after the last
 //! block), never inferred from the producer's thread being gone: the reader knows the end the
 //! moment it takes the last block out, and mistakes it for a late block only while the producer is
 //! still working out that it has ended.

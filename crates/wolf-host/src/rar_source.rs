@@ -2,7 +2,7 @@
 //! of a folder.
 //!
 //! The archive is listed from its headers alone. A file is read through the window cache of
-//! [`crate::archive_window`]: a pass decodes the archive from its start in one go and keeps the
+//! `crate::archive_window`: a pass decodes the archive from its start in one go and keeps the
 //! asked-for file and the ones after it, so the files an import opens one after the other do not
 //! each decode everything before them again. In a solid archive the files before the target are
 //! decoded and dropped; in another they are skipped unread.

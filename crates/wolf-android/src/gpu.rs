@@ -1115,7 +1115,7 @@ impl GpuPresenter {
     /// Uploads `frame`, scales it into the screen and blends `tracker`'s gamepad and then the
     /// overlay `layer` over it.
     ///
-    /// `generation` says which frame of the host `frame` is ([`EngineHost::frame_generation`]):
+    /// `generation` says which frame of the host `frame` is (`EngineHost::frame_generation`):
     /// the texture already holds it when it is the one uploaded last, at the same size, and then
     /// neither the packing of its pixels nor the upload is done again (a menu open over a frozen
     /// game, a frame drawn again for the gamepad). `None` always uploads.

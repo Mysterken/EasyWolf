@@ -3,7 +3,7 @@
 //! trip to a provider, so a game is copied once into a folder of its own and
 //! played from there.
 //!
-//! Only what the game needs is copied ([`sideload::import_plan`]): the `Data`
+//! Only what the game needs is copied (`sideload::import_plan`): the `Data`
 //! folder's files below `Data/` (or a bare `Data.wolf` at the top), the fonts
 //! beside it, and the icon as a small sidecar. Executables, readmes and
 //! editor files stay behind. The copy goes to a hidden `.importing-<slug>`

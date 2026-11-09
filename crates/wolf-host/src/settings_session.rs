@@ -481,7 +481,7 @@ impl SettingsSession {
         self.overlay.last_tab()
     }
 
-    /// Whether the header of the modal shows the [B] BACK hint: for a front end with a keyboard
+    /// Whether the header of the modal shows the `B` BACK hint: for a front end with a keyboard
     /// or a pad behind it.
     pub fn set_show_key_hints(&mut self, show: bool) {
         self.show_key_hints = show;

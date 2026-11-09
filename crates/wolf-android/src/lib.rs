@@ -4,8 +4,8 @@
 //! gamepad.
 //!
 //! The `NativeActivity` loads `libmain.so` and calls `android_main`, which is
-//! [`run`] with the built-in container formats (the default `entry` feature);
-//! an app that adds formats calls [`run`] with its own
+//! `run` with the built-in container formats (the default `entry` feature);
+//! an app that adds formats calls `run` with its own
 //! [`wolf_host::ContainerRegistry`]. Off Android the crate builds as a plain
 //! library so its input, scaling and lifecycle logic run under `cargo test`.
 //!

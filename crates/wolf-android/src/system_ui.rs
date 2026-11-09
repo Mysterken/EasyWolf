@@ -5,7 +5,7 @@
 //!
 //! The activity theme hides the status bar from the first frame
 //! (`Cargo.toml`); the rest is set through the activity's `Window` on the
-//! Java main thread ([`apply`], Android only) at start, on focus gain and on
+//! Java main thread (`apply`, Android only) at start, on focus gain and on
 //! resume, because the system shows the bars again when the app is in the
 //! background, and a folded or rotated screen lays them out afresh. What
 //! to call depends on the API level ([`Plan`]); the window needs no inset

@@ -63,3 +63,8 @@ crates/wolf-web/dist/
 /local.just
 /override.just
 /.envrc
+
+# cargo-fuzz crate build output and run artifacts
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/

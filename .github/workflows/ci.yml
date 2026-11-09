@@ -3,13 +3,14 @@
 # The quality gates, on every push to master and every pull request. They are the ones
 # `just check` runs locally, split into jobs that run side by side:
 #
-#   lint            cargo fmt --check, cargo clippy -D warnings
+#   lint            cargo fmt --check, cargo clippy -D warnings, cargo doc (rustdoc warnings)
 #   test-matrix     cargo test --workspace on Linux, Windows and macOS
 #   wasm-check      the core, host and web crates for wasm32-unknown-unknown
 #   android-check   the Android front end for aarch64-linux-android
 #   boundary-lint   tools/lint_boundaries.py, and the Python tool tests (the Kaitai schema tests
 #                   among them)
 #   deny            cargo-deny: licenses, advisories, bans and sources (deny.toml)
+#   machete         cargo-machete: no unused dependency in any workspace crate
 #   audit-corpus    the whole reference corpus played in parallel (34/34 games). The games are
 #                   licensed data that is not in this repository, so this job runs only on a
 #                   self-hosted runner that has them under .targets/; see the job.
@@ -41,7 +42,7 @@ env:
 
 jobs:
   lint:
-    name: Lint (fmt, clippy)
+    name: Lint (fmt, clippy, doc)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -58,6 +59,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev pkg-config
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The same command as `just doc-check`: a broken intra-doc link fails the build.
+      - name: Doc check
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
 
   test-matrix:
     name: Test (${{ matrix.os }})
@@ -108,8 +114,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      # minimp3-sys and oboe-sys compile C and C++: they need the NDK's clang, which the runner
-      # image carries.
+      # oboe-sys compiles C++: it needs the NDK's clang, which the runner image carries.
       - name: Point the C toolchain at the NDK
         run: |
           bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -166,3 +171,16 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
+
+  machete:
+    name: Unused dependencies (cargo-machete)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # Pinned, and the same tool as `just machete`.
+      - run: cargo install cargo-machete --locked --version 0.9.2
+      - run: cargo machete

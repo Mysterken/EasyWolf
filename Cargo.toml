@@ -10,8 +10,9 @@ members = [
     "crates/wolf-android"
 ]
 # Vendored copies of third-party crates are patched in place (see [patch.crates-io]), not
-# workspace members: fmt, clippy and the workspace lints do not apply to them.
-exclude = ["third_party/*"]
+# workspace members: fmt, clippy and the workspace lints do not apply to them. `fuzz` is the
+# cargo-fuzz crate: it needs a C++ toolchain and nightly, so it builds on its own (just fuzz-smoke).
+exclude = ["third_party/*", "fuzz"]
 
 # ttf-parser 0.25.1 never closes the last contour of a CFF2 glyph, and fontdue fills such a contour's
 # whole box: letters like L, F and W of the phone's Noto Sans CJK JP are drawn as solid blocks. The

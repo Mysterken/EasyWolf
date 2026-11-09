@@ -249,7 +249,7 @@ impl DirectionKeys {
     ];
 
     /// True while this mode's read 4 counter counts:
-    /// while it reads a direction in `codes` and `keys` ([`Self::code`]).
+    /// while it reads a direction in `codes` and `keys` (`Self::code`).
     pub fn is_held(self, codes: &DirectionCodes, keys: &InputSnapshot) -> bool {
         self.code(codes, keys).is_some()
     }

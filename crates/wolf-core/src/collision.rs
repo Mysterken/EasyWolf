@@ -542,7 +542,7 @@ impl UnitTiles<'_> {
         })
     }
 
-    /// The flags of [`Self::tile_slot`]; `None` for a slot the tileset does
+    /// The flags of `Self::tile_slot`; `None` for a slot the tileset does
     /// not define (Game.exe refuses those steps).
     pub fn tile_flags(&self, x: i32, y: i32, layer: usize) -> Option<u32> {
         let slot = usize::try_from(self.tile_slot(x, y, layer)?).ok()?;

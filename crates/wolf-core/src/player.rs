@@ -131,7 +131,7 @@ pub struct Player {
     /// Pixels per tile, the distance a whole-tile step covers.
     pub tile_size: i32,
     /// The party's followers, slots 1..=5: each steps to where the hero
-    /// stood some steps ago when it starts a step ([`Self::lead_followers`]).
+    /// stood some steps ago when it starts a step (`Self::lead_followers`).
     pub followers: [Follower; FOLLOWER_COUNT],
     /// Whether the followers trail the hero (Game.exe, command
     /// 270 "Following ON / OFF"); off, they stay where they are.
@@ -513,7 +513,7 @@ impl Player {
         self.step_open_from(self.position(), direction, collision)
     }
 
-    /// [`Self::step_open`] from `at`, a position the character is not at:
+    /// `Self::step_open` from `at`, a position the character is not at:
     /// Game.exe's `CanMove(x, y, direction)`, which the
     /// diagonal steps ask of the positions around them.
     pub fn step_open_from<C: CollisionWorld>(

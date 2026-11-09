@@ -57,7 +57,7 @@ impl Viewport {
     }
 
     /// [`Self::fit`] with the portrait placement of the player: on a screen taller than wide,
-    /// [`PortraitPosition::Top`] pins the viewport under the top margin (see [`Self::place`]).
+    /// [`PortraitPosition::Top`] pins the viewport under the top margin (see `Self::place`).
     pub fn fit_at(
         portrait: PortraitPosition,
         src_width: u32,

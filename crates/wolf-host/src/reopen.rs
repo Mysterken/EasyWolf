@@ -343,7 +343,7 @@ pub fn rate_note(mixer_rate: u32, got: u32) -> (log::Level, String) {
     }
 }
 
-/// The handle an [`Output`](crate::out_stream::Output) keeps: dropping it tells the thread
+/// The handle an `Output` keeps: dropping it tells the thread
 /// that owns the streams to close them and end. It does not wait for that, so a stream that is
 /// in the middle of opening never holds the game up.
 pub struct Reopening {

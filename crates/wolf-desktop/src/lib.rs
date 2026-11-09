@@ -218,9 +218,14 @@ pub fn run(
             let Some(root) = root else {
                 return Err(MISSING_GAME_DATA.into());
             };
+            // The settings the player edits on the shelf are the file the game then reads.
+            let store = wolf_host::preferences::SettingsStore::new(
+                wolf_host::preferences::default_settings_path(),
+            );
             match shelf::run(
                 &mut event_loop,
                 shelf::disk_library(root, std::rc::Rc::clone(&registry)),
+                store,
             )? {
                 shelf::Choice::Game(path) => {
                     shelf_loop = Some(event_loop);

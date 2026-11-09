@@ -363,7 +363,7 @@ pub struct EventActor {
     /// Height off the ground (route command 58): drawn as a
     /// [`Self::lift`], and shrinking the shadow.
     pub height: i32,
-    /// Position units per step (see [`DEFAULT_STEP_UNITS`]).
+    /// Position units per step (see `DEFAULT_STEP_UNITS`).
     pub step_units: i32,
     /// The sheet route command 44 set, drawn instead of the page's.
     pub sprite: Option<String>,
@@ -1248,7 +1248,7 @@ impl EventActor {
 
     /// Move type "Toward Leader": within 20 half tiles of the
     /// hero (`|dx| + |dy|`), `random % 6` below 4 steps toward the hero
-    /// ([`Self::step_toward_hero`]), 4 takes a random step, 5 a step
+    /// (`Self::step_toward_hero`), 4 takes a random step, 5 a step
     /// forward; farther away, a random step. Not modelled: the shorter way
     /// round on looping maps.
     pub fn move_toward_hero<C: CollisionWorld>(

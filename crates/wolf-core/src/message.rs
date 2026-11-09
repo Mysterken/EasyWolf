@@ -274,7 +274,7 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
 /// Each frame the update moves the typewriter's position on by `speed ×
 /// step / 30` (at most 50,000,000), unless a `\!` or a `\.`
 /// holds it; then the draw shows the pieces the position has reached
-/// ([`Piece::units`]: two units for a double-byte character, one for a
+/// (`Piece::units`: two units for a double-byte character, one for a
 /// single-byte one, none for a code). The draw runs a control once when it
 /// reaches it: `\.` holds the text after it for 16 frames, counted down
 /// after the check (17 frames), `\!` until the

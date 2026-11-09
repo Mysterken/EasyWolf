@@ -20,7 +20,7 @@ pub const SPRITE_SHEET_COLS_8DIR: u32 = 6;
 ///
 /// Whether sheets hold the diagonal half is the game's setting, not a
 /// property of the image: Game.dat's settings byte 1 is 8
-/// (`diagonal_sprites`, [`wolf_core::CharacterSettings`]). Without it every
+/// (`diagonal_sprites`, `wolf_core::CharacterSettings`). Without it every
 /// sheet has 3 columns, whatever its proportions (the v2 game's 288 x 256
 /// chandelier is three 96 px frames). With it, a width that divides
 /// into 6 columns is an 8-direction sheet.

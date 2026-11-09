@@ -65,7 +65,7 @@ const STRINGS_PER_PAGE: u32 = 6;
 const VARIABLE_COLUMNS: usize = 4;
 /// Characters of one cell of the variable grid.
 const VARIABLE_CELL: usize = 18;
-/// Pages of the variable tab: `V[0..10000)` at [`NUMBERS_PER_PAGE`] each.
+/// Pages of the variable tab: `V[0..10000)` at `NUMBERS_PER_PAGE` each.
 pub const VARIABLE_PAGES: u32 = 500;
 /// Characters of a string variable or a picture's text shown.
 const SNIPPET_CHARS: usize = 40;

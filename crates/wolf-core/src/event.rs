@@ -172,7 +172,7 @@ fn takes_the_host(signal: Option<&InterpreterSignal>) -> bool {
 /// - parallel process (confirmed): see [`ParallelMapEvents`];
 /// - action key: confirm pressed (not held from an earlier tick) while the
 ///   player is at rest marks the events on its tile and the first in front
-///   of it, or past a counter (see [`Self::mark_action_events`]);
+///   of it, or past a counter (see `Self::mark_action_events`);
 /// - player touch: the player arrives on a tile in an event's contact area,
 ///   or tries to step into one and is blocked (an area can cover tiles the
 ///   player cannot enter, like "Field Guy"'s field), which marks it;
@@ -1234,15 +1234,15 @@ impl EventRunner {
     ///    page's move type, which waits while a main event runs unless
     ///    command 230 allowed it), checks for the hero where a refused or
     ///    ranged step leads and (event touch) where it stands, then runs its
-    ///    parallel page ([`Self::update_map_events`]);
-    /// 2. the hero's movement half ([`Self::move_hero`]),
+    ///    parallel page (`Self::update_map_events`);
+    /// 2. the hero's movement half (`Self::move_hero`),
     ///    then its flash and shake;
-    /// 3. the main event ([`Self::run_main_event`]); an open
+    /// 3. the main event (`Self::run_main_event`); an open
     ///    message or choice window holds it without seeing the presses;
     /// 4. the parallel common events (list; each
     ///    sees the tick's presses);
     /// 5. routes events gave (command 201) start, then the hero's input half
-    ///    ([`Self::steer_hero`]), then the choice and
+    ///    (`Self::steer_hero`), then the choice and
     ///    message windows take the tick's press:
     ///    the press that closes a window never reaches the action key;
     /// 6. pictures advance ([`crate::picture::Pictures::tick`]), so a move
@@ -1722,10 +1722,10 @@ impl EventRunner {
     }
 
     /// For a host that walks the hero along a route of its own: runs the bump
-    /// check of [`Self::steer_hero`] for the hero's last route step when the
+    /// check of `Self::steer_hero` for the hero's last route step when the
     /// map or a character refused it, so that a walk ending against a tile
     /// the player-touch and event-touch events cover (see
-    /// [`Self::mark_bumped`]) starts them as a held direction key does. The
+    /// `Self::mark_bumped`) starts them as a held direction key does. The
     /// step is read once, and none counts while the main event runs. Returns
     /// whether a refused step was bumped.
     ///
@@ -1771,7 +1771,7 @@ impl EventRunner {
     /// as `player` does, in the order it marks them, each once, without
     /// marking anything: the action-key events whose area holds the hero,
     /// then the first in front, or past a counter (see
-    /// [`Self::mark_action_events`], which marks exactly these). Does not
+    /// `Self::mark_action_events`, which marks exactly these). Does not
     /// look at the main event, the key permissions or whether the hero is
     /// at rest; the caller asks for a hero that could press.
     pub fn action_targets(

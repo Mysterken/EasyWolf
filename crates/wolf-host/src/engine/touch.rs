@@ -338,7 +338,7 @@ impl EngineHost {
     ///
     /// On a choice window (not a script screen) with the tap assist on, system variable 73 equal
     /// to 0 and no `\!` hold above it, a single finger's drag moves the cursor and never
-    /// confirms ([`Self::assist_choice_drag`]):
+    /// confirms (`Self::assist_choice_drag`):
     /// - over a row (the hit test the tap uses) the cursor goes to that row, with no cursor
     ///   sound, as a hover, and the distance counts from there. A finger or a mouse button
     ///   going down on a row moves the cursor there at once, before it has dragged a tap's slop,

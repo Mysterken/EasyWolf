@@ -1327,7 +1327,7 @@ impl Picture {
     /// The word, which this engine stores as the rank the picture
     /// was shown at among the pictures of the save (0 for the first shown);
     /// Game.exe's own value is a caller line number, debug metadata only (see
-    /// [`SHOW_ORDER_WORD`]). `None` when the effect run is short.
+    /// `SHOW_ORDER_WORD`). `None` when the effect run is short.
     pub fn show_order(&self) -> Option<i32> {
         let at = SHOW_ORDER_WORD * 4;
         let word = self.raw_effects_50.bytes.get(at..at + 4)?;

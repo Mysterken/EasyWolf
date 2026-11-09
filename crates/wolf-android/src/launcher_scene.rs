@@ -110,7 +110,7 @@ pub struct RowChoice {
     pub label: &'static str,
     pub event: LauncherEvent,
     /// A line of its own under the option in the library options sheet. `None` takes the row's
-    /// "<label>: <value>" line.
+    /// "`<label>: <value>`" line.
     pub detail: Option<&'static str>,
 }
 

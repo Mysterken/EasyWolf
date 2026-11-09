@@ -162,7 +162,7 @@ pub const SYSTEM_MOUSE_WHEEL: u32 = 76;
 /// 1 at boot: with 1 a tap is a left click and a held touch a right click,
 /// cancelled once the touch moves away; with 0 a touch is left to the device.
 pub const SYSTEM_TOUCH_TO_MOUSE: u32 = 163;
-/// System string 60 "[P] title bar override": when not empty, the window's
+/// System string 60 "`P` title bar override": when not empty, the window's
 /// title, with `<TITLE>`, `<TITLE_PLUS>` and `<SOFT>` replaced
 /// ([`title_bar`]).
 pub const SYSTEM_STRING_TITLE_BAR: u32 = 60;
@@ -295,7 +295,7 @@ const LEGACY_CHOICE_CENTER_Y: i64 = 170;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LineSpacing {
     /// The engine's constant of 2 per unit of scale: the older executables
-    /// (`Game.dat` settings vectors below [`LINE_SPACING_SETTINGS_LEN`], the v2
+    /// (`Game.dat` settings vectors below `LINE_SPACING_SETTINGS_LEN`, the v2
     /// game and v2.24) are not confirmed.
     #[default]
     Fixed,
@@ -314,7 +314,7 @@ pub enum LineSpacing {
 impl LineSpacing {
     /// The rule `settings` (a `Game.dat` settings vector) gives, in the
     /// screen branch ([`Self::with_legacy`] switches): only a vector of
-    /// [`LINE_SPACING_SETTINGS_LEN`] bytes or more is read, since that is
+    /// `LINE_SPACING_SETTINGS_LEN` bytes or more is read, since that is
     /// the executable that was confirmed (section 10.1, "Open for the older
     /// builds"); a shorter one keeps [`Self::Fixed`].
     pub fn from_settings(settings: &[u8]) -> Self {
@@ -520,7 +520,7 @@ pub struct SystemInfo {
     /// target ([`Self::with_legacy_windows`]); not a system variable.
     pub legacy_windows: bool,
     /// `Game.dat`'s settings vector is shorter than
-    /// [`WINDOW_BRANCH_SETTINGS_LEN`]: the v2 game's and v2.24's, whose
+    /// `WINDOW_BRANCH_SETTINGS_LEN`: the v2 game's and v2.24's, whose
     /// executables are unconfirmed (see [`Self::windows_use_tile_branch`]). False
     /// without a `Game.dat`. Not a system variable.
     pub short_settings: bool,

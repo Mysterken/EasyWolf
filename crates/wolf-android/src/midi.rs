@@ -2,7 +2,7 @@
 //! SoundFont with `rustysynth` and streamed as a `rodio` source.
 //!
 //! Synthesis runs on a thread of its own, a ring of blocks ahead of rodio's mixer
-//! ([`crate::block_ring`]), never on the simulation thread nor in the audio callback. The SoundFont (tens of MB)
+//! (`crate::block_ring`), never on the simulation thread nor in the audio callback. The SoundFont (tens of MB)
 //! is parsed once, on a background thread, when the first MIDI track starts;
 //! until it is ready that track plays silence, then starts from its
 //! beginning.

@@ -74,7 +74,7 @@ impl MobileApp {
 
     /// Runs the ticks that are due at `now` with the current input. While the
     /// library shows nothing runs. Two fingers resting on the game for
-    /// [`LONG_PRESS_SECONDS`] return to the library.
+    /// `LONG_PRESS_SECONDS` return to the library.
     pub fn tick(&mut self, now: Instant) -> TickReport {
         self.poll_update_check();
         self.repeat_stick();

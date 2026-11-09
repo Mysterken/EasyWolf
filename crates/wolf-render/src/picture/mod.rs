@@ -18,8 +18,8 @@
 //! added to each channel, and its blend mode (add, subtract and multiply
 //! weighted by the pixel's alpha; Game.exe's exact formulas are not confirmed).
 //! File and text pictures turn by their angle about the center of their
-//! anchored box ([`draw_rotated`]); free-transform file pictures stretch
-//! their cell to their four corners ([`draw_quad`]). Not drawn yet: the
+//! anchored box (`draw_rotated`); free-transform file pictures stretch
+//! their cell to their four corners (`draw_quad`). Not drawn yet: the
 //! picture's own color (except on shapes), and text zoom. A file whose
 //! image is not loaded is skipped.
 

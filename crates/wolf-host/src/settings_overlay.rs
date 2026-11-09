@@ -3,7 +3,7 @@
 //!
 //! The overlay owns no settings of its own, only which tab and row are showing. Keyboard and
 //! gamepad input arrives as [`SettingsNav`]; mouse and touch input arrives as window pixels and is
-//! hit-tested against the same [`Layout`] the drawing uses, so what is drawn is what is clickable.
+//! hit-tested against the same `Layout` the drawing uses, so what is drawn is what is clickable.
 //! A closed overlay draws and allocates nothing.
 
 use wolf_render::Color;
