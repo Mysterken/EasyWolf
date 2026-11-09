@@ -163,6 +163,22 @@ impl Picker for JniPicker {
         }
     }
 
+    fn share_text(&self, subject: &str, text: &str) -> bool {
+        self.call(|env, activity| {
+            let subject = env.new_string(subject)?;
+            let text = env.new_string(text)?;
+            env.call_method(
+                activity,
+                "shareText",
+                "(Ljava/lang/String;Ljava/lang/String;)V",
+                &[JValue::Object(&subject), JValue::Object(&text)],
+            )?;
+            Ok(())
+        })
+        .map_err(|error| log::error!("the share sheet did not open: {error}"))
+        .is_ok()
+    }
+
     fn fetch_latest_release(&self) -> Option<String> {
         self.call(|env, activity| {
             let address = env.new_string(wolf_host::update_check::LATEST_RELEASE_API)?;

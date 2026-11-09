@@ -49,6 +49,7 @@ mod aaudio_raw;
 pub mod all_files;
 pub mod app;
 pub mod audio;
+pub mod diagnostics;
 pub mod files;
 pub mod gpu;
 pub mod gpu_layout;
@@ -324,13 +325,20 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
                 .build(),
         );
     }
-    android_logger::init_once(logcat);
+    // The session log sits in front of logcat: warnings and errors are kept for "Export Logs"
+    // whatever the filter says.
+    diagnostics::set_files_dir(app.internal_data_path());
     // The default hook writes to stderr, which an Android app never shows.
     std::panic::set_hook(Box::new(|info| {
         log::error!("CRASH: Panic in EasyWolf: {info}");
         let backtrace = std::backtrace::Backtrace::capture();
         log::error!("CRASH: Backtrace:\n{backtrace}");
     }));
+    // This hook runs first, writes crash.log, then hands over to the logcat one above.
+    diagnostics::install(
+        Some(Box::new(android_logger::AndroidLogger::new(logcat))),
+        config.max_level,
+    );
     if let Err(e) = run(app, wolf_host::ContainerRegistry::builtin()) {
         log::error!("EasyWolf stopped: {e}");
     }

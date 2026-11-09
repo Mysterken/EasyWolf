@@ -1,0 +1,95 @@
+# deny.toml
+#
+# Policy for `cargo deny check`: what the dependency tree may contain. It runs in CI (the `deny`
+# job of .github/workflows/ci.yml) and by hand with `just deny`.
+#
+# - advisories: a dependency with a known vulnerability, or one that was yanked, fails the check.
+# - licenses: permissive licenses only. The two exceptions are named below with their reasons.
+# - bans: a wildcard version requirement fails; two versions of one crate are only warned of.
+# - sources: crates.io and this workspace; no git dependencies.
+
+[graph]
+# Every platform EASYWolf ships for, so that a crate used on one of them only is still checked.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "aarch64-linux-android",
+    "wasm32-unknown-unknown",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+# An unmaintained crate is only reported when a workspace crate depends on it directly: the
+# transitive ones (paste, pin-utils, ttf-parser 0.20) belong to Slint, wgpu, winit and fontdb and
+# are not ours to replace; a new one shows up with the next `cargo update`.
+unmaintained = "workspace"
+ignore = [
+    # slice-ring-buffer, through minimp3_fixed (rodio's MP3 decoder, desktop and Android). Its
+    # double frees are reachable only by misusing the crate's safe API from outside; minimp3_fixed
+    # uses it as the decoder's internal sample buffer and no EASYWolf code touches it. No fixed
+    # version exists. Remove this entry when rodio's MP3 path moves to symphonia (already used on
+    # the web).
+    { id = "RUSTSEC-2025-0044", reason = "internal buffer of minimp3_fixed; no fix released; planned: decode MP3 with symphonia on native too" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# The workspace's own crates are `publish = false`: they carry no license field.
+private = { ignore = true }
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unlicense",
+    "0BSD",
+    "CC0-1.0",
+    "bzip2-1.0.6",
+]
+
+# Two licenses are outside the permissive list, each for a named set of crates only:
+# - MPL-2.0: the symphonia audio decoders. File-level copyleft: the engine uses them unmodified
+#   and links them as a library, so its own code stays under MIT or Apache-2.0.
+# - LicenseRef-Slint-Royalty-free-2.0: Slint, which is offered under the GPL, a royalty-free
+#   license or a commercial one. EASYWolf uses it under the royalty-free license (the settings,
+#   launcher and overlays are drawn with it); its attribution requirement is met by CREDITS.md
+#   and the About section.
+exceptions = [
+    { crate = "i-slint-backend-selector", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-common", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-compiler", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-core", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-core-macros", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-renderer-software", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "slint", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "slint-build", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "slint-macros", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "symphonia", allow = ["MPL-2.0"] },
+    { crate = "symphonia-bundle-mp3", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-pcm", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-vorbis", allow = ["MPL-2.0"] },
+    { crate = "symphonia-core", allow = ["MPL-2.0"] },
+    { crate = "symphonia-format-ogg", allow = ["MPL-2.0"] },
+    { crate = "symphonia-format-riff", allow = ["MPL-2.0"] },
+    { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
+    { crate = "symphonia-utils-xiph", allow = ["MPL-2.0"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

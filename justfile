@@ -28,12 +28,12 @@ default:
 # --- checks -------------------------------------------------------------------------------------
 
 [group('check')]
-[doc('Run every quality gate (fmt, clippy, tests in parallel, wasm)')]
-check: fmt-check lint test-fast test-tools wasm-check
+[doc('Run every quality gate (fmt, clippy, boundaries, tests in parallel, wasm)')]
+check: fmt-check lint lint-boundaries test-fast test-tools wasm-check
 
 [group('check')]
-[doc('Fast inner loop check (fmt, clippy, wasm, no tests)')]
-quick: fmt-check lint wasm-check
+[doc('Fast inner loop check (fmt, clippy, boundaries, wasm, no tests)')]
+quick: fmt-check lint lint-boundaries wasm-check
 
 [group('check')]
 [doc('Format the workspace in place')]
@@ -54,6 +54,21 @@ lint:
 [doc('Run the workspace tests')]
 test:
     cargo test --workspace
+
+# Two rules the type system cannot enforce: the platform frontends (wolf-desktop, wolf-android,
+# wolf-web) hold no gameplay logic (event commands, opcodes, variable-store math), and nothing
+# under crates/ quotes a disassembly load address or decompiler name. `just help lint-boundaries`
+# for the opt-out pragma; the rules are listed by `python3 tools/lint_boundaries.py --list`.
+[group('check')]
+[doc('Check the architectural boundaries (no frontend gameplay, no disassembly addresses)')]
+lint-boundaries:
+    python3 tools/lint_boundaries.py
+
+# Needs cargo-deny (cargo install cargo-deny --locked). Policy: deny.toml.
+[group('check')]
+[doc('Check dependency licenses, advisories, bans and sources (cargo-deny)')]
+deny:
+    cargo deny check
 
 # Uses cargo-nextest when installed (cargo install cargo-nextest --locked), else plain cargo test.
 [group('check')]

@@ -966,6 +966,25 @@ fn the_repository_button_asks_the_front_end_to_open_the_repository_once() {
 }
 
 #[test]
+fn the_export_button_asks_for_the_log_once_and_shows_how_it_went() {
+    let mut session = SettingsSession::new(PlayerSettings::default());
+    let (w, h) = open_system(&mut session);
+    assert!(!session.take_log_export());
+    let (x, y) = session.modal_spot(w, h, ModalSpot::ExportLogs).unwrap();
+    session.press(x, y, w, h);
+    session.release(x, y, w, h);
+    assert!(session.is_open(), "an export does not close the settings");
+    assert!(session.take_log_export());
+    assert!(!session.take_log_export(), "asked once");
+    session.set_export_status("Saved to ~/Game/easywolf.log");
+    assert_eq!(session.export_status(), "Saved to ~/Game/easywolf.log");
+    // A second press clears the old line until the front end answers.
+    session.press(x, y, w, h);
+    session.release(x, y, w, h);
+    assert_eq!(session.export_status(), "");
+}
+
+#[test]
 fn the_check_button_asks_for_a_check_and_shows_it_under_way() {
     use crate::update_check::UpdateStatus;
     let mut session = SettingsSession::new(PlayerSettings::default());

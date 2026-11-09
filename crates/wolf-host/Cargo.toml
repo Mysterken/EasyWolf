@@ -45,7 +45,7 @@ encoding_rs = "0.8"
 sevenz-rust2 = { version = "0.25", default-features = false, features = ["bzip2", "deflate"], optional = true }
 rars = { version = "0.12", default-features = false, optional = true }
 # Diagnostics for the front ends' log streams; the host never installs a logger.
-log = "0.4"
+log = { version = "0.4", features = ["std"] }
 # The UI's own face (`FontLibrary::system_ui_font`) is a rasterizer font, the one wolf-render draws with.
 fontdue = "0.9"
 # The overlay layer's pixels are handed to a GPU upload as bytes, uncopied.

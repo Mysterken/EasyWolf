@@ -10,6 +10,7 @@ pub mod choice_hit;
 pub mod collision;
 pub mod common_event;
 pub mod contact;
+pub mod crash_context;
 pub mod database;
 pub mod direction;
 pub mod event;

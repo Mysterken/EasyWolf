@@ -144,6 +144,21 @@ impl MobileApp {
         self.overlay_dirty = true;
     }
 
+    /// "Export Logs": hands the log to the system's share sheet and tells the modal.
+    fn export_logs(&mut self) {
+        let text = crate::diagnostics::share_text(None);
+        let shared = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.share_text(crate::diagnostics::SHARE_SUBJECT, &text));
+        self.session.set_export_status(if shared {
+            "Choose where to send easywolf.log"
+        } else {
+            "Sharing is not possible here"
+        });
+        self.overlay_dirty = true;
+    }
+
     /// Does what the About section asked: opens the link, looks for a newer release.
     pub(super) fn serve_about(&mut self) {
         if let Some(url) = self.session.take_open_url() {
@@ -154,6 +169,9 @@ impl MobileApp {
         }
         if self.session.take_update_check() {
             self.check_for_updates();
+        }
+        if self.session.take_log_export() {
+            self.export_logs();
         }
         match self.session.take_storage_request() {
             Some(wolf_host::StorageRequest::Change) => {

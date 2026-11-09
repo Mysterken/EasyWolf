@@ -1024,6 +1024,7 @@ class JavaDexTest(unittest.TestCase):
                     "EasyWolfActivity.class",
                     "PickLauncher.class",
                     "SettingsLauncher.class",
+                    "ShareLauncher.class",
                     "UrlLauncher.class",
                 ],
             )

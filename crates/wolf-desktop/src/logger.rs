@@ -21,17 +21,17 @@ impl Log for StderrLogger {
     fn flush(&self) {}
 }
 
-/// Installs the logger if the environment asks for one. Without either
-/// variable (or with nothing usable in them) logging stays off and costs
-/// nothing.
+/// Installs the session log, in front of a stderr logger when the environment asks for one.
+/// Without either variable (or with nothing usable in them) nothing is printed, but warnings and
+/// errors are still kept for "Export Logs" and a crash report.
 pub fn init_from_env() {
     let read = |name| std::env::var(name).ok();
-    let Some(filter) = Filter::from_env(read(ENGINE_VAR).as_deref(), read(FALLBACK_VAR).as_deref())
-    else {
-        return;
-    };
-    let max = filter.max_level();
-    if log::set_boxed_logger(Box::new(StderrLogger { filter })).is_ok() {
-        log::set_max_level(max);
+    let filter = Filter::from_env(read(ENGINE_VAR).as_deref(), read(FALLBACK_VAR).as_deref());
+    match filter {
+        Some(filter) => {
+            let max = filter.max_level();
+            crate::diagnostics::install(Some(Box::new(StderrLogger { filter })), max);
+        }
+        None => crate::diagnostics::install(None, log::LevelFilter::Off),
     }
 }

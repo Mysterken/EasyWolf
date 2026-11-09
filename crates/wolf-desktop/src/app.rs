@@ -651,6 +651,11 @@ impl DesktopApp {
         if self.session.take_save(held && is_open) {
             self.store.save(self.session.settings());
         }
+        // "Export Logs": easywolf.log goes to the game's folder and the modal says where.
+        if self.session.take_log_export() {
+            let status = crate::diagnostics::export_logs(Some(self.title.clone()));
+            self.session.set_export_status(status);
+        }
         // "Quit Game" (the desktop has no launcher): the game ends and the app with it.
         // The edits are written first, whatever a held button deferred.
         if self.session.take_return_to_launcher() {

@@ -37,7 +37,7 @@ import java.util.TimeZone;
  * the player chooses, until the process ends. The grant is not made persistable, because an
  * import copies the game once.
  *
- * Top-level classes only (this one, {@link PickLauncher}, {@link SettingsLauncher} and {@link UrlLauncher}): the SDK's d8 crashes on a class with
+ * Top-level classes only (this one, {@link PickLauncher}, {@link SettingsLauncher}, {@link ShareLauncher} and {@link UrlLauncher}): the SDK's d8 crashes on a class with
  * an inner or an anonymous class compiled by a recent JDK.
  */
 public class EasyWolfActivity extends NativeActivity {
@@ -102,6 +102,29 @@ public class EasyWolfActivity extends NativeActivity {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Exception e) {
             Log.e(TAG, "the link did not open", e);
+        }
+    }
+
+    /**
+     * Offers {@code text} (the exported log) to the app the player picks in the system's share
+     * sheet. Plain text only: no file is shared, so no storage permission or provider is needed.
+     */
+    public void shareText(String subject, String text) {
+        if (text != null) {
+            runOnUiThread(new ShareLauncher(this, subject, text));
+        }
+    }
+
+    /** Runs on the UI thread, from {@link ShareLauncher}. */
+    void launchShare(String subject, String text) {
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_SUBJECT, subject);
+            send.putExtra(Intent.EXTRA_TEXT, text);
+            startActivity(Intent.createChooser(send, subject));
+        } catch (Exception e) {
+            Log.e(TAG, "the share sheet did not open", e);
         }
     }
 

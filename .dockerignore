@@ -6,3 +6,6 @@ release.keystore*
 *.apk
 *.log
 dist/
+# Local notes and specs never belong in a published image.
+STATUS.md
+.claude/

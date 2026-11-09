@@ -20,6 +20,7 @@ mod app;
 mod asset_loader;
 mod audio;
 mod cpal_out;
+mod diagnostics;
 mod engine;
 mod icon;
 mod input_map;
@@ -284,7 +285,9 @@ pub fn run(
         loaded.player_start.0, loaded.player_start.1
     );
 
+    diagnostics::set_game_folder(data_dir.clone());
     let title = loaded.title.clone();
+    wolf_host::crash_report::set_game(Some(title.clone()));
     let fps = loaded.fps;
     let resolution = (loaded.resolution_width, loaded.resolution_height);
     let mut host = engine::desktop_host(loaded, data_dir.as_deref());

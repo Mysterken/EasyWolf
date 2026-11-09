@@ -161,6 +161,13 @@ pub trait Picker: Send + Sync {
     /// project's repository.
     fn open_url(&self, _url: &str) {}
 
+    /// Offers `text` to the player's choice of app (mail, a messenger, a notes app) through the
+    /// system's share sheet, `subject` as its title. Returns whether the sheet was started. The
+    /// default says no: a platform with no share sheet saves the text to a file instead.
+    fn share_text(&self, _subject: &str, _text: &str) -> bool {
+        false
+    }
+
     /// The text GitHub answers to a request for the latest release
     /// ([`crate::update_check::LATEST_RELEASE_API`], sent with
     /// [`crate::update_check::USER_AGENT`]); `None` when there is no answer. Blocks until it
