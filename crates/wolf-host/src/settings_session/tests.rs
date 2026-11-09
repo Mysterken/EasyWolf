@@ -386,6 +386,7 @@ fn the_modal_stands_as_a_dialog_until_it_is_made_a_drawer() {
     assert_eq!(session.presentation(), SettingsPresentation::SideDrawer);
     let (w, h) = (1280, 720);
     session.toggle();
+    std::thread::sleep(Duration::from_millis(200));
     let drawn = |session: &mut SettingsSession| {
         session
             .compose(w, h, &HudStats::default())
