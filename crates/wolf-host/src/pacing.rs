@@ -1,4 +1,3 @@
-// crates/wolf-host/src/pacing.rs
 //! Frame pacing statistics: when ticks run and frames are presented, measured
 //! by a front end and reduced here. Pure: no clock, no I/O of its own. The
 //! front end reads its monotonic clock and passes [`Duration`]s measured from

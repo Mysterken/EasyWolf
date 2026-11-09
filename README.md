@@ -136,4 +136,4 @@ Contributions are welcome within the rules in [CONTRIBUTING.md](CONTRIBUTING.md)
 
 EASYWolf is distributed under the terms of both the **MIT License** and the **Apache License (Version 2.0)**.
 
-See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE) for details.
+See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE) for details, and [CREDITS.md](CREDITS.md) for the people and projects EASYWolf builds on.

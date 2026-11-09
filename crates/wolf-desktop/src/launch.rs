@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/launch.rs
 //! What the command line names: a `.zip`, `.7z` or `.rar` archive, a game folder of any shape,
 //! or nothing (the probed defaults of [`crate::asset_loader`]).
 

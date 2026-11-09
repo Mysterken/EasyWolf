@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/region_diff.rs
 //! Counts the pixels of a rectangle in which two same-sized PNG frames differ (any channel), and
 //! optionally writes the rectangle of both frames side by side, enlarged. Tooling for the
 //! golden residuals: it interprets nothing.

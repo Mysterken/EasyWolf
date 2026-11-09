@@ -1,4 +1,3 @@
-// crates/wolf-android/src/system_ui.rs
 //! Full-screen play: the status and navigation bars hidden (sticky immersive,
 //! an edge swipe shows them for a moment and they hide again) and the window
 //! laid out into the display cutout on the short edges, so the game uses the

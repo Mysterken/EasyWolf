@@ -1,4 +1,3 @@
-// crates/wolf-parsers/src/byte_source.rs
 //! A seekable, read-only run of bytes: what an archive is read from.
 //!
 //! The parsers never open files (no platform access lives in this crate): a

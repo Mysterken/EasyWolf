@@ -1,4 +1,3 @@
-// crates/wolf-web/src/logger.rs
 //! The engine's `log` output in the browser's developer-tools console, switched on by
 //! a filter the page asks for.
 //!

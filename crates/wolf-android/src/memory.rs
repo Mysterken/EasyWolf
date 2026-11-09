@@ -1,4 +1,3 @@
-// crates/wolf-android/src/memory.rs
 //! How much memory the engine may use for decoded pictures on this device.
 //!
 //! The host keeps every picture a game shows decoded (4 bytes a pixel; `v300_utf8`'s 1379

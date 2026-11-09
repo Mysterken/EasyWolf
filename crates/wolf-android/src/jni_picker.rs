@@ -1,4 +1,3 @@
-// crates/wolf-android/src/jni_picker.rs
 //! The system's file picker through the Java activity (`java/`): [`JniPicker`] calls the methods
 //! of `EasyWolfActivity` on the activity object, from whichever thread needs them. The picker's
 //! answer is polled, not called back, so no native method is registered.

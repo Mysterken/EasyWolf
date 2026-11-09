@@ -1,4 +1,3 @@
-// crates/wolf-parsers/tests/v350_archive_test.rs
 //! The archives of Editor v3.50 (`DXArchive` v8, crypt version `0x15E`) under
 //! `.targets/woditor_games` (not checked in): each opens, every file read
 //! decodes to the size its record names, and the data files inside parse.

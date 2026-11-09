@@ -1,4 +1,3 @@
-// crates/wolf-web/src/folder.rs
 //! The game folder in the browser: save files (commands 220..222) and
 //! command 122's text files. Written files are kept in memory and in the
 //! browser's `localStorage` ([`LocalStorage`]), so saves outlive the page;

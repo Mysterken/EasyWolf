@@ -1,4 +1,3 @@
-// crates/wolf-host/src/zip_files.rs
 //! A game inside a `.zip` file, served from the file: [`ZipFiles`] keeps the archive's central
 //! directory and reads and inflates an entry when the game asks for it.
 //!

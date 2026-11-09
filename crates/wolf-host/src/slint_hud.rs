@@ -1,4 +1,3 @@
-// crates/wolf-host/src/slint_hud.rs
 //! The Developer HUD, drawn by Slint (`ui/hud/`): the performance pill in a corner of the game and
 //! the diagnostic panel over it. Like [`crate::slint_overlay::SlintOverlay`] it renders to a
 //! premultiplied buffer that the overlay layer takes, but the pill is a few hundred pixels wide:

@@ -1,4 +1,3 @@
-// crates/wolf-web/src/audio.rs
 //! Browser audio through the Web Audio API: sound effects and looping background
 //! music and sounds from the fetched `Data` folder. Fades come from
 //! [`wolf_core::AudioMixer`] as gain levels, as on the desktop.

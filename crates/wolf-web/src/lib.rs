@@ -1,4 +1,3 @@
-// crates/wolf-web/src/lib.rs
 //! `EasyWolf` in the browser: the shared [`EngineHost`] on a `<canvas>`.
 //!
 //! The page fetches the game's `Data` folder and hands each file to

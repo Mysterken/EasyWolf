@@ -1,4 +1,3 @@
-// crates/wolf-web/src/listeners.rs
 //! The event listeners of a running game, kept so that they can be taken off
 //! again when the page switches to another game.
 

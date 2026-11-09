@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/timer.rs
 //! The operating system's timer resolution.
 //!
 //! Windows wakes a sleeping thread on a timer tick of about 15.6 ms unless a

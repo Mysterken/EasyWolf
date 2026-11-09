@@ -1,4 +1,3 @@
-// crates/wolf-android/src/hud.wgsl
 // Draws one patch of the gamepad: the gray and the coverage its mask says,
 // blended over what the frame pass drew (premultiplied alpha blending, in the
 // target's own encoding, as the softbuffer path blends its layers of dark and

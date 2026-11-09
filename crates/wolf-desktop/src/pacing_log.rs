@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/pacing_log.rs
 //! The pacing CSV: rows are formatted into a buffer on the thread that plays and
 //! handed to a writer thread every few seconds, so the file's latency (an
 //! antivirus scan, a slow disk) never lands in a frame. The columns are those of

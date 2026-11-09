@@ -1,4 +1,3 @@
-// crates/wolf-core/src/play_time.rs
 //! The play-time and frame counters, system variables 28 to 31.
 
 use crate::save::SYSTEM_PLAY_TIME;

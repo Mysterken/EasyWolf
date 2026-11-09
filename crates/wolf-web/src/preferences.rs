@@ -1,4 +1,3 @@
-// crates/wolf-web/src/preferences.rs
 //! The player's settings in the browser: where they are kept (`localStorage`, one entry), the keys
 //! that drive the in-game settings modal, and how the settings dress the page's touch gamepad.
 //! Everything here is plain data in and out, so it runs under `cargo test` like the rest.

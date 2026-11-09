@@ -1,4 +1,3 @@
-// crates/wolf-host/src/calendar.rs
 //! Dates from Unix time, without a time zone database: the front end says how far its local time
 //! is from UTC, and the rest is arithmetic on the proleptic Gregorian calendar. Used for the date
 //! stamps of the saves export (file name, marker, ZIP entries) and the saves summary.

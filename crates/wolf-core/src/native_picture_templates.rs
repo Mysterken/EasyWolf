@@ -1,4 +1,3 @@
-// crates/wolf-core/src/native_picture_templates.rs
 //! The picture records the writer starts from when the base save shows no
 //! picture of the id: the first
 //! picture of command 150 that the owner made by hand in `Game.exe` of the

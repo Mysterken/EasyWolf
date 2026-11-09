@@ -1,4 +1,3 @@
-// crates/wolf-host/src/overlay_layer.rs
 //! A window-sized transparent pixel layer the overlay is drawn into, and the rectangles of it
 //! that changed.
 //!

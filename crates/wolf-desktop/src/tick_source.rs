@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/tick_source.rs
 //! Choosing what decides when a tick runs: the free-running timer (today's), or
 //! the presented frames (`--tick-source vsync`) when the display allows it.
 

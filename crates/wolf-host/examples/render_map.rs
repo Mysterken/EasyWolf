@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/render_map.rs
 //! Full-map offline exporter: composites a whole `.mps` map into one PNG.
 //!
 //! ```text

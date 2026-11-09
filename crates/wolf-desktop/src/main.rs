@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/main.rs
 //! The `wolf-desktop` binary: the desktop player with the built-in container
 //! formats. See [`wolf_desktop::run`].
 

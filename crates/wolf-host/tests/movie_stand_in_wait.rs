@@ -1,4 +1,3 @@
-// crates/wolf-host/tests/movie_stand_in_wait.rs
 //! A battle movie common event ends by counting frames, not by polling the video. The shape of the
 //! game's own one (a synthetic copy, with no game files): it reads the clip's name and its length
 //! in frames from row `C[0]` of user database type 20, shows the clip as picture 790000, waits

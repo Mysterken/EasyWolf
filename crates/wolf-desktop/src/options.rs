@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/options.rs
 //! The command line: the game, `--game-passphrase`, and the presentation and pacing
 //! switches. Every switch is a flag with an environment equivalent, parsed here
 //! and nowhere else; a flag beats its environment variable, which beats the

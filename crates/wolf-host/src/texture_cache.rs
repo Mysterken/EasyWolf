@@ -1,4 +1,3 @@
-// crates/wolf-host/src/texture_cache.rs
 //! The byte budget of the pictures the host keeps decoded.
 //!
 //! A picture is decoded to 4 bytes a pixel and, once decoded, was never dropped: a game that shows

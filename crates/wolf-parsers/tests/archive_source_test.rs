@@ -1,4 +1,3 @@
-// crates/wolf-parsers/tests/archive_source_test.rs
 //! The ranged reader against the real archives under `.targets` (not checked
 //! in): read from a file by position it gives the entries, names and bytes the
 //! whole-slice reader gives. Archives that are absent are skipped.

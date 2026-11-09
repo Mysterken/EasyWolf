@@ -1,4 +1,3 @@
-// crates/wolf-host/src/game_metadata.rs
 //! What the player changed about how a game is listed: its title, its version label and its
 //! icon. The library lists the game by what the game says ([`GameDescriptor`]); the overrides are
 //! laid over that each time the library is scanned ([`GameMetadata::apply`]).

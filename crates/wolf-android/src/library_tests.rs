@@ -1,4 +1,3 @@
-// crates/wolf-android/src/library_tests.rs
 //! The parts of the library that are the Android front end's: where a game's MIDI music finds a
 //! SoundFont, and the shared folder of the storage build. The library itself is
 //! [`wolf_host::library`], tested there.

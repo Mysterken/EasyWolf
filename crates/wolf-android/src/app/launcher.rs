@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/launcher.rs
 //! The library screen: its events, the pickers it opens, favorites and details, the settings and
 //! storage rows, the SoundFont choice and the update check.
 

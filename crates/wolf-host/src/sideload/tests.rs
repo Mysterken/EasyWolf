@@ -1,0 +1,1586 @@
+use super::test_support::zip;
+use super::*;
+use crate::files::GameFiles;
+use pretty_assertions::assert_eq;
+
+fn deflated<'a>(files: &[(&'a str, &'a [u8])]) -> Vec<u8> {
+    let entries: Vec<(&[u8], &[u8], bool)> = files
+        .iter()
+        .map(|(name, content)| (name.as_bytes(), *content, true))
+        .collect();
+    zip(&entries)
+}
+
+fn root_of(paths: &[&str]) -> DataRoot {
+    find_data_root(paths.iter().copied())
+}
+
+fn files_of(sideloaded: &Sideloaded) -> Vec<String> {
+    let mut names = sideloaded.files.list("");
+    names.sort();
+    names
+}
+
+#[test]
+fn the_five_topologies_find_their_data_root() {
+    let cases = [
+        (
+            vec!["MyGame/Game.exe", "MyGame/Data/BasicData/Game.dat"],
+            "MyGame/Data/",
+            RootKind::Loose,
+        ),
+        (
+            vec!["Data/BasicData/Game.dat", "Data/MapData/a.mps"],
+            "Data/",
+            RootKind::Loose,
+        ),
+        (
+            vec!["BasicData/Game.dat", "MapData/a.mps"],
+            "",
+            RootKind::Loose,
+        ),
+        (
+            vec!["MyGame/Game.exe", "MyGame/Data.wolf"],
+            "MyGame/",
+            RootKind::Archive,
+        ),
+        (
+            vec!["Release_v1.0/Game/Data/BasicData/Game.dat"],
+            "Release_v1.0/Game/Data/",
+            RootKind::Loose,
+        ),
+    ];
+    for (paths, prefix, kind) in cases {
+        assert_eq!(
+            root_of(&paths),
+            DataRoot {
+                prefix: prefix.to_owned(),
+                kind
+            },
+            "{paths:?}"
+        );
+    }
+}
+
+#[test]
+fn root_discovery_ignores_case_and_partial_names() {
+    assert_eq!(root_of(&["g/DATA/basicdata/GAME.DAT"]).prefix, "g/DATA/");
+    assert_eq!(root_of(&["g/data.WOLF"]).prefix, "g/");
+    // `MyBasicData/Game.dat` and `NotData.wolf` are other names.
+    assert_eq!(root_of(&["a/MyBasicData/Game.dat"]).kind, RootKind::Unknown);
+    assert_eq!(root_of(&["a/NotData.wolf"]).kind, RootKind::Unknown);
+    assert_eq!(root_of(&[]).prefix, "");
+}
+
+#[test]
+fn the_shallowest_game_dat_and_loose_data_over_an_archive_win() {
+    let paths = [
+        "G/Data/AutoBackup1/BasicData/Game.dat",
+        "G/Data/BasicData/Game.dat",
+        "G/Data.wolf",
+    ];
+    assert_eq!(root_of(&paths).prefix, "G/Data/");
+    assert_eq!(root_of(&paths).kind, RootKind::Loose);
+    // Equal depth: the folder named Data, else the first in sorted order.
+    assert_eq!(
+        root_of(&["b/BasicData/Game.dat", "a/BasicData/Game.dat"]).prefix,
+        "a/"
+    );
+    assert_eq!(
+        root_of(&[
+            "Editor/Data-empty/BasicData/Game.dat",
+            "Editor/Data/BasicData/Game.dat",
+        ])
+        .prefix,
+        "Editor/Data/"
+    );
+}
+
+#[test]
+fn wrapper_folders_of_any_depth_are_stripped() {
+    let cases = [
+        ("A/B/Data/BasicData/Game.dat", "A/B/Data/", RootKind::Loose),
+        (
+            "A/B/C/Data/BasicData/Game.dat",
+            "A/B/C/Data/",
+            RootKind::Loose,
+        ),
+        ("A/B/Game/Data.wolf", "A/B/Game/", RootKind::Archive),
+        (
+            "Release/Bundle/MyGame/Data.wolf",
+            "Release/Bundle/MyGame/",
+            RootKind::Archive,
+        ),
+        (
+            "mygame/DATA/basicdata/game.dat",
+            "mygame/DATA/",
+            RootKind::Loose,
+        ),
+        (
+            "1/2/3/4/5/6/7/8/Data/BasicData/Game.dat",
+            "1/2/3/4/5/6/7/8/Data/",
+            RootKind::Loose,
+        ),
+    ];
+    for (marker, prefix, kind) in cases {
+        // Beside other files of the game, as in a real archive.
+        let beside = format!("{}Game.exe", parent_dir(prefix));
+        let paths = [beside.as_str(), marker, "Z/readme.txt"];
+        assert_eq!(
+            root_of(&paths),
+            DataRoot {
+                prefix: prefix.to_owned(),
+                kind
+            },
+            "{marker}"
+        );
+    }
+}
+
+#[test]
+fn the_folder_beside_game_exe_wins_over_a_shallower_stray_copy() {
+    // A stray copy one folder down is shallower than the game's own
+    // `Data`, but the game is the one `Game.exe` sits beside.
+    assert_eq!(
+        root_of(&[
+            "Backup/BasicData/Game.dat",
+            "Game/Game.exe",
+            "Game/Data/BasicData/Game.dat",
+        ])
+        .prefix,
+        "Game/Data/"
+    );
+    assert_eq!(
+        root_of(&["Other/Data.wolf", "A/B/Game/game.EXE", "A/B/Game/Data.wolf"]).prefix,
+        "A/B/Game/"
+    );
+    // An executable inside the data folder's own parent or the root.
+    assert_eq!(
+        root_of(&["x/BasicData/Game.dat", "Game.exe", "BasicData/Game.dat"]).prefix,
+        ""
+    );
+    // Without an executable the shallowest still wins, an editor's
+    // `AutoBackup` copy being deeper.
+    assert_eq!(
+        root_of(&[
+            "G/Data/AutoBackup1/BasicData/Game.dat",
+            "G/Data/BasicData/Game.dat",
+        ])
+        .prefix,
+        "G/Data/"
+    );
+    // With one, an `Editor.exe` is not a `Game.exe`.
+    assert_eq!(
+        root_of(&[
+            "b/Editor.exe",
+            "b/BasicData/Game.dat",
+            "a/BasicData/Game.dat"
+        ])
+        .prefix,
+        "a/"
+    );
+}
+
+#[test]
+fn a_game_zipped_under_wrapper_folders_loads() {
+    for (marker, layout) in [
+        ("A/B/Data/BasicData/Game.dat", "A/B/Data/"),
+        ("A/B/C/Game/Data/BasicData/Game.dat", "A/B/C/Game/Data/"),
+    ] {
+        let map = format!("{layout}MapData/Map001.mps");
+        let bytes = deflated(&[("A/readme.txt", b"hi"), (marker, &[1, 2, 3]), (&map, &[4])]);
+        let loaded = load_zip(&bytes).unwrap();
+        assert_eq!(loaded.files.read("BasicData/Game.dat"), Some(vec![1, 2, 3]));
+        assert_eq!(loaded.files.read("MapData/Map001.mps"), Some(vec![4]));
+        assert_eq!(
+            files_of(&loaded),
+            ["BasicData", "MapData"].map(String::from)
+        );
+    }
+    let bytes = deflated(&[
+        ("Release/Bundle/MyGame/Game.exe", b"MZ"),
+        ("Release/Bundle/MyGame/Data.wolf", b"wolf"),
+        ("Release/Bundle/MyGame/SE.wolf", b"se"),
+    ]);
+    let loaded = load_zip(&bytes).unwrap();
+    assert_eq!(
+        files_of(&loaded),
+        ["Data.wolf", "SE.wolf"].map(String::from)
+    );
+}
+
+#[test]
+fn paths_normalize_and_non_data_entries_are_skipped() {
+    assert_eq!(normalize_path(r"a\b/c.png").as_deref(), Some("a/b/c.png"));
+    assert_eq!(normalize_path("./a.png").as_deref(), Some("a.png"));
+    assert_eq!(normalize_path("/a.png").as_deref(), Some("a.png"));
+    for skipped in [
+        "",
+        "dir/",
+        "../a.png",
+        "a/../b.png",
+        "__MACOSX/a/._b.png",
+        r"..\a.png",
+        "a//b.png",
+        "a/./b.png",
+        "/./a.png",
+        "C:/a.png",
+        r"C:\a.png",
+        "Data/C:a.png",
+        "a.png:stream",
+        "a\0.png",
+    ] {
+        assert_eq!(normalize_path(skipped), None, "{skipped:?}");
+    }
+}
+
+#[test]
+fn a_nested_archive_is_stripped_to_its_data_folder() {
+    let bytes = deflated(&[
+        ("Release/readme.txt", b"hi"),
+        ("Release/Game/Game.exe", b"MZ junk"),
+        ("Release/Game/Data/BasicData/Game.dat", &[1, 2, 3]),
+        ("Release/Game/Data/MapData/Map001.mps", &[4]),
+        ("Release/Game/Data/Fonts.ttf", b"in-data"),
+        ("Release/Game/Beside.TTF", b"beside"),
+        ("Release/Game/notes.txt", b"not data"),
+        ("Release/Other.otf", b"elsewhere"),
+        ("Release/Game/Data/", b""),
+    ]);
+    let loaded = load_zip(&bytes).unwrap();
+    assert_eq!(
+        files_of(&loaded),
+        ["BasicData", "Fonts.ttf", "MapData"].map(String::from)
+    );
+    assert_eq!(loaded.files.read("BasicData/Game.dat"), Some(vec![1, 2, 3]));
+    assert_eq!(loaded.files.read("MapData/Map001.mps"), Some(vec![4]));
+    // Only the font beside the Data folder is collected; the one in it is
+    // already a file of the folder.
+    assert_eq!(loaded.fonts, vec![b"beside".to_vec()]);
+    assert_eq!(loaded.icon, None);
+}
+
+#[test]
+fn stored_and_deflated_entries_read_alike() {
+    let content: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
+    let bytes = zip(&[
+        (b"BasicData/Game.dat", &content, true),
+        (b"MapData/stored.mps", &content, false),
+    ]);
+    let loaded = load_zip(&bytes).unwrap();
+    assert_eq!(
+        loaded.files.read("BasicData/Game.dat"),
+        Some(content.clone())
+    );
+    assert_eq!(loaded.files.read("MapData/stored.mps"), Some(content));
+    assert_eq!(loaded.files.len(), 2);
+}
+
+#[test]
+fn archive_roots_keep_the_wolf_files_for_mounting() {
+    let bytes = deflated(&[
+        ("Game/Game.exe", b"MZ"),
+        ("Game/Data.wolf", b"wolf"),
+        ("Game/SE.wolf", b"se"),
+        ("Game/Extra/other.bin", b"x"),
+    ]);
+    let loaded = load_zip(&bytes).unwrap();
+    assert_eq!(
+        files_of(&loaded),
+        ["Data.wolf", "Extra", "SE.wolf"].map(String::from)
+    );
+}
+
+#[test]
+fn a_container_with_no_game_is_taken_whole() {
+    let loaded = load_zip(&deflated(&[("a.txt", b"1"), ("dir/b.txt", b"2")])).unwrap();
+    assert_eq!(files_of(&loaded), ["a.txt", "dir"].map(String::from));
+}
+
+#[test]
+fn shift_jis_and_utf8_names_decode() {
+    // 画像/a.png in Shift-JIS without the UTF-8 flag, and in UTF-8.
+    let sjis = encoding_rs::SHIFT_JIS
+        .encode("BasicData/Game.dat")
+        .0
+        .into_owned();
+    let (picture, _, _) = encoding_rs::SHIFT_JIS.encode("Graphic/画像.png");
+    let bytes = zip(&[
+        (&sjis, b"dat", true),
+        (&picture, b"sjis", true),
+        ("Graphic/絵.png".as_bytes(), b"utf8", true),
+    ]);
+    let loaded = load_zip(&bytes).unwrap();
+    assert_eq!(
+        loaded.files.read("Graphic/画像.png"),
+        Some(b"sjis".to_vec())
+    );
+    assert_eq!(loaded.files.read("Graphic/絵.png"), Some(b"utf8".to_vec()));
+}
+
+#[test]
+fn icon_png_beside_the_data_folder_beats_the_executable() {
+    let bytes = deflated(&[
+        ("G/Game.exe", b"MZ not a real image"),
+        ("G/icon.png", b"\x89PNG icon"),
+        ("G/Data/BasicData/Game.dat", b"dat"),
+        ("G/Data/icon.png", b"\x89PNG inner"),
+    ]);
+    let loaded = load_zip(&bytes).unwrap();
+    assert_eq!(loaded.icon, Some(b"\x89PNG icon".to_vec()));
+    // The Data folder's own icon.png stays a file of the folder.
+    assert_eq!(
+        loaded.files.read("icon.png"),
+        Some(b"\x89PNG inner".to_vec())
+    );
+    // Without the outer one the inner is the game's.
+    let bytes = deflated(&[
+        ("G/Data/BasicData/Game.dat", b"dat"),
+        ("G/Data/icon.png", b"\x89PNG inner"),
+    ]);
+    assert_eq!(
+        load_zip(&bytes).unwrap().icon,
+        Some(b"\x89PNG inner".to_vec())
+    );
+}
+
+/// The icons of the plan, as the paths of the listing, best first.
+fn plan_icons(listing: &[String]) -> Vec<(&str, bool)> {
+    import_plan(listing)
+        .unwrap()
+        .icons
+        .iter()
+        .map(|icon| (listing[icon.index].as_str(), icon.executable))
+        .collect()
+}
+
+#[test]
+fn a_loose_game_ico_beats_the_executable_in_the_plan_and_icon_png_beats_both() {
+    // An unpacked `Data` folder: the icon files lie beside it.
+    let listing = paths(&["G/Game.exe", "G/game.ICO", "G/Data/BasicData/Game.dat"]);
+    assert_eq!(
+        plan_icons(&listing),
+        [("G/game.ICO", false), ("G/Game.exe", true)]
+    );
+    // The `Game.ico` is not a game file to copy.
+    assert!(
+        import_plan(&listing)
+            .unwrap()
+            .copies
+            .iter()
+            .all(|(_, to)| !to.to_ascii_lowercase().ends_with(".ico"))
+    );
+    let listing = paths(&[
+        "G/Game.exe",
+        "G/Game.ico",
+        "G/icon.png",
+        "G/Data/BasicData/Game.dat",
+    ]);
+    assert_eq!(
+        plan_icons(&listing),
+        [
+            ("G/icon.png", false),
+            ("G/Game.ico", false),
+            ("G/Game.exe", true)
+        ]
+    );
+}
+
+#[test]
+fn a_game_ico_beside_a_data_wolf_is_found_though_it_is_not_copied() {
+    // The shape of an archive: `Game.exe`, `Game.ico` and `Data.wolf` in one folder.
+    let listing = paths(&["G/Game.exe", "G/Game.ico", "G/Data.wolf"]);
+    assert_eq!(
+        plan_icons(&listing),
+        [("G/Game.ico", false), ("G/Game.exe", true)]
+    );
+    assert_eq!(destinations(&listing), ["Data.wolf"]);
+    // `Game.ico` before `icon.ico`.
+    let listing = paths(&["G/icon.ico", "G/Game.ico", "G/Data.wolf"]);
+    assert_eq!(
+        plan_icons(&listing),
+        [("G/Game.ico", false), ("G/icon.ico", false)]
+    );
+}
+
+#[test]
+fn ingest_prefers_a_loose_game_ico_to_the_executable_icon() {
+    let ico = b"\x00\x00\x01\x00 the authors icon".to_vec();
+    for files in [
+        // Beside an unpacked `Data` folder, and beside a `Data.wolf`.
+        [
+            ("G/Game.exe", &b"MZ not a real image"[..]),
+            ("G/Game.ico", &ico[..]),
+            ("G/Data/BasicData/Game.dat", &b"dat"[..]),
+        ],
+        [
+            ("G/Game.exe", &b"MZ not a real image"[..]),
+            ("G/Game.ico", &ico[..]),
+            ("G/Data.wolf", &b"archive"[..]),
+        ],
+    ] {
+        let loaded = ingest(
+            files
+                .iter()
+                .map(|(path, bytes)| ((*path).to_owned(), bytes.to_vec())),
+            Ok,
+        )
+        .unwrap();
+        assert_eq!(loaded.icon, Some(ico.clone()));
+    }
+}
+
+#[test]
+fn executables_are_never_data_files() {
+    let bytes = deflated(&[
+        ("Data/BasicData/Game.dat", b"dat"),
+        ("Data/Tool.exe", b"MZ"),
+    ]);
+    let loaded = load_zip(&bytes).unwrap();
+    assert_eq!(files_of(&loaded), ["BasicData"].map(String::from));
+}
+
+/// The Sample Game's `Game.exe` holds an icon (`.targets`, not checked in).
+#[test]
+#[cfg(all(feature = "archive-7z", feature = "archive-rar"))]
+fn the_icon_of_a_real_game_exe_is_harvested() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game");
+    let (Ok(exe), Ok(dat)) = (
+        std::fs::read(root.join("Game.exe")),
+        std::fs::read(root.join("Data/BasicData/Game.dat")),
+    ) else {
+        eprintln!("skipped: {} not found", root.display());
+        return;
+    };
+    let bytes = zip(&[
+        (b"Sample/Game.exe", &exe, true),
+        (b"Sample/Data/BasicData/Game.dat", &dat, true),
+    ]);
+    let loaded = load_zip(&bytes).unwrap();
+    let ico = loaded.icon.expect("an icon");
+    assert_eq!(&ico[..6], &[0, 0, 1, 0, 1, 0]);
+    let files = crate::open_memory_files(loaded.files);
+    assert_eq!(files.read("BasicData/Game.dat"), Some(dat));
+    assert!(crate::game_title(files.as_ref()).is_some());
+}
+
+/// The same small game packed as every archive format the sideloader reads.
+fn packed_games() -> Vec<(&'static str, Vec<u8>)> {
+    use crate::archive_fixtures::{rar, sevenz};
+    let files = [
+        ("A/readme.txt", vec![9; 40]),
+        ("A/Data/BasicData/Game.dat", vec![1, 2, 3]),
+        ("A/Data/MapData/Map001.mps", vec![4]),
+        (
+            "A/Data/CommonEvent.dat",
+            crate::archive_fixtures::patterned(1, 9000),
+        ),
+    ];
+    vec![
+        ("7z solid", sevenz(&files, true)),
+        ("7z", sevenz(&files, false)),
+        ("rar5 solid", rar(&files, rars::ArchiveVersion::Rar50, true)),
+        ("rar5", rar(&files, rars::ArchiveVersion::Rar50, false)),
+        ("rar4 solid", rar(&files, rars::ArchiveVersion::Rar29, true)),
+    ]
+}
+
+#[test]
+fn a_game_in_a_7z_or_rar_archive_loads_like_a_zipped_one() {
+    for (kind, bytes) in packed_games() {
+        let loaded = if kind.starts_with("7z") {
+            load_7z(bytes.clone())
+        } else {
+            load_rar(bytes.clone())
+        }
+        .unwrap_or_else(|error| panic!("{kind}: {error}"));
+        assert_eq!(
+            loaded.files.read("BasicData/Game.dat"),
+            Some(vec![1, 2, 3]),
+            "{kind}"
+        );
+        assert_eq!(
+            loaded.files.read("MapData/Map001.mps"),
+            Some(vec![4]),
+            "{kind}"
+        );
+        assert_eq!(
+            loaded.files.read("CommonEvent.dat"),
+            Some(crate::archive_fixtures::patterned(1, 9000)),
+            "{kind}"
+        );
+        assert_eq!(
+            files_of(&loaded),
+            ["BasicData", "CommonEvent.dat", "MapData"].map(String::from),
+            "{kind}"
+        );
+        // The format is told from the bytes, not from a name.
+        let sniffed = load_archive(&bytes).unwrap();
+        assert_eq!(files_of(&sniffed), files_of(&loaded), "{kind}");
+    }
+}
+
+#[test]
+fn load_archive_tells_the_formats_apart_by_their_signatures() {
+    let zipped = deflated(&[("BasicData/Game.dat", &[7])]);
+    let loaded = load_archive(&zipped).unwrap();
+    assert_eq!(loaded.files.read("BasicData/Game.dat"), Some(vec![7]));
+    assert!(load_archive(&[]).is_err());
+    assert!(load_archive(b"not an archive at all").is_err());
+}
+
+#[test]
+fn a_cut_7z_or_rar_is_an_error_not_a_panic() {
+    for (kind, bytes) in packed_games() {
+        for len in (0..bytes.len()).step_by(37).chain([bytes.len() - 1]) {
+            let loaded = load_archive(&bytes[..len]);
+            assert!(loaded.is_err(), "{kind} cut at {len}");
+        }
+    }
+}
+
+#[test]
+fn broken_archives_are_errors_not_panics() {
+    assert!(load_zip(b"").is_err());
+    assert!(load_zip(b"not a zip at all").is_err());
+    let bytes = deflated(&[
+        ("BasicData/Game.dat", b"0123456789".repeat(50).as_slice()),
+        ("MapData/a.mps", b"abc"),
+    ]);
+    assert!(load_zip(&bytes).is_ok());
+    for len in 0..bytes.len() {
+        assert!(load_zip(&bytes[..len]).is_err(), "cut at {len}");
+    }
+    // A directory pointing outside the file.
+    let mut wild = bytes.clone();
+    let eocd = wild.len() - EOCD_LEN;
+    wild[eocd + 16..eocd + 20].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(load_zip(&wild).is_err());
+}
+
+#[test]
+fn unsupported_entries_are_named_in_the_error() {
+    let mut bytes = zip(&[(b"BasicData/Game.dat", b"dat", false)]);
+    // Encrypted: bit 0 of the central directory's flags.
+    let central = bytes
+        .windows(4)
+        .position(|window| window == CENTRAL_SIGNATURE.to_le_bytes())
+        .unwrap();
+    bytes[central + 8] |= 1;
+    let error = load_zip(&bytes).unwrap_err();
+    assert!(
+        error.to_string().starts_with("BasicData/Game.dat:"),
+        "{error}"
+    );
+    // An unknown method (bzip2).
+    let mut bytes = zip(&[(b"BasicData/Game.dat", b"dat", false)]);
+    bytes[central + 10] = 12;
+    assert!(load_zip(&bytes).unwrap_err().to_string().contains("method"));
+}
+
+#[test]
+fn a_size_that_lies_is_an_error() {
+    let mut bytes = deflated(&[("BasicData/Game.dat", b"0123456789".repeat(10).as_slice())]);
+    let central = bytes
+        .windows(4)
+        .position(|window| window == CENTRAL_SIGNATURE.to_le_bytes())
+        .unwrap();
+    bytes[central + 24..central + 28].copy_from_slice(&5u32.to_le_bytes());
+    assert!(load_zip(&bytes).is_err());
+}
+
+#[test]
+fn a_renamed_data_file_beside_gamepro_is_refused_without_reading_anything() {
+    let items = |names: &[&str]| -> Vec<(String, ())> {
+        names.iter().map(|name| ((*name).to_owned(), ())).collect()
+    };
+    let read = |()| -> Result<Vec<u8>, SideloadError> { panic!("nothing is read") };
+    let error = ingest(items(&["Game/GamePro.exe", "Game/Data.assets"]), read).unwrap_err();
+    assert_eq!(error.to_string(), Refusal::Protected.to_string());
+
+    let names = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        refusal_for_paths(&names(&["G\\GamePro.exe", "G\\Data.bin"])),
+        Some(Refusal::Protected)
+    );
+    assert_eq!(
+        refusal_for_paths(&names(&["G/GamePro.exe", "G/Data.bin", "G/Data.wolf"])),
+        None
+    );
+    assert_eq!(
+        refusal_for_paths(&names(&["G/Game.exe", "G/Data.bin"])),
+        None
+    );
+}
+
+#[test]
+fn a_folder_of_a_renamed_protected_archive_is_refused_by_its_names() {
+    let root = std::env::temp_dir().join(format!("easywolf-pro-{}", std::process::id()));
+    let game = root.join("MyGame");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("GamePro.exe"), b"MZ").unwrap();
+    std::fs::write(game.join("Data.assets"), b"opaque").unwrap();
+    assert_eq!(disk_refusal(&root), Some(Refusal::Protected));
+    assert!(locate_game_dir(&root).is_none());
+
+    std::fs::write(game.join("Data.wolf"), b"x").unwrap();
+    assert_eq!(disk_refusal(&root), None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn only_what_the_game_uses_of_a_folder_is_needed() {
+    let paths: Vec<String> = [
+        "Dist/Editor.exe",                   // 0: not the game's
+        "Dist/Game/Game.exe",                // 1: may hold the icon
+        "Dist/Game/Other.exe",               // 2: may hold it too
+        "Dist/Game/Font.ttf",                // 3: beside the Data folder
+        "Dist/Game/Extras/big.bin",          // 4: not data
+        "Dist/Game/Data/BasicData/Game.dat", // 5
+        "Dist/Game/Data/Extra/tool.exe",     // 6: an executable below
+        "Dist/Game/Data/MapData/a.mps",      // 7
+        "Dist/Game/icon.png",                // 8
+        "__MACOSX/x",                        // 9
+        "Dist/Game/Data/",                   // 10: a folder
+    ]
+    .map(String::from)
+    .to_vec();
+    assert_eq!(needed_entries(&paths), vec![1, 2, 3, 5, 7, 8]);
+    // Without a game nothing is worth reading.
+    let none: Vec<String> = ["a/b.txt", "a/Game.exe"].map(String::from).to_vec();
+    assert_eq!(needed_entries(&none), Vec::<usize>::new());
+    assert_eq!(needed_entries(&[]), Vec::<usize>::new());
+}
+
+#[test]
+fn folder_entries_go_through_the_same_discovery() {
+    let items = vec![
+        ("Game/Data/BasicData/Game.dat".to_owned(), vec![1u8]),
+        (r"Game\Data\MapData\a.mps".to_owned(), vec![2]),
+        ("Game/Game.exe".to_owned(), vec![3]),
+        ("Game/icon.png".to_owned(), vec![4]),
+    ];
+    let loaded = ingest(items, Ok).unwrap();
+    assert_eq!(
+        files_of(&loaded),
+        ["BasicData", "MapData"].map(String::from)
+    );
+    assert_eq!(loaded.icon, Some(vec![4]));
+    assert!(ingest(Vec::<(String, Vec<u8>)>::new(), Ok).is_err());
+}
+
+/// The blank project's `Game.dat`, titled "New Game" (checked in).
+fn fixture_game_dat() -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../wolf-parsers/tests/fixtures/blank_project/Data/BasicData/Game.dat");
+    std::fs::read(path).unwrap()
+}
+
+/// A fresh empty directory under the system temp folder, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "wolf-sideload-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn write(&self, relative: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn slugs_are_lower_case_ascii_runs() {
+    assert_eq!(slugify("Fixture Game"), "fixture-game");
+    assert_eq!(slugify("  Sample_Game (v1.2)! "), "sample-game-v1-2");
+    assert_eq!(slugify("魔女の家"), "");
+    assert_eq!(slugify("---"), "");
+}
+
+#[test]
+fn a_folder_is_described_by_its_game_dat() {
+    let temp = TempDir::new();
+    temp.write("Fixture Game/Data/BasicData/Game.dat", &fixture_game_dat());
+    temp.write("Fixture Game/Data/MapData/a.mps", b"map");
+    temp.write("Fixture Game/icon.png", b"png");
+    let path = temp.0.join("Fixture Game");
+    assert_eq!(
+        GameDescriptor::from_dir(&path),
+        Some(GameDescriptor {
+            title: "New Game".to_owned(),
+            slug: "fixture-game".to_owned(),
+            icon: Some(b"png".to_vec()),
+            source_path: path,
+            is_archive: false,
+            engine_version: "WOLF RPG v3.50".to_owned(),
+            game_version: None,
+            is_installable: false,
+            is_favorite: false,
+        })
+    );
+}
+
+#[test]
+fn an_unextracted_7z_or_rar_is_an_installable_card() {
+    let temp = TempDir::new();
+    let seven = temp.write("Fixture Game.7z", b"7z");
+    let rar = temp.write("Other v1.2.RAR", b"rar");
+    assert_eq!(
+        GameDescriptor::from_unextracted_archive(&seven),
+        Some(GameDescriptor {
+            title: "Fixture Game".to_owned(),
+            slug: "fixture-game".to_owned(),
+            icon: None,
+            source_path: seven,
+            is_archive: true,
+            engine_version: "Archive (.7z)".to_owned(),
+            game_version: None,
+            is_installable: true,
+            is_favorite: false,
+        })
+    );
+    let card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
+    assert_eq!(
+        (
+            card.title.as_str(),
+            card.slug.as_str(),
+            card.engine_version.as_str()
+        ),
+        ("Other (v1.2)", "other-v1-2", "Archive (.rar)")
+    );
+}
+
+#[test]
+fn humanize_slug_title_cases_kebab_and_snake_slugs() {
+    for (raw, want) in [
+        (
+            "niplheims-hunter-branded-azel",
+            "Niplheims Hunter Branded Azel",
+        ),
+        ("some_snake_case_game", "Some Snake Case Game"),
+        (
+            "warrior-maiden-lecia-and-the-lost",
+            "a Wolf game and the Lost",
+        ),
+        ("the-last-stand", "The Last Stand"),
+    ] {
+        assert_eq!(humanize_slug(raw), want, "{raw}");
+    }
+}
+
+#[test]
+fn humanize_slug_formats_version_tokens() {
+    for (raw, want) in [
+        (
+            "brave-alchemist-colette-v1-05",
+            "a Wolf game (v1.05)",
+        ),
+        (
+            "brave_alchemist_colette_v1_05",
+            "a Wolf game (v1.05)",
+        ),
+        ("yado-kasegi-v0-85t", "a Wolf game (v0.85t)"),
+        (
+            "rignettas-adventure-ver1-4-002",
+            "Rignettas Adventure (v1.4)",
+        ),
+        ("Other v1.2", "Other (v1.2)"),
+        ("tiny-quest-v2", "Tiny Quest (v2)"),
+        ("tiny-quest-Ver.1.05", "Tiny Quest (v1.05)"),
+        ("tiny-quest-version-3-1", "Tiny Quest (v3.1)"),
+        ("tiny-quest-v1-2-3", "Tiny Quest (v1.2.3)"),
+    ] {
+        assert_eq!(humanize_slug(raw), want, "{raw}");
+    }
+}
+
+#[test]
+fn humanize_slug_does_not_mistake_words_for_versions() {
+    assert_eq!(humanize_slug("vampire-vault-2"), "Vampire Vault 2");
+    assert_eq!(humanize_slug("very-good-game"), "Very Good Game");
+}
+
+#[test]
+fn humanize_slug_keeps_existing_capitals_cjk_and_authored_titles() {
+    for (raw, want) in [
+        ("Fixture Game", "Fixture Game"),
+        ("Wolfarl's Sample Game", "Wolfarl's Sample Game"),
+        ("WOLF-rpg-demo", "WOLF Rpg Demo"),
+        ("魔女の旅-v1-02", "魔女の旅 (v1.02)"),
+        ("ゲーム_体験版", "ゲーム 体験版"),
+        ("Game (Final)", "Game (Final)"),
+        ("Game (v1.2)", "Game (v1.2)"),
+        ("", ""),
+        ("---", "---"),
+    ] {
+        assert_eq!(humanize_slug(raw), want, "{raw:?}");
+    }
+}
+
+#[test]
+fn the_game_version_is_deduced_from_the_name_of_the_folder_or_archive() {
+    for (stem, want) in [
+        ("Explorer_of_Yggdrasil_1.01_FKGI", Some("v1.01")),
+        ("Mad_Father_v2.0", Some("v2.0")),
+        ("brave-alchemist-colette-v1-05", Some("v1.05")),
+        ("Game Ver.1.4.2", Some("v1.4.2")),
+        ("ゲーム (v1.2)", Some("v1.2")),
+        ("yado-kasegi-v0-85t", Some("v0.85t")),
+        ("SampleGame", None),
+        ("Ib", None),
+        ("very-good-game", None),
+        ("vampire-vault-2", None),
+        ("Report_2024.11.05", None),
+        ("", None),
+    ] {
+        assert_eq!(deduce_game_version(stem).as_deref(), want, "{stem:?}");
+    }
+}
+
+#[test]
+fn a_card_starts_with_the_version_of_its_name_and_the_player_may_replace_it() {
+    let temp = TempDir::new();
+    let rar = temp.write("Mad_Father_v2.0.rar", b"rar");
+    let mut card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
+    assert_eq!(card.game_version.as_deref(), Some("v2.0"));
+    let plain = temp.write("Ib.7z", b"7z");
+    let plain = GameDescriptor::from_unextracted_archive(&plain).unwrap();
+    assert_eq!(plain.game_version, None);
+
+    let folder = GameDescriptor::new(
+        Path::new("games/Explorer_of_Yggdrasil_1.01_FKGI"),
+        None,
+        None,
+        false,
+        "WOLF RPG".to_owned(),
+    );
+    assert_eq!(folder.game_version.as_deref(), Some("v1.01"));
+    let zip = GameDescriptor::new(
+        Path::new("games/Explorer_v1.01.zip"),
+        None,
+        None,
+        true,
+        "WOLF RPG".to_owned(),
+    );
+    assert_eq!(zip.game_version.as_deref(), Some("v1.01"));
+
+    let metadata = crate::game_metadata::GameMetadata {
+        version: Some("v9".to_owned()),
+        ..Default::default()
+    };
+    metadata.apply(&mut card);
+    assert_eq!(card.game_version.as_deref(), Some("v9"));
+}
+
+#[test]
+fn a_game_without_a_title_is_titled_by_its_humanized_name_but_keeps_the_raw_slug() {
+    let temp = TempDir::new();
+    let rar = temp.write("brave-alchemist-colette-v1-05.rar", b"rar");
+    let card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
+    assert_eq!(card.title, "a Wolf game (v1.05)");
+    assert_eq!(card.slug, "brave-alchemist-colette-v1-05");
+
+    let untitled = GameDescriptor::new(
+        Path::new("yado-kasegi-v0-85t"),
+        None,
+        None,
+        false,
+        String::new(),
+    );
+    assert_eq!(untitled.title, "a Wolf game (v0.85t)");
+    assert_eq!(untitled.slug, "yado-kasegi-v0-85t");
+    let titled = GameDescriptor::new(
+        Path::new("yado-kasegi-v0-85t"),
+        Some("my-title".to_owned()),
+        None,
+        false,
+        String::new(),
+    );
+    assert_eq!(titled.title, "my-title");
+}
+
+#[test]
+fn only_7z_and_rar_files_become_installable_cards() {
+    let temp = TempDir::new();
+    let zip = temp.write("a.zip", b"zip");
+    let text = temp.write("b.txt", b"txt");
+    let bare = temp.write("7z", b"x");
+    assert_eq!(GameDescriptor::from_unextracted_archive(&zip), None);
+    assert_eq!(GameDescriptor::from_unextracted_archive(&text), None);
+    assert_eq!(GameDescriptor::from_unextracted_archive(&bare), None);
+    assert_eq!(
+        GameDescriptor::from_unextracted_archive(&temp.0.join("missing.7z")),
+        None
+    );
+}
+
+#[test]
+fn a_game_dat_titled_by_its_suffix_field_names_the_folder() {
+    let bytes = wolf_parsers::game_dat::game_dat_with_titles("", " 箱庭ドールメーカー ");
+    assert_eq!(
+        game_dat_title(&bytes).as_deref(),
+        Some("箱庭ドールメーカー")
+    );
+    let bytes = wolf_parsers::game_dat::game_dat_with_titles("", "");
+    assert_eq!(game_dat_title(&bytes), None);
+}
+
+#[test]
+fn the_settings_of_a_game_dat_name_the_engine_version() {
+    use wolf_parsers::game_dat::game_dat_with_era;
+    // (settings length, UTF-8, footer byte) -> the editor generation.
+    for (len, utf8, footer, label) in [
+        (0x14, false, 0xC2, "WOLF RPG v2.00"),
+        (0x15, false, 0xC3, "WOLF RPG v2.10"),
+        (0x16, false, 0xC4, "WOLF RPG v2.24"),
+        (0x26, true, 0xC4, "WOLF RPG v3.00"),
+        (0x20, true, 0xC4, "WOLF RPG v3.00"),
+        (0x23, true, 0xC4, "WOLF RPG v3.31"),
+        (0x29, true, 0xC4, "WOLF RPG v3.50"),
+        (0x2B, true, 0xC4, "WOLF RPG v3.70"),
+        // A Shift-JIS v3 game is still v3: the length decides before the encoding.
+        (0x23, false, 0xC4, "WOLF RPG v3.31"),
+        // Any other UTF-8 file is the v3.00 family.
+        (0x24, true, 0xC4, "WOLF RPG v3.00"),
+    ] {
+        let bytes = game_dat_with_era(len, utf8, footer);
+        assert_eq!(
+            detect_engine_version(Some(&bytes), None),
+            label,
+            "settings {len:#x}"
+        );
+    }
+}
+
+#[test]
+fn the_header_of_a_packed_archive_names_the_engine_version() {
+    let mut header = vec![0u8; 64];
+    header[..4].copy_from_slice(b"DX\x08\x00");
+    for (crypt_version, label) in [
+        (0x15E_u32, "WOLF RPG v3.50"),
+        (0x14B, "WOLF RPG v3.31"),
+        (0x12C, "WOLF RPG v3.00"),
+        (0x000, "WOLF RPG v2.24"),
+    ] {
+        header[44..48].copy_from_slice(&(crypt_version << 16).to_le_bytes());
+        assert_eq!(detect_engine_version(None, Some(&header)), label);
+    }
+}
+
+#[test]
+fn an_unreadable_game_keeps_the_generic_engine_label() {
+    assert_eq!(detect_engine_version(None, None), "WOLF RPG");
+    assert_eq!(
+        detect_engine_version(Some(b"not a game dat"), Some(b"nor an archive")),
+        "WOLF RPG"
+    );
+}
+
+#[test]
+fn a_described_folder_carries_its_engine_version() {
+    use wolf_parsers::game_dat::game_dat_with_era;
+    let temp = TempDir::new();
+    temp.write(
+        "Loose/BasicData/Game.dat",
+        &game_dat_with_era(0x29, true, 0xC4),
+    );
+    let loose = GameDescriptor::from_dir(&temp.0.join("Loose")).unwrap();
+    assert_eq!(loose.engine_version, "WOLF RPG v3.50");
+
+    let mut header = vec![0u8; 64];
+    header[..4].copy_from_slice(b"DX\x08\x00");
+    header[44..48].copy_from_slice(&(0x14B_u32 << 16).to_le_bytes());
+    temp.write("Packed/Data.wolf", &header);
+    let packed = GameDescriptor::from_dir(&temp.0.join("Packed")).unwrap();
+    assert_eq!(packed.engine_version, "WOLF RPG v3.31");
+
+    temp.write("Split/BasicData.wolf", &header);
+    let split = GameDescriptor::from_dir(&temp.0.join("Split")).unwrap();
+    assert_eq!(split.engine_version, "WOLF RPG v3.31");
+
+    temp.write("Broken/Data.wolf", b"x");
+    let broken = GameDescriptor::from_dir(&temp.0.join("Broken")).unwrap();
+    assert_eq!(broken.engine_version, "WOLF RPG");
+}
+
+#[test]
+fn a_folder_without_a_title_is_named_by_its_stem() {
+    let temp = TempDir::new();
+    // A game packed in `Data.wolf`, or whose `Game.dat` does not parse.
+    temp.write("Packed/Data.wolf", b"x");
+    temp.write("Broken/BasicData/Game.dat", b"not a game dat");
+    for (name, slug) in [("Packed", "packed"), ("Broken", "broken")] {
+        let described = GameDescriptor::from_dir(&temp.0.join(name)).unwrap();
+        assert_eq!(
+            (described.title.as_str(), described.slug.as_str()),
+            (name, slug)
+        );
+        assert_eq!(described.icon, None);
+    }
+    // No game at all.
+    temp.write("Docs/readme.txt", b"x");
+    assert_eq!(GameDescriptor::from_dir(&temp.0.join("Docs")), None);
+    assert_eq!(GameDescriptor::from_dir(&temp.0.join("Missing")), None);
+}
+
+#[test]
+fn a_folder_of_a_title_with_no_latin_letters_keeps_a_slug() {
+    let temp = TempDir::new();
+    temp.write("魔女の家/BasicData/Game.dat", &fixture_game_dat());
+    let described = GameDescriptor::from_dir(&temp.0.join("魔女の家")).unwrap();
+    // The folder's name has none, the title's do.
+    assert_eq!(described.slug, "new-game");
+    temp.write("ゲーム/Data.wolf", b"x");
+    let described = GameDescriptor::from_dir(&temp.0.join("ゲーム")).unwrap();
+    assert_eq!(described.slug, "game");
+}
+
+#[test]
+fn the_five_topologies_are_found_on_disk() {
+    let cases = [
+        ("a/MyGame/Game.exe", "a/MyGame/Data/BasicData/Game.dat"),
+        ("b/Data/x.txt", "b/Data/BasicData/Game.dat"),
+        ("c/x.txt", "c/BasicData/Game.dat"),
+        ("d/MyGame/Game.exe", "d/MyGame/Data.wolf"),
+        (
+            "e/Release_v1.0/Game/Game.exe",
+            "e/Release_v1.0/Game/Data/BasicData/Game.dat",
+        ),
+    ];
+    let temp = TempDir::new();
+    for (other, marker) in cases {
+        temp.write(other, b"x");
+        temp.write(marker, b"x");
+    }
+    let found = |top: &str| locate_game_dir(&temp.0.join(top)).unwrap();
+    let (a, b, c) = (found("a"), found("b"), found("c"));
+    assert_eq!(a.data_dir, temp.0.join("a/MyGame/Data"));
+    assert_eq!(
+        a.game_dirs,
+        [temp.0.join("a/MyGame"), temp.0.join("a/MyGame/Data")]
+    );
+    assert_eq!(
+        (a.kind, b.kind, c.kind),
+        (RootKind::Loose, RootKind::Loose, RootKind::Loose)
+    );
+    assert_eq!(b.data_dir, temp.0.join("b/Data"));
+    assert_eq!(c.data_dir, temp.0.join("c"));
+    assert_eq!(c.game_dirs, [temp.0.join("c")]);
+    let d = found("d");
+    assert_eq!(
+        (d.data_dir, d.kind),
+        (temp.0.join("d/MyGame"), RootKind::Archive)
+    );
+    assert_eq!(found("e").data_dir, temp.0.join("e/Release_v1.0/Game/Data"));
+}
+
+#[test]
+fn the_search_is_case_blind_shallowest_first_and_bounded() {
+    let temp = TempDir::new();
+    // An editor's backup copy is deeper than the game.
+    temp.write("g/DATA/basicdata/GAME.DAT", b"x");
+    temp.write("g/DATA/AutoBackup/Data/BasicData/Game.dat", b"x");
+    assert_eq!(
+        locate_game_dir(&temp.0.join("g")).unwrap().data_dir,
+        temp.0.join("g/DATA")
+    );
+    // Too deep: more than MAX_SEARCH_DEPTH folders down.
+    temp.write("deep/1/2/3/4/5/6/7/8/9/BasicData/Game.dat", b"x");
+    assert_eq!(locate_game_dir(&temp.0.join("deep")), None);
+    temp.write("ok/1/2/3/4/5/6/7/8/BasicData/Game.dat", b"x");
+    assert!(locate_game_dir(&temp.0.join("ok")).is_some());
+    // A release folder wrapped in a few more folders is found.
+    temp.write("wrapped/Release/Bundle/MyGame/Game.exe", b"x");
+    temp.write("wrapped/Release/Bundle/MyGame/Data.wolf", b"x");
+    let wrapped = locate_game_dir(&temp.0.join("wrapped")).unwrap();
+    assert_eq!(
+        (wrapped.data_dir, wrapped.kind),
+        (
+            temp.0.join("wrapped/Release/Bundle/MyGame"),
+            RootKind::Archive
+        )
+    );
+}
+
+#[test]
+fn the_icon_comes_from_the_png_else_the_executable() {
+    let temp = TempDir::new();
+    temp.write("Game/Data/BasicData/Game.dat", b"x");
+    assert_eq!(dir_icon(&temp.0.join("Game")), None);
+    temp.write("Game/Game.exe", b"MZ not a pe");
+    assert_eq!(dir_icon(&temp.0.join("Game")), None);
+    temp.write("Game/Icon.PNG", b"png");
+    assert_eq!(dir_icon(&temp.0.join("Game")), Some(b"png".to_vec()));
+    let described = GameDescriptor::from_dir(&temp.0.join("Game")).unwrap();
+    assert_eq!(described.icon, Some(b"png".to_vec()));
+}
+
+#[test]
+fn a_loose_game_ico_beside_the_exe_is_the_icon() {
+    let temp = TempDir::new();
+    temp.write("Game/Data/BasicData/Game.dat", b"x");
+    temp.write("Game/Game.exe", b"MZ not a pe");
+    temp.write("Game/Game.ico", b"ico");
+    assert_eq!(dir_icon(&temp.0.join("Game")), Some(b"ico".to_vec()));
+    let described = GameDescriptor::from_dir(&temp.0.join("Game")).unwrap();
+    assert_eq!(described.icon, Some(b"ico".to_vec()));
+    // The name is matched whatever its case.
+    temp.write("Other/Data/BasicData/Game.dat", b"x");
+    temp.write("Other/GAME.ICO", b"upper");
+    assert_eq!(dir_icon(&temp.0.join("Other")), Some(b"upper".to_vec()));
+}
+
+#[test]
+fn an_icon_png_beats_a_game_ico_and_a_game_ico_beats_an_import_sidecar() {
+    let temp = TempDir::new();
+    temp.write("Game/Data/BasicData/Game.dat", b"x");
+    temp.write("Game/icon.ico", b"sidecar");
+    assert_eq!(dir_icon(&temp.0.join("Game")), Some(b"sidecar".to_vec()));
+    temp.write("Game/Game.ico", b"loose");
+    assert_eq!(dir_icon(&temp.0.join("Game")), Some(b"loose".to_vec()));
+    temp.write("Game/icon.png", b"png");
+    assert_eq!(dir_icon(&temp.0.join("Game")), Some(b"png".to_vec()));
+}
+
+#[test]
+fn a_loose_game_ico_in_a_zip_is_the_icon_before_the_exe() {
+    let temp = TempDir::new();
+    let dat = fixture_game_dat();
+    let path = temp.write(
+        "Ico Game.zip",
+        &zip(&[
+            (b"Ico/Data/BasicData/Game.dat", &dat, true),
+            (b"Ico/Game.exe", b"MZ not a pe", false),
+            (b"Ico/Game.ico", b"ico", false),
+        ]),
+    );
+    assert_eq!(
+        GameDescriptor::from_zip(&path).and_then(|game| game.icon),
+        Some(b"ico".to_vec())
+    );
+    let with_png = temp.write(
+        "Png Game.zip",
+        &zip(&[
+            (b"Png/Data/BasicData/Game.dat", &dat, true),
+            (b"Png/Game.ico", b"ico", false),
+            (b"Png/icon.png", b"png", false),
+        ]),
+    );
+    assert_eq!(
+        GameDescriptor::from_zip(&with_png).and_then(|game| game.icon),
+        Some(b"png".to_vec())
+    );
+}
+
+#[test]
+fn the_icon_of_a_real_folder_is_the_games_exe() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game");
+    if !root.join("Game.exe").is_file() {
+        eprintln!("skipped: {} not found", root.display());
+        return;
+    }
+    let described = GameDescriptor::from_dir(&root).unwrap();
+    assert_eq!(&described.icon.expect("an icon")[..6], &[0, 0, 1, 0, 1, 0]);
+    assert!(!described.title.is_empty());
+}
+
+#[test]
+fn a_zip_is_described_from_its_directory_and_two_entries() {
+    let temp = TempDir::new();
+    let dat = fixture_game_dat();
+    let path = temp.write(
+        "Sample Game.zip",
+        &zip(&[
+            (b"Sample/Data/BasicData/Game.dat", &dat, true),
+            (b"Sample/Data/MapData/big.mps", &[7; 4096], false),
+            (b"Sample/icon.png", b"png", false),
+        ]),
+    );
+    assert_eq!(
+        GameDescriptor::from_zip(&path),
+        Some(GameDescriptor {
+            title: "New Game".to_owned(),
+            slug: "sample-game".to_owned(),
+            icon: Some(b"png".to_vec()),
+            source_path: path.clone(),
+            is_archive: true,
+            engine_version: "WOLF RPG v3.50".to_owned(),
+            game_version: None,
+            is_installable: false,
+            is_favorite: false,
+        })
+    );
+    // A damaged entry that is not read does not matter.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(4).position(|w| w == [7, 7, 7, 7]).unwrap();
+    bytes[at..at + 4].fill(0);
+    let damaged = temp.write("Other.zip", &bytes);
+    assert_eq!(
+        GameDescriptor::from_zip(&damaged).map(|game| game.title),
+        Some("New Game".to_owned())
+    );
+}
+
+#[test]
+fn a_zip_without_a_game_or_a_title_falls_back() {
+    let temp = TempDir::new();
+    let none = temp.write("none.zip", &zip(&[(b"readme.txt", b"hi", true)]));
+    assert_eq!(GameDescriptor::from_zip(&none), None);
+    assert_eq!(GameDescriptor::from_zip(&temp.0.join("missing.zip")), None);
+    let junk = temp.write("junk.zip", b"not a zip");
+    assert_eq!(GameDescriptor::from_zip(&junk), None);
+    let packed = temp.write("Packed Game.zip", &zip(&[(b"Data.wolf", b"x", false)]));
+    let described = GameDescriptor::from_zip(&packed).unwrap();
+    assert_eq!(
+        (
+            described.title.as_str(),
+            described.slug.as_str(),
+            described.icon
+        ),
+        ("Packed Game", "packed-game", None)
+    );
+}
+
+#[test]
+fn a_zips_directory_is_read_from_its_end_alone() {
+    let bytes = deflated(&[
+        ("BasicData/Game.dat", b"0123456789".repeat(50).as_slice()),
+        ("MapData/a.mps", b"abc"),
+    ]);
+    let from_bytes = read_zip_directory(&bytes).unwrap();
+    let mut cursor = std::io::Cursor::new(&bytes);
+    let from_reader = read_zip_directory_from(&mut cursor).unwrap();
+    assert_eq!(from_reader, from_bytes);
+    for entry in &from_reader {
+        assert_eq!(
+            read_zip_entry_from(&mut cursor, entry).unwrap(),
+            read_zip_entry(&bytes, entry).unwrap()
+        );
+    }
+    for len in 0..bytes.len() {
+        let mut cut = std::io::Cursor::new(&bytes[..len]);
+        let outcome = read_zip_directory_from(&mut cut).and_then(|entries| {
+            entries
+                .iter()
+                .try_for_each(|entry| read_zip_entry_from(&mut cut, entry).map(drop))
+        });
+        assert!(outcome.is_err(), "cut at {len}");
+    }
+}
+
+#[test]
+fn a_zip_file_on_disk_is_loaded_like_its_bytes() {
+    let temp = TempDir::new();
+    let bytes = deflated(&[
+        ("Data/BasicData/Game.dat", b"dat"),
+        ("Data/MapData/a.mps", b"m"),
+    ]);
+    let path = temp.write("game.zip", &bytes);
+    let loaded = open_zip_file(&path).unwrap();
+    assert_eq!(files_of(&loaded), files_of(&load_zip(&bytes).unwrap()));
+    assert_eq!(
+        files_of(&loaded),
+        ["BasicData", "MapData"].map(String::from)
+    );
+    let missing = open_zip_file(&temp.0.join("missing.zip")).unwrap_err();
+    assert!(missing.to_string().contains("missing.zip"), "{missing}");
+    let junk = temp.write("junk.zip", b"nope");
+    assert!(open_zip_file(&junk).is_err());
+}
+
+fn paths(list: &[&str]) -> Vec<String> {
+    list.iter().map(|path| (*path).to_owned()).collect()
+}
+
+/// The WOLF editor package: the game, a sample game in `Extras/`, and
+/// blank project templates that hold `Data` folders only.
+const EDITOR_PACKAGE: [&str; 11] = [
+    "wolf_game_v224z_en/Game.exe",
+    "wolf_game_v224z_en/Data/BasicData/Game.dat",
+    "wolf_game_v224z_en/Data/MapData/a.mps",
+    "wolf_game_v224z_en/Data/AutoBackup1/BasicData/Game.dat",
+    "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Game.exe",
+    "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Data/BasicData/Game.dat",
+    "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Data/MapData/b.mps",
+    "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Data/AutoBackup1/BasicData/Game.dat",
+    "wolf_game_v224z_en/Other Data Collection/(Blank Data [With Base System])/Data/BasicData/Game.dat",
+    "wolf_game_v224z_en/Other Data Collection/(Completely Blank Data)/Data/BasicData/Game.dat",
+    "wolf_game_v224z_en/Other Data Collection/(Completely Blank Data)/Data/AutoBackup1/BasicData/Game.dat",
+];
+
+#[test]
+fn a_game_bundling_other_games_inside_its_folder_is_one_game() {
+    assert_eq!(game_count(&paths(&EDITOR_PACKAGE)), 1);
+}
+
+#[test]
+fn the_outer_game_is_found_whatever_the_case_and_separators() {
+    let listing = paths(&[
+        "Pack\\Game.exe",
+        "Pack\\Data\\BasicData\\Game.dat",
+        "pack\\extras\\Sample\\Game.exe",
+        "pack\\extras\\Sample\\Data\\BasicData\\Game.dat",
+    ]);
+    assert_eq!(game_count(&listing), 1);
+}
+
+#[test]
+fn two_sibling_games_are_still_two() {
+    let listing = paths(&[
+        "Games/One/Game.exe",
+        "Games/One/Data/BasicData/Game.dat",
+        "Games/Two/Game.exe",
+        "Games/Two/Data/BasicData/Game.dat",
+    ]);
+    assert_eq!(game_count(&listing), 2);
+}
+
+#[test]
+fn a_bundling_game_beside_an_unrelated_game_is_still_two() {
+    let mut listing = paths(&EDITOR_PACKAGE);
+    listing.extend(paths(&[
+        "other_game/Game.exe",
+        "other_game/Data/BasicData/Game.dat",
+    ]));
+    assert_eq!(game_count(&listing), 3);
+    // Even when the third game sits in no folder of the first.
+    let listing = paths(&[
+        "a/Game.exe",
+        "a/Data/BasicData/Game.dat",
+        "a/Extras/Game.exe",
+        "a/Extras/Data/BasicData/Game.dat",
+        "b/Game.exe",
+        "b/Data/BasicData/Game.dat",
+    ]);
+    assert_eq!(game_count(&listing), 3);
+}
+
+#[test]
+fn a_folder_that_only_starts_with_the_others_name_is_not_inside_it() {
+    let listing = paths(&[
+        "game/Game.exe",
+        "game/Data/BasicData/Game.dat",
+        "game2/Game.exe",
+        "game2/Data/BasicData/Game.dat",
+    ]);
+    assert_eq!(game_count(&listing), 2);
+}
+
+#[test]
+fn a_bundled_game_without_an_executable_changes_nothing() {
+    let listing = paths(&[
+        "Game/Game.exe",
+        "Game/Data/BasicData/Game.dat",
+        "Game/Other Data Collection/Blank/Data/BasicData/Game.dat",
+    ]);
+    assert_eq!(game_count(&listing), 1);
+    let siblings = paths(&[
+        "Games/One/Game.exe",
+        "Games/One/Data/BasicData/Game.dat",
+        "Games/Two/Game.exe",
+        "Games/Two/Data/BasicData/Game.dat",
+        "Games/Two/Blank/Data/BasicData/Game.dat",
+    ]);
+    assert_eq!(game_count(&siblings), 2);
+}
+
+/// The destinations `import_plan` gives the files of `listing`, by listing order.
+fn destinations(listing: &[String]) -> Vec<String> {
+    import_plan(listing)
+        .unwrap()
+        .copies
+        .into_iter()
+        .map(|(_, destination)| destination)
+        .collect()
+}
+
+#[test]
+fn a_soundfont_in_the_data_folder_is_copied_with_it_and_one_beside_it_is_too() {
+    let loose = paths(&[
+        "Dist/Game/Game.exe",
+        "Dist/Game/Data/BasicData/Game.dat",
+        "Dist/Game/Data/Piano.SF2",
+        "Dist/Game/Data/Music/Organ.sf2",
+        "Dist/Game/GM.sf2",
+        "Dist/Game/Extras/Other.sf2",
+        "Dist/Other.sf2",
+        "Dist/Game/readme.txt",
+    ]);
+    assert_eq!(
+        destinations(&loose),
+        [
+            "Data/BasicData/Game.dat",
+            "Data/Piano.SF2",
+            "Data/Music/Organ.sf2",
+            "GM.sf2"
+        ]
+    );
+}
+
+#[test]
+fn a_basic_data_archive_names_the_data_root_like_a_data_wolf() {
+    let root = |list: &[&str]| find_data_root(list.iter().copied());
+    assert_eq!(
+        root(&["Data/BasicData.wolf", "Data/MapData.wolf"]),
+        DataRoot {
+            prefix: "Data/".to_owned(),
+            kind: RootKind::Archive
+        }
+    );
+    assert_eq!(
+        root(&["MyGame/Game.exe", "MyGame/Data/BasicData.wolf"]),
+        DataRoot {
+            prefix: "MyGame/Data/".to_owned(),
+            kind: RootKind::Archive
+        }
+    );
+    assert_eq!(
+        root(&["BasicData.wolf"]),
+        DataRoot {
+            prefix: String::new(),
+            kind: RootKind::Archive
+        }
+    );
+}
+
+#[test]
+fn a_basic_data_archive_makes_a_game_that_is_needed_and_counted() {
+    let listing = paths(&[
+        "Game/Game.exe",
+        "Game/Data/BasicData.wolf",
+        "Game/Data/MapData.wolf",
+    ]);
+    assert_eq!(needed_entries(&listing), [0, 1, 2]);
+    assert_eq!(game_count(&listing), 1);
+    let two = paths(&["a/Data/BasicData.wolf", "b/Data/BasicData.wolf"]);
+    assert_eq!(game_count(&two), 2);
+}
+
+#[test]
+fn locate_game_dir_finds_a_folder_holding_a_basic_data_archive() {
+    let temp = TempDir::new();
+    temp.write("g/MyGame/Game.exe", b"x");
+    temp.write("g/MyGame/Data/BasicData.wolf", b"x");
+    temp.write("g/MyGame/Data/MapData.wolf", b"x");
+    let found = locate_game_dir(&temp.0.join("g")).expect("a game");
+    assert_eq!(found.kind, RootKind::Archive);
+    assert_eq!(found.data_dir, temp.0.join("g/MyGame/Data"));
+}
+
+#[test]
+fn fonts_beside_a_basic_data_archive_are_not_stray() {
+    let archive = paths(&[
+        "Game/Game.exe",
+        "Game/Data/BasicData.wolf",
+        "Game/Data/keifont.ttf",
+        "Game/Data/Other.OTF",
+        "Game/Data/readme.txt",
+    ]);
+    assert_eq!(
+        destinations(&archive),
+        ["BasicData.wolf", "keifont.ttf", "Other.OTF"]
+    );
+}
+
+#[test]
+fn fonts_in_a_container_root_are_fonts_not_data() {
+    let layout = Layout::new(find_data_root([
+        "fukutsu/Game.exe",
+        "fukutsu/Data.wolf",
+        "fukutsu/Bold.ttf",
+    ]));
+    assert!(matches!(layout.role("fukutsu/Bold.ttf"), Some(Role::Font)));
+    assert!(matches!(
+        layout.role("fukutsu/Data.wolf"),
+        Some(Role::Data("Data.wolf"))
+    ));
+}
+
+#[test]
+fn a_soundfont_beside_a_data_wolf_is_kept_and_the_other_files_there_are_not() {
+    let archive = paths(&[
+        "Game/Game.exe",
+        "Game/Data.wolf",
+        "Game/GM.sf2",
+        "Game/readme.txt",
+    ]);
+    assert_eq!(destinations(&archive), ["Data.wolf", "GM.sf2"]);
+}
+
+#[test]
+fn needed_entries_leaves_a_soundfont_beside_the_data_folder_to_the_importer() {
+    // The page that reads a dropped folder into memory takes what is in `Data`; the
+    // importer alone copies a SoundFont beside it.
+    let listing = paths(&[
+        "Game/Game.exe",
+        "Game/Data/BasicData/Game.dat",
+        "Game/Data/Piano.sf2",
+        "Game/GM.sf2",
+    ]);
+    let needed: Vec<&str> = needed_entries(&listing)
+        .into_iter()
+        .map(|index| listing[index].as_str())
+        .collect();
+    assert_eq!(
+        needed,
+        [
+            "Game/Game.exe",
+            "Game/Data/BasicData/Game.dat",
+            "Game/Data/Piano.sf2"
+        ]
+    );
+}
+
+#[test]
+fn the_plan_of_a_bundling_game_copies_only_the_outer_game() {
+    let listing = paths(&EDITOR_PACKAGE);
+    let plan = import_plan(&listing).unwrap();
+    let copied: Vec<&str> = plan
+        .copies
+        .iter()
+        .map(|(index, _)| listing[*index].as_str())
+        .collect();
+    assert_eq!(
+        copied,
+        [
+            "wolf_game_v224z_en/Data/BasicData/Game.dat",
+            "wolf_game_v224z_en/Data/MapData/a.mps",
+            "wolf_game_v224z_en/Data/AutoBackup1/BasicData/Game.dat",
+        ]
+    );
+    let outer = ["wolf_game_v224z_en/Game.exe"];
+    assert_eq!(
+        plan.icons
+            .iter()
+            .map(|icon| listing[icon.index].as_str())
+            .collect::<Vec<_>>(),
+        outer
+    );
+    let needed: Vec<&str> = needed_entries(&listing)
+        .into_iter()
+        .map(|index| listing[index].as_str())
+        .collect();
+    assert!(
+        needed
+            .iter()
+            .all(|path| !path.contains("Extras") && !path.contains("Other Data Collection")),
+        "{needed:?}"
+    );
+}

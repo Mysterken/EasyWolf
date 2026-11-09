@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/mod.rs
 //! winit application for Android: the activity's window and its presentation
 //! (GPU, else softbuffer; see [`crate::presenter`]) come and go with its
 //! lifecycle, a fixed 60 Hz tick loop drives the engine, and the touch gamepad

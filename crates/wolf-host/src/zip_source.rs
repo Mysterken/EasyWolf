@@ -1,4 +1,3 @@
-// crates/wolf-host/src/zip_source.rs
 //! A `.zip` archive as a [`GameSource`]: the import copies a game out of it like out of a folder.
 //!
 //! The archive is listed from its central directory alone, and each file entry is a stream: the

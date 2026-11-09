@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/png_out/mod.rs
 //! PNG writing for the tools' frames, diffs and map exports: lossless, at the encoder's best
 //! compression. Rows are left unfiltered: the maps are tiles repeated across the image, which
 //! deflate matches better on the raw rows than on filtered ones (about a quarter smaller

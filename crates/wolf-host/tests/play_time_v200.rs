@@ -1,4 +1,3 @@
-// crates/wolf-host/tests/play_time_v200.rs
 //! a v2.x Wolf game's play time (system variable 29, layout `0x7D`): a save holds it in whole seconds
 //! at byte 2 of its system record, a load through the game's own title and load screens brings it
 //! back and the clock counts on from it, and a save written afterwards holds it again, which

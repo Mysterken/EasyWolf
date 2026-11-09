@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/jobs.rs
 //! The background work the library starts: patches, saves export and import, adding, installing and
 //! removing games, and the notifications that say how far each is.
 

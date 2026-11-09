@@ -1,4 +1,3 @@
-// crates/wolf-host/tests/native_save_pictures.rs
 //! Pictures in the native writer for the Sample Game (layout `0x9E`) and the
 //! v3 build (`0xA0`), against the
 //! owner's saves in `.targets/owner_saves/{sample,v3}/saveA/`: `SaveData01`
@@ -454,8 +453,8 @@ fn the_show_order_is_written_and_the_list_is_sorted_by_id(saves: &str, order: [i
     assert_eq!(ids(&owner), [3, 7], "{saves}: the owner's list");
     assert_eq!(ids(&written), ids(&owner), "{saves}");
     assert_eq!(words(&written), words(&owner), "{saves}");
-    // Word 9 of the trailing flag is a heap pointer of the game that saved (`0x66c3470` in A,
-    // `0x5f03098` in C, `0x5f030a0` in D), the same in both pictures of a save and no game value:
+    // Word 9 of the trailing flag is a heap pointer of the game that saved, differing from save to
+    // save, the same in both pictures of a save and no game value:
     // the engine writes the template's, so it is masked on both sides and nothing else is.
     let masked = |stream: &NativeStream| {
         let mut pictures = stream.pictures.clone();

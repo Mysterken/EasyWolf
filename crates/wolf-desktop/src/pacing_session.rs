@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/pacing_session.rs
 //! The desktop's pacing measurements: the front end's clock turned into the
 //! `Duration`s `wolf_host::pacing` wants, the CSV log, the live overlay figures
 //! and the summary on exit.

@@ -1,4 +1,3 @@
-// crates/wolf-render/src/debug_overlay.rs
 //! The developer overlays drawn over a map scene: a tint on a blocked tile and an event's ID.
 //!
 //! Both are drawn straight into a [`FrameBuffer`] with the built-in 8 x 8 glyphs, so they need no

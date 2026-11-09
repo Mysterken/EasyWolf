@@ -1,4 +1,3 @@
-// crates/wolf-web/src/presenter.rs
 //! Puts the software renderer's frame on the page's `<canvas>`: as a texture
 //! drawn by the GPU on a quad ([`WebGl2Presenter`]), or, where WebGL2 is not
 //! to be had, copied with the 2D context ([`CanvasPresenter`]). [`Presenter`]

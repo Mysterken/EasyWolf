@@ -1,4 +1,3 @@
-// crates/wolf-host/src/target.rs
 //! Behaviour that differs by game and that the game's files do not say.
 //!
 //! Game.exe reads some choices from runtime cells that no `Game.dat` byte

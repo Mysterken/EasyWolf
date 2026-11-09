@@ -1,4 +1,3 @@
-// crates/wolf-host/src/library/tests.rs
 use super::*;
 use crate::library::test_support::FixedDirs;
 use crate::sideload::test_support::zip;

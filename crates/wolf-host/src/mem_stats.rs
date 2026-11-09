@@ -1,4 +1,3 @@
-// crates/wolf-host/src/mem_stats.rs
 //! Memory accounting for the host (feature `mem-stats`; not in default builds).
 //!
 //! [`MemReport`] is a table of named holders (count and bytes) that

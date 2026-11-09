@@ -1,4 +1,3 @@
-// crates/wolf-host/src/zip_writer.rs
 //! A `.zip` archive written to anything that takes bytes, one file after the other, so that an
 //! archive is never held in memory whole: [`ZipWriter`] puts each file's local header and data on
 //! the writer as it is added, and the central directory at the end ([`ZipWriter::finish`]).

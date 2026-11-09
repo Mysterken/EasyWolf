@@ -1,4 +1,3 @@
-// crates/wolf-android/src/lib.rs
 //! `EasyWolf` Android front end: [`wolf_host::EngineHost`] in a
 //! `NativeActivity`, drawn into the activity's window by the GPU (`wgpu`, with
 //! softbuffer as the fallback; see [`presenter`]) and played with an on-screen

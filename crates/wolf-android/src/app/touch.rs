@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/touch.rs
 //! Touch, pointer, stick, wheel and key input: the touch gamepad, the settings panel gestures, the
 //! library's keys and the hardware keyboard.
 

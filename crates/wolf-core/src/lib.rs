@@ -47,8 +47,8 @@ pub mod transition;
 pub mod variables;
 pub mod xy_array;
 
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use animation::event_sheet_column;
 pub use audio::{

@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/fuzz_common_events.rs
 //! Common event boundary fuzzer: calls each common event of a game as the
 //! function it is, alone, with the arguments the editor gives it filled with
 //! extreme values, and checks that the interpreter survives: no panic

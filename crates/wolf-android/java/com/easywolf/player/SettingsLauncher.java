@@ -1,4 +1,3 @@
-// crates/wolf-android/java/com/easywolf/player/SettingsLauncher.java
 package com.easywolf.player;
 
 /**

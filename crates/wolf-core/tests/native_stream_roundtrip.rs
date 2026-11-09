@@ -1,4 +1,3 @@
-// crates/wolf-core/tests/native_stream_roundtrip.rs
 //! `NativeStream` against every native save under `.targets`: parse then write
 //! gives the decoded state back byte for byte, and a `NativeSave` of the
 //! rewritten stream parses back to the same state and tail, in every decoded

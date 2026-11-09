@@ -1,4 +1,3 @@
-// crates/wolf-parsers/src/wolf_archive/legacy.rs
 //! The ciphers of the older v8 archives (crypt versions before `0x14B`).
 //!
 //! Versions `0x000`, `0x12C` and `0x13A` XOR with a repeating 7-byte key. The

@@ -1,4 +1,3 @@
-// crates/wolf-core/examples/list_save_pictures.rs
 //! Lists the pictures a native `Game.exe` save holds (`NativeStream::pictures`): id, kind, file or
 //! text, position, pattern, opacity, zoom and z order. Tooling only; it interprets nothing.
 //!

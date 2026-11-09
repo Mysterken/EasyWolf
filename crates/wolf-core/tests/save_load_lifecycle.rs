@@ -1,0 +1,661 @@
+//! Save and load opcodes of the event interpreter: what a load purges, restores and keeps.
+
+mod common;
+
+use common::*;
+use pretty_assertions::assert_eq;
+
+#[test]
+fn load_file_of_a_special_command_runs_it() {
+    // A game's `122 [S0, 0x500, 0, 1]` names `<<MAKE_EVENT..>>`, which
+    // answers the new event's ID; a command the engine does not know
+    // answers nothing, and neither is skipped.
+    let load = |dest: i32, text: &str| EventCommand {
+        str_args: vec![WolfString::new(text)],
+        ..command(122, &[dest, 0x500, 0, 1])
+    };
+    let (mut interpreter, mut world) = run(&[
+        load(3_000_000, "<<MAKE_EVENT/X=3/Y=4>>"),
+        load(3_000_001, "<<NOT_A_COMMAND>>x"),
+    ]);
+    world.variables.set_string(1, "stale");
+    interpreter.resume(NONE, &mut world);
+    assert_eq!(world.variables.string(0), "999");
+    assert_eq!(world.variables.string(1), "");
+    assert!(interpreter.take_unsupported().is_empty());
+}
+
+#[test]
+fn files_load_into_and_save_from_string_variables() {
+    let named = |op: i32, dest: i32, file: &str| EventCommand {
+        str_args: vec![WolfString::new(file)],
+        ..command(122, &[dest, op, 0])
+    };
+    let files = Rc::new(MemoryFiles::default());
+    let (mut interpreter, mut world) = run(&[
+        named(0x600, 3_000_000, "Save/note.txt"),
+        named(0x600, 3_000_000, "../escape.txt"),
+        named(0x500, 3_000_001, "Save/note.txt"),
+        named(0x500, 3_000_002, "Save/missing.txt"),
+    ]);
+    world.strings = StringServices::new(files.clone());
+    world.variables.set_string(3_000_000, "line \\v[3]");
+    world.variables.set_string(3_000_002, "kept");
+    world.variables.set_int(SCOPE, 2_000_003, 7);
+    interpreter.resume(NONE, &mut world);
+    let stored = files.0.borrow();
+    assert_eq!(
+        stored.get("Save/note.txt").map(Vec::as_slice),
+        Some(&b"line \\v[3]"[..])
+    );
+    assert!(!stored.contains_key("../escape.txt"), "refused");
+    // Loading expands the value codes; a missing file changes nothing.
+    assert_eq!(world.variables.string(1), "line 7");
+    assert_eq!(world.variables.string(2), "kept");
+    assert_eq!(
+        world.variables.string(0),
+        "line \\v[3]",
+        "saving stores nothing"
+    );
+}
+
+/// Command 122 Load File (`0x500`) of `file` into `S[0]`, which held
+/// "original", with the adjusted version (system variable 114) `version`.
+fn load_file_into_original(file: &str, version: i32) -> String {
+    let load = EventCommand {
+        str_args: vec![WolfString::new(file)],
+        ..command(122, &[3_000_000, 0x500, 0])
+    };
+    let (mut interpreter, mut world) = run(&[load]);
+    world.strings = StringServices::new(Rc::new(MemoryFolders::default()));
+    world.variables.set_string(3_000_000, "original");
+    world.variables.set_int(SCOPE, 9_000_114, version);
+    interpreter.resume(NONE, &mut world);
+    assert!(interpreter.take_unsupported().is_empty());
+    world.variables.string(0).to_owned()
+}
+
+#[test]
+fn load_file_empty_path_writes_no_file_at_every_version() {
+    // Game.exe 3.735's handler tests the name before opening it and has
+    // no version compare besides 340: the Game.dat version does not
+    // matter (3730 would not be a version of this scale anyway: 3.730
+    // is 373).
+    for version in [330, 372, 373, 3729, 3730] {
+        assert_eq!(
+            load_file_into_original("", version),
+            "<NoFile>",
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn load_file_missing_named_path_leaves_dest_unchanged_across_versions() {
+    for version in [330, 373, 3729, 3730] {
+        assert_eq!(
+            load_file_into_original("nonexistent_file.txt", version),
+            "original",
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn decrypting_loads_replace_the_destination_or_answer_no_file() {
+    // Game.exe: the destination is not read first; a file
+    // that cannot be opened answers `<NoFile>`.
+    let named = |dest: i32, file: &str| EventCommand {
+        str_args: vec![WolfString::new(file)],
+        ..command(122, &[dest, 0xe00, 0])
+    };
+    let mut host = MemoryFolders::default();
+    host.files
+        .insert("Save/note.txt".to_owned(), b"hello".to_vec());
+    let (mut interpreter, mut world) =
+        run(&[named(3_000_000, "Save/note.txt"), named(3_000_001, "gone")]);
+    world.strings = StringServices::new(Rc::new(host));
+    world.variables.set_string(3_000_000, "old");
+    world.variables.set_string(3_000_001, "old");
+    interpreter.resume(NONE, &mut world);
+    assert_eq!(world.variables.string(0), "hello");
+    assert_eq!(world.variables.string(1), "<NoFile>");
+    assert!(interpreter.take_unsupported().is_empty());
+}
+
+#[test]
+fn save_file_reads_cost_ten_extra_steps_like_writes() {
+    let (empty, _) = frame_cost_of(&[]);
+    let read = command(221, &[2_000_001, 3, 2_000_000, 0]);
+    let write = command(222, &[2_000_001, 3, 2_000_000, 0]);
+    assert_eq!(frame_cost_of(&[read]).0, empty + 1 + 10);
+    assert_eq!(frame_cost_of(&[write]).0, empty + 1 + 10, "as a write");
+}
+
+#[test]
+fn party_operations_5_to_8_make_transparent_opaque_save_and_load() {
+    // The v2 game: headers `0x54`,
+    // `0x64`, `0x74` and `0x84`.
+    let mut world = EventWorld::default();
+    world.party.insert(1, "CharaChip/Hero.png");
+    world.party.insert(2, "CharaChip/Friend.png");
+    let commands = [
+        command(270, &[0x54]),
+        command(270, &[0x74]),
+        command(270, &[0x14]),
+        command(270, &[0x64]),
+        command(270, &[0x84]),
+    ];
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(SCOPE, &commands);
+    assert_eq!(
+        interpreter.resume(NONE, &mut world),
+        Some(InterpreterSignal::Completed)
+    );
+    assert_eq!(interpreter.take_unsupported(), []);
+    let changes: Vec<_> = world
+        .character_changes
+        .iter()
+        .map(|request| (request.target, request.change.clone()))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (RouteTarget::Hero, CharacterChange::Opacity(0)),
+            (RouteTarget::Hero, CharacterChange::Opacity(255)),
+        ]
+    );
+    // Erased in between, restored by the load.
+    assert_eq!(world.party.leader(), "CharaChip/Hero.png");
+    assert_eq!(world.party.sprite(1), "CharaChip/Friend.png");
+}
+
+/// Sample Game CE 48 lines 18-20, with `C[5]` / `C[20]` as `S[5]` /
+/// `V[20]`: the last-used save slot from `System.sav`'s `V[0]` into
+/// system variable 25.
+fn last_used_slot() -> [EventCommand; 3] {
+    let name = EventCommand {
+        str_args: vec![WolfString::new("Save/System.sav")],
+        ..command(122, &[3_000_005, 0])
+    };
+    [
+        name,
+        command(221, &[2_000_020, 3_000_005, 2_000_000, 0]),
+        command(121, &[9_000_025, 2_000_020, 0, 0]),
+    ]
+}
+
+#[test]
+fn save_reads_of_missing_files_store_zero() {
+    let mut world = EventWorld::default();
+    world.variables.set_int(SCOPE, 2_000_020, 99);
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(SCOPE, &last_used_slot());
+    assert_eq!(
+        interpreter.resume(NONE, &mut world),
+        Some(InterpreterSignal::Completed),
+        "221 does not end the turn"
+    );
+    assert_eq!(v(&world, 20), 0);
+    assert_eq!(world.variables.get_int(SCOPE, 9_000_025), 0);
+    assert_eq!(interpreter.take_unsupported(), []);
+}
+
+#[test]
+fn a_loaded_save_purges_the_call_stack_and_the_reservations() {
+    // Command 220 inside a called common event: the load drops the
+    // whole stack, and the common event and map events reserved before
+    // it are forgotten.
+    let memory = wolf_core::save::MemorySaves::new();
+    let saved = wolf_core::save::SaveData {
+        map_id: 2,
+        position: (3, 4),
+        ..wolf_core::save::SaveData::default()
+    };
+    wolf_core::save::SaveFiles::write(&memory, "Save/SaveData01.sav", &saved.to_bytes());
+    let mut world = world_with(vec![wolf_core::test_support::test_common_event(
+        1,
+        "Loader",
+        0,
+        0,
+        None,
+        vec![command(220, &[1, 1]), add(1, 1)],
+    )]);
+    world.saves = wolf_core::save::Saves::new(std::rc::Rc::new(memory));
+    world.reserved_common_event = Some(9);
+    world.start_requests.push(3);
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(SCOPE, &[command(210, &[500_001, 0]), add(2, 1)]);
+    assert!(matches!(
+        interpreter.resume(NONE, &mut world),
+        Some(InterpreterSignal::GameLoaded { .. })
+    ));
+    assert!(!interpreter.is_running(), "no frame is left to resume");
+    assert_eq!(world.reserved_common_event, None);
+    assert_eq!(world.start_requests, Vec::<u32>::new());
+    assert_eq!((v(&world, 1), v(&world, 2)), (0, 0));
+}
+
+/// `S[5] = name`, as CE 131 keeps the file name in `C[5]`.
+fn save_name(name: &str) -> EventCommand {
+    EventCommand {
+        str_args: vec![WolfString::new(name)],
+        ..command(122, &[3_000_005, 0])
+    }
+}
+
+#[test]
+fn saves_written_read_back_and_loaded() {
+    // CE 131 "Execute Save Menu": 220 [0, C5] saves, 222 [C12, C5, V0]
+    // writes into it, 221 reads it back, 220 [1, C5] loads it.
+    let memory = wolf_core::save::MemorySaves::new();
+    let mut world = EventWorld {
+        saves: Saves::new(Rc::new(memory.clone())),
+        ..EventWorld::default()
+    };
+    world.databases.system = Some(wolf_core::test_support::test_system_database());
+    world.map_info.map_id = 2;
+    world.map_info.hero.position = wolf_core::contact::HalfPoint::of_tile(3, 4);
+    world.map_info.hero.direction = 6;
+    world.party.insert(1, "CharaChip/hero.png");
+    world.set_playing_bgm(Some(1), "BGM/Battle.ogg");
+    world.variables.set_int(SCOPE, 2_000_001, 7);
+    world.variables.set_int(SCOPE, 2_000_009, 42);
+    world.variables.set_string(3_000_002, "inn");
+    let commands = [
+        save_name("Save/Slot.sav"),
+        command(220, &[0, 3_000_005]),
+        command(222, &[2_000_009, 3_000_005, 2_000_000, 0]),
+        command(221, &[2_000_010, 3_000_005, 2_000_000, 0]),
+        command(221, &[3_000_003, 3_000_005, 3_000_002, 0]),
+        // Slot 3 has no save: 222 creates it, and 221 reads the value back.
+        command(222, &[2_000_009, 3, 2_000_000, 0]),
+        command(221, &[2_000_011, 3, 2_000_000, 0]),
+        // Self variables are never written.
+        command(222, &[2_000_009, 3_000_005, 1_100_000, 0]),
+    ];
+    let mut world = run_to_end(&commands, world);
+    assert_eq!(v(&world, 10), 42, "222 wrote V[0], 221 read it");
+    assert_eq!(world.variables.string(3), "inn");
+    assert_eq!(v(&world, 11), 42, "the created slot 3 holds what 222 wrote");
+    assert!(memory.file("Save/SaveData03.sav").is_some(), "created");
+    let saved = SaveData::from_bytes(
+        &memory.file("Save/Slot.sav").unwrap(),
+        WolfEncoding::ShiftJis,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            saved.map_id,
+            saved.position,
+            saved.direction,
+            saved.bgm_number
+        ),
+        (2, (3, 4), 6, Some(1))
+    );
+    assert_eq!(saved.variables.self_vars.len(), 0);
+    // Change the world, then load: the saved state comes back, the
+    // event ends, the screen freezes and fades, the music returns.
+    world.variables.set_int(SCOPE, 2_000_001, 0);
+    world.party.erase_all();
+    world.audio_requests.clear();
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(
+        SCOPE,
+        &[
+            save_name("Save/Slot.sav"),
+            command(220, &[1, 3_000_005]),
+            add(1, 100),
+        ],
+    );
+    assert_eq!(
+        interpreter.resume(NONE, &mut world),
+        Some(InterpreterSignal::GameLoaded {
+            map_id: 2,
+            x: 3,
+            y: 4,
+            direction: 6,
+            events: Vec::new(),
+            tiles: None,
+            hero_opacity: None,
+        })
+    );
+    assert!(!interpreter.is_running());
+    assert_eq!((v(&world, 1), v(&world, 0)), (7, 42));
+    assert_eq!(world.party.leader(), "CharaChip/hero.png");
+    assert!(world.screen_transition.is_running());
+    assert_eq!(world.playing_bgm, Some(1));
+    assert_eq!(
+        world.audio_requests,
+        [AudioRequest::Bgm(BgmChange::Play {
+            file: "BGM/Battle.ogg".into(),
+            volume: 110,
+            pitch: 90,
+            fade: 0,
+            start: 0,
+            loop_start: 0,
+            pan: 0,
+        })]
+    );
+    // A missing save loads nothing; the event goes on in the same turn.
+    let (mut interpreter, mut world) = run(&[command(220, &[1, 5]), add(1, 1)]);
+    assert_eq!(
+        interpreter.resume(NONE, &mut world),
+        Some(InterpreterSignal::Completed)
+    );
+    assert_eq!(v(&world, 1), 1);
+}
+
+#[test]
+fn save_data_read_check_tells_a_save_from_none() {
+    // CE 94 lines 259..263: `221 [C59, C8, 9000024]`, then "No
+    // Data" when `C[59]` is 0.
+    let memory = wolf_core::save::MemorySaves::new();
+    let world = EventWorld {
+        saves: Saves::new(Rc::new(memory.clone())),
+        ..EventWorld::default()
+    };
+    let world = run_to_end(
+        &[
+            command(220, &[0, 1]),
+            command(221, &[2_000_020, 1, 9_000_024, 0]),
+            command(221, &[2_000_021, 2, 9_000_024, 0]),
+        ],
+        world,
+    );
+    assert_eq!(v(&world, 20), 1, "slot 1 was saved");
+    assert_eq!(v(&world, 21), 0, "slot 2 has no save");
+    // Reading leaves the running game's own variable 24 alone.
+    assert_eq!(world.variables.get_int(SCOPE, 9_000_024), 0);
+    assert!(memory.file("Save/SaveData01.sav").is_some());
+    // A loaded game reads 1, even from a save that never stored it.
+    let mut stale = SaveData::default();
+    stale.variables.globals.insert(0, 5);
+    wolf_core::save::SaveFiles::write(&memory, "Save/SaveData02.sav", &stale.to_bytes());
+    let (mut interpreter, mut world) = run(&[command(220, &[1, 2])]);
+    world.saves = Saves::new(Rc::new(memory));
+    interpreter.resume(NONE, &mut world);
+    assert_eq!(v(&world, 0), 5, "loaded");
+    assert_eq!(world.variables.get_int(SCOPE, 9_000_024), 1);
+}
+
+#[test]
+fn parallel_events_cannot_load() {
+    let memory = wolf_core::save::MemorySaves::new();
+    wolf_core::save::SaveFiles::write(
+        &memory,
+        "Save/SaveData01.sav",
+        &SaveData::default().to_bytes(),
+    );
+    let mut world = EventWorld {
+        saves: Saves::new(Rc::new(memory)),
+        ..EventWorld::default()
+    };
+    let mut interpreter = EventInterpreter::parallel();
+    interpreter.start(SCOPE, &[command(220, &[1, 1]), add(1, 1)]);
+    // The handler still returns 1: the event goes on.
+    assert_eq!(
+        interpreter.resume(NONE, &mut world),
+        Some(InterpreterSignal::Completed)
+    );
+    assert_eq!(interpreter.take_unsupported().len(), 1, "an error window");
+    // Replay (mode 2) is not modelled.
+    let (mut interpreter, mut world) = run(&[command(220, &[2, 1])]);
+    interpreter.resume(NONE, &mut world);
+    assert_eq!(interpreter.take_unsupported().len(), 1);
+}
+
+#[test]
+fn loading_a_game_exe_save_signals_its_hero_and_map_events() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.targets/wolf_game/goldens/Save/SaveData01.sav");
+    let Ok(bytes) = std::fs::read(&path) else {
+        eprintln!("skipped: {} not found", path.display());
+        return;
+    };
+    let memory = wolf_core::save::MemorySaves::new();
+    wolf_core::save::SaveFiles::write(&memory, "Save/Slot.sav", &bytes);
+    let world = EventWorld {
+        saves: Saves::new(Rc::new(memory)),
+        ..EventWorld::default()
+    };
+    let mut world = world;
+    world.databases.system = Some(wolf_core::test_support::test_system_database());
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(
+        SCOPE,
+        &[save_name("Save/Slot.sav"), command(220, &[1, 3_000_005])],
+    );
+    let Some(InterpreterSignal::GameLoaded {
+        map_id,
+        x,
+        y,
+        direction,
+        events,
+        hero_opacity,
+        ..
+    }) = interpreter.resume(NONE, &mut world)
+    else {
+        panic!("the Sample golden save did not load");
+    };
+    assert_eq!((map_id, x, y, direction), (1, 15, 23, 2));
+    assert_eq!(events.len(), 24);
+    assert_eq!(
+        hero_opacity,
+        Some(u8::MAX),
+        "a Game.exe save holds her opaque"
+    );
+}
+
+// ---- a native load replaces the changeable database and the pictures ----
+
+/// A game's CDB from `.targets/<game>/Data/BasicData`, if present.
+fn target_cdb(game: &str) -> Option<wolf_parsers::WolfDatabase> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.targets")
+        .join(game)
+        .join("Data/BasicData");
+    let read = |name: &str| std::fs::read(dir.join(name)).ok();
+    let (project, dat) = (read("CDataBase.project")?, read("CDataBase.dat")?);
+    wolf_parsers::WolfDatabase::from_bytes(&project, &dat).ok()
+}
+
+/// The Game.exe save of `game` (`goldens/Save/SaveData01.sav`).
+fn target_save_bytes(game: &str) -> Option<Vec<u8>> {
+    std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets")
+            .join(game)
+            .join("goldens/Save/SaveData01.sav"),
+    )
+    .ok()
+}
+
+/// `world`, with the Game.exe save `bytes` loaded by command 220.
+fn load_native(mut world: EventWorld, bytes: &[u8]) -> EventWorld {
+    let memory = wolf_core::save::MemorySaves::new();
+    wolf_core::save::SaveFiles::write(&memory, "Save/Slot.sav", bytes);
+    world.saves = Saves::new(Rc::new(memory));
+    world.databases.system = Some(wolf_core::test_support::test_system_database());
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(
+        SCOPE,
+        &[save_name("Save/Slot.sav"), command(220, &[1, 3_000_005])],
+    );
+    let signal = interpreter.resume(NONE, &mut world);
+    assert!(matches!(signal, Some(InterpreterSignal::GameLoaded { .. })));
+    world
+}
+
+fn cdb_cell(world: &EventWorld, type_index: i32, row: i32, field: i32) -> Option<DbCell> {
+    world.databases.get(
+        DbKind::Variable,
+        &DbAddress {
+            type_name: None,
+            type_index,
+            data_name: None,
+            data_index: row,
+            field_name: None,
+            field_index: field,
+        },
+    )
+}
+
+/// A world holding `cdb` and the title screen's pictures.
+fn world_before_load(cdb: wolf_parsers::WolfDatabase) -> EventWorld {
+    let mut world = EventWorld {
+        databases: Databases::new(None, Some(cdb), None),
+        ..EventWorld::default()
+    };
+    for id in [19_999, 12_000] {
+        world.pictures.apply(wolf_core::picture::PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: wolf_core::picture::PictureAction::Show {
+                source: PictureSource::File("Picture/TitleGraphic.png".to_owned()),
+                change: PictureChange::default(),
+            },
+        });
+    }
+    assert_eq!(world.pictures.len(), 2);
+    world
+}
+
+#[test]
+fn a_loaded_sample_save_brings_its_cdb_and_clears_the_pictures() {
+    let (Some(cdb), Some(bytes)) = (target_cdb("wolf_game"), target_save_bytes("wolf_game")) else {
+        eprintln!("skipped: the Sample game or its golden save is absent");
+        return;
+    };
+    // The game moved on since the save: another party, level and name.
+    let mut played = cdb;
+    played.types[6].data[0].int_values[1] = 3;
+    played.types[0].data[12].int_values[0] = 9;
+    played.types[0].data[12].string_values[0] = WolfString::new("Edy");
+    let before = world_before_load(played);
+    assert_eq!(cdb_cell(&before, 6, 0, 1), Some(DbCell::Int(3)));
+    let world = load_native(before.clone(), &bytes);
+    // Party slot 1 is actor 12, whose level is 5 and whose name is
+    // "Wolfarl" (the preview of the save slot list).
+    assert_eq!(cdb_cell(&world, 6, 0, 1), Some(DbCell::Int(12)));
+    assert_eq!(cdb_cell(&world, 0, 12, 4), Some(DbCell::Int(5)));
+    assert_eq!(
+        cdb_cell(&world, 0, 12, 0),
+        Some(DbCell::Str("Wolfarl".to_owned()))
+    );
+    // The save's row counts: 17 actors, 200 rows in the last type.
+    let rows =
+        |w: &EventWorld, t: usize| w.databases.variable.as_ref().unwrap().types[t].data.len();
+    assert_eq!((rows(&world, 0), rows(&world, 19)), (17, 200));
+    // Nothing else of the databases moved.
+    assert_eq!(world.databases.user, before.databases.user);
+    assert_eq!(
+        world.databases.variable_rows,
+        before.databases.variable_rows
+    );
+    // The title's pictures are gone; the Sample save holds none.
+    assert!(world.pictures.is_empty());
+}
+
+#[test]
+fn a_loaded_save_whose_schema_differs_leaves_the_cdb_alone() {
+    let (Some(cdb), Some(bytes)) = (target_cdb("wolf_game"), target_save_bytes("wolf_game")) else {
+        eprintln!("skipped: the Sample game or its golden save is absent");
+        return;
+    };
+    // Another type count.
+    let mut fewer = cdb.clone();
+    fewer.types.pop();
+    let world = load_native(world_before_load(fewer.clone()), &bytes);
+    assert_eq!(world.databases.variable, Some(fewer));
+    // Another field count in one type.
+    let mut narrower = cdb.clone();
+    narrower.types[3].fields.pop();
+    let world = load_native(world_before_load(narrower.clone()), &bytes);
+    assert_eq!(world.databases.variable, Some(narrower));
+    // The pictures are the save's all the same.
+    assert!(world.pictures.is_empty());
+}
+
+#[test]
+fn a_loaded_save_adopts_its_own_row_counts() {
+    let (Some(cdb), Some(bytes)) = (target_cdb("wolf_game"), target_save_bytes("wolf_game")) else {
+        eprintln!("skipped: the Sample game or its golden save is absent");
+        return;
+    };
+    let mut engine = cdb.clone();
+    // Fewer rows than the save in type 0, more in type 19; the rows
+    // that stay keep their names.
+    engine.types[0].data.truncate(3);
+    let extra = engine.types[19].data[0].clone();
+    engine.types[19].data.extend(vec![extra; 5]);
+    let name = engine.types[0].data[1].name.clone();
+    let world = load_native(world_before_load(engine), &bytes);
+    let types = &world.databases.variable.as_ref().unwrap().types;
+    assert_eq!((types[0].data.len(), types[19].data.len()), (17, 200));
+    assert_eq!(types[0].data[1].name, name);
+    assert_eq!(cdb_cell(&world, 0, 16, 4), Some(DbCell::Int(1)));
+}
+
+#[test]
+fn a_loaded_v300_utf8_save_puts_its_black_picture_back() {
+    let (Some(cdb), Some(bytes)) = (target_cdb("v300_utf8"), target_save_bytes("v300_utf8")) else {
+        eprintln!("skipped: the UTF-8 3.x game or its golden save is absent");
+        return;
+    };
+    let world = load_native(world_before_load(cdb), &bytes);
+    let ids: Vec<_> = world.pictures.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, [5000]);
+    let black = world.pictures.get(5000).unwrap();
+    assert_eq!(
+        black.source,
+        PictureSource::File("Picture/COM_Black.png".to_owned())
+    );
+    assert_eq!(black.pattern, 1);
+    assert_eq!(
+        (black.look.x, black.look.y, black.look.opacity),
+        (0, 0, 255)
+    );
+    assert_eq!((black.look.zoom_width, black.look.zoom_height), (100, 100));
+    assert_eq!((black.look.angle, black.z_order), (0, 0));
+    assert!(!black.is_moving());
+    assert_eq!(
+        world.databases.variable.as_ref().map(|db| db.types.len()),
+        Some(80)
+    );
+}
+
+#[test]
+fn db_file_io_loads_csv_rows_into_the_type_and_reports_success() {
+    // The shape of a Pro game's language file: a BOM and a
+    // header line of field names, then quoted cells that hold line
+    // breaks and doubled quotes.
+    let csv =
+        "\u{feff}Name,Price\r\n\"Axe\nthe \"\"big\"\" one\",10\r\nBow,20\r\nMap,notanumber\r\n";
+    let files = Rc::new(MemoryFiles::default());
+    files
+        .0
+        .borrow_mut()
+        .insert("Data/Talk_2.csv".to_owned(), csv.as_bytes().to_vec());
+    let mut world = csv_world(&files);
+    world.variables.set_int(SCOPE, 2_000_003, 2);
+    let load = file_io("Data/Talk_\\v[3].csv");
+    assert_eq!(skipped_running(&mut world, &[load]), []);
+    assert_eq!(v(&world, 6), 0);
+    let items = &world.databases.variable.as_ref().expect("cdb").types[1];
+    let cells: Vec<_> = items
+        .data
+        .iter()
+        .map(|r| (r.string_values[0].as_str().to_owned(), r.int_values[0]))
+        .collect();
+    // The third row grew the type; its price did not parse and kept the
+    // field's default (5).
+    assert_eq!(
+        cells,
+        [
+            ("Axe\nthe \"big\" one".into(), 10),
+            ("Bow".into(), 20),
+            ("Map".into(), 5)
+        ]
+    );
+}

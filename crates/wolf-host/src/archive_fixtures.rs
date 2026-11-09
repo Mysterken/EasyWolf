@@ -1,4 +1,3 @@
-// crates/wolf-host/src/archive_fixtures.rs
 //! `.7z` and `.rar` archives built for the tests of the archive sources, the sideloader, the
 //! containers and the importers. Behind the `test-support` feature for the front ends' tests.
 

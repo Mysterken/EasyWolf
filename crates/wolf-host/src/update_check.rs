@@ -1,4 +1,3 @@
-// crates/wolf-host/src/update_check.rs
 //! Telling whether a release newer than the running app exists: what a front end asks
 //! GitHub, what it does with the answer, and what the About section of the settings says of it.
 //!

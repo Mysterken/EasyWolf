@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/audit_memory.rs
 //! The memory gate (feature `mem-stats`): plays 300 ticks of each reference game headlessly and
 //! checks the heap and the process's resident peak against hard ceilings.
 //!

@@ -1,4 +1,3 @@
-// crates/wolf-android/java/com/easywolf/player/PickLauncher.java
 package com.easywolf.player;
 
 /**

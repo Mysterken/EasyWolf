@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/golden_compare.rs
 //! Gold-master comparison: replays a capture script headlessly and diffs the
 //! engine's frames against the goldens the native Windows `Game.exe` produced
 //! for the same script.

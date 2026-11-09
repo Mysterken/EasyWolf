@@ -1,4 +1,3 @@
-// crates/wolf-android/java/com/easywolf/player/EasyWolfActivity.java
 package com.easywolf.player;
 
 import android.app.NativeActivity;

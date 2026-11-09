@@ -1,4 +1,3 @@
-// crates/wolf-host/src/precise_wait.rs
 //! Waiting for a tick's due time more precisely than the operating system's
 //! timer: sleep until a little before the deadline, then spin (yielding) for the
 //! rest. A coarse timer (about 15.6 ms on Windows unless it was raised) wakes

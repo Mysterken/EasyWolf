@@ -1,4 +1,3 @@
-// crates/wolf-host/src/file_source.rs
 //! A file on disk as a [`ByteSource`]: an archive read by byte ranges, so a game's
 //! `.wolf` files stay on disk instead of in memory.
 //!

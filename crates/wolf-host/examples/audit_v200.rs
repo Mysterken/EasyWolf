@@ -1,4 +1,3 @@
-// crates/wolf-host/examples/audit_v200.rs
 //! The v2 game v2.08 headless walkthrough and visual golden audit.
 //!
 //! ```text

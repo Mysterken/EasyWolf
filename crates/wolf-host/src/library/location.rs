@@ -1,4 +1,3 @@
-// crates/wolf-host/src/library/location.rs
 //! Where the library of games lives, decided in one place. [`LibraryLocation`] answers, each time
 //! it is asked (a scan, an import, a start), which folders hold games, where the media scanner's
 //! marker goes, where else a SoundFont is looked for, and how to say all that to the player. The

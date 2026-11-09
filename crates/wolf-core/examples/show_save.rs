@@ -1,4 +1,3 @@
-// crates/wolf-core/examples/show_save.rs
 //! Shows and diffs the state stream of a native `Game.exe` save (`NativeSave::parse`).
 //! Tooling only: it prints bytes and offsets and interprets nothing.
 //!

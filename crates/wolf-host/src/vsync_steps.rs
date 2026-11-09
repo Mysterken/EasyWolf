@@ -1,4 +1,3 @@
-// crates/wolf-host/src/vsync_steps.rs
 //! Ticks locked to presented frames: when the display's refresh rate is a whole
 //! multiple `k` of the game's frame rate (240 Hz for a 60 fps game, `k` = 4),
 //! one tick runs on every `k`-th presented frame, so ticks and displayed frames

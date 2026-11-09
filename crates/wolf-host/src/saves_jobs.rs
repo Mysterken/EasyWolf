@@ -1,4 +1,3 @@
-// crates/wolf-host/src/saves_jobs.rs
 //! The work of the Saves screen, on threads of their own so that the render loop never waits for a
 //! picker's files or a provider's document: reading what the player picked to count the saves in
 //! it ([`SavesPlanJob`]), restoring them ([`SavesImportJob`], [`SaveStore::import`]) and writing

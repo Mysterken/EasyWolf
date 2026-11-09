@@ -1,4 +1,3 @@
-// crates/wolf-host/build.rs
 use slint_build::{CompilerConfiguration, EmbedResourcesKind};
 
 fn main() {

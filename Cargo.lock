@@ -5964,6 +5964,7 @@ dependencies = [
  "pretty_assertions",
  "rayon",
  "regex",
+ "wolf-core",
  "wolf-parsers",
 ]
 

@@ -1,4 +1,3 @@
-// crates/wolf-host/src/slint_platform.rs
 //! Slint's view of the host, shared by every component the host draws (the settings modal of
 //! [`crate::slint_overlay`], the game launcher of [`crate::slint_launcher`]): a software window per
 //! component, and one monotonic clock.

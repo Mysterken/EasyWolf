@@ -1,4 +1,3 @@
-// crates/wolf-host/src/rar_source.rs
 //! A `.rar` archive (RAR 1.3 to 7) as a [`GameSource`]: the import copies a game out of it like out
 //! of a folder.
 //!

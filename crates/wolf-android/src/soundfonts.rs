@@ -1,4 +1,3 @@
-// crates/wolf-android/src/soundfonts.rs
 //! Choosing the SoundFont that plays the MIDI music: a `.sf2` the player picked is checked, copied
 //! into the app's own `Soundfonts` folder on a worker thread, and then made the setting
 //! ([`SoundFontJob`]). The picker's file is read once, when it is chosen; the copy is what plays

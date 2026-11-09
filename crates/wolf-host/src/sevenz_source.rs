@@ -1,4 +1,3 @@
-// crates/wolf-host/src/sevenz_source.rs
 //! A `.7z` archive as a [`GameSource`]: the import copies a game out of it like out of a folder.
 //!
 //! The archive is listed from its headers alone. A file is read by decoding its compression block

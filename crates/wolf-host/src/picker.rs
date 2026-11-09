@@ -1,4 +1,3 @@
-// crates/wolf-host/src/picker.rs
 //! Getting a game from the system's file picker, which needs no storage permission: the player
 //! picks a folder, or a `.zip`, `.7z`, `.rar` or `Data.wolf` file, and the app copies the game into its own
 //! storage ([`crate::import`]).

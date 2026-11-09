@@ -1,4 +1,3 @@
-// crates/wolf-web/src/overlay.rs
 //! The settings overlay on the page: a second `<canvas>` laid over the whole viewport, above the
 //! game and the touch gamepad, that shows the pixels of a [`wolf_host::OverlayLayer`] (the
 //! settings modal, the diagnostic HUD and the gear button). It takes no input of its own

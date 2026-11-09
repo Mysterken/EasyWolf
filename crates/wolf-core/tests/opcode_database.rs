@@ -1,0 +1,646 @@
+//! Database opcodes of the event interpreter: cell access, dynamic rows, CSV files and lotteries.
+
+mod common;
+
+use common::*;
+use pretty_assertions::assert_eq;
+
+/// Command 250 on "Owned Items" (type and field by name) row `data`.
+fn owned(data: i32, flags: i32, value: i32) -> EventCommand {
+    EventCommand {
+        str_args: ["", "Owned Items", "", "Owned Quantity"]
+            .map(WolfString::new)
+            .to_vec(),
+        ..command(250, &[4, data, 0, 0x50000 | flags, value])
+    }
+}
+
+fn quantity(world: &EventWorld, data: i32) -> Option<wolf_core::database::DbCell> {
+    let address = wolf_core::database::DbAddress {
+        type_name: Some("Owned Items"),
+        type_index: 0,
+        data_name: None,
+        data_index: data,
+        field_name: None,
+        field_index: 0,
+    };
+    world
+        .databases
+        .get(wolf_core::database::DbKind::Variable, &address)
+}
+
+/// A string-valued 122 with source `source`: `S[0]` from `int_arg`.
+fn assign_string(dest: i32, text: &str) -> EventCommand {
+    EventCommand {
+        str_args: vec![WolfString::new(text)],
+        ..command(122, &[dest, 0, 0])
+    }
+}
+
+#[test]
+fn command_250_reads_a_field_name_with_data_minus_3() {
+    // A common event reading field names: `[type, -3, field, 0x1000, dest]`.
+    let name = db_world()
+        .databases
+        .field_name(wolf_core::database::DbKind::Variable, 0, 0)
+        .expect("field 0 of type 0");
+    let into_string = command(250, &[0, -3, 0, 0x1000, 3_000_000]);
+    let world = run_to_end(&[into_string], db_world());
+    assert_eq!(world.variables.string(0), name);
+    // A number takes the field's index instead.
+    let into_number = command(250, &[0, -3, 0, 0x1000, 2_000_000]);
+    let mut start = db_world();
+    start.variables.set_int(SCOPE, 2_000_000, 77);
+    let world = run_to_end(&[into_number], start);
+    assert_eq!(v(&world, 0), 0);
+    let into_number = command(250, &[1, -3, 1, 0x1000, 2_000_000]);
+    let world = run_to_end(&[into_number], db_world());
+    assert_eq!(v(&world, 0), 1);
+}
+
+#[test]
+fn database_references_read_as_operands() {
+    // CDB "Owned Items" row 1 quantity 3; UDB "Items" row 1 price 8.
+    let mut world = db_world();
+    for n in 0..5 {
+        world.variables.set_int(SCOPE, 2_000_000 + n, 5);
+    }
+    let commands = [
+        command(121, &[2_000_000, 1_100_000_100, 0, 0]),
+        command(121, &[2_000_001, 1_001_000_101, 0, 0]),
+        // No type 7, no system database, a string field read as a number.
+        command(121, &[2_000_002, 1_107_000_000, 0, 0]),
+        command(121, &[2_000_003, 1_300_000_000, 0, 0]),
+        command(121, &[2_000_004, 1_001_000_100, 0, 0]),
+    ];
+    let world = run_to_end(&commands, world);
+    let read: Vec<i32> = (0..5).map(|n| v(&world, n)).collect();
+    assert_eq!(read, [3, 8, 0, 0, 0]);
+}
+
+#[test]
+fn database_references_are_destinations() {
+    use wolf_core::database::DbCell::Int;
+    let before = db_world();
+    let commands = [
+        command(121, &[1_100_000_100, 9, 0, 0]),
+        command(121, &[1_001_000_101, 20, 0, 0]),
+        // Out of range, and a number into a string field: ignored.
+        command(121, &[1_107_000_000, 9, 0, 0]),
+        command(121, &[1_300_000_000, 9, 0, 0]),
+        command(121, &[1_001_000_100, 9, 0, 0]),
+    ];
+    let world = run_to_end(&commands, before.clone());
+    assert_eq!(quantity(&world, 1), Some(Int(9)));
+    let price = |world: &EventWorld| world.databases.user.as_ref().unwrap().types[1].get_int(1, 1);
+    assert_eq!(price(&world), Some(20));
+    let mut expected = before;
+    expected.databases.variable.as_mut().unwrap().types[0].data[1].int_values[0] = 9;
+    expected.databases.user.as_mut().unwrap().types[1].data[1].int_values[0] = 20;
+    assert_eq!(world.databases, expected.databases, "nothing else changed");
+}
+
+#[test]
+fn the_first_variable_database_cell_is_a_destination() {
+    use wolf_core::database::DbCell::Int;
+    let world = run_to_end(&[command(121, &[1_100_000_000, 100, 0, 0])], db_world());
+    let cell = wolf_core::database::DbAddress {
+        type_name: None,
+        type_index: 0,
+        data_name: None,
+        data_index: 0,
+        field_name: None,
+        field_index: 0,
+    };
+    assert_eq!(
+        world
+            .databases
+            .get(wolf_core::database::DbKind::Variable, &cell),
+        Some(Int(100))
+    );
+}
+
+#[test]
+fn database_references_compare_in_conditions() {
+    let commands = [
+        command(111, &[1, 1_100_000_100, 3, 2]),
+        command(401, &[1]),
+        at(1, message("three")),
+        command(499, &[]),
+    ];
+    assert_eq!(messages_with(&commands, db_world()), ["three"]);
+    let commands = [
+        command(111, &[0x11, 1_107_000_000, 0, 2]),
+        command(401, &[1]),
+        at(1, message("out of range reads 0")),
+        command(420, &[0]),
+        at(1, message("else")),
+        command(499, &[]),
+    ];
+    assert_eq!(
+        messages_with(&commands, db_world()),
+        ["out of range reads 0"]
+    );
+}
+
+#[test]
+fn database_references_read_and_write_strings() {
+    use wolf_core::database::DbCell::Str;
+    // S[0] = UDB "Items" row 1 name (source 2, a variable reference);
+    // a CDB string reference as destination takes a literal.
+    let copy = command(122, &[3_000_000, 2, 1_001_000_100]);
+    let world = run_to_end(&[copy], db_world());
+    assert_eq!(world.variables.string(0), "Herb");
+    // An out-of-range reference reads as the empty string.
+    let mut world = db_world();
+    world.variables.strings.insert(0, "kept?".into());
+    let copy = command(122, &[3_000_000, 2, 1_107_000_000]);
+    let world = run_to_end(&[copy], world);
+    assert_eq!(world.variables.string(0), "");
+    let write = assign_string(1_101_000_100, "Moss");
+    let world = run_to_end(&[write], db_world());
+    let address = wolf_core::database::DbAddress {
+        type_name: None,
+        type_index: 1,
+        data_name: None,
+        data_index: 1,
+        field_name: None,
+        field_index: 0,
+    };
+    assert_eq!(
+        world
+            .databases
+            .get(wolf_core::database::DbKind::Variable, &address),
+        Some(Str("Moss".into()))
+    );
+}
+
+#[test]
+fn database_operations_write_and_read_cells() {
+    use wolf_core::database::DbCell::Int;
+    // Sample Game "Change Items": += amount, at least 0, at most max;
+    // then read back (bit 12) into V0.
+    let commands = [
+        owned(17, 0x10, 5),
+        owned(17, 0x60, 0),
+        owned(17, 0x70, 3),
+        owned(17, 0x1000, 2_000_000),
+        owned(1, 0x1010, 2_000_000),
+    ];
+    let world = run_to_end(&commands, db_world());
+    assert_eq!(quantity(&world, 17), Some(Int(3)));
+    assert_eq!(v(&world, 0), 6, "3 read, then += row 1's 3");
+    // A read does not need the low nibble to be 0 (a game's
+    // `250 [.., 4609, ..]` reads with 0x1201).
+    let world = run_to_end(&[owned(1, 0x1001, 2_000_000)], db_world());
+    assert_eq!(v(&world, 0), 3, "row 1's quantity, read with nibble 1");
+    // Data indices resolve as references.
+    let mut world = db_world();
+    world.variables.set_int(SCOPE, 2_000_009, 1);
+    let world = run_to_end(&[owned(2_000_009, 0x20, 1)], world);
+    assert_eq!(quantity(&world, 1), Some(Int(2)));
+}
+
+#[test]
+fn database_writes_to_minus_two_reset_to_defaults() {
+    use wolf_core::database::DbCell::Int;
+    let price = |world: &EventWorld, row| {
+        world.databases.variable.as_ref().unwrap().types[1].get_int(row, 1)
+    };
+    // CE 144 line 11 `[10, C0, -2, 0x10000, ..]`: the field is -2, so
+    // the row goes back to its defaults (Price 5); the value is unused.
+    let row = command(250, &[1, 1, -2, 0, 999]);
+    let world = run_to_end(&[row], db_world());
+    assert_eq!((price(&world, 0), price(&world, 1)), (Some(1), Some(5)));
+    // CE 82 line 4 `[16, -2, 47, 0x10000, C20]`: data -2 resets the
+    // whole type, dropping rows written past the loaded ones, whatever
+    // the field and operator (here `+=`).
+    let commands = [
+        owned(5, 0, 7),
+        command(250, &[1, -2, 1, 0x10, 999]),
+        EventCommand {
+            str_args: ["", "Owned Items"].map(WolfString::new).to_vec(),
+            ..command(250, &[4, -2, 0, 0x10000, 0])
+        },
+    ];
+    let world = run_to_end(&commands, db_world());
+    assert_eq!((price(&world, 0), price(&world, 1)), (Some(5), Some(5)));
+    assert_eq!(quantity(&world, 1), Some(Int(0)));
+    let variable = world.databases.variable.as_ref().unwrap();
+    assert_eq!(variable.types[0].data.len(), 2);
+    // A read of -2 is no reset: it reads nothing.
+    let mut world = db_world();
+    let read = command(250, &[1, 1, -2, 0x1000, 2_000_000]);
+    assert_eq!(skipped_running(&mut world, &[read]), []);
+    assert_eq!(price(&world, 1), Some(8));
+}
+
+#[test]
+fn database_operations_handle_strings_and_names() {
+    // Sample Game "Change Items" reads the user database's item name
+    // into C[8]; here into S[0], with the data row given by name too.
+    let mut name = command(250, &[2, 1, 0, 0x51200, 3_000_000]);
+    name.str_args = ["", "Items", "", "Item Name"].map(WolfString::new).to_vec();
+    let mut world = run_to_end(&[name.clone()], db_world());
+    assert_eq!(world.variables.string(0), "Herb");
+    // Literal string writes to the user database (low nibble 2): = then
+    // += append.
+    let mut write = command(250, &[1, 0, 0, 0x50202]);
+    write.str_args = ["Bread", "Items", "", "Item Name"]
+        .map(WolfString::new)
+        .to_vec();
+    let mut append = write.clone();
+    append.int_args[3] = 0x50212;
+    append.str_args[0] = WolfString::new(" Roll");
+    let read_row_0 = EventCommand {
+        int_args: vec![2, 0, 0, 0x51200, 3_000_001],
+        ..name
+    };
+    world = run_to_end(&[write, append, read_row_0], world);
+    assert_eq!(world.variables.string(1), "Bread Roll");
+    // Reading with op 1 appends the cell to the variable (Sample Game CE 185
+    // appends an ally's title to its name).
+    let mut append_read = command(250, &[2, 1, 0, 0x51210, 3_000_001]);
+    append_read.str_args = ["", "Items", "", "Item Name"].map(WolfString::new).to_vec();
+    let world = run_to_end(&[append_read], world);
+    assert_eq!(world.variables.string(1), "Bread RollHerb");
+    // Not loaded (system database) or undecoded flags: nothing happens.
+    let mut system = owned(17, 0, 5);
+    system.int_args[3] = 0x51100;
+    let mut odd = owned(17, 0, 5);
+    odd.int_args[3] = 0x90000;
+    let world = run_to_end(&[system, odd], db_world());
+    assert_eq!(
+        quantity(&world, 17),
+        Some(wolf_core::database::DbCell::Int(0))
+    );
+}
+
+#[test]
+fn database_string_writes_expand_value_codes_in_the_callers_scope() {
+    // Sample Game CE 86 line 39 writes " \cself[7]" into a shop item's
+    // string cell: the code is the caller's C[7] ("Gold") at write time,
+    // not the common event that later reads the cell.
+    let mut name = command(250, &[2, 1, 0, 0x51200, 3_000_000]);
+    name.str_args = ["", "Items", "", "Item Name"].map(WolfString::new).to_vec();
+    let mut literal = command(250, &[1, 1, 0, 0x50202]);
+    literal.str_args = [" \\cself[7]", "Items", "", "Item Name"]
+        .map(WolfString::new)
+        .to_vec();
+    let mut copy = command(250, &[1, 0, 0, 0x50200, 3_000_001]);
+    copy.str_args = ["", "Items", "", "Item Name"].map(WolfString::new).to_vec();
+    let set_string = |index: i32, text: &str| EventCommand {
+        str_args: vec![WolfString::new(text)],
+        ..command(122, &[index, 0])
+    };
+    let mut read_copy = name.clone();
+    read_copy.int_args[1] = 0;
+    read_copy.int_args[4] = 3_000_003;
+    let body = vec![
+        set_string(1_600_007, "Gold"),
+        set_string(3_000_001, "<\\cself[7]>"),
+        literal,
+        copy,
+        name,
+        read_copy,
+    ];
+    let events = vec![test_common_event(86, "shop", 0, 0, None, body)];
+    let mut world = world_with(events);
+    world.databases = db_world().databases;
+    let world = run_to_end(&[command(210, &[500_086, 0])], world);
+    assert_eq!(
+        world.variables.string(0),
+        " Gold",
+        "literal write expands \\cself in the caller"
+    );
+    assert_eq!(
+        world.variables.string(3),
+        "<Gold>",
+        "string variable write expands too"
+    );
+}
+
+#[test]
+fn database_sound_rows_play_at_full_without_settings_byte_39() {
+    // SE list row 2 stores volume 0 and pitch 0, which read 100 %
+    // whatever `zero_volume_is_full` says (it only governs the literal
+    // volume of command 140).
+    let row = EventCommand {
+        str_args: vec![WolfString::new("")],
+        ..command(140, &[0x0100_0020, 0, 2, 0, 0, 0])
+    };
+    let (mut interpreter, mut world) = run(&[row]);
+    world.databases.system = Some(wolf_core::test_support::test_system_database());
+    assert!(!world.zero_volume_is_full);
+    interpreter.resume(NONE, &mut world);
+    let sounds = interpreter.take_sounds();
+    assert_eq!(sounds.len(), 1);
+    assert_eq!(
+        (sounds[0].volume, sounds[0].pitch),
+        (1.0, 1.0),
+        "{:?}",
+        sounds[0]
+    );
+    assert!(interpreter.take_unsupported().is_empty());
+}
+
+fn named_type(name: &str, int_args: &[i32]) -> EventCommand {
+    EventCommand {
+        str_args: ["", name, "", ""].map(WolfString::new).to_vec(),
+        ..command(0, int_args)
+    }
+}
+
+#[test]
+fn db_query_reads_a_cell_into_a_number_or_a_string() {
+    // [field, row, type, flags, dest]: User database (kind 2) "Items".
+    let flags = db_flags(2, true, true);
+    let query = |args: &[i32]| EventCommand {
+        command_type: OPCODE_DB_QUERY,
+        ..named_type("Items", args)
+    };
+    let price = query(&[1, 1, 1, flags, 2_000_005]);
+    let name = query(&[0, 0, 1, flags, 3_000_000]);
+    let mut world = db_world();
+    assert_eq!(skipped_running(&mut world, &[price, name]), []);
+    assert_eq!(v(&world, 5), 8);
+    assert_eq!(world.variables.string(0), "Stone");
+}
+
+#[test]
+fn db_query_with_an_unknown_kind_reads_the_user_database() {
+    // A 3.3 game's CE 78: flags 70400 hold kind 3, which the spec reads
+    // as the user database.
+    let query = EventCommand {
+        command_type: OPCODE_DB_QUERY,
+        ..named_type("Items", &[1, 0, 1, 70_400, 2_000_005])
+    };
+    let mut world = db_world();
+    assert_eq!(skipped_running(&mut world, &[query]), []);
+    assert_eq!(v(&world, 5), 1);
+}
+
+#[test]
+fn db_query_of_a_missing_cell_leaves_the_destination() {
+    let query = EventCommand {
+        command_type: OPCODE_DB_QUERY,
+        ..named_type("Nope", &[1, 0, 99, db_flags(2, true, true), 2_000_005])
+    };
+    let mut world = db_world();
+    world.variables.set_int(SCOPE, 2_000_005, 42);
+    assert_eq!(skipped_running(&mut world, &[query]), []);
+    assert_eq!(v(&world, 5), 42);
+}
+
+fn rows_of(world: &EventWorld, name: &str) -> Vec<i32> {
+    let db = world.databases.variable.as_ref().expect("cdb");
+    let ty = db
+        .types
+        .iter()
+        .find(|t| t.name.as_str() == name)
+        .expect("type");
+    ty.data.iter().map(|row| row.int_values[0]).collect()
+}
+
+fn dynamic_row(args: &[i32]) -> EventCommand {
+    EventCommand {
+        command_type: OPCODE_DB_DYNAMIC_ROW,
+        ..named_type("Owned Items", args)
+    }
+}
+
+/// Command 252's flags: the action in bits 12..16 (0 insert, 1 delete,
+/// 2 copy, 3 sort), the type by name in bit 16.
+fn rows_flags(action: i32) -> i32 {
+    db_flags(0, false, true) | (action << 12)
+}
+
+#[test]
+fn dynamic_rows_are_inserted_with_defaults_and_deleted() {
+    // `[type, row, source, flags, count]`; the type is named.
+    let mut world = db_world();
+    // "Owned Items" holds rows [0, 3]: insert two blank rows at 1.
+    let insert = dynamic_row(&[7, 1, 0, rows_flags(0), 2]);
+    assert_eq!(skipped_running(&mut world, &[insert]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 0, 0, 3]);
+    // Delete two rows from 0: the last two remain.
+    let delete = dynamic_row(&[7, 0, 0, rows_flags(1), 2]);
+    assert_eq!(skipped_running(&mut world, &[delete]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+    // A count past the end deletes what exists; a count of 0 acts once.
+    let delete_all = dynamic_row(&[7, 1, 0, rows_flags(1), 100]);
+    assert_eq!(skipped_running(&mut world, &[delete_all]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0]);
+    let once = dynamic_row(&[7, 5, 0, rows_flags(0), 0]);
+    assert_eq!(skipped_running(&mut world, &[once]), []);
+    assert_eq!(
+        rows_of(&world, "Owned Items"),
+        [0, 0],
+        "appended past the end"
+    );
+}
+
+#[test]
+fn dynamic_rows_take_the_type_from_the_first_argument_not_the_action() {
+    // `252 [1, 0, 0, 0, 1]` without a type name is type 1 (an action of
+    // insert from the flags), where the first argument was once read as
+    // the action.
+    use wolf_core::database::DbKind;
+    let mut world = db_world();
+    let before = world.databases.row_count(DbKind::Variable, 1).unwrap();
+    let by_index = command(
+        OPCODE_DB_DYNAMIC_ROW,
+        &[1, 0, 0, rows_flags(0) & !(1 << 16), 1],
+    );
+    assert_eq!(skipped_running(&mut world, &[by_index]), []);
+    assert_eq!(
+        world.databases.row_count(DbKind::Variable, 1),
+        Some(before + 1)
+    );
+}
+
+#[test]
+fn dynamic_rows_copy_a_row_and_expand_the_type() {
+    let mut world = db_world();
+    // Copy row 1 (quantity 3) over row 0.
+    let copy = dynamic_row(&[7, 0, 1, rows_flags(2), 1]);
+    assert_eq!(skipped_running(&mut world, &[copy]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [3, 3]);
+    // A destination past the last row grows the type.
+    let grow = dynamic_row(&[7, 3, 1, rows_flags(2), 1]);
+    assert_eq!(skipped_running(&mut world, &[grow]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [3, 3, 0, 3]);
+}
+
+#[test]
+fn copying_a_missing_source_row_is_not_a_skipped_command() {
+    // A negative source names no row: nothing is copied, and the
+    // command is not reported as skipped.
+    let mut world = db_world();
+    let copy = dynamic_row(&[7, 0, -1, rows_flags(2), 1]);
+    assert_eq!(skipped_running(&mut world, &[copy]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+    // A negative target names none either.
+    let copy = dynamic_row(&[7, -1, 1, rows_flags(2), 1]);
+    assert_eq!(skipped_running(&mut world, &[copy]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+}
+
+/// Rows of "Items" as `(name, price)`.
+fn items_of(world: &EventWorld) -> Vec<(String, i32)> {
+    let db = world.databases.variable.as_ref().expect("cdb");
+    db.types[1]
+        .data
+        .iter()
+        .map(|r| (r.string_values[0].as_str().to_owned(), r.int_values[0]))
+        .collect()
+}
+
+fn sort_items(args: &[i32]) -> EventCommand {
+    EventCommand {
+        command_type: OPCODE_DB_DYNAMIC_ROW,
+        ..named_type("Items", args)
+    }
+}
+
+fn pair(name: &str, price: i32) -> (String, i32) {
+    (name.to_owned(), price)
+}
+
+#[test]
+fn dynamic_rows_sort_an_integer_column_in_both_orders() {
+    // `[type, start, column, flags, count]`; the sort order is bits 20..24.
+    let mut world = db_world();
+    let descending = rows_flags(3) | (1 << 20);
+    let sort = dynamic_row(&[7, 0, 0, descending, 2]);
+    assert_eq!(skipped_running(&mut world, &[sort]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [3, 0]);
+    let ascending = dynamic_row(&[7, 0, 0, rows_flags(3), 2]);
+    assert_eq!(skipped_running(&mut world, &[ascending]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+}
+
+#[test]
+fn dynamic_rows_sort_a_string_column_by_the_column_argument() {
+    let mut world = db_world();
+    assert_eq!(items_of(&world), [pair("Stone", 1), pair("Herb", 8)]);
+    // Column 0 is the item name: "Herb" sorts before "Stone".
+    let by_name = sort_items(&[7, 0, 0, rows_flags(3), 2]);
+    assert_eq!(skipped_running(&mut world, &[by_name]), []);
+    assert_eq!(items_of(&world), [pair("Herb", 8), pair("Stone", 1)]);
+    // Column 1 is the price: the whole rows move together.
+    let by_price_up = sort_items(&[7, 0, 1, rows_flags(3), 2]);
+    assert_eq!(skipped_running(&mut world, &[by_price_up]), []);
+    assert_eq!(items_of(&world), [pair("Stone", 1), pair("Herb", 8)]);
+    let by_price = sort_items(&[7, 0, 1, rows_flags(3) | (1 << 20), 2]);
+    assert_eq!(skipped_running(&mut world, &[by_price]), []);
+    assert_eq!(items_of(&world), [pair("Herb", 8), pair("Stone", 1)]);
+}
+
+#[test]
+fn dynamic_rows_sort_reads_start_column_and_count_through_variables() {
+    let mut world = db_world();
+    world.variables.set_int(SCOPE, 2_000_001, 0);
+    world.variables.set_int(SCOPE, 2_000_002, 0);
+    world.variables.set_int(SCOPE, 2_000_003, 2);
+    let sort = dynamic_row(&[
+        7,
+        2_000_001,
+        2_000_002,
+        rows_flags(3) | (1 << 20),
+        2_000_003,
+    ]);
+    assert_eq!(skipped_running(&mut world, &[sort]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [3, 0]);
+}
+
+#[test]
+fn dynamic_rows_sort_of_one_row_or_a_missing_column_changes_nothing() {
+    let mut world = db_world();
+    let one = dynamic_row(&[7, 0, 0, rows_flags(3) | (1 << 20), 1]);
+    assert_eq!(skipped_running(&mut world, &[one]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+    // A column the type lacks leaves the rows where they are.
+    let bad_column = dynamic_row(&[7, 0, 9, rows_flags(3) | (1 << 20), 2]);
+    let _ = skipped_running(&mut world, &[bad_column]);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+}
+
+#[test]
+fn db_file_io_names_rows_from_the_dataname_cell() {
+    // The export adds the flagged name at the end of each row; a comma in a name is
+    // `<<COMMA>>`. A flagged cell in front of the fields moves none of them.
+    let csv = "Name,Price,\r\n\
+               Axe,10,<<!--DATANAME--!>>Big<<COMMA>> Axe\r\n\
+               <<!--DATANAME--!>>Bow Row,Bow,20\r\n";
+    let files = Rc::new(MemoryFiles::default());
+    files
+        .0
+        .borrow_mut()
+        .insert("Data/Names.csv".to_owned(), csv.as_bytes().to_vec());
+    let mut world = csv_world(&files);
+    assert_eq!(
+        skipped_running(&mut world, &[file_io("Data/Names.csv")]),
+        []
+    );
+    let items = &world.databases.variable.as_ref().expect("cdb").types[1];
+    let rows: Vec<_> = items
+        .data
+        .iter()
+        .map(|r| {
+            (
+                r.name.as_str().to_owned(),
+                r.string_values[0].as_str().to_owned(),
+                r.int_values[0],
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Big, Axe".into(), "Axe".into(), 10),
+            ("Bow Row".into(), "Bow".into(), 20)
+        ]
+    );
+}
+
+#[test]
+fn db_file_io_of_a_missing_file_reports_minus_one_and_goes_on() {
+    let files = Rc::new(MemoryFiles::default());
+    let mut world = csv_world(&files);
+    assert_eq!(skipped_running(&mut world, &[file_io("Data/none.csv")]), []);
+    assert_eq!(v(&world, 6), -1);
+    // No host at all behaves the same.
+    let mut bare = db_world();
+    assert_eq!(skipped_running(&mut bare, &[file_io("Data/none.csv")]), []);
+    assert_eq!(v(&bare, 6), -1);
+}
+
+fn lottery(weight_field: i32) -> EventCommand {
+    EventCommand {
+        command_type: OPCODE_DB_LOTTERY,
+        ..named_type(
+            "Owned Items",
+            &[2_000_007, weight_field, 0, db_flags(0, false, true), 1],
+        )
+    }
+}
+
+#[test]
+fn db_lottery_picks_a_row_by_weight() {
+    // "Owned Items" weights are [0, 3]: only row 1 can win.
+    for seed in 0..20 {
+        let mut world = db_world();
+        world.set_random(wolf_core::random::SeededRandom::new(seed));
+        assert_eq!(skipped_running(&mut world, &[lottery(0)]), []);
+        assert_eq!(v(&world, 7), 1, "seed {seed}");
+    }
+}
+
+#[test]
+fn db_lottery_without_weight_picks_nothing() {
+    let mut world = db_world();
+    // Field 9 does not exist: every weight reads 0.
+    assert_eq!(skipped_running(&mut world, &[lottery(9)]), []);
+    assert_eq!(v(&world, 7), -1);
+}
