@@ -13,7 +13,7 @@ on:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -95,6 +95,19 @@ jobs:
         run: |
           cargo doc --workspace --no-deps
           cp -r target/doc docs/public/book/api
+          cat << 'EOF' > docs/public/book/api/index.html
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <meta http-equiv="refresh" content="0; url=wolf_core/index.html">
+            <title>EasyWolf API Reference</title>
+          </head>
+          <body>
+            <p>Redirecting to <a href="wolf_core/index.html">wolf_core API reference</a>...</p>
+          </body>
+          </html>
+          EOF
+          find docs/public/book/api -size +5M -delete || true
 
       - name: Generate Code Coverage Dashboard
         run: |
@@ -106,6 +119,7 @@ jobs:
           test -s docs/public/book/index.html || { echo "missing mdbook index.html" >&2; exit 1; }
           test -s docs/public/book/play/index.html || { echo "missing web player index.html" >&2; exit 1; }
           test -s docs/public/book/play/pkg/wolf_web_bg.wasm || { echo "missing web wasm" >&2; exit 1; }
+          test -s docs/public/book/api/index.html || { echo "missing api index.html" >&2; exit 1; }
           test -s docs/public/book/api/wolf_core/index.html || { echo "missing rustdoc" >&2; exit 1; }
 
       - name: Upload Pages artifact
@@ -123,5 +137,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        continue-on-error: true
         uses: actions/deploy-pages@v5
+        with:
+          timeout: 1200000
