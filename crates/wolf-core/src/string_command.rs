@@ -269,7 +269,7 @@ const NOT_FOUND: &str = "<<NotFound>>";
 ///   last event of a name wins and unnamed ones are left out);
 /// - `<<GET_ISNUMBER_CDB/TYPE=t/ITEM=i>>` (also `SDB`, `UDB`): `1` when the
 ///   database field is a number, `0` when a string, or an error text
-///   ([`is_number_field`]);
+///   (`is_number_field`);
 /// - `<<MS_VOICE_PLAY…>>text`: speaks through the host; `1` when it did,
 ///   else the text stays (the failure paths jump past the store);
 /// - `<<MAKE_EVENT…>>`: `999`; any other command with its `>>` answers an

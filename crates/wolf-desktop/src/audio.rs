@@ -578,11 +578,13 @@ pub(crate) mod tests {
         let end = second + ogg_page_len(&bytes, second);
         let crc = ogg_crc(&bytes[second..end]);
         bytes[second + 22..second + 26].copy_from_slice(&crc.to_le_bytes());
-        assert!(
-            Decoder::new(Cursor::new(bytes.clone())).is_err(),
-            "the damaged file must be refused for the repair to mean anything"
-        );
-        let repaired = wolf_host::vorbis_comments::repaired(bytes);
+        // Whether the damaged file is refused depends on the build, not on the file: the Ogg
+        // decoder of the `vorbis` feature refuses it, but where Cargo has unified symphonia's
+        // Ogg and Vorbis features in (the web crate asks for them, so `cargo test --workspace`
+        // has them) rodio's fallback decodes it anyway. What the repair owes is the same either
+        // way: it changes the file, and what it gives decodes.
+        let repaired = wolf_host::vorbis_comments::repaired(bytes.clone());
+        assert_ne!(repaired, bytes, "the repair must change the damaged file");
         assert!(Decoder::new(Cursor::new(repaired)).is_ok());
     }
 
@@ -989,7 +991,10 @@ pub(crate) mod tests {
     /// A silent MPEG-1 Layer III file of `frames` frames (stereo, 44.1 kHz),
     /// behind an `ID3v2` tag holding `text`.
     fn silent_mp3(text: &str, frames: usize) -> Vec<u8> {
-        let mut body = b"TXXX\0\0\0\x20\0\0\0".to_vec();
+        // The frame's size covers its encoding byte and the text: a decoder that reads the tag
+        // frame by frame (symphonia) rejects a size that runs past the tag.
+        let frame_size = u8::try_from(text.len() + 1).unwrap();
+        let mut body = vec![b'T', b'X', b'X', b'X', 0, 0, 0, frame_size, 0, 0, 0];
         body.extend_from_slice(text.as_bytes());
         let size = body.len();
         let mut bytes = b"ID3\x03\0\0".to_vec();

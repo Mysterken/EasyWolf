@@ -6,7 +6,7 @@
 //! (map transfers, "Prepare / Execute Transition") are drawn. In Game.exe:
 //! - kind `-2` reloads the transition image already chosen and keeps the
 //!   frames and the wait flag;
-//! - other negative kinds draw no image (the editor shows "[Instant]");
+//! - other negative kinds draw no image (the editor shows "`Instant`");
 //! - kind `n >= 0` loads the image named by row `n` of `SysDataBase` type
 //!   11 "Transition Types" (field 0 "Filename
 //!   (Monochrome)"; [`crate::EventWorld::transition_image_file`]).

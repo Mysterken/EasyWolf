@@ -712,7 +712,10 @@ mod tests {
     /// A silent MPEG-1 Layer III file of `frames` frames (stereo, 44.1 kHz),
     /// behind an `ID3v2` tag holding `text`.
     fn silent_mp3(text: &str, frames: usize) -> Vec<u8> {
-        let mut body = b"TXXX\0\0\0\x20\0\0\0".to_vec();
+        // The frame's size covers its encoding byte and the text: a decoder that reads the tag
+        // frame by frame (symphonia) rejects a size that runs past the tag.
+        let frame_size = u8::try_from(text.len() + 1).unwrap();
+        let mut body = vec![b'T', b'X', b'X', b'X', 0, 0, 0, frame_size, 0, 0, 0];
         body.extend_from_slice(text.as_bytes());
         let size = body.len();
         let mut bytes = b"ID3\x03\0\0".to_vec();

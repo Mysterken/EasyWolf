@@ -28,8 +28,8 @@ default:
 # --- checks -------------------------------------------------------------------------------------
 
 [group('check')]
-[doc('Run every quality gate (fmt, clippy, boundaries, tests in parallel, wasm)')]
-check: fmt-check lint lint-boundaries test-fast test-tools wasm-check
+[doc('Run every quality gate (fmt, clippy, rustdoc, boundaries, tests in parallel, wasm)')]
+check: fmt-check lint doc-check lint-boundaries test-fast test-tools wasm-check
 
 [group('check')]
 [doc('Fast inner loop check (fmt, clippy, boundaries, wasm, no tests)')]
@@ -54,6 +54,20 @@ lint:
 [doc('Run the workspace tests')]
 test:
     cargo test --workspace
+
+# RUSTDOCFLAGS makes every rustdoc warning (a broken intra-doc link, an unclosed HTML tag) an error;
+# `cargo doc` itself has no -D flag. The same command runs in the `lint` job of ci.yml.
+[group('check')]
+[doc('Build the API docs with rustdoc warnings as errors')]
+doc-check:
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
+# Needs cargo-machete (cargo install cargo-machete --locked). A false positive is silenced in the
+# crate's Cargo.toml with `[package.metadata.cargo-machete] ignored = [...]`, with the reason.
+[group('check')]
+[doc('Find unused dependencies in the workspace crates (cargo-machete)')]
+machete:
+    cargo machete
 
 # Two rules the type system cannot enforce: the platform frontends (wolf-desktop, wolf-android,
 # wolf-web) hold no gameplay logic (event commands, opcodes, variable-store math), and nothing
@@ -295,6 +309,59 @@ audit-corpus DIR=".targets/woditor_games" *EXTRA:
 [doc("Verify engine memory usage against hard ceiling budgets")]
 audit-mem:
     cargo run -p wolf-host --profile audit --features mem-stats --example audit_memory
+
+# Needs nightly and cargo-fuzz only for a real run (cargo install cargo-fuzz --locked, then
+# `cargo +nightly fuzz run fuzz_map`, from the repository root). The smoke test needs neither: it
+# builds the fuzz crate with stable and runs each libFuzzer binary once on a dummy buffer, which
+# proves the targets compile, link and survive an input. Targets: fuzz/fuzz_targets.
+[group('audit')]
+[doc('Build the libFuzzer targets and run each once on a dummy input')]
+fuzz-smoke:
+    #!/usr/bin/env sh
+    set -eu
+    cargo build --manifest-path fuzz/Cargo.toml --bins
+    dummy=$(mktemp)
+    trap 'rm -f "$dummy"' EXIT
+    head -c 512 /dev/zero > "$dummy"
+    for target in fuzz_map fuzz_save fuzz_dx_archive; do
+        echo "fuzz-smoke: $target"
+        "fuzz/target/debug/$target" -runs=1 "$dummy" >/dev/null
+    done
+    echo "fuzz-smoke: ok"
+
+# Counts the `unsafe` the workspace and its dependencies contain. Needs cargo-geiger
+# (cargo install cargo-geiger --locked); without it, the recipe prints how to get it.
+[group('audit')]
+[doc('Report unsafe code in the workspace and its dependencies (cargo-geiger)')]
+geiger:
+    @if command -v cargo-geiger >/dev/null 2>&1; then \
+        cargo geiger --workspace; \
+    else \
+        echo "cargo-geiger not found. Install: cargo install cargo-geiger --locked"; \
+    fi
+
+# What takes the space in a release build of the desktop binary. Needs cargo-bloat
+# (cargo install cargo-bloat --locked); without it, the recipe prints how to get it.
+[group('audit')]
+[doc('Show what makes up the release binary size (cargo-bloat)')]
+bloat:
+    @if command -v cargo-bloat >/dev/null 2>&1; then \
+        cargo bloat --release -p wolf-desktop --crates; \
+    else \
+        echo "cargo-bloat not found. Install: cargo install cargo-bloat --locked"; \
+    fi
+
+# Line coverage of the workspace tests. Needs cargo-llvm-cov and the llvm-tools component
+# (cargo install cargo-llvm-cov --locked; rustup component add llvm-tools-preview); without
+# them, the recipe prints how to get them. EXTRA: for example --html.
+[group('audit')]
+[doc('Measure test coverage of the workspace (cargo-llvm-cov)')]
+coverage *EXTRA:
+    @if command -v cargo-llvm-cov >/dev/null 2>&1; then \
+        cargo llvm-cov --workspace {{EXTRA}}; \
+    else \
+        echo "cargo-llvm-cov not found. Install: cargo install cargo-llvm-cov --locked && rustup component add llvm-tools-preview"; \
+    fi
 
 # --- maintenance --------------------------------------------------------------------------------
 

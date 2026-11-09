@@ -611,7 +611,7 @@ pub struct EngineHost {
     audio_telemetry: Option<AudioTelemetry>,
     /// Whether a click or tap on the map walks the hero to that tile (an
     /// engine feature: Game.exe has no such input). On by default, and
-    /// idle while a game reads the mouse itself ([`MOUSE_OWNERSHIP_TICKS`]).
+    /// idle while a game reads the mouse itself (`MOUSE_OWNERSHIP_TICKS`).
     pub tap_to_walk: bool,
     /// Ticks left in which a game that read the mouse still owns the clicks; reset to
     /// [`MOUSE_OWNERSHIP_TICKS`] by each tick that reads it.
@@ -991,7 +991,7 @@ impl EngineHost {
     /// ([`Self::is_probe_replaying`]) the call runs up to [`Self::replay_ticks_per_step`] ticks,
     /// so the cursor jumps to its item within a frame or two instead of walking there at the
     /// pace of the presses. The front end draws once, after the call. An `EASYWolf` host rule,
-    /// not Game.exe behaviour; see [`Self::tick_once`] and [`REPLAY_TICKS_PER_STEP`].
+    /// not Game.exe behaviour; see `Self::tick_once` and [`REPLAY_TICKS_PER_STEP`].
     pub fn step(&mut self) {
         // For a crash report: the map the player is on.
         wolf_core::crash_context::set_active_map(self.events.map_id);

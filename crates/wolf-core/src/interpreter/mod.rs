@@ -159,7 +159,7 @@ const STRING_NOT_FOUND: &str = "<<NotFound>>";
 /// Command 123: key input.
 pub const OPCODE_KEY_INPUT: u32 = 123;
 /// Command 124: other values into a variable (see
-/// [`apply_info_operation`]).
+/// `apply_info_operation`).
 pub const OPCODE_VARIABLE_PLUS: u32 = 124;
 /// Command 151: change the screen's color tone.
 pub const OPCODE_SCREEN_TONE: u32 = 151;
@@ -218,14 +218,14 @@ const READ_SAVE_INDIRECT: i32 = 0x01;
 /// Command 130: transfer a character to a map position.
 pub const OPCODE_TRANSFER: u32 = 130;
 /// Command 140: music, background sounds and sound effects (see
-/// [`sound_command`]).
+/// `sound_command`).
 pub const OPCODE_SOUND: u32 = 140;
-/// Command 150: show, move or erase pictures (see [`picture_command`]).
+/// Command 150: show, move or erase pictures (see `picture_command`).
 pub const OPCODE_PICTURE: u32 = 150;
 /// Command 290: picture, character, map or mask effects (picture effects,
-/// see [`effect_command`], character flash and shake, see
-/// [`character_effect_command`], and the map's zoom, see
-/// [`map_zoom_command`]).
+/// see `effect_command`, character flash and shake, see
+/// `character_effect_command`, and the map's zoom, see
+/// `map_zoom_command`).
 pub const OPCODE_EFFECT: u32 = 290;
 /// Command 126: enable or disable basic keys (see
 /// [`KeyPermissions::apply`]).
@@ -236,9 +236,9 @@ pub const OPCODE_CLICK_MOVE: u32 = 125;
 /// Command 241: change the tileset of the map shown to the one `int_args[0]`
 /// names (Game.exe, handler).
 pub const OPCODE_CHANGE_TILESET: u32 = 241;
-/// Command 280: shake the screen (see [`screen_shake_command`]).
+/// Command 280: shake the screen (see `screen_shake_command`).
 pub const OPCODE_SCREEN_SHAKE: u32 = 280;
-/// Command 99: an editor checkpoint ("[Special] Checkpoint"). Game.exe's
+/// Command 99: an editor checkpoint ("`Special` Checkpoint"). Game.exe's
 /// dispatcher has no case for it and moves on.
 pub const OPCODE_CHECKPOINT: u32 = 99;
 /// Command 170: loop until broken.
@@ -253,7 +253,7 @@ pub const OPCODE_ABORT: u32 = 172;
 /// Game End: quits the game.
 pub const OPCODE_END_GAME: u32 = 175;
 /// Command 173: erase a map event, at once or fading out (Game.exe
-/// see [`erase_command`]).
+/// see `erase_command`).
 pub const OPCODE_ERASE_EVENT: u32 = 173;
 /// Command 179: loop `int_args[0]` times.
 pub const OPCODE_LOOP_COUNT: u32 = 179;
@@ -641,7 +641,7 @@ pub struct EventTransferRequest {
     pub y: i32,
 }
 
-/// System string 33, "[RO] Playing BGM File".
+/// System string 33, "`RO` Playing BGM File".
 pub const SYSTEM_STRING_PLAYING_BGM: u32 = 33;
 
 /// System string 68, "Current Keyboard Input Text": the text of the
@@ -653,7 +653,7 @@ pub const SYSTEM_STRING_KEYBOARD_INPUT: u32 = 68;
 impl EventWorld {
     /// Records the music playing, as events read it: its BGM list row
     /// (`number`, command 124 "Playing BGM Number"; `None` when the music
-    /// is not from the list) and its file (system string 33, "[RO] Playing
+    /// is not from the list) and its file (system string 33, "`RO` Playing
     /// BGM File"; the name as the list or map settings give it,
     /// provisional).
     pub fn set_playing_bgm(&mut self, number: Option<i32>, file: &str) {
@@ -661,7 +661,7 @@ impl EventWorld {
     }
 
     /// Starts map `map_id`'s music as Game.exe's map load does: records it as playing and sets system variables 95 / 96
-    /// ([`record_bgm_levels`]), then 95 once more to the volume the map
+    /// (`record_bgm_levels`), then 95 once more to the volume the map
     /// gives: a file's volume line (100 without one), or the
     /// list row's volume, 0 reading 100 only under settings byte 39.
     /// Returns the track for the host's mixer;
@@ -1337,7 +1337,7 @@ impl EventInterpreter {
     ///
     /// The choice window reads the keys `world`'s command 126 lets through
     /// for key input, and plays the sounds of its system variables
-    /// 17..=19 ([`answer_choice`]); the message window reads every
+    /// 17..=19 (`answer_choice`); the message window reads every
     /// key.
     pub fn answer_prompt(&mut self, input: ControlInput, world: &EventWorld) -> bool {
         let Some(event) = self.running.as_mut() else {

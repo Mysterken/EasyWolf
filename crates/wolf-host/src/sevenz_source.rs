@@ -2,7 +2,7 @@
 //!
 //! The archive is listed from its headers alone. A file is read by decoding its compression block
 //! (a solid block holds many files in one stream), through the window cache of
-//! [`crate::archive_window`]: the files of one block that an import opens one after the other are
+//! `crate::archive_window`: the files of one block that an import opens one after the other are
 //! decoded in one pass. The archive is read by position ([`ReadAt`]), so several sources over one
 //! file do not share a seek offset.
 //!

@@ -957,7 +957,7 @@ pub mod picture_field {
 /// - "Scale (Not 100)": the width scale, or the height scale when the width
 ///   scale is 100;
 /// - "Picture in Use?": 1;
-/// - 13..=20, the free transform corners ([`Picture::corner_field`]): -1
+/// - 13..=20, the free transform corners (`Picture::corner_field`): -1
 ///   when the picture has none (clear);
 /// - "String Display Done?": -1 for file and window pictures (set only by the string picture show, is clear);
 /// - 21 and 22, a video's position and length: 0, the engine plays none;

@@ -25,14 +25,7 @@ yanked = "deny"
 # transitive ones (paste, pin-utils, ttf-parser 0.20) belong to Slint, wgpu, winit and fontdb and
 # are not ours to replace; a new one shows up with the next `cargo update`.
 unmaintained = "workspace"
-ignore = [
-    # slice-ring-buffer, through minimp3_fixed (rodio's MP3 decoder, desktop and Android). Its
-    # double frees are reachable only by misusing the crate's safe API from outside; minimp3_fixed
-    # uses it as the decoder's internal sample buffer and no EASYWolf code touches it. No fixed
-    # version exists. Remove this entry when rodio's MP3 path moves to symphonia (already used on
-    # the web).
-    { id = "RUSTSEC-2025-0044", reason = "internal buffer of minimp3_fixed; no fix released; planned: decode MP3 with symphonia on native too" },
-]
+ignore = []
 
 [licenses]
 version = 2

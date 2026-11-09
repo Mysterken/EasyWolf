@@ -5,9 +5,9 @@ use crate::variables::VariableStore;
 
 /// System variable 28 "Elapsed Frames" (`Editor.Lang.SystemValue.txt`).
 pub const SYSTEM_ELAPSED_FRAMES: u32 = 28;
-/// System variable 30 "[RO] Playtime (ms)".
+/// System variable 30 "`RO` Playtime (ms)".
 pub const SYSTEM_PLAY_TIME_MS: u32 = 30;
-/// System variable 31 "[RO] Inner FPS (each second)".
+/// System variable 31 "`RO` Inner FPS (each second)".
 pub const SYSTEM_INNER_FPS: u32 = 31;
 /// The value at which variable 28 loops back to 0.
 pub const ELAPSED_FRAMES_LOOP: i32 = 10_000_000;
@@ -38,7 +38,7 @@ const FPS_WINDOW_MS: u64 = 1000;
 /// variables, and that variable 29 follows a wall-clock timer, not the frame
 /// count. NOT CONFIRMED, simplest behaviour taken: counting on the title screen
 /// and in menus (it counts whenever the engine ticks), a New Game
-/// ([`NEW_GAME_RESETS`]), and what exactly variable 30 holds (here the whole
+/// (`NEW_GAME_RESETS`), and what exactly variable 30 holds (here the whole
 /// count in milliseconds, the low 32 bits of it).
 ///
 /// Deliberate deviation: the clock does not count while the app is paused or
@@ -132,7 +132,7 @@ impl PlayTime {
     }
 
     /// A new game cleared the variables: puts the counters back as
-    /// [`NEW_GAME_RESETS`] says.
+    /// `NEW_GAME_RESETS` says.
     pub fn new_game(&mut self, vars: &mut VariableStore) {
         if NEW_GAME_RESETS {
             *self = Self {

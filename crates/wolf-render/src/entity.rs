@@ -59,7 +59,7 @@ pub struct RenderEntity<'a> {
     /// The shadow drawn under a sheet graphic, if it casts one.
     pub shadow: Option<Shadow<'a>>,
     /// Character sheets hold the diagonal facings in 6 columns
-    /// ([`sheet_columns`]): Game.dat's settings byte 1 is 8.
+    /// (`sheet_columns`): Game.dat's settings byte 1 is 8.
     pub diagonal_sprites: bool,
     /// How the sheet is cut, from its file name ([`SheetLayout::from_path`]).
     pub layout: SheetLayout,

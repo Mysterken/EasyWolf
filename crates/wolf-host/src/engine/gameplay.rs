@@ -22,14 +22,14 @@ impl EngineHost {
     /// With [`Self::tap_interact`] on, a tap on a tile that holds a map event with an active
     /// action-key page (trigger 0, the page shown now) instead walks to the tile, nearest by path
     /// length, from which pressing the action key would reach that event
-    /// ([`Self::plan_tap_interaction`]), turns the hero toward it and presses Confirm once, as
+    /// (`Self::plan_tap_interaction`), turns the hero toward it and presses Confirm once, as
     /// if the player had walked there, faced it and pressed the key. The ring stays on the
     /// tapped tile. A tap on such an event with no reachable stand tile walks as a tap always
     /// did, and does not interact. A hero already standing where the key would reach the event
     /// turns and presses at once, without a walk.
     ///
     /// An `EASYWolf` host rule, not Game.exe behaviour. The press is made by
-    /// [`Self::update_tap_to_walk`] when the walk ends.
+    /// `Self::update_tap_to_walk` when the walk ends.
     pub fn start_tap_to_walk(&mut self, target_tile: (i32, i32)) -> bool {
         if self.events.is_busy() || self.text_entry.is_some() {
             return false;

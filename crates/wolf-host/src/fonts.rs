@@ -283,8 +283,8 @@ impl FontLibrary {
     }
 
     /// The fonts installed on the host: the platform's font folders and
-    /// fontconfig's, on Android the folders of [`ANDROID_FONT_DIRS`], and on a Unix host the Windows fonts a mounted C:
-    /// drive holds ([`HOST_WINDOWS_FONT_FILES`] of [`HOST_WINDOWS_FONT_DIRS`]).
+    /// fontconfig's, on Android the folders of `ANDROID_FONT_DIRS`, and on a Unix host the Windows fonts a mounted C:
+    /// drive holds (`HOST_WINDOWS_FONT_FILES` of `HOST_WINDOWS_FONT_DIRS`).
     /// The library is indexed once per process and cloned on later calls
     #[cfg(not(target_arch = "wasm32"))]
     pub fn system() -> Self {
@@ -316,8 +316,8 @@ impl FontLibrary {
     }
 
     /// The device's own UI face, for the player's overlay and catalogue: the first of
-    /// [`UI_FONT_FILES`] that exists (Roboto on Android, Segoe UI on Windows, `DejaVu` Sans on
-    /// Linux) and is small enough to build ([`UI_FONT_MAX_BYTES`]); `None` when the host has
+    /// `UI_FONT_FILES` that exists (Roboto on Android, Segoe UI on Windows, `DejaVu` Sans on
+    /// Linux) and is small enough to build (`UI_FONT_MAX_BYTES`); `None` when the host has
     /// none, and the UI then draws with the built-in 8 x 8 font alone. Read once per process and
     /// shared afterwards.
     #[cfg(not(target_arch = "wasm32"))]
@@ -455,8 +455,8 @@ const FONT_FOLDERS: [&str; 6] = ["", "fonts", "Font", "System", "Data/Font", "Da
 
 /// The font files of the game's `Data` folder and its subfolders, sorted.
 ///
-/// A folder is searched [`FONT_SEARCH_DEPTH`] levels down, from the root and
-/// from each of [`FONT_FOLDERS`]. [`GameFiles::list`] does not tell folders
+/// A folder is searched `FONT_SEARCH_DEPTH` levels down, from the root and
+/// from each of `FONT_FOLDERS`. [`GameFiles::list`] does not tell folders
 /// from files, so an entry whose name has an extension is a file and one
 /// without is listed as a folder; a folder named like `v1.2` is not entered.
 pub fn font_file_paths(files: &dyn GameFiles) -> Vec<String> {

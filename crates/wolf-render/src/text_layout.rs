@@ -56,13 +56,13 @@ use crate::font_engine::{FONT_SLOTS, FontEngine, MAX_BORDER_WIDTH};
 
 /// Units of spacing added at a line break without `\space` where the game's
 /// executable is not confirmed (`LineSpacing::Fixed`: the v2 game, v2.24): the
-/// gap between dialog lines, [`crate::dialog::LINE_HEIGHT`] less a glyph.
+/// gap between dialog lines, `crate::dialog::LINE_HEIGHT` less a glyph.
 /// Confirmed builds read `Game.dat` instead (`FontEngine::message_line_spacing`).
 pub const DEFAULT_LINE_SPACING: i32 = 2;
 /// Icon and image size before any `\isize`, in percent of the image.
 pub const DEFAULT_ICON_SIZE: i32 = 100;
 /// The ruby color before any `\cR`: `SysDataBase` type 12 "Text Colors" row
-/// 13, "[Sys] Ruby Text".
+/// 13, "`Sys` Ruby Text".
 pub const DEFAULT_RUBY_COLOR: i32 = 13;
 
 /// How a character is painted, set by the codes before it: `\E`

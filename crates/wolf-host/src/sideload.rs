@@ -88,7 +88,7 @@ const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 /// `Data.wolf` or `BasicData.wolf` names it by its own folder; failing that the root is the
 /// container's. Names are compared ignoring ASCII case, so wrapper folders
 /// of any depth (`Release/Bundle/MyGame/Data/...`) are stripped. Of several
-/// candidates the one beside a `Game.exe` wins (see [`rank`]), then the
+/// candidates the one beside a `Game.exe` wins (see `rank`), then the
 /// shallowest (an editor's `AutoBackup` copy is deeper), then a folder named
 /// `Data`, then the first in sorted order.
 pub fn find_data_root<'a>(paths: impl IntoIterator<Item = &'a str>) -> DataRoot {
@@ -1369,7 +1369,7 @@ pub fn humanize_slug(raw: &str) -> String {
 }
 
 /// The author's release named in a folder or archive `stem`, as `v1.05`; `None` when the name
-/// carries none. A version run ([`version_run`]: `v1-05`, `Ver.1.05`) is taken first; a bare
+/// carries none. A version run (`version_run`: `v1-05`, `Ver.1.05`) is taken first; a bare
 /// dotted number between separators (`Game_1.01_JP`) is taken as well. A name that already
 /// carries brackets is read the same way, its brackets ignored. The player's own version in the
 /// details sheet replaces this one ([`crate::game_metadata::GameMetadata::apply`]).

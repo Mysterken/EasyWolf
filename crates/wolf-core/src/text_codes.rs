@@ -134,7 +134,7 @@ impl LayoutCode {
 pub enum FormatCode {
     /// `\c[n]`: text color, row `n` of `SysDataBase` type 12 "Text Colors".
     Color(i32),
-    /// `\cR[n]`: the ruby color, row `n` of type 12 (default row 13, "[Sys]
+    /// `\cR[n]`: the ruby color, row `n` of type 12 (default row 13, "`Sys`
     /// Ruby Text").
     RubyColor(i32),
     /// `\fR[n]`: the ruby font size.

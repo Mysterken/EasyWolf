@@ -43,7 +43,7 @@ wgpu = "24"
 bytemuck = { version = "1.19", features = ["derive"] }
 log = "0.4"
 # Audio output: Ogg Vorbis (the Sample Game's sound effects), WAV and MP3.
-rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav", "minimp3"] }
+rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav", "symphonia-mp3"] }
 # MIDI background music through a SoundFont; pure Rust, no dependencies.
 rustysynth = "1.3"
 

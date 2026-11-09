@@ -36,7 +36,7 @@ wgpu = "24"
 bytemuck = { version = "1.19", features = ["derive"] }
 # Audio output; Ogg Vorbis only (the Sample Game's sound effects). On Linux
 # this needs the ALSA development package (libasound2-dev) and pkg-config.
-rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav", "minimp3"] }
+rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav", "symphonia-mp3"] }
 # The output stream rodio opens cannot name its buffer size; the one here does
 # (the version rodio builds on), for sound effects that start within a few
 # milliseconds.

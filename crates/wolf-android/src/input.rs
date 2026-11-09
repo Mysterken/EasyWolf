@@ -304,7 +304,7 @@ pub struct HudLayout {
 
 impl HudLayout {
     /// The layout for a `width` x `height` window, sized by its shorter side
-    /// (up to [`MAX_UNIT`]) so it fits a phone held either way and does not
+    /// (up to `MAX_UNIT`) so it fits a phone held either way and does not
     /// grow past a thumb on a tablet or an unfolded foldable.
     pub fn new(width: u32, height: u32) -> Self {
         Self::with_options(width, height, &PadOptions::default())
@@ -716,7 +716,7 @@ impl TouchTracker {
     }
 
     /// Whether three fingers tapped since the last call (down together,
-    /// still, and up within [`HUD_TAP_TICKS`] ticks): the developer HUD
+    /// still, and up within `HUD_TAP_TICKS` ticks): the developer HUD
     /// steps to its next tab.
     pub fn take_hud_tap(&mut self) -> bool {
         std::mem::take(&mut self.hud_tap)

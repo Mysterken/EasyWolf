@@ -1,0 +1,42 @@
+# fuzz/Cargo.toml
+#
+# libFuzzer targets for the stateless parsers of wolf-parsers: whatever the bytes, a parser
+# returns an error, never a panic, an overflow or an unbounded allocation. This crate is
+# not a workspace member (the root Cargo.toml excludes it): libfuzzer-sys needs a C++
+# toolchain and the full runs need nightly.
+#
+#   just fuzz-smoke                        build every target, run each on a dummy input (stable)
+#   cargo +nightly fuzz run fuzz_map       a real run (cargo install cargo-fuzz)
+[package]
+name = "wolf-parsers-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+wolf-parsers = { path = "../crates/wolf-parsers" }
+
+[[bin]]
+name = "fuzz_map"
+path = "fuzz_targets/fuzz_map.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_save"
+path = "fuzz_targets/fuzz_save.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_dx_archive"
+path = "fuzz_targets/fuzz_dx_archive.rs"
+test = false
+doc = false
+bench = false

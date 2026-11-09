@@ -57,7 +57,7 @@ fn base_text_size(fonts: &FontEngine, scale: u32) -> i32 {
 }
 
 /// Vertical advance per text line: the base font size and the line spacing
-/// ([`message_spacing_px`]).
+/// (`message_spacing_px`).
 pub fn line_height(fonts: &FontEngine) -> i32 {
     line_height_scaled(fonts, 1)
 }
@@ -405,7 +405,7 @@ impl DialogLayout {
     /// wide as the message picture, as tall as the wrapped text (at least
     /// [`MIN_LINES`] lines) and at most down to the screen's bottom. Lines
     /// beyond that are dropped. Icons and images take their width and raise their line to
-    /// their height (`image_size`, see [`layout_with_images`]); the layout codes
+    /// their height (`image_size`, see `layout_with_images`); the layout codes
     /// (`\space`, `\-`, `\m`, `\ax`, `\ay`, `\mx`, `\my`) take no room when
     /// the lines wrap and are applied by the layout. `None` when the screen
     /// cannot fit one character.

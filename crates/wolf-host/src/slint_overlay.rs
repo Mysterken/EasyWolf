@@ -3,7 +3,7 @@
 //!
 //! Slint owns no window, event loop or GPU context here. The host gives it a size and pointer
 //! events, and takes pixels; what the player edits is carried to and from
-//! [`PlayerSettings`] by [`SlintOverlay::load`] and [`SlintOverlay::store`], and what the player
+//! [`PlayerSettings`] by `SlintOverlay::load` and [`SlintOverlay::store`], and what the player
 //! presses (close, return to the launcher, reset, the diagnostic panel) comes out of
 //! [`SlintOverlay::take_events`]. Nothing here reads a file, and the only clock is the monotonic one
 //! Slint's animations and touch kinetics run on (stepped by the host on wasm, which has none).
@@ -811,7 +811,7 @@ impl SlintOverlay {
     /// Shows `settings` on `tab`: what differs from what the component holds is written into it.
     /// Call it after the settings changed behind the modal's back (the keyboard, a reset).
     /// `focused_row` is the row of `tab` that a pad or a keyboard has selected, as the overlay
-    /// numbers them ([`SettingsOverlay::selected_row`]): it gets a ring, and the page scrolls to it.
+    /// numbers them (`SettingsOverlay::selected_row`): it gets a ring, and the page scrolls to it.
     /// `None` draws no ring, as when a finger drives the modal.
     pub fn show(
         &mut self,
@@ -1467,7 +1467,7 @@ impl SlintOverlay {
         }
     }
 
-    /// Whether the header shows the [B] BACK hint, for a window with a keyboard or a pad.
+    /// Whether the header shows the `B` BACK hint, for a window with a keyboard or a pad.
     pub fn set_show_key_hints(&mut self, show: bool) {
         if self.ui.get_show_key_hints() != show {
             self.ui.set_show_key_hints(show);

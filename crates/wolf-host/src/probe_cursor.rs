@@ -409,7 +409,7 @@ pub enum CursorKind {
     Selected { members: Vec<i32>, style: Fields },
 }
 
-/// Reads the cursor of a screen of the kind [`discover`] found.
+/// Reads the cursor of a screen of the kind `discover` found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CursorReader {
     kind: CursorKind,

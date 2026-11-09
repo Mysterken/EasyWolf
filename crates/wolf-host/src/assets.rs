@@ -736,7 +736,7 @@ pub fn map_image_candidates(
 /// draw them all) and the shadow sprites. Each entry lists
 /// the paths the loaders try for one image, in order.
 ///
-/// The hero's sheets are those of [`player_sprite_paths`] even when
+/// The hero's sheets are those of `player_sprite_paths` even when
 /// `Game.dat` names none: the party's leader, which a common event sets
 /// when a new game starts, is usually one of them, and the sheets of the
 /// system database's "Character Sprites" are the others a game picks from.

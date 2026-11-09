@@ -6,7 +6,7 @@
 //! heap whose tie-breaks decide between equally long paths, and a pop budget
 //! (`/EXE=`). It must not be "improved": the results are reproduced as the
 //! executable gives them. Auto Move plans with the same search
-//! ([`crate::character_path`]).
+//! (`crate::character_path`).
 //!
 //! `/XY=n` and `/XYN=name` store the path in an XY array
 //! ([`crate::xy_array`]): [`run_find_path_xy`] gives it with the answer.
@@ -86,7 +86,7 @@ impl PathTiles for UnitTiles<'_> {
 /// spec 7.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entity {
-    /// The map event's ID; [`HERO`] for the hero.
+    /// The map event's ID; `HERO` for the hero.
     pub id: i32,
     /// Position in half tiles.
     pub half: (i32, i32),

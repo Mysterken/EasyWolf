@@ -296,7 +296,12 @@ fn the_sources_cite_no_executable_addresses() {
             path.extension().and_then(|ext| ext.to_str()),
             Some("rs" | "py" | "js" | "toml" | "html" | "md" | "yml" | "yaml" | "sh" | "ps1")
         ) || path.file_name().is_some_and(|name| name == "justfile");
-        if !scanned || path.file_name().map(ToOwned::to_owned) == this {
+        // The boundary linter has a rule against addresses of this kind, and its tests feed that
+        // rule sample ones: they are the rule's fixtures, not citations.
+        let lints_addresses = path
+            .file_name()
+            .is_some_and(|name| name == "lint_boundaries.py" || name == "test_lint_boundaries.py");
+        if !scanned || lints_addresses || path.file_name().map(ToOwned::to_owned) == this {
             continue;
         }
         let Ok(text) = fs::read_to_string(&path) else {

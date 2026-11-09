@@ -166,7 +166,7 @@ fn clean_name(name: &str, fallback: &str) -> String {
 }
 
 /// The name a patch is shown by when the player picked `picked` (a folder name or a file name):
-/// without a `.zip`, `.7z` or `.rar` extension, on one line; [`UNNAMED`] when nothing is left.
+/// without a `.zip`, `.7z` or `.rar` extension, on one line; `UNNAMED` when nothing is left.
 pub fn display_name_for(picked: &str) -> String {
     let stem = strip_archive_extension(picked);
     clean_name(stem, UNNAMED)
@@ -349,7 +349,7 @@ fn patch_root(paths: &[&str]) -> Option<PatchRoot> {
 /// What of the listing `paths` of a picked folder or archive becomes a patch ([`PatchPlan`]).
 ///
 /// Names are normalized as a game's are ([`normalize_path`]: folders, macOS shadow files and the
-/// like are skipped). The `Data` folder is found as [`patch_root`] says; the files below it are
+/// like are skipped). The `Data` folder is found as `patch_root` says; the files below it are
 /// copied, named relative to it, `.wolf` archives excepted, and everything else is counted as
 /// ignored. A folder that two files spell with different case is one folder, in the spelling of
 /// the first.

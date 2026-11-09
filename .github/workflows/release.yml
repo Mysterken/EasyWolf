@@ -166,10 +166,6 @@ jobs:
         with:
           cache-on-failure: true
       - name: Build
-        env:
-          # MSVC ARM64 defines neither __ARM_NEON nor __aarch64__, so minimp3's
-          # forced SIMD-only mode has no usable backend; use its portable C path.
-          CFLAGS_aarch64_pc_windows_msvc: -DMINIMP3_NO_SIMD
         run: cargo build --release -p wolf-desktop --target x86_64-pc-windows-msvc --target i686-pc-windows-msvc --target aarch64-pc-windows-msvc
       - name: Package
         run: |

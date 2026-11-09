@@ -1795,7 +1795,7 @@ impl SaveData {
         }
     }
 
-    /// The save as bytes: the snapshot ([`MAGIC`], then little-endian
+    /// The save as bytes: the snapshot (`MAGIC`, then little-endian
     /// fields, maps in key order) inside Game.exe's v2 container
     /// ([`NativeSaveCipher::encrypt_v2`]), with the same keys every time.
     pub fn to_bytes(&self) -> Vec<u8> {
