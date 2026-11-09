@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""
+tools/test_lint_boundaries.py
+
+Tests for tools/lint_boundaries.py: each rule must fire on a violation, stay quiet on
+the look-alikes it must not flag, and the real workspace must be clean.
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import lint_boundaries as lb  # noqa: E402
+
+
+def rules_of(relative: str, text: str) -> list[str]:
+    checker = lb.check_prose if relative.endswith((".md", ".toml")) else lb.check_rust
+    return [v.rule for v in checker(relative, text)]
+
+
+FRONTEND_FILE = "crates/wolf-desktop/src/engine/mod.rs"
+CORE_FILE = "crates/wolf-core/src/interpreter/mod.rs"
+
+
+class DisassemblyReferenceTest(unittest.TestCase):
+    def test_a_load_address_in_a_comment_is_flagged(self):
+        for comment in (
+            "// the loop at 0x0041a200 reads the flag",
+            "/// see 0x0041_a200",
+            "//! decoded at 0x00A1B2C3",
+            "/* FUN_0041a200 does this */",
+            "// DAT_004a1b20 holds the table",
+            "// sub_41A200 (IDA)",
+            "// LAB_0041a2f4",
+        ):
+            with self.subTest(comment=comment):
+                self.assertEqual(rules_of(CORE_FILE, comment + "\nfn f() {}\n"), [lb.RULE_DISASSEMBLY])
+
+    def test_colours_masks_and_code_constants_are_not_flagged(self):
+        source = (
+            "// the mask 0x00FF_FFFF keeps the colour\n"
+            "// ids from 0x0001D4C0\n"
+            "const A: u32 = 0x0041_a200;\n"
+            'const S: &str = "FUN_0041a200 in a string";\n'
+            "fn f() { let _ = 0x004000; }\n"
+        )
+        self.assertEqual(rules_of(CORE_FILE, source), [])
+
+    def test_the_opt_out_pragma_silences_one_rule_on_that_line_or_the_next(self):
+        same = "// 0x0041a200 // lint-boundaries: allow(disassembly-ref)\n"
+        above = "// lint-boundaries: allow(disassembly-ref)\n// 0x0041a200\n"
+        for source in (same, above):
+            with self.subTest(source=source):
+                self.assertEqual(rules_of(CORE_FILE, source), [])
+        other = "// lint-boundaries: allow(frontend-logic)\n// 0x0041a200\n"
+        self.assertEqual(rules_of(CORE_FILE, other), [lb.RULE_DISASSEMBLY])
+
+    def test_markdown_and_toml_are_checked_as_documentation(self):
+        self.assertEqual(
+            rules_of("crates/wolf-core/README.md", "Reads FUN_0041a200.\n"),
+            [lb.RULE_DISASSEMBLY],
+        )
+        self.assertEqual(
+            rules_of("crates/wolf-core/Cargo.toml", "# 0x0041a200\nname = \"x\"\n"),
+            [lb.RULE_DISASSEMBLY],
+        )
+        self.assertEqual(rules_of("crates/wolf-core/Cargo.toml", 'version = "0x0041a200"\n'), [])
+
+    def test_the_line_of_a_violation_is_reported(self):
+        source = "fn a() {}\n\n/// docs\n// 0x0041a200\nfn b() {}\n"
+        (violation,) = lb.check_rust(CORE_FILE, source)
+        self.assertEqual(violation.line, 4)
+
+
+class FrontendLogicTest(unittest.TestCase):
+    def test_gameplay_in_a_frontend_is_flagged(self):
+        for code in (
+            "use wolf_parsers::EventCommand;",
+            "match cmd.command_type { 101 => show(), _ => {} }",
+            "fn run_opcode(op: u32) {}",
+            "let v: VariableStore = make();",
+            "world.set_variable(5, 1);",
+            "use wolf_core::interpreter::Interpreter;",
+            "use wolf_parsers::command::RouteCommand;",
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(rules_of(FRONTEND_FILE, code + "\n"), [lb.RULE_FRONTEND])
+
+    def test_every_frontend_is_covered(self):
+        for crate in lb.FRONTENDS:
+            with self.subTest(crate=crate):
+                self.assertEqual(
+                    rules_of(f"crates/{crate}/src/lib.rs", "fn f() { let _ = EventCommand; }\n"),
+                    [lb.RULE_FRONTEND],
+                )
+
+    def test_the_same_code_is_fine_in_core_and_in_a_frontend_test(self):
+        code = "use wolf_parsers::EventCommand;\n"
+        self.assertEqual(rules_of(CORE_FILE, code), [])
+        self.assertEqual(rules_of("crates/wolf-desktop/src/engine/tests.rs", code), [])
+        self.assertEqual(rules_of("crates/wolf-desktop/tests/play.rs", code), [])
+        self.assertEqual(rules_of("crates/wolf-web/src/save_tests.rs", code), [])
+
+    def test_an_inline_test_module_is_not_production_code(self):
+        source = "fn present() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = EventCommand; }\n}\n"
+        self.assertEqual(rules_of(FRONTEND_FILE, source), [])
+        before = "fn f() { let _ = EventCommand; }\n#[cfg(test)]\nmod tests {}\n"
+        self.assertEqual(rules_of(FRONTEND_FILE, before), [lb.RULE_FRONTEND])
+
+    def test_comments_strings_and_longer_identifiers_are_not_flagged(self):
+        source = (
+            "// the opcode table lives in wolf-core\n"
+            "/// An EventCommand is decoded there.\n"
+            'let s = "opcode";\n'
+            "let t = r#\"EventCommand\"#;\n"
+            "let operand_total = 3;\n"
+            "let c = 'x'; let r: &'static str = \"\";\n"
+        )
+        self.assertEqual(rules_of(FRONTEND_FILE, source), [])
+
+    def test_a_block_comment_and_a_literal_keep_line_numbers_straight(self):
+        source = "/* one\ntwo\nthree */\nlet s = \"a\nb\";\nlet _ = EventCommand;\n"
+        (violation,) = lb.check_rust(FRONTEND_FILE, source)
+        self.assertEqual(violation.line, 6)
+
+    def test_the_pragma_silences_the_frontend_rule(self):
+        source = "// lint-boundaries: allow(frontend-logic)\nlet _ = EventCommand;\n"
+        self.assertEqual(rules_of(FRONTEND_FILE, source), [])
+
+
+class WorkspaceTest(unittest.TestCase):
+    def test_the_workspace_is_clean(self):
+        violations = lb.lint([lb.CRATES])
+        self.assertEqual([str(v) for v in violations], [])
+
+    def test_the_command_line_exit_codes(self):
+        self.assertEqual(lb.main(["--list"]), 0)
+        self.assertEqual(lb.main([str(lb.ROOT / "no" / "such" / "path")]), 2)
+        self.assertEqual(lb.main([str(lb.CRATES / "wolf-parsers" / "src" / "map_tree.rs")]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

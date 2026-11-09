@@ -1,0 +1,98 @@
+name: Bug in the player
+description: Something in EASYWolf itself is wrong (crash, input, audio, saves, display).
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please do **not** attach game files, artwork, audio or keys: name
+        the game instead. The three attachments below are what lets a bug be found without
+        guessing, so each one is required. GitHub has no upload button in a form: **drag the file
+        into the box** (or paste it). Use **Settings > System > Export Logs** to get `easywolf.log`.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+        - macOS
+        - Android
+        - Web (browser)
+        - Other (say which below)
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device / handheld
+      description: What the player runs on.
+      options:
+        - Desktop PC or laptop
+        - Steam Deck
+        - Windows or Linux handheld (ROG Ally, Legion Go, ...)
+        - Android phone
+        - Android tablet or foldable
+        - Android handheld (Retroid, AYN Odin, Anbernic, ...)
+        - Nintendo Switch (homebrew)
+        - PS Vita (homebrew)
+        - Other (say which below)
+    validations:
+      required: true
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game title
+      description: If the bug is tied to a game, pick it, or "Another game" and name it in the description. A bug in the launcher or the settings needs none.
+      options:
+        - No game (launcher or settings)
+        - Sample Game (the bundled sample)
+        - Another game (named below)
+    validations:
+      required: true
+  - type: dropdown
+    id: version
+    attributes:
+      label: Engine version
+      description: Shown under Settings > System > EasyWolf.
+      options:
+        - v0.1.0-alpha
+        - Built from master
+        - Another version (say which below)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: Where in the game, what you did, what you saw. Name the game here if it is not listed above.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: false
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshot or video
+      description: Drag a screenshot or a screen recording here. Show the screen as it looked.
+    validations:
+      required: true
+  - type: textarea
+    id: save
+    attributes:
+      label: Save file (Save*.sav)
+      description: Drag the save from just before the problem here. If GitHub refuses the `.sav` extension, zip it first. If the bug happens before any save exists, write "no save yet" and say where in the game it happens.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: easywolf.log
+      description: Drag `easywolf.log` here (Settings > System > Export Logs), or paste its first and last 50 lines. After a crash, `crash.log` is added to the export. Personal paths are already removed.
+    validations:
+      required: true

@@ -18,6 +18,9 @@ TEST_FILES = [
     "tools/test_package_apk.py",
     "tools/test_build_windows.py",
     "tools/test_package_desktop.py",
+    "tools/test_ksy_schemas.py",
+    "tools/test_lint_boundaries.py",
+    "tools/test_docker_pack.py",
 ]
 
 

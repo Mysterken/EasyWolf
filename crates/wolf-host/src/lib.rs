@@ -18,6 +18,7 @@ pub mod calendar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clock;
 pub mod containers;
+pub mod crash_report;
 pub mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod file_source;
@@ -60,6 +61,7 @@ pub mod saves;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod saves_jobs;
 pub mod scaler;
+pub mod session_log;
 pub mod settings;
 pub mod settings_overlay;
 pub mod settings_session;

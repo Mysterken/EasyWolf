@@ -993,6 +993,8 @@ impl EngineHost {
     /// pace of the presses. The front end draws once, after the call. An `EASYWolf` host rule,
     /// not Game.exe behaviour; see [`Self::tick_once`] and [`REPLAY_TICKS_PER_STEP`].
     pub fn step(&mut self) {
+        // For a crash report: the map the player is on.
+        wolf_core::crash_context::set_active_map(self.events.map_id);
         self.tick_once();
         // The wheel's notches are the first tick's alone, as the frame's click is: a front end
         // that steps the same input again (fast-forward) must not turn them twice.

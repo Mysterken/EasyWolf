@@ -107,6 +107,8 @@ export component SettingsModal inherits Window {
     in-out property <Spot> change-folder-spot;
     in-out property <Spot> default-folder-spot;
     in-out property <Spot> check-spot;
+    in property <string> export-status;
+    in-out property <Spot> export-spot;
     in-out property <Spot> view-release-spot;
     out property <bool> about-shown: root.show-about;
     out property <bool> check-row-shown: root.show-about && root.show-updates;
@@ -147,6 +149,7 @@ export component SettingsModal inherits Window {
     callback use-default-games-folder-clicked();
     callback open-repository-clicked();
     callback check-updates-clicked();
+    callback export-logs-clicked();
     callback view-release-clicked();
 
     // A drawer on the right edge, as high as the window; or a dialog in the middle of it.
@@ -389,6 +392,9 @@ export component SettingsModal inherits Window {
                 change-folder-spot <=> root.change-folder-spot;
                 change-games-folder-clicked() => { root.change-games-folder-clicked(); }
                 check-spot <=> root.check-spot;
+                export-status <=> root.export-status;
+                export-spot <=> root.export-spot;
+                export-logs-clicked() => { root.export-logs-clicked(); }
                 check-updates-clicked() => { root.check-updates-clicked(); }
                 custom-games-folder: root.custom-games-folder;
                 default-folder-spot <=> root.default-folder-spot;

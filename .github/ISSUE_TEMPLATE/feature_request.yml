@@ -1,0 +1,44 @@
+name: Feature request
+description: Something EASYWolf could do that it does not do now.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        EASYWolf plays WOLF RPG Editor games the way the original player does. A request to play
+        a game *differently* (a setting, a control scheme, a platform) fits here. A request to
+        support the editor's Pro protection, or to write out a game's contents, is closed (see
+        CONTRIBUTING.md).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Controls and input (touch, gamepad, keyboard)
+        - Display and scaling
+        - Audio
+        - Saves and settings
+        - Launcher and library
+        - A new platform
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem first, the idea second.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like EASYWolf to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Anything you tried instead
+    validations:
+      required: false

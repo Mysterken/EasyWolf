@@ -41,6 +41,39 @@ Everything must pass with no warnings before a pull request is opened.
 Commits follow Conventional Commits (`feat(host): …`). Describe what changed
 and why in the body.
 
+`just check` also runs `just lint-boundaries` (no gameplay logic in a front end,
+no disassembly addresses anywhere). `just deny` checks the dependency licenses
+and advisories against `deny.toml` (`cargo install cargo-deny --locked`).
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs the same gates on every push to `master` and
+every pull request: formatting and clippy, the tests on Linux, Windows and
+macOS, the `wasm32` and Android builds, the boundary lint with the tool tests,
+and `cargo deny`. The corpus audit (`just audit-corpus`) needs the reference
+games, which are not in this repository: it runs only when the repository
+variable `AUDIT_CORPUS` is `true` and a self-hosted runner labelled `corpus`
+has them (`$EASYWOLF_CORPUS`, default `~/.targets`).
+
+### Packaging with Docker
+
+The `Dockerfile` has two stages. The default packages a game without Rust,
+Python or an SDK on the host:
+
+```sh
+docker build -t easywolf-pack .
+docker run --rm -v "$(pwd)":/game easywolf-pack --target web --output dist/
+```
+
+`--target` is `web`, `linux` or `android`; `--output` is relative to the
+mounted game folder. `docker build --target dev .` makes the build and test
+environment instead.
+
+### File formats
+
+`docs/public/schemas/` holds Kaitai Struct schemas of the formats the engine
+reads (see its README). `tools/test_ksy_schemas.py` checks them.
+
 ## Reporting a problem with a game
 
 Use the issue templates. Never attach game files; name the game and its

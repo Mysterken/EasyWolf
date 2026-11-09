@@ -1,15 +1,29 @@
-# Hermetic build and test environment for EasyWolf: the desktop, wasm32 and
-# Android toolchains, `just` and `cargo-apk`, so the quality gates run the same
-# on any host without installing anything on it.
+# EASYWolf container images, from one multi-stage file.
 #
-#   docker build -t easywolf .
-#   docker run --rm easywolf                      # just check (the image holds a copy of the tree)
-#   docker run --rm -v "$PWD":/workspace easywolf just test
-#   docker run --rm -v "$PWD":/workspace easywolf just apk sample
+# The default (last) stage is the PACKAGER: it packages a game for the web, Linux or Android
+# without Rust, Python or any SDK on the host. It is published as ghcr.io/easywolf/easywolf-pack.
 #
-# The reference games (.targets/) are not in the image (.dockerignore); mount
-# them with the tree to run the explorer, the audits and the goldens. Tests
-# that need them skip when they are absent.
+#   docker run --rm -v "$(pwd)":/game ghcr.io/easywolf/easywolf-pack --target web --output dist/
+#   docker run --rm -v "$(pwd)":/game ghcr.io/easywolf/easywolf-pack --target linux
+#   docker run --rm -v "$(pwd)":/game ghcr.io/easywolf/easywolf-pack --target android
+#
+# /game is the folder that holds the game's Data/ (or Data.wolf); --output is relative to it. The
+# entry point is tools/docker_pack.py, which runs tools/package_desktop.py, tools/package_apk.py
+# or crates/wolf-web/build.sh. Windows and macOS packages are not made here (see its docstring).
+# The first run compiles the engine inside the container, so it takes a while.
+#
+#   docker build -t easywolf-pack .
+#
+# The `dev` stage is the hermetic build and test environment (the desktop, wasm32 and Android
+# toolchains, `just` and `cargo-apk`), so the quality gates run the same on any host:
+#
+#   docker build --target dev -t easywolf-dev .
+#   docker run --rm easywolf-dev                      # just check (the image holds a copy of the tree)
+#   docker run --rm -v "$PWD":/workspace easywolf-dev just test
+#   docker run --rm -v "$PWD":/workspace easywolf-dev just apk sample
+#
+# The reference games (.targets/) are not in the image (.dockerignore); mount them with the tree
+# to run the explorer, the audits and the goldens. Tests that need them skip when they are absent.
 
 # ---------------------------------------------------------------------------
 # base: system packages and the Rust toolchain with every target
@@ -25,6 +39,7 @@ RUN apt-get update \
         curl \
         git \
         libasound2-dev \
+        libxkbcommon-x11-dev \
         openjdk-21-jdk \
         pkg-config \
         python3 \
@@ -87,9 +102,9 @@ RUN yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /de
         "ndk;${ANDROID_NDK_VERSION}"
 
 # ---------------------------------------------------------------------------
-# final: the toolchain, the tools, the SDK and the source tree
+# dev: the toolchain, the tools, the SDK and the source tree
 # ---------------------------------------------------------------------------
-FROM base
+FROM base AS dev
 
 ARG ANDROID_NDK_VERSION=26.3.11579264
 
@@ -112,3 +127,30 @@ WORKDIR /workspace
 COPY . .
 
 CMD ["just", "check"]
+
+# ---------------------------------------------------------------------------
+# bindgen: the wasm-bindgen CLI at the version of the crate in Cargo.lock (a prebuilt, checksummed
+# release, as in .github/workflows/deploy-pages.yml)
+# ---------------------------------------------------------------------------
+FROM base AS bindgen
+
+COPY Cargo.lock /tmp/Cargo.lock
+RUN version=$(grep -A1 '^name = "wasm-bindgen"$' /tmp/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p') \
+    && wb="wasm-bindgen-${version}-x86_64-unknown-linux-musl" \
+    && base="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}" \
+    && cd /tmp \
+    && curl -fsSL --retry 5 -O "$base/$wb.tar.gz" -O "$base/$wb.tar.gz.sha256sum" \
+    && echo "$(cut -d' ' -f1 "$wb.tar.gz.sha256sum")  $wb.tar.gz" | sha256sum -c - \
+    && tar -xzf "$wb.tar.gz" \
+    && install -D "$wb/wasm-bindgen" /opt/bindgen/bin/wasm-bindgen
+
+# ---------------------------------------------------------------------------
+# pack (default): the packager. The dev stage plus wasm-bindgen and the entry point.
+# ---------------------------------------------------------------------------
+FROM dev AS pack
+
+COPY --from=bindgen /opt/bindgen/bin/wasm-bindgen /usr/local/cargo/bin/
+
+# The game is mounted at /game.
+ENTRYPOINT ["python3", "/workspace/tools/docker_pack.py"]
+CMD ["--help"]

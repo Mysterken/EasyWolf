@@ -38,6 +38,11 @@ export component SystemTab inherits Page {
     callback change-games-folder-clicked();
     callback use-default-games-folder-clicked();
 
+    // Export Logs: saves or shares `easywolf.log`; `export-status` says how the last one went.
+    in property <string> export-status;
+    in-out property <Spot> export-spot;
+    callback export-logs-clicked();
+
     // Developer Mode and what it unlocks.
     in-out property <bool> developer-options;
     in-out property <bool> no-clip;
@@ -180,6 +185,22 @@ export component SystemTab inherits Page {
             hint: "Runs the game continuously at fast-forward speed without holding a key.";
             MonoSwitch {
                 checked <=> root.fast-forward-latch;
+            }
+        }
+    }
+    Section {
+        title: "DIAGNOSTICS";
+        Row {
+            label: "Export Logs";
+            hint: root.export-status != "" ? root.export-status : "Saves easywolf.log to attach to a bug report";
+            SpotButton {
+                text: "Export";
+                width: 88px;
+                height: 34px;
+                spot <=> root.export-spot;
+                clicked => {
+                    root.export-logs-clicked();
+                }
             }
         }
     }

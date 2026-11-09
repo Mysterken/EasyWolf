@@ -1617,6 +1617,14 @@ impl EventInterpreter {
                 event: event.scope,
                 dbs: databases,
             };
+            crate::crash_context::record(
+                event.scope.map_id,
+                event.scope.event_id,
+                frame.common_event,
+                at,
+                command.command_type,
+                depth,
+            );
             log::trace!(
                 target: "wolf_vm",
                 "run={} map={} evt={} ce={:?} line={} op={}",

@@ -1,0 +1,168 @@
+# .github/workflows/ci.yml
+#
+# The quality gates, on every push to master and every pull request. They are the ones
+# `just check` runs locally, split into jobs that run side by side:
+#
+#   lint            cargo fmt --check, cargo clippy -D warnings
+#   test-matrix     cargo test --workspace on Linux, Windows and macOS
+#   wasm-check      the core, host and web crates for wasm32-unknown-unknown
+#   android-check   the Android front end for aarch64-linux-android
+#   boundary-lint   tools/lint_boundaries.py, and the Python tool tests (the Kaitai schema tests
+#                   among them)
+#   deny            cargo-deny: licenses, advisories, bans and sources (deny.toml)
+#   audit-corpus    the whole reference corpus played in parallel (34/34 games). The games are
+#                   licensed data that is not in this repository, so this job runs only on a
+#                   self-hosted runner that has them under .targets/; see the job.
+#
+# Releases are built by release.yml (a `v*` tag), the web demo by deploy-pages.yml.
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# A newer push to the same branch or pull request replaces the run in progress.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+  # Debug info makes the test binaries several times larger and no run reads it.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  lint:
+    name: Lint (fmt, clippy)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # rodio links ALSA; the windowing libraries are loaded at run time.
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev pkg-config
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test-matrix:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev pkg-config
+      # The tests that need the reference games (.targets/) skip when they are absent.
+      - run: cargo test --workspace
+
+  wasm-check:
+    name: WebAssembly check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # The same two commands as `just wasm-check`.
+      - run: cargo check -p wolf-core -p wolf-host -p wolf-web --target wasm32-unknown-unknown
+      - run: cargo clippy -p wolf-host -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+
+  android-check:
+    name: Android check (aarch64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # minimp3-sys and oboe-sys compile C and C++: they need the NDK's clang, which the runner
+      # image carries.
+      - name: Point the C toolchain at the NDK
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          {
+            echo "$bin" >> "$GITHUB_PATH"
+            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android24-clang"
+            echo "CXX_aarch64_linux_android=$bin/aarch64-linux-android24-clang++"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+          } >> "$GITHUB_ENV"
+      - run: cargo clippy -p wolf-android --target aarch64-linux-android --all-targets -- -D warnings
+
+  audit-corpus:
+    name: Audit corpus
+    # The corpus is commercial and freeware game data that must not be in the repository, so a
+    # GitHub-hosted runner has nothing to audit. Set the repository variable AUDIT_CORPUS to
+    # `true` and register a self-hosted runner labelled `corpus` that has the games under
+    # .targets/; until then the job is skipped.
+    if: vars.AUDIT_CORPUS == 'true'
+    runs-on: [self-hosted, corpus]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # The games stay on the runner: link them into this checkout.
+      - name: Link the corpus
+        run: |
+          test -d "${EASYWOLF_CORPUS:-$HOME/.targets}" || { echo "::error::no corpus at \$EASYWOLF_CORPUS or ~/.targets"; exit 1; }
+          ln -sfn "${EASYWOLF_CORPUS:-$HOME/.targets}" .targets
+      - name: Audit every game (all must pass)
+        run: cargo run -p wolf-host --profile audit --example audit_corpus -- --dir .targets/woditor_games
+
+  boundary-lint:
+    name: Boundary lint and tool tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python3 tools/lint_boundaries.py
+      - name: Python tool tests
+        run: |
+          python3 -m pip install --quiet pyyaml
+          python3 tools/run_tool_tests.py
+
+  deny:
+    name: Dependency policy (cargo-deny)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check

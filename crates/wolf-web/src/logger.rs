@@ -190,13 +190,13 @@ static STATE: RwLock<State> = RwLock::new(State {
     explicit: false,
 });
 
-/// Whether [`LOGGER`] is the process's logger.
+/// Whether the session logger is the process's logger.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// Writes the records of [`STATE`]'s filter to the console.
+/// Writes the records of [`STATE`]'s filter to the console. The session log
+/// ([`wolf_host::session_log`]) sits in front of it, keeping warnings and errors for the
+/// "Export Logs" download whatever the filter says.
 struct WebLogger;
-
-static LOGGER: WebLogger = WebLogger;
 
 impl Log for WebLogger {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
@@ -228,9 +228,11 @@ fn apply(filter: Filter, explicit: bool) {
         *state = State { filter, explicit };
     }
     // Another logger may own the global slot; then there is nothing to switch.
-    if INSTALLED.load(Ordering::Relaxed) || log::set_logger(&LOGGER).is_ok() {
+    if INSTALLED.load(Ordering::Relaxed)
+        || wolf_host::session_log::SessionLogger::install(Some(Box::new(WebLogger)), max)
+    {
         INSTALLED.store(true, Ordering::Relaxed);
-        log::set_max_level(max);
+        log::set_max_level(wolf_host::session_log::SessionLogger::max_level(max));
     }
 }
 
@@ -242,8 +244,8 @@ pub fn set_log_filter(filter: &str) {
     apply(Filter::parse(filter).unwrap_or_default(), true);
 }
 
-/// Installs the console logger if the page asks for a filter, and has not
-/// already been given one by script.
+/// Installs the session log and, if the page asks for a filter, the console output it
+/// names; does nothing when script has already given a filter.
 pub fn init_from_page() {
     if STATE.read().is_ok_and(|state| state.explicit) {
         return;
@@ -257,9 +259,8 @@ pub fn init_from_page() {
     let search = window.location().search().ok();
     let session = stored(window.session_storage().ok().flatten());
     let local = stored(window.local_storage().ok().flatten());
-    if let Some(filter) = discover(search.as_deref(), session.as_deref(), local.as_deref()) {
-        apply(filter, false);
-    }
+    let filter = discover(search.as_deref(), session.as_deref(), local.as_deref());
+    apply(filter.unwrap_or_default(), false);
 }
 
 #[cfg(test)]

@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""
+tools/test_docker_pack.py
+
+Tests for tools/docker_pack.py, the packager image's entry point: what each target runs, what it
+refuses, and where the output goes. Nothing is built; the commands are only planned.
+"""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import docker_pack as dp  # noqa: E402
+
+
+class GameFolder:
+    """A throwaway game folder: Data/ with a .dat inside."""
+
+    def __init__(self, layout="data-folder"):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        if layout == "data-folder":
+            (self.root / "Data" / "BasicData").mkdir(parents=True)
+            (self.root / "Data" / "BasicData" / "Game.dat").write_bytes(b"x")
+        elif layout == "is-data":
+            (self.root / "BasicData").mkdir()
+            (self.root / "BasicData" / "Game.dat").write_bytes(b"x")
+        elif layout == "wolf":
+            (self.root / "Data.wolf").write_bytes(b"x")
+
+    def __enter__(self):
+        return self.root
+
+    def __exit__(self, *exc):
+        self.tmp.cleanup()
+
+
+class GameDataTest(unittest.TestCase):
+    def test_the_data_folder_of_a_game_folder(self):
+        with GameFolder("data-folder") as game:
+            self.assertEqual(dp.game_data(game), game / "Data")
+
+    def test_a_mounted_data_folder_is_its_own_data(self):
+        with GameFolder("is-data") as game:
+            self.assertEqual(dp.game_data(game), game)
+
+    def test_a_data_wolf_archive_counts(self):
+        with GameFolder("wolf") as game:
+            self.assertEqual(dp.game_data(game), game)
+
+    def test_a_missing_or_foreign_folder_is_refused_with_the_mount_hint(self):
+        with self.assertRaisesRegex(dp.PackError, r"-v"):
+            dp.game_data(Path("/no/such/game"))
+        with GameFolder("empty") as game:
+            with self.assertRaisesRegex(dp.PackError, "WOLF RPG"):
+                dp.game_data(game)
+
+
+class PlanTest(unittest.TestCase):
+    def test_web_builds_the_client_and_copies_the_dereferenced_dist(self):
+        with GameFolder() as game:
+            out = game / "dist"
+            plan = dp.plan("web", game, out)
+            (command,) = plan.commands
+            self.assertEqual(command[0], "sh")
+            self.assertTrue(command[1].endswith("crates/wolf-web/build.sh"))
+            self.assertEqual(command[2], str(game / "Data"))
+            self.assertEqual(plan.copy_to, out / "web")
+            self.assertEqual(plan.copy_from.name, "dist")
+            self.assertEqual(plan.result, out / "web")
+
+    def test_linux_runs_the_desktop_packager_for_linux(self):
+        with GameFolder() as game:
+            plan = dp.plan("linux", game, game / "dist")
+            (command,) = plan.commands
+            self.assertTrue(command[1].endswith("tools/package_desktop.py"))
+            self.assertEqual(command[command.index("--platform") + 1], "linux")
+            self.assertEqual(command[command.index("--out-dir") + 1], str(game / "dist" / "linux"))
+            self.assertEqual(command[command.index("--game") + 1], str(game))
+
+    def test_android_runs_the_apk_packager_on_the_data_folder_with_an_optional_soundfont(self):
+        with GameFolder() as game:
+            plan = dp.plan("android", game, game / "dist")
+            (command,) = plan.commands
+            self.assertTrue(command[1].endswith("tools/package_apk.py"))
+            self.assertEqual(command[command.index("--data") + 1], str(game / "Data"))
+            self.assertNotIn("--soundfont", command)
+            with_font = dp.plan("android", game, game / "dist", Path("/fonts/a.sf2"))
+            self.assertIn("/fonts/a.sf2", with_font.commands[0])
+
+    def test_windows_and_macos_are_refused_with_the_reason(self):
+        with GameFolder() as game:
+            for target in ("windows", "macos"):
+                with self.subTest(target=target):
+                    with self.assertRaisesRegex(dp.PackError, target):
+                        dp.plan(target, game, game / "dist")
+
+
+class CommandLineTest(unittest.TestCase):
+    def test_the_output_is_relative_to_the_game_and_defaults_to_dist(self):
+        args = dp.parse_args(["--target", "web", "--output", "dist/"])
+        self.assertEqual(args.game, dp.DEFAULT_GAME)
+        self.assertEqual(args.output, Path("dist"))
+        self.assertEqual(dp.parse_args(["--target", "linux"]).output, dp.DEFAULT_OUTPUT)
+
+    def test_main_reports_a_refusal_with_exit_code_2(self):
+        with GameFolder() as game:
+            self.assertEqual(dp.main(["--target", "windows", "--game", str(game)]), 2)
+            self.assertEqual(dp.main(["--target", "web", "--game", "/no/such/game"]), 2)
+
+    def test_the_target_is_required(self):
+        with self.assertRaises(SystemExit):
+            dp.parse_args([])
+
+
+if __name__ == "__main__":
+    unittest.main()

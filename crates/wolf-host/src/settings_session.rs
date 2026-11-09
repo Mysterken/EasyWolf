@@ -141,6 +141,11 @@ pub struct SettingsSession {
     /// The modal's "Check for Updates" button was pressed and [`Self::take_update_check`] has not
     /// told the front end yet.
     update_check_requested: bool,
+    /// The modal's "Export Logs" button was pressed and [`Self::take_log_export`] has not told
+    /// the front end yet.
+    log_export_requested: bool,
+    /// What the Diagnostics card says about the last export; empty for its standing hint.
+    export_status: String,
     /// What the Storage card says, when the front end set it up. Shown on the system settings
     /// only.
     storage: Option<Storage>,
@@ -194,6 +199,8 @@ impl SettingsSession {
             update_status: UpdateStatus::Unknown,
             open_url: None,
             update_check_requested: false,
+            log_export_requested: false,
+            export_status: String::new(),
             storage: None,
             storage_request: None,
             hud: None,
@@ -258,6 +265,26 @@ impl SettingsSession {
     /// and reports with [`Self::set_update_status`]. The modal already shows the check under way.
     pub fn take_update_check(&mut self) -> bool {
         std::mem::take(&mut self.update_check_requested)
+    }
+
+    /// True once per press of "Export Logs": the front end then saves or shares the log and
+    /// reports with [`Self::set_export_status`].
+    pub fn take_log_export(&mut self) -> bool {
+        std::mem::take(&mut self.log_export_requested)
+    }
+
+    /// What the Diagnostics card says about the last export; empty for its standing hint.
+    pub fn export_status(&self) -> &str {
+        &self.export_status
+    }
+
+    /// Tells the modal how the last export went, in words ("Saved to ...", "Could not save ..."),
+    /// or clears the line with an empty text.
+    pub fn set_export_status(&mut self, status: impl Into<String>) {
+        self.export_status = status.into();
+        if let Some(slint) = &mut self.slint {
+            slint.set_export_status(&self.export_status);
+        }
     }
 
     /// Hands the open modal the About section, on the system settings only.
@@ -645,6 +672,11 @@ impl SettingsSession {
                 }
                 SlintEvent::UseDefaultGamesFolder => {
                     self.storage_request = Some(StorageRequest::UseDefault);
+                }
+                SlintEvent::ExportLogs => {
+                    self.log_export_requested = true;
+                    self.export_status.clear();
+                    slint.set_export_status("");
                 }
                 SlintEvent::CheckForUpdates => {
                     // One check at a time.

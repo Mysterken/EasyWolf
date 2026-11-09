@@ -316,6 +316,8 @@ pub enum SlintEvent {
     CheckForUpdates,
     /// The System tab's "View Release" button, shown while a newer release is known.
     ViewRelease,
+    /// The System tab's "Export Logs" button.
+    ExportLogs,
     /// The Storage card's "Change Games Folder" button.
     ChangeGamesFolder,
     /// The Storage card's "Use Default Games Folder" button.
@@ -778,6 +780,7 @@ impl SlintOverlay {
         ui.on_open_repository_clicked(on(SlintEvent::OpenRepository));
         ui.on_check_updates_clicked(on(SlintEvent::CheckForUpdates));
         ui.on_view_release_clicked(on(SlintEvent::ViewRelease));
+        ui.on_export_logs_clicked(on(SlintEvent::ExportLogs));
         ui.on_change_games_folder_clicked(on(SlintEvent::ChangeGamesFolder));
         ui.on_use_default_games_folder_clicked(on(SlintEvent::UseDefaultGamesFolder));
         let names = soundfont_names(settings, soundfonts);
@@ -1256,6 +1259,15 @@ impl SlintOverlay {
         self.fresh = true;
     }
 
+    /// Tells the Diagnostics card how the last export went (empty for the standing hint).
+    pub fn set_export_status(&mut self, status: &str) {
+        if self.ui.get_export_status() == status {
+            return;
+        }
+        self.ui.set_export_status(status.into());
+        self.fresh = true;
+    }
+
     /// Draws the modal if anything changed since the last draw and returns whether it did. The
     /// frame is then available from [`Self::copy_to_layer`] and [`Self::render`].
     pub fn refresh(&mut self) -> bool {
@@ -1381,6 +1393,8 @@ pub enum ModalSpot {
     CheckUpdates,
     /// The System tab's "View Release" button.
     ViewRelease,
+    /// The System tab's "Export Logs" button.
+    ExportLogs,
     /// The System tab's "Change Games Folder" button.
     ChangeFolder,
     /// The System tab's "Use Default Games Folder" button.
@@ -1407,6 +1421,7 @@ impl SlintOverlay {
             ModalSpot::Repository => self.ui.get_repository_spot(),
             ModalSpot::CheckUpdates => self.ui.get_check_spot(),
             ModalSpot::ViewRelease => self.ui.get_view_release_spot(),
+            ModalSpot::ExportLogs => self.ui.get_export_spot(),
             ModalSpot::Outside => self.ui.get_outside_spot(),
         };
         // A drawer that is still sliding in reports where its widgets will be.

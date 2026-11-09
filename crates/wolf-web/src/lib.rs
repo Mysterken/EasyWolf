@@ -31,6 +31,7 @@
 pub mod audio;
 pub mod canvas;
 pub mod clock;
+pub mod diagnostics;
 pub mod folder;
 pub mod input;
 pub mod listeners;
@@ -368,6 +369,7 @@ impl WebGame {
     /// returns takes the touch gamepad's buttons and the SoundFont.
     pub fn start(mut self, canvas_id: &str) -> Result<WebRunner, JsValue> {
         logger::init_from_page();
+        diagnostics::install_panic_hook();
         let window = web_sys::window().ok_or("no window")?;
         let document = window.document().ok_or("no document")?;
         let canvas: HtmlCanvasElement = document
@@ -400,6 +402,7 @@ impl WebGame {
             }
         ));
         document.set_title(&loaded.title);
+        wolf_host::crash_report::set_game(Some(loaded.title.clone()));
         let fps = loaded.fps;
         // Saves are kept per game, under its title.
         let loaded_title = loaded.title.clone();
@@ -991,6 +994,11 @@ impl Runner {
                     let _ = root.remove_attribute("data-settings-open");
                 }
             }
+        }
+        // "Export Logs": easywolf.log is downloaded and the modal says so.
+        if self.session.take_log_export() {
+            let status = diagnostics::export_logs(&self.document, Some(self.title.clone()));
+            self.session.set_export_status(status);
         }
         // "Return to Launcher" has nowhere to go in a page that is the whole app: the press only
         // closes the modal.
