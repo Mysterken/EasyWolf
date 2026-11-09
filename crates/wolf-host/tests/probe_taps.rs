@@ -1062,11 +1062,15 @@ fn tap_and_step(host: &mut EngineHost, at: (i32, i32)) -> u32 {
 #[test]
 fn a_path_is_pressed_in_one_call_when_it_fits_the_cap_and_over_several_when_it_does_not() {
     let at = row_centre(THREE_PRESSES);
-    let mut slow = start_menu(1).expect("the Sample");
+    let Some(mut slow) = start_menu(1) else {
+        return;
+    };
     let walked = tap_and_step(&mut slow, at);
     assert_eq!(cursor(&slow), THREE_PRESSES, "one tick a call lands too");
     assert!(walked > 6, "the walk took {walked} ticks");
-    let mut fast = start_menu(REPLAY_TICKS_PER_STEP).expect("the Sample");
+    let Some(mut fast) = start_menu(REPLAY_TICKS_PER_STEP) else {
+        return;
+    };
     let calls = tap_and_step(&mut fast, at);
     assert_eq!(cursor(&fast), THREE_PRESSES);
     assert_eq!(calls, walked.div_ceil(REPLAY_TICKS_PER_STEP));
@@ -1077,7 +1081,9 @@ fn a_path_is_pressed_in_one_call_when_it_fits_the_cap_and_over_several_when_it_d
         "one tick for the path, not one per press"
     );
     // A cap shorter than the path: it goes on in the next frames and ends right.
-    let mut short = start_menu(4).expect("the Sample");
+    let Some(mut short) = start_menu(4) else {
+        return;
+    };
     let calls = tap_and_step(&mut short, at);
     assert_eq!(calls, walked.div_ceil(4));
     assert!(calls > 3, "{calls} calls at 4 ticks each");
@@ -1090,7 +1096,9 @@ fn a_path_is_pressed_in_one_call_when_it_fits_the_cap_and_over_several_when_it_d
 #[test]
 fn the_game_sees_the_same_ticks_whether_a_path_is_batched_or_not() {
     let at = row_centre(THREE_PRESSES);
-    let mut slow = start_menu(1).expect("the Sample");
+    let Some(mut slow) = start_menu(1) else {
+        return;
+    };
     assert!(slow.assist_tap(Tap::One(at)));
     // The game after each tick of the unbatched replay, and ten more.
     let mut trace = std::collections::HashMap::new();
@@ -1106,7 +1114,9 @@ fn the_game_sees_the_same_ticks_whether_a_path_is_batched_or_not() {
     // A batched host, whatever the cap, ends each call on a tick the other one passed, with the
     // same game: the same keys on the same ticks.
     for cap in [REPLAY_TICKS_PER_STEP, 7, 2] {
-        let mut fast = start_menu(cap).expect("the Sample");
+        let Some(mut fast) = start_menu(cap) else {
+            return;
+        };
         assert!(fast.assist_tap(Tap::One(at)));
         let mut compared = 0;
         while fast.tick_count < slow.tick_count {

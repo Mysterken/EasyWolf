@@ -954,15 +954,21 @@ pub(crate) mod tests {
         std::fs::write(dir.join("BGM/Theme.OGG"), b"x").unwrap();
         let audio = DesktopAudio::silent(Some(dir.clone()));
         let step = Some(dir.join("se/Step.ogg"));
-        assert_eq!(audio.library.files.resolve("SE/STEP.ogg", "SE"), step);
-        assert_eq!(audio.library.files.resolve(r"SE\step.OGG", "SE"), step);
-        assert_eq!(
-            audio.library.files.resolve("step.ogg", "SE"),
-            step,
-            "fallback folder"
-        );
+        let same_file = |found: Option<std::path::PathBuf>, want: &Option<std::path::PathBuf>| {
+            // A case-insensitive disk (NTFS, APFS) may answer with the caller's spelling:
+            // the file is the same one.
+            assert!(found.as_ref().is_some_and(|p| p.is_file()));
+            assert_eq!(
+                found.and_then(|p| p.canonicalize().ok()),
+                want.as_ref().and_then(|p| p.canonicalize().ok())
+            );
+        };
+        same_file(audio.library.files.resolve("SE/STEP.ogg", "SE"), &step);
+        same_file(audio.library.files.resolve(r"SE\step.OGG", "SE"), &step);
+        // the fallback folder
+        same_file(audio.library.files.resolve("step.ogg", "SE"), &step);
         let theme = Some(dir.join("BGM/Theme.OGG"));
-        assert_eq!(audio.library.files.resolve("bgm/theme.ogg", "BGM"), theme);
+        same_file(audio.library.files.resolve("bgm/theme.ogg", "BGM"), &theme);
         assert_eq!(audio.library.files.resolve("SE/Nope.ogg", "SE"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

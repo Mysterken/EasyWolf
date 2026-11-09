@@ -76,7 +76,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let rows = uv.y * source.y - 0.5;
         let scan = 0.78 + 0.22 * cos(6.2831853 * rows);
         var mask = vec3<f32>(0.96, 0.96, 0.96);
-        mask[u32(floor(local.x)) % 3u] = 1.0;
+        let idx = u32(floor(local.x)) % 3u;
+        if (idx == 0u) {
+            mask.x = 1.0;
+        } else if (idx == 1u) {
+            mask.y = 1.0;
+        } else {
+            mask.z = 1.0;
+        }
         let centered = uv * 2.0 - vec2<f32>(1.0, 1.0);
         let vignette = 1.0 - 0.12 * dot(centered, centered);
         color = mix(color, color * scan * mask * vignette, strength);
