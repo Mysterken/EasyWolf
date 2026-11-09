@@ -110,16 +110,17 @@ jobs:
           </html>
           EOF
           find docs/public/book/api -size +5M -delete || true
+          rm -rf target/
 
       - name: Generate Code Coverage Dashboard
         run: |
           rm -rf docs/public/book/coverage
-          cargo llvm-cov --workspace --html --output-dir docs/public/book/cov-tmp --no-fail-fast || true
+          cargo llvm-cov --workspace --exclude wolf-android --exclude wolf-web --lib --tests --html --output-dir docs/public/book/cov-tmp --no-fail-fast || true
           if [ -d docs/public/book/cov-tmp/html ]; then
             mv docs/public/book/cov-tmp/html docs/public/book/coverage
           else
             mkdir -p docs/public/book/coverage
-            echo "<h1>Coverage report generated on test suite runs</h1>" > docs/public/book/coverage/index.html
+            echo '<!DOCTYPE html><html><head><title>Coverage</title></head><body><h1>Coverage report generated on test suite runs</h1></body></html>' > docs/public/book/coverage/index.html
           fi
           rm -rf docs/public/book/cov-tmp target/
 
