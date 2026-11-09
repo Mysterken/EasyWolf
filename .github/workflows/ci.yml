@@ -116,6 +116,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
       # oboe-sys compiles C++: it needs the NDK's clang, which the runner image carries.
       - name: Point the C toolchain at the NDK
         run: |
