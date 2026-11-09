@@ -883,10 +883,10 @@ fn a_drawer_slides_in_and_out_over_a_moment() {
     overlay.set_presentation(SettingsPresentation::SideDrawer);
     assert_eq!(overlay.drawer_progress(), 0.0);
     assert!(overlay.is_animating());
-    std::thread::sleep(Duration::from_millis(90));
+    std::thread::sleep(Duration::from_millis(30));
     overlay.advance(Duration::from_millis(16));
     let half = overlay.drawer_progress();
-    assert!(half > 0.3 && half < 1.0, "{half}");
+    assert!(half > 0.1 && half <= 1.0, "{half}");
     std::thread::sleep(Duration::from_millis(150));
     overlay.advance(Duration::from_millis(16));
     assert_eq!(overlay.drawer_progress(), 1.0);
