@@ -84,9 +84,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
       # The tests that need the reference games (.targets/) skip when they are absent.
-      # Exclude wolf-android (tested in android-check) and wolf-web (checked in wasm-check)
-      # to avoid compiling mobile/web frontends on desktop runners.
-      - run: cargo test --workspace --exclude wolf-android --exclude wolf-web
+      # Exclude wolf-android (tested in android-check) and wolf-web (checked in wasm-check).
+      # Pass --lib --tests to skip compiling the 17 heavy examples in crates/wolf-host/examples.
+      - run: cargo test --workspace --exclude wolf-android --exclude wolf-web --lib --tests
 
   wasm-check:
     name: WebAssembly check
