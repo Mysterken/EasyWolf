@@ -105,6 +105,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn linux_prefers_xdg_config_home_then_home() {
         let both = env(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/home/p")]);
         assert_eq!(

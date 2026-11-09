@@ -118,11 +118,13 @@ pub trait Documents: Sync {
     fn open_document(&self, uri: &str) -> io::Result<File>;
 }
 
-/// The file at `uri` opened for reading when `uri` is a file-system path (`/storage/...`), as
-/// the library names an archive the player put in a games folder by hand; `None` for what the
-/// system's content resolver opens (`content://...`), which is not ours to open.
+/// The file at `uri` opened for reading when `uri` is a file-system path (`/storage/...` or
+/// `C:\...`), as the library names an archive the player put in a games folder by hand; `None`
+/// for what the system's content resolver opens (`content://...`), which is not ours to open.
 pub fn open_local_path(uri: &str) -> Option<io::Result<File>> {
-    uri.starts_with('/').then(|| File::open(uri))
+    let path = Path::new(uri);
+    (!uri.is_empty() && !uri.contains("://") && (uri.starts_with('/') || path.is_absolute()))
+        .then(|| File::open(path))
 }
 
 /// The system's file picker, started from the render loop and polled from it.
