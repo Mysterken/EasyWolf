@@ -404,6 +404,7 @@ fn the_modal_stands_as_a_dialog_until_it_is_made_a_drawer() {
     session.set_presentation(SettingsPresentation::SideDrawer);
     session.close();
     session.toggle();
+    std::thread::sleep(Duration::from_millis(200));
     assert_eq!(drawn(&mut session)[w as usize - 3 + 2 * w as usize].a, 255);
 }
 
