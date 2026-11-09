@@ -386,13 +386,15 @@ fn the_modal_stands_as_a_dialog_until_it_is_made_a_drawer() {
     assert_eq!(session.presentation(), SettingsPresentation::SideDrawer);
     let (w, h) = (1280, 720);
     session.toggle();
-    std::thread::sleep(Duration::from_millis(200));
     let drawn = |session: &mut SettingsSession| {
         session
             .compose(w, h, &HudStats::default())
             .pixels()
             .to_vec()
     };
+    // The first compose creates self.slint and starts the 180 ms drawer slide.
+    let _ = drawn(&mut session);
+    std::thread::sleep(Duration::from_millis(220));
     let drawer = drawn(&mut session);
     // The top right corner of the window is the drawer's card, not the backdrop.
     let corner = drawer[w as usize - 3 + 2 * w as usize];
@@ -405,7 +407,8 @@ fn the_modal_stands_as_a_dialog_until_it_is_made_a_drawer() {
     session.set_presentation(SettingsPresentation::SideDrawer);
     session.close();
     session.toggle();
-    std::thread::sleep(Duration::from_millis(200));
+    let _ = drawn(&mut session);
+    std::thread::sleep(Duration::from_millis(220));
     assert_eq!(drawn(&mut session)[w as usize - 3 + 2 * w as usize].a, 255);
 }
 
