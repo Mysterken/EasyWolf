@@ -24,6 +24,7 @@ TEST_FILES = [
     "tools/test_format_coverage_report.py",
     "tools/test_format_play_portal.py",
     "tools/test_build_docs.py",
+    "tools/test_generate_toc.py",
     "tools/test_compress_release.py",
 ]
 
