@@ -68,3 +68,7 @@ crates/wolf-web/dist/
 /fuzz/target/
 /fuzz/artifacts/
 /fuzz/corpus/
+
+# Documentation portal build output
+docs/public/book/
+.playwright-mcp/

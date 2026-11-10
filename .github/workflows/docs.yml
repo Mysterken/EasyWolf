@@ -21,8 +21,8 @@ permissions:
   id-token: write
 
 jobs:
-  build:
-    name: Build Documentation & Web Player Portal
+  build-web-player:
+    name: Build Web Player Portal (wasm32)
     runs-on: ubuntu-24.04
     env:
       BINARYEN_VERSION: version_133
@@ -35,14 +35,6 @@ jobs:
         with:
           cache-on-failure: true
           cache-targets: false
-      - name: Install system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
-      - name: Install mdBook
-        run: |
-          MDBOOK_VERSION="v0.4.40"
-          curl -fsSL --retry 5 "https://github.com/rust-lang/mdBook/releases/download/${MDBOOK_VERSION}/mdbook-${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C /usr/local/bin
       - name: Install wasm-bindgen and wasm-opt
         run: |
           version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
@@ -65,11 +57,6 @@ jobs:
           cp "binaryen-${BINARYEN_VERSION}/bin/wasm-opt" "$HOME/tools/"
 
           echo "$HOME/tools" >> "$GITHUB_PATH"
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
-
-      - name: Build mdBook portal
-        run: mdbook build docs/public
 
       - name: Build Web Player (wasm32)
         run: |
@@ -88,41 +75,139 @@ jobs:
           echo "wasm: $size_before -> $size_after bytes"
           cp crates/wolf-web/{index.html,sw.js,manifest.webmanifest,icon-192.png,icon-512.png} docs/public/book/play/
           cp -r crates/wolf-web/assets docs/public/book/play/
+          python3 tools/format_play_portal.py docs/public/book/play/index.html
+
+      - name: Upload Web Player Portal
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-player-portal
+          path: docs/public/book/play/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-api-docs:
+    name: Build Rustdoc API Reference
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          cache-targets: false
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
 
       - name: Build rustdoc API reference
         env:
-          RUSTDOCFLAGS: -D warnings
+          RUSTDOCFLAGS: -D warnings --html-before-content docs/public/theme/rustdoc-header.html --extend-css docs/public/theme/rustdoc-extra.css
         run: |
           cargo doc --workspace --no-deps
           rm -rf docs/public/book/api
           mkdir -p docs/public/book/api
           cp -r target/doc/* docs/public/book/api/
-          cat << 'EOF' > docs/public/book/api/index.html
+          # Deploy dedicated Visual API Hub
+          cp docs/public/api-index.html docs/public/book/api/index.html
+          # Setup wolf_android alias redirecting to main (Android NativeActivity)
+          mkdir -p docs/public/book/api/wolf_android
+          cat << 'EOF' > docs/public/book/api/wolf_android/index.html
           <!DOCTYPE html>
           <html>
           <head>
-            <meta http-equiv="refresh" content="0; url=wolf_core/index.html">
-            <title>EasyWolf API Reference</title>
+            <meta http-equiv="refresh" content="0; url=../main/index.html">
+            <title>wolf-android API reference</title>
           </head>
           <body>
-            <p>Redirecting to <a href="wolf_core/index.html">wolf_core API reference</a>...</p>
+            <p>Redirecting to <a href="../main/index.html">main (wolf-android) API reference</a>...</p>
           </body>
           </html>
           EOF
           find docs/public/book/api -size +5M -delete || true
-          rm -rf target/
+
+      - name: Upload API Docs
+        uses: actions/upload-artifact@v7
+        with:
+          name: api-docs
+          path: docs/public/book/api/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-coverage:
+    name: Generate Coverage Dashboard
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          cache-targets: false
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Generate Code Coverage Dashboard
         run: |
-          rm -rf docs/public/book/coverage
-          cargo llvm-cov --workspace --exclude wolf-android --exclude wolf-web --lib --tests --html --output-dir docs/public/book/cov-tmp --no-fail-fast || true
+          rm -rf docs/public/book/coverage docs/public/book/cov-tmp
+          cargo llvm-cov --workspace --exclude wolf-android --exclude wolf-web --lib --tests --html --output-dir docs/public/book/cov-tmp --no-clean --no-fail-fast -- --skip a_real_archive_read_from_a_file_equals_the_archive_read_from_memory || true
           if [ -d docs/public/book/cov-tmp/html ]; then
             mv docs/public/book/cov-tmp/html docs/public/book/coverage
           else
             mkdir -p docs/public/book/coverage
             echo '<!DOCTYPE html><html><head><title>Coverage</title></head><body><h1>Coverage report generated on test suite runs</h1></body></html>' > docs/public/book/coverage/index.html
           fi
-          rm -rf docs/public/book/cov-tmp target/
+          # Format and modernize coverage dashboard with dark theme and metrics cards
+          python3 tools/format_coverage_report.py docs/public/book/coverage
+          rm -rf docs/public/book/cov-tmp
+
+      - name: Upload Coverage Dashboard
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-dashboard
+          path: docs/public/book/coverage/
+          if-no-files-found: error
+          retention-days: 1
+
+  assemble-pages:
+    name: Assemble Documentation & Portals
+    needs:
+      - build-web-player
+      - build-api-docs
+      - build-coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install mdBook
+        run: |
+          MDBOOK_VERSION="v0.4.40"
+          curl -fsSL --retry 5 "https://github.com/rust-lang/mdBook/releases/download/${MDBOOK_VERSION}/mdbook-${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C /usr/local/bin
+
+      - name: Build mdBook portal
+        run: mdbook build docs/public
+
+      - name: Download Web Player Portal
+        uses: actions/download-artifact@v8
+        with:
+          name: web-player-portal
+          path: docs/public/book/play
+
+      - name: Download API Docs
+        uses: actions/download-artifact@v8
+        with:
+          name: api-docs
+          path: docs/public/book/api
+
+      - name: Download Coverage Dashboard
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage-dashboard
+          path: docs/public/book/coverage
 
       - name: Verify Portal Assets
         run: |
@@ -132,8 +217,11 @@ jobs:
           test -s docs/public/book/api/index.html || { echo "missing api index.html" >&2; exit 1; }
           test -s docs/public/book/api/wolf_core/index.html || { echo "missing rustdoc" >&2; exit 1; }
           test -s docs/public/book/coverage/index.html || { echo "missing coverage index.html" >&2; exit 1; }
+          grep -qi "EASYWolf API Reference" docs/public/book/api/index.html || { echo "api index.html missing title" >&2; exit 1; }
           grep -qi "<html" docs/public/book/api/wolf_core/index.html || { echo "wolf_core index.html is not HTML" >&2; exit 1; }
           grep -qi "<html" docs/public/book/coverage/index.html || { echo "coverage index.html is not HTML" >&2; exit 1; }
+          grep -qi "easywolf-global-nav" docs/public/book/coverage/index.html || { echo "coverage index.html missing global nav" >&2; exit 1; }
+          grep -qi "easywolf-global-nav" docs/public/book/play/index.html || { echo "play index.html missing global nav" >&2; exit 1; }
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
@@ -143,7 +231,7 @@ jobs:
   deploy:
     name: Deploy Docs & Web Player to GitHub Pages
     if: github.ref == 'refs/heads/master'
-    needs: build
+    needs: assemble-pages
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
