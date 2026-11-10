@@ -74,6 +74,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import compress_release  # noqa: E402
 import make_android_icon  # noqa: E402
 import pe_icon  # noqa: E402
 
@@ -311,22 +312,37 @@ STORED_SUFFIXES = {
 }
 
 
-def inject_assets(apk_path, data_dir, left_out):
+def inject_assets(apk_path, data_dir, left_out, compress="none"):
     """Adds the files `left_out` of `data_dir` to the APK as assets/Data/<path>. The names are
     UTF-8 (zipfile sets the flag for a name that is not ASCII). The compressed formats are
     stored and the rest deflated, as aapt does. Returns the number of entries added."""
-    with zipfile.ZipFile(apk_path, "a") as zf:
-        present = set(zf.namelist())
+    temp_dir = None
+    source_dir = Path(data_dir)
+    if compress != "none" and left_out:
+        temp_dir = tempfile.TemporaryDirectory(prefix="easywolf-inject-")
+        source_dir = Path(temp_dir.name)
         for relative in left_out:
-            name = "assets/Data/" + relative.as_posix()
-            if name in present:
-                fail(f"{apk_path}: {name} is in the APK already")
-            stored = relative.suffix.lower() in STORED_SUFFIXES
-            zf.write(
-                Path(data_dir) / relative,
-                name,
-                compress_type=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED,
-            )
+            dest = source_dir / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(Path(data_dir) / relative, dest)
+        compress_release.optimize_assets(source_dir, profile=compress)
+
+    try:
+        with zipfile.ZipFile(apk_path, "a") as zf:
+            present = set(zf.namelist())
+            for relative in left_out:
+                name = "assets/Data/" + relative.as_posix()
+                if name in present:
+                    fail(f"{apk_path}: {name} is in the APK already")
+                stored = relative.suffix.lower() in STORED_SUFFIXES
+                zf.write(
+                    source_dir / relative,
+                    name,
+                    compress_type=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED,
+                )
+    finally:
+        if temp_dir is not None:
+            temp_dir.cleanup()
     return len(left_out)
 
 
@@ -1084,6 +1100,8 @@ def package_apk(args):
             stage_blank_assets()
         else:
             left_out = stage_assets(data_dir, soundfonts)
+            if args.compress != "none":
+                compress_release.optimize_assets(STAGING_ASSETS_DIR / "Data", profile=args.compress)
             staged_count, staged_size = tree_stats(STAGING_ASSETS_DIR / "Data")
             midi_count = count_midi(STAGING_ASSETS_DIR / "Data" / "BGM")
             # What the Data folder is to hold: the source's files that pass the filter, and the
@@ -1100,7 +1118,7 @@ def package_apk(args):
     java_dir.cleanup()
     if left_out:
         print(f"  Adding {len(left_out)} files aapt refuses (non-ASCII names) to the APK...")
-        inject_assets(dest_apk, data_dir, left_out)
+        inject_assets(dest_apk, data_dir, left_out, compress=args.compress)
     align_and_sign(dest_apk, env, release=not args.dev)
 
     apk_size_mb = dest_apk.stat().st_size / (1024 * 1024)
@@ -1129,6 +1147,8 @@ def parse_args(argv=None):
                              f"({STORAGE_PERMISSION}), built with the {STORAGE_FEATURE} feature as "
                              f"{STORAGE_LABEL!r}, id {STORAGE_PACKAGE}; refused with --data or --target")
     parser.add_argument("--out-dir", default="dist/android")
+    parser.add_argument("--compress", choices=compress_release.PROFILES, default="none",
+                        help="asset compression profile: none (default), lossless (oxipng), balanced, or lossy")
     parser.add_argument("--soundfont", type=Path,
                         help="a .sf2 to bundle in addition to any beside the game")
     parser.add_argument("--dev", action="store_true", help="build debug APK instead of release")

@@ -202,9 +202,9 @@ web-stream PORT="8080" GAME=game:
 # tools/package_apk.py (--dev, --soundfont FILE, --no-smoke). The blank app, with no game, is
 # `python3 tools/package_apk.py --blank`.
 [group('package')]
-[doc('Package a game as a standalone Android APK')]
-apk GAME=game OUT="dist/android" *EXTRA:
-    python3 tools/package_apk.py --data {{quote(GAME)}} --out-dir {{OUT}} {{EXTRA}}
+[doc('Package a game as a standalone Android APK (COMPRESS: none, lossless, balanced, lossy)')]
+apk GAME=game OUT="dist/android" COMPRESS="none" *EXTRA:
+    python3 tools/package_apk.py --data {{quote(GAME)}} --out-dir {{OUT}} --compress {{quote(COMPRESS)}} {{EXTRA}}
 
 # The engine app's storage flavour: All files access on top of the default build's VIBRATE, named
 # "EasyWolf" with the id com.easywolf.engine; the default (restricted) build is com.easywolf.engine.restricted,
@@ -239,19 +239,19 @@ package-windows OUT="dist/windows" *EXTRA:
 # PLATFORM linux (a standalone folder: Game, Game.ini, Data, icon.png, a .desktop entry) and macos
 # (a <title>.app bundle) build wolf-desktop natively, so run them on that system.
 [group('package')]
-[doc('Package an authentic desktop game release (PLATFORM: windows, linux or macos)')]
-package-desktop GAME=game OUT="dist/desktop" PLATFORM="windows":
-    python3 tools/package_desktop.py --platform {{quote(PLATFORM)}} --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}}
+[doc('Package an authentic desktop game release (PLATFORM: windows, linux or macos; COMPRESS: none, lossless, balanced, lossy)')]
+package-desktop GAME=game OUT="dist/desktop" PLATFORM="windows" COMPRESS="none":
+    python3 tools/package_desktop.py --platform {{quote(PLATFORM)}} --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}} --compress {{quote(COMPRESS)}}
 
 [group('package')]
-[doc('Package a standalone Linux game folder (build on Linux)')]
-package-desktop-linux GAME=game OUT="dist/desktop":
-    python3 tools/package_desktop.py --platform linux --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}}
+[doc('Package a standalone Linux game folder (build on Linux; COMPRESS: none, lossless, balanced, lossy)')]
+package-desktop-linux GAME=game OUT="dist/desktop" COMPRESS="none":
+    python3 tools/package_desktop.py --platform linux --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}} --compress {{quote(COMPRESS)}}
 
 [group('package')]
-[doc('Package a macOS .app bundle (build on a Mac)')]
-package-desktop-macos GAME=game OUT="dist/desktop":
-    python3 tools/package_desktop.py --platform macos --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}}
+[doc('Package a macOS .app bundle (build on a Mac; COMPRESS: none, lossless, balanced, lossy)')]
+package-desktop-macos GAME=game OUT="dist/desktop" COMPRESS="none":
+    python3 tools/package_desktop.py --platform macos --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}} --compress {{quote(COMPRESS)}}
 
 # --- audits -------------------------------------------------------------------------------------
 
