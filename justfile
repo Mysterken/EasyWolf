@@ -165,6 +165,8 @@ web-drop PORT="8080":
     @echo "Serving the drop page on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
     python3 -m http.server --directory target/web-drop --bind 127.0.0.1 {{PORT}}
 
+alias drop := web-drop
+
 # Zips GAME (a Data folder, default: EASYWOLF_DATA_DIR) and serves it on http://127.0.0.1:PORT/ to
 # be streamed by byte ranges. F1 in the page shows the download progress. MIDI music uses the
 # SoundFont build.sh would link (set EASYWOLF_SOUNDFONT to choose one).
