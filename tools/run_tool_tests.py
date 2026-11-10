@@ -21,6 +21,9 @@ TEST_FILES = [
     "tools/test_ksy_schemas.py",
     "tools/test_lint_boundaries.py",
     "tools/test_docker_pack.py",
+    "tools/test_format_coverage_report.py",
+    "tools/test_format_play_portal.py",
+    "tools/test_build_docs.py",
 ]
 
 

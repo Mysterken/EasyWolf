@@ -363,6 +363,48 @@ coverage *EXTRA:
         echo "cargo-llvm-cov not found. Install: cargo install cargo-llvm-cov --locked && rustup component add llvm-tools-preview"; \
     fi
 
+# --- docs ---------------------------------------------------------------------------------------
+
+# Full documentation portal: mdBook manual, Web Player (wasm32), Rustdoc API Hub, and code coverage.
+# Assembles all subsystems into docs/public/book/ and starts the local portal server on http://localhost:PORT/EasyWolf/
+[group('docs')]
+[doc('Build the full portal (manual, web player, api hub, coverage) and serve it')]
+docs PORT="8080" *EXTRA:
+    python3 tools/build_docs.py --serve --port {{PORT}} {{EXTRA}}
+
+# Builds all subsystems into docs/public/book/ statically without starting a server.
+# Pass --coverage to run cargo llvm-cov test suite, or --fast to skip wasm/coverage builds.
+[group('docs')]
+[doc('Assemble the full documentation portal into docs/public/book/')]
+docs-build *EXTRA:
+    python3 tools/build_docs.py {{EXTRA}}
+
+# Fast documentation build focusing on code coverage (skips wasm player and rustdoc rebuilds).
+[group('docs')]
+[doc('Build code coverage report for the docs fast (skips wasm player & api docs)')]
+docs-cov *EXTRA:
+    python3 tools/build_docs.py --no-wasm --no-api --coverage {{EXTRA}}
+
+# Fast interactive dev server with hot-reload for authoring documentation in docs/public/.
+[group('docs')]
+[doc('Interactive live-reloading dev server for documentation authoring')]
+docs-dev PORT="3000":
+    @if command -v mdbook >/dev/null 2>&1; then \
+        mdbook serve docs/public --port {{PORT}} --open; \
+    elif [ -x "$HOME/.cargo/bin/mdbook" ]; then \
+        "$HOME/.cargo/bin/mdbook" serve docs/public --port {{PORT}} --open; \
+    elif [ -x "$HOME/.local/bin/mdbook" ]; then \
+        "$HOME/.local/bin/mdbook" serve docs/public --port {{PORT}} --open; \
+    else \
+        echo "mdbook not found. Install: cargo install mdbook"; exit 1; \
+    fi
+
+# Serves the already-built portal from docs/public/book/ without rebuilding.
+[group('docs')]
+[doc('Serve the built documentation portal without rebuilding')]
+docs-serve PORT="8080":
+    python3 tools/serve_docs.py --port {{PORT}}
+
 # --- maintenance --------------------------------------------------------------------------------
 
 [group('maintenance')]

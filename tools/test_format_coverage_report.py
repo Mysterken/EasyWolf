@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/format_coverage_report.py."""
+
+import pathlib
+import shutil
+import sys
+import tempfile
+import unittest
+
+Path = pathlib.Path
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from format_coverage_report import (  # noqa: E402
+    clean_file_path,
+    extract_crate_breakdown,
+    format_coverage,
+    parse_total_metrics,
+)
+
+
+
+class TestFormatCoverageReport(unittest.TestCase):
+
+    def test_clean_file_path(self):
+        # GitHub runner path
+        path1 = "/home/runner/work/EasyWolf/EasyWolf/crates/wolf-core/src/event/mod.rs"
+        self.assertEqual(clean_file_path(path1), "crates/wolf-core/src/event/mod.rs")
+
+        # Local workspace path
+        path2 = "/home/dana/projects/EasyWolf/crates/wolf-parsers/src/database.rs"
+        self.assertEqual(clean_file_path(path2), "crates/wolf-parsers/src/database.rs")
+
+        # Relative path
+        path3 = "crates/wolf-render/src/rasterizer.rs"
+        self.assertEqual(clean_file_path(path3), "crates/wolf-render/src/rasterizer.rs")
+
+    def test_parse_total_metrics(self):
+        sample_html = """
+        <table>
+          <tr><th>Filename</th><th>Regions</th><th>Functions</th><th>Lines</th></tr>
+          <tr><td><a href="foo.html">crates/wolf-core/foo.rs</a></td><td>85.0%</td><td>90.0%</td><td>95.0%</td></tr>
+          <tr><td>Total</td><td>89.4%</td><td>91.8%</td><td>91.7%</td></tr>
+        </table>
+        """
+        lines, funcs, regions = parse_total_metrics(sample_html)
+        self.assertEqual(lines, "91.7%")
+        self.assertEqual(funcs, "91.8%")
+        self.assertEqual(regions, "89.4%")
+
+    def test_extract_crate_breakdown(self):
+        sample_html = """
+        <table>
+          <tr><td><a href="foo.html">crates/wolf-core/src/lib.rs</a></td><td>95.0% (95/100)</td></tr>
+          <tr><td><a href="bar.html">crates/wolf-parsers/src/lib.rs</a></td><td>100.0% (50/50)</td></tr>
+        </table>
+        """
+        crates = extract_crate_breakdown(sample_html)
+        self.assertIn("wolf-core", crates)
+        self.assertEqual(crates["wolf-core"]["lines_pct"], "95.0%")
+        self.assertIn("wolf-parsers", crates)
+        self.assertEqual(crates["wolf-parsers"]["lines_pct"], "100.0%")
+
+    def test_format_coverage_end_to_end(self):
+        temp_dir = Path(tempfile.mkdtemp(prefix="cov_test_"))
+        try:
+            # Create mock coverage files
+            style_css = temp_dir / "style.css"
+            style_css.write_text("/* llvm-cov original */\nbody { margin: 0; }", encoding="utf-8")
+
+            index_html = temp_dir / "index.html"
+            index_html.write_text("""<!DOCTYPE html>
+<html>
+<head><link rel="stylesheet" href="style.css"></head>
+<body>
+<h2>Coverage Report</h2>
+<table>
+  <tr><th>Filename</th><th>Regions</th><th>Functions</th><th>Lines</th></tr>
+  <tr><td><a href="sub/mod.rs.html">/runner/work/crates/wolf-core/src/mod.rs</a></td><td>90.0%</td><td>90.0%</td><td>92.0%</td></tr>
+  <tr><td>Total</td><td>88.0%</td><td>90.0%</td><td>91.5%</td></tr>
+</table>
+</body>
+</html>""", encoding="utf-8")
+
+            sub_dir = temp_dir / "sub"
+            sub_dir.mkdir()
+            source_html = sub_dir / "mod.rs.html"
+            source_html.write_text("""<!DOCTYPE html>
+<html>
+<head><link rel="stylesheet" href="../style.css"></head>
+<body>
+<pre><code>fn test() {}</code></pre>
+</body>
+</html>""", encoding="utf-8")
+
+            # Run formatter
+            format_coverage(temp_dir)
+
+            # Assert style.css updated
+            updated_css = style_css.read_text(encoding="utf-8")
+            self.assertIn("EASYWolf Modern Coverage Theme", updated_css)
+
+            # Assert index.html modernized
+            updated_index = index_html.read_text(encoding="utf-8")
+            self.assertIn("easywolf-global-nav", updated_index)
+            self.assertIn("cov-dashboard-wrap", updated_index)
+            self.assertIn("crates/wolf-core/src/mod.rs", updated_index)
+            self.assertNotIn("/runner/work/", updated_index)
+
+            # Assert source view updated
+            updated_source = source_html.read_text(encoding="utf-8")
+            self.assertIn("Back to Coverage Overview", updated_source)
+            self.assertIn('href="/EasyWolf/coverage/"', updated_source)
+            self.assertIn("easywolf-global-nav", updated_source)
+
+        finally:
+            shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    unittest.main()
