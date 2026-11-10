@@ -391,15 +391,7 @@ docs-cov *EXTRA:
 [group('docs')]
 [doc('Interactive live-reloading dev server for documentation authoring')]
 docs-dev PORT="3000":
-    @if command -v mdbook >/dev/null 2>&1; then \
-        mdbook serve docs/public --port {{PORT}} --open; \
-    elif [ -x "$HOME/.cargo/bin/mdbook" ]; then \
-        "$HOME/.cargo/bin/mdbook" serve docs/public --port {{PORT}} --open; \
-    elif [ -x "$HOME/.local/bin/mdbook" ]; then \
-        "$HOME/.local/bin/mdbook" serve docs/public --port {{PORT}} --open; \
-    else \
-        echo "mdbook not found. Install: cargo install mdbook"; exit 1; \
-    fi
+    python3 tools/build_docs.py --fast --serve --port {{PORT}}
 
 # Serves the already-built portal from docs/public/book/ without rebuilding.
 [group('docs')]
