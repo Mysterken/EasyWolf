@@ -12,10 +12,10 @@
   </p>
 
   <p>
-    <a href="https://github.com/Mysterken/EasyWolf/releases/latest"><img src="https://img.shields.io/badge/Android-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK"></a>
-    <a href="https://github.com/Mysterken/EasyWolf/releases/latest"><img src="https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Executable"></a>
-    <a href="https://github.com/Mysterken/EasyWolf/releases/latest"><img src="https://img.shields.io/badge/Linux_/_Steam_Deck-AppImage-171A21?style=for-the-badge&logo=steamdeck&logoColor=white" alt="Download Steam Deck AppImage"></a>
-    <a href="https://github.com/Mysterken/EasyWolf/releases/latest"><img src="https://img.shields.io/badge/macOS-Universal-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS DMG"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk"><img src="https://img.shields.io/badge/Android-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip"><img src="https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Executable"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage"><img src="https://img.shields.io/badge/Linux_/_Steam_Deck-AppImage-171A21?style=for-the-badge&logo=steamdeck&logoColor=white" alt="Download Steam Deck AppImage"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg"><img src="https://img.shields.io/badge/macOS-Universal-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS DMG"></a>
     <a href="https://mysterken.github.io/EasyWolf/play/"><img src="https://img.shields.io/badge/Play_Online-Web_Player-FF5722?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Play Online in Browser"></a>
   </p>
 </div>
@@ -31,14 +31,14 @@ EASYWolf allows you to play your favorite WOLF RPG Editor games natively on **Wi
 
 ## Quickstart Matrix
 
-Download pre-built standalone binaries from the [Releases](https://github.com/Mysterken/EasyWolf/releases) page or launch in your browser:
+Download pre-built standalone binaries from [GitHub Releases](https://github.com/Mysterken/EasyWolf/releases/latest) or launch in your browser:
 
 | Platform | Recommended Package | Target Hardware | Setup |
 | :--- | :--- | :--- | :--- |
-| **Android** | [`easywolf-android.apk`](https://github.com/Mysterken/EasyWolf/releases/latest) | Android 8.0+ phones, tablets, handhelds | Install APK $\to$ tap **Add Game** $\to$ select `.zip` or game folder |
-| **Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest) | Steam Deck / SteamOS & Desktop Linux | Download $\to$ make executable $\to$ add as Non-Steam Game |
-| **Windows** | [`easywolf-windows-x86_64.exe`](https://github.com/Mysterken/EasyWolf/releases/latest) | Windows 10 / 11 (Intel & AMD) | Portable standalone executable (no installer needed) |
-| **macOS** | [`easywolf-macos-universal.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest) | Apple Silicon (M1–M4) & Intel Macs | Drag to Applications $\to$ open with game archive |
+| **Android** | [`easywolf-android.apk`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk) | Android 8.0+ phones, tablets, handhelds | Install APK $\to$ tap **Add Game** $\to$ select `.zip` or game folder |
+| **Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Steam Deck / SteamOS & Desktop Linux | Download $\to$ make executable $\to$ add as Non-Steam Game |
+| **Windows** | [`easywolf-windows-x86_64.zip`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip) | Windows 10 / 11 (Intel & AMD) | Portable standalone executable (no installer needed) |
+| **macOS** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Apple Silicon (M1–M4) & Intel Macs | Drag to Applications $\to$ open with game archive |
 | **Web Browser** | [**Live Web Player**](https://mysterken.github.io/EasyWolf/play/) | Chrome, Edge, Safari, Firefox | Drag & drop any game `.zip` to play instantly in browser |
 
 ---

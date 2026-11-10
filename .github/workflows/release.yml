@@ -3,17 +3,20 @@
 # Builds the release artifacts of a `v*` tag (v0.1.0-alpha, ...) on every
 # platform and attaches them to a draft GitHub release:
 #
-#   easywolf-<tag>-windows-x86_64.exe      wolf-desktop (64-bit Intel/AMD)
-#   easywolf-<tag>-windows-x86.exe         wolf-desktop (32-bit legacy)
-#   easywolf-<tag>-windows-arm64.exe       wolf-desktop (64-bit ARM)
-#   easywolf-<tag>-linux-x86_64.AppImage   desktop AppImage (Steam Deck & distros)
-#   easywolf-<tag>-linux-x86_64            standalone ELF binary
-#   easywolf-<tag>-linux-arm64             standalone ARM64 ELF binary
-#   easywolf-<tag>-macos.dmg               macOS disk image (Universal)
-#   easywolf-<tag>-macos-universal         standalone macOS binary (Universal)
-#   easywolf-<tag>-android.apk             the game launcher, no game inside
-#   easywolf-<tag>-web.zip                 the browser client and its PWA shell
-#   SHA256SUMS                             checksums of the files above
+#   easywolf-windows-x86_64.zip        wolf-desktop Windows 64-bit portable archive
+#   easywolf-windows-x86_64.exe        wolf-desktop (64-bit Intel/AMD)
+#   easywolf-windows-x86.exe           wolf-desktop (32-bit legacy)
+#   easywolf-windows-arm64.exe         wolf-desktop (64-bit ARM)
+#   easywolf-linux-x86_64.AppImage     desktop AppImage (Steam Deck & distros)
+#   easywolf-linux-x86_64.tar.gz       standalone Linux 64-bit tarball
+#   easywolf-linux-x86_64              standalone ELF binary
+#   easywolf-linux-arm64               standalone ARM64 ELF binary
+#   easywolf-macos.dmg                 macOS disk image (Universal)
+#   easywolf-macos-universal.zip       macOS Universal zip archive
+#   easywolf-macos-universal           standalone macOS binary (Universal)
+#   easywolf-android.apk               the game launcher, no game inside
+#   easywolf-web.zip                   the browser client and its PWA shell
+#   SHA256SUMS                         checksums of the files above
 #
 # The release stays a draft: review it, then publish it from GitHub. Its notes
 # are written from the Conventional Commit headers since the previous tag
@@ -92,9 +95,10 @@ jobs:
 
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
-          ./appimagetool --appimage-extract-and-run -n AppDir "out/easywolf-${TAG}-linux-x86_64.AppImage"
-          cp target/release/wolf-desktop "out/easywolf-${TAG}-linux-x86_64"
-          chmod +x "out/easywolf-${TAG}-linux-x86_64"
+          ./appimagetool --appimage-extract-and-run -n AppDir "out/easywolf-linux-x86_64.AppImage"
+          cp target/release/wolf-desktop "out/easywolf-linux-x86_64"
+          chmod +x "out/easywolf-linux-x86_64"
+          tar -czf "out/easywolf-linux-x86_64.tar.gz" -C target/release wolf-desktop
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
@@ -140,8 +144,9 @@ jobs:
       - name: Package
         run: |
           mkdir -p out
-          cp target/aarch64-unknown-linux-gnu/release/wolf-desktop "out/easywolf-${TAG}-linux-arm64"
-          chmod +x "out/easywolf-${TAG}-linux-arm64"
+          cp target/aarch64-unknown-linux-gnu/release/wolf-desktop "out/easywolf-linux-arm64"
+          chmod +x "out/easywolf-linux-arm64"
+          tar -czf "out/easywolf-linux-arm64.tar.gz" -C target/aarch64-unknown-linux-gnu/release wolf-desktop
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
@@ -170,9 +175,12 @@ jobs:
       - name: Package
         run: |
           mkdir -p out
-          cp target/x86_64-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-${TAG}-windows-x86_64.exe"
-          cp target/i686-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-${TAG}-windows-x86.exe"
-          cp target/aarch64-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-${TAG}-windows-arm64.exe"
+          cp target/x86_64-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-windows-x86_64.exe"
+          cp target/i686-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-windows-x86.exe"
+          cp target/aarch64-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-windows-arm64.exe"
+          python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-windows-x86_64.zip', 'w', zipfile.ZIP_DEFLATED).write('target/x86_64-pc-windows-msvc/release/wolf-desktop.exe', 'wolf-desktop.exe')"
+          python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-windows-x86.zip', 'w', zipfile.ZIP_DEFLATED).write('target/i686-pc-windows-msvc/release/wolf-desktop.exe', 'wolf-desktop.exe')"
+          python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-windows-arm64.zip', 'w', zipfile.ZIP_DEFLATED).write('target/aarch64-pc-windows-msvc/release/wolf-desktop.exe', 'wolf-desktop.exe')"
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
@@ -202,9 +210,10 @@ jobs:
             target/x86_64-apple-darwin/release/wolf-desktop \
             target/aarch64-apple-darwin/release/wolf-desktop
           lipo -info stage/EasyWolf/wolf-desktop
-          hdiutil create -volname "EasyWolf" -srcfolder stage/EasyWolf -ov -format UDZO "out/easywolf-${TAG}-macos.dmg"
-          cp stage/EasyWolf/wolf-desktop "out/easywolf-${TAG}-macos-universal"
-          chmod +x "out/easywolf-${TAG}-macos-universal"
+          hdiutil create -volname "EasyWolf" -srcfolder stage/EasyWolf -ov -format UDZO "out/easywolf-macos.dmg"
+          cp stage/EasyWolf/wolf-desktop "out/easywolf-macos-universal"
+          chmod +x "out/easywolf-macos-universal"
+          python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-macos-universal.zip', 'w', zipfile.ZIP_DEFLATED).write('stage/EasyWolf/wolf-desktop', 'wolf-desktop')"
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
@@ -281,7 +290,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p out
-          (cd dist && zip -qr9 "../out/easywolf-${TAG}-web.zip" .)
+          (cd dist && zip -qr9 "../out/easywolf-web.zip" .)
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
@@ -353,7 +362,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p out
-          cp target/release/apk/main.apk "out/easywolf-${TAG}-android.apk"
+          cp target/release/apk/main.apk "out/easywolf-android.apk"
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
@@ -400,16 +409,16 @@ jobs:
               echo
               echo "| Platform | Download |"
               echo "| :--- | :--- |"
-              echo "| Windows x86_64 | \`easywolf-${TAG}-windows-x86_64.exe\` |"
-              echo "| Windows x86 (32-bit) | \`easywolf-${TAG}-windows-x86.exe\` |"
-              echo "| Windows arm64 | \`easywolf-${TAG}-windows-arm64.exe\` |"
-              echo "| Linux x86_64 AppImage | \`easywolf-${TAG}-linux-x86_64.AppImage\` |"
-              echo "| Linux x86_64 binary | \`easywolf-${TAG}-linux-x86_64\` |"
-              echo "| Linux arm64 binary | \`easywolf-${TAG}-linux-arm64\` |"
-              echo "| macOS universal (.dmg) | \`easywolf-${TAG}-macos.dmg\` |"
-              echo "| macOS universal (binary) | \`easywolf-${TAG}-macos-universal\` |"
-              echo "| Android | \`easywolf-${TAG}-android.apk\` |"
-              echo "| Web, installable PWA | \`easywolf-${TAG}-web.zip\` |"
+              echo "| Windows x86_64 | [\`easywolf-windows-x86_64.zip\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-windows-x86_64.zip) / [\`easywolf-windows-x86_64.exe\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-windows-x86_64.exe) |"
+              echo "| Windows x86 (32-bit) | [\`easywolf-windows-x86.zip\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-windows-x86.zip) |"
+              echo "| Windows arm64 | [\`easywolf-windows-arm64.zip\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-windows-arm64.zip) |"
+              echo "| Linux x86_64 AppImage | [\`easywolf-linux-x86_64.AppImage\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-linux-x86_64.AppImage) |"
+              echo "| Linux x86_64 tarball | [\`easywolf-linux-x86_64.tar.gz\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-linux-x86_64.tar.gz) |"
+              echo "| Linux arm64 binary | [\`easywolf-linux-arm64.tar.gz\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-linux-arm64.tar.gz) |"
+              echo "| macOS universal (.dmg) | [\`easywolf-macos.dmg\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-macos.dmg) |"
+              echo "| macOS universal (.zip) | [\`easywolf-macos-universal.zip\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-macos-universal.zip) |"
+              echo "| Android APK | [\`easywolf-android.apk\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-android.apk) |"
+              echo "| Web, installable PWA | [\`easywolf-web.zip\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-web.zip) |"
             fi
             echo
             echo "## What's changed"
