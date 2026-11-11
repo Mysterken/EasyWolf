@@ -41,12 +41,17 @@ body:
       description: Where in the game (the map or scene), what you did, what the original player does, and what you saw.
     validations:
       required: true
-  - type: input
+  - type: dropdown
     id: version
     attributes:
       label: EASYWolf version
+      description: Shown under Settings > System > EasyWolf.
+      options:
+        - v0.1.0-alpha
+        - Built from master
+        - Another version (say which below)
     validations:
-      required: false
+      required: true
   - type: textarea
     id: log
     attributes:

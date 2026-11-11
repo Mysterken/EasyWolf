@@ -6,9 +6,10 @@ body:
     attributes:
       value: |
         Thanks for the report. Please do **not** attach game files, artwork, audio or keys: name
-        the game instead. The three attachments below are what lets a bug be found without
-        guessing, so each one is required. GitHub has no upload button in a form: **drag the file
-        into the box** (or paste it). Use **Settings > System > Export Logs** to get `easywolf.log`.
+        the game instead. Please attach your log and save file below so the bug can be investigated
+        directly. Screenshots or screen recordings are also welcome if visual. GitHub has no upload
+        button in a form: **drag the file into the box** (or paste it). Use **Settings > System > Export Logs**
+        to get `easywolf.log`.
   - type: dropdown
     id: os
     attributes:
@@ -35,8 +36,6 @@ body:
         - Android phone
         - Android tablet or foldable
         - Android handheld (Retroid, AYN Odin, Anbernic, ...)
-        - Nintendo Switch (homebrew)
-        - PS Vita (homebrew)
         - Other (say which below)
     validations:
       required: true
@@ -78,10 +77,10 @@ body:
   - type: textarea
     id: media
     attributes:
-      label: Screenshot or video
-      description: Drag a screenshot or a screen recording here. Show the screen as it looked.
+      label: Screenshot or video (optional)
+      description: Drag a screenshot or a screen recording here if applicable. Show the screen as it looked.
     validations:
-      required: true
+      required: false
   - type: textarea
     id: save
     attributes:
