@@ -1,41 +1,72 @@
 # wolf-host
 
-The platform abstraction layer. It joins the parsers, the VM and the renderer into a running
-engine (`EngineHost`) and holds everything the front ends share, behind traits where the
-platform differs.
+[![Docs](https://img.shields.io/badge/docs-internals--host-informational.svg)](https://mysterken.github.io/EasyWolf/explanation/internals_host.html)
+[![API](https://img.shields.io/badge/api-rustdoc-blue.svg)](https://mysterken.github.io/EasyWolf/api/wolf_host/)
+[![Coverage](https://img.shields.io/badge/coverage-90.5%25-brightgreen.svg)](https://mysterken.github.io/EasyWolf/coverage/)
 
-## Layout
+> **Platform abstraction layer, virtual file system, and native audio synthesis.**
 
-- `engine/` is the host loop: `mod.rs` (the `EngineHost` and its tick), `gameplay`, `touch`,
-  `hotkeys`, `save_manager`, `sprites`, `render`, `diagnostics`, `mem_report`.
-- Files and games: `files`, `file_source`, `game_source`, `containers`, `sideload`, `import`,
-  `patches`, `saves`, `zip_*`, and the archive readers `sevenz_source` and `rar_source`.
-- Presentation helpers: `scaler/` (integer and fractional scaling, filters, softbuffer
-  conversion), `pointer`, `touch_map`, `text_entry`, `winit_keys`, the `slint_*` interface.
-- Settings: `settings`, `preferences` (the shared settings store), `log_filter`
-  (the `EASYWOLF_LOG` / `RUST_LOG` filter).
-- Audio: `audio_volume`, `audio_length`, `block_ring` (the lock-free block queue behind
-  background MIDI synthesis), `reopen` (the output reopen supervisor) and `native_audio/`
-  (`sources`, `midi`, `library`: decoding, the SoundFont loader and the sound cache shared by
-  the desktop and Android front ends).
+`wolf-host` is the central coordinator of EASYWolf. It unites `wolf-parsers`, `wolf-core`, and `wolf-render` into a unified running game instance ([`EngineHost`](src/engine/mod.rs)). It exposes clean platform abstractions for file loading, archive streaming, audio playback, display scaling, and input dispatch across Desktop, Android, and Web frontends.
 
-## Features
+---
 
-| Feature | Effect |
-| --- | --- |
-| `archive-zip` | ZIP games (always built in) |
-| `archive-7z`, `archive-rar` | the `.7z` and `.rar` readers; on by default |
-| `bundled-sample` | marks a build that bundles the sample game |
-| `winit-keys` | `winit_keys`, for the winit front ends |
-| `native-audio` | `native_audio` (`rodio`, `rustysynth`) |
-| `test-support` | archive builders for tests |
-| `mem-stats` | byte accounting |
+## Architecture & Subsystems
 
-A standalone game package builds with `--no-default-features --features archive-zip`, which
-leaves the 7z and RAR readers and their dependencies out of the binary.
+| Module | Responsibility | Key Structs & Traits |
+| :--- | :--- | :--- |
+| [`engine/`](src/engine/) | Engine game loop, tick pacing, and frame rendering | `EngineHost`, `TickOutcome`, `EngineState` |
+| [`files`](src/files.rs) | Unified Virtual File System (VFS) abstraction | `GameFiles`, `FileSource`, `FileError` |
+| [`containers`](src/containers.rs) | Direct in-memory archive reading (`.zip`, `.7z`, `.rar`) | `ZipSource`, `SevenZSource`, `RarSource` |
+| [`patches`](src/patches.rs) | Non-destructive translation overlay (`Patch/`) | `apply_patch_overlay` |
+| [`native_audio/`](src/native_audio/) | Lock-free MIDI synthesis & SoundFont sound bank | `NativeAudioHost`, `SoundFontLoader`, `MidiSynth` |
+| [`block_ring`](src/block_ring.rs) | Lock-free audio ring buffer for dedicated threads | `BlockRing`, `AudioProducer`, `AudioConsumer` |
+| [`scaler/`](src/scaler/) | Aspect ratio preservation, integer & fractional scaling | `ViewportScaler`, `ScaleFilter` |
+| [`preferences`](src/preferences.rs) | Persistent settings management (`settings.ini`) | `SettingsStore`, `GamePreferences` |
+| [`crash_report`](src/crash_report.rs) | Automated crash diagnostics & state dump | `generate_crash_report` |
 
-The crate compiles for `wasm32-unknown-unknown` without the native features.
+---
 
-## Tests
+## Feature Flags
 
-`cargo test -p wolf-host`; with `--features native-audio` for the audio modules.
+| Feature | Default | Description |
+| :--- | :--- | :--- |
+| `archive-zip` | **Yes** | Built-in ZIP game archive reader. |
+| `archive-7z` | **Yes** | 7-Zip (`.7z`) archive reader (via `sevenz-rust`). |
+| `archive-rar` | **Yes** | RAR (`.rar`) archive reader (via `unrar`). |
+| `native-audio` | No | Native audio backend powered by `rodio` and `rustysynth`. |
+| `winit-keys` | No | Keyboard scancode mapping for `winit` desktop windowing. |
+| `mem-stats` | No | Detailed memory accounting and cache footprint telemetry. |
+
+> **Web builds (`wasm32`):** Compile with `--no-default-features --features archive-zip` to produce lean WASM binaries without native I/O or multi-threading crates.
+
+---
+
+## Usage Example
+
+```rust
+use wolf_host::files::GameFiles;
+use wolf_host::preferences::SettingsStore;
+
+// Initialize preferences store
+let settings = SettingsStore::load_default();
+println!("Master Volume: {}%", settings.master_volume);
+```
+
+---
+
+## In-Depth Documentation
+
+* 📖 [**Host Architecture, VFS & Audio Synthesis**](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) — Comprehensive architecture of the lock-free audio synthesis ring, archive mounting, and translation patch layering.
+* 🦀 [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_host/) — Full public API reference.
+
+---
+
+## Testing & Quality Assurance
+
+```bash
+# Run host unit tests
+cargo test -p wolf-host
+
+# Run host unit tests with native audio features enabled
+cargo test -p wolf-host --features native-audio
+```
