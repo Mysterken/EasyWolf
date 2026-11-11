@@ -50,7 +50,7 @@ class TestBenchmarkWindows(unittest.TestCase):
         )
         self.assertIn("metadata", res)
         self.assertIn("benchmarks", res)
-        self.assertEqual(len(res["benchmarks"]), 4)
+        self.assertEqual(len(res["benchmarks"]), 6)
         self.assertTrue(res["metadata"]["dry_run"])
 
     def test_format_markdown_report(self):
