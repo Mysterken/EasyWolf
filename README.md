@@ -5,10 +5,12 @@
 
   <p>
     <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License"></a>
-    <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-1.99%2B-orange.svg" alt="Rust Version"></a>
-    <a href="https://mysterken.github.io/EasyWolf/"><img src="https://img.shields.io/badge/docs-mdBook%20portal-informational.svg" alt="Documentation Portal"></a>
-    <a href="https://mysterken.github.io/EasyWolf/play/"><img src="https://img.shields.io/badge/play-live%20web%20player-E65100.svg" alt="Live Web Player"></a>
-    <a href="https://mysterken.github.io/EasyWolf/coverage/"><img src="https://img.shields.io/badge/coverage-llvm--cov%20report-success.svg" alt="Code Coverage"></a>
+    <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-1.99%2B-orange.svg?logo=rust&logoColor=white" alt="Rust Version"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Mysterken/EasyWolf/ci.yml?branch=master&label=CI%20Quality%20Gates&logo=github-actions&logoColor=white" alt="CI Quality Gates"></a>
+    <a href="https://mysterken.github.io/EasyWolf/"><img src="https://img.shields.io/badge/docs-mdBook%20portal-informational.svg?logo=mdbook&logoColor=white" alt="Documentation Portal"></a>
+    <a href="https://mysterken.github.io/EasyWolf/coverage/"><img src="https://img.shields.io/badge/coverage-91.7%25-brightgreen.svg?logo=codecov&logoColor=white" alt="Code Coverage: 91.7%"></a>
+    <a href="https://mysterken.github.io/EasyWolf/explanation/bench_saves.html"><img src="https://img.shields.io/badge/RAM-%3C%20115%20MiB-success.svg?logo=speedtest&logoColor=white" alt="RAM Consumption"></a>
+    <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20%7C%20WASM-blueviolet.svg" alt="Supported Platforms">
   </p>
 
   <p>
@@ -27,6 +29,20 @@ EASYWolf allows you to play your favorite WOLF RPG Editor games natively on **Wi
 > [!NOTE]
 > EASYWolf is a game engine runtime (similar to ScummVM or RetroArch). It plays your own legally acquired copy of a game and **ships no game data or copyrighted assets**.
 
+> [!TIP]
+> ### 📖 Dedicated Documentation & Developer Portals
+> For comprehensive setup guides, architecture deep dives, binary format schemas, and operational manuals, visit the official documentation portal:
+> 
+> **[https://mysterken.github.io/EasyWolf/](https://mysterken.github.io/EasyWolf/)**
+> 
+> | Section | Contents & Key Resources |
+> | :--- | :--- |
+> | 🚀 [**Tutorials & Quickstart**](https://mysterken.github.io/EasyWolf/tutorials/quickstart.html) | [Desktop Runner](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html), [Android Handhelds](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html), [Web Browser](https://mysterken.github.io/EasyWolf/tutorials/quickstart_browser.html), and [Building from Source](https://mysterken.github.io/EasyWolf/tutorials/building_from_source.html). |
+> | 🛠️ [**How-To Guides**](https://mysterken.github.io/EasyWolf/guides/patches_translations.html) | [Translation Overlays](https://mysterken.github.io/EasyWolf/guides/patches_translations.html), [Custom SoundFonts](https://mysterken.github.io/EasyWolf/guides/patches_soundfonts.html), [Standalone Packaging](https://mysterken.github.io/EasyWolf/guides/packaging_standalone_game.html), and [Docker Images](https://mysterken.github.io/EasyWolf/guides/packaging_docker_hub.html). |
+> | 📚 [**Technical Reference**](https://mysterken.github.io/EasyWolf/reference/cli_tools.html) | [CLI Reference](https://mysterken.github.io/EasyWolf/reference/cli_tools.html), [Diagnostics & HUD](https://mysterken.github.io/EasyWolf/reference/diagnostics_hud.html), [Game INI Configuration](https://mysterken.github.io/EasyWolf/reference/game_ini_options.html), and [Binary Opcode Index](https://mysterken.github.io/EasyWolf/reference/opcode_index.html). |
+> | 🔬 [**Architecture & Internals**](https://mysterken.github.io/EasyWolf/explanation/architecture_overview.html) | [Event VM Determinism](https://mysterken.github.io/EasyWolf/explanation/internals_core.html), [WGPU / Softbuffer Rasterizer](https://mysterken.github.io/EasyWolf/explanation/internals_render.html), [Audio Synthesis](https://mysterken.github.io/EasyWolf/explanation/semantics_audio.html), and [RAM & Save Benchmarks](https://mysterken.github.io/EasyWolf/explanation/bench_saves.html). |
+> | 🦀 [**API Reference (rustdoc)**](https://mysterken.github.io/EasyWolf/api/) · 📊 [**Code Coverage**](https://mysterken.github.io/EasyWolf/coverage/) | Complete rustdoc crate reference and interactive LLVM line-by-line coverage metrics. |
+
 ---
 
 ## Quickstart Matrix
@@ -35,22 +51,22 @@ Download pre-built standalone binaries from [GitHub Releases](https://github.com
 
 | Platform | Recommended Package | Target Hardware | Setup |
 | :--- | :--- | :--- | :--- |
-| **Android** | [`easywolf-android.apk`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk) | Android 8.0+ phones, tablets, handhelds | Install APK $\to$ tap **Add Game** $\to$ select `.zip` or game folder |
-| **Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Steam Deck / SteamOS & Desktop Linux | Download $\to$ make executable $\to$ add as Non-Steam Game |
+| **Android** | [`easywolf-android.apk`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk) | Android 8.0+ phones, tablets, handhelds | Install APK → tap **Add Game** → select `.zip` or game folder |
+| **Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Steam Deck / SteamOS & Desktop Linux | Download → make executable → add as Non-Steam Game |
 | **Windows** | [`easywolf-windows-x86_64.zip`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip) | Windows 10 / 11 (Intel & AMD) | Portable standalone executable (no installer needed) |
-| **macOS** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Apple Silicon (M1–M4) & Intel Macs | Drag to Applications $\to$ open with game archive |
+| **macOS** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Apple Silicon (M1–M4) & Intel Macs | Drag to Applications → open with game archive |
 | **Web Browser** | [**Live Web Player**](https://mysterken.github.io/EasyWolf/play/) | Chrome, Edge, Safari, Firefox | Drag & drop any game `.zip` to play instantly in browser |
 
 ---
 
-## Key Features for Gamers
+## Key Features
 
-* ⚡ **Pure Native Speed & Rock-Solid Stability:** Zero Wine latency, zero DirectDraw memory leaks. Runs complex games in **< 180 MiB RAM** with steady-state 60 FPS locked pacing.
-* 💾 **100% Save Interoperability:** Seamless round-trip compatibility with official `.sav` files. Move your save files back and forth between PC and your phone at any time.
-* 🌐 **Instant Web Streaming (PWA):** Play games directly in your browser. Games start playing in seconds thanks to byte-range streaming, with full offline PWA caching.
-* 📱 **Console Shelf Launcher for Mobile:** Features automatic game library scanning, box art display, touch D-pad & dynamic joystick controls, and vibration haptics.
-* 🌐 **Non-Destructive Translation Patches:** Play fan-translated games by dropping a `Patch/` folder without modifying or corrupting original Japanese game archives.
-* 🎵 **Built-In SoundFont MIDI Synthesis:** Studio-quality MIDI playback powered by `rustysynth` on a dedicated audio thread, supporting custom `.sf2` SoundFonts.
+* **Direct Archive Playback:** Launch games straight from `.zip`, `.7z`, or `.rar` archives without unzipping files or dealing with Japanese (Shift-JIS) filename errors.
+* **Native Cross-Platform Performance:** Runs natively on Windows, Linux, macOS, Android, and web browsers with low memory consumption (< 115 MiB RAM) — no Wine or emulation layer needed.
+* **Full Save Compatibility:** Works directly with official Windows `.sav` files. Move your saves freely between PC, Android, and the web player.
+* **Non-Destructive Fan Patches:** Apply English and community translation patches by placing a `Patch/` folder beside your game files, keeping original game archives untouched.
+* **Gamepads & Touch Controls:** Plug-and-play controller support (Xbox, PlayStation, Switch Pro) on desktop and Android, plus customizable touch controls (virtual D-pad, analog stick, drag-to-walk) for phones and handhelds.
+* **Console Game Library:** Browse your installed games with cover art and launch them directly from a unified shelf interface.
 
 ---
 
@@ -71,10 +87,12 @@ Download pre-built standalone binaries from [GitHub Releases](https://github.com
 * **Confirm / Action:** `Z`, `Enter`, or `Space`
 * **Cancel / Menu:** `X` or `Escape`
 * **Click-to-Move:** Click or tap any walkable tile on screen
-* **F1:** Performance & telemetry HUD overlay
-* **F2:** Toggle mini FPS display
-* **F9:** Real-time event debugger & variable inspector
+* **F1 / F3:** Performance & telemetry HUD overlay
+* **F2:** In-game settings modal (audio, display, scaling)
+* **F9:** Real-time event execution debugger & variable inspector
 * **F12:** Soft reset back to title screen
+
+*See the [Desktop Quickstart Guide](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html) for gamepad bindings, audio buffer tuning, and resolution scaling.*
 
 ### Android
 1. Install `easywolf-android.apk` on your device.
@@ -88,102 +106,53 @@ Download pre-built standalone binaries from [GitHub Releases](https://github.com
 
 ---
 
-## Gamer FAQ
+## Troubleshooting & Support
 
-<details>
-<summary><strong>Can I use my existing Windows save files on Android or Web?</strong></summary>
+If you run into issues with text rendering, audio playback, archive loading, or controls, explore our dedicated guides:
 
-**Yes, 100%!** EASYWolf uses the identical binary save format as official Windows `Game.exe`. You can copy your `Save*.sav` files between Windows, Android, Linux, and the Web runner, and your story progression, inventory, and location will load seamlessly.
-</details>
-
-<details>
-<summary><strong>How do I apply an English or localized fan patch?</strong></summary>
-
-EASYWolf supports **non-destructive overlay patching**. Place your translated files in a folder named `Patch/` directly beside the game's `Data/` folder. EASYWolf automatically prioritizes files in `Patch/` without modifying your original game files.
-</details>
-
-<details>
-<summary><strong>Are Bluetooth and USB gamepads supported?</strong></summary>
-
-**Yes.** Standard USB and Bluetooth game controllers (Xbox, DualShock/DualSense, Switch Pro, 8BitDo) are recognized automatically on Desktop, Android, and Web.
-</details>
-
-<details>
-<summary><strong>How do I use a custom MIDI SoundFont?</strong></summary>
-
-Place your favorite `.sf2` file (such as `FluidR3_GM.sf2` or `SC-55.sf2`) in the game directory named `default.sf2`. On Android, tap **Settings $\to$ SoundFont** in the launcher library to pick your custom SoundFont.
-</details>
+* 🔧 [**Troubleshooting & FAQ Guide**](https://mysterken.github.io/EasyWolf/guides/troubleshooting.html) — Interactive problem finder for missing Japanese fonts, audio loop quirks, and archive path errors.
+* 🌐 [**Translation Patching Guide**](https://mysterken.github.io/EasyWolf/guides/patches_translations.html) — Step-by-step instructions for applying language patches non-destructively.
+* 🎮 [**Desktop Quickstart**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html) · [**Android Quickstart**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html) — Platform setup, gamepad bindings, and calibration hotkeys.
 
 ---
 
-## Developer & Architecture Guide
+## Workspace Architecture & Crate Ecosystem
 
-<details>
-<summary><strong>Click to expand build instructions, workspace architecture & contributor guide</strong></summary>
-
-### Prerequisites
-* [Rust](https://rustup.rs/) **1.99** or newer
-* [`just`](https://github.com/casey/just) command runner
-* **Linux:** `libasound2-dev`, `libxkbcommon-x11-dev`, `libfontconfig1-dev`, and `pkg-config`
-* **Web:** `rustup target add wasm32-unknown-unknown`
-* **Android:** Android NDK (r25+) and `cargo install cargo-apk --locked`
-
-### Workspace Architecture
+EASYWolf is engineered as a clean-room, strictly modular Rust workspace. High-level frontends consume the engine through abstract traits, while parsers and simulation logic remain 100% platform-agnostic and `wasm32`-compatible.
 
 ```text
 crates/
-├── wolf-parsers   # Stateless binary format parsers (.dat, .mps, .project, .sav, wolf archives)
-├── wolf-core      # Platform-agnostic Event VM, 60 UPS game loop, integer math, collision physics
-├── wolf-render    # Software rasterizer, font layout engine, picture transforms, WGPU presenter
-├── wolf-host      # Platform abstraction traits (VFS, audio, input, windowing, shelf launcher)
-├── wolf-desktop   # Native desktop frontend (WGPU hardware / softbuffer fallback, winit)
-├── wolf-web       # WebAssembly frontend, WebGL2 presenter, HTTP Range streaming, PWA worker
-└── wolf-android   # Android NativeActivity frontend, game library shelf, touch & gamepad input
+├── wolf-parsers   # Stateless binary deserializers (.dat, .mps, .project, .sav, archives)
+├── wolf-core      # Deterministic Event VM, 60 UPS game loop, 32-bit wrapping math, physics
+├── wolf-render    # Software rasterizer, typography engine, picture blitter, WGPU presenter
+├── wolf-host      # Platform abstraction (VFS overlay, MIDI synthesis, windowing, shelf)
+├── wolf-desktop   # Standalone native desktop player (WGPU / softbuffer fallback, winit)
+├── wolf-web       # WebAssembly frontend, Canvas / WebGL2, HTTP Range streaming, PWA
+└── wolf-android   # Android NativeActivity frontend, Vulkan WGPU, touch controls & haptics
 ```
 
-| Crate | Responsibilities | Target Platforms | Dependencies |
-| :--- | :--- | :--- | :--- |
-| `wolf-parsers` | Zero-allocation binary deserialization (`binrw`, Kaitai `.ksy`) | Cross-platform | `binrw`, `encoding_rs` |
-| `wolf-core` | Pure deterministic Event VM, wrapping 32-bit math, PRNG | Cross-platform | `wolf-parsers`, `bitflags` |
-| `wolf-render` | 2D tilemap and sprite rasterizer, typography, picture blitting | Cross-platform | `image`, `ttf-parser`, `fontdue` |
-| `wolf-host` | Platform abstraction (VFS overlay, MIDI audio, windowing) | Cross-platform | `rodio`, `rustysynth`, `winit` |
-| `wolf-desktop` | High-performance desktop player with hotkeys & HUD | Windows, Linux, macOS | `wolf-host`, `wgpu` |
-| `wolf-web` | In-browser player with drag-and-drop & byte streaming | WebAssembly (wasm32) | `wolf-host`, `wasm-bindgen` |
-| `wolf-android` | Android runner with document picker & touch controls | Android (aarch64) | `wolf-host`, `ndk-glue`, `oboe` |
+| Crate | Responsibilities & Focus | Architecture Deep Dive |
+| :--- | :--- | :--- |
+| [`wolf-parsers`](crates/wolf-parsers/) | Zero-allocation binary deserialization (`binrw`, Kaitai schemas) | [📖 Parser Internals](https://mysterken.github.io/EasyWolf/explanation/internals_parsers.html) |
+| [`wolf-core`](crates/wolf-core/) | Deterministic 60 UPS Event VM, wrapping 32-bit math, PRNG, physics | [📖 VM Internals](https://mysterken.github.io/EasyWolf/explanation/internals_core.html) |
+| [`wolf-render`](crates/wolf-render/) | 2D tilemap/sprite rasterizer, typography, picture transforms, WGPU | [📖 Render Internals](https://mysterken.github.io/EasyWolf/explanation/internals_render.html) |
+| [`wolf-host`](crates/wolf-host/) | Platform traits, VFS overlay, SoundFont synthesis, game shelf launcher | [📖 Host Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) |
+| [`wolf-desktop`](crates/wolf-desktop/) | High-performance desktop runtime with diagnostics & settings modal | [📖 Desktop Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html) |
+| [`wolf-web`](crates/wolf-web/) | WebAssembly runner with drag-and-drop & byte-range streaming | [📖 Web Player Internals](https://mysterken.github.io/EasyWolf/explanation/internals_web.html) |
+| [`wolf-android`](crates/wolf-android/) | Android runner with game library shelf & virtual touch controls | [📖 Android Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html) |
 
-### Key Development Recipes (`just`)
+### Key Developer Commands (`just`)
+
+For complete toolchain prerequisites and building from source on all operating systems, see the [Building from Source Guide](https://mysterken.github.io/EasyWolf/tutorials/building_from_source.html).
 
 | Command | Purpose |
 | :--- | :--- |
-| `just check` | Runs all local quality gates: `fmt`, `clippy -D warnings`, `test`, `lint-boundaries`, `doc-check` |
-| `just audit-corpus` | Runs autonomous 600-tick headless VM play-throughs across reference games |
-| `just audit-mem` | Runs memory leak audits ensuring steady-state allocations remain bounded under 180 MiB |
-| `just fuzz-smoke` | Runs binary parser fuzzers (`cargo-fuzz`) against corrupted `.dat` and `.mps` archives |
-| `just web-drop` | Builds and launches local WebAssembly development server with drag-and-drop support |
+| `just check` | Runs full quality gates: `fmt`, `clippy -D warnings`, `test`, boundary linter, and doc-check |
+| `just audit-corpus` | Executes automated 600-tick headless VM play-throughs across reference games |
+| `just audit-mem` | Verifies memory stability and ensures steady-state allocations stay bounded |
+| `just fuzz-smoke` | Runs binary parser fuzzers (`cargo-fuzz`) against mutated `.dat` and `.mps` inputs |
+| `just wasm-check` | Verifies type-checking and compiles the WebAssembly browser frontend |
 | `just cov` | Generates interactive HTML source code coverage report using `cargo llvm-cov` |
-
-### Diagnostic Hotkeys & Logging
-
-When running `wolf-desktop`, the following runtime controls are available:
-* **F1:** Performance & telemetry HUD overlay (frame time, UPS, active event count)
-* **F2:** Toggle mini FPS display in titlebar/overlay
-* **F9:** Open real-time event execution debugger and inspect variable state
-* **F12:** Soft reset VM back to title screen
-* **Logging:** Filter logs using the `EASYWOLF_LOG` environment variable:
-  ```bash
-  EASYWOLF_LOG=trace,wolf_core=debug cargo run -p wolf-desktop -- path/to/game.zip
-  ```
-
-### Developer Links
-* 📖 [**Documentation Portal**](https://mysterken.github.io/EasyWolf/) — Complete user and technical guides.
-* 🕹️ [**Live Web Player**](https://mysterken.github.io/EasyWolf/play/) — Instant browser runtime.
-* 🦀 [**Rustdoc API Reference**](https://mysterken.github.io/EasyWolf/api/) — Complete API documentation for all workspace crates.
-* 📊 [**Code Coverage Report**](https://mysterken.github.io/EasyWolf/coverage/) — Interactive line-by-line coverage metrics.
-* 🔬 [**Codebase Internals Deep Dive**](docs/public/codebase_internals.md) — Event VM loop, rasterizer, and opcode dispatch.
-* 🛠️ [**Contributing & Debugging Workflow**](docs/public/contributing_workflow.md) — How to add opcodes, tests, and run audits.
-* 📐 [**Declarative Kaitai Schemas**](docs/public/schemas/README.md) — Binary file format specifications.
-* 🗺️ [**Milestone Roadmap**] — Master implementation and feature status matrix.
-</details>
 
 ---
 
