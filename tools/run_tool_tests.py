@@ -26,6 +26,7 @@ TEST_FILES = [
     "tools/test_build_docs.py",
     "tools/test_generate_toc.py",
     "tools/test_compress_release.py",
+    "tools/test_benchmark_windows.py",
 ]
 
 
