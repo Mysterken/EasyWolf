@@ -1,0 +1,56 @@
+#!/usr/bin/env sh
+# EasyWolf pre-commit hook: Fast sanity checks before creating a commit.
+
+# 1. Check for unresolved merge conflict markers in staged diff
+CONFLICT_FILES=$(git diff --cached --name-only | while read -r file; do
+    if [ -f "$file" ]; then
+        if git diff --cached -- "$file" | grep -E "^\+(\<{7}|\={7}|\>{7})" >/dev/null 2>&1; then
+            echo "  - $file"
+        fi
+    fi
+done)
+
+if [ -n "$CONFLICT_FILES" ]; then
+    echo "ERROR [pre-commit hook]: Staged files contain unresolved merge conflict markers:" >&2
+    echo "$CONFLICT_FILES" >&2
+    echo "Resolve conflicts before committing." >&2
+    exit 1
+fi
+
+# 2. Check for accidentally staged large files (> 10MB) or forbidden binary extensions
+MAX_FILE_BYTES=10485760 # 10 MiB
+FOUND_BAD_FILES=""
+
+for file in $(git diff --cached --name-only --diff-filter=ACM); do
+    if [ -f "$file" ]; then
+        # Check file size
+        FILE_SIZE=$(wc -c < "$file" 2>/dev/null || echo 0)
+        if [ "$FILE_SIZE" -gt "$MAX_FILE_BYTES" ]; then
+            echo "ERROR [pre-commit hook]: File '$file' exceeds maximum allowed size (10 MB): $((FILE_SIZE / 1024 / 1024)) MB" >&2
+            FOUND_BAD_FILES="yes"
+        fi
+
+        # Check for accidental executable or package archive binaries
+        case "$file" in
+            *.apk|*.exe|*.iso|*.dll|*.dylib)
+                echo "ERROR [pre-commit hook]: Accidental binary executable/package staged: '$file'" >&2
+                FOUND_BAD_FILES="yes"
+                ;;
+        esac
+    fi
+done
+
+if [ -n "$FOUND_BAD_FILES" ]; then
+    echo "Commit aborted to prevent repository bloat. Unstage these files before committing." >&2
+    exit 1
+fi
+
+# 3. Fast architectural boundary linting (< 0.05s)
+if [ -f "tools/lint_boundaries.py" ]; then
+    if ! python3 tools/lint_boundaries.py; then
+        echo "ERROR [pre-commit hook]: tools/lint_boundaries.py failed! Fix architectural boundary errors before committing." >&2
+        exit 1
+    fi
+fi
+
+exit 0
