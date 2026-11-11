@@ -155,6 +155,13 @@ impl SoundFontLoader {
         }))
     }
 
+    /// Whether the first [`slot`](Self::slot) call has happened, that is whether anything has
+    /// been read or parsed. A game that plays no MIDI keeps this `false` for its whole run, and
+    /// the SoundFont stays unread.
+    pub fn started(&self) -> bool {
+        self.slot.get().is_some()
+    }
+
     /// Whether loading finished and failed.
     pub fn failed(&self) -> bool {
         self.slot

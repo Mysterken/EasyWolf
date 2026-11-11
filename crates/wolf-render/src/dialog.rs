@@ -1457,12 +1457,24 @@ fn draw_highlight(dest: &mut FrameBuffer, ((x, y), (w, h)): ((i32, i32), (u32, u
     }
 }
 
+/// Text the input method is composing for the keyboard input box, not yet committed: shown at
+/// the cursor with an underline.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Preedit<'a> {
+    pub text: &'a str,
+    /// The input method's caret or selection (the clause being converted), as byte offsets into
+    /// `text`: a selection is underlined twice as thick, and the bar stands at its start.
+    pub selected: Option<(usize, usize)>,
+}
+
 /// The keyboard input box the desktop host shows for command 122's
 /// keyboard input (source 3): a two-line window where the message window
 /// sits, `hint` above the typed `text`, and a bar cursor before the
-/// `cursor`-th character when `show_cursor`. A text wider than the box
-/// scrolls to keep the cursor in view. It is drawn like the other windows
-/// (`skin`).
+/// `cursor`-th character when `show_cursor`. The `preedit` text the input
+/// method is composing goes in at the cursor, underlined (its selected part
+/// twice as thick), and the bar moves to the start of that selection (the
+/// input method's caret), or to the end of the composition. A text wider than the box scrolls to keep
+/// the cursor in view. It is drawn like the other windows (`skin`).
 ///
 /// Game.exe's own code draws no such box (it keeps the text in system
 /// string 68, for the game to show); this is the host's.
@@ -1473,6 +1485,7 @@ pub fn render_text_entry(
     hint: &str,
     text: &str,
     cursor: usize,
+    preedit: Preedit<'_>,
     show_cursor: bool,
     skin: &WindowSkin,
     scale: u32,
@@ -1501,24 +1514,60 @@ pub fn render_text_entry(
         size,
         DIALOG_TEXT,
     );
-    // The text scrolls to keep a pixel for the cursor at its end.
-    let chars: Vec<char> = text.chars().collect();
+    // The composition sits at the cursor, among the typed characters.
+    let mut chars: Vec<char> = text.chars().collect();
     let cursor = cursor.min(chars.len());
+    let composing: Vec<char> = preedit.text.chars().filter(|c| !c.is_control()).collect();
+    chars.splice(cursor..cursor, composing.iter().copied());
+    let composed = cursor..cursor + composing.len();
+    // The selection in characters of the composition, then of the whole text.
+    let selected = preedit.selected.and_then(|(from, to)| {
+        let count = |end: usize| preedit.text.get(..end).map(|head| head.chars().count());
+        let (from, to) = (count(from.min(to))?, count(from.max(to))?);
+        let (from, to) = (from.min(composing.len()), to.min(composing.len()));
+        Some(cursor + from..cursor + to)
+    });
+    // The bar stands where the next committed character would go.
+    let bar = match (&selected, composing.is_empty()) {
+        (Some(selected), _) => selected.start,
+        (None, true) => cursor,
+        (None, false) => composed.end,
+    };
+    // The text scrolls to keep a pixel for the cursor at its end.
     let width_of = |chars: &[char]| {
         chars
             .iter()
             .map(|&c| advance_px(fonts, 0, c, size))
             .fold(0u32, u32::saturating_add)
     };
-    let first = (0..=cursor)
-        .find(|&first| width_of(&chars[first..cursor]) < avail)
-        .unwrap_or(cursor);
+    let first = (0..=bar)
+        .find(|&first| width_of(&chars[first..bar]) < avail)
+        .unwrap_or(bar);
     let rest: String = chars[first..].iter().collect();
     let shown = fit_width(fonts, &rest, avail, size);
     let line_y = y + padding + to_i32(line) + 1;
     fonts.draw_text(dest, (x + padding, line_y), &shown, size, DIALOG_TEXT);
+    let left = x + padding;
+    let right = left + to_i32(avail);
+    let underline = |dest: &mut FrameBuffer, span: &std::ops::Range<usize>, rows: i32| {
+        let (from, to) = (span.start.max(first), span.end.max(first));
+        let start = left + to_i32(width_of(&chars[first..from]));
+        let end = (left + to_i32(width_of(&chars[first..to]))).min(right);
+        for row in 0..rows {
+            for px in start..end {
+                dest.blend_pixel(px, line_y + size + row, DIALOG_TEXT);
+            }
+        }
+    };
+    if !composing.is_empty() {
+        underline(dest, &composed, 1);
+    }
+    // An empty selection is only the input method's caret.
+    if let Some(selected) = selected.as_ref().filter(|selected| !selected.is_empty()) {
+        underline(dest, selected, 2);
+    }
     if show_cursor {
-        let cursor_x = x + padding + to_i32(width_of(&chars[first..cursor]));
+        let cursor_x = left + to_i32(width_of(&chars[first..bar.max(first)]));
         for row in -1..size + 1 {
             dest.blend_pixel(cursor_x, line_y + row, DIALOG_TEXT);
         }

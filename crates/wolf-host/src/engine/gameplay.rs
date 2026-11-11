@@ -450,6 +450,14 @@ impl EngineHost {
         }
     }
 
+    /// The input method is composing `text` for the open input box (empty: it stopped), with
+    /// `selected` the part being converted as byte offsets; ignored without a box.
+    pub fn text_entry_compose(&mut self, text: String, selected: Option<(usize, usize)>) {
+        if let Some(entry) = self.text_entry.as_mut() {
+            entry.compose(text, selected);
+        }
+    }
+
     /// Loads the rule image command 160 chose (Game.exe loads it with the
     /// command), once per file.
     pub(super) fn load_transition_image(&mut self) {
