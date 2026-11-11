@@ -1196,7 +1196,17 @@ fn the_cursor_pulses_and_steps_its_frames() {
 #[test]
 fn text_entry_box_shows_the_text_and_scrolls_to_the_cursor() {
     let mut fb = FrameBuffer::new(120, 80);
-    render_text_entry(&mut fb, &bitmap(), "Enter: OK", "abc", 3, true, &NO_SKIN, 1);
+    render_text_entry(
+        &mut fb,
+        &bitmap(),
+        "Enter: OK",
+        "abc",
+        3,
+        Preedit::default(),
+        true,
+        &NO_SKIN,
+        1,
+    );
     let height = 2 * line_height_px(&bitmap(), 1) + 2 * DIALOG_PADDING;
     let top = 80 - DIALOG_MARGIN - height;
     // The box sits at the bottom, over the margin's width.
@@ -1209,10 +1219,72 @@ fn text_entry_box_shows_the_text_and_scrolls_to_the_cursor() {
     // A long text scrolls: the cursor stays inside the box.
     let mut long = FrameBuffer::new(120, 80);
     let text = "x".repeat(40);
-    render_text_entry(&mut long, &bitmap(), "", &text, 40, true, &NO_SKIN, 1);
+    render_text_entry(
+        &mut long,
+        &bitmap(),
+        "",
+        &text,
+        40,
+        Preedit::default(),
+        true,
+        &NO_SKIN,
+        1,
+    );
     let columns = (120 - 2 * (DIALOG_MARGIN + DIALOG_PADDING)) / GLYPH_SIZE;
     let last_x = DIALOG_MARGIN + DIALOG_PADDING + (columns - 1) * GLYPH_SIZE;
     assert_eq!(long.get_pixel(last_x, line_y + 2), Some(DIALOG_TEXT));
+}
+
+#[test]
+fn text_entry_underlines_the_composition_at_the_cursor() {
+    let mut fb = FrameBuffer::new(160, 80);
+    // "ab" typed, "かな" being composed after it; the second kana is the selected clause.
+    let preedit = Preedit {
+        text: "かな",
+        selected: Some((3, 6)),
+    };
+    render_text_entry(&mut fb, &bitmap(), "", "ab", 2, preedit, true, &NO_SKIN, 1);
+    let height = 2 * line_height_px(&bitmap(), 1) + 2 * DIALOG_PADDING;
+    let top = 80 - DIALOG_MARGIN - height;
+    let line_y = top + DIALOG_PADDING + line_height_px(&bitmap(), 1) + 1;
+    let left = DIALOG_MARGIN + DIALOG_PADDING;
+    let (under, below) = (line_y + GLYPH_SIZE, line_y + GLYPH_SIZE + 1);
+    let at = |column: u32, y: u32| fb.get_pixel(left + column * GLYPH_SIZE + 1, y);
+    // Nothing under the typed text.
+    assert_ne!(at(0, under), Some(DIALOG_TEXT));
+    assert_ne!(at(1, under), Some(DIALOG_TEXT));
+    // One line under the first kana, two under the selected one.
+    assert_eq!(at(2, under), Some(DIALOG_TEXT));
+    assert_ne!(at(2, below), Some(DIALOG_TEXT));
+    assert_eq!(at(3, under), Some(DIALOG_TEXT));
+    assert_eq!(at(3, below), Some(DIALOG_TEXT));
+    // None past the composition.
+    assert_ne!(at(4, under), Some(DIALOG_TEXT));
+    // The bar stands at the selection, not at the end of the text.
+    assert_eq!(
+        fb.get_pixel(left + 3 * GLYPH_SIZE, line_y + 2),
+        Some(DIALOG_TEXT)
+    );
+    // A composition wider than the box stays inside it.
+    let mut narrow = FrameBuffer::new(60, 80);
+    let long = "かな".repeat(20);
+    let preedit = Preedit {
+        text: &long,
+        selected: None,
+    };
+    render_text_entry(
+        &mut narrow,
+        &bitmap(),
+        "",
+        "",
+        0,
+        preedit,
+        false,
+        &NO_SKIN,
+        1,
+    );
+    let right = 60 - DIALOG_MARGIN - DIALOG_PADDING;
+    assert_ne!(narrow.get_pixel(right + 1, under), Some(DIALOG_TEXT));
 }
 
 #[test]
@@ -1745,7 +1817,17 @@ fn choices_are_as_wide_as_their_longest_option_in_pixels() {
 fn the_text_entry_cursor_follows_proportional_widths() {
     let fonts = vector_fonts();
     let mut fb = FrameBuffer::new(320, 240);
-    render_text_entry(&mut fb, &fonts, "", "mi", 2, true, &NO_SKIN, 1);
+    render_text_entry(
+        &mut fb,
+        &fonts,
+        "",
+        "mi",
+        2,
+        Preedit::default(),
+        true,
+        &NO_SKIN,
+        1,
+    );
     // Cursor after 'm' (13) and 'i' (5) in the second line of a box at
     // the screen's bottom.
     let height = 2 * line_height_px(&fonts, 1) + 2 * DIALOG_PADDING;

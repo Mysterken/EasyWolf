@@ -31,6 +31,15 @@ pub enum EntryKey {
     Cancel,
 }
 
+/// Text the input method is composing (a window's `Ime::Preedit`): shown at the cursor but not
+/// yet part of the answer, until the input method commits it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Composition {
+    pub text: String,
+    /// The part of `text` being converted, as byte offsets into it.
+    pub selected: Option<(usize, usize)>,
+}
+
 /// The input box while command 122 waits on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextEntry {
@@ -39,6 +48,7 @@ pub struct TextEntry {
     cursor: usize,
     max_bytes: usize,
     cancellable: bool,
+    composition: Composition,
 }
 
 impl TextEntry {
@@ -53,6 +63,7 @@ impl TextEntry {
             cursor: 0,
             max_bytes,
             cancellable: request.cancellable,
+            composition: Composition::default(),
         };
         if let Some(initial) = &request.initial {
             entry.insert(initial);
@@ -73,10 +84,26 @@ impl TextEntry {
         self.cancellable
     }
 
+    /// What the input method is composing; empty when nothing is.
+    pub fn composition(&self) -> &Composition {
+        &self.composition
+    }
+
+    /// The input method is composing `text` (empty: it stopped); `selected` is the part being
+    /// converted. The composition is display only: it joins the text on
+    /// [`EntryKey::Text`], not before.
+    pub fn compose(&mut self, text: String, selected: Option<(usize, usize)>) {
+        self.composition = Composition { text, selected };
+    }
+
     /// Applies `key`; returns the answer when it ends the input.
     pub fn apply(&mut self, key: EntryKey) -> Option<TextInputAnswer> {
         match key {
-            EntryKey::Text(text) => self.insert(&text),
+            EntryKey::Text(text) => {
+                // A commit ends the composition it came from.
+                self.composition = Composition::default();
+                self.insert(&text);
+            }
             EntryKey::Backspace => {
                 if self.cursor > 0 {
                     self.cursor -= 1;
@@ -164,6 +191,37 @@ mod tests {
             entry.apply(EntryKey::Submit),
             Some(TextInputAnswer::Entered("Mr E".to_owned()))
         );
+    }
+
+    #[test]
+    fn an_ime_commit_assembles_japanese_text() {
+        let mut entry = TextEntry::new(&request(30, None, true));
+        // The input method composes kana, converts, and commits the kanji.
+        entry.compose("ゆうしゃ".to_owned(), Some((0, 12)));
+        assert_eq!(entry.text(), "", "a composition is not text yet");
+        entry.compose("勇者".to_owned(), None);
+        assert_eq!(entry.apply(typed("勇者")), None);
+        assert_eq!(entry.composition(), &Composition::default());
+        entry.apply(typed("アル"));
+        assert_eq!((entry.text(), entry.cursor()), ("勇者アル", 4));
+        // A commit lands at the cursor, mid-text too.
+        entry.apply(EntryKey::Left);
+        entry.apply(typed("・"));
+        assert_eq!(entry.text(), "勇者ア・ル");
+        assert_eq!(
+            entry.apply(EntryKey::Submit),
+            Some(TextInputAnswer::Entered("勇者ア・ル".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_composition_is_dropped_by_an_empty_preedit() {
+        let mut entry = TextEntry::new(&request(30, Some("Al"), true));
+        entry.compose("か".to_owned(), None);
+        assert_eq!(entry.composition().text, "か");
+        entry.compose(String::new(), None);
+        assert_eq!(entry.composition(), &Composition::default());
+        assert_eq!(entry.text(), "Al");
     }
 
     #[test]

@@ -866,6 +866,10 @@ impl EngineHost {
                     hint,
                     entry.text(),
                     entry.cursor(),
+                    Preedit {
+                        text: &entry.composition().text,
+                        selected: entry.composition().selected,
+                    },
                     blink,
                     &self.window_skin,
                     scale,

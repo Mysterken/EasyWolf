@@ -26,7 +26,7 @@ use wolf_render::{HudKey, PacingHud};
 use crate::input_map::{
     InputMap, SystemKey, hud_key, is_fast_forward_key, is_no_clip_key, system_key,
 };
-use crate::options::PacingOptions;
+use crate::options::{PacingOptions, RendererChoice};
 use crate::pacing_session::{PacingSession, PresentTiming};
 use crate::pointer_map::{Geometry, button_bit, view_rect};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
@@ -119,45 +119,6 @@ impl SoftbufferPresenter {
     }
 }
 
-/// Environment variable choosing the presentation backend.
-const RENDERER_VAR: &str = "EASYWOLF_RENDERER";
-
-/// Which presentation backend to use, from `EASYWOLF_RENDERER`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum RendererPreference {
-    /// wgpu, or softbuffer when the GPU cannot be initialized.
-    #[default]
-    Auto,
-    /// wgpu only: an initialization failure is an error.
-    Wgpu,
-    /// softbuffer only.
-    Softbuffer,
-}
-
-impl RendererPreference {
-    fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "auto" => Some(Self::Auto),
-            "wgpu" => Some(Self::Wgpu),
-            "softbuffer" => Some(Self::Softbuffer),
-            _ => None,
-        }
-    }
-
-    /// The preference set in the environment; unset or unrecognized is `Auto`.
-    fn from_env() -> Self {
-        match std::env::var(RENDERER_VAR) {
-            Ok(value) => Self::parse(&value).unwrap_or_else(|| {
-                eprintln!(
-                    "warning: {RENDERER_VAR}={value:?} is not auto, wgpu or softbuffer; using auto"
-                );
-                Self::default()
-            }),
-            Err(_) => Self::default(),
-        }
-    }
-}
-
 /// The backend `select_renderer` settled on.
 enum Chosen<G, S> {
     Wgpu(G),
@@ -165,16 +126,16 @@ enum Chosen<G, S> {
 }
 
 /// Applies `preference`: `Auto` tries `wgpu` and falls back to `softbuffer`
-/// when it fails, `Wgpu` propagates the failure, `Softbuffer` never tries wgpu.
+/// when it fails, `Wgpu` propagates the failure, `Software` never tries wgpu.
 fn select_renderer<G, S>(
-    preference: RendererPreference,
+    preference: RendererChoice,
     wgpu: impl FnOnce() -> Result<G, String>,
     softbuffer: impl FnOnce() -> Result<S, String>,
 ) -> Result<Chosen<G, S>, String> {
     match preference {
-        RendererPreference::Softbuffer => softbuffer().map(Chosen::Softbuffer),
-        RendererPreference::Wgpu => wgpu().map(Chosen::Wgpu),
-        RendererPreference::Auto => match wgpu() {
+        RendererChoice::Software => softbuffer().map(Chosen::Softbuffer),
+        RendererChoice::Wgpu => wgpu().map(Chosen::Wgpu),
+        RendererChoice::Auto => match wgpu() {
             Ok(presenter) => Ok(Chosen::Wgpu(presenter)),
             Err(e) => {
                 eprintln!("wgpu is unavailable ({e}); falling back to softbuffer");
@@ -192,14 +153,16 @@ enum PresenterBackend {
 }
 
 impl PresenterBackend {
-    /// Opens the backend `EASYWOLF_RENDERER` asks for on `window`, whose frame is `frame_size`.
+    /// Opens the backend `--renderer` (or `EASYWOLF_RENDERER`) asks for on `window`, whose frame
+    /// is `frame_size`.
     fn new(
         window: Arc<Window>,
         frame_size: (u32, u32),
+        renderer: RendererChoice,
         settings: PresenterSettings,
     ) -> Result<Self, String> {
         let chosen = select_renderer(
-            RendererPreference::from_env(),
+            renderer,
             || WgpuPresenter::new(window.clone(), frame_size, settings).map_err(|e| e.to_string()),
             || SoftbufferPresenter::new(window.clone()).map_err(|e| e.to_string()),
         )?;
@@ -209,7 +172,7 @@ impl PresenterBackend {
                 Self::Wgpu(Box::new(presenter))
             }
             Chosen::Softbuffer(presenter) => {
-                println!("Presenting with softbuffer");
+                println!("Presenting with softbuffer (software CPU rasterizer)");
                 Self::Softbuffer(presenter)
             }
         })
@@ -241,7 +204,10 @@ impl PresenterBackend {
     fn describe(&self) -> Vec<(&'static str, String)> {
         match self {
             Self::Wgpu(presenter) => presenter.describe(),
-            Self::Softbuffer(_) => vec![("presenter", "softbuffer (CPU scaling)".to_owned())],
+            Self::Softbuffer(_) => vec![(
+                "presenter",
+                "softbuffer (software CPU rasterizer)".to_owned(),
+            )],
         }
     }
 
@@ -896,7 +862,12 @@ impl ApplicationHandler for DesktopApp {
         };
         let presentation = self.host.presentation();
         let frame_size = (presentation.width, presentation.height);
-        match PresenterBackend::new(window, frame_size, PresenterSettings::from(&self.options)) {
+        match PresenterBackend::new(
+            window,
+            frame_size,
+            self.options.renderer,
+            PresenterSettings::from(&self.options),
+        ) {
             Ok(presenter) => {
                 let (refresh, choice) = self.choose_ticks(&presenter);
                 if let Some(notice) = &choice.notice {
@@ -972,6 +943,14 @@ impl ApplicationHandler for DesktopApp {
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => self.host.text_entry_key(EntryKey::Text(text)),
+            // What the input method is composing shows in the box, underlined, until it commits.
+            WindowEvent::Ime(Ime::Preedit(text, selected)) => {
+                self.host.text_entry_compose(text, selected);
+            }
+            // The input method went away mid-composition: its candidate text goes with it.
+            WindowEvent::Ime(Ime::Disabled) => {
+                self.host.text_entry_compose(String::new(), None);
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let position = (position.x, position.y);
                 self.cursor = Some(position);
@@ -1354,29 +1333,10 @@ mod tests {
     use pretty_assertions::assert_eq;
     use std::cell::Cell;
 
-    #[test]
-    fn preference_parses_the_three_backends_case_insensitively() {
-        assert_eq!(
-            RendererPreference::parse("auto"),
-            Some(RendererPreference::Auto)
-        );
-        assert_eq!(
-            RendererPreference::parse("wgpu"),
-            Some(RendererPreference::Wgpu)
-        );
-        assert_eq!(
-            RendererPreference::parse(" SoftBuffer "),
-            Some(RendererPreference::Softbuffer)
-        );
-        assert_eq!(RendererPreference::parse("opengl"), None);
-        assert_eq!(RendererPreference::parse(""), None);
-        assert_eq!(RendererPreference::default(), RendererPreference::Auto);
-    }
-
     /// Runs `select_renderer` with stub backends; returns the choice (`"wgpu"` /
     /// `"softbuffer"`, or the error) and whether each backend was tried.
     fn select(
-        preference: RendererPreference,
+        preference: RendererChoice,
         wgpu_ok: bool,
         softbuffer_ok: bool,
     ) -> (Result<&'static str, String>, bool, bool) {
@@ -1407,9 +1367,9 @@ mod tests {
     }
 
     #[test]
-    fn softbuffer_preference_never_tries_wgpu() {
+    fn software_preference_never_tries_wgpu() {
         assert_eq!(
-            select(RendererPreference::Softbuffer, true, true),
+            select(RendererChoice::Software, true, true),
             (Ok("softbuffer"), false, true)
         );
     }
@@ -1417,11 +1377,11 @@ mod tests {
     #[test]
     fn wgpu_preference_propagates_an_initialization_failure() {
         assert_eq!(
-            select(RendererPreference::Wgpu, true, true),
+            select(RendererChoice::Wgpu, true, true),
             (Ok("wgpu"), true, false)
         );
         assert_eq!(
-            select(RendererPreference::Wgpu, false, true),
+            select(RendererChoice::Wgpu, false, true),
             (Err("no adapter".to_string()), true, false)
         );
     }
@@ -1429,11 +1389,11 @@ mod tests {
     #[test]
     fn auto_prefers_wgpu_and_falls_back_to_softbuffer() {
         assert_eq!(
-            select(RendererPreference::Auto, true, true),
+            select(RendererChoice::Auto, true, true),
             (Ok("wgpu"), true, false)
         );
         assert_eq!(
-            select(RendererPreference::Auto, false, true),
+            select(RendererChoice::Auto, false, true),
             (Ok("softbuffer"), true, true)
         );
     }
@@ -1441,7 +1401,7 @@ mod tests {
     #[test]
     fn auto_reports_the_softbuffer_error_when_both_fail() {
         assert_eq!(
-            select(RendererPreference::Auto, false, false),
+            select(RendererChoice::Auto, false, false),
             (Err("no display".to_string()), true, true)
         );
     }

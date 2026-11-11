@@ -13,8 +13,9 @@
 //! (a debug override).
 //! `EASYWOLF_LOG` (or `RUST_LOG`) prints the engine's log output to stderr; see
 //! the `logger` module for its filters (`vm,var,xfer`, `trace`, `1`, ...).
-//! `EASYWOLF_RENDERER` picks the presentation backend: `wgpu`, `softbuffer`,
-//! or `auto` (the default: wgpu, falling back to softbuffer).
+//! `--renderer` (or `EASYWOLF_RENDERER`) picks the presentation backend: `wgpu`, `software`
+//! (softbuffer; `softbuffer` is accepted too), or `auto` (the default: wgpu, falling back to
+//! the software presenter).
 
 mod app;
 mod asset_loader;

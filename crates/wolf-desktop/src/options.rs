@@ -5,6 +5,7 @@
 //!
 //! | flag                          | environment               | default      |
 //! |-------------------------------|---------------------------|--------------|
+//! | `--renderer auto\|wgpu\|software` | `EASYWOLF_RENDERER`    | `auto`       |
 //! | `--present-mode MODE`         | `EASYWOLF_PRESENT_MODE`   | `auto-vsync` |
 //! | `--frame-latency 1\|2\|3`      | `EASYWOLF_FRAME_LATENCY`  | `2`          |
 //! | `--tick-source timer\|vsync`  | `EASYWOLF_TICK_SOURCE`    | `timer`      |
@@ -157,6 +158,34 @@ impl ScaleFilter {
     }
 }
 
+/// Which presentation backend shows the game, as `--renderer` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RendererChoice {
+    /// wgpu, or the software presenter when the GPU cannot be initialized.
+    #[default]
+    Auto,
+    /// wgpu only: an initialization failure is an error.
+    Wgpu,
+    /// The CPU presenter (softbuffer) only: no GPU adapter is ever requested.
+    Software,
+}
+
+impl Choice for RendererChoice {
+    // `softbuffer` is the spelling `EASYWOLF_RENDERER` accepted before `--renderer` existed.
+    const CHOICES: &'static [(&'static str, Self)] = &[
+        ("auto", Self::Auto),
+        ("wgpu", Self::Wgpu),
+        ("software", Self::Software),
+        ("softbuffer", Self::Software),
+    ];
+}
+
+impl RendererChoice {
+    pub fn label(self) -> &'static str {
+        self.name()
+    }
+}
+
 /// An on/off switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OnOff {
@@ -174,6 +203,8 @@ pub const MAX_SPIN_MS: u32 = 16;
 /// The presentation and pacing switches. `Default` is today's behaviour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PacingOptions {
+    /// Which backend presents the frames.
+    pub renderer: RendererChoice,
     pub present_mode: PresentModeChoice,
     /// `desired_maximum_frame_latency`: 1, 2 or 3.
     pub frame_latency: u32,
@@ -191,6 +222,7 @@ pub struct PacingOptions {
 impl Default for PacingOptions {
     fn default() -> Self {
         Self {
+            renderer: RendererChoice::default(),
             present_mode: PresentModeChoice::default(),
             frame_latency: 2,
             tick_source: TickSource::default(),
@@ -211,8 +243,9 @@ impl PacingOptions {
             .as_deref()
             .map_or_else(|| "none".to_owned(), |path| path.display().to_string());
         format!(
-            "present-mode={} frame-latency={} tick-source={} timer={} spin={}ms \
+            "renderer={} present-mode={} frame-latency={} tick-source={} timer={} spin={}ms \
              scale-filter={} integer-scale={} pacing-log={log}",
+            self.renderer.label(),
             self.present_mode.label(),
             self.frame_latency,
             self.tick_source.label(),
@@ -320,6 +353,17 @@ const PACING_LOG: Flag = Flag {
     help: "Write a CSV row per presented frame to FILE, and a summary of the run to FILE.summary.txt \
            and stderr on exit. Off by default.",
 };
+const RENDERER: Flag = Flag {
+    name: "--renderer",
+    env: "EASYWOLF_RENDERER",
+    value: "auto|wgpu|software",
+    help: "Which backend presents the game: auto (default), wgpu (the GPU) with the software \
+           presenter as the fallback when no adapter starts; wgpu, the GPU only, and a failure \
+           to start it is an error; or software, the CPU presenter (softbuffer), which never \
+           touches a GPU driver and so keeps the memory a driver takes (--present-mode, \
+           --frame-latency and --scale-filter then have no effect). softbuffer is accepted as \
+           another spelling of software.",
+};
 const PRESENT_MODE: Flag = Flag {
     name: "--present-mode",
     env: "EASYWOLF_PRESENT_MODE",
@@ -374,6 +418,7 @@ const INTEGER_SCALE: Flag = Flag {
 const FLAGS: &[&Flag] = &[
     &GAME_PASSPHRASE,
     &PACING_LOG,
+    &RENDERER,
     &PRESENT_MODE,
     &FRAME_LATENCY,
     &TICK_SOURCE,
@@ -495,6 +540,7 @@ pub fn parse_command_line(
     };
     let defaults = PacingOptions::default();
     let pacing = PacingOptions {
+        renderer: choice(lookup(&RENDERER))?.unwrap_or(defaults.renderer),
         present_mode: choice(lookup(&PRESENT_MODE))?.unwrap_or(defaults.present_mode),
         frame_latency: number(lookup(&FRAME_LATENCY), 1..=3, "1, 2 or 3")?
             .unwrap_or(defaults.frame_latency),
@@ -605,6 +651,7 @@ mod tests {
         assert!(!command.help);
         let options = command.pacing;
         assert_eq!(options, PacingOptions::default());
+        assert_eq!(options.renderer, RendererChoice::Auto);
         assert_eq!(options.present_mode, PresentModeChoice::AutoVsync);
         assert_eq!(options.frame_latency, 2);
         assert_eq!(options.tick_source, TickSource::Timer);
@@ -767,10 +814,12 @@ mod tests {
     fn the_summary_lists_every_switch_in_effect() {
         assert_eq!(
             PacingOptions::default().summary(),
-            "present-mode=auto-vsync frame-latency=2 tick-source=timer timer=default spin=0ms \
-             scale-filter=nearest integer-scale=off pacing-log=none"
+            "renderer=auto present-mode=auto-vsync frame-latency=2 tick-source=timer \
+             timer=default spin=0ms scale-filter=nearest integer-scale=off pacing-log=none"
         );
         let options = pacing(&[
+            "--renderer",
+            "software",
             "--present-mode",
             "fifo",
             "--frame-latency",
@@ -788,9 +837,55 @@ mod tests {
         ]);
         assert_eq!(
             options.summary(),
-            "present-mode=fifo frame-latency=1 tick-source=vsync timer=precise spin=1ms \
-             scale-filter=linear integer-scale=on pacing-log=a.csv"
+            "renderer=software present-mode=fifo frame-latency=1 tick-source=vsync \
+             timer=precise spin=1ms scale-filter=linear integer-scale=on pacing-log=a.csv"
         );
+    }
+
+    #[test]
+    fn the_renderer_is_auto_wgpu_or_software() {
+        for (name, expected) in [
+            ("auto", RendererChoice::Auto),
+            ("wgpu", RendererChoice::Wgpu),
+            ("software", RendererChoice::Software),
+            // The spelling `EASYWOLF_RENDERER` took before `--renderer` existed.
+            ("softbuffer", RendererChoice::Software),
+            (" SoftWare ", RendererChoice::Software),
+        ] {
+            assert_eq!(pacing(&["--renderer", name]).renderer, expected, "{name}");
+        }
+        assert_eq!(
+            pacing(&["--renderer=software"]).renderer,
+            RendererChoice::Software
+        );
+        let error = parse(&["--renderer", "opengl"]).unwrap_err();
+        assert!(
+            error.contains("--renderer") && error.contains("software"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_renderer_flag_beats_its_variable_which_beats_the_default() {
+        let from =
+            |args: &[&str], env: &[(&str, &str)]| parse_with(args, env).unwrap().pacing.renderer;
+        assert_eq!(
+            from(&[], &[("EASYWOLF_RENDERER", "software")]),
+            RendererChoice::Software
+        );
+        assert_eq!(
+            from(
+                &["--renderer", "wgpu"],
+                &[("EASYWOLF_RENDERER", "software")]
+            ),
+            RendererChoice::Wgpu
+        );
+        assert_eq!(
+            from(&[], &[("EASYWOLF_RENDERER", "  ")]),
+            RendererChoice::Auto
+        );
+        let error = parse_with(&[], &[("EASYWOLF_RENDERER", "opengl")]).unwrap_err();
+        assert!(error.contains("EASYWOLF_RENDERER"), "{error}");
     }
 
     #[test]
@@ -879,6 +974,7 @@ mod tests {
                 ("EASYWOLF_SCALE_FILTER", "linear"),
                 ("EASYWOLF_INTEGER_SCALE", "on"),
                 ("EASYWOLF_PACING_LOG", "run.csv"),
+                ("EASYWOLF_RENDERER", "software"),
                 ("EASYWOLF_GAME_PASSPHRASE", "ff"),
             ],
         )
@@ -886,6 +982,7 @@ mod tests {
         assert_eq!(
             command.pacing,
             PacingOptions {
+                renderer: RendererChoice::Software,
                 present_mode: PresentModeChoice::Mailbox,
                 frame_latency: 1,
                 tick_source: TickSource::Vsync,

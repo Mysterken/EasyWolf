@@ -146,5 +146,5 @@ pub use slint_launcher::{
 pub use slint_overlay::{
     About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,
 };
-pub use text_entry::{EntryKey, TextEntry};
+pub use text_entry::{Composition, EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

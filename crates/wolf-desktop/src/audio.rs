@@ -901,6 +901,60 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A 16-bit mono WAV of `frames` silent frames.
+    fn silent_wav(frames: u32) -> Vec<u8> {
+        let data = frames * 2;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1, 0, 1, 0]); // PCM, mono
+        wav.extend(22_050u32.to_le_bytes());
+        wav.extend(44_100u32.to_le_bytes());
+        wav.extend([2, 0, 16, 0]);
+        wav.extend(b"data");
+        wav.extend(data.to_le_bytes());
+        wav.resize(wav.len() + usize::try_from(data).unwrap(), 0);
+        wav
+    }
+
+    #[test]
+    fn the_soundfont_is_untouched_until_the_first_midi_track() {
+        let dir = std::env::temp_dir().join(format!("easywolf-midi-lazy-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("BGM")).unwrap();
+        std::fs::create_dir_all(dir.join("SE")).unwrap();
+        std::fs::write(dir.join("BGM/Song.wav"), silent_wav(2_000)).unwrap();
+        std::fs::write(dir.join("SE/Ding.wav"), silent_wav(500)).unwrap();
+        std::fs::write(
+            dir.join("BGM/A.mid"),
+            wolf_host::native_audio::test_support::one_note_midi(),
+        )
+        .unwrap();
+        let audio =
+            DesktopAudio::silent(Some(dir.clone())).with_soundfont(Some(SoundFontSource::Embedded));
+        let loader = audio
+            .library
+            .soundfont()
+            .expect("a SoundFont is configured");
+        assert!(!loader.started(), "configuring a SoundFont reads nothing");
+        // Streamed music and sound effects never ask for it.
+        assert!(audio.library.bgm_source(&track("BGM/Song.wav")).is_some());
+        assert!(audio.library.decode("SE/Ding.wav", "SE").is_some());
+        audio.play_bgm(&track("BGM/Song.wav"));
+        audio.play_sound(&sound("SE/Ding.wav"));
+        assert!(!loader.started(), "no MIDI played, no SoundFont read");
+        // A MIDI track that does not parse never gets as far as the SoundFont.
+        std::fs::write(dir.join("BGM/Bad.mid"), b"MThd").unwrap();
+        assert!(audio.library.bgm_source(&track("BGM/Bad.mid")).is_none());
+        assert!(!loader.started());
+        // The first playable MIDI track starts the one-time load, once.
+        assert!(audio.library.bgm_source(&track("BGM/A.mid")).is_some());
+        assert!(loader.started());
+        let slot = loader.slot();
+        assert!(Arc::ptr_eq(&slot, &loader.slot()), "loaded once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_loose_soundfont_in_data_is_chosen_over_the_built_in_one() {
         let dir = std::env::temp_dir().join(format!("easywolf-midi-loose-{}", std::process::id()));
