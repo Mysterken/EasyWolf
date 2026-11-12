@@ -283,14 +283,60 @@ fn a_named_sub_font_aliases_too() {
 }
 
 #[test]
-fn a_face_is_also_found_by_its_postscript_name() {
-    // `ariblk.ttf` is "Arial Black" by its PostScript name "Arial-Black";
-    // the synthetic font has the one name for both.
-    let library = library(&["Arial-Black", "Segoe UI"]);
-    assert_eq!(library.find("Arial Black").unwrap().family, "Arial-Black");
-    assert_eq!(library.find("arial-black").unwrap().family, "Arial-Black");
-    assert_eq!(library.find("Arial"), None);
+fn only_a_family_name_finds_a_face() {
+    // GDI matches `lfFaceName` against families: a face's full name ("JK Gothic M Medium" of
+    // the family "JK Gothic M") or PostScript name ("JKGothicM-Medium", "Arial-Black") is not one.
+    // The synthetic font has the one name for every name ID.
+    let library = library(&["JK Gothic M", "Arial-Black", "Segoe UI"]);
+    assert_eq!(library.find("JK Gothic M").unwrap().family, "JK Gothic M");
+    assert_eq!(library.find("JK Gothic M Medium"), None);
+    assert_eq!(library.find("Arial Black"), None);
+    assert_eq!(library.find("Arial-Black").unwrap().family, "Arial-Black");
     assert_eq!(library.find("Segoe UI").unwrap().family, "Segoe UI");
+}
+
+#[test]
+fn a_slot_naming_no_family_takes_ms_gothic() {
+    let game = library(&["JK Gothic M"]);
+    let system = library(&["Meiryo", "MS Gothic", "Segoe UI"]);
+    let mut engine = FontEngine::new();
+    assign_fonts(
+        &mut engine,
+        &names(["JK Gothic M Medium", "Nowhere", "JK Gothic M", ""]),
+        &game,
+        Some(&system),
+    );
+    // The primary and the sub-font that name no family are drawn in MS Gothic, not in
+    // the stand-in chain's Meiryo; the one that names a family keeps it.
+    assert_eq!(engine.font_name(0), Some("MS Gothic"));
+    assert_eq!(engine.font_name(1), Some("MS Gothic"));
+    assert_eq!(engine.font_name(2), Some("JK Gothic M"));
+}
+
+#[test]
+fn without_ms_gothic_an_unknown_family_takes_the_stand_in_chain() {
+    let system = library(&["Meiryo", "Segoe UI"]);
+    let mut engine = FontEngine::new();
+    assign_fonts(
+        &mut engine,
+        &names(["JK Gothic M Medium", "", "", ""]),
+        &FontLibrary::new(),
+        Some(&system),
+    );
+    assert_eq!(engine.font_name(0), Some("Meiryo"));
+}
+
+#[test]
+fn an_unnamed_primary_font_keeps_the_stand_in_chain() {
+    let system = library(&["Meiryo", "MS Gothic"]);
+    let mut engine = FontEngine::new();
+    assign_fonts(
+        &mut engine,
+        &names(["", "", "", ""]),
+        &FontLibrary::new(),
+        Some(&system),
+    );
+    assert_eq!(engine.font_name(0), Some("Meiryo"));
 }
 
 #[test]

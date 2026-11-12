@@ -485,16 +485,23 @@ fn a_zoom_centre_is_in_game_pixels_before_the_surface_scale() {
     assert_eq!(zoomed_box(100, (0, 0), 200, 2), (400, 320, 400, 200));
 }
 
-/// A 3 x 2 picture of six distinct reds (`10 * (1 + index)`, row by row) drawn at the
-/// origin with the zoom `(width, height)` percent on a `size` frame, as its red channel rows.
-fn zoomed_reds(zoom: (i32, i32), size: (u32, u32)) -> Vec<Vec<u8>> {
+/// A 3 x 2 picture of six distinct reds (`10 * (1 + index)`, row by row) with the zoom
+/// `(width, height)` percent and `anchor`, drawn at `position` on a `size` frame, as its red
+/// channel rows.
+fn anchored_reds(
+    anchor: Anchor,
+    zoom: (i32, i32),
+    position: (i32, i32),
+    size: (u32, u32),
+) -> Vec<Vec<u8>> {
     let pixels = (0..6u8).map(|i| Color::rgb(10 * (1 + i), 0, 0)).collect();
     let images = textures(&[("reds.png", Texture::from_rgba(3, 2, pixels).unwrap())]);
     let mut pictures = Pictures::new();
     let change = PictureChange {
         zoom_width: Some(zoom.0),
         zoom_height: Some(zoom.1),
-        ..at(0, 0)
+        anchor: Some(anchor),
+        ..at(position.0, position.1)
     };
     show(&mut pictures, 1, file("reds.png"), change);
     let mut fb = FrameBuffer::new(size.0, size.1);
@@ -509,6 +516,16 @@ fn zoomed_reds(zoom: (i32, i32), size: (u32, u32)) -> Vec<Vec<u8>> {
     (0..size.1)
         .map(|y| (0..size.0).map(|x| fb.get_pixel(x, y).unwrap().r).collect())
         .collect()
+}
+
+/// [`anchored_reds`] with the top-left anchor, placed so a mirrored box (which then stands
+/// left of / above its position) lands on the frame's origin.
+fn zoomed_reds(zoom: (i32, i32), size: (u32, u32)) -> Vec<Vec<u8>> {
+    let position = (
+        if zoom.0 < 0 { to_i32(size.0) } else { 0 },
+        if zoom.1 < 0 { to_i32(size.1) } else { 0 },
+    );
+    anchored_reds(Anchor::TopLeft, zoom, position, size)
 }
 
 #[test]
@@ -544,6 +561,92 @@ fn test_picture_scaled_vertical_flip() {
         zoomed_reds((-100, -100), (3, 2)),
         [[60, 50, 40], [30, 20, 10]]
     );
+}
+
+#[test]
+fn a_mirrored_picture_stands_on_the_other_side_of_its_anchor() {
+    let upright = [[10, 20, 30], [40, 50, 60]];
+    let back_to_front = [[30, 20, 10], [60, 50, 40]];
+    // Anchored by its bottom-right corner at (3, 2) it fills the box ending there; mirrored
+    // about that point it fills the box that starts there.
+    assert_eq!(
+        anchored_reds(Anchor::BottomRight, (100, 100), (3, 2), (3, 2)),
+        upright
+    );
+    assert_eq!(
+        anchored_reds(Anchor::BottomRight, (-100, 100), (0, 2), (3, 2)),
+        back_to_front
+    );
+    // ...and nothing is left on the side it came from.
+    assert_eq!(
+        anchored_reds(Anchor::BottomRight, (-100, 100), (3, 2), (6, 2))[0][..3],
+        [0, 0, 0]
+    );
+    // The same on every anchor: the unmirrored box is `x - share * w`, the mirrored one
+    // `x + share * w` reflected, so +100 is untouched and -100 reflects about the point.
+    for (anchor, share) in [
+        (Anchor::TopLeft, 0),
+        (Anchor::BottomLeft, 0),
+        (Anchor::TopRight, 3),
+        (Anchor::BottomRight, 3),
+    ] {
+        let x = 6;
+        let plain = anchored_reds(anchor, (100, 100), (x, 4), (12, 8));
+        let mirrored = anchored_reds(anchor, (-100, 100), (x, 4), (12, 8));
+        let columns = |rows: &[Vec<u8>]| {
+            (0..12)
+                .filter(|&c| rows.iter().any(|row| row[c] != 0))
+                .collect::<Vec<_>>()
+        };
+        let left = usize::try_from(x - share).unwrap();
+        assert_eq!(columns(&plain), (left..left + 3).collect::<Vec<_>>());
+        let reflected = usize::try_from(x - 3 + share).unwrap();
+        assert_eq!(
+            columns(&mirrored),
+            (reflected..reflected + 3).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_centred_mirrored_picture_stays_where_it_was() {
+    // A box of even width is symmetric about its centre.
+    let pixels = (0..8u8).map(|i| Color::rgb(10 * (1 + i), 0, 0)).collect();
+    let images = textures(&[("reds.png", Texture::from_rgba(4, 2, pixels).unwrap())]);
+    let drawn = |zoom: i32| {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            zoom_width: Some(zoom),
+            anchor: Some(Anchor::Center),
+            ..at(4, 1)
+        };
+        show(&mut pictures, 1, file("reds.png"), change);
+        let mut fb = FrameBuffer::new(8, 2);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        fb.pixels.iter().map(|c| c.r).collect::<Vec<_>>()
+    };
+    let upright = drawn(100);
+    let mirrored = drawn(-100);
+    assert_eq!(upright[2..6], [10, 20, 30, 40]);
+    assert_eq!(mirrored[2..6], [40, 30, 20, 10]);
+}
+
+#[test]
+fn a_picture_smaller_than_a_pixel_draws_nothing() {
+    for zoom in [0, 10, -10] {
+        assert_eq!(
+            anchored_reds(Anchor::TopLeft, (zoom, 100), (3, 0), (6, 2)),
+            [[0; 6]; 2],
+            "{zoom}"
+        );
+    }
 }
 
 #[test]

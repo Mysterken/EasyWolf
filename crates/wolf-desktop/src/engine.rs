@@ -7,6 +7,8 @@ use std::rc::Rc;
 use wolf_core::StepUnit;
 use wolf_host::{DiskGameFolder, EngineHost, LoadedGame};
 
+use crate::asset_loader::game_folder;
+
 /// The environment variable that asks for the persistent error ledger: `1`
 /// writes it, `0` does not even in a dev build.
 pub const ERROR_LOG_VAR: &str = "EASYWOLF_ERROR_LOG";
@@ -25,8 +27,8 @@ pub fn error_log_path(setting: Option<&str>, dev: bool) -> Option<PathBuf> {
     on.then(|| PathBuf::from(ERROR_LOG_FILE))
 }
 
-/// `loaded`'s runner, keeping saves and text files in the folder around
-/// `data_dir` (the game folder) when there is one, and logging its faults
+/// `loaded`'s runner, keeping saves and text files in the game folder of
+/// `data_dir` ([`game_folder`]) when there is one, and logging its faults
 /// where [`error_log_path`] says.
 pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
     let mut host = EngineHost::new(loaded);
@@ -35,7 +37,7 @@ pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
         std::env::var(ERROR_LOG_VAR).ok().as_deref(),
         cfg!(debug_assertions),
     );
-    if let Some(game_dir) = data_dir.and_then(Path::parent) {
+    if let Some(game_dir) = data_dir.and_then(game_folder) {
         host.set_game_folder(Rc::new(DiskGameFolder::with_data(
             game_dir,
             host.files.clone(),
@@ -84,11 +86,11 @@ fn font_files_in(dir: &Path) -> Vec<Vec<u8>> {
 }
 
 /// Gives `host` the fonts around the game, as Game.exe registers them: the
-/// font files in the game folder (the parent of `Data`; the `Data` folder's
+/// font files in the game folder ([`game_folder`]; the `Data` folder's
 /// own are already loaded), then the installed ones for the families the
 /// game names.
 pub fn load_fonts(host: &mut EngineHost, data_dir: Option<&Path>) {
-    if let Some(game_dir) = data_dir.and_then(Path::parent) {
+    if let Some(game_dir) = data_dir.and_then(game_folder) {
         host.add_game_fonts(font_files_in(game_dir));
     }
     host.use_system_fonts();

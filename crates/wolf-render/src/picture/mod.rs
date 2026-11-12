@@ -433,11 +433,15 @@ pub fn draw_picture_scaled(
                 draw_rotated(dest, texture, cell, turn, paint);
                 return;
             }
-            let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
+            // A negative zoom mirrors the picture about its anchor point: the box stands on the
+            // other side of the point, as Game.exe's signed size does.
+            let flip = (look.zoom_width < 0, look.zoom_height < 0);
+            let (dx, dy) = picture
+                .anchor
+                .mirrored_top_left_offset(to_i32(w), to_i32(h), flip);
             if misses_frame(dest, (at_x + dx, at_y + dy), (w, h)) {
                 return;
             }
-            let flip = (look.zoom_width < 0, look.zoom_height < 0);
             draw_scaled_flipped(
                 dest,
                 texture,

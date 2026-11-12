@@ -669,6 +669,56 @@ fn anchors_offset_the_box() {
     assert_eq!(Anchor::from_code(7), None);
 }
 
+#[test]
+fn a_mirrored_box_stands_on_the_other_side_of_the_anchor() {
+    let all = [
+        Anchor::TopLeft,
+        Anchor::Center,
+        Anchor::BottomLeft,
+        Anchor::TopRight,
+        Anchor::BottomRight,
+        Anchor::TopCenter,
+        Anchor::BottomCenter,
+    ];
+    // Unmirrored is the plain offset, whatever the anchor.
+    for anchor in all {
+        assert_eq!(
+            anchor.mirrored_top_left_offset(10, 6, (false, false)),
+            anchor.top_left_offset(10, 6)
+        );
+    }
+    // Game.exe's box is `X - share * signed size`: the side the anchor is on flips.
+    assert_eq!(
+        Anchor::TopLeft.mirrored_top_left_offset(10, 6, (true, false)),
+        (-10, 0)
+    );
+    assert_eq!(
+        Anchor::BottomRight.mirrored_top_left_offset(10, 6, (true, false)),
+        (0, -6)
+    );
+    assert_eq!(
+        Anchor::BottomRight.mirrored_top_left_offset(10, 6, (false, true)),
+        (-10, 0)
+    );
+    assert_eq!(
+        Anchor::BottomRight.mirrored_top_left_offset(10, 6, (true, true)),
+        (0, 0)
+    );
+    assert_eq!(
+        Anchor::TopRight.mirrored_top_left_offset(10, 6, (true, false)),
+        (0, 0)
+    );
+    // A centred box stays centred.
+    assert_eq!(
+        Anchor::Center.mirrored_top_left_offset(10, 6, (true, true)),
+        (-5, -3)
+    );
+    assert_eq!(
+        Anchor::BottomCenter.mirrored_top_left_offset(10, 6, (true, false)),
+        (-5, -6)
+    );
+}
+
 /// Images 64 x 32 ("Picture/A.png") and nothing else; text 8 px per
 /// character, 8 px per line.
 struct FixedMetrics;
