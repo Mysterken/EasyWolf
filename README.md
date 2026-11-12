@@ -82,7 +82,7 @@ Download pre-built standalone binaries from [GitHub Releases](https://github.com
    *Alternatively, start `wolf-desktop` with no arguments to open the built-in Console Game Shelf Launcher.*
 
 #### Default Desktop Controls
-* **Movement:** Arrow keys or `W` `A` `S` `D`
+* **Movement:** Arrow keys or the numpad `8` `4` `2` `6`
 * **Confirm / Action:** `Z`, `Enter`, or `Space`
 * **Cancel / Menu:** `X` or `Escape`
 * **Click-to-Move:** Click or tap any walkable tile on screen

@@ -916,6 +916,43 @@ fn pixels_of(fb: &FrameBuffer, color: Color, (top, bottom): (u32, u32)) -> usize
 }
 
 #[test]
+fn a_choice_option_without_a_color_code_takes_row_zero_of_the_text_colors() {
+    let ink = Color::rgb(40, 40, 60);
+    let skin = WindowSkin {
+        text_colors: vec![ink],
+        ..NO_SKIN
+    };
+    let images = no_images();
+    let rows = options(&["Aaaa"]);
+    let draw = |skin: &WindowSkin| {
+        let style = WindowStyle {
+            skin,
+            images: &images,
+            fonts: fonts(),
+            scale: 1,
+        };
+        let mut fb = FrameBuffer::new(320, 240);
+        let look = ChoiceLook {
+            cursor_shown: false,
+            ..ChoiceLook::default()
+        };
+        render_choices(&mut fb, &rows, 0, SAMPLE_PLACEMENT, style, look);
+        fb
+    };
+    let layout = ChoiceLayout::new(&bitmap(), (320, 240), &rows, 0, SAMPLE_PLACEMENT).unwrap();
+    let band = (
+        layout.text.1 as u32,
+        layout.text.1 as u32 + layout.text_height,
+    );
+    let dark = draw(&skin);
+    assert!(pixels_of(&dark, ink, band) > 0, "drawn in row 0");
+    assert_eq!(pixels_of(&dark, DIALOG_TEXT, band), 0, "not in white");
+    // A game without the table keeps white.
+    let plain = draw(&NO_SKIN);
+    assert!(pixels_of(&plain, DIALOG_TEXT, band) > 0);
+}
+
+#[test]
 fn a_choice_row_with_a_color_draws_its_glyphs_in_it_and_the_next_row_in_the_default() {
     let red = Color::rgb(255, 0, 0);
     let green = Color::rgb(0, 200, 0);

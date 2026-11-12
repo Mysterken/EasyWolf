@@ -930,7 +930,7 @@ fn follower_units(player: &Player) -> Vec<i32> {
 }
 
 #[test]
-fn followers_keep_a_whole_tile_behind_in_half_tile_steps() {
+fn followers_keep_two_tiles_behind_in_half_tile_steps() {
     let world = open_grid();
     let mut player = Player::new(0, 0);
     player.step_units = Some(1);
@@ -941,23 +941,24 @@ fn followers_keep_a_whole_tile_behind_in_half_tile_steps() {
         }
     };
 
-    // Two half-tile steps: the first follower still has a tile to the
+    // Four half-tile steps: the first follower still has two tiles to the
     // hero, so it stays.
-    half_step(&mut player);
-    half_step(&mut player);
-    assert_eq!(player.position().x, 2);
-    assert_eq!(follower_units(&player), [0; 5]);
-
-    // From then on it trails the hero by two units, and each next one
-    // by two more.
-    half_step(&mut player);
-    assert_eq!(player.position().x, 3);
-    assert_eq!(follower_units(&player), [1, 0, 0, 0, 0]);
-    for _ in 0..9 {
+    for _ in 0..4 {
         half_step(&mut player);
     }
-    assert_eq!(player.position().x, 12);
-    assert_eq!(follower_units(&player), [10, 8, 6, 4, 2]);
+    assert_eq!(player.position().x, 4);
+    assert_eq!(follower_units(&player), [0; 5]);
+
+    // From then on it trails the hero by four units, and each next one
+    // by four more.
+    half_step(&mut player);
+    assert_eq!(player.position().x, 5);
+    assert_eq!(follower_units(&player), [1, 0, 0, 0, 0]);
+    for _ in 0..13 {
+        half_step(&mut player);
+    }
+    assert_eq!(player.position().x, 18);
+    assert_eq!(follower_units(&player), [14, 10, 6, 2, 0]);
 }
 
 #[test]
@@ -965,22 +966,24 @@ fn warping_the_followers_restarts_their_half_tile_trail() {
     let world = open_grid();
     let mut player = Player::new(0, 0);
     player.step_units = Some(1);
-    for _ in 0..6 {
+    let half_step = |player: &mut Player| {
         player.tick(&hold(Direction::Right), &world);
         while player.is_moving {
             player.advance_step();
         }
+    };
+    for _ in 0..6 {
+        half_step(&mut player);
     }
     player.warp_followers_to_leader();
     assert_eq!(follower_units(&player), [6; 5]);
-    for _ in 0..3 {
-        player.tick(&hold(Direction::Right), &world);
-        while player.is_moving {
-            player.advance_step();
-        }
+    for _ in 0..4 {
+        half_step(&mut player);
     }
     // Not drawn back to where the party walked before the warp.
-    assert_eq!(player.position().x, 9);
+    assert_eq!(player.position().x, 10);
+    assert_eq!(follower_units(&player), [6; 5]);
+    half_step(&mut player);
     assert_eq!(follower_units(&player), [7, 6, 6, 6, 6]);
 }
 
