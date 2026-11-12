@@ -1,6 +1,6 @@
-# Contributing to EASYWolf
+# Contributing to EasyWolf
 
-Thank you for helping. EASYWolf is a player for games made with WOLF RPG
+Thank you for helping. EasyWolf is a player for games made with WOLF RPG
 Editor, and a few rules keep it that way.
 
 ## What we do not accept

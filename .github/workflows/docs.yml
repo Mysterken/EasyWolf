@@ -217,7 +217,7 @@ jobs:
           test -s docs/public/book/api/index.html || { echo "missing api index.html" >&2; exit 1; }
           test -s docs/public/book/api/wolf_core/index.html || { echo "missing rustdoc" >&2; exit 1; }
           test -s docs/public/book/coverage/index.html || { echo "missing coverage index.html" >&2; exit 1; }
-          grep -qi "EASYWolf API Reference" docs/public/book/api/index.html || { echo "api index.html missing title" >&2; exit 1; }
+          grep -qi "EasyWolf API Reference" docs/public/book/api/index.html || { echo "api index.html missing title" >&2; exit 1; }
           grep -qi "<html" docs/public/book/api/wolf_core/index.html || { echo "wolf_core index.html is not HTML" >&2; exit 1; }
           grep -qi "<html" docs/public/book/coverage/index.html || { echo "coverage index.html is not HTML" >&2; exit 1; }
           grep -qi "easywolf-global-nav" docs/public/book/coverage/index.html || { echo "coverage index.html missing global nav" >&2; exit 1; }

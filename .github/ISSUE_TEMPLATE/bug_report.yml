@@ -1,5 +1,5 @@
 name: Bug in the player
-description: Something in EASYWolf itself is wrong (crash, input, audio, saves, display).
+description: Something in EasyWolf itself is wrong (crash, input, audio, saves, display).
 labels: [bug]
 body:
   - type: markdown

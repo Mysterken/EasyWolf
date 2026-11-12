@@ -37,6 +37,12 @@ def build_mdbook(env):
     cmd = ["mdbook", "build", str(DOCS_DIR)]
     subprocess.run(cmd, env=env, check=True)
 
+    # Alias schemas/README.html -> schemas/index.html to prevent 404s
+    schemas_index = BOOK_DIR / "schemas" / "index.html"
+    schemas_readme = BOOK_DIR / "schemas" / "README.html"
+    if schemas_index.exists() and not schemas_readme.exists():
+        shutil.copy2(schemas_index, schemas_readme)
+
 
 def assemble_web_player(env, rebuild: bool = True):
     target_wasm = ROOT_DIR / "target" / "wasm32-unknown-unknown" / "release" / "wolf_web.wasm"

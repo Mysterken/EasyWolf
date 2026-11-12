@@ -403,7 +403,7 @@ jobs:
             if [ -f "RELEASE_NOTES_${TAG}.md" ]; then
               cat "RELEASE_NOTES_${TAG}.md"
             else
-              echo "## EASYWolf ${TAG}"
+              echo "## EasyWolf ${TAG}"
               echo
               echo "Plays your own copy of a WOLF RPG game; no game data is included."
               echo
@@ -440,9 +440,9 @@ jobs:
           flags=()
           case "$TAG" in *-*) flags+=(--prerelease) ;; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "EASYWolf $TAG" --notes-file notes.md "${flags[@]}"
+            gh release edit "$TAG" --title "EasyWolf $TAG" --notes-file notes.md "${flags[@]}"
             gh release upload "$TAG" artifacts/* --clobber
           else
             gh release create "$TAG" artifacts/* --draft --verify-tag \
-              --title "EASYWolf $TAG" --notes-file notes.md "${flags[@]}"
+              --title "EasyWolf $TAG" --notes-file notes.md "${flags[@]}"
           fi

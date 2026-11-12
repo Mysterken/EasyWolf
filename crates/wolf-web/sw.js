@@ -38,7 +38,7 @@ self.addEventListener("install", (event) => {
       await Promise.all(
         [...SHELL_URLS].map((url) =>
           cache.add(new Request(url, { cache: "reload" })).catch((error) => {
-            console.warn("[EASYWolf PWA] not cached:", url, error);
+            console.warn("[EasyWolf PWA] not cached:", url, error);
           }),
         ),
       );

@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="assets/branding/easywolf_logo.svg" alt="EASYWolf Logo" width="128" height="128">
-  <h1>EASYWolf</h1>
+  <img src="assets/branding/easywolf_logo.svg" alt="EasyWolf Logo" width="128" height="128">
+  <h1>EasyWolf</h1>
   <p><strong>A modern, clean-room, memory-safe Rust engine for WOLF RPG Editor games.</strong></p>
 
   <p>
@@ -9,7 +9,6 @@
     <a href="https://github.com/Mysterken/EasyWolf/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Mysterken/EasyWolf/ci.yml?branch=master&label=CI%20Quality%20Gates&logo=github-actions&logoColor=white" alt="CI Quality Gates"></a>
     <a href="https://mysterken.github.io/EasyWolf/"><img src="https://img.shields.io/badge/docs-mdBook%20portal-informational.svg?logo=mdbook&logoColor=white" alt="Documentation Portal"></a>
     <a href="https://mysterken.github.io/EasyWolf/coverage/"><img src="https://img.shields.io/badge/coverage-91.7%25-brightgreen.svg?logo=codecov&logoColor=white" alt="Code Coverage: 91.7%"></a>
-    <a href="https://mysterken.github.io/EasyWolf/explanation/bench_saves.html"><img src="https://img.shields.io/badge/RAM-%3C%20115%20MiB-success.svg?logo=speedtest&logoColor=white" alt="RAM Consumption"></a>
     <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20%7C%20WASM-blueviolet.svg" alt="Supported Platforms">
   </p>
 
@@ -24,10 +23,10 @@
 
 ---
 
-EASYWolf allows you to play your favorite WOLF RPG Editor games natively on **Windows (x64, x86, ARM64), macOS (Apple Silicon & Intel), Linux (Desktop & Steam Deck), Android, and directly in modern Web Browsers (PWA)** — without Wine, without slow emulators, and with 100% native save compatibility.
+EasyWolf allows you to play your favorite WOLF RPG Editor games natively on **Windows (x64, x86, ARM64), macOS (Apple Silicon & Intel), Linux (Desktop & Steam Deck), Android, and directly in modern Web Browsers (PWA)** — without Wine, without slow emulators, and with 100% native save compatibility.
 
 > [!NOTE]
-> EASYWolf is a game engine runtime (similar to ScummVM or RetroArch). It plays your own legally acquired copy of a game and **ships no game data or copyrighted assets**.
+> EasyWolf is a game engine runtime (similar to ScummVM or RetroArch). It plays your own legally acquired copy of a game and **ships no game data or copyrighted assets**.
 
 > [!TIP]
 > ### 📖 Dedicated Documentation & Developer Portals
@@ -75,7 +74,7 @@ Download pre-built standalone binaries from [GitHub Releases](https://github.com
 ### Desktop (Windows, macOS, Linux, Steam Deck)
 
 1. Download the standalone executable for your operating system from [Releases](https://github.com/Mysterken/EasyWolf/releases).
-2. Launch EASYWolf with your game folder or `.zip` file:
+2. Launch EasyWolf with your game folder or `.zip` file:
    ```bash
    ./wolf-desktop path/to/game.zip
    ./wolf-desktop path/to/game_folder/
@@ -118,7 +117,7 @@ If you run into issues with text rendering, audio playback, archive loading, or 
 
 ## Workspace Architecture & Crate Ecosystem
 
-EASYWolf is engineered as a clean-room, strictly modular Rust workspace. High-level frontends consume the engine through abstract traits, while parsers and simulation logic remain 100% platform-agnostic and `wasm32`-compatible.
+EasyWolf is engineered as a clean-room, strictly modular Rust workspace. High-level frontends consume the engine through abstract traits, while parsers and simulation logic remain 100% platform-agnostic and `wasm32`-compatible.
 
 ```text
 crates/
@@ -159,10 +158,10 @@ For complete toolchain prerequisites and building from source on all operating s
 ## Trademark & Legal Disclaimer
 
 * **WOLF RPG Editor** (WOLF RPG エディター) is software created and owned by **SmokingWOLF / SilverSecond**.
-* **EASYWolf is an independent clean-room re-implementation** developed strictly for interoperability, portability, and preservation purposes under European Software Directive (2009/24/EC) Art. 5(3)/6.
-* EASYWolf is **NOT** affiliated with, endorsed by, or sponsored by SmokingWOLF or SilverSecond.
-* EASYWolf **ships no copyrighted game data, artwork, audio, or game binaries**. Users must supply their own legally acquired game files.
-* EASYWolf is a player: it reads a game in memory while it runs and has no tool that writes a game's contents out. Games that use the editor's Pro protection are not supported. Developers who do not want their game played with EASYWolf can say so; see [LEGAL.md](LEGAL.md).
+* **EasyWolf is an independent clean-room re-implementation** developed strictly for interoperability, portability, and preservation purposes under European Software Directive (2009/24/EC) Art. 5(3)/6.
+* EasyWolf is **NOT** affiliated with, endorsed by, or sponsored by SmokingWOLF or SilverSecond.
+* EasyWolf **ships no copyrighted game data, artwork, audio, or game binaries**. Users must supply their own legally acquired game files.
+* EasyWolf is a player: it reads a game in memory while it runs and has no tool that writes a game's contents out. Games that use the editor's Pro protection are not supported. Developers who do not want their game played with EasyWolf can say so; see [LEGAL.md](LEGAL.md).
 
 Contributions are welcome within the clean-room rules in [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -170,6 +169,6 @@ Contributions are welcome within the clean-room rules in [CONTRIBUTING.md](CONTR
 
 ## License
 
-EASYWolf is distributed under the terms of both the **MIT License** and the **Apache License (Version 2.0)**.
+EasyWolf is distributed under the terms of both the **MIT License** and the **Apache License (Version 2.0)**.
 
-See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE) for details, and [CREDITS.md](CREDITS.md) for the people and projects EASYWolf builds on.
+See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE) for details, and [CREDITS.md](CREDITS.md) for the people and projects EasyWolf builds on.

@@ -6,7 +6,7 @@
 
 > **In-browser WebAssembly player with drag-and-drop loading and HTTP byte-range streaming.**
 
-`wolf-web` compiles the EASYWolf engine to WebAssembly (`wasm32-unknown-unknown`), enabling players to run WOLF RPG Editor games directly inside modern web browsers (Chrome, Edge, Firefox, Safari) without local installations or plugins.
+`wolf-web` compiles the EasyWolf engine to WebAssembly (`wasm32-unknown-unknown`), enabling players to run WOLF RPG Editor games directly inside modern web browsers (Chrome, Edge, Firefox, Safari) without local installations or plugins.
 
 ---
 

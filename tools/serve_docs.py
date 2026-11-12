@@ -4,6 +4,7 @@
 import argparse
 import http.server
 import os
+import re
 import socketserver
 import subprocess
 import sys
@@ -21,32 +22,60 @@ class EasyWolfPortalHandler(http.server.SimpleHTTPRequestHandler):
         # Strip query params / hash
         clean_path = path.split("?", 1)[0].split("#", 1)[0]
 
-        if clean_path in ("", "/"):
+        # Normalize duplicated directory segments (e.g. /guides/guides/ -> /guides/)
+        clean_path = re.sub(r'/(guides|tutorials|explanation|reference)(?:/\1)+/', r'/\1/', clean_path)
+
+        # Normalize accidental .md requests to .html
+        if clean_path.endswith(".md"):
+            clean_path = clean_path[:-3] + ".html"
+
+        if clean_path in ("", "/", "/EasyWolf", "/EasyWolf/"):
             return str(DOCS_DIR / "index.html")
 
         # Map /EasyWolf/... -> docs/public/book/...
         if clean_path.startswith("/EasyWolf/"):
             rel = clean_path[len("/EasyWolf/"):]
-            return str(DOCS_DIR / rel)
-        elif clean_path == "/EasyWolf":
-            return str(DOCS_DIR / "index.html")
+            candidate = DOCS_DIR / rel
+        else:
+            rel = clean_path.lstrip("/")
+            candidate = DOCS_DIR / rel
 
-        # Fallback for standard paths
-        return str(DOCS_DIR / clean_path.lstrip("/"))
+        # Directory resolution -> index.html
+        if candidate.is_dir():
+            index_path = candidate / "index.html"
+            if index_path.exists():
+                return str(index_path)
+
+        # Alias README.html -> index.html in subdirectories (e.g. schemas/README.html)
+        if not candidate.exists() and clean_path.endswith("README.html"):
+            index_candidate = candidate.parent / "index.html"
+            if index_candidate.exists():
+                return str(index_candidate)
+
+        return str(candidate)
 
     def end_headers(self):
-        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        # Allow caching with immediate revalidation so script updates are picked up instantly
+        self.send_header("Cache-Control", "no-cache, must-revalidate")
         self.send_header("Pragma", "no-cache")
-        self.send_header("Expires", "0")
         super().end_headers()
 
     def do_GET(self):
         clean_path = self.path.split("?", 1)[0].split("#", 1)[0]
-        if clean_path == "":
+        if clean_path in ("", "/"):
             self.send_response(302)
             self.send_header("Location", "/EasyWolf/")
             self.end_headers()
             return
+
+        # Redirect duplicated path segments (e.g. /guides/guides/ -> /guides/)
+        normalized_path = re.sub(r'/(guides|tutorials|explanation|reference)(?:/\1)+/', r'/\1/', clean_path)
+        if normalized_path != clean_path:
+            self.send_response(301)
+            self.send_header("Location", normalized_path)
+            self.end_headers()
+            return
+
         super().do_GET()
 
     def log_message(self, format, *args):
