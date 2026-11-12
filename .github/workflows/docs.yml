@@ -10,6 +10,12 @@ on:
       - "Cargo.lock"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "Force full rebuild of all portals (ignore cache)"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: "pages"
@@ -28,14 +34,36 @@ jobs:
       BINARYEN_VERSION: version_133
     steps:
       - uses: actions/checkout@v7
+
+      - name: Cache Web Player Portal
+        id: cache-web
+        if: ${{ !inputs.force_rebuild }}
+        uses: actions/cache@v4
+        with:
+          path: docs/public/book/play
+          key: web-player-v1-${{ env.BINARYEN_VERSION }}-${{ hashFiles('.github/workflows/docs.yml', 'crates/wolf-web/**', 'crates/wolf-core/**', 'crates/wolf-parsers/**', 'crates/wolf-render/**', 'crates/wolf-host/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'tools/format_play_portal.py') }}
+
+      - name: Report Cache Status
+        run: |
+          if [ "${{ steps.cache-web.outputs.cache-hit }}" = "true" ]; then
+            echo "::notice title=Web Player Cache::Reusing cached Web Player portal (code in scope has not changed)."
+          else
+            echo "::notice title=Web Player Build::Building Web Player from source (cache miss or code changed)."
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.cache-web.outputs.cache-hit != 'true'
         with:
           targets: wasm32-unknown-unknown
+
       - uses: Swatinem/rust-cache@v2
+        if: steps.cache-web.outputs.cache-hit != 'true'
         with:
           cache-on-failure: true
           cache-targets: false
+
       - name: Install wasm-bindgen and wasm-opt
+        if: steps.cache-web.outputs.cache-hit != 'true'
         run: |
           version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
           echo "wasm-bindgen $version, binaryen $BINARYEN_VERSION"
@@ -59,6 +87,7 @@ jobs:
           echo "$HOME/tools" >> "$GITHUB_PATH"
 
       - name: Build Web Player (wasm32)
+        if: steps.cache-web.outputs.cache-hit != 'true'
         run: |
           cargo build --release -p wolf-web --target wasm32-unknown-unknown
           mkdir -p docs/public/book/play
@@ -90,17 +119,40 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+
+      - name: Cache Rustdoc API Reference
+        id: cache-api
+        if: ${{ !inputs.force_rebuild }}
+        uses: actions/cache@v4
+        with:
+          path: docs/public/book/api
+          key: api-docs-v1-${{ hashFiles('.github/workflows/docs.yml', 'crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'docs/public/theme/rustdoc-header.html', 'docs/public/theme/rustdoc-extra.css', 'docs/public/api-index.html') }}
+
+      - name: Report Cache Status
+        run: |
+          if [ "${{ steps.cache-api.outputs.cache-hit }}" = "true" ]; then
+            echo "::notice title=API Docs Cache::Reusing cached Rustdoc API reference (code in scope has not changed)."
+          else
+            echo "::notice title=API Docs Build::Building Rustdoc API from source (cache miss or code changed)."
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.cache-api.outputs.cache-hit != 'true'
+
       - uses: Swatinem/rust-cache@v2
+        if: steps.cache-api.outputs.cache-hit != 'true'
         with:
           cache-on-failure: true
           cache-targets: false
+
       - name: Install system libraries
+        if: steps.cache-api.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
 
       - name: Build rustdoc API reference
+        if: steps.cache-api.outputs.cache-hit != 'true'
         env:
           RUSTDOCFLAGS: -D warnings --html-before-content docs/public/theme/rustdoc-header.html --extend-css docs/public/theme/rustdoc-extra.css
         run: |
@@ -139,19 +191,44 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+
+      - name: Cache Coverage Dashboard
+        id: cache-coverage
+        if: ${{ !inputs.force_rebuild }}
+        uses: actions/cache@v4
+        with:
+          path: docs/public/book/coverage
+          key: coverage-v1-${{ hashFiles('.github/workflows/docs.yml', 'crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'tools/format_coverage_report.py') }}
+
+      - name: Report Cache Status
+        run: |
+          if [ "${{ steps.cache-coverage.outputs.cache-hit }}" = "true" ]; then
+            echo "::notice title=Coverage Cache::Reusing cached Coverage dashboard (code in scope has not changed)."
+          else
+            echo "::notice title=Coverage Build::Generating Coverage report via llvm-cov (cache miss or code changed)."
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.cache-coverage.outputs.cache-hit != 'true'
+
       - uses: Swatinem/rust-cache@v2
+        if: steps.cache-coverage.outputs.cache-hit != 'true'
         with:
           cache-on-failure: true
           cache-targets: false
+
       - name: Install system libraries
+        if: steps.cache-coverage.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
+
       - name: Install cargo-llvm-cov
+        if: steps.cache-coverage.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Generate Code Coverage Dashboard
+        if: steps.cache-coverage.outputs.cache-hit != 'true'
         run: |
           rm -rf docs/public/book/coverage docs/public/book/cov-tmp
           cargo llvm-cov --workspace --exclude wolf-android --exclude wolf-web --lib --tests --html --output-dir docs/public/book/cov-tmp --no-clean --no-fail-fast -- --skip a_real_archive_read_from_a_file_equals_the_archive_read_from_memory || true
