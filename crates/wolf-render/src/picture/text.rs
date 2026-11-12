@@ -67,9 +67,11 @@ pub(super) fn draw_text_box(
             }
         }
     }
+    // Text without a `\c[n]` takes row 0 of the game's own "Text Colors" (the colour its
+    // messages use), white when the game has no table.
     let color = Color {
         a: paint.opacity,
-        ..paint.tinted(PICTURE_TEXT)
+        ..paint.tinted(fonts.palette_color(0).unwrap_or(PICTURE_TEXT))
     };
     let skin = WindowSkin::default();
     // A shadow's own pass draws it as a face in its color.

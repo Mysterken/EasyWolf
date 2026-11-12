@@ -167,6 +167,13 @@ pub const SYSTEM_TOUCH_TO_MOUSE: u32 = 163;
 /// ([`title_bar`]).
 pub const SYSTEM_STRING_TITLE_BAR: u32 = 60;
 
+/// System strings 40..49 "`RO` Choice 1..10": the expanded text of the options of the
+/// last choice window opened, formatting codes (`\img[..]`) kept, cleared when the next one opens.
+/// Ring-command games draw their options from them.
+pub const SYSTEM_STRING_FIRST_CHOICE: u32 = 40;
+/// How many choice system strings there are.
+pub const SYSTEM_STRING_CHOICE_COUNT: u32 = 10;
+
 /// What `<SOFT>` stands for in software mode, where it marks the title bar.
 const SOFTWARE_MODE_TAG: &str = "【ソフトウェア】";
 

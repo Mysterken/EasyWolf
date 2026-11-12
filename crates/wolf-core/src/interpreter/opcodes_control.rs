@@ -396,11 +396,37 @@ pub(super) fn choice_prompt(
     let (mut options, mut colors, mut cases) = (Vec::new(), Vec::new(), Vec::new());
     // Per choice as written, shown or hidden.
     let mut shown = Vec::new();
-    for (case, raw) in (FIRST_CHOICE_CASE..).zip(command.str_args.iter().take(count)) {
+    // System strings 40..49 are cleared, then take each option's expanded text, codes kept,
+    // at the option's own index.
+    for n in 0..SYSTEM_STRING_CHOICE_COUNT {
+        scope
+            .vars
+            .set_system_string(SYSTEM_STRING_FIRST_CHOICE + n, String::new());
+    }
+    for (index, (case, raw)) in (FIRST_CHOICE_CASE..)
+        .zip(command.str_args.iter().take(count))
+        .enumerate()
+    {
+        // An option is empty when its text is, codes and all: one made of an inline image
+        // only is shown. An alignment tag alone (`<C>`) is still blank, as the Title menu
+        // relies on.
+        let with_codes = expand_values(raw.as_str(), |name, arg| scope.value(name, arg));
         let expanded = scope.text_lines(raw.as_str());
         let text = expanded.plain();
-        shown.push(!text.is_empty());
-        if !text.is_empty() {
+        let visible = !with_codes
+            .replace("<C>", "")
+            .replace("<R>", "")
+            .replace("<L>", "")
+            .is_empty();
+        if let Ok(n) = u32::try_from(index)
+            && n < SYSTEM_STRING_CHOICE_COUNT
+        {
+            scope
+                .vars
+                .set_system_string(SYSTEM_STRING_FIRST_CHOICE + n, with_codes);
+        }
+        shown.push(visible);
+        if visible {
             options.push(match expanded.lines.first().map(|line| line.align) {
                 Some(Align::Center) => format!("<C>{text}"),
                 Some(Align::Right) => format!("<R>{text}"),

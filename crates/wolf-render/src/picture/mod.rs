@@ -53,7 +53,8 @@ pub use text::{InlineImages, image_size, text_size};
 pub(crate) use window::draw_window_image;
 use window::*;
 
-/// Text color of text pictures.
+/// Text color of text pictures when the game has no "Text Colors" table (row 0 of the table
+/// otherwise).
 pub const PICTURE_TEXT: Color = Color::WHITE;
 
 /// Where in the frame a picture is drawn.
