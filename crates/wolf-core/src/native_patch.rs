@@ -636,8 +636,8 @@ fn cdb_type(record: &DbTypeDat, base: Option<&CdbType>, text: Text) -> CdbType {
         })
         .collect();
     CdbType {
-        unknown1: record.unknown1,
-        unknown2: (record.unknown1 == DATABASE_STRING_INDICATOR).then(|| {
+        unknown1: record.name_source,
+        unknown2: (record.name_source == DATABASE_STRING_INDICATOR).then(|| {
             base.and_then(|ty| ty.unknown2.clone())
                 .unwrap_or_else(|| RawText::from_text("", text.0))
         }),

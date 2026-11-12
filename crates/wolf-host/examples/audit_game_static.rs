@@ -1769,7 +1769,7 @@ mod tests {
                 description: WolfString::default(),
                 fields: vec![field("Price", 0), field("Stock", 1)],
                 data: vec![row("Stone"), row("Herb")],
-                unknown1: 0,
+                name_source: 0,
                 index_infos: Vec::new(),
             }],
         }

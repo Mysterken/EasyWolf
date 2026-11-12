@@ -37,6 +37,18 @@ fn slot_info(slot: usize) -> u32 {
 /// count. Provisional: not confirmed in Game.exe.
 pub const VARIABLE_DB_MAX_ROWS: usize = 10_000;
 
+/// Name source values of a type (`DbType::name_source`).
+const NAME_SOURCE_STORED: u32 = 0;
+const NAME_SOURCE_FIRST_STRING: u32 = 1;
+const NAME_SOURCE_TYPE_ABOVE: u32 = 2;
+/// `10000 + t`, `20000 + t`, `30000 + t` borrow the names of type `t` of the
+/// system, user, changeable database.
+const NAME_SOURCE_BORROW_STEP: u32 = 10_000;
+const NAME_SOURCE_BORROW_FIRST: u32 = NAME_SOURCE_BORROW_STEP;
+const NAME_SOURCE_BORROW_LAST: u32 = 4 * NAME_SOURCE_BORROW_STEP - 1;
+/// A chain of borrows longer than this gives no name.
+const NAME_BORROW_DEPTH_LIMIT: u32 = 10;
+
 /// A data or field index of `-1` in a read: the type's row or field count.
 const DB_COUNT: i32 = -1;
 /// Field `-3` reads the data row's name, data `-3` the type's name.
@@ -225,7 +237,7 @@ impl Databases {
                             .collect()
                     };
                     DbTypeDat {
-                        unknown1: ty.unknown1,
+                        name_source: ty.name_source,
                         fields_size: u32::try_from(index_infos.len()).unwrap_or(u32::MAX),
                         index_infos,
                         rows: ty
@@ -288,7 +300,8 @@ impl Databases {
         let type_index = find_name(address.type_name, database.types.iter().map(|t| &t.name))
             .or_else(|| index(address.type_index))?;
         let db_type = database.types.get(type_index)?;
-        let data_index = find_name(address.data_name, db_type.data.iter().map(|d| &d.name))
+        let data_index = self
+            .find_row(kind, type_index, address.data_name)
             .or_else(|| index(address.data_index))?;
         let field_index = find_name(address.field_name, db_type.fields.iter().map(|f| &f.name))
             .or_else(|| index(address.field_index))?;
@@ -358,7 +371,8 @@ impl Databases {
             return name(&db_type.name);
         }
         if address.field_index == DB_NAME && address.field_name.is_none() {
-            let data_index = find_name(address.data_name, db_type.data.iter().map(|d| &d.name))
+            let data_index = self
+                .find_row(kind, type_index, address.data_name)
                 .or_else(|| index(address.data_index))?;
             let row_name = self.data_name(kind, type_index, data_index)?;
             return Some(DbCell::Str(row_name));
@@ -388,9 +402,70 @@ impl Databases {
     /// `\d[X]` macros read as the row's index plus `X`; `None` for a row
     /// that is not there.
     pub fn data_name(&self, kind: DbKind, type_index: usize, data_index: usize) -> Option<String> {
-        let db_type = self.database(kind)?.types.get(type_index)?;
-        let name = db_type.data.get(data_index)?.name.as_str();
-        Some(expand_index_macro(name, data_index))
+        self.database(kind)?
+            .types
+            .get(type_index)?
+            .data
+            .get(data_index)?;
+        Some(expand_index_macro(
+            self.resolved_row_name(kind, type_index, data_index, 0),
+            data_index,
+        ))
+    }
+
+    /// The name row `row` of type `type_index` in `kind` has, by the type's
+    /// name source (Game.exe's row-name getter): 0 the stored name; 1 the
+    /// row's first string value, as it is now (the memo list items of a game
+    /// keep their titles there); 2 the name of the same row of the nearest
+    /// type above whose source is not 2; `10000 + t`, `20000 + t`,
+    /// `30000 + t` the name of that row of type `t` of the system, user,
+    /// changeable database. Anything else, a missing type or row, a borrow
+    /// from a type with the same source and a chain of ten borrows give an
+    /// empty name.
+    fn resolved_row_name(&self, kind: DbKind, type_index: usize, row: usize, depth: u32) -> &str {
+        let Some(db_type) = self
+            .database(kind)
+            .and_then(|database| database.types.get(type_index))
+        else {
+            return "";
+        };
+        let Some(entry) = db_type.data.get(row) else {
+            return "";
+        };
+        match db_type.name_source {
+            NAME_SOURCE_STORED => entry.name.as_str(),
+            NAME_SOURCE_FIRST_STRING => entry.string_values.first().map_or("", WolfString::as_str),
+            NAME_SOURCE_TYPE_ABOVE => {
+                // The walk ends at a type whose source is not 2 or runs off the
+                // first type. Game.exe restarts the borrow count here; keeping it
+                // makes a malformed chain end instead of recursing for ever.
+                let above = self.database(kind).and_then(|database| {
+                    database.types[..type_index]
+                        .iter()
+                        .rposition(|t| t.name_source != NAME_SOURCE_TYPE_ABOVE)
+                });
+                above.map_or("", |above| self.resolved_row_name(kind, above, row, depth))
+            }
+            source @ NAME_SOURCE_BORROW_FIRST..=NAME_SOURCE_BORROW_LAST => {
+                let other = match source / NAME_SOURCE_BORROW_STEP {
+                    1 => DbKind::System,
+                    2 => DbKind::User,
+                    _ => DbKind::Variable,
+                };
+                let Ok(other_type) = usize::try_from(source % NAME_SOURCE_BORROW_STEP) else {
+                    return "";
+                };
+                let same_source = self
+                    .database(other)
+                    .and_then(|database| database.types.get(other_type))
+                    .is_none_or(|t| t.name_source == source);
+                if same_source || depth >= NAME_BORROW_DEPTH_LIMIT {
+                    return "";
+                }
+                self.resolved_row_name(other, other_type, row, depth + 1)
+            }
+            _ => "",
+        }
     }
 
     /// Gives row `data_index` of type `type_index` in `kind` the name `name`
@@ -430,12 +505,20 @@ impl Databases {
     /// The index of `address`'s data (row) in `kind`: its name when given
     /// and found, else its index.
     pub fn data_index(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<usize> {
-        let db_type = self
-            .database(kind)?
-            .types
-            .get(self.type_index(kind, address)?)?;
-        find_name(address.data_name, db_type.data.iter().map(|d| &d.name))
+        let type_index = self.type_index(kind, address)?;
+        self.database(kind)?.types.get(type_index)?;
+        self.find_row(kind, type_index, address.data_name)
             .or_else(|| usize::try_from(address.data_index).ok())
+    }
+
+    /// The first row of type `type_index` whose resolved name (see
+    /// [`Self::resolved_row_name`]) is `name`. Game.exe builds its name-to-row
+    /// map from the same getter after a database load; this reads the names as
+    /// they are now.
+    fn find_row(&self, kind: DbKind, type_index: usize, name: Option<&str>) -> Option<usize> {
+        let name = name?;
+        let rows = self.database(kind)?.types.get(type_index)?.data.len();
+        (0..rows).find(|&row| self.resolved_row_name(kind, type_index, row, 0) == name)
     }
 
     /// Command 250's "reset type" (data `-2`): type `type_index` of
@@ -1119,6 +1202,153 @@ mod tests {
         assert_eq!(dbs.field_name(DbKind::Variable, 1, 99), None);
     }
 
+    /// A database of `types` types of two rows each: type `i` row `r` is
+    /// stored as `s{i}r{r}` and holds the string `v{i}r{r}`.
+    fn named_database(sources: &[u32]) -> WolfDatabase {
+        use crate::test_support::{db_type, field, row};
+        let types = sources
+            .iter()
+            .enumerate()
+            .map(|(i, &source)| {
+                let rows = (0..2)
+                    .map(|r| {
+                        let mut entry = row(vec![], &[&format!("v{i}r{r}")]);
+                        entry.name = WolfString::new(format!("s{i}r{r}"));
+                        entry
+                    })
+                    .collect();
+                let mut ty = db_type(
+                    &format!("T{i}"),
+                    vec![field("Text", 0, DbValueIndex::String(0))],
+                    rows,
+                );
+                ty.name_source = source;
+                ty
+            })
+            .collect();
+        WolfDatabase {
+            is_utf8: true,
+            types,
+        }
+    }
+
+    fn row_name(dbs: &Databases, kind: DbKind, type_index: usize, row: usize) -> Option<String> {
+        dbs.data_name(kind, type_index, row)
+    }
+
+    #[test]
+    fn a_name_source_of_0_reads_the_stored_name_and_1_the_first_string() {
+        let mut database = named_database(&[0, 1]);
+        // A row with no string value has no name under source 1.
+        database.types[1].data[1].string_values.clear();
+        let dbs = Databases::new(None, Some(database), None);
+        let name = |ty, row| row_name(&dbs, DbKind::Variable, ty, row);
+        assert_eq!(name(0, 0).as_deref(), Some("s0r0"));
+        assert_eq!(name(1, 0).as_deref(), Some("v1r0"), "stored name ignored");
+        assert_eq!(name(1, 1).as_deref(), Some(""));
+        assert_eq!(name(1, 2), None, "no such row");
+        assert_eq!(name(9, 0), None, "no such type");
+    }
+
+    #[test]
+    fn a_name_source_of_1_follows_the_string_as_it_changes() {
+        let mut dbs = Databases::new(None, Some(named_database(&[1])), None);
+        dbs.variable.as_mut().expect("cdb").types[0].data[0].string_values[0] =
+            WolfString::new("Basic Controls");
+        assert_eq!(
+            dbs.data_name(DbKind::Variable, 0, 0).as_deref(),
+            Some("Basic Controls")
+        );
+    }
+
+    #[test]
+    fn a_name_source_of_2_takes_the_names_of_the_nearest_type_above_that_is_not_2() {
+        let dbs = Databases::new(None, Some(named_database(&[1, 2, 2, 0, 2])), None);
+        let name = |ty, row| row_name(&dbs, DbKind::Variable, ty, row);
+        assert_eq!(name(1, 1).as_deref(), Some("v0r1"));
+        assert_eq!(name(2, 0).as_deref(), Some("v0r0"), "chain of two");
+        assert_eq!(name(4, 1).as_deref(), Some("s3r1"), "stored names above");
+        // A first type with source 2 has no type above it.
+        let first = Databases::new(None, Some(named_database(&[2, 2])), None);
+        assert_eq!(
+            row_name(&first, DbKind::Variable, 1, 0).as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn a_name_source_of_10000_20000_30000_plus_t_borrows_from_another_database() {
+        // Changeable type 0 borrows from system (10001), user (20001) and
+        // changeable (30002) types.
+        let borrowing = |source| {
+            let mut cdb = named_database(&[source, 0, 0]);
+            cdb.types[0].name_source = source;
+            Databases::new(
+                Some(named_database(&[0, 1])),
+                Some(cdb),
+                Some(named_database(&[0, 0])),
+            )
+        };
+        let name = |dbs: &Databases| row_name(dbs, DbKind::Variable, 0, 1);
+        assert_eq!(name(&borrowing(10_001)).as_deref(), Some("s1r1"), "system");
+        assert_eq!(
+            name(&borrowing(20_001)).as_deref(),
+            Some("v1r1"),
+            "user, source 1"
+        );
+        assert_eq!(
+            name(&borrowing(30_002)).as_deref(),
+            Some("s2r1"),
+            "changeable"
+        );
+        // The type borrowed from is not there; a source out of every range.
+        assert_eq!(name(&borrowing(20_009)).as_deref(), Some(""));
+        assert_eq!(name(&borrowing(40_001)).as_deref(), Some(""));
+        assert_eq!(name(&borrowing(5)).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_borrow_chain_ends_at_the_same_source_and_after_ten_borrows() {
+        let build = |cdb_source, udb_source| {
+            let cdb = named_database(&[cdb_source, 0]);
+            let udb = named_database(&[udb_source, 0]);
+            Databases::new(Some(udb), Some(cdb), None)
+        };
+        let name = |dbs: &Databases| row_name(dbs, DbKind::Variable, 0, 1);
+        // Both types borrow user type 0: the same source, so no name.
+        assert_eq!(name(&build(20_000, 20_000)).as_deref(), Some(""));
+        // Changeable 0 -> user 0 -> changeable 1 (stored): two hops.
+        assert_eq!(name(&build(20_000, 30_001)).as_deref(), Some("s1r1"));
+        // Changeable 0 -> user 0 -> changeable 0 -> ...: the sources differ,
+        // so only the depth limit ends the cycle.
+        assert_eq!(name(&build(20_000, 30_000)).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn rows_are_found_by_their_resolved_name() {
+        let mut database = named_database(&[1]);
+        database.types[0].data[1].string_values[0] = WolfString::new("Basic Controls");
+        let dbs = Databases::new(None, Some(database), None);
+        let address = |name| DbAddress {
+            type_name: None,
+            type_index: 0,
+            data_name: Some(name),
+            data_index: 0,
+            field_name: None,
+            field_index: 0,
+        };
+        // The stored name "s0r1" is not the row's name under source 1.
+        assert_eq!(
+            dbs.data_index(DbKind::Variable, &address("Basic Controls")),
+            Some(1)
+        );
+        assert_eq!(dbs.data_index(DbKind::Variable, &address("s0r1")), Some(0));
+        assert_eq!(
+            dbs.get(DbKind::Variable, &address("Basic Controls")),
+            Some(DbCell::Str("Basic Controls".to_owned()))
+        );
+    }
+
     #[test]
     fn a_special_index_of_minus_3_reads_a_name() {
         let mut database = test_database();
@@ -1276,7 +1506,7 @@ mod tests {
 
     fn dat_type(infos: &[u32], rows: &[(&[i32], &[&str])]) -> DbTypeDat {
         DbTypeDat {
-            unknown1: 0,
+            name_source: 0,
             fields_size: u32::try_from(infos.len()).unwrap(),
             index_infos: infos.to_vec(),
             rows: rows
@@ -1332,11 +1562,11 @@ mod tests {
         // What a save put in is what comes out, with the `.dat`'s own infos
         // and unknown value kept per type.
         let types = &mut dbs.variable.as_mut().unwrap().types;
-        types[0].unknown1 = 20_002;
+        types[0].name_source = 20_002;
         types[0].index_infos = vec![1000];
         assert_eq!(dbs.restore_variable(&saved()), Ok(()));
         let exported = dbs.variable_records().unwrap();
-        assert_eq!(exported[0].unknown1, 20_002);
+        assert_eq!(exported[0].name_source, 20_002);
         assert_eq!(exported[0].rows.len(), 3);
         assert_eq!(exported[0].rows[2].int_values, [6]);
         assert_eq!(Databases::default().variable_records(), None);
