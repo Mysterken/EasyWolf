@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_font::{TEST_GLYPHS, TestGlyph, synthetic_font_with};
+use crate::test_font::{TEST_GLYPHS, TestGlyph, synthetic_font_with, synthetic_font_with_tables};
 use crate::test_support::synthetic_font;
 use pretty_assertions::assert_eq;
 
@@ -1028,4 +1028,31 @@ fn picture_text_falls_back_to_the_outlines() {
         5,
         "outlines, not the strike"
     );
+}
+
+/// `FontEngine` of the synthetic font with an `OS/2` table of `win_ascent + win_descent`.
+fn fonts_with_win_cell(win_ascent: u16, win_descent: u16) -> FontEngine {
+    // Version 0 of the table: 78 bytes, `usWinAscent` at 74 and `usWinDescent` at 76.
+    let mut os2 = vec![0u8; 78];
+    os2[74..76].copy_from_slice(&win_ascent.to_be_bytes());
+    os2[76..78].copy_from_slice(&win_descent.to_be_bytes());
+    let bytes = synthetic_font_with_tables("Cell", &TEST_GLYPHS, 800, vec![(*b"OS/2", os2)]);
+    let mut fonts = FontEngine::new();
+    fonts.load_font_bytes(0, &bytes).unwrap();
+    // One pixel per `N` unit: GDI is asked for whole pixels per em.
+    fonts.set_font_mode(FontMode::Retro);
+    fonts
+}
+
+#[test]
+fn a_face_with_a_short_win_cell_is_measured_at_the_size_gdi_gives_it() {
+    // `m` is 800 units wide: at size 11 a plain face gives 9 (8.8), a face whose cell is 936 of
+    // 1000 units is drawn at 12 and gives 10 (9.6); one whose cell is as tall as the em, or
+    // taller, is not changed.
+    let width = |fonts: &FontEngine| fonts.advance(0, 'm', 11);
+    assert_eq!(width(&fonts_with_win_cell(702, 234)), 10);
+    assert_eq!(width(&fonts_with_win_cell(800, 200)), 9);
+    assert_eq!(width(&fonts_with_win_cell(900, 300)), 9);
+    // The cell is not the line: the glyph still sits on the line of the size asked.
+    assert_eq!(fonts_with_win_cell(702, 234).cell_height(0, 'm', 11), 11);
 }

@@ -99,6 +99,8 @@ pub(crate) struct LazyFace {
     ascender: i16,
     descender: i16,
     units_per_em: f32,
+    /// `OS/2` `usWinAscent + usWinDescent`: the cell GDI sizes the font by.
+    win_extent: Option<u32>,
     /// The character map `fontdue` would make of the whole file, by character.
     glyphs: Vec<(char, NonZeroU16)>,
     state: RefCell<State>,
@@ -177,6 +179,12 @@ impl LazyFace {
             ascender: face.ascender(),
             descender: face.descender(),
             units_per_em: f32::from(face.units_per_em()),
+            win_extent: face.tables().os2.and_then(|os2| {
+                let ascent = i32::from(os2.windows_ascender());
+                // `windows_descender` is `usWinDescent` negated.
+                let extent = ascent.checked_sub(i32::from(os2.windows_descender()))?;
+                u32::try_from(extent).ok().filter(|&extent| extent > 0)
+            }),
             glyphs: unique,
             #[cfg(feature = "mem-stats")]
             stats: std::cell::Cell::default(),
@@ -203,6 +211,25 @@ impl LazyFace {
             f32::from(self.ascender) * scale,
             f32::from(self.descender) * scale,
         ))
+    }
+
+    /// The pixels per em GDI gives this face when the game asks for a cell
+    /// `height` pixels tall (a positive `lfHeight`): the cell is the face's
+    /// `usWinAscent + usWinDescent`, so a face whose cell is shorter than its
+    /// em (the sum below the units per em) is drawn larger than `height`
+    /// (`round(height * upem / sum)`). Game.exe then measures the face's
+    /// internal leading and, only when it is positive, asks again for a
+    /// height that restores the em to the size asked: a face with none is
+    /// left as GDI sized it, and one with a taller cell is drawn at `height`.
+    pub(crate) fn gdi_em(&self, height: f32) -> f32 {
+        match self.win_extent {
+            // `extent` is at most 2 * 32767: exact in an `f32`.
+            #[allow(clippy::cast_precision_loss)]
+            Some(extent) if (extent as f32) < self.units_per_em => {
+                (height * self.units_per_em / extent as f32).round()
+            }
+            _ => height,
+        }
     }
 
     /// The glyph index of `c` in the face, 0 if it has none: `fontdue::Font::lookup_glyph_index`.
@@ -422,7 +449,7 @@ fn family_name(face: &Face) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_font::{TestGlyph, synthetic_font_with};
+    use crate::test_font::{TestGlyph, synthetic_font_with, synthetic_font_with_tables};
     use fontdue::Font;
     use pretty_assertions::assert_eq;
 
@@ -654,5 +681,32 @@ mod tests {
         bytes[offset + 4..offset + 6].copy_from_slice(&2u16.to_be_bytes());
         assert!(Font::from_bytes(&bytes[..], FontSettings::default()).is_err());
         assert!(LazyFace::open(&bytes, 0).is_err());
+    }
+
+    /// A face whose `OS/2` table gives `win_ascent + win_descent` (1000 units to the em).
+    fn with_win_cell(win_ascent: u16, win_descent: u16) -> LazyFace {
+        // Version 0 of the table: 78 bytes, `usWinAscent` at 74 and `usWinDescent` at 76.
+        let mut os2 = vec![0u8; 78];
+        os2[74..76].copy_from_slice(&win_ascent.to_be_bytes());
+        os2[76..78].copy_from_slice(&win_descent.to_be_bytes());
+        let bytes =
+            synthetic_font_with_tables("Cell", &glyphs_from(0x41, 2), 800, vec![(*b"OS/2", os2)]);
+        LazyFace::open(&bytes, 0).unwrap()
+    }
+
+    #[test]
+    fn gdi_draws_a_face_with_a_short_cell_larger_than_asked() {
+        // The pixel font of a Wolf game: cell 702 + 234 = 936 of 1000.
+        let short = with_win_cell(702, 234);
+        assert_eq!(short.gdi_em(11.0), 12.0, "11 / 0.936 = 11.75");
+        assert_eq!(short.gdi_em(12.0), 13.0, "12.82");
+        assert_eq!(short.gdi_em(88.0), 94.0, "at N times the size");
+        // A cell as tall as the em, or taller (the leading Game.exe
+        // compensates for), keeps the size asked.
+        assert_eq!(with_win_cell(800, 200).gdi_em(11.0), 11.0);
+        assert_eq!(with_win_cell(900, 300).gdi_em(11.0), 11.0);
+        // Without an `OS/2` table there is no cell to read.
+        let plain = synthetic_font_with("Plain", &glyphs_from(0x41, 2), 800);
+        assert_eq!(LazyFace::open(&plain, 0).unwrap().gdi_em(11.0), 11.0);
     }
 }
