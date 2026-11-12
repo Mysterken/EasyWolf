@@ -7,8 +7,9 @@
 //! them before the installed fonts. Here a [`FontLibrary`] holds the
 //! game's fonts, and on platforms with a disk another the host's;
 //! [`assign_fonts`] gives each slot of a [`FontEngine`] the family it names.
-//! A slot whose family is nowhere stays empty and draws as the primary
-//! font, which falls back to a stand-in family; text no font covers is
+//! A name must be a family name, as for GDI (the full name of a face does
+//! not find it); a slot whose family is nowhere takes MS Gothic, which
+//! Windows' font mapper picks, else a stand-in family; text no font covers is
 //! drawn by the engine's bitmap font.
 //!
 //! Encrypted fonts (`*.ttf.wolfx`) and bitmap fonts (`*.fnt`) are not read.
@@ -34,6 +35,10 @@ const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 /// font linking of Segoe UI points to `YuGothR.ttc` and `meiryo.ttc`, whose
 /// Regular faces are narrower than Yu Gothic UI Semibold.
 pub const DEFAULT_UI_FONT_WEIGHT: fontdb::Weight = fontdb::Weight(500);
+
+/// The family Windows' font mapper picks for a face name it has no family of (8 pixels per
+/// Latin character at size 16): what a slot naming an unknown family draws in.
+const UNKNOWN_FAMILY_FACE: &str = "MS Gothic";
 
 /// Families tried for the primary font when the game's is nowhere, the
 /// ones that also draw Japanese first (provisional: what Game.exe shows
@@ -385,9 +390,9 @@ impl FontLibrary {
     }
 
     /// The face of `family` closest to `weight`, upright and of normal width
-    /// first. A face is also found by its PostScript name without hyphens,
-    /// as `Arial-Black` for "Arial Black": `ariblk.ttf` lists it under that
-    /// name.
+    /// first. Only a family name finds a face, as in GDI: a font's full name
+    /// (`JK Gothic M Medium` of the family `JK Gothic M`) or its PostScript
+    /// name finds nothing.
     fn find_near(&self, family: &str, weight: fontdb::Weight) -> Option<FontFace> {
         let wanted = family_key(family);
         if wanted.is_empty() {
@@ -400,7 +405,6 @@ impl FontLibrary {
                 face.families
                     .iter()
                     .any(|(name, _)| family_key(name) == wanted)
-                    || family_key(&face.post_script_name.replace(['-', '_'], "")) == wanted
             })
             .min_by_key(|face| {
                 (
@@ -589,6 +593,15 @@ fn find_slot_face_weighted(
                         .iter()
                         .find_map(|family| find(family, weight))
                 })
+                .flatten()
+        })
+        .or_else(|| {
+            // A family name GDI does not know is mapped to the system's default Japanese
+            // face, MS Gothic (the game's `JK Gothic M Medium` is that font's full name, not a
+            // family: Windows draws such a slot in MS Gothic). Only a named slot: what an
+            // unnamed primary font draws in is not confirmed.
+            (!name.is_empty())
+                .then(|| find(UNKNOWN_FAMILY_FACE, weight))
                 .flatten()
         })
         .or_else(|| {

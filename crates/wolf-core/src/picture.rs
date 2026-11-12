@@ -93,6 +93,24 @@ impl Anchor {
         };
         (x, y)
     }
+
+    /// [`Self::top_left_offset`] for a box that a negative zoom mirrors on the `flip` axes.
+    ///
+    /// Game.exe places the box with the zoom's sign: the anchor's share of the size is taken from
+    /// the signed size, so the mirrored image stands on the other side of the anchor point (a
+    /// bottom-right picture at `x` with zoom -100 % fills `x..x + width`, not `x - width..x`).
+    pub fn mirrored_top_left_offset(
+        self,
+        width: i32,
+        height: i32,
+        flip: (bool, bool),
+    ) -> (i32, i32) {
+        let (x, y) = self.top_left_offset(width, height);
+        (
+            if flip.0 { -width - x } else { x },
+            if flip.1 { -height - y } else { y },
+        )
+    }
 }
 
 /// How a picture is composited (header bits 8..12; `0xF` keeps the current

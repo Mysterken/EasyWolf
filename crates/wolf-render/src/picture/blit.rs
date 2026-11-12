@@ -186,8 +186,9 @@ pub(super) fn rotation_pivot(
     cell: (u32, u32),
     zoom: (i32, i32),
 ) -> (i32, i32) {
-    let half =
-        |size: u32, percent: i32| f64::from(size) * 0.5 * f64::from(percent.unsigned_abs()) / 100.0;
+    // The sign of the zoom stays: a mirrored picture's box is on the other side of the anchor
+    // point, as in the unturned draw.
+    let half = |size: u32, percent: i32| f64::from(size) * 0.5 * f64::from(percent) / 100.0;
     let (half_w, half_h) = (half(cell.0, zoom.0), half(cell.1, zoom.1));
     let (x, y) = (f64::from(x), f64::from(y));
     let (cx, cy) = match anchor {
