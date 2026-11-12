@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use pretty_assertions::assert_eq;
+use wolf_core::system_info::SYSTEM_STRING_FIRST_CHOICE;
 
 #[test]
 fn messages_block_until_confirm() {
@@ -769,6 +770,65 @@ fn choices_keep_their_alignment_tags() {
             "Load".to_owned()
         ])
     );
+}
+
+#[test]
+fn an_image_only_option_is_shown_and_is_not_empty() {
+    // The ring-command games: options are only `\img[..]` codes, which the window draws.
+    let prompt = [
+        choices(0x02, &["\\img[BTG\\YES.png]", "\\img[BTG\\NO.png]"]),
+        command(401, &[1]),
+        command(401, &[2]),
+        command(499, &[]),
+    ];
+    let (mut interpreter, mut vars) = run(&prompt);
+    interpreter.resume(NONE, &mut vars);
+    let shown = interpreter.choices().expect("the window opened");
+    assert_eq!(shown.options.len(), 2, "both image options are rows");
+}
+
+#[test]
+fn a_choice_window_stores_its_option_texts_in_system_strings_40_to_49() {
+    // Codes are kept (`\img[..]`), values are expanded, a hidden (blank) option keeps its
+    // index, and the next window clears what the last one left.
+    let prompt = [
+        choices(0x03, &["\\img[A.png]", "", "\\c[2]Go"]),
+        command(401, &[1]),
+        command(401, &[3]),
+        command(499, &[]),
+        choices(0x01, &["Only"]),
+        command(401, &[1]),
+        command(499, &[]),
+    ];
+    let (mut interpreter, mut vars) = run(&prompt);
+    assert_eq!(vars.variables.system_string(SYSTEM_STRING_FIRST_CHOICE), "");
+    interpreter.resume(NONE, &mut vars);
+    let text = |vars: &EventWorld, n: u32| {
+        vars.variables
+            .system_string(SYSTEM_STRING_FIRST_CHOICE + n)
+            .to_owned()
+    };
+    assert_eq!(text(&vars, 0), "\\img[A.png]");
+    assert_eq!(text(&vars, 1), "");
+    assert_eq!(text(&vars, 2), "\\c[2]Go");
+    // Answer the first window; the second clears 40..49 and writes its own.
+    interpreter.resume(ControlInput::CONFIRM, &mut vars);
+    interpreter.resume(NONE, &mut vars);
+    assert_eq!(text(&vars, 0), "Only");
+    assert_eq!(text(&vars, 2), "", "cleared by the next window");
+}
+
+#[test]
+fn choices_that_are_all_blank_still_skip_the_window() {
+    let prompt = [
+        choices(0x02, &["", ""]),
+        command(401, &[1]),
+        command(401, &[2]),
+        command(499, &[]),
+    ];
+    let (mut interpreter, mut vars) = run(&prompt);
+    interpreter.resume(NONE, &mut vars);
+    assert!(interpreter.choices().is_none());
 }
 
 #[test]

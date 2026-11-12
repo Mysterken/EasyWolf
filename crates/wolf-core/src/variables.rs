@@ -19,7 +19,7 @@
 //! | `9_190_000 + f` | field `f` of the running map event (read as 0, not kept by the store) |
 //! | `15_000_000 + 100 * y + n`, `n` in `0..100` | common self variable `C[n]` of common event `y` (`5..10` hold strings) |
 //! | `8_000_000 + x`, `x` in `0..1_000_000` | a random number in `0..=x` per read; read-only |
-//! | `9_900_000 + n` | system string `n` (`Editor.Lang.SystemString.txt`; CE 188 copies `9900033` "`RO` Playing BGM File") |
+//! | `9_900_000 + n` | system string `n` (`Editor.Lang.SystemString.txt`; CE 188 copies `9900033` "`RO` Playing BGM File"; `40..49` the option texts of the last choice window) |
 //!
 //! Common self variables belong to their common event ([`CommonSelves`]),
 //! shared by its calls and its parallel run; the [`VariableStore`] alone

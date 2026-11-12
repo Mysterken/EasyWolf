@@ -1905,6 +1905,37 @@ fn text_pictures_take_their_colors_from_the_games_palette() {
     assert_eq!(draw(&fonts), Some(Color::RED), "row 16 of the palette");
 }
 
+#[test]
+fn text_pictures_without_a_color_code_take_row_0_of_the_palette() {
+    // A game's menu items may carry no `\c`; native draws them in its first "Text Colors"
+    // row (dark purple), as its messages. No table: white.
+    let mut pictures = Pictures::new();
+    let text = expand("I", |_, _| None);
+    show(&mut pictures, 1, PictureSource::Text(text), at(0, 0));
+    let draw = |fonts: &FontEngine| {
+        let mut fb = FrameBuffer::new(8, 8);
+        render_pictures(
+            &mut fb,
+            fonts,
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+        );
+        fb.get_pixel(3, 0)
+    };
+    assert_eq!(draw(&bitmap()), Some(PICTURE_TEXT), "no palette: white");
+    let purple = Color {
+        r: 40,
+        g: 0,
+        b: 40,
+        a: 255,
+    };
+    let mut fonts = bitmap();
+    fonts.set_palette(vec![purple, Color::RED]);
+    assert_eq!(draw(&fonts), Some(purple), "row 0 of the palette");
+}
+
 /// Draws `pictures` onto a `size` buffer at presentation `scale`.
 fn render_scaled(
     pictures: &Pictures,
