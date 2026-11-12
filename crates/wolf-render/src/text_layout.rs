@@ -6,7 +6,9 @@
 //!
 //! - a pen starts at `(0, 0)`; each character is drawn at the pen and moves
 //!   it right by its width less the letter spacing (`\-`);
-//! - `\ax` / `\ay` move the pen to a position, `\mx` / `\my` by an offset;
+//! - `\ax` / `\ay` move the pen to a position, `\mx` / `\my` by an offset, the
+//!   argument `n` standing for `n * 100 / S` pixels where the text scale `S` is
+//!   200 in retro font mode (the argument is written for the doubled frame);
 //! - a line break puts the pen back at `x = 0` and moves it down by the
 //!   line's height (its largest font, or `\m`) plus the line spacing
 //!   (`\space`);
@@ -520,6 +522,18 @@ pub(crate) fn font_slot(n: i32) -> usize {
     usize::try_from(n).map_or(0, |n| n.min(FONT_SLOTS - 1))
 }
 
+/// The pixels `\ax`, `\ay`, `\mx` and `\my` move the pen by for the argument `n`:
+/// `n * 100 / S` logical pixels, where the text scale `S` is 200 in retro font
+/// mode and 100 otherwise (the argument is written for the
+/// doubled frame), times the window's `scale`.
+fn pen_units(fonts: &FontEngine, n: i32, scale: i32) -> i32 {
+    let logical = match fonts.font_mode() {
+        FontMode::Retro => n / 2,
+        FontMode::Smooth | FontMode::OneBit => n,
+    };
+    logical.saturating_mul(scale)
+}
+
 /// Applies one layout code, recording the line where Game.exe does.
 fn apply(fonts: &FontEngine, code: LayoutCode, pen: &mut Pen, extent: &mut LineExtent) {
     match code {
@@ -537,20 +551,20 @@ fn apply(fonts: &FontEngine, code: LayoutCode, pen: &mut Pen, extent: &mut LineE
             pen.line_spacing = Some(spacing);
         }
         LayoutCode::PenX(x) => {
-            pen.x = x.saturating_mul(pen.scale);
+            pen.x = pen_units(fonts, x, pen.scale);
             pen.record(extent);
         }
         LayoutCode::MoveX(dx) => {
-            pen.x = pen.x.saturating_add(dx.saturating_mul(pen.scale));
+            pen.x = pen.x.saturating_add(pen_units(fonts, dx, pen.scale));
             pen.record(extent);
         }
         LayoutCode::PenY(y) => {
             pen.record(extent);
-            pen.y = y.saturating_mul(pen.scale);
+            pen.y = pen_units(fonts, y, pen.scale);
         }
         LayoutCode::MoveY(dy) => {
             pen.record(extent);
-            pen.y = pen.y.saturating_add(dy.saturating_mul(pen.scale));
+            pen.y = pen.y.saturating_add(pen_units(fonts, dy, pen.scale));
         }
         LayoutCode::IconSize(percent) => pen.icon_size = percent,
     }
@@ -697,6 +711,33 @@ mod tests {
         let text = laid_out("abcd\\ax[0]x\n<R>y");
         assert_eq!(text.width, 32);
         assert_eq!(positions(&text)[4..], [('x', 0, 0), ('y', 24, 10)]);
+    }
+
+    #[test]
+    fn retro_pen_moves_are_half_their_argument() {
+        // `n * 100 / S` with S = 200: the title menu of the retro game writes
+        // `\ay[30]` for the row 15 logical pixels down; the other modes move
+        // the pen by the argument itself. Odd arguments truncate toward zero.
+        let place = |mode: FontMode, raw: &str| {
+            let mut fonts = bitmap();
+            fonts.set_font_mode(mode);
+            positions(&layout(&fonts, &expand(raw, |_, _| None)))
+        };
+        let raw = "a\\ax[30]b\\mx[-5]c\n\\ay[30]d\\my[7]e";
+        assert_eq!(
+            place(FontMode::Retro, raw),
+            [
+                ('a', 0, 0),
+                ('b', 15, 0),
+                ('c', 21, 0),
+                ('d', 0, 15),
+                ('e', 8, 18)
+            ]
+        );
+        let plain = place(FontMode::Smooth, raw);
+        assert_eq!(plain[1], ('b', 30, 0));
+        assert_eq!(plain[3], ('d', 0, 30));
+        assert_eq!(place(FontMode::OneBit, raw), plain);
     }
 
     /// Every icon is 12 x 12, as the Sample Game's, except icon 7 (missing);

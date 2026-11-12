@@ -932,11 +932,24 @@ impl FontEngine {
                 }
                 let n = self.supersample();
                 // The linked face is scaled before its advance is measured.
-                let em = px(size) * px(n) * Self::link_scale(used);
+                let em = self.em_px(used, size) * px(n);
                 (round_px(font.metrics(c, em).advance_width) + n / 4) / n
             }
             None => bitmap_advance(size),
         }
+    }
+
+    /// The pixels per em face `used` is measured and drawn at for a font
+    /// `size`: the size, but for a face GDI sizes by a cell shorter than its
+    /// em ([`LazyFace::gdi_em`]), asked for at `N` times the size as `DxLib`
+    /// does; a linked face is also scaled ([`GDI_LINK_SCALE`]).
+    fn em_px(&self, used: usize, size: i32) -> f32 {
+        let n = px(self.supersample());
+        let em = match self.fonts.get(used).and_then(Option::as_deref) {
+            Some(face) => face.gdi_em(px(size) * n) / n,
+            None => px(size),
+        };
+        em * Self::link_scale(used)
     }
 
     /// The factor GDI font linking scales the face `used` by: [`GDI_LINK_SCALE`]
@@ -1153,7 +1166,7 @@ impl FontEngine {
         }
         Rc::clone(cache.entry((used, c, size, grow)).or_insert_with(|| {
             // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
-            let (metrics, coverage) = font.rasterize(c, px(size) * Self::link_scale(used));
+            let (metrics, coverage) = font.rasterize(c, self.em_px(used, size));
             let mut plain = Raster::new(metrics, coverage);
             let dilation = self.thickness_dilation();
             if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
