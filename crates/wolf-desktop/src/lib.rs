@@ -193,6 +193,9 @@ pub fn run(
     registry: ContainerRegistry,
 ) -> Result<(), Box<dyn std::error::Error>> {
     logger::init_from_env();
+    // A monitor, whatever its size, is not a phone: the interface (the settings, the library and
+    // the HUD) is laid out for a desktop, before the shelf or the game opens a window.
+    wolf_host::slint_overlay::set_ui_preset(wolf_host::slint_overlay::UiPreset::Desktop);
     let command = options::parse_command_line(args, &|name| std::env::var(name).ok())?;
     if command.help {
         print!("{}", options::help_text());
