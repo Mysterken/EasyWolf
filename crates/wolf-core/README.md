@@ -6,7 +6,7 @@
 
 > **Deterministic Event VM, game state machine, and physics simulation engine.**
 
-`wolf-core` is the platform-agnostic heart of EASYWolf. It encapsulates the complete WOLF RPG Editor runtime state machine: opcode interpretation, variable evaluation, collision grids, pathfinding, picture transform trees, dialog layout, and save state serialization.
+`wolf-core` is the platform-agnostic heart of EasyWolf. It encapsulates the complete WOLF RPG Editor runtime state machine: opcode interpretation, variable evaluation, collision grids, pathfinding, picture transform trees, dialog layout, and save state serialization.
 
 The crate contains zero OS dependencies, zero windowing, and zero file I/O. All platform services (audio output, rendering, asset loading) are mediated through pure traits.
 

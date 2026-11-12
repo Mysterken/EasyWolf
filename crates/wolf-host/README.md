@@ -6,7 +6,7 @@
 
 > **Platform abstraction layer, virtual file system, and native audio synthesis.**
 
-`wolf-host` is the central coordinator of EASYWolf. It unites `wolf-parsers`, `wolf-core`, and `wolf-render` into a unified running game instance ([`EngineHost`](src/engine/mod.rs)). It exposes clean platform abstractions for file loading, archive streaming, audio playback, display scaling, and input dispatch across Desktop, Android, and Web frontends.
+`wolf-host` is the central coordinator of EasyWolf. It unites `wolf-parsers`, `wolf-core`, and `wolf-render` into a unified running game instance ([`EngineHost`](src/engine/mod.rs)). It exposes clean platform abstractions for file loading, archive streaming, audio playback, display scaling, and input dispatch across Desktop, Android, and Web frontends.
 
 ---
 

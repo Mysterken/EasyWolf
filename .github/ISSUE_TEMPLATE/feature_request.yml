@@ -1,11 +1,11 @@
 name: Feature request
-description: Something EASYWolf could do that it does not do now.
+description: Something EasyWolf could do that it does not do now.
 labels: [enhancement]
 body:
   - type: markdown
     attributes:
       value: |
-        EASYWolf plays WOLF RPG Editor games the way the original player does. A request to play
+        EasyWolf plays WOLF RPG Editor games the way the original player does. A request to play
         a game *differently* (a setting, a control scheme, a platform) fits here. A request to
         support the editor's Pro protection, or to write out a game's contents, is closed (see
         CONTRIBUTING.md).
@@ -33,7 +33,7 @@ body:
   - type: textarea
     id: idea
     attributes:
-      label: What would you like EASYWolf to do?
+      label: What would you like EasyWolf to do?
     validations:
       required: true
   - type: textarea

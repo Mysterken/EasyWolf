@@ -58,7 +58,7 @@
   <link rel="apple-touch-icon" href="icon-192.png">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="EASYWolf">
+  <meta name="apple-mobile-web-app-title" content="EasyWolf">
   <title>EasyWolf</title>
   <meta name="description" content="Play WOLF RPG Editor games directly in your browser with EasyWolf, a high-performance WebAssembly clean-room engine.">
   <meta name="keywords" content="WOLF RPG Editor, EasyWolf, RPG, WebAssembly, HTML5, Retro Gaming">
@@ -680,9 +680,9 @@
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('./sw.js').then((reg) => {
-          console.info('[EASYWolf PWA] Service worker registered:', reg.scope);
+          console.info('[EasyWolf PWA] Service worker registered:', reg.scope);
         }).catch((err) => {
-          console.warn('[EASYWolf PWA] Service worker registration failed:', err);
+          console.warn('[EasyWolf PWA] Service worker registration failed:', err);
         });
       });
     }

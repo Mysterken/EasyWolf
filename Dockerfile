@@ -1,4 +1,4 @@
-# EASYWolf container images, from one multi-stage file.
+# EasyWolf container images, from one multi-stage file.
 #
 # The default (last) stage is the PACKAGER: it packages a game for the web, Linux or Android
 # without Rust, Python or any SDK on the host. It is published as ghcr.io/easywolf/easywolf-pack.

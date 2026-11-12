@@ -24,5 +24,5 @@
   0. You just DO WHAT THE FUCK YOU WANT TO.
 ```
 
-### Usage in EASYWolf
+### Usage in EasyWolf
 This SoundFont serves as the fallback synthesizer soundbank for the browser/WASM client (`wolf-web`). It is loaded only when playing a game containing MIDI BGM tracks (`*.mid`) where neither the game archive nor the user provides a dedicated SoundFont.

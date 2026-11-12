@@ -1,6 +1,6 @@
 {
-  "name": "EASYWolf RPG Player",
-  "short_name": "EASYWolf",
+  "name": "EasyWolf RPG Player",
+  "short_name": "EasyWolf",
   "description": "High-performance, clean-room WebAssembly engine for WOLF RPG Editor games",
   "start_url": "./index.html",
   "display": "standalone",

@@ -6,7 +6,7 @@
 
 > **Standalone desktop player with hardware-accelerated WGPU presentation and console game shelf.**
 
-`wolf-desktop` is the native desktop runner for EASYWolf, supporting **Windows (x64, x86, ARM64), Linux (Desktop & Steam Deck), and macOS (Apple Silicon & Intel)**. It wraps the core engine in a responsive `winit` window with dual presentation backends: high-performance hardware compositing via `wgpu`, and a resilient CPU software fallback via `softbuffer`.
+`wolf-desktop` is the native desktop runner for EasyWolf, supporting **Windows (x64, x86, ARM64), Linux (Desktop & Steam Deck), and macOS (Apple Silicon & Intel)**. It wraps the core engine in a responsive `winit` window with dual presentation backends: high-performance hardware compositing via `wgpu`, and a resilient CPU software fallback via `softbuffer`.
 
 ---
 

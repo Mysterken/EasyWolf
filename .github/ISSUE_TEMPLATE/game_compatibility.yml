@@ -44,7 +44,7 @@ body:
   - type: dropdown
     id: version
     attributes:
-      label: EASYWolf version
+      label: EasyWolf version
       description: Shown under Settings > System > EasyWolf.
       options:
         - v0.1.0-alpha

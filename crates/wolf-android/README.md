@@ -6,7 +6,7 @@
 
 > **Native Android runtime with console game library shelf and virtual touch controls.**
 
-`wolf-android` is the native Android frontend for EASYWolf. Built as a high-performance `NativeActivity` application using `cargo-apk`, it delivers a console-grade handheld gaming experience for Android smartphones, tablets, and dedicated gaming devices (e.g., AYN Odin, Retroid Pocket, Razer Edge).
+`wolf-android` is the native Android frontend for EasyWolf. Built as a high-performance `NativeActivity` application using `cargo-apk`, it delivers a console-grade handheld gaming experience for Android smartphones, tablets, and dedicated gaming devices (e.g., AYN Odin, Retroid Pocket, Razer Edge).
 
 ---
 

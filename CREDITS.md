@@ -1,17 +1,17 @@
 # Credits
 
-EASYWolf stands on the work of other people. This page thanks them.
+EasyWolf stands on the work of other people. This page thanks them.
 
 ## The original creators
 
-**WOLF RPG Editor** is made by **SmokingWOLF** and **SilverSecond**. Every game EASYWolf plays
-exists because of their editor, and the formats and behavior EASYWolf reproduces are theirs.
-EASYWolf is an independent project and is not affiliated with, endorsed by or sponsored by them.
+**WOLF RPG Editor** is made by **SmokingWOLF** and **SilverSecond**. Every game EasyWolf plays
+exists because of their editor, and the formats and behavior EasyWolf reproduces are theirs.
+EasyWolf is an independent project and is not affiliated with, endorsed by or sponsored by them.
 *WOLF RPG Editor* is their software and trademark (see [LEGAL.md](LEGAL.md)).
 
 ## Open-source software
 
-EASYWolf is written in Rust and is built on these libraries. Each one is distributed under its own
+EasyWolf is written in Rust and is built on these libraries. Each one is distributed under its own
 license; see its project page for the terms.
 
 | Area | Libraries |
@@ -30,7 +30,7 @@ The complete list, with exact versions, is in `Cargo.lock`.
 ### Reference material
 
 The binary formats are described in the community's open schemas. These projects were read for
-their structure and are not dependencies; EASYWolf's parsers are its own:
+their structure and are not dependencies; EasyWolf's parsers are its own:
 
 - [Kaitai Struct](https://kaitai.io) descriptions of the editor's file formats.
 - Community converters and translation tools for the formats, whose notes on text encoding and
@@ -52,6 +52,6 @@ their structure and are not dependencies; EASYWolf's parsers are its own:
 
 ## License
 
-EASYWolf is an independent, clean-room implementation of the WOLF RPG Editor player. It is
+EasyWolf is an independent, clean-room implementation of the WOLF RPG Editor player. It is
 distributed under the terms of both the **MIT License** and the **Apache License (Version 2.0)**,
 at your option: see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
