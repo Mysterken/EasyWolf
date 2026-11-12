@@ -104,14 +104,16 @@ pub(super) fn return_from_frame(
 /// variables.
 pub(super) struct Call {
     pub(super) frame: Frame,
-    /// `C[0..5]`: the numbers passed, else the callee's defaults.
-    pub(super) numbers: [i32; MAX_NUMBER_ARGS],
+    /// `C[0..n]`: the numbers the call gives. The callee's other numeric
+    /// slots, and its declared defaults, are not written.
+    pub(super) numbers: Vec<i32>,
     /// `C[5..5 + s]`: the strings passed.
     pub(super) strings: Vec<String>,
 }
 impl Call {
-    /// Writes the arguments into the callee's common self variables (its
-    /// other variables keep their values) and returns its frame.
+    /// Writes the arguments the call gives into the callee's common self
+    /// variables (its other variables keep their values, as in `Game.exe`,
+    /// which writes only the given arguments) and returns its frame.
     pub(super) fn enter(self, selves: &mut CommonSelves) -> Frame {
         if let Some(id) = self.frame.common_event {
             let cself = selves.get_mut(id);
@@ -138,8 +140,9 @@ impl Call {
 /// then holds `n` numbers, `s` string references (placeholders when
 /// literal) and the destination. Checked against the declared argument
 /// counts of every callee in the Sample Game. Numbers resolve in the
-/// caller's scope, as do the value codes of literal strings; arguments left
-/// out take the callee's defaults.
+/// caller's scope, as do the value codes of literal strings. Only the
+/// arguments given are written: `Game.exe` never applies the callee's
+/// declared defaults at a call, so the other numeric slots keep their values.
 /// Command 242's arguments: layer, x, y, width, height, chip.
 pub(super) const OVERWRITE_ARGS: usize = 6;
 /// Whether command 300's expanded name matches a common event.
@@ -210,12 +213,11 @@ pub(super) fn call_frame(
     // start at 0.
     let literal_offset = usize::from(command.str_args.len() > strings);
 
-    let mut number_args = callee.default_numbers;
-    for (slot, value) in number_args.iter_mut().enumerate().take(numbers) {
-        if let Some(&raw) = values.get(slot) {
-            *value = caller.get_int(raw);
-        }
-    }
+    let number_args: Vec<i32> = values
+        .iter()
+        .take(numbers.min(MAX_NUMBER_ARGS))
+        .map(|&raw| caller.get_int(raw))
+        .collect();
     let mut string_args = Vec::new();
     for j in 0..strings.min(MAX_STRING_ARGS) {
         let literal = header & (1 << (12 + j)) != 0;
