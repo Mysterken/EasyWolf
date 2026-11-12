@@ -62,7 +62,7 @@ fn db_type(name: &str, fields: Vec<DbFieldSchema>, data: Vec<DbDataEntry>) -> Db
         description: WolfString::default(),
         fields,
         data,
-        unknown1: 0,
+        name_source: 0,
         index_infos: Vec::new(),
     }
 }

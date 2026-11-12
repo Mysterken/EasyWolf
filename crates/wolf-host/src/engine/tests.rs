@@ -143,7 +143,7 @@ fn host_with_fog_list(size: (u32, u32)) -> EngineHost {
             description: WolfString::default(),
             fields: Vec::new(),
             data: Vec::new(),
-            unknown1: 0,
+            name_source: 0,
             index_infos: Vec::new(),
         })
         .collect();

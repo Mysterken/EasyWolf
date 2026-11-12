@@ -191,9 +191,10 @@ pub struct DbRawDataRow {
 /// A Database Type record set from `.dat`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbTypeDat {
-    /// The `u32` after the separator, which a Game.exe save writes back as it
-    /// is (its meaning is not confirmed).
-    pub unknown1: u32,
+    /// The `u32` after the separator: the type's name source, which Game.exe
+    /// keeps in the type header and a save writes back as it is. It chooses
+    /// where a row's name comes from (see [`DbType::name_source`]).
+    pub name_source: u32,
     pub fields_size: u32,
     /// Per field: `FIELD_INT_BASE + slot` for an int value, `FIELD_STRING_BASE + slot`
     /// for a string value, where `slot` indexes the row's value list.
@@ -218,9 +219,9 @@ impl DbTypeDat {
             });
         }
 
-        let unknown1 = u32::read_le(p)?;
+        let name_source = u32::read_le(p)?;
         let fields_size = read_count(p, DAT_FILE, "fields size", MAX_FIELDS)?;
-        if unknown1 == DATABASE_STRING_INDICATOR {
+        if name_source == DATABASE_STRING_INDICATOR {
             let _unknown2 = read_str(p, encoding)?;
         }
 
@@ -245,7 +246,7 @@ impl DbTypeDat {
         }
 
         Ok(Self {
-            unknown1,
+            name_source,
             // Bounded by MAX_FIELDS above, so this cannot truncate.
             fields_size: u32::try_from(fields_size).unwrap_or(u32::MAX),
             index_infos,
@@ -378,9 +379,15 @@ pub struct DbType {
     pub description: WolfString,
     pub fields: Vec<DbFieldSchema>,
     pub data: Vec<DbDataEntry>,
-    /// The `.dat`'s unknown `u32` of this type ([`DbTypeDat::unknown1`]); 0
-    /// for a type that did not come from a `.dat`.
-    pub unknown1: u32,
+    /// The `.dat`'s name source of this type ([`DbTypeDat::name_source`]); 0
+    /// (stored row names) for a type that did not come from a `.dat`.
+    ///
+    /// Game.exe's row-name getter reads it: 0 the row's stored name; 1 the
+    /// row's first string value; 2 the name of the same row of the type above
+    /// (the nearest one whose source is not 2); `10000 + t` / `20000 + t` /
+    /// `30000 + t` the name of the same row of type `t` of the system / user /
+    /// changeable database; anything else no name.
+    pub name_source: u32,
     /// The `.dat`'s index info of each field, as stored (a field the `.dat`
     /// assigns no slot keeps its raw value); empty for a type that did not
     /// come from a `.dat`.
@@ -481,7 +488,7 @@ impl WolfDatabase {
                     description: schema.description,
                     fields: schema.fields,
                     data,
-                    unknown1: dat_type.unknown1,
+                    name_source: dat_type.name_source,
                     index_infos: dat_type.index_infos,
                 }
             })
@@ -556,7 +563,7 @@ mod tests {
         b.extend(wolf_str("Consumables"));
         b.extend(u32le(5));
         b.extend([0x01, 0x00, 0x00, 0x01, 0x00]); // field types
-        b.extend(u32le(0)); // unknown1
+        b.extend(u32le(0)); // name source
         b.extend(u32le(1)); // string args: Name has one
         b.extend(u32le(1));
         b.extend(wolf_str("choice"));
@@ -571,7 +578,7 @@ mod tests {
     fn dat_payload(footer: u8) -> Vec<u8> {
         let mut b = u32le(1);
         b.extend(DATABASE_TYPE_SEPARATOR);
-        b.extend(u32le(0)); // unknown1
+        b.extend(u32le(0)); // name source
         b.extend(u32le(4)); // fields size: "Unused" has no index info
         b.extend(u32le(FIELD_STRING_BASE)); // Name
         b.extend(u32le(FIELD_INT_BASE)); // HP

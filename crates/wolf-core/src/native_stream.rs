@@ -768,7 +768,7 @@ impl CdbType {
     /// `encoding`.
     pub fn decode(&self, encoding: WolfEncoding) -> DbTypeDat {
         DbTypeDat {
-            unknown1: self.unknown1,
+            name_source: self.unknown1,
             fields_size: u32::try_from(self.index_infos.len()).unwrap_or(u32::MAX),
             index_infos: self.index_infos.clone(),
             rows: self
