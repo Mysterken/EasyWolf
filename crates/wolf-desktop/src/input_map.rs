@@ -2,10 +2,10 @@
 //!
 //! | Keys                     | Field    |
 //! | ------------------------ | -------- |
-//! | Arrow Up / W             | `up`     |
-//! | Arrow Down / S           | `down`   |
-//! | Arrow Left / A           | `left`   |
-//! | Arrow Right / D          | `right`  |
+//! | Arrow Up / Numpad 8      | `up`     |
+//! | Arrow Down / Numpad 2    | `down`   |
+//! | Arrow Left / Numpad 4    | `left`   |
+//! | Arrow Right / Numpad 6   | `right`  |
 //! | Z / Enter / Space        | `action` |
 //! | X / Escape / Backspace   | `cancel` |
 //! | C / Left / Right Shift   | `sub`    |
@@ -13,6 +13,9 @@
 //! The Sub key is C: the Base System's key reset writes keyboard code 146
 //! (100 + `DIK_C`) into system variable 54, "Sub (Keyboard)", next to 144 (Z)
 //! for confirm and 145 (X) for cancel.
+//!
+//! The letters are not directions: Game.exe walks with the arrows and the numpad's 2, 4, 6 and 8,
+//! and a game reads the letters for itself (a Wolf game dashes on A held with a direction).
 //!
 //! Every key with a `DirectInput` code is also held in
 //! [`InputSnapshot::keys`], for command 123's keyboard reads.
@@ -111,10 +114,10 @@ impl InputMap {
             }
         }
         let fields = match code {
-            KeyCode::ArrowUp | KeyCode::KeyW => (&mut s.up, &mut l.up),
-            KeyCode::ArrowDown | KeyCode::KeyS => (&mut s.down, &mut l.down),
-            KeyCode::ArrowLeft | KeyCode::KeyA => (&mut s.left, &mut l.left),
-            KeyCode::ArrowRight | KeyCode::KeyD => (&mut s.right, &mut l.right),
+            KeyCode::ArrowUp | KeyCode::Numpad8 => (&mut s.up, &mut l.up),
+            KeyCode::ArrowDown | KeyCode::Numpad2 => (&mut s.down, &mut l.down),
+            KeyCode::ArrowLeft | KeyCode::Numpad4 => (&mut s.left, &mut l.left),
+            KeyCode::ArrowRight | KeyCode::Numpad6 => (&mut s.right, &mut l.right),
             KeyCode::KeyZ | KeyCode::Enter | KeyCode::Space => (&mut s.action, &mut l.action),
             KeyCode::KeyX | KeyCode::Escape | KeyCode::Backspace => (&mut s.cancel, &mut l.cancel),
             KeyCode::KeyC | KeyCode::ShiftLeft | KeyCode::ShiftRight => (&mut s.sub, &mut l.sub),
@@ -230,17 +233,40 @@ mod tests {
     }
 
     #[test]
-    fn maps_wasd_keys() {
-        assert_eq!(field_for(KeyCode::KeyW), field_for(KeyCode::ArrowUp));
-        assert_eq!(field_for(KeyCode::KeyA), field_for(KeyCode::ArrowLeft));
-        assert_eq!(field_for(KeyCode::KeyS), field_for(KeyCode::ArrowDown));
-        assert_eq!(field_for(KeyCode::KeyD), field_for(KeyCode::ArrowRight));
+    fn maps_the_numpad_directions() {
+        assert_eq!(field_for(KeyCode::Numpad8), field_for(KeyCode::ArrowUp));
+        assert_eq!(field_for(KeyCode::Numpad4), field_for(KeyCode::ArrowLeft));
+        assert_eq!(field_for(KeyCode::Numpad2), field_for(KeyCode::ArrowDown));
+        assert_eq!(field_for(KeyCode::Numpad6), field_for(KeyCode::ArrowRight));
         let mut map = InputMap::new();
-        for code in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
+        for code in [
+            KeyCode::Numpad8,
+            KeyCode::Numpad4,
+            KeyCode::Numpad2,
+            KeyCode::Numpad6,
+        ] {
             press(&mut map, code);
         }
         let s = map.snapshot;
         assert!(s.up && s.left && s.down && s.right);
+        // The numpad key is still a DirectInput key for command 123.
+        assert!(s.keys.is_held(0x48) && s.keys.is_held(0x4B));
+    }
+
+    #[test]
+    fn the_letters_are_keys_for_the_game_not_directions() {
+        // a Wolf game dashes on A held with a direction: A must not walk left.
+        for code in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
+            let mut map = InputMap::new();
+            press(&mut map, code);
+            assert_eq!(buttons(map.snapshot), InputSnapshot::default(), "{code:?}");
+            assert!(map.snapshot.keys.is_held(match code {
+                KeyCode::KeyW => 0x11,
+                KeyCode::KeyA => 0x1E,
+                KeyCode::KeyS => 0x1F,
+                _ => 0x20,
+            }));
+        }
     }
 
     #[test]
@@ -278,7 +304,7 @@ mod tests {
         let s = map.snapshot;
         assert!(s.sub && s.right && !s.action);
         // Either binding releases the shared field.
-        press(&mut map, KeyCode::KeyD);
+        press(&mut map, KeyCode::Numpad6);
         release(&mut map, KeyCode::ArrowRight);
         assert!(!map.snapshot.right);
     }

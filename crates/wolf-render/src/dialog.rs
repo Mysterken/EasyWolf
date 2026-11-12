@@ -1305,8 +1305,8 @@ impl ChoiceLayout {
 
 /// Draws the choice window over `dest` as `look` says: the window and its
 /// options at the fade's opacity, then the row at `cursor` covered by the
-/// cursor image, or without one highlighted. Every option is drawn in the default color
-/// ([`render_choices_colored`] draws their `\c[n]` colors).
+/// cursor image, or without one highlighted. Every option is drawn in the default color, row 0
+/// of the "Text Colors" ([`render_choices_colored`] draws their `\c[n]` colors).
 pub fn render_choices(
     dest: &mut FrameBuffer,
     options: &[String],
@@ -1353,8 +1353,10 @@ pub fn render_choices_colored(
         );
     }
     // Game.exe draws the choice text at full opacity whatever the window's:
-    // with system variable 14 at 0 there is none.
-    let text_color = DIALOG_TEXT;
+    // with system variable 14 at 0 there is none. An option without a `\c`
+    // code takes row 0 of the "Text Colors", as a message does (white when
+    // the game has no table).
+    let text_color = style.skin.text_color(0);
     for (row, (index, line)) in (0..).zip((layout.first..).zip(&layout.rows)) {
         if index == cursor && look.cursor_shown {
             let row_box = layout.cursor_box(row);

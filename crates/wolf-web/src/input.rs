@@ -6,10 +6,10 @@
 //!
 //! | `code`                       | Field    |
 //! | ---------------------------- | -------- |
-//! | `ArrowUp` / `KeyW`           | `up`     |
-//! | `ArrowDown` / `KeyS`         | `down`   |
-//! | `ArrowLeft` / `KeyA`         | `left`   |
-//! | `ArrowRight` / `KeyD`        | `right`  |
+//! | `ArrowUp` / `Numpad8`        | `up`     |
+//! | `ArrowDown` / `Numpad2`      | `down`   |
+//! | `ArrowLeft` / `Numpad4`      | `left`   |
+//! | `ArrowRight` / `Numpad6`     | `right`  |
 //! | `KeyZ` / `Enter` / `Space`   | `action` |
 //! | `KeyX` / `Escape`            | `cancel` |
 //! | `KeyC` / `ShiftLeft` / `ShiftRight` | `sub` |
@@ -358,10 +358,10 @@ impl KeyMap {
             s.keys.set(dik, pressed);
         }
         let field = match code {
-            "ArrowUp" | "KeyW" => &mut s.up,
-            "ArrowDown" | "KeyS" => &mut s.down,
-            "ArrowLeft" | "KeyA" => &mut s.left,
-            "ArrowRight" | "KeyD" => &mut s.right,
+            "ArrowUp" | "Numpad8" => &mut s.up,
+            "ArrowDown" | "Numpad2" => &mut s.down,
+            "ArrowLeft" | "Numpad4" => &mut s.left,
+            "ArrowRight" | "Numpad6" => &mut s.right,
             "KeyZ" | "Enter" | "NumpadEnter" | "Space" => &mut s.action,
             "KeyX" | "Escape" => &mut s.cancel,
             "KeyC" | "ShiftLeft" | "ShiftRight" => &mut s.sub,
@@ -550,20 +550,37 @@ mod tests {
     }
 
     #[test]
-    fn maps_arrow_and_wasd_codes() {
+    fn maps_arrow_and_numpad_codes() {
         let cases = [
-            ("ArrowUp", "KeyW", Direction::Up),
-            ("ArrowDown", "KeyS", Direction::Down),
-            ("ArrowLeft", "KeyA", Direction::Left),
-            ("ArrowRight", "KeyD", Direction::Right),
+            ("ArrowUp", "Numpad8", Direction::Up),
+            ("ArrowDown", "Numpad2", Direction::Down),
+            ("ArrowLeft", "Numpad4", Direction::Left),
+            ("ArrowRight", "Numpad6", Direction::Right),
         ];
-        for (arrow, letter, direction) in cases {
+        for (arrow, numpad, direction) in cases {
             assert_eq!(field_for(arrow).direction(), Some(direction), "{arrow}");
-            assert_eq!(field_for(letter), field_for(arrow), "{letter}");
+            assert_eq!(field_for(numpad).direction(), Some(direction), "{numpad}");
             let mut map = KeyMap::new();
             map.handle(arrow, true);
             map.handle(arrow, false);
             assert_eq!(map.snapshot(), InputSnapshot::default(), "{arrow} released");
+        }
+    }
+
+    #[test]
+    fn the_letters_are_keys_for_the_game_not_directions() {
+        // a Wolf game dashes on A held with a direction: A must not walk left.
+        for (code, dik) in [
+            ("KeyW", 0x11),
+            ("KeyA", 0x1E),
+            ("KeyS", 0x1F),
+            ("KeyD", 0x20),
+        ] {
+            let mut map = KeyMap::new();
+            assert!(!map.handle(code, true), "{code}");
+            let s = map.snapshot();
+            assert_eq!(s.direction(), None, "{code}");
+            assert!(s.keys.is_held(dik), "{code}");
         }
     }
 
