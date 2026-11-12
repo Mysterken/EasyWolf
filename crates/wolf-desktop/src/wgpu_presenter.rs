@@ -873,7 +873,9 @@ impl WgpuPresenter {
         if !self.display.prepare_generation(
             &self.device,
             &self.queue,
-            host.presentation(),
+            // The frame shown, not the game's own: with "Extend Map" it is the wider map, and
+            // the softbuffer presenter and the pointer mapping already go by it.
+            host.shown_frame(),
             Some(host.frame_generation()),
             (self.config.width, self.config.height),
         ) {

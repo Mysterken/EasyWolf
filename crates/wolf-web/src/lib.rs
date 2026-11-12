@@ -439,6 +439,16 @@ impl WebGame {
                 .flatten()
                 .map(|query| query.matches()),
         );
+        // A page whose main pointer is a mouse sits on a desktop's screen, which is not a phone's
+        // however many pixels it has; a touch screen keeps the guess from the window.
+        let touch_first = window
+            .match_media("(pointer: coarse)")
+            .ok()
+            .flatten()
+            .is_some_and(|query| query.matches());
+        if !touch_first {
+            wolf_host::slint_overlay::set_ui_preset(wolf_host::slint_overlay::UiPreset::Desktop);
+        }
         host.set_audio(session.wrap_audio(Box::new(web_audio.clone())));
         host.interactive_text_input = true;
         // Only a finger makes a tap, so a mouse never reaches the assist.

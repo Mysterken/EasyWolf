@@ -693,6 +693,38 @@ fn each_form_factor_gets_a_canvas_of_its_own_proportions() {
 }
 
 #[test]
+fn a_desktop_monitor_is_not_laid_out_as_a_phone() {
+    let normal = 1.0;
+    // The guess from the window takes a 1080p monitor for a dense landscape phone: 2.45x.
+    assert!((scale_with(UiPreset::Adaptive, 1920, 1080, normal) - 1080.0 / 440.0).abs() < 1e-3);
+    // The desktop preset lays it out at a logical short side of 720, whatever the monitor.
+    let desktop = |width, height| scale_with(UiPreset::Desktop, width, height, normal);
+    assert!((desktop(1920, 1080) - 1.5).abs() < 1e-3);
+    assert!((desktop(2560, 1440) - 2.0).abs() < 1e-3);
+    assert!((desktop(3840, 2160) - 3.0).abs() < 1e-3);
+    // An ultrawide or a 16:10 panel follows its short side, not its shape.
+    assert!((desktop(3440, 1440) - 2.0).abs() < 1e-3);
+    assert!((desktop(1920, 1200) - 1200.0 / 720.0).abs() < 1e-3);
+    // A window up to the logical side is not shrunk, and the factor never goes below 1:1.
+    assert_eq!(desktop(640, 480), 1.0);
+    assert_eq!(desktop(1280, 720), 1.0);
+    assert_eq!(desktop(0, 720), 1.0);
+    // The player's factor and the ceiling still apply.
+    assert!(
+        (scale_with(UiPreset::Desktop, 1920, 1080, 1.5) - 2.25).abs() < 1e-3,
+        "1.5 x 1.5"
+    );
+    assert_eq!(scale_with(UiPreset::Desktop, 7680, 4320, 1.5), 4.5);
+}
+
+#[test]
+fn the_preset_defaults_to_the_guess_from_the_window() {
+    // No test sets the process-wide preset, so the touch front ends' behavior is the default.
+    assert_eq!(UiPreset::default(), UiPreset::Adaptive);
+    assert_eq!(ui_preset(), UiPreset::Adaptive);
+}
+
+#[test]
 fn the_player_factor_applies_and_the_result_fits_the_window() {
     let base = scale_for(2156, 2344, 1.0);
     assert!((scale_for(2156, 2344, 0.75) - base * 0.75).abs() < 1e-3);

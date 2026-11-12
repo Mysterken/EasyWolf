@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
@@ -46,10 +47,56 @@ const SCALE_RANGE: (f32, f32) = (0.5, 4.5);
 /// The least logical short side the modal is laid out in: a larger scale would not fit it.
 const MIN_LOGICAL_SIDE: f32 = 300.0;
 
-/// The scale factor of a `width` x `height` window with the player's `ui_scale` (`0.75..=1.50`):
-/// a base that gives each form factor (a phone, a foldable or tablet, a desktop window) a canvas
-/// of natural proportions, times the player's factor, kept so that the modal fits the window.
+/// The logical short side a desktop (or a browser on one) is laid out at under
+/// [`UiPreset::Desktop`], whatever the monitor: a 1080p screen is 1.5x, 1440p 2x, 4K 3x.
+const LOGICAL_DESKTOP_SCREEN_SHORT_SIDE: f32 = 720.0;
+/// The least scale of [`UiPreset::Desktop`]: a window smaller than the logical side is not
+/// shrunk, so the interface stays legible.
+const DESKTOP_MIN_SCALE: f32 = 1.0;
+
+/// How the interface is laid out for the platform the process runs on.
+///
+/// A window's size alone cannot tell a 1920x1080 desktop monitor from a dense landscape phone (both
+/// are over 900 pixels across their short side and wider than 1.7:1), and the two want canvases
+/// of very different logical size. The front end of a platform says which it is, once at startup
+/// ([`set_ui_preset`]); the default guesses from the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UiPreset {
+    /// Guesses from the window: a dense and long one is a phone's, a dense and squarer one a
+    /// tablet's, a small one a desktop window's. What a touch front end runs on.
+    #[default]
+    Adaptive = 0,
+    /// A desktop or laptop screen of any size: the canvas follows the window's short side at
+    /// [`LOGICAL_DESKTOP_SCREEN_SHORT_SIDE`] logical pixels, never below 1:1.
+    Desktop = 1,
+}
+
+/// The process's preset, as [`UiPreset`]'s discriminant.
+static UI_PRESET: AtomicU8 = AtomicU8::new(UiPreset::Adaptive as u8);
+
+/// Sets the layout preset of the platform; call it once at startup, before any window is laid out.
+pub fn set_ui_preset(preset: UiPreset) {
+    UI_PRESET.store(preset as u8, Ordering::Relaxed);
+}
+
+/// The layout preset in force.
+pub fn ui_preset() -> UiPreset {
+    match UI_PRESET.load(Ordering::Relaxed) {
+        1 => UiPreset::Desktop,
+        _ => UiPreset::Adaptive,
+    }
+}
+
+/// The scale factor of a `width` x `height` window with the player's `ui_scale` (`0.75..=1.50`)
+/// under the process's [`UiPreset`]: see [`scale_with`].
 pub(crate) fn scale_for(width: u32, height: u32, ui_scale: f32) -> f32 {
+    scale_with(ui_preset(), width, height, ui_scale)
+}
+
+/// [`scale_for`] under `preset`: a base that gives each form factor (a phone, a foldable or
+/// tablet, a desktop window or screen) a canvas of natural proportions, times the player's factor,
+/// kept so that the modal fits the window.
+pub(crate) fn scale_with(preset: UiPreset, width: u32, height: u32, ui_scale: f32) -> f32 {
     if width == 0 || height == 0 {
         return 1.0;
     }
@@ -57,7 +104,9 @@ pub(crate) fn scale_for(width: u32, height: u32, ui_scale: f32) -> f32 {
     #[allow(clippy::cast_precision_loss)]
     let (short, long) = (width.min(height) as f32, width.max(height) as f32);
     let aspect = long / short.max(1.0);
-    let base = if short >= DENSE_SHORT_SIDE && aspect >= PHONE_ASPECT {
+    let base = if preset == UiPreset::Desktop {
+        (short / LOGICAL_DESKTOP_SCREEN_SHORT_SIDE).max(DESKTOP_MIN_SCALE)
+    } else if short >= DENSE_SHORT_SIDE && aspect >= PHONE_ASPECT {
         short / LOGICAL_PHONE_SHORT_SIDE
     } else if short >= DENSE_SHORT_SIDE {
         short / LOGICAL_TABLET_SHORT_SIDE
