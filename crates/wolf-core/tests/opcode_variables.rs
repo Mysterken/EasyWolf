@@ -933,8 +933,9 @@ fn calls_resolve_arguments_in_the_callers_scope() {
 }
 
 #[test]
-fn calls_take_string_arguments_and_defaults() {
-    // "Say": message "\cself[5] x\cself[0] (\cself[1])"; C[1] defaults to 1.
+fn calls_take_string_arguments_and_leave_other_numbers_alone() {
+    // "Say": message "\cself[5] x\cself[0] (\cself[1])"; C[1] declares the default 1,
+    // which a call never applies: it stays 0.
     let say = test_common_event(
         3,
         "Say",
@@ -952,7 +953,30 @@ fn calls_take_string_arguments_and_defaults() {
     world.variables.set_string(3_000_000, "Bread");
     assert_eq!(
         messages_with(&[literal, by_reference], world),
-        ["Herb x7 (1)", "Bread x2 (1)"]
+        ["Herb x7 (0)", "Bread x2 (0)"]
+    );
+}
+
+#[test]
+fn calls_write_only_the_given_numbers() {
+    // "Show" (CE 4) declares the defaults 0, 1, 2, 3, 4 and prints C[0..3].
+    // Game.exe's call writes only the numbers the call gives, so a
+    // call that gives fewer leaves the rest as they were, and one that
+    // gives none leaves all of them (never the declared defaults).
+    let show = test_common_event(
+        4,
+        "Show",
+        5,
+        0,
+        None,
+        vec![message("\\cself[0] \\cself[1] \\cself[2]")],
+    );
+    let all = command(210, &[500_004, 0x05, 10, 20, 30, 40, 50]);
+    let two = command(210, &[500_004, 0x02, 1, 2]);
+    let none = command(210, &[500_004, 0x00]);
+    assert_eq!(
+        messages_with(&[none.clone(), all, two, none], world_with(vec![show])),
+        ["0 0 0", "10 20 30", "1 2 30", "1 2 30"]
     );
 }
 
