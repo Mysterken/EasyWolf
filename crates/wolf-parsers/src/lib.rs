@@ -1,5 +1,9 @@
 //! Tier 1 binary deserializers for WOLF RPG Editor data formats.
 
+// The parsers read untrusted files: no `unsafe` block, ever (the workspace level is `deny`, this
+// one cannot be switched off with an `allow`).
+#![forbid(unsafe_code)]
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod archive_fixture;
 mod bounded;

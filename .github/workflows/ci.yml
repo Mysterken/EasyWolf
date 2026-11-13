@@ -9,13 +9,16 @@
 #   android-check   the Android front end for aarch64-linux-android
 #   boundary-lint   tools/lint_boundaries.py, and the Python tool tests (the Kaitai schema tests
 #                   among them)
+#   hygiene         `just lint-extra`: ruff (the Python tools), typos, shellcheck, actionlint and
+#                   zizmor (the workflows)
 #   deny            cargo-deny: licenses, advisories, bans and sources (deny.toml)
 #   machete         cargo-machete: no unused dependency in any workspace crate
 #   audit-corpus    the whole reference corpus played in parallel (34/34 games). The games are
 #                   licensed data that is not in this repository, so this job runs only on a
 #                   self-hosted runner that has them under .targets/; see the job.
 #
-# Releases are built by release.yml (a `v*` tag), the web demo by deploy-pages.yml.
+# Releases are built by release.yml (a `v*` tag), the web demo by deploy-pages.yml. The nightly
+# security checks (advisories, secrets in the history, workflow security) are security.yml.
 name: ci
 
 on:
@@ -54,8 +57,10 @@ jobs:
       tools: ${{ steps.filter.outputs.tools }}
       rust_any: ${{ steps.filter.outputs.rust_any }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dorny/paths-filter@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
         with:
           token: ${{ github.token }}
@@ -97,11 +102,13 @@ jobs:
     if: needs.changes.outputs.rust_any == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
       # rodio links ALSA; fontconfig is required by yeslogic-fontconfig-sys; the windowing libraries are loaded at run time.
@@ -127,9 +134,11 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
       - name: Disable Windows Defender scanning on workspace
@@ -160,12 +169,14 @@ jobs:
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.web == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: wasm32-unknown-unknown
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
       # Check and clippy the core, host and web crates in a single pass.
@@ -177,12 +188,14 @@ jobs:
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: aarch64-linux-android
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
       - name: Install system libraries and mold linker
@@ -216,9 +229,11 @@ jobs:
     runs-on: [self-hosted, corpus]
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
       # The games stay on the runner: link them into this checkout.
@@ -235,8 +250,10 @@ jobs:
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.rust_any == 'true' || needs.changes.outputs.tools == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
       - run: python3 tools/lint_boundaries.py
@@ -245,14 +262,31 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 tools/run_tool_tests.py
 
+  # Always runs: it reads Python, docs, shell scripts and workflows, which no path filter above
+  # covers, and takes under a minute. The tools and their pinned versions are in `just lint-extra`.
+  hygiene:
+    name: Python, spelling, shell and workflow lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        with:
+          tool: just
+      - run: just lint-extra
+
   deny:
     name: Dependency policy (cargo-deny)
     needs: changes
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.rust_any == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:
           command: check
 
@@ -262,9 +296,11 @@ jobs:
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.rust_any == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
       # Pinned, and the same tool as `just machete`.
@@ -273,7 +309,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [changes, lint, test-matrix, wasm-check, android-check, boundary-lint, deny, machete]
+    needs: [changes, lint, test-matrix, wasm-check, android-check, boundary-lint, hygiene, deny, machete]
     if: always()
     runs-on: ubuntu-24.04
     steps:

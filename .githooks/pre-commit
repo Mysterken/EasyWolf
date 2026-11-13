@@ -53,4 +53,15 @@ if [ -f "tools/lint_boundaries.py" ]; then
     fi
 fi
 
+# 4. Secret scan of the staged changes (only when gitleaks is installed; security.yml scans the
+#    whole history in CI either way)
+if command -v gitleaks >/dev/null 2>&1; then
+    if ! gitleaks git --staged --redact --no-banner >/dev/null 2>&1; then
+        echo "ERROR [pre-commit hook]: gitleaks found a possible secret in the staged changes." >&2
+        echo "Run 'gitleaks git --staged --redact -v' to see where; remove the secret, or allow a false" >&2
+        echo "positive in a .gitleaksignore file (its fingerprint is printed by that command)." >&2
+        exit 1
+    fi
+fi
+
 exit 0

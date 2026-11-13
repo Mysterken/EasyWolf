@@ -12,7 +12,7 @@ Path = pathlib.Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from generate_toc import build_toc_html, clean_heading_text, extract_subsections, process_markdown, slugify  # noqa: E402
+from generate_toc import clean_heading_text, extract_subsections, process_markdown, slugify  # noqa: E402
 
 
 class TestGenerateToc(unittest.TestCase):

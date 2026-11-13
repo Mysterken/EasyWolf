@@ -7,18 +7,15 @@ Unit tests for tools/benchmark_windows.py.
 
 from __future__ import annotations
 
-import json
 import pathlib
 import sys
 import unittest
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from benchmark_windows import (
-    EngineBenchmarkResult,
     MetricDistribution,
     format_markdown,
     parse_args,

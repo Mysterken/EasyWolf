@@ -1,0 +1,30 @@
+# The clippy configuration of `just lint-strict`: the one of the repository root plus the calls and
+# types that wolf-core and wolf-parsers must not make. Both crates compile for wasm32, Android and
+# the consoles behind the host's traits ("Strict Platform Agnosticism"): the file
+# system, the clock, threads and the process belong to wolf-host and the front ends.
+#
+# `just lint-strict` points CLIPPY_CONF_DIR here; the normal `just lint` does not read this file.
+
+doc-valid-idents = ["SoundFont", ".."]
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "file access goes through the VFS trait of wolf-host" },
+    { path = "std::fs::read_to_string", reason = "file access goes through the VFS trait of wolf-host" },
+    { path = "std::fs::write", reason = "file access goes through the VFS trait of wolf-host" },
+    { path = "std::fs::read_dir", reason = "file access goes through the VFS trait of wolf-host" },
+    { path = "std::fs::File::open", reason = "file access goes through the VFS trait of wolf-host" },
+    { path = "std::fs::File::create", reason = "file access goes through the VFS trait of wolf-host" },
+    { path = "std::time::Instant::now", reason = "the clock is a trait of wolf-host (wasm32 has no Instant)" },
+    { path = "std::time::SystemTime::now", reason = "the clock is a trait of wolf-host (wasm32 has no SystemTime)" },
+    { path = "std::thread::spawn", reason = "threads belong to the front ends (wasm32 has none)" },
+    { path = "std::thread::sleep", reason = "waiting belongs to the front ends" },
+    { path = "std::env::var", reason = "the environment belongs to the front ends" },
+    { path = "std::process::exit", reason = "the engine returns to its caller; it never ends the process" },
+]
+
+disallowed-types = [
+    { path = "std::fs::File", reason = "file access goes through the VFS trait of wolf-host" },
+    { path = "std::time::Instant", reason = "the clock is a trait of wolf-host (wasm32 has no Instant)" },
+    { path = "std::time::SystemTime", reason = "the clock is a trait of wolf-host (wasm32 has no SystemTime)" },
+    { path = "std::process::Command", reason = "the engine starts no process" },
+]

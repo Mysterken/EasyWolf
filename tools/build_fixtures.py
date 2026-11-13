@@ -12,7 +12,6 @@ import io
 import os
 import re
 import shutil
-import sys
 import zipfile
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))

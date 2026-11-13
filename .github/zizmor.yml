@@ -1,0 +1,9 @@
+# zizmor: the static analyser for the GitHub Actions workflows (run by security.yml).
+# Rules: https://docs.zizmor.sh/audits/
+rules:
+  cache-poisoning:
+    ignore:
+      # The release jobs only restore the Rust build cache (`save-if: false`): a tag run never
+      # writes a cache entry another run could restore, and the cache is what keeps a release
+      # build (fat LTO) from compiling every dependency again. zizmor does not know `save-if`.
+      - release.yml

@@ -27,6 +27,7 @@ TEST_FILES = [
     "tools/test_generate_toc.py",
     "tools/test_compress_release.py",
     "tools/test_benchmark_windows.py",
+    "tools/test_clippy_strict_report.py",
 ]
 
 

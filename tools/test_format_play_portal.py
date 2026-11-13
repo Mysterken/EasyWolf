@@ -42,7 +42,7 @@ class TestFormatPlayPortal(unittest.TestCase):
             success2 = format_play_html(index_html)
             self.assertTrue(success2)
             content2 = index_html.read_text(encoding="utf-8")
-            self.assertEqual(content.count("easywolf-global-nav"), 1)
+            self.assertEqual(content2.count("easywolf-global-nav"), 1)
         finally:
             shutil.rmtree(temp_dir)
 

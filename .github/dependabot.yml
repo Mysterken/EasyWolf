@@ -1,12 +1,18 @@
 # Weekly dependency updates. Cargo is the one that matters; the workflow actions are kept current
 # the same way. Updates arrive as pull requests, so the CI of ci.yml (tests, clippy, cargo-deny)
 # judges each one.
+#
+# The workflow actions are pinned to a commit hash (`uses: owner/repo@<sha> # vN`, enforced by
+# zizmor in security.yml); Dependabot rewrites the hash and the comment together. The cooldown
+# leaves a freshly published release a week to be yanked or reported before it is proposed.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps)"
@@ -17,5 +23,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "chore(ci)"
