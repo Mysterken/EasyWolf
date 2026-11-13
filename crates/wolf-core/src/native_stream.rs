@@ -474,6 +474,14 @@ pub(crate) const V200_PLAY_SECONDS_AT: usize = 2;
 pub(crate) const V200_FOG_AT: usize = 110;
 /// The system variables of those five words, in order.
 pub(crate) const V200_FOG_VARIABLES: [u32; 5] = [61, 62, 63, 64, 65];
+/// Where the message and choice window positions sit in that record: four `i32` from byte 30
+/// (the stream leaves out the padding after the two bytes),
+/// system variables 1 and 2 "Message Window X / Y" and 3 and 4 "Choice Window X / Y". Owner saves
+/// of a reference game hold the game's own values (10, 432, 310 and 360); a game that places its
+/// windows by a common event (one sets Y once, in its opening) is restored with them.
+pub(crate) const V200_WINDOW_AT: usize = 30;
+/// The system variables of those four words, in order.
+pub(crate) const V200_WINDOW_VARIABLES: [u32; 4] = [1, 2, 3, 4];
 /// What a `0x7D` picture holds after its text.
 const V200_PICTURE_RUN: &str = "0x7D picture, after the text";
 
@@ -628,6 +636,20 @@ impl SystemBlock {
         {
             for (i, n) in V200_FOG_VARIABLES.into_iter().enumerate() {
                 let at = V200_FOG_AT + 4 * i;
+                if let Some(word) = bytes
+                    .get(at..at + 4)
+                    .and_then(|w| <[u8; 4]>::try_from(w).ok())
+                {
+                    variables.push((n, i32::from_le_bytes(word)));
+                }
+            }
+        }
+        // The window positions of a `0x7D` record.
+        if let Some(bytes) = run(V200_SYSTEM_RUN)
+            && bytes.len() >= V200_WINDOW_AT + 4 * V200_WINDOW_VARIABLES.len()
+        {
+            for (i, n) in V200_WINDOW_VARIABLES.into_iter().enumerate() {
+                let at = V200_WINDOW_AT + 4 * i;
                 if let Some(word) = bytes
                     .get(at..at + 4)
                     .and_then(|w| <[u8; 4]>::try_from(w).ok())
