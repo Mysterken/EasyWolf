@@ -63,6 +63,8 @@ workflow actions are pinned to a commit hash, which Dependabot keeps current.
 `.github/workflows/nightly.yml` runs the libFuzzer targets of `fuzz/`, the unit
 untrusted-input tests of `wolf-parsers` and `wolf-core` under Miri, and a line-coverage floor
 for the same two crates (`just fuzz-parsers`, `just miri`, `just coverage-gate`).
+`.github/workflows/mutants.yml` runs mutation testing of `wolf-core` (cargo-mutants) every
+week and reports the mutants no test catches (`just mutants`, `just mutants-shard`).
 The corpus audit (`just audit-corpus`) needs the reference
 games, which are not in this repository: it runs only when the repository
 variable `AUDIT_CORPUS` is `true` and a self-hosted runner labelled `corpus`

@@ -1,0 +1,36 @@
+# .config/mutants.toml
+#
+# cargo-mutants (https://mutants.rs): it changes the engine's code one small way at a time (a `+`
+# into a `-`, a comparison flipped, a function body replaced by a default value) and runs the tests.
+# A mutant the tests do NOT catch ("missed") is a line the tests execute without checking its result:
+# the coverage figure counts it as covered, the mutation score does not.
+#
+#   just mutants-list            what would be mutated (no tests run)
+#   just mutants FILE            one file or glob, the way to work on a gap
+#   just mutants-shard 3/16      one slice of the whole crate (what the nightly job runs)
+#
+# The scope is wolf-core: the Event VM, the game state and the physics, where a wrong operator is a
+# behavior difference from Game.exe. The parsers are covered by the fuzz targets and the corpus audit.
+# The package is chosen by the justfile recipes (-p wolf-core), not here.
+
+# The project's runner. Its `default` profile stops at the first failing test, which is what a
+# mutation run wants: one failure is enough to kill a mutant.
+test_tool = "nextest"
+
+# A mutant that turns a loop condition around can make a test run forever. The time of the unmutated
+# run (measured first) times this, but never under the minimum, is the limit before the mutant
+# counts as "timeout" (caught, as a hang is a visible failure).
+timeout_multiplier = 3.0
+minimum_test_timeout = 60
+
+# Code the tests of wolf-core cannot be expected to check by value:
+exclude_re = [
+    # Human-readable output of a log line or an error message (Display/Debug), not behavior.
+    "impl (std::fmt::)?(Display|Debug) for",
+]
+
+# cargo-mutants already skips #[cfg(test)] modules and #[test] functions. The test-only support
+# file is compiled for the tests of other crates too, so it is listed here.
+exclude_globs = [
+    "crates/wolf-core/src/test_support.rs",
+]
