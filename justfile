@@ -484,7 +484,8 @@ coverage *EXTRA:
 
 # The line coverage of the two crates that read untrusted bytes and run the game rules, with the test
 # code itself left out (a test file always runs, so counting it would inflate the figure). It
-# fails when the figure falls under FLOOR percent: raise FLOOR when the coverage rises, never lower it
+# fails when the figure falls under FLOOR percent: raise FLOOR when the coverage rises; lower it only
+# for a stated reason in the commit (code removed, a measured drop that is accepted), never just
 # to make a run pass. The nightly workflow runs it; the summary and the lcov report are written
 # to target/llvm-cov/. The tests run under nextest, the project's runner (as `just test-fast`).
 # Needs cargo-llvm-cov, cargo-nextest and the llvm-tools component, as `just coverage`.
@@ -498,6 +499,30 @@ coverage-gate FLOOR="94":
     {{slot}}cargo llvm-cov nextest --profile ci -p wolf-parsers -p wolf-core --no-report
     cargo llvm-cov report --ignore-filename-regex "$ignore" --lcov --output-path target/llvm-cov/lcov.info
     cargo llvm-cov report --ignore-filename-regex "$ignore" --fail-under-lines {{FLOOR}} | tee target/llvm-cov/summary.txt
+# Mutation testing of wolf-core (cargo-mutants, configured by .config/mutants.toml): each mutant is the
+# engine's code changed one small way, and a test run that still passes ("missed") shows a line that
+# the tests execute but do not check. Coverage cannot see that. The whole crate is about 8,600 mutants
+# and each one rebuilds and relinks the tests (about a minute), so run a file, never the crate:
+#   just mutants --file crates/wolf-core/src/interpreter/opcodes_control.rs
+# The results are in target/mutants/mutants.out/ (missed.txt lists what to fix). Needs
+# `cargo install cargo-mutants --locked` and cargo-nextest.
+[group('audit')]
+[doc('Mutation-test wolf-core (cargo-mutants); pass --file FILE or --in-diff to bound the run')]
+[positional-arguments]
+mutants *ARGS:
+    {{slot}}cargo mutants --config .config/mutants.toml -p wolf-core --output target/mutants "$@"
+# Lists the mutants without running a test; same filters as `just mutants`.
+[group('audit')]
+[doc('List the mutants of wolf-core without running tests')]
+[positional-arguments]
+mutants-list *ARGS:
+    cargo mutants --config .config/mutants.toml -p wolf-core --list "$@"
+# One slice K/N of the whole crate, K counted from 0 (round-robin, so each slice samples every file). The weekly
+# workflow runs the 48 slices in parallel; run one here only to reproduce a CI result.
+[group('audit')]
+[doc('Mutation-test one slice K/N of wolf-core (what a weekly CI job runs)')]
+mutants-shard SHARD:
+    {{slot}}cargo mutants --config .config/mutants.toml -p wolf-core --output target/mutants --shard {{SHARD}} --sharding round-robin
 
 # --- docs ---------------------------------------------------------------------------------------
 

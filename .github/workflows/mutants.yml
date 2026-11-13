@@ -1,0 +1,142 @@
+# .github/workflows/mutants.yml
+#
+# Weekly mutation testing of wolf-core with cargo-mutants (settings: .config/mutants.toml).
+# Each mutant is the engine's code changed one small way; a mutant no test fails on is "missed",
+# a line the tests run but do not check. The whole crate is about 8,600 mutants, each one rebuilds
+# the tests, so the work is cut into SHARDS round-robin slices that run in parallel (every slice
+# samples every file). Reproduce a slice by hand with `just mutants-shard K/N`.
+#
+# It REPORTS, it does not gate: the job summary gives the score and the missed mutants, and the
+# run stays green while the score is what it is. A missed mutant is fixed by a test that fails on
+# the mutated behavior. Make it a gate (fail on a score under a floor) once the first runs have
+# shown where the score stands.
+#
+# The push gates are in ci.yml, the daily fuzz/Miri/coverage checks in nightly.yml.
+name: mutants
+on:
+  schedule:
+    - cron: "17 2 * * 0"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mutants-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+  # The number of slices: keep it equal to the length of the matrix below.
+  SHARDS: "48"
+jobs:
+  mutants:
+    name: Mutants (slice ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    # GitHub stops a job at 6 hours; 350 minutes leaves room for the summary and the upload.
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: true
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        with:
+          tool: just,cargo-nextest,cargo-mutants
+      - name: Mutate one slice
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          # cargo-mutants exits 0 when every mutant is caught, 2 when some are missed, 3 when some
+          # only timed out, 4 when the unmutated tests already fail, 1 on a usage error.
+          # Missed and timed-out mutants are the report, not a failure of the job.
+          code=0
+          # K counts from 0, the slices are round-robin (see the justfile recipe).
+          just mutants-shard "${SHARD}/${SHARDS}" || code=$?
+          echo "cargo-mutants exit code: ${code}"
+          case "${code}" in
+            0|2|3) ;;
+            *) exit "${code}" ;;
+          esac
+      - name: Slice summary
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          out=target/mutants/mutants.out
+          count() { if [ -f "${out}/$1" ]; then wc -l < "${out}/$1"; else echo 0; fi; }
+          {
+            echo "### Slice ${SHARD}/${SHARDS}"
+            echo ""
+            echo "| caught | missed | timeout | unviable |"
+            echo "| ---: | ---: | ---: | ---: |"
+            echo "| $(count caught.txt) | $(count missed.txt) | $(count timeout.txt) | $(count unviable.txt) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the slice's results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mutants-slice-${{ matrix.shard }}
+          path: |
+            target/mutants/mutants.out/caught.txt
+            target/mutants/mutants.out/missed.txt
+            target/mutants/mutants.out/timeout.txt
+            target/mutants/mutants.out/unviable.txt
+          if-no-files-found: ignore
+          retention-days: 30
+  report:
+    name: Mutation score
+    needs: mutants
+    # Also when a slice failed: the other slices' figures are still worth reading.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: mutants-slice-*
+          path: slices
+      - name: Score
+        run: |
+          # The score is caught / (caught + missed + timeout): an unviable mutant does not compile,
+          # so it says nothing about the tests.
+          sum() { find slices -name "$1" -exec cat {} + 2>/dev/null | wc -l; }
+          caught=$(sum caught.txt); missed=$(sum missed.txt); timeout=$(sum timeout.txt); unviable=$(sum unviable.txt)
+          total=$((caught + missed + timeout))
+          slices=$(find slices -maxdepth 1 -name 'mutants-slice-*' | wc -l)
+          {
+            echo "## Mutation score of wolf-core"
+            echo ""
+            if [ "${total}" -gt 0 ]; then
+              echo "**$((100 * caught / total)) %** of the viable mutants are caught (${caught} of ${total})."
+            else
+              echo "No mutant was tested."
+            fi
+            echo ""
+            echo "Slices reported: ${slices} of ${SHARDS}."
+            echo ""
+            echo "| caught | missed | timeout | unviable |"
+            echo "| ---: | ---: | ---: | ---: |"
+            echo "| ${caught} | ${missed} | ${timeout} | ${unviable} |"
+            echo ""
+            echo "### Files with the most missed mutants"
+            echo ""
+            echo '```text'
+            # A line of missed.txt is "path:line:col: description".
+            find slices -name missed.txt -exec cat {} + 2>/dev/null | cut -d: -f1 | sort | uniq -c | sort -rn | head -25
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the full list of missed mutants
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mutants-missed
+          path: slices
+          retention-days: 90
