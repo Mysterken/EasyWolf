@@ -914,6 +914,16 @@ impl SystemInfo {
         self.legacy_choice_window
     }
 
+    /// True if the message window writes system variable 12 from its open flag as sampled at the
+    /// start of its update: its data is below version 2.30 ([`Self::legacy_choice_window`]).
+    /// Confirmed in the Ver2.01 `Game.exe` (sysvar 12 reads the sample, taken before the same update
+    /// opens the message a command 101 queued or closes the open one), after the Ver2.00 trace
+    /// of the same sampling. Later versions are unconfirmed and keep the open flag as it is
+    /// after the main event's step.
+    pub fn message_showing_is_sampled(&self) -> bool {
+        self.legacy_choice_window
+    }
+
     /// Writes [`Self::window_defaults`] into `vars`.
     pub fn apply_window_defaults(&self, vars: &mut VariableStore) {
         for (n, value) in self.window_defaults() {

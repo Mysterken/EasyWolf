@@ -1267,6 +1267,9 @@ impl EventRunner {
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
         self.world.screen_scroll.begin_frame();
+        // What the message window's open flag is when its update starts: a message opened this
+        // tick by the main event only opens in that update, after the flag is sampled.
+        let message_open_at_start = self.interpreter.message().is_some();
         // Game.exe zeroes its command counter (system variable 108) here.
         self.world.variables.frame_commands = 0;
         self.world.basic_key_reads = BasicKeyReads::default();
@@ -1320,7 +1323,9 @@ impl EventRunner {
         // Game.exe reads system variable 13 from the main event's state when a command asks, so
         // the interpreters after the main event's step see the event it just started or ended.
         self.publish_event_active(scope);
-        self.update_message_showing();
+        if !self.world.message_showing_is_sampled {
+            self.update_message_showing();
+        }
         self.apply_erase_requests(events);
         self.apply_event_transfers(events);
         self.apply_character_effects(events);
@@ -1358,7 +1363,11 @@ impl EventRunner {
         let mut running = std::mem::take(&mut self.world.routes_running);
         self.routes_running_into(events, &mut running);
         self.world.routes_running = running;
-        self.update_message_showing();
+        if self.world.message_showing_is_sampled {
+            self.write_message_showing(message_open_at_start);
+        } else {
+            self.update_message_showing();
+        }
         // The choice window's cursor row, or -1 without one.
         let cursor = self
             .interpreter
@@ -1469,6 +1478,10 @@ impl EventRunner {
 
     fn update_message_showing(&mut self) {
         let showing = self.interpreter.message().is_some();
+        self.write_message_showing(showing);
+    }
+
+    fn write_message_showing(&mut self, showing: bool) {
         self.world
             .variables
             .system
