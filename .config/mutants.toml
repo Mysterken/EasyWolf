@@ -27,6 +27,12 @@ minimum_test_timeout = 60
 exclude_re = [
     # Human-readable output of a log line or an error message (Display/Debug), not behavior.
     "impl (std::fmt::)?(Display|Debug) for",
+    # Equivalent mutants: no test can tell them apart, so they are not gaps. Each entry names the
+    # one mutant and says why; a broader pattern would hide real gaps.
+    # `EventActor::restore_erased` writes -1 into the countdown and the total of an erase that is
+    # already done. Nothing reads them from then on (`step_erase` skips a done erase, `erase`
+    # replaces it whole), so the sign of the -1 has no effect.
+    "delete - in EventActor::restore_erased",
 ]
 
 # cargo-mutants already skips #[cfg(test)] modules and #[test] functions. The test-only support
