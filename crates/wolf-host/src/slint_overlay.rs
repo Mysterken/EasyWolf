@@ -67,7 +67,7 @@ pub enum UiPreset {
     #[default]
     Adaptive = 0,
     /// A desktop or laptop screen of any size: the canvas follows the window's short side at
-    /// [`LOGICAL_DESKTOP_SCREEN_SHORT_SIDE`] logical pixels, never below 1:1.
+    /// `LOGICAL_DESKTOP_SCREEN_SHORT_SIDE` logical pixels, never below 1:1.
     Desktop = 1,
 }
 
