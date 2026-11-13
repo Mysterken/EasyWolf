@@ -1,0 +1,38 @@
+//! The integration tests of `wolf-host`, linked as one test binary: one link per file cost minutes
+//! and gigabytes on a shared machine. Run one file with `just t wolf-host -E 'test(<file>::)'`.
+//! Tests that need a process of their own stay beside this directory (`crash_hook`).
+
+mod choice_drag;
+mod click_move;
+mod common_event_names;
+mod erased_after_load;
+mod fog_load_v200;
+mod game_over_continue;
+mod load_camera;
+mod message_bar_after_early_confirm;
+mod message_text;
+mod movie_stand_in_wait;
+mod multi_target_smoke;
+mod native_characters;
+mod native_save_other_map;
+mod native_save_pictures;
+mod native_save_writer;
+mod native_tiles;
+mod other_maps_self_variables;
+mod outline_box;
+mod play_time_load;
+mod play_time_v200;
+mod probe_taps;
+mod ranged_archives;
+mod ring_follows_hero;
+mod save_menu_pulse;
+mod save_text;
+mod split_archive_boot;
+mod tap_interact;
+mod tap_to_walk;
+mod tap_walk_bump;
+mod tap_walk_cancel;
+mod tap_walk_key_feed;
+mod texture_budget;
+mod touch_navigation;
+mod unassigned_autotile_walk;

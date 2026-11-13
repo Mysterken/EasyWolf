@@ -19,6 +19,10 @@ game := env_var_or_default("EASYWOLF_DATA_DIR", "")
 self := quote(just_executable()) + " --justfile " + quote(justfile())
 
 import? 'local.just'
+# Heavy cargo commands wait for a machine-wide slot (tools/cargo-slot.sh), so parallel agents and
+# worktrees do not each start 16 rustc processes. EASYWOLF_SLOTS / EASYWOLF_JOBS tune it; set
+# EASYWOLF_SLOTS=99 to turn the wait off.
+slot := "tools/cargo-slot.sh "
 
 [private]
 default:
@@ -48,19 +52,19 @@ fmt-check:
 [group('check')]
 [doc('Clippy on every target, warnings as errors')]
 lint:
-    cargo clippy --workspace --all-targets -- -D warnings
+    {{slot}}cargo clippy --workspace --all-targets -- -D warnings
 
 [group('check')]
 [doc('Run the workspace tests')]
 test:
-    cargo test --workspace
+    {{slot}}cargo test --workspace
 
 # RUSTDOCFLAGS makes every rustdoc warning (a broken intra-doc link, an unclosed HTML tag) an error;
 # `cargo doc` itself has no -D flag. The same command runs in the `lint` job of ci.yml.
 [group('check')]
 [doc('Build the API docs with rustdoc warnings as errors')]
 doc-check:
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+    RUSTDOCFLAGS="-D warnings" {{slot}}cargo doc --workspace --no-deps
 
 # Needs cargo-machete (cargo install cargo-machete --locked). A false positive is silenced in the
 # crate's Cargo.toml with `[package.metadata.cargo-machete] ignored = [...]`, with the reason.
@@ -84,15 +88,34 @@ lint-boundaries:
 deny:
     cargo deny check
 
+# The inner loop of an agent or a person: tests of one crate, optionally one test file or a name
+# filter. A file of tests/it is the module of that name. Examples:
+#                    just t wolf-core -E 'test(opcode_variables::)'
+#                    just t wolf-host -E 'test(tap_walk)'
+#                    just t wolf-parsers
+[group('check')]
+[doc("Run the tests of one crate (extra args go to nextest: -E 'test(FILE::)', -E FILTER)")]
+[positional-arguments]
+t CRATE *ARGS:
+    crate="$1"; shift; {{slot}}cargo nextest run -p "$crate" "$@"
+
+# Maps `git diff` (uncommitted + since master) to crates and their reverse dependencies, and runs
+# only those. A change in wolf-core also runs wolf-render, wolf-host and the frontends.
+[group('check')]
+[doc('Run only the tests the current change can affect')]
+[positional-arguments]
+test-changed *ARGS:
+    {{slot}}python3 tools/test_changed.py "$@"
+
 # Uses cargo-nextest when installed (cargo install cargo-nextest --locked), else plain cargo test.
 [group('check')]
 [doc('Run the workspace tests in parallel (nextest)')]
 test-fast:
     @if command -v cargo-nextest >/dev/null 2>&1; then \
-        cargo nextest run --workspace; \
+        {{slot}}cargo nextest run --workspace; \
     else \
         echo "cargo-nextest not found, running cargo test (install: cargo install cargo-nextest --locked)"; \
-        cargo test --workspace; \
+        {{slot}}cargo test --workspace; \
     fi
 
 # The parity atlas data generator, the range server and the game zipper.
@@ -105,13 +128,13 @@ test-tools:
 [group('check')]
 [doc('Run the parser fixture tests')]
 test-fixtures:
-    cargo test -p wolf-parsers --test fixtures_test
+    {{slot}}cargo test -p wolf-parsers --test it fixtures_test::
 
 [group('check')]
 [doc('Check the core, host and web crates for wasm32')]
 wasm-check:
-    cargo check -p wolf-core -p wolf-host -p wolf-web --target wasm32-unknown-unknown
-    cargo clippy -p wolf-host -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+    {{slot}}cargo check -p wolf-core -p wolf-host -p wolf-web --target wasm32-unknown-unknown
+    {{slot}}cargo clippy -p wolf-host -p wolf-web --target wasm32-unknown-unknown -- -D warnings
 
 # --- desktop ------------------------------------------------------------------------------------
 

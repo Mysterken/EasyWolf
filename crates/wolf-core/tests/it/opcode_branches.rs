@@ -1,8 +1,6 @@
 //! Branching, loops, labels, calls and the other control-flow opcodes of the event interpreter.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use pretty_assertions::assert_eq;
 
 /// Sample Game "Dungeon Door": two cases, `self0 >= 1` and `self0 == 0`.

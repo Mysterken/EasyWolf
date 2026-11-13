@@ -1,8 +1,6 @@
 //! Variable, string, key-input and system-information opcodes of the event interpreter.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use pretty_assertions::assert_eq;
 
 /// Runs one 121 command on `dest` = `initial` and returns `dest`.
