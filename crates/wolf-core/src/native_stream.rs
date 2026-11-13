@@ -535,6 +535,41 @@ const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 18] = [
     (19, WINDOW_WORDS_RUN, 36, SystemField::I32),
 ];
 
+/// The music of a `0x7D` system record: the `u16`-length text and the volume and
+/// pitch the writer puts after it. Owner saves of a v2.x Wolf game hold
+/// `BGM/[HMIX]….ogg` with 50 and 100, and an empty text with 100 and 80 once the music stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct V200Music {
+    /// Where the text's length word starts in the record.
+    at: usize,
+    text: RawText,
+    /// Where the three words start (right after the text).
+    words_at: usize,
+    volume: i32,
+    pitch: i32,
+}
+
+impl V200Music {
+    fn find(record: &[u8]) -> Option<Self> {
+        let mut reader = StateReader::new(record, StateLayout::Version200);
+        let rest = reader.v200_system_scan().ok()?;
+        let at = record.len().checked_sub(rest)?;
+        let len = usize::from(u16::from_le_bytes(record.get(at..at + 2)?.try_into().ok()?));
+        let words_at = at + 2 + len;
+        let word = |n: usize| {
+            let bytes = record.get(words_at + 4 * n..words_at + 4 * n + 4)?;
+            Some(i32::from_le_bytes(bytes.try_into().ok()?))
+        };
+        Some(Self {
+            at,
+            text: RawText(record.get(at + 2..words_at)?.to_vec()),
+            words_at,
+            volume: word(0)?,
+            pitch: word(1)?,
+        })
+    }
+}
+
 /// The system block (§D).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemBlock {
@@ -604,16 +639,30 @@ impl SystemBlock {
         variables
     }
 
-    /// The music playing.
-    pub fn bgm(&self) -> Option<&RawText> {
+    /// The music playing (in a `0x7D` record).
+    pub fn bgm(&self) -> Option<RawText> {
         self.parts.iter().find_map(|part| match part {
-            SystemPart::Bgm(bgm) => Some(bgm),
+            SystemPart::Bgm(bgm) => Some(bgm.clone()),
+            SystemPart::Raw(raw) if raw.name == V200_SYSTEM_RUN => {
+                V200Music::find(&raw.bytes).map(|music| music.text)
+            }
             _ => None,
         })
     }
 
-    /// The volume, pitch and pan of the music playing.
+    /// The volume, pitch and pan of the music playing. A `0x7D`
+    /// record holds the volume and the pitch and no pan.
     pub fn bgm_levels(&self) -> Option<BgmLevels> {
+        if let Some(music) = self.parts.iter().find_map(|part| match part {
+            SystemPart::Raw(raw) if raw.name == V200_SYSTEM_RUN => V200Music::find(&raw.bytes),
+            _ => None,
+        }) {
+            return Some(BgmLevels {
+                volume: music.volume,
+                pitch: music.pitch,
+                pan: 0,
+            });
+        }
         let raw = self.parts.iter().find_map(|part| match part {
             SystemPart::Raw(raw) if raw.name == BGM_LEVELS_RUN => Some(raw),
             _ => None,
@@ -627,6 +676,36 @@ impl SystemBlock {
             pitch: word(1)?,
             pan: word(3)?,
         })
+    }
+
+    /// Writes the music of a `0x7D` record: `file` in place of its text, and `levels` (volume,
+    /// pitch) over the first two of the three words after it. The third word and the rest of
+    /// the record stay as they are. Does nothing for another layout or a record that does not
+    /// walk.
+    pub fn set_v200_music(&mut self, file: RawText, levels: Option<(i32, i32)>) {
+        for part in &mut self.parts {
+            if let SystemPart::Raw(raw) = part
+                && raw.name == V200_SYSTEM_RUN
+                && let Some(music) = V200Music::find(&raw.bytes)
+            {
+                let mut bytes = Vec::with_capacity(raw.bytes.len() + file.0.len());
+                bytes.extend_from_slice(&raw.bytes[..music.at]);
+                bytes.extend_from_slice(
+                    &u16::try_from(file.0.len())
+                        .unwrap_or(u16::MAX)
+                        .to_le_bytes(),
+                );
+                bytes.extend_from_slice(&file.0[..file.0.len().min(usize::from(u16::MAX))]);
+                let words = &raw.bytes[music.words_at..music.words_at + 12];
+                let (volume, pitch) = levels.unwrap_or((music.volume, music.pitch));
+                bytes.extend_from_slice(&volume.to_le_bytes());
+                bytes.extend_from_slice(&pitch.to_le_bytes());
+                bytes.extend_from_slice(&words[8..12]);
+                bytes.extend_from_slice(&raw.bytes[music.words_at + 12..]);
+                raw.bytes = bytes;
+                return;
+            }
+        }
     }
 
     /// The runs of the block in stream order, for a report.
@@ -2087,6 +2166,13 @@ impl<'a> StateReader<'a> {
     /// vector of strings and one of words, then fields and `u16`-length
     /// strings.
     fn v200_system_walk(&mut self) -> Result<(), StateError> {
+        self.v200_system_scan().map(drop)
+    }
+
+    /// Walks the record as [`Self::v200_system_walk`] does and returns how many bytes follow
+    /// the start of the music's text, the first of the two `u16`-length strings
+    /// of.
+    fn v200_system_scan(&mut self) -> Result<usize, StateError> {
         // six words, (18 bytes),.
         self.skip(2 + 4 * 6 + 4 * 9 + 0x12 + 2 + 2 + 6 + 2 + 2 + 4 * 9)?;
         //
@@ -2103,6 +2189,7 @@ impl<'a> StateReader<'a> {
         self.skip_text16()?;
         self.skip_words(4)?;
         //
+        let music_rest = self.rest.len();
         for _ in 0..2 {
             self.skip_text16()?;
             self.skip_words(3)?;
@@ -2115,7 +2202,8 @@ impl<'a> StateReader<'a> {
         for _ in 0..3 {
             self.skip_text16()?;
         }
-        self.skip_words(3)
+        self.skip_words(3)?;
+        Ok(music_rest)
     }
 
     /// A character of the `0x7D` layout: a map event, the hero
@@ -2715,6 +2803,30 @@ mod tests {
                 assert_eq!(parsed.write(), bytes, "{layout:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_0x7d_record_reads_and_writes_its_music() {
+        let mut stream =
+            NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None).unwrap();
+        assert_eq!(stream.system.bgm(), Some(RawText(vec![0])));
+        let before = stream.write().len();
+        let file = RawText::from_text("BGM/town.ogg", WolfEncoding::ShiftJis);
+        stream.system.set_v200_music(file.clone(), Some((50, 120)));
+        assert_eq!(stream.system.bgm(), Some(file.clone()));
+        assert_eq!(
+            stream.system.bgm_levels(),
+            Some(BgmLevels {
+                volume: 50,
+                pitch: 120,
+                pan: 0
+            })
+        );
+        let bytes = stream.write();
+        assert_eq!(bytes.len(), before + file.0.len() - 1);
+        let parsed = NativeStream::parse(&bytes, StateLayout::Version200).unwrap();
+        assert_eq!(parsed, stream);
+        assert_eq!(parsed.system.bgm(), Some(file));
     }
 
     #[test]

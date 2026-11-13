@@ -28,7 +28,8 @@ use crate::save::{
 };
 use crate::text_codes::expand;
 use crate::variables::{
-    COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, SELF_VARIABLE_COUNT, VariableStore,
+    COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, SELF_VARIABLE_COUNT, SYSTEM_BGM_PITCH,
+    SYSTEM_BGM_VOLUME, VariableStore,
 };
 
 /// Of a picture that is not moving.
@@ -324,6 +325,10 @@ impl NativeStream {
         // of the `0x7D` record); it keeps no frame counter. A game that holds no variable 29 leaves both words as the base has them.
         let seconds = data.variables.system.get(&SYSTEM_PLAY_TIME).copied();
         let base_seconds = self.system.play_seconds();
+        // The `0x7D` record holds the music as a text and two levels inside one run.
+        if self.layout == StateLayout::Version200 {
+            self.patch_v200_music(data, text);
+        }
         for part in &mut self.system.parts {
             match part {
                 SystemPart::PlayTime(stored) => {
@@ -379,6 +384,32 @@ impl NativeStream {
                 }
             }
         }
+    }
+
+    /// The music of a `0x7D` record: the engine's file over the base's, with the volume and the
+    /// pitch of the save that was loaded, or, for music the engine started, system variables 95
+    /// and 96. Without a file and without levels from a load, the base's words stand.
+    fn patch_v200_music(&mut self, data: &SaveData, text: Text) {
+        let Some(stored) = self.system.bgm() else {
+            return;
+        };
+        let file = if stored.text(text.0) == data.bgm_file {
+            stored
+        } else {
+            RawText::from_text(&data.bgm_file, text.0)
+        };
+        let levels = match data.bgm_levels {
+            Some(levels) => Some((levels.volume, levels.pitch)),
+            None if !data.bgm_file.is_empty() => {
+                let pitch = data.variables.system_var(SYSTEM_BGM_PITCH);
+                Some((
+                    data.variables.system_var(SYSTEM_BGM_VOLUME),
+                    if pitch > 0 { pitch } else { 100 },
+                ))
+            }
+            None => None,
+        };
+        self.system.set_v200_music(file, levels);
     }
 
     fn patch_cdb(&mut self, data: &SaveData, text: Text) {
@@ -878,5 +909,33 @@ mod tests {
         let before = base.clone();
         base.patch_system(&SaveData::default(), text);
         assert_eq!(base.system, before.system);
+    }
+
+    #[test]
+    fn a_0x7d_save_holds_the_music_the_engine_plays() {
+        let text = Text(WolfEncoding::ShiftJis);
+        let mut data = SaveData {
+            bgm_file: "BGM/town.ogg".to_owned(),
+            ..SaveData::default()
+        };
+        data.variables.system.insert(SYSTEM_BGM_VOLUME, 70);
+        data.variables.system.insert(SYSTEM_BGM_PITCH, 110);
+        let mut stream =
+            NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None).unwrap();
+        stream.patch_system(&data, text);
+        let reread = NativeStream::parse(&stream.write(), StateLayout::Version200).unwrap();
+        assert_eq!(
+            reread.system.bgm().map(|b| b.text(WolfEncoding::ShiftJis)),
+            Some("BGM/town.ogg".to_owned())
+        );
+        let levels = reread.system.bgm_levels().unwrap();
+        assert_eq!((levels.volume, levels.pitch), (70, 110));
+        // Music the engine stopped empties the text and leaves the base's words.
+        let mut stopped =
+            NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None).unwrap();
+        let base = stopped.system.bgm_levels();
+        stopped.patch_system(&SaveData::default(), text);
+        assert_eq!(stopped.system.bgm().map(|b| b.0), Some(vec![0]));
+        assert_eq!(stopped.system.bgm_levels(), base);
     }
 }
