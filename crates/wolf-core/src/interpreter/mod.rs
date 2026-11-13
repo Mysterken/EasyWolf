@@ -302,8 +302,8 @@ pub const OPCODE_FORCE_CLOSE_CHOICE: u32 = 104;
 pub const OPCODE_DB_FILE_IO: u32 = 251;
 /// Command 252: insert or delete rows of a database type.
 pub const OPCODE_DB_DYNAMIC_ROW: u32 = 252;
-/// Command 255: read a database cell into a variable (`[field, row, type,
-/// flags, dest]`).
+/// Command 255: read a database cell into a variable or write one, laid out
+/// as command 250 (`[type, data, field, flags, value]`).
 pub const OPCODE_DB_QUERY: u32 = 255;
 /// Command 257: pick a database row by weight.
 pub const OPCODE_DB_LOTTERY: u32 = 257;
@@ -1862,7 +1862,7 @@ impl EventInterpreter {
                     None => false,
                 },
                 OPCODE_DATABASE => apply_database_operation(command, &mut scope),
-                OPCODE_DB_QUERY => apply_database_query(command, &mut scope),
+                OPCODE_DB_QUERY => apply_database_operation(command, &mut scope),
                 OPCODE_DB_DYNAMIC_ROW => apply_dynamic_rows(command, &mut scope),
                 OPCODE_DB_FILE_IO => apply_database_file_io(command, &mut scope, strings),
                 OPCODE_DB_LOTTERY => apply_database_lottery(command, &mut scope, &mut random),

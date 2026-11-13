@@ -810,6 +810,13 @@ pub(super) fn apply_database_operation(command: &EventCommand, scope: &mut Scope
     };
     let op = (flags >> 4) & 0x0F;
     let mode = (flags >> 12) & 0x0F;
+    // Kind 3 with a type no database has: the types the game makes up.
+    if (flags >> 8) & 0x0F == DYNAMIC_KIND
+        && let Some(name) = address.type_name
+        && !scope.dbs.variable_has_type(name)
+    {
+        return apply_dynamic_operation(command, scope, name, &address, (op, mode, flags & 0x0F));
+    }
     if mode == 0 && [args.get(1), args.get(2)].contains(&Some(&DB_RESET)) {
         return reset_database(&address, kind, scope.dbs);
     }
@@ -876,6 +883,93 @@ pub(super) fn apply_database_operation(command: &EventCommand, scope: &mut Scope
                 && let Some(cell) = string_op(op, cell, &text)
             {
                 scope.dbs.set(kind, &address, cell);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+/// The database kind code (flags bits 8..12) of the types a game makes up
+/// ([`crate::database::DynamicTypes`]) when no database has the named type.
+const DYNAMIC_KIND: i32 = 3;
+/// Command 250 or 255 on a type of [`crate::database::DynamicTypes`]:
+/// the tuple is the operator (bits 4..8), the mode (bit 12, `1` reads) and the
+/// low nibble (`2` writes the literal `str_args[0]`). A write makes the cell,
+/// an operator reading a missing cell as 0 (or empty); a read of a cell
+/// never written leaves the destination; data `-2` drops the type and field
+/// `-2` empties the row.
+fn apply_dynamic_operation(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    name: &str,
+    address: &DbAddress<'_>,
+    (op, mode, low): (i32, i32, i32),
+) -> bool {
+    let (row, field) = (address.data_index, address.field_index);
+    if mode == 0 && row == DB_RESET {
+        scope.dbs.dynamic.reset_type(name);
+        return true;
+    }
+    if mode == 0 && field == DB_RESET {
+        scope.dbs.dynamic.reset_row(name, row);
+        return true;
+    }
+    let current = scope.dbs.dynamic.get(name, row, field);
+    match (mode, low) {
+        (1, _) => {
+            let Some(&dest) = command.int_args.get(4) else {
+                return false;
+            };
+            match current {
+                Some(DbCell::Int(cell)) => {
+                    if let Some(result) = assign(op, scope.get_int(dest), cell) {
+                        scope.set_int(dest, result);
+                    }
+                }
+                Some(DbCell::Str(cell)) => {
+                    let text = match op {
+                        1 => scope.get_string(dest).unwrap_or_default() + &cell,
+                        _ => cell,
+                    };
+                    scope.set_string(dest, &text);
+                }
+                None => {}
+            }
+        }
+        (0, 0) => {
+            let Some(&raw) = command.int_args.get(4) else {
+                return false;
+            };
+            let cell = match scope.get_string(raw) {
+                Some(text) => {
+                    let text = expand_values(&text, |name, arg| scope.value(name, arg));
+                    let old = match current {
+                        Some(DbCell::Str(old)) => old,
+                        _ => String::new(),
+                    };
+                    string_op(op, old, &text)
+                }
+                None => {
+                    let old = match current {
+                        Some(DbCell::Int(old)) => old,
+                        _ => 0,
+                    };
+                    assign(op, old, scope.get_int(raw)).map(DbCell::Int)
+                }
+            };
+            if let Some(cell) = cell {
+                scope.dbs.dynamic.set(name, row, field, cell);
+            }
+        }
+        (0, 2) => {
+            let text = command.str_args.first().map_or("", |s| s.as_str());
+            let text = expand_values(text, |name, arg| scope.value(name, arg));
+            let old = match current {
+                Some(DbCell::Str(old)) => old,
+                _ => String::new(),
+            };
+            if let Some(cell) = string_op(op, old, &text) {
+                scope.dbs.dynamic.set(name, row, field, cell);
             }
         }
         _ => return false,

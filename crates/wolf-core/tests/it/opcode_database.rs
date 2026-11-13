@@ -351,18 +351,37 @@ fn named_type(name: &str, int_args: &[i32]) -> EventCommand {
 
 #[test]
 fn db_query_reads_a_cell_into_a_number_or_a_string() {
-    // [field, row, type, flags, dest]: User database (kind 2) "Items".
+    // Laid out as command 250, `[type, data, field, flags, dest]`: User
+    // database (kind 2) "Items", the type named.
     let flags = db_flags(2, true, true);
     let query = |args: &[i32]| EventCommand {
         command_type: OPCODE_DB_QUERY,
         ..named_type("Items", args)
     };
     let price = query(&[1, 1, 1, flags, 2_000_005]);
-    let name = query(&[0, 0, 1, flags, 3_000_000]);
+    let name = query(&[1, 0, 0, flags, 3_000_000]);
     let mut world = db_world();
     assert_eq!(skipped_running(&mut world, &[price, name]), []);
     assert_eq!(v(&world, 5), 8);
     assert_eq!(world.variables.string(0), "Stone");
+}
+
+#[test]
+fn db_query_writes_a_cell_and_reads_it_back() {
+    // The fake-desktop fixture keeps its page state in a database type:
+    // flags with the action nibble 0 write the value, 1 read the cell.
+    let write = EventCommand {
+        command_type: OPCODE_DB_QUERY,
+        ..named_type("Items", &[1, 0, 1, db_flags(2, false, true), 2_000_006])
+    };
+    let read = EventCommand {
+        command_type: OPCODE_DB_QUERY,
+        ..named_type("Items", &[1, 0, 1, db_flags(2, true, true), 2_000_007])
+    };
+    let mut world = db_world();
+    world.variables.set_int(SCOPE, 2_000_006, 77);
+    assert_eq!(skipped_running(&mut world, &[write, read]), []);
+    assert_eq!(v(&world, 7), 77);
 }
 
 #[test]
@@ -382,12 +401,72 @@ fn db_query_with_an_unknown_kind_reads_the_user_database() {
 fn db_query_of_a_missing_cell_leaves_the_destination() {
     let query = EventCommand {
         command_type: OPCODE_DB_QUERY,
-        ..named_type("Nope", &[1, 0, 99, db_flags(2, true, true), 2_000_005])
+        ..named_type("Nope", &[99, 0, 1, db_flags(2, true, true), 2_000_005])
     };
     let mut world = db_world();
     world.variables.set_int(SCOPE, 2_000_005, 42);
     assert_eq!(skipped_running(&mut world, &[query]), []);
     assert_eq!(v(&world, 5), 42);
+}
+
+#[test]
+fn kind_3_makes_up_the_types_no_database_has() {
+    // The fake-desktop fixture stores window state in types such as
+    // "Scratch" that no database file holds: a write makes the cell, a read
+    // gets it back, and a reset of the type empties it.
+    let op = |args: &[i32], read: bool| EventCommand {
+        command_type: OPCODE_DB_QUERY,
+        ..named_type(
+            "Scratch",
+            &[args[0], args[1], args[2], db_flags(3, read, true), args[3]],
+        )
+    };
+    let mut world = db_world();
+    world.variables.set_int(SCOPE, 2_000_001, 11);
+    world.variables.set_int(SCOPE, 2_000_002, 22);
+    let program = [
+        op(&[3, 0, 1, 2_000_001], false),
+        op(&[3, 4, 2, 2_000_002], false),
+        op(&[3, 0, 1, 2_000_005], true),
+        op(&[3, 4, 2, 2_000_006], true),
+        // A cell never written leaves the destination as it was.
+        op(&[3, 9, 9, 2_000_007], true),
+    ];
+    world.variables.set_int(SCOPE, 2_000_007, 5);
+    assert_eq!(skipped_running(&mut world, &program), []);
+    assert_eq!((v(&world, 5), v(&world, 6), v(&world, 7)), (11, 22, 5));
+    // Resetting the type (data -2) drops it, and nothing else changes.
+    let before = world.databases.variable.clone();
+    let reset = op(&[3, -2, 0, 0], false);
+    assert_eq!(skipped_running(&mut world, &[reset]), []);
+    assert_eq!(
+        world.databases.variable, before,
+        "no database type was reset"
+    );
+    world.variables.set_int(SCOPE, 2_000_005, 77);
+    let read = op(&[3, 0, 1, 2_000_005], true);
+    assert_eq!(skipped_running(&mut world, &[read]), []);
+    assert_eq!(v(&world, 5), 77, "the cell is gone");
+}
+
+#[test]
+fn kind_3_finds_a_database_type_by_name_first() {
+    // A type the variable database has is that type, as for kind 0.
+    let items = db_world()
+        .databases
+        .variable
+        .as_ref()
+        .and_then(|db| db.types.first().map(|t| t.name.as_str().to_owned()))
+        .expect("a variable type");
+    let read = EventCommand {
+        command_type: OPCODE_DB_QUERY,
+        ..named_type(&items, &[0, 0, 0, db_flags(3, true, true), 2_000_005])
+    };
+    let mut world = db_world();
+    world.variables.set_int(SCOPE, 2_000_005, -1);
+    assert_eq!(skipped_running(&mut world, &[read]), []);
+    assert!(!world.databases.variable_has_type("Scratch"));
+    assert_ne!(v(&world, 5), -1, "read from the variable database");
 }
 
 fn rows_of(world: &EventWorld, name: &str) -> Vec<i32> {

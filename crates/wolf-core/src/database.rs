@@ -132,6 +132,71 @@ pub struct Databases {
     pub variable_rows: Vec<usize>,
     /// The XY arrays (`\xy[..]`, `\xyN[..]`, `/XY=`, `/XYN=`); not saved.
     pub xy_arrays: XyArrayStore,
+    /// The types a game makes up as it runs, found by name ([`DynamicTypes`]);
+    /// not saved.
+    pub dynamic: DynamicTypes,
+}
+
+/// Most data rows and fields a [`DynamicTypes`] type grows to.
+const DYNAMIC_MAX_ROWS: usize = 100_000;
+const DYNAMIC_MAX_FIELDS: usize = 4_096;
+
+/// The database commands' fourth kind (flags `0x300`): types a game names and
+/// fills as it runs, which no database file holds. A write makes the type, the
+/// row and the field it names (new cells are 0); a data of `-2` drops the
+/// type, a field of `-2` empties the row.
+///
+/// Inferred from the fake-desktop fixture, which keeps its window and page
+/// state in types such as "temporary variables" and "content pictures" that
+/// none of the three databases has; Game.exe's code for this kind was not
+/// confirmed. Not saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DynamicTypes {
+    types: std::collections::BTreeMap<String, Vec<Vec<DbCell>>>,
+}
+
+impl DynamicTypes {
+    /// The cell, `None` when the type, row or field was never written.
+    pub fn get(&self, name: &str, row: i32, field: i32) -> Option<DbCell> {
+        let (row, field) = (usize::try_from(row).ok()?, usize::try_from(field).ok()?);
+        self.types.get(name)?.get(row)?.get(field).cloned()
+    }
+
+    /// Writes `cell`, making the type, row and field first. False for a
+    /// negative or too large place.
+    pub fn set(&mut self, name: &str, row: i32, field: i32, cell: DbCell) -> bool {
+        let (Ok(row), Ok(field)) = (usize::try_from(row), usize::try_from(field)) else {
+            return false;
+        };
+        if row >= DYNAMIC_MAX_ROWS || field >= DYNAMIC_MAX_FIELDS {
+            return false;
+        }
+        let rows = self.types.entry(name.to_owned()).or_default();
+        if rows.len() <= row {
+            rows.resize_with(row + 1, Vec::new);
+        }
+        let cells = &mut rows[row];
+        if cells.len() <= field {
+            cells.resize(field + 1, DbCell::Int(0));
+        }
+        cells[field] = cell;
+        true
+    }
+
+    /// Drops the type.
+    pub fn reset_type(&mut self, name: &str) {
+        self.types.remove(name);
+    }
+
+    /// Empties one row of the type.
+    pub fn reset_row(&mut self, name: &str, row: i32) {
+        let Ok(row) = usize::try_from(row) else {
+            return;
+        };
+        if let Some(cells) = self.types.get_mut(name).and_then(|rows| rows.get_mut(row)) {
+            cells.clear();
+        }
+    }
 }
 
 impl Databases {
@@ -151,7 +216,15 @@ impl Databases {
             system,
             variable_rows,
             xy_arrays: XyArrayStore::default(),
+            dynamic: DynamicTypes::default(),
         }
+    }
+
+    /// Whether the variable database has a type called `name`.
+    pub fn variable_has_type(&self, name: &str) -> bool {
+        self.variable
+            .as_ref()
+            .is_some_and(|db| db.types.iter().any(|t| t.name.as_str() == name))
     }
 
     /// The capacities the system database declares for the ten variable

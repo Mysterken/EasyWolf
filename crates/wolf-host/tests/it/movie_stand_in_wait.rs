@@ -99,12 +99,12 @@ fn user_database() -> WolfDatabase {
 fn movie_event() -> CommonEvent {
     let read_name = command(
         OPCODE_DB_QUERY,
-        &[0, ARG_0, MOVIE_LIST_TYPE, USER_DB_READ, SELF_STRING_5],
+        &[MOVIE_LIST_TYPE, ARG_0, 0, USER_DB_READ, SELF_STRING_5],
         &[],
     );
     let read_frames = command(
         OPCODE_DB_QUERY,
-        &[1, ARG_0, MOVIE_LIST_TYPE, USER_DB_READ, SELF_VAR_10],
+        &[MOVIE_LIST_TYPE, ARG_0, 1, USER_DB_READ, SELF_VAR_10],
         &[],
     );
     let show = command(OPCODE_PICTURE, &[0, MOVIE_PICTURE], &["Movie/clip.ogv"]);
