@@ -632,7 +632,8 @@ pub(super) fn variable_named_by(scope: &Scope<'_>, raw: i32) -> i32 {
 ///   (a `\r` before it stays), all of it without one; the cut leaves what
 ///   follows the `\n` (nothing without one);
 /// - Cut First Character: its first character (UTF-8: 1 to 4
-///   bytes by the lead byte); the cut leaves the rest;
+///   bytes by the lead byte), or a whole marker of the compiled text; the cut
+///   leaves the rest;
 /// - Cut Last Character: its last character; the cut leaves the rest;
 /// - Remove All ([`remove_all`]);
 /// - Replace: each occurrence of the source, searched from
@@ -659,7 +660,7 @@ pub(super) fn string_result(
             (line, rest)
         }
         STRING_CUT_FIRST_CHARACTER => {
-            let at = source.chars().next().map_or(0, char::len_utf8);
+            let at = first_character_end(&source);
             (source[..at].to_owned(), Some(source[at..].to_owned()))
         }
         STRING_CUT_LAST_CHARACTER => {
@@ -681,6 +682,25 @@ pub(super) fn string_result(
         },
         _ => (current + &source, None),
     }
+}
+/// Where the first character of `text` ends: a character, or a whole marker of the compiled text
+/// (`0x01`, its length, then that many bytes less one: `01 02 0f` is `\!`), which the text
+/// of system string 25 holds for each message control.
+fn first_character_end(text: &str) -> usize {
+    let mut chars = text.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return 0;
+    };
+    if first == '\u{1}'
+        && let Some((_, length)) = chars.next()
+    {
+        let total = usize::try_from(u32::from(length)).unwrap_or(0) + 1;
+        return text
+            .char_indices()
+            .nth(total)
+            .map_or(text.len(), |(at, _)| at);
+    }
+    first.len_utf8()
 }
 /// `text` with every `part` replaced by `with`, as Game.exe's "Replace"
 /// does it: find from the start, replace, find again from just
