@@ -461,7 +461,9 @@ fn editor_debug_commands_are_silent_no_ops() {
     assert_eq!((OPCODE_DEBUG_TEXT, OPCODE_CLEAR_DEBUG_TEXT), (106, 107));
 }
 
-/// Collects every warning logged in this process.
+/// Collects every warning logged in this process. The only installer of the global logger in this
+/// binary: a second one (a plain `cargo test` runs the whole binary in one process) goes in its own
+/// file beside `tests/it`, like `vm_telemetry`.
 struct WarningLog(std::sync::Mutex<Vec<String>>);
 
 impl log::Log for WarningLog {
