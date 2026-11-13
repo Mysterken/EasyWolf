@@ -2302,6 +2302,37 @@ fn a_new_page_resets_the_route_state() {
     assert_eq!(actor.sprite, None);
 }
 
+/// A page shown after the load that changes the half-tile shift carries a moved event's body
+/// by the change of the shift, on both axes and in both directions (a mutation run found the
+/// vertical sign unchecked: the first page had no shift, so a wrong sign gave the same answer).
+#[test]
+fn a_page_that_changes_the_shift_carries_a_moved_events_body_with_it() {
+    let (event, mut actor) = walker(2, 2, Vec::new(), 0);
+    let mut shifted = event.pages[0].clone();
+    shifted.flags |= page_options::HALF_TILE_UP | page_options::HALF_TILE_LEFT;
+    let mut plain = event.pages[0].clone();
+    plain.flags &= !(page_options::HALF_TILE_UP | page_options::HALF_TILE_LEFT);
+    // From a shifted page (shift != 0) to a plain one (shift 0), then back again.
+    actor.show_page(None, None);
+    actor.show_page(Some(1), Some(&shifted));
+    actor.move_to(HalfPoint::of_tile(5, 6));
+    for (index, page) in [(2, &plain), (1, &shifted)] {
+        let (shift_before, body_before) = (actor.shift, actor.body.position());
+        actor.show_page(None, None);
+        actor.show_page(Some(index), Some(page));
+        assert_ne!(actor.shift, shift_before, "the page changes the shift");
+        let (dx, dy) = (
+            actor.shift.0 - shift_before.0,
+            actor.shift.1 - shift_before.1,
+        );
+        let body = actor.body.position();
+        assert_eq!(
+            (body.x - body_before.x, body.y - body_before.y),
+            (dx, dy),
+            "page {index}"
+        );
+    }
+}
 #[test]
 fn the_facing_saved_on_start_comes_back_unless_forgotten() {
     let hero = HalfPoint::of_tile(4, 2);
