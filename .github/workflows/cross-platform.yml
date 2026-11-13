@@ -34,8 +34,8 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # A hung job would bill the six hours a job may run; a test run takes well under this.
-    timeout-minutes: 45
+    # A hung job would bill the six hours a job may run; the Windows run takes about 40 minutes.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
