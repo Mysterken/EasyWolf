@@ -473,8 +473,7 @@ coverage *EXTRA:
 # code itself left out (a test file always runs, so counting it would inflate the figure). It
 # fails when the figure falls under FLOOR percent: raise FLOOR when the coverage rises, never lower it
 # to make a run pass. The nightly workflow runs it; the summary and the lcov report are written
-# to target/llvm-cov/. The tests run under nextest, one process each: some integration tests install
-# the process-wide logger, which a plain `cargo test` of the merged tests/it binary does not allow.
+# to target/llvm-cov/. The tests run under nextest, the project's runner (as `just test-fast`).
 # Needs cargo-llvm-cov, cargo-nextest and the llvm-tools component, as `just coverage`.
 [group('audit')]
 [doc('Fail when the line coverage of wolf-parsers and wolf-core falls under the floor (cargo-llvm-cov)')]

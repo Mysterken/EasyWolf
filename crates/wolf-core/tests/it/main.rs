@@ -1,6 +1,10 @@
 //! The integration tests of `wolf-core`, linked as one test binary: one link per file cost minutes
 //! and gigabytes on a shared machine. Run one file with `just t wolf-core -E 'test(<file>::)'`.
-//! Tests that need a process of their own stay beside this directory (`crash_context`, `steady_state_zero_alloc`).
+//! Tests that need a process of their own stay beside this directory (`crash_context`,
+//! `steady_state_zero_alloc`, `vm_telemetry`). Under nextest every test has a process of its own, but
+//! a plain `cargo test` (the CI test job, `cargo llvm-cov`) runs all of this binary in one: a test
+//! that installs a process-wide logger, hook or allocator, or that reads one, belongs beside it.
+//! `opcode_branches` is the one installer of the global logger here.
 
 mod common;
 mod fixture_movement;
@@ -18,4 +22,3 @@ mod opcode_world;
 mod sample_text_codes;
 mod save_load_lifecycle;
 mod v200_autotiles;
-mod vm_telemetry;
