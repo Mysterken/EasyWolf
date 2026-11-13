@@ -1295,11 +1295,8 @@ impl EventRunner {
         let read_control = self
             .read_keys
             .advance(&self.with_walk_key(keys_in), &repeat);
-        let active = i32::from(self.interpreter.is_running());
         let scope = trigger_scope(self.map_id);
-        self.world
-            .variables
-            .set_int(scope, SYSTEM_EVENT_ACTIVE, active);
+        self.publish_event_active(scope);
         self.world.screen_shake.tick();
         self.world.map_zoom.tick();
         self.world.screen_scroll.tick();
@@ -1320,6 +1317,9 @@ impl EventRunner {
         };
         self.apply_close_message();
         let signal = self.run_main_event(main_control, player, events);
+        // Game.exe reads system variable 13 from the main event's state when a command asks, so
+        // the interpreters after the main event's step see the event it just started or ended.
+        self.publish_event_active(scope);
         self.update_message_showing();
         self.apply_erase_requests(events);
         self.apply_event_transfers(events);
@@ -1459,6 +1459,14 @@ impl EventRunner {
     /// see a message from the tick it opens until the tick it closes. Only
     /// `MessageWindow::update` writes it: a choice prompt does
     /// not.
+    /// Stores whether the main event runs as system variable 13 ([`SYSTEM_EVENT_ACTIVE`]).
+    fn publish_event_active(&mut self, scope: EventScope) {
+        let active = i32::from(self.interpreter.is_running());
+        self.world
+            .variables
+            .set_int(scope, SYSTEM_EVENT_ACTIVE, active);
+    }
+
     fn update_message_showing(&mut self) {
         let showing = self.interpreter.message().is_some();
         self.world
