@@ -524,8 +524,8 @@ pub(crate) fn font_slot(n: i32) -> usize {
 
 /// The pixels `\ax`, `\ay`, `\mx` and `\my` move the pen by for the argument `n`:
 /// `n * 100 / S` logical pixels, where the text scale `S` is 200 in retro font
-/// mode and 100 otherwise (the argument is written for the
-/// doubled frame), times the window's `scale`.
+/// mode and 100 otherwise (the argument is written for the doubled
+/// frame), times the window's `scale`.
 fn pen_units(fonts: &FontEngine, n: i32, scale: i32) -> i32 {
     let logical = match fonts.font_mode() {
         FontMode::Retro => n / 2,

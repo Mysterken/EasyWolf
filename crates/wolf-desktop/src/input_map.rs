@@ -15,7 +15,7 @@
 //! for confirm and 145 (X) for cancel.
 //!
 //! The letters are not directions: Game.exe walks with the arrows and the numpad's 2, 4, 6 and 8,
-//! and a game reads the letters for itself (a Wolf game dashes on A held with a direction).
+//! and a game reads the letters for itself (a game can dash on A held with a direction).
 //!
 //! Every key with a `DirectInput` code is also held in
 //! [`InputSnapshot::keys`], for command 123's keyboard reads.
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn the_letters_are_keys_for_the_game_not_directions() {
-        // a Wolf game dashes on A held with a direction: A must not walk left.
+        // A game can dash on A held with a direction: A must not walk left.
         for code in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
             let mut map = InputMap::new();
             press(&mut map, code);

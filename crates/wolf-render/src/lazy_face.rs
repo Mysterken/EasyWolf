@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn gdi_draws_a_face_with_a_short_cell_larger_than_asked() {
-        // The pixel font of a Wolf game: cell 702 + 234 = 936 of 1000.
+        // The pixel font of a reference game: cell 702 + 234 = 936 of 1000.
         let short = with_win_cell(702, 234);
         assert_eq!(short.gdi_em(11.0), 12.0, "11 / 0.936 = 11.75");
         assert_eq!(short.gdi_em(12.0), 13.0, "12.82");

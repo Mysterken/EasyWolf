@@ -248,7 +248,7 @@ fn unpainted_autotile_cells_fall_through() {
 
 #[test]
 fn autotiles_without_an_image_follow_their_flags() {
-    // a Wolf game's Map 6 paints autotile slot 8 on layer 1 over floor.
+    // A reference game's map paints autotile slot 8 on layer 1 over floor.
     // The tileset assigns it no image and leaves its flags open, and the
     // native game walks there. A slot past the end of the file list is the
     // same.

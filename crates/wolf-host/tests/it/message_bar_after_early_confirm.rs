@@ -1,4 +1,4 @@
-//! a Wolf game, Map 6 Event 0: a confirm pressed while the message
+//! Map 6 Event 0 of a Ver2.00 game: a confirm pressed while the message
 //! window's common event plays its typing sound (command 126 disables
 //! confirm and cancel meanwhile) is lost in the game's own Ver2.00
 //! `Game.exe`: the message stays open, and the next press closes it and
@@ -35,10 +35,9 @@ fn bar_shown(host: &EngineHost) -> bool {
 
 #[test]
 fn an_early_confirm_is_lost_and_the_next_one_clears_the_bar() {
-    let data =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/woditor_games/atthetaleend");
+    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game_v200_ref");
     if !data.join("Game.exe").exists() {
-        eprintln!("skipped: .targets/woditor_games/atthetaleend is absent");
+        eprintln!("skipped: .targets/wolf_game_v200_ref is absent");
         return;
     }
     let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
