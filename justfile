@@ -517,10 +517,10 @@ mutants *ARGS:
 [positional-arguments]
 mutants-list *ARGS:
     cargo mutants --config .config/mutants.toml -p wolf-core --list "$@"
-# One slice K/N of the whole crate, K counted from 0 (round-robin, so each slice samples every file). The weekly
-# workflow runs the 48 slices in parallel; run one here only to reproduce a CI result.
+# One slice K/N of the whole crate, K counted from 0 (round-robin, so each slice samples every file). The manual
+# mutants workflow runs the 48 slices in parallel; run one here only to reproduce a CI result.
 [group('audit')]
-[doc('Mutation-test one slice K/N of wolf-core (what a weekly CI job runs)')]
+[doc('Mutation-test one slice K/N of wolf-core (what a slice of the CI workflow runs)')]
 mutants-shard SHARD:
     {{slot}}cargo mutants --config .config/mutants.toml -p wolf-core --output target/mutants --shard {{SHARD}} --sharding round-robin
 
