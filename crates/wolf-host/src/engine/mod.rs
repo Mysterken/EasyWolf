@@ -264,6 +264,7 @@ enum FollowUp {
         tiles: Option<wolf_core::MapTiles>,
         direction: u8,
         hero_opacity: Option<u8>,
+        followers: Vec<wolf_core::FollowerPlace>,
     },
     /// Command 174: the start map is on screen as a new game's.
     ReturnToTitle,
@@ -1114,6 +1115,7 @@ impl EngineHost {
                 events,
                 tiles,
                 hero_opacity,
+                followers,
             }) => self.transfer_waiting(
                 map_id,
                 HalfPoint::of_tile(x, y),
@@ -1122,6 +1124,7 @@ impl EngineHost {
                     tiles,
                     direction,
                     hero_opacity,
+                    followers,
                 },
             ),
             // Command 174: back to the title.

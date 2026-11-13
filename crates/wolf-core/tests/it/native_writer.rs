@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rayon::prelude::*;
-use wolf_core::MemorySaves;
 use wolf_core::native_stream::NativeStream;
 use wolf_core::party::Party;
 use wolf_core::save::{
     DEFAULT_SAVE_PATH, MapTiles, MapTileset, NATIVE_MAGICS, NativeSave, NativeSkip,
     SYSTEM_PLAY_TIME, SaveData, SaveFiles, SaveWrite, Saves, StateLayout,
 };
+use wolf_core::{FollowerPlace, HalfPoint, MemorySaves};
 use wolf_parsers::{WolfEncoding, WolfGameDat, WolfString};
 
 const SLOT: &str = "Save/SaveData01.sav";
@@ -590,6 +590,53 @@ fn a_moved_hero_takes_every_follower_to_its_tile_and_they_wear_the_partys_sprite
             .load(2, DEFAULT_SAVE_PATH)
             .expect("the new slot loads");
         assert_eq!(reloaded.party, data.party, "{}", slot.name);
+    });
+}
+
+/// Followers whose places the data names stay there in the stream, whether or not the hero
+/// moved, and a load reads the same places back: the party is not put on the hero.
+#[test]
+fn followers_stand_where_the_data_puts_them_and_a_load_reads_them_back() {
+    let all_slots = slots();
+    all_slots.par_iter().for_each(|slot| {
+        let (memory, saves) = saves_with(slot);
+        let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        data.position.0 += 1;
+        let hero = (data.position.0 * 2, data.position.1 * 2);
+        data.followers = (0..5)
+            .map(|k| FollowerPlace {
+                position: HalfPoint {
+                    x: hero.0 - 3 - k,
+                    y: hero.1 + (k % 2),
+                },
+                direction: if k % 2 == 0 { 6 } else { 4 },
+            })
+            .collect();
+        assert_eq!(
+            saves.write_save(2, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::Native,
+            "{}",
+            slot.name
+        );
+        let written = stream_of(&memory.file("Save/SaveData02.sav").unwrap(), slot.encoding);
+        for (follower, place) in written.hero_block.followers.iter().zip(&data.followers) {
+            assert_eq!(
+                follower.half_tile,
+                (place.position.x, place.position.y),
+                "{}",
+                slot.name
+            );
+            assert_eq!(
+                follower.direction,
+                i16::from(place.direction),
+                "{}",
+                slot.name
+            );
+        }
+        let reloaded = saves
+            .load(2, DEFAULT_SAVE_PATH)
+            .expect("the new slot loads");
+        assert_eq!(reloaded.followers, data.followers, "{}", slot.name);
     });
 }
 

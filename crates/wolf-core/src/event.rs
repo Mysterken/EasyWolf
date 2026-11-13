@@ -29,7 +29,7 @@ use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
 use crate::key_input::BasicKeyReads;
-use crate::map_info::{CharacterInfo, EventInfo, MapGrid};
+use crate::map_info::{CharacterInfo, EventInfo, FollowerPlace, MapGrid};
 use crate::message::ShownMessage;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::parallel::{
@@ -663,6 +663,16 @@ impl EventRunner {
             tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
             solid: false,
         };
+        info.followers.clear();
+        info.followers
+            .extend(player.followers.iter().map(|follower| FollowerPlace {
+                position: if follower.is_moving {
+                    follower.target_position()
+                } else {
+                    follower.position()
+                },
+                direction: follower.facing as u8,
+            }));
         let characters = self.actors.len().min(events.len());
         info.graphics.resize_with(characters, String::new);
         for ((graphic, actor), event) in info.graphics.iter_mut().zip(&self.actors).zip(events) {

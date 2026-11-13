@@ -406,6 +406,33 @@ fn followers_are_drawn_beside_the_hero_while_it_shows() {
 }
 
 #[test]
+fn the_hero_is_drawn_over_a_follower_on_the_same_tile() {
+    use wolf_render::{Color, Texture};
+    // Two flat sheets, so which one shows is plain in the pixels.
+    let flat = |color: Color| {
+        let (w, h) = host_sheet_size();
+        Texture::from_rgba(w, h, vec![color; (w * h) as usize]).unwrap()
+    };
+    fn host_sheet_size() -> (u32, u32) {
+        (96, 128)
+    }
+    let (blue, red) = (Color::rgba(0, 0, 255, 255), Color::rgba(255, 0, 0, 255));
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.events.world.party.insert(2, "CharaChip/Friend.png");
+    host.player_texture = Some(flat(blue));
+    host.follower_sprites[0] = "CharaChip/Friend.png".to_owned();
+    host.follower_textures[0] = Some(flat(red));
+    host.follower_layouts[0] = host.leader_layout;
+    // Standing on the hero's tile, which a load or a warp does.
+    let (x, y) = (host.player.tile_x, host.player.tile_y);
+    host.player.followers[0].warp(x, y, host.player.facing);
+    host.render();
+    let pixels = &host.framebuffer.pixels;
+    assert!(pixels.contains(&blue), "the hero is drawn");
+    assert!(!pixels.contains(&red), "the follower is hidden by the hero");
+}
+
+#[test]
 fn a_follower_is_drawn_at_its_own_opacity() {
     use wolf_core::actor::RouteTarget;
     use wolf_core::{CharacterChange, CharacterChangeRequest};
@@ -3795,6 +3822,7 @@ fn a_loaded_game_whose_map_is_still_downloading_waits_for_it() {
             tiles: None,
             direction: 4,
             hero_opacity: None,
+            followers: Vec::new(),
         },
     );
     assert_eq!(
@@ -3827,6 +3855,7 @@ fn a_loaded_game_given_up_on_still_faces_where_it_was_saved() {
             tiles: None,
             direction: 6,
             hero_opacity: None,
+            followers: Vec::new(),
         },
     );
     host.cancel_pending_transfer();
@@ -3848,6 +3877,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
             tiles: None,
             direction: 2,
             hero_opacity: Some(u8::MAX),
+            followers: Vec::new(),
         },
     );
     assert_eq!(host.events.hero.opacity, u8::MAX);
@@ -3863,6 +3893,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
                 tiles: None,
                 direction: 2,
                 hero_opacity: saved,
+                followers: Vec::new(),
             },
         );
         assert_eq!(host.events.hero.opacity, want, "saved {saved:?}");
@@ -3881,6 +3912,7 @@ fn a_loaded_game_waiting_for_its_map_gives_the_hero_her_opacity_when_it_arrives(
             tiles: None,
             direction: 2,
             hero_opacity: Some(u8::MAX),
+            followers: Vec::new(),
         },
     );
     assert_eq!(host.events.hero.opacity, 0, "not before the map is there");
@@ -3905,6 +3937,7 @@ fn a_loaded_game_whose_map_the_archive_lacks_is_skipped_at_once() {
             tiles: None,
             direction: 8,
             hero_opacity: None,
+            followers: Vec::new(),
         },
     );
     assert_eq!(host.pending_transfer(), None);

@@ -86,7 +86,7 @@ pub use key_input::{
     scan_key_requirements,
 };
 pub use key_permissions::{KeyMask, KeyPermissions};
-pub use map_info::{CharacterInfo, EventInfo, MapGrid, MapInfo};
+pub use map_info::{CharacterInfo, EventInfo, FollowerPlace, MapGrid, MapInfo};
 pub use panorama::{MapPanoramaSpec, PANORAMA_IMAGE_TYPE, map_panorama};
 pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{

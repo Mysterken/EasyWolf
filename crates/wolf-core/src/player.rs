@@ -286,6 +286,43 @@ impl Player {
         self.restart_history(at);
     }
 
+    /// Puts the followers at rest where a save left them: follower `k` at `places[k]` facing
+    /// the direction given (its own when `None`), and the step history through those places, so
+    /// the party sets off from where it stands rather than from the hero's tile. A follower the
+    /// list does not name stays where it is.
+    pub fn place_followers(&mut self, places: &[(HalfPoint, Option<Direction>)]) {
+        for (follower, &(at, facing)) in self.followers.iter_mut().zip(places) {
+            follower.warp_to(at, facing.unwrap_or(follower.facing));
+        }
+        let spacing = self.follower_spacing();
+        let hero = self.position();
+        // The hero, then each follower: the points the trail runs through. A follower stays
+        // behind the one before it, `spacing` steps of the hero apart.
+        let anchors: Vec<HalfPoint> = std::iter::once(hero)
+            .chain(self.followers.iter().map(Follower::position))
+            .collect();
+        let lerp = |from: i32, to: i32, step: usize| {
+            let (step, whole) = (
+                i64::try_from(step).unwrap_or(0),
+                i64::try_from(spacing).unwrap_or(1),
+            );
+            let moved = (i64::from(to) - i64::from(from)) * step / whole;
+            i32::try_from(i64::from(from) + moved).unwrap_or(from)
+        };
+        self.step_history.clear();
+        // Entry `j` is where the hero stood `j + 1` steps ago, so a follower `k` reaches its own
+        // place at entry `spacing * (k + 1) - 1`.
+        for j in 0..spacing * FOLLOWER_COUNT {
+            let (m, r) = ((j + 1) / spacing, (j + 1) % spacing);
+            let from = anchors[m];
+            let to = anchors.get(m + 1).copied().unwrap_or(from);
+            self.step_history.push(HalfPoint {
+                x: lerp(from.x, to.x, r),
+                y: lerp(from.y, to.y, r),
+            });
+        }
+    }
+
     /// Starts the step history over from `at`, keeping its room.
     fn restart_history(&mut self, at: HalfPoint) {
         self.step_history.clear();

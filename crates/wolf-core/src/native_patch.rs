@@ -295,6 +295,14 @@ impl NativeStream {
         for (slot, follower) in self.hero_block.followers.iter_mut().enumerate() {
             text.keep(&mut follower.graphic, data.party.sprite(slot + 1));
         }
+        if !data.followers.is_empty() {
+            // The party's own places: the save keeps the followers where they stood.
+            for (follower, place) in self.hero_block.followers.iter_mut().zip(&data.followers) {
+                follower.half_tile = (place.position.x, place.position.y);
+                follower.direction = keep_direction(place.direction, follower.direction);
+            }
+            return;
+        }
         let hero = &self.hero_block.hero;
         if moved || elsewhere {
             let at = hero.half_tile;

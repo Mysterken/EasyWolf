@@ -347,6 +347,7 @@ impl EngineHost {
                 tiles,
                 direction,
                 hero_opacity,
+                followers,
             } => {
                 if moved {
                     if let Some(tiles) = tiles {
@@ -356,6 +357,15 @@ impl EngineHost {
                 }
                 if let Some(facing) = Direction::from_numpad(direction) {
                     self.player.facing = facing;
+                }
+                // The followers stand where the save left them, not on the hero (the transfer
+                // warped them there).
+                if moved && !followers.is_empty() {
+                    let places: Vec<_> = followers
+                        .iter()
+                        .map(|place| (place.position, Direction::from_numpad(place.direction)))
+                        .collect();
+                    self.player.place_followers(&places);
                 }
                 // The event that ended in the load may have hidden the hero (the game over
                 // fades her out): she is as the save held her, not as that event left her.

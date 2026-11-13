@@ -51,7 +51,7 @@ use crate::input::{
 use crate::key_input::{self, BasicKeyRead, BasicKeyReads, KeyInput};
 use crate::key_permissions::{KeyMask, KeyPermissions};
 use crate::map_edit::{ChipOverwrite, literal_chip_slot, slot_tile};
-use crate::map_info::{CharacterLookup, MapInfo};
+use crate::map_info::{CharacterLookup, FollowerPlace, MapInfo};
 use crate::message::{ShownMessage, Typewriter, display_lines_with, face_id};
 use crate::parallel::NO_MAP_EVENT;
 use crate::party::Party;
@@ -877,6 +877,8 @@ pub enum InterpreterSignal {
         /// The opacity the save's hero block holds (`None` for an engine save), which the host
         /// gives the hero back.
         hero_opacity: Option<u8>,
+        /// Where the followers stood (empty for an engine save, which puts them on the hero).
+        followers: Vec<FollowerPlace>,
     },
     /// Command 130 on the hero. The host moves the hero, then calls
     /// [`EventInterpreter::resume`] again to continue the event. A map
@@ -2082,6 +2084,7 @@ impl EventInterpreter {
                             screen_tone: Some(*screen_tone),
                             bank_capacities: databases.bank_capacities(),
                             hero_opacity: None,
+                            followers: map_info.followers.clone(),
                         };
                         saves.save(slot, &path, &data);
                         // Game.exe returns 1 on every path.
@@ -2107,6 +2110,7 @@ impl EventInterpreter {
                             events: data.events.clone(),
                             tiles: data.tiles.clone(),
                             hero_opacity: data.hero_opacity,
+                            followers: data.followers.clone(),
                         };
                         let music = load_music(&data, databases);
                         let number = data.bgm_number;
