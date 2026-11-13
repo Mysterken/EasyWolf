@@ -1,0 +1,24 @@
+# libFuzzer dictionary for fuzz_map: the marker bytes of the map format (crates/wolf-parsers/src/map.rs,
+# docs/public/formats.md). `just fuzz-parsers` passes it with -dict=. Values are escaped bytes.
+
+# The header: ten zero bytes, then the magic "WOLFM\0".
+header_magic="WOLFM\x00"
+header_prefix="\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+
+# The header's mode byte (0x55: UTF-8) and the versions that change the layout (0x64, 0x65, 0x67).
+mode_utf8="\x55"
+version_0x64="\x64\x00\x00\x00"
+version_0x65="\x65\x00\x00\x00"
+version_0x67="\x67\x00\x00\x00"
+
+# The map footer and the event, page and command markers.
+map_footer="\x66"
+event_header="\x6f"
+event_magic="\x39\x30\x00\x00"
+event_footer="\x70"
+page_header="\x79"
+page_footer="\x7a"
+
+# An omitted tile grid, and counts at the limits the parser refuses.
+omitted_grid="\xff\xff\xff\xff"
+zero_count="\x00\x00\x00\x00"

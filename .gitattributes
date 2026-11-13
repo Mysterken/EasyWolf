@@ -1,3 +1,7 @@
 * text=auto
 .githooks/* text eol=lf
 *.sh text eol=lf
+# The libFuzzer seeds are map bytes: never converted, whatever they contain.
+fuzz/seeds/** binary
+# The dictionary is read byte for byte by libFuzzer.
+fuzz/dictionaries/*.dict text eol=lf
