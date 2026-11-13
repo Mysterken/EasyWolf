@@ -316,6 +316,7 @@ fn saves_written_read_back_and_loaded() {
             events: Vec::new(),
             tiles: None,
             hero_opacity: None,
+            followers: Vec::new(),
         })
     );
     assert!(!interpreter.is_running());

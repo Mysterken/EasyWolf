@@ -500,19 +500,10 @@ impl EngineHost {
                 height: hero.height,
             });
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
-        // No graphic or no opacity: neither the hero nor its shadow.
-        if let Some(texture) = self.player_texture.as_ref().filter(|_| hero.opacity > 0) {
-            entities.push(
-                RenderEntity::player(&self.player, texture, self.tile_size)
-                    .with_opacity(hero.opacity)
-                    .with_diagonal_sprites(diagonal_sprites)
-                    .with_layout(self.leader_layout)
-                    .with_effects(&hero.effects)
-                    .with_lift_and_shadow(hero.lift(tile_size), shadow),
-            );
-        }
         // The followers are drawn while the hero is, among the other
-        // characters by depth, with the hero's shadow image.
+        // characters by depth, with the hero's shadow image. They go before
+        // the hero in the list, so the stable depth sort draws the hero over a
+        // follower on the same row.
         if hero.opacity > 0 {
             for (slot, follower) in self.player.followers.iter().enumerate() {
                 if self.follower_sprites[slot].is_empty() {
@@ -541,6 +532,18 @@ impl EngineHost {
                         .with_lift_and_shadow(0, shadow),
                 );
             }
+        }
+        // No graphic or no opacity: neither the hero nor its shadow. Last of the
+        // characters, so on a feet row it shares the hero is in front.
+        if let Some(texture) = self.player_texture.as_ref().filter(|_| hero.opacity > 0) {
+            entities.push(
+                RenderEntity::player(&self.player, texture, self.tile_size)
+                    .with_opacity(hero.opacity)
+                    .with_diagonal_sprites(diagonal_sprites)
+                    .with_layout(self.leader_layout)
+                    .with_effects(&hero.effects)
+                    .with_lift_and_shadow(hero.lift(tile_size), shadow),
+            );
         }
         // A character on a square (□) tile wades: its feet draw half see-through.
         let ground = MapCollision::new(&self.map, &self.tileset);

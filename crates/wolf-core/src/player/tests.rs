@@ -884,6 +884,59 @@ fn followers_stay_put_while_following_is_off() {
 }
 
 #[test]
+fn placed_followers_resume_the_trail_from_where_they_stand() {
+    // A load puts the party where the save left it: the hero at half tile 12 and the
+    // followers behind it as a walk of half-tile steps strings them.
+    let world = open_grid();
+    let mut player = Player::new(0, 0);
+    player.step_units = Some(1);
+    player.warp_to(HalfPoint { x: 12, y: 0 });
+    let places: Vec<_> = [8, 4, 0, 0, 0]
+        .into_iter()
+        .map(|x| (HalfPoint { x, y: 0 }, Some(Direction::Right)))
+        .collect();
+    player.place_followers(&places);
+    assert_eq!(follower_units(&player), [8, 4, 0, 0, 0]);
+    assert!(player.followers.iter().all(|f| !f.is_moving));
+    assert!(
+        player
+            .followers
+            .iter()
+            .all(|f| f.facing == Direction::Right)
+    );
+
+    // The next steps lead each follower as if the party had walked here.
+    player.tick(&hold(Direction::Right), &world);
+    while player.is_moving {
+        player.advance_step();
+    }
+    assert_eq!(player.position().x, 13);
+    assert_eq!(follower_units(&player), [9, 5, 1, 0, 0]);
+}
+
+#[test]
+fn placed_followers_in_whole_tiles_step_onto_their_predecessor() {
+    let world = open_grid();
+    let mut player = Player::new(4, 0);
+    let places: Vec<_> = [(3, 0), (2, 0), (2, 0), (1, 0), (1, 0)]
+        .into_iter()
+        .map(|(x, y)| (HalfPoint::of_tile(x, y), None))
+        .collect();
+    player.place_followers(&places);
+    assert_eq!(
+        follower_tiles(&player),
+        vec![(3, 0), (2, 0), (2, 0), (1, 0), (1, 0)]
+    );
+    player.tick(&hold(Direction::Right), &world);
+    ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+    assert_eq!(player.tile_x, 5);
+    assert_eq!(
+        follower_tiles(&player),
+        vec![(4, 0), (3, 0), (2, 0), (2, 0), (1, 0)]
+    );
+}
+
+#[test]
 fn synchro_followers_step_with_the_hero_in_its_direction() {
     // Command 270 "Party Synchro ON": the same step
     // at the same time, keeping the offsets between the characters.

@@ -105,6 +105,15 @@ pub struct CharacterInfo {
     pub solid: bool,
 }
 
+/// Where a party follower stands, as a Game.exe save holds it: the half tile it
+/// stands on (or steps to) and its facing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FollowerPlace {
+    /// The position in half tiles.
+    pub position: HalfPoint,
+    /// The facing, numpad 1..9.
+    pub direction: u8,
+}
 /// The map's tiles as command 124's map coordinate form reads them
 /// Built once per map by the [`crate::EventRunner`]; the
 /// per-cell answers come from the tileset's tags and passability.
@@ -160,6 +169,8 @@ pub struct MapInfo {
     /// Width and height in tiles.
     pub size: (i32, i32),
     pub hero: CharacterInfo,
+    /// The party's followers, slots 1..=5, for a save of the map.
+    pub followers: Vec<FollowerPlace>,
     /// The map events, in map order.
     pub events: Vec<CharacterInfo>,
     /// The character sheet each map event shows (its page's, or the one a
@@ -199,6 +210,7 @@ impl Default for MapInfo {
             map_id: 0,
             size: (0, 0),
             hero: CharacterInfo::default(),
+            followers: Vec::new(),
             events: Vec::new(),
             graphics: Vec::new(),
             looks: Vec::new(),

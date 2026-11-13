@@ -41,6 +41,8 @@ use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shif
 use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, WolfMap};
 
 use crate::collision::NO_TILE;
+use crate::contact::HalfPoint;
+use crate::map_info::FollowerPlace;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
 use crate::native_stream::{
@@ -665,6 +667,9 @@ pub struct SaveData {
     /// an engine save, which leaves the hero as she is. A load puts it back, so a hero hidden
     /// by the event that ended in the load (the game over) is seen again.
     pub hero_opacity: Option<u8>,
+    /// Where the followers (party slots 1..=5) stood, read from a Game.exe save or taken from
+    /// the map when saving; empty for an engine save, whose followers a load puts on the hero.
+    pub followers: Vec<FollowerPlace>,
 }
 
 /// The tileset of a map as the state stream holds it (§B rows 5 and 6).
@@ -1917,6 +1922,17 @@ impl SaveData {
         );
         self.direction = numpad(state.hero.direction);
         self.hero_opacity = Some(state.hero.opacity);
+        self.followers = state
+            .followers
+            .iter()
+            .map(|follower| FollowerPlace {
+                position: HalfPoint {
+                    x: follower.half_tile.0,
+                    y: follower.half_tile.1,
+                },
+                direction: numpad(follower.direction),
+            })
+            .collect();
         let mut sprites: [String; PARTY_SLOTS] = Default::default();
         let members = std::iter::once(&state.hero).chain(&state.followers);
         for (sprite, member) in sprites.iter_mut().zip(members) {
@@ -2004,6 +2020,7 @@ impl SaveData {
             native_base: NativeBase::default(),
             bank_capacities: None,
             hero_opacity: None,
+            followers: Vec::new(),
         })
     }
 }
