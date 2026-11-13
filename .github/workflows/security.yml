@@ -3,23 +3,22 @@
 # The security checks that must not wait for a push:
 #
 #   deny      cargo-deny on the lockfile: a new RustSec advisory, a yanked crate or a license change
-#             in a dependency shows up here within a day, even when nobody pushed. ci.yml runs the
-#             same check on every push and pull request.
+#             in a dependency shows up here within a week, even when nobody pushed. ci.yml runs the
+#             same check on every push and pull request, so a pull request does not run it again here.
 #   secrets   gitleaks over the whole git history: no key, token or credential was ever committed.
 #   workflows zizmor over .github: actions pinned to a commit hash, narrow permissions, no
 #             credential kept by a checkout (the same run is part of `just lint-extra` in ci.yml).
 #
-# Runs every night, on demand, and when a workflow file changes.
+# Runs every week, on demand, and when a workflow file changes in a pull request. (Each run is a few
+# minutes of runner time; a daily run was too much of the monthly allowance for an advisory check.)
 name: security
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 * * 1"
   workflow_dispatch:
   pull_request:
     paths:
       - ".github/**"
-      - "deny.toml"
-      - "Cargo.lock"
 permissions:
   contents: read
 concurrency:
@@ -28,7 +27,10 @@ concurrency:
 jobs:
   deny:
     name: Advisories and licenses (cargo-deny)
+    # ci.yml already runs cargo-deny on a pull request.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -37,6 +39,7 @@ jobs:
   secrets:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -50,6 +53,7 @@ jobs:
   workflows:
     name: Workflow security (zizmor)
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

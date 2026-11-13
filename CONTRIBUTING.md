@@ -56,7 +56,7 @@ gate. `just secrets` scans the history with
 `.github/workflows/ci.yml` runs the same gates on every push to `master` and
 every pull request: formatting and clippy, the tests on Linux, the `wasm32` and Android builds, the boundary lint with the tool tests,
 `just lint-extra`, and `cargo deny`. `.github/workflows/security.yml` repeats
-`cargo deny` every night (a new advisory does not wait for a push), scans the
+`cargo deny` every week (a new advisory does not wait for a push), scans the
 whole git history with gitleaks and checks the workflows with zizmor; the
 workflow actions are pinned to a commit hash, which Dependabot keeps current.
 `.github/workflows/cross-platform.yml` runs the tests on Windows and macOS once a week (those

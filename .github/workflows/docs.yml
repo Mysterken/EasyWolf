@@ -31,6 +31,7 @@ jobs:
   build-web-player:
     name: Build Web Player Portal (wasm32)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       BINARYEN_VERSION: version_133
     steps:
@@ -120,6 +121,7 @@ jobs:
   build-api-docs:
     name: Build Rustdoc API Reference
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -194,6 +196,7 @@ jobs:
   build-coverage:
     name: Generate Coverage Dashboard
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -284,6 +287,7 @@ jobs:
       - build-api-docs
       - build-coverage
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -339,6 +343,7 @@ jobs:
     if: github.ref == 'refs/heads/master'
     needs: assemble-pages
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     # Only this job publishes: Pages and the OIDC token are not granted to the build jobs.
     permissions:
       contents: read

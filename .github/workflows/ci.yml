@@ -50,6 +50,7 @@ jobs:
   changes:
     name: Detect Changed Paths
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -145,6 +146,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust_any == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -175,6 +177,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -199,6 +202,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.web == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -218,6 +222,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -280,6 +285,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.rust_any == 'true' || needs.changes.outputs.tools == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -298,6 +304,7 @@ jobs:
   hygiene:
     name: Python, spelling, shell and workflow lint
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -313,6 +320,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.rust_any == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -326,6 +334,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.global == 'true' || needs.changes.outputs.rust_any == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -343,6 +352,7 @@ jobs:
     needs: [changes, lint, test-matrix, wasm-check, android-check, boundary-lint, hygiene, deny, machete]
     if: always()
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Verify all executed jobs passed
         run: |
