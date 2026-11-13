@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn a_satisfying_value_meets_each_comparison() {
-        for (code, rhs) in (0..=5).flat_map(|code| [-3, 0, 7].map(|rhs| (code, rhs))) {
+        for (code, rhs) in (0..=6).flat_map(|code| [-3, 0, 7].map(|rhs| (code, rhs))) {
             let value = satisfying_value(operator(code), rhs).unwrap();
             let comparison = Comparison::from_code(i32::from(code)).unwrap();
             assert!(comparison.holds(value, rhs), "code {code} rhs {rhs}");
@@ -918,8 +918,8 @@ mod tests {
         assert_eq!(satisfying_value(operator(4), 4), Some(3), "< goes below");
         assert_eq!(satisfying_value(operator(2), 4), Some(4));
         assert_eq!(satisfying_value(operator(5), 4), Some(5));
-        // `&` with 0 can never hold; an unknown comparison has no value.
-        assert_eq!(satisfying_value(operator(6), 0), None);
+        // `&` with 0 holds for any value; an unknown comparison has none.
+        assert_eq!(satisfying_value(operator(6), 0), Some(0));
         assert_eq!(satisfying_value(operator(6), 6), Some(6));
         assert_eq!(satisfying_value(operator(9), 1), None);
     }
