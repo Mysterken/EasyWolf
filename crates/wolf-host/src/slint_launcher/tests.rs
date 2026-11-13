@@ -908,7 +908,7 @@ fn a_game_is_worded_by_its_saves_and_patches_and_never_by_its_path() {
     assert_eq!(text.invoke_patches(1), "1 Patch");
     assert_eq!(text.invoke_patches(2), "2 Patches");
     // The list row takes its subtitle from these two alone.
-    let source = include_str!("../../ui/launcher/game_card.slint");
+    let source = include_str!("../../../wolf-ui/ui/launcher/game_card.slint");
     let row = source.split("component GameListRow").nth(1).unwrap();
     let row = row.split("\n}\n").next().unwrap();
     assert!(

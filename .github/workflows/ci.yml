@@ -72,6 +72,7 @@ jobs:
               - 'crates/wolf-core/**'
               - 'crates/wolf-render/**'
               - 'crates/wolf-host/**'
+              - 'crates/wolf-ui/**'
             desktop:
               - 'crates/wolf-desktop/**'
             web:

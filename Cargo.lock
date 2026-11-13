@@ -5964,11 +5964,11 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "slint",
- "slint-build",
  "winit",
  "wolf-core",
  "wolf-parsers",
  "wolf-render",
+ "wolf-ui",
 ]
 
 [[package]]
@@ -5994,6 +5994,14 @@ dependencies = [
  "ttf-parser 0.25.1",
  "wolf-core",
  "wolf-parsers",
+]
+
+[[package]]
+name = "wolf-ui"
+version = "0.1.0"
+dependencies = [
+ "slint",
+ "slint-build",
 ]
 
 [[package]]
