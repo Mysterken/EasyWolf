@@ -32,6 +32,7 @@ fn sheet_entity(texture: &Texture, tile_y: f32) -> RenderEntity<'_> {
         layout: SheetLayout::Normal,
         idle: true,
         bush: false,
+        above_characters: false,
     }
 }
 
@@ -60,6 +61,47 @@ fn same_row_keeps_list_order() {
     assert!(std::ptr::eq(sorted[0], &entities[1]));
     assert!(std::ptr::eq(sorted[1], &entities[0]));
     assert!(std::ptr::eq(sorted[2], &entities[2]));
+}
+
+#[test]
+fn above_characters_come_last_on_their_row_only() {
+    let sheet = solid_sheet(Color::RED);
+    let above = |y| RenderEntity {
+        above_characters: true,
+        ..sheet_entity(&sheet, y)
+    };
+    // Listed first, it still draws after the ordinary entity of its row...
+    let entities = [
+        above(1.0),
+        sheet_entity(&sheet, 1.0),
+        sheet_entity(&sheet, 0.0),
+    ];
+    let sorted = depth_sorted(&entities, TILE);
+    assert!(std::ptr::eq(sorted[0], &entities[2]));
+    assert!(std::ptr::eq(sorted[1], &entities[1]));
+    assert!(std::ptr::eq(sorted[2], &entities[0]));
+    // ...but an entity on a lower row is still drawn over it.
+    let entities = [sheet_entity(&sheet, 2.0), above(1.0)];
+    let sorted = depth_sorted(&entities, TILE);
+    assert!(std::ptr::eq(sorted[0], &entities[1]));
+    assert!(std::ptr::eq(sorted[1], &entities[0]));
+}
+
+#[test]
+fn the_page_option_marks_an_entity_as_above_characters() {
+    let mut textures = HashMap::new();
+    textures.insert("CharaChip/Npc.png".to_owned(), solid_sheet(Color::RED));
+    let mut curtain = test_page(-1, "CharaChip/Npc.png");
+    curtain.flags = 0x38;
+    let mut npc = test_page(-1, "CharaChip/Npc.png");
+    npc.flags = 0x24;
+    let events = [
+        test_event(0, 1, 1, vec![curtain]),
+        test_event(1, 2, 1, vec![npc]),
+    ];
+    let entities = event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, false);
+    assert!(entities[0].above_characters);
+    assert!(!entities[1].above_characters);
 }
 
 #[test]
@@ -477,6 +519,7 @@ fn sheet_at<'a>(texture: &'a Texture, shadow: &'a Texture, height: i32) -> Rende
         layout: SheetLayout::Normal,
         idle: true,
         bush: false,
+        above_characters: false,
     }
 }
 

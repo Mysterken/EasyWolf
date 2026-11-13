@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use wolf_core::actor::EventActor;
 use wolf_core::contact;
 use wolf_core::{CharacterEffects, Follower, Player, event_sheet_column};
-use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
 use crate::camera::Camera2D;
 use crate::framebuffer::FrameBuffer;
@@ -70,6 +70,13 @@ pub struct RenderEntity<'a> {
     /// a sheet graphic with no [`Self::lift`] draws its feet, half a tile
     /// up, at half opacity. Set by the host from the map.
     pub bush: bool,
+    /// The event's page has the "Above Characters" option
+    /// ([`page_options::ABOVE_CHARACTERS`]): on its row it is drawn after
+    /// every other character, the hero and the followers included. Game.exe
+    /// buckets the characters by row and fills each bucket with the
+    /// ordinary events first, then the followers, the hero and, in a last
+    /// loop, the events with the option.
+    pub above_characters: bool,
 }
 
 impl<'a> RenderEntity<'a> {
@@ -92,6 +99,7 @@ impl<'a> RenderEntity<'a> {
             layout: SheetLayout::Normal,
             idle: player.is_idle(),
             bush: false,
+            above_characters: false,
         }
     }
 
@@ -114,6 +122,7 @@ impl<'a> RenderEntity<'a> {
             layout: SheetLayout::Normal,
             idle: !follower.is_moving,
             bush: false,
+            above_characters: false,
         }
     }
 
@@ -248,6 +257,10 @@ impl<'a> RenderEntity<'a> {
             layout: SheetLayout::from_path(name),
             idle: actor.is_none_or(|actor| actor.body.is_idle()),
             bush: false,
+            above_characters: actor.map_or_else(
+                || page.has_option(page_options::ABOVE_CHARACTERS),
+                |actor| actor.has_option(page_options::ABOVE_CHARACTERS),
+            ),
         }
         .with_lift_and_shadow(lift, shadow);
         Some(actor.map_or(entity, |actor| entity.with_effects(&actor.effects)))
@@ -394,8 +407,9 @@ pub fn event_entities_indexed<'a>(
 }
 
 /// `entities` in drawing order: by [`RenderEntity::bottom_y`] ascending, so
-/// entities lower on screen are drawn over those above them. The sort is
-/// stable: entities on the same row keep their order in `entities`.
+/// entities lower on screen are drawn over those above them. On the same
+/// row the ones with [`RenderEntity::above_characters`] come last. The sort
+/// is stable: the other entities on a row keep their order in `entities`.
 pub fn depth_sorted<'e, 'a>(
     entities: &'e [RenderEntity<'a>],
     tile_size: u32,
@@ -407,7 +421,11 @@ pub(crate) fn sort_by_depth<'e, 'a>(
     mut entities: Vec<&'e RenderEntity<'a>>,
     tile_size: u32,
 ) -> Vec<&'e RenderEntity<'a>> {
-    entities.sort_by(|a, b| a.bottom_y(tile_size).total_cmp(&b.bottom_y(tile_size)));
+    entities.sort_by(|a, b| {
+        a.bottom_y(tile_size)
+            .total_cmp(&b.bottom_y(tile_size))
+            .then(a.above_characters.cmp(&b.above_characters))
+    });
     entities
 }
 
