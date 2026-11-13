@@ -59,12 +59,14 @@ panic = "unwind"
 strip = false
 
 # Line tables without variable info: panics keep their file:line backtraces,
-# the symbol tables (and compile and link times) shrink.
+# the symbol tables (and compile and link times) shrink. `line-tables-only` is what that
+# always meant: plain `debug = 1` also kept type and scope info (a cold test build of the three
+# crates: 4.3 GB of target/ against 3.4 GB, same time and memory).
 [profile.dev]
-debug = 1
+debug = "line-tables-only"
 
 [profile.test]
-debug = 1
+debug = "line-tables-only"
 
 # Test builds don't need heavy optimization across the dependency graph.
 # opt-level = 1 keeps compilation fast (avoids expensive LLVM vectorization in wgpu/image/etc.)

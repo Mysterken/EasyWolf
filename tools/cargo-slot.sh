@@ -4,13 +4,24 @@
 #
 #   tools/cargo-slot.sh cargo nextest run -p wolf-core
 #
-# EASYWOLF_SLOTS  commands allowed to run at once on this machine (default 2)
-# EASYWOLF_JOBS   CARGO_BUILD_JOBS of each command (default 4); the product is the worst-case
-#                 number of rustc processes, so keep SLOTS x JOBS near the core count / 2.
+# EASYWOLF_SLOTS  commands allowed to run at once on this machine. Default: one per 4 GB of RAM
+#                 and per 4 cores, at least 1. A cold build of wolf-core, wolf-host and wolf-parsers
+#                 peaks near 3.3 GB because of one large rustc process, whatever the job count
+#                 (2 jobs: 3.1 GB and 70 % slower), so the memory is what bounds the slots.
+# EASYWOLF_JOBS   CARGO_BUILD_JOBS of each command (default 4).
 # Slots are flock(1) locks: the kernel frees one when its command exits, even after a crash or kill.
 set -euo pipefail
 
-slots="${EASYWOLF_SLOTS:-2}"
+if [ -z "${EASYWOLF_SLOTS:-}" ]; then
+    mem_gb=$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null || echo 4)
+    cores=$(nproc 2>/dev/null || echo 4)
+    by_mem=$((mem_gb / 4))
+    by_cores=$((cores / 4))
+    slots=$((by_mem < by_cores ? by_mem : by_cores))
+    [ "$slots" -ge 1 ] || slots=1
+else
+    slots="$EASYWOLF_SLOTS"
+fi
 jobs="${EASYWOLF_JOBS:-4}"
 dir="${XDG_RUNTIME_DIR:-/tmp}/easywolf-cargo-slots-$(id -u)"
 mkdir -p "$dir"
