@@ -1106,6 +1106,84 @@ fn a_v200_save_writes_and_loads_back_the_fog_variables() {
     }
 }
 
+/// The window positions of a `0x7D` save are four `i32` of its system record from byte 30:
+/// system variables 1 and 2 (message window X / Y) and 3 and 4 (choice window X / Y). A game that
+/// places its message window by an event (one sets Y once, in its opening) needs them
+/// back after a load, or its text sits at the default place. A fresh game keeps the template's
+/// -1 and no other byte of the record moves.
+#[test]
+fn a_v200_save_writes_and_loads_back_the_window_positions() {
+    const WINDOW: [u32; 4] = [1, 2, 3, 4];
+    let write = |window: Option<[i32; 4]>| {
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0x7D));
+        let mut data = fresh_game();
+        data.tileset.as_mut().unwrap().autotile_chips = vec![String::new(); 15];
+        if let Some(window) = window {
+            for (n, value) in WINDOW.into_iter().zip(window) {
+                data.variables.system.insert(n, value);
+            }
+        }
+        assert_eq!(
+            saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::NativeRebuilt
+        );
+        memory.file(SLOT).unwrap()
+    };
+    let record = |bytes: &[u8]| stream_of(bytes, WolfEncoding::ShiftJis).write();
+    let window_of = |bytes: &[u8]| {
+        let (variables, _) = NativeSave::parse(bytes).unwrap().parse_variables().unwrap();
+        WINDOW.map(|n| variables.system.get(&n).copied())
+    };
+
+    let none = write(None);
+    assert_eq!(window_of(&none), [-1; 4].map(Some));
+    assert_eq!(record(&none), record(&write(Some([-1; 4]))));
+
+    // The opening's Y of 152 and a face's X of 94.
+    let placed = write(Some([94, 152, 20, 30]));
+    assert_eq!(window_of(&placed), [94, 152, 20, 30].map(Some));
+    let (base, moved) = (record(&none), record(&placed));
+    assert_eq!(base.len(), moved.len());
+    let first = (0..base.len()).find(|&i| base[i] != moved[i]).unwrap();
+    let last = (0..base.len()).rfind(|&i| base[i] != moved[i]).unwrap();
+    assert!(last - first < 16, "{first}..={last}");
+
+    for window in [[94, 152, 20, 30], [15, 100, -1, -1]] {
+        let memory = MemorySaves::new();
+        memory.write(SLOT, &write(Some(window)));
+        let saves = Saves::new(Rc::new(memory)).with_native_magic(Some(0x7D));
+        let loaded = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        assert_eq!(
+            WINDOW.map(|n| loaded.variables.system.get(&n).copied()),
+            window.map(Some)
+        );
+    }
+}
+
+/// The owner's saves of the v2.08 reference game hold the positions the game placed its windows at (10
+/// and 432 for the messages, 310 and 360 for the choices), and a fresh `System.sav` -1.
+#[test]
+fn the_known_v200_saves_read_the_window_positions_they_hold() {
+    let dir = targets().join("owner_saves/v200_known_times");
+    if !dir.is_dir() {
+        eprintln!("skipped: {} not found", dir.display());
+        return;
+    }
+    let window_of = |file: &str| {
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        let (variables, _) = NativeSave::parse(&bytes)
+            .unwrap()
+            .parse_variables()
+            .unwrap();
+        [1, 2, 3, 4].map(|n| variables.system.get(&n).copied())
+    };
+    for file in ["SaveData01.sav", "SaveData05.sav", "SaveData02.sav", "AutoSave.sav"] {
+        assert_eq!(window_of(file), [10, 432, 310, 360].map(Some), "{file}");
+    }
+    assert_eq!(window_of("System.sav"), [-1; 4].map(Some));
+}
+
 /// The owner's saves of a v2.x Wolf game v2.08 hold no fog (-1), or the title's dust with its speeds
 /// (`.targets/owner_saves/v200_known_times`), and a fresh `System.sav` the start-up values.
 #[test]

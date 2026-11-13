@@ -20,7 +20,8 @@ use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE};
 use crate::native_stream::{
     CdbRow, CdbType, Character, EventTail, MapEvent, NativeStream, Picture, RawText, SystemPart,
-    V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN,
+    V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT,
+    V200_WINDOW_VARIABLES,
 };
 use crate::picture::{PictureSource, RestoredPicture};
 use crate::save::{
@@ -388,6 +389,18 @@ impl NativeStream {
                             let at = V200_FOG_AT + 4 * i;
                             raw.bytes[at..at + 4]
                                 .copy_from_slice(&data.variables.system_var(n).to_le_bytes());
+                        }
+                    }
+                    // And the window positions, system variables 1 to 4, as the game left them:
+                    // a variable the engine never held stays as the base has it.
+                    if raw.name == V200_SYSTEM_RUN
+                        && raw.bytes.len() >= V200_WINDOW_AT + 4 * V200_WINDOW_VARIABLES.len()
+                    {
+                        for (i, n) in V200_WINDOW_VARIABLES.into_iter().enumerate() {
+                            if let Some(value) = data.variables.system.get(&n) {
+                                let at = V200_WINDOW_AT + 4 * i;
+                                raw.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                            }
                         }
                     }
                     let Some(tone) = &data.screen_tone else {
