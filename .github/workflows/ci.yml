@@ -60,6 +60,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # On a push paths-filter diffs against the commit before it. A shallow clone does not
+          # hold that commit when the push carries several, and fetching it needs the credentials
+          # that persist-credentials: false removes, so the job fails. The full history needs none.
+          fetch-depth: 0
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
         with:
