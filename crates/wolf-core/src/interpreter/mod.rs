@@ -137,7 +137,9 @@ const STRING_LIST_FOLDER: i32 = 0x700;
 /// Load File (Decrypt): the file's text, read without the destination.
 const STRING_LOAD_DECRYPT: i32 = 0xe00;
 /// Regex Replace and the two Regex Extract forms (all matches, one match).
-/// Not modelled, but Game.exe charges them like a file operation.
+/// Game.exe charges them like a file operation; the replace and the
+/// all-matches extract are modelled ([`crate::ecma_regex`]), the one-match
+/// extract (not in every build) is not.
 const STRING_REGEX_REPLACE: i32 = 0x40400;
 const STRING_REGEX_EXTRACT_ALL: i32 = 0x40500;
 const STRING_REGEX_EXTRACT_ONE: i32 = 0x40600;

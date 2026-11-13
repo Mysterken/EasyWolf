@@ -18,6 +18,7 @@ pub mod contact;
 pub mod crash_context;
 pub mod database;
 pub mod direction;
+mod ecma_regex;
 pub mod event;
 pub mod find_path;
 pub mod fog;
