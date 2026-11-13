@@ -2564,6 +2564,44 @@ fn system_variable_12_follows_the_open_message() {
     );
 }
 
+#[test]
+fn an_old_games_system_variable_12_is_the_open_flag_sampled_before_its_update() {
+    // Ver2.01 Game.exe: the message window writes sysvar 12 at the start of its update, before
+    // that update opens the message a command 101 queued or closes the open one. A parallel
+    // event therefore sees the message a tick after it opens, and sees the window closed in the
+    // tick after the close, which a message window that sizes itself to the next message needs.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = runner_with(&[]);
+    runner.world.message_showing_is_sampled = true;
+    let events = [visible(test_event(
+        3,
+        4,
+        5,
+        TRIGGER_ACTION_KEY,
+        vec![message("Hi")],
+    ))];
+    let mut player = Player::new(4, 4);
+    let (none, confirm) = (held(None, false), held(None, true));
+    let showing = |runner: &EventRunner| runner.world.variables.system_var(12);
+
+    runner.tick(&mut player, &none, &events, &world);
+    runner.tick(&mut player, &confirm, &events, &world);
+    assert_eq!(
+        runner.tick(&mut player, &none, &events, &world),
+        shown("Hi")
+    );
+    assert_eq!(showing(&runner), 0, "the tick the message opens");
+    runner.tick(&mut player, &none, &events, &world);
+    assert_eq!(showing(&runner), 1, "the tick after");
+    // The press closes the window in its tick, after the sample.
+    runner.tick(&mut player, &confirm, &events, &world);
+    assert!(runner.message().is_none(), "the message closed");
+    assert_eq!(showing(&runner), 1, "the tick the window closes");
+    runner.tick(&mut player, &none, &events, &world);
+    assert_eq!(showing(&runner), 0, "the tick after the close");
+}
+
 /// Opens the message "Hi" on an action-key event, then presses confirm
 /// while command 126 disables it for key input; returns whether the
 /// message is still open, then whether it closes on a press once the key is

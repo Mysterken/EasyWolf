@@ -564,6 +564,13 @@ pub struct EventWorld {
     /// ([`crate::EventRunner::tick`]); set by the host from
     /// [`crate::SystemInfo::basic_keys_follow_key_input`].
     pub basic_keys_follow_key_input: bool,
+    /// The game's data is below version 2.30: its message window writes system variable 12
+    /// ("Message Showing?") from the window's open flag at the start of its update, before the
+    /// update opens a message the main event queued or closes one, so a parallel event sees a
+    /// message one tick after it opens and sees the window closed in the tick after the close
+    /// ([`crate::EventRunner::tick`]); set by the host from
+    /// [`crate::SystemInfo::message_showing_is_sampled`].
+    pub message_showing_is_sampled: bool,
     /// The rows of the choice window as the host drew them, for the mouse
     /// ([`ChoiceHitLayout`]); the host sets it before each tick while a
     /// prompt is open. Without it the mouse cannot hover a row.
@@ -624,6 +631,7 @@ impl EventWorld {
             text_encoding: self.text_encoding,
             choice_ignores_key_input: self.choice_ignores_key_input,
             basic_keys_follow_key_input: self.basic_keys_follow_key_input,
+            message_showing_is_sampled: self.message_showing_is_sampled,
             frame_step: self.frame_step,
             ..Self::default()
         };
@@ -1514,6 +1522,7 @@ impl EventInterpreter {
             text_encoding,
             choice_ignores_key_input,
             basic_keys_follow_key_input: _,
+            message_showing_is_sampled: _,
             choice_hit,
             frame_step,
             close_message_request,
