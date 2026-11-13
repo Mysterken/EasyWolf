@@ -501,11 +501,12 @@ impl EngineHost {
             });
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
         // The followers are drawn while the hero is, among the other
-        // characters by depth, with the hero's shadow image. They go before
-        // the hero in the list, so the stable depth sort draws the hero over a
-        // follower on the same row.
+        // characters by depth, with the hero's shadow image. Game.exe draws them
+        // from the last slot to the first, then the hero (ids -7 to -2), so on a
+        // shared feet row each is over the one behind it in the party; the list
+        // order is that order, which the stable depth sort keeps.
         if hero.opacity > 0 {
-            for (slot, follower) in self.player.followers.iter().enumerate() {
+            for (slot, follower) in self.player.followers.iter().enumerate().rev() {
                 if self.follower_sprites[slot].is_empty() {
                     continue;
                 }
