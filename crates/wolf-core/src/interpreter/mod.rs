@@ -1785,6 +1785,7 @@ impl EventInterpreter {
                         metrics: metrics.get(),
                         screen: ScreenSpace::new(map_info, map_zoom),
                         mouse: input.held.mouse,
+                        mouse_before: input.previous.mouse,
                     };
                     *mouse_polled |= reads_mouse_info(command);
                     apply_info_operation(command, &mut scope, &sources)

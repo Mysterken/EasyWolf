@@ -209,7 +209,8 @@ fn info_reads_the_mouse() {
         inside: true,
     };
     let (values, skipped, polled) = run(on_event);
-    assert_eq!(values, [1, 0, 1, -2, 6, -3, 7, 133, 101, 1]);
+    // The buttons went down this frame: 2, as Game.exe reads a click.
+    assert_eq!(values, [2, 0, 2, -2, 6, -3, 7, 133, 101, 1]);
     assert_eq!((skipped, polled), (0, true));
     // Event 12's tile (2, 2), the hero's tile (7, 11), and a tile of no one.
     let at = |tile: (i32, i32)| MouseState {
@@ -230,6 +231,37 @@ fn info_reads_the_mouse() {
     // A read of another field is not a read of the mouse.
     assert!(!reads_mouse_info(&read(0, 14)));
     assert!(reads_mouse_info(&read(0, 29)));
+}
+
+#[test]
+fn info_reads_a_click_as_2_and_a_hold_as_1() {
+    // Game.exe's fields 7..=9: 2 on the frame the button goes down, 1 while it
+    // stays down, 0 up. A game that detects its clicks tests for 2.
+    let commands = [command(124, &[2_000_000, 0x3000, 7])];
+    let down = MouseState {
+        left: true,
+        inside: true,
+        ..MouseState::NONE
+    };
+    let up = MouseState {
+        inside: true,
+        ..MouseState::NONE
+    };
+    let read = |now: MouseState, before: MouseState| {
+        let at = |mouse| InputSnapshot {
+            mouse,
+            ..InputSnapshot::NONE
+        };
+        let mut world = EventWorld::default();
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(ControlInput::between(&at(now), &at(before)), &mut world);
+        world.variables.get_int(SCOPE, 2_000_000)
+    };
+    assert_eq!(read(down, up), 2, "the press");
+    assert_eq!(read(down, down), 1, "the hold");
+    assert_eq!(read(up, down), 0, "the release");
+    assert_eq!(read(up, up), 0, "nothing");
 }
 
 /// Runs `commands` in `SCOPE` to the end; returns the skipped

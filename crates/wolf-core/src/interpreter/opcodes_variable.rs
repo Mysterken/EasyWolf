@@ -861,6 +861,9 @@ pub(super) struct InfoSources<'a> {
     pub(super) screen: ScreenSpace,
     /// The pointer as the frame's input holds it.
     pub(super) mouse: MouseState,
+    /// The pointer as the frame before held it, for the click that began
+    /// this frame ([`mouse_button_state`]).
+    pub(super) mouse_before: MouseState,
 }
 /// Command 124 header bits other than the source (bits 12..16) and the
 /// assignment (bits 8..12).
@@ -996,9 +999,18 @@ pub(super) fn info_value(
                 system_field::MAP_WIDTH => Some(map.size.0),
                 system_field::MAP_HEIGHT => Some(map.size.1),
                 system_field::THIS_COMMON_EVENT => or_none(sources.common_event),
-                system_field::MOUSE_LEFT => Some(i32::from(sources.mouse.left)),
-                system_field::MOUSE_RIGHT => Some(i32::from(sources.mouse.right)),
-                system_field::MOUSE_MIDDLE => Some(i32::from(sources.mouse.middle)),
+                system_field::MOUSE_LEFT => Some(mouse_button_state(
+                    sources.mouse.left,
+                    sources.mouse_before.left,
+                )),
+                system_field::MOUSE_RIGHT => Some(mouse_button_state(
+                    sources.mouse.right,
+                    sources.mouse_before.right,
+                )),
+                system_field::MOUSE_MIDDLE => Some(mouse_button_state(
+                    sources.mouse.middle,
+                    sources.mouse_before.middle,
+                )),
                 system_field::MOUSE_WHEEL => Some(sources.mouse.wheel),
                 system_field::MOUSE_DX => Some(sources.mouse.dx),
                 system_field::MOUSE_DY => Some(sources.mouse.dy),
@@ -1073,6 +1085,17 @@ pub(super) fn info_value(
             ),
         ),
         _ => None,
+    }
+}
+/// A mouse button as command 124 reads it (Game.exe's system information
+/// fields 7..=9): 2 on the frame the button goes down, 1 while it stays down
+/// and 0 up. Game.exe checks the press of this frame first, then the held
+/// state, so a game that tells a click from a hold tests for 2.
+pub(super) fn mouse_button_state(now: bool, before: bool) -> i32 {
+    match (now, before) {
+        (true, false) => 2,
+        (true, true) => 1,
+        (false, _) => 0,
     }
 }
 /// Whether command 124 `command` reads the pointer (system information
