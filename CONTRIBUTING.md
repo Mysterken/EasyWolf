@@ -54,13 +54,13 @@ gate. `just secrets` scans the history with
 ### Continuous integration
 
 `.github/workflows/ci.yml` runs the same gates on every push to `master` and
-every pull request: formatting and clippy, the tests on Linux, Windows and
-macOS, the `wasm32` and Android builds, the boundary lint with the tool tests,
+every pull request: formatting and clippy, the tests on Linux, the `wasm32` and Android builds, the boundary lint with the tool tests,
 `just lint-extra`, and `cargo deny`. `.github/workflows/security.yml` repeats
 `cargo deny` every night (a new advisory does not wait for a push), scans the
 whole git history with gitleaks and checks the workflows with zizmor; the
 workflow actions are pinned to a commit hash, which Dependabot keeps current.
-`.github/workflows/nightly.yml` runs the libFuzzer targets of `fuzz/`, the unit
+`.github/workflows/cross-platform.yml` runs the tests on Windows and macOS once a week (those
+runner minutes cost 2 and 10 times the Linux ones). `.github/workflows/weekly.yml` runs, once a week, the libFuzzer targets of `fuzz/`, the unit
 untrusted-input tests of `wolf-parsers` and `wolf-core` under Miri, and a line-coverage floor
 for the same two crates (`just fuzz-parsers`, `just miri`, `just coverage-gate`).
 `.github/workflows/mutants.yml` runs mutation testing of `wolf-core` (cargo-mutants) when started by hand

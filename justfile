@@ -397,7 +397,7 @@ fuzz-smoke:
     done
     echo "fuzz-smoke: ok"
 
-# A real, coverage-guided run of one libFuzzer target for SECONDS (the nightly workflow runs each
+# A real, coverage-guided run of one libFuzzer target for SECONDS (the weekly workflow runs each
 # for ten minutes). Needs a nightly toolchain and cargo-fuzz (cargo install cargo-fuzz --locked).
 # The corpus grows in fuzz/corpus/<target> and a crash lands in fuzz/artifacts/<target> (both
 # git-ignored); `cargo +nightly fuzz run <target> <crash file>` reproduces one. -rss_limit_mb makes a
@@ -486,7 +486,7 @@ coverage *EXTRA:
 # code itself left out (a test file always runs, so counting it would inflate the figure). It
 # fails when the figure falls under FLOOR percent: raise FLOOR when the coverage rises; lower it only
 # for a stated reason in the commit (code removed, a measured drop that is accepted), never just
-# to make a run pass. The nightly workflow runs it; the summary and the lcov report are written
+# to make a run pass. The weekly workflow runs it; the summary and the lcov report are written
 # to target/llvm-cov/. The tests run under nextest, the project's runner (as `just test-fast`).
 # Needs cargo-llvm-cov, cargo-nextest and the llvm-tools component, as `just coverage`.
 [group('audit')]
