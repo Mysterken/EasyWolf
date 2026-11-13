@@ -38,29 +38,6 @@ pub(super) fn indexed_address(
         field_index: field,
     }
 }
-/// Command 255: `[field, row, type, flags, dest]`. Reads the cell into
-/// `dest` (a number or a string, as the cell holds). Corpus shape: a
-/// 3.3 action game's CE 78 `[18, 1600015, 1, 70400, 1600010]`. Field, row and type
-/// resolve as references; the flags give the database in bits 8..12 (the user
-/// database when they name none of the three; 70400 holds 3) and the type by
-/// name in bit 16. A cell that does not exist leaves `dest` alone.
-pub(super) fn apply_database_query(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
-    let [field, row, type_index, flags, dest, ..] = command.int_args.as_slice() else {
-        return false;
-    };
-    let address = indexed_address(
-        type_name_arg(command, *flags),
-        scope.get_int(*type_index),
-        scope.get_int(*row),
-        scope.get_int(*field),
-    );
-    match scope.dbs.get(read_kind(*flags), &address) {
-        Some(DbCell::Int(value)) => scope.set_int(*dest, value),
-        Some(DbCell::Str(text)) => scope.set_string(*dest, &text),
-        None => false,
-    };
-    true
-}
 /// Most rows command 252 inserts or deletes at once.
 pub(super) const MAX_DYNAMIC_ROWS: i32 = 100;
 /// Command 252: `[type, row, source, flags, count]` (confirmed in Game.exe). The
