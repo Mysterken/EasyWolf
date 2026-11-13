@@ -57,10 +57,13 @@ jobs:
     name: Linux x86_64
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: false
           cache-on-failure: true
       # rodio links ALSA; the windowing libraries are loaded at run time.
       - name: Install system libraries
@@ -100,7 +103,7 @@ jobs:
           chmod +x "out/easywolf-linux-x86_64"
           tar -czf "out/easywolf-linux-x86_64.tar.gz" -C target/release wolf-desktop
           ls -l out
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux
           path: out/*
@@ -112,12 +115,15 @@ jobs:
     name: Linux ARM64
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: aarch64-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          save-if: false
           cache-on-failure: true
       - name: Install cross compilation libraries
         run: |
@@ -148,7 +154,7 @@ jobs:
           chmod +x "out/easywolf-linux-arm64"
           tar -czf "out/easywolf-linux-arm64.tar.gz" -C target/aarch64-unknown-linux-gnu/release wolf-desktop
           ls -l out
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux-arm64
           path: out/*
@@ -163,12 +169,15 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc,aarch64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          save-if: false
           cache-on-failure: true
       - name: Build
         run: cargo build --release -p wolf-desktop --target x86_64-pc-windows-msvc --target i686-pc-windows-msvc --target aarch64-pc-windows-msvc
@@ -182,7 +191,7 @@ jobs:
           python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-windows-x86.zip', 'w', zipfile.ZIP_DEFLATED).write('target/i686-pc-windows-msvc/release/wolf-desktop.exe', 'wolf-desktop.exe')"
           python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-windows-arm64.zip', 'w', zipfile.ZIP_DEFLATED).write('target/aarch64-pc-windows-msvc/release/wolf-desktop.exe', 'wolf-desktop.exe')"
           ls -l out
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows
           path: out/*
@@ -194,12 +203,15 @@ jobs:
     name: macOS universal
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: x86_64-apple-darwin,aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          save-if: false
           cache-on-failure: true
       # One invocation builds both architectures side by side.
       - run: cargo build --release -p wolf-desktop --target x86_64-apple-darwin --target aarch64-apple-darwin
@@ -215,7 +227,7 @@ jobs:
           chmod +x "out/easywolf-macos-universal"
           python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-macos-universal.zip', 'w', zipfile.ZIP_DEFLATED).write('stage/EasyWolf/wolf-desktop', 'wolf-desktop')"
           ls -l out
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos
           path: out/*
@@ -229,12 +241,15 @@ jobs:
     env:
       BINARYEN_VERSION: version_133
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          save-if: false
           cache-on-failure: true
       # The CLI must match the wasm-bindgen crate of Cargo.lock. Both tools are
       # prebuilt releases (checksummed), not compiled on every run.
@@ -292,7 +307,7 @@ jobs:
           mkdir -p out
           (cd dist && zip -qr9 "../out/easywolf-web.zip" .)
           ls -l out
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web
           path: out/*
@@ -309,12 +324,15 @@ jobs:
       # libc++_shared.so (the same flags as tools/package_apk.py).
       CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: -C link-arg=-lc++_static -C link-arg=-lc++abi
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          save-if: false
           cache-on-failure: true
       # rust-cache restores ~/.cargo/bin, so cargo-apk is built once.
       - name: Install cargo-apk
@@ -364,7 +382,7 @@ jobs:
           mkdir -p out
           cp target/release/apk/main.apk "out/easywolf-android.apk"
           ls -l out
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android
           path: out/*
@@ -382,10 +400,11 @@ jobs:
     steps:
       # The whole history, for the notes: they list the commits since the
       # previous tag.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
           merge-multiple: true
@@ -393,7 +412,7 @@ jobs:
         run: |
           cd artifacts
           sha256sum -- * | tee SHA256SUMS
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
         with:
           tool: git-cliff
       - name: Write the release notes

@@ -2,6 +2,9 @@
 //! composited into a platform-agnostic [`FrameBuffer`]; text is rasterized
 //! from TrueType / OpenType fonts by [`FontEngine`].
 
+// The workspace level is `deny`; this crate has no exception and `forbid` keeps it that way.
+#![forbid(unsafe_code)]
+
 pub mod bitmap_strike;
 pub mod camera;
 pub mod color;

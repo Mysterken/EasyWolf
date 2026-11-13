@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Format and modernize LLVM coverage HTML reports for EASYWolf documentation portal."""
 
-import os
 import re
 import sys
 from pathlib import Path

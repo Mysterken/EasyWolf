@@ -16,7 +16,7 @@ import struct
 import subprocess
 import zlib
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict
 
 PROFILES = ("none", "lossless", "balanced", "lossy")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"

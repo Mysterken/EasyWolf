@@ -32,8 +32,8 @@ default:
 # --- checks -------------------------------------------------------------------------------------
 
 [group('check')]
-[doc('Run every quality gate (fmt, clippy, rustdoc, boundaries, tests in parallel, wasm)')]
-check: fmt-check lint doc-check lint-boundaries test-fast test-tools wasm-check
+[doc('Run every quality gate (fmt, clippy, rustdoc, boundaries, extra linters, tests in parallel, wasm)')]
+check: fmt-check lint doc-check lint-boundaries lint-extra test-fast test-tools wasm-check
 
 [group('check')]
 [doc('Fast inner loop check (fmt, clippy, boundaries, wasm, no tests)')]
@@ -87,6 +87,49 @@ lint-boundaries:
 [doc('Check dependency licenses, advisories, bans and sources (cargo-deny)')]
 deny:
     cargo deny check
+
+# The linters of what clippy does not read: the Python tools (ruff.toml), the spelling of sources
+# and docs (.typos.toml), the shell scripts and hooks (shellcheck), the workflows (actionlint, and
+# zizmor for their security: unpinned actions, broad permissions). They run through uvx, so the only
+# prerequisite is uv (https://docs.astral.sh/uv/); the versions are pinned here and ci.yml calls this
+# recipe, so the local and CI results are the same.
+[group('check')]
+[doc('Lint the Python tools, spelling, shell scripts and workflows (ruff, typos, shellcheck, actionlint, zizmor)')]
+lint-extra:
+    uvx ruff@0.17.5 check .
+    uvx typos@1.52.2 --format brief
+    uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/cargo-slot.sh .githooks/pre-commit .githooks/commit-msg
+    uvx --with shellcheck-py==0.11.0.1 --from actionlint-py==1.7.12.25 actionlint
+    uvx zizmor@1.32.0 --no-progress --min-severity medium --config .github/zizmor.yml .github
+
+# A report, not a gate: it counts the warnings of the stricter lints (`unwrap`/`expect`, indexing,
+# unchecked arithmetic, `as` casts, complexity) and of the platform calls wolf-core and wolf-parsers
+# must not make (.config/clippy-strict/clippy.toml) in the library code of the two crates, per lint.
+# A lint that reaches 0 in a crate is a candidate for `[workspace.lints.clippy]`.
+[group('check')]
+[doc('Count the warnings of the stricter clippy lints in wolf-core and wolf-parsers (a report)')]
+lint-strict:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    CLIPPY_CONF_DIR=.config/clippy-strict {{slot}}cargo clippy -p wolf-core -p wolf-parsers --lib \
+        --message-format json -- \
+        -W clippy::unwrap_used -W clippy::expect_used -W clippy::indexing_slicing \
+        -W clippy::arithmetic_side_effects -W clippy::as_conversions \
+        -W clippy::dbg_macro -W clippy::todo -W clippy::unimplemented \
+        -W clippy::print_stdout -W clippy::print_stderr \
+        -W clippy::cognitive_complexity -W clippy::too_many_lines \
+        | python3 tools/clippy_strict_report.py
+
+# Needs gitleaks (https://github.com/gitleaks/gitleaks, `go install` or a release binary). The same
+# scan runs on the whole history in security.yml, and on the staged files in the pre-commit hook.
+[group('check')]
+[doc('Scan the git history for committed secrets (gitleaks)')]
+secrets:
+    @if command -v gitleaks >/dev/null 2>&1; then \
+        gitleaks git --redact --verbose; \
+    else \
+        echo "gitleaks not found. Install: https://github.com/gitleaks/gitleaks#installing"; \
+    fi
 
 # The inner loop of an agent or a person: tests of one crate, optionally one test file or a name
 # filter. A file of tests/it is the module of that name. Examples:

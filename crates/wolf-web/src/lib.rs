@@ -28,6 +28,9 @@
 //!
 //! Without files the game is the synthetic room.
 
+// The workspace level is `deny`; this crate has no exception and `forbid` keeps it that way.
+#![forbid(unsafe_code)]
+
 pub mod audio;
 pub mod canvas;
 pub mod clock;

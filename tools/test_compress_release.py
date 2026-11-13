@@ -30,7 +30,6 @@ def create_test_png(width=8, height=8, compress_level=0) -> bytes:
     )
 
     # Raw RGBA scanlines with filter byte 0
-    stride = width * 4
     raw_data = bytearray()
     for y in range(height):
         raw_data.append(0)  # Filter None

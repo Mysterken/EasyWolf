@@ -1,0 +1,23 @@
+# ruff: the linter for the Python tools of tools/ (`just lint-extra`, ci.yml job `hygiene`).
+#
+# The tools are standalone scripts and their tests, run by `tools/run_tool_tests.py`. The rule set
+# is the correctness core: pyflakes (F), the pycodestyle errors that are bugs (E4, E7, E9) and
+# flake8-bugbear (B). Style is left to the code as it is: `ruff format` is not enforced.
+target-version = "py312"
+extend-exclude = ["__pycache__"]
+
+[lint]
+select = ["F", "E4", "E7", "E9", "B"]
+ignore = [
+    "E701",  # `if x: stmt` on one line, used in the table-like code of the tools
+    "E702",
+    "E741",  # `l`, `O`, `I` as names: coordinates and short loop variables
+    "E731",  # `f = lambda ...` for a local one-liner
+    "B905",  # `zip` without `strict=`: the lengths are the same by construction
+    "B007",  # an unused loop variable kept for readability
+    "B023",  # a closure over a loop variable, called inside the iteration
+]
+
+[lint.per-file-ignores]
+# The tests put `sys.path` right before the import of the tool they test.
+"tools/test_*.py" = ["E402"]

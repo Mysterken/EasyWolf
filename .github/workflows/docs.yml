@@ -23,8 +23,6 @@ concurrency:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 jobs:
   build-web-player:
@@ -33,12 +31,14 @@ jobs:
     env:
       BINARYEN_VERSION: version_133
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Cache Web Player Portal
         id: cache-web
         if: ${{ !inputs.force_rebuild }}
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: docs/public/book/play
           key: web-player-v1-${{ env.BINARYEN_VERSION }}-${{ hashFiles('.github/workflows/docs.yml', 'crates/wolf-web/**', 'crates/wolf-core/**', 'crates/wolf-parsers/**', 'crates/wolf-render/**', 'crates/wolf-host/**', 'crates/wolf-ui/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'tools/format_play_portal.py') }}
@@ -51,12 +51,12 @@ jobs:
             echo "::notice title=Web Player Build::Building Web Player from source (cache miss or code changed)."
           fi
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: steps.cache-web.outputs.cache-hit != 'true'
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.cache-web.outputs.cache-hit != 'true'
         with:
           cache-on-failure: true
@@ -107,7 +107,7 @@ jobs:
           python3 tools/format_play_portal.py docs/public/book/play/index.html
 
       - name: Upload Web Player Portal
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web-player-portal
           path: docs/public/book/play/
@@ -118,12 +118,14 @@ jobs:
     name: Build Rustdoc API Reference
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Cache Rustdoc API Reference
         id: cache-api
         if: ${{ !inputs.force_rebuild }}
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: docs/public/book/api
           key: api-docs-v1-${{ hashFiles('.github/workflows/docs.yml', 'crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'docs/public/theme/rustdoc-header.html', 'docs/public/theme/rustdoc-extra.css', 'docs/public/api-index.html') }}
@@ -136,10 +138,10 @@ jobs:
             echo "::notice title=API Docs Build::Building Rustdoc API from source (cache miss or code changed)."
           fi
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: steps.cache-api.outputs.cache-hit != 'true'
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.cache-api.outputs.cache-hit != 'true'
         with:
           cache-on-failure: true
@@ -179,7 +181,7 @@ jobs:
           find docs/public/book/api -size +5M -delete || true
 
       - name: Upload API Docs
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: api-docs
           path: docs/public/book/api/
@@ -190,12 +192,14 @@ jobs:
     name: Generate Coverage Dashboard
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Cache Coverage Dashboard
         id: cache-coverage
         if: ${{ !inputs.force_rebuild }}
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: docs/public/book/coverage
           key: coverage-v1-${{ hashFiles('.github/workflows/docs.yml', 'crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'tools/format_coverage_report.py') }}
@@ -208,10 +212,10 @@ jobs:
             echo "::notice title=Coverage Build::Generating Coverage report via llvm-cov (cache miss or code changed)."
           fi
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: steps.cache-coverage.outputs.cache-hit != 'true'
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.cache-coverage.outputs.cache-hit != 'true'
         with:
           cache-on-failure: true
@@ -225,7 +229,7 @@ jobs:
 
       - name: Install cargo-llvm-cov
         if: steps.cache-coverage.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@cargo-llvm-cov
+        uses: taiki-e/install-action@3f7c3597aa4e6da3f315e128de702ce61e7b2877 # cargo-llvm-cov
 
       - name: Generate Code Coverage Dashboard
         if: steps.cache-coverage.outputs.cache-hit != 'true'
@@ -243,7 +247,7 @@ jobs:
           rm -rf docs/public/book/cov-tmp
 
       - name: Upload Coverage Dashboard
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-dashboard
           path: docs/public/book/coverage/
@@ -258,7 +262,9 @@ jobs:
       - build-coverage
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install mdBook
         run: |
@@ -269,19 +275,19 @@ jobs:
         run: mdbook build docs/public
 
       - name: Download Web Player Portal
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: web-player-portal
           path: docs/public/book/play
 
       - name: Download API Docs
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: api-docs
           path: docs/public/book/api
 
       - name: Download Coverage Dashboard
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: coverage-dashboard
           path: docs/public/book/coverage
@@ -301,7 +307,7 @@ jobs:
           grep -qi "easywolf-global-nav" docs/public/book/play/index.html || { echo "play index.html missing global nav" >&2; exit 1; }
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: docs/public/book
 
@@ -310,11 +316,16 @@ jobs:
     if: github.ref == 'refs/heads/master'
     needs: assemble-pages
     runs-on: ubuntu-24.04
+    # Only this job publishes: Pages and the OIDC token are not granted to the build jobs.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           timeout: 1200000

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for tools/build_docs.py."""
 
-import argparse
 import pathlib
 import sys
 import unittest

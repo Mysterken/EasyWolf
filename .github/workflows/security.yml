@@ -1,0 +1,59 @@
+# .github/workflows/security.yml
+#
+# The security checks that must not wait for a push:
+#
+#   deny      cargo-deny on the lockfile: a new RustSec advisory, a yanked crate or a license change
+#             in a dependency shows up here within a day, even when nobody pushed. ci.yml runs the
+#             same check on every push and pull request.
+#   secrets   gitleaks over the whole git history: no key, token or credential was ever committed.
+#   workflows zizmor over .github: actions pinned to a commit hash, narrow permissions, no
+#             credential kept by a checkout (the same run is part of `just lint-extra` in ci.yml).
+#
+# Runs every night, on demand, and when a workflow file changes.
+name: security
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/**"
+      - "deny.toml"
+      - "Cargo.lock"
+permissions:
+  contents: read
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  deny:
+    name: Advisories and licenses (cargo-deny)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The whole history: a secret removed by a later commit is still published.
+          fetch-depth: 0
+          persist-credentials: false
+      # GITHUB_TOKEN is read by the action to list the commits of a pull request; it needs no more.
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  workflows:
+    name: Workflow security (zizmor)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: zizmor
+        run: uvx zizmor@1.32.0 --no-progress --min-severity medium --config .github/zizmor.yml .github

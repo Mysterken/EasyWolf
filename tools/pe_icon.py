@@ -141,7 +141,6 @@ class _Resources:
         """[(id, [data per language])] of the resources of type `kind`, in directory order."""
         for key, is_directory, target in self.entries(0):
             if key == ("id", kind) and is_directory:
-                out = []
                 return [
                     (name, list(self.leaves(named_target, 2)))
                     for name, named_is_dir, named_target in self.entries(target)

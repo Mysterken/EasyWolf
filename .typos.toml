@@ -1,0 +1,49 @@
+# typos: the spell checker for the sources and the documentation (`just lint-extra`, ci.yml job
+# `hygiene`). https://github.com/crate-ci/typos
+#
+# Run it as `typos --format brief`. A word of the WOLF RPG formats, of a codec or of an
+# identifier that is not English goes in `extend-words` (a word mapped to itself is accepted).
+
+[files]
+extend-exclude = [
+    # Generated or vendored data: parity manifests and their map libraries, the built docs book, the
+    # vendored Wolf documentation, the licensed corpus and the build output.
+    "parity_*.js",
+    "parity_manifest.json",
+    "visual_parity_atlas.html",
+    "docs/public/book/",
+    "third_party/",
+    ".targets/",
+    "assets/",
+    "dist/",
+    "fuzz/target/",
+    "*.lock",
+    "*.ksy.json",
+]
+
+[default]
+# Identifiers are checked too, but a Shift-JIS escape such as `あ` is not a word.
+extend-ignore-re = [
+    # `é`-style escapes and hex literals.
+    '\\u[0-9a-fA-F]{4}',
+    '0x[0-9a-fA-F_]+',
+]
+
+[default.extend-words]
+# WOLF RPG and file-format vocabulary.
+sav = "sav"       # the `.sav` extension and its short form in prose
+loca = "loca"     # the TrueType `loca` table
+paeth = "paeth"   # the PNG Paeth predictor
+flate = "flate"   # DEFLATE (`flate2`)
+pn = "pn"         # `PNGs`, read as `PN` + `Gs` in the icon tools and the packaging guide
+ba = "ba"         # the hex prefix `ba7816` of SHA-256("abc") in a tool test
+iy = "iy"         # the `iy` field of a struct unpacked by the schema scraper
+caf = "caf"       # the `café.dat` file-name case of a tool test
+fo = "fo"         # the `/fo` option of llvm-rc
+# Possessives that stand in a test's name: `the_hero's_...` cannot be written with an apostrophe.
+heros = "heros"
+copys = "copys"
+passs = "passs"
+# `256ths`, `look-alikes`: English that the checker reads as a typo.
+ths = "ths"
+alikes = "alikes"

@@ -31,7 +31,7 @@ import math
 import sys
 from pathlib import Path
 
-from icon_image import blank, centered_layer, encode_png, monochrome_of, over
+from icon_image import blank, centered_layer, encode_png, over
 
 ROOT = Path(__file__).resolve().parent.parent
 RES_DIR = ROOT / "crates" / "wolf-android" / "res"

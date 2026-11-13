@@ -6,7 +6,6 @@
 #
 #   python3 -m unittest tools/test_package_desktop.py        (or `just test-tools`)
 import pathlib
-import shutil
 import struct
 import sys
 import tempfile
