@@ -1,8 +1,6 @@
 //! Picture and picture-effect opcodes of the event interpreter.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use pretty_assertions::assert_eq;
 
 #[test]

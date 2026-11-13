@@ -1,8 +1,6 @@
 //! Sound, music, message and choice-window opcodes of the event interpreter.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use pretty_assertions::assert_eq;
 use wolf_core::system_info::SYSTEM_STRING_FIRST_CHOICE;
 

@@ -1,8 +1,6 @@
 //! Save and load opcodes of the event interpreter: what a load purges, restores and keeps.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use pretty_assertions::assert_eq;
 
 #[test]

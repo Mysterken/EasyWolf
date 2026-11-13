@@ -1,8 +1,6 @@
 //! Database opcodes of the event interpreter: cell access, dynamic rows, CSV files and lotteries.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use pretty_assertions::assert_eq;
 
 /// Command 250 on "Owned Items" (type and field by name) row `data`.
