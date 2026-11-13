@@ -25,6 +25,8 @@ on:
   push:
     branches: [master]
   pull_request:
+  # A manual run tests everything: the changed paths are taken against the first commit.
+  workflow_dispatch:
 
 # A newer push to the same branch or pull request replaces the run in progress.
 concurrency:
@@ -48,6 +50,11 @@ jobs:
   changes:
     name: Detect Changed Paths
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      # Lists the earlier runs of this workflow to find the last commit that passed.
+      actions: read
     outputs:
       global: ${{ steps.filter.outputs.global }}
       core: ${{ steps.filter.outputs.core }}
@@ -64,10 +71,43 @@ jobs:
           # hold that commit when the push carries several, and fetching it needs the credentials
           # that persist-credentials: false removes, so the job fails. The full history needs none.
           fetch-depth: 0
+      # A push is compared with the last commit of master that CI passed on, not with the commit
+      # before it. The run of a push is cancelled by the next push, and a run skips the jobs of the
+      # paths it sees unchanged, so the commit before can hold changes that no run has tested:
+      # diffing against it would skip them for good. A pull request is compared with its base by
+      # paths-filter itself.
+      - name: Find the last tested commit
+        id: base
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          base=""
+          if [ "$EVENT" = push ]; then
+            shas=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?branch=master&event=push&status=success&per_page=30" \
+              --jq '.workflow_runs[].head_sha')
+            for sha in $shas; do
+              if [ "$sha" != "$(git rev-parse HEAD)" ] && git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
+                base="$sha"
+                break
+              fi
+            done
+          fi
+          # No passed run to start from (a manual run, a first run, a rewritten history): every
+          # file counts as changed since the first commit.
+          if [ -z "$base" ]; then
+            base=$(git rev-list --max-parents=0 HEAD | tail -n 1)
+          fi
+          echo "Changed paths are taken against $base"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
         with:
           token: ${{ github.token }}
+          base: ${{ steps.base.outputs.sha }}
           filters: |
             global:
               - 'Cargo.toml'
