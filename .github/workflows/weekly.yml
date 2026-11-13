@@ -1,9 +1,9 @@
-# .github/workflows/nightly.yml
+# .github/workflows/weekly.yml
 #
-# The checks that take too long for a push, run every night and on demand:
+# The checks that take too long for a push, run once a week and on demand:
 #
 #   fuzz       the libFuzzer targets of fuzz/ (the untrusted-file parsers), each for ten minutes.
-#              The corpus is kept between nights, so a run starts where the last one ended; a
+#              The corpus is kept between weeks, so a run starts where the last one ended; a
 #              crashing input is uploaded as an artifact (`cargo +nightly fuzz run <target>
 #              <file>` reproduces it).
 #   miri       the untrusted-input unit tests of wolf-parsers and wolf-core (the scope of `just
@@ -13,12 +13,12 @@
 #              the summary is on the run page and the lcov report is an artifact.
 #
 # The recipes are the ones to run by hand (`just fuzz-parsers`, `just miri`, `just coverage-gate`),
-# and hold the durations, filters and thresholds. A failed night shows as a failed run of this
+# and hold the durations, filters and thresholds. A failed week shows as a failed run of this
 # workflow; the security checks are in security.yml, the push gates in ci.yml.
-name: nightly
+name: weekly
 on:
   schedule:
-    - cron: "47 4 * * *"
+    - cron: "47 4 * * 0"
   workflow_dispatch:
     inputs:
       fuzz_seconds:
@@ -28,7 +28,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: nightly-${{ github.workflow }}-${{ github.ref }}
+  group: weekly-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
@@ -58,8 +58,8 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
         with:
           tool: just
-      # The corpus of the previous nights: the newest entry of this target. It is saved under a
-      # new key at the end (also after a crash), so the next night starts from a larger corpus.
+      # The corpus of the previous weeks: the newest entry of this target. It is saved under a
+      # new key at the end (also after a crash), so the next week starts from a larger corpus.
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: fuzz/corpus/${{ matrix.target }}

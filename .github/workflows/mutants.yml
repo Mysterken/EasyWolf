@@ -18,7 +18,7 @@
 # the mutated behavior. Make it a gate (fail on a score under a floor) once the first runs have
 # shown where the score stands.
 #
-# The push gates are in ci.yml, the daily fuzz/Miri/coverage checks in nightly.yml.
+# The push gates are in ci.yml, the weekly fuzz/Miri/coverage checks in weekly.yml.
 name: mutants
 on:
   workflow_dispatch:
