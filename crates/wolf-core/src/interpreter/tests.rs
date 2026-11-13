@@ -550,7 +550,9 @@ fn cut_first_character_takes_a_whole_marker() {
     const TEXT: i32 = 3_000_000;
     const FIRST: i32 = 3_000_001;
     let mut world = EventWorld::default();
-    world.variables.set_string(TEXT, "a\u{1}\u{2}\u{f}\u{3053}b");
+    world
+        .variables
+        .set_string(TEXT, "a\u{1}\u{2}\u{f}\u{3053}b");
     let cut = [command(122, &[FIRST, 0x401, TEXT])];
     let mut seen = Vec::new();
     for _ in 0..4 {

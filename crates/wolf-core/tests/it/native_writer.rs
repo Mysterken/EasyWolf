@@ -1178,7 +1178,12 @@ fn the_known_v200_saves_read_the_window_positions_they_hold() {
             .unwrap();
         [1, 2, 3, 4].map(|n| variables.system.get(&n).copied())
     };
-    for file in ["SaveData01.sav", "SaveData05.sav", "SaveData02.sav", "AutoSave.sav"] {
+    for file in [
+        "SaveData01.sav",
+        "SaveData05.sav",
+        "SaveData02.sav",
+        "AutoSave.sav",
+    ] {
         assert_eq!(window_of(file), [10, 432, 310, 360].map(Some), "{file}");
     }
     assert_eq!(window_of("System.sav"), [-1; 4].map(Some));
