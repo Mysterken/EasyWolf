@@ -541,3 +541,25 @@ fn a_load_keeps_the_system_variables_the_save_does_not_hold() {
     assert_eq!(system(SYSTEM_SAVE_READ_CHECK), Some(1), "marked as loaded");
     assert_eq!(system(SYSTEM_CURRENT_SAVE), Some(3), "the slot loaded");
 }
+
+/// Game.exe's "Cut First Character" takes a whole marker of the compiled message text
+/// (`01 02 0f` is `\!`) as one character: the game's message window scans its text with it
+/// and stops at each pause.
+#[test]
+fn cut_first_character_takes_a_whole_marker() {
+    const TEXT: i32 = 3_000_000;
+    const FIRST: i32 = 3_000_001;
+    let mut world = EventWorld::default();
+    world.variables.set_string(TEXT, "a\u{1}\u{2}\u{f}\u{3053}b");
+    let cut = [command(122, &[FIRST, 0x401, TEXT])];
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        world = run_to_end(&cut, world);
+        seen.push(world.variables.string(1).to_owned());
+    }
+    assert_eq!(seen, ["a", "\u{1}\u{2}\u{f}", "\u{3053}", "b"]);
+    // A lone marker byte at the end of the text is itself.
+    world.variables.set_string(TEXT, "\u{1}");
+    world = run_to_end(&cut, world);
+    assert_eq!(world.variables.string(1), "\u{1}");
+}

@@ -1659,11 +1659,11 @@ impl EventInterpreter {
                     }
                     let message = scope.message(raw, *text_encoding, *frame_step);
                     let text = message.text.clone();
-                    // System string 25 holds the text shown, for the game's
-                    // own message window to copy.
+                    // System string 25 holds the text shown as Game.exe compiles it (the
+                    // message controls as markers), for the game's own message window to copy.
                     scope
                         .vars
-                        .set_system_string(SYSTEM_STRING_MESSAGE_TEXT, text.clone());
+                        .set_system_string(SYSTEM_STRING_MESSAGE_TEXT, message.lines.compiled());
                     // a 101 whose next command is a 102 sets
                     // that one up at once: the message and the
                     // choice window are open together.

@@ -257,6 +257,15 @@ pub enum DialogControl {
 }
 
 impl DialogControl {
+    /// The marker the control compiles to in Game.exe's text (`0x01`, its length, its code).
+    fn marker(self) -> &'static str {
+        match self {
+            Self::WaitFrames(_) => "\u{1}\u{2}\u{e}",
+            Self::WaitConfirm => "\u{1}\u{2}\u{f}",
+            Self::InstantDismiss => "\u{1}\u{2}\u{10}",
+        }
+    }
+
     fn from_escape(c: char) -> Option<Self> {
         Some(match c {
             '.' => Self::WaitFrames(DOT_WAIT_FRAMES),
@@ -331,6 +340,30 @@ impl ExpandedText {
     /// The lines joined with `\n`, alignment dropped.
     pub fn plain(&self) -> String {
         let lines: Vec<&str> = self.lines.iter().map(|l| l.text.as_str()).collect();
+        lines.join("\n")
+    }
+
+    /// The text as Game.exe compiles it, which a game's own message window reads from
+    /// system string 25: the lines joined with `\n`, each message control as its marker
+    /// (`\.`, `\!`, `\^`: `01 02 0e`, `01 02 0f`, `01 02 10`) where the text reaches it. The
+    /// other codes' markers are not written.
+    pub fn compiled(&self) -> String {
+        let lines: Vec<String> = self
+            .lines
+            .iter()
+            .map(|line| {
+                let mut text = String::new();
+                for span in &line.spans {
+                    match span {
+                        TextSpan::Text(part) => text.push_str(part),
+                        TextSpan::Ruby { base, .. } => text.push_str(base),
+                        TextSpan::Control(control) => text.push_str(control.marker()),
+                        _ => {}
+                    }
+                }
+                text
+            })
+            .collect();
         lines.join("\n")
     }
 }
@@ -652,6 +685,15 @@ mod tests {
             ("cdb", "18:15:0") => "DB".to_owned(),
             _ => return None,
         })
+    }
+
+    #[test]
+    fn compiled_text_holds_the_message_controls_as_markers() {
+        let text = expand("Pro\\.fes\\!sor\\^\nnext \\r[jinsei,life]", |_, _| None);
+        assert_eq!(
+            text.compiled(),
+            "Pro\u{1}\u{2}\u{e}fes\u{1}\u{2}\u{f}sor\u{1}\u{2}\u{10}\nnext jinsei"
+        );
     }
 
     #[test]
