@@ -1163,6 +1163,26 @@ fn key_wait_consumes_press_edge() {
 }
 
 #[test]
+fn a_wait_on_one_named_keyboard_key_answers_every_pass_while_it_is_held() {
+    // The dash common event: `123 wait, key A (code 130)` in a loop. The held key answers each
+    // pass, so a game can poll a held key; a basic-key wait would be consumed instead.
+    const WAIT_KEYBOARD_KEY: i32 = 0x1000 | 0x100 | 0x80;
+    let commands = [
+        command(123, &[2_000_001, WAIT_KEYBOARD_KEY, 130]),
+        command(123, &[2_000_002, WAIT_KEYBOARD_KEY, 130]),
+        command(123, &[2_000_003, WAIT_KEYBOARD_KEY, 130]),
+    ];
+    let (mut interpreter, mut world) = run(&commands);
+    let held_a = held(keys(|k| k.keys.set(0x1E, true)));
+    for _ in 0..4 {
+        interpreter.resume(held_a, &mut world);
+    }
+    for dest in [2_000_001, 2_000_002, 2_000_003] {
+        assert_eq!(world.variables.get_int(SCOPE, dest), 130, "{dest}");
+    }
+}
+
+#[test]
 fn held_directions_are_not_consumed_so_they_keep_repeating() {
     assert!(!key_input::consumable(2));
     assert!(!key_input::consumable(9));

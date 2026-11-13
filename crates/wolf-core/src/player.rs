@@ -74,6 +74,9 @@ fn pixel_axis(
 
 /// Sprite sheet column of the neutral standing pose.
 pub(crate) const NEUTRAL_COLUMN: usize = 1;
+/// Entries the step history holds at most: the longest follower spacing (4 steps) for every
+/// follower, plus the entry a step pushes before the oldest is dropped.
+const STEP_HISTORY_CAPACITY: usize = 4 * FOLLOWER_COUNT + 1;
 /// The walk animation's frequency: a pattern change
 /// after 11 frame steps.
 const DEFAULT_ANIMATION_FREQUENCY: u8 = 2;
@@ -186,7 +189,12 @@ impl Player {
                 follower.warp(tile_x, tile_y, Direction::Down);
                 follower
             }),
-            step_history: vec![HalfPoint::of_tile(tile_x, tile_y)],
+            step_history: {
+                // Room for the longest trail, so a walk never grows it.
+                let mut history = Vec::with_capacity(STEP_HISTORY_CAPACITY);
+                history.push(HalfPoint::of_tile(tile_x, tile_y));
+                history
+            },
             pushed_out: None,
             arrived: false,
             chained_step: false,
@@ -275,7 +283,13 @@ impl Player {
         for follower in &mut self.followers {
             follower.warp_to(at, facing);
         }
-        self.step_history = vec![at];
+        self.restart_history(at);
+    }
+
+    /// Starts the step history over from `at`, keeping its room.
+    fn restart_history(&mut self, at: HalfPoint) {
+        self.step_history.clear();
+        self.step_history.push(at);
     }
 
     /// Steps of the hero between one follower and the next (the spacing
@@ -378,7 +392,7 @@ impl Player {
         for follower in &mut self.followers {
             follower.warp(tile.0, tile.1, facing);
         }
-        self.step_history = vec![HalfPoint::of_tile(tile.0, tile.1)];
+        self.restart_history(HalfPoint::of_tile(tile.0, tile.1));
     }
 
     /// Advances the player by one 60 Hz tick: [`Self::advance_step`], then

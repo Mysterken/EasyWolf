@@ -278,7 +278,9 @@ impl NativeStream {
     /// `Game.exe` warps them; so does a base of another map (`elsewhere`),
     /// whose followers stand on that map's tiles. Otherwise the base's
     /// followers stand, a trail behind a hero that walked. Their graphics are
-    /// always the base's.
+    /// the party's slots 1 to 5, as a load reads them back into the party
+    /// (`NativeState` followers): a base from a game without followers holds
+    /// none, and a save written over it would lose the ones on the map.
     fn patch_hero(&mut self, data: &SaveData, text: Text, elsewhere: bool) {
         let hero = &mut self.hero_block.hero;
         let (x, y) = data.position;
@@ -289,6 +291,10 @@ impl NativeStream {
         }
         hero.direction = keep_direction(data.direction, hero.direction);
         text.keep(&mut hero.graphic, data.party.sprite(0));
+        for (slot, follower) in self.hero_block.followers.iter_mut().enumerate() {
+            text.keep(&mut follower.graphic, data.party.sprite(slot + 1));
+        }
+        let hero = &self.hero_block.hero;
         if moved || elsewhere {
             let at = hero.half_tile;
             for follower in &mut self.hero_block.followers {

@@ -393,6 +393,14 @@ impl KeyInput {
         })
     }
 
+    /// Whether a wait that answered with `code` consumes it ([`consumable`]): the key then reads
+    /// as not pressed until it is let go. A keyboard read of one named key does not: it answers
+    /// every time it is read while the key is down, which is how a game polls a held key (the
+    /// dash common event waits on key A in a loop and needs it to answer on every pass).
+    pub fn consumes(&self, code: i32) -> bool {
+        consumable(code) && !matches!(self.device, KeyDevice::Keyboard { key: Some(_) })
+    }
+
     /// Whether the command reads the mouse (device 3).
     pub fn reads_mouse(&self) -> bool {
         matches!(self.device, KeyDevice::Mouse { .. })
@@ -595,7 +603,10 @@ fn keyboard_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Op
     };
     let single = key.and_then(|key| u8::try_from(key.wrapping_sub(KEYBOARD_CODE_BASE)).ok());
     if let Some(code) = single {
-        return if matches(code) {
+        // One named key answers while it is down, a wait's too: only the scan for any key passes
+        // over a key that was down the frame before.
+        let (now, before) = state(code);
+        return if key_matches(read, now, before, false) {
             KEYBOARD_CODE_BASE + i32::from(code)
         } else {
             0

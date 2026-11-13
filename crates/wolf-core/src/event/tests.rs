@@ -1358,6 +1358,30 @@ fn a_hero_set_graphic_route_command_sets_the_party_leader() {
 }
 
 #[test]
+fn a_hero_set_move_speed_route_command_speeds_up_the_hero_walking_by_keys() {
+    // Route command 29 on the hero sets its one move speed: the dash common event sets 4 while a
+    // key is held, so the steps the direction keys take at once are shorter.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let commands = vec![
+        move_route(-2, ROUTE_SKIP | ROUTE_WAIT, &[(29, &[5])]),
+        message("done"),
+    ];
+    let events = [visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands))];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    let slow = player.step_ticks();
+    assert_eq!(player.move_speed, 3);
+    assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+    for _ in 0..4 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    assert_eq!(player.move_speed, 5, "the route's speed is the hero's");
+    assert!(player.step_ticks() < slow);
+}
+
+#[test]
 fn move_routes_walk_the_hero_and_events_and_can_be_waited_for() {
     // Event 3 below the player: the hero steps left and the event waits
     // for it, then the event steps right on a route of its own.
