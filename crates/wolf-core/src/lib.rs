@@ -1,5 +1,10 @@
 //! `EasyWolf` core engine runtime: platform-agnostic game state and logic.
 
+// The workspace level is `deny`. The library has no exception (the one `allow(unsafe_code)` of the
+// crate is the allocator of the `steady_state_zero_alloc` integration test, a separate crate), and
+// `forbid` keeps it that way.
+#![forbid(unsafe_code)]
+
 pub mod actor;
 pub mod animation;
 pub mod audio;

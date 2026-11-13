@@ -397,6 +397,44 @@ fuzz-smoke:
     done
     echo "fuzz-smoke: ok"
 
+# A real, coverage-guided run of one libFuzzer target for SECONDS (the nightly workflow runs each
+# for ten minutes). Needs a nightly toolchain and cargo-fuzz (cargo install cargo-fuzz --locked).
+# The corpus grows in fuzz/corpus/<target> and a crash lands in fuzz/artifacts/<target> (both
+# git-ignored); `cargo +nightly fuzz run <target> <crash file>` reproduces one. -rss_limit_mb makes a
+# parser that allocates without bound a finding instead of an out-of-memory kill.
+[group('audit')]
+[doc('Run one libFuzzer target for SECONDS (fuzz_map, fuzz_save, fuzz_dx_archive; needs nightly)')]
+fuzz-parsers TARGET SECONDS="60":
+    {{slot}}cargo +nightly fuzz run {{TARGET}} -- -max_total_time={{SECONDS}} -rss_limit_mb=2048
+
+# Miri executes the unit tests of a crate on an interpreter that reports undefined behaviour:
+# out-of-bounds or dangling accesses, invalid values, data races. wolf-parsers (untrusted bytes in)
+# and wolf-core have no `unsafe` in their library code (both carry `forbid(unsafe_code)`), so a
+# finding would be in a dependency or in a std-library use that is wrong.
+#
+# Miri is 10 to 100 times slower than a test run, so each crate has a scope (measured: the whole
+# wolf-parsers lib suite ran over 25 minutes on 4 jobs, no undefined behaviour in the 165 tests that
+# finished): wolf-parsers runs everything but the archive tests that decompress megabytes
+# (`wolf_archive::ranged_tests`, `wolf_archive::v8_fixture`) and the test that walks the local
+# corpus; wolf-core runs its `save::` tests, the loader of untrusted save files, without
+# `save::state_tests` (its truncation sweeps take over ten minutes each; the fuzz_save target covers
+# that ground). A crate this
+# recipe does not know is refused. EXTRA goes to nextest: `-j 6` bounds the memory (each Miri
+# process takes several hundred MB), `-E 'test(~save_cipher)'` narrows a run further.
+# -Zmiri-disable-isolation lets the tests read their fixtures. Needs nightly with the miri component
+# (rustup +nightly component add miri) and cargo-nextest.
+[group('audit')]
+[doc('Run the untrusted-input unit tests of wolf-parsers or wolf-core under Miri (needs nightly)')]
+miri CRATE="wolf-parsers" *EXTRA:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{CRATE}}" in
+        wolf-parsers) scope='not (test(/^wolf_archive::(ranged_tests|v8_fixture)::/) or test(~local_corpus))' ;;
+        wolf-core) scope='test(/^save::/) and not test(/^save::state_tests::/)' ;;
+        *) echo "miri: no scope for {{CRATE}} (wolf-parsers, wolf-core)" >&2; exit 2 ;;
+    esac
+    MIRIFLAGS="-Zmiri-disable-isolation" {{slot}}cargo +nightly miri nextest run --profile ci -p {{CRATE}} --lib -E "$scope" {{EXTRA}}
+
 # Counts the `unsafe` the workspace and its dependencies contain. Needs cargo-geiger
 # (cargo install cargo-geiger --locked); without it, the recipe prints how to get it.
 [group('audit')]
@@ -430,6 +468,24 @@ coverage *EXTRA:
     else \
         echo "cargo-llvm-cov not found. Install: cargo install cargo-llvm-cov --locked && rustup component add llvm-tools-preview"; \
     fi
+
+# The line coverage of the two crates that read untrusted bytes and run the game rules, with the test
+# code itself left out (a test file always runs, so counting it would inflate the figure). It
+# fails when the figure falls under FLOOR percent: raise FLOOR when the coverage rises, never lower it
+# to make a run pass. The nightly workflow runs it; the summary and the lcov report are written
+# to target/llvm-cov/. The tests run under nextest, one process each: some integration tests install
+# the process-wide logger, which a plain `cargo test` of the merged tests/it binary does not allow.
+# Needs cargo-llvm-cov, cargo-nextest and the llvm-tools component, as `just coverage`.
+[group('audit')]
+[doc('Fail when the line coverage of wolf-parsers and wolf-core falls under the floor (cargo-llvm-cov)')]
+coverage-gate FLOOR="94":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ignore='(/tests/|/tests\.rs$|_tests\.rs$|/test_support\.rs$|_fixture\.rs$|/examples/)'
+    mkdir -p target/llvm-cov
+    {{slot}}cargo llvm-cov nextest --profile ci -p wolf-parsers -p wolf-core --no-report
+    cargo llvm-cov report --ignore-filename-regex "$ignore" --lcov --output-path target/llvm-cov/lcov.info
+    cargo llvm-cov report --ignore-filename-regex "$ignore" --fail-under-lines {{FLOOR}} | tee target/llvm-cov/summary.txt
 
 # --- docs ---------------------------------------------------------------------------------------
 
