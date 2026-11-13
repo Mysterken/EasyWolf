@@ -2862,14 +2862,14 @@ fn parallel_common_events_run_beside_the_main_event() {
     runner.tick(&mut player, &none, &events, &world);
     assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 1));
     // The press marks the event; it starts on the next tick. System
-    // variable 13 is set at the start of the tick, so the parallel
-    // event sees the main event from the tick after that on.
+    // variable 13 follows the main event as it starts and ends, so the
+    // parallel event after the main event's step sees both on that tick.
     assert_eq!(runner.tick(&mut player, &confirm, &events, &world), None);
     assert_eq!(
         runner.tick(&mut player, &none, &events, &world),
         shown("Hi")
     );
-    assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 3));
+    assert_eq!((v(&runner, 5), v(&runner, 6)), (1, 3), "the tick it starts");
     runner.tick(&mut player, &none, &events, &world);
     assert_eq!((v(&runner, 5), v(&runner, 6)), (1, 4), "beside the message");
     // The press closes the window; the event ends on the next tick.
@@ -2878,9 +2878,68 @@ fn parallel_common_events_run_beside_the_main_event() {
         runner.tick(&mut player, &none, &events, &world),
         Some(InterpreterSignal::Completed)
     );
-    assert_eq!((v(&runner, 5), v(&runner, 6)), (1, 6));
+    assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 6), "the tick it ends");
     runner.tick(&mut player, &none, &events, &world);
     assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 7));
+}
+
+#[test]
+fn a_parallel_key_wait_skipped_while_an_event_runs_does_not_reopen_the_menu() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    const CANCEL_WAIT: i32 = 0xA0;
+    const CANCEL_CODE: i32 = 11;
+    // The menu: an autorun while V[1] is 1 that waits for cancel, then clears V[1].
+    let menu = triggered_common_event(
+        1,
+        0x21,
+        2_000_001,
+        1,
+        vec![
+            command(123, &[2_000_002, CANCEL_WAIT]),
+            command(121, &[2_000_001, 0, 0, 0]),
+        ],
+    );
+    // The opener: a parallel event that, only while no event runs, waits for cancel and sets V[1].
+    let opener = triggered_common_event(
+        2,
+        0x23,
+        2_000_009,
+        0,
+        vec![
+            command(111, &[1, SYSTEM_EVENT_ACTIVE, 0, 2]),
+            command(401, &[1]),
+            at(1, command(123, &[2_000_003, CANCEL_WAIT])),
+            at(1, command(111, &[1, 2_000_003, CANCEL_CODE, 2])),
+            at(1, command(401, &[1])),
+            at(2, command(121, &[2_000_001, 1, 0, 0])),
+            at(1, command(499, &[])),
+            command(499, &[]),
+        ],
+    );
+    let mut runner = runner_with(&[menu, opener]);
+    let mut player = Player::new(4, 4);
+    let none = held(None, false);
+    let cancel = InputSnapshot {
+        cancel: true,
+        ..held(None, false)
+    };
+    let mut tick = |runner: &mut EventRunner, input: &InputSnapshot, times: usize| {
+        for _ in 0..times {
+            runner.tick(&mut player, input, &[], &world);
+        }
+    };
+    tick(&mut runner, &none, 3);
+    tick(&mut runner, &cancel, 3);
+    tick(&mut runner, &none, 10);
+    assert_eq!(v(&runner, 1), 1, "the menu is open");
+    assert!(runner.is_busy());
+    // The press that closes the menu is the one the opener's own wait would answer, were it
+    // waiting: it must not open the menu again.
+    tick(&mut runner, &cancel, 3);
+    tick(&mut runner, &none, 10);
+    assert_eq!(v(&runner, 1), 0, "the menu stays closed");
+    assert!(!runner.is_busy());
 }
 
 #[test]
