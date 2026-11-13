@@ -744,7 +744,10 @@ pub enum Comparison {
     LessOrEqual,
     Less,
     NotEqual,
-    /// `left & right != 0`.
+    /// Every bit of `right` is set in `left`: `left & right == right`
+    /// (Game.exe's condition test, confirmed in both the command 111 and the
+    /// common event start condition paths). A `right` of 0 therefore always
+    /// holds, and a `right` with several bits needs all of them.
     BitsSet,
 }
 
@@ -770,7 +773,7 @@ impl Comparison {
             Self::LessOrEqual => left <= right,
             Self::Less => left < right,
             Self::NotEqual => left != right,
-            Self::BitsSet => left & right != 0,
+            Self::BitsSet => left & right == right,
         }
     }
 }
@@ -1306,6 +1309,22 @@ mod tests {
         assert!(BitsSet.holds(0b110, 0b010) && !BitsSet.holds(0b100, 0b011));
         assert_eq!(Comparison::from_code(7), None);
         assert_eq!(Comparison::from_code(-1), None);
+    }
+
+    #[test]
+    fn the_bit_comparison_needs_every_bit_of_the_right_side() {
+        use Comparison::BitsSet;
+        // Game.exe: `(left & right) == right`.
+        assert!(BitsSet.holds(0b011, 0b011));
+        assert!(BitsSet.holds(0b111, 0b011));
+        assert!(
+            !BitsSet.holds(0b010, 0b011),
+            "one of two bits is not enough"
+        );
+        // No bit asked for: always true, whatever the variable holds.
+        assert!(BitsSet.holds(0, 0) && BitsSet.holds(-5, 0));
+        // The sign bit and negative masks.
+        assert!(BitsSet.holds(-1, -2) && !BitsSet.holds(1, -2));
     }
 
     #[test]
