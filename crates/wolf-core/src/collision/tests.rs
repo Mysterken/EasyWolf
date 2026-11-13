@@ -247,20 +247,20 @@ fn unpainted_autotile_cells_fall_through() {
 }
 
 #[test]
-fn autotiles_without_an_image_block_every_edge() {
-    // Autotiles 1..=15 have images; 16 (slot 16, raw 17 * BASE) is unassigned
-    // (empty name at file 15) and 17 (slot 17, raw 18 * BASE) lies past the
-    // end of the file list. All slots are passable floor.
+fn autotiles_without_an_image_follow_their_flags() {
+    // a Wolf game's Map 6 paints autotile slot 8 on layer 1 over floor.
+    // The tileset assigns it no image and leaves its flags open, and the
+    // native game walks there. A slot past the end of the file list is the
+    // same.
     let mut t = test_tileset();
-    assign_autotile_files(&mut t, 16);
-    t.auto_tile_files[15] = WolfString::default();
-    for autotile in [17, 18] {
-        let raw = autotile * AUTOTILE_ID_BASE + 4444;
-        // The autotile sits in the middle of a 3 x 3 floor.
-        let mut ground = [FLOOR; 9];
-        ground[4] = raw;
-        let m = map(3, 3, &[&ground]);
-        let world = MapCollision::new(&m, &t);
+    assign_autotile_files(&mut t, 10);
+    t.auto_tile_files[7] = WolfString::default();
+    for slot in [8usize, 17] {
+        let mut over = [0; 9];
+        over[4] = (u32::try_from(slot).unwrap() + 1) * AUTOTILE_ID_BASE + 4444;
+        let m = map(3, 3, &[&[FLOOR; 9], &over]);
+        t.passability_flags[slot] = 0;
+        let open = MapCollision::new(&m, &t);
         for (from, direction) in [
             ((1, 0), Direction::Down),
             ((1, 2), Direction::Up),
@@ -268,21 +268,17 @@ fn autotiles_without_an_image_block_every_edge() {
             ((2, 1), Direction::Left),
         ] {
             assert!(
-                !world.is_passable(from.0, from.1, direction),
-                "enter autotile {autotile} going {direction:?}"
+                open.is_passable(from.0, from.1, direction),
+                "enter slot {slot} going {direction:?}"
             );
         }
-        for direction in [
-            Direction::Down,
-            Direction::Up,
-            Direction::Left,
-            Direction::Right,
-        ] {
-            assert!(
-                !world.is_passable(1, 1, direction),
-                "leave autotile {autotile} going {direction:?}"
-            );
-        }
+        // Its flags still decide: blocked on every edge, it is a wall.
+        t.passability_flags[slot] = ALL_BLOCKED;
+        let wall = MapCollision::new(&m, &t);
+        assert!(
+            !wall.is_passable(1, 0, Direction::Down),
+            "slot {slot} walled"
+        );
     }
 }
 

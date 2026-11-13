@@ -92,8 +92,8 @@ pub trait CollisionWorld {
 /// the destination through its opposite edge. At each cell the topmost layer
 /// holding a non-empty tile that is neither a star nor "match layer below"
 /// decides; a cell with no such tile is open.
-/// Steps off the map, tiles whose slot the tileset does not define, and
-/// autotiles without an image file are blocked.
+/// Steps off the map and tiles whose slot the tileset does not define are
+/// blocked. An autotile with no image file follows its flags like any other.
 ///
 /// A diagonal step is open only when both of its L-shaped detours are: the
 /// horizontal step then the vertical one, and the vertical step then the
@@ -159,20 +159,11 @@ impl<'a> MapCollision<'a> {
             .is_none_or(|slot| self.slot_open(slot, edge))
     }
 
-    /// Whether `slot` can be crossed through its `edge` side. An autotile
-    /// slot with no image file assigned in the tileset is a wall.
+    /// Whether `slot` can be crossed through its `edge` side: the slot's
+    /// passability flags alone decide, whether or not an autotile has an
+    /// image (an unassigned one draws nothing and still walks by its flags,
+    /// as in Game.exe).
     fn slot_open(&self, slot: usize, edge: Direction) -> bool {
-        if slot > 0 && slot < BASE_TILE_SLOT_OFFSET {
-            // Autotile slots 1..=31 correspond to auto_tile_files 0..=30.
-            let has_image = self
-                .tileset
-                .auto_tile_files
-                .get(slot - 1)
-                .is_some_and(|file| !file.as_str().is_empty());
-            if !has_image {
-                return false;
-            }
-        }
         match edge {
             Direction::Down => self.tileset.is_passable_down(slot),
             Direction::Left => self.tileset.is_passable_left(slot),
