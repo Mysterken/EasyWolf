@@ -1,6 +1,13 @@
 # .github/workflows/mutants.yml
 #
-# Weekly mutation testing of wolf-core with cargo-mutants (settings: .config/mutants.toml).
+# Mutation testing of wolf-core with cargo-mutants (settings: .config/mutants.toml), started by hand.
+#
+# NOT scheduled: a full run is about 8,400 runner-minutes (48 slices of about 2.7 hours), several
+# times the minutes a GitHub Pro account includes per month, and is billed beyond them. Start it
+# on purpose (Actions > mutants > Run workflow) when the budget allows, or work file by file on
+# your own machine with `just mutants --file ...`. To schedule it again, add under `on:`
+#   schedule:
+#     - cron: "17 2 * * 0"
 # Each mutant is the engine's code changed one small way; a mutant no test fails on is "missed",
 # a line the tests run but do not check. The whole crate is about 8,600 mutants, each one rebuilds
 # the tests, so the work is cut into SHARDS round-robin slices that run in parallel (every slice
@@ -14,8 +21,6 @@
 # The push gates are in ci.yml, the daily fuzz/Miri/coverage checks in nightly.yml.
 name: mutants
 on:
-  schedule:
-    - cron: "17 2 * * 0"
   workflow_dispatch:
 permissions:
   contents: read
