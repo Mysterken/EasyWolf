@@ -1,6 +1,7 @@
 //! Variable and string commands (121, 122), key-input helpers and the system information queries (124).
 
 use super::*;
+use crate::ecma_regex;
 
 /// The angle of the point `(x, y)` in tenths of a degree, `0..3600`, 0 for
 /// the origin: `(3600 - t) % 3600` for `t = atan2(y, x) / -π * 1800`.
@@ -396,7 +397,8 @@ pub(super) fn run_special(
 ///   ([`run_special_command`]); then (version 340 and up) its value codes
 ///   are expanded again, and it is stored;
 /// - Load File `0x500`: the file the source names, decoded by the fourth
-///   number ([`decode_file`]) and value-expanded, is stored; an empty name
+///   number ([`decode_file`], each `\r\n` read as `\n`) and value-expanded,
+///   is stored; an empty name
 ///   stores `<NoFile>`; a file the host does not have leaves the
 ///   destination as it was. A
 ///   name starting `<<` goes to the special commands, as `0x40200` does;
@@ -404,8 +406,15 @@ pub(super) fn run_special(
 ///   the source names ([`encode_file`]), unless [`may_save_to`] refuses
 ///   it; nothing is stored.
 ///
+/// - Regex Replace `0x40400` and Regex Extract `0x40500` search the
+///   destination's text for the pattern (the source, its `<<..>>` values
+///   filled in, `\d` and the like left alone): [`ecma_regex::replace_all`] puts
+///   `str_args[1]` for every match, [`ecma_regex::extract`] answers the
+///   capture groups line by line; the answer's value codes are expanded and it
+///   replaces the destination;
+///
 /// Not modelled (the command is skipped, false): the file list and the
-/// encrypted forms, the other `0x40000` forms, special commands the
+/// encrypted forms, the other `0x40000` forms (`0x40600`), special commands the
 /// engine does not know, and the `\` markers Game.exe puts in place before
 /// searching. Source 3 (keyboard input) is
 /// [`open_text_input`]'s.
@@ -439,6 +448,8 @@ pub(super) fn apply_string_operation(
             | STRING_SPECIAL
             | STRING_LIST_FOLDER
             | STRING_LOAD_DECRYPT
+            | STRING_REGEX_REPLACE
+            | STRING_REGEX_EXTRACT_ALL
     ) {
         return false;
     }
@@ -452,7 +463,17 @@ pub(super) fn apply_string_operation(
         expand_values(raw, |name, arg| scope.value(name, arg))
     };
     // The source, and the string variable it came from (for the cuts).
+    let regex_form = matches!(operation, STRING_REGEX_REPLACE | STRING_REGEX_EXTRACT_ALL);
     let (source, origin) = match flags & 0x0F {
+        // The regex forms read their pattern through the expander that only
+        // takes the values inside `<<..>>`, so `\d` reaches the regex.
+        0 if regex_form => {
+            let raw = command.str_args.first().map_or("", |s| s.as_str());
+            (
+                expand_regex_values(raw, |name, arg| scope.value(name, arg)),
+                None,
+            )
+        }
         0 => (literal(scope, 0), None),
         1 => {
             let Some(&src) = command.int_args.get(2) else {
@@ -490,6 +511,8 @@ pub(super) fn apply_string_operation(
             | STRING_REPLACE
             | STRING_CUT_UP_TO
             | STRING_CUT_AFTER
+            | STRING_REGEX_REPLACE
+            | STRING_REGEX_EXTRACT_ALL
     );
     let current = if reads_dest {
         match scope.get_string(dest) {
@@ -531,7 +554,9 @@ pub(super) fn apply_string_operation(
                 let Some(bytes) = sources.host.read_file(&source) else {
                     return true;
                 };
-                current + &expanded(scope, &decode_file(&bytes, encoding))
+                // Windows line breaks come in as line feeds (see the doc).
+                let text = decode_file(&bytes, encoding).replace("\r\n", "\n");
+                current + &expanded(scope, &text)
             }
         }
         STRING_LIST_FOLDER => {
@@ -552,6 +577,17 @@ pub(super) fn apply_string_operation(
                     .write_file(&source, &encode_file(&current, encoding));
             }
             return true;
+        }
+        // The destination's text searched for the pattern; the answer, its
+        // value codes expanded, replaces the destination.
+        STRING_REGEX_EXTRACT_ALL => expanded(scope, &ecma_regex::extract(&current, &source)),
+        STRING_REGEX_REPLACE => {
+            // The replacement is taken as written, not value-expanded.
+            let replacement = command.str_args.get(1).map_or("", |s| s.as_str());
+            expanded(
+                scope,
+                &ecma_regex::replace_all(&current, &source, replacement),
+            )
         }
         _ => {
             let replacement = literal(scope, 1);

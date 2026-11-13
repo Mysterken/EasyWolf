@@ -264,6 +264,68 @@ fn info_reads_a_click_as_2_and_a_hold_as_1() {
     assert_eq!(read(up, up), 0, "nothing");
 }
 
+/// Command 122 on string 1 with `flags` and the literals `strs`.
+fn string_op(flags: i32, strs: &[&str]) -> EventCommand {
+    EventCommand {
+        str_args: strs.iter().map(|&text| WolfString::new(text)).collect(),
+        ..command(122, &[3_000_001, flags, 0])
+    }
+}
+
+#[test]
+fn regex_extract_replaces_the_destination_with_the_groups_of_its_text() {
+    // The homepage parser's `<br(\d+)`: the number of the tag in string 1.
+    let world = run_to_end(
+        &[string_op(0, &["<br2>"]), string_op(0x40500, &[r"<br(\d+)"])],
+        EventWorld::default(),
+    );
+    assert_eq!(world.variables.string(1), "2");
+    // Two matches of two groups: four lines, and no match: empty.
+    let world = run_to_end(
+        &[
+            string_op(0, &["a=1,b=2"]),
+            string_op(0x40500, &[r"(\w)=(\d)"]),
+        ],
+        EventWorld::default(),
+    );
+    assert_eq!(world.variables.string(1), "a\n1\nb\n2");
+    let world = run_to_end(
+        &[string_op(0, &["abc"]), string_op(0x40500, &[r"x(\d)"])],
+        EventWorld::default(),
+    );
+    assert_eq!(world.variables.string(1), "");
+}
+
+#[test]
+fn regex_forms_cost_like_a_file_operation_and_are_not_skipped() {
+    let mut world = EventWorld::default();
+    let commands = [string_op(0, &["abc"]), string_op(0x40500, &[r"(b)"])];
+    assert_eq!(skipped_running(&mut world, &commands), []);
+    assert_eq!(string_operation_cost(&commands[1]), HEAVY_IO_COMMAND_COST);
+}
+
+#[test]
+fn regex_replace_changes_every_match_and_expands_the_answer() {
+    let mut world = EventWorld::default();
+    world.variables.set_int(SCOPE, 2_000_000, 7);
+    let world = run_to_end(
+        &[
+            string_op(0, &["a1b22"]),
+            string_op(0x40400, &[r"(\d+)", "<$1>"]),
+        ],
+        world,
+    );
+    assert_eq!(world.variables.string(1), "a<1>b<22>");
+    // The replacement is not expanded, but the answer is: `\v[0]` is 7.
+    let mut world = EventWorld::default();
+    world.variables.set_int(SCOPE, 2_000_000, 7);
+    let world = run_to_end(
+        &[string_op(0, &["xay"]), string_op(0x40400, &["a", r"\v[0]"])],
+        world,
+    );
+    assert_eq!(world.variables.string(1), "x7y");
+}
+
 /// Runs `commands` in `SCOPE` to the end; returns the skipped
 /// commands' `(opcode, index)`.
 fn skipped_running(world: &mut EventWorld, commands: &[EventCommand]) -> Vec<(u32, usize)> {
