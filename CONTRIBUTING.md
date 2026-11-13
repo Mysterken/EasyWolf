@@ -60,6 +60,9 @@ macOS, the `wasm32` and Android builds, the boundary lint with the tool tests,
 `cargo deny` every night (a new advisory does not wait for a push), scans the
 whole git history with gitleaks and checks the workflows with zizmor; the
 workflow actions are pinned to a commit hash, which Dependabot keeps current.
+`.github/workflows/nightly.yml` runs the libFuzzer targets of `fuzz/`, the unit
+untrusted-input tests of `wolf-parsers` and `wolf-core` under Miri, and a line-coverage floor
+for the same two crates (`just fuzz-parsers`, `just miri`, `just coverage-gate`).
 The corpus audit (`just audit-corpus`) needs the reference
 games, which are not in this repository: it runs only when the repository
 variable `AUDIT_CORPUS` is `true` and a self-hosted runner labelled `corpus`
