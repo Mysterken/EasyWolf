@@ -10,6 +10,12 @@
 #                 engine peaks near 0.9 GB. The job count hardly changes the peak (one large
 #                 process), so the memory is what bounds the slots.
 # EASYWOLF_JOBS   CARGO_BUILD_JOBS of each command (default 4).
+# EASYWOLF_SCCACHE  set to 0 to skip sccache. When sccache is installed (and RUSTC_WRAPPER is not set
+#                 already) it caches the dependencies' compilation on local disk (SCCACHE_CACHE_SIZE,
+#                 default 30G): a cold build of the core crates in a fresh worktree took 4:14 instead
+#                 of 5:57, 93 % of the compilations hit. The workspace crates and the Slint UI mostly
+#                 miss. Do not export CARGO_TARGET_DIR with a different value per run: sccache hashes
+#                 it, and every compilation would miss (pass --target-dir instead).
 # Slots are flock(1) locks: the kernel frees one when its command exits, even after a crash or kill.
 set -euo pipefail
 
@@ -28,6 +34,10 @@ dir="${XDG_RUNTIME_DIR:-/tmp}/easywolf-cargo-slots-$(id -u)"
 mkdir -p "$dir"
 
 [ "$#" -gt 0 ] || { echo "usage: $0 COMMAND [ARGS...]" >&2; exit 2; }
+
+if [ "${EASYWOLF_SCCACHE:-1}" != 0 ] && [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
+    export RUSTC_WRAPPER=sccache SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-30G}"
+fi
 
 waited=0
 while true; do
