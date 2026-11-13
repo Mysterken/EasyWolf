@@ -569,7 +569,7 @@ mod tests {
 
     #[test]
     fn the_letters_are_keys_for_the_game_not_directions() {
-        // a Wolf game dashes on A held with a direction: A must not walk left.
+        // A game can dash on A held with a direction: A must not walk left.
         for (code, dik) in [
             ("KeyW", 0x11),
             ("KeyA", 0x1E),

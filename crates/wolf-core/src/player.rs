@@ -295,7 +295,7 @@ impl Player {
     /// Steps of the hero between one follower and the next (the spacing
     /// multiplies the follower's index by): 1 in whole-tile movement, a
     /// tile between characters. In half-tile movement Game.exe leaves two
-    /// tiles (a Wolf game's party stands 64 px apart at 32 px tiles), so 4
+    /// tiles (a reference game's party stands 64 px apart at 32 px tiles), so 4
     /// steps of half a tile. Measured on that game's screen, not confirmed in
     /// the binary.
     fn follower_spacing(&self) -> usize {
