@@ -111,7 +111,7 @@ pub struct WolfEventPage {
     /// Tileset tile drawn as the event, or `-1` when it uses
     /// [`Self::graphic_name`] (or shows nothing).
     pub graphic_tile_id: i32,
-    /// Character sheet path, such as `CharaChip/Animal_Chicken.png`; empty when none.
+    /// Character sheet path, such as `CharaChip/Sprite.png`; empty when none.
     pub graphic_name: WolfString,
     /// Facing direction in numpad notation (`2` down, `4` left, `6` right,
     /// `8` up; `1`, `3`, `7`, `9` diagonals).
@@ -763,7 +763,7 @@ mod tests {
     }
 
     /// Two events named in `name_bytes`' encoding:
-    /// 0. ID 0 "Chicken" at (9, 15): one sheet-graphic action-key page with a
+    /// 0. ID 0 "Npc" at (9, 15): one sheet-graphic action-key page with a
     ///    one-step custom route and three commands (message, opcode 201 with a
     ///    route, blank line).
     /// 1. ID 3 `name_bytes` at (7, 5): two tile-graphic touch pages without
@@ -776,7 +776,7 @@ mod tests {
         let mut b = Vec::new();
         let mut m = Markers::default();
 
-        push_event_header(&mut b, 0, b"Chicken", (9, 15), 1);
+        push_event_header(&mut b, 0, b"Npc", (9, 15), 1);
         m.event_header = 0;
         m.event_magic = 1;
         m.pages_prefix = b.len() - 4;
@@ -785,7 +785,7 @@ mod tests {
         route.extend(ROUTE_COMMAND_TERMINATOR);
         let page = Page {
             tile: -1,
-            graphic: b"CharaChip/Animal_Chicken.png",
+            graphic: b"CharaChip/Sprite.png",
             trigger: 0,
             condition: (0x20, 1_000_000, 0),
             route,
@@ -818,14 +818,14 @@ mod tests {
     fn assert_sample_events(events: &[WolfMapEvent], name: &str) {
         assert_eq!(events.len(), 2);
 
-        let chicken = &events[0];
-        assert_eq!(chicken.id, 0);
-        assert_eq!(chicken.name.as_str(), "Chicken");
-        assert_eq!((chicken.x, chicken.y), (9, 15));
-        assert_eq!(chicken.pages.len(), 1);
-        let page = &chicken.pages[0];
+        let npc = &events[0];
+        assert_eq!(npc.id, 0);
+        assert_eq!(npc.name.as_str(), "Npc");
+        assert_eq!((npc.x, npc.y), (9, 15));
+        assert_eq!(npc.pages.len(), 1);
+        let page = &npc.pages[0];
         assert_eq!(page.graphic_tile_id, -1);
-        assert_eq!(page.graphic_name.as_str(), "CharaChip/Animal_Chicken.png");
+        assert_eq!(page.graphic_name.as_str(), "CharaChip/Sprite.png");
         assert_eq!(
             (page.direction, page.frame, page.opacity, page.render_mode),
             (6, 1, 255, 0)
@@ -866,13 +866,13 @@ mod tests {
         );
         assert!(commands[2].is_blank());
 
-        let chest = &events[1];
-        assert_eq!(chest.id, 3);
-        assert_eq!(chest.name.as_str(), name);
-        assert_eq!((chest.x, chest.y), (7, 5));
-        let tiles: Vec<_> = chest.pages.iter().map(|p| p.graphic_tile_id).collect();
+        let prop = &events[1];
+        assert_eq!(prop.id, 3);
+        assert_eq!(prop.name.as_str(), name);
+        assert_eq!((prop.x, prop.y), (7, 5));
+        let tiles: Vec<_> = prop.pages.iter().map(|p| p.graphic_tile_id).collect();
         assert_eq!(tiles, vec![862, 870]);
-        let open = &chest.pages[1];
+        let open = &prop.pages[1];
         assert_eq!(open.trigger_type, 3);
         assert!(open.graphic_name.as_str().is_empty());
         assert_eq!(open.condition_operators, [0x21, 0x20, 0x20, 0x20]);
@@ -892,33 +892,33 @@ mod tests {
 
     #[test]
     fn parses_events_after_the_tile_grid() {
-        let (events, _) = sample_events("宝箱".as_bytes());
+        let (events, _) = sample_events("テスト".as_bytes());
         let map = WolfMap::from_bytes(&map_with_events(2, &events, MAP_FOOTER_BYTE)).unwrap();
         assert_eq!(map.tiles, vec![7, 8]);
-        assert_sample_events(&map.events, "宝箱");
+        assert_sample_events(&map.events, "テスト");
         assert_eq!(map.footer_byte, MAP_FOOTER_BYTE);
     }
 
     #[test]
     fn parses_a_single_event() {
-        let (events, m) = sample_events(b"Chest");
+        let (events, m) = sample_events(b"Box");
         let first = &events[..=m.event_footer];
         let map = WolfMap::from_bytes(&map_with_events(1, first, MAP_FOOTER_BYTE)).unwrap();
         assert_eq!(map.events.len(), 1);
-        assert_eq!(map.events[0].name.as_str(), "Chicken");
+        assert_eq!(map.events[0].name.as_str(), "Npc");
         assert_eq!(map.events[0].pages[0].commands.len(), 3);
     }
 
     #[test]
     fn parses_events_after_an_omitted_grid() {
-        let (events, _) = sample_events(b"Chest");
+        let (events, _) = sample_events(b"Box");
         let mut payload = u32s(&[0, 0, 1, 1, 2, 3, 3]); // event_count = 2
         payload.extend(u32s(&[u32::MAX])); // grid omitted
         payload.extend(events);
         payload.push(MAP_FOOTER_BYTE);
         let map = WolfMap::from_bytes(&compressed_map(&payload)).unwrap();
         assert!(map.tiles.is_empty());
-        assert_sample_events(&map.events, "Chest");
+        assert_sample_events(&map.events, "Box");
     }
 
     #[test]
@@ -938,7 +938,7 @@ mod tests {
 
     #[test]
     fn rejects_corrupt_event_markers() {
-        let (events, m) = sample_events(b"Chest");
+        let (events, m) = sample_events(b"Box");
         let offsets = [
             m.event_header,
             m.event_magic,
@@ -962,7 +962,7 @@ mod tests {
     fn rejects_events_without_their_marker() {
         // As if the real grid were one tile longer than declared: a tile value
         // sits where the event marker belongs.
-        let (events, _) = sample_events(b"Chest");
+        let (events, _) = sample_events(b"Box");
         let mut shifted = u32s(&[1]);
         shifted.extend(events);
         let result = WolfMap::from_bytes(&map_with_events(2, &shifted, MAP_FOOTER_BYTE));
@@ -980,14 +980,14 @@ mod tests {
 
     #[test]
     fn rejects_fewer_events_than_declared() {
-        let (events, _) = sample_events(b"Chest");
+        let (events, _) = sample_events(b"Box");
         let result = WolfMap::from_bytes(&map_with_events(3, &events, MAP_FOOTER_BYTE));
         assert!(result.is_err(), "{result:?}");
     }
 
     #[test]
     fn rejects_a_bad_footer_after_events() {
-        let (events, _) = sample_events(b"Chest");
+        let (events, _) = sample_events(b"Box");
         let result = WolfMap::from_bytes(&map_with_events(2, &events, 0x00));
         assert!(
             matches!(result, Err(ParserError::InvalidMagic { .. })),
@@ -1007,7 +1007,7 @@ mod tests {
         );
 
         // One event fewer declared than present: the second is left over.
-        let (events, _) = sample_events(b"Chest");
+        let (events, _) = sample_events(b"Box");
         let result = WolfMap::from_bytes(&map_with_events(1, &events, MAP_FOOTER_BYTE));
         assert!(result.is_err(), "{result:?}");
     }
@@ -1023,7 +1023,7 @@ mod tests {
             "{result:?}"
         );
 
-        let (mut events, m) = sample_events(b"Chest");
+        let (mut events, m) = sample_events(b"Box");
         let page_count = m.pages_prefix - 4;
         events[page_count..m.pages_prefix].copy_from_slice(&u32::MAX.to_le_bytes());
         let result = WolfMap::from_bytes(&map_with_events(2, &events, MAP_FOOTER_BYTE));
@@ -1035,7 +1035,7 @@ mod tests {
 
     #[test]
     fn rejects_truncated_events() {
-        let (events, m) = sample_events(b"Chest");
+        let (events, m) = sample_events(b"Box");
         let cuts = [
             m.event_magic,
             m.pages_prefix,
@@ -1054,14 +1054,14 @@ mod tests {
     #[test]
     fn rejects_commands_whose_footer_does_not_match_the_version() {
         // Version 0x67 commands must end with the footer.
-        let (events, _) = sample_events_with(b"Chest", CommandFooter::Absent);
+        let (events, _) = sample_events_with(b"Box", CommandFooter::Absent);
         let result = WolfMap::from_bytes(&map_with_events(2, &events, MAP_FOOTER_BYTE));
         assert!(result.is_err(), "{result:?}");
     }
 
     /// Replaces the first page's 3 settings bytes (`[1, 4, 2]`) with `settings`.
     fn with_page_settings(settings: &[u8]) -> Vec<u8> {
-        let (events, m) = sample_events(b"Chest");
+        let (events, m) = sample_events(b"Box");
         let mut out = events[..m.settings_len].to_vec();
         out.extend(u32s(&[u32::try_from(settings.len()).unwrap()]));
         out.extend_from_slice(settings);
@@ -1132,10 +1132,10 @@ mod tests {
         grid.push(MAP_FOOTER_BYTE);
 
         // Events: two events with pages, conditions, a route and commands.
-        let (events, _) = sample_events("宝箱".as_bytes());
+        let (events, _) = sample_events("テスト".as_bytes());
 
         // The same events with the grid omitted.
-        let (omitted_events, _) = sample_events(b"Chest");
+        let (omitted_events, _) = sample_events(b"Box");
         let mut omitted = u32s(&[0, 0, 1, 1, 2, 3, 3]);
         omitted.extend(u32s(&[u32::MAX]));
         omitted.extend(omitted_events);
