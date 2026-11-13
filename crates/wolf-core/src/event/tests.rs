@@ -2564,6 +2564,53 @@ fn system_variable_12_follows_the_open_message() {
     );
 }
 
+/// Opens the message "Hi" on an action-key event, then presses confirm
+/// while command 126 disables it for key input; returns whether the
+/// message is still open, then whether it closes on a press once the key is
+/// enabled again.
+fn confirm_while_disabled_for_key_input(old_game: bool) -> (bool, bool) {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = runner_with(&[]);
+    runner.world.basic_keys_follow_key_input = old_game;
+    let events = [visible(test_event(
+        3,
+        4,
+        5,
+        TRIGGER_ACTION_KEY,
+        vec![message("Hi")],
+    ))];
+    let mut player = Player::new(4, 4);
+    let (none, confirm) = (held(None, false), held(None, true));
+    runner.tick(&mut player, &none, &events, &world);
+    runner.tick(&mut player, &confirm, &events, &world);
+    runner.tick(&mut player, &none, &events, &world);
+    assert!(runner.message().is_some(), "the message opened");
+    // 0x201: the confirm key off for movement and key input.
+    assert!(runner.world.key_permissions.apply(0x201));
+    runner.tick(&mut player, &confirm, &events, &world);
+    runner.tick(&mut player, &none, &events, &world);
+    let open_while_disabled = runner.message().is_some();
+    assert!(runner.world.key_permissions.apply(0x001));
+    runner.tick(&mut player, &confirm, &events, &world);
+    (open_while_disabled, runner.message().is_none())
+}
+
+#[test]
+fn an_old_games_message_misses_a_confirm_command_126_disabled() {
+    // Game.exe Ver2.00 zeroes the disabled confirm key at the source: the
+    // press never reaches the message window, and it closes on the next one.
+    assert_eq!(confirm_while_disabled_for_key_input(true), (true, true));
+}
+
+#[test]
+fn a_newer_games_message_reads_every_key_whatever_command_126_set() {
+    // From 3.63 the message window reads the keys unfiltered: the press
+    // closes it even while confirm is disabled.
+    let (open_while_disabled, _) = confirm_while_disabled_for_key_input(false);
+    assert!(!open_while_disabled);
+}
+
 #[test]
 fn system_variable_12_ignores_a_choice_prompt() {
     // Only a message writes "Message Showing?": the

@@ -938,6 +938,8 @@ impl EngineHost {
         host.player.tile_size = host.events.tile_size;
         host.events.world.zero_volume_is_full = loaded.system_info.zero_volume_is_full;
         host.events.world.choice_ignores_key_input = !loaded.system_info.choice_reads_key_input();
+        host.events.world.basic_keys_follow_key_input =
+            loaded.system_info.basic_keys_follow_key_input();
         host.events.world.frame_step = loaded.system_info.frame_step;
         host.events.world.text_encoding = loaded.system_info.text_encoding;
         host.events.world.saves = std::mem::take(&mut host.events.world.saves)

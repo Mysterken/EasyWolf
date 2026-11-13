@@ -1271,10 +1271,20 @@ impl EventRunner {
             |n| self.world.variables.system_var(n),
             self.world.frame_step,
         );
-        let control = self.keys.advance(input, &repeat);
+        // An old game's Game.exe releases the keys command 126 disabled for key input
+        // before anything reads them, so a press made meanwhile never reaches the
+        // message window or a key wait, and the press edge comes when the key is back.
+        let keys_in = if self.world.basic_keys_follow_key_input {
+            self.world.key_permissions.key_input.filter_buttons(*input)
+        } else {
+            *input
+        };
+        let control = self.keys.advance(&keys_in, &repeat);
         // What the parallel interpreters read: the same keys, and the tap walk's step as held.
         // The hero, the windows and the main event keep `control`.
-        let read_control = self.read_keys.advance(&self.with_walk_key(*input), &repeat);
+        let read_control = self
+            .read_keys
+            .advance(&self.with_walk_key(keys_in), &repeat);
         let active = i32::from(self.interpreter.is_running());
         let scope = trigger_scope(self.map_id);
         self.world
