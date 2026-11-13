@@ -433,6 +433,30 @@ fn the_hero_is_drawn_over_a_follower_on_the_same_tile() {
 }
 
 #[test]
+fn a_follower_is_drawn_over_the_ones_behind_it_in_the_party() {
+    use wolf_render::{Color, Texture};
+    let flat = |color: Color| Texture::from_rgba(96, 128, vec![color; 96 * 128]).unwrap();
+    let (red, green) = (Color::rgba(255, 0, 0, 255), Color::rgba(0, 255, 0, 255));
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.events.world.party.insert(2, "CharaChip/A.png");
+    host.events.world.party.insert(3, "CharaChip/B.png");
+    for (slot, color) in [(0, red), (1, green)] {
+        host.follower_sprites[slot] = format!("CharaChip/{slot}.png");
+        host.follower_textures[slot] = Some(flat(color));
+        host.follower_layouts[slot] = host.leader_layout;
+    }
+    // Both stand together a tile off the hero: the first is the one in front.
+    let (x, y) = (host.player.tile_x, host.player.tile_y);
+    for slot in 0..2 {
+        host.player.followers[slot].warp(x - 1, y, host.player.facing);
+    }
+    host.render();
+    let pixels = &host.framebuffer.pixels;
+    assert!(pixels.contains(&red), "the first follower is drawn");
+    assert!(!pixels.contains(&green), "the second is behind the first");
+}
+
+#[test]
 fn a_follower_is_drawn_at_its_own_opacity() {
     use wolf_core::actor::RouteTarget;
     use wolf_core::{CharacterChange, CharacterChangeRequest};
