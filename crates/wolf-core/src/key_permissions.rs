@@ -9,8 +9,11 @@
 //!   (confirm);
 //! - "Key Input": the choice window (directions, confirm and cancel).
 //!
-//! Neither gates command 123's key reads. Both are saved and loaded with
-//! the game; the engine's own save format does not
+//! Neither gates command 123's key reads or the message window, except in
+//! a game whose data is below version 2.30 (`EventWorld::basic_keys_follow_key_input`):
+//! there the "Key Input" table releases its disabled confirm, cancel and
+//! sub keys at the source, for every reader of the basic keys. Both are
+//! saved and loaded with the game; the engine's own save format does not
 //! hold them yet.
 
 use crate::direction::Direction;
@@ -105,6 +108,17 @@ impl KeyMask {
             down: input.down && self.down,
             left: input.left && self.left,
             right: input.right && self.right,
+            action: input.action && self.confirm,
+            cancel: input.cancel && self.cancel,
+            sub: input.sub && self.sub,
+            ..input
+        }
+    }
+
+    /// `input` with the disabled confirm, cancel and sub keys released; the
+    /// directions and everything else stay as they are.
+    pub fn filter_buttons(&self, input: InputSnapshot) -> InputSnapshot {
+        InputSnapshot {
             action: input.action && self.confirm,
             cancel: input.cancel && self.cancel,
             sub: input.sub && self.sub,

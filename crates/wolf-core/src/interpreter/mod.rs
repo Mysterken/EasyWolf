@@ -555,6 +555,12 @@ pub struct EventWorld {
     /// ([`crate::system_info::CHOICE_KEY_INPUT_VERSION`]); set by the host
     /// from [`crate::SystemInfo::choice_reads_key_input`].
     pub choice_ignores_key_input: bool,
+    /// The game's data is below version 2.30: command 126's "Key Input" table releases the
+    /// disabled confirm, cancel and sub keys at the source, so the message
+    /// window and command 123 miss them too
+    /// ([`crate::EventRunner::tick`]); set by the host from
+    /// [`crate::SystemInfo::basic_keys_follow_key_input`].
+    pub basic_keys_follow_key_input: bool,
     /// The rows of the choice window as the host drew them, for the mouse
     /// ([`ChoiceHitLayout`]); the host sets it before each tick while a
     /// prompt is open. Without it the mouse cannot hover a row.
@@ -614,6 +620,7 @@ impl EventWorld {
             zero_volume_is_full: self.zero_volume_is_full,
             text_encoding: self.text_encoding,
             choice_ignores_key_input: self.choice_ignores_key_input,
+            basic_keys_follow_key_input: self.basic_keys_follow_key_input,
             frame_step: self.frame_step,
             ..Self::default()
         };
@@ -1498,6 +1505,7 @@ impl EventInterpreter {
             key_permissions,
             text_encoding,
             choice_ignores_key_input,
+            basic_keys_follow_key_input: _,
             choice_hit,
             frame_step,
             close_message_request,

@@ -902,6 +902,18 @@ impl SystemInfo {
         self.adjusted_version >= CHOICE_KEY_INPUT_VERSION
     }
 
+    /// True if the game's confirm, cancel and sub keys follow command 126's
+    /// "Key Input" table at the source: its data is below version 2.30
+    /// ([`Self::legacy_choice_window`]). Confirmed in the Ver2.00 `Game.exe`,
+    /// whose key update zeroes the keys while the table disables them, for
+    /// every reader (the message window and command 123 included); from 3.63
+    /// only the choice window reads the table
+    /// ([`CHOICE_KEY_INPUT_VERSION`]). Versions in between are unconfirmed and
+    /// keep the later behaviour.
+    pub fn basic_keys_follow_key_input(&self) -> bool {
+        self.legacy_choice_window
+    }
+
     /// Writes [`Self::window_defaults`] into `vars`.
     pub fn apply_window_defaults(&self, vars: &mut VariableStore) {
         for (n, value) in self.window_defaults() {
