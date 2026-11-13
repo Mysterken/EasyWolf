@@ -34,6 +34,7 @@ rustysynth = { version = "1.3", optional = true }
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
+wolf-ui = { path = "../wolf-ui" }
 # Dropped and sideloaded ZIP archives are inflated in memory (the container is
 # read in `sideload`); pure Rust. Entry names written without the UTF-8 flag by
 # Japanese archivers are Shift-JIS.
@@ -53,8 +54,9 @@ bytemuck = "1.19"
 # Font family lookup in game-folder and host fonts; pure Rust.
 fontdb = { version = "0.16", default-features = false, features = ["std"] }
 
-# The settings modal: declarative Material 3 UI (`ui/settings.slint`) rendered by Slint's software
-# renderer into the overlay's pixel buffer; Slint owns no window, event loop or GPU context.
+# The settings modal, HUD and launcher: declarative Material 3 UI (the `wolf-ui` crate) rendered by
+# Slint's software renderer into the overlay's pixel buffer; Slint owns no window, event loop or GPU
+# context.
 slint = { version = "1.18", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
 
 # Host fonts are read from disk (the browser has none): fontdb scans the
@@ -65,9 +67,6 @@ fontdb = { version = "0.16", features = ["fs", "memmap", "fontconfig"] }
 # sequence.
 rayon = "1.10"
 
-# The Material 3 style is chosen in `build.rs`, not by a `slint` feature.
-[build-dependencies]
-slint-build = "1.18"
 
 [dev-dependencies]
 # Writers for the `.7z` and `.rar` fixtures of the archive source tests (solid and non-solid).

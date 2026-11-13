@@ -136,6 +136,7 @@ crates/
 | [`wolf-core`](crates/wolf-core/) | Deterministic 60 UPS Event VM, wrapping 32-bit math, PRNG, physics | [📖 VM Internals](https://mysterken.github.io/EasyWolf/explanation/internals_core.html) |
 | [`wolf-render`](crates/wolf-render/) | 2D tilemap/sprite rasterizer, typography, picture transforms, WGPU | [📖 Render Internals](https://mysterken.github.io/EasyWolf/explanation/internals_render.html) |
 | [`wolf-host`](crates/wolf-host/) | Platform traits, VFS overlay, SoundFont synthesis, game shelf launcher | [📖 Host Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) |
+| [`wolf-ui`](crates/wolf-ui/) | The compiled Slint UI: settings modal, developer HUD, game launcher | [📖 Host Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) |
 | [`wolf-desktop`](crates/wolf-desktop/) | High-performance desktop runtime with diagnostics & settings modal | [📖 Desktop Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html) |
 | [`wolf-web`](crates/wolf-web/) | WebAssembly runner with drag-and-drop & byte-range streaming | [📖 Web Player Internals](https://mysterken.github.io/EasyWolf/explanation/internals_web.html) |
 | [`wolf-android`](crates/wolf-android/) | Android runner with game library shelf & virtual touch controls | [📖 Android Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html) |

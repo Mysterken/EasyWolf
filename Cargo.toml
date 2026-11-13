@@ -5,6 +5,7 @@ members = [
     "crates/wolf-parsers",
     "crates/wolf-render",
     "crates/wolf-host",
+    "crates/wolf-ui",
     "crates/wolf-desktop",
     "crates/wolf-web",
     "crates/wolf-android"
@@ -87,6 +88,10 @@ opt-level = 3
 [profile.dev.package.wolf-render]
 opt-level = 3
 [profile.dev.package.wolf-host]
+opt-level = 3
+# The Slint UI is its own crate so that its 11 MB of generated Rust (some 2 GB of RAM to compile)
+# is rebuilt only when a `.slint` file changes; it keeps the optimization it had inside wolf-host.
+[profile.dev.package.wolf-ui]
 opt-level = 3
 
 # The event VM, variable resolution, string evaluation and collision physics run every frame of
