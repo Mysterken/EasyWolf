@@ -43,6 +43,7 @@ use crate::character_effect::{
 };
 use crate::choice_hit::{ChoiceHitLayout, ChoiceHitSettings};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
+use crate::contact::HalfPoint;
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::direction::Direction;
 use crate::input::{
@@ -877,6 +878,9 @@ pub enum InterpreterSignal {
         /// The opacity the save's hero block holds (`None` for an engine save), which the host
         /// gives the hero back.
         hero_opacity: Option<u8>,
+        /// The hero's exact half tile, which a Game.exe save holds (`None` for an engine
+        /// save: the hero then stands on the tile `x`, `y`).
+        hero_half_tile: Option<HalfPoint>,
         /// Where the followers stood (empty for an engine save, which puts them on the hero).
         followers: Vec<FollowerPlace>,
     },
@@ -2084,6 +2088,7 @@ impl EventInterpreter {
                             screen_tone: Some(*screen_tone),
                             bank_capacities: databases.bank_capacities(),
                             hero_opacity: None,
+                            hero_half_tile: Some(map_info.hero.position),
                             followers: map_info.followers.clone(),
                         };
                         saves.save(slot, &path, &data);
@@ -2110,6 +2115,7 @@ impl EventInterpreter {
                             events: data.events.clone(),
                             tiles: data.tiles.clone(),
                             hero_opacity: data.hero_opacity,
+                            hero_half_tile: data.hero_half_tile,
                             followers: data.followers.clone(),
                         };
                         let music = load_music(&data, databases);

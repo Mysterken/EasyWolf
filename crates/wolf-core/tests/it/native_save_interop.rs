@@ -141,7 +141,7 @@ fn save_data_encrypted_container_roundtrip() {
     assert!(!bytes.starts_with(b"EWSAVE"), "encrypted");
     assert_eq!((bytes[6], bytes[8]), (0, 0), "v2 flag and mode");
     let payload = NativeSaveCipher::decrypt_v2_payload(&bytes).unwrap();
-    assert!(payload.starts_with(b"EWSAVE\0\x01"));
+    assert!(payload.starts_with(b"EWSAVE\0\x02"));
     assert_eq!(
         payload.iter().fold(0u8, |a, &b| a.wrapping_add(b)),
         bytes[2]
@@ -204,7 +204,7 @@ fn engine_snapshot_in_a_v3_container_roundtrips() {
     data.bgm_number = Some(2);
     data.bgm_file = "BGM/town.mid".into();
     let snapshot = NativeSaveCipher::decrypt_v2_payload(&data.to_bytes()).unwrap();
-    assert!(snapshot.starts_with(b"EWSAVE\0\x01"));
+    assert!(snapshot.starts_with(b"EWSAVE\0\x02"));
 
     let bytes = NativeSaveCipher::encrypt_v3(&snapshot, *b"EWS", 9, 2, 7);
     assert_eq!((bytes[6], bytes[8]), (0x55, 0x03), "v3 flag and mode");

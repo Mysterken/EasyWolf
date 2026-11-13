@@ -793,3 +793,41 @@ fn engine_saves_are_encrypted_and_legacy_snapshots_still_load() {
         Some(data)
     );
 }
+
+#[test]
+fn an_engine_save_keeps_the_hero_half_tile_and_the_followers_places() {
+    let mut data = saved();
+    data.position = (5, 7);
+    data.hero_half_tile = Some(HalfPoint { x: 11, y: 15 });
+    data.followers = (0..5)
+        .map(|k| FollowerPlace {
+            position: HalfPoint {
+                x: 3 + 2 * k,
+                y: 14 + k % 2,
+            },
+            direction: if k % 2 == 0 { 6 } else { 4 },
+        })
+        .collect();
+    let loaded = SaveData::from_bytes(&data.to_bytes(), WolfEncoding::ShiftJis);
+    assert_eq!(loaded, Some(data));
+}
+
+#[test]
+fn a_version_1_snapshot_loads_with_no_half_tile_and_no_followers() {
+    // Version 1 ended after the music: the extra fields of version 2 are the last five bytes
+    // of a save that has neither (a flag byte and a count).
+    let data = saved();
+    let mut v1 = data.snapshot();
+    v1.truncate(v1.len() - 5);
+    v1[..MAGIC_V1.len()].copy_from_slice(MAGIC_V1);
+    assert_eq!(
+        SaveData::from_bytes(&v1, WolfEncoding::ShiftJis),
+        Some(data.clone())
+    );
+    // Inside the container it loads as well.
+    let encrypted = NativeSaveCipher::encrypt_v2(&v1, ENGINE_KEYS);
+    assert_eq!(
+        SaveData::from_bytes(&encrypted, WolfEncoding::ShiftJis),
+        Some(data)
+    );
+}

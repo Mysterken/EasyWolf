@@ -286,16 +286,29 @@ impl NativeStream {
         let hero = &mut self.hero_block.hero;
         let (x, y) = data.position;
         let tile = |half: i32| half.div_euclid(2);
-        let moved = (tile(hero.half_tile.0), tile(hero.half_tile.1)) != (x, y);
+        // The exact half tile when the data holds one on the tile it names (a tile changed on its
+        // own makes the half tile stale, and the places of the followers with it), else the
+        // tile's first half.
+        let exact = data
+            .hero_half_tile
+            .filter(|at| (tile(at.x), tile(at.y)) == (x, y));
+        let coherent = exact.is_some() || data.hero_half_tile.is_none();
+        let wanted = exact.map_or((x.saturating_mul(2), y.saturating_mul(2)), |at| {
+            (at.x, at.y)
+        });
+        let moved = match exact {
+            Some(_) => hero.half_tile != wanted,
+            None => (tile(hero.half_tile.0), tile(hero.half_tile.1)) != (x, y),
+        };
         if moved {
-            hero.half_tile = (x.saturating_mul(2), y.saturating_mul(2));
+            hero.half_tile = wanted;
         }
         hero.direction = keep_direction(data.direction, hero.direction);
         text.keep(&mut hero.graphic, data.party.sprite(0));
         for (slot, follower) in self.hero_block.followers.iter_mut().enumerate() {
             text.keep(&mut follower.graphic, data.party.sprite(slot + 1));
         }
-        if !data.followers.is_empty() {
+        if coherent && !data.followers.is_empty() {
             // The party's own places: the save keeps the followers where they stood.
             for (follower, place) in self.hero_block.followers.iter_mut().zip(&data.followers) {
                 follower.half_tile = (place.position.x, place.position.y);

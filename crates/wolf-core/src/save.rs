@@ -667,6 +667,10 @@ pub struct SaveData {
     /// an engine save, which leaves the hero as she is. A load puts it back, so a hero hidden
     /// by the event that ended in the load (the game over) is seen again.
     pub hero_opacity: Option<u8>,
+    /// The hero's exact half-tile position, read from a Game.exe save or taken from the map
+    /// when saving; `None` for an engine save, which keeps [`Self::position`]'s tile only. A
+    /// hero that walks half tiles stands on an odd one as often as an even one.
+    pub hero_half_tile: Option<HalfPoint>,
     /// Where the followers (party slots 1..=5) stood, read from a Game.exe save or taken from
     /// the map when saving; empty for an engine save, whose followers a load puts on the hero.
     pub followers: Vec<FollowerPlace>,
@@ -1784,8 +1788,17 @@ fn decode_text(bytes: &[u8], encoding: WolfEncoding) -> String {
     }
 }
 
-/// The first bytes of an engine save, then its format version.
-const MAGIC: &[u8; 8] = b"EWSAVE\0\x01";
+/// The first bytes of an engine save, then its format version. Version 2 adds the hero's half
+/// tile and the followers' places after the music.
+const MAGIC: &[u8; 8] = b"EWSAVE\0\x02";
+
+/// Version 1 of the engine's save, which holds neither: a load reads it as before.
+const MAGIC_V1: &[u8; 8] = b"EWSAVE\0\x01";
+
+/// Whether `bytes` open an engine snapshot of either version.
+fn is_snapshot(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC) || bytes.starts_with(MAGIC_V1)
+}
 
 /// The cipher keys of the engine's saves, "EWS".
 const ENGINE_KEYS: [u8; 3] = *b"EWS";
@@ -1844,6 +1857,20 @@ impl SaveData {
         out.i32(self.bgm_number.unwrap_or(-1));
         out.0.push(u8::from(self.bgm_number.is_some()));
         out.string(&self.bgm_file);
+        match self.hero_half_tile {
+            Some(at) => {
+                out.0.push(1);
+                out.i32(at.x);
+                out.i32(at.y);
+            }
+            None => out.0.push(0),
+        }
+        out.count(self.followers.len());
+        for follower in &self.followers {
+            out.i32(follower.position.x);
+            out.i32(follower.position.y);
+            out.0.push(follower.direction);
+        }
         out.0
     }
 
@@ -1852,7 +1879,7 @@ impl SaveData {
     /// `None` for anything else, or a save cut short. The strings of a
     /// Game.exe save are read as `encoding`, the game's text encoding.
     pub fn from_bytes(bytes: &[u8], encoding: WolfEncoding) -> Option<Self> {
-        if bytes.starts_with(MAGIC) {
+        if is_snapshot(bytes) {
             return Self::from_snapshot(bytes);
         }
         let payload = if bytes.get(6) == Some(&V3_FLAG) {
@@ -1860,7 +1887,7 @@ impl SaveData {
         } else {
             NativeSaveCipher::decrypt_v2_payload(bytes).ok()?
         };
-        if payload.starts_with(MAGIC) {
+        if is_snapshot(&payload) {
             return Self::from_snapshot(&payload);
         }
         if payload.first() != Some(&RECORD_DELIMITER) {
@@ -1922,6 +1949,10 @@ impl SaveData {
         );
         self.direction = numpad(state.hero.direction);
         self.hero_opacity = Some(state.hero.opacity);
+        self.hero_half_tile = Some(HalfPoint {
+            x: state.hero.half_tile.0,
+            y: state.hero.half_tile.1,
+        });
         self.followers = state
             .followers
             .iter()
@@ -1964,7 +1995,12 @@ impl SaveData {
     }
 
     fn from_snapshot(bytes: &[u8]) -> Option<Self> {
-        let mut input = Reader(bytes.strip_prefix(MAGIC.as_slice())?);
+        let current = bytes.starts_with(MAGIC);
+        let mut input = Reader(
+            bytes
+                .strip_prefix(MAGIC.as_slice())
+                .or_else(|| bytes.strip_prefix(MAGIC_V1.as_slice()))?,
+        );
         let mut variables = VariableStore::new();
         variables.globals = input.ints()?;
         variables.strings = input.strings()?;
@@ -1999,6 +2035,25 @@ impl SaveData {
         let number = input.i32()?;
         let bgm_number = (input.u8()? != 0).then_some(number);
         let bgm_file = input.string()?;
+        let mut hero_half_tile = None;
+        let mut followers = Vec::new();
+        if current {
+            if input.u8()? != 0 {
+                hero_half_tile = Some(HalfPoint {
+                    x: input.i32()?,
+                    y: input.i32()?,
+                });
+            }
+            for _ in 0..input.u32()? {
+                followers.push(FollowerPlace {
+                    position: HalfPoint {
+                        x: input.i32()?,
+                        y: input.i32()?,
+                    },
+                    direction: input.u8()?,
+                });
+            }
+        }
         input.0.is_empty().then_some(Self {
             variables,
             common_selves,
@@ -2020,7 +2075,8 @@ impl SaveData {
             native_base: NativeBase::default(),
             bank_capacities: None,
             hero_opacity: None,
-            followers: Vec::new(),
+            hero_half_tile,
+            followers,
         })
     }
 }
