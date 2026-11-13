@@ -644,7 +644,10 @@ fn keyboard_and_pad_waits_take_a_new_press() {
     let ctrl = keys(|k| k.keys.set(0x1D, true));
     let ctrl_wait = decode(&[0, 0x1180, 129]).unwrap();
     assert_eq!(ctrl_wait.wait_code(&frame(none, ctrl), true), 129);
-    assert_eq!(ctrl_wait.wait_code(&frame(ctrl, ctrl), false), 0);
+    // ... and again while it stays down: a game loops on a wait for one key to poll it held (the
+    // dash common event, key A), so only the scan for any key needs a new press.
+    assert_eq!(ctrl_wait.wait_code(&frame(ctrl, ctrl), false), 129);
+    assert_eq!(ctrl_wait.wait_code(&frame(ctrl, none), false), 0);
     // Pad: the buttons down on the command's frame are passed over.
     let button = keys(|k| k.pad_buttons = 0b1);
     let any_button = decode(&[0, 0x280]).unwrap();

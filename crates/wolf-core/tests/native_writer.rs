@@ -555,16 +555,14 @@ fn the_play_time_is_written_in_seconds_and_frames_and_loads_back() {
 
 /// A hero moved to another tile takes all five followers to its half-tile, as
 /// a transfer does in `Game.exe`, whatever trail the base held, and the
-/// followers keep the base's graphics.
+/// followers wear the party's sprites, so a load gives the party back.
 #[test]
-fn a_moved_hero_takes_every_follower_to_its_tile_and_they_keep_their_graphics() {
+fn a_moved_hero_takes_every_follower_to_its_tile_and_they_wear_the_partys_sprites() {
     let all_slots = slots();
     all_slots.par_iter().for_each(|slot| {
-        let base = stream_of(&slot.bytes, slot.encoding);
         let (memory, saves) = saves_with(slot);
         let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
         data.position.0 += 1;
-        // A follower's sprite in the party does not reach the stream.
         let mut sprites: [String; 6] = std::array::from_fn(|k| data.party.sprite(k).to_owned());
         sprites[1] = "CharaChip/Friend.png".into();
         data.party = Party::from_sprites(sprites);
@@ -577,15 +575,21 @@ fn a_moved_hero_takes_every_follower_to_its_tile_and_they_keep_their_graphics() 
         let written = stream_of(&memory.file("Save/SaveData02.sav").unwrap(), slot.encoding);
         let hero = written.hero_block.hero.half_tile;
         assert_eq!(written.hero_block.followers.len(), 5, "{}", slot.name);
-        for (follower, before) in written
-            .hero_block
-            .followers
-            .iter()
-            .zip(&base.hero_block.followers)
-        {
+        for (index, follower) in written.hero_block.followers.iter().enumerate() {
             assert_eq!(follower.half_tile, hero, "{}", slot.name);
-            assert_eq!(follower.graphic, before.graphic, "{}", slot.name);
+            let wanted = data.party.sprite(index + 1);
+            assert_eq!(
+                follower.graphic.text(slot.encoding),
+                wanted,
+                "{} follower {index}",
+                slot.name
+            );
         }
+        // And a load reads the party back from the stream.
+        let reloaded = saves
+            .load(2, DEFAULT_SAVE_PATH)
+            .expect("the new slot loads");
+        assert_eq!(reloaded.party, data.party, "{}", slot.name);
     });
 }
 

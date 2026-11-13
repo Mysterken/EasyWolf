@@ -1552,7 +1552,7 @@ impl EventInterpreter {
                 };
                 scope.set_int(key.dest, code);
                 event.key_wait = None;
-                event.consumed_key = key_input::consumable(code).then_some(code);
+                event.consumed_key = key.consumes(code).then_some(code);
             }
             return None;
         } else if let Some(wait) = &event.text_wait {
@@ -1744,7 +1744,7 @@ impl EventInterpreter {
                                 event.key_wait = Some(key);
                             } else {
                                 scope.set_int(key.dest, code);
-                                event.consumed_key = key_input::consumable(code).then_some(code);
+                                event.consumed_key = key.consumes(code).then_some(code);
                             }
                             return None;
                         }

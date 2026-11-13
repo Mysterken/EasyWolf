@@ -2232,6 +2232,7 @@ impl EventRunner {
             trigger_scope(self.map_id),
         );
         std::mem::swap(&mut self.hero.body, player);
+        let speed_before = self.hero.move_speed;
         match start {
             Some(request) => self.hero.start_forced_route(
                 request.route,
@@ -2242,6 +2243,11 @@ impl EventRunner {
             None => self.hero.tick_hero(&context, &mut host),
         }
         std::mem::swap(&mut self.hero.body, player);
+        // Route command 29 sets the hero's one move speed: the steps its keys take as well as its
+        // route's (the dash common event sets it while a key is held).
+        if self.hero.move_speed != speed_before {
+            player.move_speed = self.hero.move_speed;
+        }
         self.scratch.entities = entities;
         // The hero is party slot 0 in Game.exe: a
         // route's graphic is the leader's sprite, taken once so that a later
