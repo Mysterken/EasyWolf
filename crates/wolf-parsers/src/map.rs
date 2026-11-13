@@ -1114,4 +1114,113 @@ mod tests {
         assert_eq!(transfer.command_type, 130);
         assert_eq!(transfer.int_args, vec![-1, 15, 21, 2]);
     }
+
+    /// The seeds of the `fuzz_map` libFuzzer target, from the builders above: valid maps of every
+    /// layout the parser reads. Without them the fuzzer cannot guess the 16-byte header and stays
+    /// at the first check (`just fuzz-parsers` passes this folder to it as a read-only corpus).
+    fn fuzz_seeds() -> Vec<(&'static str, Vec<u8>)> {
+        // Version 0x64, Shift-JIS, named "マップ", 0x0 grid.
+        let mut named_sjis = header(0x00, 0x64, 0x65);
+        named_sjis.extend(u32s(&[6]));
+        named_sjis.extend([0x83, 0x7D, 0x83, 0x62, 0x83, 0x76]);
+        named_sjis.extend(u32s(&[0, 0, 0, 0]));
+        named_sjis.push(MAP_FOOTER_BYTE);
+
+        // Version 0x67, UTF-8, LZ4: a 2-layer grid and a named map.
+        let mut grid = u32s(&[0, 0, 1, 1, 0, 3, 2]);
+        grid.extend(u32s(&[10, 20]));
+        grid.push(MAP_FOOTER_BYTE);
+
+        // Events: two events with pages, conditions, a route and commands.
+        let (events, _) = sample_events("宝箱".as_bytes());
+
+        // The same events with the grid omitted.
+        let (omitted_events, _) = sample_events(b"Chest");
+        let mut omitted = u32s(&[0, 0, 1, 1, 2, 3, 3]);
+        omitted.extend(u32s(&[u32::MAX]));
+        omitted.extend(omitted_events);
+        omitted.push(MAP_FOOTER_BYTE);
+
+        // Version 0x64: commands without the footer byte.
+        let sjis = [0x83, 0x7D, 0x83, 0x62, 0x83, 0x76];
+        let (legacy_events, _) = sample_events_with(&sjis, CommandFooter::Absent);
+        let mut legacy = header(0x00, 0x64, 0x65);
+        legacy.extend(u32s(&[0, 0, 1, 1, 2]));
+        legacy.extend(u32s(&[1, 2, 3]));
+        legacy.extend(legacy_events);
+        legacy.push(MAP_FOOTER_BYTE);
+
+        // A player transfer (command 130), the one `find_hero_spawn_in_map_bytes` reads.
+        let mut transfer_events = Vec::new();
+        push_event_header(&mut transfer_events, 0, b"Transfer", (1, 1), 1);
+        let page = Page {
+            tile: -1,
+            graphic: b"",
+            trigger: 1,
+            condition: (0x20, 1_000_000, 0),
+            route: u32s(&[0]),
+            commands: vec![command(130, &[-1, 15, 21, 2], 0, &[])],
+        };
+        push_page(&mut transfer_events, &page, None);
+        transfer_events.push(MAP_EVENT_FOOTER_BYTE);
+
+        vec![
+            ("v2_sjis_uncompressed.mps", uncompressed_map()),
+            ("v2_sjis_named.mps", named_sjis),
+            ("v2_sjis_legacy_commands.mps", legacy),
+            ("v3_utf8_grid.mps", compressed_map(&grid)),
+            (
+                "v3_utf8_named.mps",
+                compressed_map(&named_map_payload("マップ".as_bytes())),
+            ),
+            (
+                "v3_utf8_no_events.mps",
+                map_with_events(0, &[], MAP_FOOTER_BYTE),
+            ),
+            (
+                "v3_utf8_events.mps",
+                map_with_events(2, &events, MAP_FOOTER_BYTE),
+            ),
+            ("v3_utf8_events_omitted_grid.mps", compressed_map(&omitted)),
+            (
+                "v3_utf8_transfer.mps",
+                map_with_events(1, &transfer_events, MAP_FOOTER_BYTE),
+            ),
+        ]
+    }
+
+    fn fuzz_seed_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/fuzz_map")
+    }
+
+    #[test]
+    fn the_fuzz_seeds_on_disk_are_valid_maps() {
+        // A parser change that stops reading a seed makes the fuzzer start from nothing again:
+        // regenerate them (see `regenerate_the_fuzz_seeds`).
+        let dir = fuzz_seed_dir();
+        let mut found = 0;
+        for entry in std::fs::read_dir(&dir).expect("fuzz/seeds/fuzz_map exists") {
+            let path = entry.expect("a directory entry").path();
+            let bytes = std::fs::read(&path).expect("a readable seed");
+            WolfMap::from_bytes(&bytes).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+            found += 1;
+        }
+        assert_eq!(found, fuzz_seeds().len(), "a seed is missing or left over");
+    }
+
+    /// `cargo test -p wolf-parsers --lib -- --ignored regenerate_the_fuzz_seeds` (or
+    /// `just t wolf-parsers --run-ignored only -E 'test(regenerate_the_fuzz_seeds)'`).
+    #[test]
+    #[ignore = "writes fuzz/seeds/fuzz_map"]
+    fn regenerate_the_fuzz_seeds() {
+        let dir = fuzz_seed_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        for (name, bytes) in fuzz_seeds() {
+            WolfMap::from_bytes(&bytes).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    }
 }
