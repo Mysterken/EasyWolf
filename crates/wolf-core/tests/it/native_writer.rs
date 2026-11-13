@@ -603,6 +603,10 @@ fn followers_stand_where_the_data_puts_them_and_a_load_reads_them_back() {
         let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
         data.position.0 += 1;
         let hero = (data.position.0 * 2, data.position.1 * 2);
+        data.hero_half_tile = Some(HalfPoint {
+            x: hero.0,
+            y: hero.1,
+        });
         data.followers = (0..5)
             .map(|k| FollowerPlace {
                 position: HalfPoint {
@@ -637,6 +641,43 @@ fn followers_stand_where_the_data_puts_them_and_a_load_reads_them_back() {
             .load(2, DEFAULT_SAVE_PATH)
             .expect("the new slot loads");
         assert_eq!(reloaded.followers, data.followers, "{}", slot.name);
+    });
+}
+
+/// A hero standing on an odd half tile is written there, not rounded to its tile's first half,
+/// and a load reads the same half tile back.
+#[test]
+fn the_heros_half_tile_is_written_and_read_back() {
+    let all_slots = slots();
+    all_slots.par_iter().for_each(|slot| {
+        let (memory, saves) = saves_with(slot);
+        let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        let before = data
+            .hero_half_tile
+            .expect("a native load holds the half tile");
+        let odd = HalfPoint {
+            x: before.x + 3,
+            y: before.y + 1,
+        };
+        data.hero_half_tile = Some(odd);
+        data.position = (odd.x.div_euclid(2), odd.y.div_euclid(2));
+        assert_eq!(
+            saves.write_save(2, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::Native,
+            "{}",
+            slot.name
+        );
+        let written = stream_of(&memory.file("Save/SaveData02.sav").unwrap(), slot.encoding);
+        assert_eq!(
+            written.hero_block.hero.half_tile,
+            (odd.x, odd.y),
+            "{}",
+            slot.name
+        );
+        let reloaded = saves
+            .load(2, DEFAULT_SAVE_PATH)
+            .expect("the new slot loads");
+        assert_eq!(reloaded.hero_half_tile, Some(odd), "{}", slot.name);
     });
 }
 

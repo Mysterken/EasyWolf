@@ -1115,10 +1115,11 @@ impl EngineHost {
                 events,
                 tiles,
                 hero_opacity,
+                hero_half_tile,
                 followers,
             }) => self.transfer_waiting(
                 map_id,
-                HalfPoint::of_tile(x, y),
+                hero_half_tile.unwrap_or_else(|| HalfPoint::of_tile(x, y)),
                 FollowUp::LoadedGame {
                     events,
                     tiles,

@@ -3650,6 +3650,7 @@ fn loading_a_save_ends_the_event_and_moves_the_hero() {
             events: Vec::new(),
             tiles: None,
             hero_opacity: None,
+            hero_half_tile: None,
             followers: Vec::new(),
         })
     );
