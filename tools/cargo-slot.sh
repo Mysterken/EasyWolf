@@ -17,7 +17,37 @@
 #                 miss. Do not export CARGO_TARGET_DIR with a different value per run: sccache hashes
 #                 it, and every compilation would miss (pass --target-dir instead).
 # Slots are flock(1) locks: the kernel frees one when its command exits, even after a crash or kill.
+#
+# Local limits. The values above are defaults; this machine's own limits go in a file of KEY=VALUE
+# lines (blank lines and # comments allowed), so no shell has to export them:
+#   .config/local.env                          git-ignored, this checkout (EASYWOLF_LOCAL_ENV picks another file)
+#   ${XDG_CONFIG_HOME:-~/.config}/easywolf/build.env   this user, every checkout and worktree
+# An exported variable wins over the checkout's file, which wins over the user's file. Any variable is
+# allowed, so the file can also carry the cargo-nextest ones (NEXTEST_PROFILE=quiet,
+# NEXTEST_TEST_THREADS=6). Example:
+#   EASYWOLF_SLOTS=2
+#   EASYWOLF_JOBS=4
+#   NEXTEST_PROFILE=quiet
+#   NEXTEST_TEST_THREADS=6
 set -euo pipefail
+
+# Exports each KEY=VALUE of a file that the environment does not already set. Not sourced: a value is
+# data, never code.
+load_env_file() {
+    [ -f "$1" ] || return 0
+    local key value
+    while IFS='=' read -r key value || [ -n "$key" ]; do
+        key="${key//[[:space:]]/}"
+        case "$key" in '' | '#'*) continue ;; esac
+        [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "cargo-slot: $1: ignoring '$key' (not a variable name)" >&2; continue; }
+        value="${value%$'\r'}"
+        value="${value#\"}"
+        value="${value%\"}"
+        [ -n "${!key+x}" ] || export "$key=$value"
+    done <"$1"
+}
+load_env_file "${EASYWOLF_LOCAL_ENV:-$(dirname "$0")/../.config/local.env}"
+load_env_file "${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/easywolf/build.env"
 
 if [ -z "${EASYWOLF_SLOTS:-}" ]; then
     mem_gb=$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null || echo 4)

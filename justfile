@@ -21,7 +21,8 @@ self := quote(just_executable()) + " --justfile " + quote(justfile())
 import? 'local.just'
 # Heavy cargo commands wait for a machine-wide slot (tools/cargo-slot.sh), so parallel agents and
 # worktrees do not each start 16 rustc processes. EASYWOLF_SLOTS / EASYWOLF_JOBS tune it; set
-# EASYWOLF_SLOTS=99 to turn the wait off.
+# EASYWOLF_SLOTS=99 to turn the wait off. A machine keeps its own limits (and the nextest profile and
+# thread count) in the git-ignored .config/local.env, which the script reads.
 slot := "tools/cargo-slot.sh "
 
 [private]
@@ -98,7 +99,7 @@ deny:
 lint-extra:
     uvx ruff@0.17.5 check .
     uvx typos@1.52.2 --format brief
-    uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/cargo-slot.sh .githooks/pre-commit .githooks/commit-msg
+    uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/cargo-slot.sh tools/test_corpus.sh .githooks/pre-commit .githooks/commit-msg
     uvx --with shellcheck-py==0.11.0.1 --from actionlint-py==1.7.12.25 actionlint
     uvx zizmor@1.32.0 --no-progress --min-severity medium --config .github/zizmor.yml .github
 
@@ -152,6 +153,14 @@ t CRATE *ARGS:
 test-changed *ARGS:
     {{slot}}python3 tools/test_changed.py "$@"
 
+# The tests that need the reference games (.targets/) return early and count as passed when a game is
+# missing. This runs the whole workspace on a machine that has them and fails on every skip that
+# tools/corpus_allowed_skips.txt does not allow (it is what the `corpus` runner of ci.yml runs).
+[group('check')]
+[doc('Run the workspace tests with the reference games and fail on any skipped test')]
+[positional-arguments]
+test-corpus *ARGS:
+    tools/test_corpus.sh "$@"
 # Uses cargo-nextest when installed (cargo install cargo-nextest --locked), else plain cargo test.
 [group('check')]
 [doc('Run the workspace tests in parallel (nextest)')]

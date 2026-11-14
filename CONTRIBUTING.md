@@ -67,6 +67,11 @@ untrusted-input tests of `wolf-parsers` and `wolf-core` under Miri, and a line-c
 for the same two crates (`just fuzz-parsers`, `just miri`, `just coverage-gate`).
 `.github/workflows/mutants.yml` runs mutation testing of `wolf-core` (cargo-mutants) when started by hand
 (a full run is about 8,400 runner-minutes, so it has no schedule) and reports the mutants no test catches (`just mutants`, `just mutants-shard`).
+The tests that need the reference games skip (and count as passed) where a game is
+missing; `just test-corpus` runs the workspace tests with the games and fails on every skip
+`tools/corpus_allowed_skips.txt` does not allow, and the `corpus` runner runs it. A machine
+keeps its own build limits in the git-ignored `.config/local.env` (see
+`docs/public/tutorials/building_from_source.md`).
 The corpus audit (`just audit-corpus`) needs the reference
 games, which are not in this repository: it runs only when the repository
 variable `AUDIT_CORPUS` is `true` and a self-hosted runner labelled `corpus`

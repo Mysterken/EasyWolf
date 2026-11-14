@@ -1,15 +1,22 @@
-# cargo-nextest profiles (https://nexte.st/docs/configuration/). `cargo nextest run` uses `default`.
+# cargo-nextest profiles (https://nexte.st/docs/configuration/). `cargo nextest run` uses `default`
+# unless NEXTEST_PROFILE says otherwise.
 #
-# Most of the time of a test run is compiling and linking the test binaries, not running them
-# (a 60-test binary runs in 0.1 s), so what bounds the machine is `--jobs` / CARGO_BUILD_JOBS,
-# which tools/cargo-slot.sh sets. These caps only keep a burst of heavy tests from adding to it.
-
+# Nothing here is tuned to one machine. Most of the time of a test run is compiling and linking the
+# test binaries, not running them, so what bounds a machine is the build job count and the slots of
+# tools/cargo-slot.sh. A machine that needs fewer test threads, or the quiet profile, says so in its
+# git-ignored `.config/local.env` (or ~/.config/easywolf/build.env), which cargo-slot.sh loads:
+#   NEXTEST_PROFILE=quiet
+#   NEXTEST_TEST_THREADS=6
 [profile.default]
-# Fewer than the 16 cores of the dev machine: the golden and tap-probe tests render frames.
-test-threads = 6
-# Stop at the first failure: an agent reads one failure at a time anyway.
+# Nextest's own default, kept explicit: cargo-mutants relies on it to stop a mutant's run at the first
+# failing test.
 fail-fast = true
 slow-timeout = { period = "30s", terminate-after = 10 }
+
+[profile.quiet]
+# For an agent or a small terminal: the same run, printing only the failures and the summary line
+# (a passing test prints nothing).
+inherits = "default"
 status-level = "fail"
 final-status-level = "fail"
 
