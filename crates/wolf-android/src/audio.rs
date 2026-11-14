@@ -374,7 +374,7 @@ mod tests {
     use wolf_host::native_audio::{NO_SOUNDFONT, SoundBytes};
 
     fn sample_data() -> Option<PathBuf> {
-        crate::fixtures::path("sample_v3691_en/Data")
+        crate::fixtures::path("sample_en/Data")
     }
 
     fn sample_files() -> Option<Rc<dyn GameFiles>> {

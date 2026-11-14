@@ -633,25 +633,6 @@ mod tests {
         assert_eq!(list(None, "sub/"), ["sub/Deep", "sub/c.ogg"]);
     }
 
-    /// The UTF-8 3.x game ships `Data/SE.wolf` (the frozen `game_v300_utf8`, not checked in).
-    /// Skipped when absent.
-    #[test]
-    fn wolf_archive_files_read_a_real_archive() {
-        let Some(bytes) = crate::fixtures::read("game_v300_utf8/Data/SE.wolf") else {
-            return;
-        };
-        let archive = wolf_parsers::WolfArchive::open(&bytes).unwrap();
-        let files = WolfArchiveFiles::new(archive, Rc::new(bytes), Some("/SE/".to_owned()));
-        let name = "SE/BGS_Amusementpark_Outside.ogg";
-        assert!(files.read(name).unwrap().starts_with(b"OggS"));
-        assert_eq!(
-            files.read(name),
-            files.read("BGS_Amusementpark_Outside.ogg")
-        );
-        assert_eq!(files.read("SE/NoSuchSound.ogg"), None);
-        assert!(files.list("SE").contains(&name.to_owned()));
-    }
-
     #[test]
     fn the_builtin_registry_holds_the_game_archives_and_the_editors_archives() {
         let registry = ContainerRegistry::builtin();

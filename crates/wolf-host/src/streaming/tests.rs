@@ -645,9 +645,9 @@ fn a_map_in_the_archive_is_found_by_its_id() {
     assert_eq!(target_map_path(&vfs, &index, 40), None);
 }
 
-/// The Sample Game's `Data` folder (the frozen `sample_v3691_en`, not checked in).
+/// The official English sample game's `Data` folder (`sample_en`, not checked in).
 fn sample_data() -> Option<std::path::PathBuf> {
-    crate::fixtures::path("sample_v3691_en/Data")
+    crate::fixtures::path("sample_en/Data")
 }
 
 #[test]

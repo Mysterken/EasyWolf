@@ -464,23 +464,23 @@ fn unreadable_memory_archives_are_skipped_and_loose_files_still_read() {
     assert_eq!(files.read("Broken/anything.ogg"), None);
 }
 
-/// The UTF-8 3.x game ships `Data/SE.wolf` (the frozen `game_v300_utf8`, not checked in).
-fn v300_utf8_se() -> Option<Vec<u8>> {
-    crate::fixtures::read("game_v300_utf8/Data/SE.wolf")
+const SOUND: &str = "SE/rain.ogg";
+
+/// A container holding `SOUND` (as `rain.ogg`, below its mount folder), with the registry that reads it.
+fn se_container() -> (Vec<u8>, ContainerRegistry) {
+    let archive = crate::stub_container::container(&[("rain.ogg", b"OggS rain")]);
+    (archive, crate::stub_container::registry())
 }
 
 #[test]
 fn memory_archives_mount_by_file_stem_below_loose_files() {
-    let Some(archive) = v300_utf8_se() else {
-        return;
-    };
-    let sound = "SE/BGS_Amusementpark_Outside.ogg";
-    for path in ["SE.wolf", "Data/se.WOLF"] {
+    let (archive, registry) = se_container();
+    for path in ["SE.stub", "Data/SE.STUB"] {
         let mut files = memory(&["BasicData/Game.dat"]);
         files.insert(path, archive.clone());
-        let files = open_memory_files(files);
-        assert!(files.read(sound).unwrap().starts_with(b"OggS"), "{path}");
-        assert!(files.list("SE").contains(&sound.to_owned()), "{path}");
+        let files = open_memory_files_with(files, &registry);
+        assert!(files.read(SOUND).unwrap().starts_with(b"OggS"), "{path}");
+        assert!(files.list("SE").contains(&SOUND.to_owned()), "{path}");
         assert_eq!(
             files.read("BasicData/Game.dat"),
             Some(b"BasicData/Game.dat".to_vec())
@@ -488,10 +488,10 @@ fn memory_archives_mount_by_file_stem_below_loose_files() {
     }
     // A loose file shadows the same file inside the archive.
     let mut files = memory(&[]);
-    files.insert("SE.wolf", archive);
-    files.insert(sound, b"loose".to_vec());
+    files.insert("SE.stub", archive);
+    files.insert(SOUND, b"loose".to_vec());
     assert_eq!(
-        open_memory_files(files).read(sound),
+        open_memory_files_with(files, &registry).read(SOUND),
         Some(b"loose".to_vec())
     );
 }
@@ -645,15 +645,12 @@ fn root_archives_mount_below_any_files() {
     let plain: Rc<dyn GameFiles> = Rc::new(memory(&["BasicData/Game.dat"]));
     let same = mount_archives(plain);
     assert_eq!(same.list(""), ["BasicData"]);
-    let Some(archive) = v300_utf8_se() else {
-        return;
-    };
-    let sound = "SE/BGS_Amusementpark_Outside.ogg";
+    let (archive, registry) = se_container();
     let mut loose = memory(&["Sub/Nested.wolf"]);
-    loose.insert("SE.wolf", archive);
+    loose.insert("SE.stub", archive);
     loose.insert("Broken.wolf", b"not an archive".to_vec());
-    let files = mount_archives(Rc::new(loose));
-    assert!(files.read(sound).unwrap().starts_with(b"OggS"));
+    let files = mount_archives_with(Rc::new(loose), &registry);
+    assert!(files.read(SOUND).unwrap().starts_with(b"OggS"));
     assert_eq!(files.read("Broken/anything.ogg"), None);
 }
 

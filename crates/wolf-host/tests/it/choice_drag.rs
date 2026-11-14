@@ -1,6 +1,6 @@
 //! `EASYWolf` host option: a drag on a choice window moves the cursor and never confirms. Runs on
-//! the v3.691 sample game, whose title screen is a Show Choices window; skipped without
-//! `.targets/`. The finger is the real `PointerInput`, fed as a front end feeds it: one move, one
+//! the official 3.691 EN sample game, whose title screen is a Show Choices window; skipped without
+//! the samples (`just setup-samples`). The finger is the real `PointerInput`, fed as a front end feeds it: one move, one
 //! `assist_drag`, the frame's time, one tick, no dwell.
 
 use std::time::Duration;
@@ -10,7 +10,7 @@ use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_host::{AssetLoader, EngineHost, MappedPoint, PointerInput, open_dir_files};
 
 fn title() -> Option<EngineHost> {
-    let data = crate::fixtures::path("sample_v3691_en/Data")?;
+    let data = crate::fixtures::path("sample_en/Data")?;
     let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
     // What the touch front ends do.
     host.tap_assist = true;

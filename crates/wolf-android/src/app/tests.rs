@@ -1701,7 +1701,7 @@ fn a_stick_is_a_move_of_a_finger_the_screen_never_saw_land() {
 }
 
 /// The library of [`FakeLibrary`] with a folder to keep what it finds of the controls in, and
-/// the files of a real game to scan (none when the checkout has none).
+/// the files of a game to scan (none for a game with nothing to scan).
 struct ControlsLibrary {
     inner: FakeLibrary,
     cache: std::path::PathBuf,
@@ -1763,16 +1763,15 @@ fn controls_app(
     (app, cache, asked)
 }
 
-fn real_game_data() -> Option<std::path::PathBuf> {
-    crate::fixtures::path("game_v300_utf8/Data")
+/// The `Data` folder of the checked-in blank project: a small game whose files the controls scan reads.
+fn scannable_game_data() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../wolf-parsers/tests/fixtures/blank_project/Data")
 }
 
 #[test]
 fn a_game_is_scanned_while_it_plays_and_the_pad_follows_what_it_reads() {
-    let Some(data) = real_game_data() else {
-        return;
-    };
-    let (mut app, cache, asked) = controls_app("scan", Some(data));
+    let (mut app, cache, asked) = controls_app("scan", Some(scannable_game_data()));
     tap_card(&mut app, 0);
     assert!(!app.is_launcher());
     assert_eq!(asked.get(), 1);
@@ -1823,10 +1822,7 @@ fn a_game_with_nothing_to_scan_keeps_every_button_and_is_dropped_from_the_scan()
 
 #[test]
 fn leaving_a_game_drops_its_scan() {
-    let Some(data) = real_game_data() else {
-        return;
-    };
-    let (mut app, cache, _) = controls_app("leave", Some(data));
+    let (mut app, cache, _) = controls_app("leave", Some(scannable_game_data()));
     tap_card(&mut app, 0);
     assert!(app.controls_scan.is_some());
     app.show_library();

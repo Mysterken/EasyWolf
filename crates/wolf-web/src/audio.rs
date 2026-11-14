@@ -887,38 +887,7 @@ mod tests {
     use wolf_host::MemoryFiles;
 
     fn sample_data() -> Option<PathBuf> {
-        crate::fixtures::path("sample_v3691_en/Data")
-    }
-
-    /// Longer files take long to decode in a debug build.
-    const MP3_TEST_MAX_BYTES: u64 = 1_000_000;
-
-    /// Up to `limit` of the short `.mp3` files of the frozen corpus
-    /// (not checked in); empty when there are none.
-    fn target_mp3s(limit: usize) -> Vec<(String, Vec<u8>)> {
-        let root = crate::fixtures::root().join("corpus");
-        let mut found = Vec::new();
-        let mut folders = vec![root];
-        while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    folders.push(path);
-                } else if path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
-                    && entry.metadata().is_ok_and(|m| m.len() < MP3_TEST_MAX_BYTES)
-                    && let Ok(bytes) = std::fs::read(&path)
-                {
-                    crate::fixtures::verify(&path);
-                    found.push((path.display().to_string(), bytes));
-                    if found.len() == limit {
-                        return found;
-                    }
-                }
-            }
-        }
-        found
+        crate::fixtures::path("sample_en/Data")
     }
 
     /// `count` silent MPEG-1 Layer III frames (128 kbit/s, 44.1 kHz, stereo, 417 bytes each: a
@@ -947,23 +916,18 @@ mod tests {
 
     #[test]
     fn mp3_decodes_to_samples_of_its_rate_and_channels() {
-        let files = target_mp3s(6);
-        if files.is_empty() {
-            eprintln!("skipped: no .mp3 under the frozen corpus");
-            return;
-        }
-        for (name, bytes) in files {
-            let pcm = decode_audio(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(matches!(pcm.channels.len(), 1 | 2), "{name}");
-            assert!(pcm.sample_rate >= 8_000, "{name}");
-            assert!(pcm.frames() > 1_000, "{name}: {} frames", pcm.frames());
-            assert!(
-                pcm.channels.iter().all(|c| c.len() == pcm.frames()),
-                "{name}: channels of one length"
-            );
-            let peak = pcm.channels[0].iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-            assert!(peak > 0.01 && peak <= 1.5, "{name}: peak {peak}");
-        }
+        let pcm = decode_audio(&silent_mp3(8)).unwrap();
+        assert_eq!((pcm.sample_rate, pcm.channels.len()), (44_100, 2));
+        assert!(pcm.frames() >= 1152 * 7, "{} frames", pcm.frames());
+        assert!(
+            pcm.channels.iter().all(|c| c.len() == pcm.frames()),
+            "channels of one length"
+        );
+        assert_eq!(pcm, decode_mp3(&silent_mp3(8)).unwrap());
+        // A cut last frame ends the music there instead of failing it.
+        let cut = silent_mp3(8);
+        let cut = decode_mp3(&cut[..cut.len() - 100]).unwrap();
+        assert!(cut.frames() >= 1152 * 6, "{} frames", cut.frames());
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! A byte budget on the decoded pictures never changes a frame.
 //!
-//! Each reference game in `.targets/` is run twice on the same ticks, confirm pressed now and
+//! Each official sample game (`sample_ja`, `sample_en`) is run twice on the same ticks, confirm pressed now and
 //! then to leave the title for the first map: once with every picture kept, once with a budget of
 //! one byte (every picture that is not on screen is dropped after each tick and decoded again
 //! when shown again). The frames must be pixel for pixel the same, tick by tick, and the bounded
-//! run must really have dropped pictures. A game whose folder is absent is skipped.
+//! run must really have dropped pictures. A sample that is not installed is skipped.
 
 use std::rc::Rc;
 
@@ -33,34 +33,27 @@ fn run(data: &std::path::Path, budget: Option<usize>) -> (Vec<FrameBuffer>, u64)
     (frames, host.texture_evictions())
 }
 
-/// `drops`: whether the game shows a picture and then another in these ticks, so that the budget
-/// has something to drop (the v2.08 game's title keeps its one picture on screen throughout).
-fn same_frames_with_a_tiny_budget(game: &str, drops: bool) {
-    let data = crate::fixtures::at(&format!("{game}/Data"));
-    if !data.is_dir() {
-        eprintln!("skipped {game}: {} not found", data.display());
+/// The bounded run must drop pictures: the game shows one picture and then another in these ticks,
+/// so the budget has something to drop.
+fn same_frames_with_a_tiny_budget(game: &str) {
+    let Some(data) = crate::fixtures::path(&format!("{game}/Data")) else {
         return;
-    }
+    };
     let (unbounded, none) = run(&data, None);
     let (bounded, dropped) = run(&data, Some(1));
     assert_eq!(none, 0);
-    assert!(!drops || dropped > 0, "{game}: the budget dropped nothing");
+    assert!(dropped > 0, "{game}: the budget dropped nothing");
     for (tick, (a, b)) in unbounded.iter().zip(&bounded).enumerate() {
         assert!(a == b, "{game}: frame {tick} differs under the budget");
     }
 }
 
 #[test]
-fn v300_utf8_draws_the_same_frames_under_a_tiny_budget() {
-    same_frames_with_a_tiny_budget("game_v300_utf8", true);
+fn the_ja_sample_draws_the_same_frames_under_a_tiny_budget() {
+    same_frames_with_a_tiny_budget("sample_ja");
 }
 
 #[test]
-fn mad_father_draws_the_same_frames_under_a_tiny_budget() {
-    same_frames_with_a_tiny_budget("game_v200", false);
-}
-
-#[test]
-fn the_sample_game_draws_the_same_frames_under_a_tiny_budget() {
-    same_frames_with_a_tiny_budget("sample_v3733_ja", true);
+fn the_en_sample_draws_the_same_frames_under_a_tiny_budget() {
+    same_frames_with_a_tiny_budget("sample_en");
 }

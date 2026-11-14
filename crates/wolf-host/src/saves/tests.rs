@@ -869,21 +869,25 @@ fn the_summary_counts_sav_files_and_names_the_newest() {
     );
 }
 
-// ----- the owner's real saves -----
+// ----- a Windows save folder -----
 
 #[test]
-fn the_owners_windows_saves_import_as_a_windows_folder() {
-    // Snapshot: the owner's saves, frozen with the fixtures.
-    let Some(dir) = crate::fixtures::path("saves_owner/v200") else {
-        return;
-    };
-    let picked = walk(&dir).unwrap();
+fn a_windows_save_folder_imports_byte_for_byte_and_is_not_marked() {
+    // Binary files of save size, as a folder pick lists them below its own name.
+    let saves = ["AutoSave.sav", "SaveData01.sav", "System.sav"];
+    let dir = TempDir::new();
+    for (seed, name) in (1..).zip(saves) {
+        dir.write(
+            &format!("picked/{name}"),
+            &crate::archive_fixtures::patterned(seed, 5_000),
+        );
+    }
+    let picked = walk(&dir.0.join("picked")).unwrap();
     let spec: Vec<(String, Vec<u8>)> = picked
         .iter()
         .map(|file| {
             (
-                // A folder pick names its files below the folder.
-                format!("owner_v200/{}", file.relative),
+                format!("windows_saves/{}", file.relative),
                 fs::read(&file.path).unwrap(),
             )
         })
@@ -895,11 +899,10 @@ fn the_owners_windows_saves_import_as_a_windows_folder() {
     let temp = TempDir::new();
     let imported = import(&temp.store(), &MemorySource::new(&borrowed)).unwrap();
     assert!(!imported.marked);
-    let names: Vec<&str> = ["AutoSave.sav", "SaveData01.sav", "System.sav"].to_vec();
-    for name in names {
+    for name in saves {
         assert_eq!(
             fs::read(temp.0.join("Saves/game/Save").join(name)).unwrap(),
-            fs::read(dir.join(name)).unwrap(),
+            fs::read(dir.0.join("picked").join(name)).unwrap(),
             "{name} is byte-identical"
         );
     }

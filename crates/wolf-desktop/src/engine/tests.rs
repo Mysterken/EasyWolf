@@ -293,16 +293,6 @@ fn press_action(host: &mut EngineHost) {
     host.step();
 }
 
-fn press_up(host: &mut EngineHost) {
-    host.input = InputSnapshot {
-        up: true,
-        ..InputSnapshot::default()
-    };
-    host.step();
-    host.input = InputSnapshot::default();
-    host.step();
-}
-
 /// [`desktop_host`] over a frozen reference game: its saves and text files stay in memory. The
 /// fixtures are read-only copies, and a test must leave no `Save/` folder in the game it boots.
 fn frozen_game_host(loaded: LoadedGame) -> EngineHost {
@@ -528,10 +518,10 @@ fn touch_transfer_events_move_the_player() {
 }
 
 /// Walks the Sample Game's town exit to `SampleMapB` and back
-/// (the frozen `sample_v3691_en`, not checked in). Skipped when absent.
+/// (the frozen `sample_en`, not checked in). Skipped when absent.
 #[test]
 fn sample_game_exits_connect_the_maps() {
-    let Some(dir) = crate::fixtures::path("sample_v3691_en/Data") else {
+    let Some(dir) = crate::fixtures::path("sample_en/Data") else {
         return;
     };
     let mut host = frozen_game_host(load_from(Some(&dir)));
@@ -583,11 +573,11 @@ fn sample_game_exits_connect_the_maps() {
     );
 }
 
-/// The Sample Game (the frozen `sample_v3691_en`, not checked in) as it boots:
+/// The Sample Game (the frozen `sample_en`, not checked in) as it boots:
 /// on its starting position, `TitleMap` (map 0) at (6, 6), before the
 /// title event's first tick; `None` without the game.
 fn sample_boot_host() -> Option<EngineHost> {
-    let dir = crate::fixtures::path("sample_v3691_en/Data")?;
+    let dir = crate::fixtures::path("sample_en/Data")?;
     Some(frozen_game_host(load_from(Some(&dir))))
 }
 
@@ -1863,14 +1853,17 @@ fn whole_tile_override_keeps_the_whole_tile_step() {
 
 #[test]
 fn a_settings_byte_8_of_1_game_keeps_the_whole_tile_step() {
-    // The v2 game's Game.dat settings byte 8 is 1: the default boot path
-    // must leave its whole-tile steps alone.
-    let Some(mut host) = v200_title() else {
-        return;
-    };
+    // Game.dat's settings byte 8 is 1: the default boot path must leave the
+    // game's whole-tile steps alone.
+    let mut game = AssetLoader::load_from(None);
+    game.system_info.movement_unit = 1;
+    let mut host = desktop_host(game, None);
     assert_eq!(host.events.step_unit, StepUnit::Whole);
     assert!(!configure_step_unit(&mut host, false));
     assert_eq!(host.events.step_unit, StepUnit::Whole);
+    // Any other byte is the half-tile step.
+    let host = desktop_host(AssetLoader::load_from(None), None);
+    assert_eq!(host.events.step_unit, StepUnit::Half);
 }
 
 #[test]
@@ -2271,7 +2264,7 @@ fn sample_game_static_dialogues_do_not_wrap_past_author_newlines() {
     // width without wrapping past its own line breaks, in glyphs the
     // host fonts cover, and the Voice Synth Witch's longest line ends
     // just short of the dialogue's right border.
-    let Some(dir) = crate::fixtures::path("sample_v3691_en/Data") else {
+    let Some(dir) = crate::fixtures::path("sample_en/Data") else {
         return;
     };
     let mut host = frozen_game_host(load_from(Some(&dir)));
@@ -2438,55 +2431,12 @@ fn font_files_come_from_the_game_folder_by_extension() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The v2 game (the frozen `game_v200`, WOLF v2.08, not checked in) booted
-/// headless to its title screen; `None` without the game.
-fn v200_title() -> Option<EngineHost> {
-    let dir = crate::fixtures::path("game_v200/Data")?;
-    let loaded = load_from(Some(&dir));
-    // Game.dat's tile size of 32 gives the 640 x 480 screen, and no
-    // asset is a stand-in.
-    assert_eq!(
-        (loaded.resolution_width, loaded.resolution_height),
-        (640, 480)
-    );
-    assert_eq!(loaded.tile_size, 32);
-    assert_eq!(loaded.synthetic, Vec::<&str>::new());
-    assert!(!loaded.title.is_empty());
-    let mut host = frozen_game_host(loaded);
-    for _ in 0..600 {
-        host.step();
-        if host.events.interpreter.choices().is_some() {
-            return Some(host);
-        }
-    }
-    panic!("the title screen offers no choices");
-}
-
+/// The 3.736 Japanese Sample Game (the frozen `sample_ja`, not checked in) booted
+/// headless: Map 0 loads, 60 ticks run, and its title screen has put pictures up.
+/// Skipped when absent.
 #[test]
-fn v200_boots_to_its_title_screen() {
-    let Some(host) = v200_title() else {
-        return;
-    };
-    let pictures: Vec<_> = host
-        .events
-        .world
-        .pictures
-        .iter()
-        .filter_map(|(_, picture)| picture.source.file())
-        .collect();
-    assert_eq!(pictures, ["SystemFile/タイトル1.png"]);
-    let choices = host.events.interpreter.choices().unwrap();
-    assert_eq!(choices.options, ["NEW GAME", "CONTINUE", "GALLERY"]);
-    assert_eq!(host.events.map_id, 0);
-    assert_eq!(host.skipped, []);
-}
-
-/// The UTF-8 3.x game (the frozen `game_v300_utf8`, UTF-8 3.x format, not checked in)
-/// booted headless: Map 0 loads, 60 ticks run, and its title screen has
-/// put pictures up. Skipped when absent.
-#[test]
-fn v300_utf8_boots_to_its_title_screen() {
-    let Some(dir) = crate::fixtures::path("game_v300_utf8/Data") else {
+fn sample_ja_boots_to_its_title_screen() {
+    let Some(dir) = crate::fixtures::path("sample_ja/Data") else {
         return;
     };
     let mut host = frozen_game_host(load_from(Some(&dir)));
@@ -2499,95 +2449,4 @@ fn v300_utf8_boots_to_its_title_screen() {
         host.events.world.pictures.iter().count() > 0,
         "the title screen shows no pictures"
     );
-}
-
-/// Picks the title's NEW GAME, then the prologue choice at `row`, and
-/// presses confirm every 20 ticks (the prologue waits for it) until
-/// the hero stands on another map. Returns the host and the ticks run.
-fn v200_new_game(row: usize) -> Option<(EngineHost, u32)> {
-    let mut host = v200_title()?;
-    // CE 37 sets system variable 7, so the title cursor opens on
-    // CONTINUE; one Up reaches NEW GAME.
-    assert_eq!(host.events.interpreter.choices().map(|c| c.cursor), Some(1));
-    press_up(&mut host);
-    assert_eq!(host.events.interpreter.choices().map(|c| c.cursor), Some(0));
-    press_action(&mut host);
-    for _ in 0..600 {
-        if host
-            .events
-            .interpreter
-            .choices()
-            .is_some_and(|c| c.options.len() == 2)
-        {
-            break;
-        }
-        host.step();
-    }
-    for _ in 0..row {
-        host.input = InputSnapshot {
-            down: true,
-            ..InputSnapshot::default()
-        };
-        host.step();
-        host.input = InputSnapshot::default();
-        host.step();
-    }
-    let options = host.events.interpreter.choices().unwrap().options.clone();
-    assert_eq!(options, ["View the prologue", "Skip prologue"]);
-    press_action(&mut host);
-    for tick in 0..5000 {
-        if host.events.message().is_some() {
-            type_out(&mut host);
-            press_action(&mut host);
-        } else if tick % 20 == 0 {
-            press_action(&mut host);
-        } else {
-            host.step();
-        }
-        if host.events.map_id != 0 {
-            return Some((host, tick));
-        }
-    }
-    panic!("the new game never left the title map");
-}
-
-#[test]
-fn v200_new_game_plays_the_prologue_into_the_game() {
-    let Some((mut host, _)) = v200_new_game(0) else {
-        return;
-    };
-    // The cutscene on map 1 walks the hero through blocked
-    // tiles (route command 38), speaks, and hands the hero over.
-    let mut ticks = 0;
-    while host.events.is_busy() && ticks < 30000 {
-        if host.events.message().is_some() {
-            type_out(&mut host);
-        }
-        if ticks % 20 == 0 {
-            press_action(&mut host);
-        } else {
-            host.step();
-        }
-        ticks += 1;
-    }
-    assert!(!host.events.is_busy(), "{:?}", host.events.message());
-    // Both ways in end in the house on map 3, the hero free.
-    assert_eq!(host.events.map_id, 3);
-    assert_eq!(host.skipped, []);
-}
-
-#[test]
-fn v200_skipping_the_prologue_enters_the_house() {
-    let Some((mut host, _)) = v200_new_game(1) else {
-        return;
-    };
-    for _ in 0..300 {
-        host.step();
-    }
-    assert_eq!(host.events.map_id, 3);
-    assert_eq!((host.player.tile_x, host.player.tile_y), (9, 9));
-    assert!(!host.events.is_busy());
-    // Command 270 swapped the hero's sheet (`[2, 1]`).
-    assert!(host.events.world.party.leader().starts_with("CharaChip/"));
-    assert_eq!(host.skipped, []);
 }

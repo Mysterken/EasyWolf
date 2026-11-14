@@ -1,8 +1,8 @@
 //! `EASYWolf` host option: touch navigation of script screens. While the main event waits for the
 //! basic keys (a menu, a shop, a battle select), a drag is direction presses and a tap is Confirm;
 //! a two-finger tap is Cancel. The fingers go through the real `PointerInput`, as a front end feeds
-//! them. Runs on the v3.691 sample game, whose start menu is a common event (id 127) keeping its
-//! cursor in the common-self variable 21; skipped without the frozen fixtures (`.targets/fixtures/`).
+//! them. Runs on the official 3.691 EN sample game, whose start menu is a common event (id 127) keeping its
+//! cursor in the common-self variable 21; skipped without the samples (`just setup-samples`).
 
 use pretty_assertions::assert_eq;
 use wolf_core::InputSnapshot;
@@ -16,7 +16,7 @@ const MENU_CURSOR: usize = 21;
 const SELECT_WINDOW: u32 = 65;
 
 fn sample() -> Option<EngineHost> {
-    let data = crate::fixtures::path("sample_v3691_en/Data")?;
+    let data = crate::fixtures::path("sample_en/Data")?;
     let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
     // What the touch front ends do.
     host.tap_assist = true;

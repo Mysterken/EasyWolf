@@ -1,66 +1,55 @@
-//! a v2.x Wolf game's game over, then CONTINUE: the map 102 event hides the hero (command 270 and a
-//! route fading her to opacity 0) and calls CE 39, whose CONTINUE answer loads `Save/AutoSave.sav`.
-//! The load puts back the hero as the save held her, visible, and leaves the system variables the
-//! save does not hold as the running game has them: CE 37 sets system variable 8 (Base Font
-//! Size) to 20 once at start-up, and no save of this layout holds it. Skipped without the frozen fixtures (`.targets/fixtures/`).
+//! A game over, then CONTINUE: the game over event hides the hero (command 270) and asks, and its
+//! CONTINUE answer loads `Save/AutoSave.sav`. The load puts back the hero as the save held her,
+//! visible, and leaves the system variables the save does not hold as the running game has them:
+//! the `0x7D` layout holds no "Base Font Size" (system variable 8), which the game sets once at
+//! start-up.
 
-use std::rc::Rc;
+use pretty_assertions::assert_eq;
+use wolf_core::interpreter::{OPCODE_CASE, OPCODE_CHOICES, OPCODE_PARTY, OPCODE_SAVE_LOAD};
+use wolf_host::{EngineHost, MemoryFiles};
+use wolf_parsers::EventCommand;
 
-use wolf_core::interpreter::{ControlInput, OPCODE_SAVE_LOAD};
-use wolf_core::variables::EventScope;
-use wolf_core::{InputSnapshot, MemorySaves, SaveFiles};
-use wolf_host::{AssetLoader, EngineHost, open_dir_files};
-use wolf_parsers::{EventCommand, WolfString};
+use crate::support::{self, command, command_with_strings};
 
-/// Ticks the title takes before it takes a key.
-const TITLE_TICKS: u32 = 400;
+/// The save magic of the layout that holds no base font size.
+const LAYOUT: u16 = 0x7D;
 /// The most ticks any wait below may take.
-const WAIT_LIMIT: u32 = 4000;
+const WAIT_LIMIT: u32 = 600;
 /// Ticks played on the map after the load.
-const PLAYED_TICKS: u32 = 600;
-/// The map the owner's slot 1 is saved on, the map the `AutoSave` is written on.
-const SAVED_MAP: u32 = 4;
-/// The game over map and the tile its only event stands next to.
-const GAME_OVER_MAP: (u32, i32, i32) = (102, 9, 8);
-/// System variable 8 "Base Font Size", which CE 37 sets to 20.
+const PLAYED_TICKS: u32 = 60;
+/// System variable 8 "Base Font Size", which the game sets at start-up.
 const BASE_FONT_SIZE: u32 = 8;
+const STARTUP_FONT_SIZE: i32 = 20;
+/// Command 270's "make the party transparent" (operation 4, mode 5).
+const HIDE_PARTY: i32 = 0x54;
+/// The string variable holding the save's file name.
+const FILE_VARIABLE: i32 = 3_000_003;
+const AUTO_SAVE: &str = "Save/AutoSave.sav";
 
-fn press_confirm(host: &mut EngineHost, wait: u32) {
-    host.input = InputSnapshot {
-        action: true,
-        ..InputSnapshot::default()
+/// The command that puts the name of the `AutoSave` file in [`FILE_VARIABLE`].
+fn name_the_file() -> EventCommand {
+    command_with_strings(122, &[FILE_VARIABLE, 0], &[AUTO_SAVE])
+}
+
+/// The game over event: hide the hero, then ask; CONTINUE (the first choice) loads the `AutoSave`.
+fn game_over() -> Vec<EventCommand> {
+    let at = |depth: u8, mut command: EventCommand| {
+        command.branch_depth = depth;
+        command
     };
-    for _ in 0..6 {
-        host.step();
-    }
-    host.input = InputSnapshot::default();
-    for _ in 0..wait {
-        host.step();
-    }
+    vec![
+        command(OPCODE_PARTY, &[HIDE_PARTY]),
+        command_with_strings(OPCODE_CHOICES, &[0x32], &["CONTINUE", "Give up"]),
+        command(OPCODE_CASE, &[2]),
+        at(1, name_the_file()),
+        at(1, command(OPCODE_SAVE_LOAD, &[1, FILE_VARIABLE])),
+        command(OPCODE_CASE, &[3]),
+        at(1, command(0, &[])),
+        command(499, &[]),
+    ]
 }
 
-fn command(opcode: u32, ints: &[i32], strings: &[&str]) -> EventCommand {
-    EventCommand {
-        command_type: opcode,
-        int_args: ints.to_vec(),
-        branch_depth: 0,
-        str_args: strings.iter().map(|s| WolfString::new(*s)).collect(),
-        route: None,
-    }
-}
-
-/// What the run saw of the hero and of system variable 8.
-struct Run {
-    /// Hero opacity and system variable 8 when the `AutoSave` was written.
-    saved: (u8, Option<i32>),
-    /// The same with the game over choice open.
-    dead: (u8, Option<i32>),
-    /// The same after CONTINUE, back on the saved map.
-    continued: (u8, Option<i32>),
-    /// The party leader's sheet before and after.
-    leader: (String, String),
-}
-
+/// The hero's opacity and system variable 8.
 fn state(host: &EngineHost) -> (u8, Option<i32>) {
     (
         host.events.hero.opacity,
@@ -73,119 +62,72 @@ fn state(host: &EngineHost) -> (u8, Option<i32>) {
     )
 }
 
-/// Loads the owner's slot 1 through the title, writes the `AutoSave` with the engine's own save
-/// command, walks into the game over on map 102, answers CONTINUE and plays on. `None` without
-/// the game.
-fn play() -> Option<Run> {
-    let (data, saves_dir) = (
-        crate::fixtures::at("game_v200/Data"),
-        crate::fixtures::at("saves_owner/v200"),
-    );
-    if !data.is_dir() || !saves_dir.is_dir() {
-        eprintln!(
-            "skipped: {} or {} not found",
-            data.display(),
-            saves_dir.display()
-        );
-        return None;
-    }
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
-    host.use_system_fonts();
-    host.use_high_res_ui();
-    host.use_game_step_unit();
-    let saves = Rc::new(MemorySaves::new());
-    for name in ["SaveData01.sav", "System.sav"] {
-        saves.write(
-            &format!("Save/{name}"),
-            &std::fs::read(saves_dir.join(name)).ok()?,
-        );
-    }
-    host.set_save_files(saves.clone());
+/// What the run saw of the hero and of system variable 8.
+struct Run {
+    /// Hero opacity and system variable 8 when the `AutoSave` was written.
+    saved: (u8, Option<i32>),
+    /// The same with the game over choice open.
+    dead: (u8, Option<i32>),
+    /// The same after CONTINUE, back on the saved state.
+    continued: (u8, Option<i32>),
+    /// The party leader's sheet before and after.
+    leader: (String, String),
+}
 
-    for _ in 0..TITLE_TICKS {
-        host.step();
-    }
-    press_confirm(&mut host, 150);
-    press_confirm(&mut host, 0);
-    let mut ticks = 0;
-    while host.events.map_id != SAVED_MAP {
-        assert!(
-            ticks < WAIT_LIMIT,
-            "the title load did not reach map {SAVED_MAP}"
-        );
-        host.step();
-        ticks += 1;
-    }
-    while host
-        .events
-        .world
-        .screen_transition
-        .holds_events(&host.events.world.transition)
-    {
-        host.step();
-    }
-    // This session has not loaded since CE 37 ran; the title load above stands in for the New
-    // Game that would have left the start-up value in place.
+/// Writes the `AutoSave` with the engine's own save command, runs the game over, answers CONTINUE
+/// and plays on.
+fn play() -> Run {
+    let (mut host, saves) = support::native_host_as(MemoryFiles::new(), LAYOUT);
+    support::run(&mut host, 10);
+    // The game's start-up sets the font size; no save of this layout holds it.
     host.events
         .world
         .variables
         .system
-        .insert(BASE_FONT_SIZE, 20);
+        .insert(BASE_FONT_SIZE, STARTUP_FONT_SIZE);
 
-    // The game's own AutoSave write, `122 [S3] "Save/AutoSave.sav"` then `220 [0, S3]` (CE 39's
-    // load is `220 [1, S3]` after the same `122`).
-    let scope = EventScope {
-        map_id: SAVED_MAP,
-        event_id: 0,
-    };
-    host.events.interpreter.start(
-        scope,
+    // The game's own AutoSave write: `122 [S3] "Save/AutoSave.sav"` then `220 [0, S3]`.
+    support::fire(
+        &mut host,
         &[
-            command(122, &[3_000_003, 0], &["Save/AutoSave.sav"]),
-            command(OPCODE_SAVE_LOAD, &[0, 3_000_003], &[]),
+            name_the_file(),
+            command(OPCODE_SAVE_LOAD, &[0, FILE_VARIABLE]),
         ],
     );
-    host.events
-        .interpreter
-        .resume(ControlInput::NONE, &mut host.events.world);
-    assert!(saves.read("Save/AutoSave.sav").is_some(), "no AutoSave");
+    assert!(
+        wolf_core::SaveFiles::read(&*saves, AUTO_SAVE).is_some(),
+        "no AutoSave"
+    );
+    support::assert_native_write(&host);
     let saved = state(&host);
     let leader_before = host.events.world.party.leader().to_owned();
 
-    let (map, x, y) = GAME_OVER_MAP;
-    host.transfer(map, x, y).expect("the game over map");
+    support::fire(&mut host, &game_over());
     let mut ticks = 0;
     while host.events.interpreter.choices().is_none() {
         assert!(ticks < WAIT_LIMIT, "the game over choice never opened");
         host.step();
         ticks += 1;
     }
+    // The tick that follows carries out the hide.
+    support::run(&mut host, 5);
     let dead = state(&host);
 
-    // CONTINUE is the first row; the load fades in on the saved map.
-    press_confirm(&mut host, 0);
-    let mut ticks = 0;
-    while host.events.map_id != SAVED_MAP {
-        assert!(ticks < WAIT_LIMIT, "CONTINUE did not load map {SAVED_MAP}");
-        host.step();
-        ticks += 1;
-    }
-    for _ in 0..PLAYED_TICKS {
-        host.step();
-    }
-    Some(Run {
+    // CONTINUE is the first row; the load fades in on the saved state.
+    support::tap_action(&mut host);
+    support::settle(&mut host);
+    support::run(&mut host, PLAYED_TICKS);
+    Run {
         saved,
         dead,
         continued: state(&host),
         leader: (leader_before, host.events.world.party.leader().to_owned()),
-    })
+    }
 }
 
 #[test]
 fn the_hero_is_visible_again_after_continue() {
-    let Some(run) = play() else {
-        return;
-    };
+    let run = play();
     assert_eq!(run.saved.0, u8::MAX, "visible when saved");
     assert_eq!(run.dead.0, 0, "the game over hides her");
     assert_eq!(run.leader.0, run.leader.1, "the same party leader");
@@ -194,10 +136,12 @@ fn the_hero_is_visible_again_after_continue() {
 
 #[test]
 fn the_base_font_size_survives_continue() {
-    let Some(run) = play() else {
-        return;
-    };
-    assert_eq!(run.saved.1, Some(20), "set by CE 37");
-    assert_eq!(run.dead.1, Some(20), "still set at the game over");
-    assert_eq!(run.continued.1, Some(20), "kept by the load");
+    let run = play();
+    assert_eq!(run.saved.1, Some(STARTUP_FONT_SIZE), "set at start-up");
+    assert_eq!(
+        run.dead.1,
+        Some(STARTUP_FONT_SIZE),
+        "still set at the game over"
+    );
+    assert_eq!(run.continued.1, Some(STARTUP_FONT_SIZE), "kept by the load");
 }
