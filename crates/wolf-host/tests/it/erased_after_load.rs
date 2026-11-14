@@ -1,131 +1,99 @@
-//! An event the save holds as erased stays erased after a native load, as Game.exe leaves it: the UTF-8 3.x game seed written after a map transfer holds
-//! map 151's events 0 and 3 erased, so event 0's 1-in-16 shelf object (picture -1820) never appears,
-//! whatever the roll. The game's own title and load screen run. Skipped without the frozen fixtures (`.targets/fixtures/`).
+//! An event the save holds as erased stays erased after a native load: the engine writes the
+//! erase flag of the map's events into the save and a load puts it back, so the event never runs
+//! again, whatever its page does, until the map is entered anew. Two events share a synthetic map:
+//! an autorun one counts a run and erases itself, a parallel one counts forever.
 
 use std::rc::Rc;
 
-use wolf_core::random::{RandomSource, SeededRandom};
-use wolf_core::{InputSnapshot, MemorySaves, SaveFiles};
-use wolf_host::{AssetLoader, EngineHost, open_dir_files};
+use pretty_assertions::assert_eq;
+use wolf_core::interpreter::OPCODE_ERASE_EVENT;
+use wolf_core::{EventScope, MemorySaves};
+use wolf_host::{EngineHost, MemoryFiles};
 
-/// Ticks the title takes before it takes a key.
-const TITLE_TICKS: u32 = 400;
-/// The most ticks a load may take to reach the saved map.
-const LOAD_LIMIT: u32 = 1200;
-/// Ticks played on the loaded map.
-const PLAYED_TICKS: u32 = 600;
-/// Map 151 of the UTF-8 3.x game, the room the seed is saved in.
-const ROOM: u32 = 151;
-/// The shelf object event 0 shows on a roll of 1.
-const SHELF_OBJECT: i32 = -1820;
+use crate::support::{self, autorun_event, command, parallel_event};
 
-fn press_confirm(host: &mut EngineHost, wait: u32) {
-    host.input = InputSnapshot {
-        action: true,
-        ..InputSnapshot::default()
-    };
-    for _ in 0..6 {
-        host.step();
-    }
-    host.input = InputSnapshot::default();
-    for _ in 0..wait {
-        host.step();
-    }
-}
+/// Counts the runs of the event that erases itself.
+const ERASER_RUNS: i32 = 2_000_001;
+/// Counts the runs of the event that stays.
+const KEEPER_RUNS: i32 = 2_000_002;
+const ERASER: u32 = 1;
+const KEEPER: u32 = 2;
+/// Command 173's argument that names the running event.
+const THIS_EVENT: i32 = -1;
 
-/// The first seed whose first roll of command 121's random 1 to 16 is a 1.
-fn seed_rolling_one() -> u32 {
-    (1..)
-        .find(|&seed| {
-            let mut random = SeededRandom::default();
-            random.set_seed(seed);
-            random.range_inclusive(1, 16) == 1
-        })
-        .unwrap()
-}
-
-/// Whether events 0 and 3 of the room are erased.
-fn erased_events(host: &EngineHost) -> [bool; 2] {
-    [0, 3].map(|id| {
-        host.events
-            .actors
-            .iter()
-            .find(|actor| actor.event_id == Some(id))
-            .is_some_and(|actor| actor.is_erased())
-    })
-}
-
-/// Loads the xfer seed through the title, sets `seed` (the default when `None`), plays
-/// [`PLAYED_TICKS`] and returns whether the shelf object was ever shown and which of events 0 and 3
-/// ended erased (they must already be on arrival). `None` without the game.
-fn play(seed: Option<u32>) -> Option<(bool, [bool; 2])> {
-    let (data, save_dir) = (
-        crate::fixtures::at("game_v300_utf8/Data"),
-        crate::fixtures::at("game_v300_utf8/seeds_xfer/Save"),
+/// A game on a synthetic map with the two events, not yet run.
+fn game() -> (EngineHost, Rc<MemorySaves>) {
+    let (mut host, saves) = support::native_host(MemoryFiles::new());
+    support::place_events(
+        &mut host,
+        vec![
+            autorun_event(
+                ERASER,
+                (3, 3),
+                vec![
+                    command(121, &[ERASER_RUNS, 1, 0, 0x100]),
+                    command(OPCODE_ERASE_EVENT, &[THIS_EVENT]),
+                ],
+            ),
+            parallel_event(
+                KEEPER,
+                (5, 3),
+                vec![command(121, &[KEEPER_RUNS, 1, 0, 0x100])],
+            ),
+        ],
     );
-    if !data.is_dir() || !save_dir.is_dir() {
-        eprintln!(
-            "skipped: {} or {} not found",
-            data.display(),
-            save_dir.display()
-        );
-        return None;
-    }
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
-    host.use_system_fonts();
-    host.use_high_res_ui();
-    host.use_game_step_unit();
-    let saves = MemorySaves::new();
-    for entry in std::fs::read_dir(&save_dir).ok()?.filter_map(Result::ok) {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".sav") {
-            saves.write(&format!("Save/{name}"), &std::fs::read(entry.path()).ok()?);
-        }
-    }
-    host.set_save_files(Rc::new(saves));
+    (host, saves)
+}
 
-    for _ in 0..TITLE_TICKS {
-        host.step();
-    }
-    press_confirm(&mut host, 150);
-    press_confirm(&mut host, 0);
-    let mut ticks = 0;
-    while host.events.map_id != ROOM {
-        assert!(
-            ticks < LOAD_LIMIT,
-            "the load did not reach map {ROOM} (on map {})",
-            host.events.map_id
-        );
-        host.step();
-        ticks += 1;
-    }
-    assert_eq!(erased_events(&host), [true, true], "erased on arrival");
-    // Set on arrival: the title and the load roll numbers of their own.
-    if let Some(seed) = seed {
-        host.events.world.random().set_seed(seed);
-    }
-    let mut shown = false;
-    for _ in 0..PLAYED_TICKS {
-        host.step();
-        shown |= host.events.world.pictures.get(SHELF_OBJECT).is_some();
-    }
-    Some((shown, erased_events(&host)))
+fn runs(host: &EngineHost, counter: i32) -> i32 {
+    let scope = EventScope {
+        map_id: host.events.map_id,
+        event_id: 0,
+    };
+    host.events.world.variables.get_int(scope, counter)
+}
+
+fn is_erased(host: &EngineHost, event: u32) -> bool {
+    host.events
+        .actors
+        .iter()
+        .find(|actor| actor.event_id == Some(event))
+        .is_some_and(|actor| actor.is_erased())
 }
 
 #[test]
-fn the_seed_keeps_its_erased_events_erased_with_the_default_seed() {
-    let Some((shown, erased)) = play(None) else {
-        return;
-    };
-    assert!(!shown, "the shelf object was shown");
-    assert_eq!(erased, [true, true], "events 0 and 3 erased");
-}
+fn an_erased_event_stays_erased_and_never_runs_after_a_native_load() {
+    let (mut host, saves) = game();
+    support::run(&mut host, 30);
+    assert_eq!(runs(&host, ERASER_RUNS), 1, "the eraser runs once");
+    assert!(is_erased(&host, ERASER), "and is erased");
+    assert!(!is_erased(&host, KEEPER));
+    let kept_before = runs(&host, KEEPER_RUNS);
+    assert!(kept_before > 1, "the keeper runs every tick");
+    support::save_to(&mut host, 1);
+    support::assert_native_write(&host);
 
-#[test]
-fn the_seed_never_shows_the_shelf_object_even_when_the_first_roll_is_one() {
-    let Some((shown, erased)) = play(Some(seed_rolling_one())) else {
-        return;
-    };
-    assert!(!shown, "the shelf object was shown");
-    assert_eq!(erased, [true, true], "events 0 and 3 erased");
+    // A new session on the same map: the event is whole until the load puts the flag back.
+    let (mut fresh, _) = game();
+    fresh.set_save_files(saves);
+    assert!(!is_erased(&fresh, ERASER));
+    support::load_from(&mut fresh, 1);
+    assert!(is_erased(&fresh, ERASER), "the load erased it again");
+    assert!(!is_erased(&fresh, KEEPER));
+    assert_eq!(
+        runs(&fresh, ERASER_RUNS),
+        1,
+        "the counter came with the save"
+    );
+
+    support::run(&mut fresh, 60);
+    assert_eq!(
+        runs(&fresh, ERASER_RUNS),
+        1,
+        "the erased event does not run again"
+    );
+    assert!(
+        runs(&fresh, KEEPER_RUNS) > kept_before,
+        "the other event goes on"
+    );
 }

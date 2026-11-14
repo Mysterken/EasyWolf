@@ -266,12 +266,9 @@ mod tests {
         assert!((scanner.progress() - 1.0).abs() < f32::EPSILON);
     }
 
-    #[test]
-    fn a_real_game_is_scanned_to_the_end_and_reads_the_basic_buttons() {
-        let Some(data) = crate::fixtures::path("game_v300_utf8/Data") else {
-            return;
-        };
-        let mut scanner = ControlsScanner::new(crate::files::open_dir_files(&data));
+    /// Steps a scan of the game in `data` to its end, a few files at a time.
+    fn scan_to_the_end(data: &Path) -> (ControlsScanner, KeyRequirements) {
+        let mut scanner = ControlsScanner::new(crate::files::open_dir_files(data));
         let mut steps = 0;
         let found = loop {
             steps += 1;
@@ -280,10 +277,27 @@ mod tests {
                 break found;
             }
         };
-        assert!(found.confirm && found.cancel, "{found:?}");
         assert!((scanner.progress() - 1.0).abs() < f32::EPSILON);
         // Stepping a finished scan changes nothing.
         assert_eq!(scanner.step(4), Some(found));
+        (scanner, found)
+    }
+
+    #[test]
+    fn a_game_is_scanned_to_the_end_and_one_that_reads_no_key_needs_none() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data");
+        let (_, found) = scan_to_the_end(&data);
+        assert_eq!(found, KeyRequirements::NONE);
+    }
+
+    #[test]
+    fn the_sample_game_is_scanned_and_reads_the_basic_buttons() {
+        let Some(data) = crate::fixtures::path("sample_ja/Data") else {
+            return;
+        };
+        let (_, found) = scan_to_the_end(&data);
+        assert!(found.confirm && found.cancel, "{found:?}");
     }
 
     #[test]

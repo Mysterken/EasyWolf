@@ -1,9 +1,9 @@
 //! `EASYWolf` host rule: a tap walk that ends because its last step was refused runs the bump
 //! check a held direction key runs for that step, so an event with a player-touch range over
 //! impassable tiles starts. Game.exe has no tap input; this is the host's own walk
-//! (`EngineHost::start_tap_to_walk`). Runs on the v3.691 sample game (map 1): event 4 at tile
+//! (`EngineHost::start_tap_to_walk`). Runs on the official 3.691 EN sample game (map 1): event 4 at tile
 //! (5, 22) is a player-touch page with a 4 x 4 half-unit range, and the field around it is
-//! impassable. Skipped without the frozen fixtures (`.targets/fixtures/`).
+//! impassable. Skipped without the samples (`just setup-samples`).
 
 use pretty_assertions::assert_eq;
 use wolf_core::InputSnapshot;
@@ -13,7 +13,7 @@ use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 const MAP_A: u32 = 1;
 
 fn sample() -> Option<EngineHost> {
-    let data = crate::fixtures::path("sample_v3691_en/Data")?;
+    let data = crate::fixtures::path("sample_en/Data")?;
     Some(EngineHost::new(AssetLoader::load_from(Some(
         open_dir_files(&data),
     ))))

@@ -1873,22 +1873,18 @@ mod tests {
         assert_eq!(files.read("BasicData/Game.dat"), Some(vec![1, 2]));
     }
 
-    /// The UTF-8 3.x game ships `Data/SE.wolf` (the frozen `game_v300_utf8`, not checked in).
-    /// Skipped when absent.
     #[test]
-    fn a_dropped_wolf_archive_is_mounted_below_the_loose_files() {
-        let Some(archive) = crate::fixtures::read("game_v300_utf8/Data/SE.wolf") else {
-            return;
-        };
-        let sound = "SE/BGS_Amusementpark_Outside.ogg";
-        let mut game = WebGame::new();
+    fn a_dropped_container_is_mounted_below_the_loose_files() {
+        use wolf_host::stub_container::{container, registry};
+        let sound = "SE/Outside.ogg";
+        let mut game = WebGame::with_registry(registry());
         game.add_file("BasicData/Game.dat", vec![1]);
-        game.add_file("SE.wolf", archive);
+        game.add_file("SE.stub", container(&[("Outside.ogg", b"OggS")]));
         let files = game.game_files().expect("files");
         assert!(
             files
                 .read(sound)
-                .expect("from SE.wolf")
+                .expect("from SE.stub")
                 .starts_with(b"OggS")
         );
         assert_eq!(files.read("BasicData/Game.dat"), Some(vec![1]));

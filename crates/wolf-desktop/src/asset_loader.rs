@@ -170,6 +170,7 @@ mod tests {
     use wolf_core::Databases;
     use wolf_host::DirFiles;
     use wolf_host::assets::{load_autotile_textures, load_event_textures};
+    use wolf_host::stub_container::{container, registry as stub_registry};
     use wolf_host::{AssetLoader, LoadedGame};
     use wolf_parsers::WolfString;
 
@@ -435,11 +436,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The WOLF RPG Editor Sample Game (the frozen `sample_v3691_en`, not checked in).
+    /// The WOLF RPG Editor Sample Game (the frozen `sample_en`, not checked in).
     /// Skipped when absent.
     #[test]
     fn loads_sample_game_maps_by_id() {
-        let Some(dir) = crate::fixtures::path("sample_v3691_en/Data") else {
+        let Some(dir) = crate::fixtures::path("sample_en/Data") else {
             return;
         };
         let summary = |id| {
@@ -539,20 +540,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&lower);
     }
 
-    /// The v2 game (the frozen `game_v200`, not checked in) ships `Data.wolf`
-    /// beside a loose `Data` folder. Skipped when absent.
-    fn v200_dir() -> Option<PathBuf> {
-        let wolf = crate::fixtures::path("game_v200/Data.wolf")?;
-        wolf.parent().map(Path::to_path_buf)
+    /// Every file below `dir` as a path relative to it (with `/`) and its bytes.
+    fn files_below(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(root: &Path, dir: &Path, found: &mut Vec<(String, Vec<u8>)>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, found);
+                } else {
+                    let relative = path.strip_prefix(root).unwrap();
+                    let name = relative.to_string_lossy().replace('\\', "/");
+                    found.push((name, std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(dir, dir, &mut found);
+        found.sort();
+        found
     }
 
+    /// The blank project's `Data` tree as one `Data.stub` container.
+    fn blank_project_container() -> Vec<u8> {
+        let files = files_below(&fixture_dir());
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        container(&files)
+    }
+
+    /// A game that is one container, named as the data source, boots as its loose tree does.
     #[test]
-    fn boots_v200_from_the_archive_path() {
-        let Some(dir) = v200_dir() else { return };
-        let archive = dir.join("Data.wolf");
-        assert!(is_data_dir(&archive));
-        let game = load_from(Some(&archive));
-        let loose = load_from(Some(&dir.join("Data")));
+    fn boots_from_a_container_path() {
+        let dir = scratch_dir("container-path");
+        let archive = dir.join("Data.stub");
+        std::fs::write(&archive, blank_project_container()).unwrap();
+        let registry = stub_registry();
+        assert!(super::is_data_dir(&archive, &registry));
+        let game = super::load_from(Some(&archive), &registry);
+        let loose = load_from(Some(&fixture_dir()));
         assert!(
             !game.synthetic.contains(&"game data"),
             "{:?}",
@@ -571,112 +598,65 @@ mod tests {
         assert_eq!(game.synthetic, loose.synthetic);
         assert!(!game.common_events.is_empty());
         assert!(game.databases.system.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn boots_v200_from_an_archive_only_folder() {
-        let Some(dir) = v200_dir() else { return };
-        let only = scratch_dir("archive-only");
-        std::os::unix::fs::symlink(dir.join("Data.wolf"), only.join("Data.wolf")).unwrap();
-        assert!(
-            only.read_dir()
-                .unwrap()
-                .flatten()
-                .all(|e| e.file_name() == "Data.wolf" || e.file_name() == "MapChip")
-        );
-        std::fs::remove_dir(only.join("MapChip")).unwrap();
-        assert!(is_data_dir(&only));
-        assert_eq!(discover_data_dir(Some(&only)), Some(only.clone()));
-        let game = load_from(Some(&only));
-        let loose = load_from(Some(&dir.join("Data")));
+    fn boots_from_a_folder_holding_only_a_container() {
+        let only =
+            std::env::temp_dir().join(format!("easywolf-container-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&only);
+        std::fs::create_dir_all(&only).unwrap();
+        std::fs::write(only.join("Data.stub"), blank_project_container()).unwrap();
+        let registry = stub_registry();
+        assert!(super::mounts_archives(&only, &registry));
+        let game = super::load_from(Some(&only), &registry);
+        let loose = load_from(Some(&fixture_dir()));
         assert_eq!(game.title, loose.title);
         assert_eq!(game.synthetic, loose.synthetic);
         assert_eq!(game.player_start, loose.player_start);
         let _ = std::fs::remove_dir_all(&only);
     }
 
-    /// The v2 game's `Data.wolf` and the UTF-8 3.x game's `SE.wolf` (frozen, not
-    /// checked in), if both are present.
-    #[cfg(unix)]
-    fn archive_pair() -> Option<(PathBuf, PathBuf)> {
-        let data = crate::fixtures::path("game_v200/Data.wolf")?;
-        let sound = crate::fixtures::path("game_v300_utf8/Data/SE.wolf")?;
-        Some((data, sound))
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn data_wolf_path_also_mounts_sibling_archives() {
-        let Some((data, sound)) = archive_pair() else {
-            return;
-        };
-        let dir = scratch_dir("siblings");
-        std::os::unix::fs::symlink(&data, dir.join("data.WOLF")).unwrap();
-        std::os::unix::fs::symlink(&sound, dir.join("SE.wolf")).unwrap();
-        let files = open_files(&dir.join("data.WOLF"));
-        assert!(files.read("BasicData/Game.dat").is_some());
-        let sound = "SE/BGS_Amusementpark_Outside.ogg";
-        assert!(
-            files
-                .read(sound)
-                .expect("sibling SE.wolf")
-                .starts_with(b"OggS")
-        );
-        assert!(files.list("SE").contains(&sound.to_owned()));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn relative_data_wolf_path_mounts_the_root_once() {
-        let Some((data, sound)) = archive_pair() else {
-            return;
-        };
-        let dir = scratch_dir("relative-data-wolf");
-        std::os::unix::fs::symlink(&data, dir.join("Data.wolf")).unwrap();
-        std::os::unix::fs::symlink(&sound, dir.join("SE.wolf")).unwrap();
-        let files = wolf_host::open_archive_files(&dir.join("Data.wolf")).unwrap();
-        let listed = files.list("");
-        assert_eq!(listed.iter().filter(|p| *p == "BasicData").count(), 1);
-        assert!(listed.contains(&"SE".to_owned()), "{listed:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
     #[test]
     fn custom_archive_path_mounts_only_itself() {
-        let Some((data, sound)) = archive_pair() else {
-            return;
-        };
         let dir = scratch_dir("custom-archive");
-        std::os::unix::fs::symlink(&data, dir.join("Data.wolf")).unwrap();
-        std::os::unix::fs::symlink(&sound, dir.join("Custom.wolf")).unwrap();
-        let files = open_files(&dir.join("Custom.wolf"));
-        assert!(files.read("BGS_Amusementpark_Outside.ogg").is_some());
+        std::fs::write(dir.join("Data.stub"), blank_project_container()).unwrap();
+        std::fs::write(
+            dir.join("Custom.stub"),
+            container(&[("Sound.ogg", b"OggS".as_slice())]),
+        )
+        .unwrap();
+        let files = super::open_files(&dir.join("Custom.stub"), &stub_registry());
+        assert!(files.read("Sound.ogg").is_some());
         assert_eq!(
             files.read("BasicData/Game.dat"),
             None,
-            "no sibling Data.wolf"
+            "no sibling Data container"
         );
-        assert_eq!(files.read("Custom/BGS_Amusementpark_Outside.ogg"), None);
+        assert_eq!(files.read("Custom/Sound.ogg"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The UTF-8 3.x game keeps its sound effects in `Data/SE.wolf` (the frozen `game_v300_utf8`,
-    /// not checked in). Skipped when absent.
+    /// A game's sound effects in `Data/SE.<container>` are read below `SE/`, beside the loose files.
     #[test]
-    fn v300_utf8_vfs_reads_archive_audio() {
-        let Some(dir) = crate::fixtures::path("game_v300_utf8/Data") else {
-            return;
-        };
-        let files = open_files(&dir);
-        let sound = "SE/BGS_Amusementpark_Outside.ogg";
-        let bytes = files.read(sound).expect("sound from SE.wolf");
+    fn a_sound_container_in_the_data_folder_serves_its_sounds_below_the_loose_files() {
+        let dir = scratch_dir("sound-container");
+        std::fs::create_dir_all(dir.join("BasicData")).unwrap();
+        std::fs::write(dir.join("BasicData/Game.dat"), b"dat").unwrap();
+        let sound = "SE/Outside.ogg";
+        std::fs::write(
+            dir.join("SE.stub"),
+            container(&[("Outside.ogg", b"OggS".as_slice())]),
+        )
+        .unwrap();
+        let files = super::open_files(&dir, &stub_registry());
+        let bytes = files.read(sound).expect("sound from SE.stub");
         assert!(bytes.starts_with(b"OggS"));
         assert!(files.list("SE").contains(&sound.to_owned()));
         // Loose files still come from the disk.
-        assert!(files.read("BasicData/Game.dat").is_some());
+        assert_eq!(files.read("BasicData/Game.dat"), Some(b"dat".to_vec()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

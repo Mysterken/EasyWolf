@@ -1,9 +1,7 @@
-//! A one-line message drawn with each reference game's own fonts leaves ink in its text rows.
+//! A one-line message drawn with each sample game's own fonts leaves ink in its text rows.
 //!
-//! The golden frames of the message checkpoints once showed an empty window; the text was drawn
-//! but the frame scored was one after the replay's next tap. This keeps the other half honest: a
-//! game that loads its fonts draws its message. A target whose folder is absent (a synthetic CI
-//! checkout has no `.targets/`), or a host without the game's fonts, is skipped.
+//! A game that loads its fonts draws its message. A sample that is not installed, or a host without
+//! the game's fonts, is skipped.
 
 use std::rc::Rc;
 
@@ -11,26 +9,17 @@ use wolf_core::message::display_lines_with;
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_render::{FrameBuffer, InlineImages, MessageOrigin, WindowStyle, render_message};
 
-const TARGETS: [(&str, &str); 4] = [
-    ("sample", "sample_v3691_en/Data"),
-    ("v200", "game_v200/Data"),
-    ("v3", "sample_v3733_ja/Data"),
-    ("v300_utf8", "game_v300_utf8/Data"),
-];
+const SAMPLES: [&str; 2] = ["sample_ja", "sample_en"];
 
 /// Pixels that are not the cleared background in the rows of the screen's lower quarter.
-fn ink_in_lower_rows(target: &str, data: &str) -> Option<usize> {
-    let data_dir = crate::fixtures::at(data);
-    if !data_dir.is_dir() {
-        eprintln!("skipped {target}: {} not found", data_dir.display());
-        return None;
-    }
+fn ink_in_lower_rows(sample: &str) -> Option<usize> {
+    let data_dir = crate::fixtures::path(&format!("{sample}/Data"))?;
     let files = open_dir_files(&data_dir);
     let mut host = EngineHost::new(AssetLoader::load_from(Some(Rc::clone(&files))));
     host.use_system_fonts();
     host.use_high_res_ui();
     if host.fonts.borrow().loaded_slots().is_empty() {
-        eprintln!("skipped {target}: the host has none of the game's fonts");
+        eprintln!("skipped: {sample}/Data: the host has none of the game's fonts");
         return None;
     }
     host.render();
@@ -67,12 +56,12 @@ fn ink_in_lower_rows(target: &str, data: &str) -> Option<usize> {
 }
 
 #[test]
-fn every_reference_game_draws_its_message_text() {
-    for (target, data) in TARGETS {
-        if let Some(ink) = ink_in_lower_rows(target, data) {
+fn every_sample_draws_its_message_text() {
+    for sample in SAMPLES {
+        if let Some(ink) = ink_in_lower_rows(sample) {
             assert!(
                 ink > 100,
-                "{target}: only {ink} text pixels in the message rows"
+                "{sample}: only {ink} text pixels in the message rows"
             );
         }
     }

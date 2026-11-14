@@ -1,87 +1,74 @@
-//! What a Game.exe save holds beyond its own map is the game's after a load: the self variables
-//! of the events of other maps (the intro of the UTF-8 3.x game's map 151 is an autorun event that runs
-//! once, and the saved game has run it) and the play time the slot list shows. The game's own title and load screen run.
-//! Skipped without the frozen fixtures (`.targets/fixtures/`).
+//! What a native save holds beyond its own map is the game's after a load: the self variables of
+//! the events of other maps. Map 2's intro is an autorun page that plays once; its own self
+//! variable 0 records that it has, and the page that shows afterwards does nothing. A game saved
+//! back on map 1 must not play the intro again when the hero walks into map 2.
 
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
-use wolf_core::picture::PictureSource;
-use wolf_core::{InputSnapshot, MemorySaves, SaveFiles};
-use wolf_host::{AssetLoader, EngineHost, open_dir_files};
+use wolf_core::MemorySaves;
+use wolf_core::event::{TRIGGER_ACTION_KEY, TRIGGER_AUTORUN};
+use wolf_core::interpreter::OPCODE_MESSAGE;
+use wolf_host::{EngineHost, MemoryFiles};
+use wolf_parsers::WolfString;
+use wolf_parsers::map::WolfMapEvent;
 
-/// Ticks the title takes before it takes a key.
-const TITLE_TICKS: u32 = 400;
-/// The most ticks a load may take to reach a map.
-const LOAD_LIMIT: u32 = 1200;
-/// The map the intro of the UTF-8 3.x game save plays on.
-const ROOM: u32 = 151;
+use crate::support::map_file::map_file;
+use crate::support::{self, command, command_with_strings, page};
 
-fn press_confirm(host: &mut EngineHost, wait: u32) {
-    host.input = InputSnapshot {
-        action: true,
-        ..InputSnapshot::default()
-    };
-    for _ in 0..6 {
-        host.step();
-    }
-    host.input = InputSnapshot::default();
-    for _ in 0..wait {
-        host.step();
-    }
-}
+const HOME: u32 = 1;
+/// The map the intro plays on.
+const ROOM: u32 = 2;
+/// The event of [`ROOM`] with the intro.
+const INTRO: u32 = 11;
+/// Self variable 0 of the running event.
+const OWN_SELF_VARIABLE_0: i32 = 1_100_000;
+/// The same variable of event [`INTRO`] (`1_000_000 + 10 * 11`), as a page condition names it.
+const INTRO_SELF_VARIABLE_0: i32 = 1_000_110;
+/// Ticks the hero stays in the room.
+const STAY: u32 = 120;
 
-/// The UTF-8 3.x game at its title, `save` (the seed's bytes) in slot 1; `None` without the game.
-fn start_v300_utf8(save: impl Fn(Vec<u8>) -> Vec<u8>) -> Option<EngineHost> {
-    let data = crate::fixtures::path("game_v300_utf8/Data")?;
-    let seed = crate::fixtures::read("game_v300_utf8/load_seed/Save/SaveData01.sav")?;
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
-    host.use_system_fonts();
-    host.use_high_res_ui();
-    host.use_game_step_unit();
-    let saves = MemorySaves::new();
-    saves.write("Save/SaveData01.sav", &save(seed));
-    saves.write(
-        "Save/System.sav",
-        &crate::fixtures::read("game_v300_utf8/load_seed/Save/System.sav")?,
+/// Map 2's event 11: page 0 plays the intro (a message), then sets the event's self variable 0
+/// to 1; page 1 shows once that variable is 1 and has nothing to do.
+fn intro_event() -> WolfMapEvent {
+    let intro = page(
+        TRIGGER_AUTORUN,
+        vec![
+            command_with_strings(OPCODE_MESSAGE, &[], &["Welcome home."]),
+            command(121, &[OWN_SELF_VARIABLE_0, 1, 0, 0]),
+        ],
     );
-    host.set_save_files(Rc::new(saves));
-    for _ in 0..TITLE_TICKS {
-        host.step();
-    }
-    Some(host)
-}
-
-/// The UTF-8 3.x game loaded through the title's つづきから and the first slot.
-fn load_v300_utf8(save: impl Fn(Vec<u8>) -> Vec<u8>) -> Option<EngineHost> {
-    let mut host = start_v300_utf8(save)?;
-    press_confirm(&mut host, 150);
-    press_confirm(&mut host, 0);
-    Some(host)
-}
-
-/// Steps until the host is on `map`.
-fn run_to_map(host: &mut EngineHost, map: u32) {
-    let mut ticks = 0;
-    while host.events.map_id != map {
-        assert!(
-            ticks < LOAD_LIMIT,
-            "never reached map {map} (on map {})",
-            host.events.map_id
-        );
-        host.step();
-        ticks += 1;
+    let mut after = page(TRIGGER_ACTION_KEY, Vec::new());
+    after.condition_operators[0] = 0x21;
+    after.condition_variables[0] = INTRO_SELF_VARIABLE_0;
+    after.condition_values[0] = 1;
+    WolfMapEvent {
+        id: INTRO,
+        name: WolfString::new("intro"),
+        x: 3,
+        y: 3,
+        pages: vec![intro, after],
     }
 }
 
-/// The ticks, of the 600 after the first 10 in the room, that an event holds the game.
+fn files() -> MemoryFiles {
+    let mut files = MemoryFiles::new();
+    files.insert("MapData/Map001.mps", map_file(10, 8, &[]));
+    files.insert("MapData/Map002.mps", map_file(10, 8, &[intro_event()]));
+    files
+}
+
+fn game() -> (EngineHost, Rc<MemorySaves>) {
+    support::native_host(files())
+}
+
+/// The ticks, of [`STAY`] after the hero has been in the room for 10, that an event holds the
+/// game.
 fn busy_ticks_in_the_room(host: &mut EngineHost) -> Vec<u32> {
-    run_to_map(host, ROOM);
+    host.transfer(ROOM, 5, 5).expect("the room's map");
     // The transfer's own transition is over by then.
-    for _ in 0..10 {
-        host.step();
-    }
-    (0..600)
+    support::run(host, 10);
+    (0..STAY)
         .filter(|_| {
             host.step();
             host.events.is_busy()
@@ -89,21 +76,51 @@ fn busy_ticks_in_the_room(host: &mut EngineHost) -> Vec<u32> {
         .collect()
 }
 
-#[test]
-fn the_saved_game_does_not_replay_the_intro_of_map_151() {
-    // Event 11 of map 151, "初期イベント", is an autorun page that opens on a branch reading its
-    // own self variable 0; the save holds 1 there (the table of other maps' self variables), so
-    // the page's branch is skipped and the room is free from the first tick.
-    let Some(mut host) = load_v300_utf8(|seed| seed) else {
-        return;
-    };
-    run_to_map(&mut host, 190);
+/// A game that played the intro in the room, came back home and saved into slot 1.
+fn saved_after_the_intro() -> Rc<MemorySaves> {
+    let (mut host, saves) = game();
+    let busy = busy_ticks_in_the_room(&mut host);
+    assert!(
+        busy.len() > 5,
+        "the intro holds the game while its message shows"
+    );
+    // The message closes on a confirm; the event then records that it has run.
+    support::tap_action(&mut host);
+    support::run(&mut host, 20);
     assert_eq!(
         host.events
             .world
             .variables
             .self_vars
-            .get(&(ROOM, 11))
+            .get(&(ROOM, INTRO))
+            .map(|v| v[0]),
+        Some(1)
+    );
+    host.transfer(HOME, 5, 5).expect("home");
+    support::run(&mut host, 10);
+    support::save_to(&mut host, 1);
+    support::assert_native_write(&host);
+    saves
+}
+
+#[test]
+fn the_saved_game_does_not_replay_the_intro_of_the_other_map() {
+    let saves = saved_after_the_intro();
+    let (mut host, _) = game();
+    host.set_save_files(saves);
+    // A fresh game has run no intro: nothing is recorded for the room.
+    assert_eq!(
+        host.events.world.variables.self_vars.get(&(ROOM, INTRO)),
+        None
+    );
+    support::load_from(&mut host, 1);
+    assert_eq!(host.events.map_id, HOME, "the load puts the hero back home");
+    assert_eq!(
+        host.events
+            .world
+            .variables
+            .self_vars
+            .get(&(ROOM, INTRO))
             .map(|v| v[0]),
         Some(1),
         "a load puts the save's self variables in place"
@@ -112,44 +129,23 @@ fn the_saved_game_does_not_replay_the_intro_of_map_151() {
 }
 
 #[test]
-fn with_self_variable_0_of_event_11_at_zero_the_room_plays_its_intro() {
-    // The same load with that one self variable of event 11 at 0, as a fresh game has it (the
-    // engine had it so before the table was read): the autorun page plays the dialogue.
-    let Some(mut host) = load_v300_utf8(|seed| seed) else {
-        return;
-    };
-    run_to_map(&mut host, 190);
+fn with_the_self_variable_at_zero_the_room_plays_its_intro() {
+    // The same load with that one self variable of the event at 0, as a fresh game has it: the
+    // autorun page plays its message.
+    let saves = saved_after_the_intro();
+    let (mut host, _) = game();
+    host.set_save_files(saves);
+    support::load_from(&mut host, 1);
     host.events
         .world
         .variables
         .self_vars
-        .get_mut(&(ROOM, 11))
-        .unwrap()[0] = 0;
+        .get_mut(&(ROOM, INTRO))
+        .expect("the load restored the event's variables")[0] = 0;
     let busy = busy_ticks_in_the_room(&mut host);
     assert!(
-        busy.len() > 300,
+        busy.len() > 5,
         "the intro held the game for {} ticks",
         busy.len()
     );
-}
-
-#[test]
-fn the_slot_list_shows_the_play_time_of_the_save() {
-    // The seed's play counter reads 3622 frames, 60 seconds: the common event that draws the slot
-    // splits system variable 29 into 0 hours and 1 minute.
-    let Some(mut host) = start_v300_utf8(|seed| seed) else {
-        return;
-    };
-    press_confirm(&mut host, 200);
-    let texts: Vec<String> = host
-        .events
-        .world
-        .pictures
-        .iter()
-        .filter_map(|(_, picture)| match &picture.source {
-            PictureSource::Text(text) => Some(text.lines[0].text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(texts.contains(&" 0：01".to_owned()), "{texts:?}");
 }

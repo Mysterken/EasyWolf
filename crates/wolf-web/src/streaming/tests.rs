@@ -155,7 +155,7 @@ fn a_map_that_is_not_fetched_or_does_not_parse_adds_nothing() {
 
 #[test]
 fn a_fetched_neighbour_brings_its_own_files_but_not_its_neighbours() {
-    let Some(bytes) = crate::fixtures::read("sample_v3691_en/Data/MapData/SampleMapB.mps") else {
+    let Some(bytes) = crate::fixtures::read("sample_en/Data/MapData/SampleMapB.mps") else {
         return;
     };
     let index = index_of_files(&["MapData/SampleMapB.mps"]);

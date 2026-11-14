@@ -11,7 +11,7 @@ mod tests {
 
     /// The Sample Game's frozen `Data` folder (not checked in).
     fn sample_game_files() -> Option<Vec<(String, Vec<u8>)>> {
-        let data = crate::fixtures::path("sample_v3691_en/Data")?;
+        let data = crate::fixtures::path("sample_en/Data")?;
         let Ok(dir) = std::fs::read_dir(data.join("BasicData")) else {
             return None;
         };

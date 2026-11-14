@@ -440,16 +440,12 @@ fn executables_are_never_data_files() {
     assert_eq!(files_of(&loaded), ["BasicData"].map(String::from));
 }
 
-/// The Sample Game's `Game.exe` holds an icon (the frozen `sample_v3691_en`, not checked in).
+/// A `Game.exe` whose resources hold an icon is harvested from inside a packed game.
 #[test]
 #[cfg(all(feature = "archive-7z", feature = "archive-rar"))]
-fn the_icon_of_a_real_game_exe_is_harvested() {
-    let (Some(exe), Some(dat)) = (
-        crate::fixtures::read("sample_v3691_en/Game.exe"),
-        crate::fixtures::read("sample_v3691_en/Data/BasicData/Game.dat"),
-    ) else {
-        return;
-    };
+fn the_icon_of_a_game_exe_is_harvested() {
+    let exe = wolf_parsers::pe_icon::fixture::synthetic_pe(b"icon image", 4, 4);
+    let dat = fixture_game_dat();
     let bytes = zip(&[
         (b"Sample/Game.exe", &exe, true),
         (b"Sample/Data/BasicData/Game.dat", &dat, true),
@@ -457,6 +453,7 @@ fn the_icon_of_a_real_game_exe_is_harvested() {
     let loaded = load_zip(&bytes).unwrap();
     let ico = loaded.icon.expect("an icon");
     assert_eq!(&ico[..6], &[0, 0, 1, 0, 1, 0]);
+    assert!(ico.ends_with(b"icon image"));
     let files = crate::open_memory_files(loaded.files);
     assert_eq!(files.read("BasicData/Game.dat"), Some(dat));
     assert!(crate::game_title(files.as_ref()).is_some());
@@ -1251,12 +1248,14 @@ fn a_loose_game_ico_in_a_zip_is_the_icon_before_the_exe() {
 }
 
 #[test]
-fn the_icon_of_a_real_folder_is_the_games_exe() {
-    let Some(exe) = crate::fixtures::path("sample_v3691_en/Game.exe") else {
-        return;
-    };
-    let root = exe.parent().unwrap().to_path_buf();
-    let described = GameDescriptor::from_dir(&root).unwrap();
+fn the_icon_of_a_folder_is_the_games_exe() {
+    let temp = TempDir::new();
+    temp.write(
+        "Game.exe",
+        &wolf_parsers::pe_icon::fixture::synthetic_pe(b"icon image", 4, 4),
+    );
+    temp.write("Data/BasicData/Game.dat", &fixture_game_dat());
+    let described = GameDescriptor::from_dir(&temp.0).unwrap();
     assert_eq!(&described.icon.expect("an icon")[..6], &[0, 0, 1, 0, 1, 0]);
     assert!(!described.title.is_empty());
 }

@@ -1,7 +1,7 @@
 //! `EASYWolf` host rule: a tap on a map event the action key can start walks the hero to the
 //! nearest tile from which the key would reach it, turns the hero toward it and presses Confirm
-//! once (`EngineHost::tap_interact`). Not Game.exe behaviour. Runs on the v3.691 sample game
-//! (map 1 `SampleMapA`); skipped without the frozen fixtures (`.targets/fixtures/`).
+//! once (`EngineHost::tap_interact`). Not Game.exe behaviour. Runs on the official 3.691 EN sample game
+//! (map 1 `SampleMapA`); skipped without the samples (`just setup-samples`).
 
 use pretty_assertions::assert_eq;
 use wolf_core::input::MouseState;
@@ -21,7 +21,7 @@ const YUICHI: u32 = 0;
 const CHEST: u32 = 12;
 
 fn sample() -> Option<EngineHost> {
-    let data = crate::fixtures::path("sample_v3691_en/Data")?;
+    let data = crate::fixtures::path("sample_en/Data")?;
     Some(EngineHost::new(AssetLoader::load_from(Some(
         open_dir_files(&data),
     ))))

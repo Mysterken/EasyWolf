@@ -1,23 +1,31 @@
-//! The play time (system variable 29) after loading a Game.exe save through the game's own
-//! title and load screens: the load brings back the seconds the save holds, and the clock
-//! counts on from them. Skipped without the frozen fixtures (`.targets/fixtures/`).
+//! The play time (system variable 29) after a load on the official samples: a save the sample
+//! writes itself holds the seconds played, the load brings them back, and the clock counts on
+//! from them. The synthetic builds are in `play_time_v200`. Skipped without the samples
+//! (`just setup-samples`).
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
+use wolf_core::MemorySaves;
 use wolf_core::play_time::MonotonicClock;
-use wolf_core::save::{NativeSave, SYSTEM_PLAY_TIME};
-use wolf_core::{InputSnapshot, MemorySaves, SaveFiles};
+use wolf_core::save::SYSTEM_PLAY_TIME;
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 
-/// Ticks the title takes before it takes a key.
-const TITLE_TICKS: u32 = 400;
-/// The most ticks a load may take to reach the saved map.
-const LOAD_LIMIT: u32 = 1200;
+use crate::support;
+
+/// The seconds the first session plays before it saves.
+const PLAYED: i32 = 754;
 
 #[derive(Default)]
 struct FakeClock(Cell<u64>);
+
+impl FakeClock {
+    fn set_seconds(&self, seconds: i32) {
+        self.0
+            .set(u64::try_from(seconds).expect("a time after the start") * 1000);
+    }
+}
 
 impl MonotonicClock for FakeClock {
     fn now_ms(&self) -> u64 {
@@ -25,94 +33,52 @@ impl MonotonicClock for FakeClock {
     }
 }
 
-fn press_confirm(host: &mut EngineHost, wait: u32) {
-    host.input = InputSnapshot {
-        action: true,
-        ..InputSnapshot::default()
-    };
-    for _ in 0..6 {
-        host.step();
-    }
-    host.input = InputSnapshot::default();
-    for _ in 0..wait {
-        host.step();
-    }
+fn seconds(host: &EngineHost) -> i32 {
+    host.events.world.variables.system_var(SYSTEM_PLAY_TIME)
 }
 
-/// Loads slot 1 of `target`'s `save_dir` with the clock held still, then lets 3 seconds pass.
-/// Returns (the seconds the save holds, variable 29 after the load, variable 29 3 s later).
-fn load(target: &str, save_dir: &str) -> Option<(i32, i32, i32)> {
-    let (data, save_dir) = (
-        crate::fixtures::at(&format!("{target}/Data")),
-        crate::fixtures::at(&format!("{target}/{save_dir}")),
-    );
-    if !data.is_dir() || !save_dir.is_dir() {
-        eprintln!(
-            "skipped: {} or {} not found",
-            data.display(),
-            save_dir.display()
-        );
-        return None;
-    }
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
-    host.use_system_fonts();
-    host.use_high_res_ui();
-    host.use_game_step_unit();
+/// A host of the sample in `data` with the clock held still, sharing `saves`.
+fn game(data: &std::path::Path, saves: Rc<MemorySaves>) -> (EngineHost, Rc<FakeClock>) {
+    let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(data))));
     let clock = Rc::new(FakeClock::default());
     host.set_clock(clock.clone());
-    let saves = MemorySaves::new();
-    for entry in std::fs::read_dir(&save_dir).ok()?.filter_map(Result::ok) {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".sav") {
-            saves.write(&format!("Save/{name}"), &std::fs::read(entry.path()).ok()?);
-        }
-    }
-    host.set_save_files(Rc::new(saves));
-    let state = NativeSave::parse(&std::fs::read(save_dir.join("SaveData01.sav")).ok()?)
-        .ok()?
-        .native_state()
-        .ok()?;
-    let map = u32::try_from(state.map.id).ok()?;
-    let saved = state.play_seconds?;
-
-    for _ in 0..TITLE_TICKS {
-        host.step();
-    }
-    press_confirm(&mut host, 150);
-    press_confirm(&mut host, 0);
-    let mut ticks = 0;
-    while host.events.map_id != map {
-        assert!(
-            ticks < LOAD_LIMIT,
-            "{target}: the load did not reach map {map}"
-        );
-        host.step();
-        ticks += 1;
-    }
-    for _ in 0..10 {
-        host.step();
-    }
-    let loaded = host.events.world.variables.system_var(SYSTEM_PLAY_TIME);
-    clock.0.set(3000);
-    host.step();
-    let later = host.events.world.variables.system_var(SYSTEM_PLAY_TIME);
-    Some((saved, loaded, later))
+    host.set_save_files(saves);
+    (host, clock)
 }
 
 #[test]
 fn a_load_keeps_the_saved_play_time_and_counts_on_from_it() {
-    for (target, dir) in [
-        ("sample_v3691_en", "goldens/Save"),
-        ("sample_v3733_ja", "goldens/Save"),
-    ] {
-        let Some((saved, loaded, later)) = load(target, dir) else {
+    for sample in ["sample_ja", "sample_en"] {
+        let Some(data) = crate::fixtures::path(&format!("{sample}/Data")) else {
             continue;
         };
-        assert!(saved > 0, "{target}: the fixture holds a play time");
+        let saves = Rc::new(MemorySaves::new());
+        let (mut first, clock) = game(&data, saves.clone());
+        clock.set_seconds(PLAYED);
+        first.step();
         assert_eq!(
-            loaded, saved,
-            "{target}: the load zeroed or changed variable 29"
+            seconds(&first),
+            PLAYED,
+            "{sample}: the clock counts seconds"
         );
-        assert_eq!(later, saved + 3, "{target}: the clock did not count on");
+        support::save_to(&mut first, 1);
+        support::assert_native_write(&first);
+
+        let (mut second, clock) = game(&data, saves);
+        second.step();
+        assert_eq!(seconds(&second), 0, "{sample}: a new session starts at 0");
+        support::load_from(&mut second, 1);
+        assert_eq!(
+            seconds(&second),
+            PLAYED,
+            "{sample}: the load zeroed or changed variable 29"
+        );
+        clock.set_seconds(3);
+        second.step();
+        assert_eq!(
+            seconds(&second),
+            PLAYED + 3,
+            "{sample}: the clock did not count on"
+        );
     }
 }

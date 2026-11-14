@@ -525,7 +525,7 @@ pub(crate) mod tests {
     };
 
     fn sample_data() -> Option<PathBuf> {
-        crate::fixtures::path("sample_v3691_en/Data")
+        crate::fixtures::path("sample_en/Data")
     }
 
     /// The Ogg CRC of one page, bit by bit.
@@ -559,8 +559,7 @@ pub(crate) mod tests {
     fn an_ogg_file_with_a_shift_jis_vendor_string_plays_once_repaired() {
         // A game's music file: the vendor string of the comment header
         // (the second page) is not UTF-8, which the decoder refuses.
-        let Some(mut bytes) =
-            crate::fixtures::read("sample_v3733_ja/Data/SystemFile/SE_Cursor.ogg")
+        let Some(mut bytes) = crate::fixtures::read("sample_ja/Data/SystemFile/SE_Cursor.ogg")
         else {
             return;
         };
@@ -965,9 +964,10 @@ pub(crate) mod tests {
 
     #[test]
     fn resolves_files_relative_to_data_or_their_folder() {
-        let Some(dir) = sample_data() else {
-            return;
-        };
+        let dir = std::env::temp_dir().join(format!("easywolf-relative-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("SE")).unwrap();
+        std::fs::write(dir.join("SE/System_Get2_wolf.ogg"), b"x").unwrap();
         let audio = DesktopAudio::silent(Some(dir.clone()));
         let get = dir.join("SE/System_Get2_wolf.ogg");
         assert_eq!(
@@ -986,6 +986,7 @@ pub(crate) mod tests {
             Some(get)
         );
         assert_eq!(audio.library.files.resolve("SE/Nope.ogg", "SE"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

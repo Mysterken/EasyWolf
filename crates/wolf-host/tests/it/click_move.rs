@@ -1,7 +1,7 @@
-//! Common event 40 "■左クリック自動移動切り替え" of the Woditor 3.733 sample (the click-move
+//! Common event 40 "■左クリック自動移動切り替え" of the Woditor 3.736 sample (the click-move
 //! the 自動移動海賊 of `SampleMapA` switches on): turned on with the call the pirate makes, it
 //! turns a click into a destination tile, asks `<<FIND_PATH_DIR…>>` for the way, and walks the
-//! hero there. Skipped without the frozen fixtures (`.targets/fixtures/`).
+//! hero there. Skipped without the samples (`just setup-samples`).
 
 use pretty_assertions::assert_eq;
 use wolf_core::find_path::{PathTiles, run_find_path};
@@ -18,7 +18,7 @@ const MAP: u32 = 1;
 const CLICK_MOVE: u32 = 40;
 
 fn sample() -> Option<EngineHost> {
-    let data = crate::fixtures::path("sample_v3733_ja/Data")?;
+    let data = crate::fixtures::path("sample_ja/Data")?;
     Some(EngineHost::new(AssetLoader::load_from(Some(
         open_dir_files(&data),
     ))))

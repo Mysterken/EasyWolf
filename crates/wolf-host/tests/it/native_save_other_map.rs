@@ -1,34 +1,23 @@
-//! A save written on another map than the one it was loaded on: a real save is loaded, the
-//! hero is transferred to another map, the engine saves, and the map record,
-//! hero, variables and changeable database of the written file are the
-//! engine's. Skipped without the frozen fixtures (`.targets/fixtures/`).
+//! A save written on another map than the one it was loaded on: a save the sample wrote is
+//! loaded, the hero is transferred to another map, the engine saves, and the map record, hero,
+//! variables and changeable database of the written file are the engine's. Skipped without the
+//! samples (`just setup-samples`).
 
 use std::rc::Rc;
 
-use wolf_core::interpreter::{ControlInput, OPCODE_SAVE_LOAD};
+use wolf_core::MemorySaves;
+use wolf_core::SaveFiles;
 use wolf_core::native_stream::NativeStream;
 use wolf_core::save::{MapTiles, NativeSave, SaveWrite};
-use wolf_core::variables::EventScope;
-use wolf_core::{InputSnapshot, MemorySaves, SaveFiles};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
-use wolf_parsers::EventCommand;
 
-const LOAD_LIMIT: u32 = 1200;
-const BOOT_TICKS: u32 = 5;
-const SAVE_MODE_SAVE: i32 = 0;
-const SAVE_MODE_LOAD: i32 = 1;
-const SLOT_FILE: &str = "Save/SaveData01.sav";
+use crate::support;
+
 const WRITTEN_FILE: &str = "Save/SaveData02.sav";
-
-fn command(mode: i32, slot: i32) -> EventCommand {
-    EventCommand {
-        command_type: OPCODE_SAVE_LOAD,
-        int_args: vec![mode, slot],
-        branch_depth: 0,
-        str_args: Vec::new(),
-        route: None,
-    }
-}
+/// The sample's first map, `SampleMapA`, where its save is made.
+const MAP_A: u32 = 1;
+/// The tile of `SampleMapA` the first session's hero stands on when it saves.
+const BASE_TILE: (i32, i32) = (15, 23);
 
 /// What the run leaves to check.
 struct Run {
@@ -38,86 +27,39 @@ struct Run {
     lost: Vec<String>,
 }
 
-/// Loads slot 1 of `save_dir` on `target`, transfers the hero to tile `to` of map `other`, edits
-/// V[3], and saves as slot 2.
-fn run(target: &str, save_dir: &str, other: u32, to: (i32, i32)) -> Option<Run> {
-    let (data, save_dir) = (
-        crate::fixtures::at(&format!("{target}/Data")),
-        crate::fixtures::at(&format!("{target}/{save_dir}")),
-    );
-    if !data.is_dir() || !save_dir.is_dir() {
-        eprintln!(
-            "skipped: {} or {} not found",
-            data.display(),
-            save_dir.display()
-        );
-        return None;
-    }
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
+fn sample_host(data: &std::path::Path, saves: Rc<MemorySaves>) -> EngineHost {
+    let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(data))));
     host.use_system_fonts();
     host.use_high_res_ui();
     host.use_game_step_unit();
-    let saves = Rc::new(MemorySaves::new());
-    saves.write(
-        SLOT_FILE,
-        &std::fs::read(save_dir.join("SaveData01.sav")).unwrap(),
-    );
-    host.set_save_files(saves.clone());
-    let saved_map = NativeSave::parse(&saves.read(SLOT_FILE).unwrap())
-        .unwrap()
-        .native_state()
-        .unwrap()
-        .map
-        .id;
-    let saved_map = u32::try_from(saved_map).unwrap();
-    assert_ne!(saved_map, other, "the test needs another map");
+    host.set_save_files(saves);
+    host
+}
 
-    for _ in 0..BOOT_TICKS {
-        host.step();
-    }
-    let scope = EventScope {
-        map_id: host.events.map_id,
-        event_id: 0,
-    };
-    host.input = InputSnapshot::default();
-    host.events
-        .interpreter
-        .start(scope, &[command(SAVE_MODE_LOAD, 1)]);
-    for tick in 0.. {
-        if host.events.map_id == saved_map {
-            break;
-        }
-        assert!(
-            tick < LOAD_LIMIT,
-            "{target}: the load did not reach map {saved_map}"
-        );
-        host.step();
-    }
+/// Saves slot 1 on `SampleMapA` at [`BASE_TILE`], loads it in a fresh host of `sample`, transfers
+/// the hero to tile `to` of map `other`, edits V[3], and saves as slot 2.
+fn run(sample: &str, other: u32, to: (i32, i32)) -> Option<Run> {
+    let data = crate::fixtures::path(&format!("{sample}/Data"))?;
+    let saves = Rc::new(MemorySaves::new());
+    let mut first = sample_host(&data, saves.clone());
+    first
+        .transfer(MAP_A, BASE_TILE.0, BASE_TILE.1)
+        .expect("SampleMapA");
+    support::run(&mut first, 10);
+    support::save_to(&mut first, 1);
+    support::assert_native_write(&first);
+
+    let mut host = sample_host(&data, saves.clone());
+    host.step();
+    support::load_from(&mut host, 1);
+    assert_eq!(host.events.map_id, MAP_A, "{sample}: the load's map");
     host.transfer(other, to.0, to.1).expect("the transfer");
     host.events.world.variables.globals.insert(3, 42);
-    // The transition of the load holds the interpreters; the save runs on the first tick it is
-    // over, and a tick refreshes the snapshot of the new map the save reads.
-    let mut held = 0;
+    // A tick refreshes the snapshot of the new map the save reads, and the transfer's transition
+    // holds the interpreters until it is over.
     host.step();
-    while host
-        .events
-        .world
-        .screen_transition
-        .holds_events(&host.events.world.transition)
-    {
-        assert!(
-            held < LOAD_LIMIT,
-            "{target}: the load's transition did not end"
-        );
-        host.step();
-        held += 1;
-    }
-    host.events
-        .interpreter
-        .start(scope, &[command(SAVE_MODE_SAVE, 2)]);
-    host.events
-        .interpreter
-        .resume(ControlInput::NONE, &mut host.events.world);
+    support::settle(&mut host);
+    support::save_to(&mut host, 2);
     let (how, report) = host
         .events
         .world
@@ -264,24 +206,19 @@ fn check_engine_fields(run: &Run, other: u32) {
 #[test]
 fn a_sample_save_written_on_another_map_holds_the_engines_state() {
     // SampleMapB: the Sample Game's second map.
-    let Some(run) = run("sample_v3691_en", "goldens/Save", 2, (5, 5)) else {
-        return;
-    };
-    let files = open_dir_files(&crate::fixtures::at("sample_v3691_en/Data"));
-    assert!(AssetLoader::map_file_name(&*files, 2).is_some_and(|name| name != "SampleMapA"));
-    assert_eq!(run.how, SaveWrite::NativeRebuilt);
-    eprintln!("sample: {:?}, not in the stream: {:?}", run.how, run.lost);
-    check_engine_fields(&run, 2);
-}
-
-#[test]
-fn a_v3_save_written_on_another_map_holds_the_engines_state() {
-    let Some(run) = run("sample_v3733_ja", "goldens/Save", 2, (5, 5)) else {
-        return;
-    };
-    assert_eq!(run.how, SaveWrite::NativeRebuilt);
-    eprintln!("v3: {:?}, not in the stream: {:?}", run.how, run.lost);
-    check_engine_fields(&run, 2);
+    for sample in ["sample_ja", "sample_en"] {
+        let Some(run) = run(sample, 2, (5, 5)) else {
+            continue;
+        };
+        let files = open_dir_files(&crate::fixtures::at(&format!("{sample}/Data")));
+        assert!(
+            AssetLoader::map_file_name(&*files, 2).is_some_and(|name| name != "SampleMapA"),
+            "{sample}"
+        );
+        assert_eq!(run.how, SaveWrite::NativeRebuilt, "{sample}");
+        eprintln!("{sample}: {:?}, not in the stream: {:?}", run.how, run.lost);
+        check_engine_fields(&run, 2);
+    }
 }
 
 /// `Game.exe` warps the followers to the hero on a transfer, so after one every follower stands on the
@@ -289,20 +226,20 @@ fn a_v3_save_written_on_another_map_holds_the_engines_state() {
 /// (a trail behind the hero) are then on another map.
 #[test]
 fn followers_stand_on_the_hero_after_a_transfer_onto_the_bases_own_tile() {
-    // The golden Sample and v3 saves hold the hero at tile (15, 23) and the first follower a tile behind.
-    for (target, base_tile) in [("sample_v3691_en", (15, 23)), ("sample_v3733_ja", (15, 23))] {
-        let Some(run) = run(target, "goldens/Save", 2, base_tile) else {
-            return;
+    // The sample's own save holds the hero at tile (15, 23) and the first follower a tile behind.
+    for sample in ["sample_ja", "sample_en"] {
+        let Some(run) = run(sample, 2, BASE_TILE) else {
+            continue;
         };
-        assert_eq!(run.how, SaveWrite::NativeRebuilt, "{target}");
+        assert_eq!(run.how, SaveWrite::NativeRebuilt, "{sample}");
         let save = NativeSave::parse(&run.written)
             .expect("a native save")
             .with_encoding(run.host.events.world.text_encoding);
         let state = save.native_state().expect("a state stream");
-        assert_eq!(state.hero.half_tile, (30, 46), "{target}");
-        assert_eq!(state.followers.len(), 5, "{target}");
+        assert_eq!(state.hero.half_tile, (30, 46), "{sample}");
+        assert_eq!(state.followers.len(), 5, "{sample}");
         for follower in &state.followers {
-            assert_eq!(follower.half_tile, state.hero.half_tile, "{target}");
+            assert_eq!(follower.half_tile, state.hero.half_tile, "{sample}");
         }
     }
 }
