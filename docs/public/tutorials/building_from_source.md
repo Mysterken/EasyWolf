@@ -292,7 +292,55 @@ NEXTEST_TEST_THREADS=6
 ```
 The nextest profiles are in `.config/nextest.toml`: `default` (nothing tuned to one machine), `quiet` (the same run, printing only failures and the summary line) and `ci` (every failure of a run: `cargo nextest run --profile ci`).
 
-Some tests need the reference games under `.targets/` (git-ignored, never in the repository). They never read a game folder directly: a game run rewrites its own `Save/` folder, and an alias such as `wolf_game` can be pointed at another game, so a test that read them would change its result with the last run. `python3 tools/freeze_fixtures.py` copies the files the tests need (the list is `tools/fixtures.toml`) into `.targets/fixtures/<role>/`, makes the copies read-only and writes `MANIFEST.sha256` beside them; it only reads the game folders and only adds what is missing (`--refresh [role]` replaces a role, `--verify` hashes every frozen file, `--list` names the roles). The tests read `fixtures::path("<role>/...")` (the helper is `test_support/fixtures.rs`), which checks the file against the manifest: a file that was edited makes the tests that read it fail with `fixture changed: <path>, run tools/freeze_fixtures.py --refresh`. Where a fixture is not frozen (or `EASYWOLF_FIXTURES` points at an empty folder) a test prints `skipped: fixture <path> is not frozen` and counts as passed, so a plain run cannot tell the skip from a pass. `just test-corpus` runs the workspace tests with the games and fails on every skip that `tools/corpus_allowed_skips.txt` does not allow (a skip that no data avoids, such as a missing system SoundFont, is listed there with its reason); the `corpus` runner of `ci.yml` runs it too.
+### Testing: game-agnostic first, then the official samples
+
+The tests come in three tiers; only the first two are in this repository.
+
+**Tier 1, `just check` (no game, no download).** Unit, format, VM, rendering, UI, sideload and
+save/load tests build their data in memory or read the synthetic projects under
+`crates/wolf-parsers/tests/fixtures/`. They run on a clean checkout and pass with
+`EASYWOLF_FIXTURES=/nonexistent`, which points the fixture helper at an empty folder:
+
+```bash
+just check                                   # the whole gate
+EASYWOLF_FIXTURES=/nonexistent just test-fast   # Tier 1 only, proving no game is read
+```
+
+**Tier 2, the official sample games.** A few tests need real asset volume, real Shift-JIS and UTF-8
+text, fonts or audio: they read the two official sample games, WOLF RPG Editor **3.736** (Japanese,
+`sample_ja`) and the **3.691** English translation (`sample_en`). Install them once:
+
+```bash
+just setup-samples            # downloads both archives, checks them, freezes the data read-only
+just test-samples             # runs the workspace and fails on any skipped test
+```
+
+`just setup-samples` runs `python3 tools/setup_samples.py`. It fetches
+`https://www.silversecond.com/WolfRPGEditor/Data/WolfRPGEditor_3.736.zip` and
+`https://github.com/WoditorTrans2000/WoditorTranslationGallery/releases/download/v3.691/en-US-2.zip`,
+compares each with the SHA-256 pinned in the script (a re-released or newer archive stops there with
+both checksums instead of failing a test later), extracts only `Data/` and `Game.exe` into
+`.targets/sample_ja_raw/` and `.targets/sample_en_raw/`, and freezes them into
+`.targets/fixtures/sample_ja/` and `sample_en/` with `tools/freeze_fixtures.py`. If the download is
+blocked, fetch the archives with a browser and pass them: `python3 tools/setup_samples.py --ja-zip
+~/Downloads/WolfRPGEditor_3.736.zip --en-zip ~/Downloads/en-US-2.zip`. `--ja-only`, `--en-only`,
+`--force` (install again) and `--verify` (check the frozen copies, change nothing) are the other flags.
+
+No sample file is committed, and `cargo build`, `cargo test` and `build.rs` never download
+anything; the script is the only place that does. The tests never read a game folder directly:
+a game run rewrites its own `Save/` folder, so a test names a fixture role,
+`fixtures::path("sample_ja/Data")` (the helper is `test_support/fixtures.rs`), which checks the file
+against the manifest and fails with `fixture changed: <path>, run tools/freeze_fixtures.py --refresh`
+when it was edited. Without the samples (or with `EASYWOLF_FIXTURES` pointing at an empty folder) a
+Tier 2 test prints `skipped: fixture <path> is not frozen` and counts as passed, so a plain run cannot
+tell the skip from a pass; `just test-samples` runs the tests one at a time with their output shown and
+fails on every `skipped:` line that `tools/samples_allowed_skips.txt` does not allow (a skip no data
+avoids, such as a missing system SoundFont, is listed there with its reason).
+
+**Tier 3, the private corpus,** is not part of this repository: sweeps over commercial and community
+games, the editor's encryption packs and the saves a real `Game.exe` wrote live in the maintainer's
+private `corpus-tests/` crate and need none of the above.
+
 
 ### Running Crate-Specific Tests
 

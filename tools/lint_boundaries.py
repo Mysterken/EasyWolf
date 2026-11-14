@@ -122,16 +122,16 @@ def live_folders() -> tuple[str, ...]:
 
 def live_path_pattern() -> re.Pattern[str]:
     names = "|".join(re.escape(name) for name in sorted(live_folders(), key=len, reverse=True))
-    # A live folder is the first part of a path (below `.targets`); `saves_owner/v200` is a
-    # frozen role's own `v200` folder.
+    # A live folder is the first part of a path (below `.targets`); `<role>/v200` is a frozen
+    # role's own `v200` folder.
     return re.compile(rf"^(?:\.\.[/\\])*(?:{names})[/\\]")
 
 
 # A string literal that is a path into the live data: through `.targets`, but not its `fixtures`
-# folder, or through a live folder name, or a game's `Save/` below a fixture role (fixtures
-# hold no live `Save/`).
+# folder, or through a live folder name, or a sample game's `Save/` below a fixture role (a frozen
+# sample holds no `Save/`; a game run writes one).
 TARGETS_PATH = re.compile(r"""\.targets(?![\w.-])(?![/\\]fixtures(?:[/\\"#]|$))""")
-ROLE_SAVE = re.compile(r"^(?:sample_|game_)[\w.-]*[/\\]Save[/\\]|^corpus[/\\][^/\\]+[/\\]Save[/\\]")
+ROLE_SAVE = re.compile(r"^sample_[\w.-]*[/\\]Save[/\\]")
 
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|benches|examples)/|(?:^|/)(?:tests|[a-z_]+_tests?)\.rs$")
 TEST_MODULE = re.compile(r"^\s*#\[cfg\(test\)\]", re.MULTILINE)

@@ -49,11 +49,11 @@ fn blank_project_sample_map() {
     assert_eq!(map.footer_byte, 0x66);
 }
 
-/// The WOLF RPG Editor Sample Game's maps (the frozen `sample_v3691_en` fixture, not checked
+/// The WOLF RPG Editor Sample Game's maps (the frozen `sample_en` fixture, not checked
 /// in). Skipped when absent.
 #[test]
 fn sample_game_map_events() {
-    let Some(dir) = crate::fixtures::path("sample_v3691_en/Data/MapData") else {
+    let Some(dir) = crate::fixtures::path("sample_en/Data/MapData") else {
         return;
     };
     let load = |name: &str| {

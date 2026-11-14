@@ -1,0 +1,15 @@
+# Skips that tools/test_samples.sh accepts: one regular expression per line, matched against the
+# "skipped..." lines the tests print. A skip belongs here only when no amount of sample data
+# avoids it (the machine lacks a system resource, or the engine logs a broken container a test
+# built on purpose); a missing sample, game or save is never allowed: install the sample.
+# The host has no SoundFont installed.
+skipped: no (system )?SoundFont( found)?$
+# The host does not have the fonts a game names.
+skipped .*: the host has none of the game's fonts
+# The archive reader names a broken .wolf it passes over: the engine's own log line, printed by the
+# tests that build a truncated archive on purpose.
+skipped archive .*: archive truncated or table out of range
+# The same log line for a stub container the layering test mounts with garbage bytes on purpose.
+skipped archive .*: not a stub container
+# The same log line for a `.pack` file the split-archive boot test mounts with garbage bytes on purpose.
+skipped archive .*: not a pack

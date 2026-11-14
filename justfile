@@ -99,7 +99,7 @@ deny:
 lint-extra:
     uvx ruff@0.17.5 check .
     uvx typos@1.52.2 --format brief
-    uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/cargo-slot.sh tools/test_corpus.sh .githooks/pre-commit .githooks/commit-msg
+    uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/cargo-slot.sh tools/test_samples.sh tools/test_tier1.sh .githooks/pre-commit .githooks/commit-msg
     uvx --with shellcheck-py==0.11.0.1 --from actionlint-py==1.7.12.25 actionlint
     uvx zizmor@1.32.0 --no-progress --min-severity medium --config .github/zizmor.yml .github
 
@@ -153,14 +153,33 @@ t CRATE *ARGS:
 test-changed *ARGS:
     {{slot}}python3 tools/test_changed.py "$@"
 
-# The tests that need the reference games (.targets/) return early and count as passed when a game is
-# missing. This runs the whole workspace on a machine that has them and fails on every skip that
-# tools/corpus_allowed_skips.txt does not allow (it is what the `corpus` runner of ci.yml runs).
+# Tier 1 of the test pyramid: the whole workspace with no game data (EASYWOLF_FIXTURES=/nonexistent).
+# A skip is allowed only for a test that reads an official sample game (Tier 2); an engine-invariant
+# test that skips because it found no data fails here.
 [group('check')]
-[doc('Run the workspace tests with the reference games and fail on any skipped test')]
+[doc('Run the workspace tests with no game data and fail on any non-sample skip')]
 [positional-arguments]
-test-corpus *ARGS:
-    tools/test_corpus.sh "$@"
+test-tier1 *ARGS:
+    tools/test_tier1.sh "$@"
+
+# Tier 2 of the test pyramid: the two official sample games (WOLF RPG Editor 3.736 Japanese and the
+# 3.691 English translation), downloaded once from their pinned release URLs, checked against their
+# SHA-256 and frozen read-only into .targets/fixtures/{sample_ja,sample_en}. Nothing else downloads
+# them: `cargo test` and `cargo build` never do. EXTRA: --ja-only, --en-only, --ja-zip PATH,
+# --en-zip PATH (a copy fetched by hand), --force, --verify.
+[group('check')]
+[doc('Download and freeze the two official sample games the Tier 2 tests read')]
+setup-samples *EXTRA:
+    python3 tools/setup_samples.py {{EXTRA}}
+
+# The tests that need a sample game (.targets/fixtures/) return early and count as passed when it is
+# missing. This runs the workspace on a machine that has both samples and fails on every skipped test
+# that tools/samples_allowed_skips.txt does not allow (it is what the `samples` job of ci.yml runs).
+[group('check')]
+[doc('Run the workspace tests with the official sample games and fail on any skipped test')]
+[positional-arguments]
+test-samples *ARGS:
+    tools/test_samples.sh "$@"
 # Uses cargo-nextest when installed (cargo install cargo-nextest --locked), else plain cargo test.
 [group('check')]
 [doc('Run the workspace tests in parallel (nextest)')]

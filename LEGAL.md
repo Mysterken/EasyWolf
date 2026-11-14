@@ -11,8 +11,12 @@ that the original Windows player does not support.
   scratch in Rust for portability, cross-platform compatibility, and software
   preservation (developed in accordance with EU Software Directive 2009/24/EC).
 - **A player for your own, lawfully obtained copy of a game.** EasyWolf ships
-  **no game data, artwork, audio, scripts, or sample assets**, and its public
-  test suite uses strictly synthetic test data.
+  **no game data, artwork, audio, scripts, or sample assets**, and its default
+  test suite (`just check`, and every pull request) uses strictly synthetic
+  test data. The optional sample-game tests read the official WOLF RPG Editor
+  sample games, which a contributor downloads from the publishers' own release
+  URLs by running `just setup-samples`; no build or test step downloads them
+  and none of their files is committed to this repository.
 - **Unaffiliated with SilverSecond.** EasyWolf is not affiliated with, endorsed
   by, or sponsored by SmokingWOLF or SilverSecond. *WOLF RPG Editor* is their
   software and trademark.

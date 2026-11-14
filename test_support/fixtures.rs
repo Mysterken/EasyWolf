@@ -4,10 +4,10 @@
 //
 // The data is frozen by `tools/freeze_fixtures.py` into `.targets/fixtures/<role>/...`, with a
 // manifest (`MANIFEST.sha256`) and a list of sizes and times (`MANIFEST.stat`). A test asks for
-// a file or a folder by its path below the fixtures folder, `fixtures::path("sample_v3691_en/Data")`:
+// a file or a folder by its path below the fixtures folder, `fixtures::path("sample_en/Data")`:
 //
 //   - absent (the machine has no fixtures, or not that role): a `skipped: ...` line on stderr and
-//     `None`, which `tools/test_corpus.sh` reports and a plain run counts as passed;
+//     `None`, which `tools/test_samples.sh` reports and a plain run counts as passed;
 //   - present and as frozen: `Some(path)`;
 //   - present but different from the manifest: a panic, `fixture changed: <path>, run
 //     tools/freeze_fixtures.py --refresh`, not a parser error somewhere below.
@@ -90,7 +90,7 @@ pub fn path_in(fixtures: &Path, relative: &str) -> Option<PathBuf> {
 }
 
 /// [`path_in`] without the `skipped:` note, for the tests of this helper (the note would show
-/// in `tools/test_corpus.sh` as a test that did not run).
+/// in `tools/test_samples.sh` as a test that did not run).
 pub fn locate(fixtures: &Path, relative: &str) -> Option<PathBuf> {
     let relative = relative.trim_matches('/');
     let full = fixtures.join(relative);
