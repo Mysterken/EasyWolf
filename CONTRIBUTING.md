@@ -67,17 +67,39 @@ untrusted-input tests of `wolf-parsers` and `wolf-core` under Miri, and a line-c
 for the same two crates (`just fuzz-parsers`, `just miri`, `just coverage-gate`).
 `.github/workflows/mutants.yml` runs mutation testing of `wolf-core` (cargo-mutants) when started by hand
 (a full run is about 8,400 runner-minutes, so it has no schedule) and reports the mutants no test catches (`just mutants`, `just mutants-shard`).
-The tests that need the reference games read frozen, read-only copies of them in
-`.targets/fixtures/` (`python3 tools/freeze_fixtures.py` makes them, `tools/lint_boundaries.py`
-refuses a test that reads a game folder or its `Save/` directly) and skip (and count as passed)
-where a fixture is missing; `just test-corpus` runs the workspace tests with the games and fails on every skip
-`tools/corpus_allowed_skips.txt` does not allow, and the `corpus` runner runs it. A machine
-keeps its own build limits in the git-ignored `.config/local.env` (see
+A machine keeps its own build limits in the git-ignored `.config/local.env` (see
 `docs/public/tutorials/building_from_source.md`).
-The corpus audit (`just audit-corpus`) needs the reference
-games, which are not in this repository: it runs only when the repository
-variable `AUDIT_CORPUS` is `true` and a self-hosted runner labelled `corpus`
-has them (`$EASYWOLF_CORPUS`, default `~/.targets`).
+
+### The three test tiers
+
+The tests form a pyramid, and the tier of a test decides what data it may read:
+
+| Tier | What it reads | How to run it | Skips |
+| :--- | :--- | :--- | :--- |
+| 1. Game-agnostic | Data the test builds in memory, and the synthetic projects under `crates/wolf-parsers/tests/fixtures/` | `just check` (and every pull request) | none; it passes with `EASYWOLF_FIXTURES=/nonexistent` |
+| 2. Official samples | The two official sample games, frozen read-only in `.targets/fixtures/sample_ja` (WOLF RPG Editor 3.736, Japanese) and `sample_en` (3.691, English) | `just setup-samples && just test-samples` | none once the samples are installed; without them these tests skip and count as passed under `just check` |
+| 3. Private corpus | Commercial and community games, the editor's encryption packs, saves a real `Game.exe` wrote | `just test-corpus-suite`, from the private `the private notes` repository | none; a missing fixture fails |
+
+`just check` is Tier 1 and runs out of the box on a clean checkout: it reads no game and downloads
+nothing. `just setup-samples` downloads each official archive once from its pinned release URL (the
+JA 3.736 zip from silversecond.com, the EN 3.691 zip from the WoditorTranslationGallery release),
+checks it against the SHA-256 pinned in `tools/setup_samples.py`, and freezes the sample's `Data/`
+and `Game.exe` read-only under `.targets/fixtures/` with a hash manifest (`--ja-zip PATH` /
+`--en-zip PATH` use an archive you fetched by hand). Nothing else downloads them: `cargo build`,
+`cargo test` and `build.rs` never touch the network, and no sample byte is committed
+(see [`LEGAL.md`](LEGAL.md)). `just test-samples` then runs the whole workspace with every skip
+line printed and fails on any `skipped:` that `tools/samples_allowed_skips.txt` does not allow.
+`tools/lint_boundaries.py` refuses a test that reads `.targets/` or a game's `Save/` directly: a
+test names a fixture role, `fixtures::path("sample_ja/Data")`.
+
+Tier 3 is for what the public repository must not hold: sweeps over commercial games and the
+corpus, closed-editor encryption packs, real commercial `.wolf` archives, and byte comparisons with
+saves a real `Game.exe` wrote. It lives in the private sibling repository (`corpus-tests/`) so the
+public workspace stays free of game data and game titles.
+
+The self-hosted runner jobs are opt-in: the corpus audit (`just audit-corpus`) runs when the
+repository variable `AUDIT_CORPUS` is `true`, and the Tier 2 `samples` job when `RUN_SAMPLE_TESTS` is
+`true`, each on a runner labelled `corpus` (`$EASYWOLF_CORPUS`, default `~/.targets`).
 
 ### Packaging with Docker
 

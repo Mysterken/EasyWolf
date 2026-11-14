@@ -331,8 +331,9 @@ fn letters_and_digits(text: &str) -> String {
 /// The titles of the games kept in `.targets/` (its folders, those of
 /// `woditor_games/` and `owner_saves/`), taken from the folder names so that
 /// no title is written in the repository. Folders named by format or role
-/// are not titles; neither are names too short to tell from other words, or
-/// plain English words.
+/// (the official samples `sample_ja` / `sample_en` and their `_raw` copies
+/// among them) are not titles; neither are names too short to tell from
+/// other words, or plain English words.
 fn local_game_titles(root: &Path) -> Vec<String> {
     let targets = root.join(".targets");
     let mut titles = Vec::new();
@@ -350,6 +351,7 @@ fn local_game_titles(root: &Path) -> Vec<String> {
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             let role = name.starts_with("wolf_game")
+                || name.starts_with("sample_")
                 || name.starts_with('v') && name[1..].starts_with(|c: char| c.is_ascii_digit())
                 || matches!(
                     name.as_str(),
@@ -358,7 +360,6 @@ fn local_game_titles(root: &Path) -> Vec<String> {
                         | "fixtures"
                         | "owner_saves"
                         | "woditor_games"
-                        | "pre_rename_backup"
                         | "typography_calibration"
                         | "woditor_encryption"
                 );

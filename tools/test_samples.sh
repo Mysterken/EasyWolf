@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Tier 2 of the test pyramid: runs the workspace tests on a machine that has the two official
+# sample games (`just setup-samples`) and fails when any test skipped for want of data.
+#
+# A test that finds no sample returns early and counts as passed, so a normal run cannot tell a
+# skipped test from a real one. Every such test says so on stderr ("skipped: ... not frozen"); this
+# script runs the tests with their output shown, one at a time (threads would interleave the lines),
+# and fails on every "skipped" line that tools/samples_allowed_skips.txt (a regular expression per
+# line, the reason in a comment above it) does not allow. With the samples installed there is no
+# missing-data skip to allow. `just test-samples` and the opt-in `samples` job of ci.yml use it.
+#
+#   tools/test_samples.sh [CARGO TEST ARGS...]      extra arguments go to `cargo test`
+#
+# SAMPLES_LOG  file that keeps the whole test output (default: a temporary file, removed at the end).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+for role in sample_ja sample_en; do
+    [ -d ".targets/fixtures/$role" ] || {
+        echo "test_samples: .targets/fixtures/$role is missing: run 'just setup-samples' first" >&2
+        exit 1
+    }
+done
+# The pinned releases, unchanged since they were frozen: a hand-edited or re-released sample
+# fails here with its name instead of as a parser error in some test.
+python3 tools/setup_samples.py --verify >/dev/null || {
+    python3 tools/setup_samples.py --verify >&2 || true
+    exit 1
+}
+
+log="${SAMPLES_LOG:-$(mktemp)}"
+[ -n "${SAMPLES_LOG:-}" ] || trap 'rm -f "$log"' EXIT
+
+status=0
+# wolf-android is tested in its own CI job and wolf-web needs a browser; the others run here.
+tools/cargo-slot.sh cargo test --workspace --exclude wolf-android --exclude wolf-web --lib --tests "$@" \
+    --no-fail-fast -- --nocapture --test-threads=1 >"$log" 2>&1 || status=$?
+
+# A checkout with core.autocrlf keeps the list in CRLF: drop the carriage returns, or no pattern matches.
+allowed=$(tr -d '\r' <tools/samples_allowed_skips.txt | grep -vE '^[[:space:]]*(#|$)' | paste -sd'|' -)
+skipped=$(grep -E '(^|\.\.\. )skipped[: ]' "$log" | sort | uniq -c | sort -rn || true)
+if [ -n "$allowed" ]; then
+    skipped=$(printf '%s\n' "$skipped" | grep -Ev "$allowed" || true)
+fi
+
+grep -E '^test result:|^error' "$log" | sort | uniq -c | sort -rn | head -20 || true
+if [ "$status" -ne 0 ]; then
+    echo "test_samples: the tests failed (cargo test exit code $status); the failures:" >&2
+    grep -E '^test .* FAILED|panicked at' "$log" | head -40 >&2 || true
+    exit "$status"
+fi
+if [ -n "$(printf '%s' "$skipped" | tr -d '[:space:]')" ]; then
+    echo "test_samples: tests skipped for want of data (count, message):" >&2
+    printf '%s\n' "$skipped" >&2
+    echo "test_samples: a missing sample is installed with 'just setup-samples'; a skip no data avoids is allowed in tools/samples_allowed_skips.txt" >&2
+    exit 1
+fi
+echo "test_samples: every test ran, none skipped"

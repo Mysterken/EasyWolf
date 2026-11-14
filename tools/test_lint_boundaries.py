@@ -152,15 +152,14 @@ class FixturePathTest(unittest.TestCase):
                 self.assertEqual(self.flagged(literal), [lb.RULE_FIXTURE])
 
     def test_a_save_folder_under_a_fixture_role_is_flagged(self):
-        self.assertEqual(self.flagged('"game_v200/Save/System.sav"'), [lb.RULE_FIXTURE])
-        self.assertEqual(self.flagged('"corpus/some_game/Save/x.sav"'), [lb.RULE_FIXTURE])
+        self.assertEqual(self.flagged('"sample_ja/Save/System.sav"'), [lb.RULE_FIXTURE])
+        self.assertEqual(self.flagged('"sample_en/Save/SaveData01.sav"'), [lb.RULE_FIXTURE])
 
     def test_the_fixtures_folder_and_its_roles_are_fine(self):
         for literal in (
             '"../../.targets/fixtures"',
-            '"sample_v3691_en/Data/BasicData/Game.dat"',
-            '"saves_owner/sample/saveA/SaveData01.sav"',
-            '"sample_v3691_en/save_goldens/x/SaveData01.sav"',
+            '"sample_ja/Data/BasicData/Game.dat"',
+            '"sample_en/Data/MapData/TitleMap.mps"',
             '"owner_v200/Save"',
         ):
             with self.subTest(literal=literal):
