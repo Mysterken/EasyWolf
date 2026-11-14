@@ -1145,11 +1145,9 @@ mod tests {
     fn every_window_image_row_is_a_boot_candidate() {
         // No game at hand names a window image past the cursor's row, so this
         // guards the rows there are; the bound itself is `usize::MAX`.
-        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data");
-        if !data.join("BasicData").is_dir() {
-            eprintln!("skipped: the UTF-8 3.x game is not in .targets");
+        let Some(data) = crate::fixtures::path("game_v300_utf8/Data") else {
             return;
-        }
+        };
         let files = memory_files(&data);
         let database = load_system_database(&files).expect("the game's system database");
         let windows = database

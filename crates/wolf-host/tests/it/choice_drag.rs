@@ -3,7 +3,6 @@
 //! `.targets/`. The finger is the real `PointerInput`, fed as a front end feeds it: one move, one
 //! `assist_drag`, the frame's time, one tick, no dwell.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use pretty_assertions::assert_eq;
@@ -11,12 +10,7 @@ use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_host::{AssetLoader, EngineHost, MappedPoint, PointerInput, open_dir_files};
 
 fn title() -> Option<EngineHost> {
-    let data =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game_v3691_en/Data");
-    if !data.is_dir() {
-        eprintln!("skipped: {} not found", data.display());
-        return None;
-    }
+    let data = crate::fixtures::path("sample_v3691_en/Data")?;
     let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
     // What the touch front ends do.
     host.tap_assist = true;

@@ -2,9 +2,8 @@
 //! route fading her to opacity 0) and calls CE 39, whose CONTINUE answer loads `Save/AutoSave.sav`.
 //! The load puts back the hero as the save held her, visible, and leaves the system variables the
 //! save does not hold as the running game has them: CE 37 sets system variable 8 (Base Font
-//! Size) to 20 once at start-up, and no save of this layout holds it. Skipped without `.targets/`.
+//! Size) to 20 once at start-up, and no save of this layout holds it. Skipped without the frozen fixtures (`.targets/fixtures/`).
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use wolf_core::interpreter::{ControlInput, OPCODE_SAVE_LOAD};
@@ -25,10 +24,6 @@ const SAVED_MAP: u32 = 4;
 const GAME_OVER_MAP: (u32, i32, i32) = (102, 9, 8);
 /// System variable 8 "Base Font Size", which CE 37 sets to 20.
 const BASE_FONT_SIZE: u32 = 8;
-
-fn targets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
-}
 
 fn press_confirm(host: &mut EngineHost, wait: u32) {
     host.input = InputSnapshot {
@@ -82,8 +77,10 @@ fn state(host: &EngineHost) -> (u8, Option<i32>) {
 /// command, walks into the game over on map 102, answers CONTINUE and plays on. `None` without
 /// the game.
 fn play() -> Option<Run> {
-    let root = targets();
-    let (data, saves_dir) = (root.join("v200/Data"), root.join("owner_saves/v200"));
+    let (data, saves_dir) = (
+        crate::fixtures::at("game_v200/Data"),
+        crate::fixtures::at("saves_owner/v200"),
+    );
     if !data.is_dir() || !saves_dir.is_dir() {
         eprintln!(
             "skipped: {} or {} not found",

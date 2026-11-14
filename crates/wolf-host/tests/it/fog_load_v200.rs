@@ -2,9 +2,8 @@
 //! dust (variable 61 = 4), a `0x7D` save holds the fog variables in its system record, and the
 //! load brings them back, so CONTINUE leaves the title without the dust while a save made with a
 //! fog on shows that fog again. The saves are the owner's
-//! (`.targets/owner_saves/v200_known_times`). Skipped without `.targets/`.
+//! (`saves_owner/v200_known_times`, a frozen snapshot). Skipped without the frozen fixtures (`.targets/fixtures/`).
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
@@ -111,10 +110,9 @@ fn frame(host: &mut EngineHost) -> Vec<u8> {
 
 /// A game on the title, with `file` of the known saves as slot 1 and the fresh `System.sav`.
 fn boot(file: &str) -> Option<(EngineHost, Rc<MemorySaves>, u32, [i32; 5])> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
     let (data, saves_dir) = (
-        root.join("v200/Data"),
-        root.join("owner_saves/v200_known_times"),
+        crate::fixtures::at("game_v200/Data"),
+        crate::fixtures::at("saves_owner/v200_known_times"),
     );
     if !data.is_dir() || !saves_dir.is_dir() {
         eprintln!(

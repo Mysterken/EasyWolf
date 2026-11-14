@@ -1,9 +1,7 @@
 //! `EASYWolf` host rule: a tap walk ends when an event starts or the map changes. The walk is the
 //! host's own (`EngineHost::start_tap_to_walk`), not Game.exe behaviour, and its forced route used
 //! to outlive a transfer, so the hero walked on to the tapped tile's number on the new map. Runs
-//! on the v3.691 sample game (map 1 `SampleMapA`, map 2); skipped without `.targets/`.
-
-use std::path::PathBuf;
+//! on the v3.691 sample game (map 1 `SampleMapA`, map 2); skipped without the frozen fixtures (`.targets/fixtures/`).
 
 use pretty_assertions::assert_eq;
 use wolf_core::input::MouseState;
@@ -15,12 +13,7 @@ const MAP_A: u32 = 1;
 const MAP_B: u32 = 2;
 
 fn sample() -> Option<EngineHost> {
-    let data =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game_v3691_en/Data");
-    if !data.is_dir() {
-        eprintln!("skipped: {} not found", data.display());
-        return None;
-    }
+    let data = crate::fixtures::path("sample_v3691_en/Data")?;
     Some(EngineHost::new(AssetLoader::load_from(Some(
         open_dir_files(&data),
     ))))

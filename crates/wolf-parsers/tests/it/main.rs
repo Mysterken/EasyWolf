@@ -5,6 +5,10 @@ mod archive_key_config_test;
 mod archive_source_test;
 mod corpus_verification_test;
 mod dxa_v6_test;
+/// The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
+#[path = "../../../../test_support/fixtures.rs"]
+mod fixtures;
+mod fixtures_helper_test;
 mod fixtures_test;
 mod legacy_v8_test;
 mod native_save_test;

@@ -49,7 +49,7 @@ impl ByteSource for FileSource {
 }
 
 fn games() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/woditor_games")
+    crate::fixtures::root().join("corpus")
 }
 
 /// The crypt version named by the header of the archive at `path`, if it is
@@ -77,6 +77,7 @@ fn v350_archives() -> Vec<PathBuf> {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("wolf"));
             if is_archive && crypt_version(&path) == Some(CRYPT_VERSION_V35) {
+                crate::fixtures::verify(&path);
                 found.push(path);
             }
         }

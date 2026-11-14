@@ -1,7 +1,7 @@
 //! The tiles of a native save: a load replaces the
 //! map's size, layer count and tiles with the stream's, after the map file supplied the events and
 //! chips; a stream whose first tile word is `-1` takes the file's tiles. The seed is the UTF-8 3.x game
-//! save of map 151, edited with `NativeStream`. Skipped without `.targets/`.
+//! save of map 151, edited with `NativeStream`. Skipped without the frozen fixtures (`.targets/fixtures/`).
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -23,10 +23,6 @@ const ROOM: u32 = 151;
 /// A base tile (chip 77 of command 242) the map file does not hold at the edited cells.
 const EDIT_TILE: u32 = 69;
 
-fn targets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
-}
-
 fn command(opcode: u32, int_args: &[i32]) -> EventCommand {
     EventCommand {
         command_type: opcode,
@@ -44,16 +40,8 @@ struct Game {
 }
 
 fn game() -> Option<Game> {
-    let root = targets().join("v300_utf8");
-    let (data, seed) = (
-        root.join("Data"),
-        root.join("seeds_xfer/Save/SaveData01.sav"),
-    );
-    let Ok(bytes) = std::fs::read(&seed) else {
-        eprintln!("skipped: {} not found", seed.display());
-        return None;
-    };
-    data.is_dir().then_some(())?;
+    let bytes = crate::fixtures::read("game_v300_utf8/seeds_xfer/Save/SaveData01.sav")?;
+    let data = crate::fixtures::path("game_v300_utf8/Data")?;
     let seed = NativeSave::parse(&bytes)
         .ok()?
         .with_encoding(WolfEncoding::Utf8);

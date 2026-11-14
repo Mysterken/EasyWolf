@@ -268,11 +268,9 @@ mod tests {
 
     #[test]
     fn a_real_game_is_scanned_to_the_end_and_reads_the_basic_buttons() {
-        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data");
-        if !data.is_dir() {
-            eprintln!("skipped: the UTF-8 3.x game is not in .targets");
+        let Some(data) = crate::fixtures::path("game_v300_utf8/Data") else {
             return;
-        }
+        };
         let mut scanner = ControlsScanner::new(crate::files::open_dir_files(&data));
         let mut steps = 0;
         let found = loop {

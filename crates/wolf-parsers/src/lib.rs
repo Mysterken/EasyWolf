@@ -25,6 +25,11 @@
     )
 )]
 
+// The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
+#[cfg(test)]
+#[path = "../../../test_support/fixtures.rs"]
+mod fixtures;
+
 mod bounded;
 mod byte_source;
 pub mod command;

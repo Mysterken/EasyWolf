@@ -1,10 +1,9 @@
 //! Pictures in the native writer for the Sample Game (layout `0x9E`) and the
 //! v3 build (`0xA0`), against the
-//! owner's saves in `.targets/owner_saves/{sample,v3}/saveA/`: `SaveData01`
+//! owner's saves in the frozen `saves_owner/{sample,v3}/saveA/`: `SaveData01`
 //! shows no picture, `SaveData02` shows two made by command 150. Skipped
 //! without `.targets/`.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
@@ -24,7 +23,7 @@ const SAVE_MODE_LOAD: i32 = 1;
 /// The header of command 150: erase.
 const ERASE: i32 = 2;
 
-/// A game with the owner's saves: its `Data` folder (below `.targets`), and the folder of
+/// A game with the owner's saves: its frozen `Data` folder, and the folder of
 /// `saveA`.
 struct Game {
     name: &'static str,
@@ -34,13 +33,13 @@ struct Game {
 
 const SAMPLE: Game = Game {
     name: "sample",
-    data: "wolf_game/Data",
-    saves: "owner_saves/sample/saveA",
+    data: "sample_v3691_en/Data",
+    saves: "saves_owner/sample/saveA",
 };
 const V3: Game = Game {
     name: "v3",
-    data: "wolf_game_v3/Data",
-    saves: "owner_saves/v3/saveA",
+    data: "sample_v3733_ja/Data",
+    saves: "saves_owner/v3/saveA",
 };
 
 /// The owner's two pictures: file, y, opacity (command 150 `(0,id,0,1,1,1,opacity,200,y,100,0)`).
@@ -48,10 +47,6 @@ const OWNER_PICTURES: [(i32, &str, i32, i32); 2] = [
     (1, "Picture/FaceGraphic_Wolfarl.png", 50, 255),
     (2, "Picture/FaceGraphic_Yuichi.png", 100, 100),
 ];
-
-fn targets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
-}
 
 fn command(command_type: u32, int_args: Vec<i32>, str_args: Vec<WolfString>) -> EventCommand {
     EventCommand {
@@ -71,8 +66,10 @@ fn load_edit_save(
     slot: i32,
     edit: impl FnOnce(&mut EngineHost, EventScope),
 ) -> Option<(NativeStream, NativeStream)> {
-    let root = targets();
-    let (data, saves) = (root.join(game.data), root.join(game.saves));
+    let (data, saves) = (
+        crate::fixtures::at(game.data),
+        crate::fixtures::at(game.saves),
+    );
     if !data.is_dir() || !saves.is_dir() {
         eprintln!(
             "skipped: {} or {} not found",
@@ -215,9 +212,9 @@ fn erase(host: &mut EngineHost, scope: EventScope, id: i32) {
     );
 }
 
-/// The stream of `SaveData02` in `saves` (a folder below `.targets`), made by the owner.
+/// The stream of `SaveData02` in `saves` (a frozen folder), made by the owner.
 fn owner_stream(game: &Game, saves: &str) -> NativeStream {
-    let bytes = std::fs::read(targets().join(saves).join("SaveData02.sav")).unwrap();
+    let bytes = std::fs::read(crate::fixtures::at(saves).join("SaveData02.sav")).unwrap();
     NativeSave::parse(&bytes)
         .unwrap()
         .with_encoding(written_encoding(game))
@@ -480,10 +477,10 @@ fn the_show_order_is_written_and_the_list_is_sorted_by_id(saves: &str, order: [i
 
 #[test]
 fn pictures_7_then_3_are_written_in_the_owners_order() {
-    the_show_order_is_written_and_the_list_is_sorted_by_id("owner_saves/sample/saveC", [7, 3]);
+    the_show_order_is_written_and_the_list_is_sorted_by_id("saves_owner/sample/saveC", [7, 3]);
 }
 
 #[test]
 fn pictures_3_then_7_are_written_in_the_owners_order() {
-    the_show_order_is_written_and_the_list_is_sorted_by_id("owner_saves/sample/saveD", [3, 7]);
+    the_show_order_is_written_and_the_list_is_sorted_by_id("saves_owner/sample/saveD", [3, 7]);
 }

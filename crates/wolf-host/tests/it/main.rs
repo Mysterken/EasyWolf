@@ -6,6 +6,9 @@ mod choice_drag;
 mod click_move;
 mod common_event_names;
 mod erased_after_load;
+/// The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
+#[path = "../../../../test_support/fixtures.rs"]
+mod fixtures;
 mod fog_load_v200;
 mod game_over_continue;
 mod load_camera;

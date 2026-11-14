@@ -43,7 +43,7 @@ impl ByteSource for FileSource {
 }
 
 fn games() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/woditor_games")
+    crate::fixtures::root().join("corpus")
 }
 
 /// Every `.wolf` file one or two folders below the games.
@@ -62,6 +62,7 @@ fn archives() -> Vec<PathBuf> {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("wolf"))
             {
+                crate::fixtures::verify(&path);
                 found.push(path);
             }
         }

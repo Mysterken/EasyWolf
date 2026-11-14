@@ -767,16 +767,10 @@ fn the_wrong_layout_does_not_decode_by_luck() {
     assert!(save.native_state().is_err());
 }
 
-/// A save under `.targets`; `None`, with a note, when absent.
+/// A frozen save (`fixtures`); `None`, with a note, when absent.
 fn target_save(path: &str) -> Option<NativeSave> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets")
-        .join(path);
-    let Ok(file) = std::fs::read(&path) else {
-        eprintln!("skipped: {} not found", path.display());
-        return None;
-    };
-    Some(NativeSave::parse(&file).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+    let file = crate::fixtures::read(path)?;
+    Some(NativeSave::parse(&file).unwrap_or_else(|e| panic!("{path}: {e}")))
 }
 
 /// The numbers the spec's probe reports for a real save.
@@ -817,7 +811,7 @@ fn check_target(path: &str, want: &Expected) {
 #[test]
 fn the_sample_golden_save_decodes() {
     check_target(
-        "wolf_game/goldens/Save/SaveData01.sav",
+        "sample_v3691_en/goldens/Save/SaveData01.sav",
         &Expected {
             layout: StateLayout::Version224,
             map: 1,
@@ -833,10 +827,10 @@ fn the_sample_golden_save_decodes() {
 
 #[test]
 fn the_owner_save_of_the_sample_game_decodes_with_the_v3_layout() {
-    // The owner's hand-made save of the 3.733 sample (`.targets/owner_saves/v3/saveA`), not the
-    // live `wolf_game/Save` folder: a Game.exe run rewrites that one.
+    // Snapshot: the owner's hand-made save of the 3.733 sample (`saves_owner/v3/saveA`), frozen
+    // with the other fixtures; no live game `Save` folder is read.
     check_target(
-        "owner_saves/v3/saveA/SaveData01.sav",
+        "saves_owner/v3/saveA/SaveData01.sav",
         &Expected {
             layout: StateLayout::Version300,
             map: 1,
@@ -853,7 +847,7 @@ fn the_owner_save_of_the_sample_game_decodes_with_the_v3_layout() {
 #[test]
 fn the_v3_golden_save_decodes() {
     check_target(
-        "wolf_game_v3/goldens/Save/SaveData01.sav",
+        "sample_v3733_ja/goldens/Save/SaveData01.sav",
         &Expected {
             layout: StateLayout::Version300,
             map: 1,
@@ -870,7 +864,7 @@ fn the_v3_golden_save_decodes() {
 #[test]
 fn the_v300_utf8_golden_save_decodes() {
     check_target(
-        "v300_utf8/goldens/Save/SaveData01.sav",
+        "game_v300_utf8/goldens/Save/SaveData01.sav",
         &Expected {
             layout: StateLayout::Version300Utf8,
             map: 190,
@@ -882,7 +876,7 @@ fn the_v300_utf8_golden_save_decodes() {
             direction: 2,
         },
     );
-    let state = target_save("v300_utf8/goldens/Save/SaveData01.sav")
+    let state = target_save("game_v300_utf8/goldens/Save/SaveData01.sav")
         .map(|native| native.native_state().unwrap());
     if let Some(state) = state {
         assert!(state.followers.iter().all(|f| f.half_tile == (22, 16)));
@@ -891,7 +885,7 @@ fn the_v300_utf8_golden_save_decodes() {
 
 #[test]
 fn the_owner_save_names_the_music_the_system_block_holds() {
-    let Some(native) = target_save("wolf_game/Save/SaveData01.sav") else {
+    let Some(native) = target_save("saves_owner/sample/saveA/SaveData01.sav") else {
         return;
     };
     assert_eq!(
@@ -899,7 +893,7 @@ fn the_owner_save_names_the_music_the_system_block_holds() {
         "BGM/Town05_Kagamiyomi.mid"
     );
     // The golden saves hold no music name.
-    let Some(golden) = target_save("wolf_game/goldens/Save/SaveData01.sav") else {
+    let Some(golden) = target_save("sample_v3691_en/goldens/Save/SaveData01.sav") else {
         return;
     };
     assert_eq!(golden.native_state().unwrap().bgm, "");
@@ -907,7 +901,7 @@ fn the_owner_save_names_the_music_the_system_block_holds() {
 
 #[test]
 fn v200_save_decodes_erased_flags_and_route_pointers() {
-    let Some(native) = target_save("owner_saves/v200/SaveData01.sav") else {
+    let Some(native) = target_save("saves_owner/v200/SaveData01.sav") else {
         return;
     };
     let state = native.native_state().unwrap();
@@ -934,7 +928,7 @@ fn v200_save_decodes_erased_flags_and_route_pointers() {
 
 #[test]
 fn v200_save_decodes_state() {
-    let Some(native) = target_save("owner_saves/v200/SaveData01.sav") else {
+    let Some(native) = target_save("saves_owner/v200/SaveData01.sav") else {
         return;
     };
     let state = native.native_state().unwrap();
@@ -990,13 +984,10 @@ fn v200_save_decodes_state() {
 
 #[test]
 fn the_v200_save_holds_the_tiles_of_its_map_file() {
-    let Some(native) = target_save("owner_saves/v200/SaveData01.sav") else {
+    let Some(native) = target_save("saves_owner/v200/SaveData01.sav") else {
         return;
     };
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/v200/Data/MapData/004二階東廊下.mps");
-    let Ok(file) = std::fs::read(&path) else {
-        eprintln!("skipped: {} not found", path.display());
+    let Some(file) = crate::fixtures::read("game_v200/Data/MapData/004二階東廊下.mps") else {
         return;
     };
     let map = WolfMap::from_bytes(&file).unwrap();
@@ -1007,7 +998,7 @@ fn the_v200_save_holds_the_tiles_of_its_map_file() {
 
 #[test]
 fn the_v200_store_is_found_by_the_stream_walk() {
-    let Some(native) = target_save("owner_saves/v200/SaveData01.sav") else {
+    let Some(native) = target_save("saves_owner/v200/SaveData01.sav") else {
         return;
     };
     // Records 1 and 2 end at 0x24e1, then the store's token.
@@ -1260,12 +1251,7 @@ fn a_state_without_a_map_leaves_the_save_as_it_was() {
 
 #[test]
 fn a_native_save_restores_its_state_through_from_bytes() {
-    let Some(bytes) = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/wolf_game/goldens/Save/SaveData01.sav"),
-    )
-    .ok() else {
-        eprintln!("skipped: the Sample golden save is absent");
+    let Some(bytes) = crate::fixtures::read("sample_v3691_en/goldens/Save/SaveData01.sav") else {
         return;
     };
     let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
@@ -1287,12 +1273,7 @@ fn a_native_save_restores_its_state_through_from_bytes() {
 
 #[test]
 fn a_v200_save_restores_its_map_hero_and_variables() {
-    let Some(bytes) = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/owner_saves/v200/SaveData01.sav"),
-    )
-    .ok() else {
-        eprintln!("skipped: Fixture Game save is absent");
+    let Some(bytes) = crate::fixtures::read("saves_owner/v200/SaveData01.sav") else {
         return;
     };
     let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
@@ -1854,15 +1835,10 @@ fn a_cdb_cell_reads_by_type_row_and_field() {
     assert_eq!(native.get_string(cell(5, 0, 0)), None);
 }
 
-/// The golden or reference save `path` of `.targets` as the one slot-1 file of a
+/// The frozen golden or reference save `path` as the one slot-1 file of a
 /// [`Saves`] reading strings as `encoding`; `None` when absent.
 fn saves_of(path: &str, encoding: WolfEncoding) -> Option<Saves> {
-    let file = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets")
-            .join(path),
-    )
-    .ok()?;
+    let file = crate::fixtures::read(path)?;
     let files = MemorySaves::new();
     files.write("Save/SaveData01.sav", &file);
     Some(Saves::new(Rc::new(files)).with_encoding(encoding))
@@ -1878,11 +1854,10 @@ fn the_cdb_strings_of_a_utf8_game_read_as_utf8() {
     // Type 0 row 0 of the v3 and the UTF-8 3.x game golden saves (the slot list's name, class and
     // sprite); under the default Shift-JIS they are mojibake.
     for path in [
-        "wolf_game_v3/goldens/Save/SaveData01.sav",
-        "v300_utf8/goldens/Save/SaveData01.sav",
+        "sample_v3733_ja/goldens/Save/SaveData01.sav",
+        "game_v300_utf8/goldens/Save/SaveData01.sav",
     ] {
         let Some(saves) = saves_of(path, WolfEncoding::Utf8) else {
-            eprintln!("skipped: {path} is absent");
             continue;
         };
         let row = |field| saves.string(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, field));
@@ -1902,7 +1877,10 @@ fn the_cdb_strings_of_a_utf8_game_read_as_utf8() {
 #[test]
 fn a_string_variable_of_a_utf8_save_reads_as_utf8() {
     // `S[8]` of the UTF-8 3.x game golden save; no v3 save holds a non-empty string variable.
-    let Some(saves) = saves_of("v300_utf8/goldens/Save/SaveData01.sav", WolfEncoding::Utf8) else {
+    let Some(saves) = saves_of(
+        "game_v300_utf8/goldens/Save/SaveData01.sav",
+        WolfEncoding::Utf8,
+    ) else {
         return;
     };
     assert_eq!(saves.string(1, DEFAULT_SAVE_PATH, 3_000_008), "ﾌﾛｰﾄﾁｬﾝ");
@@ -1912,7 +1890,10 @@ fn a_string_variable_of_a_utf8_save_reads_as_utf8() {
 #[test]
 fn the_sample_and_v200_saves_keep_reading_their_encoding() {
     // Sample: UTF-8, English strings; the v2 game: Shift-JIS.
-    if let Some(saves) = saves_of("wolf_game/goldens/Save/SaveData01.sav", WolfEncoding::Utf8) {
+    if let Some(saves) = saves_of(
+        "sample_v3691_en/goldens/Save/SaveData01.sav",
+        WolfEncoding::Utf8,
+    ) {
         let name = |s: &Saves| s.string(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, 0));
         assert_eq!(name(&saves), "The Hero");
         assert_eq!(
@@ -1920,7 +1901,7 @@ fn the_sample_and_v200_saves_keep_reading_their_encoding() {
             "The Hero"
         );
     }
-    let Some(saves) = saves_of("owner_saves/v200/SaveData01.sav", WolfEncoding::ShiftJis) else {
+    let Some(saves) = saves_of("saves_owner/v200/SaveData01.sav", WolfEncoding::ShiftJis) else {
         return;
     };
     assert_eq!(
@@ -1943,10 +1924,7 @@ fn the_sample_and_v200_saves_keep_reading_their_encoding() {
 #[test]
 fn a_load_decodes_the_strings_of_a_utf8_save() {
     // `SaveData::from_bytes` takes the encoding: the CDB of the loaded data holds the UTF-8 text.
-    let Ok(bytes) = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/wolf_game_v3/goldens/Save/SaveData01.sav"),
-    ) else {
+    let Some(bytes) = crate::fixtures::read("sample_v3733_ja/goldens/Save/SaveData01.sav") else {
         return;
     };
     let name = |encoding| {
@@ -1989,15 +1967,14 @@ fn a_native_save_load_carries_its_cdb_and_pictures() {
     // The Sample golden holds no picture; the UTF-8 3.x game one holds the
     // black one.
     for (path, types, picture_ids) in [
-        ("wolf_game/goldens/Save/SaveData01.sav", 20, Vec::new()),
-        ("v300_utf8/goldens/Save/SaveData01.sav", 80, vec![5000]),
+        (
+            "sample_v3691_en/goldens/Save/SaveData01.sav",
+            20,
+            Vec::new(),
+        ),
+        ("game_v300_utf8/goldens/Save/SaveData01.sav", 80, vec![5000]),
     ] {
-        let Ok(bytes) = std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.targets")
-                .join(path),
-        ) else {
-            eprintln!("skipped: {path} is absent");
+        let Some(bytes) = crate::fixtures::read(path) else {
             continue;
         };
         let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
@@ -2034,7 +2011,7 @@ fn check_tail(path: &str, types: usize) -> Option<NativeTail> {
 
 #[test]
 fn the_sample_golden_tail_holds_the_cdb_and_no_pictures() {
-    let Some(tail) = check_tail("wolf_game/goldens/Save/SaveData01.sav", 20) else {
+    let Some(tail) = check_tail("sample_v3691_en/goldens/Save/SaveData01.sav", 20) else {
         return;
     };
     assert!(tail.pictures.is_empty());
@@ -2052,8 +2029,8 @@ fn the_sample_golden_tail_holds_the_cdb_and_no_pictures() {
 #[test]
 fn the_owner_and_v3_golden_tails_hold_the_same_database_shape() {
     for path in [
-        "wolf_game/Save/SaveData01.sav",
-        "wolf_game_v3/goldens/Save/SaveData01.sav",
+        "saves_owner/sample/saveA/SaveData01.sav",
+        "sample_v3733_ja/goldens/Save/SaveData01.sav",
     ] {
         if let Some(tail) = check_tail(path, 20) {
             assert!(tail.pictures.is_empty(), "{path}");
@@ -2064,7 +2041,7 @@ fn the_owner_and_v3_golden_tails_hold_the_same_database_shape() {
 
 #[test]
 fn the_v300_utf8_golden_tail_holds_one_picture_and_80_types() {
-    let Some(tail) = check_tail("v300_utf8/goldens/Save/SaveData01.sav", 80) else {
+    let Some(tail) = check_tail("game_v300_utf8/goldens/Save/SaveData01.sav", 80) else {
         return;
     };
     let [black] = &tail.pictures[..] else {
@@ -2085,11 +2062,7 @@ fn the_v300_utf8_golden_tail_holds_one_picture_and_80_types() {
 
 #[test]
 fn the_real_saves_cdb_reads_through_the_slot_list() {
-    let Ok(bytes) = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/wolf_game/goldens/Save/SaveData01.sav"),
-    ) else {
-        eprintln!("skipped: the Sample golden save is absent");
+    let Some(bytes) = crate::fixtures::read("sample_v3691_en/goldens/Save/SaveData01.sav") else {
         return;
     };
     let files = MemorySaves::new();

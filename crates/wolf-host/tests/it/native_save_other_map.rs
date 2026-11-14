@@ -1,9 +1,8 @@
 //! A save written on another map than the one it was loaded on: a real save is loaded, the
 //! hero is transferred to another map, the engine saves, and the map record,
 //! hero, variables and changeable database of the written file are the
-//! engine's. Skipped without `.targets/`.
+//! engine's. Skipped without the frozen fixtures (`.targets/fixtures/`).
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use wolf_core::interpreter::{ControlInput, OPCODE_SAVE_LOAD};
@@ -20,10 +19,6 @@ const SAVE_MODE_SAVE: i32 = 0;
 const SAVE_MODE_LOAD: i32 = 1;
 const SLOT_FILE: &str = "Save/SaveData01.sav";
 const WRITTEN_FILE: &str = "Save/SaveData02.sav";
-
-fn targets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
-}
 
 fn command(mode: i32, slot: i32) -> EventCommand {
     EventCommand {
@@ -46,10 +41,9 @@ struct Run {
 /// Loads slot 1 of `save_dir` on `target`, transfers the hero to tile `to` of map `other`, edits
 /// V[3], and saves as slot 2.
 fn run(target: &str, save_dir: &str, other: u32, to: (i32, i32)) -> Option<Run> {
-    let root = targets();
     let (data, save_dir) = (
-        root.join(target).join("Data"),
-        root.join(target).join(save_dir),
+        crate::fixtures::at(&format!("{target}/Data")),
+        crate::fixtures::at(&format!("{target}/{save_dir}")),
     );
     if !data.is_dir() || !save_dir.is_dir() {
         eprintln!(
@@ -270,10 +264,10 @@ fn check_engine_fields(run: &Run, other: u32) {
 #[test]
 fn a_sample_save_written_on_another_map_holds_the_engines_state() {
     // SampleMapB: the Sample Game's second map.
-    let Some(run) = run("wolf_game", "goldens/Save", 2, (5, 5)) else {
+    let Some(run) = run("sample_v3691_en", "goldens/Save", 2, (5, 5)) else {
         return;
     };
-    let files = open_dir_files(&targets().join("wolf_game/Data"));
+    let files = open_dir_files(&crate::fixtures::at("sample_v3691_en/Data"));
     assert!(AssetLoader::map_file_name(&*files, 2).is_some_and(|name| name != "SampleMapA"));
     assert_eq!(run.how, SaveWrite::NativeRebuilt);
     eprintln!("sample: {:?}, not in the stream: {:?}", run.how, run.lost);
@@ -282,7 +276,7 @@ fn a_sample_save_written_on_another_map_holds_the_engines_state() {
 
 #[test]
 fn a_v3_save_written_on_another_map_holds_the_engines_state() {
-    let Some(run) = run("wolf_game_v3", "goldens/Save", 2, (5, 5)) else {
+    let Some(run) = run("sample_v3733_ja", "goldens/Save", 2, (5, 5)) else {
         return;
     };
     assert_eq!(run.how, SaveWrite::NativeRebuilt);
@@ -296,7 +290,7 @@ fn a_v3_save_written_on_another_map_holds_the_engines_state() {
 #[test]
 fn followers_stand_on_the_hero_after_a_transfer_onto_the_bases_own_tile() {
     // The golden Sample and v3 saves hold the hero at tile (15, 23) and the first follower a tile behind.
-    for (target, base_tile) in [("wolf_game", (15, 23)), ("wolf_game_v3", (15, 23))] {
+    for (target, base_tile) in [("sample_v3691_en", (15, 23)), ("sample_v3733_ja", (15, 23))] {
         let Some(run) = run(target, "goldens/Save", 2, base_tile) else {
             return;
         };

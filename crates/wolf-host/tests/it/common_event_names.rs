@@ -1,26 +1,18 @@
 //! Command 300 calls the LAST common event that carries a name, and an unnamed event is never
-//! callable by name. Skipped without `.targets/`.
-
-use std::path::PathBuf;
+//! callable by name. Skipped without the frozen fixtures (`.targets/fixtures/`).
 
 use pretty_assertions::assert_eq;
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 
 fn host_of(data: &str) -> Option<EngineHost> {
-    let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets")
-        .join(data);
-    if !data_dir.is_dir() {
-        eprintln!("skipped: {} not found", data_dir.display());
-        return None;
-    }
+    let data_dir = crate::fixtures::path(data)?;
     let loaded = AssetLoader::load_from(Some(open_dir_files(&data_dir)));
     Some(EngineHost::new(loaded))
 }
 
 #[test]
 fn v300_utf8_draws_the_slot_list_with_its_own_event_not_the_template() {
-    let Some(host) = host_of("v300_utf8/Data") else {
+    let Some(host) = host_of("game_v300_utf8/Data") else {
         return;
     };
     let events = &host.events.world.common_events;

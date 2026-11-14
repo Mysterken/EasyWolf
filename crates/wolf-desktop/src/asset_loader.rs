@@ -435,15 +435,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The WOLF RPG Editor Sample Game (`.targets/wolf_game`, not checked in).
+    /// The WOLF RPG Editor Sample Game (the frozen `sample_v3691_en`, not checked in).
     /// Skipped when absent.
     #[test]
     fn loads_sample_game_maps_by_id() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
-        if !dir.is_dir() {
-            eprintln!("skipped: {} not found", dir.display());
+        let Some(dir) = crate::fixtures::path("sample_v3691_en/Data") else {
             return;
-        }
+        };
         let summary = |id| {
             let map = AssetLoader::load_map_by_id(&DirFiles::new(&dir), id).expect("sample map");
             let first = map.events.first().map(|e| e.name.as_str().to_owned());
@@ -541,15 +539,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&lower);
     }
 
-    /// The v2 game (`.targets/v200`, not checked in) ships `Data.wolf`
+    /// The v2 game (the frozen `game_v200`, not checked in) ships `Data.wolf`
     /// beside a loose `Data` folder. Skipped when absent.
     fn v200_dir() -> Option<PathBuf> {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200");
-        if !dir.join("Data.wolf").is_file() {
-            eprintln!("skipped: {} not found", dir.display());
-            return None;
-        }
-        Some(dir)
+        let wolf = crate::fixtures::path("game_v200/Data.wolf")?;
+        wolf.parent().map(Path::to_path_buf)
     }
 
     #[test]
@@ -602,22 +596,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&only);
     }
 
-    /// The v2 game's `Data.wolf` and the UTF-8 3.x game's `SE.wolf` (`.targets`, not
+    /// The v2 game's `Data.wolf` and the UTF-8 3.x game's `SE.wolf` (frozen, not
     /// checked in), if both are present.
     #[cfg(unix)]
     fn archive_pair() -> Option<(PathBuf, PathBuf)> {
-        let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
-        let data = targets.join("v200/Data.wolf");
-        let sound = targets.join("v300_utf8/Data/SE.wolf");
-        if data.is_file() && sound.is_file() {
-            return Some((data, sound));
-        }
-        eprintln!(
-            "skipped: {} or {} not found",
-            data.display(),
-            sound.display()
-        );
-        None
+        let data = crate::fixtures::path("game_v200/Data.wolf")?;
+        let sound = crate::fixtures::path("game_v300_utf8/Data/SE.wolf")?;
+        Some((data, sound))
     }
 
     #[cfg(unix)]
@@ -678,15 +663,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The UTF-8 3.x game keeps its sound effects in `Data/SE.wolf` (`.targets/v300_utf8`,
+    /// The UTF-8 3.x game keeps its sound effects in `Data/SE.wolf` (the frozen `game_v300_utf8`,
     /// not checked in). Skipped when absent.
     #[test]
     fn v300_utf8_vfs_reads_archive_audio() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data");
-        if !dir.is_dir() {
-            eprintln!("skipped: {} not found", dir.display());
+        let Some(dir) = crate::fixtures::path("game_v300_utf8/Data") else {
             return;
-        }
+        };
         let files = open_files(&dir);
         let sound = "SE/BGS_Amusementpark_Outside.ogg";
         let bytes = files.read(sound).expect("sound from SE.wolf");

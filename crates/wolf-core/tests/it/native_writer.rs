@@ -1,7 +1,7 @@
-//! The native save writer against every slot save under `.targets`: a save loaded
+//! The native save writer against every slot save of the frozen fixtures: a save loaded
 //! and saved again with no change gives the base's stream back, and a change
 //! to one engine-owned value changes only that field. Skipped when
-//! `.targets` is absent.
+//! the fixtures are absent.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use wolf_parsers::{WolfEncoding, WolfGameDat, WolfString};
 const SLOT: &str = "Save/SaveData01.sav";
 
 fn targets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
+    crate::fixtures::root()
 }
 
 fn saves_under(dir: &Path, found: &mut Vec<PathBuf>) {
@@ -66,9 +66,11 @@ fn slots() -> Vec<Slot> {
         // `Data` of their own (`native_save_pictures` in wolf-host reads them
         // with the data of the game they were made in). `woditor_games`
         // holds one folder per game, a level below the one this test reads.
-        if game.as_os_str() == "owner_saves" || game.as_os_str() == "woditor_games" {
+        if game.as_os_str() == "saves_owner" || game.as_os_str() == "corpus" {
             continue;
         }
+        // A frozen save that differs from the manifest panics here, naming it.
+        let _ = crate::fixtures::path(&relative.to_string_lossy());
         let Ok(bytes) = std::fs::read(&file) else {
             continue;
         };
@@ -80,7 +82,12 @@ fn slots() -> Vec<Slot> {
         };
         // A folder without a readable `Game.dat` (not a game, or one not
         // checked out here) has nothing to compare the save with.
-        let game_dat = root.join(game.as_os_str()).join("Data/BasicData/Game.dat");
+        let Some(game_dat) = crate::fixtures::path(&format!(
+            "{}/Data/BasicData/Game.dat",
+            game.as_os_str().to_string_lossy()
+        )) else {
+            continue;
+        };
         let Ok(game_dat_bytes) = std::fs::read(game_dat) else {
             continue;
         };
@@ -958,7 +965,7 @@ fn a_fresh_game_sizes_its_banks_by_the_capacities_it_declares() {
     }
 }
 
-/// The play time of a `0x7D` save (a v2.x Wolf game) is the `u32` at byte 2 of its system record, in
+/// The play time of a `0x7D` save (the v2.08 game) is the `u32` at byte 2 of its system record, in
 /// whole seconds. A fresh game writes it from variable 29, touching no other byte of the record,
 /// and reading it back (command 221 on variable 29 of the slot, and a load) gives it again.
 #[test]
@@ -1017,15 +1024,13 @@ fn a_v200_save_writes_and_reads_the_play_time_at_byte_2_of_its_system_record() {
     assert_eq!(loaded.variables.system.get(&SYSTEM_PLAY_TIME), Some(&8957));
 }
 
-/// The owner's saves of a v2.x Wolf game v2.08 with the time the game showed
-/// (`.targets/owner_saves/v200_known_times/README.txt`).
+/// The owner's saves of the v2.08 game with the time the game showed
+/// (`saves_owner/v200_known_times/README.txt`, a frozen snapshot).
 #[test]
 fn the_known_v200_saves_read_the_play_time_the_game_showed() {
-    let dir = targets().join("owner_saves/v200_known_times");
-    if !dir.is_dir() {
-        eprintln!("skipped: {} not found", dir.display());
+    let Some(dir) = crate::fixtures::path("saves_owner/v200_known_times") else {
         return;
-    }
+    };
     for (file, seconds) in [
         ("SaveData01.sav", 8957),
         ("SaveData05.sav", 6982),
@@ -1046,7 +1051,7 @@ fn the_known_v200_saves_read_the_play_time_the_game_showed() {
     }
 }
 
-/// The fog of a `0x7D` save (a v2.x Wolf game) is five `i32` of its system record from byte 110:
+/// The fog of a `0x7D` save (the v2.08 game) is five `i32` of its system record from byte 110:
 /// system variables 61 (number), 62 and 63 (speeds), 64 (blend) and 65 (opacity). A fresh game
 /// keeps the template's -1, 0, 0, 0, 255, the live values are written there and no other byte of
 /// the record changes, and a load gives the five back (the game then shows that fog again, or
@@ -1165,11 +1170,9 @@ fn a_v200_save_writes_and_loads_back_the_window_positions() {
 /// and 432 for the messages, 310 and 360 for the choices), and a fresh `System.sav` -1.
 #[test]
 fn the_known_v200_saves_read_the_window_positions_they_hold() {
-    let dir = targets().join("owner_saves/v200_known_times");
-    if !dir.is_dir() {
-        eprintln!("skipped: {} not found", dir.display());
+    let Some(dir) = crate::fixtures::path("saves_owner/v200_known_times") else {
         return;
-    }
+    };
     let window_of = |file: &str| {
         let bytes = std::fs::read(dir.join(file)).unwrap();
         let (variables, _) = NativeSave::parse(&bytes)
@@ -1189,15 +1192,13 @@ fn the_known_v200_saves_read_the_window_positions_they_hold() {
     assert_eq!(window_of("System.sav"), [-1; 4].map(Some));
 }
 
-/// The owner's saves of a v2.x Wolf game v2.08 hold no fog (-1), or the title's dust with its speeds
-/// (`.targets/owner_saves/v200_known_times`), and a fresh `System.sav` the start-up values.
+/// The owner's saves of the v2.08 game hold no fog (-1), or the title's dust with its speeds
+/// (`saves_owner/v200_known_times`, a frozen snapshot), and a fresh `System.sav` the start-up values.
 #[test]
 fn the_known_v200_saves_read_the_fog_variables_they_hold() {
-    let dir = targets().join("owner_saves/v200_known_times");
-    if !dir.is_dir() {
-        eprintln!("skipped: {} not found", dir.display());
+    let Some(dir) = crate::fixtures::path("saves_owner/v200_known_times") else {
         return;
-    }
+    };
     for file in [
         "SaveData01.sav",
         "SaveData05.sav",

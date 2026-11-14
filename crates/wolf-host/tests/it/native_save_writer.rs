@@ -1,8 +1,7 @@
 //! A save written right after a Game.exe save loaded through the game's own
 //! title and load screen is that save again: the engine reads its state back into the base stream and every
-//! field but the known gaps equals the base. Skipped without `.targets/`.
+//! field but the known gaps equals the base. Skipped without the frozen fixtures (`.targets/fixtures/`).
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
@@ -20,10 +19,6 @@ const LOAD_LIMIT: u32 = 1200;
 /// The slot the title's first "load" entry opens.
 const SLOT: i32 = 1;
 const SAVE_FILE: &str = "Save/SaveData01.sav";
-
-fn targets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
-}
 
 #[derive(Clone, Copy)]
 enum Key {
@@ -49,10 +44,9 @@ fn press(host: &mut EngineHost, key: Key, wait: u32) {
 /// Loads `save_dir`'s slot 1 of `target` with `keys` on the title, saves again with no change, and
 /// returns the fields of the stream that differ from the base.
 fn resave(target: &str, save_dir: &str, keys: &[(Key, u32)]) -> Option<Vec<String>> {
-    let root = targets();
     let (data, save_dir) = (
-        root.join(target).join("Data"),
-        root.join(target).join(save_dir),
+        crate::fixtures::at(&format!("{target}/Data")),
+        crate::fixtures::at(&format!("{target}/{save_dir}")),
     );
     if !data.is_dir() || !save_dir.is_dir() {
         eprintln!(
@@ -159,7 +153,7 @@ fn is_known_gap(name: &str) -> bool {
 #[test]
 fn the_sample_golden_saved_again_after_a_ui_load_differs_only_in_the_known_gaps() {
     let keys = [(Key::Confirm, 150), (Key::Confirm, 0)];
-    let Some(differing) = resave("wolf_game", "goldens/Save", &keys) else {
+    let Some(differing) = resave("sample_v3691_en", "goldens/Save", &keys) else {
         return;
     };
     let unexplained: Vec<_> = differing.iter().filter(|n| !is_known_gap(n)).collect();
@@ -169,7 +163,7 @@ fn the_sample_golden_saved_again_after_a_ui_load_differs_only_in_the_known_gaps(
 #[test]
 fn the_v3_golden_saved_again_after_a_ui_load_differs_only_in_the_known_gaps() {
     let keys = [(Key::Confirm, 150), (Key::Confirm, 0)];
-    let Some(differing) = resave("wolf_game_v3", "goldens/Save", &keys) else {
+    let Some(differing) = resave("sample_v3733_ja", "goldens/Save", &keys) else {
         return;
     };
     let unexplained: Vec<_> = differing.iter().filter(|n| !is_known_gap(n)).collect();
@@ -184,7 +178,7 @@ fn the_v300_utf8_golden_saved_again_after_a_ui_load_is_the_loaded_save() {
         (Key::Confirm, 354),
         (Key::Confirm, 0),
     ];
-    let Some(differing) = resave("v300_utf8", "goldens/Save", &keys) else {
+    let Some(differing) = resave("game_v300_utf8", "goldens/Save", &keys) else {
         return;
     };
     assert_eq!(differing, Vec::<String>::new(), "fields that differ");

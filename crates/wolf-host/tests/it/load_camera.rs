@@ -1,9 +1,8 @@
 //! The camera after loading a Game.exe save, against the camera the save holds
 //! (quarter pixels of the logical
 //! screen). The game's own title and load screen run: no engine shortcut loads
-//! the save. Skipped without `.targets/`.
+//! the save. Skipped without the frozen fixtures (`.targets/fixtures/`).
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
@@ -20,10 +19,6 @@ const LOAD_LIMIT: u32 = 1200;
 enum Key {
     Down,
     Confirm,
-}
-
-fn targets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
 }
 
 fn press(host: &mut EngineHost, key: Key, wait: u32) {
@@ -60,13 +55,12 @@ struct Loaded {
     scale: f32,
 }
 
-/// Starts `target` with `save_dir`'s `.sav` files as its saves, plays `keys` on the title, and
+/// Starts `target` with the frozen `save_dir`'s `.sav` files as its saves, plays `keys` on the title, and
 /// returns the camera the engine shows `settle` ticks after the saved map is reached.
 fn load(target: &str, save_dir: &str, keys: &[(Key, u32)], settle: u32) -> Option<Loaded> {
-    let root = targets();
     let (data, save_dir) = (
-        root.join(target).join("Data"),
-        root.join(target).join(save_dir),
+        crate::fixtures::at(&format!("{target}/Data")),
+        crate::fixtures::at(save_dir),
     );
     if !data.is_dir() || !save_dir.is_dir() {
         eprintln!(
@@ -133,12 +127,12 @@ fn saved_screen_camera(quarter: (i32, i32), scale: f32) -> (i32, i32) {
 
 #[test]
 fn the_owner_save_loads_with_the_hero_centred_on_the_view() {
-    // The owner's hand-made save of the sample game (`owner_saves/sample/saveA`, not the live
-    // `Save` folder a Game.exe run rewrites): camera (96, 960) quarter pixels, hero tile (11, 25).
+    // Snapshot: the owner's hand-made save of the sample game (`saves_owner/sample/saveA`,
+    // frozen; no live `Save` folder is read): camera (96, 960) quarter pixels, hero tile (11, 25).
     // A 640 x 480 view of 32 px tiles centres the hero in x (the view's left is 11 * 32 + 16 - 320)
     // and is clamped at the bottom of the 30-row map in y (30 * 32 - 480).
     let keys = [(Key::Confirm, 150), (Key::Confirm, 0)];
-    let Some(loaded) = load("wolf_game", "../owner_saves/sample/saveA", &keys, 300) else {
+    let Some(loaded) = load("sample_v3691_en", "saves_owner/sample/saveA", &keys, 300) else {
         return;
     };
     assert_eq!((loaded.map, loaded.saved), (1, (96, 960)));
@@ -152,7 +146,12 @@ fn the_golden_save_loads_with_the_camera_clamped_at_the_bottom_of_the_map() {
     // Camera (352, 960), hero tile (15, 23): the hero is 32 px below the view's centre because
     // the 40 x 30 tile map ends 480 px under the view's top (30 * 32 - 480).
     let keys = [(Key::Confirm, 150), (Key::Confirm, 0)];
-    let Some(loaded) = load("wolf_game", "goldens/Save", &keys, 300) else {
+    let Some(loaded) = load(
+        "sample_v3691_en",
+        "sample_v3691_en/goldens/Save",
+        &keys,
+        300,
+    ) else {
         return;
     };
     assert_eq!((loaded.map, loaded.saved), (1, (352, 960)));
@@ -170,7 +169,7 @@ fn the_v300_utf8_save_loads_on_a_map_that_fits_the_screen() {
         (Key::Confirm, 354),
         (Key::Confirm, 0),
     ];
-    let Some(loaded) = load("v300_utf8", "goldens/Save", &keys, 0) else {
+    let Some(loaded) = load("game_v300_utf8", "game_v300_utf8/goldens/Save", &keys, 0) else {
         return;
     };
     assert_eq!((loaded.map, loaded.saved), (190, (0, 0)));
@@ -182,7 +181,12 @@ fn the_v300_utf8_save_loads_on_a_map_that_fits_the_screen() {
 fn the_v3_build_save_loads_with_the_camera_clamped_like_the_sample_golden() {
     // Version 0xA0 layout, the same camera (352, 960) and hero tile (15, 23) on a 40 x 30 tile map.
     let keys = [(Key::Confirm, 150), (Key::Confirm, 0)];
-    let Some(loaded) = load("wolf_game_v3", "goldens/Save", &keys, 300) else {
+    let Some(loaded) = load(
+        "sample_v3733_ja",
+        "sample_v3733_ja/goldens/Save",
+        &keys,
+        300,
+    ) else {
         return;
     };
     assert_eq!((loaded.map, loaded.saved), (1, (352, 960)));

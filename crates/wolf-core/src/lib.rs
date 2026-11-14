@@ -26,6 +26,11 @@
     )
 )]
 
+// The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
+#[cfg(test)]
+#[path = "../../../test_support/fixtures.rs"]
+mod fixtures;
+
 pub mod actor;
 pub mod animation;
 pub mod audio;

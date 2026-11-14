@@ -1,19 +1,12 @@
-//! The v2 game v2.08 `Data.wolf` (`.targets/v200`, `DXArchive` v3, not
+//! The v2 game v2.08 `Data.wolf` (the frozen `game_v200` fixture, `DXArchive` v3, not
 //! checked in): the archive opens and its files read by path. Skipped when absent.
-
-use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
 use wolf_parsers::{WolfArchive, WolfGameDat};
 
 fn archive_bytes() -> Option<Vec<u8>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200/Data.wolf");
-    if path.is_file() {
-        Some(std::fs::read(path).expect("read Data.wolf"))
-    } else {
-        eprintln!("skipped: {} not found", path.display());
-        None
-    }
+    let path = crate::fixtures::path("game_v200/Data.wolf")?;
+    Some(std::fs::read(path).expect("read Data.wolf"))
 }
 
 #[test]

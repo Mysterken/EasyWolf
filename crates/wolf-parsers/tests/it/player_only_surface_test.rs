@@ -355,11 +355,11 @@ fn local_game_titles(root: &Path) -> Vec<String> {
                     name.as_str(),
                     "sample"
                         | "atlas_check"
+                        | "fixtures"
                         | "owner_saves"
                         | "woditor_games"
                         | "pre_rename_backup"
                         | "typography_calibration"
-                        | "fixtures"
                         | "woditor_encryption"
                 );
             let title = letters_and_digits(&name);

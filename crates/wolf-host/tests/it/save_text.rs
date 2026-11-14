@@ -1,9 +1,8 @@
 //! The text of a Game.exe save is in the game's text encoding, the one `Game.dat` selects: the
 //! slot list of a loaded game reads the names, classes and sprites of a save as they were
 //! written.
-//! Skipped without `.targets/`.
+//! Skipped without the frozen fixtures (`.targets/fixtures/`).
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
@@ -11,15 +10,10 @@ use wolf_core::save::DEFAULT_SAVE_PATH;
 use wolf_core::{MemorySaves, SaveFiles};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 
-/// A host for `target`, its save slot 1 the file `save`; `None` when either is absent.
+/// A host for `target`, its save slot 1 the frozen file `save`; `None` when either is absent.
 fn host_with_save(target: &str, save: &str) -> Option<EngineHost> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
-    let data = root.join(target).join("Data");
-    let file = std::fs::read(root.join(target).join(save)).ok()?;
-    if !data.is_dir() {
-        eprintln!("skipped: {} not found", data.display());
-        return None;
-    }
+    let data = crate::fixtures::path(&format!("{target}/Data"))?;
+    let file = crate::fixtures::read(save)?;
     let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
     let saves = MemorySaves::new();
     saves.write("Save/SaveData01.sav", &file);
@@ -51,8 +45,9 @@ fn hero(name: &str, class: &str) -> (String, String, String, i32) {
 
 #[test]
 fn the_slot_list_of_v3_and_v300_utf8_shows_japanese_text() {
-    for target in ["wolf_game_v3", "v300_utf8"] {
-        let Some(host) = host_with_save(target, "goldens/Save/SaveData01.sav") else {
+    for target in ["sample_v3733_ja", "game_v300_utf8"] {
+        let Some(host) = host_with_save(target, &format!("{target}/goldens/Save/SaveData01.sav"))
+        else {
             continue;
         };
         assert_eq!(
@@ -65,7 +60,10 @@ fn the_slot_list_of_v3_and_v300_utf8_shows_japanese_text() {
 
 #[test]
 fn the_slot_list_of_the_sample_is_english() {
-    let Some(host) = host_with_save("wolf_game", "goldens/Save/SaveData01.sav") else {
+    let Some(host) = host_with_save(
+        "sample_v3691_en",
+        "sample_v3691_en/goldens/Save/SaveData01.sav",
+    ) else {
         return;
     };
     assert_eq!(preview(&host), hero("The Hero", "Hero"));
@@ -73,7 +71,7 @@ fn the_slot_list_of_the_sample_is_english() {
 
 #[test]
 fn a_shift_jis_game_reads_its_saves_as_shift_jis() {
-    let Some(host) = host_with_save("v200", "Save/SaveData01.sav") else {
+    let Some(host) = host_with_save("game_v200", "saves_owner/v200/SaveData01.sav") else {
         return;
     };
     let saves = &host.events.world.saves;

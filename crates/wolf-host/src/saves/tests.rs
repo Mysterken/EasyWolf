@@ -873,18 +873,17 @@ fn the_summary_counts_sav_files_and_names_the_newest() {
 
 #[test]
 fn the_owners_windows_saves_import_as_a_windows_folder() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/owner_saves/v200");
-    if !dir.is_dir() {
-        eprintln!("skipped: {} is missing", dir.display());
+    // Snapshot: the owner's saves, frozen with the fixtures.
+    let Some(dir) = crate::fixtures::path("saves_owner/v200") else {
         return;
-    }
+    };
     let picked = walk(&dir).unwrap();
     let spec: Vec<(String, Vec<u8>)> = picked
         .iter()
         .map(|file| {
             (
                 // A folder pick names its files below the folder.
-                format!("v200/{}", file.relative),
+                format!("owner_v200/{}", file.relative),
                 fs::read(&file.path).unwrap(),
             )
         })

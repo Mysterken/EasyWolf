@@ -604,7 +604,6 @@ mod tests {
     use super::*;
     use crate::stub_container;
     use pretty_assertions::assert_eq;
-    use std::path::Path;
 
     #[test]
     fn archive_paths_try_the_mount_prefix_first() {
@@ -634,14 +633,11 @@ mod tests {
         assert_eq!(list(None, "sub/"), ["sub/Deep", "sub/c.ogg"]);
     }
 
-    /// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/v300_utf8`, not checked in).
+    /// The UTF-8 3.x game ships `Data/SE.wolf` (the frozen `game_v300_utf8`, not checked in).
     /// Skipped when absent.
     #[test]
     fn wolf_archive_files_read_a_real_archive() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data/SE.wolf");
-        let Ok(bytes) = std::fs::read(&path) else {
-            eprintln!("skipped: {} not found", path.display());
+        let Some(bytes) = crate::fixtures::read("game_v300_utf8/Data/SE.wolf") else {
             return;
         };
         let archive = wolf_parsers::WolfArchive::open(&bytes).unwrap();

@@ -8,6 +8,9 @@
 
 mod common;
 mod fixture_movement;
+/// The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
+#[path = "../../../../test_support/fixtures.rs"]
+mod fixtures;
 mod native_save_interop;
 mod native_save_other_maps;
 mod native_state_restore;

@@ -1,9 +1,8 @@
 //! Game.exe's `System.sav` and the engine's encrypted saves.
 //!
-//! The authentic fixture is `.targets/owner_saves/v200/System.sav` (not
-//! checked in); those tests are skipped when it is absent.
+//! The authentic fixture is the frozen `saves_owner/v200/System.sav` (a snapshot of the owner's
+//! save, not checked in); those tests are skipped when it is absent.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
@@ -15,27 +14,11 @@ use wolf_parsers::save_cipher::{NATIVE_HEADER_LEN, NativeSaveCipher};
 const SYSTEM_PATH: &str = "Save/System.sav";
 
 fn system_sav() -> Option<Vec<u8>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/owner_saves/v200/System.sav");
-    match std::fs::read(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(_) => {
-            eprintln!("skipped: {} not found", path.display());
-            None
-        }
-    }
+    crate::fixtures::read("saves_owner/v200/System.sav")
 }
 
 fn save_data_01() -> Option<Vec<u8>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/owner_saves/v200/SaveData01.sav");
-    match std::fs::read(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(_) => {
-            eprintln!("skipped: {} not found", path.display());
-            None
-        }
-    }
+    crate::fixtures::read("saves_owner/v200/SaveData01.sav")
 }
 
 fn saves_with_system_sav(bytes: &[u8]) -> (MemorySaves, Saves) {
@@ -240,17 +223,9 @@ fn authentic_gameplay_save_variables_parse() {
 }
 
 /// The owner's WOLF RPG Editor 3.733 saves (layout 0xA0), made by hand in a
-/// copy of the vendored game (`.targets/owner_saves/README.txt`). Not
-/// `wolf_game/Save`: the vendored Game.exe runs there and rewrites it.
+/// copy of the vendored game (`saves_owner/README.txt`): snapshots, frozen with the fixtures.
 fn wolf_game_save(name: &str) -> Option<Vec<u8>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/owner_saves/v3/saveA")
-        .join(name);
-    let bytes = std::fs::read(&path).ok();
-    if bytes.is_none() {
-        eprintln!("skipped: {} not found", path.display());
-    }
-    bytes
+    crate::fixtures::read(&format!("saves_owner/v3/saveA/{name}"))
 }
 
 /// The Woditor v3.733 saves open through `NativeSave::parse`, and

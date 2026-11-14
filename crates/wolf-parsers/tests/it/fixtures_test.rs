@@ -49,16 +49,13 @@ fn blank_project_sample_map() {
     assert_eq!(map.footer_byte, 0x66);
 }
 
-/// The WOLF RPG Editor Sample Game's maps (`.targets/wolf_game`, not checked
+/// The WOLF RPG Editor Sample Game's maps (the frozen `sample_v3691_en` fixture, not checked
 /// in). Skipped when absent.
 #[test]
 fn sample_game_map_events() {
-    let dir =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data/MapData");
-    if !dir.is_dir() {
-        eprintln!("skipped: {} not found", dir.display());
+    let Some(dir) = crate::fixtures::path("sample_v3691_en/Data/MapData") else {
         return;
-    }
+    };
     let load = |name: &str| {
         let bytes = std::fs::read(dir.join(name)).expect("read map");
         (WolfMap::from_bytes(&bytes).expect("parse map"), bytes)

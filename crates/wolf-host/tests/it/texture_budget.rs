@@ -6,7 +6,6 @@
 //! when shown again). The frames must be pixel for pixel the same, tick by tick, and the bounded
 //! run must really have dropped pictures. A game whose folder is absent is skipped.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use wolf_core::InputSnapshot;
@@ -35,12 +34,9 @@ fn run(data: &std::path::Path, budget: Option<usize>) -> (Vec<FrameBuffer>, u64)
 }
 
 /// `drops`: whether the game shows a picture and then another in these ticks, so that the budget
-/// has something to drop (a v2.x Wolf game's title keeps its one picture on screen throughout).
+/// has something to drop (the v2.08 game's title keeps its one picture on screen throughout).
 fn same_frames_with_a_tiny_budget(game: &str, drops: bool) {
-    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets")
-        .join(game)
-        .join("Data");
+    let data = crate::fixtures::at(&format!("{game}/Data"));
     if !data.is_dir() {
         eprintln!("skipped {game}: {} not found", data.display());
         return;
@@ -56,15 +52,15 @@ fn same_frames_with_a_tiny_budget(game: &str, drops: bool) {
 
 #[test]
 fn v300_utf8_draws_the_same_frames_under_a_tiny_budget() {
-    same_frames_with_a_tiny_budget("v300_utf8", true);
+    same_frames_with_a_tiny_budget("game_v300_utf8", true);
 }
 
 #[test]
 fn mad_father_draws_the_same_frames_under_a_tiny_budget() {
-    same_frames_with_a_tiny_budget("v200", false);
+    same_frames_with_a_tiny_budget("game_v200", false);
 }
 
 #[test]
 fn the_sample_game_draws_the_same_frames_under_a_tiny_budget() {
-    same_frames_with_a_tiny_budget("wolf_game_v3733_ja", true);
+    same_frames_with_a_tiny_budget("sample_v3733_ja", true);
 }

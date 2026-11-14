@@ -2,13 +2,12 @@
 //! the selected item confirms; a drag moves the selection with the finger; a tap the probe cannot
 //! resolve does nothing. The fingers go through the real `PointerInput`, as a front end feeds them,
 //! and the screens are the v3.691 Sample Game's (the start menu, the item list, the save slots, the
-//! system settings and the shop), read by probing copies of the game; skipped without `.targets/`.
+//! system settings and the shop), read by probing copies of the game; skipped without the frozen fixtures (`.targets/fixtures/`).
 //!
 //! The shop is reached the way the measurement example reaches it: a synthetic main event of calls
 //! to its common events (draw, select, stock), because the Sample's maps call none. The screens are
 //! the game's own; the way in is not.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use pretty_assertions::assert_eq;
@@ -36,12 +35,7 @@ const SETTINGS_VALUES: std::ops::Range<i32> = 12050..12060;
 const SHOP: &str = "33;34,1,1,2,3;34,2,1,2,3;35,3";
 
 fn sample() -> Option<EngineHost> {
-    let data =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game_v3691_en/Data");
-    if !data.is_dir() {
-        eprintln!("skipped: {} not found", data.display());
-        return None;
-    }
+    let data = crate::fixtures::path("sample_v3691_en/Data")?;
     let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
     // What the touch front ends do.
     host.tap_assist = true;

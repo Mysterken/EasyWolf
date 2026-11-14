@@ -525,13 +525,7 @@ pub(crate) mod tests {
     };
 
     fn sample_data() -> Option<PathBuf> {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
-        if dir.is_dir() {
-            Some(dir)
-        } else {
-            eprintln!("skipped: {} not found", dir.display());
-            None
-        }
+        crate::fixtures::path("sample_v3691_en/Data")
     }
 
     /// The Ogg CRC of one page, bit by bit.
@@ -565,10 +559,9 @@ pub(crate) mod tests {
     fn an_ogg_file_with_a_shift_jis_vendor_string_plays_once_repaired() {
         // A game's music file: the vendor string of the comment header
         // (the second page) is not UTF-8, which the decoder refuses.
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/wolf_game_v3733_ja/Data/SystemFile/SE_Cursor.ogg");
-        let Ok(mut bytes) = std::fs::read(&path) else {
-            eprintln!("skipped: {} not found", path.display());
+        let Some(mut bytes) =
+            crate::fixtures::read("sample_v3733_ja/Data/SystemFile/SE_Cursor.ogg")
+        else {
             return;
         };
         assert!(Decoder::new(Cursor::new(bytes.clone())).is_ok());

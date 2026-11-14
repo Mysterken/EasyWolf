@@ -15,15 +15,9 @@ fn data_dir() -> Option<PathBuf> {
     Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/blank_project/Data"))
 }
 
-/// A local game that ships `Data/SE.wolf` (`.targets`, not checked in).
+/// A local game that ships `Data/SE.wolf` (the frozen `game_v300_utf8` fixture, not checked in).
 fn archive_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data");
-    if dir.is_dir() {
-        Some(dir)
-    } else {
-        eprintln!("skipped: {} not found", dir.display());
-        None
-    }
+    crate::fixtures::path("game_v300_utf8/Data")
 }
 
 fn basic(name: &str) -> Option<Vec<u8>> {
