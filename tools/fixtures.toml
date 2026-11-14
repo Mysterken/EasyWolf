@@ -1,0 +1,124 @@
+# What tools/freeze_fixtures.py copies from the reference games in .targets/ into
+# .targets/fixtures/<role>/, and the names tools/lint_boundaries.py keeps tests away from.
+#
+# Roles are named by format or by what the data is, never by a game's title. A `source` is a
+# folder of .targets/ (an alias such as `wolf_game` is followed once, when the fixture is made).
+# `include` and `exclude` are patterns relative to the source: `*` stops at a slash, `**` does
+# not. A file is frozen when an include matches it and no exclude does.
+#
+# The live game folders are only ever read. Their `Save/` folders are never listed here: a game
+# run rewrites them. The `goldens*/` folders hold what a Game.exe run produced for a recorded
+# input (the oracles); the `*_saves` roles hold the owner's hand-made saves (snapshots).
+
+# Names a test must not reach: the live folders (and the aliases of them) of .targets/. A test
+# names a fixture role instead. The names are those the repository already uses for the games.
+[live]
+folders = [
+    "wolf_game",
+    "wolf_game_v3",
+    "wolf_game_v224",
+    "wolf_game_v200_ref",
+    "wolf_game_v3691_en",
+    "wolf_game_v3733_ja",
+    "wolf_game_v224z_en",
+    "wolf_game_v3735_ja",
+    "v200",
+    "v300_utf8",
+    "owner_saves",
+    "woditor_games",
+    "woditor_encryption",
+]
+
+# The files every game of the samples keeps for the tests: its data, its executable and the
+# oracle folders. The `renders*/` folders (pictures the engine drew) are not read by any test.
+[[role]]
+name = "sample_v3691_en"
+source = "wolf_game_v3691_en"
+include = [
+    "Data/**",
+    "Game.exe",
+    "Game.ini",
+    "goldens*/**",
+    "load_seed/**",
+    "save_goldens/**",
+    "seeds_*/**",
+]
+
+[[role]]
+name = "sample_v3733_ja"
+source = "wolf_game_v3733_ja"
+include = [
+    "Data/**",
+    "Game.exe",
+    "Game.ini",
+    "goldens*/**",
+    "load_seed/**",
+    "save_goldens/**",
+    "seeds_*/**",
+]
+
+[[role]]
+name = "sample_v224z_en"
+source = "wolf_game_v224z_en"
+include = ["Data/**", "Game.exe", "Game.ini"]
+
+[[role]]
+name = "sample_v3735_ja"
+source = "wolf_game_v3735_ja"
+include = ["Data/**", "Game.exe", "Game.ini"]
+
+[[role]]
+name = "game_v200"
+source = "v200"
+include = [
+    "Data/**",
+    "Data.wolf",
+    "Game.exe",
+    "Game.ini",
+    "goldens*/**",
+    "load_seed/**",
+    "save_goldens/**",
+    "seeds_*/**",
+]
+
+[[role]]
+name = "game_v300_utf8"
+source = "v300_utf8"
+include = [
+    "Data/**",
+    "Game.exe",
+    "Game.ini",
+    "goldens*/**",
+    "load_seed/**",
+    "save_goldens/**",
+    "seeds_*/**",
+]
+
+# A game of the community corpus kept on its own for the boot tests (the folder is an alias).
+[[role]]
+name = "game_v200_ref"
+source = "wolf_game_v200_ref"
+include = ["**"]
+exclude = ["Save/**"]
+
+# The owner's hand-made saves, with the notes that say what each holds.
+[[role]]
+name = "saves_owner"
+source = "owner_saves"
+include = ["**"]
+
+# The community games the parsers are measured on (one folder per game; a `Save/` of a game is
+# a live folder and stays out).
+[[role]]
+name = "corpus"
+source = "woditor_games"
+include = ["**"]
+exclude = ["Save/**", "*/Save/**"]
+
+# The editor's own encryption samples (one folder per encryption version, each with the same game
+# data), for the archive readers. `woditor_encryption` is a link in .targets/ to wherever the
+# samples were downloaded to on this machine.
+[[role]]
+name = "encryption_samples"
+source = "woditor_encryption"
+include = ["**"]
