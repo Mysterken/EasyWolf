@@ -13,7 +13,7 @@
 
 ## Key Features
 
-* 🎮 **Direct Game & Archive Execution:** Launch directly from an uncompressed game directory or `.zip`, `.7z`, or `.rar` archive without manual extraction.
+* 🎮 **Direct Game & Archive Execution:** Launch directly from an uncompressed game directory or `.zip`, `.7z`, or `.rar` archive directly from the archive without copying files out first.
 * 🖥️ **Dual Presentation Backends:** `--renderer auto` selects hardware `wgpu` (Vulkan, DirectX 12, Metal) and falls back to CPU `softbuffer` when needed.
 * 📚 **Console Game Shelf:** Launch `wolf-desktop` with no arguments to enter the interactive game library browser with box art cards and settings.
 * 📊 **In-Game Diagnostics & Settings:**
