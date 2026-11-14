@@ -91,13 +91,21 @@ pub enum ProbeFailure {
     NothingToChoose,
     /// More than one picture moved the way a cursor does, or both a picture that
     /// moves and a row set apart changed.
-    AmbiguousCursor { candidates: usize },
+    AmbiguousCursor {
+        /// How many pictures qualify.
+        candidates: usize,
+    },
     /// The cursor's size cannot be measured (no metrics or an image that does
     /// not load), so it has no rectangle.
     UnmeasuredCursor,
     /// Every cursor position reachable was seen and none holds the tap;
     /// `left_screen` presses ended the screen or removed the cursor.
-    Unreachable { positions: u32, left_screen: u32 },
+    Unreachable {
+        /// Cursor positions seen.
+        positions: u32,
+        /// Presses that ended the screen or removed the cursor.
+        left_screen: u32,
+    },
     /// The probes, the depth or the ticks ran out first.
     BudgetExhausted,
 }
@@ -148,19 +156,31 @@ impl fmt::Display for ProbeFailure {
 pub enum ProbeResult {
     /// Pressing `keys` in turn puts the cursor on the tap.
     Found {
+        /// The key presses, in order.
         keys: Vec<Swipe>,
         /// The cursor position the keys lead to.
         cursor: ProbeCursor,
         /// Reads the cursor of this screen on the real game.
         reader: CursorReader,
+        /// Probes run to find the path.
         probes: u32,
+        /// Ticks the probes ran.
         ticks: u32,
     },
     /// The cursor already holds the tap.
-    AlreadyThere { probes: u32, ticks: u32 },
-    NotFound {
-        reason: ProbeFailure,
+    AlreadyThere {
+        /// Probes run before the check.
         probes: u32,
+        /// Ticks the probes ran.
+        ticks: u32,
+    },
+    /// No path was found.
+    NotFound {
+        /// Why the search stopped.
+        reason: ProbeFailure,
+        /// Probes run before it stopped.
+        probes: u32,
+        /// Ticks the probes ran.
         ticks: u32,
     },
 }
@@ -440,8 +460,11 @@ pub struct Explorer {
 /// Why a probe stopped before an exploration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartFailure {
+    /// Why it stopped.
     pub reason: ProbeFailure,
+    /// Probes run before it stopped.
     pub probes: u32,
+    /// Ticks the probes ran.
     pub ticks: u32,
 }
 
@@ -555,6 +578,7 @@ impl Explorer {
         &self.keys
     }
 
+    /// The reader of the screen's cursor.
     pub fn reader(&self) -> &CursorReader {
         &self.reader
     }
@@ -732,7 +756,9 @@ pub struct NodeMap {
     seats: Vec<Seat>,
     edges: Vec<[Edge; 4]>,
     complete: bool,
+    /// Probes run to explore the screen.
     pub probes: u32,
+    /// Ticks the probes ran.
     pub ticks: u32,
 }
 
@@ -742,14 +768,17 @@ impl NodeMap {
         self.complete
     }
 
+    /// Returns the number of cursor positions found.
     pub fn len(&self) -> usize {
         self.seats.len()
     }
 
+    /// Returns whether no cursor position was found.
     pub fn is_empty(&self) -> bool {
         self.seats.is_empty()
     }
 
+    /// The reader of the screen's cursor.
     pub fn reader(&self) -> &CursorReader {
         &self.reader
     }
@@ -759,6 +788,7 @@ impl NodeMap {
         &self.keys
     }
 
+    /// Returns the position at `index`.
     pub fn seat(&self, index: usize) -> Seat {
         self.seats[index]
     }
@@ -842,6 +872,7 @@ pub fn probe_tap_path(
 /// One probe the host ran for a tap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeRecord {
+    /// What the probe found.
     pub result: ProbeResult,
     /// How long it took, on a host with a clock.
     pub spent_us: Option<u64>,
@@ -852,6 +883,7 @@ pub struct ProbeRecord {
 pub struct ProbeLog {
     /// Probes run.
     pub runs: u32,
+    /// The most recent probe, `None` before the first.
     pub last: Option<ProbeRecord>,
     /// Paths pressed whose cursor ended where the probe said.
     pub replays_confirmed: u32,

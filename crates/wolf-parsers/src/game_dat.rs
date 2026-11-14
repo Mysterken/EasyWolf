@@ -20,8 +20,11 @@ use crate::legacy_cipher::deobfuscate;
 use crate::protection::strip_notice;
 use crate::text::{WolfEncoding, WolfString, read_wolf_bytes};
 
+/// First 8 bytes of the `Game.dat` magic, after the indicator byte.
 pub const GAME_DAT_MAGIC_PREFIX: [u8; 8] = [0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x4D];
+/// Mode byte value that marks a UTF-8 file (any other value is Shift-JIS).
 pub const GAME_DAT_MODE_UTF8: u8 = 0x55;
+/// Footer byte of the current format (`0xC4`).
 pub const GAME_DAT_FOOTER_BYTE: u8 = 0xC4;
 /// Footer bytes of the older formats: `0xC2` (v2.0x), `0xC3` (v2.1x).
 pub const GAME_DAT_MIN_FOOTER_BYTE: u8 = 0xC2;
@@ -36,39 +39,63 @@ const STR_DECRYPT_KEY: usize = 2;
 
 const FILE: &str = "Game.dat";
 
+/// Deserialized `Data/BasicData/Game.dat`: engine settings, title, fonts and resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfGameDat {
+    /// True when the file stores its text as UTF-8, false for Shift-JIS.
     pub is_utf8: bool,
+    /// Raw settings block; byte 0 is the base font size and byte 4 the frame rate.
     pub settings_bytes: Vec<u8>,
+    /// Target frames per second (`settings_bytes[4]`, `60` when absent).
     pub fps: u8,
+    /// Base font size in pixels (`settings_bytes[0]`, `16` when absent).
     pub base_font_size: u8,
     /// Tile edge in pixels (`settings_bytes[0]`: 16, 32 or 40).
     pub tile_size: u8,
+    /// Game title shown in the window caption.
     pub title: WolfString,
+    /// Second string of the table, the engine's magic string.
     pub magic_string: WolfString,
     /// Raw bytes of string 2, without its trailing null. Kept undecoded because
     /// the key is binary data, which text decoding would corrupt.
     pub decrypt_key: Vec<u8>,
+    /// Default font name.
     pub font: WolfString,
+    /// The three sub-font names.
     pub sub_fonts: [WolfString; 3],
+    /// Character sheet used for the player when the game defines none.
     pub default_pc_graphic: WolfString,
+    /// Extended title string; `None` when the table has no ninth entry.
     pub title_plus: Option<WolfString>,
     /// The full string table, including the entries named above.
     pub strings: Vec<WolfString>,
     /// Declared size of the file in bytes, excluding the indicator byte.
     pub file_size: u32,
+    /// Second `u32` after the declared size, not decoded.
     pub unknown_size: u32,
+    /// The `u16` word table; word 16 is the width and word 17 the height.
     pub words: Vec<u16>,
+    /// Game resolution width in pixels.
     pub resolution_width: u32,
+    /// Game resolution height in pixels.
     pub resolution_height: u32,
+    /// First internal offset `u32`, kept as stored.
     pub int_offset1: u32,
+    /// Second internal offset `u32`, kept as stored.
     pub int_offset2: u32,
     /// Engine system data between the offsets and the footer, not yet decoded.
     pub payload: Vec<u8>,
+    /// Footer byte as read (`0xC2`, `0xC3` or `0xC4` by version).
     pub footer_byte: u8,
 }
 
 impl WolfGameDat {
+    /// Parses a `Game.dat` image, removing the legacy obfuscation first when present.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when the file is protected, the magic is wrong, a count exceeds its
+    /// bound or the data is truncated.
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
         let bytes = strip_notice(bytes);
         let mut header = [0u8; 10];
@@ -80,6 +107,12 @@ impl WolfGameDat {
         Self::from_reader(&mut cursor)
     }
 
+    /// Parses a plain `Game.dat` from `reader`, starting at its first byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when the file is protected, the magic is wrong, a count exceeds its
+    /// bound or the data is truncated.
     pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
         let indicator = u8::read_le(reader)?;
         if indicator != 0 {

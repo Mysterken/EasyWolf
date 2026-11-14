@@ -1,3 +1,5 @@
+//! Unit tests of the `save` module.
+
 use super::*;
 use pretty_assertions::assert_eq;
 use wolf_parsers::save_cipher::NATIVE_HEADER_LEN;

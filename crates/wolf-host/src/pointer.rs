@@ -14,16 +14,22 @@ use wolf_core::MouseState;
 /// `PointerEvent.buttons` bits, which the frontends use for their buttons
 /// too.
 pub const POINTER_LEFT: u16 = 1;
+/// `PointerEvent.buttons` bit of the right button.
 pub const POINTER_RIGHT: u16 = 2;
+/// `PointerEvent.buttons` bit of the middle button.
 pub const POINTER_MIDDLE: u16 = 4;
 
 /// Where the game's screen is drawn in a window or canvas, in the window's
 /// pixels. The rectangle may reach past the window (a presenter that crops).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewRect {
+    /// The left edge, in window pixels.
     pub left: f64,
+    /// The top edge, in window pixels.
     pub top: f64,
+    /// The width, in window pixels.
     pub width: f64,
+    /// The height, in window pixels.
     pub height: f64,
 }
 
@@ -223,9 +229,13 @@ pub enum Tap {
 /// One press of a direction key a drag made ([`PointerInput::take_swipes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Swipe {
+    /// An Up key press.
     Up,
+    /// A Down key press.
     Down,
+    /// A Left key press.
     Left,
+    /// A Right key press.
     Right,
 }
 
@@ -305,6 +315,7 @@ pub struct PointerInput {
 }
 
 impl PointerInput {
+    /// Creates the state of a pointer at rest.
     pub fn new() -> Self {
         Self::default()
     }

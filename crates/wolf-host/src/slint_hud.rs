@@ -25,8 +25,11 @@ use crate::slint_ui::{DeveloperHud, HudCellData, HudRowData};
 /// A quick tool of the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudTool {
+    /// The no-clip tool, which lets the hero walk through walls.
     NoClip,
+    /// The collision overlay.
     Collisions,
+    /// The event ID overlay.
     EventIds,
 }
 
@@ -37,8 +40,11 @@ pub enum HudEvent {
     Tab(HudTab),
     /// The close box, or the backdrop.
     Close,
+    /// Shows the previous page of the tab.
     PagePrevious,
+    /// Shows the next page of the tab.
     PageNext,
+    /// Toggles a quick tool.
     Tool(HudTool),
     /// The Fast-Forward stepper moved by this much.
     Speed(i32),
@@ -47,8 +53,11 @@ pub enum HudEvent {
 /// What the quick tools show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HudTools {
+    /// The no-clip tool is on.
     pub no_clip: bool,
+    /// The collision overlay is on.
     pub collisions: bool,
+    /// The event ID overlay is on.
     pub event_ids: bool,
     /// The Fast-Forward factor, 1 (off) to [`MAX_SPEED`].
     pub speed: u32,

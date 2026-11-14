@@ -74,9 +74,12 @@ pub const MAX_ICON_ID: u32 = 9999;
 /// Horizontal alignment of a line of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Align {
+    /// Text aligned to the left edge.
     #[default]
     Left,
+    /// Text centered.
     Center,
+    /// Text aligned to the right edge.
     Right,
 }
 
@@ -230,8 +233,11 @@ impl InlineImage {
 /// image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextSpan {
+    /// Plain text to draw.
     Text(String),
+    /// A code that places what follows.
     Code(LayoutCode),
+    /// An icon or an image.
     Image(InlineImage),
     /// A message control: no text, no width.
     Control(DialogControl),
@@ -239,7 +245,9 @@ pub enum TextSpan {
     Format(FormatCode),
     /// `\r[base,ruby]`: `base`, with `ruby` over it.
     Ruby {
+        /// The text the ruby sits over.
         base: String,
+        /// The ruby text.
         ruby: String,
     },
 }
@@ -306,6 +314,7 @@ pub fn icon_file(id: u32) -> String {
 pub struct TextLine {
     /// The text shown, without codes.
     pub text: String,
+    /// The line's horizontal alignment.
     pub align: Align,
     /// The text and the layout codes in order (`text` is their text).
     pub spans: Vec<TextSpan>,
@@ -330,6 +339,7 @@ impl TextLine {
 /// Text with every code expanded, as lines.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ExpandedText {
+    /// The lines, top to bottom.
     pub lines: Vec<TextLine>,
     /// The rubies' font size before any `\fR`: system variable 23 as the
     /// text was shown, 0 for none set.

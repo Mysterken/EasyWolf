@@ -15,7 +15,10 @@ pub enum WaitStep {
     /// The deadline has passed.
     Ready,
     /// Sleep until this instant (the deadline, or a little before it), then ask again.
-    Sleep { until: Instant },
+    Sleep {
+        /// The instant to wake at.
+        until: Instant,
+    },
     /// Within the spin margin: spin to the deadline ([`spin_until`]).
     Spin,
 }
@@ -34,6 +37,7 @@ pub fn wait_step(now: Instant, deadline: Instant, spin: Duration) -> WaitStep {
 
 /// The clock [`spin_until`] reads and the pause it takes between reads.
 pub trait WaitClock {
+    /// Returns the current instant.
     fn now(&self) -> Instant;
     /// Gives up the rest of the time slice (`std::thread::yield_now`).
     fn relax(&self);

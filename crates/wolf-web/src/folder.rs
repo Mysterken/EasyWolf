@@ -55,6 +55,7 @@ pub fn title_slug(title: &str) -> String {
 /// Where written files persist: string values by key, as `localStorage`
 /// holds them.
 pub trait SaveStore: fmt::Debug {
+    /// Returns the value stored at `key`, if any.
     fn get(&self, key: &str) -> Option<String>;
     /// Stores `value` at `key`; false when the store refuses it (full).
     fn set(&self, key: &str, value: &str) -> bool;

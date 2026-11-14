@@ -10,9 +10,11 @@ use wolf_core::FogBlend;
 /// The fog a frame is finished with.
 #[derive(Debug, Clone, Copy)]
 pub struct Fog<'a> {
+    /// The fog image, tiled across the frame.
     pub texture: &'a Texture,
     /// The image's offset in whole pixels (the scroll output divided by 8).
     pub shift: (i32, i32),
+    /// How the fog is combined with the frame.
     pub blend: FogBlend,
     /// The fog's alpha ([`wolf_core::fog_alpha`]); 0 draws nothing.
     pub alpha: u8,

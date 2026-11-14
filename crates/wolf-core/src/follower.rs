@@ -23,22 +23,28 @@ pub struct Follower {
     pub slot: usize,
     /// The tile holding the position.
     pub tile_x: i32,
+    /// The tile row holding the position.
     pub tile_y: i32,
     /// Destination of the current step; equals the tile position at rest.
     pub target_x: i32,
+    /// The destination tile row of the current step.
     pub target_y: i32,
     /// Units (0 or 1) the position lies right of / below the tile.
     pub half: (i32, i32),
     /// The same for the step's destination.
     pub target_half: (i32, i32),
+    /// The direction the follower faces.
     pub facing: Direction,
+    /// Whether a step is under way.
     pub is_moving: bool,
     /// Ticks elapsed in the current step, `0..step_duration`.
     pub step_progress: u8,
+    /// Length of the current step in ticks (60 UPS).
     pub step_duration: u8,
     /// Frame steps counted toward the next walk pattern, as the hero's
     /// ([`crate::Player::accumulator`]).
     pub accumulator: f64,
+    /// Step of the walk cycle, as the hero's [`crate::Player::cycle_index`].
     pub cycle_index: u8,
     /// Animation frequency picking the accumulator's threshold; 2, the hero's.
     pub animation_frequency: u8,

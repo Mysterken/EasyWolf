@@ -9,8 +9,11 @@ use crate::texture::{Rect, Texture};
 /// (pixels) and camera coupling.
 #[derive(Debug, Clone, Copy)]
 pub struct Panorama<'a> {
+    /// The panorama image.
     pub texture: &'a Texture,
+    /// The auto-scroll offset accumulated so far, in pixels `(x, y)`.
     pub accum: (f32, f32),
+    /// How the camera scrolls the panorama (see [`render_panorama`]).
     pub scroll_flag: i32,
 }
 

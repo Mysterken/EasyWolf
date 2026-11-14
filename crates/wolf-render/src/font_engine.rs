@@ -314,14 +314,20 @@ pub struct FontEngine {
 pub enum PictureText {
     /// The font's outlines at the font size, a pixel inked when its coverage
     /// reaches `threshold`.
-    Vector { threshold: u8 },
+    Vector {
+        /// Coverage at which a pixel counts as inked.
+        threshold: u8,
+    },
     /// The font's embedded bitmap strike of the font size's pixels (the
     /// next size's for a glyph the strike lacks), moving the pen by the
     /// advance of the glyph in the strike of `advance_from` pixels at least,
     /// plus `extra`; outlines (at `threshold`) for a glyph without strikes.
     Strike {
+        /// Pixels added to the advance of each glyph.
         extra: i32,
+        /// Smallest strike size, in pixels, whose advance is used.
         advance_from: u8,
+        /// Coverage at which an outline pixel counts as inked, for a glyph without a strike.
         threshold: u8,
     },
 }
@@ -373,9 +379,11 @@ pub struct FontMemory {
     pub fonts: usize,
     /// Rasterised glyphs cached, and their coverage bytes.
     pub glyphs: usize,
+    /// Coverage bytes of the cached rasterised glyphs.
     pub glyph_bytes: usize,
     /// Bitmap-strike glyphs cached, and their coverage bytes.
     pub strike_glyphs: usize,
+    /// Coverage bytes of the cached bitmap-strike glyphs.
     pub strike_glyph_bytes: usize,
     /// The `EBLC`/`EBDT` table bytes the fonts keep.
     pub strike_table_bytes: usize,
@@ -383,7 +391,9 @@ pub struct FontMemory {
     pub face_builds: u32,
     /// The font files and character maps the faces keep.
     pub face_bytes: usize,
+    /// Total time spent building the fonts' faces.
     pub face_build_total: std::time::Duration,
+    /// Duration of the slowest single face build.
     pub face_build_worst: std::time::Duration,
 }
 

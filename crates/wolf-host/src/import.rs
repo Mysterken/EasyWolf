@@ -43,9 +43,13 @@ pub use crate::game_source::{GameSource, SourceEntry};
 /// How far an import is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Progress {
+    /// Files copied so far.
     pub files_done: usize,
+    /// Files to copy in all.
     pub files_total: usize,
+    /// Bytes copied so far.
     pub bytes_done: u64,
+    /// Bytes to copy in all.
     pub bytes_total: u64,
 }
 
@@ -75,7 +79,12 @@ pub enum ImportError {
     /// A game of this name is in the library already.
     AlreadyAdded(String),
     /// The device has too little room for the copy.
-    NoSpace { needed: u64, free: u64 },
+    NoSpace {
+        /// Bytes the copy needs.
+        needed: u64,
+        /// Bytes the device has free.
+        free: u64,
+    },
     /// The player cancelled.
     Cancelled,
     /// The source or the storage failed.
@@ -379,6 +388,7 @@ pub mod test_support {
     }
 
     impl MemorySource {
+        /// Creates a source that serves `files`, as `(path, bytes)` pairs.
         pub fn new(files: &[(&str, &[u8])]) -> Self {
             Self {
                 files: files

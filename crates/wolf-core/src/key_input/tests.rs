@@ -1,3 +1,5 @@
+//! Unit tests of the `key_input` module.
+
 use super::*;
 use crate::input::{DirectionRepeat, DirectionState, HeldFrames, RepeatSettings};
 use pretty_assertions::assert_eq;

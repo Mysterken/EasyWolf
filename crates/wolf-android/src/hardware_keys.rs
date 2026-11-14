@@ -363,9 +363,13 @@ pub fn merge(own: InputSnapshot, other: &InputSnapshot) -> InputSnapshot {
 /// A way the focus of the library steps with the left stick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StickDirection {
+    /// Toward the top of the screen.
     Up,
+    /// Toward the bottom of the screen.
     Down,
+    /// Toward the left of the screen.
     Left,
+    /// Toward the right of the screen.
     Right,
 }
 

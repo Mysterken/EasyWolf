@@ -57,7 +57,9 @@ const NO_SOUNDFONT: &str = "<no SoundFont>";
 /// Decoded audio: one sample vector per channel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pcm {
+    /// Samples per second of every channel.
     pub sample_rate: u32,
+    /// One sample vector per channel, in `-1.0..=1.0`.
     pub channels: Vec<Vec<f32>>,
 }
 
@@ -274,6 +276,7 @@ impl MidiRenderer {
         })
     }
 
+    /// Returns the output sample rate in Hz.
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
     }

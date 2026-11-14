@@ -42,10 +42,12 @@ pub struct SheetFacing {
     /// Row `0..4`: down, left, right, up in the cardinal half; down-left,
     /// down-right, up-left, up-right in the diagonal half.
     pub row: usize,
+    /// True for the diagonal half of an 8-direction sheet, false for the cardinal half.
     pub diagonal: bool,
 }
 
 impl SheetFacing {
+    /// Creates the cardinal-half facing on sheet row `row`.
     pub const fn cardinal(row: usize) -> Self {
         Self {
             row,

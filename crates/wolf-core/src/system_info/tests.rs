@@ -1,3 +1,5 @@
+//! Unit tests of the `system_info` module.
+
 use super::*;
 use crate::variables::EventScope;
 use pretty_assertions::assert_eq;

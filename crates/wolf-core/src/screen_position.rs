@@ -55,13 +55,16 @@ impl SubMode {
 /// size, camera, and the zoom centre and percent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenSpace {
+    /// Tile size in pixels.
     pub tile_size: i32,
     /// Map size in tiles.
     pub map_size: (i32, i32),
     /// The camera's top-left corner on the map in pixels (Game.exe keeps it
     /// times four and reads `trunc(camera / 4)`).
     pub camera: (i32, i32),
+    /// The point of the game's screen the zoom is centered on, in pixels.
     pub zoom_center: (i32, i32),
+    /// The zoom magnification in percent.
     pub zoom_percent: i32,
 }
 
@@ -87,6 +90,7 @@ fn half_toward_zero(a: i32) -> i32 {
 }
 
 impl ScreenSpace {
+    /// Reads the tile size, map size, camera and zoom from `map` and `zoom`.
     pub fn new(map: &MapInfo, zoom: &MapZoom) -> Self {
         Self {
             tile_size: map.tile_size,

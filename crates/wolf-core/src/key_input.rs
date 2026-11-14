@@ -160,11 +160,20 @@ pub enum KeyDevice {
     /// The basic keys: directions, confirm, cancel, sub.
     Basic,
     /// Any keyboard key, or the one `key` names (`100 +` its code).
-    Keyboard { key: Option<i32> },
+    Keyboard {
+        /// The key code to read, or `None` for any key.
+        key: Option<i32>,
+    },
     /// Any pad button, or the one `key` names (`300 +` its number).
-    Pad { key: Option<i32> },
+    Pad {
+        /// The pad button number to read, or `None` for any button.
+        key: Option<i32>,
+    },
     /// The mouse (device 3), read as `mode` says.
-    Mouse { mode: MouseReadMode },
+    Mouse {
+        /// How the mouse is read.
+        mode: MouseReadMode,
+    },
 }
 
 /// What a mouse read gives, from the low nibble of the flags (the jump
@@ -173,8 +182,11 @@ pub enum KeyDevice {
 pub enum MouseReadMode {
     /// Mode 0: the buttons named by bits 4, 5 and 6 (codes 20, 21, 22).
     Buttons {
+        /// The left button is read.
         left: bool,
+        /// The right button is read.
         right: bool,
+        /// The middle button is read.
         middle: bool,
     },
     /// Mode 1: the pointer's x.
@@ -204,14 +216,19 @@ impl MouseReadMode {
 /// Which direction keys a command reads (bits 0..4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectionKeys {
+    /// No direction keys are read.
     None,
     /// 2, 4, 6, 8.
     Four,
     /// 1 to 9.
     Eight,
+    /// Only up.
     Up,
+    /// Only down.
     Down,
+    /// Only left.
     Left,
+    /// Only right.
     Right,
     /// 8 and 2.
     UpDown,
@@ -340,13 +357,19 @@ pub fn code_is_held(input: &ControlInput, code: i32) -> bool {
 pub struct KeyInput {
     /// Where the key code is stored (a variable reference).
     pub dest: i32,
+    /// Which direction keys are read.
     pub directions: DirectionKeys,
+    /// Whether the confirm key is read.
     pub confirm: bool,
+    /// Whether the cancel key is read.
     pub cancel: bool,
+    /// Whether the sub key is read.
     pub sub: bool,
     /// Wait until one of the keys is pressed, instead of reading them once.
     pub wait: bool,
+    /// How the pressed key is reported.
     pub read: KeyRead,
+    /// The device the command reads.
     pub device: KeyDevice,
 }
 

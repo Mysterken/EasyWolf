@@ -1,3 +1,5 @@
+//! Unit tests of the `find_path` module.
+
 use super::*;
 use pretty_assertions::assert_eq;
 

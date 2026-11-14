@@ -612,9 +612,13 @@ pub struct BgmLevels {
 /// where the hero stands, and the music playing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SaveData {
+    /// The variable banks (normal, string, system and per-event self variables).
     pub variables: VariableStore,
+    /// The self variables of every common event.
     pub common_selves: CommonSelves,
+    /// The party's sprites.
     pub party: Party,
+    /// The ID of the map the hero is on.
     pub map_id: u32,
     /// The hero's tile.
     pub position: (i32, i32),
@@ -721,6 +725,7 @@ fn word_offset(start: usize, index: usize) -> Option<usize> {
 pub struct MapTiles {
     /// Width, height and layer count.
     pub size: (u32, u32, u32),
+    /// The tile IDs, layer by layer, then column by column, then row.
     pub ids: Vec<i32>,
 }
 
@@ -844,7 +849,14 @@ pub enum NativeContainer {
     V2,
     /// v3.x: an LZ4 block under the MT19937 keystream and the span swap
     /// With the header bytes the writer chooses.
-    V3 { salt: u8, byte11: u8, byte14: u8 },
+    V3 {
+        /// The salt byte of the header.
+        salt: u8,
+        /// The header byte at offset 11.
+        byte11: u8,
+        /// The header byte at offset 14.
+        byte14: u8,
+    },
 }
 
 /// A Game.exe `.sav`: its title and version record, and the
@@ -853,10 +865,13 @@ pub enum NativeContainer {
 /// payload (a v3 file's LZ4 block may differ in bytes, not in content).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeSave {
+    /// The title and version record that opens the file.
     pub header: SaveHeaderRecord,
     /// The plaintext after the header record: the 7 state records.
     state: Vec<u8>,
+    /// The three payload key bytes the file was written with.
     pub keys: [u8; 3],
+    /// The container framing the file was written with.
     pub container: NativeContainer,
     /// How the strings are encoded: the game's text encoding (`Game.dat`'s
     /// `is_utf8`, [`WolfEncoding::from_is_utf8`]), Shift-JIS unless told
@@ -1502,11 +1517,13 @@ pub struct NativeCharacter {
 /// The map record of the state stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeMapState {
+    /// The map's ID.
     pub id: i32,
     /// The screen scroll in quarter pixels.
     pub camera: (i32, i32),
     /// Width, height and layer count.
     pub size: (u32, u32, u32),
+    /// The map's events as characters, in stream order.
     pub events: Vec<NativeCharacter>,
 }
 
@@ -1516,7 +1533,9 @@ pub struct NativeMapState {
 /// the default levels; its play time is the `u32` at byte 2 of the record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeState {
+    /// The layout of the state stream.
     pub layout: StateLayout,
+    /// The map record.
     pub map: NativeMapState,
     /// The music playing (system block), `""` for none.
     pub bgm: String,
@@ -1532,7 +1551,9 @@ pub struct NativeState {
     pub play_frames: Option<i32>,
     /// The map's tiles; `None` when the stream tells the reader to take them from the map file.
     pub tiles: Option<MapTiles>,
+    /// The hero's character.
     pub hero: NativeCharacter,
+    /// The followers, party slot 1 first.
     pub followers: Vec<NativeCharacter>,
 }
 
@@ -1698,8 +1719,11 @@ pub struct NativePicture {
     pub text: String,
     /// The window's width and height.
     pub window_size: (i32, i32),
+    /// The animation pattern.
     pub pattern: i32,
+    /// The opacity, `0..=255`.
     pub opacity: i32,
+    /// The position in pixels.
     pub position: (i32, i32),
     /// Zoom width and height, percent.
     pub zoom: (i32, i32),
@@ -1822,6 +1846,7 @@ const IDLE_FRAMES: i32 = -1;
 /// (CDB). The record list between them is passed over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeTail {
+    /// The pictures, in slot order.
     pub pictures: Vec<NativePicture>,
     /// One record per CDB type, in the `CDataBase.dat` layout: the index
     /// infos say which fields are numbers and which are strings, the rows
@@ -2272,6 +2297,7 @@ pub struct MemorySaves {
 }
 
 impl MemorySaves {
+    /// Creates an empty in-memory save store.
     pub fn new() -> Self {
         Self::default()
     }

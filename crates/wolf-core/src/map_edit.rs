@@ -53,18 +53,26 @@ pub fn slot_tile(slot: i32) -> Option<u32> {
 pub struct ChipOverwrite {
     /// 0-based layer.
     pub layer: usize,
+    /// Left edge of the rectangle, in tiles.
     pub x: i32,
+    /// Top edge of the rectangle, in tiles.
     pub y: i32,
+    /// Width of the rectangle, in tiles.
     pub width: i32,
+    /// Height of the rectangle, in tiles.
     pub height: i32,
+    /// The raw tile ID written to every cell.
     pub tile: u32,
 }
 
 /// A map's tile grid: `layers` layers of `width × height` cells, row-major.
 #[derive(Debug)]
 pub struct TileGrid<'a> {
+    /// The raw tile IDs, layer by layer, row by row.
     pub tiles: &'a mut [u32],
+    /// Width in tiles.
     pub width: i32,
+    /// Height in tiles.
     pub height: i32,
 }
 

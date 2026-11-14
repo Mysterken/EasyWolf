@@ -23,7 +23,9 @@ pub type SoundBytes = Arc<[u8]>;
 /// (`Game.exe` preloads sounds into memory buffers too).
 #[derive(Clone)]
 pub struct DecodedSound {
+    /// The number of interleaved channels.
     pub channels: u16,
+    /// The sample rate, in Hz.
     pub sample_rate: u32,
     /// Interleaved samples.
     pub samples: Arc<[f32]>,
@@ -39,6 +41,7 @@ pub struct PcmSource {
 }
 
 impl PcmSource {
+    /// Creates a source that plays `sound` from its start.
     pub fn new(sound: &DecodedSound) -> Self {
         Self {
             samples: Arc::clone(&sound.samples),

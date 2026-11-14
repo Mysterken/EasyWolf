@@ -24,12 +24,16 @@ pub const ENGINE_PREFIX: &str = "wolf_";
 /// A level for the targets that start with `prefix`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directive {
+    /// The target prefix the level applies to.
     pub prefix: String,
+    /// The most verbose level let through.
     pub level: LevelFilter,
 }
 
+/// A set of level directives, parsed from a filter string such as `vm,var=trace`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Filter {
+    /// The directives, in the order they were written.
     pub directives: Vec<Directive>,
 }
 

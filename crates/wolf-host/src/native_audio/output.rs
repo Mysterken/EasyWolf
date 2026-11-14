@@ -44,7 +44,9 @@ pub enum Mixing {
     /// A mixer the low-latency stream pulls from, whose stream is kept alive by a supervisor: a
     /// sound wanted while the stream is down asks for a new one at once.
     Supervised {
+        /// The mixer the stream pulls from.
         mixer: Arc<DynamicMixerController<f32>>,
+        /// The link to the supervisor of the stream.
         link: StreamLink,
     },
 }
@@ -219,7 +221,9 @@ impl Source for FirstSpan {
 
 /// An open output device. Dropping it stops all audio.
 pub struct Output {
+    /// Where the sinks play.
     pub mixing: Mixing,
+    /// How the device was opened.
     pub opened: Opened,
     /// Timing figures and the wake-up of a supervised stream; `None` for `rodio`'s own.
     link: Option<StreamLink>,
@@ -477,6 +481,7 @@ impl MixerFeed {
 pub struct SharedFeed(Arc<Mutex<MixerFeed>>);
 
 impl SharedFeed {
+    /// Creates a shared feed over `feed`.
     pub fn new(feed: MixerFeed) -> Self {
         Self(Arc::new(Mutex::new(feed)))
     }
@@ -671,6 +676,7 @@ pub struct StreamLink {
 const WAKE_EVERY: Duration = Duration::from_secs(1);
 
 impl StreamLink {
+    /// Creates a link that reports to `telemetry` and wakes the supervisor through `events`.
     pub fn new(telemetry: Arc<SharedAudioTelemetry>, events: Sender<Event>) -> Self {
         Self {
             telemetry,

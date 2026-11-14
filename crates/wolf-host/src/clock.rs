@@ -13,6 +13,7 @@ pub struct InstantClock {
 }
 
 impl InstantClock {
+    /// Creates a clock that starts now.
     pub fn new() -> Self {
         Self {
             start: Instant::now(),

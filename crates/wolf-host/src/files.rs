@@ -446,6 +446,7 @@ pub struct MemoryFiles {
 }
 
 impl MemoryFiles {
+    /// Creates an empty set of files.
     pub fn new() -> Self {
         Self::default()
     }
@@ -458,10 +459,12 @@ impl MemoryFiles {
         self.files.insert(path.to_owned(), bytes);
     }
 
+    /// Returns the number of files held.
     pub fn len(&self) -> usize {
         self.files.len()
     }
 
+    /// Returns whether no file is held.
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
     }
@@ -608,6 +611,7 @@ pub struct FallbackFiles {
 }
 
 impl FallbackFiles {
+    /// Creates a fallback with no layer.
     pub fn new() -> Self {
         Self::default()
     }
@@ -862,6 +866,7 @@ pub struct DirFiles {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DirFiles {
+    /// Creates files that read from the folder `root`.
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),

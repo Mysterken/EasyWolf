@@ -26,8 +26,11 @@ use crate::legacy_cipher::{deobfuscate, plain_header};
 use crate::protection::strip_notice;
 use crate::text::{WolfEncoding, WolfString};
 
+/// Magic bytes of `CommonEvent.dat`; the byte at [`COMMON_EVENT_MAGIC_MODE_INDEX`] is stored as `0` here and holds the text mode in a file.
 pub const COMMON_EVENT_MAGIC: [u8; 9] = [0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x43, 0x00];
+/// Index of the text-mode byte inside the 9-byte magic.
 pub const COMMON_EVENT_MAGIC_MODE_INDEX: usize = 5;
+/// Text-mode byte value that marks a UTF-8 file (any other value is Shift-JIS).
 pub const COMMON_EVENT_MODE_UTF8_BYTE: u8 = 0x55;
 /// Oldest version read: the v2.0x format, whose commands carry no footer byte.
 pub const MIN_COMMON_EVENT_VERSION: u8 = 0x8F;
@@ -37,6 +40,7 @@ pub const MIN_COMMON_EVENT_VERSION: u8 = 0x8F;
 const FOOTERED_COMMAND_VERSION: u8 = 0x92;
 /// Version 0x90 / 0x91 files end with this byte instead of the 0x92 footer.
 const MID_COMMON_EVENT_FOOTER_BYTE: u8 = 0x91;
+/// Version byte of the LZ4-compressed format (`0x93`).
 pub const COMMON_EVENT_COMPRESSED_VERSION: u8 = 0x93;
 /// The version the Pro editor writes: the same LZ4 envelope as 0x93.
 pub const COMMON_EVENT_COMPRESSED_VERSION_PRO: u8 = 0xCC;
@@ -46,11 +50,17 @@ pub const COMMON_EVENT_COMPRESSED_VERSION_PRO: u8 = 0xCC;
 pub const COMMON_EVENT_PRO_PLAIN_VERSION_FIRST: u8 = 0xC9;
 /// The last of the Pro versions that are stored plain (0xCC is the LZ4 one above).
 pub const COMMON_EVENT_PRO_PLAIN_VERSION_LAST: u8 = 0xCB;
+/// First byte of every event record.
 pub const COMMON_EVENT_HEADER_BYTE: u8 = 0x8E;
+/// Separator byte after the event memo (`0x8F`).
 pub const COMMON_EVENT_SEP1: u8 = 0x8F;
+/// Separator byte after the argument default values (`0x90`).
 pub const COMMON_EVENT_SEP2: u8 = 0x90;
+/// Separator byte after the `CSELF` names (`0x91`); also the "no return value" marker.
 pub const COMMON_EVENT_SEP3: u8 = 0x91;
+/// Marker byte that opens and closes an event's return value record (`0x92`).
 pub const COMMON_EVENT_SEP4: u8 = 0x92;
+/// File footer byte of the current versions (`0x92`).
 pub const COMMON_EVENT_FOOTER_BYTE: u8 = 0x92;
 
 const FILE: &str = "CommonEvent.dat";
@@ -65,16 +75,22 @@ const CSELF_COUNT: usize = 100;
 /// Trigger condition for a Common Event (low nibble of the condition flags).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommonEventTrigger {
+    /// Only callable from another event.
     CallOnly,
+    /// Runs once automatically when its condition holds.
     AutoStart,
+    /// Runs as a parallel process while its condition holds.
     Parallel,
+    /// Runs as a parallel process regardless of the condition.
     ParallelAlways,
+    /// A trigger nibble the parser does not know, kept as stored.
     Unknown(u8),
 }
 
 /// Return value configuration for a Common Event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommonEventReturnValue {
+    /// Display label of the return value.
     pub label: WolfString,
     /// CSELF slot holding the return value; `0xFFFF_FFFF` when none is selected.
     pub cself_index: u32,
@@ -83,28 +99,48 @@ pub struct CommonEventReturnValue {
 /// A deserialized Common Event definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommonEvent {
+    /// Common Event ID (its index in the editor's list).
     pub id: u32,
+    /// Condition flags: low nibble is the trigger, high nibble the comparison operator.
     pub condition_flags: u8,
+    /// Variable the start condition compares.
     pub condition_variable: i32,
+    /// Value the start condition compares the variable against.
     pub condition_value: i32,
+    /// Number of numeric arguments the event takes.
     pub arg_num_count: u8,
+    /// Number of string arguments the event takes.
     pub arg_str_count: u8,
+    /// Event name.
     pub name: WolfString,
+    /// Event command bytecode, see [`crate::command`].
     pub commands: Vec<EventCommand>,
+    /// Editor description text.
     pub description: WolfString,
+    /// Editor memo text.
     pub memo: WolfString,
+    /// Names of the arguments, as shown in the editor.
     pub arg_names: Vec<WolfString>,
+    /// Special-mode byte per argument (selection style).
     pub spec_modes: Vec<u8>,
+    /// Per argument, the option labels of its manual choice list.
     pub manual_option_strings: Vec<Vec<WolfString>>,
+    /// Per argument, the option values matching `manual_option_strings`.
     pub manual_option_values: Vec<Vec<i32>>,
+    /// Default value of each numeric argument.
     pub arg_num_default_values: Vec<i32>,
+    /// Editor list color, as stored (`u32`).
     pub color: u32,
+    /// The 100 `CSELF` (event-local variable) names.
     pub cself_names: Vec<WolfString>,
+    /// Name of the return variable; empty when none.
     pub return_var_name: WolfString,
+    /// Return value record, or `None` when the event returns nothing.
     pub return_value: Option<CommonEventReturnValue>,
 }
 
 impl CommonEvent {
+    /// Decodes the trigger from the low nibble of [`Self::condition_flags`].
     pub fn trigger_type(&self) -> CommonEventTrigger {
         match self.condition_flags & 0x0F {
             0 => CommonEventTrigger::CallOnly,
@@ -124,12 +160,23 @@ impl CommonEvent {
 /// Complete deserialized `Data/BasicData/CommonEvent.dat` database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfCommonEventData {
+    /// True when the file stores its text as UTF-8, false for Shift-JIS.
     pub is_utf8: bool,
+    /// The events, in file order.
     pub events: Vec<CommonEvent>,
+    /// Footer byte as read; it is checked against the file version.
     pub footer_byte: u8,
 }
 
 impl WolfCommonEventData {
+    /// Parses a `CommonEvent.dat` image.
+    ///
+    /// A legacy-obfuscated file is first de-obfuscated, then read with [`Self::from_reader`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when the file is protected, the magic or a marker byte is wrong, the
+    /// version is older than supported, a length field exceeds its bound or the data is truncated.
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
         let bytes = strip_notice(bytes);
         if let Some(plain) = deobfuscate(bytes, [0, 3, 9], plain_header(COMMON_EVENT_MAGIC)) {
@@ -139,6 +186,12 @@ impl WolfCommonEventData {
         Self::from_reader(&mut cursor)
     }
 
+    /// Parses a plain `CommonEvent.dat` from `reader`, starting at its first byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when the file is protected, the magic or a marker byte is wrong, the
+    /// version is older than supported, a length field exceeds its bound or the data is truncated.
     pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
         let indicator = u8::read_le(reader)?;
         if indicator != 0 {
@@ -212,10 +265,12 @@ impl WolfCommonEventData {
         })
     }
 
+    /// Returns the event with ID `id`, if present.
     pub fn get_event(&self, id: u32) -> Option<&CommonEvent> {
         self.events.iter().find(|ev| ev.id == id)
     }
 
+    /// Returns the first event whose name equals `name`, if present.
     pub fn get_event_by_name(&self, name: &str) -> Option<&CommonEvent> {
         self.events.iter().find(|ev| ev.name.as_str() == name)
     }

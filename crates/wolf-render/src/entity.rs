@@ -19,9 +19,11 @@ use crate::tilemap::tile_source_rect;
 pub enum EntityGraphic<'a> {
     /// One frame of a character sheet, bottom-center anchored to the tile.
     Sheet {
+        /// The character sheet image.
         texture: &'a Texture,
         /// Animation column `0..3`.
         column: usize,
+        /// The sheet row and half to draw.
         facing: SheetFacing,
     },
     /// A chip of the map's base tileset image, covering the tile.
@@ -45,7 +47,9 @@ pub struct RenderEntity<'a> {
     /// World pixel position of the top-left corner of the entity's tile
     /// (an event's, less its half-tile shift).
     pub world_x: f32,
+    /// World pixel y of the top-left corner of the entity's tile, like [`Self::world_x`].
     pub world_y: f32,
+    /// What the entity looks like.
     pub graphic: EntityGraphic<'a>,
     /// `0` invisible to `255` opaque.
     pub opacity: u8,

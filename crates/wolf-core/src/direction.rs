@@ -5,14 +5,22 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub enum Direction {
+    /// Numpad 1: down-left.
     DownLeft = 1,
     #[default]
+    /// Numpad 2: down.
     Down = 2,
+    /// Numpad 3: down-right.
     DownRight = 3,
+    /// Numpad 4: left.
     Left = 4,
+    /// Numpad 6: right.
     Right = 6,
+    /// Numpad 7: up-left.
     UpLeft = 7,
+    /// Numpad 8: up.
     Up = 8,
+    /// Numpad 9: up-right.
     UpRight = 9,
 }
 
@@ -79,6 +87,7 @@ impl Direction {
         }
     }
 
+    /// Returns the direction pointing the other way.
     pub const fn opposite(self) -> Self {
         match self {
             Self::DownLeft => Self::UpRight,
@@ -92,6 +101,7 @@ impl Direction {
         }
     }
 
+    /// Returns whether the direction is one of the four diagonals.
     pub const fn is_diagonal(self) -> bool {
         matches!(
             self,

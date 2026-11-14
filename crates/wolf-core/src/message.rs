@@ -47,7 +47,9 @@ pub fn display_lines_with(
 /// and the encoding of the game's text, whose bytes it counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Typewriter {
+    /// Characters per second the typewriter shows (system variable 9).
     pub speed: i32,
+    /// The encoding of the game's text, whose bytes the typewriter counts.
     pub encoding: WolfEncoding,
     /// Game.exe's frame step (`60 / fps`, 1 at 60 frames a
     /// second): the position advances `step × speed / 30` a frame and a
@@ -71,7 +73,9 @@ impl Default for Typewriter {
 /// images.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Reveal {
+    /// Number of characters (of the text and ruby bases) shown.
     pub chars: usize,
+    /// Number of icons and inline images shown.
     pub images: usize,
 }
 

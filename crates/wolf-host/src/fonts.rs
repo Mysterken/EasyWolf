@@ -267,7 +267,9 @@ const FAMILY_ALIASES: [(&str, &str); 8] = [
 /// collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontFace {
+    /// The font file's bytes.
     pub bytes: Vec<u8>,
+    /// The face's index in a font collection; 0 for a single font.
     pub index: u32,
     /// The family name the face goes by.
     pub family: String,
@@ -282,6 +284,7 @@ pub struct FontLibrary {
 }
 
 impl FontLibrary {
+    /// Creates an empty library.
     pub fn new() -> Self {
         Self::default()
     }
@@ -376,6 +379,7 @@ impl FontLibrary {
         self.db.len()
     }
 
+    /// Returns whether the library holds no face.
     pub fn is_empty(&self) -> bool {
         self.db.is_empty()
     }

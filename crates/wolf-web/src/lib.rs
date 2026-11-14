@@ -30,6 +30,7 @@
 
 // The workspace level is `deny`; this crate has no exception and `forbid` keeps it that way.
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(missing_docs))]
 
 // The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
 #[cfg(test)]
@@ -219,6 +220,7 @@ pub fn stored_archive_size(url: &str) -> Option<f64> {
 #[wasm_bindgen]
 impl WebGame {
     #[wasm_bindgen(constructor)]
+    /// Creates the handle with default settings.
     pub fn new() -> Self {
         Self::default()
     }

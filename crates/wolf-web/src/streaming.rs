@@ -51,7 +51,14 @@ pub enum DirectoryPlan {
     Listed(Vec<ZipEntry>, u64),
     /// The directory starts before the tail: fetch bytes `start` to `end`
     /// and read `count` entries from them ([`parse_zip_directory`]).
-    Fetch { start: u64, end: u64, count: u16 },
+    Fetch {
+        /// First byte to fetch, included.
+        start: u64,
+        /// Last byte to fetch, included.
+        end: u64,
+        /// Number of directory entries to read.
+        count: u16,
+    },
 }
 
 /// How to read the central directory of an archive of `total` bytes, given
@@ -159,7 +166,9 @@ pub async fn fetch_range_with_priority(
 /// persistent cache in front of it when there is one.
 #[derive(Debug, Clone)]
 pub struct Remote {
+    /// The archive's URL.
     pub url: String,
+    /// The persistent cache in front of the URL, when the browser offers one.
     pub cache: Option<PersistentCache>,
 }
 
@@ -417,6 +426,7 @@ pub const MAX_MERGED_LEN: u64 = 4 * 1024 * 1024;
 pub struct Part {
     /// Its place among the ranges asked for.
     pub index: usize,
+    /// First byte of the range, included.
     pub start: u64,
     /// Included.
     pub end: u64,
@@ -426,7 +436,9 @@ pub struct Part {
 /// of `parts`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergedRange {
+    /// First byte of the merged range, included.
     pub start: u64,
+    /// Last byte of the merged range, included.
     pub end: u64,
     /// By start.
     pub parts: Vec<Part>,
@@ -803,18 +815,24 @@ async fn fetch_in_background(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TransferFetch {
     #[default]
+    /// The fetch is still running.
     Fetching,
+    /// The map arrived and can be used.
     Ready,
+    /// The fetch failed.
     Failed,
 }
 
 /// What a runner does about the transfer its host is holding.
 #[derive(Debug)]
 pub enum GuardAction {
+    /// Nothing to do.
     Idle,
     /// Fetch `map_id` and report in `status`.
     Fetch {
+        /// The map to fetch.
         map_id: u32,
+        /// Where the fetch reports how it is going.
         status: Rc<Cell<TransferFetch>>,
     },
     /// The map is here: let the host carry the transfer out.
@@ -991,11 +1009,13 @@ pub struct UrgentFetches(Rc<Cell<u32>>);
 pub struct UrgentFetch(Rc<Cell<u32>>);
 
 impl UrgentFetches {
+    /// Marks one more urgent fetch as running; it ends when the returned guard drops.
     pub fn begin(&self) -> UrgentFetch {
         self.0.set(self.0.get().saturating_add(1));
         UrgentFetch(self.0.clone())
     }
 
+    /// Returns how many urgent fetches are running.
     pub fn count(&self) -> u32 {
         self.0.get()
     }
@@ -1011,8 +1031,11 @@ impl Drop for UrgentFetch {
 /// background fetches.
 #[derive(Debug, Clone)]
 pub struct StreamingSource {
+    /// The archive's origin and cache.
     pub remote: Remote,
+    /// The archive's entry index.
     pub index: Rc<StreamingIndex>,
+    /// The virtual file system reading through the index.
     pub vfs: Rc<StreamingVfs>,
     /// The files that failed to be fetched when the engine asked for them.
     pub backoff: Rc<RefCell<FetchBackoff>>,
@@ -1206,6 +1229,7 @@ pub fn usable_idle_ms(time_remaining_ms: f64, did_timeout: bool) -> f64 {
 pub struct ByteBudget(u64);
 
 impl ByteBudget {
+    /// Creates a budget at its starting value.
     pub fn new() -> Self {
         Self(BUDGET_START)
     }

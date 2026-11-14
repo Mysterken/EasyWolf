@@ -35,8 +35,11 @@ pub enum PictureSource {
     /// A window of `width` x `height` pixels stretched from a 3 x 3 base
     /// image (`SystemFile/WindowBase.png`).
     Window {
+        /// The image file the window's base is stretched from.
         file: String,
+        /// Window width in pixels.
         width: i32,
+        /// Window height in pixels.
         height: i32,
     },
 }
@@ -54,17 +57,25 @@ impl PictureSource {
 /// Which point of a picture sits at its position (header bits 12..16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Anchor {
+    /// The picture's top-left corner sits at its position.
     #[default]
     TopLeft,
+    /// The picture's center sits at its position.
     Center,
+    /// The picture's bottom-left corner sits at its position.
     BottomLeft,
+    /// The picture's top-right corner sits at its position.
     TopRight,
+    /// The picture's bottom-right corner sits at its position.
     BottomRight,
+    /// The middle of the picture's top edge sits at its position.
     TopCenter,
+    /// The middle of the picture's bottom edge sits at its position.
     BottomCenter,
 }
 
 impl Anchor {
+    /// Returns the anchor the header's code names (0 to 6), or `None` for another code.
     pub fn from_code(code: i32) -> Option<Self> {
         Some(match code {
             0 => Self::TopLeft,
@@ -125,14 +136,19 @@ impl Anchor {
 /// mode).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BlendMode {
+    /// Plain alpha blending.
     #[default]
     Normal,
+    /// Additive blending.
     Add,
+    /// Subtractive blending.
     Subtract,
+    /// Multiplicative blending.
     Multiply,
 }
 
 impl BlendMode {
+    /// Returns the blend mode the header's code names (0 to 3), or `None` for another code.
     pub fn from_code(code: i32) -> Option<Self> {
         Some(match code {
             0 => Self::Normal,
@@ -151,12 +167,15 @@ pub type Corners = [(i32, i32); 4];
 /// The interpolated part of a picture's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PictureLook {
+    /// Horizontal position in pixels.
     pub x: i32,
+    /// Vertical position in pixels.
     pub y: i32,
     /// 0 (invisible) to 255.
     pub opacity: i32,
     /// Percent.
     pub zoom_width: i32,
+    /// Vertical zoom in percent.
     pub zoom_height: i32,
     /// Tenths of a degree, clockwise (drawn on file pictures).
     pub angle: i32,
@@ -254,8 +273,11 @@ pub fn offset_corners(corners: Corners, (dx, dy): (i32, i32)) -> Corners {
 /// A picture on screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
+    /// Where the picture's image comes from.
     pub source: PictureSource,
+    /// Which point of the picture sits at its position.
     pub anchor: Anchor,
+    /// How the picture is composited.
     pub blend: BlendMode,
     /// Cells across and down a file picture's image.
     pub divisions: (u32, u32),
@@ -445,23 +467,35 @@ pub type Keep<T> = Option<T>;
 /// picture's value (or the default for a new picture).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PictureChange {
+    /// The new anchor.
     pub anchor: Keep<Anchor>,
+    /// The new blend mode.
     pub blend: Keep<BlendMode>,
+    /// The new cell grid (columns, rows) of a file picture's image.
     pub divisions: Keep<(u32, u32)>,
+    /// The new 1-based cell shown.
     pub pattern: Keep<i32>,
+    /// The new opacity, `0..=255`.
     pub opacity: Keep<i32>,
+    /// The new horizontal position in pixels.
     pub x: Keep<i32>,
+    /// The new vertical position in pixels.
     pub y: Keep<i32>,
     /// `x` and `y` are added to the current position.
     pub relative: bool,
+    /// The new horizontal zoom in percent.
     pub zoom_width: Keep<i32>,
+    /// The new vertical zoom in percent.
     pub zoom_height: Keep<i32>,
+    /// The new angle in tenths of a degree, clockwise.
     pub angle: Keep<i32>,
+    /// The new color tint (red, green, blue).
     pub color: Keep<[i32; 3]>,
     /// Free transform corners (header bit 26): replace the position, zoom
     /// and angle of a file picture; `relative` adds them to the current
     /// corners. Other pictures take `x` and `y` instead.
     pub free_transform: Keep<Corners>,
+    /// Whether the picture scrolls with the map.
     pub link_to_scroll: bool,
     /// Ticks the change takes.
     pub duration: u32,
@@ -527,18 +561,25 @@ pub struct PictureCommand {
     pub ids: (i32, i32),
     /// Ticks before it takes effect.
     pub delay: u32,
+    /// What the command does to the pictures.
     pub action: PictureAction,
 }
 
+/// What a picture command does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PictureAction {
+    /// Shows a picture, replacing any shown under the same ID.
     Show {
+        /// The picture's image source.
         source: PictureSource,
+        /// The settings the picture starts with.
         change: PictureChange,
     },
+    /// Changes the settings of pictures already shown.
     Move(PictureChange),
     /// Fades out over `duration` ticks, then removes the picture.
     Erase {
+        /// Ticks the fade-out takes.
         duration: u32,
     },
     /// Starts an effect on every shown picture of the range (command 290).
@@ -565,12 +606,16 @@ pub struct Pictures {
 /// its target. What a save does not hold keeps a new picture's default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoredPicture {
+    /// The picture's ID.
     pub id: i32,
+    /// The picture's image source.
     pub source: PictureSource,
+    /// The cell shown.
     pub pattern: i32,
     /// Position, opacity, zoom, angle and free transform corners; the color
     /// is the default (unchanged).
     pub look: PictureLook,
+    /// The draw order key; pictures are drawn by ascending `(z_order, id)`.
     pub z_order: i32,
     /// The order the pictures were shown in: what a load reads from the
     /// save, and [`Pictures::restorable`] gives as the rank among the
@@ -580,6 +625,7 @@ pub struct RestoredPicture {
 }
 
 impl Pictures {
+    /// Creates an empty picture table.
     pub fn new() -> Self {
         Self::default()
     }
@@ -651,6 +697,7 @@ impl Pictures {
         self.camera = camera;
     }
 
+    /// Returns the picture shown under `id`, if any.
     pub fn get(&self, id: i32) -> Option<&Picture> {
         self.shown.get(&id)
     }
@@ -663,10 +710,12 @@ impl Pictures {
         }
     }
 
+    /// Returns whether no picture is shown.
     pub fn is_empty(&self) -> bool {
         self.shown.is_empty()
     }
 
+    /// Returns the number of pictures shown.
     pub fn len(&self) -> usize {
         self.shown.len()
     }
@@ -945,10 +994,12 @@ pub trait PictureMetrics {
 pub struct Metrics(Option<Rc<dyn PictureMetrics>>);
 
 impl Metrics {
+    /// Wraps `metrics` as the installed measurer.
     pub fn new(metrics: Rc<dyn PictureMetrics>) -> Self {
         Self(Some(metrics))
     }
 
+    /// Returns the installed measurer, if the host gave one.
     pub fn get(&self) -> Option<&dyn PictureMetrics> {
         self.0.as_deref()
     }
@@ -977,22 +1028,36 @@ impl Eq for Metrics {}
 /// (Not 100; for older versions); Mouse Pointer Hover?; Picture in Use?;
 /// String Display Done?; Scale (Width); Scale (Height); ...").
 pub mod picture_field {
+    /// Picture X position in pixels.
     pub const X: i32 = 0;
+    /// Picture Y position in pixels.
     pub const Y: i32 = 1;
+    /// Image width.
     pub const WIDTH: i32 = 2;
+    /// Image height.
     pub const HEIGHT: i32 = 3;
+    /// Pattern (cell) shown.
     pub const PATTERN: i32 = 4;
+    /// Opacity.
     pub const OPACITY: i32 = 5;
+    /// Angle.
     pub const ANGLE: i32 = 6;
+    /// Scale (older versions' single scale value).
     pub const SCALE: i32 = 7;
+    /// Whether the mouse pointer hovers over the picture.
     pub const MOUSE_HOVER: i32 = 8;
+    /// Whether the picture is in use.
     pub const IN_USE: i32 = 9;
+    /// Whether the string display is done.
     pub const STRING_DONE: i32 = 10;
+    /// Scale (width).
     pub const SCALE_WIDTH: i32 = 11;
+    /// Scale (height).
     pub const SCALE_HEIGHT: i32 = 12;
     /// Free transform corners: top-left X, Y (13, 14), top-right (15, 16),
     /// bottom-left (17, 18), bottom-right (19, 20).
     pub const TOP_LEFT_X: i32 = 13;
+    /// Free transform bottom-right corner Y.
     pub const BOTTOM_RIGHT_Y: i32 = 20;
     /// A video picture's playback position; the engine plays none.
     pub const VIDEO_POSITION: i32 = 21;

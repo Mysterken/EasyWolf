@@ -1,8 +1,34 @@
 //! Tier 1 binary deserializers for WOLF RPG Editor data formats.
+//!
+//! This is the first crate of the pipeline: `wolf-parsers` -> `wolf-core` (event VM, variables,
+//! collision, saves) -> `wolf-render` / `wolf-host` -> the frontends. It turns the bytes of the
+//! game's files into plain, owned Rust values and nothing more; it holds no game state and does
+//! no rendering. Every length field in a file is bounded before it allocates, so a corrupt or
+//! hostile file yields a [`ParserError`] rather than an abort.
+//!
+//! # Modules
+//!
+//! - [`map`] - `Map*.mps` maps, their tile grid, events and event pages.
+//! - [`map_tree`] - `MapTree.dat`, the editor's map hierarchy.
+//! - [`command`] - the event command bytecode shared by maps and common events.
+//! - [`common_event`] - `CommonEvent.dat`.
+//! - [`database`] - the `.project` / `.dat` database pairs, merged into a [`WolfDatabase`].
+//! - [`tileset`] - `TileSetData.dat`, tile graphics, tags and passability.
+//! - [`game_dat`] - `Game.dat`, the engine configuration.
+//! - [`save_cipher`] - the native `.sav` container.
+//! - [`text`] - length-prefixed strings in Shift-JIS or UTF-8 ([`WolfString`], [`WolfEncoding`]).
+//! - [`protection`] - recognition of the editor's Pro protection, which is refused.
+//! - [`pe_icon`] - the icon of a Windows executable.
+//! - [`error`] - [`ParserError`] and [`ParserResult`].
+//!
+//! Archives are read with [`WolfArchive`], in memory only.
 
 // The parsers read untrusted files: no `unsafe` block, ever (the workspace level is `deny`, this
 // one cannot be switched off with an `allow`).
 #![forbid(unsafe_code)]
+// Every public item of the library is documented; test code and `test-support` fixtures are outside
+// the guard.
+#![cfg_attr(not(any(test, feature = "test-support")), deny(missing_docs))]
 // The strict lints are cleared in the library code (`just lint-strict` reports 0): a new unwrap,
 // unchecked index, plain arithmetic on data, `as` cast or very long function fails the normal clippy.
 // A site that is sound by construction takes `#[allow(clippy::lint, reason = "...")]` on the smallest

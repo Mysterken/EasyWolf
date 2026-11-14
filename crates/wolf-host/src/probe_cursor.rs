@@ -35,6 +35,7 @@ use crate::pointer::Swipe;
 pub struct Fields(u16);
 
 impl Fields {
+    /// No field.
     pub const NONE: Self = Self(0);
     /// Where the picture ends up.
     pub const POSITION: Self = Self(1);
@@ -42,10 +43,15 @@ impl Fields {
     pub const SOURCE: Self = Self(1 << 1);
     /// Its anchor or a window's size.
     pub const SIZE: Self = Self(1 << 2);
+    /// Its opacity.
     pub const OPACITY: Self = Self(1 << 3);
+    /// Its color tone.
     pub const COLOR: Self = Self(1 << 4);
+    /// Its zoom.
     pub const ZOOM: Self = Self(1 << 5);
+    /// Its rotation angle.
     pub const ANGLE: Self = Self(1 << 6);
+    /// Its animation pattern.
     pub const PATTERN: Self = Self(1 << 7);
     /// Its effects, as they rest.
     pub const EFFECTS: Self = Self(1 << 8);
@@ -62,14 +68,17 @@ impl Fields {
             | Self::ORDER.0,
     );
 
+    /// Returns whether every field of `other` is in `self`.
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 
+    /// Returns whether `self` and `other` have a field in common.
     pub fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
     }
 
+    /// Returns whether no field is set.
     pub fn is_empty(self) -> bool {
         self.0 == 0
     }
@@ -245,9 +254,13 @@ pub(crate) fn size_of(runner: &EventRunner, id: i32) -> Option<(i32, i32)> {
 /// A picture's rectangle in game pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
+    /// The left edge, in pixels.
     pub left: i32,
+    /// The top edge, in pixels.
     pub top: i32,
+    /// The right edge, in pixels.
     pub right: i32,
+    /// The bottom edge, in pixels.
     pub bottom: i32,
 }
 
@@ -300,6 +313,7 @@ fn drawn_rect(runner: &EventRunner, id: i32) -> Option<Rect> {
 /// own, which stands still.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProbeCursor {
+    /// The picture number that marks the cursor.
     pub picture: i32,
     /// The picture's position (where its motion ends).
     pub at: (i32, i32),
@@ -308,7 +322,9 @@ pub struct ProbeCursor {
 /// A cursor position and the rectangle that is its hit area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seat {
+    /// The cursor position.
     pub cursor: ProbeCursor,
+    /// The hit area of the position.
     pub rect: Rect,
 }
 
@@ -404,9 +420,17 @@ impl GroupKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CursorKind {
     /// One picture moves with the keys; its place is the cursor's.
-    Moved { picture: i32 },
+    Moved {
+        /// The picture number of the cursor.
+        picture: i32,
+    },
     /// One of these sibling pictures is set apart from the rest in the `style` fields.
-    Selected { members: Vec<i32>, style: Fields },
+    Selected {
+        /// The picture numbers of the siblings.
+        members: Vec<i32>,
+        /// The fields the selection shows itself in.
+        style: Fields,
+    },
 }
 
 /// Reads the cursor of a screen of the kind `discover` found.
@@ -416,6 +440,7 @@ pub struct CursorReader {
 }
 
 impl CursorReader {
+    /// Returns the kind of cursor the screen has.
     pub fn kind(&self) -> &CursorKind {
         &self.kind
     }
@@ -464,7 +489,10 @@ pub enum NoCursor {
     /// nothing to select.
     NothingToChoose,
     /// More than one picture, or more than one kind of cursor, qualifies.
-    Ambiguous { candidates: usize },
+    Ambiguous {
+        /// How many pictures or kinds qualify.
+        candidates: usize,
+    },
     /// The cursor's size cannot be measured (no metrics or an image that does not load).
     Unmeasured,
 }

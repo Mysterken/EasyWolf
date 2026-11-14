@@ -71,6 +71,7 @@ pub enum DbKind {
 }
 
 impl DbKind {
+    /// Returns the database kind a command's code names, or `None` for an unknown code.
     pub fn from_code(code: i32) -> Option<Self> {
         Some(match code {
             0 | 3 => Self::Variable,
@@ -84,18 +85,26 @@ impl DbKind {
 /// A database cell's value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DbCell {
+    /// An integer cell.
     Int(i32),
+    /// A string cell.
     Str(String),
 }
 
 /// A cell address: type, data (row) and field, each by name or by index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DbAddress<'a> {
+    /// The type's name, when addressed by name.
     pub type_name: Option<&'a str>,
+    /// The type's index, used when no name is given.
     pub type_index: i32,
+    /// The data (row) name, when addressed by name.
     pub data_name: Option<&'a str>,
+    /// The data (row) index, used when no name is given.
     pub data_index: i32,
+    /// The field's name, when addressed by name.
     pub field_name: Option<&'a str>,
+    /// The field's index, used when no name is given.
     pub field_index: i32,
 }
 
@@ -106,15 +115,28 @@ pub enum CdbMismatch {
     /// The engine has no variable database.
     NoDatabase,
     /// The save has another number of types.
-    TypeCount { engine: usize, save: usize },
+    TypeCount {
+        /// Number of types in the engine's database.
+        engine: usize,
+        /// Number of types in the save's database.
+        save: usize,
+    },
     /// A type has another number of fields.
     FieldCount {
+        /// Index of the type whose field count differs.
         type_index: usize,
+        /// Number of fields the engine's type has.
         engine: usize,
+        /// Number of fields the save's type has.
         save: usize,
     },
     /// A field's value slot (number or string, and which) differs.
-    ValueSlot { type_index: usize, field: usize },
+    ValueSlot {
+        /// Index of the type holding the field.
+        type_index: usize,
+        /// Index of the field whose value slot differs.
+        field: usize,
+    },
 }
 
 /// The index of the system database type that sizes variable bank 0; the
@@ -124,8 +146,11 @@ const FIRST_BANK_TYPE: usize = 14;
 /// The user, variable and system databases, each absent when not loaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Databases {
+    /// The user database (`DataBase`).
     pub user: Option<WolfDatabase>,
+    /// The variable database (`CDataBase`).
     pub variable: Option<WolfDatabase>,
+    /// The system database (`SysDataBase`).
     pub system: Option<WolfDatabase>,
     /// Rows of each variable database type as loaded, which a type reset
     /// restores.

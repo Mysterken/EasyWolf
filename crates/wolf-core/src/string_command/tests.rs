@@ -1,3 +1,5 @@
+//! Unit tests of the `string_command` module.
+
 use super::*;
 use crate::test_support::{test_common_event, test_database};
 use crate::xy_array::XyTarget;

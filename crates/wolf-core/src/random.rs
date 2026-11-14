@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 /// A source of uniformly distributed 32-bit values.
 pub trait RandomSource {
+    /// Returns the next value of the sequence.
     fn next_u32(&mut self) -> u32;
 
     /// A value in `lo..=hi`, both bounds included; the bounds may come in

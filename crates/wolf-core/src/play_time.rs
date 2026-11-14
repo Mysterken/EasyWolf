@@ -65,6 +65,7 @@ pub struct PlayTime {
 }
 
 impl PlayTime {
+    /// Creates a counter at zero, running.
     pub fn new() -> Self {
         Self {
             active: true,

@@ -23,18 +23,26 @@ use crate::legacy_cipher::{deobfuscate, plain_header};
 use crate::protection::strip_notice;
 use crate::text::{WolfEncoding, WolfString};
 
+/// Text-mode byte value that marks a UTF-8 `.dat` (any other value is Shift-JIS).
 pub const DATABASE_MODE_UTF8_BYTE: u8 = 0x55;
+/// Version byte of the LZ4-compressed `.dat` format (`0xC4`).
 pub const DATABASE_COMPRESSED_MARKER: u8 = 0xC4;
+/// Separator (`-2` as little-endian `i32`) that opens each type record in a `.dat`.
 pub const DATABASE_TYPE_SEPARATOR: [u8; 4] = [0xFE, 0xFF, 0xFF, 0xFF];
+/// Name-source value after which an extra string follows in the type header.
 pub const DATABASE_STRING_INDICATOR: u32 = 0x0001_D4C0;
 
+/// Base added to an int value slot in a `.dat` index info.
 pub const FIELD_INT_BASE: u32 = 1000;
+/// Base added to a string value slot in a `.dat` index info.
 pub const FIELD_STRING_BASE: u32 = 2000;
 
 /// Where a field's value lives in a row: a slot in its int or string value list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbValueIndex {
+    /// Slot in the row's integer value list.
     Int(usize),
+    /// Slot in the row's string value list.
     String(usize),
     /// The `.dat` assigns this field no value slot.
     Unassigned,
@@ -57,7 +65,9 @@ impl DbValueIndex {
 /// A borrowed database field value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DbValue<'a> {
+    /// An integer field value.
     Int(i32),
+    /// A string field value, borrowed from the row.
     String(&'a str),
 }
 
@@ -70,6 +80,7 @@ const MAX_TYPES: usize = 1024;
 /// The most fields a type holds, and the most rows; a Game.exe save's
 /// changeable database is read within the same bounds.
 pub const MAX_FIELDS: usize = 4096;
+/// Upper bound on the rows of one type, rejecting corrupt files before allocating.
 pub const MAX_ROWS: usize = 65536;
 const MAX_ARGS: usize = 65536;
 
@@ -79,11 +90,17 @@ const DAT_FILE: &str = "Database (.dat)";
 /// Field schema and metadata from `.project`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbFieldSchema {
+    /// Field name.
     pub name: WolfString,
+    /// Field type byte as stored in the `.project`.
     pub field_type: u8,
+    /// Per-field string whose purpose is not decoded.
     pub unknown1: WolfString,
+    /// Per-field string arguments (for example choice labels).
     pub string_args: Vec<WolfString>,
+    /// Per-field integer arguments.
     pub int_args: Vec<u32>,
+    /// Default value of the field, as stored (`u32`).
     pub default_value: u32,
     /// Set by [`WolfDatabase::merge`] from the `.dat`; `Unassigned` until then.
     pub value_index: DbValueIndex,
@@ -92,9 +109,13 @@ pub struct DbFieldSchema {
 /// A Database Type schema definition from `.project`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbTypeSchema {
+    /// Type name.
     pub name: WolfString,
+    /// Field definitions, in editor order.
     pub fields: Vec<DbFieldSchema>,
+    /// Names of the data rows, in row order.
     pub data_names: Vec<WolfString>,
+    /// Editor description text.
     pub description: WolfString,
 }
 
@@ -104,15 +125,26 @@ pub struct DbTypeSchema {
 /// ([`WolfDatabaseDat::is_utf8`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfDatabaseProject {
+    /// The type schemas, in file order.
     pub types: Vec<DbTypeSchema>,
 }
 
 impl WolfDatabaseProject {
+    /// Parses a `.project` image; `is_utf8` selects the text encoding, since the file has no mode byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when a count exceeds its bound or the data is truncated.
     pub fn from_bytes(bytes: &[u8], is_utf8: bool) -> ParserResult<Self> {
         let mut cursor = Cursor::new(bytes);
         Self::from_reader(&mut cursor, is_utf8)
     }
 
+    /// Parses a `.project` from `reader`; `is_utf8` selects the text encoding.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when a count exceeds its bound or the data is truncated.
     pub fn from_reader<R: Read + Seek>(reader: &mut R, is_utf8: bool) -> ParserResult<Self> {
         let encoding = WolfEncoding::from_is_utf8(is_utf8);
         let count = |r: &mut R, what: &str, max: usize| read_count(r, PROJECT_FILE, what, max);
@@ -184,7 +216,9 @@ impl WolfDatabaseProject {
 /// A single raw data row from `.dat`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbRawDataRow {
+    /// Integer values of the row, indexed by int slot.
     pub int_values: Vec<i32>,
+    /// String values of the row, indexed by string slot.
     pub string_values: Vec<WolfString>,
 }
 
@@ -195,10 +229,12 @@ pub struct DbTypeDat {
     /// keeps in the type header and a save writes back as it is. It chooses
     /// where a row's name comes from (see [`DbType::name_source`]).
     pub name_source: u32,
+    /// Number of fields, which is the length of `index_infos`.
     pub fields_size: u32,
     /// Per field: `FIELD_INT_BASE + slot` for an int value, `FIELD_STRING_BASE + slot`
     /// for a string value, where `slot` indexes the row's value list.
     pub index_infos: Vec<u32>,
+    /// The data rows, in row order.
     pub rows: Vec<DbRawDataRow>,
 }
 
@@ -261,12 +297,21 @@ impl DbTypeDat {
 /// Standalone parser for `<Name>.dat` binary instance files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfDatabaseDat {
+    /// True when the file stores its text as UTF-8, false for Shift-JIS.
     pub is_utf8: bool,
+    /// Version byte; `0xC4` marks the LZ4-compressed format.
     pub version: u8,
+    /// The type records, in file order.
     pub types: Vec<DbTypeDat>,
 }
 
 impl WolfDatabaseDat {
+    /// Parses a `.dat` image, removing the legacy obfuscation first when present.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when the file is protected, the magic or a separator is wrong, a count
+    /// exceeds its bound or the data is truncated.
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
         let bytes = strip_notice(bytes);
         if let Some(plain) = deobfuscate(bytes, [0, 3, 9], plain_header(DAT_MAGIC)) {
@@ -276,6 +321,12 @@ impl WolfDatabaseDat {
         Self::from_reader(&mut cursor)
     }
 
+    /// Parses a plain `.dat` from `reader`, starting at its first byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when the file is protected, the magic or a separator is wrong, a count
+    /// exceeds its bound or the data is truncated.
     pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
         let indicator = u8::read_le(reader)?;
         if indicator != 0 {
@@ -333,8 +384,11 @@ impl WolfDatabaseDat {
 /// A single data entry with human-readable name and values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbDataEntry {
+    /// Row name, taken from the `.project` row names.
     pub name: WolfString,
+    /// Integer values of the row, indexed by int slot.
     pub int_values: Vec<i32>,
+    /// String values of the row, indexed by string slot.
     pub string_values: Vec<WolfString>,
 }
 
@@ -378,9 +432,13 @@ impl DbDataEntry {
 /// Merged high-level Database Type with schema names and row data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbType {
+    /// Type name.
     pub name: WolfString,
+    /// Editor description text.
     pub description: WolfString,
+    /// Field definitions, in editor order, with their value slots resolved.
     pub fields: Vec<DbFieldSchema>,
+    /// The data rows, in row order.
     pub data: Vec<DbDataEntry>,
     /// The `.dat`'s name source of this type ([`DbTypeDat::name_source`]); 0
     /// (stored row names) for a type that did not come from a `.dat`.
@@ -398,14 +456,17 @@ pub struct DbType {
 }
 
 impl DbType {
+    /// Returns the index of the field named `name`, if any.
     pub fn find_field_index(&self, name: &str) -> Option<usize> {
         self.fields.iter().position(|f| f.name.as_str() == name)
     }
 
+    /// Returns the row at `index`, if in range.
     pub fn get_row(&self, index: usize) -> Option<&DbDataEntry> {
         self.data.get(index)
     }
 
+    /// Returns the first row named `name`, if any.
     pub fn get_row_by_name(&self, name: &str) -> Option<&DbDataEntry> {
         self.data.iter().find(|d| d.name.as_str() == name)
     }
@@ -443,7 +504,9 @@ impl DbType {
 /// Merged high-level WOLF RPG Database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfDatabase {
+    /// True when the database stores its text as UTF-8, false for Shift-JIS.
     pub is_utf8: bool,
+    /// The merged types, in file order.
     pub types: Vec<DbType>,
 }
 
@@ -455,6 +518,11 @@ impl WolfDatabase {
         Self::merge(project, dat)
     }
 
+    /// Joins a parsed `.project` with its `.dat`, resolving each field's value slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParserError::CorruptedData`] when the two files hold a different number of types.
     pub fn merge(project: WolfDatabaseProject, dat: WolfDatabaseDat) -> ParserResult<Self> {
         if project.types.len() != dat.types.len() {
             return Err(ParserError::CorruptedData {
@@ -503,10 +571,12 @@ impl WolfDatabase {
         })
     }
 
+    /// Returns the type at `index`, if in range.
     pub fn get_type(&self, index: usize) -> Option<&DbType> {
         self.types.get(index)
     }
 
+    /// Returns the first type named `name`, if any.
     pub fn get_type_by_name(&self, name: &str) -> Option<&DbType> {
         self.types.iter().find(|t| t.name.as_str() == name)
     }

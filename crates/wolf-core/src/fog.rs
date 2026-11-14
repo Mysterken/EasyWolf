@@ -17,6 +17,7 @@ use crate::variables::VariableStore;
 pub const SYSTEM_FOG_NUMBER: u32 = 61;
 /// System variables 62 and 63, the fog's X and Y speed in 1/8 pixel per tick.
 pub const SYSTEM_FOG_SPEED_X: u32 = 62;
+/// System variable 63, the fog's Y speed (see [`SYSTEM_FOG_SPEED_X`]).
 pub const SYSTEM_FOG_SPEED_Y: u32 = 63;
 /// System variable 64, the blend mode ([`FogBlend::from_variable`]).
 pub const SYSTEM_FOG_BLEND: u32 = 64;
@@ -74,6 +75,7 @@ pub enum FogBlend {
 }
 
 impl FogBlend {
+    /// Returns the blend mode system variable 64 selects (values up to 0 are normal, 3 and up multiply).
     pub fn from_variable(value: i32) -> Self {
         match value {
             i32::MIN..=0 => Self::Normal,
@@ -95,6 +97,7 @@ pub fn fog_alpha(opacity: i32, darkening: i32) -> u8 {
 /// A fog row of `SysDatabase` type 13 as the load reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FogSpec {
+    /// The fog image file name.
     pub file: String,
     /// Field 1, written to variable 62.
     pub speed_x: i32,
@@ -196,6 +199,7 @@ impl Default for FogLayer {
 }
 
 impl FogLayer {
+    /// Creates a fog layer with no fog shown.
     pub fn new() -> Self {
         Self::default()
     }

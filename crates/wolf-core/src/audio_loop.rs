@@ -24,16 +24,20 @@ const LENGTH_KEYS: [&[u8]; 2] = [b"looplength=", b"loop_length="];
 /// What a loop number counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopUnit {
+    /// Loop positions count PCM samples.
     Samples,
+    /// Loop positions count milliseconds.
     Milliseconds,
 }
 
 /// A file's loop numbers, in [`Self::unit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoopTags {
+    /// Where the loop restarts, in [`Self::unit`].
     pub start: u64,
     /// `None`: the loop runs to the end of the file.
     pub length: Option<u64>,
+    /// What `start` and `length` count.
     pub unit: LoopUnit,
 }
 

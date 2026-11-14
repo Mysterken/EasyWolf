@@ -43,6 +43,8 @@
 //! build never holds the permission. For now the storage flavour only asks whether the access is
 //! granted (`all_files`, logged) and keeps the restricted library root either way.
 
+#![cfg_attr(not(test), deny(missing_docs))]
+
 // The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
 #[cfg(test)]
 #[path = "../../../test_support/fixtures.rs"]

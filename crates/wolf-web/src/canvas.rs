@@ -47,6 +47,7 @@ impl CanvasPresenter {
         })
     }
 
+    /// Returns the canvas element drawn on.
     pub fn canvas(&self) -> &HtmlCanvasElement {
         &self.canvas
     }

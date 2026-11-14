@@ -99,9 +99,11 @@ const DEFAULT_ANIMATION_FREQUENCY: u8 = 2;
 pub struct Player {
     /// The tile holding the position (Game.exe's position halved).
     pub tile_x: i32,
+    /// The tile row holding the position.
     pub tile_y: i32,
     /// Destination of the current step; equals the tile position when idle.
     pub target_x: i32,
+    /// The destination tile row of the current step.
     pub target_y: i32,
     /// Units (0 or 1) the position lies right of / below [`Self::tile_x`]
     /// / [`Self::tile_y`]; always 0 with whole-tile movement.
@@ -122,10 +124,13 @@ pub struct Player {
     /// command 290 type 8): the walk cycle goes on instead of returning to
     /// the standing pose.
     pub walking_pose: bool,
+    /// The direction the hero faces.
     pub facing: Direction,
+    /// Whether a step is under way.
     pub is_moving: bool,
     /// Ticks elapsed in the current step, `0..step_duration`.
     pub step_progress: u8,
+    /// Length of the current step in ticks (60 UPS).
     pub step_duration: u8,
     /// The move speed `0..=6` ([`Self::speed_table`]; route command 29,
     /// command 290 type 15) a step starts with: its length in ticks is the
@@ -167,6 +172,7 @@ pub struct Player {
 }
 
 impl Player {
+    /// Creates a hero standing at rest on tile `(tile_x, tile_y)`.
     pub fn new(tile_x: i32, tile_y: i32) -> Self {
         Self {
             tile_x,

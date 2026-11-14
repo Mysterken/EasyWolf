@@ -62,6 +62,7 @@ pub struct SystemAccess {
 
 #[cfg(target_os = "android")]
 impl SystemAccess {
+    /// Creates the probe for the running activity.
     pub fn new(app: &android_activity::AndroidApp) -> Self {
         // A failure reads as an old device: the shared folder is then not used.
         let sdk_int = read_sdk_int(app).unwrap_or_else(|e| {

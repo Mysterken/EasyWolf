@@ -28,10 +28,14 @@ pub enum HudMode {
 /// The corner of the window the diagnostic HUD sits in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HudCorner {
+    /// The top-left corner.
     TopLeft,
+    /// The top-right corner.
     #[default]
     TopRight,
+    /// The bottom-left corner.
     BottomLeft,
+    /// The bottom-right corner.
     BottomRight,
 }
 
@@ -93,7 +97,9 @@ pub enum VectorIcon {
 /// A drawable RGBA surface the size of the window. Every write is clipped to it.
 #[derive(Debug)]
 pub struct OverlayCanvas<'a> {
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
     /// Row-major, `width * height` pixels. A shorter slice only clips the bottom rows.
     pub pixels: &'a mut [Color],
@@ -102,6 +108,7 @@ pub struct OverlayCanvas<'a> {
 }
 
 impl<'a> OverlayCanvas<'a> {
+    /// Wraps `pixels` as a `width` x `height` canvas.
     pub fn from_slice(width: u32, height: u32, pixels: &'a mut [Color]) -> Self {
         Self {
             width,
@@ -111,6 +118,7 @@ impl<'a> OverlayCanvas<'a> {
         }
     }
 
+    /// Wraps the pixels of `fb` as a canvas.
     pub fn from_framebuffer(fb: &'a mut FrameBuffer) -> Self {
         Self {
             width: fb.width,
@@ -511,10 +519,22 @@ fn has_glyph(font: &fontdue::Font, c: char) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FacePaint {
     /// The pixel `(x, y)` is covered `alpha` / 255 by a glyph of the face.
-    Coverage { x: i32, y: i32, alpha: u8 },
+    Coverage {
+        /// Pixel column.
+        x: i32,
+        /// Pixel row.
+        y: i32,
+        /// Coverage, `0..=255`.
+        alpha: u8,
+    },
     /// The face has no glyph for `c`: the built-in 8x8 font draws it, its cell starting at `x`
     /// (and at the line's `y`).
-    Fallback { c: char, x: i32 },
+    Fallback {
+        /// The character to draw.
+        c: char,
+        /// Left edge of its cell.
+        x: i32,
+    },
 }
 
 /// How far `c` moves the pen at UI scale `scale` in `font`: the face's advance, or the built-in
@@ -827,9 +847,13 @@ pub fn fps_color(fps: f32) -> Color {
 /// Where the HUD sits on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HudBounds {
+    /// Left edge, in pixels.
     pub x: i32,
+    /// Top edge, in pixels.
     pub y: i32,
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
 }
 

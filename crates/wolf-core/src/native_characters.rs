@@ -34,16 +34,25 @@ const CUSTOM_ROUTE_GUESS: i16 = 1;
 pub struct PageRecord {
     /// The tileset tile drawn, `-1` for a character sheet or nothing.
     pub tile_id: i32,
+    /// Opacity, `0..=255`.
     pub opacity: u8,
+    /// The page's render mode byte, as stored.
     pub render_mode: u8,
+    /// The page's initial facing, numpad notation.
     pub direction: u8,
+    /// The sheet column (pattern) drawn at rest.
     pub frame: u8,
     /// Animation frequency, move speed, move frequency.
     pub settings: [u8; 3],
+    /// Move type: 1 is a custom route.
     pub move_type: u8,
+    /// The page's option bits.
     pub flags: u8,
+    /// The route's option flags, as stored.
     pub route_flags: u8,
+    /// The shadow graphic number.
     pub shadow_graphic: u8,
+    /// The page's custom movement route.
     pub route: Vec<RouteCommand>,
     /// The page's commands, for a command 210 that calls the map event.
     pub commands: Arc<Vec<EventCommand>>,
@@ -71,9 +80,11 @@ impl From<&WolfEventPage> for PageRecord {
 /// The pages of one map event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventRecord {
+    /// The event's ID.
     pub id: u32,
     /// The event's name in the map file, which the event tail repeats.
     pub name: String,
+    /// The event's pages, in page order.
     pub pages: Vec<PageRecord>,
 }
 
@@ -83,6 +94,7 @@ pub struct EventRecord {
 pub struct MapEventPages(pub Arc<Vec<EventRecord>>);
 
 impl MapEventPages {
+    /// Builds the page records of every event in `events`, in map order.
     pub fn of_events(events: &[WolfMapEvent]) -> Self {
         Self(Arc::new(
             events
@@ -96,6 +108,7 @@ impl MapEventPages {
         ))
     }
 
+    /// Returns the record of the event with this `id`, if the map has one.
     pub fn event(&self, id: u32) -> Option<&EventRecord> {
         self.0.iter().find(|event| event.id == id)
     }
@@ -109,9 +122,13 @@ pub struct LiveEvent {
     pub page: Option<usize>,
     /// Option bits ([`wolf_parsers::map::page_options`]).
     pub options: u8,
+    /// Animation frequency.
     pub animation_frequency: u8,
+    /// Move speed.
     pub move_speed: u8,
+    /// Move frequency.
     pub move_frequency: u8,
+    /// Opacity, `0..=255`.
     pub opacity: u8,
     /// The sheet column drawn at rest.
     pub pattern: u8,
@@ -174,7 +191,9 @@ pub struct BuildNotes {
 /// character of the same event on the same map in the stream written over, if
 /// there is one.
 pub struct CharacterBuild<'a> {
+    /// The state stream layout the character is written in.
     pub layout: StateLayout,
+    /// The encoding of the game's text.
     pub encoding: WolfEncoding,
     /// The base's hero, whose trailing flag block every character of a save
     /// shares (absent in the `0x9B` layout).

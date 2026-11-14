@@ -18,23 +18,41 @@ use crate::system_info::LATEST_ADJUSTED_VERSION;
 /// Rows; Total Patterns"). Game.exe's switch has 31 cases; 21..30
 /// have no editor name.
 pub mod character_field {
+    /// X position (standard), in tiles.
     pub const X: i32 = 0;
+    /// Y position (standard), in tiles.
     pub const Y: i32 = 1;
+    /// X position (precise).
     pub const PRECISE_X: i32 = 2;
+    /// Y position (precise).
     pub const PRECISE_Y: i32 = 3;
+    /// Height off the ground, in pixels.
     pub const HEIGHT: i32 = 4;
+    /// Direction, numpad notation (1 to 9).
     pub const DIRECTION: i32 = 5;
+    /// Screen X position.
     pub const SCREEN_X: i32 = 6;
+    /// Screen Y position.
     pub const SCREEN_Y: i32 = 7;
+    /// Shadow sprite number.
     pub const SHADOW: i32 = 8;
+    /// Tile tag number of the tile under the character.
     pub const TILE_TAG: i32 = 9;
+    /// Event ID, even if the event is erased.
     pub const EVENT_ID: i32 = 10;
+    /// Whether the character is on screen.
     pub const ON_SCREEN: i32 = 11;
+    /// Active page number.
     pub const ACTIVE_PAGE: i32 = 12;
+    /// Run type.
     pub const RUN_TYPE: i32 = 13;
+    /// Range extension X.
     pub const RANGE_X: i32 = 14;
+    /// Range extension Y.
     pub const RANGE_Y: i32 = 15;
+    /// Animation pattern.
     pub const ANIMATION_PATTERN: i32 = 16;
+    /// Whether the character is moving.
     pub const MOVING: i32 = 17;
     /// Horizontal divisions of the character sheet.
     pub const CHIP_COLS: i32 = 18;
@@ -178,6 +196,7 @@ pub struct MapInfo {
     pub map_id: u32,
     /// Width and height in tiles.
     pub size: (i32, i32),
+    /// The hero's data.
     pub hero: CharacterInfo,
     /// The party's followers, slots 1..=5, for a save of the map.
     pub followers: Vec<FollowerPlace>,
@@ -239,6 +258,7 @@ impl Default for MapInfo {
 /// Who `id` names in command 124's character form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharacterLookup<'a> {
+    /// The character that was found.
     Found(&'a CharacterInfo),
     /// No such character: the command reads -1.
     Missing,

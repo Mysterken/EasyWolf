@@ -20,23 +20,28 @@ pub enum WolfEncoding {
 }
 
 impl WolfEncoding {
+    /// Returns [`Self::Utf8`] when `is_utf8` is true, else [`Self::ShiftJis`].
     pub fn from_is_utf8(is_utf8: bool) -> Self {
         if is_utf8 { Self::Utf8 } else { Self::ShiftJis }
     }
 
+    /// Returns the encoding a file's mode byte selects: `0x55` is UTF-8, anything else Shift-JIS.
     pub fn from_mode_byte(mode: u8) -> Self {
         Self::from_is_utf8(mode == MODE_UTF8)
     }
 }
 
+/// A decoded WOLF RPG string, always valid UTF-8 whatever the file's encoding.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WolfString(pub String);
 
 impl WolfString {
+    /// Wraps `s` as a `WolfString`.
     pub fn new(s: impl Into<String>) -> Self {
         Self(s.into())
     }
 
+    /// Returns the string as a `&str`.
     pub fn as_str(&self) -> &str {
         &self.0
     }

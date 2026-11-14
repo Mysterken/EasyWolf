@@ -4,13 +4,18 @@
 /// corner sits at world position `(x, y)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Camera2D {
+    /// Viewport width in pixels.
     pub viewport_width: u32,
+    /// Viewport height in pixels.
     pub viewport_height: u32,
+    /// World x of the viewport's left edge, in pixels.
     pub x: f32,
+    /// World y of the viewport's top edge, in pixels.
     pub y: f32,
 }
 
 impl Camera2D {
+    /// Creates a camera with a `viewport_width` x `viewport_height` viewport at the world origin.
     pub fn new(viewport_width: u32, viewport_height: u32) -> Self {
         Self {
             viewport_width,

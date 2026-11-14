@@ -127,6 +127,7 @@ pub fn test_event(
     }
 }
 
+/// Builds a database field schema named `name` with the given default and value index.
 pub fn field(name: &str, default_value: u32, value_index: DbValueIndex) -> DbFieldSchema {
     DbFieldSchema {
         name: WolfString::new(name),
@@ -139,6 +140,7 @@ pub fn field(name: &str, default_value: u32, value_index: DbValueIndex) -> DbFie
     }
 }
 
+/// Builds a database row holding `int_values` and `strings`.
 pub fn row(int_values: Vec<i32>, strings: &[&str]) -> DbDataEntry {
     DbDataEntry {
         name: WolfString::default(),
@@ -237,6 +239,7 @@ pub fn at(depth: u8, mut command: EventCommand) -> EventCommand {
     command
 }
 
+/// Builds a database type named `name` with the given field schemas and rows.
 pub fn db_type(name: &str, fields: Vec<DbFieldSchema>, data: Vec<DbDataEntry>) -> DbType {
     DbType {
         name: WolfString::new(name),

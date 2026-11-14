@@ -68,7 +68,12 @@ pub enum Event {
     /// The stream numbered `generation` stopped on its own (device unplugged, route change, audio
     /// server restart). A stream can report its loss more than once, and one that was already
     /// replaced can report it late: only the loss of the stream under way counts.
-    Lost { generation: u64, error: StreamError },
+    Lost {
+        /// The number of the stream that stopped.
+        generation: u64,
+        /// Why it stopped.
+        error: StreamError,
+    },
     /// Try again now (the app is back, or a sound is wanted): ends the wait for the next try of a
     /// stream that is down, and starts the tries over.
     Wake,
@@ -154,7 +159,9 @@ impl Backoff {
 /// How [`supervise`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
+    /// The supervisor was asked to stop.
     Stopped,
+    /// The supervisor stopped opening streams after repeated failures.
     GaveUp,
 }
 
@@ -351,6 +358,7 @@ pub struct Reopening {
 }
 
 impl Reopening {
+    /// Creates the handle that sends its requests through `events`.
     pub fn new(events: Sender<Event>) -> Self {
         Self { events }
     }

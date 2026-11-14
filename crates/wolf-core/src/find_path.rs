@@ -92,6 +92,7 @@ pub struct Entity {
     pub half: (i32, i32),
     /// Erased or without a page: it takes no cells.
     pub hidden: bool,
+    /// Whether the character ignores collisions (pass-through option).
     pub pass_through: bool,
     /// Shows a graphic (a sheet or a tile). The hero as mover ignores the
     /// events that do not.
@@ -169,7 +170,9 @@ pub fn run_find_path(
 /// XY array it names (`/XY=`, `/XYN=`), if it names one and a path was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundPath {
+    /// The answer string the command stores.
     pub answer: String,
+    /// The path to store in the named XY array, if one was named and a path was found.
     pub xy: Option<XyPath>,
 }
 

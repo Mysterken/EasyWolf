@@ -16,11 +16,16 @@ use crate::legacy_cipher::{deobfuscate, plain_header};
 use crate::protection::strip_notice;
 use crate::text::{WolfEncoding, WolfString};
 
+/// Mode byte value that marks a UTF-8 file (any other value is Shift-JIS).
 pub const TILESET_MODE_UTF8_BYTE: u8 = 0x55;
+/// Separator byte before the tag and passability lists (`0xFF`).
 pub const TILESET_SEPARATOR_BYTE: u8 = 0xFF;
+/// Footer byte of the file (`0xCF`).
 pub const TILESET_FOOTER_BYTE: u8 = 0xCF;
 
+/// Autotile graphics per tileset from version 210 on.
 pub const AUTOTILE_COUNT_V210: usize = 31;
+/// Autotile graphics per tileset before version 210.
 pub const AUTOTILE_COUNT_V209: usize = 15;
 
 /// First version (`0xD2`) storing [`AUTOTILE_COUNT_V210`] autotiles.
@@ -39,14 +44,20 @@ const MAX_PASSABLE_COUNT: usize = 65536;
 /// Passability bitmask constants. The low 4 bits block movement in one direction
 /// each (1 = blocked); the rest are tile attributes.
 pub mod passability {
+    /// Movement downward is blocked.
     pub const DOWN_BLOCKED: u32 = 0x01;
+    /// Movement left is blocked.
     pub const LEFT_BLOCKED: u32 = 0x02;
+    /// Movement right is blocked.
     pub const RIGHT_BLOCKED: u32 = 0x04;
+    /// Movement upward is blocked.
     pub const UP_BLOCKED: u32 = 0x08;
+    /// Mask of the four direction bits: blocked every way.
     pub const ALL_BLOCKED: u32 = 0x0F;
 
     /// Drawn above characters (the editor's star attribute).
     pub const STAR_ABOVE: u32 = 0x10;
+    /// Quarter-tile attribute bit (`0x20`), kept as stored.
     pub const QUARTER_TILE: u32 = 0x20;
     /// The editor's □: a character standing on it, with no height off the
     /// ground, is half a tile semi-transparent at the feet.
@@ -61,39 +72,51 @@ pub mod passability {
     /// Below"): windows and wall decorations over walls. Never set with a
     /// blocking bit in the Sample Game tilesets.
     pub const MATCH_LAYER_BELOW: u32 = 0x200;
+    /// The editor's down-arrow attribute bit (`0x4000`), kept as stored.
     pub const DOWN_ARROW: u32 = 0x4000;
+    /// The editor's bush-triangle attribute bit (`0x8000`), kept as stored.
     pub const BUSH_TRIANGLE: u32 = 0x8000;
 }
 
 /// A single tileset definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfTileSet {
+    /// Tileset name.
     pub name: WolfString,
+    /// Base tileset graphic file (the tile chips).
     pub base_tileset_file: WolfString,
+    /// Autotile graphic files, 31 from version 210 on and 15 before.
     pub auto_tile_files: Vec<WolfString>,
+    /// One tag number per tile, indexed by tile ID.
     pub tag_numbers: Vec<u8>,
+    /// One [`passability`] bitmask per tile, indexed by tile ID.
     pub passability_flags: Vec<u32>,
 }
 
 /// Passability and attribute queries by tile index. A tile index beyond the
 /// tileset's flags counts as blocked in every direction with no attributes.
 impl WolfTileSet {
+    /// Returns whether the tile can be entered moving down.
     pub fn is_passable_down(&self, tile_id: usize) -> bool {
         self.is_open(tile_id, passability::DOWN_BLOCKED)
     }
 
+    /// Returns whether the tile can be entered moving left.
     pub fn is_passable_left(&self, tile_id: usize) -> bool {
         self.is_open(tile_id, passability::LEFT_BLOCKED)
     }
 
+    /// Returns whether the tile can be entered moving right.
     pub fn is_passable_right(&self, tile_id: usize) -> bool {
         self.is_open(tile_id, passability::RIGHT_BLOCKED)
     }
 
+    /// Returns whether the tile can be entered moving up.
     pub fn is_passable_up(&self, tile_id: usize) -> bool {
         self.is_open(tile_id, passability::UP_BLOCKED)
     }
 
+    /// Returns whether the tile carries the star attribute (drawn above characters).
     pub fn is_star_above(&self, tile_id: usize) -> bool {
         self.has_attribute(tile_id, passability::STAR_ABOVE)
     }
@@ -135,6 +158,7 @@ impl WolfTileSet {
         self.has_attribute(tile_id, passability::MATCH_LAYER_BELOW)
     }
 
+    /// Returns whether the tile is a counter (events behind it can be talked to).
     pub fn is_counter(&self, tile_id: usize) -> bool {
         self.has_attribute(tile_id, passability::COUNTER)
     }
@@ -145,6 +169,7 @@ impl WolfTileSet {
         self.has_attribute(tile_id, passability::SQUARE)
     }
 
+    /// Returns the tile's tag number, or `None` when the tile is out of range.
     pub fn tag_number(&self, tile_id: usize) -> Option<u8> {
         self.tag_numbers.get(tile_id).copied()
     }
@@ -167,12 +192,21 @@ impl WolfTileSet {
 /// Deserialized `TileSetData.dat`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfTileSetData {
+    /// True when the file stores its text as UTF-8, false for Shift-JIS.
     pub is_utf8: bool,
+    /// Version byte (`210` and later store 31 autotiles).
     pub version: u8,
+    /// The tilesets, in file order.
     pub tilesets: Vec<WolfTileSet>,
 }
 
 impl WolfTileSetData {
+    /// Parses a `TileSetData.dat` image, removing the legacy obfuscation first when present.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when the file is protected, the magic or a marker byte is wrong, a
+    /// count exceeds its bound or the data is truncated.
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
         let bytes = strip_notice(bytes);
         if let Some(plain) = deobfuscate(bytes, [0, 3, 9], plain_header(TILESET_MAGIC)) {
@@ -182,6 +216,12 @@ impl WolfTileSetData {
         Self::from_reader(&mut cursor)
     }
 
+    /// Parses a plain `TileSetData.dat` from `reader`, starting at its first byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when the file is protected, the magic or a marker byte is wrong, a
+    /// count exceeds its bound or the data is truncated.
     pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
         let indicator = u8::read_le(reader)?;
         if indicator != 0 {

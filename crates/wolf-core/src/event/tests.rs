@@ -1,3 +1,5 @@
+//! Unit tests of the `event` module.
+
 use super::*;
 use crate::actor::{ROUTE_REPEAT, ROUTE_SKIP, ROUTE_WAIT};
 use crate::collision::MapCollision;

@@ -115,8 +115,11 @@ impl SessionPlatform for SilentPlatform {
 /// A running game: its engine, its tick rate and the handle that pauses its
 /// audio with the activity.
 pub struct Session {
+    /// The engine of the game.
     pub host: EngineHost,
+    /// Ticks per second.
     pub fps: u32,
+    /// The handle that pauses the game's audio.
     pub audio: Box<dyn AudioHandle>,
     /// The SoundFont the game's MIDI music plays through, if any was found, as the log names it.
     pub soundfont: Option<String>,

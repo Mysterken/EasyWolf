@@ -10,9 +10,11 @@ pub const PANORAMA_IMAGE_TYPE: usize = 13;
 /// A panorama as the game draws it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapPanoramaSpec {
+    /// The panorama image file name.
     pub file: String,
     /// Auto-scroll per tick, in 1/8 pixels.
     pub speed_x: i32,
+    /// Vertical auto-scroll per tick, in 1/8 pixels.
     pub speed_y: i32,
     /// 0 fixed, 1 scrolls with the map, `n > 1` at `2 / n` of the map's speed.
     pub scroll_flag: i32,

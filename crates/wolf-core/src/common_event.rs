@@ -46,17 +46,21 @@ impl From<CommonEventTrigger> for Trigger {
 /// literal `value`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartCondition {
+    /// Reference to the variable tested; `1600000 + n` names the event's own `C[n]`.
     pub variable: i32,
     /// The high nibble of the condition flags; `None` for codes past 6,
     /// which never hold.
     pub comparison: Option<Comparison>,
+    /// The literal compared against.
     pub value: i32,
 }
 
 /// What the interpreter needs of one common event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommonEventDef {
+    /// The common event's ID (its row in the list).
     pub id: u32,
+    /// The common event's name; empty for an unnamed one.
     pub name: String,
     /// Shared so a call does not copy the list.
     pub commands: Rc<Vec<EventCommand>>,
@@ -64,7 +68,9 @@ pub struct CommonEventDef {
     pub default_numbers: [i32; MAX_NUMBER_ARGS],
     /// The common self variable returned to the caller, if any.
     pub return_index: Option<usize>,
+    /// When the event starts by itself, or call-only.
     pub trigger: Trigger,
+    /// The start condition tested for autorun and parallel events.
     pub condition: StartCondition,
 }
 
@@ -149,6 +155,7 @@ struct CommonEventsInner {
 }
 
 impl CommonEvents {
+    /// Builds the lookup tables (by ID, by name, and the triggered list) from the parsed `events`.
     pub fn new(events: &[CommonEvent]) -> Self {
         let mut table = CommonEventsInner::default();
         for event in events {
@@ -175,18 +182,22 @@ impl CommonEvents {
         }
     }
 
+    /// Returns the number of common events.
     pub fn len(&self) -> usize {
         self.inner.by_id.len()
     }
 
+    /// Returns whether there are no common events.
     pub fn is_empty(&self) -> bool {
         self.inner.by_id.is_empty()
     }
 
+    /// Returns the common event with this `id`, if any.
     pub fn get(&self, id: u32) -> Option<&Rc<CommonEventDef>> {
         self.inner.by_id.get(&id)
     }
 
+    /// Returns the common event named `name` (the highest ID among events sharing it), if any.
     pub fn by_name(&self, name: &str) -> Option<&Rc<CommonEventDef>> {
         self.get(*self.inner.by_name.get(name)?)
     }

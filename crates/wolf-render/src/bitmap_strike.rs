@@ -11,7 +11,9 @@
 /// on the pen, as the font says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrikeGlyph {
+    /// Width of the glyph image in pixels.
     pub width: u8,
+    /// Height of the glyph image in pixels.
     pub height: u8,
     /// Pixels from the pen to the image's left edge.
     pub bearing_x: i8,

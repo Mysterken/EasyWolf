@@ -20,9 +20,13 @@ use wolf_render::overlay::{HudBounds, OverlayCanvas};
 /// A rectangle of the layer in window pixels, always inside it and never empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerRect {
+    /// The left edge, in window pixels.
     pub x: u32,
+    /// The top edge, in window pixels.
     pub y: u32,
+    /// The width, in window pixels.
     pub width: u32,
+    /// The height, in window pixels.
     pub height: u32,
 }
 
@@ -93,6 +97,7 @@ pub struct OverlayLayer {
 }
 
 impl OverlayLayer {
+    /// Creates an empty layer.
     pub fn new() -> Self {
         Self::default()
     }

@@ -63,8 +63,11 @@ impl SoundEffect {
 /// A looping music track (BGM, or a BGS channel's sound).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BgmTrack {
+    /// The music file name.
     pub file: String,
+    /// Gain factor, `1.0` at the file's own volume.
     pub volume: f32,
+    /// Playback speed factor, `1.0` at the file's own speed.
     pub pitch: f32,
     /// `-1.0` left to `1.0` right (command 140 `int_args[7]`; the editor
     /// notes it does nothing for MIDI).
@@ -95,9 +98,13 @@ impl BgmTrack {
 /// channel. Percentages as the command gives them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BgmChange {
+    /// Start (or replace) the track.
     Play {
+        /// The sound file name.
         file: String,
+        /// Volume in percent.
         volume: i32,
+        /// Pitch in percent.
         pitch: i32,
         /// Fade-in frames (`int_args[1]`); the fade takes `fade + 1`
         /// frames.
@@ -112,7 +119,10 @@ pub enum BgmChange {
     },
     /// Row -1 (`0xFFFF` in the header): fade out over `fade + 1` frames,
     /// then stop.
-    Stop { fade: i32 },
+    Stop {
+        /// Fade-out length in frames; the fade takes `fade + 1` frames.
+        fade: i32,
+    },
 }
 
 impl BgmChange {
@@ -153,9 +163,19 @@ pub enum AudioRequest {
     Bgm(BgmChange),
     /// Play or stop BGS channel `channel` (`int_args[8]`, 0 by default; a
     /// stop on -1 stops every channel).
-    Bgs { channel: i32, change: BgmChange },
+    Bgs {
+        /// The BGS channel number.
+        channel: i32,
+        /// The change to apply to that channel.
+        change: BgmChange,
+    },
     /// Stop the sound effects of `channel` (-1: all) after `delay` frames.
-    StopSounds { channel: i32, delay: u32 },
+    StopSounds {
+        /// The channel whose sounds stop (-1: all).
+        channel: i32,
+        /// Frames to wait before stopping.
+        delay: u32,
+    },
 }
 
 /// WOLF's pan, -255 (left) .. 255 (right), as `-1.0 ..= 1.0`.
@@ -171,9 +191,11 @@ pub fn pan_factor(pan: i32) -> f32 {
 /// calls must not block. The music methods beyond the BGM's play / stop
 /// have no-op defaults, for engines that do not play them.
 pub trait AudioEngine {
+    /// Plays one sound effect.
     fn play_sound(&self, sound: &SoundEffect);
     /// Replaces the playing track (if any) with `bgm`, looping.
     fn play_bgm(&self, bgm: &BgmTrack);
+    /// Stops the BGM.
     fn stop_bgm(&self);
     /// The BGM's fade level, `0.0 ..= 1.0`, on top of its volume.
     fn set_bgm_level(&self, _level: f32) {}
@@ -181,6 +203,7 @@ pub trait AudioEngine {
     fn play_bgs(&self, _channel: i32, _bgs: &BgmTrack) {}
     /// BGS channel `channel`'s fade level.
     fn set_bgs_level(&self, _channel: i32, _level: f32) {}
+    /// Stops BGS channel `_channel`.
     fn stop_bgs(&self, _channel: i32) {}
     /// Stops the sound effects playing on `channel` (`None`: all).
     fn stop_sounds(&self, _channel: Option<i32>) {}
@@ -208,6 +231,7 @@ impl AudioEngine for NullAudio {
 /// What a [`RecordingAudio`] was asked to do.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AudioLog {
+    /// Every sound effect played, in order.
     pub sounds: Vec<SoundEffect>,
     /// The track playing, if any.
     pub bgm: Option<BgmTrack>,
@@ -231,10 +255,12 @@ pub struct RecordingAudio {
 }
 
 impl RecordingAudio {
+    /// Creates an empty recorder.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Returns a copy of what has been recorded so far.
     pub fn log(&self) -> AudioLog {
         self.log.borrow().clone()
     }
@@ -368,6 +394,7 @@ pub struct AudioMixer {
 }
 
 impl AudioMixer {
+    /// Creates an empty mixer with nothing playing.
     pub fn new() -> Self {
         Self::default()
     }
@@ -561,8 +588,11 @@ pub fn map_bgm(databases: &Databases, map_id: u32) -> Option<BgmTrack> {
 /// The music a map's settings name, percentages as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapMusic {
+    /// The BGM file name, as written in the map settings.
     pub file: String,
+    /// Volume in percent.
     pub volume: i32,
+    /// Pitch in percent.
     pub pitch: i32,
     /// The BGM list row, or `None` for a file named in the settings.
     pub number: Option<i32>,
@@ -645,6 +675,7 @@ pub fn list_entry(databases: &Databases, list_type: i32, n: i32) -> Option<(Stri
 /// ([`parse_audio_spec`]); `None` keeps the caller's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioSpec {
+    /// The sound file name.
     pub file: String,
     /// Line 1, in percent.
     pub volume: Option<i32>,

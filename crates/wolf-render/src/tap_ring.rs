@@ -11,6 +11,7 @@ use crate::framebuffer::FrameBuffer;
 pub const RING_FRAMES: u8 = 16;
 /// The ring's radius in pixels on its first tick and on its last.
 pub const START_RADIUS: f32 = 8.0;
+/// The ring's radius in pixels at the end of the pulse.
 pub const END_RADIUS: f32 = 24.0;
 /// The ring's opacity on its first tick; it is clear on the last.
 pub const START_ALPHA: f32 = 0.8;

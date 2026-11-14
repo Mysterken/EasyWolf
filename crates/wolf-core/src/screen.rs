@@ -477,6 +477,7 @@ impl ScreenScroll {
         self.offset
     }
 
+    /// Returns whether the camera is locked (a command placed it and it has not been released).
     pub fn is_locked(&self) -> bool {
         self.locked
     }
@@ -664,7 +665,9 @@ impl ScreenScroll {
 /// clamped by [`CameraSpace`], in pixels from the map's top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraWrite {
+    /// The camera's X in pixels.
     X(i32),
+    /// The camera's Y in pixels.
     Y(i32),
 }
 

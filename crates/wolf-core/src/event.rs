@@ -210,7 +210,9 @@ fn takes_the_host(signal: Option<&InterpreterSignal>) -> bool {
 /// ([`Self::find_marked_event`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventRunner {
+    /// The event interpreter that runs command lists.
     pub interpreter: EventInterpreter,
+    /// The map characters and tile state the interpreter acts on.
     pub world: EventWorld,
     /// The current map's ID, which scopes self variables.
     pub map_id: u32,
@@ -378,6 +380,7 @@ impl Default for EventRunner {
 }
 
 impl EventRunner {
+    /// Creates a runner with no map loaded and nothing running.
     pub fn new() -> Self {
         Self::default()
     }

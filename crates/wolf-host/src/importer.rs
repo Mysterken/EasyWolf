@@ -142,6 +142,7 @@ impl ImportJob {
         &self.name
     }
 
+    /// Returns how far the import is.
     pub fn progress(&self) -> Progress {
         *self
             .shared
@@ -241,6 +242,7 @@ impl PatchJob {
         &self.name
     }
 
+    /// Returns how far the import is.
     pub fn progress(&self) -> Progress {
         *self
             .shared
