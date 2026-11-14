@@ -10,7 +10,7 @@ use wolf_parsers::{
 };
 
 /// A placeholder archive password; no runtime default.
-const PLACEHOLDER: [u8; 6] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
+pub(crate) const PLACEHOLDER: [u8; 6] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
 const PLACEHOLDER_HEX: &str = "11 12 13 14 15 16";
 
 /// The 12-byte stream key of a `DXArchive` v3 made from `password`.
@@ -40,7 +40,7 @@ fn le32(value: usize) -> [u8; 4] {
 
 /// A `DXArchive` v3 with `files` in its root directory, framed with the
 /// stream key of `password`.
-fn v3_archive(password: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn v3_archive(password: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut payloads = Vec::new();
     let mut names = Vec::new();
     let mut placed = Vec::new();

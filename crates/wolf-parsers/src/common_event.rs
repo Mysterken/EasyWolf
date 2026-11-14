@@ -551,47 +551,6 @@ mod tests {
     }
 
     #[test]
-    fn pro_plain_common_events_of_the_local_corpus_parse() {
-        // Every Pro 0xC9..=0xCB file of the local corpus (not checked in).
-        let root = crate::fixtures::root();
-        let groups: Vec<_> = std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .collect();
-        // Games sit one folder down in each group of the corpus.
-        let games: Vec<_> = groups
-            .iter()
-            .flat_map(|group| {
-                std::fs::read_dir(group.path())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-            })
-            .collect();
-        if games.is_empty() {
-            eprintln!("skipped: the corpus is not frozen (tools/freeze_fixtures.py makes it)");
-            return;
-        }
-        for game in games {
-            let file = game.path().join("Data/BasicData/CommonEvent.dat");
-            let Ok(bytes) = std::fs::read(&file) else {
-                continue;
-            };
-            crate::fixtures::verify(&file);
-            let Some(&version) = bytes.get(HEADER_LEN - 1) else {
-                continue;
-            };
-            if !(0xC9..=0xCB).contains(&version) {
-                continue;
-            }
-            let data = WolfCommonEventData::from_bytes(&bytes).unwrap();
-            assert_eq!(data.footer_byte, 0x90 + (version - 0xC9));
-            assert!(!data.events.is_empty());
-        }
-    }
-
-    #[test]
     fn v2_file_rejects_the_v3_end_marker() {
         let mut bytes = v2_file();
         *bytes.last_mut().unwrap() = COMMON_EVENT_FOOTER_BYTE;

@@ -1,7 +1,6 @@
 //! The UTF-8 3.x format: every data file of the committed `blank_project`
-//! fixture parses. The `SE.wolf` archive check runs only beside a local game
-//! that ships one; the archive reader itself is covered by synthetic archives
-//! in `wolf_archive`.
+//! fixture parses, and an archive of audio entries reads back byte for byte (the archive is a
+//! synthetic one; the archive formats are covered in `archive_key_config_test`).
 
 use std::path::PathBuf;
 
@@ -11,13 +10,10 @@ use wolf_parsers::{
     WolfTileSetData,
 };
 
+use crate::archive_key_config_test::{PLACEHOLDER, v3_archive};
+
 fn data_dir() -> Option<PathBuf> {
     Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/blank_project/Data"))
-}
-
-/// A local game that ships `Data/SE.wolf` (the frozen `game_v300_utf8` fixture, not checked in).
-fn archive_dir() -> Option<PathBuf> {
-    crate::fixtures::path("game_v300_utf8/Data")
 }
 
 fn basic(name: &str) -> Option<Vec<u8>> {
@@ -103,26 +99,21 @@ fn every_map_parses() {
 }
 
 #[test]
-fn v300_utf8_se_wolf_archive_reads_sfx() {
-    let Some(dir) = archive_dir() else {
-        return;
-    };
-    let path = dir.join("SE.wolf");
-    if !path.is_file() {
-        eprintln!("skipped: {} not found", path.display());
-        return;
-    }
-    let bytes = std::fs::read(&path).expect("read SE.wolf");
-    let archive = WolfArchive::open(&bytes).expect("open SE.wolf");
-    assert_eq!(archive.names().count(), 70);
+fn an_archive_reads_its_audio_entries_by_name() {
+    let ogg = [b"OggS".as_slice(), &[0x00, 0x02, 0x10, 0x20]].concat();
+    let wav = [b"RIFF".as_slice(), &[0x24, 0x00, 0x00, 0x00], b"WAVE"].concat();
+    let bytes = v3_archive(
+        &PLACEHOLDER,
+        &[("BGS_Outside.ogg", &ogg), ("SFX_box.wav", &wav)],
+    );
+    let archive = WolfArchive::open_with(&bytes, Some(&PLACEHOLDER)).expect("open the archive");
+    assert_eq!(archive.names().count(), 2);
 
-    let ogg = archive
-        .read(&bytes, "BGS_Amusementpark_Outside.ogg")
-        .expect("read ogg");
-    assert_eq!(ogg.len(), 885_234);
-    assert_eq!(&ogg[..4], b"OggS");
-
-    let wav = archive.read(&bytes, "FCSFX_box.wav").expect("read wav");
-    assert_eq!(wav.len(), 33_228);
-    assert_eq!(&wav[..4], b"RIFF");
+    let read = archive.read(&bytes, "BGS_Outside.ogg").expect("read ogg");
+    assert_eq!(read, ogg);
+    assert_eq!(&read[..4], b"OggS");
+    let read = archive.read(&bytes, "sfx_box.WAV").expect("read wav");
+    assert_eq!(read, wav);
+    assert_eq!(&read[..4], b"RIFF");
+    assert!(archive.read(&bytes, "missing.ogg").is_err());
 }

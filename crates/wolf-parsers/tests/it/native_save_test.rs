@@ -1,17 +1,11 @@
 //! Native Game.exe `.sav` container: the 3-pass cipher, the v2
-//! checksum, the header record, and the v3 checksum.
-//!
-//! The authentic fixture is the frozen `saves_owner/v200/System.sav` (a snapshot of the owner's
-//! save, not checked in); that test is skipped when it is absent.
+//! checksum, the header record, and the v3 checksum. Every container is built in memory; the
+//! saves a real Game.exe wrote are checked by the private corpus tests.
 
 use pretty_assertions::assert_eq;
 use wolf_parsers::save_cipher::{
     MsvcLcg, NATIVE_HEADER_LEN, NativeSaveCipher, SaveCipherError, SaveHeaderRecord,
 };
-
-fn system_sav() -> Option<Vec<u8>> {
-    crate::fixtures::read("saves_owner/v200/System.sav")
-}
 
 /// A plaintext payload: delimiter, a two-byte title length, the title, the
 /// version magic, then filler.
@@ -32,43 +26,6 @@ fn lcg_follows_the_msvc_crt() {
     assert_eq!(lcg.rand(), 6334);
     // The fourth value is 26500; mask() is (26500 & 0xFF000) >> 12 = 6.
     assert_eq!(lcg.mask(), 6);
-}
-
-#[test]
-fn authentic_system_sav_decrypts() {
-    let Some(file) = system_sav() else {
-        return;
-    };
-    assert_eq!(file.len(), 44_080);
-    let payload = NativeSaveCipher::decrypt_v2(&file).expect("authentic save decrypts");
-    // The checksum covers the runtime salt in Record 3, so it differs per
-    // file.
-    let sum = payload.iter().fold(0u8, |a, &b| a.wrapping_add(b));
-    assert_eq!(file[2], sum, "header checksum");
-    assert_eq!(payload.len(), file.len() - NATIVE_HEADER_LEN);
-    assert_eq!(payload[0], 0x19);
-    let (record, used) = SaveHeaderRecord::parse(&payload).expect("header record");
-    assert_eq!(
-        record.title_raw.last(),
-        Some(&0),
-        "the title is NUL-terminated"
-    );
-    assert_eq!(record.title().len() + 1, record.title_raw.len());
-    assert_eq!(record.version_magic, 0x007D);
-    assert_eq!(used, 1 + 2 + record.title_raw.len() + 2);
-}
-
-#[test]
-fn authentic_system_sav_reencrypts_to_the_same_payload() {
-    let Some(file) = system_sav() else {
-        return;
-    };
-    let payload = NativeSaveCipher::decrypt_v2(&file).unwrap();
-    let keys = [file[0], file[3], file[9]];
-    let again = NativeSaveCipher::encrypt_v2(&payload, keys);
-    assert_eq!(again[NATIVE_HEADER_LEN..], file[NATIVE_HEADER_LEN..]);
-    assert_eq!(again[2], file[2]);
-    assert_eq!(NativeSaveCipher::decrypt_v2(&again).unwrap(), payload);
 }
 
 #[test]
@@ -183,19 +140,6 @@ fn v3_checksum_mode_one_keeps_the_high_nibble_of_the_rotate() {
     assert_eq!(NativeSaveCipher::v3_checksum(0x4F, &[]), 0x04F0);
 }
 
-#[test]
-fn authentic_v3_save_passes_its_checksum() {
-    let Some(file) = crate::fixtures::read("sample_v3691_en/goldens/runs/run3/Save/SaveData01.sav")
-    else {
-        return;
-    };
-    // The salt and the stored checksum are the file's own (they change with every run's save).
-    let salt = file[9];
-    let stored = u16::from_be_bytes([file[4], file[7]]);
-    let payload = NativeSaveCipher::decrypt_v3(&file).unwrap();
-    assert_eq!(NativeSaveCipher::v3_checksum(salt, &payload), stored);
-}
-
 const V3_BYTE11: u8 = 15;
 const V3_BYTE14: u8 = 95;
 
@@ -289,41 +233,6 @@ fn decrypt_v3_checks_the_checksum_the_delimiter_and_the_sizes() {
         NativeSaveCipher::decrypt_v3(&trailing),
         Err(SaveCipherError::TrailingData { extra: 3 })
     );
-}
-
-/// The owner's WOLF RPG Editor 3.733 saves (layout 0xA0), made by hand in a
-/// copy of the vendored game (`saves_owner/README.txt`): snapshots, frozen with the fixtures.
-fn wolf_game_save(name: &str) -> Option<Vec<u8>> {
-    crate::fixtures::read(&format!("saves_owner/v3/saveA/{name}"))
-}
-
-/// The authentic Woditor v3.733 saves: both open, carry the
-/// version magic 0x00A0, and re-encrypt to a container that opens to the
-/// same payload.
-#[test]
-fn authentic_v3_saves_decrypt() {
-    for (name, checksum) in [("System.sav", 0xFD8Eu16), ("SaveData01.sav", 0x06B6)] {
-        let Some(file) = wolf_game_save(name) else {
-            continue;
-        };
-        assert_eq!(u16::from(file[4]) << 8 | u16::from(file[7]), checksum);
-        let payload = NativeSaveCipher::decrypt_v3(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let (record, _) = SaveHeaderRecord::parse(&payload).expect("header record");
-        assert_eq!(record.version_magic, 0x00A0, "{name}");
-
-        let again = NativeSaveCipher::encrypt_v3(
-            &payload,
-            [file[0], file[1], file[5]],
-            file[9],
-            file[11],
-            file[14],
-        );
-        assert_eq!(
-            NativeSaveCipher::decrypt_v3(&again).unwrap(),
-            payload,
-            "{name}"
-        );
-    }
 }
 
 #[test]
