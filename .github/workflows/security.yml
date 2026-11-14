@@ -39,6 +39,11 @@ jobs:
   secrets:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-24.04
+    # On a pull request the action lists the PR's commits through the API: without this read access it
+    # stops with "Resource not accessible by integration" (seen on every Dependabot actions PR).
+    permissions:
+      contents: read
+      pull-requests: read
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
