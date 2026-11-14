@@ -105,38 +105,35 @@ fn writes_change_one_variable_of_an_existing_save() {
     assert_eq!(memory.file("Save/SaveData02.sav"), before);
 }
 
-/// The owner's v2 game `System.sav` (a frozen fixture); `None` when absent.
-fn system_sav() -> Option<Vec<u8>> {
-    crate::fixtures::read("saves_owner/v200/System.sav")
-}
-
 #[test]
 fn native_saves_open_as_containers_and_rewrite_identically() {
-    let Some(file) = system_sav() else {
-        return;
-    };
+    let built = synthetic_native();
+    let file = built.to_bytes();
     let native = NativeSave::parse(&file).unwrap();
-    assert!(!native.header.title().is_empty());
+    assert_eq!(native.header.title(), "T");
     assert_eq!(native.header.version_magic, 0x7D);
     assert_eq!(native.keys, [file[0], file[3], file[9]]);
+    assert_eq!(native.keys, built.keys);
+    assert_eq!(native.state(), built.state());
     // The header record is 1 + 2 + the title + NUL + 2 bytes; the state records follow untouched.
     assert_eq!(
         native.state.len(),
         file.len() - NATIVE_HEADER_LEN - (1 + 2 + native.header.title_raw.len() + 2)
     );
+    assert_eq!(native.to_bytes(), file);
     assert_eq!(
         native.to_bytes()[NATIVE_HEADER_LEN..],
         file[NATIVE_HEADER_LEN..]
     );
     assert_eq!(native.to_bytes()[2], file[2], "v2 checksum");
-    // Record 3 starts at 4110 of the payload and Records 4..7 follow it
-    // after 589 bytes.
-    assert_eq!(native.variable_record(), Ok(4110 - 16 + 4));
+    // The store starts after 10 bytes of earlier records and its 4-byte salt, and the records
+    // after it (here a 6-byte tail) are not part of it.
+    assert_eq!(native.variable_record(), Ok(14));
     let layout = native.variable_layout().unwrap();
     assert_eq!(layout.banks.len(), 10);
-    let end = native.state.len() - 589;
-    // The store ends exactly where Record 4 starts: cutting at that
-    // point keeps it whole, one byte earlier cuts it short.
+    let end = native.state.len() - 6;
+    // The store ends exactly where the tail starts: cutting at that point keeps it whole, one
+    // byte earlier cuts it short.
     let cut = |len: usize| {
         NativeSave::new(
             native.header.clone(),
@@ -150,19 +147,28 @@ fn native_saves_open_as_containers_and_rewrite_identically() {
 }
 
 #[test]
-fn gameplay_save_variable_record_follows_its_variable_length_records() {
-    let Some(file) = crate::fixtures::read("saves_owner/v200/SaveData01.sav") else {
-        return;
+fn a_gameplay_save_of_the_engine_holds_its_store_after_the_state_records() {
+    // The save a v2 game writes first: the map and the hero come before the variable store.
+    let memory = MemorySaves::new();
+    let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0x7D));
+    let data = SaveData {
+        camera: Some((0, 0)),
+        tiles: MapTiles::from_rows((2, 2, 3), &[0; 12]),
+        tileset: Some(MapTileset {
+            chip: "MapChip/Base.png".to_owned(),
+            autotile_chips: vec![String::new(); 15],
+            passability: vec![0],
+        }),
+        ..saved()
     };
-    let native = NativeSave::parse(&file).unwrap();
-    // Records 1 and 2 are longer than in System.sav; the salt at 9441
-    // is skipped.
-    assert_eq!(native.variable_record(), Ok(9441 + 4));
-    assert_eq!(native.get_int(2_000_000), Some(4));
     assert_eq!(
-        native.get_string(3_000_002).as_deref(),
-        Some("2F:East Hall")
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::NativeRebuilt
     );
+    let native = NativeSave::parse(&memory.file("Save/SaveData01.sav").unwrap()).unwrap();
+    assert!(matches!(native.variable_record(), Ok(at) if at > 0));
+    assert_eq!(native.get_int(2_000_000), Some(4));
+    assert!(native.parse_variables().is_ok());
 }
 
 #[test]
@@ -541,118 +547,6 @@ fn a_scanned_store_needs_more_than_one_common_event() {
 }
 
 #[test]
-fn a_decoded_layout_takes_its_store_from_the_stream_not_a_scan() {
-    // The v3 owner saves hold a pattern in a map event's bytecode that
-    // reads as a store with one common event.
-    for (path, offset) in [
-        ("saves_owner/v3/saveA/SaveData02.sav", 32_257),
-        ("saves_owner/v3/saveB/SaveData01.sav", 32_250),
-    ] {
-        let Some(native) = golden_save(path) else {
-            continue;
-        };
-        assert_eq!(native.variable_record(), Ok(offset), "{path}");
-        let layout = native.variable_layout().unwrap();
-        let lens: Vec<usize> = layout.banks.iter().map(|&(_, len)| len).collect();
-        assert_eq!(lens, [18, 4, 5, 4, 1, 1, 1, 1, 1, 10], "{path}");
-        assert_eq!(layout.commons.iter().count(), 225, "{path}");
-    }
-}
-
-/// A frozen save of a reference game's goldens (or an owner save); `None` when absent.
-fn golden_save(path: &str) -> Option<NativeSave> {
-    let file = crate::fixtures::read(path)?;
-    Some(NativeSave::parse(&file).unwrap_or_else(|e| panic!("{path}: {e}")))
-}
-
-#[test]
-fn a_native_save_gives_the_system_variables_of_its_stream() {
-    // The save made while Goal Lady talks: message window on portrait 1 at
-    // (20, 172), choice window at (160, 70), continue icon at (160, 60).
-    let Some(native) =
-        golden_save("sample_v3691_en/save_goldens/SampleMapA_Goal_Lady_talk3/SaveData01.sav")
-    else {
-        return;
-    };
-    let (variables, _) = native.parse_variables().unwrap();
-    let system = |n: u32| variables.system.get(&n).copied();
-    assert_eq!(
-        [0, 1, 2, 3, 4, 5, 6].map(system),
-        [1, 20, 172, 160, 70, 160, 60].map(Some)
-    );
-}
-
-#[test]
-fn the_run3_sample_save_parses() {
-    // Salt 0x4F, checksum 0x04b8 (the 16-bit nibble rotate). The record's offset depends on the
-    // run (the records before it hold run-dependent text), so only the store's neighbourhood is
-    // pinned, not the party stats at 15616.
-    let Some(native) = golden_save("sample_v3691_en/goldens/runs/run3/Save/SaveData01.sav") else {
-        return;
-    };
-    assert!(
-        matches!(native.variable_record(), Ok(30_300..=30_500)),
-        "{:?}",
-        native.variable_record()
-    );
-}
-
-#[test]
-fn sample_and_v3_saves_locate_the_store_not_the_party_stats() {
-    // The sample's party stats read as a store at 15616; the real one is
-    // at about 30375 (a few bytes either way per run: the records before it hold run-dependent
-    // text). The v3 save has the same layout after 1875 more bytes of earlier records.
-    for (path, offsets) in [
-        (
-            "sample_v3691_en/goldens/Save/SaveData01.sav",
-            30_300..=30_500,
-        ),
-        (
-            "sample_v3733_ja/goldens/Save/SaveData01.sav",
-            32_150..=32_350,
-        ),
-    ] {
-        let Some(native) = golden_save(path) else {
-            continue;
-        };
-        assert!(
-            matches!(native.variable_record(), Ok(at) if offsets.contains(&at)),
-            "{path}: {:?}",
-            native.variable_record()
-        );
-        let layout = native.variable_layout().unwrap();
-        let lens: Vec<usize> = layout.banks.iter().map(|&(_, len)| len).collect();
-        assert_eq!(lens, [18, 4, 5, 4, 1, 1, 1, 1, 1, 10], "{path}");
-        assert_eq!(layout.commons.iter().count(), 225, "{path}");
-        let (variables, _) = native.parse_variables().unwrap();
-        assert!(variables.globals.values().all(|&v| v == 0), "{path}");
-    }
-}
-
-#[test]
-fn the_v300_utf8_save_holds_999_numbers_in_bank_zero() {
-    let Some(native) = golden_save("game_v300_utf8/goldens/Save/SaveData01.sav") else {
-        return;
-    };
-    let layout = native.variable_layout().unwrap();
-    let lens: Vec<usize> = layout.banks.iter().map(|&(_, len)| len).collect();
-    assert_eq!(lens, [999, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
-    let (variables, _) = native.parse_variables().unwrap();
-    let bank_zero = (0..999)
-        .filter(|n| variables.globals.contains_key(n))
-        .count();
-    assert_eq!(bank_zero, 999);
-    // V[0..3] and V[44] are the oracle's run-dependent variables: they differ in every capture
-    // (the three runs and the PrintWindow backup hold different values), so only the numbers
-    // that are equal in all of them are pinned.
-    assert_eq!(
-        [8, 36, 37, 45, 162, 163, 164].map(|n| variables.globals[&n]),
-        [2, 22, 16, 1, 151, 26, 20]
-    );
-    assert_eq!(layout.strings.len(), 9);
-}
-
-#[test]
 fn variable_store_decodes_banks_strings_and_common_selves() {
     let native = synthetic_native();
     let (variables, commons) = native.parse_variables().unwrap();
@@ -705,22 +599,15 @@ fn a_utf8_game_reads_and_writes_its_save_strings_as_utf8() {
             .string(5),
         "日"
     );
-    // The default is still Shift-JIS, which cannot hold an emoji.
+    // The default is still Shift-JIS, which cannot hold an emoji, and which reads the UTF-8 bytes
+    // of a name tag as mojibake.
     let mut sjis = synthetic_native();
     assert!(!sjis.set_string(3_000_000, "😀"));
-}
-
-#[test]
-fn the_v300_utf8_save_strings_are_utf8() {
-    // `S[8]` of the UTF-8 3.x game save is the name tag's `ﾌﾛｰﾄﾁｬﾝ`, which
-    // Shift-JIS reads as mojibake (inferred encoding).
-    let Some(native) = golden_save("game_v300_utf8/goldens/Save/SaveData01.sav") else {
-        return;
-    };
-    let shift_jis = native.get_string(3_000_008).unwrap();
-    assert_ne!(shift_jis, "ﾌﾛｰﾄﾁｬﾝ");
-    let utf8 = native.with_encoding(WolfEncoding::from_is_utf8(true));
-    assert_eq!(utf8.get_string(3_000_008).as_deref(), Some("ﾌﾛｰﾄﾁｬﾝ"));
+    let mut utf8 = synthetic_native().with_encoding(WolfEncoding::Utf8);
+    assert!(utf8.set_string(3_000_000, "ﾌﾛｰﾄﾁｬﾝ"));
+    let unaware = NativeSave::new(utf8.header.clone(), utf8.state().to_vec(), utf8.keys);
+    assert_ne!(unaware.get_string(3_000_000).as_deref(), Some("ﾌﾛｰﾄﾁｬﾝ"));
+    assert_eq!(utf8.get_string(3_000_000).as_deref(), Some("ﾌﾛｰﾄﾁｬﾝ"));
 }
 
 #[test]

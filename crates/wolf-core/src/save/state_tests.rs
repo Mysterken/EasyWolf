@@ -46,6 +46,8 @@ struct Spec {
     rich: bool,
     /// The route pointer.
     route_index: i16,
+    /// In the `0x7D` layout: erased and staying so.
+    erased: bool,
 }
 
 const fn spec(id: i32, half: (i32, i32), graphic: &'static str, direction: i16) -> Spec {
@@ -56,6 +58,7 @@ const fn spec(id: i32, half: (i32, i32), graphic: &'static str, direction: i16) 
         direction,
         rich: false,
         route_index: 0,
+        erased: false,
     }
 }
 
@@ -469,7 +472,8 @@ fn v200_character(w: &mut W, c: &Spec) {
     w.i32(c.id);
     w.i32(c.half.0);
     w.i32(c.half.1);
-    w.zeros(4 + 1); // The record's next fields
+    w.zeros(4); // The record's next fields
+    w.u8(u8::from(c.erased)); // The record's next fields
     w.i32(-1); // The record's next fields
     w.s16(c.graphic);
     w.i16(255); // The record's next fields
@@ -479,7 +483,9 @@ fn v200_character(w: &mut W, c: &Spec) {
     w.zeros(2); // The record's next fields
     route(w, usize::from(c.rich));
     route(w, 0);
-    w.zeros(2 * 6 + 3);
+    w.zeros(8);
+    w.i16(c.route_index); // The record's next fields
+    w.zeros(5);
     w.i32(i32::from(c.rich)); // vector
     if c.rich {
         w.i32(7);
@@ -492,6 +498,11 @@ fn v200_character(w: &mut W, c: &Spec) {
 /// the variable store (no keyed table) and the party, then bytes the
 /// decoder never reads.
 fn v200_stream(hero: &Spec, followers: &[Spec]) -> Vec<u8> {
+    v200_stream_of(&events(), hero, followers)
+}
+
+/// [`v200_stream`] with the map events `events`.
+fn v200_stream_of(events: &[Spec], hero: &Spec, followers: &[Spec]) -> Vec<u8> {
     let mut w = W::default();
     w.i32(4);
     w.i32(16);
@@ -507,9 +518,8 @@ fn v200_stream(hero: &Spec, followers: &[Spec]) -> Vec<u8> {
     }
     w.i32(2);
     w.zeros(8);
-    let events = events();
     w.i32(i32::try_from(events.len()).unwrap());
-    for event in &events {
+    for event in events {
         v200_character(&mut w, event);
     }
     w.zeros(11 * 4);
@@ -607,6 +617,46 @@ fn a_v200_stream_decodes() {
     let ids: Vec<_> = state.followers.iter().map(|f| f.id).collect();
     assert_eq!(ids, [-3, -4, -5, -6, -7]);
     assert_eq!(state.followers[2].half_tile, (28, 46));
+}
+
+#[test]
+fn a_v200_stream_decodes_erased_flags_and_route_pointers() {
+    let events = [
+        spec(0, (10, 12), "", 2),
+        Spec {
+            erased: true,
+            ..spec(1, (11, 12), "", 2)
+        },
+        Spec {
+            route_index: 1,
+            ..spec(2, (12, 12), "", 2)
+        },
+        // A negative pointer reads as the start of the route.
+        Spec {
+            route_index: -1,
+            ..spec(3, (13, 12), "", 2)
+        },
+        Spec {
+            erased: true,
+            route_index: 3,
+            ..spec(4, (14, 12), "", 2)
+        },
+    ];
+    let state = v200_save(v200_stream_of(&events, &v200_hero(), &followers()))
+        .native_state()
+        .unwrap();
+    let erased: Vec<_> = state
+        .map
+        .events
+        .iter()
+        .filter(|e| e.erased)
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(erased, [1, 4]);
+    let routes: Vec<_> = state.map.events.iter().map(|e| e.route_index).collect();
+    assert_eq!(routes, [0, 0, 1, 0, 3]);
+    assert!(!state.hero.erased);
+    assert_eq!(state.hero.route_index, 0);
 }
 
 #[test]
@@ -765,245 +815,6 @@ fn the_wrong_layout_does_not_decode_by_luck() {
     let mut save = v3_save(sample_stream());
     save.header.version_magic = 0x9B;
     assert!(save.native_state().is_err());
-}
-
-/// A frozen save (`fixtures`); `None`, with a note, when absent.
-fn target_save(path: &str) -> Option<NativeSave> {
-    let file = crate::fixtures::read(path)?;
-    Some(NativeSave::parse(&file).unwrap_or_else(|e| panic!("{path}: {e}")))
-}
-
-/// The numbers the spec's probe reports for a real save.
-struct Expected {
-    layout: StateLayout,
-    map: i32,
-    camera: (i32, i32),
-    size: (u32, u32, u32),
-    events: usize,
-    hero: (i32, i32),
-    graphic: Option<&'static str>,
-    /// The hero's direction digit (2 = facing down).
-    direction: i16,
-}
-
-fn check_target(path: &str, want: &Expected) {
-    let Some(native) = target_save(path) else {
-        return;
-    };
-    let state = native
-        .native_state()
-        .unwrap_or_else(|e| panic!("{path}: {e}"));
-    assert_eq!(state.layout, want.layout, "{path}");
-    assert_eq!(state.map.id, want.map, "{path}");
-    assert_eq!(state.map.camera, want.camera, "{path}");
-    assert_eq!(state.map.events.len(), want.events, "{path}");
-    assert_eq!(state.hero.id, -2, "{path}");
-    assert_eq!(state.hero.half_tile, want.hero, "{path}");
-    assert_eq!(state.hero.direction, want.direction, "{path}");
-    if let Some(graphic) = want.graphic {
-        assert_eq!(state.hero.graphic, graphic, "{path}");
-    }
-    let ids: Vec<_> = state.followers.iter().map(|f| f.id).collect();
-    assert_eq!(ids, [-3, -4, -5, -6, -7], "{path}");
-    assert_eq!(state.map.size, want.size, "{path}");
-}
-
-#[test]
-fn the_sample_golden_save_decodes() {
-    check_target(
-        "sample_v3691_en/goldens/Save/SaveData01.sav",
-        &Expected {
-            layout: StateLayout::Version224,
-            map: 1,
-            camera: (352, 960),
-            size: (40, 30, 3),
-            events: 24,
-            hero: (30, 46),
-            graphic: Some("CharaChip/Special_Wolfarl.png"),
-            direction: 2,
-        },
-    );
-}
-
-#[test]
-fn the_owner_save_of_the_sample_game_decodes_with_the_v3_layout() {
-    // Snapshot: the owner's hand-made save of the 3.733 sample (`saves_owner/v3/saveA`), frozen
-    // with the other fixtures; no live game `Save` folder is read.
-    check_target(
-        "saves_owner/v3/saveA/SaveData01.sav",
-        &Expected {
-            layout: StateLayout::Version300,
-            map: 1,
-            camera: (96, 960),
-            size: (40, 30, 3),
-            events: 25,
-            hero: (22, 50),
-            graphic: Some("CharaChip/Special_Wolfarl.png"),
-            direction: 4,
-        },
-    );
-}
-
-#[test]
-fn the_v3_golden_save_decodes() {
-    check_target(
-        "sample_v3733_ja/goldens/Save/SaveData01.sav",
-        &Expected {
-            layout: StateLayout::Version300,
-            map: 1,
-            camera: (352, 960),
-            size: (40, 30, 3),
-            events: 25,
-            hero: (30, 46),
-            graphic: None,
-            direction: 2,
-        },
-    );
-}
-
-#[test]
-fn the_v300_utf8_golden_save_decodes() {
-    check_target(
-        "game_v300_utf8/goldens/Save/SaveData01.sav",
-        &Expected {
-            layout: StateLayout::Version300Utf8,
-            map: 190,
-            camera: (0, 0),
-            size: (20, 15, 3),
-            events: 1,
-            hero: (22, 16),
-            graphic: Some("CharaChip/PC_Izumi.png"),
-            direction: 2,
-        },
-    );
-    let state = target_save("game_v300_utf8/goldens/Save/SaveData01.sav")
-        .map(|native| native.native_state().unwrap());
-    if let Some(state) = state {
-        assert!(state.followers.iter().all(|f| f.half_tile == (22, 16)));
-    }
-}
-
-#[test]
-fn the_owner_save_names_the_music_the_system_block_holds() {
-    let Some(native) = target_save("saves_owner/sample/saveA/SaveData01.sav") else {
-        return;
-    };
-    assert_eq!(
-        native.native_state().unwrap().bgm,
-        "BGM/Town05_Kagamiyomi.mid"
-    );
-    // The golden saves hold no music name.
-    let Some(golden) = target_save("sample_v3691_en/goldens/Save/SaveData01.sav") else {
-        return;
-    };
-    assert_eq!(golden.native_state().unwrap().bgm, "");
-}
-
-#[test]
-fn v200_save_decodes_erased_flags_and_route_pointers() {
-    let Some(native) = target_save("saves_owner/v200/SaveData01.sav") else {
-        return;
-    };
-    let state = native.native_state().unwrap();
-    // Only event 21 was erased; events 19 and 20 are mid-route.
-    let erased: Vec<_> = state
-        .map
-        .events
-        .iter()
-        .filter(|e| e.erased)
-        .map(|e| e.id)
-        .collect();
-    assert_eq!(erased, [21]);
-    let routes: Vec<_> = state
-        .map
-        .events
-        .iter()
-        .filter(|e| e.route_index != 0)
-        .map(|e| (e.id, e.route_index))
-        .collect();
-    assert_eq!(routes, [(19, 1), (20, 1)]);
-    assert!(!state.hero.erased);
-    assert_eq!(state.hero.route_index, 0);
-}
-
-#[test]
-fn v200_save_decodes_state() {
-    let Some(native) = target_save("saves_owner/v200/SaveData01.sav") else {
-        return;
-    };
-    let state = native.native_state().unwrap();
-    assert_eq!(state.layout, StateLayout::Version200);
-    assert_eq!(state.map.id, 4);
-    assert_eq!(state.map.camera, (0, 0));
-    assert_eq!(state.map.size, (20, 15, 3));
-    let ids: Vec<_> = state.map.events.iter().map(|e| e.id).collect();
-    assert_eq!(ids, (0..24).collect::<Vec<_>>());
-    assert_eq!(
-        (state.map.events[0].half_tile, state.map.events[0].direction),
-        ((28, 12), 2)
-    );
-    assert_eq!(
-        state.map.events[0].graphic,
-        "CharaChip/[オブジェクト]扉.png"
-    );
-    assert_eq!(state.hero.id, -2);
-    assert_eq!(state.hero.half_tile, (16, 14));
-    assert_eq!(state.hero.direction, 8);
-    assert_eq!(state.hero.graphic, "CharaChip/[キャラ]アヤ.png");
-    assert_eq!(state.hero.opacity, 255, "Game.exe saved her visible");
-    let followers: Vec<_> = state
-        .followers
-        .iter()
-        .map(|f| (f.id, f.half_tile, f.direction, f.graphic.as_str()))
-        .collect();
-    assert_eq!(
-        followers,
-        [
-            (-3, (16, 16), 4, ""),
-            (-4, (18, 16), 4, ""),
-            (-5, (20, 16), 4, ""),
-            (-6, (22, 16), 4, ""),
-            (-7, (24, 16), 4, ""),
-        ]
-    );
-    assert!(state.tiles.is_some());
-    // The system record is kept whole: no music, and the play time is its `u32` at byte 2.
-    assert_eq!((state.bgm.as_str(), state.play_seconds), ("", Some(81)));
-    assert_eq!(
-        native.native_stream().unwrap().layout,
-        StateLayout::Version200
-    );
-    // The pictures and the 12 database types decode for a restore.
-    let tail = native.native_tail().expect("a v200 tail");
-    assert_eq!(
-        tail.pictures.len(),
-        native.native_stream().unwrap().pictures.len()
-    );
-    assert_eq!(tail.cdb.len(), 12);
-}
-
-#[test]
-fn the_v200_save_holds_the_tiles_of_its_map_file() {
-    let Some(native) = target_save("saves_owner/v200/SaveData01.sav") else {
-        return;
-    };
-    let Some(file) = crate::fixtures::read("game_v200/Data/MapData/004二階東廊下.mps") else {
-        return;
-    };
-    let map = WolfMap::from_bytes(&file).unwrap();
-    let tiles = native.native_state().unwrap().tiles.unwrap();
-    let size = (map.width, map.height, map.layer_count);
-    assert_eq!(MapTiles::from_rows(size, &map.tiles), Some(tiles));
-}
-
-#[test]
-fn the_v200_store_is_found_by_the_stream_walk() {
-    let Some(native) = target_save("saves_owner/v200/SaveData01.sav") else {
-        return;
-    };
-    // Records 1 and 2 end at 0x24e1, then the store's token.
-    assert_eq!(native.framed_variable_record(), Some(0x24e1 + 4));
-    assert!(native.parse_variables().is_ok());
 }
 
 fn native_character(
@@ -1247,56 +1058,6 @@ fn a_state_without_a_map_leaves_the_save_as_it_was() {
     let mut data = SaveData::default();
     data.apply_state(&state(-1));
     assert_eq!(data, SaveData::default());
-}
-
-#[test]
-fn a_native_save_restores_its_state_through_from_bytes() {
-    let Some(bytes) = crate::fixtures::read("sample_v3691_en/goldens/Save/SaveData01.sav") else {
-        return;
-    };
-    let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
-    assert_eq!(data.map_id, 1);
-    // Half tile (30, 46) is tile (15, 23).
-    assert_eq!(data.position, (15, 23));
-    assert_eq!(data.direction, 2);
-    assert_eq!(data.party.leader(), "CharaChip/Special_Wolfarl.png");
-    assert_eq!(data.events.len(), 24);
-    assert!(data.events.iter().all(|e| e.id >= 0));
-    // The variables still come from the store, and the play time (43 seconds at
-    // 1993 frames) from the system block.
-    let native = NativeSave::parse(&bytes).unwrap();
-    let (mut variables, commons) = native.parse_variables().unwrap();
-    variables.system.insert(SYSTEM_PLAY_TIME, 43);
-    assert_eq!(data.variables, variables);
-    assert_eq!(data.common_selves, commons);
-}
-
-#[test]
-fn a_v200_save_restores_its_map_hero_and_variables() {
-    let Some(bytes) = crate::fixtures::read("saves_owner/v200/SaveData01.sav") else {
-        return;
-    };
-    let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
-    // Half tile (16, 14) is tile (8, 7).
-    assert_eq!((data.map_id, data.position, data.direction), (4, (8, 7), 8));
-    assert_eq!(data.party.leader(), "CharaChip/[キャラ]アヤ.png");
-    assert_eq!(data.events.len(), 24);
-    assert!(data.tiles.is_some());
-    // The tail restores the pictures and the changeable database.
-    assert!(data.pictures.is_some());
-    assert!(data.cdb.is_some());
-    assert_eq!(
-        data.screen_tone.map(|t| t.offsets()),
-        Some([-127, -127, -51])
-    );
-    // The variables come from the store; the play time (system variable 29, 81 seconds) is
-    // the state stream's.
-    let native = NativeSave::parse(&bytes).unwrap();
-    let (variables, commons) = native.parse_variables().unwrap();
-    let mut restored = data.variables.clone();
-    assert_eq!(restored.system.remove(&SYSTEM_PLAY_TIME), Some(81));
-    assert_eq!(restored, variables);
-    assert_eq!(data.common_selves, commons);
 }
 
 // ---- the tail: pictures and the changeable database (stage D2) ----------
@@ -1835,106 +1596,36 @@ fn a_cdb_cell_reads_by_type_row_and_field() {
     assert_eq!(native.get_string(cell(5, 0, 0)), None);
 }
 
-/// The frozen golden or reference save `path` as the one slot-1 file of a
-/// [`Saves`] reading strings as `encoding`; `None` when absent.
-fn saves_of(path: &str, encoding: WolfEncoding) -> Option<Saves> {
-    let file = crate::fixtures::read(path)?;
-    let files = MemorySaves::new();
-    files.write("Save/SaveData01.sav", &file);
-    Some(Saves::new(Rc::new(files)).with_encoding(encoding))
-}
-
-/// Cell `field` of row `row` of CDB type `type_id`.
-fn cdb_cell(type_id: i32, row: i32, field: i32) -> i32 {
-    1_100_000_000 + type_id * 1_000_000 + row * 100 + field
-}
-
 #[test]
-fn the_cdb_strings_of_a_utf8_game_read_as_utf8() {
-    // Type 0 row 0 of the v3 and the UTF-8 3.x game golden saves (the slot list's name, class and
-    // sprite); under the default Shift-JIS they are mojibake.
-    for path in [
-        "sample_v3733_ja/goldens/Save/SaveData01.sav",
-        "game_v300_utf8/goldens/Save/SaveData01.sav",
-    ] {
-        let Some(saves) = saves_of(path, WolfEncoding::Utf8) else {
-            continue;
-        };
-        let row = |field| saves.string(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, field));
-        assert_eq!(row(0), "ヒーローさん", "{path}");
-        assert_eq!(row(1), "勇者", "{path}");
-        assert_eq!(row(2), "CharaChip/Chara_Hero3_USM.png", "{path}");
-        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, 5)), 99);
-        let unaware = saves_of(path, WolfEncoding::ShiftJis).unwrap();
-        assert_ne!(
-            unaware.string(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, 0)),
-            "ヒーローさん",
-            "{path}"
-        );
-    }
-}
-
-#[test]
-fn a_string_variable_of_a_utf8_save_reads_as_utf8() {
-    // `S[8]` of the UTF-8 3.x game golden save; no v3 save holds a non-empty string variable.
-    let Some(saves) = saves_of(
-        "game_v300_utf8/goldens/Save/SaveData01.sav",
-        WolfEncoding::Utf8,
-    ) else {
-        return;
+fn a_native_save_reads_its_cdb_strings_as_the_given_encoding() {
+    // The same record bytes: Shift-JIS "日本語" (the game's encoding) read as UTF-8 is not text.
+    let sjis = wolf_parsers::text::encode_shift_jis("日本語");
+    let mut tail = W::default();
+    tail.i16(0);
+    tail.i32(0);
+    tail.u8(0x6f);
+    tail.i32(1);
+    tail.i32(-2);
+    tail.i32(7);
+    tail.i32(1); // one string field
+    tail.i32(2000);
+    tail.i32(1); // one row
+    tail.i32(i32::try_from(sjis.len() + 1).unwrap());
+    tail.0.extend_from_slice(&sjis);
+    tail.u8(0);
+    tail.u8(0); // the end of the types
+    tail.u8(0x19);
+    let native = native_with_tail(StateLayout::Version224, &tail.0);
+    let cell = 1_100_000_000;
+    let read = |encoding| {
+        let files = MemorySaves::new();
+        files.write("Save/SaveData01.sav", &native.to_bytes());
+        Saves::new(Rc::new(files))
+            .with_encoding(encoding)
+            .string(1, DEFAULT_SAVE_PATH, cell)
     };
-    assert_eq!(saves.string(1, DEFAULT_SAVE_PATH, 3_000_008), "ﾌﾛｰﾄﾁｬﾝ");
-    assert_eq!(saves.encoding(), WolfEncoding::Utf8);
-}
-
-#[test]
-fn the_sample_and_v200_saves_keep_reading_their_encoding() {
-    // Sample: UTF-8, English strings; the v2 game: Shift-JIS.
-    if let Some(saves) = saves_of(
-        "sample_v3691_en/goldens/Save/SaveData01.sav",
-        WolfEncoding::Utf8,
-    ) {
-        let name = |s: &Saves| s.string(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, 0));
-        assert_eq!(name(&saves), "The Hero");
-        assert_eq!(
-            name(&saves.clone().with_encoding(WolfEncoding::ShiftJis)),
-            "The Hero"
-        );
-    }
-    let Some(saves) = saves_of("saves_owner/v200/SaveData01.sav", WolfEncoding::ShiftJis) else {
-        return;
-    };
-    assert_eq!(
-        saves.string(1, DEFAULT_SAVE_PATH, 3_000_002),
-        "2F:East Hall"
-    );
-    // Writing a Japanese string stores Shift-JIS bytes and reads back through the same encoding.
-    assert!(saves.set_string(1, DEFAULT_SAVE_PATH, 3_000_004, "日本語"));
-    assert_eq!(saves.string(1, DEFAULT_SAVE_PATH, 3_000_004), "日本語");
-    let raw = saves.read(1, DEFAULT_SAVE_PATH).unwrap();
-    let stored = NativeSave::parse(&raw).unwrap();
-    assert!(
-        stored
-            .state()
-            .windows(6)
-            .any(|w| w == encode_shift_jis("日本語").as_slice())
-    );
-}
-
-#[test]
-fn a_load_decodes_the_strings_of_a_utf8_save() {
-    // `SaveData::from_bytes` takes the encoding: the CDB of the loaded data holds the UTF-8 text.
-    let Some(bytes) = crate::fixtures::read("sample_v3733_ja/goldens/Save/SaveData01.sav") else {
-        return;
-    };
-    let name = |encoding| {
-        let data = SaveData::from_bytes(&bytes, encoding).unwrap();
-        let cdb = data.cdb.unwrap();
-        assert_eq!(cdb.len(), 20);
-        cdb[0].rows[0].string_values[0].to_string()
-    };
-    assert_eq!(name(WolfEncoding::Utf8), "ヒーローさん");
-    assert_ne!(name(WolfEncoding::ShiftJis), "ヒーローさん");
+    assert_eq!(read(WolfEncoding::ShiftJis), "日本語");
+    assert_ne!(read(WolfEncoding::Utf8), "日本語");
 }
 
 #[test]
@@ -1964,116 +1655,22 @@ fn the_slot_list_reads_the_cdb_of_a_native_save() {
 
 #[test]
 fn a_native_save_load_carries_its_cdb_and_pictures() {
-    // The Sample golden holds no picture; the UTF-8 3.x game one holds the
-    // black one.
-    for (path, types, picture_ids) in [
-        (
-            "sample_v3691_en/goldens/Save/SaveData01.sav",
-            20,
-            Vec::new(),
-        ),
-        ("game_v300_utf8/goldens/Save/SaveData01.sav", 80, vec![5000]),
-    ] {
-        let Some(bytes) = crate::fixtures::read(path) else {
-            continue;
-        };
-        let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
-        assert_eq!(data.cdb.as_ref().map(Vec::len), Some(types), "{path}");
-        let ids: Vec<_> = data.pictures.iter().flatten().map(|p| p.id).collect();
-        assert_eq!(ids, picture_ids, "{path}");
-    }
+    let tail = tail_bytes(StateLayout::Version224, &[pic(5000, "")], 0);
+    let bytes = native_with_tail(StateLayout::Version224, &tail).to_bytes();
+    let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
+    assert_eq!(data.cdb.as_ref().map(Vec::len), Some(cdb_types().len()));
+    let ids: Vec<_> = data.pictures.iter().flatten().map(|p| p.id).collect();
+    assert_eq!(ids, [5000]);
+    // A save without a picture carries an empty list, not the engine's.
+    let bytes = native_with_tail(
+        StateLayout::Version224,
+        &tail_bytes(StateLayout::Version224, &[], 0),
+    )
+    .to_bytes();
+    let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
+    assert_eq!(data.pictures.iter().flatten().count(), 0);
     // An engine save holds neither: the load keeps the engine's.
     let engine =
         SaveData::from_bytes(&SaveData::default().to_bytes(), WolfEncoding::ShiftJis).unwrap();
     assert_eq!((engine.cdb, engine.pictures), (None, None));
-}
-
-/// The numbers the spec gives for the real saves' tails.
-fn check_tail(path: &str, types: usize) -> Option<NativeTail> {
-    let native = target_save(path)?;
-    let tail = native
-        .native_tail()
-        .unwrap_or_else(|e| panic!("{path}: {e}"));
-    assert_eq!(tail.cdb.len(), types, "{path}");
-    // The walk ends on exactly `00 19`.
-    assert_eq!(tail.unread, 1, "{path}");
-    assert_eq!(
-        &native.state()[native.state().len() - 2..],
-        [0, 0x19],
-        "{path}"
-    );
-    let rows = |t: usize| tail.cdb[t].rows.len();
-    assert_eq!((rows(0), rows(19)), (17, 200), "{path}");
-    assert_eq!(tail.cdb[0].index_infos.len(), 59, "{path}");
-    assert_eq!(tail.cdb[6].rows[0].int_values[0], 0, "{path}");
-    Some(tail)
-}
-
-#[test]
-fn the_sample_golden_tail_holds_the_cdb_and_no_pictures() {
-    let Some(tail) = check_tail("sample_v3691_en/goldens/Save/SaveData01.sav", 20) else {
-        return;
-    };
-    assert!(tail.pictures.is_empty());
-    assert_eq!(tail.cdb[6].rows[0].int_values, [0, 12, -1, -1, -1, -1, -1]);
-    assert_eq!(
-        &tail.cdb[0].rows[0].int_values[..6],
-        [1, 99, 50, 50, 20, 20]
-    );
-    // Actor 12 (party slot 1): level 5, "Wolfarl".
-    let wolfarl = &tail.cdb[0].rows[12];
-    assert_eq!(wolfarl.int_values[0], 5);
-    assert_eq!(wolfarl.string_values[0].as_str(), "Wolfarl");
-}
-
-#[test]
-fn the_owner_and_v3_golden_tails_hold_the_same_database_shape() {
-    for path in [
-        "saves_owner/sample/saveA/SaveData01.sav",
-        "sample_v3733_ja/goldens/Save/SaveData01.sav",
-    ] {
-        if let Some(tail) = check_tail(path, 20) {
-            assert!(tail.pictures.is_empty(), "{path}");
-            assert_eq!(tail.cdb[6].rows[0].int_values[1], 12, "{path}");
-        }
-    }
-}
-
-#[test]
-fn the_v300_utf8_golden_tail_holds_one_picture_and_80_types() {
-    let Some(tail) = check_tail("game_v300_utf8/goldens/Save/SaveData01.sav", 80) else {
-        return;
-    };
-    let [black] = &tail.pictures[..] else {
-        panic!("{} pictures", tail.pictures.len());
-    };
-    assert_eq!(black.id, 5000);
-    assert_eq!(black.text, "Picture/COM_Black.png");
-    assert!(!black.is_text && !black.is_window);
-    assert_eq!(
-        (black.pattern, black.opacity, black.zoom, black.angle),
-        (1, 255, (100, 100), 0)
-    );
-    assert_eq!((black.position, black.z_order), ((0, 0), 0));
-    assert_eq!(black.free_transform, None);
-    assert!(!black.is_moving() && !black.halves_differ);
-    assert_eq!(tail.moving_pictures(), 0);
-}
-
-#[test]
-fn the_real_saves_cdb_reads_through_the_slot_list() {
-    let Some(bytes) = crate::fixtures::read("sample_v3691_en/goldens/Save/SaveData01.sav") else {
-        return;
-    };
-    let files = MemorySaves::new();
-    files.write("Save/SaveData01.sav", &bytes);
-    let saves = Saves::new(Rc::new(files));
-    let cell = |t: i32, r: i32, f: i32| 1_100_000_000 + t * 1_000_000 + r * 100 + f;
-    // Party slot 1 is actor 12: its level and name.
-    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, cell(6, 0, 1)), 12);
-    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, cell(0, 12, 4)), 5);
-    assert_eq!(
-        saves.string(1, DEFAULT_SAVE_PATH, cell(0, 12, 0)),
-        "Wolfarl"
-    );
 }

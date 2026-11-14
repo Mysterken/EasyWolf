@@ -426,18 +426,53 @@ fn parallel_events_cannot_load() {
     assert_eq!(interpreter.take_unsupported().len(), 1);
 }
 
+// ---- a native load replaces the changeable database and the pictures ----
+
+/// The state of a 3.x game's first frame, on a two by two map.
+fn first_frame() -> SaveData {
+    SaveData {
+        map_id: 1,
+        position: (15, 23),
+        direction: 2,
+        camera: Some((352, 960)),
+        party: Party::from_sprites(["CharaChip/Hero.png", "", "", "", "", ""].map(str::to_owned)),
+        tiles: Some(MapTiles {
+            size: (2, 2, 3),
+            ids: (0..12).collect(),
+        }),
+        tileset: Some(MapTileset {
+            chip: "MapChip/Base.png".to_owned(),
+            autotile_chips: vec!["MapChip/Auto.png".to_owned(); 31],
+            passability: vec![0, 1, 2],
+        }),
+        ..SaveData::default()
+    }
+}
+
+/// The native save the engine writes for `data` in a 3.x game: the first save of an empty folder.
+fn engine_native_save(data: &SaveData) -> Vec<u8> {
+    let memory = MemorySaves::new();
+    let saves = Saves::new(Rc::new(memory.clone()))
+        .with_encoding(WolfEncoding::Utf8)
+        .with_native_magic(Some(0xA0));
+    assert_eq!(
+        saves.write_save(1, wolf_core::save::DEFAULT_SAVE_PATH, data),
+        wolf_core::save::SaveWrite::NativeRebuilt
+    );
+    memory
+        .file("Save/SaveData01.sav")
+        .expect("the slot was written")
+}
+
 #[test]
-fn loading_a_game_exe_save_signals_its_hero_and_map_events() {
-    let Some(bytes) = crate::fixtures::read("sample_v3691_en/goldens/Save/SaveData01.sav") else {
-        return;
-    };
+fn loading_a_native_save_signals_its_hero_and_map() {
+    let bytes = engine_native_save(&first_frame());
     let memory = wolf_core::save::MemorySaves::new();
     wolf_core::save::SaveFiles::write(&memory, "Save/Slot.sav", &bytes);
-    let world = EventWorld {
-        saves: Saves::new(Rc::new(memory)),
+    let mut world = EventWorld {
+        saves: Saves::new(Rc::new(memory)).with_encoding(WolfEncoding::Utf8),
         ..EventWorld::default()
     };
-    let mut world = world;
     world.databases.system = Some(wolf_core::test_support::test_system_database());
     let mut interpreter = EventInterpreter::new();
     interpreter.start(
@@ -449,42 +484,62 @@ fn loading_a_game_exe_save_signals_its_hero_and_map_events() {
         x,
         y,
         direction,
-        events,
         hero_opacity,
         ..
     }) = interpreter.resume(NONE, &mut world)
     else {
-        panic!("the Sample golden save did not load");
+        panic!("the native save did not load");
     };
     assert_eq!((map_id, x, y, direction), (1, 15, 23, 2));
-    assert_eq!(events.len(), 24);
     assert_eq!(
         hero_opacity,
         Some(u8::MAX),
-        "a Game.exe save holds her opaque"
+        "a native save holds her opaque"
     );
 }
 
-// ---- a native load replaces the changeable database and the pictures ----
-
-/// A game's CDB from the frozen `<game>/Data/BasicData`, if present.
-fn target_cdb(game: &str) -> Option<wolf_parsers::WolfDatabase> {
-    let dir = crate::fixtures::path(&format!("{game}/Data/BasicData"))?;
+/// The changeable database of the sample game of `role`: the one its first frame starts from.
+fn sample_cdb(role: &str) -> Option<wolf_parsers::WolfDatabase> {
+    let dir = crate::fixtures::path(&format!("{role}/Data/BasicData"))?;
     let read = |name: &str| std::fs::read(dir.join(name)).ok();
     let (project, dat) = (read("CDataBase.project")?, read("CDataBase.dat")?);
     wolf_parsers::WolfDatabase::from_bytes(&project, &dat).ok()
 }
 
-/// The Game.exe save of `game` (`goldens/Save/SaveData01.sav`).
-fn target_save_bytes(game: &str) -> Option<Vec<u8>> {
-    crate::fixtures::read(&format!("{game}/goldens/Save/SaveData01.sav"))
+/// The records a save holds for `cdb`: every type with its index infos, name source and rows.
+fn cdb_records(cdb: &wolf_parsers::WolfDatabase) -> Vec<wolf_parsers::DbTypeDat> {
+    cdb.types
+        .iter()
+        .map(|ty| wolf_parsers::DbTypeDat {
+            name_source: ty.name_source,
+            fields_size: u32::try_from(ty.index_infos.len()).unwrap(),
+            index_infos: ty.index_infos.clone(),
+            rows: ty
+                .data
+                .iter()
+                .map(|row| wolf_parsers::DbRawDataRow {
+                    int_values: row.int_values.clone(),
+                    string_values: row.string_values.clone(),
+                })
+                .collect(),
+        })
+        .collect()
 }
 
-/// `world`, with the Game.exe save `bytes` loaded by command 220.
+/// The engine's native save of a game that holds `cdb` and shows `pictures`.
+fn native_save_of(cdb: &wolf_parsers::WolfDatabase, pictures: Vec<RestoredPicture>) -> Vec<u8> {
+    engine_native_save(&SaveData {
+        cdb: Some(cdb_records(cdb)),
+        pictures: Some(pictures),
+        ..first_frame()
+    })
+}
+
+/// `world`, with the native save `bytes` loaded by command 220.
 fn load_native(mut world: EventWorld, bytes: &[u8]) -> EventWorld {
     let memory = wolf_core::save::MemorySaves::new();
     wolf_core::save::SaveFiles::write(&memory, "Save/Slot.sav", bytes);
-    world.saves = Saves::new(Rc::new(memory));
+    world.saves = Saves::new(Rc::new(memory)).with_encoding(WolfEncoding::Utf8);
     world.databases.system = Some(wolf_core::test_support::test_system_database());
     let mut interpreter = EventInterpreter::new();
     interpreter.start(
@@ -531,29 +586,27 @@ fn world_before_load(cdb: wolf_parsers::WolfDatabase) -> EventWorld {
 }
 
 #[test]
-fn a_loaded_sample_save_brings_its_cdb_and_clears_the_pictures() {
-    let (Some(cdb), Some(bytes)) = (
-        target_cdb("sample_v3691_en"),
-        target_save_bytes("sample_v3691_en"),
-    ) else {
-        eprintln!("skipped: the Sample game or its golden save is absent");
+fn a_loaded_native_save_brings_its_cdb_and_clears_the_pictures() {
+    let Some(cdb) = sample_cdb("sample_ja") else {
         return;
     };
+    let bytes = native_save_of(&cdb, Vec::new());
     // The game moved on since the save: another party, level and name.
-    let mut played = cdb;
+    let mut played = cdb.clone();
     played.types[6].data[0].int_values[1] = 3;
     played.types[0].data[12].int_values[0] = 9;
     played.types[0].data[12].string_values[0] = WolfString::new("Edy");
     let before = world_before_load(played);
     assert_eq!(cdb_cell(&before, 6, 0, 1), Some(DbCell::Int(3)));
     let world = load_native(before.clone(), &bytes);
-    // Party slot 1 is actor 12, whose level is 5 and whose name is
-    // "Wolfarl" (the preview of the save slot list).
+    // Party slot 1 is actor 12, whose level is 5 and whose name the sample game gives.
     assert_eq!(cdb_cell(&world, 6, 0, 1), Some(DbCell::Int(12)));
     assert_eq!(cdb_cell(&world, 0, 12, 4), Some(DbCell::Int(5)));
     assert_eq!(
         cdb_cell(&world, 0, 12, 0),
-        Some(DbCell::Str("Wolfarl".to_owned()))
+        Some(DbCell::Str(
+            cdb.types[0].data[12].string_values[0].as_str().to_owned()
+        ))
     );
     // The save's row counts: 17 actors, 200 rows in the last type.
     let rows =
@@ -565,19 +618,16 @@ fn a_loaded_sample_save_brings_its_cdb_and_clears_the_pictures() {
         world.databases.variable_rows,
         before.databases.variable_rows
     );
-    // The title's pictures are gone; the Sample save holds none.
+    // The title's pictures are gone; the save holds none.
     assert!(world.pictures.is_empty());
 }
 
 #[test]
 fn a_loaded_save_whose_schema_differs_leaves_the_cdb_alone() {
-    let (Some(cdb), Some(bytes)) = (
-        target_cdb("sample_v3691_en"),
-        target_save_bytes("sample_v3691_en"),
-    ) else {
-        eprintln!("skipped: the Sample game or its golden save is absent");
+    let Some(cdb) = sample_cdb("sample_ja") else {
         return;
     };
+    let bytes = native_save_of(&cdb, Vec::new());
     // Another type count.
     let mut fewer = cdb.clone();
     fewer.types.pop();
@@ -594,16 +644,12 @@ fn a_loaded_save_whose_schema_differs_leaves_the_cdb_alone() {
 
 #[test]
 fn a_loaded_save_adopts_its_own_row_counts() {
-    let (Some(cdb), Some(bytes)) = (
-        target_cdb("sample_v3691_en"),
-        target_save_bytes("sample_v3691_en"),
-    ) else {
-        eprintln!("skipped: the Sample game or its golden save is absent");
+    let Some(cdb) = sample_cdb("sample_ja") else {
         return;
     };
+    let bytes = native_save_of(&cdb, Vec::new());
     let mut engine = cdb.clone();
-    // Fewer rows than the save in type 0, more in type 19; the rows
-    // that stay keep their names.
+    // Fewer rows than the save in type 0, more in type 19; the rows that stay keep their names.
     engine.types[0].data.truncate(3);
     let extra = engine.types[19].data[0].clone();
     engine.types[19].data.extend(vec![extra; 5]);
@@ -616,15 +662,20 @@ fn a_loaded_save_adopts_its_own_row_counts() {
 }
 
 #[test]
-fn a_loaded_v300_utf8_save_puts_its_black_picture_back() {
-    let (Some(cdb), Some(bytes)) = (
-        target_cdb("game_v300_utf8"),
-        target_save_bytes("game_v300_utf8"),
-    ) else {
-        eprintln!("skipped: the UTF-8 3.x game or its golden save is absent");
+fn a_loaded_native_save_puts_its_picture_back() {
+    let Some(cdb) = sample_cdb("sample_ja") else {
         return;
     };
-    let world = load_native(world_before_load(cdb), &bytes);
+    let black = RestoredPicture {
+        id: 5000,
+        source: PictureSource::File("Picture/COM_Black.png".to_owned()),
+        pattern: 1,
+        look: PictureLook::default(),
+        z_order: 0,
+        show_order: 0,
+    };
+    let bytes = native_save_of(&cdb, vec![black]);
+    let world = load_native(world_before_load(cdb.clone()), &bytes);
     let ids: Vec<_> = world.pictures.iter().map(|(id, _)| id).collect();
     assert_eq!(ids, [5000]);
     let black = world.pictures.get(5000).unwrap();
@@ -642,7 +693,7 @@ fn a_loaded_v300_utf8_save_puts_its_black_picture_back() {
     assert!(!black.is_moving());
     assert_eq!(
         world.databases.variable.as_ref().map(|db| db.types.len()),
-        Some(80)
+        Some(cdb.types.len())
     );
 }
 

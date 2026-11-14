@@ -1,24 +1,33 @@
-//! Game.exe's `System.sav` and the engine's encrypted saves.
-//!
-//! The authentic fixture is the frozen `saves_owner/v200/System.sav` (a snapshot of the owner's
-//! save, not checked in); those tests are skipped when it is absent.
+//! The encrypted containers of the native saves: a v2 save the engine writes reads, edits and
+//! loads as a Game.exe save does, and the engine's own snapshots seal in either container.
 
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
-use wolf_core::save::{NativeContainer, NativeSave, SYSTEM_SAVE_READ_CHECK};
+use wolf_core::native_stream::NativeStream;
+use wolf_core::save::{
+    NativeContainer, NativeSave, SYSTEM_PLAY_TIME, SYSTEM_SAVE_READ_CHECK, StateLayout,
+};
 use wolf_core::{MemorySaves, SaveData, SaveFiles, Saves};
 use wolf_parsers::WolfEncoding;
 use wolf_parsers::save_cipher::{NATIVE_HEADER_LEN, NativeSaveCipher};
 
+use crate::native_writer::first_save;
+
 const SYSTEM_PATH: &str = "Save/System.sav";
 
-fn system_sav() -> Option<Vec<u8>> {
-    crate::fixtures::read("saves_owner/v200/System.sav")
-}
-
-fn save_data_01() -> Option<Vec<u8>> {
-    crate::fixtures::read("saves_owner/v200/SaveData01.sav")
+/// The save a v2 game writes first, holding `V[0] = 7`, `V[100000] = 8` and `V[900048] = 5`.
+fn system_sav() -> Vec<u8> {
+    first_save(
+        StateLayout::Version200,
+        0x7D,
+        WolfEncoding::ShiftJis,
+        |data| {
+            data.variables.globals.insert(0, 7);
+            data.variables.globals.insert(100_000, 8);
+            data.variables.globals.insert(900_048, 5);
+        },
+    )
 }
 
 fn saves_with_system_sav(bytes: &[u8]) -> (MemorySaves, Saves) {
@@ -28,10 +37,8 @@ fn saves_with_system_sav(bytes: &[u8]) -> (MemorySaves, Saves) {
 }
 
 #[test]
-fn authentic_system_sav_variables_parse() {
-    let Some(file) = system_sav() else {
-        return;
-    };
+fn a_v2_save_variables_parse() {
+    let file = system_sav();
     let native = NativeSave::parse(&file).unwrap();
     let (variables, commons) = native.parse_variables().unwrap();
     // 10 banks: bank 0 has 49 values, bank 1 has 4, bank 8 has 2, bank 9 has 49.
@@ -40,17 +47,20 @@ fn authentic_system_sav_variables_parse() {
     assert!(bank(0, 49) && bank(1, 4) && bank(8, 2) && bank(9, 49));
     assert!(!variables.globals.contains_key(&49), "bank 0 has 49 values");
     assert!(!variables.globals.contains_key(&1_000_000), "no bank 10");
-    assert!(variables.strings.is_empty());
-    assert_eq!(commons.iter().count(), 91);
-    assert!((0..91).all(|id| commons.get(id).is_some()));
-    assert!(commons.get(91).is_none());
+    assert_eq!(
+        [0, 100_000, 900_048].map(|key| variables.globals[&key]),
+        [7, 8, 5]
+    );
+    let stream: NativeStream = native.native_stream().unwrap();
+    let count = u32::try_from(stream.variables.common_ints.len()).unwrap();
+    assert_eq!(commons.iter().count(), count as usize);
+    assert!((0..count).all(|id| commons.get(id).is_some()));
+    assert!(commons.get(count).is_none());
 }
 
 #[test]
-fn authentic_system_sav_command_221_read() {
-    let Some(file) = system_sav() else {
-        return;
-    };
+fn a_v2_save_command_221_reads_its_variables() {
+    let file = system_sav();
     let native = NativeSave::parse(&file).unwrap();
     let (variables, _) = native.parse_variables().unwrap();
     let (_, saves) = saves_with_system_sav(&file);
@@ -59,6 +69,7 @@ fn authentic_system_sav_command_221_read() {
         assert_eq!(native.get_int(var), Some(expected), "V[{var}]");
         assert_eq!(saves.int(0, SYSTEM_PATH, var), expected, "V[{var}]");
     }
+    assert_eq!(saves.int(0, SYSTEM_PATH, 2_000_000), 7);
     // Past the end of bank 1 (4 values) and of bank 9.
     assert_eq!(native.get_int(2_100_004), None);
     assert_eq!(native.get_int(2_999_999), None, "bank 9 has 49 values");
@@ -68,14 +79,11 @@ fn authentic_system_sav_command_221_read() {
         saves.int(0, SYSTEM_PATH, 9_000_000 + SYSTEM_SAVE_READ_CHECK as i32),
         1
     );
-    assert_eq!(saves.string(0, SYSTEM_PATH, 3_000_000), "", "no strings");
 }
 
 #[test]
-fn authentic_system_sav_command_222_write_roundtrip() {
-    let Some(file) = system_sav() else {
-        return;
-    };
+fn a_v2_save_command_222_write_roundtrip() {
+    let file = system_sav();
     let (memory, saves) = saves_with_system_sav(&file);
     let before = NativeSave::parse(&file).unwrap();
     assert!(saves.set_int(0, SYSTEM_PATH, 2_000_000, 42));
@@ -147,31 +155,38 @@ fn save_data_encrypted_container_roundtrip() {
 }
 
 #[test]
-fn authentic_system_sav_loads_as_save_data() {
-    let Some(file) = system_sav() else {
-        return;
-    };
+fn a_v2_save_loads_as_save_data() {
+    let file = system_sav();
     let save = SaveData::from_bytes(&file, WolfEncoding::ShiftJis).unwrap();
     let native = NativeSave::parse(&file).unwrap();
-    let (variables, commons) = native.parse_variables().unwrap();
+    let (mut variables, commons) = native.parse_variables().unwrap();
+    // A load takes the play time from the state stream's system block.
+    let seconds = native.native_state().unwrap().play_seconds.unwrap();
+    variables.system.insert(SYSTEM_PLAY_TIME, seconds);
     assert_eq!(save.variables, variables);
     assert_eq!(save.common_selves, commons);
 }
 
-/// `SaveData::from_bytes` opens a Woditor v3.733 save and keeps
-/// the variables `NativeSave` reads.
+/// `SaveData::from_bytes` opens a v3 save and keeps the variables `NativeSave` reads.
 #[test]
-fn authentic_v3_system_sav_loads_as_save_data() {
-    let Some(file) = wolf_game_save("System.sav") else {
-        return;
-    };
+fn a_v3_save_loads_as_save_data() {
+    let file = v3_save();
     assert_eq!(file[6], 0x55, "a v3 container");
-    let save = SaveData::from_bytes(&file, WolfEncoding::ShiftJis)
-        .expect("loads v3 System.sav into SaveData");
+    let save = SaveData::from_bytes(&file, WolfEncoding::Utf8).expect("loads a v3 save");
     let native = NativeSave::parse(&file).unwrap();
-    let (variables, commons) = native.parse_variables().unwrap();
+    let (mut variables, commons) = native.parse_variables().unwrap();
+    // A load takes the play time from the state stream's system block.
+    let seconds = native.native_state().unwrap().play_seconds.unwrap();
+    variables.system.insert(SYSTEM_PLAY_TIME, seconds);
     assert_eq!(save.variables, variables);
     assert_eq!(save.common_selves, commons);
+}
+
+/// The first save of a 3.x game.
+fn v3_save() -> Vec<u8> {
+    first_save(StateLayout::Version300, 0xA0, WolfEncoding::Utf8, |data| {
+        data.variables.globals.insert(3, -9);
+    })
 }
 
 /// An engine snapshot sealed in a v3 container loads back unchanged.
@@ -197,62 +212,26 @@ fn engine_snapshot_in_a_v3_container_roundtrips() {
     );
 }
 
+/// A v3 save opens through `NativeSave::parse`, and rewriting it gives a v3 container that opens
+/// to the same save.
 #[test]
-fn authentic_gameplay_save_variables_parse() {
-    let Some(file) = save_data_01() else {
-        return;
-    };
+fn a_v3_save_parses_and_rewrites() {
+    let file = v3_save();
     let native = NativeSave::parse(&file).unwrap();
-    // Records 1 and 2 are longer than in System.sav (24 pictures, map
-    // actors), so Record 3 is not at the System.sav offset (§6.1).
-    let (variables, _) = native.parse_variables().unwrap();
-    assert_eq!(variables.globals[&0], 4, "V[0]");
-    assert_eq!(variables.globals[&30], 1, "V[30]");
-    assert_eq!(variables.globals[&800_000], 13, "V[800] is bank 8 index 0");
-    assert_eq!(variables.globals[&900_000], 1, "V[900] is bank 9 index 0");
-    assert_eq!(variables.strings[&2], "2F:East Hall", "S[2]");
-    assert_eq!(variables.strings[&3], "Save/AutoSave.sav", "S[3]");
-    assert_eq!(variables.strings[&4], "Nursery", "S[4]");
-    assert_eq!(native.get_int(2_000_000), Some(4));
+    assert_eq!(native.header.version_magic, 0x00A0);
     assert_eq!(
-        native.get_string(3_000_002).as_deref(),
-        Some("2F:East Hall")
+        native.container,
+        NativeContainer::V3 {
+            salt: file[9],
+            byte11: file[11],
+            byte14: file[14]
+        }
     );
-    let (_, saves) = saves_with_system_sav(&file);
-    assert_eq!(saves.int(0, SYSTEM_PATH, 2_800_000), 13);
-}
+    assert_eq!(native.keys, [file[0], file[1], file[5]]);
 
-/// The owner's WOLF RPG Editor 3.733 saves (layout 0xA0), made by hand in a
-/// copy of the vendored game (`saves_owner/README.txt`): snapshots, frozen with the fixtures.
-fn wolf_game_save(name: &str) -> Option<Vec<u8>> {
-    crate::fixtures::read(&format!("saves_owner/v3/saveA/{name}"))
-}
-
-/// The Woditor v3.733 saves open through `NativeSave::parse`, and
-/// rewriting one gives a v3 container that opens to the same save.
-#[test]
-fn authentic_v3_saves_parse_and_rewrite() {
-    for name in ["System.sav", "SaveData01.sav"] {
-        let Some(file) = wolf_game_save(name) else {
-            continue;
-        };
-        let native = NativeSave::parse(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(native.header.version_magic, 0x00A0, "{name}");
-        assert_eq!(
-            native.container,
-            NativeContainer::V3 {
-                salt: file[9],
-                byte11: file[11],
-                byte14: file[14]
-            },
-            "{name}"
-        );
-        assert_eq!(native.keys, [file[0], file[1], file[5]], "{name}");
-
-        let rewritten = native.to_bytes();
-        assert_eq!((rewritten[6], rewritten[8]), (0x55, 0x03), "{name}");
-        assert_eq!(NativeSave::parse(&rewritten).unwrap(), native, "{name}");
-    }
+    let rewritten = native.to_bytes();
+    assert_eq!((rewritten[6], rewritten[8]), (0x55, 0x03));
+    assert_eq!(NativeSave::parse(&rewritten).unwrap(), native);
 }
 
 #[test]

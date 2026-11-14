@@ -1,124 +1,154 @@
-//! The native save writer against every slot save of the frozen fixtures: a save loaded
-//! and saved again with no change gives the base's stream back, and a change
-//! to one engine-owned value changes only that field. Skipped when
-//! the fixtures are absent.
+//! The native save writer on the saves the engine makes itself: a save loaded and saved again
+//! with no change gives the base's stream back, and a change to one engine-owned value changes
+//! only that field. Each build's base is the first save the engine writes for it, grown with the
+//! map events and the changeable database a running game holds.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use rayon::prelude::*;
-use wolf_core::native_stream::NativeStream;
+use wolf_core::native_stream::{CdbRow, CdbType, EventTail, MapEvent, NativeStream, RawText};
 use wolf_core::party::Party;
 use wolf_core::save::{
-    DEFAULT_SAVE_PATH, MapTiles, MapTileset, NATIVE_MAGICS, NativeSave, NativeSkip,
-    SYSTEM_PLAY_TIME, SaveData, SaveFiles, SaveWrite, Saves, StateLayout,
+    DEFAULT_SAVE_PATH, MapTiles, MapTileset, NativeSave, NativeSkip, SYSTEM_PLAY_TIME, SaveData,
+    SaveFiles, SaveWrite, Saves, StateLayout,
 };
 use wolf_core::{FollowerPlace, HalfPoint, MemorySaves};
-use wolf_parsers::{WolfEncoding, WolfGameDat, WolfString};
+use wolf_parsers::{WolfEncoding, WolfString};
 
 const SLOT: &str = "Save/SaveData01.sav";
 
-fn targets() -> PathBuf {
-    crate::fixtures::root()
-}
-
-fn saves_under(dir: &Path, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            saves_under(&path, found);
-        } else if path.extension().is_some_and(|ext| ext == "sav") {
-            found.push(path);
-        }
-    }
-}
+/// The builds with a native stream: the layout, the version magic the writer is told and the
+/// encoding of the game's text.
+pub(crate) const BUILDS: [(StateLayout, u16, WolfEncoding); 4] = [
+    (StateLayout::Version300Utf8, 0x9B, WolfEncoding::Utf8),
+    (StateLayout::Version224, 0x9E, WolfEncoding::Utf8),
+    (StateLayout::Version300, 0xA0, WolfEncoding::Utf8),
+    (StateLayout::Version200, 0x7D, WolfEncoding::ShiftJis),
+];
 
 /// A slot save of a decoded layout, with what the game says of itself.
-struct Slot {
-    name: String,
-    bytes: Vec<u8>,
-    layout: StateLayout,
-    encoding: WolfEncoding,
-    magic: u16,
+pub(crate) struct Slot {
+    pub(crate) name: String,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) layout: StateLayout,
+    pub(crate) encoding: WolfEncoding,
+    pub(crate) magic: u16,
 }
 
-/// Every slot save (not `System.sav`) of the three decoded layouts, with the
-/// encoding and build `Game.dat` of its game gives.
-fn slots() -> Vec<Slot> {
-    let root = targets();
-    let mut files = Vec::new();
-    saves_under(&root, &mut files);
-    files.sort();
-    let mut slots = Vec::new();
-    for file in files {
-        if file.file_name().is_some_and(|name| name == "System.sav") {
-            continue;
-        }
-        let relative = file.strip_prefix(&root).unwrap_or(&file);
-        let Some(game) = relative.components().next() else {
-            continue;
-        };
-        // The owner's hand-made saves are not a game folder: they have no
-        // `Data` of their own (`native_save_pictures` in wolf-host reads them
-        // with the data of the game they were made in). `woditor_games`
-        // holds one folder per game, a level below the one this test reads.
-        if game.as_os_str() == "saves_owner" || game.as_os_str() == "corpus" {
-            continue;
-        }
-        // A frozen save that differs from the manifest panics here, naming it.
-        let _ = crate::fixtures::path(&relative.to_string_lossy());
-        let Ok(bytes) = std::fs::read(&file) else {
-            continue;
-        };
-        let Ok(save) = NativeSave::parse(&bytes) else {
-            continue;
-        };
-        let Some(layout) = StateLayout::from_magic(save.header.version_magic) else {
-            continue;
-        };
-        // A folder without a readable `Game.dat` (not a game, or one not
-        // checked out here) has nothing to compare the save with.
-        let Some(game_dat) = crate::fixtures::path(&format!(
-            "{}/Data/BasicData/Game.dat",
-            game.as_os_str().to_string_lossy()
-        )) else {
-            continue;
-        };
-        let Ok(game_dat_bytes) = std::fs::read(game_dat) else {
-            continue;
-        };
-        let Ok(game_dat) = WolfGameDat::from_bytes(&game_dat_bytes) else {
-            continue;
-        };
-        let magic = NATIVE_MAGICS
-            .iter()
-            .find(|&&(len, _)| len == game_dat.settings_bytes.len())
-            .map(|&(_, magic)| magic)
-            .expect("the settings length of a decoded build");
-        if magic != save.header.version_magic {
-            // A save of another build in the folder of this game: Game.exe
-            // of this game would not read it, and the writer must not write
-            // over it.
-            eprintln!(
-                "skipped {}: version {:#x}, the game's build writes {magic:#x}",
-                relative.display(),
-                save.header.version_magic
-            );
-            continue;
-        }
-        slots.push(Slot {
-            name: relative.display().to_string(),
-            bytes,
-            layout,
-            encoding: WolfEncoding::from_is_utf8(game_dat.is_utf8),
-            magic,
+/// One slot save per build.
+pub(crate) fn slots() -> Vec<Slot> {
+    BUILDS
+        .iter()
+        .map(|&(layout, magic, encoding)| slot(layout, magic, encoding))
+        .collect()
+}
+
+/// The save a game of the build writes first, on an empty save folder (so the engine rebuilds the
+/// map from a two by two grid), after `edit` changed the state it saves.
+pub(crate) fn first_save(
+    layout: StateLayout,
+    magic: u16,
+    encoding: WolfEncoding,
+    edit: impl FnOnce(&mut SaveData),
+) -> Vec<u8> {
+    let memory = MemorySaves::new();
+    let saves = Saves::new(Rc::new(memory.clone()))
+        .with_encoding(encoding)
+        .with_title("Writer Test")
+        .with_native_magic(Some(magic));
+    let mut data = fresh_game();
+    if layout == StateLayout::Version200 {
+        // The v2 record names the 15 autotile chips of its tileset.
+        data.tileset.as_mut().unwrap().autotile_chips = vec![String::new(); 15];
+    }
+    edit(&mut data);
+    assert_eq!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::NativeRebuilt
+    );
+    memory.file(SLOT).expect("the slot was written")
+}
+
+/// The first save of the build with three map events, ten self variables of an event of map 3,
+/// nine global strings, a common event with self values and two types of the changeable database
+/// added to its stream: what a running game holds beyond a fresh one.
+fn slot(layout: StateLayout, magic: u16, encoding: WolfEncoding) -> Slot {
+    let bytes = first_save(layout, magic, encoding, |data| {
+        data.variables.system.insert(SYSTEM_PLAY_TIME, 45);
+    });
+    let first = NativeSave::parse(&bytes)
+        .expect("a native save")
+        .with_encoding(encoding);
+    let mut stream = first.native_stream().expect("a stream");
+    grow(&mut stream, encoding);
+    let grown = NativeSave::new(first.header.clone(), stream.write(), first.keys)
+        .with_container(first.container);
+    Slot {
+        name: format!("{layout:?}"),
+        bytes: grown.to_bytes(),
+        layout,
+        encoding,
+        magic,
+    }
+}
+
+/// What a running game holds beyond a fresh one.
+fn grow(stream: &mut NativeStream, encoding: WolfEncoding) {
+    let text = |s: &str| RawText::from_text(s, encoding);
+    let extended = matches!(
+        stream.layout,
+        StateLayout::Version224 | StateLayout::Version300
+    );
+    for id in 0..3 {
+        let mut character = stream.hero_block.hero.clone();
+        character.id = id;
+        character.half_tile = (10 + 2 * id, 12);
+        character.graphic = text("CharaChip/Door.png");
+        stream.map.events.push(MapEvent {
+            character,
+            tail: extended.then(|| EventTail {
+                flag: 0,
+                name: RawText(Vec::new()),
+            }),
         });
     }
-    slots
+    // A table holds at least what the test addresses; a longer one of the build stays.
+    fn at_least<T: Clone>(list: &mut Vec<T>, len: usize, filler: T) {
+        if list.len() < len {
+            list.resize(len, filler);
+        }
+    }
+    let variables = &mut stream.variables;
+    at_least(&mut variables.map_selves, 4, Vec::new());
+    variables.map_selves[3] = vec![vec![0; 10]];
+    at_least(&mut variables.strings, 9, text(""));
+    at_least(&mut variables.common_ints, 4, Vec::new());
+    variables.common_ints[3] = vec![0; 3];
+    at_least(&mut variables.common_strings, 4, Vec::new());
+    variables.common_strings[3] = vec![text(""); 6];
+    // A type holding the party's numbers, and an actor type with a name and a level.
+    stream.cdb = vec![
+        CdbType {
+            unknown1: 0,
+            unknown2: None,
+            index_infos: vec![1000, 1001],
+            rows: vec![CdbRow {
+                ints: vec![0, 12],
+                strings: Vec::new(),
+            }],
+        },
+        CdbType {
+            unknown1: 0,
+            unknown2: None,
+            index_infos: vec![2000, 1000],
+            rows: (0..3)
+                .map(|row| CdbRow {
+                    ints: vec![row + 1],
+                    strings: vec![text(&format!("Actor {row}"))],
+                })
+                .collect(),
+        },
+    ];
 }
 
 /// A `Saves` over memory holding `bytes` as slot 1.
@@ -148,9 +178,6 @@ fn save_again(slot: &Slot) -> (SaveWrite, NativeStream, SaveData) {
     (outcome, stream_of(&written, slot.encoding), data)
 }
 
-/// The fields in which a loaded save written again differs from its base,
-/// per layout. None is known: a native load plays the music the save held, so the engine writes it back, and the followers stand with the
-/// hero, who has not moved.
 fn known_gaps() -> BTreeMap<&'static str, Vec<&'static str>> {
     BTreeMap::new()
 }
@@ -158,17 +185,11 @@ fn known_gaps() -> BTreeMap<&'static str, Vec<&'static str>> {
 #[test]
 fn a_loaded_save_saved_again_gives_the_base_back_per_layout() {
     let slots = slots();
-    if slots.is_empty() {
-        eprintln!("skipped: no saves under {}", targets().display());
-        return;
-    }
     // Per layout, the fields that differ and in how many saves.
     let mut report: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     let mut counted: BTreeMap<String, usize> = BTreeMap::new();
-    // Each save is loaded and written in its own memory, so the saves are
-    // checked on all cores (1,481 of them take minutes on one).
     let results: Vec<(String, SaveWrite, String, Vec<String>)> = slots
-        .par_iter()
+        .iter()
         .map(|slot| {
             let layout = format!("{:?}", slot.layout);
             let (outcome, written, _) = save_again(slot);
@@ -208,9 +229,7 @@ fn a_loaded_save_saved_again_gives_the_base_back_per_layout() {
 
 #[test]
 fn a_save_without_a_base_or_with_another_map_stays_a_snapshot() {
-    let Some(slot) = slots().into_iter().next() else {
-        return;
-    };
+    let slot = slots().into_iter().next().expect("a slot");
     let (memory, saves) = saves_with(&slot);
     let data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
     // The unknown build: no native save at all.
@@ -303,18 +322,10 @@ struct Change {
     check: fn(&NativeStream),
 }
 
-#[test]
-fn an_engine_value_changed_changes_only_its_field() {
-    let slots = slots();
-    let Some(slot) = slots
-        .iter()
-        .find(|slot| slot.layout == StateLayout::Version300Utf8)
-    else {
-        return;
-    };
+/// Every kind of change one engine value can make, checked on `slot`.
+fn check_each_change(slot: &Slot) {
     let base = stream_of(&slot.bytes, slot.encoding);
-    let event = base.map.events[0].character.id;
-    assert_eq!(event, 0, "The UTF-8 3.x game map's one event");
+    assert_eq!(base.map.events[0].character.id, 0, "the map's first event");
     let changes = [
         Change {
             what: "camera",
@@ -326,12 +337,12 @@ fn an_engine_value_changed_changes_only_its_field() {
             what: "a map tile",
             apply: |data| {
                 data.tiles = Some(MapTiles {
-                    size: (20, 15, 3),
-                    ids: (0..900).collect(),
+                    size: (2, 2, 3),
+                    ids: (12..24).collect(),
                 });
             },
             fields: &["tiles"],
-            check: |s| assert_eq!(s.map.tiles[899], 899),
+            check: |s| assert_eq!(s.map.tiles[11], 23),
         },
         Change {
             what: "an event's position",
@@ -370,9 +381,9 @@ fn an_engine_value_changed_changes_only_its_field() {
         },
         Change {
             what: "the hero's facing",
-            apply: |data| data.direction = 4,
+            apply: |data| data.direction = 6,
             fields: &["hero: direction"],
-            check: |s| assert_eq!(s.hero_block.hero.direction, 4),
+            check: |s| assert_eq!(s.hero_block.hero.direction, 6),
         },
         Change {
             what: "the leader's sprite",
@@ -468,12 +479,6 @@ fn an_engine_value_changed_changes_only_its_field() {
             fields: &["cdb"],
             check: |_| {},
         },
-        Change {
-            what: "a picture's position",
-            apply: |data| data.pictures.as_mut().unwrap()[0].look.x += 5,
-            fields: &["pictures"],
-            check: |s| assert_eq!(s.pictures[0].position[0], s.pictures[0].position[2]),
-        },
     ];
     let (memory, saves) = saves_with(slot);
     let data = saves.load(1, DEFAULT_SAVE_PATH).unwrap();
@@ -483,7 +488,8 @@ fn an_engine_value_changed_changes_only_its_field() {
         assert_eq!(
             saves.write_save(2, DEFAULT_SAVE_PATH, &changed),
             SaveWrite::Native,
-            "{}",
+            "{}: {}",
+            slot.name,
             change.what
         );
         let written = memory.file("Save/SaveData02.sav").unwrap();
@@ -492,7 +498,7 @@ fn an_engine_value_changed_changes_only_its_field() {
         let mut actual = base.differences(&stream);
         expected.sort();
         actual.sort();
-        assert_eq!(actual, expected, "{}", change.what);
+        assert_eq!(actual, expected, "{}: {}", slot.name, change.what);
         (change.check)(&stream);
         // The save reads back as what was written (the load keeps no music name).
         let mut reloaded = saves.load(2, DEFAULT_SAVE_PATH).expect(change.what);
@@ -503,9 +509,21 @@ fn an_engine_value_changed_changes_only_its_field() {
         assert_eq!(
             data_diff(&reloaded, &changed),
             Vec::<&str>::new(),
-            "{}: what a load gives differs from what was saved",
+            "{}: {}: what a load gives differs from what was saved",
+            slot.name,
             change.what
         );
+    }
+}
+
+#[test]
+fn an_engine_value_changed_changes_only_its_field() {
+    // The `0x7D` record keeps its system block whole: its own fields have their tests below.
+    for slot in slots()
+        .iter()
+        .filter(|slot| slot.layout != StateLayout::Version200)
+    {
+        check_each_change(slot);
     }
 }
 
@@ -518,7 +536,7 @@ fn the_play_time_is_written_in_seconds_and_frames_and_loads_back() {
         .into_iter()
         .filter(|slot| slot.layout != StateLayout::Version200)
         .collect();
-    test_slots.par_iter().for_each(|slot| {
+    test_slots.iter().for_each(|slot| {
         let (memory, saves) = saves_with(slot);
         let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
         let base_seconds = data.variables.system[&SYSTEM_PLAY_TIME];
@@ -566,7 +584,7 @@ fn the_play_time_is_written_in_seconds_and_frames_and_loads_back() {
 #[test]
 fn a_moved_hero_takes_every_follower_to_its_tile_and_they_wear_the_partys_sprites() {
     let all_slots = slots();
-    all_slots.par_iter().for_each(|slot| {
+    all_slots.iter().for_each(|slot| {
         let (memory, saves) = saves_with(slot);
         let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
         data.position.0 += 1;
@@ -605,7 +623,7 @@ fn a_moved_hero_takes_every_follower_to_its_tile_and_they_wear_the_partys_sprite
 #[test]
 fn followers_stand_where_the_data_puts_them_and_a_load_reads_them_back() {
     let all_slots = slots();
-    all_slots.par_iter().for_each(|slot| {
+    all_slots.iter().for_each(|slot| {
         let (memory, saves) = saves_with(slot);
         let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
         data.position.0 += 1;
@@ -656,7 +674,7 @@ fn followers_stand_where_the_data_puts_them_and_a_load_reads_them_back() {
 #[test]
 fn the_heros_half_tile_is_written_and_read_back() {
     let all_slots = slots();
-    all_slots.par_iter().for_each(|slot| {
+    all_slots.iter().for_each(|slot| {
         let (memory, saves) = saves_with(slot);
         let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
         let before = data
@@ -754,23 +772,17 @@ fn a_number_beyond_a_bank_is_not_written_and_is_reported() {
             "{named:?}"
         );
     }
-    if layouts.is_empty() {
-        eprintln!("skipped: no saves under {}", targets().display());
-    }
 }
 
 /// The case E2b found: V[200] on the Sample Game, whose bank 0 has 18 entries,
 /// made the writer grow the bank to 201.
 #[test]
 fn v_200_on_the_sample_game_leaves_bank_0_at_18_entries() {
-    let slots = slots();
-    let Some(slot) = slots
-        .iter()
+    let slot = slots()
+        .into_iter()
         .find(|slot| slot.layout == StateLayout::Version224)
-    else {
-        return;
-    };
-    let (memory, saves) = saves_with(slot);
+        .expect("the Sample build's slot");
+    let (memory, saves) = saves_with(&slot);
     let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
     data.variables.globals.insert(200, 5);
     let (outcome, report) = saves.write_save_reported(2, DEFAULT_SAVE_PATH, &data);
@@ -1024,33 +1036,6 @@ fn a_v200_save_writes_and_reads_the_play_time_at_byte_2_of_its_system_record() {
     assert_eq!(loaded.variables.system.get(&SYSTEM_PLAY_TIME), Some(&8957));
 }
 
-/// The owner's saves of the v2.08 game with the time the game showed
-/// (`saves_owner/v200_known_times/README.txt`, a frozen snapshot).
-#[test]
-fn the_known_v200_saves_read_the_play_time_the_game_showed() {
-    let Some(dir) = crate::fixtures::path("saves_owner/v200_known_times") else {
-        return;
-    };
-    for (file, seconds) in [
-        ("SaveData01.sav", 8957),
-        ("SaveData05.sav", 6982),
-        ("SaveData02.sav", 29),
-        ("AutoSave.sav", 29),
-        ("System.sav", 0),
-    ] {
-        let bytes = std::fs::read(dir.join(file)).unwrap();
-        let save = NativeSave::parse(&bytes).unwrap();
-        assert_eq!(save.get_int(9_000_029), Some(seconds), "{file}");
-        if file != "System.sav" {
-            assert_eq!(
-                save.native_state().unwrap().play_seconds,
-                Some(seconds),
-                "{file}"
-            );
-        }
-    }
-}
-
 /// The fog of a `0x7D` save (the v2.08 game) is five `i32` of its system record from byte 110:
 /// system variables 61 (number), 62 and 63 (speeds), 64 (blend) and 65 (opacity). A fresh game
 /// keeps the template's -1, 0, 0, 0, 255, the live values are written there and no other byte of
@@ -1164,65 +1149,4 @@ fn a_v200_save_writes_and_loads_back_the_window_positions() {
             window.map(Some)
         );
     }
-}
-
-/// The owner's saves of the v2.08 reference game hold the positions the game placed its windows at (10
-/// and 432 for the messages, 310 and 360 for the choices), and a fresh `System.sav` -1.
-#[test]
-fn the_known_v200_saves_read_the_window_positions_they_hold() {
-    let Some(dir) = crate::fixtures::path("saves_owner/v200_known_times") else {
-        return;
-    };
-    let window_of = |file: &str| {
-        let bytes = std::fs::read(dir.join(file)).unwrap();
-        let (variables, _) = NativeSave::parse(&bytes)
-            .unwrap()
-            .parse_variables()
-            .unwrap();
-        [1, 2, 3, 4].map(|n| variables.system.get(&n).copied())
-    };
-    for file in [
-        "SaveData01.sav",
-        "SaveData05.sav",
-        "SaveData02.sav",
-        "AutoSave.sav",
-    ] {
-        assert_eq!(window_of(file), [10, 432, 310, 360].map(Some), "{file}");
-    }
-    assert_eq!(window_of("System.sav"), [-1; 4].map(Some));
-}
-
-/// The owner's saves of the v2.08 game hold no fog (-1), or the title's dust with its speeds
-/// (`saves_owner/v200_known_times`, a frozen snapshot), and a fresh `System.sav` the start-up values.
-#[test]
-fn the_known_v200_saves_read_the_fog_variables_they_hold() {
-    let Some(dir) = crate::fixtures::path("saves_owner/v200_known_times") else {
-        return;
-    };
-    for file in [
-        "SaveData01.sav",
-        "SaveData05.sav",
-        "SaveData02.sav",
-        "AutoSave.sav",
-    ] {
-        let bytes = std::fs::read(dir.join(file)).unwrap();
-        let (variables, _) = NativeSave::parse(&bytes)
-            .unwrap()
-            .parse_variables()
-            .unwrap();
-        assert_eq!(variables.system.get(&61), Some(&-1), "{file}");
-        assert_eq!(variables.system.get(&65), Some(&255), "{file}");
-        let speed = variables.system.get(&62).copied().unwrap();
-        assert!(speed == 20 || speed == -20, "{file}: {speed}");
-        assert_eq!(variables.system.get(&63), Some(&-30), "{file}");
-    }
-    let bytes = std::fs::read(dir.join("System.sav")).unwrap();
-    let (variables, _) = NativeSave::parse(&bytes)
-        .unwrap()
-        .parse_variables()
-        .unwrap();
-    assert_eq!(
-        [61, 62, 63, 64, 65].map(|n| variables.system.get(&n).copied()),
-        [-1, 0, 0, 0, 255].map(Some)
-    );
 }

@@ -251,7 +251,7 @@ mod tests {
 
     /// A map of the Sample Game's frozen `Data` folder (`fixtures`).
     fn sample_map(file: &str) -> Option<wolf_parsers::WolfMap> {
-        let bytes = crate::fixtures::read(&format!("sample_v3691_en/Data/MapData/{file}"))?;
+        let bytes = crate::fixtures::read(&format!("sample_ja/Data/MapData/{file}"))?;
         Some(wolf_parsers::WolfMap::from_bytes(&bytes).unwrap())
     }
 
