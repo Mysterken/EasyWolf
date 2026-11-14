@@ -788,6 +788,8 @@ struct Expected {
     events: usize,
     hero: (i32, i32),
     graphic: Option<&'static str>,
+    /// The hero's direction digit (2 = facing down).
+    direction: i16,
 }
 
 fn check_target(path: &str, want: &Expected) {
@@ -803,7 +805,7 @@ fn check_target(path: &str, want: &Expected) {
     assert_eq!(state.map.events.len(), want.events, "{path}");
     assert_eq!(state.hero.id, -2, "{path}");
     assert_eq!(state.hero.half_tile, want.hero, "{path}");
-    assert_eq!(state.hero.direction, 2, "{path}");
+    assert_eq!(state.hero.direction, want.direction, "{path}");
     if let Some(graphic) = want.graphic {
         assert_eq!(state.hero.graphic, graphic, "{path}");
     }
@@ -824,22 +826,26 @@ fn the_sample_golden_save_decodes() {
             events: 24,
             hero: (30, 46),
             graphic: Some("CharaChip/Special_Wolfarl.png"),
+            direction: 2,
         },
     );
 }
 
 #[test]
 fn the_owner_save_of_the_sample_game_decodes_with_the_v3_layout() {
+    // The owner's hand-made save of the 3.733 sample (`.targets/owner_saves/v3/saveA`), not the
+    // live `wolf_game/Save` folder: a Game.exe run rewrites that one.
     check_target(
-        "wolf_game/Save/SaveData01.sav",
+        "owner_saves/v3/saveA/SaveData01.sav",
         &Expected {
             layout: StateLayout::Version300,
             map: 1,
-            camera: (352, 896),
+            camera: (96, 960),
             size: (40, 30, 3),
             events: 25,
-            hero: (30, 42),
-            graphic: None,
+            hero: (22, 50),
+            graphic: Some("CharaChip/Special_Wolfarl.png"),
+            direction: 4,
         },
     );
 }
@@ -856,6 +862,7 @@ fn the_v3_golden_save_decodes() {
             events: 25,
             hero: (30, 46),
             graphic: None,
+            direction: 2,
         },
     );
 }
@@ -872,6 +879,7 @@ fn the_v300_utf8_golden_save_decodes() {
             events: 1,
             hero: (22, 16),
             graphic: Some("CharaChip/PC_Izumi.png"),
+            direction: 2,
         },
     );
     let state = target_save("v300_utf8/goldens/Save/SaveData01.sav")

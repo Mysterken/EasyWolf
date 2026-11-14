@@ -56,16 +56,16 @@ fn a_saved_half_tile_is_twice_the_map_tile_less_the_half_tile_options() {
 }
 
 #[test]
-fn the_owner_save_hero_stands_on_the_engines_map_1_start_tile() {
-    // The engine places the hero of Sample map 1 at tile (15, 21), half tile
-    // (30, 42) (the owner's save, written there, holds exactly that); the
-    // golden was saved after two steps down: half tile (30, 46), tile (15, 23).
-    let Some(owner) = sample_file("Save/SaveData01.sav")
+fn the_owner_save_hero_stands_where_the_owner_left_it() {
+    // The golden was saved after two steps down from the hero's start on Sample map 1: tile
+    // (15, 23). The owner's hand-made save (`.targets/owner_saves/sample/saveA`, not the live
+    // `Save` folder a Game.exe run rewrites) has the hero at tile (11, 25), half tile (22, 50).
+    let Some(owner) = sample_file("../owner_saves/sample/saveA/SaveData01.sav")
         .and_then(|b| SaveData::from_bytes(&b, WolfEncoding::ShiftJis))
     else {
         return;
     };
-    assert_eq!(owner.position, (15, 21));
+    assert_eq!(owner.position, (11, 25));
     let Some((golden, _)) = golden() else {
         return;
     };
