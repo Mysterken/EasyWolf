@@ -430,4 +430,166 @@ mod tests {
         v3_swap(&mut data);
         assert_eq!(data, original);
     }
+
+    /// The header record of a payload: delimiter, little-endian length, the title with its null
+    /// terminator, the version magic.
+    fn record(title: &[u8], magic: u16) -> Vec<u8> {
+        let len = u16::try_from(title.len() + 1).expect("a short title");
+        let mut out = vec![RECORD_DELIMITER];
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(title);
+        out.push(0);
+        out.extend_from_slice(&magic.to_le_bytes());
+        out
+    }
+    /// `bytes` after the header record: a repeating pattern, so the LZ4 block of a v3 save holds
+    /// back-references as well as literals.
+    fn with_tail(mut head: Vec<u8>, len: usize) -> Vec<u8> {
+        head.extend((0..len).map(|i| {
+            let small = |value: usize| u8::try_from(value).expect("under 256");
+            if i % 5 < 3 {
+                b'a' + small(i % 7)
+            } else {
+                small(i * 31 % 251)
+            }
+        }));
+        head
+    }
+    /// The seeds of the `fuzz_save` target: a valid save of each envelope (v2, and v3 under each
+    /// of the three checksum salts), whose payload the header record then parses, a payload of
+    /// each envelope without the delimiter, and the bare record. All synthetic.
+    fn fuzz_seeds() -> Vec<(&'static str, Vec<u8>)> {
+        let ascii = record(b"Test", 0x7D);
+        // "テスト" in Shift-JIS.
+        let sjis = record(&[0x83, 0x65, 0x83, 0x58, 0x83, 0x67], 0x7D);
+        let v3 = record(b"Test", 0x9E);
+        let keys = [0x21, 0x5C, 0x8E];
+        vec![
+            (
+                "v2_record_only.sav",
+                NativeSaveCipher::encrypt_v2(&ascii, keys),
+            ),
+            (
+                "v2_record_and_tail.sav",
+                NativeSaveCipher::encrypt_v2(&with_tail(ascii.clone(), 300), keys),
+            ),
+            (
+                "v2_sjis_title.sav",
+                NativeSaveCipher::encrypt_v2(&with_tail(sjis, 120), [0x03, 0xC8, 0x4D]),
+            ),
+            (
+                "v2_no_delimiter.sav",
+                NativeSaveCipher::encrypt_v2(b"a payload without the delimiter", keys),
+            ),
+            (
+                "v3_salt0.sav",
+                NativeSaveCipher::encrypt_v3(&with_tail(v3.clone(), 400), keys, 3, 7, 13),
+            ),
+            (
+                "v3_salt1.sav",
+                NativeSaveCipher::encrypt_v3(&with_tail(v3.clone(), 400), keys, 4, 21, 5),
+            ),
+            (
+                "v3_salt2.sav",
+                NativeSaveCipher::encrypt_v3(
+                    &with_tail(v3.clone(), 400),
+                    [0x90, 0x11, 0x6E],
+                    5,
+                    2,
+                    39,
+                ),
+            ),
+            (
+                "v3_record_only.sav",
+                NativeSaveCipher::encrypt_v3(&v3, keys, 3, 7, 13),
+            ),
+            (
+                "v3_no_delimiter.sav",
+                NativeSaveCipher::encrypt_v3(
+                    &with_tail(b"no delimiter".to_vec(), 200),
+                    keys,
+                    4,
+                    7,
+                    13,
+                ),
+            ),
+            ("record_bare.bin", with_tail(v3, 40)),
+        ]
+    }
+    fn fuzz_seed_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/fuzz_save")
+    }
+    /// What the `fuzz_save` target does with an input, so a seed that no longer reaches a deep
+    /// path shows up here and not as a fuzzer that starts from nothing.
+    fn reaches(bytes: &[u8]) -> Vec<&'static str> {
+        let mut stages = Vec::new();
+        if NativeSaveCipher::decrypt_v2(bytes).is_ok() {
+            stages.push("v2");
+        }
+        if NativeSaveCipher::decrypt_v3(bytes).is_ok() {
+            stages.push("v3");
+        }
+        if NativeSaveCipher::decrypt_v2_payload(bytes).is_ok() {
+            stages.push("v2_payload");
+        }
+        if NativeSaveCipher::decrypt_v3_payload(bytes).is_ok() {
+            stages.push("v3_payload");
+        }
+        if SaveHeaderRecord::parse(bytes).is_ok() {
+            stages.push("record");
+        }
+        stages
+    }
+    #[test]
+    fn every_fuzz_seed_opens_in_the_stage_it_is_meant_for() {
+        let want: &[(&str, &[&str])] = &[
+            ("v2_record_only.sav", &["v2", "v2_payload"]),
+            ("v2_record_and_tail.sav", &["v2", "v2_payload"]),
+            ("v2_sjis_title.sav", &["v2", "v2_payload"]),
+            ("v2_no_delimiter.sav", &["v2_payload"]),
+            ("v3_salt0.sav", &["v3", "v3_payload"]),
+            ("v3_salt1.sav", &["v3", "v3_payload"]),
+            ("v3_salt2.sav", &["v3", "v3_payload"]),
+            ("v3_record_only.sav", &["v3", "v3_payload"]),
+            ("v3_no_delimiter.sav", &["v3_payload"]),
+            ("record_bare.bin", &["record"]),
+        ];
+        let seeds = fuzz_seeds();
+        assert_eq!(seeds.len(), want.len());
+        for ((name, bytes), (want_name, stages)) in seeds.iter().zip(want) {
+            assert_eq!(name, want_name);
+            assert_eq!(&reaches(bytes), stages, "{name}");
+        }
+        // Salts 3, 4 and 5 reach the three arms of the checksum (`salt % 3`: 0, 1, 2).
+    }
+    #[test]
+    fn the_fuzz_seeds_on_disk_are_the_generated_ones() {
+        // A format change that alters a seed: regenerate (see `regenerate_the_fuzz_seeds`).
+        let dir = fuzz_seed_dir();
+        let mut found = 0;
+        for (name, bytes) in fuzz_seeds() {
+            let on_disk = std::fs::read(dir.join(name))
+                .unwrap_or_else(|e| panic!("{name}: {e} (regenerate the seeds)"));
+            assert_eq!(on_disk, bytes, "{name} is out of date");
+            found += 1;
+        }
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            found,
+            "a seed is left over"
+        );
+    }
+    /// `just t wolf-parsers --run-ignored only -E 'test(regenerate_the_fuzz_seeds)'`
+    #[test]
+    #[ignore = "writes fuzz/seeds/fuzz_save"]
+    fn regenerate_the_fuzz_seeds() {
+        let dir = fuzz_seed_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        for (name, bytes) in fuzz_seeds() {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    }
 }

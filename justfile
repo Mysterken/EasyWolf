@@ -405,9 +405,10 @@ fuzz-smoke:
 #
 # Seeds and dictionary: a target with a folder fuzz/seeds/<target> reads it as a second, read-only
 # corpus (libFuzzer writes only to fuzz/corpus/<target>), and one with fuzz/dictionaries/<target>.dict
-# gets it as -dict. fuzz_map has both: without a valid header to start from the fuzzer never gets past
-# the first check (42 edges in 20 s). The map seeds are written by a test, not by hand:
-# `just t wolf-parsers --run-ignored only -E 'test(regenerate_the_fuzz_seeds)'`.
+# gets it as -dict. All three targets have both: without a valid header (map), a keyed envelope (save)
+# or a valid container (archive) to start from, the fuzzer stays at the first checks (fuzz_map: 42
+# edges in 20 s without, about 1,700 with). The seeds are written by tests, not by hand, from the
+# builders the unit tests use: `just t wolf-parsers --run-ignored only -E 'test(regenerate_the_fuzz_seeds)'`.
 [group('audit')]
 [doc('Run one libFuzzer target for SECONDS (fuzz_map, fuzz_save, fuzz_dx_archive; needs nightly)')]
 fuzz-parsers TARGET SECONDS="60":

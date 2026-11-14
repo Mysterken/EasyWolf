@@ -1,0 +1,13 @@
+# libFuzzer dictionary for fuzz_dx_archive: the container magics of the DXArchive versions the reader
+# opens (crates/wolf-parsers/src/wolf_archive.rs). `just fuzz-parsers` passes it with -dict=.
+# Values are escaped bytes.
+
+# "DX", the version, and a zero byte: v3, v6 and v8 (the header of the older ones is keyed, the magic is not).
+magic_v3="DX\x03\x00"
+magic_v6="DX\x06\x00"
+magic_v8="DX\x08\x00"
+
+# Sizes and counts the reader compares against the input length: a zero and the largest 32-bit values.
+zero32="\x00\x00\x00\x00"
+max32="\xFF\xFF\xFF\xFF"
+high32="\xFF\xFF\xFF\x7F"
