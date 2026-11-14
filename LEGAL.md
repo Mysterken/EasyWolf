@@ -1,65 +1,92 @@
-# Legal notes
+# Legal Notes
 
-EasyWolf is a game **player**. It plays games made with WOLF RPG Editor on
-Windows, macOS, Linux, Android and in the browser, so that a game you own can
-be played on a device the original player does not run on.
+EasyWolf is an independent game **player** (runtime engine). It executes games
+made with WOLF RPG Editor on Windows, macOS, Linux, Android, and in the browser
+so that a game you lawfully own can be played on devices and operating systems
+that the original Windows player does not support.
 
-## What EasyWolf is
+## What EasyWolf Is
 
-- An independent, clean-room implementation of the player that comes with the
-  editor, written for interoperability, portability and preservation.
-- A player for your own, lawfully obtained copy of a game. It ships **no game
-  data, artwork, audio or game programs**, and its tests use synthetic files
-  only.
-- Not affiliated with, endorsed by or sponsored by SmokingWOLF / SilverSecond.
-  *WOLF RPG Editor* is their software and trademark.
+- **An independent, clean-room interoperability implementation** written from
+  scratch in Rust for portability, cross-platform compatibility, and software
+  preservation (developed in accordance with EU Software Directive 2009/24/EC).
+- **A player for your own, lawfully obtained copy of a game.** EasyWolf ships
+  **no game data, artwork, audio, scripts, or sample assets**, and its public
+  test suite uses strictly synthetic test data.
+- **Unaffiliated with SilverSecond.** EasyWolf is not affiliated with, endorsed
+  by, or sponsored by SmokingWOLF or SilverSecond. *WOLF RPG Editor* is their
+  software and trademark.
 
-## What EasyWolf does with a game's files
+## How EasyWolf Handles Game Files
 
-- **It reads games packaged by the editor** (folders, ZIP files and the
-  editor's `.wolf` archives) and plays them, the way the original player does.
-- **Everything is read in memory.** What the player reads out of a game package
-  lives in memory while the game runs. The player never writes it to disk, to
-  the browser's storage or to a cache, and it saves only the game's own save
-  files.
-- **There is no extraction.** EasyWolf has no tool, command, option or
-  programming interface that lists a game's contents and writes them out. It
-  reads a file when the running game asks for that file. A test in the
-  repository fails if such a tool or command-line option is ever added.
-- **It ships no keys that belong to a game's creator.** The only built-in
-  settings are those of the editor's own defaults. A game whose creator chose
-  a key for its archives plays only when you give that key
-  (`--game-passphrase <hex>` or `EASYWOLF_GAME_PASSPHRASE` on the desktop, a passphrase file on
-  Android, a prompt in the browser). The key stays on your device.
+- **Native format compatibility:** EasyWolf reads unpacked game folders,
+  standard archive packages (`.zip`, `.7z`, `.rar`), and the editor's `.wolf`
+  game packages to run them the way the original Windows player does.
+- **It ships no keys or passphrases chosen by a game's creator.** Out of the
+  box, EasyWolf supports only standard, uncustomized packages created with the
+  editor's default runtime settings. If a creator locked their archive with a
+  custom passphrase, EasyWolf can play it only when you supply that passphrase
+  locally (`--game-passphrase`, `EASYWOLF_GAME_PASSPHRASE`, Android passphrase
+  file, or browser prompt). Your passphrase never leaves your device. You may
+  also supply an optional local `keys.toml` alongside it (`--keys-file`,
+  `EASYWOLF_KEYS_FILE`, an Android file, or a browser import); it is read only
+  on your device, and EasyWolf ships none.
+- **Strictly in-memory execution:** Data read from a game package resides only
+  in volatile RAM while the game is actively running. EasyWolf never writes
+  game assets to disk, browser storage, or persistent caches; it writes only the
+  game's standard save files (`Save*.sav`).
+- **Zero asset extraction:** EasyWolf has no tool, CLI flag, command, or public
+  API that lists, unpacks, dumps, or extracts a game's contents to disk. It
+  reads individual resources into memory solely when requested by the running
+  game engine. Automated CI tests fail the build if any extraction or dumping
+  surface is ever introduced.
 
-## What EasyWolf does not play
+## What EasyWolf Refuses to Play
 
-- **Games that use the editor's Pro protection.** EasyWolf recognises them and
-  stops with the message *"This game uses WOLF RPG Editor Pro protection, which
-  EasyWolf does not support."* It does not read protected data, and it will not
-  gain that ability. A game from the Pro editor that was exported *without*
-  the protection plays normally; only its individually protected `.wolfx`
-  files are skipped.
-- **Games whose developer asked that it not be played with EasyWolf** (see
-  below).
+- **Games using WOLF RPG Editor Pro protection (`.wolfx`):** EasyWolf detects
+  WOLF RPG Editor Pro protection and immediately halts execution with the
+  message: *"This game uses WOLF RPG Editor Pro protection, which EasyWolf does
+  not support."* EasyWolf contains no Pro decryption or bypass logic and will
+  not support Pro-protected games or archives.
+- **Exception for unsupported `.wolfx` font files:** If an otherwise
+  unprotected game bundles a commercial font wrapped in `.wolfx` (`.ttf.wolfx`,
+  `.otf.wolfx`, `.ttc.wolfx`), EasyWolf leaves the protected font untouched and
+  substitutes a standard open-source fallback font so the game remains
+  playable without accessing the protected typeface.
+- **Games opted out by their rights holders** (see below).
 
-## For rights holders
+## For Rights Holders & Game Developers
 
-If you are the developer of a game, or hold rights in one, and you do not want
-it played with EasyWolf, write to **mysterken.dev@gmail.com** with the game's
-title as it appears on its title screen. The game is then refused by name in
-the next release, with the message *"The developer of this
-game has asked that it not be played with EasyWolf."*
+If you are the developer or rights holder of a game and do not want official
+EasyWolf builds or the web player to run your game, please email
+**mysterken.dev@gmail.com** with:
+1. The exact title of the game as it appears in `Game.dat` / on its title screen;
+2. Brief confirmation that you are the creator or authorized rights holder.
 
-Other requests are read and answered by the maintainer.
+Upon verification, the cryptographic hash (SHA-256) of the game's identifier
+will be added to EasyWolf's built-in refusal registry in the next release,
+causing the player to halt with the message: *"The developer of this game has
+asked that it not be played with EasyWolf."*
 
-## Third-party material
+All other copyright, trademark, or compliance inquiries (including notices under
+EU DSA Art. 16 or 17 U.S.C. § 512) sent to **mysterken.dev@gmail.com** are
+reviewed and answered promptly by the maintainer.
 
-- **microGM**, the SoundFont that plays the MIDI music of games that bring none (the web
-  client and the Android app carry it), is by Bruno Lopez and is licensed under the WTFPL 2.0.
-  Its attribution is in `crates/wolf-web/assets/README.md`.
+## User Responsibility & Disclaimer
+
+Users are solely responsible for ensuring that they have lawfully acquired any
+game they run in EasyWolf and that their use complies with applicable local laws.
+
+## Third-Party Material
+
+- **microGM**, the fallback SoundFont used for MIDI playback when a game
+  provides none (bundled in the web and Android builds), was created by Bruno
+  Lopez and is licensed under the WTFPL 2.0. Attribution is provided in
+  `crates/wolf-web/assets/README.md`.
 
 ## Licence
 
-EasyWolf is distributed under the MIT licence and the Apache licence 2.0, at
-your choice. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+EasyWolf's source code and executables are dual-licensed under the MIT Licence
+and the Apache Licence 2.0, at your option. See [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE). No license is granted to any third-party
+trademarks or game content.

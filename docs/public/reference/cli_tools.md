@@ -73,11 +73,16 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `--integer-scale SWITCH`| `EASYWOLF_INTEGER_SCALE` | `on`, `off` | `off` | Lock display scaling to integer multiples (1x, 2x, 3x) with letterboxing. |
 | `--pacing-log FILE` | `EASYWOLF_PACING_LOG` | Path to CSV | `none` | Log per-frame presentation latency and delta timing metrics. |
 | `--game-passphrase HEX` | `EASYWOLF_GAME_PASSPHRASE` | Hexadecimal passphrase | `none` | Optional creator-provided passphrase for custom-keyed game packages. |
+| `--keys-file PATH` | `EASYWOLF_KEYS_FILE` | Path to a `keys.toml` | `none` | Optional additive archive key file for future or custom framing profiles. It adds to the built-in parameters and never replaces them. The file must exist and be valid. |
 | `--renderer MODE` | `EASYWOLF_RENDERER` | `auto`, `wgpu`, `software`<br>`softbuffer` | `auto` | Presentation backend: GPU hardware (`wgpu`), CPU software rasterizer (`software` / `softbuffer`), or auto-detection (`auto`). |
 | *(None)* | `EASYWOLF_SOUNDFONT` | Path to `.sf2` | Embedded `microGM` | Absolute path to custom SoundFont 2 bank for MIDI synthesis. |
 | *(None)* | `EASYWOLF_AUDIO_BUFFER` | Buffer frames (e.g. `512`, `1024`) | `1024` | Primary low-latency CPAL output buffer frame count. |
 | *(None)* | `EASYWOLF_LOG` / `RUST_LOG` | Directives (`vm,var,xfer`, `trace`, ...) | `none` | Engine telemetry and trace logging filter. |
 | *(None)* | `EASYWOLF_WHOLE_TILE_STEP` | `0`, `1` | `0` | Debug override: move full tiles instead of half tiles. |
+
+### Archive Key File (`keys.toml`)
+
+`--keys-file` and `EASYWOLF_KEYS_FILE` point at an optional, additive `keys.toml` (syntax and a placeholder example: [Optional Local keys.toml](../guides/packaging_assets.md#2-optional-local-keystoml-additive-extension)). `wolf-desktop` also reads, whether or not either is set, a `keys.toml` it finds next to the executable, in the game's folder (or the folder an archive sits in), or in the OS config directory (`$XDG_CONFIG_HOME/easywolf/keys.toml` or `~/.config/easywolf/keys.toml` on Linux, `%APPDATA%\EasyWolf\keys.toml` on Windows, `~/Library/Application Support/EasyWolf/keys.toml` on macOS). The explicit file must exist and be valid, or startup stops with an error; a missing auto-discovered file is silently ignored and an invalid one is skipped with a warning. All the files found are added together. On Android the file is `keys.toml` beside `game-passphrase.txt`; in the web player, drop it on the drop zone or paste and import it in the "Archive keys (optional)" panel (kept in the browser's `localStorage`, never uploaded).
 
 ### Game.exe Compatibility Flags
 | Parameter | Description |

@@ -434,3 +434,349 @@ fn no_crate_of_the_workspace_is_published() {
     }
     assert!(manifests >= 7, "the workspace crates were not found");
 }
+
+// ---------------------------------------------------------------------------
+// The player-only archive and refusal texts (Scenario 1): the `.wolfx` rule has
+// two branches, the opt-out list holds hashes only, and the repository ships
+// no key file.
+// ---------------------------------------------------------------------------
+
+/// `text` with the markup that breaks up a phrase (backticks, emphasis stars)
+/// removed and every run of whitespace, including the line breaks of a wrapped
+/// paragraph and a CRLF, made one space.
+fn flattened(text: &str) -> String {
+    let plain: String = text.chars().filter(|c| !matches!(c, '`' | '*')).collect();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `LEGAL.md` and every Markdown source below `docs/public/` (the generated
+/// `book/` output is left out), as `(path, text)`.
+fn public_markdown(root: &Path) -> Vec<(PathBuf, String)> {
+    let mut paths = vec![root.join("LEGAL.md")];
+    let public = root.join("docs/public");
+    let generated = public.join("book");
+    let mut below = Vec::new();
+    files_below(&public, &mut below);
+    paths.extend(below.into_iter().filter(|path| {
+        path.extension().is_some_and(|ext| ext == "md") && !path.starts_with(&generated)
+    }));
+    paths
+        .into_iter()
+        .map(|path| {
+            let text = fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            (path, text)
+        })
+        .collect()
+}
+
+/// Phrasings that say every `.wolfx` file is passed over. The rule has two
+/// branches (a wrapped font is left unread, any other `.wolfx` stops the
+/// game), so none of them is true. Compared in lower case on [`flattened`] text.
+const BLANKET_WOLFX_PHRASES: [&str; 6] = [
+    "individually protected .wolfx files are skipped",
+    ".wolfx files are skipped",
+    "wolfx files are skipped",
+    "skips .wolfx",
+    "skipped .wolfx",
+    "skips wolfx",
+];
+
+fn blanket_wolfx_phrases(text: &str) -> Vec<&'static str> {
+    let flat = flattened(text).to_ascii_lowercase();
+    BLANKET_WOLFX_PHRASES
+        .into_iter()
+        .filter(|phrase| flat.contains(phrase))
+        .collect()
+}
+
+#[test]
+fn the_blanket_wolfx_scan_catches_the_old_wording() {
+    assert!(
+        !blanket_wolfx_phrases("Individually protected `.wolfx` files are skipped.").is_empty()
+    );
+    assert!(
+        !blanket_wolfx_phrases("Individually protected\r\n`.WOLFX` files are\r\nskipped.")
+            .is_empty()
+    );
+    assert!(!blanket_wolfx_phrases("The loader skips `.wolfx` entries").is_empty());
+    assert!(
+        blanket_wolfx_phrases(
+            "A wrapped font (`.ttf.wolfx`) is never read; any other `.wolfx` file stops the game."
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn the_public_texts_do_not_say_wolfx_files_are_skipped() {
+    let mut offenders = Vec::new();
+    for (path, text) in public_markdown(&workspace_root()) {
+        for phrase in blanket_wolfx_phrases(&text) {
+            offenders.push(format!("{}: {phrase}", path.display()));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "a `.wolfx` file is not skipped: a wrapped font is left unread, any other stops the game: {offenders:?}"
+    );
+}
+
+#[test]
+fn the_legal_notes_keep_the_scenario_one_wording() {
+    let legal =
+        flattened(&fs::read_to_string(workspace_root().join("LEGAL.md")).expect("LEGAL.md"));
+    for needle in [
+        "It ships no keys or passphrases chosen by a game's creator.",
+        "WOLF RPG Editor Pro protection",
+        "EasyWolf contains no Pro decryption or bypass logic",
+        // The font exception.
+        "Exception for unsupported .wolfx font files:",
+        ".ttf.wolfx, .otf.wolfx, .ttc.wolfx",
+        "substitutes a standard open-source fallback font",
+        // The opt-out list is a list of hashes.
+        "the cryptographic hash (SHA-256) of the game's identifier",
+        "The developer of this game has asked that it not be played with EasyWolf.",
+    ] {
+        assert!(legal.contains(needle), "LEGAL.md lost: {needle}");
+    }
+}
+
+#[test]
+fn the_opt_out_list_holds_hashes_and_no_titles() {
+    let source = fs::read_to_string(workspace_root().join("crates/wolf-host/src/opt_out.rs"))
+        .expect("opt_out.rs");
+    for field in ["title_sha256", "game_dat_sha256"] {
+        assert!(source.contains(field), "the opt-out list lost `{field}`");
+    }
+    for plaintext in ["pub title:", "pub fingerprint"] {
+        assert!(
+            !source.contains(plaintext),
+            "the opt-out list has a readable field: `{plaintext}`"
+        );
+    }
+}
+
+/// Whether a file name is that of a key file in any spelling: `keys.toml`,
+/// `custom_keys.toml`, `keys.toml.sample`, `keys.toml.example`.
+fn is_key_file_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with("keys.toml") || name.contains("keys.toml.")
+}
+
+/// The longest run of hexadecimal digits in `text`.
+fn longest_hex_run(text: &str) -> usize {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in text.chars() {
+        if c.is_ascii_hexdigit() {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    longest
+}
+
+#[test]
+fn the_key_file_detector_flags_what_it_should() {
+    for bad in [
+        "keys.toml",
+        "Keys.TOML",
+        "my_keys.toml",
+        "keys.toml.sample",
+        "keys.toml.example",
+    ] {
+        assert!(is_key_file_name(bad), "{bad}");
+    }
+    for fine in [
+        "Cargo.toml",
+        "book.toml",
+        "key_config.rs",
+        "keys.md",
+        "monkeys.txt",
+    ] {
+        assert!(!is_key_file_name(fine), "{fine}");
+    }
+    assert_eq!(longest_hex_run("no hex here, xyz"), 1);
+    assert_eq!(longest_hex_run("abc 0123456789abcdef-g"), 16);
+}
+
+/// The repository ships no key file: not tracked, not lying in the tree, and
+/// no `.toml` of the public docs carries a long run of hexadecimal digits. The
+/// optional `keys.toml` of the player is something its user writes, and the
+/// docs show its syntax inline with placeholder bytes only.
+#[test]
+fn the_repository_ships_no_key_file() {
+    let root = workspace_root();
+    let mut offenders = Vec::new();
+    let tracked = tracked_files(&root, &[]);
+    let mut on_disk = Vec::new();
+    files_below(&root, &mut on_disk);
+    for path in tracked.unwrap_or_default().into_iter().chain(on_disk) {
+        let named = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_key_file_name);
+        if named {
+            offenders.push(path.display().to_string());
+        }
+    }
+    offenders.sort();
+    offenders.dedup();
+    assert!(
+        offenders.is_empty(),
+        "the repository must not hold a key file (remove it, or keep it outside the tree): {offenders:?}"
+    );
+
+    let mut docs = Vec::new();
+    files_below(&root.join("docs/public"), &mut docs);
+    for path in docs {
+        if path.extension().is_some_and(|ext| ext == "toml") {
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            assert!(
+                longest_hex_run(&text) < 16,
+                "{} holds a long hexadecimal run",
+                path.display()
+            );
+        }
+    }
+}
+
+/// The fenced code blocks of a Markdown text with their language, as
+/// `(language, first line number, lines)`. A fence may be indented (inside a
+/// list item).
+fn fenced_blocks(text: &str) -> Vec<(String, usize, Vec<String>)> {
+    let mut blocks = Vec::new();
+    let mut open: Option<(String, usize, Vec<String>)> = None;
+    for (index, line) in text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if let Some(info) = trimmed.strip_prefix("```") {
+            match open.take() {
+                Some(block) => blocks.push(block),
+                None => {
+                    let language = info.split_whitespace().next().unwrap_or_default();
+                    open = Some((language.to_ascii_lowercase(), index + 2, Vec::new()));
+                }
+            }
+        } else if let Some((_, _, lines)) = open.as_mut() {
+            lines.push(line.to_owned());
+        }
+    }
+    blocks
+}
+
+/// The bytes a hexadecimal string spells, as the keys file reads it: byte pairs,
+/// with spaces, colons and `0x` prefixes between them ignored. `None` when the
+/// text is not made of byte pairs.
+fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    let digits: String = text
+        .replace("0x", "")
+        .replace("0X", "")
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ':')
+        .collect();
+    if digits.is_empty()
+        || !digits.len().is_multiple_of(2)
+        || !digits.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).ok())
+        .collect()
+}
+
+/// A placeholder: at most 8 bytes that are either ascending from zero
+/// (`00 01 02 03`) or all the same byte (`AA AA AA`). Anything else could be
+/// somebody's real key, and the docs never show one.
+fn is_placeholder(bytes: &[u8]) -> bool {
+    bytes.len() <= 8
+        && (bytes
+            .iter()
+            .enumerate()
+            .all(|(at, byte)| usize::from(*byte) == at)
+            || bytes.windows(2).all(|pair| pair[0] == pair[1]))
+}
+
+/// The quoted strings of a line, without the quotes. A `#` comment is skipped.
+fn quoted_strings(line: &str) -> Vec<&str> {
+    if line.trim_start().starts_with('#') {
+        return Vec::new();
+    }
+    line.split('"').skip(1).step_by(2).collect()
+}
+
+#[test]
+fn the_placeholder_check_tells_dummy_bytes_from_keys() {
+    for dummy in [
+        "00 01 02 03",
+        "00:01:02",
+        "0x000102",
+        "0x00 0x01",
+        "AA AA AA",
+        "11",
+        "00",
+    ] {
+        let bytes = hex_bytes(dummy).expect(dummy);
+        assert!(is_placeholder(&bytes), "{dummy}");
+    }
+    for real in [
+        "4C 5D 17 0D",
+        "00 01 02 03 04 05 06 07 08",
+        "01 02 03",
+        "AA BB CC",
+        "0001020304050607080910111213141516171819",
+    ] {
+        let bytes = hex_bytes(real).expect(real);
+        assert!(!is_placeholder(&bytes), "{real}");
+    }
+    assert_eq!(hex_bytes("EasyWolf"), None);
+    assert_eq!(hex_bytes("abc"), None);
+    assert_eq!(hex_bytes(""), None);
+    assert_eq!(
+        quoted_strings(r#"v8 = ["00 01", "02"] # "x""#),
+        ["00 01", "02", "x"]
+    );
+    assert!(quoted_strings(r##"# a = "00 01""##).is_empty());
+    let blocks = fenced_blocks("a\n```toml\nx = \"00\"\n```\n- item\n  ```bash\n  ls\n  ```\n");
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].0, "toml");
+    assert_eq!(blocks[0].2, ["x = \"00\""]);
+    assert_eq!(blocks[1].0, "bash");
+}
+
+/// Every quoted hexadecimal string in a `toml` fence of the public docs (the
+/// `keys.toml` examples) is placeholder bytes: at most 8 bytes, ascending from
+/// `00` or all the same. The check is deliberately strict; an example that needs
+/// a longer value describes its length in prose instead.
+#[test]
+fn the_keys_file_examples_hold_placeholder_bytes_only() {
+    let mut offenders = Vec::new();
+    let mut examples = 0;
+    for (path, text) in public_markdown(&workspace_root()) {
+        for (language, first_line, lines) in fenced_blocks(&text) {
+            if language != "toml" {
+                continue;
+            }
+            for (offset, line) in lines.iter().enumerate() {
+                for quoted in quoted_strings(line) {
+                    let Some(bytes) = hex_bytes(quoted) else {
+                        continue;
+                    };
+                    examples += 1;
+                    if !is_placeholder(&bytes) {
+                        offenders.push(format!("{}:{}", path.display(), first_line + offset));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "a keys.toml example holds more than placeholder bytes: {offenders:?}"
+    );
+    assert!(examples > 0, "the docs no longer show a keys.toml example");
+}

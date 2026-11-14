@@ -217,7 +217,8 @@ In addition to remote streaming, EasyWolf supports instant local sideloading:
 1. **Multi-Format Archive Demuxing:** Drag-and-drop `.zip`, `.7z`, or `.rar` archives directly onto the canvas (`crates/wolf-web/src/sideload.rs`). The engine mounts an in-memory VFS (`wolf_host::sideload`) and begins execution immediately.
 2. **Directory Dropping:** Dropping an uncompressed game folder uses the HTML5 File System Access API to traverse the hierarchy and index files in place.
 3. **Encoding Normalization:** WOLF RPG Editor titles commonly contain Japanese Shift-JIS (`CP932`) path encodings. EasyWolf automatically normalizes filenames to UTF-8 and handles case-insensitive path lookups seamlessly.
-4. **100% Client-Side Privacy:** Dropped game files are read entirely within the browser's local memory sandbox; zero game data or save files are ever transmitted to a remote server.
+4. **Optional `keys.toml`:** Dropping a `keys.toml` on the drop zone, or pasting it into the "Archive keys (optional)" panel and importing it, adds archive framing candidates through the handle's `set_archive_keys` method. The file is additive to the built-in defaults, is kept in browser `localStorage` only, and is never uploaded.
+5. **100% Client-Side Privacy:** Dropped game files are read entirely within the browser's local memory sandbox; zero game data or save files are ever transmitted to a remote server.
 
 ---
 

@@ -33,6 +33,16 @@
 //!
 //! Every directory is read; an entry's name is its `/`-separated path from
 //! the archive root.
+//!
+//! The framing parameters an archive is read with (passwords, seeds, salts,
+//! blocks) are the candidates of an [`ArchiveKeyConfig`]. The standard
+//! runtime container framing parameters for `DXArchive`/WOLF v2-v8
+//! compatibility are compiled in with the `default-framing` feature; a user's
+//! own candidates are added to them, never in their place.
+//!
+//! An archive that holds a per-file protected `.wolfx` entry other than a
+//! wrapped font, or a payload that opens with the `WOLFX` magic, is
+//! [`WolfArchiveError::Protected`].
 
 // The ciphers and size fields narrow to `u8`/`u16`/`u32` on purpose, wrapping
 // as the original 32-bit code does.
@@ -45,9 +55,16 @@ use encoding_rs::{SHIFT_JIS, UTF_8};
 use thiserror::Error;
 
 use crate::byte_source::ByteSource;
+use crate::protection;
 
+#[cfg(feature = "default-framing")]
+mod framing_defaults;
+mod key_config;
+mod key_config_text;
 mod legacy;
 use legacy::{KEY7_LEN, chacha_xor, file_key, key7_xor, make_7byte_key};
+
+pub use key_config::{ArchiveKeyConfig, KeyConfigError, LegacySeedSet};
 
 /// Archive magic: `"DX"`, then version 8.
 const MAGIC: [u8; 4] = *b"DX\x08\x00";
@@ -82,8 +99,6 @@ const DXA_FLAG_NO_HEAD_PRESS: u32 = 0x02;
 /// Payload bytes, from the end of the header, that the AES layer covers in
 /// crypt version `0x14B`.
 const AES_PAYLOAD_LEN: u64 = 0x400;
-/// The salt of the whole-file key table of crypt version `0x15E`.
-const SALT_V35: &[u8; 3] = b"958";
 /// `huffman_encode_kb` value meaning the whole stream is Huffman encoded.
 const HUFFMAN_WHOLE: u8 = 0xFF;
 const LZ_MIN_COMPRESS: usize = 4;
@@ -94,35 +109,11 @@ const FILE_ATTRIBUTE_DIRECTORY: u64 = 0x10;
 const CODE_PAGE_UTF8: u32 = 65001;
 const CODE_PAGE_SHIFT_JIS: u32 = 932;
 
-/// The 53-byte constant key of crypt version `0x14B`.
-const KEY_331: [u8; 53] = [
-    0xCA, 0x08, 0x4C, 0x5D, 0x17, 0x0D, 0xDA, 0xA1, 0xD7, 0x27, 0xC8, 0x41, 0x54, 0x38, 0x82, 0x32,
-    0x54, 0xB7, 0xF9, 0x46, 0x8E, 0x13, 0x6B, 0xCA, 0xD0, 0x5C, 0x95, 0x95, 0xE2, 0xDC, 0x03, 0x53,
-    0x60, 0x9B, 0x4A, 0x38, 0x17, 0xF3, 0x69, 0x59, 0xA4, 0xC7, 0x9A, 0x43, 0x63, 0xE6, 0x54, 0xAF,
-    0xDB, 0xBB, 0x43, 0x58, 0x00,
-];
-
-/// The v2.0x runtime's default archive password.
-const KEY_DXA_V2_DEFAULT: [u8; 11] = [
-    0x4C, 0xD9, 0x2A, 0xB7, 0x28, 0x9B, 0xAC, 0x07, 0x3E, 0x77, 0xEC,
-];
-
-/// The v2.2x runtime's default archive password for `DXArchive` v6 files.
-/// Two unrelated creators' games on that runtime open with it.
-const KEY_DXA_V6_DEFAULT: [u8; 11] = [
-    0x38, 0x50, 0x40, 0x28, 0x72, 0x4F, 0x21, 0x70, 0x3B, 0x73, 0x35,
-];
-
-/// The v2.01 runtime's default archive password.
-const KEY_DXA_V201_DEFAULT: [u8; 9] = [0x0F, 0x53, 0xE1, 0x3E, 0x04, 0x37, 0x12, 0x17, 0x60];
-
-/// The passwords the runtimes themselves open v3 and v6 archives with, tried
-/// in turn.
-const DEFAULT_PASSWORDS: [&[u8]; 3] = [
-    &KEY_DXA_V6_DEFAULT,
-    &KEY_DXA_V2_DEFAULT,
-    &KEY_DXA_V201_DEFAULT,
-];
+// The standard framing parameters of the editor's runtime (a 53-byte block,
+// a 3-byte salt, three classic `DXArchive` parameters, three seeds, a stream
+// parameter and a nonce) are in `framing_defaults`, behind the
+// `default-framing` feature. The reader gets every parameter it tries from an
+// `ArchiveKeyConfig`.
 
 /// Derives the 12-byte stream key of a `DXArchive` v3 from its password.
 ///
@@ -219,13 +210,26 @@ fn split_u64(value: u64) -> (u32, u32) {
 }
 
 /// The editor generation an archive's header names, from its first bytes
-/// alone (no table is read and nothing is decrypted past the header's magic):
-/// a v8 header by the crypt version in the high half of its flags word, a
-/// classic (v3 or v6) header by the runtime default password that unscrambles
-/// its magic. `None` when the bytes are none of those; a game protected with a
-/// creator's own key does not open with a default and has no label.
+/// alone (no table is read and nothing is read past the header's magic): a v8
+/// header by the crypt version in the high half of its flags word, a classic
+/// (v3 or v6) header by the standard runtime password that unscrambles its
+/// magic. `None` when the bytes are none of those; a game framed with a
+/// creator's own parameters does not open with a standard one and has no
+/// label.
+///
+/// The candidates are those of [`ArchiveKeyConfig::platform_default`].
 #[must_use]
 pub fn probe_archive_version_label(header: &[u8]) -> Option<&'static str> {
+    probe_archive_version_label_with_config(header, &ArchiveKeyConfig::platform_default())
+}
+
+/// Like [`probe_archive_version_label`], with the classic-archive candidates
+/// of `keys` instead of the platform default's.
+#[must_use]
+pub fn probe_archive_version_label_with_config(
+    header: &[u8],
+    keys: &ArchiveKeyConfig,
+) -> Option<&'static str> {
     if header.starts_with(&MAGIC) {
         let crypt_version = read_u32(header, 44)? >> 16;
         return match crypt_version {
@@ -238,7 +242,7 @@ pub fn probe_archive_version_label(header: &[u8]) -> Option<&'static str> {
         };
     }
     let first: [u8; 4] = header.get(..4)?.try_into().ok()?;
-    DEFAULT_PASSWORDS.iter().find_map(|&password| {
+    keys.v3_v6_candidates.iter().find_map(|password| {
         let mut magic = first;
         dxa_xor(&derive_dxa_key(Some(password)), &mut magic, 0);
         match magic {
@@ -256,9 +260,10 @@ pub enum WolfArchiveError {
     /// The archive's version is one this reader does not know.
     #[error("unsupported archive version")]
     UnsupportedCryptVersion(u32),
-    /// The editor's default scheme does not open the archive: the game uses
-    /// the Pro protection ([`crate::protection::PROTECTED_MESSAGE`]).
-    #[error("This game uses WOLF RPG Editor Pro protection, which EASYWolf does not support.")]
+    /// The standard framing does not open the archive, or the archive holds a
+    /// protected `.wolfx` entry that is not a wrapped font: the game uses the
+    /// Pro protection ([`crate::protection::PROTECTED_MESSAGE`]).
+    #[error("This game uses WOLF RPG Editor Pro protection, which EasyWolf does not support.")]
     Protected,
     /// No default key opens the archive: its creator chose a key, which the
     /// player has to give.
@@ -497,12 +502,12 @@ fn fill_salt(salt: &mut [u8; 128], pattern: &[u8]) {
 }
 
 /// Like [`init_wolf_crypt`] for crypt version `0x15E`, whose whole-file table
-/// is salted with a constant and needs no key string.
-fn init_wolf_crypt_v35(pwd: &[u8; 15], other: bool) -> [u8; 768] {
+/// is salted with a 3-byte framing salt and needs no key string.
+fn init_wolf_crypt_v35(pwd: &[u8; 15], other: bool, framing_salt: &[u8; 3]) -> [u8; 768] {
     let (mut key, s3) = base_key(pwd, other, true);
     if other {
         let mut salt = [0u8; 128];
-        fill_salt(&mut salt, SALT_V35);
+        fill_salt(&mut salt, framing_salt);
         salt_key_rows(&mut key, &salt, s3.wrapping_add(0x22), 16);
     }
     key
@@ -1229,16 +1234,17 @@ pub struct WolfArchive {
 #[derive(Clone)]
 enum Cipher {
     V8(Box<V8Keys>),
-    /// The older v8 versions with 7-byte keys. `seed` is the version's master
-    /// seed; `None` when the archive is not encrypted. The files carry their
-    /// own keys.
+    /// The older v8 versions with 7-byte keys. `framed` is false when the
+    /// archive is not framed with a key. The files carry their own keys.
     V8Legacy {
-        seed: Option<&'static [u8]>,
+        framed: bool,
         huffman_encode_kb: u8,
     },
     /// Crypt version `0x064`.
     ChaCha20 {
         huffman_encode_kb: u8,
+        key: [u8; 32],
+        nonce: [u8; 12],
     },
     V3 {
         key: [u8; DXA_KEY_LEN],
@@ -1276,23 +1282,23 @@ impl std::fmt::Debug for WolfArchive {
 }
 
 impl V8Keys {
-    /// The keys of crypt version `0x14B`.
-    fn v331(pwd: &[u8; 15], huffman_encode_kb: u8) -> Self {
+    /// The keys of crypt version `0x14B`, from the 53-byte framing `block`.
+    fn v331(pwd: &[u8; 15], huffman_encode_kb: u8, block: &[u8; 53]) -> Self {
         Self {
             huffman_encode_kb,
-            key_other: Box::new(init_wolf_crypt(pwd, true, Some(&KEY_331))),
+            key_other: Box::new(init_wolf_crypt(pwd, true, Some(block))),
             key_normal: Box::new(init_wolf_crypt(pwd, false, None)),
             aes: AesCtr::new(pwd),
             generation: Generation::V331,
         }
     }
 
-    /// The keys of crypt version `0x15E`.
-    fn v350(pwd: &[u8; 15], huffman_encode_kb: u8) -> Self {
+    /// The keys of crypt version `0x15E`, from the 3-byte framing `salt`.
+    fn v350(pwd: &[u8; 15], huffman_encode_kb: u8, salt: &[u8; 3]) -> Self {
         Self {
             huffman_encode_kb,
-            key_other: Box::new(init_wolf_crypt_v35(pwd, true)),
-            key_normal: Box::new(init_wolf_crypt_v35(pwd, false)),
+            key_other: Box::new(init_wolf_crypt_v35(pwd, true, salt)),
+            key_normal: Box::new(init_wolf_crypt_v35(pwd, false, salt)),
             aes: init_aes128_v35(pwd),
             generation: Generation::V350 { pwd: *pwd },
         }
@@ -1351,34 +1357,50 @@ impl V8Keys {
 
 impl WolfArchive {
     /// Parses the header and the Table of Contents of `data`, which only the
-    /// editors' own defaults open.
+    /// standard runtime framing opens.
     ///
     /// A v8 archive is recognised by its plain magic. Anything else is tried
-    /// as a v3 archive with each runtime default password.
+    /// as a v3 or v6 archive with each standard runtime password. The
+    /// candidates are those of [`ArchiveKeyConfig::platform_default`].
     ///
     /// # Errors
     ///
     /// [`WolfArchiveError::Protected`] when a v8 archive's table does not
-    /// decode with its version's default scheme;
+    /// decode with its version's standard framing, or when the archive holds
+    /// a protected `.wolfx` entry that is not a wrapped font;
     /// [`WolfArchiveError::UnsupportedCryptVersion`] for a version this
-    /// reader does not know; [`WolfArchiveError::NeedsKey`] when no default
-    /// opens a v3 archive; another error when the bytes are not an archive
-    /// or are cut short.
+    /// reader does not know; [`WolfArchiveError::NeedsKey`] when no standard
+    /// password opens a v3 or v6 archive; another error when the bytes are not
+    /// an archive or are cut short.
     pub fn open(data: &[u8]) -> Result<Self, WolfArchiveError> {
         Self::open_with(data, None)
     }
 
-    /// Like [`WolfArchive::open`], and a v3 archive that no default opens is
-    /// tried with `password`, the archive password its creator chose. A v8
-    /// archive is not opened with a password: its key is the editor's own or
-    /// it is protected.
+    /// Like [`WolfArchive::open`], and a v3 or v6 archive that no standard
+    /// password opens is tried with `password`, the archive password its
+    /// creator chose. A v8 archive is not opened with a password: its framing
+    /// is the editor's own or it is protected.
     ///
     /// # Errors
     ///
     /// As [`WolfArchive::open`], and [`WolfArchiveError::WrongKey`] when
-    /// `password` does not open the v3 archive either.
+    /// `password` does not open the v3 or v6 archive either.
     pub fn open_with(data: &[u8], password: Option<&[u8]>) -> Result<Self, WolfArchiveError> {
         Self::open_source(&data, password)
+    }
+
+    /// Like [`WolfArchive::open_with`], with the framing candidates of `keys`
+    /// instead of the platform default's.
+    ///
+    /// # Errors
+    ///
+    /// As [`WolfArchive::open_with`].
+    pub fn open_with_config(
+        data: &[u8],
+        password: Option<&[u8]>,
+        keys: &ArchiveKeyConfig,
+    ) -> Result<Self, WolfArchiveError> {
+        Self::open_source_with_config(&data, password, keys)
     }
 
     /// Like [`WolfArchive::open_with`], reading the archive from `src` by
@@ -1395,6 +1417,37 @@ impl WolfArchive {
         src: &dyn ByteSource,
         password: Option<&[u8]>,
     ) -> Result<Self, WolfArchiveError> {
+        Self::open_source_with_config(src, password, &ArchiveKeyConfig::platform_default())
+    }
+
+    /// Like [`WolfArchive::open_source`], with the framing candidates of
+    /// `keys` instead of the platform default's. Every candidate of the
+    /// archive's version is tried in order and the first that opens the
+    /// archive is kept. With [`ArchiveKeyConfig::empty`] no standard
+    /// framing is known: a v8 archive that is framed with a key is
+    /// [`WolfArchiveError::Protected`], a v3 or v6 archive is
+    /// [`WolfArchiveError::NeedsKey`] (or [`WolfArchiveError::WrongKey`] with
+    /// a `password` that does not open it).
+    ///
+    /// # Errors
+    ///
+    /// As [`WolfArchive::open_source`].
+    pub fn open_source_with_config(
+        src: &dyn ByteSource,
+        password: Option<&[u8]>,
+        keys: &ArchiveKeyConfig,
+    ) -> Result<Self, WolfArchiveError> {
+        let archive = Self::open_framed(src, password, keys)?;
+        archive.refuse_protected_entries()?;
+        Ok(archive)
+    }
+
+    /// The archive of `src`, whatever it holds.
+    fn open_framed(
+        src: &dyn ByteSource,
+        password: Option<&[u8]>,
+        keys: &ArchiveKeyConfig,
+    ) -> Result<Self, WolfArchiveError> {
         // The first 24 bytes are a whole v3 header; a v8 header goes on to 64.
         let len = src.len();
         const HEADER: WolfArchiveError = WolfArchiveError::OutOfRange("header");
@@ -1410,12 +1463,15 @@ impl WolfArchive {
                 return Err(HEADER);
             }
             src.read_at(to_u64(HEADER_LEN_V3), v8_rest)?;
-            return Self::open_v8(src, &head);
+            return Self::open_v8(src, &head, keys);
         }
         let raw: [u8; HEADER_LEN_V3] = (&*read).try_into().map_err(|_| HEADER)?;
-        let defaults = DEFAULT_PASSWORDS.iter().map(|&password| Some(password));
-        for default in defaults {
-            match Self::open_dxa(src, &raw, &derive_dxa_key(default)) {
+        let candidates = keys
+            .v3_v6_candidates
+            .iter()
+            .map(|candidate| Some(candidate.as_slice()));
+        for candidate in candidates {
+            match Self::open_dxa(src, &raw, &derive_dxa_key(candidate)) {
                 Err(WolfArchiveError::InvalidMagic(_)) => {}
                 opened => return opened,
             }
@@ -1426,6 +1482,16 @@ impl WolfArchive {
                 Err(WolfArchiveError::InvalidMagic(_)) => Err(WolfArchiveError::WrongKey),
                 opened => opened,
             },
+        }
+    }
+
+    /// The Pro protection of single files: a `.wolfx` entry that is not a
+    /// wrapped font refuses the whole archive.
+    fn refuse_protected_entries(&self) -> Result<(), WolfArchiveError> {
+        if self.names().any(is_protected_entry_name) {
+            Err(WolfArchiveError::Protected)
+        } else {
+            Ok(())
         }
     }
 
@@ -1457,7 +1523,66 @@ impl WolfArchive {
         read_dxa_v3(src, raw_header, key)
     }
 
-    fn open_v8(src: &dyn ByteSource, header: &[u8; HEADER_LEN]) -> Result<Self, WolfArchiveError> {
+    fn open_v8(
+        src: &dyn ByteSource,
+        header: &[u8; HEADER_LEN],
+        keys: &ArchiveKeyConfig,
+    ) -> Result<Self, WolfArchiveError> {
+        let flags = u32::from_le_bytes([header[44], header[45], header[46], header[47]]);
+        let crypt_version = flags >> 16;
+        match crypt_version {
+            0..CRYPT_VERSION => Self::open_v8_legacy(src, header, crypt_version, keys),
+            CRYPT_VERSION => Self::open_v8_331(src, header, keys),
+            CRYPT_VERSION_V35 => Self::open_v8_350(src, header, keys),
+            other => Err(WolfArchiveError::UnsupportedCryptVersion(other)),
+        }
+    }
+
+    /// Parses a v8 archive of crypt version `0x14B`, with the first of the
+    /// 53-byte framing blocks of `keys` that opens its table.
+    fn open_v8_331(
+        src: &dyn ByteSource,
+        header: &[u8; HEADER_LEN],
+        keys: &ArchiveKeyConfig,
+    ) -> Result<Self, WolfArchiveError> {
+        let pwd = header_reserve(header);
+        let addresses = crypt_addresses(header);
+        let huffman_encode_kb = header[48];
+        first_that_opens(&keys.v8_331_keys, |block| {
+            let v8 = V8Keys::v331(&pwd, huffman_encode_kb, block);
+            Self::open_v8_table(src, header, addresses, v8)
+        })
+    }
+
+    /// Parses a v8 archive of crypt version `0x15E`, with the first of the
+    /// 3-byte framing salts of `keys` that opens its table.
+    fn open_v8_350(
+        src: &dyn ByteSource,
+        header: &[u8; HEADER_LEN],
+        keys: &ArchiveKeyConfig,
+    ) -> Result<Self, WolfArchiveError> {
+        let pwd = header_reserve(header);
+        let addresses = crypt_addresses_0x15e(header);
+        let huffman_encode_kb = header[48];
+        first_that_opens(&keys.v8_350_salts, |salt| {
+            let v8 = V8Keys::v350(&pwd, huffman_encode_kb, salt);
+            Self::open_v8_table(src, header, addresses, v8)
+        })
+    }
+
+    /// Reads the table of a v8 archive of crypt version `0x14B` or `0x15E`
+    /// with `v8`.
+    ///
+    /// The table is checked: it has to decode to exactly the size the header
+    /// names, and to a well-formed directory tree. An archive the framing does
+    /// not open in that way is framed with something else, which shows as
+    /// [`WolfArchiveError::Protected`]. A source that fails is not that.
+    fn open_v8_table(
+        src: &dyn ByteSource,
+        header: &[u8; HEADER_LEN],
+        addresses: [u64; 4],
+        v8: V8Keys,
+    ) -> Result<Self, WolfArchiveError> {
         let head_size = to_usize(
             u64::from(u32::from_le_bytes([
                 header[4], header[5], header[6], header[7],
@@ -1465,92 +1590,64 @@ impl WolfArchive {
             "table of contents",
         )?;
         let char_code = u32::from_le_bytes([header[40], header[41], header[42], header[43]]);
-        let flags = u32::from_le_bytes([header[44], header[45], header[46], header[47]]);
-        let crypt_version = flags >> 16;
-        let huffman_encode_kb = header[48];
-        if crypt_version < CRYPT_VERSION {
-            return Self::open_v8_legacy(src, header, crypt_version);
-        }
-        let pwd = header_reserve(header);
-
-        let (addresses, keys) = match crypt_version {
-            CRYPT_VERSION => (
-                crypt_addresses(header),
-                V8Keys::v331(&pwd, huffman_encode_kb),
-            ),
-            CRYPT_VERSION_V35 => (
-                crypt_addresses_0x15e(header),
-                V8Keys::v350(&pwd, huffman_encode_kb),
-            ),
-            other => return Err(WolfArchiveError::UnsupportedCryptVersion(other)),
-        };
         let [data_start, name_table_at, file_table_at, dir_table_at] = addresses;
-
-        // The table is checked: it has to decode to exactly the size the
-        // header names, and to a well-formed directory tree. An archive the
-        // version's default scheme does not open in that way is keyed by
-        // something else. A source that fails is not that.
         let entries = Self::read_v8_table(
             src,
-            &keys,
+            &v8,
             [name_table_at, file_table_at, dir_table_at],
             head_size,
             char_code,
         )
-        .map_err(|error| match error {
-            io @ WolfArchiveError::Io(_) => io,
-            _ => WolfArchiveError::Protected,
-        })?;
+        .map_err(protected_unless_io)?;
         Ok(Self {
             entries,
             data_start,
-            cipher: Cipher::V8(Box::new(keys)),
+            cipher: Cipher::V8(Box::new(v8)),
         })
     }
 
     /// Parses a v8 archive of a version before `0x14B`: its addresses are
-    /// stored as they are, and the only protection is a repeating 7-byte key
-    /// or a `ChaCha20` stream, or none when the header says so.
+    /// stored as they are, and the only framing is a repeating 7-byte key or
+    /// a `ChaCha20` stream, or none when the header says so. The first
+    /// candidate of `keys` that opens the table is kept.
     fn open_v8_legacy(
         src: &dyn ByteSource,
         header: &[u8; HEADER_LEN],
         crypt_version: u32,
+        keys: &ArchiveKeyConfig,
+    ) -> Result<Self, WolfArchiveError> {
+        let candidates = legacy_candidates(crypt_version, &keys.v8_legacy_seeds)?;
+        let flags = read_u32(header, 44).ok_or(WolfArchiveError::OutOfRange("header"))?;
+        if flags & DXA_FLAG_NO_KEY != 0 {
+            return Self::open_v8_legacy_with(src, header, None);
+        }
+        first_that_opens(&candidates, |&scheme| {
+            Self::open_v8_legacy_with(src, header, Some(scheme))
+        })
+    }
+
+    /// Reads the table of an older v8 archive with `scheme`, `None` when the
+    /// archive is not framed with a key.
+    fn open_v8_legacy_with(
+        src: &dyn ByteSource,
+        header: &[u8; HEADER_LEN],
+        scheme: Option<LegacyScheme<'_>>,
     ) -> Result<Self, WolfArchiveError> {
         const HEADER: WolfArchiveError = WolfArchiveError::OutOfRange("header");
-        let flags = read_u32(header, 44).ok_or(HEADER)?;
-        let scheme = match crypt_version {
-            CRYPT_VERSION_V2 => LegacyScheme::Seed(legacy::SEED_V2),
-            CRYPT_VERSION_V300 => LegacyScheme::Seed(legacy::SEED_V300),
-            CRYPT_VERSION_V314 => LegacyScheme::Seed(legacy::SEED_V314),
-            CRYPT_VERSION_CHACHA => LegacyScheme::ChaCha20,
-            other => return Err(WolfArchiveError::UnsupportedCryptVersion(other)),
-        };
-        let encrypted = flags & DXA_FLAG_NO_KEY == 0;
         let huffman_encode_kb = header[48];
         let data_start = read_u64(header, 8).ok_or(HEADER)?;
-        let table = LegacyTable {
-            scheme: encrypted.then_some(scheme),
-            compressed: flags & DXA_FLAG_NO_HEAD_PRESS == 0,
-            head_size: u64::from(read_u32(header, 4).ok_or(HEADER)?),
-            name_table_at: read_u64(header, 16).ok_or(HEADER)?,
-            file_table_at: read_u64(header, 24).ok_or(HEADER)?,
-            dir_table_at: read_u64(header, 32).ok_or(HEADER)?,
-            char_code: read_u32(header, 40).ok_or(HEADER)?,
-        };
-        // As for the other versions: a table that does not decode to the size
-        // the header names, in a well-formed tree, is not this scheme's.
-        let entries = table.read(src).map_err(|error| match error {
-            io @ WolfArchiveError::Io(_) => io,
-            _ => WolfArchiveError::Protected,
-        })?;
-        let cipher = match (encrypted, scheme) {
-            (true, LegacyScheme::ChaCha20) => Cipher::ChaCha20 { huffman_encode_kb },
-            (true, LegacyScheme::Seed(seed)) => Cipher::V8Legacy {
-                seed: Some(seed),
+        let table = LegacyTable::from_header(header, scheme)?;
+        // A table that does not decode to the size the header names, in a
+        // well-formed tree, is not this scheme's.
+        let entries = table.read(src).map_err(protected_unless_io)?;
+        let cipher = match scheme {
+            Some(LegacyScheme::ChaCha20 { key, nonce }) => Cipher::ChaCha20 {
                 huffman_encode_kb,
+                key,
+                nonce,
             },
-            (false, _) => Cipher::V8Legacy {
-                seed: None,
+            framed => Cipher::V8Legacy {
+                framed: framed.is_some(),
                 huffman_encode_kb,
             },
         };
@@ -1561,7 +1658,7 @@ impl WolfArchive {
         })
     }
 
-    /// The file table of a v8 archive, decoded with the default scheme `keys`.
+    /// The file table of a v8 archive, decoded with the framing `keys`.
     fn read_v8_table(
         src: &dyn ByteSource,
         keys: &V8Keys,
@@ -1658,13 +1755,13 @@ impl WolfArchive {
                 keys.strip_whole_file_layers(&mut buf, start, src.len());
                 keys.xor(&keys.key_normal, &mut buf, key_pos);
             }
-            Cipher::V8Legacy { seed, .. } => {
-                // A key is made for every file of an encrypted archive.
-                if let (Some(_), Some(key)) = (seed, file_key) {
+            Cipher::V8Legacy { framed, .. } => {
+                // A key is made for every file of a framed archive.
+                if let (true, Some(key)) = (framed, file_key) {
                     key7_xor(key, &mut buf, key_pos);
                 }
             }
-            Cipher::ChaCha20 { .. } => chacha_xor(&mut buf, key_pos),
+            Cipher::ChaCha20 { key, nonce, .. } => chacha_xor(key, nonce, &mut buf, key_pos),
             Cipher::V3 { key } => dxa_xor(key, &mut buf, start),
             Cipher::V6 { key } => dxa_v6_payload_xor(key, &mut buf, key_pos),
         }
@@ -1701,7 +1798,9 @@ impl WolfArchive {
             Cipher::V8Legacy {
                 huffman_encode_kb, ..
             }
-            | Cipher::ChaCha20 { huffman_encode_kb } => *huffman_encode_kb,
+            | Cipher::ChaCha20 {
+                huffman_encode_kb, ..
+            } => *huffman_encode_kb,
             // v3 and v6 have no Huffman layer, `huff_press_data_size` is
             // always `None`.
             Cipher::V3 { .. } | Cipher::V6 { .. } => 0,
@@ -1775,22 +1874,88 @@ impl WolfArchive {
                 actual: bytes.len(),
             });
         }
+        if is_protected_payload(&entry.name, &bytes) {
+            return Err(WolfArchiveError::Protected);
+        }
         Ok(bytes)
     }
 }
 
 /// How an older v8 version keys its table and files.
 #[derive(Clone, Copy)]
-enum LegacyScheme {
+enum LegacyScheme<'a> {
     /// A 7-byte key from the master seed, and one per file.
-    Seed(&'static [u8]),
-    ChaCha20,
+    Seed(&'a [u8]),
+    /// One `ChaCha20` stream of a key and a nonce.
+    ChaCha20 { key: [u8; 32], nonce: [u8; 12] },
+}
+
+/// The candidate schemes of crypt version `crypt_version` among `seeds`.
+fn legacy_candidates(
+    crypt_version: u32,
+    seeds: &LegacySeedSet,
+) -> Result<Vec<LegacyScheme<'_>>, WolfArchiveError> {
+    fn from_seeds(list: &[Vec<u8>]) -> Vec<LegacyScheme<'_>> {
+        list.iter().map(|seed| LegacyScheme::Seed(seed)).collect()
+    }
+    Ok(match crypt_version {
+        CRYPT_VERSION_V2 => from_seeds(&seeds.v2),
+        CRYPT_VERSION_V300 => from_seeds(&seeds.v300),
+        CRYPT_VERSION_V314 => from_seeds(&seeds.v314),
+        CRYPT_VERSION_CHACHA => seeds
+            .chacha
+            .iter()
+            .map(|&(key, nonce)| LegacyScheme::ChaCha20 { key, nonce })
+            .collect(),
+        other => return Err(WolfArchiveError::UnsupportedCryptVersion(other)),
+    })
+}
+
+/// The first candidate `open` opens an archive with. A candidate that does
+/// not open it shows as [`WolfArchiveError::Protected`] and the next is tried;
+/// any other error ends the search, and no candidate at all is
+/// [`WolfArchiveError::Protected`] too.
+fn first_that_opens<T>(
+    candidates: &[T],
+    mut open: impl FnMut(&T) -> Result<WolfArchive, WolfArchiveError>,
+) -> Result<WolfArchive, WolfArchiveError> {
+    for candidate in candidates {
+        match open(candidate) {
+            Err(WolfArchiveError::Protected) => {}
+            opened => return opened,
+        }
+    }
+    Err(WolfArchiveError::Protected)
+}
+
+/// A table that did not decode is the framing's doing ([`Protected`]); a
+/// source that failed is not.
+///
+/// [`Protected`]: WolfArchiveError::Protected
+fn protected_unless_io(error: WolfArchiveError) -> WolfArchiveError {
+    match error {
+        io @ WolfArchiveError::Io(_) => io,
+        _ => WolfArchiveError::Protected,
+    }
+}
+
+/// Whether the payload `bytes` of the entry `name` opens with the `WOLFX`
+/// magic of a protected file, and the entry is not a font (a font is the
+/// player's to leave unread).
+fn is_protected_payload(name: &str, bytes: &[u8]) -> bool {
+    protection::is_wolfx("", bytes) && !protection::is_font_file_name(name)
+}
+
+/// Whether the entry `name` is a protected `.wolfx` file that is not a
+/// wrapped font.
+fn is_protected_entry_name(name: &str) -> bool {
+    protection::is_wolfx(name, &[]) && !protection::is_wolfx_font_name(name)
 }
 
 /// Where the table of contents of an older v8 archive is and how it is kept.
-struct LegacyTable {
-    /// `None` when the archive is not encrypted.
-    scheme: Option<LegacyScheme>,
+struct LegacyTable<'a> {
+    /// `None` when the archive is not framed with a key.
+    scheme: Option<LegacyScheme<'a>>,
     /// Huffman and LZSS compressed (the flag for a plain one is not set).
     compressed: bool,
     head_size: u64,
@@ -1800,7 +1965,25 @@ struct LegacyTable {
     char_code: u32,
 }
 
-impl LegacyTable {
+impl<'a> LegacyTable<'a> {
+    /// The table the older v8 `header` names.
+    fn from_header(
+        header: &[u8; HEADER_LEN],
+        scheme: Option<LegacyScheme<'a>>,
+    ) -> Result<Self, WolfArchiveError> {
+        const HEADER: WolfArchiveError = WolfArchiveError::OutOfRange("header");
+        let flags = read_u32(header, 44).ok_or(HEADER)?;
+        Ok(Self {
+            scheme,
+            compressed: flags & DXA_FLAG_NO_HEAD_PRESS == 0,
+            head_size: u64::from(read_u32(header, 4).ok_or(HEADER)?),
+            name_table_at: read_u64(header, 16).ok_or(HEADER)?,
+            file_table_at: read_u64(header, 24).ok_or(HEADER)?,
+            dir_table_at: read_u64(header, 32).ok_or(HEADER)?,
+            char_code: read_u32(header, 40).ok_or(HEADER)?,
+        })
+    }
+
     fn read(&self, src: &dyn ByteSource) -> Result<Vec<WolfArchiveEntry>, WolfArchiveError> {
         // A compressed table runs to the end of the archive; a plain one is
         // `head_size` bytes.
@@ -1815,7 +1998,7 @@ impl LegacyTable {
         let mut toc = read_range(src, self.name_table_at, len, "file name table")?;
         match self.scheme {
             Some(LegacyScheme::Seed(seed)) => key7_xor(&make_7byte_key(seed), &mut toc, 0),
-            Some(LegacyScheme::ChaCha20) => chacha_xor(&mut toc, 0),
+            Some(LegacyScheme::ChaCha20 { key, nonce }) => chacha_xor(&key, &nonce, &mut toc, 0),
             None => {}
         }
         let head = if self.compressed {
@@ -1834,7 +2017,7 @@ impl LegacyTable {
         }
         let seed = match self.scheme {
             Some(LegacyScheme::Seed(seed)) => Some(seed),
-            Some(LegacyScheme::ChaCha20) | None => None,
+            Some(LegacyScheme::ChaCha20 { .. }) | None => None,
         };
         read_directory_entries_keyed(
             &head,

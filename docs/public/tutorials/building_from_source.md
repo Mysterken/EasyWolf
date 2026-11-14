@@ -142,6 +142,16 @@ The EasyWolf repository is organized as a clean-room, multi-crate Cargo workspac
 | `crates/wolf-web` | WebAssembly frontend (`wasm32-unknown-unknown`) with web worker audio and Clever Streaming asset pipelining. |
 | `crates/wolf-android` | Android NativeActivity frontend (`aarch64-linux-android`) packaging direct touchscreen controls and storage permissions. |
 
+### Parser Feature: `default-framing`
+
+`wolf-parsers` compiles in the editor's standard runtime archive framing parameters through the **`default-framing`** Cargo feature, which is on by default. To build the parser crate with empty defaults (so archives open only with candidates that a user adds through an optional `keys.toml`):
+
+```bash
+cargo build -p wolf-parsers --no-default-features
+```
+
+The other workspace crates depend on `wolf-parsers` with its default features, so a full player build always includes the standard parameters unless those dependency entries are changed to `default-features = false`. See [Optional Local keys.toml](../guides/packaging_assets.md#2-optional-local-keystoml-additive-extension).
+
 ### Fast Incremental Build (Debug)
 
 Compile the entire workspace in debug mode for rapid testing:

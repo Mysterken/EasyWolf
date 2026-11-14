@@ -87,6 +87,20 @@ use crate::streaming::{
 use wolf_host::streaming::StreamingVfs;
 use wolf_render::{HudKey, StreamProgress, StreamState};
 
+/// Makes `registry` try the platform's archive parameters plus those of the `keys.toml` text
+/// `cfg`, replacing what an earlier call gave (an empty `cfg` leaves the platform's alone).
+///
+/// # Errors
+///
+/// `cfg` is not in the format: the message names a line and a field, never the bytes written.
+fn apply_archive_keys(registry: &ContainerRegistry, cfg: &str) -> Result<(), String> {
+    let overlay = wolf_parsers::ArchiveKeyConfig::from_str(cfg).map_err(|why| why.to_string())?;
+    let mut config = wolf_parsers::ArchiveKeyConfig::platform_default();
+    config.merge(overlay);
+    registry.set_archive_keys(config);
+    Ok(())
+}
+
 /// The game before it starts: the `Data` folder as the page fetched or was
 /// given it.
 #[wasm_bindgen]
@@ -304,6 +318,27 @@ impl WebGame {
     pub fn set_game_passphrase(&mut self, key: &str) -> Result<(), JsValue> {
         let key = wolf_host::parse_game_passphrase(key).map_err(|why| JsValue::from_str(&why))?;
         self.registry.set_game_passphrase(Some(key));
+        self.reopen_archives();
+        Ok(())
+    }
+
+    /// Gives the archive parameters of a `keys.toml` the player keeps (its text, see
+    /// `wolf_parsers::ArchiveKeyConfig`), and opens the game again with them. They add to the
+    /// built-in ones; calling this again replaces what an earlier call gave, and an empty
+    /// text clears it. They are kept for this page only: the page decides what to store.
+    ///
+    /// # Errors
+    ///
+    /// `cfg` is not in the format; the message names a line and a field, never what was written.
+    pub fn set_archive_keys(&mut self, cfg: &str) -> Result<(), JsValue> {
+        apply_archive_keys(&self.registry, cfg).map_err(|why| JsValue::from_str(&why))?;
+        self.reopen_archives();
+        Ok(())
+    }
+
+    /// Mounts the archives of the dropped or streamed game again, so that a game passphrase or
+    /// archive parameters given after the drop are tried on them.
+    fn reopen_archives(&mut self) {
         if let Some(base) = &self.dropped_base {
             let mounted = wolf_host::open_shared_memory_files_with(base.clone(), &self.registry);
             self.title = game_title_of(mounted.as_ref());
@@ -314,7 +349,6 @@ impl WebGame {
                 &self.registry,
             ));
         }
-        Ok(())
     }
 
     /// Why a dropped folder's files cannot be played, from their names alone
@@ -1759,6 +1793,39 @@ mod tests {
     }
 
     #[test]
+    fn archive_keys_add_to_the_platform_set_and_a_second_call_replaces_the_first() {
+        let registry = ContainerRegistry::builtin();
+        assert!(!registry.has_custom_archive_keys());
+
+        apply_archive_keys(&registry, "v8_350_salts = [\"000102\"]\n").unwrap();
+        assert!(registry.has_custom_archive_keys());
+
+        // A second call replaces the first: the empty text that follows clears both.
+        apply_archive_keys(&registry, "v8_350_salts = [\"AABBCC\"]\n").unwrap();
+        assert!(registry.has_custom_archive_keys());
+
+        // An empty text is a clear.
+        apply_archive_keys(&registry, "").unwrap();
+        assert!(!registry.has_custom_archive_keys());
+        apply_archive_keys(&registry, "# only a comment\n").unwrap();
+        assert!(!registry.has_custom_archive_keys());
+    }
+
+    #[test]
+    fn an_invalid_archive_keys_text_is_an_error_that_names_the_line_not_the_bytes() {
+        let registry = ContainerRegistry::builtin();
+        apply_archive_keys(&registry, "v8_350_salts = [\"000102\"]\n").unwrap();
+        let text = "# first\nv8_350_salts = [\"ABCDEF12\"]\n";
+        let error = apply_archive_keys(&registry, text).unwrap_err();
+        assert!(error.contains("line 2"), "{error}");
+        assert!(!error.to_ascii_uppercase().contains("ABCDEF12"), "{error}");
+        let error = apply_archive_keys(&registry, "v8_350_salts = [\"zz11\"]\n").unwrap_err();
+        assert!(!error.contains("zz11"), "{error}");
+        // A bad text leaves what was applied before in place.
+        assert!(registry.has_custom_archive_keys());
+    }
+
+    #[test]
     fn a_dropped_game_with_a_locked_container_plays_once_the_passphrase_is_given() {
         use wolf_host::stub_container::{locked_container, registry};
         let archive = locked_container(&[("BGM/Song.ogg", b"OggS")], b"synthetic");
@@ -1788,7 +1855,7 @@ mod tests {
         let paths = vec!["G/GamePro.exe".to_owned(), "G/Data.assets".to_owned()];
         assert_eq!(
             WebGame::drop_refusal(paths).as_deref(),
-            Some("This game uses WOLF RPG Editor Pro protection, which EASYWolf does not support.")
+            Some("This game uses WOLF RPG Editor Pro protection, which EasyWolf does not support.")
         );
         assert_eq!(WebGame::drop_refusal(vec!["G/Game.exe".to_owned()]), None);
     }

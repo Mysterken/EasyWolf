@@ -27,6 +27,14 @@
 
 ---
 
+## Feature Flags
+
+| Feature | Default | Description |
+| :--- | :--- | :--- |
+| `default-framing` | **Yes** | Compiles in the editor's standard runtime archive framing parameters. `cargo build -p wolf-parsers --no-default-features` ships empty defaults; archives then open only with candidates added through an optional, additive `ArchiveKeyConfig` (`keys.toml`). |
+
+---
+
 ## Core Design Invariants
 
 1. **Zero-Allocation Steady-State:** Deserialization parses byte slices through [`ByteSource`](src/byte_source.rs) and slices memory directly without unneeded heap reallocations.

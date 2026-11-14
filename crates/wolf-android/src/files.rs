@@ -43,6 +43,38 @@ pub fn read_game_passphrase(file: &Path) -> Option<Vec<u8>> {
     }
 }
 
+/// The name of the optional file a player can leave extra archive parameters in (the `keys.toml` format
+/// of `wolf_parsers::ArchiveKeyConfig`). Nothing ships with the app; without the file nothing changes.
+pub const KEYS_FILE_NAME: &str = "keys.toml";
+
+/// The file the extra archive parameters are read from: [`KEYS_FILE_NAME`] beside the game passphrase file,
+/// in the app's external files folder, else in its internal one. `None` when the system gives neither.
+pub fn keys_file(external_files: Option<&Path>, internal_files: Option<&Path>) -> Option<PathBuf> {
+    external_files
+        .or(internal_files)
+        .map(|dir| dir.join(KEYS_FILE_NAME))
+}
+
+/// The archive parameters a player left in `file`. A file that is absent is no news; one that cannot be read
+/// or does not parse is logged (never what it holds) and skipped, so that start-up goes on.
+pub fn read_archive_keys(file: &Path) -> Option<wolf_parsers::ArchiveKeyConfig> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(why) => {
+            log::warn!("cannot read {}: {}", file.display(), why.kind());
+            return None;
+        }
+    };
+    match wolf_parsers::ArchiveKeyConfig::from_str(&text) {
+        Ok(config) => Some(config),
+        Err(why) => {
+            log::warn!("ignoring {}: {why}", file.display());
+            None
+        }
+    }
+}
+
 /// The folder the app keeps its library under (`Games`, `Soundfonts`): the app's external files
 /// folder, or its internal files folder when the system gives no external one. Neither needs a
 /// permission and neither has to exist yet. The one place the choice is made.
@@ -446,6 +478,40 @@ mod tests {
             Some(PathBuf::from("/int/files/game-passphrase.txt"))
         );
         assert_eq!(game_passphrase_file(None, None), None);
+    }
+
+    #[test]
+    fn the_keys_file_is_beside_the_passphrase_file() {
+        let (external, internal) = (Path::new("/ext/files"), Path::new("/int/files"));
+        assert_eq!(
+            keys_file(Some(external), Some(internal)),
+            Some(PathBuf::from("/ext/files/keys.toml"))
+        );
+        assert_eq!(
+            keys_file(None, Some(internal)),
+            Some(PathBuf::from("/int/files/keys.toml"))
+        );
+        assert_eq!(keys_file(None, None), None);
+    }
+
+    #[test]
+    fn archive_keys_are_read_from_a_valid_file_and_skipped_otherwise() {
+        let temp = TempDir::new();
+        let good = temp.0.join("good.toml");
+        let bad = temp.0.join("bad.toml");
+        std::fs::write(
+            &good,
+            "v8_350_salts = [\"000102\"]\nv3_v6_candidates = [\"AA AA\"]\n",
+        )
+        .unwrap();
+        std::fs::write(&bad, "v8_350_salts = [\"11 22\"]\n").unwrap();
+        let config = read_archive_keys(&good).unwrap();
+        assert_eq!(config.len(), 2);
+        assert!(
+            read_archive_keys(&bad).is_none(),
+            "three bytes are needed, two were given"
+        );
+        assert!(read_archive_keys(&temp.0.join("missing.toml")).is_none());
     }
 
     #[test]

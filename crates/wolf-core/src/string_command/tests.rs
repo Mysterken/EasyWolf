@@ -2,8 +2,9 @@ use super::*;
 use crate::test_support::{test_common_event, test_database};
 use crate::xy_array::XyTarget;
 use pretty_assertions::assert_eq;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 fn run(text: &str, common: &CommonEvents, map_events: &[(u32, String)]) -> Option<String> {
     let databases = Databases::default();
@@ -323,10 +324,13 @@ struct ProbeHost {
     folders: HashMap<String, Vec<String>>,
     title: Option<(String, String)>,
     sounds: HashMap<String, u64>,
+    /// How many files were read.
+    reads: Rc<Cell<usize>>,
 }
 
 impl StringHost for ProbeHost {
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        self.reads.set(self.reads.get() + 1);
         self.files.get(path).cloned()
     }
 
@@ -401,22 +405,41 @@ fn file_existence_takes_wildcards() {
 }
 
 #[test]
-fn wolfx_check_finds_the_file_or_answers_not_found() {
+fn wolfx_check_finds_the_file_by_name_without_reading_it() {
     let mut host = ProbeHost::default();
-    host.files.insert("Data/a.png.wolfx".to_owned(), vec![1]);
+    host.files.insert("Data/a.ttf.wolfx".to_owned(), vec![1]);
+    host.folders.insert(
+        "Data".to_owned(),
+        vec!["a.ttf.wolfx".to_owned(), "other.png".to_owned()],
+    );
+    let reads = Rc::clone(&host.reads);
     let fixture = Fixture::with_host(host);
-    // `.wolfx` is added when missing. The engine never holds a key, so
-    // a file that is there cannot be read: `<<Failed>>`.
+    // `.wolfx` is added when missing. The engine does not read a protected
+    // file, so one that is there answers `<<Failed>>` and is never read.
     assert_eq!(
-        fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data/a.png"),
+        fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data/a.ttf"),
         "<<Failed>>"
     );
     assert_eq!(
-        fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data/a.png.wolfx"),
+        fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data/a.ttf.wolfx"),
         "<<Failed>>"
     );
     assert_eq!(
-        fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data/b.png"),
+        fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data\\A.TTF.WOLFX"),
+        "<<Failed>>"
+    );
+    assert_eq!(
+        fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data/b.ttf"),
+        "<<NotFound>>"
+    );
+    assert_eq!(
+        fixture.ask("<<LOAD_CHECK_WOLFX_FILE>>Data/other.png"),
+        "<<NotFound>>"
+    );
+    assert_eq!(reads.get(), 0, "no file was read");
+    // Without a host nothing is there.
+    assert_eq!(
+        Fixture::default().ask("<<LOAD_CHECK_WOLFX_FILE>>Data/a.ttf"),
         "<<NotFound>>"
     );
 }

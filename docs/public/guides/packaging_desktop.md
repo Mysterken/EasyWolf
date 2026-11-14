@@ -211,7 +211,10 @@ wolf-desktop path/to/MyGame --integer-scale on --scale-filter nearest
 wolf-desktop path/to/MyGame --present-mode mailbox
 
 # Launch a packaged game with an explicit creator-supplied passphrase
-wolf-desktop path/to/MyGame.zip --game-passphrase "4C5D170DDAA1D727C841"
+wolf-desktop path/to/MyGame.zip --game-passphrase "00010203"
+
+# Add an optional local keys.toml (additive; never replaces the built-in parameters)
+wolf-desktop path/to/MyGame.zip --keys-file path/to/keys.toml
 ```
 
 > [!TIP]

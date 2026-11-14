@@ -22,8 +22,8 @@
 //! Without `--dir` the games are those of `.targets/woditor_games/*` and
 //! `.targets/*`; with it, those of `DIR/*` (or `DIR` itself, when it is a game).
 //! A game is a folder holding `Data/` with game data in it, `Data.wolf` or
-//! `BasicData.wolf`. A Pro game (`GamePro.exe`, `.wolfx` files) with readable
-//! data is audited like any other; it is only labelled "Pro" in the report.
+//! `BasicData.wolf`. A Pro game (`GamePro.exe`, or `.wolfx` files other than wrapped
+//! fonts) with readable data is audited like any other; it is only labelled "Pro" in the report.
 //!
 //! The tools are the examples beside this one; they are built first (in the profile
 //! this is built in) unless `--no-build`. The exit code is 1 when a game panics,
@@ -73,7 +73,7 @@ enum Format {
     Archive,
     /// `Data/` holding `BasicData.wolf` and the other archives of a split game.
     SplitArchive,
-    /// A Pro game (`GamePro.exe`, `.wolfx` files): its data is laid out as one
+    /// A Pro game (`GamePro.exe`, `.wolfx` files other than wrapped fonts): its data is laid out as one
     /// of the above and is audited the same way; the label is for the report.
     Pro,
 }
@@ -107,6 +107,12 @@ fn has_entry(dir: &Path, wanted: impl Fn(&str) -> bool) -> bool {
         .any(|entry| wanted(&entry.file_name().to_string_lossy().to_lowercase()))
 }
 
+/// Whether the (lower-case) file name `entry` is a per-file protected `.wolfx` file that does not
+/// wrap a font.
+fn is_wrapped_non_font(entry: &str) -> bool {
+    entry.ends_with(".wolfx") && !wolf_parsers::protection::is_wolfx_font_name(entry)
+}
+
 /// `folder` as a game, if it is one.
 fn classify(folder: &Path) -> Option<Game> {
     let name = folder.file_name()?.to_string_lossy().into_owned();
@@ -116,7 +122,9 @@ fn classify(folder: &Path) -> Option<Game> {
         entry == "data.wolf" || entry == "basicdata.wolf"
     }) || has_entry(&data, |entry| entry == "basicdata.wolf");
     let pro = has_entry(folder, |entry| {
-        entry == "gamepro.exe" || entry.ends_with(".wolfx")
+        // A wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) is no mark of the Pro
+        // protection: the player uses a fallback font for it and plays the game.
+        entry == "gamepro.exe" || is_wrapped_non_font(entry)
     });
     let (data_dir, layout) = if loose {
         (data, Format::DataFolder)

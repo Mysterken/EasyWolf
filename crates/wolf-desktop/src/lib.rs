@@ -25,6 +25,7 @@ mod diagnostics;
 mod engine;
 mod icon;
 mod input_map;
+mod keys_file;
 mod launch;
 mod logger;
 mod midi;
@@ -181,6 +182,30 @@ fn refusal_message(refusal: wolf_host::Refusal) -> String {
     }
 }
 
+/// Adds the `keys.toml` files the player keeps to the archive parameters of `registry`: the one
+/// named on the command line, which must be valid, and those found beside the executable, in the
+/// game's folder and in the configuration folder, which are skipped when absent or invalid.
+fn registry_with_keys_files(
+    registry: &ContainerRegistry,
+    explicit: Option<&std::path::Path>,
+    game: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let exe = std::env::current_exe().ok();
+    let exe_dir = exe.as_deref().and_then(std::path::Path::parent);
+    let game_dir = game.and_then(keys_file::game_dir_of);
+    let env = |name: &str| std::env::var(name).ok();
+    let places = keys_file::SearchPlaces {
+        exe_dir,
+        game_dir: game_dir.as_deref(),
+        env: &env,
+        os: keys_file::HostOs::current(),
+    };
+    if let Some(config) = keys_file::load(explicit, &places)? {
+        registry.merge_archive_keys(config);
+    }
+    Ok(())
+}
+
 /// Runs the desktop player with the command line `args` (the program name
 /// first, then the game and its options) reading the container formats of
 /// `registry`.
@@ -205,6 +230,11 @@ pub fn run(
         Some(key) => registry.with_game_passphrase(wolf_host::parse_game_passphrase(&key)?),
         None => registry,
     };
+    registry_with_keys_files(
+        &registry,
+        command.keys_file.as_deref(),
+        command.game.as_deref(),
+    )?;
     let registry = std::rc::Rc::new(registry);
     // With no game named and none to be found, the console shelf is shown and the player chooses
     // one: its path is then the argument. The shelf and the game share one event loop.
@@ -456,6 +486,33 @@ mod tests {
         assert_eq!(default_window_scale(640, 480), 1);
         assert_eq!(default_window_scale(800, 600), 1);
         assert_eq!(default_window_scale(1280, 720), 1);
+    }
+
+    #[test]
+    fn an_explicit_keys_file_is_merged_and_a_missing_or_broken_one_stops_start_up() {
+        let root = std::env::temp_dir().join(format!("easywolf-keys-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let good = root.join("good.toml");
+        std::fs::write(&good, "v8_350_salts = [\"000102\"]\n").unwrap();
+        let broken = root.join("broken.toml");
+        std::fs::write(&broken, "v8_350_salts = [\"zz\"]\n").unwrap();
+
+        let registry = ContainerRegistry::builtin();
+        registry_with_keys_files(&registry, None, None).unwrap();
+        registry_with_keys_files(&registry, Some(&good), None).unwrap();
+        assert!(registry.has_custom_archive_keys());
+
+        let error =
+            registry_with_keys_files(&registry, Some(&root.join("none.toml")), None).unwrap_err();
+        assert!(error.contains("none.toml"), "{error}");
+        let error = registry_with_keys_files(&registry, Some(&broken), None).unwrap_err();
+        assert!(
+            error.contains("broken.toml") && error.contains("line 1"),
+            "{error}"
+        );
+        assert!(!error.contains("zz"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn fixture_game_dat() -> Vec<u8> {
