@@ -181,9 +181,9 @@ mod tests {
     use crate::files::{LayeredFiles, MemoryFiles, open_memory_files_with};
     use crate::sideload::open_zip_file;
     use crate::sideload::test_support::{ZipFile, zip_files};
+    use crate::stub_container::{container, registry as stub_registry};
     use pretty_assertions::assert_eq;
     use std::path::PathBuf;
-    use wolf_parsers::archive_fixture::stored_v3_archive;
 
     /// A fresh scratch folder, removed on drop.
     struct TempDir(PathBuf);
@@ -219,11 +219,11 @@ mod tests {
     }
 
     /// A game folder zipped as Japanese archivers do: a deflated and a stored entry, a Shift-JIS
-    /// name, an archive inside, a folder entry, a font and an icon beside `Data`.
+    /// name, a container inside, a folder entry, a font and an icon beside `Data`.
     fn game_entries(sjis_name: &[u8]) -> Vec<ZipFile<'_>> {
         // The content outlives the call through the leak; the tests are short-lived.
         let leak = |bytes: Vec<u8>| -> &'static [u8] { Box::leak(bytes.into_boxed_slice()) };
-        let se = leak(stored_v3_archive(&[
+        let se = leak(container(&[
             ("Step.ogg", b"OggS-step"),
             ("Jump.ogg", b"OggS-jump"),
         ]));
@@ -237,7 +237,7 @@ mod tests {
             ZipFile::new(b"Game/Data/MapData/a.mps", b"map-a", false),
             ZipFile::new(b"Game/Data/MapData/B.MPS", b"map-b", true),
             ZipFile::new(sjis_name, "タイトル".as_bytes(), true),
-            ZipFile::new(b"Game/Data/SE.wolf", se, false),
+            ZipFile::new(b"Game/Data/SE.stub", se, false),
         ]
     }
 
@@ -262,16 +262,16 @@ mod tests {
     #[cfg(all(feature = "archive-7z", feature = "archive-rar"))]
     fn a_7z_or_rar_game_opens_by_its_signature_with_its_archives_mounted_and_its_fonts() {
         use crate::archive_fixtures::{rar5, sevenz};
-        let se = stored_v3_archive(&[("Step.ogg", b"OggS-step"), ("Jump.ogg", b"OggS-jump")]);
+        let se = container(&[("Step.ogg", b"OggS-step"), ("Jump.ogg", b"OggS-jump")]);
         let files = [
             ("Game/Game.exe", b"MZ".to_vec()),
             ("Game/Font.ttf", b"font-bytes".to_vec()),
             ("Game/icon.png", b"png-bytes".to_vec()),
             ("Game/Data/BasicData/Game.dat", b"dat".repeat(900)),
             ("Game/Data/MapData/a.mps", b"map-a".to_vec()),
-            ("Game/Data/SE.wolf", se),
+            ("Game/Data/SE.stub", se),
         ];
-        let registry = ContainerRegistry::builtin();
+        let registry = stub_registry();
         let temp = TempDir::new();
         for (name, bytes) in [
             ("game.7z", sevenz(&files, true)),
@@ -325,7 +325,7 @@ mod tests {
         };
         let temp = TempDir::new();
         let path = temp.zip(&zip_files(&game_entries(&name)));
-        let registry = ContainerRegistry::builtin();
+        let registry = stub_registry();
 
         let eager = open_zip_file(&path).unwrap();
         let eager_files = open_memory_files_with(eager.files, &registry);

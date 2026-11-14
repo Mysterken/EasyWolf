@@ -313,7 +313,7 @@ pub const BASIC_DATA_FOLDER: &str = "BasicData";
 pub struct CommandLine {
     /// The game: a folder, or a `.zip`, `.7z`, `.rar` or `.wolf` file.
     pub game: Option<PathBuf>,
-    /// The archive key in hexadecimal, from `--game-passphrase` or the environment.
+    /// The game passphrase in hexadecimal, from `--game-passphrase` or the environment.
     pub game_passphrase: Option<String>,
     /// `--help` or `-h`: print [`help_text`] and stop.
     pub help: bool,
@@ -329,8 +329,8 @@ const BASIC: &str = "-basic";
 const BASIC2: &str = "-basic2";
 const DATA_FOLDER: &str = "-f";
 
-/// The environment variable that names the archive key, as `--game-passphrase`.
-pub const ARCHIVE_KEY_ENV: &str = "EASYWOLF_GAME_PASSPHRASE";
+/// The environment variable that names the game passphrase, as `--game-passphrase`.
+pub const GAME_PASSPHRASE_ENV: &str = "EASYWOLF_GAME_PASSPHRASE";
 
 /// One flag: its name, environment equivalent, argument and description.
 struct Flag {
@@ -342,9 +342,9 @@ struct Flag {
 
 const GAME_PASSPHRASE: Flag = Flag {
     name: "--game-passphrase",
-    env: ARCHIVE_KEY_ENV,
+    env: GAME_PASSPHRASE_ENV,
     value: "HEX",
-    help: "The key of a game whose creator keyed its archives, in hexadecimal.",
+    help: "The game passphrase of a game its creator locked, in hexadecimal.",
 };
 const PACING_LOG: Flag = Flag {
     name: "--pacing-log",
@@ -1084,12 +1084,13 @@ mod tests {
     }
 
     #[test]
-    fn the_game_and_the_archive_key_parse_as_before() {
+    fn the_game_and_the_game_passphrase_parse_as_before() {
         let command = |game: Option<&str>, key: Option<&str>| {
             (game.map(PathBuf::from), key.map(str::to_owned))
         };
         let read = |args: &[&str], env: Option<&str>| {
-            let env: Vec<(&str, &str)> = env.map(|k| (ARCHIVE_KEY_ENV, k)).into_iter().collect();
+            let env: Vec<(&str, &str)> =
+                env.map(|k| (GAME_PASSPHRASE_ENV, k)).into_iter().collect();
             parse_with(args, &env).map(|c| (c.game, c.game_passphrase))
         };
         assert_eq!(read(&[], None), Ok(command(None, None)));

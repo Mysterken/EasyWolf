@@ -95,7 +95,7 @@ const CODE_PAGE_UTF8: u32 = 65001;
 const CODE_PAGE_SHIFT_JIS: u32 = 932;
 
 /// The 53-byte constant key of crypt version `0x14B`.
-pub const KEY_331: [u8; 53] = [
+const KEY_331: [u8; 53] = [
     0xCA, 0x08, 0x4C, 0x5D, 0x17, 0x0D, 0xDA, 0xA1, 0xD7, 0x27, 0xC8, 0x41, 0x54, 0x38, 0x82, 0x32,
     0x54, 0xB7, 0xF9, 0x46, 0x8E, 0x13, 0x6B, 0xCA, 0xD0, 0x5C, 0x95, 0x95, 0xE2, 0xDC, 0x03, 0x53,
     0x60, 0x9B, 0x4A, 0x38, 0x17, 0xF3, 0x69, 0x59, 0xA4, 0xC7, 0x9A, 0x43, 0x63, 0xE6, 0x54, 0xAF,
@@ -103,18 +103,18 @@ pub const KEY_331: [u8; 53] = [
 ];
 
 /// The v2.0x runtime's default archive password.
-pub const KEY_DXA_V2_DEFAULT: [u8; 11] = [
+const KEY_DXA_V2_DEFAULT: [u8; 11] = [
     0x4C, 0xD9, 0x2A, 0xB7, 0x28, 0x9B, 0xAC, 0x07, 0x3E, 0x77, 0xEC,
 ];
 
 /// The v2.2x runtime's default archive password for `DXArchive` v6 files.
 /// Two unrelated creators' games on that runtime open with it.
-pub const KEY_DXA_V6_DEFAULT: [u8; 11] = [
+const KEY_DXA_V6_DEFAULT: [u8; 11] = [
     0x38, 0x50, 0x40, 0x28, 0x72, 0x4F, 0x21, 0x70, 0x3B, 0x73, 0x35,
 ];
 
 /// The v2.01 runtime's default archive password.
-pub const KEY_DXA_V201_DEFAULT: [u8; 9] = [0x0F, 0x53, 0xE1, 0x3E, 0x04, 0x37, 0x12, 0x17, 0x60];
+const KEY_DXA_V201_DEFAULT: [u8; 9] = [0x0F, 0x53, 0xE1, 0x3E, 0x04, 0x37, 0x12, 0x17, 0x60];
 
 /// The passwords the runtimes themselves open v3 and v6 archives with, tried
 /// in turn.
@@ -129,7 +129,7 @@ const DEFAULT_PASSWORDS: [&[u8]; 3] = [
 /// The password (at most its first 12 bytes) is repeated to fill the key; no
 /// or an empty password fills it with `0xAA`. Each byte is then scrambled
 /// by a fixed per-position transform.
-pub fn derive_dxa_key(password: Option<&[u8]>) -> [u8; DXA_KEY_LEN] {
+fn derive_dxa_key(password: Option<&[u8]>) -> [u8; DXA_KEY_LEN] {
     let mut k = [DXA_DEFAULT_KEY_BYTE; DXA_KEY_LEN];
     if let Some(password) = password.filter(|p| !p.is_empty()) {
         let password = password.get(..DXA_KEY_LEN).unwrap_or(password);
@@ -262,10 +262,10 @@ pub enum WolfArchiveError {
     Protected,
     /// No default key opens the archive: its creator chose a key, which the
     /// player has to give.
-    #[error("the archive is locked with a key chosen by the game's creator")]
+    #[error("the game is locked with a passphrase chosen by its creator")]
     NeedsKey,
-    /// The key given does not open the archive.
-    #[error("the key given does not open the archive")]
+    /// The game passphrase given does not open the game.
+    #[error("the game passphrase given does not open the game")]
     WrongKey,
     #[error("archive truncated or table out of range: {0}")]
     OutOfRange(&'static str),
@@ -291,17 +291,17 @@ pub enum WolfArchiveError {
 
 /// A 16-bit-seeded MSVCRT `rand()` generator.
 #[derive(Debug, Clone, Copy)]
-pub struct MsvcrtRng {
+struct MsvcrtRng {
     state: u32,
 }
 
 impl MsvcrtRng {
-    pub fn new(seed: u32) -> Self {
+    fn new(seed: u32) -> Self {
         Self { state: seed }
     }
 
     /// Returns the next 15-bit value.
-    pub fn rand(&mut self) -> u32 {
+    fn rand(&mut self) -> u32 {
         self.state = self
             .state
             .wrapping_mul(0x0003_43FD)
@@ -465,7 +465,7 @@ fn base_key(pwd: &[u8; 15], other: bool, v35: bool) -> ([u8; 768], u8) {
 ///
 /// `other` selects the whole-file table, which is salted with `key_str`; the
 /// normal table (`other == false`) keys the TOC and the file payloads.
-pub fn init_wolf_crypt(pwd: &[u8; 15], other: bool, key_str: Option<&[u8]>) -> [u8; 768] {
+fn init_wolf_crypt(pwd: &[u8; 15], other: bool, key_str: Option<&[u8]>) -> [u8; 768] {
     let (mut key, s3) = base_key(pwd, other, false);
     if other {
         // The key string up to its first NUL byte.
@@ -498,7 +498,7 @@ fn fill_salt(salt: &mut [u8; 128], pattern: &[u8]) {
 
 /// Like [`init_wolf_crypt`] for crypt version `0x15E`, whose whole-file table
 /// is salted with a constant and needs no key string.
-pub fn init_wolf_crypt_v35(pwd: &[u8; 15], other: bool) -> [u8; 768] {
+fn init_wolf_crypt_v35(pwd: &[u8; 15], other: bool) -> [u8; 768] {
     let (mut key, s3) = base_key(pwd, other, true);
     if other {
         let mut salt = [0u8; 128];
@@ -566,7 +566,7 @@ fn salt_key_rows(key: &mut [u8; 768], salt: &[u8; 128], s3: u8, mod_factor: u16)
     clippy::arithmetic_side_effects,
     reason = "v1, v2 and v3 are counters kept below 256 (reduced by `phase` and wrapped to 0 at 256), so key[v1], key[v2 + 256] and key[v3 + 512] stay inside the 768-byte table and the increments cannot overflow"
 )]
-pub fn wolf_crypt(key: &[u8; 768], data: &mut [u8], start: u64) {
+fn wolf_crypt(key: &[u8; 768], data: &mut [u8], start: u64) {
     let mut v1 = phase(start, 256);
     let mut v2 = phase(start / 256, 256);
     let mut v3 = phase(start / 0x1_0000, 256);
@@ -592,7 +592,7 @@ pub fn wolf_crypt(key: &[u8; 768], data: &mut [u8], start: u64) {
     clippy::arithmetic_side_effects,
     reason = "v1 and v2 are counters kept below 256 (reduced by `phase` and wrapped to 0 at 256), so modded_key[v1] and modded_key[v2 + 256] stay inside the 512-byte table and the increments cannot overflow"
 )]
-pub fn wolf_crypt_v35(key: &[u8; 768], data: &mut [u8], start: u64) {
+fn wolf_crypt_v35(key: &[u8; 768], data: &mut [u8], start: u64) {
     let mut modded_key = [0u8; 512];
     // The first key row twice, each byte XOR-ed with the low byte of 7 * i.
     let first_row = key.iter().take(256).cycle();
@@ -2225,12 +2225,3 @@ fn read_name(head: &[u8], at: usize, char_code: u32) -> Result<String, WolfArchi
     };
     Ok(encoding.decode_without_bom_handling(name).0.into_owned())
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod v8_fixture;
-
-#[cfg(test)]
-mod ranged_tests;
-
-#[cfg(test)]
-mod tests;

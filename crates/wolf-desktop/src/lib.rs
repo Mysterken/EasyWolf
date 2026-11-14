@@ -48,7 +48,7 @@ use wolf_host::ContainerRegistry;
 
 use app::{DesktopApp, PacingSetup, Preferences};
 use audio::DesktopAudio;
-use options::ARCHIVE_KEY_ENV;
+use options::GAME_PASSPHRASE_ENV;
 
 /// The window size a game of `width` x `height` opens at, as a multiple of its resolution: the
 /// way `Game.exe` does it, 2x for a 320x240 game (a 640x480 window) and 1x for the rest.
@@ -175,7 +175,7 @@ fn load_game_with(
 /// What a player is told when `refusal` stops the game.
 fn refusal_message(refusal: wolf_host::Refusal) -> String {
     if refusal.wants_key() {
-        format!("{refusal} Pass it with --game-passphrase <hex> or {ARCHIVE_KEY_ENV}.")
+        format!("{refusal} Pass it with --game-passphrase <hex> or {GAME_PASSPHRASE_ENV}.")
     } else {
         refusal.to_string()
     }
@@ -448,7 +448,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use wolf_host::sideload::test_support::zip;
-    use wolf_parsers::archive_fixture::stored_v3_archive;
+    use wolf_host::stub_container::{container, registry as stub_registry};
 
     #[test]
     fn small_games_open_at_twice_their_size_and_the_rest_at_once() {
@@ -587,20 +587,22 @@ mod tests {
     }
 
     #[test]
-    fn folders_with_data_or_data_wolf_load_cleanly() {
+    fn folders_with_data_or_a_container_in_it_load_cleanly() {
         let with_data = Folder::new("has-data");
         with_data.write("Data/BasicData/Game.dat", &fixture_game_dat());
         let game = load_game(Some(&with_data.0), &ContainerRegistry::builtin()).unwrap();
         assert_eq!(game.data_dir, Some(with_data.0.join("Data")));
         assert_eq!(game.loaded.title, "New Game");
-
-        let with_archive = Folder::new("has-data-wolf");
-        with_archive.write(
-            "Data.wolf",
-            &stored_v3_archive(&[("BasicData/Game.dat", &fixture_game_dat())]),
+        assert!(
+            game.audio_files().is_none(),
+            "a folder of loose files has no container to play sounds from"
         );
-        let game = load_game(Some(&with_archive.0), &ContainerRegistry::builtin()).unwrap();
-        assert_eq!(game.data_dir, Some(with_archive.0.clone()));
+
+        let with_container = Folder::new("has-container");
+        with_container.write("Data/BasicData/Game.dat", &fixture_game_dat());
+        with_container.write("Data/SE.stub", &container(&[("MapData/a.mps", b"map")]));
+        let game = load_game(Some(&with_container.0), &stub_registry()).unwrap();
+        assert_eq!(game.data_dir, Some(with_container.0.join("Data")));
         assert_eq!(game.loaded.title, "New Game");
         assert!(game.audio_files().is_some());
     }
@@ -662,9 +664,9 @@ mod tests {
     }
 
     /// The audio of the game that `load_game` opens at `root`, as `run` builds it
-    /// (without a device).
+    /// (without a device), reading the containers of [`wolf_host::stub_container`].
     fn audio_of(root: &std::path::Path) -> DesktopAudio {
-        let game = load_game(Some(root), &ContainerRegistry::builtin()).unwrap();
+        let game = load_game(Some(root), &stub_registry()).unwrap();
         let audio = DesktopAudio::silent(game.data_dir.clone());
         match game.audio_files() {
             Some(files) => audio.with_files(files),
@@ -673,43 +675,45 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_holding_only_data_wolf_plays_the_sounds_inside_it() {
+    fn a_data_folder_with_containers_plays_the_sounds_inside_them() {
         use audio::tests::wav;
-        let folder = Folder::new("archive-sounds");
+        let folder = Folder::new("container-sounds");
+        folder.write("Data/BasicData/Game.dat", &fixture_game_dat());
         folder.write(
-            "Data.wolf",
-            &stored_v3_archive(&[("BGM/Theme.wav", &wav(1, 8000, &[0; 8]))]),
+            "Data/BGM.stub",
+            &container(&[("Theme.wav", &wav(1, 8000, &[0; 8]))]),
         );
         folder.write(
-            "SE.wolf",
-            &stored_v3_archive(&[("Step.wav", &wav(2, 22050, &[0, 5, -5, 0]))]),
+            "Data/SE.stub",
+            &container(&[("Step.wav", &wav(2, 22050, &[0, 5, -5, 0]))]),
         );
 
         let audio = audio_of(&folder.0);
-        let theme = audio.decode("BGM/theme.wav", "BGM").expect("Data.wolf");
+        let theme = audio.decode("BGM/theme.wav", "BGM").expect("BGM.stub");
         assert_eq!((theme.channels, theme.sample_rate), (1, 8000));
-        let step = audio.decode(r"SE\Step.wav", "SE").expect("SE.wolf");
+        let step = audio.decode(r"SE\Step.wav", "SE").expect("SE.stub");
         assert_eq!((step.channels, step.sample_rate), (2, 22050));
         assert!(audio.decode("SE/Nope.wav", "SE").is_none());
     }
 
     #[test]
-    fn a_loose_sound_wins_over_an_archive_entry_of_the_same_name() {
+    fn a_loose_sound_wins_over_a_container_entry_of_the_same_name() {
         use audio::tests::wav;
         let folder = Folder::new("loose-wins");
+        folder.write("Data/BasicData/Game.dat", &fixture_game_dat());
         folder.write(
-            "Data.wolf",
-            &stored_v3_archive(&[
-                ("BGM/Theme.wav", &wav(1, 8000, &[0; 8])),
-                ("BGM/Only.wav", &wav(1, 8000, &[0; 8])),
+            "Data/BGM.stub",
+            &container(&[
+                ("Theme.wav", &wav(1, 8000, &[0; 8])),
+                ("Only.wav", &wav(1, 8000, &[0; 8])),
             ]),
         );
-        folder.write("bgm/THEME.wav", &wav(1, 11025, &[0; 8]));
+        folder.write("Data/bgm/THEME.wav", &wav(1, 11025, &[0; 8]));
 
         let audio = audio_of(&folder.0);
         let theme = audio.decode("BGM/Theme.wav", "BGM").expect("decodes");
         assert_eq!(theme.sample_rate, 11025, "the loose file");
         let only = audio.decode("BGM/Only.wav", "BGM").expect("decodes");
-        assert_eq!(only.sample_rate, 8000, "the archive's file");
+        assert_eq!(only.sample_rate, 8000, "the container's file");
     }
 }

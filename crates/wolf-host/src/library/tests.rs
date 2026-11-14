@@ -604,7 +604,10 @@ fn games_are_added_to_the_first_library_folder() {
 fn the_message_for_a_locked_game_names_the_key_file() {
     let key = Path::new("/ext/files/game-passphrase.txt");
     let message = refusal_message(crate::Refusal::NeedsKey, Some(key));
-    assert!(message.contains("/ext/files/game-passphrase.txt"), "{message}");
+    assert!(
+        message.contains("/ext/files/game-passphrase.txt"),
+        "{message}"
+    );
     assert!(!message.contains("/sdcard"));
     // A refusal no key lifts says nothing of one.
     let protected = refusal_message(crate::Refusal::Protected, Some(key));

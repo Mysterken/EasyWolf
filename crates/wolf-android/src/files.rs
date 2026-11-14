@@ -15,24 +15,24 @@ use wolf_parsers::ByteSource;
 /// external files folder. Both need the user to have granted storage access.
 pub const SIDELOAD_DIRS: [&str; 2] = ["/sdcard/EasyWolf/Data", "/storage/emulated/0/EasyWolf/Data"];
 
-/// The name of the file a player can leave the key of a game whose creator keyed its archives in:
-/// the key in hexadecimal, as one line of text.
-pub const ARCHIVE_KEY_NAME: &str = "game-passphrase.txt";
+/// The name of the file a player can leave the game passphrase of a locked game in:
+/// the game passphrase in hexadecimal, as one line of text.
+pub const GAME_PASSPHRASE_NAME: &str = "game-passphrase.txt";
 
-/// The file the creator's key is read from: [`ARCHIVE_KEY_NAME`] in the app's external files
+/// The file the creator's game passphrase is read from: [`GAME_PASSPHRASE_NAME`] in the app's external files
 /// folder (reachable from a computer or a file manager), else in its internal one. `None` when the
 /// system gives neither.
-pub fn archive_key_file(
+pub fn game_passphrase_file(
     external_files: Option<&Path>,
     internal_files: Option<&Path>,
 ) -> Option<PathBuf> {
     external_files
         .or(internal_files)
-        .map(|dir| dir.join(ARCHIVE_KEY_NAME))
+        .map(|dir| dir.join(GAME_PASSPHRASE_NAME))
 }
 
-/// The archive key a player left in `file`; a file that is no hexadecimal key is logged and skipped.
-pub fn read_archive_key(file: &Path) -> Option<Vec<u8>> {
+/// The game passphrase a player left in `file`; a file that is no hexadecimal game passphrase is logged and skipped.
+pub fn read_game_passphrase(file: &Path) -> Option<Vec<u8>> {
     let text = std::fs::read_to_string(file).ok()?;
     match wolf_host::parse_game_passphrase(&text) {
         Ok(key) => Some(key),
@@ -423,29 +423,29 @@ mod tests {
     }
 
     #[test]
-    fn the_archive_key_is_read_from_the_file_when_it_holds_one() {
+    fn the_game_passphrase_is_read_from_the_file_when_it_holds_one() {
         let temp = TempDir::new();
         let bad = temp.0.join("bad.txt");
         let good = temp.0.join("good.txt");
         std::fs::write(&bad, "not hexadecimal").unwrap();
         std::fs::write(&good, "4A 6f\n").unwrap();
-        assert_eq!(read_archive_key(&good), Some(vec![0x4A, 0x6F]));
-        assert_eq!(read_archive_key(&bad), None);
-        assert_eq!(read_archive_key(&temp.0.join("missing.txt")), None);
+        assert_eq!(read_game_passphrase(&good), Some(vec![0x4A, 0x6F]));
+        assert_eq!(read_game_passphrase(&bad), None);
+        assert_eq!(read_game_passphrase(&temp.0.join("missing.txt")), None);
     }
 
     #[test]
     fn the_key_file_is_in_the_apps_external_files_folder_else_the_internal_one() {
         let (external, internal) = (Path::new("/ext/files"), Path::new("/int/files"));
         assert_eq!(
-            archive_key_file(Some(external), Some(internal)),
+            game_passphrase_file(Some(external), Some(internal)),
             Some(PathBuf::from("/ext/files/game-passphrase.txt"))
         );
         assert_eq!(
-            archive_key_file(None, Some(internal)),
+            game_passphrase_file(None, Some(internal)),
             Some(PathBuf::from("/int/files/game-passphrase.txt"))
         );
-        assert_eq!(archive_key_file(None, None), None);
+        assert_eq!(game_passphrase_file(None, None), None);
     }
 
     #[test]

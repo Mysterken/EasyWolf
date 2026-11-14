@@ -392,7 +392,7 @@ pub struct SessionSetup<'a> {
     pub save_folder: Option<&'a Path>,
     /// Whether the game plays sound.
     pub with_audio: bool,
-    /// Where the player leaves the key of a game its creator keyed ([`refusal_message`]).
+    /// Where the player leaves the game passphrase of a game its creator locked ([`refusal_message`]).
     pub key_file: Option<&'a Path>,
     /// Folders a SoundFont is looked for in besides the game's own.
     pub extra_soundfont_dirs: Vec<PathBuf>,
@@ -456,13 +456,13 @@ pub fn start_session(
     })
 }
 
-/// What a player is told when `refusal` stops a game. A key can lift some refusals: it is left
+/// What a player is told when `refusal` stops a game. A game passphrase can lift some refusals: it is left
 /// in `key_file` (a file in the app's own folder).
 pub fn refusal_message(refusal: crate::Refusal, key_file: Option<&Path>) -> String {
     match key_file {
         Some(file) if refusal.wants_key() => {
             format!(
-                "{refusal} Put its key in hexadecimal in {}.",
+                "{refusal} Put its game passphrase in hexadecimal in {}.",
                 file.display()
             )
         }
@@ -475,7 +475,7 @@ pub struct DiskLibrary {
     /// Where the library lives, asked each time it scans, imports, hides its files from the media
     /// scanner, removes a game or starts one ([`LibraryLocation`]).
     pub location: Box<dyn LibraryLocation>,
-    /// Where the player leaves the key of a game its creator keyed, for the message that asks for
+    /// Where the player leaves the game passphrase of a game its creator locked, for the message that asks for
     /// it.
     pub key_file: Option<PathBuf>,
     /// The legacy single `Data` folder, listed too when games are installed.

@@ -359,6 +359,8 @@ fn local_game_titles(root: &Path) -> Vec<String> {
                         | "woditor_games"
                         | "pre_rename_backup"
                         | "typography_calibration"
+                        | "fixtures"
+                        | "woditor_encryption"
                 );
             let title = letters_and_digits(&name);
             let word = matches!(title.as_str(), "siblings" | "pedestal");

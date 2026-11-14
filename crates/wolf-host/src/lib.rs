@@ -74,6 +74,8 @@ pub mod slint_overlay;
 mod slint_platform;
 mod slint_ui;
 pub mod streaming;
+#[cfg(any(test, feature = "test-support"))]
+pub mod stub_container;
 pub mod target;
 pub mod text_entry;
 mod texture_cache;

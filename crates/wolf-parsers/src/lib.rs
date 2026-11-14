@@ -25,8 +25,6 @@
     )
 )]
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod archive_fixture;
 mod bounded;
 mod byte_source;
 pub mod command;

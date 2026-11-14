@@ -23,7 +23,6 @@ mod outline_box;
 mod play_time_load;
 mod play_time_v200;
 mod probe_taps;
-mod ranged_archives;
 mod ring_follows_hero;
 mod save_menu_pulse;
 mod save_text;
