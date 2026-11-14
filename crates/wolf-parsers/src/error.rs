@@ -28,7 +28,7 @@ pub enum ParserError {
 
     /// A data file with an indicator the free editor never writes: the game
     /// uses the Pro protection ([`crate::protection::PROTECTED_MESSAGE`]).
-    #[error("This game uses WOLF RPG Editor Pro protection, which EASYWolf does not support.")]
+    #[error("This game uses WOLF RPG Editor Pro protection, which EasyWolf does not support.")]
     Protected { file: &'static str },
 }
 

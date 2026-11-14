@@ -17,7 +17,9 @@ use crate::files::MemoryFiles;
 use crate::game_source::GameSource;
 #[cfg(feature = "archive-rar")]
 use crate::rar_source::RarSource;
-use crate::refusal::{Refusal, renamed_data_beside_gamepro};
+use crate::refusal::{
+    Refusal, is_protected_payload, is_wrapped_non_font, renamed_data_beside_gamepro,
+};
 #[cfg(feature = "archive-7z")]
 use crate::sevenz_source::SevenZSource;
 use wolf_parsers::extract_pe_icon;
@@ -480,13 +482,28 @@ pub fn game_count(paths: &[String]) -> usize {
 
 /// Why the game among `paths` is not played, when its files say so without
 /// being read: a `GamePro.exe` beside a renamed `Data.*` file, with no `Data`
-/// folder or `Data.wolf`, is the Pro protection's own packaging.
+/// folder or `Data.wolf`, is the Pro protection's own packaging, and a
+/// per-file protected (`.wolfx`) file that does not wrap a font locks the data
+/// of the game. A wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) does
+/// not refuse the game.
 pub fn refusal_for_paths(paths: &[String]) -> Option<Refusal> {
     let normalized: Vec<String> = paths
         .iter()
         .filter_map(|path| normalize_path(path))
         .collect();
-    renamed_data_beside_gamepro(normalized.iter().map(String::as_str)).then_some(Refusal::Protected)
+    let protected = normalized.iter().any(|path| is_wrapped_non_font(path))
+        || renamed_data_beside_gamepro(normalized.iter().map(String::as_str));
+    protected.then_some(Refusal::Protected)
+}
+
+/// The refusal of a protected file read from the container, by its magic:
+/// the `WOLFX` head of a file that is not a font.
+fn refuse_protected_payload(name: &str, bytes: &[u8]) -> Result<(), SideloadError> {
+    if is_protected_payload(name, bytes) {
+        Err(SideloadError::new(Refusal::Protected.to_string()))
+    } else {
+        Ok(())
+    }
 }
 
 /// A container entry: its normalized path and, until read, its content.
@@ -517,6 +534,7 @@ pub fn ingest<T>(
     let mut files = MemoryFiles::new();
     let rest = ingest_with(items, read, |relative, item, want, read| {
         let bytes = read(item)?;
+        refuse_protected_payload(relative, &bytes)?;
         let kept = want.then(|| bytes.clone());
         files.insert(relative, bytes);
         Ok(kept)
@@ -560,7 +578,9 @@ pub(crate) fn ingest_with<T>(
         return Err(SideloadError::new("no files were found"));
     }
     // Decided from the names alone: nothing of the game is read.
-    if renamed_data_beside_gamepro(entries.iter().map(|entry| entry.path.as_str())) {
+    if entries.iter().any(|entry| is_wrapped_non_font(&entry.path))
+        || renamed_data_beside_gamepro(entries.iter().map(|entry| entry.path.as_str()))
+    {
         return Err(SideloadError::new(Refusal::Protected.to_string()));
     }
     let layout = Layout::new(find_data_root(
@@ -600,12 +620,16 @@ pub(crate) fn ingest_with<T>(
             }
             Some(Role::IconPng(dir)) => {
                 if let Some(item) = entry.item.take() {
-                    png_icons.push((dir, read(item)?));
+                    let bytes = read(item)?;
+                    refuse_protected_payload(&entry.path, &bytes)?;
+                    png_icons.push((dir, bytes));
                 }
             }
             Some(Role::IconIco(dir)) => {
                 if let Some(item) = entry.item.take() {
-                    ico_icons.push((dir, file_name(&entry.path).to_owned(), read(item)?));
+                    let bytes = read(item)?;
+                    refuse_protected_payload(&entry.path, &bytes)?;
+                    ico_icons.push((dir, file_name(&entry.path).to_owned(), bytes));
                 }
             }
             Some(Role::Executable(dir)) => executables.push((dir, index)),

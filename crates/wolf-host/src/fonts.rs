@@ -12,13 +12,17 @@
 //! Windows' font mapper picks, else a stand-in family; text no font covers is
 //! drawn by the engine's bitmap font.
 //!
-//! Encrypted fonts (`*.ttf.wolfx`) and bitmap fonts (`*.fnt`) are not read.
+//! Wrapped fonts (`*.ttf.wolfx`, `*.otf.wolfx`, `*.ttc.wolfx`) and bitmap fonts
+//! (`*.fnt`) are not read: a wrapped font is only recognised, by its name or its
+//! `WOLFX` magic, and passed over for the fallback font; its bytes never reach a
+//! font parser.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
 
+use wolf_parsers::protection::{is_wolfx, is_wolfx_font_name};
 use wolf_render::{FONT_SLOTS, FontEngine};
 
 use crate::files::GameFiles;
@@ -73,7 +77,7 @@ const PRIMARY_FALLBACKS: [&str; 25] = [
 
 /// The Windows sans-serif families (compared by [`family_key`]) whose
 /// absence is made up by [`SANS_ALIASES`].
-/// The families that stand in for an Arabic font the game ships encrypted (`.wolfx` is refused) or
+/// The families that stand in for an Arabic font the game ships wrapped (`.wolfx`, never read) or
 /// the host lacks, best first: the Noto Arabic faces (Android's `/system/fonts`, or a font the user
 /// dropped in), then the Windows faces that cover the Arabic Presentation Forms the games' pre-shaped
 /// text is written in.
@@ -197,8 +201,13 @@ fn load_ui_font(candidates: &[&Path]) -> Option<Arc<fontdue::Font>> {
         if size > UI_FONT_MAX_BYTES {
             return None;
         }
+        if is_wolfx_font_name(&path.to_string_lossy()) {
+            log::info!("{}: a wrapped font is not read", path.display());
+            return None;
+        }
         let bytes = std::fs::read(path).ok()?;
-        if wolf_parsers::protection::is_wolfx("", &bytes) {
+        if is_wolfx("", &bytes) {
+            log::info!("{}: a wrapped font is not read", path.display());
             return None;
         }
         fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
@@ -278,10 +287,11 @@ impl FontLibrary {
     }
 
     /// Adds every face of the font file `bytes` (a font that does not
-    /// parse adds none, and neither does a `.wolfx` file, which the player
-    /// refuses by its magic).
+    /// parse adds none, and neither does a wrapped (`WOLFX`) font, which is
+    /// passed over for the fallback font and never handed to the parser).
     pub fn add_font_data(&mut self, bytes: Vec<u8>) {
-        if wolf_parsers::protection::is_wolfx("", &bytes) {
+        if is_wolfx("", &bytes) {
+            log::info!("a wrapped font is not read; a fallback font stands in for it");
             return;
         }
         self.db.load_font_data(bytes);
@@ -477,6 +487,10 @@ pub fn font_file_paths(files: &dyn GameFiles) -> Vec<String> {
 fn collect_font_files(files: &dyn GameFiles, folder: &str, depth: usize, found: &mut Vec<String>) {
     for entry in files.list(folder) {
         let name = entry.rsplit('/').next().unwrap_or(&entry);
+        if is_wolfx_font_name(name) {
+            log::info!("{entry}: a wrapped font is not read; a fallback font stands in for it");
+            continue;
+        }
         match name.rsplit_once('.') {
             Some((_, extension)) => {
                 if FONT_EXTENSIONS

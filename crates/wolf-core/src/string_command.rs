@@ -9,6 +9,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use wolf_parsers::protection::is_wolfx;
 use wolf_parsers::text::{decode_shift_jis, encode_shift_jis};
 
 use crate::common_event::CommonEvents;
@@ -441,6 +442,27 @@ fn wildcard_matches(pattern: &str, name: &str) -> bool {
     pattern.iter().skip(p).all(|&c| c == '*')
 }
 
+/// `<<LOAD_CHECK_WOLFX_FILE>>`: `<<NotFound>>` when the `.wolfx` file of `path` (the name with
+/// `.wolfx` added when it lacks it) is not there, else `<<Failed>>`. The engine does not read
+/// protected files, so the file is only looked for by name among the entries of its folder:
+/// its bytes are never read, let alone decoded.
+fn wolfx_file_check(host: &StringServices, path: &str) -> String {
+    let path = if is_wolfx(path, &[]) {
+        path.to_owned()
+    } else {
+        format!("{path}.wolfx")
+    };
+    let (folder, name) = path.rsplit_once(['/', '\\']).unwrap_or(("", &path));
+    let listed = host
+        .list_folder(folder)
+        .is_some_and(|names| names.iter().any(|entry| entry.eq_ignore_ascii_case(name)));
+    if listed {
+        "<<Failed>>".to_owned()
+    } else {
+        NOT_FOUND.to_owned()
+    }
+}
+
 /// The hidden codes of the manual's `04ev_string_specialcode` page that
 /// read files, text, the databases, the XY arrays and the shown map and
 /// pictures; `None` for a text that starts none of them.
@@ -451,20 +473,7 @@ fn run_hidden_code(text: &str, sources: &SpecialSources<'_>) -> Option<String> {
     let answer = match name {
         "GET_FILE_EXIST" => flag(file_exists(host, rest)),
         "GET_DIRECTORY_EXIST" => flag(host.list_folder(rest).is_some()),
-        "LOAD_CHECK_WOLFX_FILE" => {
-            // The engine holds no `.wolfx` key, so a file that is there
-            // cannot be read.
-            let path = if rest.ends_with(".wolfx") {
-                rest.to_owned()
-            } else {
-                format!("{rest}.wolfx")
-            };
-            if host.read_file(&path).is_some() {
-                "<<Failed>>".to_owned()
-            } else {
-                NOT_FOUND.to_owned()
-            }
-        }
+        "LOAD_CHECK_WOLFX_FILE" => wolfx_file_check(host, rest),
         "GET_TITLE" => host.game_title().map_or_else(String::new, |(main, _)| main),
         "GET_TITLE_PLUS" => host.game_title().map_or_else(String::new, |(_, plus)| plus),
         "GET_TYPENUM_CDB" => sources.databases.type_count(DbKind::Variable).to_string(),

@@ -12,6 +12,11 @@ lz4_flex = "0.14"
 thiserror = "2.0"
 
 [features]
+# The standard runtime container framing parameters of the editor, compiled in. Without it the
+# archive reader starts from `ArchiveKeyConfig::empty()` and only opens archives whose framing is
+# added through a user's own keys file.
+default = ["default-framing"]
+default-framing = []
 # Synthetic `Game.dat` and PE-icon fixtures for the tests of the crates above this one.
 test-support = []
 

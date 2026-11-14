@@ -247,6 +247,48 @@
       opacity: 0.8;
     }
 
+    .drop-keys {
+      width: min(100%, 28rem);
+      font-size: 0.8rem;
+      text-align: left;
+    }
+
+    .drop-keys summary {
+      cursor: pointer;
+      text-align: center;
+      opacity: 0.8;
+    }
+
+    .drop-keys textarea {
+      display: block;
+      box-sizing: border-box;
+      width: 100%;
+      min-height: 6rem;
+      margin: 0.5rem 0;
+      padding: 0.5rem;
+      border: 1px solid var(--pad-edge);
+      border-radius: 8px;
+      background: transparent;
+      color: inherit;
+      font: 0.8rem/1.4 ui-monospace, monospace;
+      resize: vertical;
+    }
+
+    .drop-keys .drop-actions button {
+      min-height: 2.25rem;
+      padding: 0 1rem;
+      font-size: 0.85rem;
+    }
+
+    .drop-keys-status {
+      margin: 0.5rem 0 0;
+      text-align: center;
+    }
+
+    .drop-keys-status[data-error] {
+      color: var(--status-error);
+    }
+
     .drop-badges li {
       padding: 0.15rem 0.6rem;
       border: 1px solid var(--pad-edge);
@@ -631,6 +673,21 @@
         Your game stays on your device: nothing is uploaded. Games that use the
         editor's Pro protection are not supported.
       </p>
+      <details class="drop-keys">
+        <summary>Archive keys (optional)</summary>
+        <textarea id="keys-text" rows="6" spellcheck="false" autocomplete="off"
+                  autocapitalize="off" aria-label="Archive keys file text"
+                  placeholder="paste keys.toml here"></textarea>
+        <div class="drop-actions">
+          <button type="button" id="keys-import">Import</button>
+          <button type="button" id="keys-clear">Clear</button>
+        </div>
+        <p class="drop-note">
+          A keys.toml file can also be dropped here. It is kept in this browser
+          only and never uploaded.
+        </p>
+        <p id="keys-status" class="drop-keys-status" role="status" hidden></p>
+      </details>
     </div>
   </div>
   <div id="file-pickers" hidden>
@@ -1165,6 +1222,117 @@
       if (reason) throw new Refusal(reason);
     }
 
+    /** Where the player's `keys.toml` text is kept, in this browser only. */
+    const KEYS_STORAGE_KEY = "easywolf-archive-keys";
+
+    /** The `keys.toml` text in force: restored from the browser's storage at
+        start, replaced by an import, empty for none. Never logged or sent. */
+    let archiveKeysText = "";
+
+    /** The text kept by an earlier visit; empty when none, or when storage
+        is unavailable (a private window, blocked site data). */
+    function loadArchiveKeys() {
+      try {
+        return localStorage.getItem(KEYS_STORAGE_KEY) ?? "";
+      } catch {
+        return "";
+      }
+    }
+
+    /** Keeps `text` for the next visit; an empty text forgets it. */
+    function storeArchiveKeys(text) {
+      try {
+        if (text) localStorage.setItem(KEYS_STORAGE_KEY, text);
+        else localStorage.removeItem(KEYS_STORAGE_KEY);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    /** Gives `game` the keys in force, before it is filled. A text the engine
+        no longer accepts is reported without it, and the game goes on. */
+    function applyArchiveKeys(game) {
+      if (!archiveKeysText) return;
+      try {
+        game.set_archive_keys(archiveKeysText);
+      } catch (error) {
+        console.warn("EasyWolf: the stored archive keys were not applied");
+        notify(`The stored archive keys were not applied: ${error.message ?? error}`, true);
+      }
+    }
+
+    const keysText = document.getElementById("keys-text");
+    const keysStatus = document.getElementById("keys-status");
+
+    /** Says what happened to the keys, in the Settings control. */
+    function reportKeys(text, error = false) {
+      keysStatus.textContent = text;
+      keysStatus.toggleAttribute("data-error", error);
+      keysStatus.hidden = text === "";
+    }
+
+    /** A `keys.toml` file (the format is the engine's, so the name is all
+        that is looked at). */
+    const isKeysFile = (file) => /\.toml$/i.test(file.name);
+
+    /** Checks `text` with the engine, keeps it in the browser and uses it for
+        the games opened from now on; an empty text forgets the keys. The text
+        never leaves the page. */
+    function importArchiveKeys(text) {
+      const trimmed = text.trim();
+      if (trimmed) {
+        // A game that is dropped at once, only to be asked whether it likes the text.
+        const probe = new WebGame();
+        try {
+          probe.set_archive_keys(trimmed);
+        } catch (error) {
+          reportKeys(`Archive keys not imported: ${error.message ?? error}`, true);
+          notify(`Archive keys not imported: ${error.message ?? error}`, true);
+          return false;
+        } finally {
+          probe.free();
+        }
+      }
+      archiveKeysText = trimmed;
+      const kept = storeArchiveKeys(trimmed);
+      const message = !trimmed
+        ? "Archive keys cleared."
+        : kept
+          ? "Archive keys imported and kept in this browser. They apply to the next game you open."
+          : "Archive keys imported for this visit only: the browser did not keep them.";
+      reportKeys(message);
+      notify(message);
+      return true;
+    }
+
+    /** Reads the dropped `keys.toml` here, in the browser, and imports it. */
+    async function importKeysFile(file) {
+      try {
+        const text = await file.text();
+        if (importArchiveKeys(text)) keysText.value = "";
+      } catch (error) {
+        console.error(error);
+        notify(`Could not read the archive keys file: ${error.message ?? error}`, true);
+      }
+    }
+
+    /** Wires the Settings control: paste and import, or clear. */
+    function attachKeysSettings() {
+      document.getElementById("keys-import").addEventListener("click", () => {
+        if (!keysText.value.trim()) {
+          reportKeys("Paste the text of a keys.toml first.", true);
+          return;
+        }
+        if (importArchiveKeys(keysText.value)) keysText.value = "";
+      });
+      document.getElementById("keys-clear").addEventListener("click", () => {
+        keysText.value = "";
+        importArchiveKeys("");
+      });
+      reportKeys(archiveKeysText ? "Archive keys from an earlier visit are in use." : "");
+    }
+
     /** The text for a game that could not be started. */
     function failureText(error) {
       const text = String(error.message ?? error);
@@ -1355,6 +1523,7 @@
       busy = true;
       try {
         const game = new WebGame();
+        applyArchiveKeys(game);
         const { count, soundFont } = await fill(game, source);
         settleRefusal(game);
         if (!game.has_game() && game.title() == null) {
@@ -1437,6 +1606,12 @@
         notify("");
         const handles = dropHandles(event.dataTransfer);
         if (handles.length === 0) return;
+        // A lone `keys.toml` is the player's keys, not a game.
+        const only = handles.length === 1 ? handles[0] : null;
+        if (only?.file && !only.entry?.isDirectory && isKeysFile(only.file)) {
+          importKeysFile(only.file);
+          return;
+        }
         resolveHandles(handles).then(play, (error) => {
           console.error(error);
           notify(`Could not read what was dropped: ${error.message ?? error}`, true);
@@ -1462,15 +1637,20 @@
     const releaseTouchPad = attachTouchPad();
     attachImeActions();
 
+    archiveKeysText = loadArchiveKeys();
+
     try {
       await init();
       attachDrop();
+      attachKeysSettings();
       const explicit = params.has("game");
       const files = streamUrl === null ? await listFiles() : [];
       if (streamUrl !== null) {
         busy = true;
         show("Opening the game…");
         const game = await stream_game(streamUrl, await archiveSize(streamUrl));
+        // The archives are opened again with the keys, if the game was locked.
+        applyArchiveKeys(game);
         settleRefusal(game);
         showIdentity(game.title(), game.icon());
         // Asked before `boot`, which takes the game. A game with no MIDI
@@ -1487,6 +1667,7 @@
         dropzone.hidden = false;
       } else {
         const game = new WebGame();
+        applyArchiveKeys(game);
         if (files.length === 0) {
           console.info(`EasyWolf: no ${new URL("manifest.json", gameUrl)}; running the synthetic room`);
         }

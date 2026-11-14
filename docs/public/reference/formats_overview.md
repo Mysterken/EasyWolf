@@ -9,6 +9,7 @@ Field-level overview of WOLF RPG Editor unprotected binary data formats and game
     <li><a href="#game-package-mounting">Game Package Mounting</a></li>
     <li><a href="#database--save-containers">Database & Save Containers</a></li>
     <li><a href="#unsupported-pro-protected-packages">Unsupported Pro-Protected Packages</a></li>
+    <li><a href="#games-opted-out-by-their-developers">Games Opted Out by Their Developers</a></li>
     <li><a href="#kaitai-struct-schemas">Kaitai Struct Schemas</a></li>
   </ul>
 </details>
@@ -32,11 +33,17 @@ EasyWolf mounts loose `Data/` folders, `.zip` bundles (including HTTP 206 Range-
 
 ## Unsupported Pro-Protected Packages
 
-Games or individual `.wolfx` files protected with **WOLF RPG Editor Pro** protection are detected and refused with:
+Games protected with **WOLF RPG Editor Pro** protection are detected and refused. A package or data header that carries Pro protection, or any `.wolfx` file other than a wrapped font, halts playback immediately with:
 
 ```text
 This game uses WOLF RPG Editor Pro protection, which EasyWolf does not support.
 ```
+
+EasyWolf contains no Pro decryption or bypass logic. The single exception is a wrapped commercial font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) in an otherwise unprotected game: it is never read, and an open-source fallback font is substituted so the game stays playable.
+
+## Games Opted Out by Their Developers
+
+A game whose developer asked not to be played with EasyWolf is refused with `The developer of this game has asked that it not be played with EasyWolf.` The built-in list matches by SHA-256 hash only: of the trimmed UTF-8 title in `Game.dat`, or of the bytes of `Game.dat`.
 
 ## Kaitai Struct Schemas
 

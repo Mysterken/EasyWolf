@@ -59,6 +59,7 @@ use crate::probe::{
     Explored, Explorer, ProbeBudget, ProbeFailure, ProbeLog, ProbeReplay, ProbeResult,
     probe_tap_path, waits_for_basic_keys,
 };
+use crate::refusal::{ProtectionGuard, Refusal};
 use crate::target::target_for;
 use crate::text_entry::{EntryKey, TextEntry};
 use crate::texture_cache::PictureBudget;
@@ -561,6 +562,12 @@ pub struct EngineHost {
     pub text_entry: Option<TextEntry>,
     /// Command 175 ended the game: the platform shell quits.
     pub should_exit: bool,
+    /// Why the engine stopped the game on its own, if it did: the game read
+    /// protected data that is not a font. [`Self::should_exit`] is set with it,
+    /// and the shell tells the player the refusal.
+    pub halted_by: Option<Refusal>,
+    /// The guard on the game's files, to learn whether a read met protected data.
+    protection_guard: Option<Rc<ProtectionGuard>>,
     /// How many times the game has gone back to its title (command 174), so
     /// that a shell can tell a restart from a game still running.
     pub title_returns: u32,
@@ -787,6 +794,13 @@ impl EngineHost {
     pub fn new(loaded: LoadedGame) -> Self {
         let player = Player::new(loaded.player_start.0, loaded.player_start.1);
         let boot_player_texture = loaded.player_texture.clone();
+        // Everything the game reads at run time goes through the guard.
+        let protection_guard = loaded
+            .files
+            .map(|files| Rc::new(ProtectionGuard::new(files)));
+        let files: Option<Rc<dyn GameFiles>> = protection_guard
+            .clone()
+            .map(|guard| -> Rc<dyn GameFiles> { guard });
         let mut host = Self {
             player,
             map: loaded.map,
@@ -827,7 +841,8 @@ impl EngineHost {
                 runner.step_unit = loaded.system_info.step_unit();
                 runner
             },
-            files: loaded.files,
+            protection_guard,
+            files,
             pending_transfer: None,
             pending_follow_up: None,
             audio: Box::new(NullAudio),
@@ -862,6 +877,7 @@ impl EngineHost {
             interactive_text_input: false,
             text_entry: None,
             should_exit: false,
+            halted_by: None,
             title_returns: 0,
             game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
@@ -998,6 +1014,9 @@ impl EngineHost {
     /// pace of the presses. The front end draws once, after the call. An `EASYWolf` host rule,
     /// not Game.exe behaviour; see `Self::tick_once` and [`REPLAY_TICKS_PER_STEP`].
     pub fn step(&mut self) {
+        if self.halt_on_protected_data() {
+            return;
+        }
         // For a crash report: the map the player is on.
         wolf_core::crash_context::set_active_map(self.events.map_id);
         self.tick_once();
@@ -1023,6 +1042,21 @@ impl EngineHost {
             ticks += 1;
         }
         self.input.mouse = mouse;
+    }
+
+    /// Stops the game when it read protected data that is not a font ([`ProtectionGuard`]): the
+    /// engine never plays on without such a file. True once the game is halted.
+    fn halt_on_protected_data(&mut self) -> bool {
+        let tripped = self
+            .protection_guard
+            .as_ref()
+            .is_some_and(|guard| guard.tripped());
+        if tripped && self.halted_by.is_none() {
+            log::error!("{}", Refusal::Protected);
+            self.halted_by = Some(Refusal::Protected);
+            self.should_exit = true;
+        }
+        self.halted_by.is_some()
     }
 
     /// One tick of the simulation, the same function whether it is the only one of a

@@ -1,4 +1,4 @@
-//! The command line: the game, `--game-passphrase`, and the presentation and pacing
+//! The command line: the game, `--game-passphrase`, `--keys-file`, and the presentation and pacing
 //! switches. Every switch is a flag with an environment equivalent, parsed here
 //! and nowhere else; a flag beats its environment variable, which beats the
 //! default, and the defaults are today's behaviour.
@@ -15,6 +15,7 @@
 //! | `--integer-scale on\|off`     | `EASYWOLF_INTEGER_SCALE`  | `off`        |
 //! | `--pacing-log FILE`           | `EASYWOLF_PACING_LOG`     | none         |
 //! | `--game-passphrase HEX`           | `EASYWOLF_GAME_PASSPHRASE`    | none         |
+//! | `--keys-file PATH`            | `EASYWOLF_KEYS_FILE`      | none         |
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -315,6 +316,9 @@ pub struct CommandLine {
     pub game: Option<PathBuf>,
     /// The game passphrase in hexadecimal, from `--game-passphrase` or the environment.
     pub game_passphrase: Option<String>,
+    /// The `keys.toml` to read in addition to the ones found by the search, from `--keys-file` or
+    /// the environment.
+    pub keys_file: Option<PathBuf>,
     /// `--help` or `-h`: print [`help_text`] and stop.
     pub help: bool,
     pub pacing: PacingOptions,
@@ -345,6 +349,14 @@ const GAME_PASSPHRASE: Flag = Flag {
     env: GAME_PASSPHRASE_ENV,
     value: "HEX",
     help: "The game passphrase of a game its creator locked, in hexadecimal.",
+};
+const KEYS_FILE: Flag = Flag {
+    name: "--keys-file",
+    env: "EASYWOLF_KEYS_FILE",
+    value: "PATH",
+    help: "A keys.toml file that adds archive parameters to the built-in ones. The file must exist \
+           and be valid. Without it, a keys.toml beside the executable, in the game's folder or in \
+           the user's configuration folder is read when present.",
 };
 const PACING_LOG: Flag = Flag {
     name: "--pacing-log",
@@ -417,6 +429,7 @@ const INTEGER_SCALE: Flag = Flag {
 
 const FLAGS: &[&Flag] = &[
     &GAME_PASSPHRASE,
+    &KEYS_FILE,
     &PACING_LOG,
     &RENDERER,
     &PRESENT_MODE,
@@ -559,6 +572,7 @@ pub fn parse_command_line(
     Ok(CommandLine {
         game,
         game_passphrase: lookup(&GAME_PASSPHRASE).map(|(_, key)| key),
+        keys_file: lookup(&KEYS_FILE).map(|(_, path)| PathBuf::from(path)),
         help,
         pacing,
         boot,
@@ -648,6 +662,7 @@ mod tests {
         let command = parse(&[]).unwrap();
         assert_eq!(command.game, None);
         assert_eq!(command.game_passphrase, None);
+        assert_eq!(command.keys_file, None);
         assert!(!command.help);
         let options = command.pacing;
         assert_eq!(options, PacingOptions::default());
@@ -945,6 +960,7 @@ mod tests {
             "--integer-scale",
             "--pacing-log",
             "--game-passphrase",
+            "--keys-file",
         ] {
             let error = parse(&[flag]).unwrap_err();
             assert!(error.contains(flag) && error.contains("needs"), "{error}");
@@ -976,6 +992,7 @@ mod tests {
                 ("EASYWOLF_PACING_LOG", "run.csv"),
                 ("EASYWOLF_RENDERER", "software"),
                 ("EASYWOLF_GAME_PASSPHRASE", "ff"),
+                ("EASYWOLF_KEYS_FILE", "keys.toml"),
             ],
         )
         .unwrap();
@@ -994,6 +1011,7 @@ mod tests {
             }
         );
         assert_eq!(command.game_passphrase.as_deref(), Some("ff"));
+        assert_eq!(command.keys_file, Some(PathBuf::from("keys.toml")));
     }
 
     #[test]
@@ -1111,5 +1129,35 @@ mod tests {
         assert_eq!(read(&["Game"], Some("  ")), Ok(command(Some("Game"), None)));
         assert!(read(&["--game-passphrase"], None).is_err());
         assert!(read(&["A", "B"], None).is_err());
+    }
+
+    #[test]
+    fn the_keys_file_comes_from_the_flag_or_the_variable() {
+        let read = |args: &[&str], env: &[(&str, &str)]| {
+            parse_with(args, env).map(|command| command.keys_file)
+        };
+        assert_eq!(read(&[], &[]), Ok(None));
+        assert_eq!(
+            read(&["--keys-file", "a.toml"], &[]),
+            Ok(Some(PathBuf::from("a.toml")))
+        );
+        assert_eq!(
+            read(&["--keys-file=a.toml", "Game"], &[]),
+            Ok(Some(PathBuf::from("a.toml")))
+        );
+        assert_eq!(
+            read(&[], &[("EASYWOLF_KEYS_FILE", "b.toml")]),
+            Ok(Some(PathBuf::from("b.toml")))
+        );
+        assert_eq!(
+            read(
+                &["--keys-file", "a.toml"],
+                &[("EASYWOLF_KEYS_FILE", "b.toml")]
+            ),
+            Ok(Some(PathBuf::from("a.toml"))),
+            "the flag wins over the environment"
+        );
+        assert_eq!(read(&[], &[("EASYWOLF_KEYS_FILE", " ")]), Ok(None));
+        assert!(read(&["--keys-file"], &[]).is_err());
     }
 }

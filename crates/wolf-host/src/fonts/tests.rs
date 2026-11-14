@@ -138,6 +138,47 @@ fn a_wolfx_file_is_refused_even_under_a_font_name() {
 }
 
 #[test]
+fn a_wrapped_font_is_never_listed_read_or_handed_to_the_font_database() {
+    let wrapped = b"WOLFX\x00\x01\x02".to_vec();
+    let mut files = MemoryFiles::new();
+    for path in [
+        "a.ttf.wolfx",
+        "Fonts/b.OTF.WOLFX",
+        "Data/fonts/deep/c.ttc.wolfx",
+    ] {
+        files.insert(path, wrapped.clone());
+    }
+    files.insert("Custom.ttf", synthetic_font("Custom Face"));
+    // Not one of the wrapped fonts is listed as a font file, so none is read.
+    assert_eq!(font_file_paths(&files), ["Custom.ttf"]);
+    let library = game_font_library(&files);
+    assert_eq!(library.len(), 1);
+
+    // Bytes that start with the magic add no face, whatever name they were found under.
+    let mut library = FontLibrary::new();
+    library.add_font_data(wrapped);
+    assert!(library.is_empty());
+}
+
+#[test]
+fn a_game_with_only_wrapped_fonts_falls_back_to_the_stand_in_font() {
+    let mut files = MemoryFiles::new();
+    files.insert("Fancy.ttf.wolfx", b"WOLFX\x00\x01\x02".to_vec());
+    let game = game_font_library(&files);
+    assert!(game.is_empty());
+    let mut system = FontLibrary::new();
+    system.add_font_data(synthetic_font("MS Gothic"));
+    let mut engine = FontEngine::new();
+    assign_fonts(
+        &mut engine,
+        &names(["Fancy", "", "", ""]),
+        &game,
+        Some(&system),
+    );
+    assert_eq!(engine.font_name(0), Some("MS Gothic"));
+}
+
+#[test]
 fn the_primary_face_is_what_assign_fonts_loads_at_the_given_weight() {
     let game = library(&["Primary"]);
     let face = primary_face("primary", &game, None, DEFAULT_UI_FONT_WEIGHT).unwrap();

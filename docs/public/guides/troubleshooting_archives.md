@@ -32,8 +32,9 @@ Ensure the target directory contains either:
 The engine refuses to start with a Pro-protection message, or prompts for a game passphrase.
 
 ### Cause
-- **WOLF RPG Editor Pro protection:** EasyWolf intentionally refuses Pro-protected games and `.wolfx` files.
+- **WOLF RPG Editor Pro protection:** EasyWolf intentionally refuses Pro-protected games. A Pro-protected header, or any `.wolfx` file other than a wrapped font, halts playback immediately. The one exception is a wrapped commercial font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`): it is never read and an open-source fallback font is used instead, so a game whose only `.wolfx` files are fonts still plays.
 - **Creator-set passphrase:** A standard package built with a custom creator passphrase requires that passphrase to run.
+- **Opted-out game:** A game whose developer asked not to be played with EasyWolf stops with `The developer of this game has asked that it not be played with EasyWolf.` The built-in list matches by SHA-256 hash only.
 
 ### Solution
 If the game's creator supplied a passphrase, pass it via CLI or environment variable (it stays strictly in memory on your device):
@@ -45,6 +46,14 @@ wolf-desktop --game-passphrase 0x1234ABCD path/to/game
 export EASYWOLF_GAME_PASSPHRASE=0x1234ABCD
 wolf-desktop path/to/game
 ```
+
+For a package with a custom framing profile, you can add an optional local `keys.toml` alongside the passphrase. It only adds to EasyWolf's built-in parameters (see [Optional Local keys.toml](packaging_assets.md#2-optional-local-keystoml-additive-extension)):
+```bash
+wolf-desktop --keys-file path/to/keys.toml path/to/game
+# or
+export EASYWOLF_KEYS_FILE=path/to/keys.toml
+```
+On Android place `keys.toml` beside `game-passphrase.txt`; in the browser, drop it on the drop zone or paste and import it in the "Archive keys (optional)" panel.
 
 ---
 

@@ -6,9 +6,14 @@
 //! The refusal is recognised from the outcome of the plain reading, never by
 //! decoding what is locked.
 
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::fmt;
+use std::rc::Rc;
 
-use wolf_parsers::protection::{PROTECTED_MESSAGE, dat_is_protected};
+use wolf_parsers::protection::{
+    PROTECTED_MESSAGE, WolfxKind, dat_is_protected, is_wolfx, is_wolfx_font_name, wolfx_kind,
+};
 
 use crate::files::GameFiles;
 use crate::opt_out::{OPT_OUT, OPT_OUT_MESSAGE, OptOut, files_opted_out};
@@ -24,7 +29,7 @@ pub enum Refusal {
     NeedsKey,
     /// The game passphrase the player gave does not open the package.
     WrongKey,
-    /// The developer of the game asked that it not be played with `EASYWolf`
+    /// The developer of the game asked that it not be played with `EasyWolf`
     /// ([`crate::opt_out`]).
     OptedOut,
 }
@@ -97,9 +102,64 @@ fn is_protect_target(name: &str) -> bool {
             || lower.starts_with("maptree"))
 }
 
+/// How many folders [`has_wolfx_file`] lists at most.
+const WOLFX_WALK_MAX_FOLDERS: usize = 100_000;
+
+/// How many entries [`has_wolfx_file`] looks at most.
+const WOLFX_WALK_MAX_ENTRIES: usize = 1_000_000;
+
+/// Whether the last part of `path` (`/` or `\\` separated) is a per-file
+/// protected (`.wolfx`) name that does not wrap a font. Nothing is read.
+pub(crate) fn is_wrapped_non_font(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    is_wolfx(name, &[]) && !is_wolfx_font_name(name)
+}
+
+/// Whether the file called `name` holding `bytes` is protected data that is
+/// not a font: it begins with the `WOLFX` magic or is named `.wolfx`, and its
+/// name is not a font's (a wrapped or plain font is never read).
+pub(crate) fn is_protected_payload(name: &str, bytes: &[u8]) -> bool {
+    let head = bytes.get(..WOLFX_HEAD_LEN).unwrap_or(bytes);
+    wolfx_kind(name, head) == Some(WolfxKind::Other)
+}
+
+/// How many leading bytes tell a protected file by its magic.
+const WOLFX_HEAD_LEN: usize = 5;
+
+/// Whether any file of `files`, in any folder, is a per-file protected
+/// (`.wolfx`) file that does not wrap a font. Every folder is listed once,
+/// by name only: no file is read. The walk stops after
+/// [`WOLFX_WALK_MAX_FOLDERS`] folders or [`WOLFX_WALK_MAX_ENTRIES`] entries; a
+/// file past those limits is caught when the game reads it.
+fn has_wolfx_file(files: &dyn GameFiles) -> bool {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut pending = vec![String::new()];
+    let mut folders = 0usize;
+    let mut entries = 0usize;
+    while let Some(dir) = pending.pop() {
+        if folders >= WOLFX_WALK_MAX_FOLDERS {
+            return false;
+        }
+        folders += 1;
+        for path in files.list(&dir) {
+            entries += 1;
+            if entries > WOLFX_WALK_MAX_ENTRIES {
+                return false;
+            }
+            if is_wrapped_non_font(&path) {
+                return true;
+            }
+            if path != dir && seen.insert(path.clone()) {
+                pending.push(path);
+            }
+        }
+    }
+    false
+}
+
 /// Whether a protect target among `files` carries an indicator the free
 /// editor never writes. Only the head of each file is looked at.
-fn has_protected_data(files: &dyn GameFiles) -> bool {
+fn has_protected_dat(files: &dyn GameFiles) -> bool {
     files
         .list("BasicData")
         .iter()
@@ -109,6 +169,78 @@ fn has_protected_data(files: &dyn GameFiles) -> bool {
                 .read(path)
                 .is_some_and(|bytes| dat_is_protected(&bytes))
         })
+}
+
+/// The files of a running game, with a guard on what it reads: a file that is
+/// not a font and holds protected data (the `WOLFX` magic, whatever its name)
+/// is never handed on. The read answers nothing, and the guard remembers that
+/// the game met protected data ([`Self::tripped`]); the engine then halts with
+/// [`Refusal::Protected`] instead of playing on without the file.
+///
+/// Whole-file reads are checked. A range source ([`GameFiles::open_source`]) is
+/// handed on as it is: those are the archives of a game, whose entries were
+/// checked when they were opened.
+#[derive(Debug)]
+pub struct ProtectionGuard {
+    inner: Rc<dyn GameFiles>,
+    tripped: Cell<bool>,
+}
+
+impl ProtectionGuard {
+    pub fn new(inner: Rc<dyn GameFiles>) -> Self {
+        Self {
+            inner,
+            tripped: Cell::new(false),
+        }
+    }
+
+    /// Whether a read met protected data.
+    pub fn tripped(&self) -> bool {
+        self.tripped.get()
+    }
+}
+
+impl GameFiles for ProtectionGuard {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        let bytes = self.inner.read(path)?;
+        if is_protected_payload(path.rsplit(['/', '\\']).next().unwrap_or(path), &bytes) {
+            self.tripped.set(true);
+            return None;
+        }
+        Some(bytes)
+    }
+
+    fn list(&self, dir: &str) -> Vec<String> {
+        self.inner.list(dir)
+    }
+
+    fn is_pending(&self, path: &str) -> bool {
+        self.inner.is_pending(path)
+    }
+
+    fn refusal(&self) -> Option<Refusal> {
+        self.tripped
+            .get()
+            .then_some(Refusal::Protected)
+            .or_else(|| self.inner.refusal())
+    }
+
+    fn open_source(&self, path: &str) -> Option<Rc<dyn wolf_parsers::ByteSource>> {
+        self.inner.open_source(path)
+    }
+
+    #[cfg(feature = "mem-stats")]
+    fn held_bytes(&self) -> usize {
+        self.inner.held_bytes()
+    }
+}
+
+/// Whether `files` holds protected data: a protect target with an indicator
+/// the free editor never writes, or a per-file protected (`.wolfx`) file that
+/// does not wrap a font. Wrapped fonts (`.ttf.wolfx`, `.otf.wolfx`,
+/// `.ttc.wolfx`) do not refuse a game; the player never reads them.
+fn has_protected_data(files: &dyn GameFiles) -> bool {
+    has_protected_dat(files) || has_wolfx_file(files)
 }
 
 /// Why the game in `files` is not played, if it is not: a container that was
@@ -169,7 +301,7 @@ mod tests {
     fn the_messages_are_the_ones_players_read() {
         assert_eq!(
             Refusal::Protected.to_string(),
-            "This game uses WOLF RPG Editor Pro protection, which EASYWolf does not support."
+            "This game uses WOLF RPG Editor Pro protection, which EasyWolf does not support."
         );
         assert_eq!(
             Refusal::UnsupportedVersion.to_string(),
@@ -188,20 +320,18 @@ mod tests {
         .unwrap();
         let mut files = MemoryFiles::new();
         files.insert("BasicData/Game.dat", bytes.clone());
-        let print: &'static str = Box::leak(crate::opt_out::fingerprint(&bytes).into_boxed_str());
+        let print: &'static str = Box::leak(crate::opt_out::sha256_hex(&bytes).into_boxed_str());
         let listed = [OptOut {
-            title: "",
-            fingerprint: print,
+            title_sha256: "",
+            game_dat_sha256: print,
         }];
 
         assert_eq!(refusal_of_with(&files, &[]), None);
         assert_eq!(refusal_of(&files), None, "the shipped list is empty");
         let refusal = refusal_of_with(&files, &listed);
         assert_eq!(refusal, Some(Refusal::OptedOut));
-        assert_eq!(
-            refusal.unwrap().to_string(),
-            "The developer of this game has asked that it not be played with EASYWolf."
-        );
+        assert_eq!(refusal.unwrap().to_string(), OPT_OUT_MESSAGE);
+        assert!(OPT_OUT_MESSAGE.contains("EasyWolf"));
         assert!(!Refusal::OptedOut.wants_key());
     }
 
@@ -264,5 +394,106 @@ mod tests {
         files.insert("BasicData/Game.dat", plain);
         files.insert("BasicData/Notes.dat", flagged);
         assert_eq!(refusal_of(&files), None);
+    }
+
+    #[test]
+    fn the_guard_withholds_protected_data_and_remembers_it() {
+        let mut inner = MemoryFiles::new();
+        inner.insert("Pic/a.png", b"\x89PNG".to_vec());
+        inner.insert("Pic/b.png", b"WOLFX\x00\x01\x02".to_vec());
+        inner.insert("Fonts/c.ttf", b"WOLFX\x00\x01\x02".to_vec());
+        let guard = ProtectionGuard::new(Rc::new(inner));
+
+        assert_eq!(guard.read("Pic/a.png"), Some(b"\x89PNG".to_vec()));
+        assert_eq!(guard.read("Missing.png"), None);
+        // A font is never read by the player, so it does not trip the guard.
+        assert!(guard.read("Fonts/c.ttf").is_some());
+        assert!(!guard.tripped());
+        assert_eq!(guard.refusal(), None);
+
+        assert_eq!(guard.read("Pic/b.png"), None);
+        assert!(guard.tripped());
+        assert_eq!(guard.refusal(), Some(Refusal::Protected));
+        assert_eq!(guard.list("Pic"), ["Pic/a.png", "Pic/b.png"]);
+    }
+
+    fn files_of(paths: &[&str]) -> MemoryFiles {
+        let mut files = MemoryFiles::new();
+        for path in paths {
+            files.insert(path, b"WOLFX\x00\x01\x02".to_vec());
+        }
+        files
+    }
+
+    #[test]
+    fn a_protected_file_deep_in_a_folder_refuses_the_game() {
+        let files = files_of(&["BasicData/Game.dat", "Pic/Hero/Faces/Deep/face.png.wolfx"]);
+        assert_eq!(refusal_of(&files), Some(Refusal::Protected));
+        let at_the_top = files_of(&["script.txt.wolfx"]);
+        assert_eq!(refusal_of(&at_the_top), Some(Refusal::Protected));
+        let in_a_font_folder = files_of(&["Fonts/a.ttf.wolfx", "Fonts/notes.wolfx"]);
+        assert_eq!(refusal_of(&in_a_font_folder), Some(Refusal::Protected));
+    }
+
+    #[test]
+    fn wrapped_fonts_alone_do_not_refuse_the_game() {
+        let files = files_of(&[
+            "Fonts/a.ttf.wolfx",
+            "Fonts/b.OTF.WOLFX",
+            "Data/Fonts/c.ttc.wolfx",
+            "Fonts/plain.ttf",
+        ]);
+        assert_eq!(refusal_of(&files), None);
+    }
+
+    #[test]
+    fn a_game_without_protected_files_is_not_refused() {
+        let files = files_of(&[
+            "BasicData/Game.dat",
+            "Pic/a.png",
+            "wolfx.txt",
+            "Notes/wolfx",
+        ]);
+        assert_eq!(refusal_of(&files), None);
+        assert_eq!(refusal_of(&MemoryFiles::new()), None);
+    }
+
+    #[test]
+    fn the_protected_suffix_is_matched_in_any_letter_case() {
+        for path in ["Pic/a.PNG.WOLFX", "Pic/a.png.WolfX", "a.Wolfx"] {
+            assert_eq!(
+                refusal_of(&files_of(&[path])),
+                Some(Refusal::Protected),
+                "{path}"
+            );
+        }
+        // Only the name decides: a folder called `x.wolfx` is not a protected file.
+        assert_eq!(refusal_of(&files_of(&["x.wolfx.d/a.png"])), None);
+    }
+
+    /// Lists a fresh set of folders under every folder, forever.
+    #[derive(Debug, Default)]
+    struct EndlessFiles {
+        calls: std::cell::Cell<usize>,
+    }
+
+    impl GameFiles for EndlessFiles {
+        fn read(&self, _path: &str) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn list(&self, _dir: &str) -> Vec<String> {
+            let call = self.calls.get();
+            self.calls.set(call + 1);
+            (0..20).map(|index| format!("{call}_{index}")).collect()
+        }
+    }
+
+    #[test]
+    fn the_walk_for_protected_files_is_bounded() {
+        let files = EndlessFiles::default();
+        assert_eq!(refusal_of(&files), None);
+        assert!(files.calls.get() <= WOLFX_WALK_MAX_FOLDERS + 1);
+        assert!(files.calls.get() > 1_000, "it did walk");
     }
 }

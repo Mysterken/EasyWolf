@@ -614,6 +614,69 @@ fn a_renamed_data_file_beside_gamepro_is_refused_without_reading_anything() {
 }
 
 #[test]
+fn a_protected_file_that_is_not_a_font_refuses_the_game_by_its_name() {
+    let names = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    for protected in [
+        "G/Data/Pic/deep/a.png.wolfx",
+        "G\\Data\\Pic\\a.png.WOLFX",
+        "G/Data/script.WolfX",
+    ] {
+        assert_eq!(
+            refusal_for_paths(&names(&["G/Data/BasicData/Game.dat", protected])),
+            Some(Refusal::Protected),
+            "{protected}"
+        );
+        let items: Vec<(String, ())> = vec![(protected.to_owned(), ())];
+        let read = |()| -> Result<Vec<u8>, SideloadError> { panic!("nothing is read") };
+        let error = ingest(items, read).unwrap_err();
+        assert_eq!(error.to_string(), Refusal::Protected.to_string());
+    }
+    // A wrapped font does not refuse the game.
+    assert_eq!(
+        refusal_for_paths(&names(&[
+            "G/Data/BasicData/Game.dat",
+            "G/Data/Fonts/a.ttf.wolfx",
+            "G/Data/Fonts/b.OTF.WOLFX",
+            "G/Data/Fonts/c.ttc.wolfx",
+        ])),
+        None
+    );
+}
+
+#[test]
+fn a_wrapped_font_is_ingested_untouched_and_never_taken_for_a_font() {
+    let wrapped = b"WOLFX\x00\x01\x02".to_vec();
+    let items = vec![
+        ("G/Data/BasicData/Game.dat".to_owned(), b"dat".to_vec()),
+        ("G/Data/Fonts/a.ttf.wolfx".to_owned(), wrapped.clone()),
+        ("G/Fancy.otf.wolfx".to_owned(), wrapped.clone()),
+    ];
+    let loaded = ingest(items, Ok).unwrap();
+    assert_eq!(
+        loaded.files.read("Fonts/a.ttf.wolfx"),
+        Some(wrapped),
+        "the bytes are kept as they are"
+    );
+    assert!(loaded.fonts.is_empty(), "no wrapped font is a font to load");
+}
+
+#[test]
+fn a_payload_with_the_protected_magic_refuses_the_game_unless_it_is_a_font() {
+    let wrapped = b"WOLFX\x00\x01\x02".to_vec();
+    let items = |name: &str| {
+        vec![
+            ("G/Data/BasicData/Game.dat".to_owned(), b"dat".to_vec()),
+            (format!("G/Data/{name}"), wrapped.clone()),
+        ]
+    };
+    let error = ingest(items("Pic/a.png"), Ok).unwrap_err();
+    assert_eq!(error.to_string(), Refusal::Protected.to_string());
+    // A font name is never read by the player, whatever it holds.
+    assert!(ingest(items("Fonts/a.ttf"), Ok).is_ok());
+    assert!(ingest(items("Fonts/a.otf.wolfx"), Ok).is_ok());
+}
+
+#[test]
 fn a_folder_of_a_renamed_protected_archive_is_refused_by_its_names() {
     let root = std::env::temp_dir().join(format!("easywolf-pro-{}", std::process::id()));
     let game = root.join("MyGame");

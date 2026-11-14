@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use wolf_parsers::{ByteSource, WolfArchive, WolfArchiveError};
+use wolf_parsers::{ArchiveKeyConfig, ByteSource, WolfArchive, WolfArchiveError};
 
 use crate::files::{GameFiles, MemoryFiles, data_path, is_archive_name};
 use crate::refusal::Refusal;
@@ -90,6 +90,22 @@ pub trait ContainerProvider {
         self.mount(name, bytes)
     }
 
+    /// [`Self::mount_keyed`] with the archive key configuration the registry holds. A
+    /// format that has no use for it ignores it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mount`].
+    fn mount_configured(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        key: Option<&[u8]>,
+        _config: &ArchiveKeyConfig,
+    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        self.mount_keyed(name, bytes, key)
+    }
+
     /// [`Self::mount_keyed`] for a container that is read from `src` by byte
     /// ranges, not handed over whole. The default reads the whole source and
     /// mounts the bytes, so a format that has no use for ranges is not
@@ -109,6 +125,25 @@ pub trait ContainerProvider {
         self.mount_keyed(name, bytes, key)
     }
 
+    /// [`Self::mount_source`] with the archive key configuration the registry holds. The
+    /// default reads the whole source and mounts the bytes
+    /// ([`Self::mount_configured`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mount_source`].
+    fn mount_source_configured(
+        &self,
+        name: &str,
+        src: Rc<dyn ByteSource>,
+        key: Option<&[u8]>,
+        config: &ArchiveKeyConfig,
+    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let bytes =
+            read_whole(&*src).map_err(|error| ContainerError::Unreadable(error.to_string()))?;
+        self.mount_configured(name, bytes, key, config)
+    }
+
     /// Whether containers of this format found among a game's files are
     /// mounted below them. A format that stands for a whole game (a ZIP of
     /// the game folder) says no.
@@ -122,6 +157,9 @@ pub struct ContainerRegistry {
     providers: Vec<Box<dyn ContainerProvider>>,
     /// The game passphrase the player gave ([`Self::with_game_passphrase`]).
     game_passphrase: RefCell<Option<Vec<u8>>>,
+    /// The archive key configuration `.wolf` archives are opened with: the
+    /// platform default, plus what the player added ([`Self::merge_archive_keys`]).
+    archive_keys: RefCell<ArchiveKeyConfig>,
 }
 
 impl ContainerRegistry {
@@ -137,6 +175,7 @@ impl ContainerRegistry {
                 Box::new(WolfArchiveProvider),
             ],
             game_passphrase: RefCell::new(None),
+            archive_keys: RefCell::new(ArchiveKeyConfig::platform_default()),
         }
     }
 
@@ -159,6 +198,23 @@ impl ContainerRegistry {
     /// Whether an game passphrase was given.
     pub fn has_game_passphrase(&self) -> bool {
         self.game_passphrase.borrow().is_some()
+    }
+
+    /// Adds the entries of `overlay` to the archive key configuration, keeping
+    /// the ones it already holds, for the containers mounted from now on.
+    pub fn merge_archive_keys(&self, overlay: ArchiveKeyConfig) {
+        self.archive_keys.borrow_mut().merge(overlay);
+    }
+
+    /// Replaces the archive key configuration, for the containers mounted from
+    /// now on.
+    pub fn set_archive_keys(&self, config: ArchiveKeyConfig) {
+        *self.archive_keys.borrow_mut() = config;
+    }
+
+    /// Whether the archive key configuration differs from the platform default.
+    pub fn has_custom_archive_keys(&self) -> bool {
+        *self.archive_keys.borrow() != ArchiveKeyConfig::platform_default()
     }
 
     /// The registry with `provider` added after the ones it holds: of two
@@ -203,7 +259,13 @@ impl ContainerRegistry {
         let provider = self
             .provider_for(name, head)
             .ok_or_else(|| ContainerError::Unclaimed(name.to_owned()))?;
-        provider.mount_keyed(name, bytes, self.game_passphrase.borrow().as_deref())
+        let config = self.archive_keys.borrow().clone();
+        provider.mount_configured(
+            name,
+            bytes,
+            self.game_passphrase.borrow().as_deref(),
+            &config,
+        )
     }
 
     /// [`Self::mount`] for a container read from `src` by byte ranges: only
@@ -226,7 +288,13 @@ impl ContainerRegistry {
         let provider = self
             .provider_for(name, &head[..have])
             .ok_or_else(|| ContainerError::Unclaimed(name.to_owned()))?;
-        provider.mount_source(name, src, self.game_passphrase.borrow().as_deref())
+        let config = self.archive_keys.borrow().clone();
+        provider.mount_source_configured(
+            name,
+            src,
+            self.game_passphrase.borrow().as_deref(),
+            &config,
+        )
     }
 }
 
@@ -288,7 +356,17 @@ impl ContainerProvider for WolfArchiveProvider {
         bytes: Vec<u8>,
         key: Option<&[u8]>,
     ) -> Result<Rc<dyn GameFiles>, ContainerError> {
-        let archive = WolfArchive::open_with(&bytes, key)?;
+        self.mount_configured(name, bytes, key, &ArchiveKeyConfig::platform_default())
+    }
+
+    fn mount_configured(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        key: Option<&[u8]>,
+        config: &ArchiveKeyConfig,
+    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let archive = WolfArchive::open_with_config(&bytes, key, config)?;
         Ok(Rc::new(WolfArchiveFiles::new(
             archive,
             Rc::new(bytes),
@@ -304,7 +382,17 @@ impl ContainerProvider for WolfArchiveProvider {
         src: Rc<dyn ByteSource>,
         key: Option<&[u8]>,
     ) -> Result<Rc<dyn GameFiles>, ContainerError> {
-        let archive = WolfArchive::open_source(&*src, key)?;
+        self.mount_source_configured(name, src, key, &ArchiveKeyConfig::platform_default())
+    }
+
+    fn mount_source_configured(
+        &self,
+        name: &str,
+        src: Rc<dyn ByteSource>,
+        key: Option<&[u8]>,
+        config: &ArchiveKeyConfig,
+    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let archive = WolfArchive::open_source_with_config(&*src, key, config)?;
         Ok(Rc::new(WolfArchiveFiles::from_source(
             archive,
             src,
@@ -680,6 +768,34 @@ mod tests {
         assert_eq!(
             registry.mount("Pack.xyz", vec![1, 2, 3]).unwrap_err(),
             ContainerError::Unclaimed("Pack.xyz".to_owned())
+        );
+    }
+
+    /// The registry starts from the platform's archive keys, adds what the player gives and can
+    /// be set back; none of it needs a key file, the values here are placeholders.
+    #[test]
+    fn archive_keys_start_at_the_platform_default_and_take_additions() {
+        let overlay =
+            ArchiveKeyConfig::from_str("v3_v6_candidates = [\"AA 11 00 01 02\"]").unwrap();
+        let registry = ContainerRegistry::builtin();
+        assert!(!registry.has_custom_archive_keys());
+        // The builder style keeps the keys as they are.
+        let locked = ContainerRegistry::builtin().with_game_passphrase(vec![1, 2, 3]);
+        assert!(!locked.has_custom_archive_keys());
+
+        registry.merge_archive_keys(ArchiveKeyConfig::empty());
+        assert!(!registry.has_custom_archive_keys(), "nothing was added");
+        registry.merge_archive_keys(overlay.clone());
+        assert!(registry.has_custom_archive_keys());
+        registry.merge_archive_keys(overlay);
+        assert!(registry.has_custom_archive_keys());
+
+        registry.set_archive_keys(ArchiveKeyConfig::platform_default());
+        assert!(!registry.has_custom_archive_keys());
+        registry.set_archive_keys(ArchiveKeyConfig::empty());
+        assert_eq!(
+            registry.has_custom_archive_keys(),
+            ArchiveKeyConfig::empty() != ArchiveKeyConfig::platform_default()
         );
     }
 

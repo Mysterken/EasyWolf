@@ -32,6 +32,31 @@ fn host_with_fog() -> EngineHost {
 }
 
 #[test]
+fn the_game_halts_when_it_reads_protected_data_that_is_not_a_font() {
+    let mut files = MemoryFiles::new();
+    files.insert("Fog/sky.png", RED_PNG.to_vec());
+    files.insert("Fog/locked.png", b"WOLFX\x00\x01\x02".to_vec());
+    files.insert("Fonts/locked.ttf", b"WOLFX\x00\x01\x02".to_vec());
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Rc::new(files));
+    let mut host = EngineHost::new(game);
+    let reader = host.files.clone().unwrap();
+
+    // A font that is wrapped is never read by the player, so it does not stop the game.
+    assert!(reader.read("Fonts/locked.ttf").is_some());
+    assert!(reader.read("Fog/sky.png").is_some());
+    host.step();
+    assert!(!host.should_exit);
+    assert_eq!(host.halted_by, None);
+
+    // Protected data anywhere else is never handed to the engine, and ends the game.
+    assert_eq!(reader.read("Fog/locked.png"), None);
+    host.step();
+    assert!(host.should_exit);
+    assert_eq!(host.halted_by, Some(Refusal::Protected));
+}
+
+#[test]
 fn a_new_panorama_is_loaded_and_restarts_its_scroll() {
     let mut host = host_with_fog();
     host.panorama_accum = (5.0, 5.0);

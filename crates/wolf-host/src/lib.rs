@@ -150,3 +150,4 @@ pub use slint_overlay::{
 };
 pub use text_entry::{Composition, EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};
+pub use wolf_parsers::{ArchiveKeyConfig, KeyConfigError};

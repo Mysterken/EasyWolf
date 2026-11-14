@@ -172,7 +172,7 @@ wolf-desktop path/to/game</code></pre>
 
 <div class="trouble-box trouble-diagnosis">
   <div class="trouble-box-label">🔍 Root Cause & Diagnosis</div>
-  The game package uses a custom creator-set passphrase, or uses WOLF RPG Editor Pro protection (which EasyWolf refuses).
+  The game package uses a custom creator-set passphrase, or uses WOLF RPG Editor Pro protection (which EasyWolf refuses; only wrapped <code>.ttf.wolfx</code>, <code>.otf.wolfx</code> and <code>.ttc.wolfx</code> fonts are tolerated, and they are replaced by an open-source fallback font).
 </div>
 
 <div class="trouble-box trouble-solution">
@@ -181,6 +181,7 @@ wolf-desktop path/to/game</code></pre>
   <pre><code class="language-bash">wolf-desktop --game-passphrase 0x1234ABCD path/to/game
 # or
 EASYWOLF_GAME_PASSPHRASE=0x1234ABCD wolf-desktop path/to/game</code></pre>
+  <p>An optional local <code>keys.toml</code> adds to the built-in archive parameters: <code>--keys-file path/to/keys.toml</code> or <code>EASYWOLF_KEYS_FILE</code> on desktop, a <code>keys.toml</code> beside <code>game-passphrase.txt</code> on Android, or a drop or import in the web player.</p>
   <p>For package mounting checks, see <a href="troubleshooting_archives.html">Package Mounting & Path Mismatches</a>.</p>
 </div>
 

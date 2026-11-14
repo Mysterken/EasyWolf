@@ -35,7 +35,18 @@ Technical breakdown of the `wolf-parsers` crate, Kaitai Struct integration, `bin
 EasyWolf reads standard game packages bundled by the editor strictly in memory while the game runs, mirroring `Game.exe`:
 - No decoded package data is ever written to disk, browser storage, or caches.
 - No extraction, listing-and-dumping API, or command-line dumper exists.
-- Games or `.wolfx` files using WOLF RPG Editor Pro protection are recognized and refused.
+- Games using WOLF RPG Editor Pro protection are recognized and refused: a protected header or any `.wolfx` file other than a wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) stops playback immediately. A wrapped font is never read; an open-source fallback font is substituted.
+
+---
+
+## Archive Framing Candidates (`ArchiveKeyConfig`)
+
+`WolfArchive` reads an archive with the framing parameters (passwords, seeds, salts, blocks) held by an `ArchiveKeyConfig`:
+
+- **Built-in defaults:** The editor's standard runtime parameters are compiled in with the `default-framing` Cargo feature, which is on by default. `ArchiveKeyConfig::platform_default()` starts from them; `ArchiveKeyConfig::empty()` holds nothing. `cargo build -p wolf-parsers --no-default-features` ships empty defaults, so the reader opens only archives whose framing a user adds.
+- **Additive merge:** `ArchiveKeyConfig::merge()` adds a user's own candidates to the defaults and never takes one away. The host registry exposes this as `merge_archive_keys()`.
+- **Optional `keys.toml`:** `ArchiveKeyConfig::from_str` parses a small TOML subset (see [Package Passphrases & Protected Games](../guides/packaging_assets.md#2-optional-local-keystoml-additive-extension)). A parse error names the line and the field and never repeats the bytes written there. The file is optional; EasyWolf ships none.
+- **Wrapped-font helper:** `is_wolfx_font_name` tells a wrapped font name (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`, in any letter case) from any other `.wolfx` name.
 
 ---
 
@@ -67,7 +78,7 @@ EasyWolf provides flexible stream reading across desktop, Android, and web targe
 
 - **Zero `unsafe` Code:** `#![forbid(unsafe_code)]` across the parser crate with strict bounds checking and bounded allocations.
 - **Wrapping Arithmetic:** Numeric parsers use explicit wrapping operations (`wrapping_add`, `wrapping_sub`) to match 32-bit x86 behavior safely without overflow panics.
-- **Pro Protection Refusal:** Packages protected by **WOLF RPG Editor Pro** are detected and refused with a user-facing message.
+- **Pro Protection Refusal:** Packages protected by **WOLF RPG Editor Pro** are detected and refused with a user-facing message (`WolfArchiveError::Protected` in the parser crate, `Refusal::Protected` in the host). The only `.wolfx` exception is a wrapped commercial font, which is left unread and replaced by an open-source fallback font. The crate has no Pro decryption or bypass logic.
 
 ---
 

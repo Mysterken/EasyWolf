@@ -130,7 +130,7 @@ When playing in a web browser, EasyWolf achieves instant startup (under 2 second
 
 ## Package Passphrases & Protected Games
 
-EasyWolf reads games packaged by the editor in memory, and handles creator-passphrased and Pro-protected packages as follows:
+EasyWolf reads games packaged by the editor in memory. It ships the editor's standard runtime parameters and no keys or passphrases chosen by a game's creator, and it handles custom-passphrased, Pro-protected, and opted-out games as follows:
 
 ### 1. Creator-Supplied Passphrases (`--game-passphrase`)
 
@@ -139,10 +139,10 @@ If a game's creator distributed a custom passphrase for a standard packaged game
 **Desktop (CLI / Environment):**
 ```bash
 # Pass creator-provided passphrase in hexadecimal via CLI flag
-wolf-desktop MyGame.zip --game-passphrase "4C5D170DDAA1D727C841"
+wolf-desktop MyGame.zip --game-passphrase "00010203"
 
 # Or via environment variable
-export EASYWOLF_GAME_PASSPHRASE="4C5D170DDAA1D727C841"
+export EASYWOLF_GAME_PASSPHRASE="00010203"
 wolf-desktop path/to/MyGame/
 ```
 
@@ -152,15 +152,61 @@ Place the hexadecimal passphrase in `game-passphrase.txt` inside the app's exter
 **Web (Browser Prompt):**
 When a custom-passphrased game is loaded in the web player, the browser prompts for the passphrase and keeps it locally on your device.
 
-### 2. Commercial "Pro" Protection Notice
+### 2. Optional Local `keys.toml` (Additive Extension)
 
-Games packaged with **WOLF RPG Editor Pro** protection are intentionally unsupported. EasyWolf detects protected packages and stops with a refusal message rather than reading protected data:
+Out of the box EasyWolf opens standard, uncustomized packages with the editor's default runtime framing parameters, which `wolf-parsers` compiles in through the **`default-framing`** Cargo feature (on by default). A `keys.toml` is an *optional extension* for future or custom framing profiles: it lists extra candidates the archive reader may try, **in addition to** the built-in ones. It never replaces or removes a built-in candidate, EasyWolf ships no `keys.toml`, and a game that opens without one needs none.
+
+| Platform | How to supply it |
+| :--- | :--- |
+| **Desktop** | `--keys-file <PATH>` or `EASYWOLF_KEYS_FILE`. A `keys.toml` found next to the executable, in the game's folder (or the folder an archive sits in), or in the OS config directory (`$XDG_CONFIG_HOME/easywolf/keys.toml` or `~/.config/easywolf/keys.toml` on Linux, `%APPDATA%\EasyWolf\keys.toml` on Windows, `~/Library/Application Support/EasyWolf/keys.toml` on macOS) is added automatically, and an explicit file is added on top of those. An explicit path must exist and be valid, or startup stops with an error; a missing auto-discovered file is ignored, and an invalid one is skipped with a warning. |
+| **Android** | Place `keys.toml` beside `game-passphrase.txt` in the app's files directory. An invalid file produces a warning and startup continues. |
+| **Web** | Drop `keys.toml` on the drop zone, or paste it into the "Archive keys (optional)" panel and press Import. It is kept in your browser's `localStorage` only and is never uploaded. |
+
+The file is a small subset of TOML: `#` comments, `name = ["hex", ...]` lists, and one `[v8_legacy_seeds]` section. A hexadecimal value is a quoted string of byte pairs; spaces, colons, and a `0x` prefix are ignored. This example uses placeholder bytes only:
+
+```toml
+# keys.toml (placeholder bytes for illustration)
+v3_v6_candidates = ["00 01 02 03"]
+v8_350_salts = ["00 01 02"]
+
+[v8_legacy_seeds]
+v300 = ["00 01 02 03 04 05 06 07"]
+```
+
+| Name | Value | Used for |
+| :--- | :--- | :--- |
+| `v3_v6_candidates` | hex, any length | classic v3 and v6 archives |
+| `v8_331_keys` | hex, 53 bytes | v8 archives of crypt version `0x14B` |
+| `v8_350_salts` | hex, 3 bytes | v8 archives of crypt version `0x15E` |
+| `v8_legacy_seeds.v2`, `.v300`, `.v314` | hex, any length | older v8 archives (crypt versions `0x000`, `0x12C`, `0x13A`) |
+| `v8_legacy_seeds.chacha` | `{ key = "32 bytes", nonce = "12 bytes" }` | v8 archives of crypt version `0x064` |
+
+A parse error names the line and the field, and never repeats the bytes written there. The contents stay in memory on your device.
+
+To build `wolf-parsers` without the compiled-in standard framing parameters (an empty candidate list that only a `keys.toml` fills), see [Building EasyWolf from Source](../tutorials/building_from_source.md#parser-feature-default-framing).
+
+### 3. Pro Protection and `.wolfx` Files
+
+Games packaged with **WOLF RPG Editor Pro** protection are intentionally unsupported. EasyWolf contains no Pro decryption or bypass logic. The rule has two branches:
+
+| Case | What EasyWolf does |
+| :--- | :--- |
+| **Wrapped commercial fonts** (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) in an otherwise unprotected game | The protected font is never read. EasyWolf substitutes an open-source fallback font, so the game stays playable. |
+| **Any other `.wolfx` file**, or a Pro-protected package or data header | Playback halts immediately with the refusal message below: before the game boots when the protection is found at open time, or when the engine first asks for the file at runtime. |
 
 ```text
 This game uses WOLF RPG Editor Pro protection, which EasyWolf does not support.
 ```
 
-Individually protected `.wolfx` files are skipped.
+A game that carries no protected data other than wrapped fonts plays normally.
+
+### 4. Games Opted Out by Their Developers
+
+A developer or rights holder can ask that a game not be played with EasyWolf (see `LEGAL.md` in the repository root for how). The player's built-in refusal list holds only SHA-256 hashes: of the title in `Game.dat` (trimmed UTF-8) or of the bytes of `Game.dat`, and never a readable title. A matching game stops with:
+
+```text
+The developer of this game has asked that it not be played with EasyWolf.
+```
 
 ---
 

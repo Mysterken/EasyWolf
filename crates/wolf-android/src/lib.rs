@@ -89,8 +89,8 @@ mod entry {
     use crate::app::MobileApp;
     use crate::files::{
         ApkFiles, Boot, app_folders, decide_boot, find_sideloaded_data, font_files_in,
-        game_passphrase_file, hide_from_media_scanner, library_root, patches_dir,
-        read_game_passphrase, settings_file, soundfonts_dir,
+        game_passphrase_file, hide_from_media_scanner, keys_file, library_root, patches_dir,
+        read_archive_keys, read_game_passphrase, settings_file, soundfonts_dir,
     };
     use crate::jni_picker::JniPicker;
     use crate::library::{DiskLibrary, LibraryPaths, SessionSetup, scan_dirs, start_session};
@@ -165,6 +165,13 @@ mod entry {
         let key_file = game_passphrase_file(external.as_deref(), internal.as_deref());
         if let Some(key) = key_file.as_deref().and_then(read_game_passphrase) {
             registry.set_game_passphrase(Some(key));
+        }
+        // Extra archive parameters the player left beside it; absent or invalid, start-up goes on.
+        if let Some(config) = keys_file(external.as_deref(), internal.as_deref())
+            .as_deref()
+            .and_then(read_archive_keys)
+        {
+            registry.merge_archive_keys(config);
         }
         let registry = Rc::new(registry);
         #[cfg(feature = "all-files")]
