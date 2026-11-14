@@ -133,16 +133,18 @@ fn saved_screen_camera(quarter: (i32, i32), scale: f32) -> (i32, i32) {
 
 #[test]
 fn the_owner_save_loads_with_the_hero_centred_on_the_view() {
-    // Camera (352, 896) quarter pixels, hero tile (15, 21): 640 x 480 view, 32 px tiles, so
-    // the view's left is 15 * 32 + 16 - 320 and its top 21 * 32 + 16 - 240.
+    // The owner's hand-made save of the sample game (`owner_saves/sample/saveA`, not the live
+    // `Save` folder a Game.exe run rewrites): camera (96, 960) quarter pixels, hero tile (11, 25).
+    // A 640 x 480 view of 32 px tiles centres the hero in x (the view's left is 11 * 32 + 16 - 320)
+    // and is clamped at the bottom of the 30-row map in y (30 * 32 - 480).
     let keys = [(Key::Confirm, 150), (Key::Confirm, 0)];
-    let Some(loaded) = load("wolf_game", "Save", &keys, 300) else {
+    let Some(loaded) = load("wolf_game", "../owner_saves/sample/saveA", &keys, 300) else {
         return;
     };
-    assert_eq!((loaded.map, loaded.saved), (1, (352, 896)));
+    assert_eq!((loaded.map, loaded.saved), (1, (96, 960)));
     assert_eq!(loaded.scale, 2.0);
-    assert_eq!(saved_screen_camera(loaded.saved, loaded.scale), (176, 448));
-    assert_eq!(loaded.shown, (176, 448));
+    assert_eq!(saved_screen_camera(loaded.saved, loaded.scale), (48, 480));
+    assert_eq!(loaded.shown, (48, 480));
 }
 
 #[test]
