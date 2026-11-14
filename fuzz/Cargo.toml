@@ -8,7 +8,7 @@
 #   just fuzz-smoke                        build every target, run each on a dummy input (stable)
 #   just fuzz-parsers fuzz_map 60          a real run (cargo install cargo-fuzz), with the seeds in
 #                                          fuzz/seeds/<target> and the dictionary fuzz/dictionaries/<target>.dict
-#                                          when the target has them (fuzz_map does)
+#                                          (every target has them)
 [package]
 name = "wolf-parsers-fuzz"
 version = "0.0.0"

@@ -1,0 +1,17 @@
+# libFuzzer dictionary for fuzz_save: the markers of a native save (crates/wolf-parsers/src/save_cipher.rs).
+# `just fuzz-parsers` passes it with -dict=. Values are escaped bytes. The envelope is keyed, so a
+# decrypted payload is reached through the seeds; these help the header and the record that follows.
+
+# The header record delimiter, and a record: delimiter, length, title, null, version magic (0x7D, 0x9E).
+delimiter="\x19"
+record_v2="\x19\x05\x00Test\x00\x7D\x00"
+record_v3="\x19\x05\x00Test\x00\x9E\x00"
+magic_v2="\x7D\x00"
+magic_v3="\x9E\x00"
+
+# The v3 header's flag (0x55) and mode (3) at bytes 6 and 8; a v2 header has zero in both.
+v3_flag_mode="\x55\x00\x03"
+
+# A title length that is zero, or reaches past the end of the payload.
+title_empty="\x19\x00\x00"
+title_long="\x19\xFF\xFF"
