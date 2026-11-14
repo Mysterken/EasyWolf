@@ -1,0 +1,248 @@
+# Game Packaging & Asset Compression Guide
+
+This guide covers how to package games for distribution across Desktop, Android, and Web, along with compression techniques to minimize download sizes and optimize loading performance.
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#packaging-standalone-binaries">Packaging Standalone Binaries</a></li>
+    <li><a href="#web-streaming-packages--tools-zip_game-py">Web Streaming Packages (tools/zip_game.py)</a></li>
+    <li><a href="#asset-compression-techniques">Asset Compression Techniques</a></li>
+    <li><strong>Subsections:</strong>
+      <ul>
+        <li><a href="packaging_desktop.html">Standalone Desktop Binaries</a></li>
+        <li><a href="packaging_assets.html">Asset Packaging & Archive Formats</a></li>
+        <li><a href="packaging_mobile_web.html">Web PWA & Android Distribution</a></li>
+      </ul>
+    </li>
+  </ul>
+</details>
+
+<div class="interactive-command-builder" id="package-command-builder">
+  <div class="builder-header">🛠️ Interactive Packaging Command Generator</div>
+  <div class="builder-grid">
+    <div class="builder-field">
+      <label for="pkg-platform">Target Platform:</label>
+      <select id="pkg-platform">
+        <option value="windows">Windows x86_64 (Standalone Folder)</option>
+        <option value="linux">Linux / Steam Deck (Portable Folder)</option>
+        <option value="macos">macOS (.app Bundle)</option>
+        <option value="apk">Android APK (Standalone Game)</option>
+        <option value="apk-storage">Android APK (Engine App with All-Files Access)</option>
+        <option value="web-zip">Web Streaming Archive (.zip)</option>
+        <option value="docker-web">Headless Docker: Web PWA</option>
+        <option value="docker-linux">Headless Docker: Linux Standalone</option>
+        <option value="docker-android">Headless Docker: Android APK</option>
+      </select>
+    </div>
+    <div class="builder-field">
+      <label for="pkg-gamedir">Game Directory:</label>
+      <input type="text" id="pkg-gamedir" value="./MyWolfGame">
+    </div>
+    <div class="builder-field">
+      <label for="pkg-outdir">Output Directory:</label>
+      <input type="text" id="pkg-outdir" value="dist/">
+    </div>
+    <div class="builder-field" id="field-compress">
+      <label for="pkg-compress-profile">Release Compression:</label>
+      <select id="pkg-compress-profile">
+        <option value="none">none (Fastest, Original Assets)</option>
+        <option value="lossless">lossless (PNG zlib-9 / oxipng)</option>
+        <option value="balanced">balanced (Lossless PNG + Vorbis Audio)</option>
+        <option value="lossy">lossy (8-bit pngquant, TileSet Safe)</option>
+      </select>
+    </div>
+    <div class="builder-field" id="field-soundfont" style="display: none;">
+      <label for="pkg-soundfont">SoundFont .sf2 (Optional):</label>
+      <input type="text" id="pkg-soundfont" placeholder="assets/soundfont.sf2">
+    </div>
+    <div class="builder-field checkboxes">
+      <label id="label-dev" style="display: none;">
+        <input type="checkbox" id="pkg-dev"> Debug build (--dev)
+      </label>
+    </div>
+  </div>
+  <div class="builder-output">
+    <pre><code class="language-bash hljs" id="pkg-output-code">python3 tools/package_desktop.py --platform windows --game "./MyWolfGame" --out-dir dist/</code></pre>
+  </div>
+</div>
+
+## Packaging Standalone Binaries
+
+EasyWolf provides dedicated Python orchestration tools in the `tools/` directory that wrap platform build toolchains cleanly.
+
+### Desktop Standalone Executables (`tools/package_desktop.py`)
+
+Packages a game into a standalone distribution directory or application bundle containing `wolf-desktop` and the game's data files:
+
+```bash
+# Package a standalone Windows x86_64 folder
+python3 tools/package_desktop.py --platform windows --game path/to/game/ --out-dir dist/
+
+# Package with automated lossless compression (built-in zlib level 9 or oxipng)
+python3 tools/package_desktop.py --platform windows --game path/to/game/ --compress lossless --out-dir dist/
+
+# Package a Linux standalone folder with balanced compression (lossless PNG + Vorbis audio)
+python3 tools/package_desktop.py --platform linux --game path/to/game/ --compress balanced --out-dir dist/
+
+# Package a macOS .app bundle
+python3 tools/package_desktop.py --platform macos --game path/to/game/ --out-dir dist/
+```
+
+Or using `just` recipes directly from the workspace:
+
+```bash
+# Windows x86_64 standalone package
+just package-desktop GAME=path/to/game COMPRESS=lossless
+
+# Linux portable package
+just package-desktop-linux GAME=path/to/game COMPRESS=balanced
+
+# macOS .app bundle
+just package-desktop-macos GAME=path/to/game COMPRESS=lossless
+```
+
+- **Metadata Extraction:** The tool extracts title metadata from `Game.dat` and the game's icon from `Game.exe` via `tools/pe_icon.py`, embedding them into the output binary.
+- **Embedded SoundFont:** `wolf-desktop` statically embeds default SoundFont synthesis data, so no external soundbank files are required.
+
+### Standalone Android APK (`tools/package_apk.py`)
+
+Packages a single game into an installable `.apk`:
+
+```bash
+# Standard APK packaging
+python3 tools/package_apk.py \
+    --data path/to/game/Data \
+    --out-dir dist/
+
+# Packaging with balanced compression (lossless PNG + Vorbis audio)
+python3 tools/package_apk.py \
+    --data path/to/game/Data \
+    --compress balanced \
+    --out-dir dist/
+
+# Or via justfile recipe
+just apk GAME=path/to/game COMPRESS=balanced
+```
+
+Features provided automatically:
+- **Two-Tier Compression:** Media assets (`.png`, `.ogg`, `.mp3`, `.wolf`, `.sf2`) are packaged uncompressed (`ZIP_STORED`) so the Android runtime can `mmap` them directly without RAM/storage overhead. Database tables and event scripts (`.dat`, `.mps`) are `ZIP_DEFLATED` to minimize download size.
+- Programmatic adaptive icon generation from the game's icon or title graphic (`tools/android_icon.py`).
+- SoundFont embedding via `--soundfont /path/to/soundfont.sf2` for instant offline MIDI synthesis.
+- NativeActivity rendering with AAudio and touch-to-gamepad mapping.
+
+To build the engine launcher flavor with full device filesystem access (`MANAGE_EXTERNAL_STORAGE`):
+
+```bash
+python3 tools/package_apk.py --storage --out-dir dist/
+```
+
+### Headless Docker Packaging
+
+To package games in CI/CD without installing Rust or the Android NDK locally, use the official Docker packager image (built by `.github/workflows/docker.yml`):
+
+```bash
+docker run --rm -v "$(pwd):/game" ghcr.io/easywolf/easywolf-pack:latest \
+    --target web \
+    --output dist/
+```
+
+The packager accepts `--target web`, `--target linux`, and `--target android`.
+
+---
+
+## Web Streaming Packages (`tools/zip_game.py`)
+
+For browser deployment, EasyWolf streams assets on demand rather than requiring players to download the entire game upfront.
+
+To prepare a game for WebAssembly streaming:
+
+1. **Pack Assets with `tools/zip_game.py`:**
+   ```bash
+   python3 tools/zip_game.py path/to/MyGame/Data dist/web/game.zip
+   ```
+   This generates an uncompressed-central-directory ZIP archive optimized for HTTP Range requests.
+
+2. **Test Locally with `tools/range_server.py`:**
+   ```bash
+   python3 tools/range_server.py --directory dist/web --port 8080
+   ```
+
+3. **Stream via the Web Player:**
+   Open the web player with the `?stream=` parameter:
+   ```text
+   http://localhost:8080/?stream=game.zip
+   ```
+
+---
+
+## Asset Compression Techniques
+
+Games distributed for mobile devices or web browsers benefit significantly from asset compression. EasyWolf supports both automated release compression profiles and manual command-line optimization pipelines.
+
+### Automated Release Compression Profiles (`--compress`)
+
+EasyWolf provides an automated, multi-profile asset compression pipeline (`tools/compress_release.py`) integrated directly into `tools/package_desktop.py`, `tools/package_apk.py`, and the workspace `justfile`.
+
+| Profile | Image Optimization | Audio Optimization | External Tools Required |
+| :--- | :--- | :--- | :--- |
+| `none` *(default)* | None (pass-through) | None (pass-through) | None |
+| `lossless` | PNG IDAT zlib-9 recompression (15% – 30%) | None (pass-through) | None *(pure Python)*; auto-upgrades to `oxipng` if detected |
+| `balanced` | Lossless PNG optimization | Re-encode uncompressed `.wav` to Ogg Vorbis (q6) | `ffmpeg` for audio; fallback to lossless PNG if missing |
+| `lossy` | 8-bit RGBA palette quantization via `pngquant` | Vorbis audio re-encoding | `pngquant` + `ffmpeg`; falls back gracefully to lossless PNG |
+
+#### Rules of Thumb by Distribution Channel
+
+| Channel | Recommended Profile | Rationale |
+| :--- | :--- | :--- |
+| **Steam / GOG (Desktop)** | `lossless` or `balanced` | Players have unmetered broadband; maximizes audio fidelity while eliminating redundant PNG bloat. |
+| **Google Play / Mobile APK** | `balanced` | Keeps standalone APK below store download caps while converting heavy PCM WAV effects into Vorbis. |
+| **itch.io / Web PWA** | `balanced` or `lossy` | Drastically reduces HTTP 206 chunk payload sizes and initial boot time over mobile cellular connections. |
+
+#### Zero-Corruption Safety Guarantees
+- **Non-Destructive Staging:** The compression pipeline **never** modifies the game author's original source directory. Compression is performed exclusively on staged release copies (`dist/desktop/.../Data` or temporary APK build roots).
+- **TileSet & Character Chip Protection:** WOLF RPG games rely strictly on color-key transparency (the top-left pixel defines transparent magenta/black) and pixel-grid alignment across contiguous 16x16 / 32x32 tiles. Lossy palette quantization would shift palette indexes, corrupting transparency keys and introducing tile seam bleeding. Therefore, files located in `Data/BasicData/TileSet/` and `Data/CharaChip/` are **strictly shielded** from lossy quantization and are only compressed losslessly.
+
+#### Standalone Optimization Tool (`tools/compress_release.py`)
+You can also run the optimizer directly on any staged game data directory:
+
+```bash
+# Lossless pure-Python / oxipng compression
+python3 tools/compress_release.py path/to/staged/Data --profile lossless
+
+# Balanced profile (lossless PNGs + Vorbis audio)
+python3 tools/compress_release.py path/to/staged/Data --profile balanced
+
+# Lossy profile with verbose logs
+python3 tools/compress_release.py path/to/staged/Data --profile lossy -v
+```
+
+---
+
+### Lossless Image Optimization (`oxipng`)
+
+WOLF RPG games frequently include thousands of unoptimized 32-bit PNG pictures and tilesets. Run `oxipng` to compress PNG assets losslessly without altering image dimensions or color profiles:
+
+```bash
+oxipng -o 4 --strip all --recursive path/to/game/Data/
+```
+*Average savings: 20% – 45% reduction in total game size with zero loss in visual quality.*
+
+### Lossless & Lossy Audio Optimization
+
+1. **WAV to FLAC / Ogg Vorbis:**
+   Convert uncompressed 16-bit PCM `.wav` sound effects to high-quality Ogg Vorbis (Quality 6–8) or FLAC:
+   ```bash
+   ffmpeg -i sfx.wav -c:a libvorbis -q:a 7 sfx.ogg
+   ```
+2. **Audio Downsampling for Mobile:**
+   For space-constrained APKs or web games on limited cellular bandwidth, downsample background music to 32kbps–64kbps Opus/Vorbis:
+   ```bash
+   ffmpeg -i bgm.ogg -c:a libopus -b:a 48k bgm.opus
+   ```
+3. **Preserving Loop Tags:**
+   When re-encoding audio tracks, preserve `<LOOPSTART>` and `<LOOPLENGTH>` metadata tags in the Vorbis comment headers (which `crates/wolf-core/src/audio_loop.rs` parses for seamless looping):
+   ```bash
+   ffmpeg -i input.wav -c:a libvorbis -q:a 7 \
+       -metadata LOOPSTART=44100 -metadata LOOPLENGTH=882000 output.ogg
+   ```

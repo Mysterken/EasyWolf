@@ -1,0 +1,16 @@
+[book]
+authors = ["The EasyWolf Authors"]
+language = "en"
+multilingual = false
+src = "."
+title = "EasyWolf Documentation"
+
+[output.html]
+git-repository-url = "https://github.com/Mysterken/EasyWolf"
+edit-url-template = "https://github.com/Mysterken/EasyWolf/edit/master/docs/public/{path}"
+site-url = "/EasyWolf/"
+default-theme = "coal"
+preferred-dark-theme = "coal"
+mathjax-support = true
+additional-css = ["theme/easywolf-nav.css", "theme/easywolf-widgets.css"]
+additional-js = ["theme/easywolf-nav.js", "theme/easywolf-widgets.js"]

@@ -1,0 +1,218 @@
+# Standalone Desktop Packaging
+
+Learn how to package an EasyWolf game into a standalone, portable distribution package for Windows, Linux, and macOS using `tools/package_desktop.py` and `just` automation recipes.
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#automated-desktop-packaging">Automated Desktop Packaging</a></li>
+    <li><a href="#asset-discovery--release-sanitization">Asset Discovery & Release Sanitization</a></li>
+    <li><a href="#platform-distribution-bundles">Platform Distribution Bundles</a></li>
+    <li><a href="#direct-archive-playback--console-shelf">Direct Archive Playback & Console Shelf</a></li>
+    <li><a href="#in-game-settings-modal--diagnostics">In-Game Settings Modal & Diagnostics</a></li>
+    <li><a href="#common-cli-switches--runtime-options">Common CLI Switches & Runtime Options</a></li>
+  </ul>
+</details>
+
+---
+
+## Automated Desktop Packaging
+
+EasyWolf provides `tools/package_desktop.py` and integrated `just` recipes to automate standalone release packaging. The tool inspects your game, extracts title metadata from `Game.dat`, pulls the original icon from `Game.exe`, applies optional asset compression, and produces clean, distribution-ready bundles in `dist/desktop/`.
+
+```bash
+# General syntax:
+just package-desktop GAME=path/to/MyGame [PLATFORM=windows|linux|macos] [COMPRESS=none|lossless|balanced|lossy]
+
+# Or with python:
+python3 tools/package_desktop.py --game path/to/MyGame [--platform windows|linux|macos] [--compress none|lossless|balanced|lossy] [--out-dir dist/desktop]
+```
+
+> [!TIP]
+> If you set the `EASYWOLF_DATA_DIR` environment variable to your game's data folder, you can omit `GAME=...` and run `just package-desktop` directly.
+
+---
+
+## Asset Discovery & Release Sanitization
+
+When `tools/package_desktop.py` runs, it inspects and cleanses the distribution folder automatically:
+
+1. **Flexible Source Targeting:** Accepts either the root game folder (holding `Data/` or `.wolf` archives) or the `Data/` folder directly.
+2. **Title Extraction & Sanitization:** Reads the Pascal-string title from `Game.dat` using `tools/package_apk.py:read_game_title`. It normalizes the title into a filesystem-safe directory name (stripping control characters, invalid symbols, and Windows reserved device names like `CON`, `PRN`, `AUX`, `NUL`), falling back to the parent folder name if unreadable.
+3. **Icon Extraction (`tools/pe_icon.py`):** Automatically locates `Game.exe` in the game folder and extracts its highest-resolution `.ico` resource. If the game lacks a custom icon, the packager embeds the generic EasyWolf icon.
+4. **Companion Document Discovery:** Retains authentic documentation files (`.txt`, `.html`, `.htm`, `.md`) such as `Readme.txt` and manuals located beside the original `Game.exe`.
+5. **Strict Release Sanitization:** Rejects and strips development debris and ephemeral test artifacts:
+   - **System Junk:** `.DS_Store`, `Thumbs.db`, `desktop.ini`.
+   - **Prohibited Root Extensions:** `.bat`, `.cmd`, `.ps1`, `.sh`, `.log`, `.csv`, `.pdb`.
+   - **Runtime Logs:** Any file matching keywords like `log`, `debug`, `crash`, `error`, `output`, or `trace`.
+
+---
+
+## Platform Distribution Bundles
+
+Select your target operating system below to view its specific packaging commands, folder structure, and runtime architecture:
+
+<div class="platform-tabs" data-sync="platform">
+  <div class="tab-buttons">
+    <button class="tab-btn active" data-tab="windows">🪟 Windows</button>
+    <button class="tab-btn" data-tab="linux">🐧 Linux / Steam Deck</button>
+    <button class="tab-btn" data-tab="macos">🍎 macOS</button>
+  </div>
+  <div class="tab-content active" data-tab="windows">
+    <p><strong>Windows Packaging Commands:</strong></p>
+    <pre><code class="language-bash"># Recommended: Package with 'just' (cross-builds from Linux/WSL or native Windows)
+just package-desktop GAME=path/to/MyGame
+# Package with balanced asset compression (PNG quantization + Vorbis audio)
+just package-desktop GAME=path/to/MyGame COMPRESS=balanced
+# Or directly with Python:
+python3 tools/package_desktop.py --game path/to/MyGame --platform windows --compress balanced</code></pre>
+    <p><strong>Distribution Directory Layout:</strong></p>
+    <pre><code class="language-text">dist/desktop/MyGame/
+├── Game.exe           # 64-bit wolf-desktop executable with embedded .ico
+├── Game.ini           # Original configuration or generated defaults
+├── Data/              # Game assets (or Data.wolf / SE.wolf archives)
+├── Readme.txt         # Companion game documentation
+└── save/              # Created automatically on first play</code></pre>
+    <p><strong>Windows Engineering Highlights:</strong></p>
+    <ul>
+      <li><strong>Fast Cross-Compilation (<code>tools/build_windows.py</code>):</strong> Cross-compiled seamlessly from Linux or WSL targeting <code>x86_64-pc-windows-msvc</code> using <code>rust-lld</code> and Windows SDK libraries, requiring no Windows VM or <code>link.exe</code>.</li>
+      <li><strong>PE Icon Resource Embedding:</strong> <code>tools/pe_icon.py</code> extracts the game's icon into a temporary <code>.ico</code> file, compiles it to <code>.res</code> via <code>llvm-rc</code>, and links it directly into <code>Game.exe</code>. The executable displays its authentic icon in Windows Explorer, the taskbar, and <kbd>Alt</kbd> + <kbd>Tab</kbd>.</li>
+      <li><strong>Pure GUI Subsystem:</strong> Compiled with <code>#![windows_subsystem = "windows"]</code>. Double-clicking <code>Game.exe</code> in Explorer launches the game immediately without flashing an unwanted black console command prompt.</li>
+      <li><strong>Native Win32 Error Dialogs:</strong> If a startup failure occurs (e.g. missing data directory), the release build intercepts the error and displays a modal Win32 <code>MessageBoxW</code> error dialog titled <strong>EasyWolf</strong>.</li>
+      <li><strong>Static CRT &amp; Embedded SoundFont:</strong> Links the C runtime statically (<code>+crt-static</code>) and embeds General MIDI SoundFont synthesis data (<code>soundfont.sf2</code>) directly inside <code>Game.exe</code>, requiring zero external DLLs or system soundbanks.</li>
+      <li><strong>Game.ini Compatibility:</strong> Copies the game's existing <code>Game.ini</code>. If absent, generates an authentic default configuration with standard window mode and screenshot flags.</li>
+    </ul>
+  </div>
+  <div class="tab-content" data-tab="linux">
+    <p><strong>Linux &amp; Steam Deck Packaging Commands:</strong></p>
+    <pre><code class="language-bash"># Recommended: Package with 'just' on a Linux host
+just package-desktop-linux GAME=path/to/MyGame
+# Package with balanced asset compression
+just package-desktop-linux GAME=path/to/MyGame COMPRESS=balanced
+# Or directly with Python:
+python3 tools/package_desktop.py --game path/to/MyGame --platform linux --compress balanced</code></pre>
+    <p><strong>Distribution Directory Layout:</strong></p>
+    <pre><code class="language-text">dist/desktop/MyGame/
+├── Game               # Native x86_64 ELF binary (executable permissions 0755)
+├── Game.ini           # Configuration defaults
+├── Data/              # Game assets or .wolf packages
+├── icon.png           # Extracted 32-bit RGBA application icon
+├── mygame.desktop     # FreeDesktop launcher shortcut (0755)
+├── Readme.txt         # Companion documentation
+└── save/</code></pre>
+    <p><strong>Steam Deck &amp; Linux Highlights:</strong></p>
+    <ul>
+      <li><strong>Zero Translation Overhead:</strong> Unlike original WOLF RPG Editor titles that rely on Wine or Proton translation layers, EasyWolf compiles to a native Linux binary rendering via Vulkan/OpenGL ES (<code>wgpu</code>) and low-latency audio via ALSA / PulseAudio / PipeWire (<code>cpal</code>).</li>
+      <li><strong>FreeDesktop Launcher:</strong> Generates a pre-configured, executable <code>&lt;slug&gt;.desktop</code> entry with <code>Exec=./Game</code>, <code>Icon=icon</code>, and <code>Terminal=false</code>.</li>
+      <li><strong>SteamOS Gaming Mode:</strong> In SteamOS Desktop Mode, right-click <code>Game</code> or <code>&lt;slug&gt;.desktop</code> and select <strong>"Add to Steam"</strong>. The game appears directly in your Steam Deck Gaming Mode library with native gamepad controls.</li>
+    </ul>
+  </div>
+  <div class="tab-content" data-tab="macos">
+    <p><strong>macOS Packaging Commands:</strong></p>
+    <pre><code class="language-bash"># Recommended: Package with 'just' on a macOS host
+just package-desktop-macos GAME=path/to/MyGame
+# Package with balanced asset compression
+just package-desktop-macos GAME=path/to/MyGame COMPRESS=balanced
+# Or directly with Python:
+python3 tools/package_desktop.py --game path/to/MyGame --platform macos --compress balanced</code></pre>
+    <p><strong>Distribution Directory Layout:</strong></p>
+    <pre><code class="language-text">dist/desktop/MyGame.app/
+└── Contents/
+    ├── MacOS/
+    │   └── Game       # Native Mach-O executable (0755)
+    ├── Resources/
+    │   ├── Data/      # Game data directory or .wolf packages
+    │   ├── Game.ini   # Configuration defaults
+    │   ├── icon.png   # 32-bit RGBA application icon
+    │   └── Readme.txt # Companion documentation
+    └── Info.plist     # macOS bundle metadata</code></pre>
+    <p><strong>macOS Bundle Architecture:</strong></p>
+    <ul>
+      <li><strong>Standard Application Bundle:</strong> Generates a standalone <code>.app</code> bundle conforming to Apple's bundle specifications with <code>Contents/MacOS</code> and <code>Contents/Resources</code>.</li>
+      <li><strong>Info.plist Metadata:</strong> Defines essential bundle attributes (<code>CFBundleExecutable</code>, <code>CFBundleIdentifier</code>, <code>CFBundlePackageType</code>, <code>CFBundleIconFile</code>).</li>
+      <li><strong>Metal &amp; CoreAudio:</strong> Native hardware-accelerated presentation via Metal (<code>wgpu</code>) and low-latency audio via Apple CoreAudio.</li>
+    </ul>
+  </div>
+</div>
+
+---
+
+## Direct Archive Playback & Console Shelf
+
+`wolf-desktop` provides flexible playback capabilities beyond standalone unzipped releases:
+
+### Direct Archive Sideloading
+
+You can run compressed game archives directly from the command line without extracting them:
+
+```bash
+# Launch a compressed archive directly
+wolf-desktop path/to/MyGame.zip
+wolf-desktop path/to/MyGame.7z
+wolf-desktop path/to/MyGame.rar
+```
+
+- **Archive Save Redirection:** When playing from an archive, save files are automatically isolated into a `MyGame.saves/` folder alongside the archive. If the archive sits in a read-only directory, saves fall back safely to:
+  - **Linux:** `$XDG_DATA_HOME/easywolf/saves/<slug>` (or `~/.local/share/easywolf/saves/<slug>`)
+  - **Windows:** `%LOCALAPPDATA%\easywolf\saves\<slug>`
+  - **macOS:** `~/Library/Application Support/easywolf/saves/<slug>`
+- **Game Folder of an Archive Game:** When the game folder itself holds `Data.wolf` (or `BasicData.wolf`) beside `Game.exe`, that folder is the game folder: its `Save/` folder, text files and bundled `*.ttf`/`*.otf`/`*.ttc` fonts are used where they are, not those of its parent folder.
+
+### The Console Shelf Launcher
+
+When `wolf-desktop` is launched without a game argument (and no `Data/` folder is present beside the binary), it opens the interactive **Console Shelf Launcher**:
+- **Game Library Discovery:** Automatically scans for game folders and archives inside a `Games/` directory beside the executable or in your user data directory (`~/.local/share/easywolf/Games` / `%LOCALAPPDATA%\easywolf\Games`).
+- **Slint-Powered GUI:** Browse your game library visually with titles and extracted icons.
+- **Unified Settings:** Press <kbd>F2</kbd> or click the gear icon to configure display, audio, and gamepad preferences before launching any title.
+
+---
+
+## In-Game Settings Modal & Diagnostics
+
+While playing on desktop, EasyWolf provides built-in keyboard and gamepad shortcuts for runtime calibration:
+
+### In-Game Settings Modal (<kbd>F2</kbd>)
+
+Press <kbd>F2</kbd> (or <kbd>Start</kbd> on gamepad) to open the interactive settings overlay:
+
+| Navigation Key | Action |
+| :--- | :--- |
+| <kbd>▲</kbd> <kbd>▼</kbd> | Move between options |
+| <kbd>◄</kbd> <kbd>►</kbd> | Adjust sliders and toggle switches |
+| <kbd>Enter</kbd> / <kbd>Space</kbd> / <kbd>Z</kbd> | Confirm selection |
+| <kbd>Esc</kbd> / <kbd>X</kbd> | Close settings modal |
+| <kbd>Tab</kbd> / <kbd>PageDown</kbd> | Next settings tab |
+| <kbd>PageUp</kbd> | Previous settings tab |
+| <kbd>Delete</kbd> / <kbd>R</kbd> | Reset current tab to default values |
+
+- **Display Settings:** Toggle integer pixel scaling, aspect ratio stretching, texture filtering (`nearest` vs `linear`), extend map rendering, and Dark/Light UI theme.
+  - **Extend Map (Widescreen):** draws more of the map around the game's own screen so a wider (or taller) window is filled to its edges. A map no bigger than the game's screen, such as a title map, has nothing more to show, so it stays centered with black margins.
+  - **UI Scaling:** the interface (settings, library, HUD) is laid out for a desktop: a logical short side of 720 pixels, so a 1080p screen is 1.5x, 1440p 2x and 4K 3x, and a window smaller than that stays 1:1. The slider (75%–150%) multiplies that base. Android and touch browsers keep their own phone and tablet layouts.
+- **Audio Sliders:** Independent volume controls for Master, BGM, and Sound Effects (0–100%), and SoundFont bank selection.
+- **Gamepad Calibration:** Switch between Xbox layout (<kbd>A</kbd> confirms, <kbd>B</kbd> cancels) and Nintendo layout (<kbd>B</kbd> confirms, <kbd>A</kbd> cancels).
+- **Developer Options:** Toggle no-clip mode, fast-forward multiplier (2x–10x), collision overlay, and event ID visualization.
+
+### Diagnostic Shortcuts
+
+- **Diagnostics HUD (<kbd>F1</kbd>):** Cycles the performance overlay between **Off**, **Minimal (FPS / TPS)**, and **Full (CPU tick timing, GPU frame presentation deltas, memory usage)**.
+- **Soft Reset (<kbd>F12</kbd> / <kbd>Select</kbd> + <kbd>Start</kbd>):** Restarts the engine and returns to the game's title screen.
+
+---
+
+## Common CLI Switches & Runtime Options
+
+When testing or launching packaged games from the terminal, `wolf-desktop` provides several switches to customize presentation:
+
+```bash
+# Launch with sharp integer scaling and nearest-neighbor filtering
+wolf-desktop path/to/MyGame --integer-scale on --scale-filter nearest
+
+# Force low-latency tearing-free presentation
+wolf-desktop path/to/MyGame --present-mode mailbox
+
+# Launch a packaged game with an explicit creator-supplied passphrase
+wolf-desktop path/to/MyGame.zip --game-passphrase "4C5D170DDAA1D727C841"
+```
+
+> [!TIP]
+> For the exhaustive reference of all flags, environment variables, timing switches (`--timer`, `--spin-ms`, `--tick-source`), and frame latency controls, consult the [CLI Packaging & Runtime Reference](../reference/cli_tools.md#wolf-desktop-runtime-flags--environment-variables).

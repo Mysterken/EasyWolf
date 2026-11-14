@@ -1,0 +1,160 @@
+# Android Player & Handhelds Quickstart
+
+EasyWolf provides a high-performance native Android runtime (`crates/wolf-android`) engineered for Android smartphones, tablets, and dedicated handheld gaming consoles (such as Retroid Pocket, Ayn Odin, or Anbernic devices). Built directly on the Android NDK and `NativeActivity`, it delivers low-latency AAudio synthesis, hardware-accelerated Vulkan/OpenGL ES rendering, and seamless support for touch controls and physical gamepads.
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#step-1-install-the-android-player">Step 1: Install the Android Player</a></li>
+    <li><a href="#step-2-add-games-to-your-library">Step 2: Add Games to Your Library</a></li>
+    <li><a href="#step-3--touch-gestures--handheld-controls">Step 3: Touch Gestures & Handheld Controls</a></li>
+    <li><a href="#step-4--settings-drawer--save-data-sync">Step 4: Settings Drawer & Save Data Sync</a></li>
+    <li><a href="#troubleshooting-android-playback">Troubleshooting Android Playback</a></li>
+    <li><a href="#architecture--internals">Architecture & Internals</a></li>
+  </ul>
+</details>
+
+---
+
+## Step 1: Install the Android Player
+
+Download the standalone universal APK to your Android device:
+
+<div class="download-grid">
+  <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk" class="download-btn">
+    <div class="download-icon">🤖</div>
+    <div class="download-info">
+      <span class="download-platform">Android APK (Universal ARM64)</span>
+      <span class="download-file">easywolf-android.apk</span>
+    </div>
+    <span class="download-badge">⬇️ Download</span>
+  </a>
+</div>
+
+*(For release notes, checksums, and older versions, visit **[GitHub Releases](https://github.com/Mysterken/EasyWolf/releases/latest)**).*
+
+### Sideloading Steps
+
+1. **Download:** Open the link above on your Android device to download `easywolf-android.apk`.
+2. **Enable Unknown Apps:** If prompted by Android, tap **Settings** and enable **"Allow from this source"** for your browser or file manager.
+3. **Install:** Tap **Install** in the package installer.
+4. **Grant Storage Permission:** On first launch, grant storage access so the launcher can discover games stored in your device's `Download/` or `EasyWolf/` folders.
+
+> [!TIP]
+> **Developer Setup & Source Compilation:**
+> If you are compiling the Android player from source with custom NDK flags or developing engine features, see our [Building EasyWolf from Source](building_from_source.md) tutorial.
+
+---
+
+## Step 2: Add Games to Your Library
+
+The standard `easywolf-android.apk` acts as a multi-game library launcher:
+
+- **Direct ZIP Archives (Easiest):** Drop `.zip` game archives directly into your device's `Download/` or `EasyWolf/` folder. The launcher reads the ZIP central directory and mounts the game in-memory with zero unzipping required.
+- **Uncompressed Game Folders:** Place uncompressed game folders (containing `Data/` and `Game.dat`) anywhere on internal storage or an external microSD card.
+- **In-App File Picker:** Tap **"Add Game"** in the launcher interface to select any game folder or archive using Android's Storage Access Framework (SAF).
+
+> [!NOTE]
+> Looking to package an individual game into its own dedicated, installable APK with custom app icons? Consult the [Web PWA & Android Distribution Guide](../guides/packaging_mobile_web.md).
+
+---
+
+## Step 3: Touch Gestures & Handheld Controls
+
+EasyWolf delivers a tailored control scheme for touchscreens, multi-finger gestures, and dedicated gaming handhelds:
+
+### Multi-Finger Touch Gestures
+
+The entire game canvas acts as an interactive touch surface with intuitive gestures:
+
+| Gesture | Action | In-Game Behavior |
+| :--- | :--- | :--- |
+| **Single Finger Tap** | Primary Click | Advances text dialogs, clicks interactive choices, and activates map events under your finger. |
+| **Single Finger Drag** | Drag & Move | Drags menu selections or steers character movement directly toward your finger on choice screens. |
+| **Two-Finger Tap** | Cancel / Menu (<kbd>X</kbd>) | Instantly cancels the current dialog or opens the main party menu anywhere on the screen. |
+| **Two-Finger Long Rest (2s)** | Return to Library | Resting two fingers still on the game canvas for 2 seconds safely exits the active game and returns to your library. |
+| **Three-Finger Tap** | Diagnostics HUD (<kbd>F1</kbd>) | Tapping three fingers simultaneously cycles through the developer Diagnostics HUD. |
+
+---
+
+### On-Screen Virtual Controls
+
+When playing without a physical controller, EasyWolf displays a responsive on-screen overlay:
+
+| Control | Position | Mapped Action |
+| :--- | :--- | :--- |
+| **D-Pad / Joystick** | Bottom-left | 8-way directional character movement |
+| **<kbd>Z</kbd> Button** | Bottom-right | Confirm, Interact, Advance Dialog |
+| **<kbd>X</kbd> Button** | Bottom-right | Cancel, Open In-Game Menu |
+| **<kbd>C</kbd> Button** | Bottom-right | Sub Key, Turn in Place |
+| **<kbd>Shift</kbd> (Dash)** | Bottom-right | Hold to run / sprint |
+
+- **Classic D-Pad vs. Dynamic Floating Joystick:** In Settings (<kbd>F2</kbd> or side drawer), you can choose between a static fixed D-Pad or a dynamic floating joystick that anchors wherever your left thumb touches.
+- **Haptic Feedback:** Touching virtual controls delivers subtle, low-latency vibration (adjustable in Settings).
+- **Auto-Hide:** When a physical gamepad or external keyboard is connected, on-screen controls hide automatically.
+
+---
+
+### Dedicated Android Handhelds & Physical Controllers
+
+EasyWolf natively detects physical controller inputs via the Android NDK with zero button mapping required:
+
+- **Supported Devices:** Retroid Pocket, Ayn Odin, Anbernic, and standard Bluetooth/USB controllers (Xbox, PlayStation, Switch Pro, 8BitDo).
+
+| Controller Button | WOLF RPG Action | Keyboard Equivalent |
+| :--- | :--- | :--- |
+| **D-Pad / Left Analog Stick** | Character Movement | <kbd>▲</kbd> <kbd>▼</kbd> <kbd>◄</kbd> <kbd>►</kbd> |
+| **<kbd>A</kbd> Button (South)** | Confirm / Action | <kbd>Z</kbd> / <kbd>Enter</kbd> |
+| **<kbd>B</kbd> Button (East)** | Cancel / Menu | <kbd>X</kbd> / <kbd>Esc</kbd> |
+| **<kbd>X</kbd> Button (West)** | Sub Key / Dash | <kbd>C</kbd> / <kbd>Shift</kbd> |
+| **<kbd>Start</kbd>** | In-Game Settings Modal | <kbd>F2</kbd> |
+| **<kbd>Select</kbd> + <kbd>Start</kbd>** | Soft Reset to Title | <kbd>F12</kbd> |
+| **<kbd>L1</kbd> / <kbd>R1</kbd>** | Page Navigation in Menus | <kbd>PageUp</kbd> / <kbd>PageDown</kbd> |
+
+---
+
+## Step 4: Settings Drawer & Save Data Sync
+
+### Opening the Settings Drawer
+- **Side Swipe / Back Button:** Pressing your device's **Back button** or performing an **edge swipe** from the right edge slides open the **Settings Drawer**. The game loop automatically pauses while the drawer is open.
+- **Adjusting Settings:** Touch-friendly sliders allow adjusting Master, BGM, and SE volume levels, D-Pad scale/opacity, and display filters.
+
+### Save Data & Cross-Platform Interoperability
+EasyWolf maintains **100% binary save interoperability** with official WOLF RPG Editor releases on Windows:
+- **Save Location:** Save files (`Save01.sav`, `Save02.sav`, etc.) are written to internal app storage:
+  ```text
+  /sdcard/Android/data/com.easywolf.player/files/saves/<game_id>/
+  ```
+- **Cross-Platform Transfer:** You can copy save files between Android, the Web player, and your PC. Copying `Save01.sav` directly into your PC game's `Save/` folder lets you resume your playthrough seamlessly.
+
+---
+
+## Troubleshooting Android Playback
+
+<div class="feature-grid">
+  <div class="feature-card">
+    <div class="feature-card-title">📁 Storage Permissions on Android 11+</div>
+    <div class="feature-card-desc">
+      If the launcher cannot detect your game folders, open device <strong>Settings → Apps → EasyWolf → Permissions</strong> and ensure <strong>"All files access"</strong> is enabled.
+    </div>
+  </div>
+  <div class="feature-card">
+    <div class="feature-card-title">🔤 Font Rendering Issues (Tofu)</div>
+    <div class="feature-card-desc">
+      EasyWolf includes built-in Japanese font fallbacks (Shinonome and Noto Sans JP). If text appears misaligned, open Settings (<kbd>F2</kbd>) and verify font fallback is set to <strong>Auto</strong>.
+    </div>
+  </div>
+  <div class="feature-card">
+    <div class="feature-card-title">🔇 Audio Silence or Stuttering</div>
+    <div class="feature-card-desc">
+      Ensure your device is not in Silent mode. In Settings (<kbd>F2</kbd>), verify that <strong>AAudio</strong> is selected as the active audio backend.
+    </div>
+  </div>
+</div>
+
+---
+
+## Architecture & Internals
+
+> [!TIP]
+> For detailed coverage of Android lifecycle handling (`APP_CMD_INIT_WINDOW`, `APP_CMD_TERM_WINDOW`), AAudio low-latency callback scheduling, and NDK input pumping, see the [wolf-host Platform Abstraction Deep Dive](../explanation/internals_host.md).
