@@ -311,15 +311,20 @@ pub enum IconEdit {
 /// are shown), and what to do to the icon.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DetailsForm {
+    /// The title as typed; empty for the game's own.
     pub title: String,
+    /// The version label as typed; empty for the game's own.
     pub version: String,
+    /// What to do to the icon.
     pub icon: IconEdit,
 }
 
 /// A patch of the game whose patches show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchData {
+    /// The patch's name.
     pub name: String,
+    /// Whether the patch is applied.
     pub enabled: bool,
 }
 

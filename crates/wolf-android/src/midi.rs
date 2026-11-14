@@ -50,6 +50,7 @@ pub struct AppAsset {
 }
 
 impl AppAsset {
+    /// Creates the source reading from the app's bundled `assets`.
     pub fn new(assets: Arc<dyn AssetSource + Send + Sync>) -> Self {
         Self { assets }
     }

@@ -73,32 +73,39 @@ pub trait StringHost {
 pub struct StringServices(Option<Rc<dyn StringHost>>);
 
 impl StringServices {
+    /// Wraps `host` as the installed services.
     pub fn new(host: Rc<dyn StringHost>) -> Self {
         Self(Some(host))
     }
 
+    /// Returns the bytes of the file at `path`, or `None` when there is no host or no such file.
     pub fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         self.0.as_ref()?.read_file(path)
     }
 
+    /// Writes `bytes` to the file at `path`; returns whether it was written (`false` without a host).
     pub fn write_file(&self, path: &str, bytes: &[u8]) -> bool {
         self.0
             .as_ref()
             .is_some_and(|host| host.write_file(path, bytes))
     }
 
+    /// Lists the entries of `folder_path`, or `None` when there is no host or no such folder.
     pub fn list_folder(&self, folder_path: &str) -> Option<Vec<String>> {
         self.0.as_ref()?.list_folder(folder_path)
     }
 
+    /// Speaks `request`; returns whether a voice was started (`false` without a host).
     pub fn speak(&self, request: &SpeechRequest<'_>) -> bool {
         self.0.as_ref().is_some_and(|host| host.speak(request))
     }
 
+    /// Returns the game's title and version strings, if the host knows them.
     pub fn game_title(&self) -> Option<(String, String)> {
         self.0.as_ref()?.game_title()
     }
 
+    /// Returns the playing time in milliseconds of the audio file at `path`, if it can be measured.
     pub fn sound_duration_ms(&self, path: &str) -> Option<u64> {
         self.0.as_ref()?.sound_duration_ms(path)
     }
@@ -217,11 +224,14 @@ impl TextInput {
 /// speaking first and plays the new one without waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpeechRequest<'a> {
+    /// The text to speak.
     pub text: &'a str,
     /// Spoken by the first voice whose name contains it (`wcsstr`);
     /// the default voice when none does, or when it is empty.
     pub voice: Option<&'a str>,
+    /// The `SPEED` option: the speech rate, if given.
     pub speed: Option<i32>,
+    /// The `VOL` option: the volume, if given.
     pub volume: Option<i32>,
     /// `/ABS`: the volume as given; without it Game.exe scales it by the
     /// SE master volume. The engine has no
@@ -231,14 +241,18 @@ pub struct SpeechRequest<'a> {
 
 /// What the special command handler reads besides its text.
 pub struct SpecialSources<'a> {
+    /// The common events, for the name lookups.
     pub common_events: &'a CommonEvents,
     /// The map events of the map shown, `(id, name)` in map order.
     pub map_events: &'a [(u32, String)],
+    /// The databases, for the name lookups.
     pub databases: &'a Databases,
+    /// The host services (files, speech, sound lengths).
     pub host: &'a StringServices,
     /// The map the path search reads, and the map event running the command
     /// (`/MOVE_EV=-1`).
     pub map: &'a MapInfo,
+    /// The map event running the command, if a map event does.
     pub this_event: Option<u32>,
     /// The pictures shown (`<<GET_FILENAME_FROM_PICTURE>>`).
     pub pictures: &'a Pictures,

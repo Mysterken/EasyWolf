@@ -5,8 +5,11 @@ use crate::color::Color;
 /// A `width` x `height` row-major pixel surface. Writes outside it are clipped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameBuffer {
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
+    /// Row-major pixels, `width * height` of them.
     pub pixels: Vec<Color>,
 }
 
@@ -21,6 +24,7 @@ impl FrameBuffer {
         }
     }
 
+    /// Sets every pixel to `color`.
     pub fn clear(&mut self, color: Color) {
         self.pixels.fill(color);
     }
@@ -41,6 +45,7 @@ impl FrameBuffer {
         }
     }
 
+    /// Returns the pixel at `(x, y)`, or `None` outside the buffer.
     #[inline]
     pub fn get_pixel(&self, x: u32, y: u32) -> Option<Color> {
         self.index(x, y).and_then(|i| self.pixels.get(i)).copied()

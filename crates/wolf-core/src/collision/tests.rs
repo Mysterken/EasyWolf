@@ -1,3 +1,5 @@
+//! Unit tests of the `collision` module.
+
 use super::*;
 use crate::test_support::{map, tileset};
 use wolf_parsers::WolfString;

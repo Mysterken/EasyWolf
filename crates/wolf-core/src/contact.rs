@@ -70,7 +70,9 @@ impl StepUnit {
 /// A position in Game.exe's half-tile units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HalfPoint {
+    /// Horizontal position in half tiles (two per tile).
     pub x: i32,
+    /// Vertical position in half tiles (two per tile).
     pub y: i32,
 }
 
@@ -127,6 +129,7 @@ pub fn placed(x: i32, y: i32, page: Option<&WolfEventPage>) -> HalfPoint {
 /// contact range and hitbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventBody {
+    /// The event's position in half tiles.
     pub at: HalfPoint,
     /// Contact range `(width, height)` in half tiles.
     pub range: (i32, i32),

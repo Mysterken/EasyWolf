@@ -41,7 +41,9 @@ pub const SYSTEM_WINDOW_ACTIVE: u32 = 111;
 /// 116 / 117 / 118: the screen's width and height and the tile size, in
 /// pixels ([`SystemInfo::apply`]).
 pub const SYSTEM_SCREEN_WIDTH: u32 = 116;
+/// System variable 117, the screen height in pixels.
 pub const SYSTEM_SCREEN_HEIGHT: u32 = 117;
+/// System variable 118, the tile size in pixels.
 pub const SYSTEM_TILE_SIZE: u32 = 118;
 /// 84: the tile size as a mode, 0 for 16 pixels (320 x 240), 1 for 32 (640 x
 /// 480) and 2 otherwise. Unused from version 3.
@@ -152,6 +154,7 @@ const SYSTEM_MOVE_DIRECTIONS: u32 = 155;
 /// System variables 71 and 72, "Mouse X / Y", in pixels of the
 /// game's screen; the runner refreshes them every tick.
 pub const SYSTEM_MOUSE_X: u32 = 71;
+/// System variable 72, the mouse Y in pixels of the game's screen.
 pub const SYSTEM_MOUSE_Y: u32 = 72;
 /// System variable 76, the mouse wheel: the notches turned since it was last
 /// read (positive: away from the player, up), which a read takes back to 0. The
@@ -392,13 +395,17 @@ const BASE_FPS: i32 = 60;
 /// System variables 1 / 2 "Message Window X / Y" and 3 / 4 "Choice Window
 /// X / Y"; -1 places the window by itself.
 pub const SYSTEM_MESSAGE_WINDOW_X: u32 = 1;
+/// System variable 2, the message window's Y.
 pub const SYSTEM_MESSAGE_WINDOW_Y: u32 = 2;
+/// System variable 3, the choice window's X.
 pub const SYSTEM_CHOICE_WINDOW_X: u32 = 3;
+/// System variable 4, the choice window's Y.
 pub const SYSTEM_CHOICE_WINDOW_Y: u32 = 4;
 /// System variables 5 / 6 "Message Continue Icon X / Y" (the editor adds
 /// "Add to Sys1 / Sys2"; the icon's draw reads Sys 5 alone and
 /// adds Sys 6 to Sys 2).
 pub const SYSTEM_CONTINUE_ICON_X: u32 = 5;
+/// System variable 6, the message continue icon's Y offset.
 pub const SYSTEM_CONTINUE_ICON_Y: u32 = 6;
 /// System variable 14 "Show Choice Window? (1: ON)".
 pub const SYSTEM_SHOW_CHOICE_WINDOW: u32 = 14;
@@ -409,9 +416,11 @@ pub const SYSTEM_BASE_FONT_SIZE: u32 = 8;
 /// (frames)" (setters
 /// keep them at 1 or more), read by the key repeat of `Input::update`.
 pub const SYSTEM_KEY_REPEAT_FIRST: u32 = 15;
+/// System variable 16, the direction key repeat's next wait in frames.
 pub const SYSTEM_KEY_REPEAT_NEXT: u32 = 16;
 /// System variables 15 / 16 before any event sets them.
 pub const DEFAULT_KEY_REPEAT_FIRST: i32 = 16;
+/// The default of [`SYSTEM_KEY_REPEAT_NEXT`], in frames.
 pub const DEFAULT_KEY_REPEAT_NEXT: i32 = 5;
 /// System variable 7 "Initial Choice": the row the next choice window's
 /// cursor opens on, taken and reset to 0 each time one opens.
@@ -428,7 +437,9 @@ pub const SYSTEM_CHOICE_CONFIRM_SE: u32 = 17;
 pub const SYSTEM_CHOICE_CURSOR: u32 = 20;
 /// System variable 20 without a choice window.
 pub const NO_CHOICE_CURSOR: i32 = -1;
+/// System variable 18, the choice cursor sound effect row.
 pub const SYSTEM_CHOICE_CURSOR_SE: u32 = 18;
+/// System variable 19, the choice cancel sound effect row.
 pub const SYSTEM_CHOICE_CANCEL_SE: u32 = 19;
 /// System variables 17..=19 before any event sets them.
 pub const DEFAULT_CHOICE_SE: i32 = -1;
@@ -448,6 +459,7 @@ pub const ERASE_HALTS_ROUTE_VERSION: i32 = 369;
 /// System variables 59 / 60 "Repeat Confirm / Cancel Key? (1:ON)"
 /// (0 at boot), read by command 123's waits.
 pub const SYSTEM_REPEAT_CONFIRM: u32 = 59;
+/// System variable 60, whether the cancel key repeats (1: on).
 pub const SYSTEM_REPEAT_CANCEL: u32 = 60;
 /// 9 "Message Speed (X chars/s)": what the message window's typewriter
 /// adds per frame, over 30.
@@ -463,6 +475,7 @@ pub const SYSTEM_RUBY_FONT_SIZE: u32 = 23;
 /// version 2.30). The
 /// brief's "Sys 25 / Sys 26" are one off: 25 is "Current Save".
 pub const SYSTEM_CHOICE_MARGIN_X: u32 = 26;
+/// System variable 27, the choice window's Y margin.
 pub const SYSTEM_CHOICE_MARGIN_Y: u32 = 27;
 /// The adjusted version from which the choice window has margins (`0xe6`).
 pub const CHOICE_MARGIN_VERSION: i32 = 230;

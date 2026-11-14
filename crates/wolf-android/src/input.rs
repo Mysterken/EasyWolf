@@ -52,9 +52,13 @@ const BUTTON_HIT: f64 = 1.3;
 /// The arrows a finger on the D-pad holds: one for a cardinal, two for a diagonal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DpadDirections {
+    /// Whether the up direction is held.
     pub up: bool,
+    /// Whether the down direction is held.
     pub down: bool,
+    /// Whether the left direction is held.
     pub left: bool,
+    /// Whether the right direction is held.
     pub right: bool,
 }
 
@@ -136,6 +140,7 @@ impl DpadDirections {
 /// What a finger is doing on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchControl {
+    /// The directional pad.
     Dpad,
     /// Action (Z / Enter).
     Confirm,
@@ -199,8 +204,11 @@ impl PadMode {
 /// A circle on the screen, in window pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Circle {
+    /// Center's horizontal position, in surface pixels.
     pub x: f64,
+    /// Center's vertical position, in surface pixels.
     pub y: f64,
+    /// Radius, in surface pixels.
     pub radius: f64,
 }
 
@@ -284,10 +292,15 @@ const MAX_SCALE: f64 = 3.0;
 /// Where the controls are for a window size.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HudLayout {
+    /// The directional pad.
     pub dpad: Circle,
+    /// The confirm button.
     pub confirm: Circle,
+    /// The cancel button.
     pub cancel: Circle,
+    /// The sub-menu button.
     pub sub: Circle,
+    /// The dash button.
     pub dash: Circle,
     /// The D-pad and the buttons are there to be held. When they are not, every touch is on the
     /// game.
@@ -523,6 +536,7 @@ pub struct TouchTracker {
 }
 
 impl TouchTracker {
+    /// Creates a tracker for a surface of `width` by `height` pixels.
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             layout: HudLayout::new(width, height),
@@ -537,6 +551,7 @@ impl TouchTracker {
         }
     }
 
+    /// Returns where the pad's controls sit.
     pub fn layout(&self) -> &HudLayout {
         &self.layout
     }
@@ -550,6 +565,7 @@ impl TouchTracker {
         self.sync_dynamic_joystick();
     }
 
+    /// Returns the pad options in force.
     pub fn options(&self) -> &PadOptions {
         &self.options
     }
@@ -595,6 +611,7 @@ impl TouchTracker {
         });
     }
 
+    /// Returns how the pad currently reads touches.
     pub fn mode(&self) -> PadMode {
         self.mode
     }
@@ -622,6 +639,7 @@ impl TouchTracker {
         self.enabled = enabled;
     }
 
+    /// Returns whether the pad reacts to touches.
     pub fn is_enabled(&self) -> bool {
         self.enabled
     }

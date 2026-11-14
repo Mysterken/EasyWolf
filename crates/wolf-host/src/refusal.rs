@@ -187,6 +187,7 @@ pub struct ProtectionGuard {
 }
 
 impl ProtectionGuard {
+    /// Creates a guard over `inner` that has not tripped.
     pub fn new(inner: Rc<dyn GameFiles>) -> Self {
         Self {
             inner,

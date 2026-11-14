@@ -45,15 +45,24 @@ pub enum CharacterEffect {
     /// Type 0 "Flash": `[header, frames, character, _, red,
     /// green, blue]`, each channel clamped to `-100..=100`; the tint fades
     /// out over `frames`.
-    Flash { color: [i32; 3], frames: i32 },
+    Flash {
+        /// Per-channel tint (red, green, blue), each in `-100..=100`.
+        color: [i32; 3],
+        /// Frames the tint fades out over.
+        frames: i32,
+    },
     /// Type 1 "Shake": `[header, half period, character, _,
     /// x, y, times]`: `times` half swings, each out to `(x, y)` pixels and
     /// back over `2 × half period` frames (`half period` at least 1);
     /// `times >= 100_000` never ends.
     Shake {
+        /// Horizontal swing amplitude in pixels.
         x: i32,
+        /// Vertical swing amplitude in pixels.
         y: i32,
+        /// Number of half swings; `100_000` or more never ends.
         times: i32,
+        /// Frames per half swing (at least 1).
         half_period: i32,
     },
     /// Types 2 "Blink A" and 3 "Blink B": `[header,
@@ -64,8 +73,11 @@ pub enum CharacterEffect {
     /// pictures' blink, the interval is not halved and the colour is not
     /// scaled.
     Blink {
+        /// Per-channel tint (red, green, blue), each in `-100..=100`.
         color: [i32; 3],
+        /// Frames between tint swings; 0 turns the blink off.
         interval: i32,
+        /// Whether the blink restarts by itself after each cycle.
         auto_flash: bool,
     },
 }
@@ -79,7 +91,12 @@ pub enum CharacterChange {
     /// Type 7: pixel movement by `(int_args[4],
     /// int_args[5])`, see [`crate::Player::pixel_move`]. The Sample Game's
     /// CE 39 "■Switch Pixel Movement" moves the hero this way.
-    PixelMove { x: i32, y: i32 },
+    PixelMove {
+        /// Horizontal movement in pixels.
+        x: i32,
+        /// Vertical movement in pixels.
+        y: i32,
+    },
     /// Type 8:, animate as if walking while at
     /// rest ([`crate::Player::walking_pose`]). CE 39 sets it on the hero and
     /// the followers while a direction key is held.
@@ -90,7 +107,12 @@ pub enum CharacterChange {
     /// Types 10..=14: the route options of
     /// commands 32..=41, on or off: idle animation, walk animation, fixed direction, pass-through, above
     /// characters. CE 39 fixes the hero's direction (type 12).
-    Option { option: u8, on: bool },
+    Option {
+        /// The option bit, one of the `crate::actor` option masks.
+        option: u8,
+        /// Whether the option is switched on or off.
+        on: bool,
+    },
     /// Type 15: the move speed, clamped to `0..=6`.
     MoveSpeed(u8),
     /// Type 16: the move frequency, clamped to
@@ -127,7 +149,9 @@ pub enum CharacterChange {
 /// [`crate::EventRunner`] with the map at hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CharacterChangeRequest {
+    /// The character the change applies to.
     pub target: RouteTarget,
+    /// The setting to change.
     pub change: CharacterChange,
 }
 
@@ -135,7 +159,9 @@ pub struct CharacterChangeRequest {
 /// [`crate::EventRunner`] before anything steps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CharacterEffectRequest {
+    /// The character the effect applies to.
     pub target: RouteTarget,
+    /// The effect to start.
     pub effect: CharacterEffect,
 }
 

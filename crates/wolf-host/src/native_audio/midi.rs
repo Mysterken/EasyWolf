@@ -50,11 +50,14 @@ pub enum SoundFontInput {
 
 /// A SoundFont the loader may use, with the name its warnings give it.
 pub struct SoundFontCandidate {
+    /// The name the loader's warnings give the SoundFont.
     pub description: String,
+    /// Where the SoundFont is read from.
     pub input: SoundFontInput,
 }
 
 impl SoundFontCandidate {
+    /// Creates a candidate.
     pub fn new(description: impl Into<String>, input: SoundFontInput) -> Self {
         Self {
             description: description.into(),

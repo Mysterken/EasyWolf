@@ -1,3 +1,5 @@
+//! Unit tests of the `actor` module.
+
 use super::*;
 use crate::collision::{Occupant, UnitOccupants};
 use crate::system_info::LATEST_ADJUSTED_VERSION;

@@ -357,6 +357,7 @@ impl MobileApp {
         self.audio = audio;
     }
 
+    /// Returns the engine host driving the running game.
     pub fn host(&self) -> &EngineHost {
         &self.host
     }

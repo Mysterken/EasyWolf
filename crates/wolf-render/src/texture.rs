@@ -8,13 +8,18 @@ use crate::tone::tone_lut;
 /// A rectangle in texture pixel space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Rect {
+    /// Left edge, in pixels.
     pub x: u32,
+    /// Top edge, in pixels.
     pub y: u32,
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
 }
 
 impl Rect {
+    /// Creates the rectangle with top-left `(x, y)` and size `width` x `height`.
     pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
         Self {
             x,
@@ -28,8 +33,11 @@ impl Rect {
 /// A `width` x `height` row-major RGBA image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Texture {
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
+    /// Row-major pixels, `width * height` of them.
     pub pixels: Vec<Color>,
 }
 
@@ -63,6 +71,12 @@ impl Texture {
         Self::from_rgba(width, height, pixels)
     }
 
+    /// Decodes PNG bytes into a texture; equivalent to [`Self::from_image_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::ImageDecode`] when the bytes do not decode, or
+    /// [`RenderError::InvalidDimensions`] when the pixel count does not match the decoded size.
     pub fn from_png_bytes(bytes: &[u8]) -> Result<Self, RenderError> {
         Self::from_image_bytes(bytes)
     }

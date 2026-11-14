@@ -1,9 +1,39 @@
 //! `EasyWolf` core engine runtime: platform-agnostic game state and logic.
+//!
+//! # Pipeline position
+//!
+//! `wolf-core` sits between the binary readers and the front ends:
+//! `wolf-parsers` decodes the game's data files into plain structures, this crate runs the
+//! deterministic simulation on top of them, and `wolf-render` and `wolf-host` draw and drive
+//! it for the desktop, web and Android front ends. The crate does no I/O, windowing or
+//! drawing itself: audio, text measurement and file access reach it through traits
+//! ([`AudioEngine`], [`picture::PictureMetrics`], [`string_command::StringHost`]).
+//!
+//! The simulation advances in fixed ticks of 60 updates per second. Variables are wrapping
+//! 32-bit `i32` values, map positions are in tiles or half tiles (two per tile), and screen
+//! positions are in pixels.
+//!
+//! # Subsystems
+//!
+//! - Event execution: [`interpreter`] (the command interpreter), [`event`] (map events and
+//!   their triggers), [`common_event`] and [`parallel`] (common and parallel events),
+//!   [`variables`] and [`database`] (variable references and the three databases).
+//! - Characters and the map: [`player`], [`follower`], [`actor`] (routes and per-character
+//!   state), [`direction`], [`collision`], [`contact`], [`find_path`] and [`map_edit`].
+//! - Presentation state: [`picture`] and [`picture_effect`], [`message`] and [`text_codes`],
+//!   [`screen`], [`fog`], [`panorama`], [`transition`] and [`audio`].
+//! - Input: [`input`], [`key_input`] and [`key_permissions`].
+//! - Persistence: [`save`] and [`native_stream`] (the typed state stream of a native save),
+//!   with [`native_characters`] and [`native_patch`] rebuilding and patching it.
+//! - Environment queries: [`system_info`] and [`string_command`].
 
 // The workspace level is `deny`. The library has no exception (the one `allow(unsafe_code)` of the
 // crate is the allocator of the `steady_state_zero_alloc` integration test, a separate crate), and
 // `forbid` keeps it that way.
 #![forbid(unsafe_code)]
+// Every public item is documented. The test fixtures and the `test-support` helpers are outside the
+// guard, like the strict lints below.
+#![cfg_attr(not(any(test, feature = "test-support")), deny(missing_docs))]
 // The strict lints are cleared in the library code (`just lint-strict` reports 0): a new unwrap,
 // unchecked index, plain arithmetic on data, `as` cast or very long function fails the normal clippy.
 // A site that is sound by construction takes `#[allow(clippy::lint, reason = "...")]` on the smallest

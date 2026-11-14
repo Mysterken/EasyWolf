@@ -17,7 +17,10 @@ pub enum ChoiceHitForm {
     /// window's margins (at most 4 pixels) and a few pixels above and below.
     Modern,
     /// Below 2.30: a box taken from the tile size.
-    Legacy { tile: i32 },
+    Legacy {
+        /// The tile size in pixels the box is taken from.
+        tile: i32,
+    },
 }
 
 /// One shown row: where it sits in the window and how tall it is.
@@ -34,6 +37,7 @@ pub struct ChoiceHitRow {
 /// The window's rows as the host laid them out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoiceHitLayout {
+    /// Which window layout the rows were placed with.
     pub form: ChoiceHitForm,
     /// The window's left: the text's for [`ChoiceHitForm::Modern`], the
     /// window's own for [`ChoiceHitForm::Legacy`].
@@ -43,6 +47,7 @@ pub struct ChoiceHitLayout {
     /// The text's width for [`ChoiceHitForm::Modern`], the window's for
     /// [`ChoiceHitForm::Legacy`].
     pub width: i32,
+    /// The shown rows, top to bottom.
     pub rows: Vec<ChoiceHitRow>,
 }
 

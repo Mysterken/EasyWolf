@@ -108,6 +108,7 @@ const V200_PICTURE_REST: usize = 275;
 pub struct Raw {
     /// The object offsets (`+0x...`) or the place that name the run.
     pub name: &'static str,
+    /// The run's bytes as stored.
     pub bytes: Vec<u8>,
     /// Whether the run holds game text, which reports must not show.
     pub text: bool,
@@ -141,8 +142,11 @@ impl RawText {
 /// and its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Piece {
+    /// The offsets or place that name the run.
     pub name: &'static str,
+    /// Whether the run holds game text.
     pub text: bool,
+    /// The run's bytes as stored.
     pub bytes: Vec<u8>,
 }
 
@@ -150,7 +154,9 @@ pub struct Piece {
 /// the second by a name alone, with no key before it (write path).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeaderKey {
+    /// A map keyed by a `u32`.
     Key(u32),
+    /// A map keyed by a name alone.
     Name(RawText),
 }
 
@@ -159,6 +165,7 @@ pub enum HeaderKey {
 /// the code only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderEntry {
+    /// What the entry is keyed by.
     pub key: HeaderKey,
     /// `u16` groups of `u16` n, n words.
     pub groups: Vec<Vec<i32>>,
@@ -167,7 +174,9 @@ pub struct HeaderEntry {
 /// §A: the map keyed by a number and the map keyed by a name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeaderMaps {
+    /// The entries of the map keyed by a number.
     pub by_key: Vec<HeaderEntry>,
+    /// The entries of the map keyed by a name.
     pub by_name: Vec<HeaderEntry>,
 }
 
@@ -417,6 +426,7 @@ impl Character {
 /// event's name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventTail {
+    /// The flag byte that precedes the name.
     pub flag: u8,
     /// `u16` length and bytes; empty when [`Self::flag`] is 0.
     pub name: RawText,
@@ -425,13 +435,16 @@ pub struct EventTail {
 /// A map event and its tail (`None` in the `0x9B` layout).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapEvent {
+    /// The character object of the event.
     pub character: Character,
+    /// The tail, `None` in layouts without one.
     pub tail: Option<EventTail>,
 }
 
 /// The map record (§B).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapRecord {
+    /// The map's ID.
     pub id: i32,
     /// The screen scroll in quarter pixels.
     pub camera: (i32, i32),
@@ -449,6 +462,7 @@ pub struct MapRecord {
     pub autotile_chips: Vec<RawText>,
     /// The tile tag table.
     pub tag_table: Vec<i32>,
+    /// The map's events, in stream order.
     pub events: Vec<MapEvent>,
     /// The 11 `i32`.
     pub raw_1eb0: Raw,
@@ -498,6 +512,7 @@ const MESSAGE_WORDS_RUN: &str =
 /// One run of the system block, in stream order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemPart {
+    /// A run not decoded further.
     Raw(Raw),
     /// The play time in whole seconds (system variable 29).
     PlayTime(i32),
@@ -624,6 +639,7 @@ pub(crate) fn word_run_mut(bytes: &mut [u8], at: usize, count: usize) -> Option<
 /// The system block (§D).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemBlock {
+    /// The runs of the block, in stream order.
     pub parts: Vec<SystemPart>,
 }
 
@@ -787,6 +803,7 @@ pub struct VariableBlock {
 /// The hero block (§F).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeroBlock {
+    /// The hero's character object.
     pub hero: Character,
     /// Ids `-3`, `-4`, ….
     pub followers: Vec<Character>,
@@ -815,8 +832,11 @@ pub struct Picture {
     pub position: [i32; 4],
     /// Kept as read; the meaning is not known.
     pub window_size: (i32, i32),
+    /// The animation pattern.
     pub pattern: i32,
+    /// The current opacity.
     pub opacity: i32,
+    /// The opacity the fade started from.
     pub opacity_start: i32,
     /// Kept as read; the meaning is not known.
     pub word_1f8: i32,
@@ -826,7 +846,9 @@ pub struct Picture {
     pub duration: i32,
     /// Width, height target, then start.
     pub zoom: [i32; 4],
+    /// The current angle.
     pub angle: i32,
+    /// The angle a rotation started from.
     pub angle_start: i32,
     /// The color pair and the effect state of command 290.
     pub raw_240_effects: Raw,
@@ -857,14 +879,18 @@ pub struct Picture {
 /// A record of the record list: empty in every save we have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListEntry {
+    /// The record's name.
     pub name: RawText,
+    /// Three words stored with the record.
     pub words: [i32; 3],
 }
 
 /// A row of the changeable database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CdbRow {
+    /// The integer cells of the row.
     pub ints: Vec<i32>,
+    /// The string cells of the row.
     pub strings: Vec<RawText>,
 }
 
@@ -872,12 +898,14 @@ pub struct CdbRow {
 /// ("Stage D findings").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CdbType {
+    /// The word that stands where the type's name source is read in a database type.
     pub unknown1: u32,
     /// The string that follows the field count when [`Self::unknown1`] is
     /// [`DATABASE_STRING_INDICATOR`]; not seen in a save.
     pub unknown2: Option<RawText>,
     /// `< 2000`: integer slot `info - 1000`; `>= 2000`: string slot `info - 2000`.
     pub index_infos: Vec<u32>,
+    /// The type's rows.
     pub rows: Vec<CdbRow>,
 }
 
@@ -909,12 +937,19 @@ impl CdbType {
 /// the order of "Top level".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeStream {
+    /// The layout the stream was read in.
     pub layout: StateLayout,
+    /// The two maps of vectors that open the stream.
     pub header_maps: HeaderMaps,
+    /// The map record.
     pub map: MapRecord,
+    /// The system block.
     pub system: SystemBlock,
+    /// The variable block.
     pub variables: VariableBlock,
+    /// The hero block (hero and followers).
     pub hero_block: HeroBlock,
+    /// The pictures, in slot order.
     pub pictures: Vec<Picture>,
     /// The record list.
     pub list: Vec<ListEntry>,

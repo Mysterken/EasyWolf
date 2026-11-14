@@ -19,6 +19,7 @@ use crate::bounded::read_count;
 use crate::error::{ParserError, ParserResult};
 use crate::text::{WolfEncoding, WolfString};
 
+/// Two-byte terminator (`0x01 0x00`) that ends every route command in the stream.
 pub const ROUTE_COMMAND_TERMINATOR: [u8; 2] = [0x01, 0x00];
 
 /// Upper bound on a route command list, rejecting corrupt files before allocating.
@@ -30,25 +31,35 @@ pub(crate) const ROUTE_PRESENT: u8 = 1;
 /// A movement route command embedded inside an event command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteCommand {
+    /// Route command ID (the editor's movement step kind).
     pub id: u8,
+    /// Command arguments, `arg_count` signed 32-bit values.
     pub args: Vec<i32>,
 }
 
 /// Movement route data attached to movement event commands (e.g. opcode 201).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovementRoute {
+    /// Five leading bytes of the route record, kept verbatim and not decoded.
     pub unknown: [u8; 5],
+    /// Route option flags, kept as stored.
     pub flags: u8,
+    /// The route's command list, in execution order.
     pub commands: Vec<RouteCommand>,
 }
 
 /// A single bytecode event command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventCommand {
+    /// Command opcode (`u32`); `0` is a blank editor line.
     pub command_type: u32,
+    /// Integer arguments (`param_count - 1` signed 32-bit values).
     pub int_args: Vec<i32>,
+    /// Nesting depth of the command inside its branch or loop blocks.
     pub branch_depth: u8,
+    /// String arguments, decoded with the file's text encoding.
     pub str_args: Vec<WolfString>,
+    /// The attached movement route, when the route flag is `1`; `None` otherwise.
     pub route: Option<MovementRoute>,
 }
 

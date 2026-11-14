@@ -204,22 +204,28 @@ pub struct DiagnosticHud {
 /// A press the panel took for the renderer that draws it, in window pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HudPress {
+    /// Window x of the press, in pixels.
     pub x: i32,
+    /// Window y of the press, in pixels.
     pub y: i32,
     /// The size of the window it was made in.
     pub width: u32,
+    /// Height of the window, in pixels.
     pub height: u32,
 }
 
 impl DiagnosticHud {
+    /// Creates a closed HUD.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Returns the open tab, or [`HudTab::None`] while the panel is closed.
     pub fn tab(&self) -> HudTab {
         self.tab
     }
 
+    /// Returns whether any tab is open.
     pub fn is_open(&self) -> bool {
         self.tab != HudTab::None
     }
@@ -291,6 +297,7 @@ impl DiagnosticHud {
         self.pan = 0;
     }
 
+    /// Closes the panel and resets its scroll position.
     pub fn close(&mut self) {
         self.tab = HudTab::None;
         self.scroll = 0;
@@ -336,6 +343,7 @@ impl DiagnosticHud {
         }
     }
 
+    /// Returns whether another renderer draws the panel ([`Self::set_external`]).
     pub fn is_external(&self) -> bool {
         self.external
     }
@@ -346,6 +354,7 @@ impl DiagnosticHud {
         self.narrow = narrow;
     }
 
+    /// Returns whether the external panel's card has little room across ([`Self::set_narrow`]).
     pub fn is_narrow(&self) -> bool {
         self.narrow
     }
@@ -914,8 +923,11 @@ impl PacingHud {
 /// The player's volume sliders, in percent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AudioLevels {
+    /// Master volume, in percent.
     pub master: u32,
+    /// Background music volume, in percent.
     pub bgm: u32,
+    /// Sound effect volume, in percent.
     pub se: u32,
 }
 
@@ -1013,6 +1025,7 @@ impl AudioTelemetry {
 pub struct AudioStatus<'a> {
     /// The output stream's timing and health, for a host whose stream reports them.
     pub telemetry: Option<AudioTelemetry>,
+    /// The track of the background music channel, if one plays.
     pub bgm: Option<&'a BgmTrack>,
     /// The track of BGS channel 0.
     pub bgs: Option<&'a BgmTrack>,
@@ -1052,8 +1065,11 @@ impl StreamState {
 /// How much of a streamed game's files are stored locally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamProgress {
+    /// Bytes of the game's files stored locally.
     pub cached_bytes: u64,
+    /// Total bytes of the game's files.
     pub total_bytes: u64,
+    /// What the background download is doing.
     pub state: StreamState,
 }
 
@@ -1084,9 +1100,13 @@ impl StreamProgress {
 /// A read-only view of the state the HUD shows, built by the host each frame.
 #[derive(Clone, Copy)]
 pub struct HudView<'a> {
+    /// The event runner whose variables, pictures and maps are shown.
     pub runner: &'a EventRunner,
+    /// The player whose position and state are shown.
     pub player: &'a Player,
+    /// Timing of the last tick and frame.
     pub perf: PerfStats,
+    /// The audio the host is playing.
     pub audio: AudioStatus<'a>,
     /// The loaded picture images by file name, for the sizes of file pictures;
     /// a host without them leaves it `None` and the size shows as `-`.
@@ -1748,7 +1768,9 @@ impl HudTone {
 /// One run of text of a [`HudRow`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HudCell {
+    /// The text of the run.
     pub text: String,
+    /// How the run is colored.
     pub tone: HudTone,
     /// The room it keeps in a table, in characters; 0 is as wide as its text.
     pub width: u32,
@@ -1783,6 +1805,7 @@ pub enum HudPanel {
 pub struct HudRow {
     /// How far in the row starts, in spaces.
     pub indent: u32,
+    /// The row's runs of text, left to right.
     pub cells: Vec<HudCell>,
     /// The card the row belongs to.
     pub panel: HudPanel,
@@ -1881,6 +1904,7 @@ fn rows_of(lines: &[Line], narrow: bool) -> Vec<HudRow> {
 /// What the open tab of the panel shows, as data for a renderer that lays it out itself.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HudSnapshot {
+    /// The tab the snapshot was taken of.
     pub tab: HudTab,
     /// The variable tab's page, from 0.
     pub page: u32,

@@ -19,11 +19,17 @@ const MAX_BYTES: usize = 5000;
 pub enum EntryKey {
     /// Text typed or committed by the input method.
     Text(String),
+    /// Backspace: removes the character before the cursor.
     Backspace,
+    /// Delete: removes the character at the cursor.
     Delete,
+    /// Moves the cursor one character left.
     Left,
+    /// Moves the cursor one character right.
     Right,
+    /// Moves the cursor to the start.
     Home,
+    /// Moves the cursor to the end.
     End,
     /// Enter: the input ends with the text.
     Submit,
@@ -35,6 +41,7 @@ pub enum EntryKey {
 /// yet part of the answer, until the input method commits it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Composition {
+    /// The text being composed.
     pub text: String,
     /// The part of `text` being converted, as byte offsets into it.
     pub selected: Option<(usize, usize)>,
@@ -71,6 +78,7 @@ impl TextEntry {
         entry
     }
 
+    /// Returns the text typed so far.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -80,6 +88,7 @@ impl TextEntry {
         self.cursor
     }
 
+    /// Returns whether Escape ends the input.
     pub fn is_cancellable(&self) -> bool {
         self.cancellable
     }

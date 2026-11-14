@@ -16,8 +16,11 @@ const BUILTIN_VALUE: &str = "Built-in (microGM)";
 /// The SoundFont file the player chose, as it lies in the app's folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChosenSoundFont {
+    /// The name the player picked it by.
     pub name: String,
+    /// Where the copy lives.
     pub path: PathBuf,
+    /// Size of the copy, in bytes.
     pub bytes: u64,
 }
 
@@ -41,14 +44,17 @@ impl SettingsStore {
         }
     }
 
+    /// Returns the path of the settings file.
     pub fn file(&self) -> &Path {
         &self.file
     }
 
+    /// Returns the folder that holds the chosen sound fonts.
     pub fn soundfonts_dir(&self) -> &Path {
         &self.soundfonts_dir
     }
 
+    /// Returns the settings in force.
     pub fn settings(&self) -> &Settings {
         &self.settings
     }

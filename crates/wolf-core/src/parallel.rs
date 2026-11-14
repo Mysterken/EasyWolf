@@ -48,6 +48,7 @@ pub struct ParallelCommonEvents {
 }
 
 impl ParallelCommonEvents {
+    /// Creates a runner with no common event running.
     pub fn new() -> Self {
         Self::default()
     }
@@ -163,8 +164,11 @@ impl ParallelCommonEvents {
 /// 2) shown this tick: the event, the page's index and its commands.
 #[derive(Debug, Clone, Copy)]
 pub struct ParallelPage<'a> {
+    /// The event's ID.
     pub event_id: u32,
+    /// The page's index.
     pub page: usize,
+    /// The page's commands.
     pub commands: &'a [EventCommand],
 }
 
@@ -190,6 +194,7 @@ pub struct ParallelMapEvents {
 }
 
 impl ParallelMapEvents {
+    /// Creates a runner with no map event page running.
     pub fn new() -> Self {
         Self::default()
     }

@@ -36,9 +36,13 @@ pub const fn from_surface_pixel(pixel: u32) -> Color {
 /// Where the surface lands on the screen, in screen pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Viewport {
+    /// The left edge, in screen pixels.
     pub x: u32,
+    /// The top edge, in screen pixels.
     pub y: u32,
+    /// The width, in screen pixels.
     pub width: u32,
+    /// The height, in screen pixels.
     pub height: u32,
 }
 

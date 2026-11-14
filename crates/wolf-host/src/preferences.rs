@@ -17,7 +17,9 @@ const FILE_NAME: &str = "settings.ini";
 pub enum Platform {
     /// Linux and the other Unix systems that follow the XDG layout.
     Linux,
+    /// Windows.
     Windows,
+    /// macOS.
     MacOs,
 }
 
@@ -67,10 +69,12 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
+    /// Creates a store that keeps the settings in the file `path`.
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
 
+    /// Returns the file the settings are kept in.
     pub fn path(&self) -> &Path {
         &self.path
     }

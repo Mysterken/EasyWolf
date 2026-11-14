@@ -1,9 +1,31 @@
 //! `EasyWolf` software renderer: tilemaps, character sprites and the camera,
 //! composited into a platform-agnostic [`FrameBuffer`]; text is rasterized
 //! from TrueType / OpenType fonts by [`FontEngine`].
+//!
+//! Pipeline position: `wolf-parsers` -> `wolf-core` -> `wolf-render` / `wolf-host`. The crate
+//! reads the maps and tilesets `wolf-parsers` decodes and the state `wolf-core` simulates, and
+//! produces RGBA pixels; `wolf-host` presents them and the frontends (`wolf-desktop`,
+//! `wolf-web`, `wolf-android`) put them on a screen. Nothing here opens a window or touches a
+//! platform API.
+//!
+//! # Subsystems
+//!
+//! - Surfaces and primitives: [`framebuffer`] ([`FrameBuffer`]), [`texture`] ([`Texture`],
+//!   [`Rect`]), [`color`] ([`Color`]) and [`camera`] ([`Camera2D`]).
+//! - The map frame: [`scene`] ([`Scene`], [`render_scene`]) composites [`panorama`], [`tilemap`],
+//!   [`entity`] and [`sprite`] characters, [`fog`], and [`picture`] layers.
+//! - Screen effects: [`tone`], [`transition`] and [`zoom`].
+//! - Text and windows: [`font_engine`] ([`FontEngine`]), [`bitmap_strike`], [`text_layout`]
+//!   ([`TextLayout`]) and [`dialog`] (message and choice windows).
+//! - Diagnostics: [`diagnostic_hud`] ([`DiagnosticHud`]), [`overlay`] and [`debug_overlay`], and
+//!   the [`tap_ring`] pulse marking a tap target.
+//! - [`typography_constants`] holds the calibrated typography corrections.
 
 // The workspace level is `deny`; this crate has no exception and `forbid` keeps it that way.
 #![forbid(unsafe_code)]
+// Every public item of the library is documented; test code and `test-support` fixtures are outside
+// the guard.
+#![cfg_attr(not(any(test, feature = "test-support")), deny(missing_docs))]
 
 pub mod bitmap_strike;
 pub mod camera;
@@ -29,6 +51,7 @@ pub mod texture;
 pub mod tilemap;
 pub mod tone;
 pub mod transition;
+/// Tuning constants emitted by the typography calibrator; all zero means "no correction".
 pub mod typography_constants;
 pub mod zoom;
 

@@ -24,8 +24,11 @@ const FLOOR: f32 = 0.01;
 /// The three sliders as gain factors, `0.0 ..= 1.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Volumes {
+    /// The master slider, applied to music and effects.
     pub master: f32,
+    /// The music slider.
     pub bgm: f32,
+    /// The sound effects slider.
     pub se: f32,
 }
 
@@ -106,6 +109,7 @@ impl std::fmt::Debug for VolumeHandle {
 }
 
 impl VolumeHandle {
+    /// Returns the sliders as they stand.
     pub fn volumes(&self) -> Volumes {
         self.shared.volumes.get()
     }

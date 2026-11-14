@@ -25,9 +25,13 @@ use crate::files::{GameFiles, data_path, join};
 use crate::refusal::{Refusal, refusal_of};
 use crate::target::target_for;
 
+/// Tile edge of the synthetic game, in pixels.
 pub const DEFAULT_TILE_SIZE: u32 = 16;
+/// Frame width of the synthetic game, in pixels.
 pub const DEFAULT_RESOLUTION_WIDTH: u32 = 320;
+/// Frame height of the synthetic game, in pixels.
 pub const DEFAULT_RESOLUTION_HEIGHT: u32 = 240;
+/// Ticks per second of the synthetic game.
 pub const DEFAULT_FPS: u32 = 60;
 /// The title of the synthetic game, which has no `Game.dat` at all.
 pub const DEFAULT_TITLE: &str = "EasyWolf - Vertical Slice";
@@ -76,8 +80,11 @@ const PLAYER_SPRITES: [&str; 2] = [
 
 /// Tile IDs of the synthetic map and tileset.
 pub mod synthetic_tiles {
+    /// Open ground the hero walks on.
     pub const GRASS: u32 = 1;
+    /// A wall that blocks the hero.
     pub const WALL: u32 = 2;
+    /// Water that blocks the hero.
     pub const WATER: u32 = 3;
     /// Semi-transparent overhead canopy, drawn above characters.
     pub const STAR: u32 = 5;
@@ -91,7 +98,9 @@ pub const SYNTHETIC_STAR_CELL: (u32, u32) = (5, 5);
 /// sub-fonts `\font[1..=3]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameFonts {
+    /// The base font size, in pixels.
     pub base_size: u32,
+    /// The font family names: the main font, then the three sub-fonts.
     pub names: [String; FONT_SLOTS],
 }
 
@@ -122,17 +131,25 @@ impl GameFonts {
 /// Everything the engine needs to run, real or synthetic.
 #[derive(Debug, Clone)]
 pub struct LoadedGame {
+    /// The title the window shows.
     pub title: String,
     /// `Game.dat`'s main title and additional title as the file holds them (`strings[0]`,
     /// `strings[8]`), which the title bar template (system string 60) names with `<TITLE>`
     /// and `<TITLE_PLUS>`; [`Self::title`] is the one the window shows.
     pub title_main: String,
+    /// The additional title of `Game.dat`.
     pub title_plus: String,
+    /// The frame width the game runs at, in pixels.
     pub resolution_width: u32,
+    /// The frame height the game runs at, in pixels.
     pub resolution_height: u32,
+    /// Ticks per second.
     pub fps: u32,
+    /// The map the game starts on.
     pub map: WolfMap,
+    /// The tile set of the map.
     pub tileset: WolfTileSet,
+    /// The base tile set image.
     pub base_texture: Texture,
     /// Autotile images parallel to `tileset.auto_tile_files`; `None` where the
     /// slot is unused or its image is missing.
@@ -147,7 +164,9 @@ pub struct LoadedGame {
     /// Character sheets of the map's events, by the `graphic_name` of their
     /// first page. Sheets that are missing or fail to decode are absent.
     pub event_textures: HashMap<String, Texture>,
+    /// The edge of one map tile, in pixels.
     pub tile_size: u32,
+    /// The hero's starting tile.
     pub player_start: (i32, i32),
     /// The `Data` folder assets were read from, if any.
     pub files: Option<Rc<dyn GameFiles>>,
@@ -172,7 +191,9 @@ pub struct LoadedGame {
 /// What a map is drawn with besides itself.
 #[derive(Debug, Clone)]
 pub struct MapAssets {
+    /// The tile set of the map.
     pub tileset: WolfTileSet,
+    /// The base tile set image.
     pub base_texture: Texture,
     /// Autotile images parallel to `tileset.auto_tile_files`.
     pub autotile_textures: Vec<Option<Texture>>,
@@ -180,6 +201,7 @@ pub struct MapAssets {
     pub event_textures: HashMap<String, Texture>,
 }
 
+/// Loads the assets of a game from its files; see [`AssetLoader::load_from`].
 pub struct AssetLoader;
 
 impl AssetLoader {

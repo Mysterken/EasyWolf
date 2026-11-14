@@ -16,6 +16,16 @@
 //! `--renderer` (or `EASYWOLF_RENDERER`) picks the presentation backend: `wgpu`, `software`
 //! (softbuffer; `softbuffer` is accepted too), or `auto` (the default: wgpu, falling back to
 //! the software presenter).
+//!
+//! # Public surface
+//!
+//! `wolf-desktop` is an application crate: its modules (`app`, `shelf`, `options`, `wgpu_presenter`,
+//! `audio`, `launch` and the rest) are intentionally private. [`run`] and [`default_window_scale`]
+//! are the whole public embedding API, which is why those two functions are all rustdoc lists.
+//! The game itself is run by [`wolf_host::EngineHost`]; this crate adds the window, the
+//! presenters, the audio output, the input mapping and the launcher shelf around it.
+
+#![deny(missing_docs)]
 
 // The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
 #[cfg(test)]

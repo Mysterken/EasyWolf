@@ -109,9 +109,13 @@ fn warn_to_stderr(message: &str) {
 /// What kind of defect an [`EngineFault`] reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FaultCategory {
+    /// A picture file the game asked for could not be found.
     MissingPicture,
+    /// A character sheet could not be found.
     MissingSprite,
+    /// Another image (tileset, panorama, fog or shadow) could not be found.
     MissingImage,
+    /// A sound or music file could not be found.
     MissingAudio,
     /// An event command the interpreter does not implement.
     SkippedOpcode,
@@ -158,10 +162,13 @@ impl fmt::Display for FaultCategory {
 pub struct EngineFault {
     /// [`EngineHost::tick_count`] when it was recorded.
     pub tick: u64,
+    /// The map the hero was on.
     pub map_id: u32,
     /// The hero's tile.
     pub tile: (i32, i32),
+    /// What kind of defect it is.
     pub category: FaultCategory,
+    /// A one-line description of the defect.
     pub message: String,
 }
 
@@ -235,12 +242,25 @@ pub enum TransferError {
     /// The game runs on synthetic assets, with no maps to load.
     NoDataDirectory,
     /// Map `map_id` could not be resolved, read or parsed.
-    MapNotFound { map_id: u32 },
+    MapNotFound {
+        /// The map that was asked for.
+        map_id: u32,
+    },
     /// `(x, y)` lies outside the destination map.
-    OutOfBounds { map_id: u32, x: i32, y: i32 },
+    OutOfBounds {
+        /// The destination map.
+        map_id: u32,
+        /// The destination column, in tiles.
+        x: i32,
+        /// The destination row, in tiles.
+        y: i32,
+    },
     /// Map `map_id` is in a streamed game's archive and has not been fetched
     /// yet ([`GameFiles::is_pending`]).
-    PendingHydration { map_id: u32 },
+    PendingHydration {
+        /// The map that is not fetched yet.
+        map_id: u32,
+    },
 }
 
 /// A hero transfer waiting for its map to be fetched. The game holds still
@@ -248,6 +268,7 @@ pub enum TransferError {
 /// carries it out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PendingTransfer {
+    /// The map the hero is going to.
     pub target_map_id: u32,
     /// Where the hero lands, in half tiles.
     pub at: HalfPoint,
@@ -418,9 +439,13 @@ pub enum MemoryPressureLevel {
 /// call [`EngineHost::step`] at the fixed tick rate, and present
 /// [`EngineHost::framebuffer`] after [`EngineHost::render`].
 pub struct EngineHost {
+    /// The hero: tile position, facing and walk state.
     pub player: Player,
+    /// The map being played.
     pub map: WolfMap,
+    /// The tile set of the map.
     pub tileset: WolfTileSet,
+    /// The base tile set image.
     pub base_texture: Texture,
     /// Autotile images by autotile number - 1.
     pub autotile_textures: Vec<Option<Texture>>,
@@ -465,10 +490,12 @@ pub struct EngineHost {
     /// Shadow images by shadow number (`SysDataBase` type 9), empty when
     /// the game casts no shadows (Game.dat settings byte 5).
     pub shadow_textures: Vec<Option<Texture>>,
+    /// The camera that follows the hero over the map.
     pub camera: Camera2D,
     /// The map's panorama (遠景画像) and its image, drawn beneath the
     /// tilemap; a map may keep the previous one.
     pub panorama_spec: Option<MapPanoramaSpec>,
+    /// The panorama's image, `None` when the map has none or it did not load.
     pub panorama_texture: Option<Texture>,
     /// The panorama's auto-scroll so far, in pixels.
     pub panorama_accum: (f32, f32),
@@ -476,6 +503,7 @@ pub struct EngineHost {
     /// image, drawn over the whole map scene. Not part of a save: the
     /// variables are, and the fog loads again from variable 61.
     pub fog: FogLayer,
+    /// The fog layer's image, `None` when no fog is set or it did not load.
     pub fog_texture: Option<Texture>,
     /// The frame at the game's logical resolution.
     pub framebuffer: FrameBuffer,
@@ -490,7 +518,9 @@ pub struct EngineHost {
     extended_output: FrameBuffer,
     /// Input applied on the next [`EngineHost::step`].
     pub input: InputSnapshot,
+    /// The edge of one map tile, in pixels.
     pub tile_size: u32,
+    /// The color the frame is cleared to before the scene is drawn.
     pub clear_color: Color,
     /// Map events started by the player, and the one running.
     pub events: EventRunner,

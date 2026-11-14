@@ -107,7 +107,12 @@ pub enum SoundFontError {
     /// The file does not start as a SoundFont 2.
     NotSoundFont,
     /// The device has too little room for the copy.
-    NoSpace { needed: u64, free: u64 },
+    NoSpace {
+        /// Bytes the copy needs.
+        needed: u64,
+        /// Bytes the device has free.
+        free: u64,
+    },
     /// The player cancelled.
     Cancelled,
     /// The picker or the storage failed.
@@ -198,6 +203,7 @@ impl SoundFontJob {
         &self.name
     }
 
+    /// Returns how far the copy has come.
     pub fn progress(&self) -> Progress {
         *self
             .shared

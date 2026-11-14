@@ -293,6 +293,7 @@ pub const OPCODE_CASE: u32 = 401;
 pub const OPCODE_ELSE: u32 = 420;
 /// The cancel case of a choice.
 pub const OPCODE_CANCEL: u32 = 421;
+/// The end of a loop (the "loop end" marker of a loop command's body).
 pub const OPCODE_LOOP_END: u32 = 498;
 /// Command 4: a comment of older tools, its text in `str_args[0]`.
 pub const OPCODE_LEGACY_COMMENT: u32 = 4;
@@ -320,6 +321,7 @@ pub const OPCODE_PRO_SAVE_THUMBNAIL: u32 = 1000;
 pub const OPCODE_PRO_SKIP_MARKER: u32 = 1002;
 /// An empty line (every command list ends with one).
 pub const OPCODE_BLANK: u32 = 0;
+/// The end of a branch (the closing marker of a condition or choice body).
 pub const OPCODE_BRANCH_END: u32 = 499;
 /// Transfer target meaning the hero (the player).
 pub const TRANSFER_TARGET_HERO: i32 = -1;
@@ -381,9 +383,13 @@ const CALL_RETURN_FLAG: i32 = 0x0100_0000;
 /// the direction codes of this tick and the one before.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ControlInput {
+    /// The buttons held on this tick.
     pub held: InputSnapshot,
+    /// The buttons pressed on this tick (held now, not on the tick before).
     pub pressed: InputSnapshot,
+    /// The buttons held on the tick before.
     pub previous: InputSnapshot,
+    /// How many frames each button has been held.
     pub held_frames: HeldFrames,
     /// The direction codes of the keys held ([`DirectionState`]).
     pub directions: DirectionCodes,
@@ -458,11 +464,15 @@ impl ControlInput {
 /// the common events they call, pictures, and the random numbers they roll.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EventWorld {
+    /// The normal, string, system and self variables.
     pub variables: VariableStore,
+    /// The user, variable and system databases.
     pub databases: Databases,
+    /// The common events that commands can call.
     pub common_events: CommonEvents,
     /// Every common event's self variables.
     pub common_selves: CommonSelves,
+    /// The pictures shown.
     pub pictures: Pictures,
     /// The map and its characters as command 124 reads them, taken by the
     /// [`crate::EventRunner`] before the events run.
@@ -641,6 +651,7 @@ impl EventWorld {
 /// A map event command 173 erases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EraseRequest {
+    /// The ID of the map event to erase.
     pub event_id: u32,
     /// Frames of the fade; 0 erases on the next map update.
     pub frames: i32,
@@ -652,10 +663,12 @@ pub struct EraseRequest {
 /// A map event command 130 moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventTransferRequest {
+    /// The ID of the map event to move.
     pub event_id: u32,
     /// The destination of the event's body, in half tiles. Out of range
     /// values are the runner's to refuse.
     pub x: i32,
+    /// The destination's Y position in half tiles.
     pub y: i32,
 }
 
@@ -771,7 +784,9 @@ fn record_playing_bgm(
 /// not implemented.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnsupportedCommand {
+    /// The command's opcode.
     pub opcode: u32,
+    /// The command's integer arguments.
     pub int_args: Vec<i32>,
     /// The map event running.
     pub scope: EventScope,
@@ -810,7 +825,9 @@ impl ChoiceCancel {
 /// text is drawn in row `row` of `SysDataBase` type 12 "Text Colors".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChoiceColor {
+    /// Index of the first character of the visible text the color covers.
     pub from: usize,
+    /// Row of `SysDataBase` type 12 "Text Colors" to draw with.
     pub row: i32,
 }
 
@@ -852,6 +869,7 @@ pub struct ChoicePrompt {
     pub colors: Vec<Vec<ChoiceColor>>,
     /// Index into [`Self::options`].
     pub cursor: usize,
+    /// What a cancel does for this prompt.
     pub cancel: ChoiceCancel,
     /// Case number of each shown option.
     cases: Vec<i32>,
@@ -867,7 +885,9 @@ pub enum InterpreterSignal {
     /// A choice prompt is open ([`EventInterpreter::choices`]) until a
     /// choice is confirmed or cancel applies.
     ShowChoices {
+        /// The option texts.
         choices: Vec<String>,
+        /// What a cancel does.
         cancel: ChoiceCancel,
     },
     /// Command 220 loaded a save: the variables, common self
@@ -879,11 +899,17 @@ pub enum InterpreterSignal {
     /// (`None` for an engine save, or a stream that takes them from the file). The hero is
     /// given back the opacity the save held, `hero_opacity`.
     GameLoaded {
+        /// The ID of the map to move the hero to.
         map_id: u32,
+        /// The hero's tile X on that map.
         x: i32,
+        /// The hero's tile Y on that map.
         y: i32,
+        /// The hero's facing in numpad notation.
         direction: u8,
+        /// The map events to put back once the map is loaded.
         events: Vec<SavedEvent>,
+        /// The map's tiles as the save holds them, if it does.
         tiles: Option<MapTiles>,
         /// The opacity the save's hero block holds (`None` for an engine save), which the host
         /// gives the hero back.
@@ -900,9 +926,11 @@ pub enum InterpreterSignal {
     MapTransfer {
         /// Always [`TRANSFER_TARGET_HERO`].
         target: i32,
+        /// The ID of the map to move the hero to.
         map_id: u32,
         /// The destination in half tiles.
         x: i32,
+        /// The destination Y in half tiles.
         y: i32,
         /// `int_args[4]`: bits 4..8 are the transition mode, which the
         /// interpreter has started (`16` and `32` in the Sample Game).
@@ -1235,6 +1263,7 @@ enum CaseTarget {
 }
 
 impl EventInterpreter {
+    /// Creates an idle interpreter with nothing to run.
     pub fn new() -> Self {
         Self::default()
     }
@@ -1255,6 +1284,7 @@ impl EventInterpreter {
         self.spare_frames.clear();
     }
 
+    /// Returns whether a command list is being run.
     pub fn is_running(&self) -> bool {
         self.running.is_some()
     }

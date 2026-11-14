@@ -27,9 +27,13 @@ use crate::canvas::{CanvasPresenter, fill_rgba};
 /// left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Letterbox {
+    /// Distance from the buffer's left edge, in pixels.
     pub left: u32,
+    /// Distance from the buffer's top edge, in pixels.
     pub top: u32,
+    /// Width of the picture, in pixels.
     pub width: u32,
+    /// Height of the picture, in pixels.
     pub height: u32,
 }
 
@@ -454,6 +458,7 @@ impl WebGl2Presenter {
         })
     }
 
+    /// Returns the canvas element drawn on.
     pub fn canvas(&self) -> &HtmlCanvasElement {
         &self.canvas
     }
@@ -620,7 +625,9 @@ impl Drop for WebGl2Presenter {
 
 /// How the frame reaches the screen.
 pub enum Presenter {
+    /// Draws through WebGL 2.
     Gl(Box<WebGl2Presenter>),
+    /// Draws through the 2D canvas context.
     Canvas(CanvasPresenter),
 }
 
@@ -649,6 +656,7 @@ impl Presenter {
         }
     }
 
+    /// Returns the canvas element drawn on, whichever backend is active.
     pub fn canvas(&self) -> &HtmlCanvasElement {
         match self {
             Self::Gl(presenter) => presenter.canvas(),

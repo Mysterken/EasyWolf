@@ -1,3 +1,5 @@
+//! Unit tests of the `interpreter` module.
+
 use super::*;
 use crate::audio::BgmChange;
 use crate::screen::ScreenTone;

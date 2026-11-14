@@ -102,6 +102,7 @@ macro_rules! task_methods {
                 &self.0.name
             }
 
+            /// Returns how far the work is.
             pub fn progress(&self) -> Progress {
                 self.0.progress()
             }
@@ -170,10 +171,13 @@ task_methods!(SavesImportJob, ImportedSaves);
 /// What an export says of itself, owned so that it can go to a thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportDetails {
+    /// The game's folder name.
     pub slug: String,
+    /// The game's title.
     pub title: String,
     /// `YYYY-MM-DD`.
     pub date: String,
+    /// The engine version that exported.
     pub engine: String,
     /// Unix seconds.
     pub now: i64,

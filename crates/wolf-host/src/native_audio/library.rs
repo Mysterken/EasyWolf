@@ -47,6 +47,7 @@ pub trait SoundFiles {
 
 /// The sounds of the game `F` holds the files of.
 pub struct SoundLibrary<F> {
+    /// The files the sounds are read from.
     pub files: F,
     soundfont: Option<SoundFontLoader>,
     /// Sound effects by file, decoded on first play.
@@ -58,6 +59,7 @@ pub struct SoundLibrary<F> {
 }
 
 impl<F: SoundFiles> SoundLibrary<F> {
+    /// Creates a library over `files`, with no SoundFont.
     pub fn new(files: F) -> Self {
         Self {
             files,

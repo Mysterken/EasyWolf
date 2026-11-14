@@ -75,6 +75,7 @@ pub struct AudioControl {
 }
 
 impl AudioControl {
+    /// Pauses the output stream; does nothing without one.
     pub fn pause(&self) {
         if let Some(playing) = &self.playing {
             playing.set_paused(true);
@@ -184,6 +185,7 @@ impl AndroidAudio {
         self
     }
 
+    /// Returns whether an output stream is open.
     pub fn has_output(&self) -> bool {
         self.output.is_some()
     }

@@ -332,6 +332,7 @@ impl MobileApp {
         }
     }
 
+    /// Returns the touch tracker that turns touches into game keys.
     pub fn tracker(&self) -> &TouchTracker {
         &self.tracker
     }

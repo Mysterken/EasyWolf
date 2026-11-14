@@ -1,3 +1,5 @@
+//! Unit tests of the `picture` module.
+
 use super::*;
 use pretty_assertions::assert_eq;
 

@@ -40,6 +40,7 @@ pub enum PickedKind {
 /// The picker's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picked {
+    /// What was picked.
     pub kind: PickedKind,
     /// What names the folder or file to the platform.
     pub uri: String,
@@ -74,6 +75,7 @@ pub struct TreeEntry {
     pub path: String,
     /// What opens the file below the folder.
     pub id: String,
+    /// The file's size in bytes.
     pub size: u64,
 }
 
@@ -396,6 +398,7 @@ pub mod fake {
     use crate::import::test_support::MemorySource;
     use std::path::PathBuf;
 
+    /// A scripted [`Picker`] for tests: answers with what was set up and records what it was asked.
     #[derive(Default)]
     pub struct FakePicker {
         /// What the next `pick_*` call is answered with.
@@ -408,6 +411,7 @@ pub mod fake {
         pub pending: Mutex<Option<Picked>>,
         /// The game's files.
         pub files: Vec<(String, Vec<u8>)>,
+        /// The free space the device reports, in bytes; `None` when unknown.
         pub free: Option<u64>,
         /// While set, opening a file of the game waits: an import that is held up.
         pub hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -453,11 +457,17 @@ pub mod fake {
     /// One call of [`Picker::show_job_notification`].
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct PostedNotification {
+        /// The notification's id.
         pub id: u32,
+        /// Its title.
         pub title: String,
+        /// Its status line.
         pub status: String,
+        /// The work done so far.
         pub progress: u32,
+        /// The work in all; `progress` is out of this.
         pub max: u32,
+        /// Whether the notification stays until the job ends.
         pub ongoing: bool,
     }
 
@@ -465,6 +475,7 @@ pub mod fake {
     pub struct TempFile(PathBuf);
 
     impl TempFile {
+        /// Writes `bytes` to a new file in the temporary folder, which is removed with the value.
         pub fn with(bytes: &[u8]) -> Self {
             use std::sync::atomic::{AtomicU32, Ordering};
             static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -510,6 +521,7 @@ pub mod fake {
             }
         }
 
+        /// Creates a picker that answers with `answer` and serves `files` as the game's files.
         pub fn answering(answer: Picked, files: Vec<(String, Vec<u8>)>) -> Self {
             Self {
                 answer: Mutex::new(Some(answer)),

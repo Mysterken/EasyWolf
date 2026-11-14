@@ -61,13 +61,16 @@ pub struct PadLook {
     pub alpha: f32,
     /// What the gamepad's size is multiplied by.
     pub scale: f32,
+    /// Whether the pad is mirrored for left-handed play.
     pub left_handed: bool,
+    /// Where the pad's controls sit on screen.
     pub layout: PadLayout,
     /// The directional control the D-pad takes the shape of, or none.
     pub style: DpadStyle,
 }
 
 impl PadLook {
+    /// Reads the look from the player's settings, replacing non-finite numbers with defaults.
     pub fn from_settings(settings: &PlayerSettings) -> Self {
         let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
         Self {

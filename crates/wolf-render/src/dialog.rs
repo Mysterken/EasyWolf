@@ -105,7 +105,9 @@ pub const MESSAGE_TEXT_FROM_BOTTOM: u32 = 62;
 /// X / Y", each -1 to place the text by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageOrigin {
+    /// System variable 1 "Message Window X"; `-1` places the text automatically.
     pub x: i32,
+    /// System variable 2 "Message Window Y"; `-1` places the text automatically.
     pub y: i32,
 }
 
@@ -123,7 +125,9 @@ pub const WINDOW_INNER: Color = Color::rgba(234, 234, 234, 255);
 /// Inside of a window drawn without its image: a translucent blue within
 /// `WindowBase.png`'s middle gradient (`(0, 0, 0..=129, 204)`).
 pub const WINDOW_FILL: Color = Color::rgba(0, 0, 36, 204);
+/// Default text color of dialog text: opaque white.
 pub const DIALOG_TEXT: Color = Color::WHITE;
+/// Width in logical pixels of the downward-triangle continue marker drawn when the skin has no pause image.
 pub const INDICATOR_SIZE: u32 = 5;
 
 /// The images of `SysDataBase` type 10 "Window Images" the windows are drawn
@@ -161,6 +165,7 @@ impl WindowSkin {
 /// What the message and choice windows are drawn with.
 #[derive(Debug, Clone, Copy)]
 pub struct WindowStyle<'a> {
+    /// The window skin (frame and fill images) the windows are drawn with.
     pub skin: &'a WindowSkin,
     /// The texts' icons (`\i[n]`) and images (`\img[path]`).
     pub images: &'a InlineImages,
@@ -263,6 +268,7 @@ impl ContinueIconPlacement {
 /// The continue icon drawn this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContinueLook {
+    /// The system variables that place the icon.
     pub placement: ContinueIconPlacement,
     /// [`ContinueIconState::frame`].
     pub frame: u32,
@@ -348,6 +354,7 @@ impl ChoiceFade {
 /// How the choice window is drawn this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChoiceLook {
+    /// How the choice cursor is drawn.
     pub cursor: CursorLook,
     /// [`ChoiceFade::opacity`].
     pub opacity: u8,
@@ -368,6 +375,7 @@ impl Default for ChoiceLook {
 /// How the choice cursor is drawn this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorLook {
+    /// Cursor opacity, `0` invisible to `255` opaque.
     pub opacity: u8,
     /// Frame of the cursor image.
     pub frame: u32,
@@ -388,9 +396,13 @@ impl Default for CursorLook {
 /// Placement of the message window on a screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogLayout {
+    /// Left edge of the window, in pixels.
     pub x: u32,
+    /// Top edge of the window, in pixels.
     pub y: u32,
+    /// Window width, in pixels.
     pub width: u32,
+    /// Window height, in pixels.
     pub height: u32,
     /// The wrapped lines that fit in the box, top first, without their
     /// icons and images.
@@ -1463,6 +1475,7 @@ fn draw_highlight(dest: &mut FrameBuffer, ((x, y), (w, h)): ((i32, i32), (u32, u
 /// the cursor with an underline.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Preedit<'a> {
+    /// The text being composed, drawn inline at the cursor.
     pub text: &'a str,
     /// The input method's caret or selection (the clause being converted), as byte offsets into
     /// `text`: a selection is underlined twice as thick, and the bar stands at its start.

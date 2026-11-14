@@ -16,34 +16,62 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureEffect {
     /// Type 0: tints by `color` at once, fading back over `duration`.
-    Flash { color: [i32; 3], duration: u32 },
+    Flash {
+        /// Per-channel tint (red, green, blue).
+        color: [i32; 3],
+        /// Frames the tint fades back over.
+        duration: u32,
+    },
     /// Type 1: changes the lasting tint to `color` over `duration`.
-    AdjustColor { color: [i32; 3], duration: u32 },
+    AdjustColor {
+        /// The lasting per-channel tint.
+        color: [i32; 3],
+        /// Frames the change takes.
+        duration: u32,
+    },
     /// Type 2: moves the drawing offset to `(x, y)` over `duration` ("Shift
     /// Position (Final Value)").
-    Shift { x: i32, y: i32, duration: u32 },
+    Shift {
+        /// Horizontal drawing offset in pixels.
+        x: i32,
+        /// Vertical drawing offset in pixels.
+        y: i32,
+        /// Frames the move takes.
+        duration: u32,
+    },
     /// Type 3: shakes by up to `(x, y)` pixels, `times` half swings of
     /// `2 * half_period` frames (`times >= 100_000` never ends).
     Shake {
+        /// Horizontal swing amplitude in pixels.
         x: i32,
+        /// Vertical swing amplitude in pixels.
         y: i32,
+        /// Number of half swings; `100_000` or more never ends.
         times: i32,
+        /// Frames per half swing.
         half_period: u32,
     },
     /// Types 5 ("Blink A (Flicker)") and 6 ("Blink B (Auto Flash)"): tints
     /// by `color` on a cycle of `interval` frames; 0 stops.
     Blink {
+        /// Per-channel tint (red, green, blue).
         color: [i32; 3],
+        /// Frames per cycle; 0 stops the blink.
         interval: u32,
+        /// Whether the blink restarts by itself after each cycle.
         auto_flash: bool,
     },
     /// Type 7 ("Auto Scale"), `[header, duration, first ID, last ID, p1, p2,
     /// p3, _]`: the zoom swells by up to `(x, y)` percent points and
     /// back over `2 * half_period` frames, then rests `rest` frames; 0 stops.
     AutoScale {
+        /// Horizontal swell in percent points.
         x: i32,
+        /// Vertical swell in percent points.
         y: i32,
+        /// Frames the zoom takes to swell (and again to return).
         half_period: u32,
+        /// Frames the zoom rests between swells.
         rest: i32,
     },
     /// Type 4 ("Zoom"), `[header, duration, first ID, last ID, p1, p2, p3,
@@ -52,9 +80,13 @@ pub enum PictureEffect {
     /// continues from the look the first shows now; a `duration` of 0 applies
     /// at once.
     Zoom {
+        /// Horizontal screen coordinate of the zoom's center, in pixels.
         x: i32,
+        /// Vertical screen coordinate of the zoom's center, in pixels.
         y: i32,
+        /// The final magnification in percent.
         percent: i32,
+        /// Frames the zoom takes.
         duration: u32,
     },
     /// Types 8 ("Auto Switch Pattern (One)"), 9 (Loop) and 10 (Round Trip),
@@ -63,9 +95,13 @@ pub enum PictureEffect {
     /// (already divided by the frame step); 0 stops the switch, and the
     /// picture shows its own pattern.
     AutoPattern {
+        /// The first pattern.
         first: i32,
+        /// The last pattern.
         last: i32,
+        /// Frames per pattern step; 0 stops the switch.
         interval: u32,
+        /// What happens at the last pattern.
         mode: PatternMode,
     },
     /// Type 28 ("Change Z-Order"): the picture's drawing order, kept on the
@@ -80,8 +116,11 @@ pub enum PictureEffect {
     /// takes the command and the picture's look stays as it is. `value` is
     /// the first parameter (`p1`), `duration` the divided duration.
     Extended {
+        /// The effect type number.
         kind: i32,
+        /// The first parameter.
         value: i32,
+        /// The divided duration in frames.
         duration: u32,
     },
 }
@@ -355,7 +394,9 @@ impl AutoScale {
 /// `centre` of the game's screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ZoomLook {
+    /// The point of the game's screen the zoom is centered on, in pixels.
     pub centre: (i32, i32),
+    /// The magnification in percent.
     pub percent: i32,
 }
 

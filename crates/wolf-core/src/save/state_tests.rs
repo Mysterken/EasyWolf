@@ -1,3 +1,5 @@
+//! Unit tests of the `save` module (the `state_tests` part).
+
 use super::*;
 use pretty_assertions::assert_eq;
 

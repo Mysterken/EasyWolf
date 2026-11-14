@@ -44,7 +44,9 @@ pub enum StarFilter {
 /// A map together with the assets needed to draw it.
 #[derive(Debug, Clone, Copy)]
 pub struct TileMapView<'a> {
+    /// The map to draw.
     pub map: &'a WolfMap,
+    /// The tileset the map uses.
     pub tileset: &'a WolfTileSet,
     /// The base tileset image, [`BASE_TILESET_COLUMNS`] tiles wide.
     pub texture: &'a Texture,
@@ -53,6 +55,7 @@ pub struct TileMapView<'a> {
     pub autotile_textures: &'a [Option<Texture>],
     /// Animation frame of every autotile; wraps at each image's frame count.
     pub autotile_frame: u32,
+    /// Edge of a tile on the drawn surface, in pixels.
     pub tile_size: u32,
 }
 

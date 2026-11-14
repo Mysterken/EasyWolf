@@ -103,7 +103,9 @@ pub trait CollisionWorld {
 /// confirmed.
 #[derive(Debug, Clone, Copy)]
 pub struct MapCollision<'a> {
+    /// The map whose tile grid is tested.
     pub map: &'a WolfMap,
+    /// The tileset whose passability flags apply to the map's tiles.
     pub tileset: &'a WolfTileSet,
 }
 
@@ -120,6 +122,7 @@ fn has_saved_autotile_count(count: usize) -> bool {
 }
 
 impl<'a> MapCollision<'a> {
+    /// Creates the collision view of `map` under `tileset`.
     pub fn new(map: &'a WolfMap, tileset: &'a WolfTileSet) -> Self {
         Self { map, tileset }
     }
@@ -505,9 +508,11 @@ impl<'a> MapCollision<'a> {
 pub struct UnitTiles<'a> {
     /// Width and height in tiles.
     pub size: (i32, i32),
+    /// Number of tile layers stacked per cell.
     pub layers: usize,
     /// Raw tile IDs, layer by layer, row by row.
     pub tiles: &'a [u32],
+    /// Passability flags indexed by tile slot.
     pub flags: PassabilityFlags<'a>,
 }
 
@@ -515,7 +520,9 @@ pub struct UnitTiles<'a> {
 /// save's copy of it ([`MapTileset`]) holds them.
 #[derive(Debug, Clone, Copy)]
 pub enum PassabilityFlags<'a> {
+    /// Flags as a tileset file stores them (`u32`).
     Unsigned(&'a [u32]),
+    /// Flags as a save's copy of the tileset stores them (`i32`).
     Signed(&'a [i32]),
 }
 
@@ -756,7 +763,9 @@ pub struct Occupant {
 /// [`Self::occupants`] by the caller.
 #[derive(Debug, Clone, Copy)]
 pub struct UnitOccupants<'a, C> {
+    /// The collision world the occupants stand in.
     pub world: &'a C,
+    /// The characters that can block a step.
     pub occupants: &'a [Occupant],
     /// The mover is the hero.
     pub mover_is_hero: bool,
@@ -854,7 +863,9 @@ impl<C: CollisionWorld> CollisionWorld for UnitOccupants<'_, C> {
 /// diagonal passes its corner, as for a blocked tile.
 #[derive(Debug, Clone, Copy)]
 pub struct WithOccupants<'a, C> {
+    /// The wrapped collision world.
     pub world: &'a C,
+    /// Tile coordinates of the solid events.
     pub occupied: &'a [(i32, i32)],
 }
 
@@ -891,6 +902,7 @@ impl<C: CollisionWorld> CollisionWorld for WithOccupants<'_, C> {
 /// refuses a step.
 #[derive(Debug, Clone, Copy)]
 pub struct PassThrough<'a, C> {
+    /// The wrapped collision world.
     pub world: &'a C,
 }
 
@@ -921,7 +933,9 @@ impl<C: CollisionWorld> CollisionWorld for PassThrough<'_, C> {
 /// the hero cannot leave the grid the renderer and the saves index.
 #[derive(Debug, Clone, Copy)]
 pub struct NoClip<'a, C> {
+    /// The wrapped collision world.
     pub world: &'a C,
+    /// Whether the no-clip mode is on.
     pub enabled: bool,
 }
 

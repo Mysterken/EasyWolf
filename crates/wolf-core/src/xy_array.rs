@@ -123,7 +123,9 @@ impl XyArray {
 /// An array a command names: by number or by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XyTarget {
+    /// An array by number.
     Numeric(u32),
+    /// An array by name.
     Named(String),
 }
 
@@ -131,7 +133,9 @@ pub enum XyTarget {
 /// `s`, its `x` to row 0 and its `y` to row 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XyPath {
+    /// The array to store the path in.
     pub target: XyTarget,
+    /// The path's steps as `(x, y)` pairs, in order.
     pub steps: Vec<(i32, i32)>,
 }
 

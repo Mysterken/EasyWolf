@@ -168,9 +168,13 @@ pub fn dik_code(code: &str) -> Option<u8> {
 /// Held state of every logical button for a single game tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct InputSnapshot {
+    /// The up direction key is held.
     pub up: bool,
+    /// The down direction key is held.
     pub down: bool,
+    /// The left direction key is held.
     pub left: bool,
+    /// The right direction key is held.
     pub right: bool,
     /// Confirm / interact.
     pub action: bool,
@@ -194,10 +198,15 @@ pub struct InputSnapshot {
 /// the game's screen (the logical resolution), the host's to convert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MouseState {
+    /// Horizontal pointer position in pixels of the game's screen.
     pub x: i32,
+    /// Vertical pointer position in pixels of the game's screen.
     pub y: i32,
+    /// The left button is down.
     pub left: bool,
+    /// The right button is down.
     pub right: bool,
+    /// The middle button is down.
     pub middle: bool,
     /// The wheel notches since the last frame, positive up; system variable
     /// 76 collects them.
@@ -205,6 +214,7 @@ pub struct MouseState {
     /// How far the pointer moved since the last frame, in the same pixels
     /// (command 124's mouse X / Y delta).
     pub dx: i32,
+    /// Vertical pointer movement since the last frame, in pixels.
     pub dy: i32,
     /// The pointer is over the game's window (a finger on a touch screen
     /// counts).
@@ -678,7 +688,9 @@ const COUNTED_PAD_BUTTONS: usize = 16;
 pub struct HeldFrames {
     /// Confirm, cancel and sub.
     pub confirm: i32,
+    /// Frames the cancel key has been held.
     pub cancel: i32,
+    /// Frames the sub key has been held.
     pub sub: i32,
     /// Each direction mode, in [`DirectionKeys::COUNTED`]'s order.
     directions: [i32; 8],

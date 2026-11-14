@@ -28,9 +28,15 @@ const TOLERANCE: f64 = 0.01;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VsyncPlan {
     /// One tick per this many presented frames.
-    Locked { frames_per_tick: u32 },
+    Locked {
+        /// Presented frames between two ticks.
+        frames_per_tick: u32,
+    },
     /// The ticks stay on the timer; the text says why, for the player.
-    Fallback { notice: String },
+    Fallback {
+        /// The reason, in words for the player.
+        notice: String,
+    },
 }
 
 /// Whether a display refreshing at `refresh_millihertz` (`None`: unknown) can
@@ -81,6 +87,7 @@ impl VsyncSteps {
         }
     }
 
+    /// Returns the number of presented frames per tick.
     pub fn frames_per_tick(&self) -> u32 {
         self.frames_per_tick
     }

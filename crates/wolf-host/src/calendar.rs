@@ -5,11 +5,17 @@
 /// A date and time of day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Civil {
+    /// The year, proleptic Gregorian.
     pub year: i64,
+    /// The month, `1..=12`.
     pub month: u32,
+    /// The day of the month, from 1.
     pub day: u32,
+    /// The hour, `0..=23`.
     pub hour: u32,
+    /// The minute, `0..=59`.
     pub minute: u32,
+    /// The second, `0..=59`.
     pub second: u32,
 }
 

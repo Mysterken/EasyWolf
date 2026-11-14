@@ -207,6 +207,7 @@ pub struct KeyMap {
 }
 
 impl KeyMap {
+    /// Creates a key map with its default bindings.
     pub fn new() -> Self {
         Self::default()
     }

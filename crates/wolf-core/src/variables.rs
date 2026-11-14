@@ -70,6 +70,7 @@ pub const SYSTEM_CAMERA_X: u32 = 104;
 /// System variable 108: the commands run so far this frame, heavy ones
 /// weighted ([`VariableStore::frame_commands`]).
 pub const SYSTEM_FRAME_COMMANDS: u32 = 108;
+/// System variable 105: the camera's Y in pixels (see [`SYSTEM_CAMERA_X`]).
 pub const SYSTEM_CAMERA_Y: u32 = 105;
 /// System variable 110: the random generator's seed. A write re-seeds
 /// the generator that events, routes and `8_000_000 + x` references all
@@ -133,13 +134,16 @@ const DB_DATA_STRIDE: u32 = 100;
 /// A decoded variable reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VarRef {
+    /// A literal value, not a reference.
     Literal(i32),
     /// Self variable `0..10` of the running map event.
     SelfVar(usize),
     /// Self variable `slot` (`0..10`) of map event `event_id` on the
     /// current map.
     MapEventSelf {
+        /// The map event's ID.
         event_id: u32,
+        /// The self variable slot, `0..10`.
         slot: usize,
     },
     /// Common self variable `0..100` of the running common event.
@@ -147,27 +151,37 @@ pub enum VarRef {
     /// Common self variable `slot` (`0..100`) of common event
     /// `common_event`, whichever event is running (`5..10` hold strings).
     OtherCommonSelf {
+        /// The common event's ID.
         common_event: u32,
+        /// The common self variable slot, `0..100`.
         slot: usize,
     },
+    /// A normal variable by number.
     Normal(u32),
+    /// A string variable by number.
     String(u32),
+    /// A system variable by number.
     System(u32),
     /// System string `n`.
     SystemString(u32),
     /// Field `field` (`0..10`) of character `character` (`0..10`; 0 the
     /// hero, 1..=5 the followers): Game.exe.
     Character {
+        /// The character, `0..10` (0 the hero, 1 to 5 the followers).
         character: usize,
+        /// The field, `0..10`.
         field: usize,
     },
     /// Field `field` (`0..10`) of map event `event_id`.
     MapEventCharacter {
+        /// The map event's ID.
         event_id: u32,
+        /// The field, `0..10`.
         field: usize,
     },
     /// Field `field` (`0..10`) of the running map event.
     ThisEventCharacter {
+        /// The field, `0..10`.
         field: usize,
     },
     /// A cell of the user database (`1_000_000_000 ..= 1_099_999_999`).
@@ -187,8 +201,11 @@ pub enum VarRef {
 /// `type * 1_000_000 + data * 100 + field`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DbRef {
+    /// The database type's index.
     pub type_index: u32,
+    /// The data (row) index.
     pub data_index: u32,
+    /// The field index.
     pub field_index: u32,
 }
 
@@ -241,6 +258,7 @@ fn split(n: u32, per_block: u32) -> (u32, usize) {
 }
 
 impl VarRef {
+    /// Decodes the raw reference `raw` (a command argument) into the variable it names.
     pub fn decode(raw: i32) -> Self {
         let offset = |base: i32, span: i32| {
             raw.checked_sub(base)
@@ -316,7 +334,9 @@ impl VarRef {
 /// The map event a reference is resolved for: self variables are its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EventScope {
+    /// The ID of the map the event is on.
     pub map_id: u32,
+    /// The map event's ID.
     pub event_id: u32,
 }
 
@@ -340,8 +360,11 @@ pub struct HeroFields {
 /// [`crate::EventRunner`] to the player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeroWrite {
+    /// Sets the hero's facing.
     Facing(Direction),
+    /// Sets the pixel offset right of the hero's position.
     PixelX(i32),
+    /// Sets the pixel offset below the hero's position.
     PixelY(i32),
 }
 
@@ -394,6 +417,7 @@ pub struct VariableStore {
 }
 
 impl VariableStore {
+    /// Creates a store with every variable at its boot default.
     pub fn new() -> Self {
         Self::default()
     }
@@ -760,11 +784,17 @@ impl CommonSelves {
 /// the bit"; `0` "if it exceeds".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparison {
+    /// Left is greater than right (code 0).
     Greater,
+    /// Left is greater than or equal to right (code 1).
     GreaterOrEqual,
+    /// Left equals right (code 2).
     Equal,
+    /// Left is less than or equal to right (code 3).
     LessOrEqual,
+    /// Left is less than right (code 4).
     Less,
+    /// Left differs from right (code 5).
     NotEqual,
     /// Every bit of `right` is set in `left`: `left & right == right`
     /// (Game.exe's condition test, confirmed in both the command 111 and the
@@ -774,6 +804,7 @@ pub enum Comparison {
 }
 
 impl Comparison {
+    /// Returns the comparison the code names (0 to 6), or `None` for another code.
     pub fn from_code(code: i32) -> Option<Self> {
         Some(match code {
             0 => Self::Greater,
@@ -787,6 +818,7 @@ impl Comparison {
         })
     }
 
+    /// Returns whether `left` compared to `right` satisfies the comparison.
     pub fn holds(self, left: i32, right: i32) -> bool {
         match self {
             Self::Greater => left > right,

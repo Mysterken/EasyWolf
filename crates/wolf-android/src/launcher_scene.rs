@@ -107,7 +107,9 @@ pub enum LauncherEvent {
 /// One answer a setting's row offers, and what it asks of the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowChoice {
+    /// The text shown for the answer.
     pub label: &'static str,
+    /// What choosing the answer asks of the launcher.
     pub event: LauncherEvent,
     /// A line of its own under the option in the library options sheet. `None` takes the row's
     /// "`<label>: <value>`" line.
@@ -118,8 +120,11 @@ pub struct RowChoice {
 /// tap on it offers. A row with no choice shows a value that cannot be changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsRow {
+    /// The row's name.
     pub label: &'static str,
+    /// The row's current value, as text.
     pub value: String,
+    /// The answers the row offers.
     pub choices: Vec<RowChoice>,
     /// What a tap on the row asks of the app at once, with no choice to make: a setting that is
     /// changed somewhere else, in the system's settings.
@@ -129,9 +134,11 @@ pub struct SettingsRow {
 /// One thing the library options sheet offers, and what choosing it asks of the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionRow {
+    /// The row's name.
     pub label: String,
     /// A line under it: the setting it belongs to and its value now.
     pub detail: String,
+    /// What tapping the row asks of the launcher.
     pub event: LauncherEvent,
 }
 
@@ -162,7 +169,9 @@ impl OptionRow {
 /// A patch of the game shown on the patches sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchRow {
+    /// The patch's name.
     pub name: String,
+    /// Whether the patch is applied.
     pub enabled: bool,
 }
 
@@ -332,6 +341,7 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Returns the games listed in the library.
     pub fn games(&self) -> &[GameDescriptor] {
         &self.games
     }
@@ -399,6 +409,7 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Returns the rows of the library options sheet.
     pub fn options(&self) -> &[OptionRow] {
         &self.options
     }
@@ -452,6 +463,7 @@ impl LauncherScene {
             .collect()
     }
 
+    /// Returns the rows of the patch list.
     pub fn patch_rows(&self) -> &[PatchRow] {
         &self.patch_rows
     }
@@ -503,6 +515,7 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Returns the saves view of the open game.
     pub fn saves_view(&self) -> &SavesView {
         &self.saves_view
     }
@@ -686,6 +699,7 @@ impl LauncherScene {
         }
     }
 
+    /// Returns whether an import is running.
     pub fn is_importing(&self) -> bool {
         self.import.is_some()
     }

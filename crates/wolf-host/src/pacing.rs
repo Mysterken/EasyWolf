@@ -82,8 +82,11 @@ pub struct FrameRecord {
     pub tick_late_us: u32,
     /// Time spent in those ticks, µs.
     pub tick_us: u32,
+    /// Time spent drawing the frame, µs.
     pub render_us: u32,
+    /// Time spent acquiring the display surface, µs.
     pub acquire_us: u32,
+    /// Time spent presenting the frame, µs.
     pub present_us: u32,
     /// [`NONE`] when no input was consumed.
     input_latency_us: u32,
@@ -136,6 +139,7 @@ pub struct TickBatch {
     pub interval: Duration,
     /// When the ticks started to run.
     pub ran_at: Duration,
+    /// Number of ticks run in the batch.
     pub ticks: u32,
     /// Time spent running all of them.
     pub spent: Duration,
@@ -146,17 +150,24 @@ pub struct TickBatch {
 pub struct PresentTimes {
     /// When the present returned.
     pub at: Duration,
+    /// Time spent acquiring the display surface.
     pub acquire: Duration,
+    /// Time spent presenting the frame.
     pub present: Duration,
 }
 
 /// Percentiles of one measured quantity, in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Percentiles {
+    /// Number of samples the percentiles cover.
     pub count: usize,
+    /// The median, µs.
     pub p50: u64,
+    /// The 95th percentile, µs.
     pub p95: u64,
+    /// The 99th percentile, µs.
     pub p99: u64,
+    /// The largest sample, µs.
     pub max: u64,
 }
 
@@ -187,20 +198,35 @@ pub struct Summary {
     pub frames: u64,
     /// Frames the percentiles cover (the ring).
     pub window: usize,
+    /// Ticks run over the whole run.
     pub ticks: u64,
+    /// Time from the first frame to the last one.
     pub run_time: Duration,
+    /// Time between two presents.
     pub interval: Percentiles,
+    /// How late the first tick of a frame ran.
     pub tick_late: Percentiles,
+    /// Time spent running the ticks of a frame.
     pub tick_work: Percentiles,
+    /// Time spent drawing a frame.
     pub render: Percentiles,
+    /// Time spent acquiring the display surface.
     pub acquire: Percentiles,
+    /// Time spent presenting a frame.
     pub present: Percentiles,
+    /// Time from an input event to the frame that shows it.
     pub input_latency: Percentiles,
+    /// The median interval between presents, µs.
     pub median_interval_us: u64,
+    /// Frames whose first tick ran more than 1 ms late.
     pub late_ticks_1ms: u64,
+    /// Frames whose first tick ran more than 4 ms late.
     pub late_ticks_4ms: u64,
+    /// Wake-ups that ran two ticks in one frame.
     pub double_tick_wakes: u64,
+    /// Frames presented with no tick run since the previous present.
     pub zero_tick_frames: u64,
+    /// Frame intervals far from the median interval.
     pub irregular_intervals: u64,
 }
 
@@ -208,10 +234,12 @@ pub struct Summary {
 /// the statistics: `(label, value)` lines.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DisplayFacts {
+    /// The `(label, value)` lines, in the order they were pushed.
     pub entries: Vec<(String, String)>,
 }
 
 impl DisplayFacts {
+    /// Appends a `label`, `value` line.
     pub fn push(&mut self, label: &str, value: impl Into<String>) {
         self.entries.push((label.to_owned(), value.into()));
     }
@@ -443,6 +471,7 @@ impl PacingStats {
         self.records.len()
     }
 
+    /// Returns whether no frame is held.
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
@@ -461,6 +490,7 @@ impl PacingStats {
         percentiles(&mut self.scratch)
     }
 
+    /// Reduces the kept frames to the run's statistics.
     pub fn summary(&mut self) -> Summary {
         let interval = self.percentiles_of(|r| r.interval_us);
         // `percentiles` ordered the intervals in `scratch`: the median and the

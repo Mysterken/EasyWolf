@@ -46,18 +46,29 @@ pub(super) const GRADIENT_DIGIT_STEP: i32 = 29;
 pub enum Shape {
     /// `<SQUARE>...`: a white rectangle the window's size, or its 1-pixel
     /// outline when the name holds `FRAME`.
-    Square { filled: bool },
+    Square {
+        /// True for a filled rectangle, false for its outline.
+        filled: bool,
+    },
     /// `<LINE>` / `<LINE-n>`: a white line from the window's top-left to its
     /// bottom-right corner (`(x + w, y + h)`), `width` pixels wide.
-    Line { width: i32 },
+    Line {
+        /// Line width in pixels.
+        width: i32,
+    },
     /// `<CIRCLE>...`: a white ellipse centered in the window, with half its
     /// width and height as radii; its outline with `FRAME`.
-    Circle { filled: bool },
+    Circle {
+        /// True for a filled ellipse, false for its outline.
+        filled: bool,
+    },
     /// `<TRI-DOWN>`, `<TRI-LEFT>`, `<TRI-RIGHT>`, `<TRI-UP>`: a white
     /// triangle pointing that way, its base along the opposite side of the
     /// window; its outline with `FRAME`. Other directions draw nothing.
     Triangle {
+        /// Where the triangle points; `None` for an unrecognised direction, which draws nothing.
         direction: Option<TriangleDirection>,
+        /// True for a filled triangle, false for its outline.
         filled: bool,
     },
     /// `<GRADX-rgb-rgb>`: columns from the first color, left, toward the
@@ -70,9 +81,13 @@ pub enum Shape {
 /// Where a `<TRI-…>` points (1..4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriangleDirection {
+    /// Points down.
     Down,
+    /// Points left.
     Left,
+    /// Points right.
     Right,
+    /// Points up.
     Up,
 }
 

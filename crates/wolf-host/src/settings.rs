@@ -294,6 +294,7 @@ text_enum!(HudCorner {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerSettings {
     // Controls and the virtual pad.
+    /// The layout of the pad's buttons.
     pub pad_layout: PadLayout,
     /// The directional control the pad shows (the D-pad, a joystick, or none).
     pub dpad_style: DpadStyle,
@@ -325,9 +326,13 @@ pub struct PlayerSettings {
     pub two_finger_cancel: bool,
 
     // Display and the HUD.
+    /// How the frame is fitted to the window.
     pub scale_mode: ScaleMode,
+    /// How the frame is filtered when scaled.
     pub filter_mode: FilterMode,
+    /// What the diagnostic HUD shows.
     pub hud_mode: HudMode,
+    /// The corner of the window the HUD sits in.
     pub hud_corner: HudCorner,
     /// On a screen wider or taller than the game's, the map shows past the game's own frame
     /// instead of black bars. Default off.
@@ -348,6 +353,7 @@ pub struct PlayerSettings {
     pub bgm_volume: u32,
     /// Percent, `0..=100`, default `100`.
     pub se_volume: u32,
+    /// The SoundFont the MIDI synthesizer plays with.
     pub soundfont: SoundFontChoice,
 
     // Developer options.

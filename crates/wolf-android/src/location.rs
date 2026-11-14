@@ -111,6 +111,7 @@ mod shared {
     }
 
     impl SharedFolder {
+        /// Creates the folder from the app's own folders, the shared root and the access provider.
         pub fn new(
             app: AppFolders,
             shared_root: Option<PathBuf>,

@@ -29,6 +29,7 @@ use wolf_parsers::extract_pe_icon;
 pub struct SideloadError(String);
 
 impl SideloadError {
+    /// Creates an error with `message`.
     pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
@@ -71,6 +72,7 @@ pub enum RootKind {
 pub struct DataRoot {
     /// The path of the folder: empty, or `/`-terminated.
     pub prefix: String,
+    /// What the folder is.
     pub kind: RootKind,
 }
 
@@ -682,6 +684,7 @@ pub(crate) fn ingest_with<T>(
 /// One entry of a ZIP central directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZipEntry {
+    /// The entry's path in the archive.
     pub name: String,
     flags: u16,
     method: u16,
@@ -1056,8 +1059,11 @@ pub fn load_zip(bytes: &[u8]) -> Result<Sideloaded, SideloadError> {
 /// The archive formats that hold a game: what a player picks, drops or leaves in a library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveKind {
+    /// A ZIP archive.
     Zip,
+    /// A 7z archive.
     SevenZ,
+    /// A RAR archive.
     Rar,
 }
 
@@ -1560,6 +1566,7 @@ pub struct DiskGame {
     /// The `Data` folder, or the folder holding `Data.wolf`; what the engine
     /// opens ([`crate::open_dir_files`]).
     pub data_dir: PathBuf,
+    /// What the folder is.
     pub kind: RootKind,
     /// The folders the game keeps its own files in, as for a dropped one:
     /// beside the `Data` folder, then the `Data` folder.

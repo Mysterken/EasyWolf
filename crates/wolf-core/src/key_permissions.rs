@@ -43,12 +43,19 @@ const DISABLE_KEY_INPUT: i32 = 0x200;
 /// One table of the basic keys: `true` lets the key through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyMask {
+    /// Lets the confirm key through.
     pub confirm: bool,
+    /// Lets the cancel key through.
     pub cancel: bool,
+    /// Lets the sub key through.
     pub sub: bool,
+    /// Lets the down key through.
     pub down: bool,
+    /// Lets the left key through.
     pub left: bool,
+    /// Lets the right key through.
     pub right: bool,
+    /// Lets the up key through.
     pub up: bool,
     /// The mouse's buttons, which the choice window reads from version 3.63
     /// with its mouse enabled. Command 126 mode 1 (submodes 1 and 3) sets

@@ -31,6 +31,7 @@ pub struct CountingAlloc {
 }
 
 impl CountingAlloc {
+    /// Creates an allocator with nothing counted yet.
     pub const fn new() -> Self {
         Self {
             live: AtomicUsize::new(0),
@@ -113,18 +114,21 @@ pub struct MemRow {
     pub name: String,
     /// How many items (textures, entries, files) the holder has.
     pub count: usize,
+    /// The bytes the holder keeps.
     pub bytes: usize,
 }
 
 /// The bytes the host's holders keep, in the order they were added.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemReport {
+    /// The holders, in the order they were added.
     pub rows: Vec<MemRow>,
     /// Lines under the table: what the rows do not say (timings).
     pub notes: Vec<String>,
 }
 
 impl MemReport {
+    /// Adds a holder `name` of `count` items that keeps `bytes`.
     pub fn add(&mut self, name: impl Into<String>, count: usize, bytes: usize) {
         self.rows.push(MemRow {
             name: name.into(),
@@ -152,6 +156,7 @@ impl MemReport {
         self.add(name, count, bytes);
     }
 
+    /// Adds the holder `name`, one frame buffer.
     pub fn add_frame(&mut self, name: impl Into<String>, frame: &FrameBuffer) {
         self.add(name, 1, frame_bytes(frame));
     }
@@ -166,6 +171,7 @@ impl MemReport {
             .sum()
     }
 
+    /// Returns the bytes of all rows.
     pub fn total_bytes(&self) -> usize {
         self.rows.iter().map(|row| row.bytes).sum()
     }

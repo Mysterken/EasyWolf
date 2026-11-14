@@ -5,6 +5,26 @@
 //! [`wolf_render::FrameBuffer`]. It reads the game's `Data` folder through
 //! [`GameFiles`], so the desktop serves it from disk and the browser from
 //! memory; windows, audio devices and key events stay with each front end.
+//!
+//! Sits between `wolf-core` / `wolf-render` and the front ends (`wolf-desktop`, `wolf-web`,
+//! `wolf-android`, with the Slint screens of `wolf-ui` drawn through it).
+//!
+//! # Modules
+//!
+//! - Running a game: [`engine`] (tick and frame), [`timestep`], [`pacing`], [`assets`],
+//!   [`files`] and [`fonts`].
+//! - Finding and importing games: [`library`], [`containers`], [`import`], [`importer`],
+//!   [`picker`], [`sideload`] and [`streaming`].
+//! - Player state: [`settings`], [`preferences`], [`saves`], [`patches`] and [`refusal`].
+//! - Overlays and screens: [`settings_overlay`], [`slint_launcher`], [`slint_overlay`],
+//!   [`slint_hud`] and [`overlay_layer`].
+//! - Input and presentation: [`mod@pointer`], [`text_entry`] and [`scaler`].
+//! - Diagnostics: [`crash_report`], [`session_log`], [`log_filter`] and [`mem_budget`].
+//!
+//! The `mem_stats` (feature `mem-stats`), `native_audio` (feature `native-audio`) and
+//! `winit_keys` (feature `winit-keys`) modules are compiled only with their features.
+
+#![cfg_attr(not(any(test, feature = "test-support")), deny(missing_docs))]
 
 // The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
 #[cfg(test)]

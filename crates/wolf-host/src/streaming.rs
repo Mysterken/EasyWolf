@@ -293,6 +293,7 @@ pub struct StreamingVfs {
 }
 
 impl StreamingVfs {
+    /// Creates a file tree over `index`, with nothing fetched yet; `None` for a tree with no file.
     pub fn new(index: Option<StreamingIndex>) -> Self {
         Self {
             index,

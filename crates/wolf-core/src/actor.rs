@@ -82,7 +82,9 @@ pub enum RouteTarget {
 /// [`crate::EventRunner`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveRoute {
+    /// The character the route is given to.
     pub target: RouteTarget,
+    /// The route to run.
     pub route: MovementRoute,
     /// The common event whose command 201 gave it, if one did. The route
     /// keeps running after that command, in the character's own scope, but
@@ -107,19 +109,27 @@ pub mod route {
     /// `0..=7`: move down, left, right, up, down-left, down-right, up-left,
     /// up-right.
     pub const MOVE_FIRST: u8 = 0;
+    /// Last of the eight move commands (move up-right).
     pub const MOVE_LAST: u8 = 7;
     /// `8..=15`: face, same order.
     pub const FACE_FIRST: u8 = 8;
+    /// Last of the eight face commands (face up-right).
     pub const FACE_LAST: u8 = 15;
     /// A step in a random direction.
     pub const RANDOM_MOVE: u8 = 16;
+    /// A step toward the leader.
     pub const MOVE_TOWARD_LEADER: u8 = 17;
+    /// A step away from the leader.
     pub const MOVE_AWAY_FROM_LEADER: u8 = 18;
+    /// A step in the character's facing direction.
     pub const STEP_FORWARD: u8 = 19;
+    /// A step against the character's facing direction.
     pub const STEP_BACKWARD: u8 = 20;
     /// Jump `args[0]` steps right and `args[1]` down (negative: left, up).
     pub const JUMP: u8 = 21;
+    /// Turn 90 degrees clockwise.
     pub const TURN_RIGHT: u8 = 22;
+    /// Turn 90 degrees counter-clockwise.
     pub const TURN_LEFT: u8 = 23;
     /// A right or left turn, at random.
     pub const RANDOM_TURN: u8 = 24;
@@ -127,15 +137,20 @@ pub mod route {
     pub const RANDOM_FACE: u8 = 25;
     /// Face the hero.
     pub const FACE_TOWARD_LEADER: u8 = 26;
+    /// Face away from the hero.
     pub const FACE_AWAY_FROM_LEADER: u8 = 27;
     /// Variable `args[0]` = value of `args[1]`.
     pub const SET_VARIABLE: u8 = 28;
+    /// Set the move speed to `args[0]`.
     pub const SET_MOVE_SPEED: u8 = 29;
+    /// Set the move frequency to `args[0]`.
     pub const SET_MOVE_FREQUENCY: u8 = 30;
+    /// Set the animation frequency to `args[0]`.
     pub const SET_ANIMATION_FREQUENCY: u8 = 31;
     /// `32..=41`: idle animation on / off, walk animation on / off, fixed
     /// direction on / off, pass-through on / off, above characters on / off.
     pub const OPTION_FIRST: u8 = 32;
+    /// Last of the ten on/off option commands (above characters off).
     pub const OPTION_LAST: u8 = 41;
     /// The sprite of row `args[0]` of `SysDataBase` "Character Sprites".
     pub const SET_SPRITE: u8 = 44;
@@ -143,6 +158,7 @@ pub mod route {
     pub const SET_OPACITY: u8 = 45;
     /// Row `args[0]` of the SE list.
     pub const PLAY_SOUND: u8 = 46;
+    /// Wait `args[0]` ticks (60 UPS) before the next command.
     pub const WAIT: u8 = 47;
     /// Steps of one position unit (half a tile).
     pub const HALF_TILE_STEPS: u8 = 48;
@@ -150,7 +166,9 @@ pub mod route {
     pub const FULL_TILE_STEPS: u8 = 49;
     /// Animation patterns 1, 2, 3 (columns 0, 1, 2).
     pub const PATTERN_1: u8 = 50;
+    /// Animation pattern 2 (column 1).
     pub const PATTERN_2: u8 = 51;
+    /// Animation pattern 3 (column 2).
     pub const PATTERN_3: u8 = 52;
     /// One step toward a position.
     pub const APPROACH_POSITION: u8 = 54;
@@ -158,6 +176,7 @@ pub mod route {
     pub const ADD_VARIABLE: u8 = 55;
     /// Animation patterns 4, 5 (columns 3, 4).
     pub const PATTERN_4: u8 = 56;
+    /// Animation pattern 5 (column 4).
     pub const PATTERN_5: u8 = 57;
     /// Height off the ground `args[0]`.
     pub const SET_HEIGHT: u8 = 58;
@@ -175,7 +194,9 @@ pub mod route {
     /// `59..=61` that take one step along a fresh plan, drop the plan and
     /// end (`0x9f..=0xa1`, spec 17.2).
     pub const AUTO_MOVE_STRICT_ONCE: u8 = 159;
+    /// [`AUTO_MOVE_POSITION`] taking one step along a fresh plan, then ending.
     pub const AUTO_MOVE_POSITION_ONCE: u8 = 160;
+    /// [`AUTO_MOVE_LARGE`] taking one step along a fresh plan, then ending.
     pub const AUTO_MOVE_LARGE_ONCE: u8 = 161;
     /// Jump to map position `(args[0], args[1])`.
     pub const JUMP_TO_POSITION: u8 = 62;
@@ -265,6 +286,7 @@ pub struct RouteContext<'a, C> {
     /// The hero's position in half tiles (Game.exe's, the tile
     /// being stepped to), which "Face Toward Leader" turns to.
     pub hero: HalfPoint,
+    /// The movement settings (speed, frequencies, options) the page and routes start from.
     pub settings: CharacterSettings,
     /// Whether the map wraps on its x / y axis, which approach coordinates
     /// (route command 54) go the short way round.
@@ -360,8 +382,11 @@ pub struct EventActor {
     pub page: Option<usize>,
     /// [`page_options`] bits, changed by route commands.
     pub options: u8,
+    /// Animation frequency, as set by the page or route command 31.
     pub animation_frequency: u8,
+    /// Move speed, as set by the page or route command 29.
     pub move_speed: u8,
+    /// Move frequency, as set by the page or route command 30.
     pub move_frequency: u8,
     /// Opacity `0..=255`: the page's, or route command 45's.
     pub opacity: u8,
@@ -440,6 +465,7 @@ struct Erase {
 pub struct StepAttempt {
     /// Where the step leads, in half tiles (less the event's shift).
     pub target: HalfPoint,
+    /// Whether the map or another character refused the step.
     pub refused: bool,
 }
 
@@ -660,6 +686,7 @@ impl EventActor {
         }
     }
 
+    /// Returns whether any bit of the `option` mask is set in the character's option bits.
     pub fn has_option(&self, option: u8) -> bool {
         self.options & option != 0
     }

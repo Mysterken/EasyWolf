@@ -1,3 +1,5 @@
+//! Memory ceilings per game and the table that judges a measurement against them.
+
 use std::fmt::Write as _;
 
 const MIB: u64 = 1024 * 1024;
@@ -12,6 +14,7 @@ pub struct Budget {
 }
 
 impl Budget {
+    /// Creates a budget from a heap ceiling and a resident ceiling, both in MiB.
     pub const fn mib(heap: u64, hwm: u64) -> Self {
         Self {
             heap: heap * MIB,
@@ -25,6 +28,7 @@ impl Budget {
 pub struct Target {
     /// The folder under `.targets/`, which holds the game's `Data`.
     pub name: &'static str,
+    /// The ceilings the game must stay under.
     pub budget: Budget,
 }
 
@@ -58,8 +62,11 @@ pub struct Measurement {
 /// What came of trying to measure a game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
+    /// The game was played and its memory read.
     Measured {
+        /// The most heap bytes live at once.
         peak_heap: u64,
+        /// The most resident memory reached, in bytes; `None` where the system does not report it.
         hwm: Option<u64>,
     },
     /// The game is not in `.targets/` on this machine.
@@ -71,21 +78,29 @@ pub enum Outcome {
 /// How a game stands against its ceilings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
+    /// Under both ceilings.
     Pass,
     /// Over: the heap ceiling, the resident one, or both.
     Fail {
+        /// The heap ceiling was exceeded.
         heap: bool,
+        /// The resident ceiling was exceeded.
         hwm: bool,
     },
+    /// Not measured because the game is absent.
     Skipped,
+    /// The session crashed.
     Error,
 }
 
 /// One line of the table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
+    /// The game's folder name.
     pub name: String,
+    /// The ceilings the game was judged against.
     pub budget: Budget,
+    /// What the measurement came to.
     pub outcome: Outcome,
 }
 

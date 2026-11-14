@@ -49,10 +49,12 @@ impl ZipFiles {
         self.entries.keys().map(String::as_str)
     }
 
+    /// Returns the number of files in the archive.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Returns whether the archive holds no file.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

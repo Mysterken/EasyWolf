@@ -144,9 +144,13 @@ pub fn pack_frame(frame: &FrameBuffer, out: &mut Vec<u8>) -> Option<()> {
 /// A rectangle of screen pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PixelRect {
+    /// Left edge, in pixels from the surface's left.
     pub x: u32,
+    /// Top edge, in pixels from the surface's top.
     pub y: u32,
+    /// Width, in pixels.
     pub width: u32,
+    /// Height, in pixels.
     pub height: u32,
 }
 
@@ -238,6 +242,7 @@ pub fn hud_regions(layout: &HudLayout, screen: (u32, u32)) -> [Option<PixelRect>
 /// the layout follows): two equal states draw the same mask.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HudState {
+    /// Where the pad is drawn.
     pub layout: HudLayout,
     /// What the standard translucency is multiplied by (the player's opacity setting).
     pub alpha: f32,

@@ -57,6 +57,7 @@ pub struct PatchEntry {
     pub id: String,
     /// What the player sees; one line.
     pub name: String,
+    /// Whether the patch is applied.
     pub enabled: bool,
 }
 
@@ -69,6 +70,7 @@ pub struct PatchEntry {
 /// written back as it was.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PatchList {
+    /// The patches, in the order they apply.
     pub entries: Vec<PatchEntry>,
     /// The `key=value` lines of keys this version does not know, in file order.
     unknown: Vec<String>,
@@ -190,13 +192,21 @@ pub fn strip_archive_extension(name: &str) -> &str {
 pub enum PatchError {
     /// No file for a game's `Data` folder is among the files. `archives` counts the `.wolf` files
     /// that were found and cannot be used.
-    NotAPatch { archives: usize },
+    NotAPatch {
+        /// The `.wolf` files found.
+        archives: usize,
+    },
     /// A file name points outside the patch (`../x`, `/x`, `C:/x`).
     UnsafeName(String),
     /// The source lists more than [`MAX_ENTRIES`] files.
     TooManyFiles,
     /// The device has too little room for the copy.
-    NoSpace { needed: u64, free: u64 },
+    NoSpace {
+        /// Bytes the copy needs.
+        needed: u64,
+        /// Bytes the device has free.
+        free: u64,
+    },
     /// The player cancelled.
     Cancelled,
     /// The source or the storage failed.
@@ -428,11 +438,15 @@ pub fn patch_plan(paths: &[String]) -> Result<PatchPlan, PatchError> {
 /// A patch that was added.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedPatch {
+    /// The patch's list entry.
     pub entry: PatchEntry,
     /// How many files it holds.
     pub files: usize,
+    /// Files skipped because they lie outside the game's `Data` folder.
     pub ignored_outside: usize,
+    /// `.wolf` archives skipped.
     pub ignored_archives: usize,
+    /// Files skipped because the patch already holds a file of that name.
     pub ignored_duplicates: usize,
 }
 
@@ -490,6 +504,7 @@ impl PatchStore {
         Self { root: root.into() }
     }
 
+    /// Returns the folder every game's patches live below.
     pub fn root(&self) -> &Path {
         &self.root
     }

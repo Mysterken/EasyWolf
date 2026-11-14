@@ -109,9 +109,11 @@ impl GlyphStyle {
 /// One character placed by [`layout`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlacedGlyph {
+    /// The character.
     pub c: char,
     /// Top-left of the glyph, relative to the text's top-left.
     pub x: i32,
+    /// Top of the glyph, relative to the text's top.
     pub y: i32,
     /// The font size it is drawn at.
     pub size: i32,
@@ -124,22 +126,27 @@ pub struct PlacedGlyph {
 /// One icon or image placed by [`layout_with_images`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacedImage {
+    /// Which icon or image is placed.
     pub image: InlineImage,
     /// Top-left of the image, relative to the text's top-left.
     pub x: i32,
+    /// Top of the image, relative to the text's top.
     pub y: i32,
     /// The size it is drawn at (the image's, scaled by `\isize`).
     pub width: u32,
+    /// The height it is drawn at, in pixels.
     pub height: u32,
 }
 
 /// The ruby of a `\r[base,ruby]` placed by [`layout`], drawn at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacedRuby {
+    /// The ruby text.
     pub text: String,
     /// Top-left of its first glyph, relative to the text's top-left; the
     /// glyphs follow one another.
     pub x: i32,
+    /// Top of its first glyph, relative to the text's top.
     pub y: i32,
     /// The font size its glyphs are drawn at.
     pub size: i32,
@@ -167,10 +174,15 @@ impl PlacedRuby {
 /// A text laid out: its characters, its icons and images, and its size.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TextLayout {
+    /// The placed characters.
     pub glyphs: Vec<PlacedGlyph>,
+    /// The placed icons and images.
     pub images: Vec<PlacedImage>,
+    /// The placed ruby annotations.
     pub rubies: Vec<PlacedRuby>,
+    /// Width of the text, in pixels.
     pub width: u32,
+    /// Height of the text, in pixels.
     pub height: u32,
     /// For each image placed, its place among the text's image spans
     /// (those that did not load are not placed).

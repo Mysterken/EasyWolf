@@ -52,7 +52,12 @@ const BANK_SIZE: u32 = 100_000;
 pub enum PatchRefusal {
     /// The base is a save of another map than the game's, and the game gave
     /// no map data to build the map's characters from.
-    Map { base: i32, game: u32 },
+    Map {
+        /// The map ID the base save holds.
+        base: i32,
+        /// The map ID the game is on.
+        game: u32,
+    },
     /// The map's events are not the base's and the game gave no pages to
     /// build them from: the characters of a save are matched to the live
     /// ones by id, in order.

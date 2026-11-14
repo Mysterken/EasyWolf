@@ -7,8 +7,11 @@
 /// and from `bottom` up to 700 above the baseline.
 #[derive(Debug, Clone, Copy)]
 pub struct TestGlyph {
+    /// The character the glyph draws.
     pub c: char,
+    /// Horizontal advance, in font units (1000 to the em).
     pub advance: u16,
+    /// Lowest ink row, in font units from the baseline.
     pub bottom: i16,
 }
 

@@ -39,7 +39,12 @@ pub enum SettingsContext {
     System,
     /// One game's overrides, laid over the system settings. `game_id` is the key the front end
     /// keeps the game's settings under (its slug).
-    Game { title: String, game_id: String },
+    Game {
+        /// The game's title, for the modal's header.
+        title: String,
+        /// The key the game's settings are kept under.
+        game_id: String,
+    },
 }
 
 /// What the modal's bottom-left button does.
@@ -173,6 +178,7 @@ pub enum StorageRequest {
 }
 
 impl SettingsSession {
+    /// Creates a session over `settings`, with the modal closed.
     pub fn new(settings: PlayerSettings) -> Self {
         Self {
             settings,
@@ -251,6 +257,7 @@ impl SettingsSession {
         }
     }
 
+    /// Returns what the update check last found.
     pub fn update_status(&self) -> &UpdateStatus {
         &self.update_status
     }
@@ -317,6 +324,7 @@ impl SettingsSession {
         self.push_context();
     }
 
+    /// Returns the context the modal is opened for.
     pub fn context(&self) -> &SettingsContext {
         &self.context
     }
@@ -370,6 +378,7 @@ impl SettingsSession {
         self.font.as_ref()
     }
 
+    /// Returns the player's settings as they stand.
     pub fn settings(&self) -> &PlayerSettings {
         &self.settings
     }
@@ -423,6 +432,7 @@ impl SettingsSession {
         audio
     }
 
+    /// Returns whether the modal shows.
     pub fn is_open(&self) -> bool {
         self.overlay.is_open()
     }
@@ -444,10 +454,12 @@ impl SettingsSession {
         self.overlay.open(tab);
     }
 
+    /// Closes the modal without reporting the edits.
     pub fn close(&mut self) {
         self.overlay.close();
     }
 
+    /// Returns the modal's state.
     pub fn overlay(&self) -> &SettingsOverlay {
         &self.overlay
     }

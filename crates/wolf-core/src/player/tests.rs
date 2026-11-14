@@ -1,3 +1,5 @@
+//! Unit tests of the `player` module.
+
 use super::*;
 use crate::collision::MapCollision;
 use crate::test_support::{map, tileset};

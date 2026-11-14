@@ -253,8 +253,10 @@ pub fn probe_archive_version_label_with_config(
     })
 }
 
+/// Why a `.wolf` archive could not be opened or read.
 #[derive(Debug, Error)]
 pub enum WolfArchiveError {
+    /// The archive header magic (the four bytes carried) is not recognised.
     #[error("not a WOLF archive: bad magic {0:02X?}")]
     InvalidMagic([u8; 4]),
     /// The archive's version is one this reader does not know.
@@ -272,24 +274,33 @@ pub enum WolfArchiveError {
     /// The game passphrase given does not open the game.
     #[error("the game passphrase given does not open the game")]
     WrongKey,
+    /// A table or entry lies outside the archive; the text names which.
     #[error("archive truncated or table out of range: {0}")]
     OutOfRange(&'static str),
     /// The source the archive is read from failed (a file cut short or
     /// replaced while the game runs, a medium error).
     #[error("reading the archive failed: {0}")]
     Io(#[from] io::Error),
+    /// The Huffman-coded stream is malformed; the text names where.
     #[error("corrupt Huffman stream: {0}")]
     InvalidHuffmanStream(&'static str),
+    /// The LZ-coded stream is malformed; the text names where.
     #[error("corrupt LZ stream: {0}")]
     InvalidLzStream(&'static str),
+    /// An LZ back-reference points before the start of the decoded data.
     #[error("LZ back-reference outside the decoded data")]
     InvalidBackreference,
+    /// The requested path is not in the archive.
     #[error("no such file in the archive: {0}")]
     FileNotFound(String),
+    /// An entry decoded to a different size than its record states.
     #[error("decoded {name} to {actual} bytes, the record says {expected}")]
     SizeMismatch {
+        /// Name of the archive entry.
         name: String,
+        /// Size the entry record states, in bytes.
         expected: u64,
+        /// Size actually produced by decoding, in bytes.
         actual: usize,
     },
 }

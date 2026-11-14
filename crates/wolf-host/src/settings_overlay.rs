@@ -147,11 +147,16 @@ fn modal_scale(canvas_width: u32, canvas_height: u32) -> u32 {
 /// A page of the settings modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
+    /// The keyboard and gamepad bindings.
     #[default]
     Controls,
+    /// The touch controls.
     Touch,
+    /// The display options.
     Display,
+    /// The volume and audio options.
     Audio,
+    /// The system options.
     System,
 }
 
@@ -263,10 +268,14 @@ impl SettingsTab {
 /// Whether the modal shows, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsOverlayState {
+    /// The modal is hidden.
     #[default]
     Closed,
+    /// The modal shows a page.
     Open {
+        /// The page shown.
         tab: SettingsTab,
+        /// The highlighted row of the page, from 0.
         selected_row: usize,
     },
 }
@@ -274,14 +283,23 @@ pub enum SettingsOverlayState {
 /// A menu input from the keyboard or a gamepad.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsNav {
+    /// Moves to the row above.
     Up,
+    /// Moves to the row below.
     Down,
+    /// Lowers the value of the row, or moves left.
     Left,
+    /// Raises the value of the row, or moves right.
     Right,
+    /// Activates the row.
     Confirm,
+    /// Closes the modal, or leaves the editing of a row.
     Back,
+    /// Shows the next page.
     NextTab,
+    /// Shows the previous page.
     PrevTab,
+    /// Puts every setting of the page back to its default.
     ResetDefaults,
 }
 
@@ -1115,10 +1133,12 @@ pub struct SettingsOverlay {
 }
 
 impl SettingsOverlay {
+    /// Creates a closed modal.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Returns whether the modal shows.
     pub fn is_open(&self) -> bool {
         self.state != SettingsOverlayState::Closed
     }
@@ -1148,6 +1168,7 @@ impl SettingsOverlay {
         self.last_tab
     }
 
+    /// Hides the modal.
     pub fn close(&mut self) {
         self.drag_row = None;
         self.state = SettingsOverlayState::Closed;
@@ -1187,6 +1208,7 @@ impl SettingsOverlay {
         self.open_diagnostic = true;
     }
 
+    /// Returns the page shown, `None` when the modal is closed.
     pub fn active_tab(&self) -> Option<SettingsTab> {
         match self.state {
             SettingsOverlayState::Closed => None,
@@ -1194,6 +1216,7 @@ impl SettingsOverlay {
         }
     }
 
+    /// Returns the highlighted row, `None` when the modal is closed.
     pub fn selected_row(&self) -> Option<usize> {
         match self.state {
             SettingsOverlayState::Closed => None,

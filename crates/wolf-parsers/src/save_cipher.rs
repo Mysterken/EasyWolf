@@ -47,6 +47,7 @@ pub struct MsvcLcg {
 }
 
 impl MsvcLcg {
+    /// Creates a generator seeded like `srand(seed)`.
     pub fn new(seed: u8) -> Self {
         Self {
             state: u32::from(seed),
@@ -84,6 +85,7 @@ impl Mt19937 {
     const N: usize = 624;
     const M: usize = 397;
 
+    /// Creates a generator whose state is initialised from `seed`.
     pub fn new(seed: u32) -> Self {
         let mut state = [seed; Self::N];
         let mut prev = seed;
@@ -116,6 +118,7 @@ impl Mt19937 {
         self.index = 0;
     }
 
+    /// Returns the next 32-bit output word.
     #[allow(
         clippy::indexing_slicing,
         clippy::arithmetic_side_effects,
@@ -184,22 +187,55 @@ fn v3_swap(data: &mut [u8]) {
     }
 }
 
+/// Why a native save container could not be opened.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SaveCipherError {
+    /// The input is shorter than the 20-byte header.
     #[error("native save is {len} bytes, shorter than its {NATIVE_HEADER_LEN}-byte header")]
-    TooShort { len: usize },
+    TooShort {
+        /// Length of the input in bytes.
+        len: usize,
+    },
+    /// The header flag and mode name no known container.
     #[error("not a supported save container (flag {flag:#04x}, mode {mode:#04x})")]
-    UnsupportedFormat { flag: u8, mode: u8 },
+    UnsupportedFormat {
+        /// Header byte 6, the container flag.
+        flag: u8,
+        /// Header byte 8, the container mode.
+        mode: u8,
+    },
+    /// The v2 payload byte sum does not match the header.
     #[error("payload checksum {actual:#04x} does not match the header's {expected:#04x}")]
-    InvalidChecksum { expected: u8, actual: u8 },
+    InvalidChecksum {
+        /// Byte sum stored in header byte 2.
+        expected: u8,
+        /// Byte sum of the decrypted payload.
+        actual: u8,
+    },
+    /// The v3 payload checksum does not match the header.
     #[error("payload checksum {actual:#06x} does not match the header's {expected:#06x}")]
-    InvalidV3Checksum { expected: u16, actual: u16 },
+    InvalidV3Checksum {
+        /// Checksum stored in the header.
+        expected: u16,
+        /// Checksum computed over the uncompressed payload.
+        actual: u16,
+    },
+    /// The LZ4 block did not expand to the size the container states.
     #[error("the compressed payload does not expand to its stated size")]
     Decompression,
+    /// The decrypted payload does not start with the `0x19` record delimiter.
     #[error("payload starts with {found:02x?} instead of the delimiter 0x19")]
-    InvalidDelimiter { found: Option<u8> },
+    InvalidDelimiter {
+        /// The first payload byte, or `None` for an empty payload.
+        found: Option<u8>,
+    },
+    /// Bytes follow the compressed block that the stated sizes do not account for.
     #[error("the compressed block is followed by {extra} unaccounted bytes")]
-    TrailingData { extra: usize },
+    TrailingData {
+        /// Number of bytes after the compressed block.
+        extra: usize,
+    },
+    /// The header record ends before its fields do.
     #[error("header record is cut short")]
     Truncated,
 }
@@ -392,6 +428,7 @@ fn byte_sum(bytes: &[u8]) -> u8 {
 pub struct SaveHeaderRecord {
     /// The title bytes as stored, null terminator included.
     pub title_raw: Vec<u8>,
+    /// Version magic of the record (`0x7D` for v2.x saves, `0x9E` for v3.x).
     pub version_magic: u16,
 }
 

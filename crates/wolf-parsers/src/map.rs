@@ -37,8 +37,11 @@ use crate::command::{
 use crate::error::{ParserError, ParserResult};
 use crate::text::{WolfEncoding, WolfString};
 
+/// Ten leading zero bytes of a `.mps` header.
 pub const MAP_HEADER_PREFIX: [u8; 10] = [0u8; 10];
+/// Six magic bytes after the prefix, `WOLFM` and a null.
 pub const MAP_MAGIC: [u8; 6] = *b"WOLFM\0";
+/// Last byte of the payload.
 pub const MAP_FOOTER_BYTE: u8 = 0x66;
 /// First byte of every event record.
 pub const MAP_EVENT_HEADER_BYTE: u8 = 0x6F;
@@ -75,32 +78,46 @@ const MAX_EVENT_PAGES: usize = 10_000;
 const MAX_COMMANDS: usize = 100_000;
 const MAX_PAGE_SETTINGS: usize = 256;
 
+/// A deserialized `.mps` map: header fields, the tile grid and the events placed on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfMap {
+    /// True when the file stores its text as UTF-8, false for Shift-JIS.
     pub is_utf8: bool,
+    /// File format version (`0x65` and later are LZ4-compressed).
     pub version: u32,
+    /// Map name.
     pub name: WolfString,
+    /// ID of the tileset the map uses (an index into `TileSetData.dat`).
     pub tileset_id: u32,
+    /// Width in tiles.
     pub width: u32,
+    /// Height in tiles.
     pub height: u32,
+    /// Number of tile layers (`3` for versions before `0x67`).
     pub layer_count: u32,
     /// `width * height * layer_count` tile IDs, layer by layer, each layer
     /// row-major: the tile at `(x, y)` on `layer` is at
     /// `(layer * height + y) * width + x`. Empty when the map omits its grid
     /// (UTF-8 maps whose grid starts with `-1`).
     pub tiles: Vec<u32>,
+    /// Events placed on the map, in file order.
     pub events: Vec<WolfMapEvent>,
+    /// Footer byte as read (`0x66`).
     pub footer_byte: u8,
 }
 
 /// An event placed on the map.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfMapEvent {
+    /// Event ID, unique within the map.
     pub id: u32,
+    /// Event name.
     pub name: WolfString,
     /// Tile coordinates.
     pub x: i32,
+    /// Tile row of the event (tile coordinates, `y` grows downward).
     pub y: i32,
+    /// The event's pages, in editor order.
     pub pages: Vec<WolfEventPage>,
 }
 
@@ -116,8 +133,11 @@ pub struct WolfEventPage {
     /// Facing direction in numpad notation (`2` down, `4` left, `6` right,
     /// `8` up; `1`, `3`, `7`, `9` diagonals).
     pub direction: u8,
+    /// Initial animation frame of the graphic.
     pub frame: u8,
+    /// Graphic opacity, `0..=255`.
     pub opacity: u8,
+    /// Graphic render mode byte, as stored.
     pub render_mode: u8,
     /// Start condition, `0..=4`, in the editor's list order: `0` confirm
     /// key (NPCs), `1` autorun (the title event), `2` parallel process, `3`
@@ -126,7 +146,9 @@ pub struct WolfEventPage {
     /// The four extra start conditions, each comparing a variable to a value.
     /// Operator encoding not decoded yet (`0x20` unused, `0x21` seen when set).
     pub condition_operators: [u8; 4],
+    /// Variable IDs the four extra start conditions compare.
     pub condition_variables: [i32; 4],
+    /// Values the four extra start conditions compare against.
     pub condition_values: [i32; 4],
     /// Animation frequency, move speed and move frequency, each `0..=6`
     /// (default `[3, 3, 3]`, "3: Standard"). Accessors:
@@ -144,10 +166,13 @@ pub struct WolfEventPage {
     pub route_flags: u8,
     /// Custom move route.
     pub route: Vec<RouteCommand>,
+    /// The page's event command bytecode, see [`crate::command`].
     pub commands: Vec<EventCommand>,
+    /// Shadow graphic ID, as stored.
     pub shadow_graphic: u8,
     /// Contact range extension, in tiles.
     pub contact_width: u8,
+    /// Contact range extension, in tiles (height).
     pub contact_height: u8,
     /// Settings stored after the contact range (a few pages store one more
     /// byte); not decoded yet.
@@ -164,11 +189,15 @@ pub mod page_options {
     pub const IDLE_ANIMATION: u8 = 0x01;
     /// Steps while moving ("Walk Animation").
     pub const WALK_ANIMATION: u8 = 0x02;
+    /// Faces a fixed direction while moving ("Fixed Direction").
     pub const FIXED_DIRECTION: u8 = 0x04;
     /// Characters walk through the event ("Pass-Through").
     pub const PASS_THROUGH: u8 = 0x08;
+    /// Drawn above characters ("Above Characters").
     pub const ABOVE_CHARACTERS: u8 = 0x10;
+    /// Collision box is one tile ("1x1 Hitbox").
     pub const HITBOX_1X1: u8 = 0x20;
+    /// Placed half a tile up ("Half-Tile Up").
     pub const HALF_TILE_UP: u8 = 0x40;
     /// Placed half a tile left (editor "Half-Tile Left"; Game.exe tests the
     /// option byte's sign).
@@ -176,18 +205,22 @@ pub mod page_options {
 }
 
 impl WolfEventPage {
+    /// Returns whether any bit of `option` (see [`page_options`]) is set in [`Self::flags`].
     pub fn has_option(&self, option: u8) -> bool {
         self.flags & option != 0
     }
 
+    /// Returns the animation frequency, `0..=6`.
     pub fn animation_frequency(&self) -> u8 {
         self.movement_settings[0]
     }
 
+    /// Returns the move speed, `0..=6`.
     pub fn move_speed(&self) -> u8 {
         self.movement_settings[1]
     }
 
+    /// Returns the move frequency, `0..=6`.
     pub fn move_frequency(&self) -> u8 {
         self.movement_settings[2]
     }
@@ -199,11 +232,23 @@ impl WolfEventPage {
 }
 
 impl WolfMap {
+    /// Parses a `.mps` image.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when the header, a marker byte or a count is invalid, the LZ4 payload
+    /// does not decompress or the data is truncated.
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
         let mut cursor = Cursor::new(bytes);
         Self::from_reader(&mut cursor)
     }
 
+    /// Parses a `.mps` map from `reader`, starting at its first byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParserError`] when the header, a marker byte or a count is invalid, the LZ4 payload
+    /// does not decompress or the data is truncated.
     pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
         let mut header_prefix = [0u8; 10];
         reader.read_exact(&mut header_prefix)?;

@@ -228,15 +228,22 @@ pub fn render_pictures_scaled(
 /// [`PictureSlot`], so a host calls it at each point of the frame.
 #[derive(Clone, Copy)]
 pub struct PictureLayer<'a> {
+    /// The fonts picture texts are drawn with.
     pub fonts: &'a FontEngine,
+    /// The pictures to draw.
     pub pictures: &'a Pictures,
+    /// The loaded picture images, by file name.
     pub textures: &'a HashMap<String, Texture>,
+    /// The icons and images a picture text can embed.
     pub images: &'a InlineImages,
+    /// Scroll offset `(x, y)` applied to map-anchored pictures, in pixels.
     pub scroll: (i32, i32),
     /// Where the game's frame starts on the surface drawn on: `(0, 0)` for the frame itself, the
     /// inset of the game's frame in a wider scene ("Extend Map").
     pub origin: (i32, i32),
+    /// How many times larger than the logical resolution the surface is (`1` is the logical screen).
     pub scale: u32,
+    /// The order pictures are drawn in.
     pub order: PictureOrder,
 }
 

@@ -7,24 +7,36 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct Color {
+    /// Red channel, `0..=255`.
     pub r: u8,
+    /// Green channel, `0..=255`.
     pub g: u8,
+    /// Blue channel, `0..=255`.
     pub b: u8,
+    /// Alpha channel, `0` transparent to `255` opaque.
     pub a: u8,
 }
 
 impl Color {
+    /// Fully transparent black.
     pub const TRANSPARENT: Self = Self::rgba(0, 0, 0, 0);
+    /// Opaque black.
     pub const BLACK: Self = Self::rgb(0, 0, 0);
+    /// Opaque white.
     pub const WHITE: Self = Self::rgb(255, 255, 255);
+    /// Opaque pure red.
     pub const RED: Self = Self::rgb(255, 0, 0);
+    /// Opaque pure green.
     pub const GREEN: Self = Self::rgb(0, 255, 0);
+    /// Opaque pure blue.
     pub const BLUE: Self = Self::rgb(0, 0, 255);
 
+    /// Creates a color from its four channels.
     pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self { r, g, b, a }
     }
 
+    /// Creates an opaque color (alpha `255`) from its three color channels.
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self::rgba(r, g, b, 255)
     }

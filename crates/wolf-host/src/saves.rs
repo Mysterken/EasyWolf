@@ -83,7 +83,12 @@ pub enum SaveError {
     /// A file name points outside the save folder (`../x`, `/x`, `C:/x`).
     UnsafeName(String),
     /// More files to restore than [`MAX_RESTORE_FILES`], or a listing past [`MAX_ENTRIES`].
-    TooManyFiles { found: usize, limit: usize },
+    TooManyFiles {
+        /// Files found.
+        found: usize,
+        /// The most files allowed.
+        limit: usize,
+    },
     /// More bytes to restore than [`MAX_RESTORE_BYTES`].
     TooLarge,
     /// The pick holds several `Save` folders and there is no telling which is the game's.
@@ -91,7 +96,12 @@ pub enum SaveError {
     /// The marker is of a layout a newer version wrote.
     NewerFormat(u32),
     /// The device has too little room.
-    NoSpace { needed: u64, free: u64 },
+    NoSpace {
+        /// Bytes the restore needs.
+        needed: u64,
+        /// Bytes the device has free.
+        free: u64,
+    },
     /// There is no import to undo.
     NoBackup,
     /// The game has no saves to write out.
@@ -173,9 +183,11 @@ fn failed(error: impl fmt::Display) -> SaveError {
 /// What the marker file says: `key=value` lines of plain text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveMarker {
+    /// The layout version of the marker.
     pub format: u32,
     /// The game's folder name in the app that exported.
     pub slug: String,
+    /// The game's title in the app that exported.
     pub title: String,
     /// `YYYY-MM-DD`, local to the exporting device.
     pub date: String,
@@ -631,7 +643,9 @@ pub fn plan_import(source: &dyn GameSource) -> Result<(Vec<SourceEntry>, SavePla
 /// What an export is of.
 #[derive(Debug, Clone, Copy)]
 pub struct ExportInfo<'a> {
+    /// The game's folder name.
     pub slug: &'a str,
+    /// The game's title.
     pub title: &'a str,
     /// `YYYY-MM-DD`, for the marker.
     pub date: &'a str,
@@ -646,12 +660,14 @@ pub struct ExportInfo<'a> {
 pub struct ExportedSaves {
     /// How many save-folder files are in the archive (the marker not counted).
     pub files: usize,
+    /// The total size of those files, in bytes.
     pub bytes: u64,
 }
 
 /// What an import restored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportedSaves {
+    /// How many files were restored.
     pub files: usize,
     /// Files of the pick that were left out.
     pub ignored: usize,
@@ -696,10 +712,12 @@ impl SaveStore {
         self
     }
 
+    /// Returns the folder the games' save folders live below.
     pub fn saves_root(&self) -> &Path {
         &self.saves_root
     }
 
+    /// Returns the folder the replaced saves are kept in.
     pub fn backup_root(&self) -> &Path {
         &self.backup_root
     }

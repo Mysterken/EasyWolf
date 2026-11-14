@@ -13,6 +13,7 @@ use crate::zoom::{apply_map_zoom, zoom_layer};
 /// Everything drawn in one frame.
 #[derive(Debug, Clone, Copy)]
 pub struct Scene<'a> {
+    /// The map: tiles, tileset and textures.
     pub tilemap: TileMapView<'a>,
     /// The player and visible map events, in any order: they are drawn
     /// depth-sorted ([`crate::entity::depth_sorted`]).
