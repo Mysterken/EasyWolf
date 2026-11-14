@@ -24,7 +24,8 @@ status=0
 tools/cargo-slot.sh cargo test --workspace --exclude wolf-android --exclude wolf-web --lib --tests "$@" \
     --no-fail-fast -- --nocapture --test-threads=1 >"$log" 2>&1 || status=$?
 
-allowed=$(grep -vE '^[[:space:]]*(#|$)' tools/corpus_allowed_skips.txt | paste -sd'|' -)
+# A checkout with core.autocrlf keeps the list in CRLF: drop the carriage returns, or no pattern matches.
+allowed=$(tr -d '\r' <tools/corpus_allowed_skips.txt | grep -vE '^[[:space:]]*(#|$)' | paste -sd'|' -)
 skipped=$(grep -E '(^|\.\.\. )skipped[: ]' "$log" | sort | uniq -c | sort -rn || true)
 if [ -n "$allowed" ]; then
     skipped=$(printf '%s\n' "$skipped" | grep -Ev "$allowed" || true)
