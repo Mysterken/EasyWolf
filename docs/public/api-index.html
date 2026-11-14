@@ -390,7 +390,7 @@
       <p>Clean-room, memory-safe Rust reimplementation of the WOLF RPG Editor runtime (Game.exe). Explore the typed crates comprising the engine pipeline.</p>
       <div class="hero-meta">
         <div class="meta-pill">Architecture: <strong>Cross-Platform Clean-Room</strong></div>
-        <div class="meta-pill">Workspace: <strong>7 Modular Crates</strong></div>
+        <div class="meta-pill">Workspace: <strong>8 Modular Crates</strong></div>
         <div class="meta-pill">Targets: <strong>Android, WASM, Desktop, Consoles</strong></div>
       </div>
     </section>
@@ -398,7 +398,7 @@
     <!-- Engine Architecture Pipeline -->
     <section class="pipeline-section">
       <h2 class="section-title">🧱 Pipeline Architecture</h2>
-      <p class="section-desc">Data and execution flow from binary assets through the stateless parser to the platform-agnostic VM, rasterizer, and platform frontends.</p>
+      <p class="section-desc">Data and execution flow from binary assets through the stateless parser to the platform-agnostic VM, rasterizer, compiled Slint UI, and platform frontends.</p>
       
       <div class="pipeline-diagram">
         <div class="pipeline-row">
@@ -415,7 +415,8 @@
         <div class="pipeline-arrow">↙ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ↘</div>
         <div class="pipeline-row">
           <a href="wolf_render/index.html" class="pipeline-node">🎨 wolf-render (2D Rasterizer)</a>
-          <a href="wolf_host/index.html" class="pipeline-node">🖥️ wolf-host (PAL, Audio, Slint DevHUD)</a>
+          <a href="wolf_host/index.html" class="pipeline-node">🖥️ wolf-host (PAL, Audio, UI Host)</a>
+          <a href="wolf_ui/index.html" class="pipeline-node">🧩 wolf-ui (Compiled Slint UI)</a>
         </div>
         <div class="pipeline-arrow">↓</div>
         <div class="pipeline-row">
@@ -440,7 +441,7 @@
             <span class="crate-card-badge badge-core">Core VM</span>
           </div>
           <div class="crate-role">Event VM & Game State Machine</div>
-          <p class="crate-desc">The beating heart of EasyWolf: platform-agnostic Event Machine, bytecode interpreter for opcodes 101–498, route execution, map collision physics, and variable storage.</p>
+          <p class="crate-desc">The beating heart of EasyWolf: platform-agnostic Event Machine, bytecode interpreter, pathfinding, map collision physics, pictures, saves, and variable storage.</p>
           <div class="crate-modules">
             <div class="crate-modules-title">Key Modules</div>
             <div class="module-tags">
@@ -448,9 +449,9 @@
               <span class="module-tag">interpreter</span>
               <span class="module-tag">database</span>
               <span class="module-tag">map_info</span>
-              <span class="module-tag">key_input</span>
-              <span class="module-tag">audio</span>
-              <span class="module-tag">animation</span>
+              <span class="module-tag">variables</span>
+              <span class="module-tag">picture</span>
+              <span class="module-tag">save</span>
             </div>
           </div>
         </div>
@@ -468,15 +469,16 @@
             <span class="crate-card-badge badge-parser">Parser</span>
           </div>
           <div class="crate-role">Binary Format Deserializers</div>
-          <p class="crate-desc">Stateless binary parsers using <code>binrw</code> and Kaitai specifications to deserialize raw binary <code>.dat</code> databases, <code>.mps</code> map trees, and <code>.project</code> metadata into typed ASTs.</p>
+          <p class="crate-desc">Stateless binary parsers using <code>binrw</code> and Kaitai specifications to deserialize raw <code>.dat</code> databases, <code>.mps</code> maps, <code>.project</code> metadata, saves, and container archives into typed ASTs.</p>
           <div class="crate-modules">
             <div class="crate-modules-title">Key Modules</div>
             <div class="module-tags">
               <span class="module-tag">database</span>
               <span class="module-tag">map</span>
+              <span class="module-tag">map_tree</span>
               <span class="module-tag">common_event</span>
-              <span class="module-tag">route</span>
-              <span class="module-tag">tree</span>
+              <span class="module-tag">command</span>
+              <span class="module-tag">save_cipher</span>
             </div>
           </div>
         </div>
@@ -494,15 +496,18 @@
             <span class="crate-card-badge badge-render">Graphics</span>
           </div>
           <div class="crate-role">2D Rasterizer & Picture Transform</div>
-          <p class="crate-desc">Software and GPU-accelerated 2D tilemap and sprite rasterizer, supporting affine picture transforms, alpha blending, tile layer priority, and screen color tone transitions.</p>
+          <p class="crate-desc">Software 2D tilemap and sprite rasterizer into a platform-agnostic framebuffer, supporting affine picture transforms, alpha blending, TrueType typography, and telemetry overlays.</p>
           <div class="crate-modules">
             <div class="crate-modules-title">Key Modules</div>
             <div class="module-tags">
-              <span class="module-tag">rasterizer</span>
+              <span class="module-tag">framebuffer</span>
+              <span class="module-tag">scene</span>
               <span class="module-tag">tilemap</span>
               <span class="module-tag">sprite</span>
               <span class="module-tag">picture</span>
-              <span class="module-tag">color</span>
+              <span class="module-tag">font_engine</span>
+              <span class="module-tag">dialog</span>
+              <span class="module-tag">diagnostic_hud</span>
             </div>
           </div>
         </div>
@@ -519,20 +524,48 @@
             </div>
             <span class="crate-card-badge badge-host">PAL</span>
           </div>
-          <div class="crate-role">Platform Abstraction Layer & DevHUD</div>
-          <p class="crate-desc">Virtual File System (VFS), audio synthesis and streaming, unified input handling, windowing lifecycle, and the integrated Slint Developer HUD inspector overlay.</p>
+          <div class="crate-role">Platform Abstraction Layer & Engine Host</div>
+          <p class="crate-desc">Virtual File System (VFS), container mounting, patch overlays, audio synthesis, display scaling, input/probe drivers, and the host-side bridges for the Slint launcher, settings modal, and DevHUD.</p>
           <div class="crate-modules">
             <div class="crate-modules-title">Key Modules</div>
             <div class="module-tags">
-              <span class="module-tag">session</span>
-              <span class="module-tag">vfs</span>
-              <span class="module-tag">audio</span>
-              <span class="module-tag">window</span>
-              <span class="module-tag">hud</span>
+              <span class="module-tag">engine</span>
+              <span class="module-tag">files</span>
+              <span class="module-tag">containers</span>
+              <span class="module-tag">patches</span>
+              <span class="module-tag">slint_launcher</span>
+              <span class="module-tag">slint_overlay</span>
+              <span class="module-tag">slint_hud</span>
             </div>
           </div>
         </div>
         <a href="wolf_host/index.html" class="crate-btn">Explore wolf_host API →</a>
+      </article>
+
+      <!-- wolf_ui -->
+      <article class="crate-card">
+        <div>
+          <div class="crate-card-header">
+            <div class="crate-name-wrap">
+              <span class="crate-icon">🧩</span>
+              <h2 class="crate-title">wolf_ui</h2>
+            </div>
+            <span class="crate-card-badge badge-host">Slint UI</span>
+          </div>
+          <div class="crate-role">Compiled Slint UI Components</div>
+          <p class="crate-desc">Standalone compiled <code>.slint</code> UI crate for the game launcher shelf, settings modal, and developer diagnostic HUD, isolating Slint's generated Rust code so engine edits rebuild quickly.</p>
+          <div class="crate-modules">
+            <div class="crate-modules-title">Generated Components</div>
+            <div class="module-tags">
+              <span class="module-tag">LauncherWindow</span>
+              <span class="module-tag">SettingsModal</span>
+              <span class="module-tag">DeveloperHud</span>
+              <span class="module-tag">GameItem</span>
+              <span class="module-tag">PatchItem</span>
+            </div>
+          </div>
+        </div>
+        <a href="wolf_ui/index.html" class="crate-btn">Explore wolf_ui API →</a>
       </article>
 
       <!-- wolf_desktop -->
@@ -545,14 +578,13 @@
             </div>
             <span class="crate-card-badge badge-frontend">Desktop</span>
           </div>
-          <div class="crate-role">Native Desktop Executable</div>
-          <p class="crate-desc">Native desktop frontend for Linux, Windows, and macOS with native file dialogs, hardware window management, and CLI launcher options.</p>
+          <div class="crate-role">Native Desktop Runner</div>
+          <p class="crate-desc">Native desktop frontend for Linux, Windows, and macOS with WGPU/softbuffer presentation, audio output, and the console game shelf. Internal modules stay private so the embedding API stays minimal.</p>
           <div class="crate-modules">
-            <div class="crate-modules-title">Key Modules</div>
+            <div class="crate-modules-title">Public Entry Points</div>
             <div class="module-tags">
-              <span class="module-tag">app</span>
-              <span class="module-tag">cli</span>
-              <span class="module-tag">config</span>
+              <span class="module-tag">run</span>
+              <span class="module-tag">default_window_scale</span>
             </div>
           </div>
         </div>
@@ -570,13 +602,16 @@
             <span class="crate-card-badge badge-frontend">WASM</span>
           </div>
           <div class="crate-role">WebAssembly & WebGL2 Frontend</div>
-          <p class="crate-desc">In-browser game runner compiled via wasm-bindgen and optimized with wasm-opt. Bridges WebGL2 canvas rendering, Web Audio decoding, and touch input.</p>
+          <p class="crate-desc">In-browser game runner compiled via wasm-bindgen and optimized with wasm-opt. Bridges WebGL2/Canvas presentation, Web Audio decoding, HTTP Range streaming, and touch/gamepad input.</p>
           <div class="crate-modules">
-            <div class="crate-modules-title">Key Modules</div>
+            <div class="crate-modules-title">Key Modules & Exports</div>
             <div class="module-tags">
-              <span class="module-tag">web_runner</span>
+              <span class="module-tag">WebGame</span>
+              <span class="module-tag">WebRunner</span>
+              <span class="module-tag">presenter</span>
               <span class="module-tag">canvas</span>
-              <span class="module-tag">audio_bridge</span>
+              <span class="module-tag">audio</span>
+              <span class="module-tag">streaming</span>
             </div>
           </div>
         </div>
@@ -598,13 +633,16 @@
             💡 <strong>Why is this crate named <code>main</code> in Rustdoc?</strong><br>
             Android's <code>NativeActivity</code> requires the compiled shared object to be named <code>libmain.so</code>, configured via <code>[lib] name = "main"</code> in <code>wolf-android</code>.
           </div>
-          <p class="crate-desc">Android JNI bridge, lifecycle callbacks, touch gesture mapping, and mobile APK asset loader.</p>
+          <p class="crate-desc">Android NativeActivity lifecycle, AAudio sound output, Vulkan WGPU/softbuffer presentation, touch controls, and SAF/storage game importer.</p>
           <div class="crate-modules">
             <div class="crate-modules-title">Key Modules</div>
             <div class="module-tags">
-              <span class="module-tag">android_main</span>
-              <span class="module-tag">jni</span>
-              <span class="module-tag">touch</span>
+              <span class="module-tag">app</span>
+              <span class="module-tag">gpu</span>
+              <span class="module-tag">launcher_scene</span>
+              <span class="module-tag">files</span>
+              <span class="module-tag">input</span>
+              <span class="module-tag">audio</span>
             </div>
           </div>
         </div>

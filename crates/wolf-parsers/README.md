@@ -2,11 +2,11 @@
 
 [![Docs](https://img.shields.io/badge/docs-internals--parsers-informational.svg)](https://mysterken.github.io/EasyWolf/explanation/internals_parsers.html)
 [![API](https://img.shields.io/badge/api-rustdoc-blue.svg)](https://mysterken.github.io/EasyWolf/api/wolf_parsers/)
-[![Coverage](https://img.shields.io/badge/coverage-95.2%25-brightgreen.svg)](https://mysterken.github.io/EasyWolf/coverage/)
+[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fmysterken.github.io%2FEasyWolf%2Fcoverage%2Fbadge-wolf-parsers.json)](https://mysterken.github.io/EasyWolf/coverage/)
 
-> **Stateless, zero-allocation binary deserializers for WOLF RPG Editor data formats.**
+> **Stateless, bounds-checked binary deserializers for WOLF RPG Editor data formats.**
 
-`wolf-parsers` provides pure, memory-safe parsers for all binary assets utilized by the WOLF RPG Editor runtime. It converts raw byte slices into strongly typed Rust data structures (`binrw`). The crate operates strictly on bytes in memory: it performs zero filesystem I/O, makes no system or OS calls, and is 100% compatible with `wasm32-unknown-unknown`.
+`wolf-parsers` provides pure, memory-safe parsers for the binary assets read by the WOLF RPG Editor runtime (`#![forbid(unsafe_code)]`). It converts raw byte slices into strongly typed Rust data structures via `binrw`. The crate operates strictly on bytes in memory: it performs zero filesystem I/O, makes no system or OS calls, and compiles cleanly to `wasm32-unknown-unknown`.
 
 ---
 
@@ -14,15 +14,16 @@
 
 | Module | Target Format | Key Types / Entry Points | Kaitai Schema |
 | :--- | :--- | :--- | :--- |
-| [`map`](src/map.rs) | `.mps` map layouts & events | `WolfMap`, `MapEvent`, `EventPage` | [`wolf_map.ksy`](../../docs/public/schemas/wolf_map.ksy) |
-| [`map_tree`](src/map_tree.rs) | Map directory hierarchy | `MapTree`, `MapTreeNode` | [`wolf_map_tree.ksy`](../../docs/public/schemas/wolf_map_tree.ksy) |
-| [`database`](src/database.rs) | `*.project` & `*.dat` databases | `WolfDatabase`, `WolfDatabaseProject`, `DbDataEntry` | [`wolf_database.ksy`](../../docs/public/schemas/wolf_database.ksy) |
-| [`game_dat`](src/game_dat.rs) | Game title & runtime config | `WolfGameDat` | [`wolf_game_dat.ksy`](../../docs/public/schemas/wolf_game_dat.ksy) |
-| [`tileset`](src/tileset.rs) | `TileSet.dat` terrain flags | `WolfTileSet`, `WolfTileSetData` | [`wolf_tileset.ksy`](../../docs/public/schemas/wolf_tileset.ksy) |
-| [`common_event`](src/common_event.rs) | `CommonEvent.dat` scripts | `WolfCommonEventData`, `CommonEvent` | [`wolf_common_event.ksy`](../../docs/public/schemas/wolf_common_event.ksy) |
-| [`command`](src/command.rs) | Opcode byte stream & routes | `EventCommand`, `MovementRoute` | [`wolf_event_command.ksy`](../../docs/public/schemas/wolf_event_command.ksy) |
-| [`save_cipher`](src/save_cipher.rs) | `Save*.sav` save states | `NativeSaveCipher`, `SaveHeaderRecord` | [`wolf_save.ksy`](../../docs/public/schemas/wolf_save.ksy) |
-| [`wolf_archive`](src/wolf_archive.rs) | `.wolf` package archives | `WolfArchive`, `WolfArchiveError` | [`wolf_archive.ksy`](../../docs/public/schemas/wolf_archive.ksy) |
+| [`map`](src/map.rs) | `.mps` map layouts & events | `WolfMap`, `WolfMapEvent`, `EventPage` | [`wolf_map.ksy`](../../docs/public/schemas/wolf_map.ksy) |
+| [`map_tree`](src/map_tree.rs) | `MapTree.dat` directory hierarchy | `MapTree`, `MapTreeNode` | [`map_tree.ksy`](../../docs/public/schemas/map_tree.ksy) |
+| [`database`](src/database.rs) | `*.project` & `*.dat` databases | `WolfDatabase`, `WolfDatabaseDat`, `WolfDatabaseProject` | [`database.ksy`](../../docs/public/schemas/database.ksy), [`database_project.ksy`](../../docs/public/schemas/database_project.ksy) |
+| [`game_dat`](src/game_dat.rs) | `Game.dat` title & runtime config | `WolfGameDat` | [`basic_data.ksy`](../../docs/public/schemas/basic_data.ksy) |
+| [`tileset`](src/tileset.rs) | `TileSetData.dat` terrain flags | `WolfTileSet`, `WolfTileSetData` | [`tileset_data.ksy`](../../docs/public/schemas/tileset_data.ksy) |
+| [`common_event`](src/common_event.rs) | `CommonEvent.dat` scripts | `WolfCommonEventData`, `CommonEvent` | — |
+| [`command`](src/command.rs) | Event opcode byte stream & routes | `EventCommand`, `MovementRoute`, `RouteCommand` | [`wolf_command.ksy`](../../docs/public/schemas/wolf_command.ksy) |
+| [`text`](src/text.rs) | Shift-JIS / UTF-8 encoded strings | `WolfString`, `WolfEncoding` | [`wolf_string.ksy`](../../docs/public/schemas/wolf_string.ksy) |
+| [`save_cipher`](src/save_cipher.rs) | `Save*.sav` save headers & framing | `NativeSaveCipher`, `SaveHeaderRecord` | [`wolf_save.ksy`](../../docs/public/schemas/wolf_save.ksy) |
+| [`wolf_archive`](src/wolf_archive/) | `.wolf` package archives | `WolfArchive`, `ArchiveKeyConfig`, `WolfArchiveError` | — |
 | [`pe_icon`](src/pe_icon.rs) | Windows `Game.exe` PE icon | `extract_pe_icon` | — |
 
 ---
