@@ -1,13 +1,38 @@
 # wolf-ui
 
-The compiled [Slint](https://slint.dev) UI of EasyWolf: the settings modal, the developer HUD and the
-game launcher (`ui/main.slint` and the files it imports, built by `build.rs` with the Material style and
-embedded resources for the software renderer).
+[![Docs](https://img.shields.io/badge/docs-internals--host-informational.svg)](https://mysterken.github.io/EasyWolf/explanation/internals_host.html)
+[![API](https://img.shields.io/badge/api-rustdoc-blue.svg)](https://mysterken.github.io/EasyWolf/api/wolf_ui/)
+[![Slint](https://img.shields.io/badge/ui-Slint-2379F4.svg)](https://slint.dev)
 
-The crate holds no logic and depends on no engine crate. `wolf-host` takes the generated types from it
-(`crates/wolf-host/src/slint_ui.rs`) and drives them.
+> **Pre-compiled [Slint](https://slint.dev) UI components for EasyWolf's launcher shelf, settings modal, and developer HUD.**
 
-It is a crate of its own because the generated Rust is about 11 MB: compiled inside `wolf-host`, every
-edit of the host, of `wolf-core` or of `wolf-render` paid for it again (3 GB of RAM in one rustc; 3.5 minutes
-against 11 seconds for a rebuild after a `wolf-core` edit). Here it is rebuilt only when a `.slint` file
-changes.
+`wolf-ui` compiles [`ui/main.slint`](ui/main.slint) and its imported `.slint` sheets in [`build.rs`](build.rs) with the Material style and embedded resources for the software renderer. The crate holds no runtime game logic and depends on no engine crate; [`wolf-host`](../wolf-host/) consumes the generated structs via [`slint_ui.rs`](../wolf-host/src/slint_ui.rs).
+
+---
+
+## Why a Dedicated Crate?
+
+Compiling `ui/main.slint` produces roughly **11 MB** of generated Rust code (~2–3 GB peak `rustc` memory). When that lived inside `wolf-host`, every edit to `wolf-core`, `wolf-render`, or `wolf-host` recompiled all generated UI code. Isolating it in `wolf-ui` ensures the `.slint` codegen only rebuilds when a file under [`ui/`](ui/) changes.
+
+---
+
+## Exported Slint Surface
+
+| Export | Source | Role |
+| :--- | :--- | :--- |
+| `LauncherWindow` | [`ui/launcher/window.slint`](ui/launcher/window.slint) | Console-style game library shelf, sorting/search, and import controls |
+| `SettingsModal` | [`ui/settings/modal.slint`](ui/settings/modal.slint) | In-game & launcher settings (display, audio, touch pad, developer toggles) |
+| `DeveloperHud` | [`ui/hud/diagnostic.slint`](ui/hud/diagnostic.slint) | Interactive developer HUD overlay tabs, cells, and rows (`HudCellData`, `HudRowData`) |
+| `Pal`, `Spot`, `Env`, `GameItem`, `PatchItem` | [`ui/palette.slint`](ui/palette.slint) | Theme palette globals and typed list/card data models |
+
+---
+
+## Testing & Verification
+
+```bash
+# Type-check and compile generated Slint UI modules
+cargo check -p wolf-ui
+
+# Verify generated rustdoc builds cleanly
+RUSTDOCFLAGS="-D warnings" cargo doc -p wolf-ui --no-deps
+```

@@ -2,11 +2,11 @@
 
 [![Docs](https://img.shields.io/badge/docs-internals--host-informational.svg)](https://mysterken.github.io/EasyWolf/explanation/internals_host.html)
 [![API](https://img.shields.io/badge/api-rustdoc-blue.svg)](https://mysterken.github.io/EasyWolf/api/wolf_host/)
-[![Coverage](https://img.shields.io/badge/coverage-90.5%25-brightgreen.svg)](https://mysterken.github.io/EasyWolf/coverage/)
+[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fmysterken.github.io%2FEasyWolf%2Fcoverage%2Fbadge-wolf-host.json)](https://mysterken.github.io/EasyWolf/coverage/)
 
-> **Platform abstraction layer, virtual file system, and native audio synthesis.**
+> **Platform abstraction layer, virtual file system, audio synthesis, and UI host coordinator.**
 
-`wolf-host` is the central coordinator of EasyWolf. It unites `wolf-parsers`, `wolf-core`, and `wolf-render` into a unified running game instance ([`EngineHost`](src/engine/mod.rs)). It exposes clean platform abstractions for file loading, archive streaming, audio playback, display scaling, and input dispatch across Desktop, Android, and Web frontends.
+`wolf-host` is the central coordinator of EasyWolf. It unites `wolf-parsers`, `wolf-core`, `wolf-render`, and `wolf-ui` into a unified running game instance ([`EngineHost`](src/engine/mod.rs)). It exposes clean platform abstractions for file loading, archive streaming, audio playback, display scaling, settings/launcher state, and input dispatch across Desktop, Android, and Web frontends.
 
 ---
 
@@ -14,15 +14,16 @@
 
 | Module | Responsibility | Key Structs & Traits |
 | :--- | :--- | :--- |
-| [`engine/`](src/engine/) | Engine game loop, tick pacing, and frame rendering | `EngineHost`, `TickOutcome`, `EngineState` |
-| [`files`](src/files.rs) | Unified Virtual File System (VFS) abstraction | `GameFiles`, `FileSource`, `FileError` |
-| [`containers`](src/containers.rs) | Direct in-memory archive reading (`.zip`, `.7z`, `.rar`) | `ZipSource`, `SevenZSource`, `RarSource` |
-| [`patches`](src/patches.rs) | Non-destructive translation overlay (`Patch/`) | `apply_patch_overlay` |
-| [`native_audio/`](src/native_audio/) | Lock-free MIDI synthesis & SoundFont sound bank | `NativeAudioHost`, `SoundFontLoader`, `MidiSynth` |
-| [`block_ring`](src/block_ring.rs) | Lock-free audio ring buffer for dedicated threads | `BlockRing`, `AudioProducer`, `AudioConsumer` |
-| [`scaler/`](src/scaler/) | Aspect ratio preservation, integer & fractional scaling | `ViewportScaler`, `ScaleFilter` |
-| [`preferences`](src/preferences.rs) | Persistent settings management (`settings.ini`) | `SettingsStore`, `GamePreferences` |
-| [`crash_report`](src/crash_report.rs) | Automated crash diagnostics & state dump | `generate_crash_report` |
+| [`engine`](src/engine/) | Engine game loop, tick pacing, and frame rendering | `EngineHost`, `MemoryPressureLevel`, `PendingTransfer` |
+| [`files`](src/files.rs) | Unified Virtual File System (VFS) abstraction | `GameFiles`, `MemoryFiles`, `LayeredFiles`, `DirFiles` |
+| [`containers`](src/containers.rs) | Archive registry (`.zip`, `.7z`, `.rar`, `.wolf`) & key config | `ContainerRegistry`, `ContainerProvider`, `ArchiveKeyConfig` |
+| [`patches`](src/patches.rs) | Non-destructive overlay mods & translation layers | `PatchStore`, `PatchPlan`, `PatchEntry`, `patch_plan` |
+| [`native_audio`](src/native_audio/) | Lock-free MIDI synthesis & SoundFont sound bank | `native_audio` (`rodio` + `rustysynth` when enabled) |
+| [`block_ring`](src/block_ring.rs) | Lock-free audio ring buffer for dedicated threads | `BlockRing` |
+| [`scaler`](src/scaler/) | Aspect ratio preservation, integer & fractional scaling | `scaler` viewport layout helpers |
+| [`preferences`](src/preferences.rs), [`settings`](src/settings.rs) | Persistent settings management (`settings.ini`) | `SettingsStore`, `PlayerSettings`, `default_settings_path` |
+| [`slint_launcher`](src/slint_launcher.rs), [`slint_overlay`](src/slint_overlay.rs), [`slint_hud`](src/slint_hud.rs) | Slint UI host bridges backed by [`wolf-ui`](../wolf-ui/) | `SlintLauncher`, `SlintOverlay`, `SlintHud` |
+| [`crash_report`](src/crash_report.rs), [`refusal`](src/refusal.rs), [`opt_out`](src/opt_out.rs) | Automated diagnostics & launch policy guards | `Refusal`, `refusal_of_with`, crash context capture |
 
 ---
 
@@ -44,11 +45,11 @@
 ## Usage Example
 
 ```rust
-use wolf_host::files::GameFiles;
-use wolf_host::preferences::SettingsStore;
+use wolf_host::preferences::{SettingsStore, default_settings_path};
 
-// Initialize preferences store
-let settings = SettingsStore::load_default();
+// Load persistent settings (missing or malformed files fall back cleanly to defaults)
+let store = SettingsStore::new(default_settings_path());
+let settings = store.load();
 println!("Master Volume: {}%", settings.master_volume);
 ```
 

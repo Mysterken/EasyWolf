@@ -154,7 +154,7 @@ def assemble_rustdoc_api(env, rebuild: bool = True):
     target_doc = ROOT_DIR / "target" / "doc"
     workspace_crates = {
         "main", "wolf_core", "wolf_desktop", "wolf_host",
-        "wolf_parsers", "wolf_render", "wolf_web"
+        "wolf_parsers", "wolf_render", "wolf_ui", "wolf_web"
     }
 
     if rebuild:

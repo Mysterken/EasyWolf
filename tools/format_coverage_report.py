@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Format and modernize LLVM coverage HTML reports for EASYWolf documentation portal."""
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -530,6 +531,48 @@ def generate_dashboard_html(lines_pct: str, funcs_pct: str, regions_pct: str, cr
     """
 
 
+def coverage_badge_color(pct_str: str) -> str:
+    """Map a percentage string like '91.5%' to a Shields.io badge color."""
+    try:
+        value = float(pct_str.rstrip("%").strip())
+    except ValueError:
+        return "lightgrey"
+    if value >= 90.0:
+        return "brightgreen"
+    if value >= 80.0:
+        return "green"
+    if value >= 70.0:
+        return "yellowgreen"
+    if value >= 60.0:
+        return "yellow"
+    if value >= 40.0:
+        return "orange"
+    return "red"
+
+
+def write_coverage_badges(cov_dir: Path, lines_pct: str, crates_cov: dict):
+    """Write Shields.io endpoint JSON files for overall and per-crate coverage."""
+    overall = {
+        "schemaVersion": 1,
+        "label": "coverage",
+        "message": lines_pct,
+        "color": coverage_badge_color(lines_pct),
+    }
+    (cov_dir / "badge.json").write_text(json.dumps(overall, indent=2) + "\n", encoding="utf-8")
+
+    for crate_id, info in crates_cov.items():
+        pct = info["lines_pct"]
+        crate_badge = {
+            "schemaVersion": 1,
+            "label": "coverage",
+            "message": pct,
+            "color": coverage_badge_color(pct),
+        }
+        (cov_dir / f"badge-{crate_id}.json").write_text(
+            json.dumps(crate_badge, indent=2) + "\n", encoding="utf-8"
+        )
+
+
 def modernize_index_html(html_path: Path):
     """Modernize index.html with global nav, dashboard, and clean paths."""
     content = html_path.read_text(encoding="utf-8")
@@ -548,6 +591,7 @@ def modernize_index_html(html_path: Path):
     # Parse metrics
     lines_pct, funcs_pct, regions_pct = parse_total_metrics(content)
     crates_cov = extract_crate_breakdown(content)
+    write_coverage_badges(html_path.parent, lines_pct, crates_cov)
 
     dashboard_markup = generate_dashboard_html(lines_pct, funcs_pct, regions_pct, crates_cov)
 

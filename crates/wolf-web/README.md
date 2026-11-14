@@ -1,12 +1,12 @@
 # wolf-web
 
 [![Docs](https://img.shields.io/badge/docs-quickstart--browser-informational.svg)](https://mysterken.github.io/EasyWolf/tutorials/quickstart_browser.html)
+[![API](https://img.shields.io/badge/api-rustdoc-blue.svg)](https://mysterken.github.io/EasyWolf/api/wolf_web/)
 [![Web Player](https://img.shields.io/badge/play-live%20web%20player-E65100.svg)](https://mysterken.github.io/EasyWolf/play/)
-[![Target](https://img.shields.io/badge/target-wasm32--unknown--unknown-blue.svg)](https://rustwasm.github.io/)
 
 > **In-browser WebAssembly player with drag-and-drop loading and HTTP byte-range streaming.**
 
-`wolf-web` compiles the EasyWolf engine to WebAssembly (`wasm32-unknown-unknown`), enabling players to run WOLF RPG Editor games directly inside modern web browsers (Chrome, Edge, Firefox, Safari) without local installations or plugins.
+`wolf-web` compiles the EasyWolf engine to WebAssembly (`wasm32-unknown-unknown`) via `wasm-bindgen`, exposing `WebGame` and `WebRunner` so players can run WOLF RPG Editor games directly inside modern browsers without installations or plugins.
 
 ---
 
@@ -14,9 +14,10 @@
 
 * 🌐 **Drag-and-Drop Instant Play:** Drop any `.zip` game archive or folder directly onto the browser window to start playing immediately.
 * ⚡ **HTTP Byte-Range Streaming:** Remote games begin booting within seconds by fetching only required header and map bytes on demand rather than downloading the entire archive upfront.
+* 🔑 **Client-Side Key Import (`keys.toml`):** Supports importing optional `keys.toml` / game passphrases locally via `localStorage` with zero server uploads.
 * 📱 **Touch & Virtual Controls:** Built-in mobile browser support featuring responsive touch D-pad, dynamic joystick, and action buttons.
-* 💾 **Browser Save Persistence:** Game saves automatically persist to browser `IndexedDB` / `localStorage` across play sessions.
-* 🔌 **PWA & Offline Capability:** Full Progressive Web App support with service worker asset caching for offline play.
+* 💾 **Browser Save Persistence:** Game saves automatically persist to `localStorage` across play sessions.
+* 🔌 **PWA & Offline Capability:** Progressive Web App support with service worker asset caching for offline play.
 
 ---
 
@@ -24,11 +25,11 @@
 
 | Module | Responsibility |
 | :--- | :--- |
-| [`lib.rs`](src/lib.rs), [`platform.rs`](src/platform.rs) | WASM entry point, JS bridge, requestAnimationFrame tick loop |
+| [`lib.rs`](src/lib.rs), [`platform.rs`](src/platform.rs) | `WebGame` / `WebRunner` WASM entry points, JS bridge, `requestAnimationFrame` loop |
 | [`canvas.rs`](src/canvas.rs), [`presenter.rs`](src/presenter.rs) | HTML5 Canvas 2D and WebGL2 frame presentation |
 | [`audio.rs`](src/audio.rs), [`speech.rs`](src/speech.rs) | Web Audio API sound synthesis and Web Speech API synthesis |
-| [`input.rs`](src/input.rs), [`listeners.rs`](src/listeners.rs) | DOM keyboard, mouse, touch, and Gamepad API event listeners |
-| [`folder.rs`](src/folder.rs), [`sideload.rs`](src/sideload.rs) | File System Access API & Drag-and-drop file readers |
+| [`input.rs`](src/input.rs), [`listeners.rs`](src/listeners.rs) | DOM keyboard, mouse, touch, IME, and Gamepad API event listeners |
+| [`folder.rs`](src/folder.rs), [`sideload.rs`](src/sideload.rs) | Drag-and-drop file ingestion & `localStorage` save store |
 | [`streaming/`](src/streaming/) | HTTP Range request reader for streaming remote game archives |
 
 ---
@@ -36,11 +37,14 @@
 ## Building & Local Development
 
 ```bash
-# Verify WASM type-checking
+# Verify WASM type-checking and clippy
 just wasm-check
 
-# Build WASM package and launch local web server
+# Build WASM package and launch local drag-and-drop server
 just web-drop
+
+# Serve a zipped game with HTTP byte-range streaming
+just web-stream 8080 path/to/game/Data
 ```
 
 ---
@@ -49,6 +53,7 @@ just web-drop
 
 * 🚀 [**Web Browser Quickstart Guide**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_browser.html) — How to play, persist saves, and configure browser settings.
 * 🔬 [**Web Player Architecture & HTTP Streaming**](https://mysterken.github.io/EasyWolf/explanation/internals_web.html) — Deep dive into WASM memory buffers, Range streaming, and Web Audio mixer.
+* 🦀 [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_web/) — Full public WASM export reference.
 
 ---
 

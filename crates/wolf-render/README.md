@@ -2,53 +2,54 @@
 
 [![Docs](https://img.shields.io/badge/docs-internals--render-informational.svg)](https://mysterken.github.io/EasyWolf/explanation/internals_render.html)
 [![API](https://img.shields.io/badge/api-rustdoc-blue.svg)](https://mysterken.github.io/EasyWolf/api/wolf_render/)
-[![Coverage](https://img.shields.io/badge/coverage-89.8%25-brightgreen.svg)](https://mysterken.github.io/EasyWolf/coverage/)
+[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fmysterken.github.io%2FEasyWolf%2Fcoverage%2Fbadge-wolf-render.json)](https://mysterken.github.io/EasyWolf/coverage/)
 
 > **High-performance 2D software rasterizer, typography engine, and compositor.**
 
-`wolf-render` transforms game scene state into rendered video frames. It handles tilemap compositing, depth-sorted character sprites, picture affine transformations, dialog window boxes, inline icon text layout, and performance telemetry overlays.
+`wolf-render` transforms game scene state into rendered video frames (`#![forbid(unsafe_code)]`). It handles tilemap compositing, depth-sorted character sprites, picture affine transformations, dialog window boxes, inline icon text layout, and performance telemetry overlays.
 
-The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs) and knows nothing about GPU contexts or windowing APIs, allowing frontends to present frames via WGPU textures, Softbuffer surfaces, or WebGL canvases.
+The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs) and knows nothing about GPU contexts or windowing APIs, allowing frontends to present frames via WGPU textures, Softbuffer surfaces, or WebGL2/Canvas.
 
 ---
 
 ## Architecture & Subsystems
 
-| Module | Responsibility | Key Structs & Types |
+| Module | Responsibility | Key Structs & Functions |
 | :--- | :--- | :--- |
-| [`framebuffer`](src/framebuffer.rs) | Pixel buffer management & blitting primitives | `FrameBuffer`, `PixelFormat` |
-| [`tilemap`](src/tilemap.rs) | Multi-layer tile rendering, autotiling, priority passes | `Tilemap`, `render_tilemap` |
-| [`sprite`](src/sprite.rs) | Character animation sheets & directional sprites | `Sprite`, `SpriteSheet` |
-| [`picture/`](src/picture/) | Affine transforms, rotation, alpha, blend modes | `Picture`, `PictureRenderer`, `BlendMode` |
-| [`font_engine`](src/font_engine.rs) | High-precision TrueType / OpenType rasterization | `FontEngine`, `FontFace`, `GlyphCache` |
-| [`dialog`](src/dialog.rs) | Message windows, skin frames, choices, cursor pulse | `render_dialog`, `WindowSkin`, `wrap_text` |
+| [`framebuffer`](src/framebuffer.rs) | Pixel buffer management & blitting primitives | `FrameBuffer`, `Color` |
+| [`scene`](src/scene.rs) | Top-level scene compositing & pass orchestration | `Scene`, `PictureStack`, `render_scene` |
+| [`tilemap`](src/tilemap.rs) | Multi-layer tile rendering, autotiling, priority passes | `TileMapView`, `render_layer`, `render_autotile` |
+| [`sprite`](src/sprite.rs), [`entity`](src/entity.rs) | Character sprite sheets, depth sorting & shadows | `draw_player`, `RenderEntity`, `depth_sorted` |
+| [`picture`](src/picture/mod.rs) | Affine transforms, rotation, alpha, blend modes | `PictureLayer`, `PictureOrder`, `render_pictures` |
+| [`font_engine`](src/font_engine.rs) | High-precision TrueType / OpenType rasterization | `FontEngine`, `PictureText`, `FONT_SLOTS` |
+| [`dialog`](src/dialog.rs), [`text_layout`](src/text_layout.rs) | Message windows, skin frames, choices, cursor pulse | `render_dialog`, `WindowSkin`, `wrap_text` |
 | [`diagnostic_hud`](src/diagnostic_hud.rs) | Real-time performance & telemetry overlay (`F1`/`F3`) | `DiagnosticHud`, `PerfStats`, `MemoryStats` |
 | [`camera`](src/camera.rs) | 2D camera viewport, fractional panning, shake | `Camera2D` |
-| [`transition`](src/transition.rs) | Screen wipes, fades, and mask transitions | `Transition`, `ScreenCapture` |
+| [`transition`](src/transition.rs), [`tone`](src/tone.rs) | Screen wipes, fades, flashes, and mask transitions | `apply_transition`, `apply_screen_tone` |
 
 ---
 
 ## Core Design Invariants
 
-1. **Pixel-Perfect Rendering Parity:** Math for sprite positioning, camera viewports, and picture anchoring matches original DirectX 9 / DirectDraw fixed-point rasterization.
-2. **Deterministic Typography:** Font rendering accounts for glyph advances, shadow offsets, and CJK line wrapping identical to Windows MS Gothic / Mincho styling.
-3. **Bounded Memory Cache:** The font engine and texture cache enforce strict memory budgets, evicting cold glyphs and preventing unbounded heap growth.
-4. **Zero GPU Dependencies in Core:** The software rasterizer runs anywhere, including headless CI servers, microcontrollers, and WASM web workers without WebGL.
+1. **Pixel-Perfect Rendering Parity:** Math for sprite positioning, camera viewports, and picture anchoring matches original fixed-point rasterization.
+2. **Deterministic Typography:** Font rendering accounts for glyph advances, shadow offsets, and CJK line wrapping cleanly.
+3. **Bounded Memory Cache:** The font engine enforces cache budgets, avoiding unbounded heap growth.
+4. **Zero GPU Dependencies in Core:** The software rasterizer runs anywhere, including headless CI servers and WebAssembly targets.
 
 ---
 
 ## Usage Example
 
 ```rust
-use wolf_render::{FrameBuffer, Color};
+use wolf_render::{Color, FrameBuffer};
 
 // Create a 640x480 32-bit frame buffer
 let mut fb = FrameBuffer::new(640, 480);
 fb.clear(Color::rgb(0, 0, 0));
 
 // Drawing and compositing operations modify the framebuffer in memory
-assert_eq!(fb.width(), 640);
-assert_eq!(fb.height(), 480);
+assert_eq!(fb.width, 640);
+assert_eq!(fb.height, 480);
 ```
 
 ---

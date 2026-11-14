@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for tools/format_coverage_report.py."""
 
+import json
 import pathlib
 import shutil
 import sys
@@ -112,6 +113,17 @@ class TestFormatCoverageReport(unittest.TestCase):
             self.assertIn("Back to Coverage Overview", updated_source)
             self.assertIn('href="/EasyWolf/coverage/"', updated_source)
             self.assertIn("easywolf-global-nav", updated_source)
+
+            # Assert reactive Shields.io endpoint JSON badges written
+            badge_all = json.loads((temp_dir / "badge.json").read_text(encoding="utf-8"))
+            self.assertEqual(badge_all["schemaVersion"], 1)
+            self.assertEqual(badge_all["label"], "coverage")
+            self.assertEqual(badge_all["message"], "91.5%")
+            self.assertEqual(badge_all["color"], "brightgreen")
+
+            badge_core = json.loads((temp_dir / "badge-wolf-core.json").read_text(encoding="utf-8"))
+            self.assertEqual(badge_core["message"], "92.0%")
+            self.assertEqual(badge_core["color"], "brightgreen")
 
         finally:
             shutil.rmtree(temp_dir)

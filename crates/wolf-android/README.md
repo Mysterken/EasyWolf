@@ -1,22 +1,32 @@
 # wolf-android
 
 [![Docs](https://img.shields.io/badge/docs-quickstart--android-informational.svg)](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html)
+[![API](https://img.shields.io/badge/api-rustdoc-blue.svg)](https://mysterken.github.io/EasyWolf/api/wolf_android/)
 [![Download APK](https://img.shields.io/badge/download-Android%20APK-3DDC84.svg?logo=android&logoColor=white)](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk)
-[![Target](https://img.shields.io/badge/target-aarch64--linux--android-blue.svg)](https://developer.android.com/ndk)
 
-> **Native Android runtime with console game library shelf and virtual touch controls.**
+> **Native Android runtime with console game library shelf, AAudio synthesis, and virtual touch controls.**
 
-`wolf-android` is the native Android frontend for EasyWolf. Built as a high-performance `NativeActivity` application using `cargo-apk`, it delivers a console-grade handheld gaming experience for Android smartphones, tablets, and dedicated gaming devices (e.g., AYN Odin, Retroid Pocket, Razer Edge).
+`wolf-android` is the native Android frontend for EasyWolf (`[lib] name = "main"`, compiled into `libmain.so` for Android's `NativeActivity`). Built with `cargo-apk` and `tools/package_apk.py`, it supports phones, tablets, foldables, and dedicated Android handhelds (e.g., AYN Odin, Retroid Pocket).
+
+---
+
+## APK Flavours & Package IDs
+
+| Flavour | Package ID | Storage Mode | Command |
+| :--- | :--- | :--- | :--- |
+| **Storage Release (`easywolf-android.apk`)** | `com.easywolf.engine` | All-files-access (`MANAGE_EXTERNAL_STORAGE`, feature `all-files`) | `just apk-storage` |
+| **Restricted Launcher** | `com.easywolf.engine.restricted` | System document picker (`VIBRATE` only) | `python3 tools/package_apk.py --blank` |
+| **Standalone Bundled Game** | `com.easywolf.game.<slug>` | Sandboxed per-game bundle with extracted icon/title | `just apk path/to/game/Data` |
 
 ---
 
 ## Key Features
 
-* 📱 **Console Shelf Launcher:** Automatically organizes imported games into visual cards with extracted icons, play time tracking, and customizable metadata.
-* 🎮 **Customizable Virtual Touch Controls:** Configurable touch D-pad, 8-way directional pad, floating analog joystick, or drag-to-walk navigation with tactile vibration haptics.
-* 🕹️ **Hardware Gamepad Support:** Native zero-configuration support for physical USB-C and Bluetooth gamepads (Xbox, DualSense, Switch Pro, Retroid, Odin).
-* ⚡ **Low-Latency AAudio & Vulkan WGPU:** Direct hardware rendering via Vulkan (`wgpu`) combined with ultra-low-latency sound synthesis via Android AAudio.
-* 📂 **Scoped Storage & SAF Integration:** Seamless game import from `.zip` archives or folders using the Android Storage Access Framework document picker.
+* 📱 **Console Shelf Launcher:** Organizes imported games into cards with extracted icons, play time tracking, and patch management.
+* 🎮 **Customizable Virtual Touch Controls:** 4-way D-pad, 8-way octagonal pad, floating analog joystick, or drag-to-walk navigation with haptic vibration.
+* 🕹️ **Hardware Gamepad Support:** Plug-and-play support for USB-C and Bluetooth controllers (Xbox, DualSense, Switch Pro, handheld built-ins).
+* ⚡ **Low-Latency AAudio & Vulkan WGPU:** Direct hardware presentation via Vulkan (`wgpu`) with softbuffer fallback, paired with Android AAudio synthesis.
+* 📂 **SAF Picker, All-Files Storage & `keys.toml`:** Imports `.zip` archives or folders and reads optional `keys.toml` / `game-passphrase.txt` from app storage.
 
 ---
 
@@ -24,39 +34,43 @@
 
 | Module | Responsibility |
 | :--- | :--- |
-| [`lib.rs`](src/lib.rs), [`app/`](src/app/) | `NativeActivity` lifecycle, JNI event loop, launcher state machine |
-| [`launcher_scene.rs`](src/launcher_scene.rs) | Console game shelf scene, game cards, settings drawer |
+| [`lib.rs`](src/lib.rs), [`app/`](src/app/) | `NativeActivity` entry (`run`), lifecycle callbacks, launcher/game loop |
+| [`launcher_scene.rs`](src/launcher_scene.rs) | Console game shelf scene, game cards, settings overlay |
 | [`gpu.rs`](src/gpu.rs), [`presenter.rs`](src/presenter.rs) | Hardware Vulkan surface presentation and WGSL shaders |
-| [`aaudio_raw.rs`](src/aaudio_raw.rs), [`audio.rs`](src/audio.rs) | Low-latency AAudio streaming, device changes, SoundFont loading |
-| [`input/`](src/input/), [`haptics.rs`](src/haptics.rs) | Multi-touch gesture recognition, virtual controls, vibration feedback |
-| [`picker.rs`](src/picker.rs), [`jni_picker.rs`](src/jni_picker.rs) | Android SAF document picker and sandboxed asset import |
-| [`preferences.rs`](src/preferences.rs) | Persistent Android user settings, key mappings, and audio presets |
+| [`aaudio_raw.rs`](src/aaudio_raw.rs), [`audio.rs`](src/audio.rs), [`midi.rs`](src/midi.rs) | Low-latency AAudio streaming, device changes, SoundFont loading |
+| [`input/`](src/input/), [`haptics.rs`](src/haptics.rs), [`hardware_keys.rs`](src/hardware_keys.rs) | Multi-touch gestures, virtual controls, gamepads, vibration feedback |
+| [`files.rs`](src/files.rs), [`jni_picker.rs`](src/jni_picker.rs), [`all_files.rs`](src/all_files.rs) | Asset mounting, JNI SAF picker bridge, and shared-storage access |
+| [`preferences.rs`](src/preferences.rs) | Persistent Android user settings and audio presets |
 
 ---
 
-## Building from Source
+## Building & Packaging from Source
 
-Building `wolf-android` requires the Android NDK (r25+) and `cargo-apk`:
+Always package Android APKs with `tools/package_apk.py` (or the `just apk*` recipes). Running `cargo apk build` directly omits `classes.dex` (`EasyWolfActivity`) and `assets/soundfont.sf2`, so a raw `cargo-apk` output will not start.
+
+Prerequisites: Android SDK (`platforms;android-34`, `build-tools;34.0.0`), Android NDK (r26+), JDK (`javac`), and `cargo-apk`:
 
 ```bash
 # Install cargo-apk
 cargo install cargo-apk --locked
 
-# Build optimized release APK
-cargo apk build -p wolf-android --release
+# Build the All-files-access storage APK (dist/android/easywolf.apk)
+just apk-storage
+
+# Package a standalone game APK
+just apk path/to/game/Data
 
 # Run Clippy checks for Android target
-cargo clippy -p wolf-android --target aarch64-linux-android --all-targets -- -D warnings
+cargo clippy -p wolf-android --target aarch64-linux-android --features all-files --all-targets -- -D warnings
 ```
-
-The resulting package is output to `target/release/apk/wolf-android.apk`.
 
 ---
 
 ## In-Depth Documentation
 
-* 🚀 [**Android Handhelds Quickstart Guide**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html) — Sideloading instructions, touch gestures, save data migration, and handheld controller mapping.
-* 📚 [**Packaging Standalone Android Games**](https://mysterken.github.io/EasyWolf/guides/packaging_standalone_game.html) — How to package a game into a dedicated branded APK.
+* 🚀 [**Android Player & Handhelds Quickstart**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html) — Sideloading instructions, touch gestures, save data migration, and handheld controller mapping.
+* 📦 [**Web PWA & Android Packaging Guide**](https://mysterken.github.io/EasyWolf/guides/packaging_mobile_web.html) — Packaging standalone game APKs, icons, SoundFonts, and compression levels.
+* 🦀 [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_android/) — Public Android crate reference (redirects to `main`).
 
 ---
 
