@@ -370,23 +370,25 @@ jobs:
           fi
           echo "CARGO_APK_RELEASE_KEYSTORE=$keystore" >> "$GITHUB_ENV"
           echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$password" >> "$GITHUB_ENV"
-      # The runner image carries the SDK and NDK; cargo-apk finds them here.
+      # The runner image carries the SDK and NDK; tools/package_apk.py compiles
+      # EasyWolfActivity into classes.dex, bundles microGM soundfont.sf2, builds
+      # the All-files-access storage flavour (`com.easywolf.engine`), aligns,
+      # signs with CARGO_APK_RELEASE_KEYSTORE, and smoke-checks the APK.
       - name: Build the APK
         run: |
           sdk="$ANDROID_HOME/platforms/android-34"
           if [ ! -d "$sdk" ]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34"
           fi
+          if [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ] && ! ls "$ANDROID_HOME"/build-tools/*/d8 >/dev/null 2>&1; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0"
+          fi
           export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          # No game is bundled: the APK opens the launcher, which lists the
-          # games in the app's folder. cargo-apk wants the assets folder to exist.
-          mkdir -p crates/wolf-android/assets
-          cargo apk build --release -p wolf-android
+          python3 tools/package_apk.py --blank --storage --out-dir out
       - name: Package
         run: |
-          mkdir -p out
-          cp target/release/apk/main.apk "out/easywolf-android.apk"
+          mv "out/easywolf.apk" "out/easywolf-android.apk"
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
