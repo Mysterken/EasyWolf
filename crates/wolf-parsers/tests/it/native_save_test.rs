@@ -1,10 +1,8 @@
 //! Native Game.exe `.sav` container: the 3-pass cipher, the v2
 //! checksum, the header record, and the v3 checksum.
 //!
-//! The authentic fixture is `.targets/owner_saves/v200/System.sav` (not
-//! checked in); that test is skipped when it is absent.
-
-use std::path::PathBuf;
+//! The authentic fixture is the frozen `saves_owner/v200/System.sav` (a snapshot of the owner's
+//! save, not checked in); that test is skipped when it is absent.
 
 use pretty_assertions::assert_eq;
 use wolf_parsers::save_cipher::{
@@ -12,15 +10,7 @@ use wolf_parsers::save_cipher::{
 };
 
 fn system_sav() -> Option<Vec<u8>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/owner_saves/v200/System.sav");
-    match std::fs::read(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(_) => {
-            eprintln!("skipped: {} not found", path.display());
-            None
-        }
-    }
+    crate::fixtures::read("saves_owner/v200/System.sav")
 }
 
 /// A plaintext payload: delimiter, a two-byte title length, the title, the
@@ -195,10 +185,8 @@ fn v3_checksum_mode_one_keeps_the_high_nibble_of_the_rotate() {
 
 #[test]
 fn authentic_v3_save_passes_its_checksum() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/wolf_game/goldens/runs/run3/Save/SaveData01.sav");
-    let Ok(file) = std::fs::read(&path) else {
-        eprintln!("skipped: {} not found", path.display());
+    let Some(file) = crate::fixtures::read("sample_v3691_en/goldens/runs/run3/Save/SaveData01.sav")
+    else {
         return;
     };
     // The salt and the stored checksum are the file's own (they change with every run's save).
@@ -304,17 +292,9 @@ fn decrypt_v3_checks_the_checksum_the_delimiter_and_the_sizes() {
 }
 
 /// The owner's WOLF RPG Editor 3.733 saves (layout 0xA0), made by hand in a
-/// copy of the vendored game (`.targets/owner_saves/README.txt`). Not
-/// `wolf_game/Save`: the vendored Game.exe runs there and rewrites it.
+/// copy of the vendored game (`saves_owner/README.txt`): snapshots, frozen with the fixtures.
 fn wolf_game_save(name: &str) -> Option<Vec<u8>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/owner_saves/v3/saveA")
-        .join(name);
-    let bytes = std::fs::read(&path).ok();
-    if bytes.is_none() {
-        eprintln!("skipped: {} not found", path.display());
-    }
-    bytes
+    crate::fixtures::read(&format!("saves_owner/v3/saveA/{name}"))
 }
 
 /// The authentic Woditor v3.733 saves: both open, carry the

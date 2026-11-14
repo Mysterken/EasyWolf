@@ -1,6 +1,4 @@
-//! The state a Game.exe save holds, against the Sample Game's own map data. Skipped when `.targets` is absent.
-
-use std::path::PathBuf;
+//! The state a Game.exe save holds, against the Sample Game's own map data. Skipped when the frozen fixtures are absent.
 
 use pretty_assertions::assert_eq;
 use wolf_core::contact::HalfPoint;
@@ -10,14 +8,7 @@ use wolf_parsers::map::page_options;
 use wolf_parsers::{WolfEncoding, WolfMap};
 
 fn sample_file(path: &str) -> Option<Vec<u8>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/wolf_game")
-        .join(path);
-    let file = std::fs::read(&path).ok();
-    if file.is_none() {
-        eprintln!("skipped: {} not found", path.display());
-    }
-    file
+    crate::fixtures::read(&format!("sample_v3691_en/{path}"))
 }
 
 fn golden() -> Option<(SaveData, WolfMap)> {
@@ -58,9 +49,9 @@ fn a_saved_half_tile_is_twice_the_map_tile_less_the_half_tile_options() {
 #[test]
 fn the_owner_save_hero_stands_where_the_owner_left_it() {
     // The golden was saved after two steps down from the hero's start on Sample map 1: tile
-    // (15, 23). The owner's hand-made save (`.targets/owner_saves/sample/saveA`, not the live
-    // `Save` folder a Game.exe run rewrites) has the hero at tile (11, 25), half tile (22, 50).
-    let Some(owner) = sample_file("../owner_saves/sample/saveA/SaveData01.sav")
+    // (15, 23). Snapshot: the owner's hand-made save (`saves_owner/sample/saveA`, frozen; no live
+    // `Save` folder is read) has the hero at tile (11, 25), half tile (22, 50).
+    let Some(owner) = crate::fixtures::read("saves_owner/sample/saveA/SaveData01.sav")
         .and_then(|b| SaveData::from_bytes(&b, WolfEncoding::ShiftJis))
     else {
         return;

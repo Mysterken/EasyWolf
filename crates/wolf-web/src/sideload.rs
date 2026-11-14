@@ -9,12 +9,10 @@ mod tests {
     use pretty_assertions::assert_eq;
     use wolf_host::sideload::test_support::zip;
 
-    /// The Sample Game's `Data` folder (`.targets`, not checked in).
+    /// The Sample Game's frozen `Data` folder (not checked in).
     fn sample_game_files() -> Option<Vec<(String, Vec<u8>)>> {
-        let data =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
+        let data = crate::fixtures::path("sample_v3691_en/Data")?;
         let Ok(dir) = std::fs::read_dir(data.join("BasicData")) else {
-            eprintln!("skipped: {} not found", data.display());
             return None;
         };
         Some(

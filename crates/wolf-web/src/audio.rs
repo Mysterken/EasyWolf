@@ -887,22 +887,16 @@ mod tests {
     use wolf_host::MemoryFiles;
 
     fn sample_data() -> Option<PathBuf> {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
-        if dir.is_dir() {
-            Some(dir)
-        } else {
-            eprintln!("skipped: {} not found", dir.display());
-            None
-        }
+        crate::fixtures::path("sample_v3691_en/Data")
     }
 
     /// Longer files take long to decode in a debug build.
     const MP3_TEST_MAX_BYTES: u64 = 1_000_000;
 
-    /// Up to `limit` of the short `.mp3` files of the games under `.targets`
+    /// Up to `limit` of the short `.mp3` files of the frozen corpus
     /// (not checked in); empty when there are none.
     fn target_mp3s(limit: usize) -> Vec<(String, Vec<u8>)> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/woditor_games");
+        let root = crate::fixtures::root().join("corpus");
         let mut found = Vec::new();
         let mut folders = vec![root];
         while let Some(folder) = folders.pop() {
@@ -916,6 +910,7 @@ mod tests {
                     && entry.metadata().is_ok_and(|m| m.len() < MP3_TEST_MAX_BYTES)
                     && let Ok(bytes) = std::fs::read(&path)
                 {
+                    crate::fixtures::verify(&path);
                     found.push((path.display().to_string(), bytes));
                     if found.len() == limit {
                         return found;
@@ -954,7 +949,7 @@ mod tests {
     fn mp3_decodes_to_samples_of_its_rate_and_channels() {
         let files = target_mp3s(6);
         if files.is_empty() {
-            eprintln!("skipped: no .mp3 under .targets/woditor_games");
+            eprintln!("skipped: no .mp3 under the frozen corpus");
             return;
         }
         for (name, bytes) in files {

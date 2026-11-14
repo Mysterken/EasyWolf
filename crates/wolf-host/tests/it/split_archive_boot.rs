@@ -2,7 +2,7 @@
 //! map (map 13) checks the executable version against the game's database (`Sys[115]`), reads the
 //! twelve `Data/<Archive>/Version.txt` files that live inside the archives, and switches off two
 //! function keys (command 126, device mode); a failed check shows "Client version is not
-//! correct" and never leaves. Runs on the split-archive game kept in `.targets/woditor_games`
+//! correct" and never leaves. Runs on the split-archive game kept in the frozen `corpus`
 //! that starts on map 13 with version 330; skipped without it.
 
 use std::path::PathBuf;
@@ -22,9 +22,9 @@ const BOOT_TICKS: u32 = 1200;
 
 /// The split-archive game whose start state matches the constants above, if one is kept locally.
 fn split_archive_game() -> Option<EngineHost> {
-    let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/woditor_games");
+    let targets = crate::fixtures::root().join("corpus");
     let Ok(entries) = std::fs::read_dir(&targets) else {
-        eprintln!("skipped: {} not found", targets.display());
+        eprintln!("skipped: the corpus is not frozen (tools/freeze_fixtures.py makes it)");
         return None;
     };
     let mut candidates: Vec<PathBuf> = entries
@@ -34,6 +34,7 @@ fn split_archive_game() -> Option<EngineHost> {
         .collect();
     candidates.sort();
     for data in candidates {
+        crate::fixtures::verify(&data);
         let files = open_dir_files(&data);
         let host = EngineHost::new(AssetLoader::load_from(Some(Rc::clone(&files))));
         let version = host.events.world.variables.system.get(&115).copied();

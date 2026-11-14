@@ -2,7 +2,7 @@
 """
 tools/lint_boundaries.py
 
-Architectural boundary linter. It checks two rules the type system cannot:
+Architectural boundary linter. It checks three rules the type system cannot:
 
   frontend-logic   The platform frontends (wolf-desktop, wolf-android, wolf-web) only
                    present: windows, input, audio output, pixels. Gameplay belongs to
@@ -13,6 +13,15 @@ Architectural boundary linter. It checks two rules the type system cannot:
                    load addresses or decompiler names (0x0041a200, FUN_0041a200,
                    DAT_..., LAB_..., sub_...). Behavior is described in words and in
                    the clean-room specifications, never by pointing into a binary.
+
+  fixture-path     Tests read the reference-game data only from the frozen fixtures
+                   (`fixtures::path("<role>/...")`, see tools/freeze_fixtures.py). A test path
+                   does not name `.targets/` or a live game folder or one of its aliases
+                   (`wolf_game`, `v200`, `owner_saves`, ... as listed in tools/fixtures.toml):
+                   a game run rewrites the `Save/` of a live folder and an alias can be
+                   pointed at another game, and either would change a test result. The
+                   examples (tools that run the games on purpose) are exempt, and a few
+                   files are allowed with a reason in FIXTURE_PATH_ALLOWED.
 
 Run it from anywhere:
 
@@ -33,6 +42,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,10 +53,20 @@ FRONTENDS = ("wolf-desktop", "wolf-android", "wolf-web")
 
 RULE_FRONTEND = "frontend-logic"
 RULE_DISASSEMBLY = "disassembly-ref"
+RULE_FIXTURE = "fixture-path"
 RULES = {
     RULE_FRONTEND: "no gameplay logic (opcodes, event commands, variable-store math) in "
     + ", ".join(FRONTENDS),
     RULE_DISASSEMBLY: "no raw disassembly load addresses or decompiler names in crates/*",
+    RULE_FIXTURE: "tests read frozen fixtures, never `.targets/` or a live game folder or alias",
+}
+
+# Files whose tests may name `.targets/` or a live folder, and why. Nothing else may.
+FIXTURE_PATH_ALLOWED = {
+    "crates/wolf-parsers/tests/it/player_only_surface_test.rs": (
+        "reads only the names of the folders of .targets/ (to find the game titles the sources "
+        "must not carry), never a file of a game"
+    ),
 }
 
 # What counts as gameplay logic in a frontend's production code. Matched against code
@@ -91,6 +111,27 @@ RUST_TOKEN = re.compile(
     """,
     re.VERBOSE | re.DOTALL,
 )
+
+
+def live_folders() -> tuple[str, ...]:
+    """The live folders of `.targets/` and their aliases (tools/fixtures.toml)."""
+    config = ROOT / "tools" / "fixtures.toml"
+    data = tomllib.loads(config.read_text(encoding="utf-8"))
+    return tuple(data.get("live", {}).get("folders", ()))
+
+
+def live_path_pattern() -> re.Pattern[str]:
+    names = "|".join(re.escape(name) for name in sorted(live_folders(), key=len, reverse=True))
+    # A live folder is the first part of a path (below `.targets`); `saves_owner/v200` is a
+    # frozen role's own `v200` folder.
+    return re.compile(rf"^(?:\.\.[/\\])*(?:{names})[/\\]")
+
+
+# A string literal that is a path into the live data: through `.targets`, but not its `fixtures`
+# folder, or through a live folder name, or a game's `Save/` below a fixture role (fixtures
+# hold no live `Save/`).
+TARGETS_PATH = re.compile(r"""\.targets(?![\w.-])(?![/\\]fixtures(?:[/\\"#]|$))""")
+ROLE_SAVE = re.compile(r"^(?:sample_|game_)[\w.-]*[/\\]Save[/\\]|^corpus[/\\][^/\\]+[/\\]Save[/\\]")
 
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|benches|examples)/|(?:^|/)(?:tests|[a-z_]+_tests?)\.rs$")
 TEST_MODULE = re.compile(r"^\s*#\[cfg\(test\)\]", re.MULTILINE)
@@ -150,6 +191,51 @@ def production_part(code: str) -> str:
     return kept + re.sub(r"[^\n]", "", code[match.start() :])
 
 
+def is_example(relative: str) -> bool:
+    return bool(re.search(r"(?:^|/)examples/", relative))
+
+
+def test_region_start(relative: str, text: str) -> int | None:
+    """Where the test code of a Rust file starts, as an offset into `text`: 0 for a file of
+    tests, the `#[cfg(test)]` of a source file that has one, None where there is none. The
+    examples are tools that run the games on purpose and are not test code."""
+    if is_example(relative):
+        return None
+    if is_test_path(relative):
+        return 0
+    match = TEST_MODULE.search(text)
+    return match.start() if match else None
+
+
+def check_fixture_paths(relative: str, text: str) -> list[Violation]:
+    """The `fixture-path` rule: no string literal of test code names the live data."""
+    if relative in FIXTURE_PATH_ALLOWED:
+        return []
+    start = test_region_start(relative, text)
+    if start is None:
+        return []
+    live = live_path_pattern()
+    lines = text.split("\n")
+    violations: list[Violation] = []
+    for match in RUST_TOKEN.finditer(text):
+        if match.lastgroup not in ("str", "raw") or match.start() < start:
+            continue
+        literal = match.group(0)
+        number = text.count("\n", 0, match.start()) + 1
+        if RULE_FIXTURE in allowed_rules(lines, number):
+            continue
+        if TARGETS_PATH.search(literal):
+            what = "names `.targets/` directly; read `fixtures::path(\"<role>/...\")`"
+        elif live.search(literal.strip("\"")):
+            what = "names a live game folder or alias; read the frozen role through `fixtures`"
+        elif ROLE_SAVE.search(literal.strip("\"")):
+            what = "a fixture role holds no live `Save/` folder; use its goldens or the owner saves"
+        else:
+            continue
+        violations.append(Violation(relative, number, RULE_FIXTURE, f"{what}: {literal[:80]}"))
+    return violations
+
+
 def frontend_of(relative: str) -> str | None:
     parts = relative.split("/")
     if len(parts) > 2 and parts[0] == "crates" and parts[1] in FRONTENDS and parts[2] == "src":
@@ -173,6 +259,8 @@ def check_rust(relative: str, text: str) -> list[Violation]:
                     + ADDRESS.search(comment).group(0),
                 )
             )
+
+    violations.extend(check_fixture_paths(relative, text))
 
     if frontend_of(relative) and not is_test_path(relative):
         for number, line in enumerate(production_part(code).split("\n"), start=1):

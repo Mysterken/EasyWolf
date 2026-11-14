@@ -5,7 +5,6 @@
 //! game that loads its fonts draws its message. A target whose folder is absent (a synthetic CI
 //! checkout has no `.targets/`), or a host without the game's fonts, is skipped.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use wolf_core::message::display_lines_with;
@@ -13,17 +12,15 @@ use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_render::{FrameBuffer, InlineImages, MessageOrigin, WindowStyle, render_message};
 
 const TARGETS: [(&str, &str); 4] = [
-    ("sample", "wolf_game/Data"),
-    ("v200", "v200/Data"),
-    ("v3", "wolf_game_v3/Data"),
-    ("v300_utf8", "v300_utf8/Data"),
+    ("sample", "sample_v3691_en/Data"),
+    ("v200", "game_v200/Data"),
+    ("v3", "sample_v3733_ja/Data"),
+    ("v300_utf8", "game_v300_utf8/Data"),
 ];
 
 /// Pixels that are not the cleared background in the rows of the screen's lower quarter.
 fn ink_in_lower_rows(target: &str, data: &str) -> Option<usize> {
-    let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets")
-        .join(data);
+    let data_dir = crate::fixtures::at(data);
     if !data_dir.is_dir() {
         eprintln!("skipped {target}: {} not found", data_dir.display());
         return None;

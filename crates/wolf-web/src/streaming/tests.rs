@@ -155,10 +155,7 @@ fn a_map_that_is_not_fetched_or_does_not_parse_adds_nothing() {
 
 #[test]
 fn a_fetched_neighbour_brings_its_own_files_but_not_its_neighbours() {
-    let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/wolf_game/Data/MapData/SampleMapB.mps");
-    let Ok(bytes) = std::fs::read(&sample) else {
-        eprintln!("skipped: {} not found", sample.display());
+    let Some(bytes) = crate::fixtures::read("sample_v3691_en/Data/MapData/SampleMapB.mps") else {
         return;
     };
     let index = index_of_files(&["MapData/SampleMapB.mps"]);

@@ -1,9 +1,7 @@
 //! Common event 40 "■左クリック自動移動切り替え" of the Woditor 3.733 sample (the click-move
 //! the 自動移動海賊 of `SampleMapA` switches on): turned on with the call the pirate makes, it
 //! turns a click into a destination tile, asks `<<FIND_PATH_DIR…>>` for the way, and walks the
-//! hero there. Skipped without `.targets/`.
-
-use std::path::PathBuf;
+//! hero there. Skipped without the frozen fixtures (`.targets/fixtures/`).
 
 use pretty_assertions::assert_eq;
 use wolf_core::find_path::{PathTiles, run_find_path};
@@ -20,11 +18,7 @@ const MAP: u32 = 1;
 const CLICK_MOVE: u32 = 40;
 
 fn sample() -> Option<EngineHost> {
-    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game_v3/Data");
-    if !data.is_dir() {
-        eprintln!("skipped: {} not found", data.display());
-        return None;
-    }
+    let data = crate::fixtures::path("sample_v3733_ja/Data")?;
     Some(EngineHost::new(AssetLoader::load_from(Some(
         open_dir_files(&data),
     ))))

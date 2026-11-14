@@ -56,8 +56,7 @@ mod tests {
 
     #[test]
     fn real_game_exe_icon_decodes_to_32x32_rgba() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Game.exe");
-        let Ok(bytes) = std::fs::read(path) else {
+        let Some(bytes) = crate::fixtures::read("sample_v3691_en/Game.exe") else {
             return;
         };
         let ico = extract_pe_icon(&bytes).expect("Game.exe has an icon");

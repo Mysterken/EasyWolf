@@ -428,10 +428,7 @@ fn parallel_events_cannot_load() {
 
 #[test]
 fn loading_a_game_exe_save_signals_its_hero_and_map_events() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/wolf_game/goldens/Save/SaveData01.sav");
-    let Ok(bytes) = std::fs::read(&path) else {
-        eprintln!("skipped: {} not found", path.display());
+    let Some(bytes) = crate::fixtures::read("sample_v3691_en/goldens/Save/SaveData01.sav") else {
         return;
     };
     let memory = wolf_core::save::MemorySaves::new();
@@ -470,12 +467,9 @@ fn loading_a_game_exe_save_signals_its_hero_and_map_events() {
 
 // ---- a native load replaces the changeable database and the pictures ----
 
-/// A game's CDB from `.targets/<game>/Data/BasicData`, if present.
+/// A game's CDB from the frozen `<game>/Data/BasicData`, if present.
 fn target_cdb(game: &str) -> Option<wolf_parsers::WolfDatabase> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets")
-        .join(game)
-        .join("Data/BasicData");
+    let dir = crate::fixtures::path(&format!("{game}/Data/BasicData"))?;
     let read = |name: &str| std::fs::read(dir.join(name)).ok();
     let (project, dat) = (read("CDataBase.project")?, read("CDataBase.dat")?);
     wolf_parsers::WolfDatabase::from_bytes(&project, &dat).ok()
@@ -483,13 +477,7 @@ fn target_cdb(game: &str) -> Option<wolf_parsers::WolfDatabase> {
 
 /// The Game.exe save of `game` (`goldens/Save/SaveData01.sav`).
 fn target_save_bytes(game: &str) -> Option<Vec<u8>> {
-    std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets")
-            .join(game)
-            .join("goldens/Save/SaveData01.sav"),
-    )
-    .ok()
+    crate::fixtures::read(&format!("{game}/goldens/Save/SaveData01.sav"))
 }
 
 /// `world`, with the Game.exe save `bytes` loaded by command 220.
@@ -544,7 +532,10 @@ fn world_before_load(cdb: wolf_parsers::WolfDatabase) -> EventWorld {
 
 #[test]
 fn a_loaded_sample_save_brings_its_cdb_and_clears_the_pictures() {
-    let (Some(cdb), Some(bytes)) = (target_cdb("wolf_game"), target_save_bytes("wolf_game")) else {
+    let (Some(cdb), Some(bytes)) = (
+        target_cdb("sample_v3691_en"),
+        target_save_bytes("sample_v3691_en"),
+    ) else {
         eprintln!("skipped: the Sample game or its golden save is absent");
         return;
     };
@@ -580,7 +571,10 @@ fn a_loaded_sample_save_brings_its_cdb_and_clears_the_pictures() {
 
 #[test]
 fn a_loaded_save_whose_schema_differs_leaves_the_cdb_alone() {
-    let (Some(cdb), Some(bytes)) = (target_cdb("wolf_game"), target_save_bytes("wolf_game")) else {
+    let (Some(cdb), Some(bytes)) = (
+        target_cdb("sample_v3691_en"),
+        target_save_bytes("sample_v3691_en"),
+    ) else {
         eprintln!("skipped: the Sample game or its golden save is absent");
         return;
     };
@@ -600,7 +594,10 @@ fn a_loaded_save_whose_schema_differs_leaves_the_cdb_alone() {
 
 #[test]
 fn a_loaded_save_adopts_its_own_row_counts() {
-    let (Some(cdb), Some(bytes)) = (target_cdb("wolf_game"), target_save_bytes("wolf_game")) else {
+    let (Some(cdb), Some(bytes)) = (
+        target_cdb("sample_v3691_en"),
+        target_save_bytes("sample_v3691_en"),
+    ) else {
         eprintln!("skipped: the Sample game or its golden save is absent");
         return;
     };
@@ -620,7 +617,10 @@ fn a_loaded_save_adopts_its_own_row_counts() {
 
 #[test]
 fn a_loaded_v300_utf8_save_puts_its_black_picture_back() {
-    let (Some(cdb), Some(bytes)) = (target_cdb("v300_utf8"), target_save_bytes("v300_utf8")) else {
+    let (Some(cdb), Some(bytes)) = (
+        target_cdb("game_v300_utf8"),
+        target_save_bytes("game_v300_utf8"),
+    ) else {
         eprintln!("skipped: the UTF-8 3.x game or its golden save is absent");
         return;
     };

@@ -1,9 +1,8 @@
 //! What a Game.exe save holds beyond its own map is the game's after a load: the self variables
 //! of the events of other maps (the intro of the UTF-8 3.x game's map 151 is an autorun event that runs
 //! once, and the saved game has run it) and the play time the slot list shows. The game's own title and load screen run.
-//! Skipped without `.targets/`.
+//! Skipped without the frozen fixtures (`.targets/fixtures/`).
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
@@ -34,13 +33,8 @@ fn press_confirm(host: &mut EngineHost, wait: u32) {
 
 /// The UTF-8 3.x game at its title, `save` (the seed's bytes) in slot 1; `None` without the game.
 fn start_v300_utf8(save: impl Fn(Vec<u8>) -> Vec<u8>) -> Option<EngineHost> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8");
-    let data = root.join("Data");
-    let seed = std::fs::read(root.join("load_seed/Save/SaveData01.sav")).ok()?;
-    if !data.is_dir() {
-        eprintln!("skipped: {} not found", data.display());
-        return None;
-    }
+    let data = crate::fixtures::path("game_v300_utf8/Data")?;
+    let seed = crate::fixtures::read("game_v300_utf8/load_seed/Save/SaveData01.sav")?;
     let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
     host.use_system_fonts();
     host.use_high_res_ui();
@@ -49,7 +43,7 @@ fn start_v300_utf8(save: impl Fn(Vec<u8>) -> Vec<u8>) -> Option<EngineHost> {
     saves.write("Save/SaveData01.sav", &save(seed));
     saves.write(
         "Save/System.sav",
-        &std::fs::read(root.join("load_seed/Save/System.sav")).ok()?,
+        &crate::fixtures::read("game_v300_utf8/load_seed/Save/System.sav")?,
     );
     host.set_save_files(Rc::new(saves));
     for _ in 0..TITLE_TICKS {

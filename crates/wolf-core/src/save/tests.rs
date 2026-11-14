@@ -105,17 +105,14 @@ fn writes_change_one_variable_of_an_existing_save() {
     assert_eq!(memory.file("Save/SaveData02.sav"), before);
 }
 
-/// The v2 game `System.sav` (not checked in); `None` when absent.
+/// The owner's v2 game `System.sav` (a frozen fixture); `None` when absent.
 fn system_sav() -> Option<Vec<u8>> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/owner_saves/v200/System.sav");
-    std::fs::read(path).ok()
+    crate::fixtures::read("saves_owner/v200/System.sav")
 }
 
 #[test]
 fn native_saves_open_as_containers_and_rewrite_identically() {
     let Some(file) = system_sav() else {
-        eprintln!("skipped: Fixture Game System.sav not found");
         return;
     };
     let native = NativeSave::parse(&file).unwrap();
@@ -154,10 +151,7 @@ fn native_saves_open_as_containers_and_rewrite_identically() {
 
 #[test]
 fn gameplay_save_variable_record_follows_its_variable_length_records() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/owner_saves/v200/SaveData01.sav");
-    let Ok(file) = std::fs::read(path) else {
-        eprintln!("skipped: Fixture Game SaveData01.sav not found");
+    let Some(file) = crate::fixtures::read("saves_owner/v200/SaveData01.sav") else {
         return;
     };
     let native = NativeSave::parse(&file).unwrap();
@@ -551,8 +545,8 @@ fn a_decoded_layout_takes_its_store_from_the_stream_not_a_scan() {
     // The v3 owner saves hold a pattern in a map event's bytecode that
     // reads as a store with one common event.
     for (path, offset) in [
-        ("owner_saves/v3/saveA/SaveData02.sav", 32_257),
-        ("owner_saves/v3/saveB/SaveData01.sav", 32_250),
+        ("saves_owner/v3/saveA/SaveData02.sav", 32_257),
+        ("saves_owner/v3/saveB/SaveData01.sav", 32_250),
     ] {
         let Some(native) = golden_save(path) else {
             continue;
@@ -565,16 +559,10 @@ fn a_decoded_layout_takes_its_store_from_the_stream_not_a_scan() {
     }
 }
 
-/// A save of a reference game's goldens; `None` when absent.
+/// A frozen save of a reference game's goldens (or an owner save); `None` when absent.
 fn golden_save(path: &str) -> Option<NativeSave> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets")
-        .join(path);
-    let Ok(file) = std::fs::read(&path) else {
-        eprintln!("skipped: {} not found", path.display());
-        return None;
-    };
-    Some(NativeSave::parse(&file).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+    let file = crate::fixtures::read(path)?;
+    Some(NativeSave::parse(&file).unwrap_or_else(|e| panic!("{path}: {e}")))
 }
 
 #[test]
@@ -582,7 +570,7 @@ fn a_native_save_gives_the_system_variables_of_its_stream() {
     // The save made while Goal Lady talks: message window on portrait 1 at
     // (20, 172), choice window at (160, 70), continue icon at (160, 60).
     let Some(native) =
-        golden_save("wolf_game/save_goldens/SampleMapA_Goal_Lady_talk3/SaveData01.sav")
+        golden_save("sample_v3691_en/save_goldens/SampleMapA_Goal_Lady_talk3/SaveData01.sav")
     else {
         return;
     };
@@ -599,7 +587,7 @@ fn the_run3_sample_save_parses() {
     // Salt 0x4F, checksum 0x04b8 (the 16-bit nibble rotate). The record's offset depends on the
     // run (the records before it hold run-dependent text), so only the store's neighbourhood is
     // pinned, not the party stats at 15616.
-    let Some(native) = golden_save("wolf_game/goldens/runs/run3/Save/SaveData01.sav") else {
+    let Some(native) = golden_save("sample_v3691_en/goldens/runs/run3/Save/SaveData01.sav") else {
         return;
     };
     assert!(
@@ -615,8 +603,14 @@ fn sample_and_v3_saves_locate_the_store_not_the_party_stats() {
     // at about 30375 (a few bytes either way per run: the records before it hold run-dependent
     // text). The v3 save has the same layout after 1875 more bytes of earlier records.
     for (path, offsets) in [
-        ("wolf_game/goldens/Save/SaveData01.sav", 30_300..=30_500),
-        ("wolf_game_v3/goldens/Save/SaveData01.sav", 32_150..=32_350),
+        (
+            "sample_v3691_en/goldens/Save/SaveData01.sav",
+            30_300..=30_500,
+        ),
+        (
+            "sample_v3733_ja/goldens/Save/SaveData01.sav",
+            32_150..=32_350,
+        ),
     ] {
         let Some(native) = golden_save(path) else {
             continue;
@@ -637,7 +631,7 @@ fn sample_and_v3_saves_locate_the_store_not_the_party_stats() {
 
 #[test]
 fn the_v300_utf8_save_holds_999_numbers_in_bank_zero() {
-    let Some(native) = golden_save("v300_utf8/goldens/Save/SaveData01.sav") else {
+    let Some(native) = golden_save("game_v300_utf8/goldens/Save/SaveData01.sav") else {
         return;
     };
     let layout = native.variable_layout().unwrap();
@@ -720,7 +714,7 @@ fn a_utf8_game_reads_and_writes_its_save_strings_as_utf8() {
 fn the_v300_utf8_save_strings_are_utf8() {
     // `S[8]` of the UTF-8 3.x game save is the name tag's `ﾌﾛｰﾄﾁｬﾝ`, which
     // Shift-JIS reads as mojibake (inferred encoding).
-    let Some(native) = golden_save("v300_utf8/goldens/Save/SaveData01.sav") else {
+    let Some(native) = golden_save("game_v300_utf8/goldens/Save/SaveData01.sav") else {
         return;
     };
     let shift_jis = native.get_string(3_000_008).unwrap();

@@ -3,13 +3,12 @@
 //! `tools/golden_capture/scripts/v300_utf8_load_z.toml` up to its first `z` press, at the pixel
 //! the native measurement used: (120, 100 + 96 k), the sum R + G + B, for slot k = 0..3.
 //!
-//! Native (`.targets/v300_utf8/goldens_load_z`, the three runs): an unselected band reads 238; the
+//! Native (the frozen `game_v300_utf8/goldens_load_z`, the three runs): an unselected band reads 238; the
 //! selected one starts at 364..374 when the cursor lands, falls to 238 in 15 ticks, rises to 384 in
 //! 15 ticks and goes on (a triangle of 30 ticks; the burst's own frame counter counts presents,
 //! 1.5 ticks each, so its "10 + 10" is these 15 + 15). The second move of a held `down` came 16
-//! ticks after the first (it was seen down for 17 ticks). Skipped without `.targets/`.
+//! ticks after the first (it was seen down for 17 ticks). Skipped without the frozen fixtures (`.targets/fixtures/`).
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use wolf_core::{InputSnapshot, MemorySaves, RecordingAudio, SaveFiles};
@@ -40,9 +39,8 @@ impl Replay {
     /// The UTF-8 3.x game replay at its first `z` press's menu: the seed save loaded, the title's
     /// "つづきから", the load, the transfer to map 151 and the press at the S save point.
     fn at_save_menu() -> Option<Self> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8");
-        let data = root.join("Data");
-        let seed = root.join("load_seed/Save");
+        let data = crate::fixtures::at("game_v300_utf8/Data");
+        let seed = crate::fixtures::at("game_v300_utf8/load_seed/Save");
         if !data.is_dir() || !seed.is_dir() {
             eprintln!(
                 "skipped: {} or {} not found",

@@ -1,8 +1,7 @@
 //! An event the save holds as erased stays erased after a native load, as Game.exe leaves it: the UTF-8 3.x game seed written after a map transfer holds
 //! map 151's events 0 and 3 erased, so event 0's 1-in-16 shelf object (picture -1820) never appears,
-//! whatever the roll. The game's own title and load screen run. Skipped without `.targets/`.
+//! whatever the roll. The game's own title and load screen run. Skipped without the frozen fixtures (`.targets/fixtures/`).
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use wolf_core::random::{RandomSource, SeededRandom};
@@ -19,10 +18,6 @@ const PLAYED_TICKS: u32 = 600;
 const ROOM: u32 = 151;
 /// The shelf object event 0 shows on a roll of 1.
 const SHELF_OBJECT: i32 = -1820;
-
-fn targets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
-}
 
 fn press_confirm(host: &mut EngineHost, wait: u32) {
     host.input = InputSnapshot {
@@ -64,8 +59,10 @@ fn erased_events(host: &EngineHost) -> [bool; 2] {
 /// [`PLAYED_TICKS`] and returns whether the shelf object was ever shown and which of events 0 and 3
 /// ended erased (they must already be on arrival). `None` without the game.
 fn play(seed: Option<u32>) -> Option<(bool, [bool; 2])> {
-    let root = targets().join("v300_utf8");
-    let (data, save_dir) = (root.join("Data"), root.join("seeds_xfer/Save"));
+    let (data, save_dir) = (
+        crate::fixtures::at("game_v300_utf8/Data"),
+        crate::fixtures::at("game_v300_utf8/seeds_xfer/Save"),
+    );
     if !data.is_dir() || !save_dir.is_dir() {
         eprintln!(
             "skipped: {} or {} not found",

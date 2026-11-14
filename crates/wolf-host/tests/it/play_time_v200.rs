@@ -2,10 +2,9 @@
 //! at byte 2 of its system record, a load through the game's own title and load screens brings it
 //! back and the clock counts on from it, and a save written afterwards holds it again, which
 //! command 221 on raw variable 9000029 reads. The saves are the owner's, with the time the game
-//! showed (`.targets/owner_saves/v200_known_times/README.txt`). Skipped without `.targets/`.
+//! showed (`saves_owner/v200_known_times/README.txt`, a frozen snapshot). Skipped without the frozen fixtures (`.targets/fixtures/`).
 
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
@@ -72,13 +71,12 @@ struct Session {
     map: u32,
 }
 
-/// Boots a v2.x Wolf game with the clock held still and `file` of the known saves as slot 1, then
+/// Boots the v2.08 game with the clock held still and `file` of the known saves as slot 1, then
 /// presses CONTINUE and the first slot until the saved map is reached. `None` without the files.
 fn load(file: &str) -> Option<Session> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
     let (data, saves_dir) = (
-        root.join("v200/Data"),
-        root.join("owner_saves/v200_known_times"),
+        crate::fixtures::at("game_v200/Data"),
+        crate::fixtures::at("saves_owner/v200_known_times"),
     );
     if !data.is_dir() || !saves_dir.is_dir() {
         eprintln!(

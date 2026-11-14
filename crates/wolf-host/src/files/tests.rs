@@ -33,7 +33,6 @@ fn a_rooted_path_reads_inside_the_data_folder() {
 
 use super::*;
 use pretty_assertions::assert_eq;
-use std::path::Path;
 
 #[test]
 fn a_refused_archive_is_noted_and_the_rest_of_the_game_still_reads() {
@@ -465,14 +464,9 @@ fn unreadable_memory_archives_are_skipped_and_loose_files_still_read() {
     assert_eq!(files.read("Broken/anything.ogg"), None);
 }
 
-/// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/v300_utf8`, not checked in).
+/// The UTF-8 3.x game ships `Data/SE.wolf` (the frozen `game_v300_utf8`, not checked in).
 fn v300_utf8_se() -> Option<Vec<u8>> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data/SE.wolf");
-    let bytes = std::fs::read(&path).ok();
-    if bytes.is_none() {
-        eprintln!("skipped: {} not found", path.display());
-    }
-    bytes
+    crate::fixtures::read("game_v300_utf8/Data/SE.wolf")
 }
 
 #[test]

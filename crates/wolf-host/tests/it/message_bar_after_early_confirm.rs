@@ -7,7 +7,6 @@
 //!
 //! Skipped when the game is not in `.targets`.
 
-use std::path::PathBuf;
 use wolf_core::{Direction, EventScope, InputSnapshot};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 
@@ -35,11 +34,9 @@ fn bar_shown(host: &EngineHost) -> bool {
 
 #[test]
 fn an_early_confirm_is_lost_and_the_next_one_clears_the_bar() {
-    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game_v200_ref");
-    if !data.join("Game.exe").exists() {
-        eprintln!("skipped: .targets/wolf_game_v200_ref is absent");
+    let Some(data) = crate::fixtures::path("game_v200_ref") else {
         return;
-    }
+    };
     let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
     host.transfer(6, 7, 7).expect("map 6");
     let scope = EventScope {

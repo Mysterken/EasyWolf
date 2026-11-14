@@ -17,6 +17,11 @@
 //! (softbuffer; `softbuffer` is accepted too), or `auto` (the default: wgpu, falling back to
 //! the software presenter).
 
+// The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
+#[cfg(test)]
+#[path = "../../../test_support/fixtures.rs"]
+mod fixtures;
+
 mod app;
 mod asset_loader;
 mod audio;

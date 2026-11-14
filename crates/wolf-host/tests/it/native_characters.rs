@@ -1,9 +1,9 @@
 //! The map record rebuilt from the map file against the map record Game.exe
 //! saved: for every slot save
-//! under `.targets` of the three decoded layouts, the characters of the map's
+//! of the frozen fixtures of the three decoded layouts, the characters of the map's
 //! events (and the tiles, chip names and passability table) are rebuilt from
 //! the `.mps`, the tileset and the save's variables, and compared with the
-//! saved ones. Skipped without `.targets/`.
+//! saved ones. Skipped without the fixtures.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use wolf_host::{AssetLoader, open_dir_files};
 use wolf_parsers::{WolfEncoding, WolfGameDat, WolfTileSetData};
 
 fn targets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
+    crate::fixtures::root()
 }
 
 fn saves_under(dir: &Path, found: &mut Vec<PathBuf>) {
@@ -40,7 +40,7 @@ fn saves_under(dir: &Path, found: &mut Vec<PathBuf>) {
 /// save-state catalog (`save_goldens/`, saves the owner made mid-game, not pristine maps).
 const ENGINE_WRITTEN: [&str; 3] = ["seeds_xfer", "goldens_load_xfer", "save_goldens"];
 
-/// The slot saves under `.targets`, with the game each is in. The seeds the engine wrote after a map
+/// The frozen slot saves, with the fixture role of the game each is in. The seeds the engine wrote after a map
 /// transfer and their copies ([`ENGINE_WRITTEN`]) are left out: they are this writer's output, and carry
 /// run-time state the events made on arrival (the UTF-8 3.x game map 151's events 0 and 3 erase themselves) that
 /// no map file and variables give back. The catalog's saves are left out for the same reason: they hold
@@ -90,8 +90,8 @@ struct Loaded {
 /// The slot save `file` of `game`; `None` for one that is not of a decoded
 /// layout, or whose map the game does not have.
 fn load(game: &str, file: &Path) -> Option<Loaded> {
-    let root = targets();
-    let data_dir = root.join(game).join("Data");
+    crate::fixtures::verify(file);
+    let data_dir = crate::fixtures::at(&format!("{game}/Data"));
     let files = open_dir_files(&data_dir);
     let game_dat =
         WolfGameDat::from_bytes(&std::fs::read(data_dir.join("BasicData/Game.dat")).ok()?).ok()?;
@@ -137,7 +137,7 @@ fn load(game: &str, file: &Path) -> Option<Loaded> {
     data.tileset = MapCollision::new(&map, tileset).grid().tileset;
     Some(Loaded {
         name: file
-            .strip_prefix(&root)
+            .strip_prefix(crate::fixtures::root())
             .unwrap_or(file)
             .display()
             .to_string(),

@@ -249,15 +249,9 @@ mod tests {
         assert_eq!(deps.audio_files, ["BGS/rain.ogg", "SE/Hit.ogg"]);
     }
 
-    /// The Sample Game's `Data` folder (`.targets`, not checked in).
+    /// A map of the Sample Game's frozen `Data` folder (`fixtures`).
     fn sample_map(file: &str) -> Option<wolf_parsers::WolfMap> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/wolf_game/Data/MapData")
-            .join(file);
-        let Ok(bytes) = std::fs::read(&path) else {
-            eprintln!("skipped: {} not found", path.display());
-            return None;
-        };
+        let bytes = crate::fixtures::read(&format!("sample_v3691_en/Data/MapData/{file}"))?;
         Some(wolf_parsers::WolfMap::from_bytes(&bytes).unwrap())
     }
 

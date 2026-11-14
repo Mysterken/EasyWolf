@@ -303,6 +303,16 @@ fn press_up(host: &mut EngineHost) {
     host.step();
 }
 
+/// [`desktop_host`] over a frozen reference game: its saves and text files stay in memory. The
+/// fixtures are read-only copies, and a test must leave no `Save/` folder in the game it boots.
+fn frozen_game_host(loaded: LoadedGame) -> EngineHost {
+    let mut host = desktop_host(loaded, None);
+    host.set_game_folder(Rc::new(wolf_host::MemoryGameFolder::new(
+        host.files.clone(),
+    )));
+    host
+}
+
 fn fixture_host() -> EngineHost {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../wolf-parsers/tests/fixtures/blank_project/Data");
@@ -518,16 +528,13 @@ fn touch_transfer_events_move_the_player() {
 }
 
 /// Walks the Sample Game's town exit to `SampleMapB` and back
-/// (`.targets/wolf_game`, not checked in). Skipped when absent.
+/// (the frozen `sample_v3691_en`, not checked in). Skipped when absent.
 #[test]
 fn sample_game_exits_connect_the_maps() {
-    let dir =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
-    if !dir.is_dir() {
-        eprintln!("skipped: {} not found", dir.display());
+    let Some(dir) = crate::fixtures::path("sample_v3691_en/Data") else {
         return;
-    }
-    let mut host = desktop_host(load_from(Some(&dir)), Some(&dir));
+    };
+    let mut host = frozen_game_host(load_from(Some(&dir)));
     host.transfer(1, 15, 21).unwrap();
     assert_eq!(host.map.events.len(), 24, "on SampleMapA");
     // CE 48 sets the hero's move speed by a move route (line 163, tick
@@ -576,17 +583,12 @@ fn sample_game_exits_connect_the_maps() {
     );
 }
 
-/// The Sample Game (`.targets/wolf_game`, not checked in) as it boots:
+/// The Sample Game (the frozen `sample_v3691_en`, not checked in) as it boots:
 /// on its starting position, `TitleMap` (map 0) at (6, 6), before the
 /// title event's first tick; `None` without the game.
 fn sample_boot_host() -> Option<EngineHost> {
-    let dir =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
-    if !dir.is_dir() {
-        eprintln!("skipped: {} not found", dir.display());
-        return None;
-    }
-    Some(desktop_host(load_from(Some(&dir)), Some(&dir)))
+    let dir = crate::fixtures::path("sample_v3691_en/Data")?;
+    Some(frozen_game_host(load_from(Some(&dir))))
 }
 
 /// The Sample Game past its title: where "Start" (`TitleMap` event 0
@@ -2269,13 +2271,10 @@ fn sample_game_static_dialogues_do_not_wrap_past_author_newlines() {
     // width without wrapping past its own line breaks, in glyphs the
     // host fonts cover, and the Voice Synth Witch's longest line ends
     // just short of the dialogue's right border.
-    let dir =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
-    if !dir.is_dir() {
-        eprintln!("skipped: {} not found", dir.display());
+    let Some(dir) = crate::fixtures::path("sample_v3691_en/Data") else {
         return;
-    }
-    let mut host = desktop_host(load_from(Some(&dir)), Some(&dir));
+    };
+    let mut host = frozen_game_host(load_from(Some(&dir)));
     load_fonts(&mut host, Some(&dir));
     host.use_high_res_ui();
     let segoe = host.fonts.borrow().font_name(0) == Some("Segoe UI");
@@ -2439,14 +2438,10 @@ fn font_files_come_from_the_game_folder_by_extension() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The v2 game (`.targets/v200`, WOLF v2.08, not checked in) booted
+/// The v2 game (the frozen `game_v200`, WOLF v2.08, not checked in) booted
 /// headless to its title screen; `None` without the game.
 fn v200_title() -> Option<EngineHost> {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200/Data");
-    if !dir.is_dir() {
-        eprintln!("skipped: {} not found", dir.display());
-        return None;
-    }
+    let dir = crate::fixtures::path("game_v200/Data")?;
     let loaded = load_from(Some(&dir));
     // Game.dat's tile size of 32 gives the 640 x 480 screen, and no
     // asset is a stand-in.
@@ -2457,7 +2452,7 @@ fn v200_title() -> Option<EngineHost> {
     assert_eq!(loaded.tile_size, 32);
     assert_eq!(loaded.synthetic, Vec::<&str>::new());
     assert!(!loaded.title.is_empty());
-    let mut host = desktop_host(loaded, Some(&dir));
+    let mut host = frozen_game_host(loaded);
     for _ in 0..600 {
         host.step();
         if host.events.interpreter.choices().is_some() {
@@ -2486,18 +2481,15 @@ fn v200_boots_to_its_title_screen() {
     assert_eq!(host.skipped, []);
 }
 
-/// The UTF-8 3.x game (`.targets/v300_utf8`, UTF-8 3.x format, not checked in)
+/// The UTF-8 3.x game (the frozen `game_v300_utf8`, UTF-8 3.x format, not checked in)
 /// booted headless: Map 0 loads, 60 ticks run, and its title screen has
 /// put pictures up. Skipped when absent.
 #[test]
 fn v300_utf8_boots_to_its_title_screen() {
-    let dir =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data");
-    if !dir.is_dir() {
-        eprintln!("skipped: {} not found", dir.display());
+    let Some(dir) = crate::fixtures::path("game_v300_utf8/Data") else {
         return;
-    }
-    let mut host = desktop_host(load_from(Some(&dir)), Some(&dir));
+    };
+    let mut host = frozen_game_host(load_from(Some(&dir)));
     for _ in 0..60 {
         host.step();
     }

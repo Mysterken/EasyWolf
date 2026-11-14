@@ -1,6 +1,6 @@
 //! The text-code expander on every message (101), choice (102) and text
 //! picture (150) string of the WOLF RPG Editor Sample Game
-//! (`.targets/wolf_game`, not checked in; skipped when absent).
+//! (the frozen `sample_v3691_en` fixture, not checked in; skipped when absent).
 
 use std::path::PathBuf;
 
@@ -14,8 +14,7 @@ const LEFTOVERS: [&str; 16] = [
 ];
 
 fn data_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
-    dir.is_dir().then_some(dir)
+    crate::fixtures::path("sample_v3691_en/Data")
 }
 
 /// The display strings of `commands`: message and choice texts, and the

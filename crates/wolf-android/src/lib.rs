@@ -43,6 +43,11 @@
 //! build never holds the permission. For now the storage flavour only asks whether the access is
 //! granted (`all_files`, logged) and keeps the restricted library root either way.
 
+// The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
+#[cfg(test)]
+#[path = "../../../test_support/fixtures.rs"]
+mod fixtures;
+
 #[cfg(target_os = "android")]
 mod aaudio_raw;
 #[cfg(feature = "all-files")]

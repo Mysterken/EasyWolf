@@ -1,8 +1,7 @@
 //! What a Game.exe save holds beyond the map it was made on: the self variables of the events
 //! of other maps and the play time. Skipped
-//! without `.targets/`.
+//! without the fixtures.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
@@ -11,20 +10,13 @@ use wolf_core::{MemorySaves, SaveData, SaveFiles, Saves};
 use wolf_parsers::{WolfEncoding, WolfMap};
 
 fn target_file(path: &str) -> Option<Vec<u8>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets")
-        .join(path);
-    let file = std::fs::read(&path).ok();
-    if file.is_none() {
-        eprintln!("skipped: {} not found", path.display());
-    }
-    file
+    crate::fixtures::read(path)
 }
 
 /// The save the UTF-8 3.x game load script starts from: map 190, made after a minute of play.
 fn v300_utf8_seed() -> Option<SaveData> {
     SaveData::from_bytes(
-        &target_file("v300_utf8/load_seed/Save/SaveData01.sav")?,
+        &target_file("game_v300_utf8/load_seed/Save/SaveData01.sav")?,
         WolfEncoding::Utf8,
     )
 }
@@ -73,7 +65,7 @@ fn a_table_entry_is_a_map_id_and_a_record_an_event_id() {
     // own self variable 0 (`1100000`): the table's value for that record is 1.
     let (Some(save), Some(map)) = (
         v300_utf8_seed(),
-        target_file("v300_utf8/Data/MapData/Map151.mps"),
+        target_file("game_v300_utf8/Data/MapData/Map151.mps"),
     ) else {
         return;
     };
@@ -102,17 +94,17 @@ fn the_play_time_of_a_save_is_its_seconds_word() {
     // seconds into hours and minutes).
     for (file, encoding, seconds) in [
         (
-            "v300_utf8/load_seed/Save/SaveData01.sav",
+            "game_v300_utf8/load_seed/Save/SaveData01.sav",
             WolfEncoding::Utf8,
             79,
         ),
         (
-            "wolf_game/goldens/Save/SaveData01.sav",
+            "sample_v3691_en/goldens/Save/SaveData01.sav",
             WolfEncoding::Utf8,
             43,
         ),
         (
-            "wolf_game_v3/goldens/Save/SaveData01.sav",
+            "sample_v3733_ja/goldens/Save/SaveData01.sav",
             WolfEncoding::Utf8,
             42,
         ),
@@ -131,7 +123,7 @@ fn the_play_time_of_a_save_is_its_seconds_word() {
 
 #[test]
 fn a_slot_reads_the_play_time_of_its_save() {
-    let Some(bytes) = target_file("v300_utf8/load_seed/Save/SaveData01.sav") else {
+    let Some(bytes) = target_file("game_v300_utf8/load_seed/Save/SaveData01.sav") else {
         return;
     };
     let files = MemorySaves::new();

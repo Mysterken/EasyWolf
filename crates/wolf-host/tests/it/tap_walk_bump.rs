@@ -3,9 +3,7 @@
 //! impassable tiles starts. Game.exe has no tap input; this is the host's own walk
 //! (`EngineHost::start_tap_to_walk`). Runs on the v3.691 sample game (map 1): event 4 at tile
 //! (5, 22) is a player-touch page with a 4 x 4 half-unit range, and the field around it is
-//! impassable. Skipped without `.targets/`.
-
-use std::path::PathBuf;
+//! impassable. Skipped without the frozen fixtures (`.targets/fixtures/`).
 
 use pretty_assertions::assert_eq;
 use wolf_core::InputSnapshot;
@@ -15,12 +13,7 @@ use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 const MAP_A: u32 = 1;
 
 fn sample() -> Option<EngineHost> {
-    let data =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game_v3691_en/Data");
-    if !data.is_dir() {
-        eprintln!("skipped: {} not found", data.display());
-        return None;
-    }
+    let data = crate::fixtures::path("sample_v3691_en/Data")?;
     Some(EngineHost::new(AssetLoader::load_from(Some(
         open_dir_files(&data),
     ))))

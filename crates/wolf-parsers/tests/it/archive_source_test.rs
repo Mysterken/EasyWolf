@@ -1,4 +1,4 @@
-//! The ranged reader against the real archives under `.targets` (not checked
+//! The ranged reader against the real archives of the frozen fixtures (not checked
 //! in): read from a file by position it gives the entries, names and bytes the
 //! whole-slice reader gives. Archives that are absent are skipped.
 
@@ -43,10 +43,10 @@ impl ByteSource for FileSource {
 const SAMPLED_ABOVE: usize = 64 << 20;
 
 fn targets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
+    crate::fixtures::root()
 }
 
-/// Every `.wolf` file of the games under `.targets`, two folders deep.
+/// Every `.wolf` file of the frozen fixtures, three folders deep.
 fn archives() -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![(targets(), 0)];
@@ -62,6 +62,7 @@ fn archives() -> Vec<PathBuf> {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("wolf"))
             {
+                crate::fixtures::verify(&path);
                 found.push(path);
             }
         }

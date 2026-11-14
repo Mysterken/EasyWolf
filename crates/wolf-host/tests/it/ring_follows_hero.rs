@@ -3,9 +3,7 @@
 //! screen, not the tile it steps to: the ring moves with the hero's 4 pixels a tick instead of
 //! jumping a tile ahead when a step starts. The common event reads the snapshot taken after the
 //! tick's step, so the ring is on the hero as the same tick leaves it, every tick. The save is the
-//! owner's (`.targets/owner_saves/v200_known_times`). Skipped without `.targets/`.
-
-use std::path::PathBuf;
+//! owner's (`saves_owner/v200_known_times`, a frozen snapshot). Skipped without the frozen fixtures (`.targets/fixtures/`).
 
 use pretty_assertions::assert_eq;
 use wolf_core::contact::HalfPoint;
@@ -79,10 +77,9 @@ fn press_confirm(host: &mut EngineHost, wait: u32) {
 
 /// The game with the owner's first slot loaded and settled on its map.
 fn load() -> Option<(EngineHost, u32)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
     let (data, saves_dir) = (
-        root.join("v200/Data"),
-        root.join("owner_saves/v200_known_times"),
+        crate::fixtures::at("game_v200/Data"),
+        crate::fixtures::at("saves_owner/v200_known_times"),
     );
     if !data.is_dir() || !saves_dir.is_dir() {
         eprintln!(

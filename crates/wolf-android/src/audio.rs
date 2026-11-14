@@ -374,13 +374,7 @@ mod tests {
     use wolf_host::native_audio::{NO_SOUNDFONT, SoundBytes};
 
     fn sample_data() -> Option<PathBuf> {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
-        if dir.is_dir() {
-            Some(dir)
-        } else {
-            eprintln!("skipped: {} not found", dir.display());
-            None
-        }
+        crate::fixtures::path("sample_v3691_en/Data")
     }
 
     fn sample_files() -> Option<Rc<dyn GameFiles>> {

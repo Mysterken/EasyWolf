@@ -1,9 +1,7 @@
 //! The Map 6 of a Ver2.00 game paints autotile 9 on layer 1 in a stepped pattern. The tileset assigns
 //! it no image and leaves its passability flags open, so the native game lets the hero walk
 //! there; the engine used to wall every autotile without an image. Runs on the game kept in
-//! `.targets/wolf_game_v200_ref`; skipped without it.
-
-use std::path::PathBuf;
+//! the frozen `game_v200_ref`; skipped without it.
 
 use wolf_core::collision::MapCollision;
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
@@ -22,11 +20,9 @@ const WALKABLE: [(i32, i32); 8] = [
 
 #[test]
 fn the_hero_walks_on_autotiles_without_an_image() {
-    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game_v200_ref");
-    if !data.is_dir() {
-        eprintln!("skipped: {} not found", data.display());
+    let Some(data) = crate::fixtures::path("game_v200_ref") else {
         return;
-    }
+    };
     let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
     host.transfer(6, 7, 7).expect("map 6");
     let world = MapCollision::new(&host.map, &host.tileset);

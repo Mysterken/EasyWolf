@@ -440,16 +440,14 @@ fn executables_are_never_data_files() {
     assert_eq!(files_of(&loaded), ["BasicData"].map(String::from));
 }
 
-/// The Sample Game's `Game.exe` holds an icon (`.targets`, not checked in).
+/// The Sample Game's `Game.exe` holds an icon (the frozen `sample_v3691_en`, not checked in).
 #[test]
 #[cfg(all(feature = "archive-7z", feature = "archive-rar"))]
 fn the_icon_of_a_real_game_exe_is_harvested() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game");
-    let (Ok(exe), Ok(dat)) = (
-        std::fs::read(root.join("Game.exe")),
-        std::fs::read(root.join("Data/BasicData/Game.dat")),
+    let (Some(exe), Some(dat)) = (
+        crate::fixtures::read("sample_v3691_en/Game.exe"),
+        crate::fixtures::read("sample_v3691_en/Data/BasicData/Game.dat"),
     ) else {
-        eprintln!("skipped: {} not found", root.display());
         return;
     };
     let bytes = zip(&[
@@ -1254,11 +1252,10 @@ fn a_loose_game_ico_in_a_zip_is_the_icon_before_the_exe() {
 
 #[test]
 fn the_icon_of_a_real_folder_is_the_games_exe() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game");
-    if !root.join("Game.exe").is_file() {
-        eprintln!("skipped: {} not found", root.display());
+    let Some(exe) = crate::fixtures::path("sample_v3691_en/Game.exe") else {
         return;
-    }
+    };
+    let root = exe.parent().unwrap().to_path_buf();
     let described = GameDescriptor::from_dir(&root).unwrap();
     assert_eq!(&described.icon.expect("an icon")[..6], &[0, 0, 1, 0, 1, 0]);
     assert!(!described.title.is_empty());
@@ -1375,17 +1372,17 @@ fn paths(list: &[&str]) -> Vec<String> {
 /// The WOLF editor package: the game, a sample game in `Extras/`, and
 /// blank project templates that hold `Data` folders only.
 const EDITOR_PACKAGE: [&str; 11] = [
-    "wolf_game_v224z_en/Game.exe",
-    "wolf_game_v224z_en/Data/BasicData/Game.dat",
-    "wolf_game_v224z_en/Data/MapData/a.mps",
-    "wolf_game_v224z_en/Data/AutoBackup1/BasicData/Game.dat",
-    "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Game.exe",
-    "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Data/BasicData/Game.dat",
-    "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Data/MapData/b.mps",
-    "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Data/AutoBackup1/BasicData/Game.dat",
-    "wolf_game_v224z_en/Other Data Collection/(Blank Data [With Base System])/Data/BasicData/Game.dat",
-    "wolf_game_v224z_en/Other Data Collection/(Completely Blank Data)/Data/BasicData/Game.dat",
-    "wolf_game_v224z_en/Other Data Collection/(Completely Blank Data)/Data/AutoBackup1/BasicData/Game.dat",
+    "editor_package/Game.exe",
+    "editor_package/Data/BasicData/Game.dat",
+    "editor_package/Data/MapData/a.mps",
+    "editor_package/Data/AutoBackup1/BasicData/Game.dat",
+    "editor_package/Extras/SaveMapEvPos(Dev)/Game.exe",
+    "editor_package/Extras/SaveMapEvPos(Dev)/Data/BasicData/Game.dat",
+    "editor_package/Extras/SaveMapEvPos(Dev)/Data/MapData/b.mps",
+    "editor_package/Extras/SaveMapEvPos(Dev)/Data/AutoBackup1/BasicData/Game.dat",
+    "editor_package/Other Data Collection/(Blank Data [With Base System])/Data/BasicData/Game.dat",
+    "editor_package/Other Data Collection/(Completely Blank Data)/Data/BasicData/Game.dat",
+    "editor_package/Other Data Collection/(Completely Blank Data)/Data/AutoBackup1/BasicData/Game.dat",
 ];
 
 #[test]
@@ -1623,12 +1620,12 @@ fn the_plan_of_a_bundling_game_copies_only_the_outer_game() {
     assert_eq!(
         copied,
         [
-            "wolf_game_v224z_en/Data/BasicData/Game.dat",
-            "wolf_game_v224z_en/Data/MapData/a.mps",
-            "wolf_game_v224z_en/Data/AutoBackup1/BasicData/Game.dat",
+            "editor_package/Data/BasicData/Game.dat",
+            "editor_package/Data/MapData/a.mps",
+            "editor_package/Data/AutoBackup1/BasicData/Game.dat",
         ]
     );
-    let outer = ["wolf_game_v224z_en/Game.exe"];
+    let outer = ["editor_package/Game.exe"];
     assert_eq!(
         plan.icons
             .iter()

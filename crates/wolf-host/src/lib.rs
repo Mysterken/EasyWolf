@@ -6,6 +6,11 @@
 //! [`GameFiles`], so the desktop serves it from disk and the browser from
 //! memory; windows, audio devices and key events stay with each front end.
 
+// The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
+#[cfg(test)]
+#[path = "../../../test_support/fixtures.rs"]
+mod fixtures;
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod archive_fixtures;
 #[cfg(any(feature = "archive-7z", feature = "archive-rar"))]

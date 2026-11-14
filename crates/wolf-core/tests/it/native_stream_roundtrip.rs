@@ -1,7 +1,7 @@
-//! `NativeStream` against every native save under `.targets`: parse then write
+//! `NativeStream` against every native save of the frozen fixtures: parse then write
 //! gives the decoded state back byte for byte, and a `NativeSave` of the
 //! rewritten stream parses back to the same state and tail, in every decoded
-//! layout, the v2 game's (`0x7D`) among them. Skipped when `.targets` is absent.
+//! layout, the v2 game's (`0x7D`) among them. Skipped when the fixtures are absent.
 
 use std::path::{Path, PathBuf};
 
@@ -46,6 +46,8 @@ fn check_file(targets: &Path, file: &Path) -> FileResult {
         .unwrap_or(file)
         .display()
         .to_string();
+    // A frozen save that differs from the manifest panics here, naming it.
+    let _ = crate::fixtures::path(&name.replace('\\', "/"));
     let Ok(bytes) = std::fs::read(file) else {
         return FileResult::Failure(format!("{name}: unreadable"));
     };
@@ -96,12 +98,12 @@ fn check_file(targets: &Path, file: &Path) -> FileResult {
 
 #[test]
 fn every_native_stream_survives_parse_and_write() {
-    let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
+    let targets = crate::fixtures::root();
     let mut files = Vec::new();
     saves_under(&targets, &mut files);
     files.sort();
     if files.is_empty() {
-        eprintln!("skipped: no saves under {}", targets.display());
+        eprintln!("skipped: no frozen saves under {}", targets.display());
         return;
     }
     let results: Vec<FileResult> = files

@@ -18,8 +18,8 @@ use wolf_parsers::{ByteSource, WolfArchive, WolfGameDat};
 /// The crypt versions below this one are the older v8 archives.
 const FIRST_MODERN_CRYPT_VERSION: u32 = 0x14B;
 
-/// The samples, one folder per editor version.
-const SAMPLES: &str = "/mnt/c/Users/Myste/Downloads/woditor-encryption";
+/// The frozen samples, one folder per editor version.
+const SAMPLES: &str = "encryption_samples";
 
 /// The sample folders of the older versions and their crypt versions.
 const SAMPLE_VERSIONS: [(&str, u32); 4] = [
@@ -59,7 +59,7 @@ impl ByteSource for FileSource {
 }
 
 fn games() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/woditor_games")
+    crate::fixtures::root().join("corpus")
 }
 
 /// The crypt version of the v8 archive at `path`.
@@ -86,6 +86,7 @@ fn archives() -> Vec<PathBuf> {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("wolf"))
             {
+                crate::fixtures::verify(&path);
                 found.push(path);
             }
         }
@@ -96,12 +97,10 @@ fn archives() -> Vec<PathBuf> {
 
 #[test]
 fn the_encryption_samples_decrypt_to_the_unencrypted_data() {
-    let root = Path::new(SAMPLES);
-    let plain = root.join("No Encryption").join("Data");
-    if !plain.is_dir() {
-        eprintln!("skipped: no encryption samples at {SAMPLES}");
+    let Some(root) = crate::fixtures::path(SAMPLES) else {
         return;
-    }
+    };
+    let plain = root.join("No Encryption").join("Data");
     for (folder, crypt_version) in SAMPLE_VERSIONS {
         let path = root.join(folder).join("Data.wolf");
         assert_eq!(v8_crypt_version(&path), Some(crypt_version), "{folder}");
@@ -150,12 +149,11 @@ fn the_encryption_samples_decrypt_to_the_unencrypted_data() {
 fn a_windowed_huffman_file_is_reassembled_in_a_sample() {
     // `TitleGraphic.png` is 43,346 bytes in a 12 KiB window: head and tail
     // are Huffman encoded and the middle is stored raw.
-    let root = Path::new(SAMPLES);
-    let plain = root.join("No Encryption/Data/SystemFile/TitleGraphic.png");
-    let Ok(original) = std::fs::read(plain) else {
-        eprintln!("skipped: no encryption samples at {SAMPLES}");
+    let Some(root) = crate::fixtures::path(SAMPLES) else {
         return;
     };
+    let original = std::fs::read(root.join("No Encryption/Data/SystemFile/TitleGraphic.png"))
+        .expect("the sample picture");
     assert_eq!(original.len(), 43346);
     for (folder, _) in SAMPLE_VERSIONS {
         let source = FileSource::open(&root.join(folder).join("Data.wolf")).expect("open");

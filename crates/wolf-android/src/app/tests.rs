@@ -1764,15 +1764,12 @@ fn controls_app(
 }
 
 fn real_game_data() -> Option<std::path::PathBuf> {
-    let data =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data");
-    data.is_dir().then_some(data)
+    crate::fixtures::path("game_v300_utf8/Data")
 }
 
 #[test]
 fn a_game_is_scanned_while_it_plays_and_the_pad_follows_what_it_reads() {
     let Some(data) = real_game_data() else {
-        eprintln!("skipped: the UTF-8 3.x game is not in .targets");
         return;
     };
     let (mut app, cache, asked) = controls_app("scan", Some(data));
@@ -1827,7 +1824,6 @@ fn a_game_with_nothing_to_scan_keeps_every_button_and_is_dropped_from_the_scan()
 #[test]
 fn leaving_a_game_drops_its_scan() {
     let Some(data) = real_game_data() else {
-        eprintln!("skipped: the UTF-8 3.x game is not in .targets");
         return;
     };
     let (mut app, cache, _) = controls_app("leave", Some(data));

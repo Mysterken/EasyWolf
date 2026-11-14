@@ -446,7 +446,6 @@ fn whole_game_archive(data: &std::path::Path) -> Vec<u8> {
 #[test]
 fn a_maps_visual_set_loads_its_tileset_sheets_and_pictures() {
     let Some(data) = sample_data() else {
-        eprintln!("skipped: the Sample Game is not in .targets");
         return;
     };
     let archive = whole_game_archive(&data);
@@ -487,7 +486,6 @@ fn a_maps_visual_set_loads_its_tileset_sheets_and_pictures() {
 #[test]
 fn the_boot_set_leaves_no_synthetic_graphics() {
     let Some(data) = sample_data() else {
-        eprintln!("skipped: the Sample Game is not in .targets");
         return;
     };
     let archive = whole_game_archive(&data);
@@ -550,7 +548,6 @@ fn midi_tracks_are_told_by_extension() {
 #[test]
 fn system_sounds_are_the_se_list_rows_the_archive_holds() {
     let Some(data) = sample_data() else {
-        eprintln!("skipped: the Sample Game is not in .targets");
         return;
     };
     let archive = whole_game_archive(&data);
@@ -648,17 +645,14 @@ fn a_map_in_the_archive_is_found_by_its_id() {
     assert_eq!(target_map_path(&vfs, &index, 40), None);
 }
 
-/// The Sample Game's `Data` folder (`.targets`, not checked in).
+/// The Sample Game's `Data` folder (the frozen `sample_v3691_en`, not checked in).
 fn sample_data() -> Option<std::path::PathBuf> {
-    let data =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
-    data.join("BasicData").is_dir().then_some(data)
+    crate::fixtures::path("sample_v3691_en/Data")
 }
 
 #[test]
 fn the_start_map_is_found_once_the_system_database_is_fetched() {
     let Some(data) = sample_data() else {
-        eprintln!("skipped: the Sample Game is not in .targets");
         return;
     };
     let read = |relative: &str| std::fs::read(data.join(relative)).unwrap();
@@ -799,7 +793,6 @@ fn the_boot_set_holds_the_system_ui_files() {
 #[test]
 fn the_fallback_hero_is_fetched_though_game_dat_names_none() {
     let Some(data) = sample_data() else {
-        eprintln!("skipped: the Sample Game is not in .targets");
         return;
     };
     let game = std::fs::read(data.join("BasicData/Game.dat")).unwrap();

@@ -1,9 +1,8 @@
 //! The play time (system variable 29) after loading a Game.exe save through the game's own
 //! title and load screens: the load brings back the seconds the save holds, and the clock
-//! counts on from them. Skipped without `.targets/`.
+//! counts on from them. Skipped without the frozen fixtures (`.targets/fixtures/`).
 
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
@@ -43,10 +42,9 @@ fn press_confirm(host: &mut EngineHost, wait: u32) {
 /// Loads slot 1 of `target`'s `save_dir` with the clock held still, then lets 3 seconds pass.
 /// Returns (the seconds the save holds, variable 29 after the load, variable 29 3 s later).
 fn load(target: &str, save_dir: &str) -> Option<(i32, i32, i32)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
     let (data, save_dir) = (
-        root.join(target).join("Data"),
-        root.join(target).join(save_dir),
+        crate::fixtures::at(&format!("{target}/Data")),
+        crate::fixtures::at(&format!("{target}/{save_dir}")),
     );
     if !data.is_dir() || !save_dir.is_dir() {
         eprintln!(
@@ -104,8 +102,8 @@ fn load(target: &str, save_dir: &str) -> Option<(i32, i32, i32)> {
 #[test]
 fn a_load_keeps_the_saved_play_time_and_counts_on_from_it() {
     for (target, dir) in [
-        ("wolf_game", "goldens/Save"),
-        ("wolf_game_v3", "goldens/Save"),
+        ("sample_v3691_en", "goldens/Save"),
+        ("sample_v3733_ja", "goldens/Save"),
     ] {
         let Some((saved, loaded, later)) = load(target, dir) else {
             continue;

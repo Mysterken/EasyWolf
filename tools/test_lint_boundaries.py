@@ -130,6 +130,56 @@ class FrontendLogicTest(unittest.TestCase):
         self.assertEqual(rules_of(FRONTEND_FILE, source), [])
 
 
+class FixturePathTest(unittest.TestCase):
+    TEST_FILE = "crates/wolf-host/tests/it/example_test.rs"
+
+    def flagged(self, literal: str, relative: str = TEST_FILE) -> list[str]:
+        source = f"#[test]\nfn t() {{\n    let _ = {literal};\n}}\n"
+        return rules_of(relative, source)
+
+    def test_a_path_through_targets_is_flagged(self):
+        for literal in (
+            '"../../.targets/some_game/Data"',
+            '".targets/anything"',
+            'Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200/Data")',
+        ):
+            with self.subTest(literal=literal):
+                self.assertEqual(self.flagged(literal), [lb.RULE_FIXTURE])
+
+    def test_a_live_folder_or_alias_is_flagged(self):
+        for literal in ('"wolf_game/Save/System.sav"', '"../wolf_game_v3/Data"', '"v200/Data"'):
+            with self.subTest(literal=literal):
+                self.assertEqual(self.flagged(literal), [lb.RULE_FIXTURE])
+
+    def test_a_save_folder_under_a_fixture_role_is_flagged(self):
+        self.assertEqual(self.flagged('"game_v200/Save/System.sav"'), [lb.RULE_FIXTURE])
+        self.assertEqual(self.flagged('"corpus/some_game/Save/x.sav"'), [lb.RULE_FIXTURE])
+
+    def test_the_fixtures_folder_and_its_roles_are_fine(self):
+        for literal in (
+            '"../../.targets/fixtures"',
+            '"sample_v3691_en/Data/BasicData/Game.dat"',
+            '"saves_owner/sample/saveA/SaveData01.sav"',
+            '"sample_v3691_en/save_goldens/x/SaveData01.sav"',
+            '"owner_v200/Save"',
+        ):
+            with self.subTest(literal=literal):
+                self.assertEqual(self.flagged(literal), [])
+
+    def test_production_code_and_comments_are_not_checked(self):
+        production = 'fn f() -> &\'static str { "../../.targets/v200" }\n'
+        self.assertEqual(rules_of("crates/wolf-host/src/mem_budget.rs", production), [])
+        comment = "#[test]\nfn t() {}\n// reads .targets/v200 in the past\n"
+        self.assertEqual(rules_of(self.TEST_FILE, comment), [])
+
+    def test_the_pragma_and_the_allow_list_silence_the_rule(self):
+        source = '#[test]\nfn t() {\n    // lint-boundaries: allow(fixture-path)\n    let _ = ".targets/x";\n}\n'
+        self.assertEqual(rules_of(self.TEST_FILE, source), [])
+        for allowed in lb.FIXTURE_PATH_ALLOWED:
+            with self.subTest(allowed=allowed):
+                self.assertEqual(self.flagged('".targets/x"', allowed), [])
+
+
 class WorkspaceTest(unittest.TestCase):
     def test_the_workspace_is_clean(self):
         violations = lb.lint([lb.CRATES])

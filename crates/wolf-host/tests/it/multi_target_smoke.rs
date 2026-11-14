@@ -4,7 +4,6 @@
 //! use, then simulated for a few ticks with no input. A target whose folder is
 //! absent (a synthetic CI checkout has no `.targets/`) is skipped.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
@@ -14,16 +13,14 @@ const SMOKE_TICKS: u32 = 30;
 
 /// Alias and `Data` folder (relative to `.targets/`) of each reference game.
 const TARGETS: [(&str, &str); 4] = [
-    ("sample", "wolf_game/Data"),
-    ("v200", "v200/Data"),
-    ("v3", "wolf_game_v3/Data"),
-    ("v300_utf8", "v300_utf8/Data"),
+    ("sample", "sample_v3691_en/Data"),
+    ("v200", "game_v200/Data"),
+    ("v3", "sample_v3733_ja/Data"),
+    ("v300_utf8", "game_v300_utf8/Data"),
 ];
 
 fn smoke(alias: &str, data: &str) {
-    let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets")
-        .join(data);
+    let data_dir = crate::fixtures::at(data);
     if !data_dir.is_dir() {
         eprintln!("skipped {alias}: {} not found", data_dir.display());
         return;

@@ -553,7 +553,7 @@ mod tests {
     #[test]
     fn pro_plain_common_events_of_the_local_corpus_parse() {
         // Every Pro 0xC9..=0xCB file of the local corpus (not checked in).
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
+        let root = crate::fixtures::root();
         let groups: Vec<_> = std::fs::read_dir(root)
             .into_iter()
             .flatten()
@@ -570,14 +570,15 @@ mod tests {
             })
             .collect();
         if games.is_empty() {
-            eprintln!("skipped: the corpus is not in .targets");
+            eprintln!("skipped: the corpus is not frozen (tools/freeze_fixtures.py makes it)");
             return;
         }
         for game in games {
-            let Ok(bytes) = std::fs::read(game.path().join("Data/BasicData/CommonEvent.dat"))
-            else {
+            let file = game.path().join("Data/BasicData/CommonEvent.dat");
+            let Ok(bytes) = std::fs::read(&file) else {
                 continue;
             };
+            crate::fixtures::verify(&file);
             let Some(&version) = bytes.get(HEADER_LEN - 1) else {
                 continue;
             };
