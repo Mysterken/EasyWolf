@@ -2,7 +2,7 @@
 //!
 //! A game is refused when its data is locked in a way the player does not
 //! read: the Pro protection, an archive version it does not know, or an
-//! archive keyed by its creator when the player has no key to open it with.
+//! package locked by its creator when the player has no game passphrase to open it with.
 //! The refusal is recognised from the outcome of the plain reading, never by
 //! decoding what is locked.
 
@@ -20,9 +20,9 @@ pub enum Refusal {
     Protected,
     /// An archive of a version the player does not know.
     UnsupportedVersion,
-    /// An archive keyed by its creator; the player has no key.
+    /// A package locked by its creator; the player has no game passphrase.
     NeedsKey,
-    /// The key the player gave does not open the archive.
+    /// The game passphrase the player gave does not open the package.
     WrongKey,
     /// The developer of the game asked that it not be played with `EASYWolf`
     /// ([`crate::opt_out`]).
@@ -30,7 +30,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// Whether giving a (different) key could let the game play.
+    /// Whether giving a (different) game passphrase could let the game play.
     pub fn wants_key(self) -> bool {
         matches!(self, Self::NeedsKey | Self::WrongKey)
     }
@@ -41,8 +41,8 @@ impl fmt::Display for Refusal {
         f.write_str(match self {
             Self::Protected => PROTECTED_MESSAGE,
             Self::UnsupportedVersion => "unsupported archive version",
-            Self::NeedsKey => "This game's archive is locked with a key chosen by its creator. Give the key to play it.",
-            Self::WrongKey => "The key given does not open this game's archive.",
+            Self::NeedsKey => "This game is locked with a passphrase chosen by its creator. Give the game passphrase to play it.",
+            Self::WrongKey => "The game passphrase given does not open this game.",
             Self::OptedOut => OPT_OUT_MESSAGE,
         })
     }
@@ -50,7 +50,7 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// The key as the player writes it: hexadecimal bytes (`4a6f6e`), spaces and
+/// The game passphrase as the player writes it: hexadecimal bytes (`4a6f6e`), spaces and
 /// a leading `0x` allowed.
 ///
 /// # Errors
@@ -65,20 +65,21 @@ pub fn parse_game_passphrase(text: &str) -> Result<Vec<u8>, String> {
         .filter(|byte| !byte.is_ascii_whitespace())
         .collect();
     if digits.is_empty() {
-        return Err("the key is empty".to_owned());
+        return Err("the game passphrase is empty".to_owned());
     }
     if !digits.len().is_multiple_of(2) {
-        return Err("the key needs an even number of hexadecimal digits".to_owned());
+        return Err("the game passphrase needs an even number of hexadecimal digits".to_owned());
     }
     digits
         .chunks(2)
         .map(|pair| {
             let digit = |byte: u8| char::from(byte).to_digit(16);
             match (digit(pair[0]), digit(pair[1])) {
-                (Some(high), Some(low)) => {
-                    u8::try_from(high * 16 + low).map_err(|_| "the key has a bad digit".to_owned())
-                }
-                _ => Err("the key has a character that is no hexadecimal digit".to_owned()),
+                (Some(high), Some(low)) => u8::try_from(high * 16 + low)
+                    .map_err(|_| "the game passphrase has a bad digit".to_owned()),
+                _ => Err(
+                    "the game passphrase has a character that is no hexadecimal digit".to_owned(),
+                ),
             }
         })
         .collect()
@@ -207,7 +208,10 @@ mod tests {
     #[test]
     fn keys_are_hexadecimal_bytes() {
         assert_eq!(parse_game_passphrase("4a6F"), Ok(vec![0x4A, 0x6F]));
-        assert_eq!(parse_game_passphrase(" 0x00 ff 10 "), Ok(vec![0, 0xFF, 0x10]));
+        assert_eq!(
+            parse_game_passphrase(" 0x00 ff 10 "),
+            Ok(vec![0, 0xFF, 0x10])
+        );
         for bad in ["", "  ", "abc", "zz", "0x", "12 3"] {
             assert!(parse_game_passphrase(bad).is_err(), "{bad:?}");
         }

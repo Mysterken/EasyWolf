@@ -1141,18 +1141,18 @@
     /** A game the player does not play, with the reason to show as it is. */
     class Refusal extends Error {}
 
-    /** Asks for the key of a game whose creator keyed its archives; null when
-        none is given. The key stays on this page. */
-    function askArchiveKey(reason) {
-      return prompt(`${reason}\n\nKey (hexadecimal):`)?.trim() || null;
+    /** Asks for the game passphrase of a game its creator locked; null when
+        none is given. The game passphrase stays on this page. */
+    function askGamePassphrase(reason) {
+      return prompt(`${reason}\n\nGame passphrase (hexadecimal):`)?.trim() || null;
     }
 
-    /** Lets the player give the key `game` needs, as often as it takes, and
+    /** Lets the player give the game passphrase `game` needs, as often as it takes, and
         throws a Refusal when it still cannot be played. */
     function settleRefusal(game) {
       let reason = game.refusal();
       while (reason && game.needs_key()) {
-        const key = askArchiveKey(reason);
+        const key = askGamePassphrase(reason);
         if (key === null) break;
         try {
           game.set_game_passphrase(key);

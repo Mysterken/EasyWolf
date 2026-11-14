@@ -88,6 +88,7 @@ web-sys = { version = "0.3", features = [
 [dev-dependencies]
 pretty_assertions = "1.4"
 wolf-host = { path = "../wolf-host", features = ["test-support"] }
+# Synthetic `Game.dat` files for the title tests.
 wolf-parsers = { path = "../wolf-parsers", features = ["test-support"] }
 
 [lints]

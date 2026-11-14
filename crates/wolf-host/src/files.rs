@@ -785,7 +785,7 @@ pub fn open_memory_files_with(
 }
 
 /// [`open_memory_files_with`] for files that stay shared, so that the same
-/// files can be opened again when the registry's archive key changes.
+/// files can be opened again when the registry's game passphrase changes.
 pub fn open_shared_memory_files_with(
     memory: Rc<MemoryFiles>,
     registry: &ContainerRegistry,

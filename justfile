@@ -419,7 +419,8 @@ fuzz-smoke:
 # gets it as -dict. All three targets have both: without a valid header (map), a keyed envelope (save)
 # or a valid container (archive) to start from, the fuzzer stays at the first checks (fuzz_map: 42
 # edges in 20 s without, about 1,700 with). The seeds are written by tests, not by hand, from the
-# builders the unit tests use: `just t wolf-parsers --run-ignored only -E 'test(regenerate_the_fuzz_seeds)'`.
+# builders the unit tests use: `just t wolf-parsers --run-ignored only -E 'test(regenerate_the_fuzz_seeds)'`
+# (the archive target keeps one unencrypted seed here; the others are kept in the private repository).
 [group('audit')]
 [doc('Run one libFuzzer target for SECONDS (fuzz_map, fuzz_save, fuzz_dx_archive; needs nightly)')]
 fuzz-parsers TARGET SECONDS="60":
@@ -439,8 +440,7 @@ fuzz-parsers TARGET SECONDS="60":
 #
 # Miri is 10 to 100 times slower than a test run, so each crate has a scope (measured: the whole
 # wolf-parsers lib suite ran over 25 minutes on 4 jobs, no undefined behaviour in the 165 tests that
-# finished): wolf-parsers runs everything but the archive tests that decompress megabytes
-# (`wolf_archive::ranged_tests`, `wolf_archive::v8_fixture`) and the test that walks the local
+# finished): wolf-parsers runs everything but the test that walks the local
 # corpus; wolf-core runs its `save::` tests, the loader of untrusted save files, without
 # `save::state_tests` (its truncation sweeps take over ten minutes each; the fuzz_save target covers
 # that ground). A crate this
@@ -454,7 +454,7 @@ miri CRATE="wolf-parsers" *EXTRA:
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{CRATE}}" in
-        wolf-parsers) scope='not (test(/^wolf_archive::(ranged_tests|v8_fixture)::/) or test(~local_corpus))' ;;
+        wolf-parsers) scope='not test(~local_corpus)' ;;
         wolf-core) scope='test(/^save::/) and not test(/^save::state_tests::/)' ;;
         *) echo "miri: no scope for {{CRATE}} (wolf-parsers, wolf-core)" >&2; exit 2 ;;
     esac

@@ -99,7 +99,7 @@ pub struct WebGame {
     /// The files in `dropped`.
     dropped_count: usize,
     /// The files of a dropped game, kept to open its archives again when the
-    /// player gives the key of one ([`Self::set_game_passphrase`]).
+    /// player gives the game passphrase of one ([`Self::set_game_passphrase`]).
     dropped_base: Option<Rc<MemoryFiles>>,
     /// Fonts beside the dropped game's `Data` folder.
     fonts: Vec<Vec<u8>>,
@@ -286,7 +286,7 @@ impl WebGame {
         wolf_host::refusal_of(self.dropped.as_deref()?).map(|refusal| refusal.to_string())
     }
 
-    /// Whether the player could play the game by giving the key its creator
+    /// Whether the player could play the game by giving the game passphrase its creator
     /// chose for its archives ([`Self::set_game_passphrase`]).
     pub fn needs_key(&self) -> bool {
         self.dropped
@@ -295,8 +295,8 @@ impl WebGame {
             .is_some_and(wolf_host::Refusal::wants_key)
     }
 
-    /// Gives the key of the game's archives, in hexadecimal, and opens the
-    /// game again with it. The key is kept for this page only.
+    /// Gives the game passphrase of the game, in hexadecimal, and opens the
+    /// game again with it. The game passphrase is kept for this page only.
     ///
     /// # Errors
     ///
@@ -1759,14 +1759,14 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_game_with_a_keyed_archive_plays_once_the_key_is_given() {
-        use wolf_parsers::archive_fixture::stored_v3_archive_with_password;
-        let archive = stored_v3_archive_with_password(&[("BGM/Song.ogg", b"OggS")], b"synthetic");
-        let mut game = WebGame::new();
+    fn a_dropped_game_with_a_locked_container_plays_once_the_passphrase_is_given() {
+        use wolf_host::stub_container::{locked_container, registry};
+        let archive = locked_container(&[("BGM/Song.ogg", b"OggS")], b"synthetic");
+        let mut game = WebGame::with_registry(registry());
         game.take_entries(
             vec![
                 "Game/Data/BasicData/Game.dat".into(),
-                "Game/Data/SE.wolf".into(),
+                "Game/Data/SE.stub".into(),
             ],
             vec![vec![0], archive],
         )
@@ -1775,7 +1775,8 @@ mod tests {
         assert!(game.refusal().is_some());
 
         // "synthetic" in hexadecimal.
-        game.set_game_passphrase("73 79 6e 74 68 65 74 69 63").unwrap();
+        game.set_game_passphrase("73 79 6e 74 68 65 74 69 63")
+            .unwrap();
         assert_eq!(game.refusal(), None);
         assert_eq!(game.needs_key(), false);
         let files = game.game_files().expect("files");

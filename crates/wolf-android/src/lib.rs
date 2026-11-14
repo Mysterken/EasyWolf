@@ -88,9 +88,9 @@ mod entry {
 
     use crate::app::MobileApp;
     use crate::files::{
-        ApkFiles, Boot, app_folders, archive_key_file, decide_boot, find_sideloaded_data,
-        font_files_in, hide_from_media_scanner, library_root, patches_dir, read_archive_key,
-        settings_file, soundfonts_dir,
+        ApkFiles, Boot, app_folders, decide_boot, find_sideloaded_data, font_files_in,
+        game_passphrase_file, hide_from_media_scanner, library_root, patches_dir,
+        read_game_passphrase, settings_file, soundfonts_dir,
     };
     use crate::jni_picker::JniPicker;
     use crate::library::{DiskLibrary, LibraryPaths, SessionSetup, scan_dirs, start_session};
@@ -162,8 +162,8 @@ mod entry {
         let external = app.external_data_path();
         let internal = app.internal_data_path();
         // The creator's key is looked up in the app's own files folder, which needs no permission.
-        let key_file = archive_key_file(external.as_deref(), internal.as_deref());
-        if let Some(key) = key_file.as_deref().and_then(read_archive_key) {
+        let key_file = game_passphrase_file(external.as_deref(), internal.as_deref());
+        if let Some(key) = key_file.as_deref().and_then(read_game_passphrase) {
             registry.set_game_passphrase(Some(key));
         }
         let registry = Rc::new(registry);

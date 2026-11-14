@@ -72,7 +72,7 @@ rayon = "1.10"
 # Writers for the `.7z` and `.rar` fixtures of the archive source tests (solid and non-solid).
 sevenz-rust2 = { version = "0.25", default-features = false, features = ["compress", "bzip2", "deflate"] }
 rars = { version = "0.12", default-features = false, features = ["write"] }
-# Synthetic `.wolf` archives for the container tests.
+# Synthetic `Game.dat` and PE images for the importer and sideload tests.
 wolf-parsers = { path = "../wolf-parsers", features = ["test-support"] }
 # Indexed (palette) PNG output for the golden tools' class masks; image writes none.
 png = "0.18"

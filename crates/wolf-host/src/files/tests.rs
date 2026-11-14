@@ -37,20 +37,20 @@ use std::path::Path;
 
 #[test]
 fn a_refused_archive_is_noted_and_the_rest_of_the_game_still_reads() {
-    use wolf_parsers::archive_fixture::{stored_v3_archive, stored_v3_archive_with_password};
+    use crate::stub_container::{container, locked_container, registry};
     let mut memory = MemoryFiles::new();
     memory.insert("BasicData/Game.dat", b"loose".to_vec());
-    memory.insert("SE.wolf", stored_v3_archive(&[("Step.ogg", b"OggS")]));
+    memory.insert("SE.stub", container(&[("Step.ogg", b"OggS")]));
     memory.insert(
-        "BGM.wolf",
-        stored_v3_archive_with_password(&[("Song.ogg", b"OggS")], b"synthetic"),
+        "BGM.stub",
+        locked_container(&[("Song.ogg", b"OggS")], b"synthetic"),
     );
-    let files = open_memory_files(memory.clone());
+    let files = open_memory_files_with(memory.clone(), &registry());
     assert_eq!(files.refusal(), Some(Refusal::NeedsKey));
     assert_eq!(files.read("SE/Step.ogg"), Some(b"OggS".to_vec()));
     assert_eq!(files.read("BGM/Song.ogg"), None);
 
-    let registry = ContainerRegistry::builtin().with_game_passphrase(b"synthetic".to_vec());
+    let registry = registry().with_game_passphrase(b"synthetic".to_vec());
     let files = open_memory_files_with(memory, &registry);
     assert_eq!(files.refusal(), None);
     assert_eq!(files.read("BGM/Song.ogg"), Some(b"OggS".to_vec()));

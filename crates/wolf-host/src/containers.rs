@@ -75,7 +75,7 @@ pub trait ContainerProvider {
     /// The container cannot be read.
     fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError>;
 
-    /// [`Self::mount`] with the archive key the player gave, if any. A format
+    /// [`Self::mount`] with the game passphrase the player gave, if any. A format
     /// without keys ignores it.
     ///
     /// # Errors
@@ -120,7 +120,7 @@ pub trait ContainerProvider {
 /// The container formats a front end reads.
 pub struct ContainerRegistry {
     providers: Vec<Box<dyn ContainerProvider>>,
-    /// The archive key the player gave ([`Self::with_game_passphrase`]).
+    /// The game passphrase the player gave ([`Self::with_game_passphrase`]).
     game_passphrase: RefCell<Option<Vec<u8>>>,
 }
 
@@ -140,7 +140,7 @@ impl ContainerRegistry {
         }
     }
 
-    /// The registry with `key` as the archive key: the password the creator
+    /// The registry with `key` as the game passphrase: the password the creator
     /// of a game chose for its archives, for formats that have one. The
     /// player gives it (`--game-passphrase`, `EASYWOLF_GAME_PASSPHRASE`, a prompt);
     /// no key ships with the player.
@@ -150,13 +150,13 @@ impl ContainerRegistry {
         self
     }
 
-    /// Replaces the archive key (`None` removes it), for the containers
+    /// Replaces the game passphrase (`None` removes it), for the containers
     /// mounted from now on.
     pub fn set_game_passphrase(&self, key: Option<Vec<u8>>) {
         *self.game_passphrase.borrow_mut() = key;
     }
 
-    /// Whether an archive key was given.
+    /// Whether an game passphrase was given.
     pub fn has_game_passphrase(&self) -> bool {
         self.game_passphrase.borrow().is_some()
     }
@@ -260,7 +260,7 @@ const HEAD_LEN: usize = 16;
 
 /// The folder of `name` (`Data.wolf`, `Sub/SE.wolf`) in the `Data` tree:
 /// none for a file called `Data.<ext>`, else its stem.
-fn prefix_of_container(name: &str) -> Option<String> {
+pub(crate) fn prefix_of_container(name: &str) -> Option<String> {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     (!stem.eq_ignore_ascii_case("Data")).then(|| stem.to_owned())
@@ -514,9 +514,9 @@ fn list_archive<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stub_container;
     use pretty_assertions::assert_eq;
     use std::path::Path;
-    use wolf_parsers::archive_fixture::stored_v3_archive;
 
     #[test]
     fn archive_paths_try_the_mount_prefix_first() {
@@ -657,13 +657,12 @@ mod tests {
 
     #[test]
     fn a_container_mounts_as_data_or_as_the_folder_of_its_name() {
-        let registry = ContainerRegistry::builtin();
-        let bytes = stored_v3_archive(&[("Step.ogg", b"OggS"), ("Sub/Deep.ogg", b"deep")]);
-        let data = registry.mount("Sub/Data.WOLF", bytes.clone()).unwrap();
+        let registry = stub_container::registry();
+        let bytes = stub_container::container(&[("Step.ogg", b"OggS"), ("Sub/Deep.ogg", b"deep")]);
+        let data = registry.mount("Sub/Data.STUB", bytes.clone()).unwrap();
         assert_eq!(data.read("Step.ogg"), Some(b"OggS".to_vec()));
-        let se = registry.mount("SE.wolf", bytes).unwrap();
+        let se = registry.mount("SE.stub", bytes).unwrap();
         assert_eq!(se.read("SE/Step.ogg"), Some(b"OggS".to_vec()));
-        assert_eq!(se.read("Step.ogg"), Some(b"OggS".to_vec()));
         assert_eq!(se.list("SE"), ["SE/Step.ogg", "SE/Sub"]);
     }
 
@@ -674,76 +673,79 @@ mod tests {
             registry.mount("Broken.wolf", b"not an archive".to_vec()),
             Err(ContainerError::Unreadable(_))
         ));
+        assert!(matches!(
+            stub_container::registry().mount("Broken.stub", b"not a container".to_vec()),
+            Err(ContainerError::Unreadable(_))
+        ));
         assert_eq!(
             registry.mount("Pack.xyz", vec![1, 2, 3]).unwrap_err(),
             ContainerError::Unclaimed("Pack.xyz".to_owned())
         );
     }
 
+    /// The registry stores the game passphrase and hands it to the provider of every container it
+    /// mounts: a locked container is refused without it or with a wrong one, a container that
+    /// has no lock never looks at it.
     #[test]
-    fn a_creator_keyed_archive_needs_the_key_the_player_gives() {
-        use wolf_parsers::archive_fixture::stored_v3_archive_with_password;
-        let bytes = stored_v3_archive_with_password(&[("Step.ogg", b"OggS")], b"synthetic");
+    fn a_locked_container_needs_the_passphrase_the_player_gives() {
+        let bytes = stub_container::locked_container(&[("Step.ogg", b"OggS")], b"synthetic");
 
-        let registry = ContainerRegistry::builtin();
+        let registry = stub_container::registry();
         assert_eq!(
-            registry.mount("Data.wolf", bytes.clone()).unwrap_err(),
+            registry.mount("Data.stub", bytes.clone()).unwrap_err(),
             ContainerError::Refused(Refusal::NeedsKey)
         );
         assert!(!registry.has_game_passphrase());
 
-        let wrong = ContainerRegistry::builtin().with_game_passphrase(b"other".to_vec());
+        let wrong = stub_container::registry().with_game_passphrase(b"other".to_vec());
         assert_eq!(
-            wrong.mount("Data.wolf", bytes.clone()).unwrap_err(),
+            wrong.mount("Data.stub", bytes.clone()).unwrap_err(),
             ContainerError::Refused(Refusal::WrongKey)
         );
 
         registry.set_game_passphrase(Some(b"synthetic".to_vec()));
         assert!(registry.has_game_passphrase());
-        let files = registry.mount("Data.wolf", bytes.clone()).unwrap();
+        let files = registry.mount("Data.stub", bytes.clone()).unwrap();
         assert_eq!(files.read("Step.ogg"), Some(b"OggS".to_vec()));
+        let ranged = registry
+            .mount_source("Data.stub", Rc::new(bytes.clone()))
+            .unwrap();
+        assert_eq!(ranged.read("Step.ogg"), Some(b"OggS".to_vec()));
 
-        // The key is only for archives that need one.
-        let plain = stored_v3_archive(&[("Step.ogg", b"OggS")]);
-        assert!(registry.mount("Data.wolf", plain).is_ok());
+        // The passphrase is only for containers that are locked.
+        let plain = stub_container::container(&[("Step.ogg", b"OggS")]);
+        assert!(registry.mount("Data.stub", plain).is_ok());
 
         registry.set_game_passphrase(None);
         assert!(!registry.has_game_passphrase());
-    }
-
-    /// A version 8 head with `crypt_version`, followed by `noise`.
-    #[allow(clippy::cast_possible_truncation)]
-    fn v8_archive(crypt_version: u32, noise: u32) -> Vec<u8> {
-        let mut data = vec![0u8; 64];
-        data[..4].copy_from_slice(b"DX\x08\x00");
-        data[44..48].copy_from_slice(&(crypt_version << 16).to_le_bytes());
-        data.extend((0..noise).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
-        data
+        assert_eq!(
+            registry.mount("Data.stub", bytes).unwrap_err(),
+            ContainerError::Refused(Refusal::NeedsKey)
+        );
     }
 
     #[test]
-    fn an_archive_the_default_decode_fails_is_protected_and_an_unknown_version_is_not() {
-        let registry = ContainerRegistry::builtin();
+    fn what_an_archive_reader_refuses_is_what_the_player_is_told() {
         assert_eq!(
-            registry
-                .mount("Data.assets.wolf", v8_archive(0x14B, 4096))
-                .unwrap_err(),
+            ContainerError::from(WolfArchiveError::Protected),
             ContainerError::Refused(Refusal::Protected)
         );
         assert_eq!(
-            registry
-                .mount("Data.wolf", v8_archive(0x777, 4096))
-                .unwrap_err(),
+            ContainerError::from(WolfArchiveError::UnsupportedCryptVersion(0x777)),
             ContainerError::Refused(Refusal::UnsupportedVersion)
         );
-        // A key never opens a version 8 archive.
-        let keyed = ContainerRegistry::builtin().with_game_passphrase(b"secret".to_vec());
         assert_eq!(
-            keyed
-                .mount("Data.wolf", v8_archive(0x14B, 4096))
-                .unwrap_err(),
-            ContainerError::Refused(Refusal::Protected)
+            ContainerError::from(WolfArchiveError::NeedsKey),
+            ContainerError::Refused(Refusal::NeedsKey)
         );
+        assert_eq!(
+            ContainerError::from(WolfArchiveError::WrongKey),
+            ContainerError::Refused(Refusal::WrongKey)
+        );
+        assert!(matches!(
+            ContainerError::from(WolfArchiveError::InvalidBackreference),
+            ContainerError::Unreadable(_)
+        ));
     }
 
     #[test]
@@ -822,13 +824,16 @@ mod tests {
 
     #[test]
     fn a_provider_added_to_the_registry_layers_below_the_loose_files() {
-        let registry = ContainerRegistry::builtin().with(Box::new(PakProvider));
-        assert_eq!(registry.ids(), ["zip", "7z", "rar", "wolf", "pak"]);
+        let registry = stub_container::registry().with(Box::new(PakProvider));
+        assert_eq!(registry.ids(), ["zip", "7z", "rar", "wolf", "stub", "pak"]);
 
         let mut memory = MemoryFiles::new();
         memory.insert("BasicData/Game.dat", b"loose".to_vec());
         memory.insert("Extra.pak", b"packed".to_vec());
-        memory.insert("SE.wolf", stored_v3_archive(&[("Step.ogg", b"OggS")]));
+        memory.insert(
+            "SE.stub",
+            stub_container::container(&[("Step.ogg", b"OggS")]),
+        );
         let files = crate::files::open_memory_files_with(memory.clone(), &registry);
         assert_eq!(files.read("Extra/pak.txt"), Some(b"packed".to_vec()));
         assert_eq!(files.read("SE/Step.ogg"), Some(b"OggS".to_vec()));
@@ -838,6 +843,7 @@ mod tests {
         let files = crate::files::open_memory_files(memory);
         assert_eq!(files.read("Extra/pak.txt"), None);
         assert_eq!(files.read("Extra.pak"), Some(b"packed".to_vec()));
+        assert_eq!(files.read("SE/Step.ogg"), None);
     }
 
     #[test]
@@ -845,11 +851,12 @@ mod tests {
         let mut memory = MemoryFiles::new();
         memory.insert("SE/Step.ogg", b"loose".to_vec());
         memory.insert(
-            "SE.wolf",
-            stored_v3_archive(&[("Step.ogg", b"packed"), ("Jump.ogg", b"jump")]),
+            "SE.stub",
+            stub_container::container(&[("Step.ogg", b"packed"), ("Jump.ogg", b"jump")]),
         );
+        memory.insert("Broken.stub", b"not a container".to_vec());
         memory.insert("Broken.wolf", b"not an archive".to_vec());
-        let files = crate::files::open_memory_files(memory);
+        let files = crate::files::open_memory_files_with(memory, &stub_container::registry());
         assert_eq!(files.read("SE/Step.ogg"), Some(b"loose".to_vec()));
         assert_eq!(files.read("SE/Jump.ogg"), Some(b"jump".to_vec()));
         assert_eq!(files.read("Broken/anything.ogg"), None);

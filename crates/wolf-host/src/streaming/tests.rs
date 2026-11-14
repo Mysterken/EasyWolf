@@ -331,16 +331,16 @@ fn paths_by_offset_follow_the_archive_not_the_names() {
     );
 }
 
-/// A streamed game that ships `Data.wolf` and `SE.wolf` beside a loose font.
+/// A streamed game that ships `Data.stub` and `SE.stub` (the containers of
+/// [`crate::stub_container`]) beside a loose `Game.dat` and font.
 fn packaged_game() -> Vec<u8> {
-    let data = wolf_parsers::archive_fixture::stored_v3_archive(&[
-        ("BasicData/Game.dat", b"packed-game"),
-        ("MapData/Town.mps", b"packed-town"),
-    ]);
-    let se = wolf_parsers::archive_fixture::stored_v3_archive(&[("Step.ogg", b"OggS-step")]);
+    use crate::stub_container::container;
+    let data = container(&[("MapData/Town.mps", b"packed-town")]);
+    let se = container(&[("Step.ogg", b"OggS-step")]);
     zip(&[
-        (b"Game/Data/Data.wolf", &data, false),
-        (b"Game/Data/SE.wolf", &se, false),
+        (b"Game/Data/BasicData/Game.dat", b"loose-game", true),
+        (b"Game/Data/Data.stub", &data, false),
+        (b"Game/Data/SE.stub", &se, false),
         (b"Game/Data/Font.ttf", b"font", true),
         (b"Game/Game.exe", b"exe", true),
     ])
@@ -350,27 +350,27 @@ fn packaged_game() -> Vec<u8> {
 fn packaged_archives_are_fetched_first_and_read_in_memory() {
     let bytes = packaged_game();
     let index = index_of(&bytes);
+    let registry = crate::stub_container::registry();
+    assert_eq!(index.container_paths(&registry), ["Data.stub", "SE.stub"]);
     assert_eq!(
-        index.container_paths(&ContainerRegistry::builtin()),
-        ["Data.wolf", "SE.wolf"]
-    );
-    assert_eq!(
-        tier1_core_paths(&index, &ContainerRegistry::builtin()),
-        ["Data.wolf", "SE.wolf"]
+        tier1_core_paths(&index, &registry),
+        ["Data.stub", "SE.stub", "BasicData/Game.dat"],
+        "the containers first, then the core files"
     );
 
     let vfs = Rc::new(StreamingVfs::new(Some(index.clone())));
     // Before the archives are fetched nothing of them reads.
     assert_eq!(vfs.read("BasicData/Game.dat"), None);
-    hydrate_from(
-        &bytes,
-        &vfs,
-        &tier1_core_paths(&index, &ContainerRegistry::builtin()),
-    );
-    let files = crate::mount_archives_with(vfs.clone(), &ContainerRegistry::builtin());
+    assert_eq!(vfs.read("MapData/Town.mps"), None);
+    hydrate_from(&bytes, &vfs, &tier1_core_paths(&index, &registry));
+    let files = crate::mount_archives_with(vfs.clone(), &registry);
     assert_eq!(
         files.read("BasicData/Game.dat"),
-        Some(b"packed-game".to_vec())
+        Some(b"loose-game".to_vec())
+    );
+    assert_eq!(
+        files.read("MapData/Town.mps"),
+        Some(b"packed-town".to_vec())
     );
     assert_eq!(files.read("SE/Step.ogg"), Some(b"OggS-step".to_vec()));
     assert!(

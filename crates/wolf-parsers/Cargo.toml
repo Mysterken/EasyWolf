@@ -12,7 +12,7 @@ lz4_flex = "0.14"
 thiserror = "2.0"
 
 [features]
-# Synthetic `.wolf` archives for the tests of the crates above this one.
+# Synthetic `Game.dat` and PE-icon fixtures for the tests of the crates above this one.
 test-support = []
 
 [dev-dependencies]

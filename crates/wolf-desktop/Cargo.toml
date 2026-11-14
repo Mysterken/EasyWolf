@@ -50,8 +50,6 @@ image = { version = "0.25", default-features = false, features = ["png", "ico"] 
 [dev-dependencies]
 pretty_assertions = "1.4"
 wolf-host = { path = "../wolf-host", features = ["test-support"] }
-# Synthetic `.wolf` archives for the audio tests.
-wolf-parsers = { path = "../wolf-parsers", features = ["test-support"] }
 
 [lints]
 workspace = true
