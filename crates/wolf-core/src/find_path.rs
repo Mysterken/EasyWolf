@@ -247,8 +247,8 @@ impl Request {
             _ => return None,
         };
         let value = |key: &str| {
-            rest.find(key)
-                .map(|at| parse_leading_int(&rest[at + key.len()..]))
+            rest.split_once(key)
+                .map(|(_, after)| parse_leading_int(after))
         };
         let start = (value("/SX=")?, value("/SY=")?);
         let goal = (value("/EX=")?, value("/EY=")?);
@@ -309,20 +309,23 @@ impl Request {
 /// and its name, which ends at the next `/` or at the closing `>>`. A number
 /// that is no whole non-negative number, or an empty name, names none.
 fn xy_target(options: &str) -> Option<XyTarget> {
-    let after = |key: &str| options.find(key).map(|at| &options[at + key.len()..]);
+    let after = |key: &str| options.split_once(key).map(|(_, after)| after);
     let numbered = after("/XY=").and_then(|text| {
         let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-        text[..digits].parse().ok().map(XyTarget::Numeric)
+        text.get(..digits)?.parse().ok().map(XyTarget::Numeric)
     });
     numbered.or_else(|| {
         let text = after("/XYN=")?;
-        let end = text.find(['/', '>']).unwrap_or(text.len());
-        let name = &text[..end];
+        let name = text.split_once(['/', '>']).map_or(text, |(name, _)| name);
         (!name.is_empty()).then(|| XyTarget::Named(name.to_owned()))
     })
 }
 
 /// `value + size` until non-negative, then `% size` (spec 7.1).
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the operands are i32 values widened to i64, so the sums and the product fit; callers pass a positive map size (solve rejects the others), so the division and remainder never see 0"
+)]
 fn wrap_into(value: i32, size: i32) -> i32 {
     let mut value = i64::from(value);
     let size = i64::from(size);
@@ -333,6 +336,10 @@ fn wrap_into(value: i32, size: i32) -> i32 {
 }
 
 /// Column-major node index (spec 7.6).
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the operands are i32 values widened to i64, so the product and the sum fit"
+)]
 fn node_index(x: i32, y: i32, height: i32) -> usize {
     usize::try_from(i64::from(x) * i64::from(height) + i64::from(y)).unwrap_or(usize::MAX)
 }
@@ -465,29 +472,93 @@ const DOWN_LEFT: u8 = 0x20;
 const LEFT: u8 = 0x40;
 const UP_LEFT: u8 = 0x80;
 
+/// The edges of tile `(x, y)` the half-tile test lets a character cross
+/// (`UP`, `LEFT`, `RIGHT`, `DOWN`).
+fn open_edges(tiles: &dyn PathTiles, x: i32, y: i32, loops: (bool, bool)) -> u8 {
+    let (half_x, half_y) = (x.wrapping_mul(2), y.wrapping_mul(2));
+    let open = |dir| tiles.tile_open(half_x, half_y, dir, 2, true, loops);
+    let mut flags = 0;
+    if open(8) {
+        flags |= UP;
+    }
+    if open(4) {
+        flags |= LEFT;
+    }
+    if open(6) {
+        flags |= RIGHT;
+    }
+    if open(2) {
+        flags |= DOWN;
+    }
+    flags
+}
+
+/// The static permission mask of tile `(x, y)` from the edge flags `edge`
+/// reads (spec 7.4): an orthogonal move needs both tiles to let it through,
+/// a diagonal one also the two tiles beside it.
+fn passage_mask(edge: &impl Fn(i32, i32) -> u8, x: i32, y: i32) -> u8 {
+    // The flags of the tile `(dx, dy)` away.
+    let near = |dx: i32, dy: i32| edge(x.wrapping_add(dx), y.wrapping_add(dy));
+    let here = near(0, 0);
+    let mut mask = 0;
+    if here & UP != 0 && near(0, -1) & DOWN != 0 {
+        mask |= UP;
+    }
+    if here & RIGHT != 0 && near(1, 0) & LEFT != 0 {
+        mask |= RIGHT;
+    }
+    if here & DOWN != 0 && near(0, 1) & UP != 0 {
+        mask |= DOWN;
+    }
+    if here & LEFT != 0 && near(-1, 0) & RIGHT != 0 {
+        mask |= LEFT;
+    }
+    let orthogonal = mask;
+    let both = |a: u8, b: u8| orthogonal & a != 0 && orthogonal & b != 0;
+    if both(UP, LEFT)
+        && near(-1, 0) & UP != 0
+        && near(-1, -1) & DOWN != 0
+        && near(0, -1) & LEFT != 0
+        && near(-1, -1) & RIGHT != 0
+    {
+        mask |= UP_LEFT;
+    }
+    if both(UP, RIGHT)
+        && near(1, 0) & UP != 0
+        && near(1, -1) & DOWN != 0
+        && near(0, -1) & RIGHT != 0
+        && near(1, -1) & LEFT != 0
+    {
+        mask |= UP_RIGHT;
+    }
+    if both(DOWN, LEFT)
+        && near(-1, 0) & DOWN != 0
+        && near(-1, 1) & UP != 0
+        && near(0, 1) & LEFT != 0
+        && near(-1, 1) & RIGHT != 0
+    {
+        mask |= DOWN_LEFT;
+    }
+    if both(DOWN, RIGHT)
+        && near(1, 0) & DOWN != 0
+        && near(1, 1) & UP != 0
+        && near(0, 1) & RIGHT != 0
+        && near(1, 1) & LEFT != 0
+    {
+        mask |= DOWN_RIGHT;
+    }
+    mask
+}
+
 impl StaticGrid {
     fn build(tiles: &dyn PathTiles, loops: (bool, bool)) -> Self {
         let size = tiles.size();
         let (width, height) = size;
         // Per tile: which edges the half-tile test lets a character cross.
-        let mut edges = vec![0u8; node_index(width, 0, height)];
+        let mut edges = Vec::with_capacity(node_index(width, 0, height));
         for x in 0..width {
             for y in 0..height {
-                let open = |dir| tiles.tile_open(x * 2, y * 2, dir, 2, true, loops);
-                let mut flags = 0;
-                if open(8) {
-                    flags |= UP;
-                }
-                if open(4) {
-                    flags |= LEFT;
-                }
-                if open(6) {
-                    flags |= RIGHT;
-                }
-                if open(2) {
-                    flags |= DOWN;
-                }
-                edges[node_index(x, y, height)] = flags;
+                edges.push(open_edges(tiles, x, y, loops));
             }
         }
         // wraps on a looping axis, nothing outside the map.
@@ -495,63 +566,15 @@ impl StaticGrid {
             let x = if loops.0 { x.rem_euclid(width) } else { x };
             let y = if loops.1 { y.rem_euclid(height) } else { y };
             if (0..width).contains(&x) && (0..height).contains(&y) {
-                edges[node_index(x, y, height)]
+                edges.get(node_index(x, y, height)).copied().unwrap_or(0)
             } else {
                 0
             }
         };
-        let mut masks = vec![0u8; edges.len()];
+        let mut masks = Vec::with_capacity(edges.len());
         for x in 0..width {
             for y in 0..height {
-                let here = edge(x, y);
-                let mut mask = 0;
-                if here & UP != 0 && edge(x, y - 1) & DOWN != 0 {
-                    mask |= UP;
-                }
-                if here & RIGHT != 0 && edge(x + 1, y) & LEFT != 0 {
-                    mask |= RIGHT;
-                }
-                if here & DOWN != 0 && edge(x, y + 1) & UP != 0 {
-                    mask |= DOWN;
-                }
-                if here & LEFT != 0 && edge(x - 1, y) & RIGHT != 0 {
-                    mask |= LEFT;
-                }
-                let orthogonal = mask;
-                let both = |a: u8, b: u8| orthogonal & a != 0 && orthogonal & b != 0;
-                if both(UP, LEFT)
-                    && edge(x - 1, y) & UP != 0
-                    && edge(x - 1, y - 1) & DOWN != 0
-                    && edge(x, y - 1) & LEFT != 0
-                    && edge(x - 1, y - 1) & RIGHT != 0
-                {
-                    mask |= UP_LEFT;
-                }
-                if both(UP, RIGHT)
-                    && edge(x + 1, y) & UP != 0
-                    && edge(x + 1, y - 1) & DOWN != 0
-                    && edge(x, y - 1) & RIGHT != 0
-                    && edge(x + 1, y - 1) & LEFT != 0
-                {
-                    mask |= UP_RIGHT;
-                }
-                if both(DOWN, LEFT)
-                    && edge(x - 1, y) & DOWN != 0
-                    && edge(x - 1, y + 1) & UP != 0
-                    && edge(x, y + 1) & LEFT != 0
-                    && edge(x - 1, y + 1) & RIGHT != 0
-                {
-                    mask |= DOWN_LEFT;
-                }
-                if both(DOWN, RIGHT)
-                    && edge(x + 1, y) & DOWN != 0
-                    && edge(x + 1, y + 1) & UP != 0
-                    && edge(x, y + 1) & RIGHT != 0
-                    && edge(x + 1, y + 1) & LEFT != 0
-                {
-                    mask |= DOWN_RIGHT;
-                }
-                masks[node_index(x, y, height)] = mask;
+                masks.push(passage_mask(&edge, x, y));
             }
         }
         Self { masks, size, loops }
@@ -569,24 +592,35 @@ impl StaticGrid {
         ((0..width).contains(&x) && (0..height).contains(&y)).then(|| node_index(x, y, height))
     }
 
+    /// The mask of the tile at `(x, y)`, see [`Self::cell`].
+    fn mask_mut(&mut self, x: i32, y: i32) -> Option<&mut u8> {
+        let cell = self.cell(x, y)?;
+        self.masks.get_mut(cell)
+    }
+
     /// The non-`/v2` rule for a destination the half-tile test refuses:
     /// its mask becomes `0xFF`, and each neighbour
     /// gains the bit that enters it, but only if the neighbour already has an
     /// exit.
     fn open_destination(&mut self, (x, y): (i32, i32)) {
-        if let Some(cell) = self.cell(x, y) {
-            self.masks[cell] = 0xFF;
+        if let Some(mask) = self.mask_mut(x, y) {
+            *mask = 0xFF;
         }
-        for (nx, ny, bit) in [
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "(x, y) is the goal tile wrapped into 0..width and 0..height, so one step from it stays within i32"
+        )]
+        let around = [
             (x - 1, y, RIGHT),
             (x + 1, y, LEFT),
             (x, y - 1, DOWN),
             (x, y + 1, UP),
-        ] {
-            if let Some(cell) = self.cell(nx, ny)
-                && self.masks[cell] != 0
+        ];
+        for (nx, ny, bit) in around {
+            if let Some(mask) = self.mask_mut(nx, ny)
+                && *mask != 0
             {
-                self.masks[cell] |= bit;
+                *mask |= bit;
             }
         }
     }
@@ -618,12 +652,8 @@ impl ObstacleTable {
             }
             let claim = entity.id.wrapping_add(10);
             for (x, y) in footprint(entity) {
-                if let Some(cell) = table.cell(x, y, width) {
-                    table.cells[cell] = if table.cells[cell] == 0 {
-                        claim
-                    } else {
-                        CONTESTED
-                    };
+                if let Some(slot) = table.slot_mut(x, y, width) {
+                    *slot = if *slot == 0 { claim } else { CONTESTED };
                 }
             }
         }
@@ -631,23 +661,24 @@ impl ObstacleTable {
         if let Some(entity) = entities.iter().find(|entity| entity.id == mover) {
             let own = entity.id.wrapping_add(10);
             for (x, y) in footprint(entity) {
-                if let Some(cell) = table.cell(x, y, width)
-                    && table.cells[cell] == own
+                if let Some(slot) = table.slot_mut(x, y, width)
+                    && *slot == own
                 {
-                    table.cells[cell] = 0;
+                    *slot = 0;
                 }
             }
         }
         // A path may end on a tile an NPC holds: the 2x2 block at the goal
         // loses the cells that carry the goal's own value.
-        if let Some(held) = table.cell(goal.0, goal.1, width).map(|c| table.cells[c])
+        if let Some(&held) = table.slot(goal.0, goal.1, width)
             && held != 0
         {
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                if let Some(cell) = table.cell(goal.0 + dx, goal.1 + dy, width)
-                    && table.cells[cell] == held
+                if let Some(slot) =
+                    table.slot_mut(goal.0.wrapping_add(dx), goal.1.wrapping_add(dy), width)
+                    && *slot == held
                 {
-                    table.cells[cell] = 0;
+                    *slot = 0;
                 }
             }
         }
@@ -657,6 +688,17 @@ impl ObstacleTable {
     fn cell(&self, x: i32, y: i32, width: i32) -> Option<usize> {
         ((0..width).contains(&x) && (0..self.height).contains(&y))
             .then(|| node_index(x, y, self.height))
+    }
+
+    /// The value of the tile at `(x, y)`, `None` off the map.
+    fn slot(&self, x: i32, y: i32, width: i32) -> Option<&i32> {
+        self.cells.get(self.cell(x, y, width)?)
+    }
+
+    /// [`Self::slot`], to change.
+    fn slot_mut(&mut self, x: i32, y: i32, width: i32) -> Option<&mut i32> {
+        let cell = self.cell(x, y, width)?;
+        self.cells.get_mut(cell)
     }
 
     /// Whether a character holds tile `(x, y)`; off the map, nobody does.
@@ -672,6 +714,10 @@ impl ObstacleTable {
 /// The tiles an entity holds (spec 7.5): two wide when its half x is odd; at
 /// an odd half y, one row below it with the standard hitbox and two rows with
 /// the 1x1 hitbox; one row at an even half y.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "x and y are halved i32 coordinates (at most 2^30 in magnitude), so adding the 0..=1 offsets of a footprint cannot overflow"
+)]
 pub(crate) fn footprint(entity: &Entity) -> impl Iterator<Item = (i32, i32)> + use<> {
     let (half_x, half_y) = entity.half;
     let columns = if half_x % 2 != 0 { 2 } else { 1 };
@@ -681,7 +727,7 @@ pub(crate) fn footprint(entity: &Entity) -> impl Iterator<Item = (i32, i32)> + u
     } else if entity.full_hitbox {
         (half_y.div_euclid(2), 2)
     } else {
-        ((half_y + 1).div_euclid(2), 1)
+        (half_y.wrapping_add(1).div_euclid(2), 1)
     };
     (0..columns).flat_map(move |dx| (0..rows).map(move |dy| (x + dx, y + dy)))
 }
@@ -722,6 +768,10 @@ const NO_PARENT: usize = usize::MAX;
 
 impl Search<'_> {
     /// The search's distance estimate.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "both points are tiles of the map (start and goal are wrapped into it, neighbours stay on it), so every axis distance is below the map size, at most i32::MAX: the squares sum to less than 2^63 and the other operations stay far below it"
+    )]
     fn heuristic(&self, (x, y): (i32, i32), (goal_x, goal_y): (i32, i32)) -> i64 {
         let axis = |from: i32, to: i32, size: i32, looped: bool| {
             let distance = i64::from(from.abs_diff(to));
@@ -750,7 +800,16 @@ impl Search<'_> {
         let mut open = Heap::default();
         let goal_index = node_index(goal.0, goal.1, height);
         let start_index = node_index(start.0, start.1, height);
-        g[start_index] = 0;
+        let Some(start_cost) = g.get_mut(start_index) else {
+            // A start off the map has no search to run.
+            return Outcome {
+                found: false,
+                open_empty: true,
+                pops: 0,
+                path: Vec::new(),
+            };
+        };
+        *start_cost = 0;
         open.push(Entry {
             x: start.0,
             y: start.1,
@@ -759,24 +818,28 @@ impl Search<'_> {
         let directions: &[(i32, i32, u8)] = if self.eight { &EIGHT } else { &FOUR };
         let mut pops = 0u32;
         let mut found = false;
-        let mut budget = limit;
         // `maxPops--` then the empty test: at most `limit` iterations.
-        while budget > 0 {
-            budget -= 1;
+        for _ in 0..limit {
             let Some(node) = open.pop() else {
                 break;
             };
-            pops += 1;
+            pops = pops.wrapping_add(1);
             let index = node_index(node.x, node.y, height);
             if index == goal_index {
                 found = true;
                 break;
             }
-            let permissions = self.grid.masks[index];
+            let Some(&permissions) = self.grid.masks.get(index) else {
+                continue;
+            };
             for &(dx, dy, bit) in directions {
                 if permissions & bit == 0 {
                     continue;
                 }
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "node is a tile of the map (0..size, size at most i32::MAX), so one step from it stays within i32"
+                )]
                 let Some((nx, ny)) = self.neighbour(node.x + dx, node.y + dy) else {
                     continue;
                 };
@@ -789,15 +852,20 @@ impl Search<'_> {
                     continue;
                 }
                 let cost = if dx != 0 && dy != 0 { 101 } else { 100 };
-                let new_g = g[index] + cost;
+                // A popped node has been reached, so its cost is finite.
+                let new_g = g
+                    .get(index)
+                    .map_or(UNREACHED, |&here| here.saturating_add(cost));
                 let neighbour = node_index(nx, ny, height);
-                if new_g < g[neighbour] {
-                    g[neighbour] = new_g;
-                    parent[neighbour] = index;
+                if let (Some(best), Some(from)) = (g.get_mut(neighbour), parent.get_mut(neighbour))
+                    && new_g < *best
+                {
+                    *best = new_g;
+                    *from = index;
                     open.push(Entry {
                         x: nx,
                         y: ny,
-                        key: self.heuristic((nx, ny), goal) + new_g,
+                        key: self.heuristic((nx, ny), goal).saturating_add(new_g),
                     });
                 }
             }
@@ -821,7 +889,7 @@ impl Search<'_> {
         let axis = |value: i32, size: i32, looped: bool| {
             if looped {
                 Some(if value < 0 {
-                    size - 1
+                    size.saturating_sub(1)
                 } else if value >= size {
                     0
                 } else {
@@ -840,6 +908,10 @@ impl Search<'_> {
     /// the parent chain from the goal, reversed.
     fn walk_back(&self, parent: &[usize], goal_index: usize) -> Vec<(i32, i32)> {
         let height = usize::try_from(self.size.1).unwrap_or(1).max(1);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "height is at least 1 (`.max(1)` above), so the division and remainder never see 0"
+        )]
         let tile = |index: usize| {
             (
                 i32::try_from(index / height).unwrap_or(0),
@@ -885,6 +957,11 @@ impl Heap {
 
     /// sift `value` up from `hole` while the parent's key is
     /// strictly greater, so it stays below equal-key parents.
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "hole is a slot of items (the caller passes one below items.len()) and parent = (hole - 1) / 2 is below it, with hole > 0 by the loop condition"
+    )]
     fn sift_up(&mut self, mut hole: usize, value: Entry) {
         while hole > 0 {
             let parent = (hole - 1) / 2;
@@ -900,13 +977,18 @@ impl Heap {
 
     fn push(&mut self, value: Entry) {
         self.items.push(value);
-        let hole = self.items.len() - 1;
+        let hole = self.items.len().saturating_sub(1);
         self.sift_up(hole, value);
     }
 
     /// Takes the root, moves the hole down to a leaf through the better child
     /// (the right one when its key is not greater than the left's), and drops
     /// the old last element in by the push routine.
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "items is non-empty after the early return, so bottom = items.len() >= 1; hole < (bottom - 1) / 2 keeps child = 2 * hole + 2 below bottom; bottom - 2 is taken only when bottom is even, hence >= 2; every index is a hole or child below bottom"
+    )]
     fn pop(&mut self) -> Option<Entry> {
         let value = self.items.pop()?;
         if self.items.is_empty() {
@@ -934,24 +1016,40 @@ impl Heap {
 
 /// the answer for a found path (spec 7.8).
 fn render(path: &[(i32, i32)], request: &Request, size: (i32, i32)) -> String {
-    /// Numpad digit by `(dx + 1) * 3 + (dy + 1)`, y down.
-    const DIGITS: [char; 9] = ['7', '4', '1', '8', '5', '2', '9', '6', '3'];
     let mut out = String::new();
-    for (i, pair) in path.windows(2).enumerate() {
+    for (i, (from, to)) in steps(path).enumerate() {
         // A step is cut off, with no terminator, at the `/LEN=` cap.
         if request.len != 0 && i64::from(request.len) <= i64::try_from(i).unwrap_or(i64::MAX) {
             return out;
         }
-        let (from, to) = (pair[0], pair[1]);
         if request.positions {
             out.push_str(&format!("{},{}/", to.0, to.1));
         } else {
-            let (dx, dy) = step_delta(from, to, request, size);
-            out.push(DIGITS[usize::try_from((dx + 1) * 3 + (dy + 1)).unwrap_or(4)]);
+            out.push(numpad_digit(step_delta(from, to, request, size)));
         }
     }
     out.push_str(if request.positions { "END" } else { "/END" });
     out
+}
+
+/// Each step of `path` as the pair of tiles it goes between.
+fn steps(path: &[(i32, i32)]) -> impl Iterator<Item = ((i32, i32), (i32, i32))> {
+    path.iter().copied().zip(path.iter().copied().skip(1))
+}
+
+/// The numpad digit of a step `(dx, dy)`, y down, `5` for no step.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "dx and dy are -1, 0 or 1 (step_delta clamps them), so the index is 0..=8"
+)]
+fn numpad_digit((dx, dy): (i32, i32)) -> char {
+    /// Indexed by `(dx + 1) * 3 + (dy + 1)`.
+    const DIGITS: [char; 9] = ['7', '4', '1', '8', '5', '2', '9', '6', '3'];
+    usize::try_from((dx + 1) * 3 + (dy + 1))
+        .ok()
+        .and_then(|index| DIGITS.get(index))
+        .copied()
+        .unwrap_or('5')
 }
 
 /// A step's move on each axis, `-1`, `0` or `1`; a looping axis takes the
@@ -962,6 +1060,10 @@ fn step_delta(
     request: &Request,
     (width, height): (i32, i32),
 ) -> (i32, i32) {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "from and to are tiles of the map (0..size, size positive), so d is within +-size and d -+ size within +-size / 2"
+    )]
     let delta = |from: i32, to: i32, size: i32, looped: bool| {
         let mut d = to - from;
         if looped {
@@ -982,12 +1084,12 @@ fn step_delta(
 /// What each step of `path` stores in an XY array: the tile it reaches with
 /// `/POS`, else its move on each axis ([`step_delta`]).
 fn step_values(path: &[(i32, i32)], request: &Request, size: (i32, i32)) -> Vec<(i32, i32)> {
-    path.windows(2)
-        .map(|pair| {
+    steps(path)
+        .map(|(from, to)| {
             if request.positions {
-                pair[1]
+                to
             } else {
-                step_delta(pair[0], pair[1], request, size)
+                step_delta(from, to, request, size)
             }
         })
         .collect()

@@ -43,7 +43,11 @@ pub struct LoopTags {
 pub fn loop_tags(bytes: &[u8]) -> Option<LoopTags> {
     let (text, unit) = if bytes.starts_with(b"OggS") {
         (
-            tag_text(&bytes[..bytes.len().min(OGG_TAG_WINDOW)]),
+            tag_text(
+                bytes
+                    .split_at_checked(OGG_TAG_WINDOW)
+                    .map_or(bytes, |(head, _)| head),
+            ),
             LoopUnit::Samples,
         )
     } else if bytes.starts_with(b"ID3") {
@@ -87,7 +91,9 @@ fn tag_text(bytes: &[u8]) -> Vec<u8> {
 fn number_after(text: &[u8], keys: &[&[u8]]) -> Option<u64> {
     keys.iter().find_map(|key| {
         let at = text.windows(key.len()).position(|window| window == *key)?;
-        let digits: Vec<u8> = text[at + key.len()..]
+        let digits: Vec<u8> = text
+            .get(at..)?
+            .strip_prefix(*key)?
             .iter()
             .copied()
             .take_while(u8::is_ascii_digit)
@@ -133,11 +139,20 @@ impl LoopedSamples {
     /// `samples` of `channels` channels, looping over the frames
     /// `region` (see [`loop_region`]); `None` when `region` lies outside
     /// the samples or `channels` is 0.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "`loop_start < loop_end <= samples.len() / channels` is checked above, so both \
+                  products are at most `samples.len()`"
+    )]
     pub fn new(samples: Arc<[f32]>, channels: u16, region: (usize, usize)) -> Option<Self> {
         let channels = usize::from(channels);
         let (loop_start, loop_end) = region;
-        let fits = channels > 0 && loop_start < loop_end && loop_end <= samples.len() / channels;
-        fits.then_some(Self {
+        // `None` for 0 channels.
+        let frames = samples.len().checked_div(channels)?;
+        if loop_start >= loop_end || loop_end > frames {
+            return None;
+        }
+        Some(Self {
             samples,
             loop_start: loop_start * channels,
             loop_end: loop_end * channels,
@@ -154,7 +169,7 @@ impl Iterator for LoopedSamples {
             self.position = self.loop_start;
         }
         let sample = self.samples.get(self.position).copied();
-        self.position += 1;
+        self.position = self.position.saturating_add(1);
         sample
     }
 }

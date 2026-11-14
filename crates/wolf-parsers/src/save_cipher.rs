@@ -12,6 +12,7 @@
 
 use thiserror::Error;
 
+use crate::bounded::u32_to_usize;
 use crate::legacy_cipher::decrypt_dat_payload;
 use crate::text::decode_shift_jis;
 
@@ -63,7 +64,12 @@ impl MsvcLcg {
 
     /// The next keystream byte, `(rand() & 0xFF000) >> 12`.
     pub fn mask(&mut self) -> u8 {
-        ((self.rand() & 0x000f_f000) >> 12) as u8
+        #[allow(
+            clippy::as_conversions,
+            reason = "the value is masked to 0xFF000 and shifted right by 12 just above, so it is at most 0xFF"
+        )]
+        let byte = ((self.rand() & 0x000f_f000) >> 12) as u8;
+        byte
     }
 }
 
@@ -80,11 +86,12 @@ impl Mt19937 {
 
     pub fn new(seed: u32) -> Self {
         let mut state = [seed; Self::N];
-        for (i, n) in (1..Self::N).zip(1u32..) {
-            let prev = state[i - 1];
-            state[i] = 1_812_433_253u32
+        let mut prev = seed;
+        for (slot, n) in state.iter_mut().skip(1).zip(1u32..) {
+            prev = 1_812_433_253u32
                 .wrapping_mul(prev ^ (prev >> 30))
                 .wrapping_add(n);
+            *slot = prev;
         }
         Self {
             state,
@@ -92,6 +99,11 @@ impl Mt19937 {
         }
     }
 
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "`state` is `[u32; N]`: `i` runs over `0..N` and the two other indexes are reduced `% N`; `i + 1` and `i + M` stay far below `usize::MAX`"
+    )]
     fn twist(&mut self) {
         for i in 0..Self::N {
             let y = (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % Self::N] & 0x7fff_ffff);
@@ -104,6 +116,11 @@ impl Mt19937 {
         self.index = 0;
     }
 
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "`index` is below `N` after the refresh above (which resets it to 0) and grows by one per call, so the read is in range and the increment cannot overflow"
+    )]
     pub fn next_u32(&mut self) -> u32 {
         if self.index >= Self::N {
             self.twist();
@@ -125,30 +142,46 @@ fn v3_table(keys: [u8; 3]) -> [u8; V3_TABLE_LEN] {
     let seed = seed ^ (seed >> 17);
     let seed = seed ^ (seed << 5);
     let mut mt = Mt19937::new(seed);
+    #[allow(
+        clippy::as_conversions,
+        reason = "the word is masked with 0xff just before the cast"
+    )]
     std::array::from_fn(|_| (mt.next_u32() & 0xff) as u8)
 }
 
 /// XORs `data[20..]` with the keystream table, indexed by file offset.
 fn v3_xor(data: &mut [u8], keys: [u8; 3]) {
     let table = v3_table(keys);
-    for (i, byte) in data.iter_mut().enumerate().skip(NATIVE_HEADER_LEN) {
-        *byte ^= table[i % V3_TABLE_LEN];
+    // The table repeats by file offset, and the first masked byte is at offset 20.
+    let masks = table.iter().cycle().skip(NATIVE_HEADER_LEN);
+    for (byte, &mask) in data.iter_mut().skip(NATIVE_HEADER_LEN).zip(masks) {
+        *byte ^= mask;
     }
 }
 
 /// Swaps the two 20-byte spans header bytes 11 and 14 select.
 /// It is its own inverse. A file too short to hold both spans is left as is.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`b11` and `b14` are single bytes, so `first` is at most 49 and `second` at most 119: no `usize` overflow"
+)]
 fn v3_swap(data: &mut [u8]) {
     let (Some(&b11), Some(&b14)) = (data.get(11), data.get(14)) else {
         return;
     };
     let first = usize::from(b11) % 30 + NATIVE_HEADER_LEN;
     let second = usize::from(b14) % 40 + 80;
-    if data.len() < second + V3_SWAP_LEN {
+    let Some((head, tail)) = data.split_at_mut_checked(second) else {
         return;
+    };
+    // `first + 20 <= 69 < second`, so the first span is always inside `head`;
+    // a file too short for the second span fails the `tail` lookup.
+    if let (Some(a), Some(b)) = (
+        head.get_mut(first..first + V3_SWAP_LEN),
+        tail.get_mut(..V3_SWAP_LEN),
+    ) {
+        a.swap_with_slice(b);
     }
-    let (head, tail) = data.split_at_mut(second);
-    head[first..first + V3_SWAP_LEN].swap_with_slice(&mut tail[..V3_SWAP_LEN]);
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -193,7 +226,7 @@ impl NativeSaveCipher {
     /// opens too.
     pub fn decrypt_v2_payload(data: &[u8]) -> Result<Vec<u8>, SaveCipherError> {
         let (header, body) = data
-            .split_at_checked(NATIVE_HEADER_LEN)
+            .split_first_chunk::<NATIVE_HEADER_LEN>()
             .ok_or(SaveCipherError::TooShort { len: data.len() })?;
         let (flag, mode) = (header[6], header[8]);
         if flag != 0 && mode != 0 {
@@ -242,21 +275,20 @@ impl NativeSaveCipher {
         let mut data = data.to_vec();
         v3_swap(&mut data);
         v3_xor(&mut data, [header[0], header[1], header[5]]);
-        let body = &data[NATIVE_HEADER_LEN..];
-        let sizes = body.get(..V3_SIZES_LEN).ok_or(SaveCipherError::Truncated)?;
-        let word = |at: usize| {
-            usize::try_from(u32::from_le_bytes(sizes[at..at + 4].try_into().unwrap()))
-                .unwrap_or(usize::MAX)
-        };
-        let (decompressed_len, compressed_len) = (word(0), word(4));
-        let block = &body[V3_SIZES_LEN..];
-        if compressed_len > block.len() {
+        let body = data
+            .get(NATIVE_HEADER_LEN..)
+            .ok_or(SaveCipherError::Truncated)?;
+        let (sizes, block) = body
+            .split_first_chunk::<V3_SIZES_LEN>()
+            .ok_or(SaveCipherError::Truncated)?;
+        let [d0, d1, d2, d3, c0, c1, c2, c3] = *sizes;
+        let decompressed_len = u32_to_usize(u32::from_le_bytes([d0, d1, d2, d3]));
+        let compressed_len = u32_to_usize(u32::from_le_bytes([c0, c1, c2, c3]));
+        let Some(extra) = block.len().checked_sub(compressed_len) else {
             return Err(SaveCipherError::Truncated);
-        }
-        if compressed_len < block.len() {
-            return Err(SaveCipherError::TrailingData {
-                extra: block.len() - compressed_len,
-            });
+        };
+        if extra > 0 {
+            return Err(SaveCipherError::TrailingData { extra });
         }
         // An LZ4 block expands at most 255-fold; a larger claim is corrupt
         // and must not size an allocation.
@@ -291,7 +323,11 @@ impl NativeSaveCipher {
         header[14] = byte14;
         [header[4], header[7]] = Self::v3_checksum(salt, payload).to_be_bytes();
         let compressed = lz4_flex::block::compress(payload);
-        let mut envelope = Vec::with_capacity(V3_SIZES_LEN + compressed.len());
+        let mut envelope = Vec::with_capacity(compressed.len().saturating_add(V3_SIZES_LEN));
+        #[allow(
+            clippy::expect_used,
+            reason = "the signature is infallible and the engine's own save payload cannot reach 4 GiB, which the 32-bit size fields of the format could not hold either"
+        )]
         let size = |bytes: &[u8]| u32::try_from(bytes.len()).expect("a save fits a 32-bit size");
         envelope.extend_from_slice(&size(payload).to_le_bytes());
         envelope.extend_from_slice(&size(&compressed).to_le_bytes());
@@ -313,14 +349,14 @@ impl NativeSaveCipher {
     /// encrypted with `keys`. Game.exe fills the unused header bytes with
     /// noise, which it never reads.
     pub fn encrypt_v2(payload: &[u8], keys: [u8; 3]) -> Vec<u8> {
-        let mut out = vec![0; NATIVE_HEADER_LEN];
-        out[0] = keys[0];
-        out[2] = byte_sum(payload);
-        out[3] = keys[1];
-        out[9] = keys[2];
-        out.extend_from_slice(payload);
-        decrypt_dat_payload(&mut out[NATIVE_HEADER_LEN..], keys);
-        out
+        let mut header = [0u8; NATIVE_HEADER_LEN];
+        header[0] = keys[0];
+        header[2] = byte_sum(payload);
+        header[3] = keys[1];
+        header[9] = keys[2];
+        let mut encrypted = payload.to_vec();
+        decrypt_dat_payload(&mut encrypted, keys);
+        [header.as_slice(), &encrypted].concat()
     }
 
     /// The v3 16-bit checksum of the uncompressed `payload` for `salt`
@@ -370,17 +406,19 @@ impl SaveHeaderRecord {
             None => return Err(SaveCipherError::Truncated),
         };
         let truncated = || SaveCipherError::Truncated;
-        let len = u16::from_le_bytes(rest.get(..2).ok_or_else(truncated)?.try_into().unwrap());
-        let len = usize::from(len);
-        let title_raw = rest.get(2..2 + len).ok_or_else(truncated)?.to_vec();
-        let magic = rest.get(2 + len..4 + len).ok_or_else(truncated)?;
-        let version_magic = u16::from_le_bytes([magic[0], magic[1]]);
+        let (len, rest) = rest.split_first_chunk::<2>().ok_or_else(truncated)?;
+        let len = usize::from(u16::from_le_bytes(*len));
+        let (title_raw, rest) = rest.split_at_checked(len).ok_or_else(truncated)?;
+        let (magic, rest) = rest.split_first_chunk::<2>().ok_or_else(truncated)?;
+        let version_magic = u16::from_le_bytes(*magic);
+        // Delimiter, length, title and magic: everything up to `rest`.
+        let consumed = payload.len().saturating_sub(rest.len());
         Ok((
             Self {
-                title_raw,
+                title_raw: title_raw.to_vec(),
                 version_magic,
             },
-            1 + 2 + len + 2,
+            consumed,
         ))
     }
 

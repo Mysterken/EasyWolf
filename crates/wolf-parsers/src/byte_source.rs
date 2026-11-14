@@ -47,7 +47,7 @@ fn out_of_range() -> io::Error {
 
 impl ByteSource for [u8] {
     fn len(&self) -> u64 {
-        <[u8]>::len(self) as u64
+        u64::try_from(<[u8]>::len(self)).unwrap_or(u64::MAX)
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
@@ -64,7 +64,7 @@ impl ByteSource for [u8] {
 
 impl ByteSource for Vec<u8> {
     fn len(&self) -> u64 {
-        self.as_slice().len() as u64
+        u64::try_from(self.as_slice().len()).unwrap_or(u64::MAX)
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {

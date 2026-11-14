@@ -82,6 +82,10 @@ pub const SYSTEM_EVENT_ACTIVE: i32 = 9_000_013;
 const SYSTEM_HERO_MOVING: u32 = 35;
 /// The farthest half-tile position (per axis) command 130 may put a map
 /// event at; a safety bound, far beyond any map, not a Game.exe limit.
+#[allow(
+    clippy::as_conversions,
+    reason = "a const initializer cannot call `From`, and `i16::MAX` widens losslessly to `i32`"
+)]
 const MAX_EVENT_TRANSFER_UNITS: i32 = i16::MAX as i32;
 
 /// Low nibble of a page condition operator: the condition is in use.
@@ -101,20 +105,24 @@ const PAGE_SELF_VARIABLE_OFFSET: i32 = 100_000;
 /// [`Comparison`]: every Sample Game page uses `2`, `==`). Unknown
 /// comparisons fail.
 pub fn page_conditions_hold(page: &WolfEventPage, vars: &VariableStore, scope: EventScope) -> bool {
-    (0..4).all(|i| {
-        let operator = page.condition_operators[i];
-        if operator & CONDITION_ENABLED_MASK == 0 {
-            return true;
-        }
-        let Some(comparison) = Comparison::from_code(i32::from(operator >> 4)) else {
-            return false;
-        };
-        let mut variable = page.condition_variables[i];
-        if PAGE_SELF_VARIABLE_ALIASES.contains(&variable) {
-            variable += PAGE_SELF_VARIABLE_OFFSET;
-        }
-        comparison.holds(vars.get_int(scope, variable), page.condition_values[i])
-    })
+    page.condition_operators
+        .into_iter()
+        .zip(page.condition_variables)
+        .zip(page.condition_values)
+        .all(|((operator, variable), value)| {
+            if operator & CONDITION_ENABLED_MASK == 0 {
+                return true;
+            }
+            let Some(comparison) = Comparison::from_code(i32::from(operator >> 4)) else {
+                return false;
+            };
+            let variable = if PAGE_SELF_VARIABLE_ALIASES.contains(&variable) {
+                variable.wrapping_add(PAGE_SELF_VARIABLE_OFFSET)
+            } else {
+                variable
+            };
+            comparison.holds(vars.get_int(scope, variable), value)
+        })
 }
 
 /// Index of the page `event` shows on map `map_id`: the highest whose start
@@ -124,9 +132,13 @@ pub fn active_page_index(event: &WolfMapEvent, vars: &VariableStore, map_id: u32
         map_id,
         event_id: event.id,
     };
-    (0..event.pages.len())
+    event
+        .pages
+        .iter()
+        .enumerate()
         .rev()
-        .find(|&i| page_conditions_hold(&event.pages[i], vars, scope))
+        .find(|(_, page)| page_conditions_hold(page, vars, scope))
+        .map(|(index, _)| index)
 }
 
 /// Whether the main event's `signal` moves the hero to another place (a
@@ -144,9 +156,23 @@ fn shadow_number(graphic: u8) -> i32 {
 /// A drawn position in pixels as Game.exe keeps it, in quarter pixels
 /// (rounded to the nearest).
 fn quarter_pixels((x, y): (f32, f32)) -> (i32, i32) {
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float to int `as` saturates, which is the intended clamp of an absurd position"
+    )]
     let quarter = |pixels: f32| (pixels * 4.0).round() as i32;
     (quarter(x), quarter(y))
+}
+
+/// The numpad digit of `direction` (its discriminant: 2 down, 4 left, 6 right, 8 up, ...).
+fn numpad_digit(direction: Direction) -> u8 {
+    #[allow(
+        clippy::as_conversions,
+        reason = "`Direction` is `repr(u8)` and its discriminants are the numpad digits"
+    )]
+    let digit = direction as u8;
+    digit
 }
 
 fn takes_the_host(signal: Option<&InterpreterSignal>) -> bool {
@@ -587,7 +613,8 @@ impl EventRunner {
             let Ok(id) = u32::try_from(saved.id) else {
                 continue;
             };
-            let Some(index) = events.iter().position(|event| event.id == id) else {
+            let Some((index, event)) = events.iter().enumerate().find(|(_, event)| event.id == id)
+            else {
                 continue;
             };
             let Some(actor) = self.actors.get_mut(index) else {
@@ -595,7 +622,7 @@ impl EventRunner {
             };
             let page_graphic = actor
                 .page
-                .and_then(|page| events[index].pages.get(page))
+                .and_then(|page| event.pages.get(page))
                 .map_or("", |page| page.graphic_name.as_str());
             let sprite = (!saved.graphic.is_empty() && saved.graphic != page_graphic)
                 .then(|| saved.graphic.clone());
@@ -648,13 +675,17 @@ impl EventRunner {
         let screen = self.screen_size();
         let grid = self.map_grid(collision);
         let hero_position = Self::hero_position(player);
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "a tile size is a few dozen pixels, exact in f32"
+        )]
         let tile_px = tile_size as f32;
         let info = &mut self.world.map_info;
         info.hero = CharacterInfo {
             position: hero_position,
             quarter_pixel: quarter_pixels(player.render_position(tile_px)),
-            direction: player.facing as u8,
+            direction: numpad_digit(player.facing),
             event: None,
             lift: self.hero.lift(tile_size),
             pattern: i32::try_from(player.animation_column()).unwrap_or(1),
@@ -671,7 +702,7 @@ impl EventRunner {
                 } else {
                     follower.position()
                 },
-                direction: follower.facing as u8,
+                direction: numpad_digit(follower.facing),
             }));
         let characters = self.actors.len().min(events.len());
         info.graphics.resize_with(characters, String::new);
@@ -693,7 +724,7 @@ impl EventRunner {
                 CharacterInfo {
                     position,
                     quarter_pixel: quarter_pixels(actor.render_position(tile_px)),
-                    direction: actor.body.facing as u8,
+                    direction: numpad_digit(actor.body.facing),
                     event: Some(EventInfo {
                         id: event.id,
                         page: actor.page.filter(|_| page.is_some()),
@@ -744,7 +775,7 @@ impl EventRunner {
         let map = collision.map;
         let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         if self.grid.size != (size(map.width), size(map.height))
-            || self.grid.layers != map.layer_count as usize
+            || usize::try_from(map.layer_count) != Ok(self.grid.layers)
             || self.grid.tiles != map.tiles
             || !collision.is_tileset_of(&self.grid)
         {
@@ -773,14 +804,22 @@ impl EventRunner {
         let tile = self.tile_size;
         self.apply_camera_writes();
         let screen = self.screen_size();
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "a tile size is a few dozen pixels, exact in f32"
+        )]
         let tile_px = tile as f32;
         let (x, y) = player.render_position(tile_px);
         let map = |n: u32| i32::try_from(n).unwrap_or(i32::MAX).saturating_mul(tile);
         let map_size = (map(collision.map.width), map(collision.map.height));
         let followed = follow_camera((x + tile_px / 2.0, y + tile_px / 2.0), screen, map_size);
         let (x, y) = self.world.screen_scroll.camera(followed);
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "a float to int `as` saturates, which is the intended clamp of an absurd camera position"
+        )]
         let camera = (x as i32, y as i32);
         self.world.variables.camera = camera;
         self.world.variables.camera_space = CameraSpace {
@@ -824,8 +863,7 @@ impl EventRunner {
     }
 
     /// Map event `index` as the path search's obstacle table holds it.
-    fn path_entity(&self, events: &[WolfMapEvent], index: usize) -> Entity {
-        let event = &events[index];
+    fn path_entity(&self, index: usize, event: &WolfMapEvent) -> Entity {
         let actor = self.actors.get(index);
         let page = self.active_page_at(index, event);
         let at = actor.map_or(HalfPoint::of_tile(event.x, event.y), EventActor::position);
@@ -849,10 +887,10 @@ impl EventRunner {
     /// below (or two rows with the 1x1 hitbox) when it stands half a tile off
     /// a row. Empty for no such event.
     pub fn event_tiles(&self, events: &[WolfMapEvent], index: usize) -> Vec<(i32, i32)> {
-        if index >= events.len() {
+        let Some(event) = events.get(index) else {
             return Vec::new();
-        }
-        find_path::footprint(&self.path_entity(events, index)).collect()
+        };
+        find_path::footprint(&self.path_entity(index, event)).collect()
     }
 
     /// The hero and the map events as the path search's obstacle table
@@ -884,7 +922,12 @@ impl EventRunner {
         };
         entities.clear();
         entities.push(hero);
-        entities.extend((0..events.len()).map(|index| self.path_entity(events, index)));
+        entities.extend(
+            events
+                .iter()
+                .enumerate()
+                .map(|(index, event)| self.path_entity(index, event)),
+        );
     }
 
     /// The characters Game.exe tests a step against with half-tile
@@ -1140,13 +1183,15 @@ impl EventRunner {
                 .holds_events(&self.world.transition);
         let mut transfer = None;
         for (index, event) in events.iter().enumerate() {
-            if index < self.actors.len() {
-                self.actors[index].step_erase();
+            if let Some(actor) = self.actors.get_mut(index) {
+                actor.step_erase();
                 self.move_actor(index, player, events, map, autonomous, None);
-                self.actors[index].body.tick_walking_pose();
-                self.actors[index].effects.tick();
-                let at = self.actors[index].position();
-                self.mark_if_touching(events, map, player, index, at);
+                if let Some(actor) = self.actors.get_mut(index) {
+                    actor.body.tick_walking_pose();
+                    actor.effects.tick();
+                    let at = actor.position();
+                    self.mark_if_touching(events, map, player, index, at);
+                }
             }
             if let Some(&(_, page_index)) = shown.iter().find(|(id, _)| *id == event.id)
                 && self.may_start(index)
@@ -1259,6 +1304,10 @@ impl EventRunner {
     ///    started this tick takes its first step this tick; then the screen
     ///    tone and flash; then the transition of
     ///    command 162 counts down.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear sequence of the frame's phases in Game.exe's order, with a comment at each"
+    )]
     pub fn tick(
         &mut self,
         player: &mut Player,
@@ -1605,8 +1654,9 @@ impl EventRunner {
     /// is not being erased is marked to start.
     fn apply_start_requests(&mut self, events: &[WolfMapEvent]) {
         for id in std::mem::take(&mut self.world.start_requests) {
-            if let Some(index) = events.iter().position(|event| event.id == id)
-                && self.active_page_at(index, &events[index]).is_some()
+            if let Some((index, event)) =
+                events.iter().enumerate().find(|(_, event)| event.id == id)
+                && self.active_page_at(index, event).is_some()
                 && self.may_start(index)
             {
                 self.mark(index);
@@ -1905,20 +1955,25 @@ impl EventRunner {
         autonomous: bool,
         start: Option<MoveRoute>,
     ) {
+        let Some(actor) = self.actors.get(index) else {
+            return;
+        };
         let page = events
             .get(index)
             .and_then(|event| self.active_page_at(index, event));
         // A forced route belongs to the character, not to its page:
         // an event showing none still steps it. Everything else about a
         // pageless event stands still.
-        if page.is_none() && start.is_none() && !self.actors[index].has_forced_route() {
+        if page.is_none() && start.is_none() && !actor.has_forced_route() {
             return;
         }
         // An actor the tick leaves where it is, or whose move timer has not
         // run out, reads no obstacles: skip building the tables of them.
         let frame_step = self.world.frame_step;
-        if start.is_none() && !self.actors[index].needs_route_world(page, autonomous, frame_step) {
-            self.actors[index].tick_without_world(page, autonomous, frame_step);
+        if start.is_none() && !actor.needs_route_world(page, autonomous, frame_step) {
+            if let Some(actor) = self.actors.get_mut(index) {
+                actor.tick_without_world(page, autonomous, frame_step);
+            }
             return;
         }
         let leader = (player.tile_x, player.tile_y);
@@ -1928,8 +1983,11 @@ impl EventRunner {
                     world: map,
                     occupants,
                     mover_is_hero: false,
-                    mover_has_graphic: page
-                        .is_some_and(|page| Self::shows_graphic(&this.actors[index], page)),
+                    mover_has_graphic: page.is_some_and(|page| {
+                        this.actors
+                            .get(index)
+                            .is_some_and(|actor| Self::shows_graphic(actor, page))
+                    }),
                 };
                 this.tick_actor(index, page, player, events, map, &world, autonomous, start);
             });
@@ -1946,7 +2004,10 @@ impl EventRunner {
         // a step refused, or tried by a page with a range,
         // checks for the hero where it leads.
         let ranged = page.is_some_and(|p| p.contact_width != 0 || p.contact_height != 0);
-        if let Some(attempt) = self.actors[index].take_step_attempt()
+        if let Some(attempt) = self
+            .actors
+            .get_mut(index)
+            .and_then(EventActor::take_step_attempt)
             && (attempt.refused || ranged)
         {
             self.mark_if_touching(events, map, player, index, attempt.target);
@@ -1967,6 +2028,9 @@ impl EventRunner {
         autonomous: bool,
         start: Option<MoveRoute>,
     ) {
+        let Some(event) = events.get(index) else {
+            return;
+        };
         let mut entities = std::mem::take(&mut self.scratch.entities);
         self.path_entities_into(events, player, &mut entities);
         let context = RouteContext {
@@ -1984,18 +2048,20 @@ impl EventRunner {
         };
         let scope = EventScope {
             map_id: self.map_id,
-            event_id: events[index].id,
+            event_id: event.id,
         };
         let mut host = RouteWorld::new(&mut self.world, &mut self.route_sounds, scope);
-        match (start, page) {
-            (Some(request), _) => self.actors[index].start_forced_route(
-                request.route,
-                request.common_event,
-                &context,
-                &mut host,
-            ),
-            (None, Some(page)) => self.actors[index].tick(page, &context, &mut host, autonomous),
-            (None, None) => self.actors[index].tick_forced(&context, &mut host),
+        if let Some(actor) = self.actors.get_mut(index) {
+            match (start, page) {
+                (Some(request), _) => actor.start_forced_route(
+                    request.route,
+                    request.common_event,
+                    &context,
+                    &mut host,
+                ),
+                (None, Some(page)) => actor.tick(page, &context, &mut host, autonomous),
+                (None, None) => actor.tick_forced(&context, &mut host),
+            }
         }
         self.scratch.entities = entities;
     }
@@ -2095,7 +2161,9 @@ impl EventRunner {
                     change_body(player, &request.change);
                 }
                 Some(index) => {
-                    let actor = &mut self.actors[index];
+                    let Some(actor) = self.actors.get_mut(index) else {
+                        continue;
+                    };
                     change_settings(actor, &request.change);
                     change_body(&mut actor.body, &request.change);
                 }
@@ -2112,7 +2180,7 @@ impl EventRunner {
             tile: (player.tile_x, player.tile_y),
             position: (position.x, position.y),
             height: self.hero.height,
-            facing: i32::from(player.facing as u8),
+            facing: i32::from(numpad_digit(player.facing)),
             pixel: player.pixel,
         };
         self.world
@@ -2173,7 +2241,11 @@ impl EventRunner {
                 let has_graphic = events
                     .get(index)
                     .and_then(|event| self.active_page_at(index, event))
-                    .is_some_and(|page| Self::shows_graphic(&self.actors[index], page));
+                    .is_some_and(|page| {
+                        self.actors
+                            .get(index)
+                            .is_some_and(|actor| Self::shows_graphic(actor, page))
+                    });
                 let occupants = self.unit_occupants(events, Some(index), Some(player));
                 let world = UnitOccupants {
                     world: map,
@@ -2181,7 +2253,9 @@ impl EventRunner {
                     mover_is_hero: false,
                     mover_has_graphic: has_graphic,
                 };
-                self.actors[index].body.pixel_move(x, y, tile_size, &world);
+                if let Some(actor) = self.actors.get_mut(index) {
+                    actor.body.pixel_move(x, y, tile_size, &world);
+                }
             }
         }
     }
@@ -2320,8 +2394,12 @@ impl EventRunner {
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
     ) {
-        for k in 0..FOLLOWER_COUNT {
-            if self.follower_actors[k].has_forced_route() {
+        for k in 0..self.follower_actors.len() {
+            if self
+                .follower_actors
+                .get(k)
+                .is_some_and(EventActor::has_forced_route)
+            {
                 self.step_follower(k, player, events, map, None);
             }
         }
@@ -2391,20 +2469,25 @@ impl EventRunner {
             &mut self.route_sounds,
             trigger_scope(self.map_id),
         );
-        let actor = &mut self.follower_actors[k];
+        let (Some(actor), Some(follower)) =
+            (self.follower_actors.get_mut(k), player.followers.get_mut(k))
+        else {
+            self.scratch.entities = entities;
+            return;
+        };
         actor.body.step_units = player.step_units;
         actor.body.full_hitbox = player.full_hitbox;
         actor.body.speed_table = player.speed_table;
         actor.body.tile_size = player.tile_size;
-        player.followers[k].lend_to(&mut actor.body);
+        follower.lend_to(&mut actor.body);
         match start {
             Some(request) => {
                 actor.start_forced_route(request.route, request.common_event, &context, &mut host);
             }
             None => actor.tick_hero(&context, &mut host),
         }
-        player.followers[k].take_from(&actor.body);
-        player.followers[k].routed = actor.has_forced_route();
+        follower.take_from(&actor.body);
+        follower.routed = actor.has_forced_route();
         self.scratch.entities = entities;
     }
 

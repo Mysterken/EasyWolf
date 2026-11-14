@@ -71,7 +71,11 @@ fn truncate(value: f64) -> i32 {
     if value.is_nan() || value <= -2_147_483_649.0 || value >= 2_147_483_648.0 {
         i32::MIN
     } else {
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "the range check above keeps the value inside `i32`, so the cast only drops the fraction"
+        )]
         let truncated = value as i32;
         truncated
     }

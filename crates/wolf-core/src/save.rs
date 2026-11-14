@@ -688,6 +688,32 @@ pub struct MapTileset {
     pub passability: Vec<i32>,
 }
 
+/// `n` as an index; a number no index holds (a `usize` narrower than `u32`) reads as past every
+/// list.
+fn to_usize(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+/// The place of the cell at `layer`, row `y` and column `x` in a grid held layer by layer, row by
+/// row, of `h` rows and `w` columns; `None` when the index does not fit.
+fn cell_index(layer: usize, y: usize, x: usize, h: usize, w: usize) -> Option<usize> {
+    layer
+        .checked_mul(h)?
+        .checked_add(y)?
+        .checked_mul(w)?
+        .checked_add(x)
+}
+
+/// The id of the global number `index` of bank `bank` (a bank holds [`BANK_SIZE`] numbers).
+pub(crate) fn global_number(bank: u32, index: u32) -> Option<u32> {
+    bank.checked_mul(BANK_SIZE)?.checked_add(index)
+}
+
+/// The place of word `index` of a run of 4-byte words that starts at `start`.
+fn word_offset(start: usize, index: usize) -> Option<usize> {
+    start.checked_add(index.checked_mul(4)?)
+}
+
 /// The tiles of a map in the order of the state stream: layer, then column,
 /// then row. The ids are the map file's (the Sample Game's map 1 saved by
 /// Game.exe holds the ids of `SampleMapA.mps` unchanged).
@@ -704,14 +730,23 @@ impl MapTiles {
     /// whole grid of the size, or holds an id a stream cannot (the stream
     /// then keeps its own tiles).
     pub fn from_rows(size: (u32, u32, u32), tiles: &[u32]) -> Option<Self> {
-        let (w, h, layers) = (size.0 as usize, size.1 as usize, size.2 as usize);
-        if w.checked_mul(h)?.checked_mul(layers)? != tiles.len() {
+        let (w, h, layers) = (to_usize(size.0), to_usize(size.1), to_usize(size.2));
+        let layer_len = w.checked_mul(h)?;
+        if layer_len.checked_mul(layers)? != tiles.len() {
             return None;
         }
-        let ids = (0..layers)
-            .flat_map(|layer| (0..w).flat_map(move |x| (0..h).map(move |y| (layer, x, y))))
-            .map(|(layer, x, y)| i32::try_from(tiles[(layer * h + y) * w + x]).ok())
-            .collect::<Option<Vec<_>>>()?;
+        let mut ids = Vec::with_capacity(tiles.len());
+        // A grid with no cell has no layer to walk (and `chunks_exact` takes no zero size).
+        if layer_len > 0 {
+            for layer in tiles.chunks_exact(layer_len) {
+                // Column by column, each column read down the rows.
+                for x in 0..w {
+                    for row in layer.chunks_exact(w) {
+                        ids.push(i32::try_from(*row.get(x)?).ok()?);
+                    }
+                }
+            }
+        }
         Some(Self { size, ids })
     }
 
@@ -723,26 +758,40 @@ impl MapTiles {
     /// whole grid of its size.
     pub fn apply_to(&self, map: &mut WolfMap) {
         let (w, h, layers) = (
-            self.size.0 as usize,
-            self.size.1 as usize,
-            self.size.2 as usize,
+            to_usize(self.size.0),
+            to_usize(self.size.1),
+            to_usize(self.size.2),
         );
-        if w.checked_mul(h).and_then(|cells| cells.checked_mul(layers)) != Some(self.ids.len()) {
+        let Some(layer_len) = w.checked_mul(h) else {
+            return;
+        };
+        if layer_len.checked_mul(layers) != Some(self.ids.len()) {
             return;
         }
         let kept = |layer: usize, x: usize, y: usize| {
-            let (old_w, old_h) = (map.width as usize, map.height as usize);
-            (x < old_w && y < old_h && layer < map.layer_count as usize)
-                .then(|| map.tiles.get((layer * old_h + y) * old_w + x).copied())
+            let (old_w, old_h) = (to_usize(map.width), to_usize(map.height));
+            (x < old_w && y < old_h && layer < to_usize(map.layer_count))
+                .then(|| {
+                    let at = cell_index(layer, y, x, old_h, old_w)?;
+                    map.tiles.get(at).copied()
+                })
                 .flatten()
                 .unwrap_or(NO_TILE)
         };
         // Stream order is layer, column, row; the map's is layer, row, column.
         let mut tiles = vec![NO_TILE; self.ids.len()];
-        for (at, &id) in self.ids.iter().enumerate() {
-            let (layer, x, y) = (at / (w * h), at % (w * h) / h, at % h);
-            tiles[(layer * h + y) * w + x] =
-                u32::try_from(id).unwrap_or_else(|_| kept(layer, x, y));
+        // A grid with no cell holds no id (and `chunks_exact` takes no zero size).
+        if layer_len > 0 {
+            for (layer, ids) in self.ids.chunks_exact(layer_len).enumerate() {
+                for (x, column) in ids.chunks_exact(h).enumerate() {
+                    for (y, &id) in column.iter().enumerate() {
+                        let slot = cell_index(layer, y, x, h, w).and_then(|at| tiles.get_mut(at));
+                        if let Some(slot) = slot {
+                            *slot = u32::try_from(id).unwrap_or_else(|_| kept(layer, x, y));
+                        }
+                    }
+                }
+            }
         }
         map.width = self.size.0;
         map.height = self.size.1;
@@ -897,18 +946,22 @@ impl NativeSave {
             NativeSaveCipher::decrypt_v2(bytes)?
         };
         let (header, used) = SaveHeaderRecord::parse(&payload)?;
-        let state = payload[used..].to_vec();
+        let state = payload
+            .get(used..)
+            .ok_or(SaveCipherError::Truncated)?
+            .to_vec();
+        // The decrypt above accepted a 20-byte header, so these bytes exist.
+        let [b0, b1, _, b3, _, b5, _, _, _, b9, _, b11, _, _, b14, ..] = *bytes else {
+            return Err(SaveCipherError::TooShort { len: bytes.len() });
+        };
         Ok(if v3 {
-            // decrypt_v3 accepted the 20-byte header, so these exist.
-            Self::new(header, state, [bytes[0], bytes[1], bytes[5]]).with_container(
-                NativeContainer::V3 {
-                    salt: bytes[9],
-                    byte11: bytes[11],
-                    byte14: bytes[14],
-                },
-            )
+            Self::new(header, state, [b0, b1, b5]).with_container(NativeContainer::V3 {
+                salt: b9,
+                byte11: b11,
+                byte14: b14,
+            })
         } else {
-            Self::new(header, state, [bytes[0], bytes[3], bytes[9]])
+            Self::new(header, state, [b0, b3, b9])
         })
     }
 
@@ -1028,13 +1081,18 @@ impl NativeSave {
         for (b, &(start, len)) in (0u32..).zip(&layout.banks) {
             // `walk_variables` keeps every bank within `BANK_SIZE`.
             for i in 0..u32::try_from(len).unwrap_or(BANK_SIZE) {
-                if let Some(value) = self.int_at(start + 4 * i as usize) {
-                    variables.globals.insert(b * BANK_SIZE + i, value);
+                if let Some(number) = global_number(b, i)
+                    && let Some(value) =
+                        word_offset(start, to_usize(i)).and_then(|at| self.int_at(at))
+                {
+                    variables.globals.insert(number, value);
                 }
             }
         }
         for (s, &(at, len)) in (0u32..).zip(&layout.strings) {
-            variables.strings.insert(s, self.string_at(at + 4, len));
+            variables
+                .strings
+                .insert(s, self.string_at(at.saturating_add(4), len));
         }
         // The message and choice window variables live in the state stream's
         // system block, not in the variable record. A build whose stream is
@@ -1070,8 +1128,8 @@ impl NativeSave {
             _ => return None,
         };
         let layout = self.variable_layout().ok()?;
-        let &(at, len) = layout.strings.get(n as usize)?;
-        Some(self.string_at(at + 4, len))
+        let &(at, len) = layout.strings.get(to_usize(n))?;
+        Some(self.string_at(at.saturating_add(4), len))
     }
 
     /// Overwrites the four bytes of number variable `var`; false, changing
@@ -1080,10 +1138,14 @@ impl NativeSave {
         let Some(at) = self.int_offset(var) else {
             return false;
         };
-        let Some(slot) = self.state.get_mut(at..at + 4) else {
+        let Some(slot) = self
+            .state
+            .get_mut(at..)
+            .and_then(<[u8]>::first_chunk_mut::<4>)
+        else {
             return false;
         };
-        slot.copy_from_slice(&value.to_le_bytes());
+        *slot = value.to_le_bytes();
         true
     }
 
@@ -1098,7 +1160,7 @@ impl NativeSave {
         let Ok(layout) = self.variable_layout() else {
             return false;
         };
-        let Some(&(at, len)) = layout.strings.get(n as usize) else {
+        let Some(&(at, len)) = layout.strings.get(to_usize(n)) else {
             return false;
         };
         let mut bytes = match self.encoding {
@@ -1112,9 +1174,17 @@ impl NativeSave {
         let Ok(byte_len) = u32::try_from(bytes.len()) else {
             return false;
         };
+        // The old record: its length word and its `len` bytes.
+        let Some(end) = at
+            .checked_add(4)
+            .and_then(|text_at| text_at.checked_add(len))
+            .filter(|&end| end <= self.state.len())
+        else {
+            return false;
+        };
         let mut record = byte_len.to_le_bytes().to_vec();
         record.extend_from_slice(&bytes);
-        self.state.splice(at..at + 4 + len, record);
+        self.state.splice(at..end, record);
         true
     }
 
@@ -1124,21 +1194,25 @@ impl NativeSave {
             return None;
         };
         let layout = self.variable_layout().ok()?;
-        let &(start, len) = layout.banks.get((n / BANK_SIZE) as usize)?;
-        let i = (n % BANK_SIZE) as usize;
-        (i < len).then_some(start + 4 * i)
+        let &(start, len) = layout.banks.get(to_usize(n / BANK_SIZE))?;
+        let i = to_usize(n % BANK_SIZE);
+        if i >= len {
+            return None;
+        }
+        word_offset(start, i)
     }
 
     fn int_at(&self, at: usize) -> Option<i32> {
-        let bytes = self.state.get(at..at + 4)?;
-        Some(i32::from_le_bytes(bytes.try_into().ok()?))
+        Some(i32::from_le_bytes(*self.state.get(at..)?.first_chunk()?))
     }
 
     /// The string of `len` bytes at `at`, up to its terminator.
     fn string_at(&self, at: usize, len: usize) -> String {
-        let bytes = self.state.get(at..at + len).unwrap_or_default();
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        self.decode_text(&bytes[..end])
+        let bytes = at
+            .checked_add(len)
+            .and_then(|end| self.state.get(at..end))
+            .unwrap_or_default();
+        self.decode_text(bytes.split(|&b| b == 0).next().unwrap_or_default())
     }
 
     /// `bytes` (without a terminator) as text in the save's encoding.
@@ -1196,7 +1270,11 @@ impl NativeSave {
     fn framed_variable_record(&self) -> Option<usize> {
         let (_, mut reader) = self.state_reader().ok()?;
         let remaining = reader.remaining_at_variable_block().ok()?;
-        let start = (self.state.len() - remaining).checked_add(VARIABLE_SALT_LEN)?;
+        let start = self
+            .state
+            .len()
+            .checked_sub(remaining)?
+            .checked_add(VARIABLE_SALT_LEN)?;
         self.walk_variables(start).map(|_| start)
     }
 
@@ -1221,7 +1299,8 @@ impl NativeSave {
     /// Walks the five sub-blocks of §6 from `start`.
     fn walk_variables(&self, start: usize) -> Option<VariableLayout> {
         let mut input = Reader(self.state.get(start..)?);
-        let offset = |input: &Reader| self.state.len() - input.0.len();
+        // `input` is what is left of the state, so this is where it starts.
+        let offset = |input: &Reader| self.state.len().saturating_sub(input.0.len());
         // 1: map event self variables, by map id and event id.
         let mut map_selves = HashMap::new();
         Self::walk_map_selves(&mut input, |map, event, values| {
@@ -1239,10 +1318,11 @@ impl NativeSave {
         }
         let mut banks = Vec::new();
         for _ in 0..bank_count {
-            let len = usize::try_from(input.u32()?).ok()?;
-            if len > BANK_SIZE as usize {
+            let len = input.u32()?;
+            if len > BANK_SIZE {
                 return None;
             }
+            let len = usize::try_from(len).ok()?;
             let at = offset(&input);
             input.take(len.checked_mul(4)?)?;
             banks.push((at, len));
@@ -1268,10 +1348,10 @@ impl NativeSave {
             for slot in 0..usize::from(input.u8()?) {
                 let len = usize::try_from(input.u32()?).ok()?;
                 let bytes = input.take(len)?;
-                let end = bytes.iter().position(|&b| b == 0).unwrap_or(len);
+                let text = bytes.split(|&b| b == 0).next().unwrap_or_default();
                 cself.set_string(
-                    COMMON_SELF_STRINGS.start + slot,
-                    &self.decode_text(&bytes[..end]),
+                    COMMON_SELF_STRINGS.start.saturating_add(slot),
+                    &self.decode_text(text),
                 );
             }
         }
@@ -1309,11 +1389,12 @@ impl NativeSave {
                     return None;
                 }
                 let mut values = [0; MAX_HEAD_SELF_VARIABLES];
-                for value in &mut values[..count] {
+                let held = values.get_mut(..count)?;
+                for value in held.iter_mut() {
                     *value = input.i32()?;
                 }
                 if count > 0 {
-                    keep(map, event, &values[..count]);
+                    keep(map, event, held);
                 }
             }
         }
@@ -1497,15 +1578,16 @@ impl NativeSave {
             direction: c.direction,
             erased: c.raw_c0_ba.bytes.get(4).is_some_and(|&flag| flag != 0),
             kind: c.kind,
-            opacity: c.raw_48_4a.bytes.get(..2).map_or(u8::MAX, |b| {
-                u8::try_from(i16::from_le_bytes([b[0], b[1]]).clamp(0, 255)).unwrap_or(u8::MAX)
+            opacity: c.raw_48_4a.bytes.first_chunk().map_or(u8::MAX, |b| {
+                u8::try_from(i16::from_le_bytes(*b).clamp(0, 255)).unwrap_or(u8::MAX)
             }),
             route_index: {
                 let index = c
                     .raw_counters
                     .bytes
-                    .get(ROUTE_INDEX_AT..ROUTE_INDEX_AT + 2)
-                    .map_or(0, |b| i16::from_le_bytes([b[0], b[1]]));
+                    .get(ROUTE_INDEX_AT..)
+                    .and_then(|b| b.first_chunk())
+                    .map_or(0, |b| i16::from_le_bytes(*b));
                 // The `0x7D` layout's index reads as none when negative.
                 if layout == StateLayout::Version200 {
                     index.max(0)
@@ -1646,11 +1728,27 @@ impl NativePicture {
         let [x, y, x_start, y_start] = picture.position;
         let [zoom_w, zoom_h, zoom_w_start, zoom_h_start] = picture.zoom;
         // Corners: X ×4, Y ×4 target, then X ×4, Y ×4 start.
-        let corner_pairs = |at: usize| -> Corners {
-            [0, 1, 2, 3].map(|i| (picture.corners[at + i], picture.corners[at + 4 + i]))
-        };
+        let [
+            tx0,
+            tx1,
+            tx2,
+            tx3,
+            ty0,
+            ty1,
+            ty2,
+            ty3,
+            sx0,
+            sx1,
+            sx2,
+            sx3,
+            sy0,
+            sy1,
+            sy2,
+            sy3,
+        ] = picture.corners;
         let transform = picture.transform != 0;
-        let (target, start) = (corner_pairs(0), corner_pairs(8));
+        let target: Corners = [(tx0, ty0), (tx1, ty1), (tx2, ty2), (tx3, ty3)];
+        let start: Corners = [(sx0, sy0), (sx1, sy1), (sx2, sy2), (sx3, sy3)];
         Self {
             id: picture.id,
             is_text: picture.is_text != 0,
@@ -2132,7 +2230,7 @@ impl Reader<'_> {
     }
 
     fn u8(&mut self) -> Option<u8> {
-        self.take(1).map(|bytes| bytes[0])
+        self.take(1)?.first().copied()
     }
 
     fn u32(&mut self) -> Option<u32> {
@@ -2193,7 +2291,7 @@ impl SaveFiles for MemorySaves {
     }
 
     fn write(&self, file: &str, bytes: &[u8]) -> bool {
-        let stamp = self.writes.get() + 1;
+        let stamp = self.writes.get().saturating_add(1);
         self.writes.set(stamp);
         self.files
             .borrow_mut()

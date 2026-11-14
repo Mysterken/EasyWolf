@@ -7,7 +7,12 @@ const RT_GROUP_ICON: u32 = 14;
 /// Set in a resource directory entry's offset when it points at a subdirectory.
 const SUBDIRECTORY: u32 = 0x8000_0000;
 /// An `.ico` stream with one image: the 6-byte header and one 16-byte entry.
-const ICO_HEADER_LEN: u32 = 22;
+const ICO_HEADER_LEN: usize = 22;
+
+/// `base + delta`, `None` when the offset does not fit a `usize`.
+fn plus(base: usize, delta: usize) -> Option<usize> {
+    base.checked_add(delta)
+}
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(
@@ -36,31 +41,31 @@ impl<'a> Resources<'a> {
         if bytes.get(pe..pe.checked_add(4)?)? != b"PE\0\0" {
             return None;
         }
-        let coff = pe + 4;
-        let section_count = usize::from(u16_at(bytes, coff + 2)?);
-        let optional_size = usize::from(u16_at(bytes, coff + 16)?);
-        let optional = coff + 20;
+        let coff = plus(pe, 4)?;
+        let section_count = usize::from(u16_at(bytes, plus(coff, 2)?)?);
+        let optional_size = usize::from(u16_at(bytes, plus(coff, 16)?)?);
+        let optional = plus(coff, 20)?;
         let directories = match u16_at(bytes, optional)? {
             0x10b => 96,
             0x20b => 112,
             _ => return None,
         };
         // Data directory 2 is the resource table.
-        let table = optional + directories + 2 * 8;
-        let (rva, size) = (u32_at(bytes, table)?, u32_at(bytes, table + 4)?);
+        let table = plus(plus(optional, directories)?, 16)?;
+        let (rva, size) = (u32_at(bytes, table)?, u32_at(bytes, plus(table, 4)?)?);
         if rva == 0 || size == 0 {
             return None;
         }
-        let first_section = optional.checked_add(optional_size)?;
+        let first_section = plus(optional, optional_size)?;
         let sections = (0..section_count)
             .map(|index| {
-                let at = first_section + index * 40;
-                let virtual_size = u32_at(bytes, at + 8)?;
-                let raw_size = u32_at(bytes, at + 16)?;
+                let at = plus(first_section, index.checked_mul(40)?)?;
+                let virtual_size = u32_at(bytes, plus(at, 8)?)?;
+                let raw_size = u32_at(bytes, plus(at, 16)?)?;
                 Some((
-                    u32_at(bytes, at + 12)?,
+                    u32_at(bytes, plus(at, 12)?)?,
                     virtual_size.max(raw_size),
-                    u32_at(bytes, at + 20)?,
+                    u32_at(bytes, plus(at, 20)?)?,
                 ))
             })
             .collect::<Option<Vec<_>>>()?;
@@ -74,10 +79,11 @@ impl<'a> Resources<'a> {
     }
 
     fn file_offset(&self, rva: u32) -> Option<usize> {
-        let &(virtual_address, _, raw) = self.sections.iter().find(|&&(va, extent, _)| {
-            rva >= va && u64::from(rva) < u64::from(va) + u64::from(extent)
+        let (raw, delta) = self.sections.iter().find_map(|&(va, extent, raw)| {
+            let delta = rva.checked_sub(va)?;
+            (delta < extent).then_some((raw, delta))
         })?;
-        usize::try_from(raw.checked_add(rva - virtual_address)?).ok()
+        usize::try_from(raw.checked_add(delta)?).ok()
     }
 
     /// The directory at `offset` (from the root) entry for `id`, or the first
@@ -85,11 +91,14 @@ impl<'a> Resources<'a> {
     /// or a data entry.
     fn entry(&self, offset: u32, id: Option<u32>) -> Option<u32> {
         let at = self.root.checked_add(usize::try_from(offset).ok()?)?;
-        let named = usize::from(u16_at(self.bytes, at + 12)?);
-        let ids = usize::from(u16_at(self.bytes, at + 14)?);
-        for index in 0..named + ids {
-            let entry = at + 16 + index * 8;
-            let (name, target) = (u32_at(self.bytes, entry)?, u32_at(self.bytes, entry + 4)?);
+        let named = usize::from(u16_at(self.bytes, plus(at, 12)?)?);
+        let ids = usize::from(u16_at(self.bytes, plus(at, 14)?)?);
+        for index in 0..named.checked_add(ids)? {
+            let entry = plus(plus(at, 16)?, index.checked_mul(8)?)?;
+            let (name, target) = (
+                u32_at(self.bytes, entry)?,
+                u32_at(self.bytes, plus(entry, 4)?)?,
+            );
             if id.is_none_or(|id| id == name) {
                 return Some(target);
             }
@@ -108,7 +117,7 @@ impl<'a> Resources<'a> {
         }
         let at = self.root.checked_add(usize::try_from(data).ok()?)?;
         let offset = self.file_offset(u32_at(self.bytes, at)?)?;
-        let len = usize::try_from(u32_at(self.bytes, at + 4)?).ok()?;
+        let len = usize::try_from(u32_at(self.bytes, plus(at, 4)?)?).ok()?;
         self.bytes.get(offset..offset.checked_add(len)?)
     }
 }
@@ -128,7 +137,7 @@ pub fn extract_pe_icon(bytes: &[u8]) -> Option<Vec<u8>> {
     let icon_id = u32::from(u16_at(group, 18)?);
     let icon = resources.payload(RT_ICON, Some(icon_id))?;
 
-    let mut ico = Vec::with_capacity(icon.len() + ICO_HEADER_LEN as usize);
+    let mut ico = Vec::with_capacity(icon.len().saturating_add(ICO_HEADER_LEN));
     for word in [0u16, 1, 1] {
         ico.extend_from_slice(&word.to_le_bytes());
     }
@@ -136,7 +145,7 @@ pub fn extract_pe_icon(bytes: &[u8]) -> Option<Vec<u8>> {
     ico.extend_from_slice(&planes.to_le_bytes());
     ico.extend_from_slice(&bit_count.to_le_bytes());
     ico.extend_from_slice(&u32::try_from(icon.len()).ok()?.to_le_bytes());
-    ico.extend_from_slice(&ICO_HEADER_LEN.to_le_bytes());
+    ico.extend_from_slice(&u32::try_from(ICO_HEADER_LEN).ok()?.to_le_bytes());
     ico.extend_from_slice(icon);
     Some(ico)
 }

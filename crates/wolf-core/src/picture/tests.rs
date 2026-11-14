@@ -1166,3 +1166,29 @@ fn a_loaded_picture_keeps_the_order_its_save_gives() {
     pictures.apply(show(1, 0, 0));
     assert_eq!(orders(&pictures), [(1, 2), (3, 1), (7, 0)]);
 }
+
+#[test]
+fn anchor_offsets_of_extreme_sizes_wrap_instead_of_overflowing() {
+    assert_eq!(
+        Anchor::BottomRight.top_left_offset(i32::MIN, i32::MIN),
+        (i32::MIN, i32::MIN)
+    );
+    assert_eq!(
+        Anchor::BottomRight.mirrored_top_left_offset(i32::MIN, i32::MIN, (true, true)),
+        (0, 0)
+    );
+}
+
+#[test]
+fn the_hit_test_of_extreme_corners_does_not_overflow() {
+    let corners = [(i32::MIN, i32::MIN), (i32::MAX, i32::MIN), (0, i32::MAX)];
+    assert!(in_triangle((0, 0), corners));
+}
+
+#[test]
+fn a_corner_field_past_the_eighth_reads_as_no_corner() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    let picture = pictures.get(1).expect("shown");
+    assert_eq!(picture.corner_field(8), -1);
+}

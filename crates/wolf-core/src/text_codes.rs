@@ -434,6 +434,11 @@ fn push_text(spans: &mut Vec<TextSpan>, text: &str) {
 
 /// `text` split at its `<L>`, `<C>`, `<R>` tags, in order: the text
 /// between them (`Ok`) and the tags (`Err`).
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`rest` is a suffix of `text`, so `text.len() - rest.len()` cannot underflow, and \
+              the sums are byte offsets inside `text` (a tag's end lies within it)"
+)]
 fn split_alignment_tags(text: &str) -> Vec<Result<&str, Align>> {
     let mut pieces = Vec::new();
     let mut start = 0;
@@ -489,6 +494,10 @@ pub fn expand_values(raw: &str, value: impl Fn(&str, &str) -> Option<String>) ->
 /// Everything else stays as written, so the pattern's own escapes (`\d`,
 /// `\\`) are not read as text codes.
 pub fn expand_regex_values(pattern: &str, value: impl Fn(&str, &str) -> Option<String>) -> String {
+    #[allow(
+        clippy::expect_used,
+        reason = "the pattern is a constant literal that is a valid regular expression"
+    )]
     static EMBEDDED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new("<<([^<>]+)>>").expect("a valid pattern"));
     EMBEDDED
@@ -500,6 +509,11 @@ pub fn expand_regex_values(pattern: &str, value: impl Fn(&str, &str) -> Option<S
 
 /// One pass replacing every innermost value code (one whose argument holds
 /// no escape) that `value` resolves; `None` when nothing changed.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`index` is the offset of a one-byte backslash in `rest`, so `index + 1` is at \
+              most `rest.len()`"
+)]
 fn substitute_values(text: &str, value: &dyn Fn(&str, &str) -> Option<String>) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut changed = false;
@@ -534,6 +548,11 @@ fn substitute_values(text: &str, value: &dyn Fn(&str, &str) -> Option<String>) -
 
 /// One line's text, layout codes and images; other formatting codes are
 /// dropped.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`index` is the offset of a one-byte backslash in `rest`, so `index + 1` is at \
+              most `rest.len()`"
+)]
 fn parse_line(line: &str) -> Vec<TextSpan> {
     let mut spans = Vec::new();
     let mut out = String::with_capacity(line.len());
@@ -541,19 +560,18 @@ fn parse_line(line: &str) -> Vec<TextSpan> {
     while let Some(index) = rest.find('\\') {
         out.push_str(&rest[..index]);
         let after = &rest[index + 1..];
-        rest = match after.chars().next() {
-            Some('\\') => {
+        rest = match (after.chars().next(), FormatCode::bare(after)) {
+            (Some('\\'), _) => {
                 out.push('\\');
                 &after[1..]
             }
-            _ if FormatCode::bare(after).is_some() => {
-                let (code, len) = FormatCode::bare(after).expect("checked");
+            (_, Some((code, len))) => {
                 push_text(&mut spans, &out);
                 out.clear();
                 spans.push(TextSpan::Format(code));
                 &after[len..]
             }
-            Some(c) if DialogControl::from_escape(c).is_some() => {
+            (Some(c), _) if DialogControl::from_escape(c).is_some() => {
                 push_text(&mut spans, &out);
                 out.clear();
                 spans.extend(DialogControl::from_escape(c).map(TextSpan::Control));
@@ -612,6 +630,11 @@ fn parse_line(line: &str) -> Vec<TextSpan> {
 
 /// C `atoi`: optional blanks and sign, then digits; 0 without digits.
 /// Saturates instead of overflowing.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the fold is capped at `i32::MAX`, so `n * 10 + digit` fits an i64, `d - b'0'` is on \
+              an ASCII digit, and the negation is of a value at most `i32::MAX`"
+)]
 fn atoi(text: &str) -> i32 {
     let text = text.trim_start();
     let (negative, digits) = match text.strip_prefix('-') {
@@ -630,6 +653,10 @@ fn atoi(text: &str) -> i32 {
 
 /// Splits `name[arg]tail` (an ASCII-letter name, or `-`) into its parts.
 /// The argument ends at the `]` matching its `[`.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`letters + 1` only counts the digit that was just seen after the letters"
+)]
 fn bracketed(text: &str) -> Option<(&str, &str, &str)> {
     let name_len = if text.starts_with('-') {
         1
@@ -654,6 +681,11 @@ fn bracketed(text: &str) -> Option<(&str, &str, &str)> {
 
 /// Splits `[arg]tail` into its parts. The argument ends at the `]`
 /// matching its `[`.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`depth` counts the brackets opened in `inner` and is only decremented when it is not \
+              0; `index` is the offset of a one-byte `]`, so `index + 1` is within `inner`"
+)]
 fn bracketed_arg(text: &str) -> Option<(&str, &str)> {
     let inner = text.strip_prefix('[')?;
     let mut depth = 0usize;

@@ -132,8 +132,8 @@ impl RawText {
 
     /// The text up to the first terminator.
     pub fn text(&self, encoding: WolfEncoding) -> String {
-        let end = self.0.iter().position(|&b| b == 0).unwrap_or(self.0.len());
-        WolfString::decode(&self.0[..end], encoding).0
+        let text = self.0.split(|&b| b == 0).next().unwrap_or_default();
+        WolfString::decode(text, encoding).0
     }
 }
 
@@ -562,20 +562,63 @@ impl V200Music {
         let mut reader = StateReader::new(record, StateLayout::Version200);
         let rest = reader.v200_system_scan().ok()?;
         let at = record.len().checked_sub(rest)?;
-        let len = usize::from(u16::from_le_bytes(record.get(at..at + 2)?.try_into().ok()?));
-        let words_at = at + 2 + len;
-        let word = |n: usize| {
-            let bytes = record.get(words_at + 4 * n..words_at + 4 * n + 4)?;
-            Some(i32::from_le_bytes(bytes.try_into().ok()?))
+        let len = usize::from(u16::from_le_bytes(*record.get(at..)?.first_chunk()?));
+        let text_at = at.checked_add(2)?;
+        let words_at = text_at.checked_add(len)?;
+        let (words, _) = record.get(words_at..)?.as_chunks::<4>();
+        let [volume, pitch, ..] = words else {
+            return None;
         };
         Some(Self {
             at,
-            text: RawText(record.get(at + 2..words_at)?.to_vec()),
+            text: RawText(record.get(text_at..words_at)?.to_vec()),
             words_at,
-            volume: word(0)?,
-            pitch: word(1)?,
+            volume: i32::from_le_bytes(*volume),
+            pitch: i32::from_le_bytes(*pitch),
         })
     }
+
+    /// `record` with `file` in place of the text and `levels` (volume, pitch) over the first two
+    /// of the three words after it, the third word and the rest as they were. `None` when the
+    /// record does not hold the third word.
+    fn rewritten(
+        &self,
+        record: &[u8],
+        file: &RawText,
+        levels: Option<(i32, i32)>,
+    ) -> Option<Vec<u8>> {
+        let head = record.get(..self.at)?;
+        // The third word and the rest of the record, after the volume and the pitch.
+        let tail = record.get(self.words_at.checked_add(8)?..)?;
+        if tail.len() < 4 {
+            return None;
+        }
+        let (volume, pitch) = levels.unwrap_or((self.volume, self.pitch));
+        let mut bytes = Vec::with_capacity(record.len().saturating_add(file.0.len()));
+        bytes.extend_from_slice(head);
+        bytes.extend_from_slice(
+            &u16::try_from(file.0.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
+        bytes.extend_from_slice(file.0.get(..usize::from(u16::MAX)).unwrap_or(&file.0));
+        bytes.extend_from_slice(&volume.to_le_bytes());
+        bytes.extend_from_slice(&pitch.to_le_bytes());
+        bytes.extend_from_slice(tail);
+        Some(bytes)
+    }
+}
+
+/// The `count` words that start at byte `at` of `bytes`, `None` unless all of them lie inside.
+pub(crate) fn word_run(bytes: &[u8], at: usize, count: usize) -> Option<&[[u8; 4]]> {
+    let end = count.checked_mul(4)?.checked_add(at)?;
+    Some(bytes.get(at..end)?.as_chunks::<4>().0)
+}
+
+/// [`word_run`] to write through.
+pub(crate) fn word_run_mut(bytes: &mut [u8], at: usize, count: usize) -> Option<&mut [[u8; 4]]> {
+    let end = count.checked_mul(4)?.checked_add(at)?;
+    Some(bytes.get_mut(at..end)?.as_chunks_mut::<4>().0)
 }
 
 /// The system block (§D).
@@ -589,11 +632,12 @@ impl SystemBlock {
     pub fn play_seconds(&self) -> Option<i32> {
         self.parts.iter().find_map(|part| match part {
             SystemPart::PlayTime(seconds) => Some(*seconds),
-            SystemPart::Raw(raw) if raw.name == V200_SYSTEM_RUN => raw
-                .bytes
-                .get(V200_PLAY_SECONDS_AT..V200_PLAY_SECONDS_AT + 4)
-                .and_then(|b| <[u8; 4]>::try_from(b).ok())
-                .map(i32::from_le_bytes),
+            SystemPart::Raw(raw) if raw.name == V200_SYSTEM_RUN => {
+                word_run(&raw.bytes, V200_PLAY_SECONDS_AT, 1)?
+                    .first()
+                    .copied()
+                    .map(i32::from_le_bytes)
+            }
             _ => None,
         })
     }
@@ -623,39 +667,27 @@ impl SystemBlock {
                 let value = match field {
                     SystemField::I8 => i32::from(i8::from_le_bytes([*bytes.get(at)?])),
                     SystemField::I16 => {
-                        i32::from(i16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+                        i32::from(i16::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
                     }
-                    SystemField::I32 => i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?),
+                    SystemField::I32 => i32::from_le_bytes(*bytes.get(at..)?.first_chunk()?),
                 };
                 Some((n, value))
             })
             .collect();
         // The fog of a `0x7D` record: all five words or none.
-        if let Some(bytes) = run(V200_SYSTEM_RUN)
-            && bytes.len() >= V200_FOG_AT + 4 * V200_FOG_VARIABLES.len()
+        if let Some(words) = run(V200_SYSTEM_RUN)
+            .and_then(|bytes| word_run(bytes, V200_FOG_AT, V200_FOG_VARIABLES.len()))
         {
-            for (i, n) in V200_FOG_VARIABLES.into_iter().enumerate() {
-                let at = V200_FOG_AT + 4 * i;
-                if let Some(word) = bytes
-                    .get(at..at + 4)
-                    .and_then(|w| <[u8; 4]>::try_from(w).ok())
-                {
-                    variables.push((n, i32::from_le_bytes(word)));
-                }
+            for (n, word) in V200_FOG_VARIABLES.into_iter().zip(words) {
+                variables.push((n, i32::from_le_bytes(*word)));
             }
         }
         // The window positions of a `0x7D` record.
-        if let Some(bytes) = run(V200_SYSTEM_RUN)
-            && bytes.len() >= V200_WINDOW_AT + 4 * V200_WINDOW_VARIABLES.len()
+        if let Some(words) = run(V200_SYSTEM_RUN)
+            .and_then(|bytes| word_run(bytes, V200_WINDOW_AT, V200_WINDOW_VARIABLES.len()))
         {
-            for (i, n) in V200_WINDOW_VARIABLES.into_iter().enumerate() {
-                let at = V200_WINDOW_AT + 4 * i;
-                if let Some(word) = bytes
-                    .get(at..at + 4)
-                    .and_then(|w| <[u8; 4]>::try_from(w).ok())
-                {
-                    variables.push((n, i32::from_le_bytes(word)));
-                }
+            for (n, word) in V200_WINDOW_VARIABLES.into_iter().zip(words) {
+                variables.push((n, i32::from_le_bytes(*word)));
             }
         }
         variables
@@ -689,10 +721,8 @@ impl SystemBlock {
             SystemPart::Raw(raw) if raw.name == BGM_LEVELS_RUN => Some(raw),
             _ => None,
         })?;
-        let word = |n: usize| {
-            let bytes = raw.bytes.get(4 * n..4 * n + 4)?;
-            Some(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-        };
+        let (words, _) = raw.bytes.as_chunks::<4>();
+        let word = |n: usize| words.get(n).copied().map(i32::from_le_bytes);
         Some(BgmLevels {
             volume: word(0)?,
             pitch: word(1)?,
@@ -709,21 +739,8 @@ impl SystemBlock {
             if let SystemPart::Raw(raw) = part
                 && raw.name == V200_SYSTEM_RUN
                 && let Some(music) = V200Music::find(&raw.bytes)
+                && let Some(bytes) = music.rewritten(&raw.bytes, &file, levels)
             {
-                let mut bytes = Vec::with_capacity(raw.bytes.len() + file.0.len());
-                bytes.extend_from_slice(&raw.bytes[..music.at]);
-                bytes.extend_from_slice(
-                    &u16::try_from(file.0.len())
-                        .unwrap_or(u16::MAX)
-                        .to_le_bytes(),
-                );
-                bytes.extend_from_slice(&file.0[..file.0.len().min(usize::from(u16::MAX))]);
-                let words = &raw.bytes[music.words_at..music.words_at + 12];
-                let (volume, pitch) = levels.unwrap_or((music.volume, music.pitch));
-                bytes.extend_from_slice(&volume.to_le_bytes());
-                bytes.extend_from_slice(&pitch.to_le_bytes());
-                bytes.extend_from_slice(&words[8..12]);
-                bytes.extend_from_slice(&raw.bytes[music.words_at + 12..]);
                 raw.bytes = bytes;
                 return;
             }
@@ -926,6 +943,10 @@ impl NativeStream {
     ///
     /// [`StateError::Malformed`] if a template of the layout does not read as
     /// the record it stands for.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear construction of a new save's blocks, mostly the per-layout tables and the literal fields of each block"
+    )]
     pub fn fresh(
         layout: StateLayout,
         encoding: WolfEncoding,
@@ -1016,7 +1037,7 @@ impl NativeStream {
         };
         let hero = character(HERO_ID, [1, 0, 0, 0]);
         let followers = (0..FRESH_FOLLOWERS)
-            .map(|n| character(FOLLOWER_FIRST_ID - n, [1, 0, 0, 1]))
+            .map(|n| character(FOLLOWER_FIRST_ID.saturating_sub(n), [1, 0, 0, 1]))
             .collect();
         let hero_block = HeroBlock {
             hero,
@@ -1027,7 +1048,7 @@ impl NativeStream {
                 FRESH_VECTOR_128
                     .to_le_bytes()
                     .into_iter()
-                    .chain(std::iter::repeat_n(0, 4 * FRESH_VECTOR_128 as usize))
+                    .chain((0..FRESH_VECTOR_128).flat_map(|_| [0u8; 4]))
                     .collect(),
             ),
             // The `0x7D` party has no pair lists.
@@ -1535,7 +1556,7 @@ fn pieces(write: impl FnOnce(&mut StreamWriter)) -> Vec<Piece> {
         .map(|(name, text, range)| Piece {
             name,
             text,
-            bytes: out[range].to_vec(),
+            bytes: out.get(range).map(<[u8]>::to_vec).unwrap_or_default(),
         })
         .collect()
 }
@@ -1668,32 +1689,30 @@ impl<'a> StateReader<'a> {
         self.skip(n.checked_mul(4).ok_or(StateError::Truncated)?)
     }
 
+    /// The next `N` bytes.
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], StateError> {
+        self.take(N)?.try_into().map_err(|_| StateError::Truncated)
+    }
+
     fn u8(&mut self) -> Result<u8, StateError> {
-        Ok(self.take(1)?[0])
+        let [byte] = self.array()?;
+        Ok(byte)
     }
 
     fn u16(&mut self) -> Result<u16, StateError> {
-        Ok(u16::from_le_bytes(
-            self.take(2)?
-                .try_into()
-                .map_err(|_| StateError::Truncated)?,
-        ))
+        Ok(u16::from_le_bytes(self.array()?))
     }
 
     fn i16(&mut self) -> Result<i16, StateError> {
-        Ok(self.u16()? as i16)
+        Ok(i16::from_le_bytes(self.array()?))
     }
 
     fn u32(&mut self) -> Result<u32, StateError> {
-        Ok(u32::from_le_bytes(
-            self.take(4)?
-                .try_into()
-                .map_err(|_| StateError::Truncated)?,
-        ))
+        Ok(u32::from_le_bytes(self.array()?))
     }
 
     fn i32(&mut self) -> Result<i32, StateError> {
-        Ok(self.u32()? as i32)
+        Ok(i32::from_le_bytes(self.array()?))
     }
 
     /// The next `i32`, without reading it.
@@ -1795,10 +1814,11 @@ impl<'a> StateReader<'a> {
     ) -> Result<Raw, StateError> {
         let before = self.rest;
         walk(self)?;
-        let used = before.len() - self.rest.len();
+        // `rest` is what is left of `before` once the walk has taken its bytes.
+        let used = before.len().saturating_sub(self.rest.len());
         Ok(Raw {
             name,
-            bytes: before[..used].to_vec(),
+            bytes: before.get(..used).ok_or(StateError::Malformed)?.to_vec(),
             text,
         })
     }
@@ -2570,6 +2590,10 @@ impl<'a> StateReader<'a> {
             .iter()
             .filter(|&&info| info < FIELD_STRING_BASE)
             .count();
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`int_count` counts a subset of `index_infos`, so it is at most its length"
+        )]
         let string_count = index_infos.len() - int_count;
         let row_count = self.count()?;
         if row_count > MAX_ROWS {
@@ -2599,6 +2623,52 @@ mod tests {
 
     use super::*;
     use pretty_assertions::assert_eq;
+
+    /// A `0x7D` record that holds the volume and the pitch but not the third word after the
+    /// music's text is left as it is (it used to panic).
+    #[test]
+    fn a_v200_record_without_the_third_music_word_is_not_rewritten() {
+        let music = V200Music {
+            at: 1,
+            text: RawText(b"a\0".to_vec()),
+            words_at: 5,
+            volume: 50,
+            pitch: 100,
+        };
+        let file = RawText(b"bb\0".to_vec());
+        let mut record = vec![9, 2, 0, b'a', 0];
+        record.extend(50i32.to_le_bytes());
+        record.extend(100i32.to_le_bytes());
+        assert_eq!(music.rewritten(&record, &file, None), None);
+        record.extend([1, 2, 3, 4]);
+        let mut expected = vec![9, 3, 0, b'b', b'b', 0];
+        expected.extend(7i32.to_le_bytes());
+        expected.extend(8i32.to_le_bytes());
+        expected.extend([1, 2, 3, 4]);
+        assert_eq!(
+            music.rewritten(&record, &file, Some((7, 8))),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn a_word_run_is_all_or_none() {
+        let mut bytes = [1u8, 0, 0, 0, 2, 0, 0, 0, 3];
+        assert_eq!(
+            word_run(&bytes, 0, 2),
+            Some(&[[1, 0, 0, 0], [2, 0, 0, 0]][..])
+        );
+        assert_eq!(
+            word_run(&bytes, 1, 2),
+            Some(&[[0, 0, 0, 2], [0, 0, 0, 3]][..])
+        );
+        assert_eq!(word_run(&bytes, 0, 3), None);
+        assert_eq!(word_run(&bytes, usize::MAX, 1), None);
+        assert_eq!(word_run(&bytes, 0, usize::MAX), None);
+        assert!(word_run_mut(&mut bytes, 6, 1).is_none());
+        assert!(word_run_mut(&mut bytes, 5, 1).is_some());
+        assert!(word_run_mut(&mut bytes, 9, 0).is_some());
+    }
 
     /// The `0x7D` record holds the fog (system variables 61 to 65) as five `i32` from byte 110.
     #[test]

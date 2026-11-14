@@ -102,10 +102,12 @@ lint-extra:
     uvx --with shellcheck-py==0.11.0.1 --from actionlint-py==1.7.12.25 actionlint
     uvx zizmor@1.32.0 --no-progress --min-severity medium --config .github/zizmor.yml .github
 
-# A report, not a gate: it counts the warnings of the stricter lints (`unwrap`/`expect`, indexing,
-# unchecked arithmetic, `as` casts, complexity) and of the platform calls wolf-core and wolf-parsers
-# must not make (.config/clippy-strict/clippy.toml) in the library code of the two crates, per lint.
-# A lint that reaches 0 in a crate is a candidate for `[workspace.lints.clippy]`.
+# A report: it counts the warnings of the stricter lints (`unwrap`/`expect`, indexing, unchecked
+# arithmetic, `as` casts, complexity) and of the platform calls wolf-core and wolf-parsers must not
+# make (.config/clippy-strict/clippy.toml) in the library code of the two crates, per lint. The
+# lints themselves are `deny` in the lib.rs of both crates (outside tests and the test-support
+# fixtures), so the normal clippy gate already refuses a new violation; a site that is sound by
+# construction carries `#[allow(clippy::lint, reason = "...")]`. This report must stay at 0.
 [group('check')]
 [doc('Count the warnings of the stricter clippy lints in wolf-core and wolf-parsers (a report)')]
 lint-strict:

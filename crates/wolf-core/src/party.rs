@@ -41,21 +41,23 @@ impl Party {
     /// False for positions outside `1..=6`, which Game.exe reports as
     /// errors.
     pub fn insert(&mut self, position: i32, file: &str) -> bool {
-        let Some(slot) = slot_of(position) else {
+        let Some(tail) = slot_of(position).and_then(|slot| self.sprites.get_mut(slot..)) else {
             return false;
         };
-        self.sprites[slot..].rotate_right(1);
-        self.sprites[slot] = file.to_owned();
+        tail.rotate_right(1);
+        if let Some(first) = tail.first_mut() {
+            *first = file.to_owned();
+        }
         true
     }
 
     /// Sets the sprite at `position` without moving the others (the v2 game's
     /// operation 2). False outside `1..=6`.
     pub fn set(&mut self, position: i32, file: &str) -> bool {
-        let Some(slot) = slot_of(position) else {
+        let Some(sprite) = slot_of(position).and_then(|slot| self.sprites.get_mut(slot)) else {
             return false;
         };
-        self.sprites[slot] = file.to_owned();
+        *sprite = file.to_owned();
         true
     }
 

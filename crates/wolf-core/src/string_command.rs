@@ -351,7 +351,7 @@ fn run_special(
     }
     if text.starts_with(find_path::PREFIX) || text.starts_with(find_path::XY_PREFIX) {
         let tiles = sources.map.grid.unit_tiles();
-        let tiles = tiles.as_ref().map(|tiles| tiles as &dyn PathTiles);
+        let tiles = tiles.as_ref().map(|tiles| -> &dyn PathTiles { tiles });
         let entities = Entity::of_map(sources.map);
         let found = run_find_path_xy(
             text,
@@ -418,27 +418,27 @@ fn wildcard_matches(pattern: &str, name: &str) -> bool {
     let (mut p, mut n) = (0, 0);
     // Where the last `*` was, and the name position it has swallowed up to.
     let mut star: Option<(usize, usize)> = None;
-    while n < name.len() {
+    while let Some(&current) = name.get(n) {
         match pattern.get(p) {
             Some('*') => {
                 star = Some((p, n));
-                p += 1;
+                p = p.saturating_add(1);
             }
-            Some(&c) if c == '?' || c == name[n] => {
-                p += 1;
-                n += 1;
+            Some(&c) if c == '?' || c == current => {
+                p = p.saturating_add(1);
+                n = n.saturating_add(1);
             }
             _ => match star {
                 Some((star_p, star_n)) => {
-                    star = Some((star_p, star_n + 1));
-                    p = star_p + 1;
-                    n = star_n + 1;
+                    star = Some((star_p, star_n.saturating_add(1)));
+                    p = star_p.saturating_add(1);
+                    n = star_n.saturating_add(1);
                 }
                 None => return false,
             },
         }
     }
-    pattern[p..].iter().all(|&c| c == '*')
+    pattern.iter().skip(p).all(|&c| c == '*')
 }
 
 /// The hidden codes of the manual's `04ev_string_specialcode` page that
@@ -525,7 +525,7 @@ fn cut_or_wrap(name: &str, text: &str) -> Option<String> {
 /// ([`text_width`]); line breaks take no width.
 fn cut_to_width(text: &str, width: i32) -> String {
     let limit = usize::try_from(width).unwrap_or(0);
-    let mut used = 0;
+    let mut used: usize = 0;
     let mut out = String::new();
     for c in text.chars() {
         let step = if matches!(c, '\r' | '\n') {
@@ -533,10 +533,10 @@ fn cut_to_width(text: &str, width: i32) -> String {
         } else {
             text_width(c.encode_utf8(&mut [0; 4]))
         };
-        if used + step > limit {
+        if used.saturating_add(step) > limit {
             break;
         }
-        used += step;
+        used = used.saturating_add(step);
         out.push(c);
     }
     out
@@ -547,18 +547,18 @@ fn cut_to_width(text: &str, width: i32) -> String {
 /// character, however wide.
 fn wrap_to_width(text: &str, width: i32) -> String {
     let limit = usize::try_from(width).unwrap_or(0);
-    let mut used = 0;
+    let mut used: usize = 0;
     let mut out = String::new();
     for c in text.chars() {
         if c == '\n' {
             used = 0;
         } else if c != '\r' {
             let step = text_width(c.encode_utf8(&mut [0; 4]));
-            if used > 0 && used + step > limit {
+            if used > 0 && used.saturating_add(step) > limit {
                 out.push('\n');
                 used = 0;
             }
-            used += step;
+            used = used.saturating_add(step);
         }
         out.push(c);
     }
@@ -571,7 +571,7 @@ fn cut_bytes(text: &str, from: i32, to: i32) -> String {
     let snap = |at: i32| {
         let mut at = usize::try_from(at).unwrap_or(0).min(text.len());
         while !text.is_char_boundary(at) {
-            at += 1;
+            at = at.saturating_add(1);
         }
         at
     };
@@ -601,17 +601,22 @@ fn image_size(host: &StringServices, path: &str) -> Option<(u32, u32)> {
         .or_else(|| jpeg_size(&bytes))
 }
 
+/// The `len` bytes of `bytes` from `at`; `None` past the end.
+fn bytes_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
+    bytes.get(at..at.checked_add(len)?)
+}
+
 fn be32(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(bytes_at(bytes, at, 4)?.try_into().ok()?))
 }
 
 fn le32(bytes: &[u8], at: usize) -> Option<i32> {
-    Some(i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    Some(i32::from_le_bytes(bytes_at(bytes, at, 4)?.try_into().ok()?))
 }
 
 fn be16(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from(u16::from_be_bytes(
-        bytes.get(at..at + 2)?.try_into().ok()?,
+        bytes_at(bytes, at, 2)?.try_into().ok()?,
     )))
 }
 
@@ -633,7 +638,7 @@ fn bmp_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if le32(bytes, 14)? == 12 {
         let word = |at: usize| {
             Some(u32::from(u16::from_le_bytes(
-                bytes.get(at..at + 2)?.try_into().ok()?,
+                bytes_at(bytes, at, 2)?.try_into().ok()?,
             )))
         };
         return Some((word(18)?, word(20)?));
@@ -654,17 +659,23 @@ fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
         if *bytes.get(at)? != 0xFF {
             return None;
         }
-        let marker = *bytes.get(at + 1)?;
+        let marker = *bytes.get(at.checked_add(1)?)?;
         match marker {
-            0xFF => at += 1,
+            0xFF => at = at.checked_add(1)?,
             // Markers without a length.
-            0x01 | 0xD0..=0xD8 => at += 2,
+            0x01 | 0xD0..=0xD8 => at = at.checked_add(2)?,
             // Start of frame (not the table / arithmetic markers).
             0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
-                return Some((be16(bytes, at + 7)?, be16(bytes, at + 5)?));
+                return Some((
+                    be16(bytes, at.checked_add(7)?)?,
+                    be16(bytes, at.checked_add(5)?)?,
+                ));
             }
             0xD9 | 0xDA => return None,
-            _ => at += 2 + usize::try_from(be16(bytes, at + 2)?).ok()?,
+            _ => {
+                let length = usize::try_from(be16(bytes, at.checked_add(2)?)?).ok()?;
+                at = at.checked_add(2)?.checked_add(length)?;
+            }
         }
     }
 }
@@ -689,7 +700,7 @@ fn tile_file_name(map: &MapInfo, n: &str) -> String {
         .zip(tileset)
         .and_then(|(n, tileset)| match n {
             0 => Some(&tileset.chip),
-            _ => tileset.autotile_chips.get(n - 1),
+            _ => tileset.autotile_chips.get(n.saturating_sub(1)),
         });
     file.cloned().unwrap_or_else(|| NOT_FOUND.to_owned())
 }
@@ -738,23 +749,23 @@ fn is_number_field(rest: &str, databases: &Databases) -> String {
     let Some(type_at) = rest.find(TYPE) else {
         return "-1 <<Error>> Not found \"/TYPE=\"".to_owned();
     };
-    let type_index = parse_leading_int(&rest[type_at + TYPE.len()..]);
+    let type_index = parse_leading_int(&rest[type_at.saturating_add(TYPE.len())..]);
     let types = databases.type_count(kind);
     if i64::try_from(types).unwrap_or(i64::MAX) <= i64::from(type_index) {
         return format!(
             "-1 <<Error>> Type Overflow: max={}",
-            i64::try_from(types).unwrap_or(i64::MAX) - 1
+            i64::try_from(types).unwrap_or(i64::MAX).saturating_sub(1)
         );
     }
     // `/ITEM=` is searched from one past `/TYPE=`'s start.
     let Some(item_at) = rest
-        .get(type_at + 1..)
+        .get(type_at.saturating_add(1)..)
         .and_then(|after| after.find(ITEM))
-        .map(|at| at + type_at + 1)
+        .map(|at| at.saturating_add(type_at).saturating_add(1))
     else {
         return "<<Error>> Not found \"/ITEM=\"".to_owned();
     };
-    let item = parse_leading_int(&rest[item_at + ITEM.len()..]);
+    let item = parse_leading_int(&rest[item_at.saturating_add(ITEM.len())..]);
     let fields = usize::try_from(type_index)
         .ok()
         .and_then(|t| databases.field_count(kind, t))
@@ -762,7 +773,7 @@ fn is_number_field(rest: &str, databases: &Databases) -> String {
     if i64::try_from(fields).unwrap_or(i64::MAX) <= i64::from(item) {
         return format!(
             "-1 <<Error>> Item Overflow: max={}",
-            i64::try_from(fields).unwrap_or(i64::MAX) - 1
+            i64::try_from(fields).unwrap_or(i64::MAX).saturating_sub(1)
         );
     }
     let is_string = usize::try_from(type_index)
@@ -780,7 +791,10 @@ fn is_number_field(rest: &str, databases: &Databases) -> String {
 /// end), and `/ABS` anywhere.
 fn speech_request(rest: &str) -> SpeechRequest<'_> {
     let text = rest.split_once(COMMAND_END).map_or("", |(_, text)| text);
-    let after = |key: &str| rest.find(key).map(|at| &rest[at + key.len()..]);
+    let after = |key: &str| {
+        rest.find(key)
+            .map(|at| &rest[at.saturating_add(key.len())..])
+    };
     let voice = after("/VOICE=").map(|value| {
         let end = [value.find('/'), value.find(COMMAND_END)]
             .into_iter()

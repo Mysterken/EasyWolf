@@ -722,3 +722,15 @@ fn an_odd_half_position_holds_two_tiles() {
         [(2, 2), (2, 3), (3, 2), (3, 3)]
     );
 }
+
+#[test]
+fn an_entity_at_the_top_of_the_number_range_has_a_footprint() {
+    // An odd half y of `i32::MAX` used to overflow when rounded up.
+    let entity = Entity {
+        half: (i32::MAX, i32::MAX),
+        ..npc(5, (0, 0))
+    };
+    assert_eq!(footprint(&entity).count(), 2);
+    let table = ObstacleTable::build(&[entity], 7, (3, 3), (i32::MAX, i32::MAX));
+    assert!(!table.blocks(0, 0));
+}

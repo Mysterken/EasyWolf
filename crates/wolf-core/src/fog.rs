@@ -279,10 +279,18 @@ impl FogLayer {
             .1
             .wrapping_add(height)
             .wrapping_add(speed.1.wrapping_div(SPEED_DIVISOR));
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "the `0` arm handles a zero divisor, and `wrapping_div` wraps `i32::MIN / -1`"
+        )]
         let link = |camera: i32| match self.link {
             0 => 0,
             link => camera.wrapping_mul(-2).wrapping_div(link),
         };
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "a zero `span` returns early, and `wrapping_rem` wraps `i32::MIN % -1`"
+        )]
         let wrap = |sum: i32, span: i32| {
             if span == 0 {
                 return 0;

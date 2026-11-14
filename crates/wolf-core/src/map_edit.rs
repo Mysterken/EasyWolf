@@ -19,6 +19,10 @@ const INTERIOR_PATTERN: u32 = 4444;
 /// The internal slot a literal chip number of command 242 stands for:
 /// `0..=7` are autotiles 0..=7, `-18..=-11` autotiles
 /// 8..=15, from 8 up base tiles (slot `chip + 8`), and anything else slot 0.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`chip` is within -18..=-11 in the arm that negates it"
+)]
 pub fn literal_chip_slot(chip: i32) -> i32 {
     match chip {
         8.. => chip.saturating_add(8),
@@ -30,6 +34,11 @@ pub fn literal_chip_slot(chip: i32) -> i32 {
 
 /// The map cell an internal slot writes: an autotile at its interior
 /// pattern, or a base tile. `None` for a negative slot.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`slot` is below 16 where it is multiplied (at most 16 * 100,000 + 4444) and at \
+              least 16 where 16 is subtracted"
+)]
 pub fn slot_tile(slot: i32) -> Option<u32> {
     let slot = u32::try_from(slot).ok()?;
     Some(if slot < AUTOTILE_SLOTS.unsigned_abs() {
@@ -61,9 +70,12 @@ pub struct TileGrid<'a> {
 
 impl TileGrid<'_> {
     fn layers(&self) -> usize {
-        let cells =
-            usize::try_from(self.width).unwrap_or(0) * usize::try_from(self.height).unwrap_or(0);
-        self.tiles.len().checked_div(cells).unwrap_or(0)
+        let cells = usize::try_from(self.width)
+            .unwrap_or(0)
+            .checked_mul(usize::try_from(self.height).unwrap_or(0));
+        cells
+            .and_then(|cells| self.tiles.len().checked_div(cells))
+            .unwrap_or(0)
     }
 
     fn index(&self, layer: usize, x: i32, y: i32) -> Option<usize> {
@@ -72,7 +84,22 @@ impl TileGrid<'_> {
             usize::try_from(self.width).ok()?,
             usize::try_from(self.height).ok()?,
         );
-        (column < width && row < height).then(|| (layer * height + row) * width + column)
+        if column >= width || row >= height {
+            return None;
+        }
+        layer
+            .checked_mul(height)?
+            .checked_add(row)?
+            .checked_mul(width)?
+            .checked_add(column)
+    }
+
+    /// Stores `tile` at `(x, y)` of `layer`; nothing happens off the grid.
+    fn set(&mut self, layer: usize, x: i32, y: i32, tile: u32) {
+        let at = self.index(layer, x, y);
+        if let Some(cell) = at.and_then(|at| self.tiles.get_mut(at)) {
+            *cell = tile;
+        }
     }
 
     fn get(&self, layer: usize, x: i32, y: i32) -> Option<u32> {
@@ -90,14 +117,12 @@ impl TileGrid<'_> {
         let bottom = op.y.saturating_add(op.height).min(self.height);
         for y in op.y.max(0)..bottom {
             for x in op.x.max(0)..right {
-                if let Some(at) = self.index(op.layer, x, y) {
-                    self.tiles[at] = op.tile;
-                }
+                self.set(op.layer, x, y, op.tile);
             }
         }
         let ring = (
-            op.x.saturating_sub(1).max(0)..=right.min(self.width - 1),
-            op.y.saturating_sub(1).max(0)..=bottom.min(self.height - 1),
+            op.x.saturating_sub(1).max(0)..=right.min(self.width.saturating_sub(1)),
+            op.y.saturating_sub(1).max(0)..=bottom.min(self.height.saturating_sub(1)),
         );
         for y in ring.1 {
             for x in ring.0.clone() {
@@ -110,6 +135,12 @@ impl TileGrid<'_> {
     /// Recomputes the pattern of the autotile at `(x, y)` from its
     /// neighbours; blank autotiles (group 1) and base tiles stay as they
     /// are.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "each quarter is at most 4, so `pattern` is at most 4444, and `group * \
+                  AUTOTILE_ID_BASE` is a multiple of 100,000 at most `raw`, so adding 4444 \
+                  stays below `u32::MAX`"
+    )]
     pub fn reconnect(&mut self, layer: usize, x: i32, y: i32) {
         let Some(raw) = self.get(layer, x, y).filter(|&raw| raw != NO_TILE) else {
             return;
@@ -120,7 +151,7 @@ impl TileGrid<'_> {
         }
         // A neighbour off the map joins the tile seamlessly.
         let same = |dx: i32, dy: i32| {
-            self.get(layer, x + dx, y + dy)
+            self.get(layer, x.saturating_add(dx), y.saturating_add(dy))
                 .is_none_or(|other| other != NO_TILE && other / AUTOTILE_ID_BASE == group)
         };
         let (up, down, left, right) = (same(0, -1), same(0, 1), same(-1, 0), same(1, 0));
@@ -129,9 +160,7 @@ impl TileGrid<'_> {
         let bottom_left = quarter(down, left, same(-1, 1));
         let bottom_right = quarter(down, right, same(1, 1));
         let pattern = top_left * 1000 + top_right * 100 + bottom_left * 10 + bottom_right;
-        if let Some(at) = self.index(layer, x, y) {
-            self.tiles[at] = group * AUTOTILE_ID_BASE + pattern;
-        }
+        self.set(layer, x, y, group * AUTOTILE_ID_BASE + pattern);
     }
 }
 
@@ -244,5 +273,22 @@ mod tests {
         // A neighbour that is empty does not join.
         g.reconnect(0, 2, 0);
         assert_eq!(g.get(0, 2, 0), Some(201_111));
+    }
+
+    #[test]
+    fn a_layer_beyond_the_grid_is_off_the_grid_even_when_its_offset_overflows() {
+        let mut tiles = vec![204_444; 4];
+        let mut g = grid(&mut tiles, 2, 2);
+        assert_eq!(g.get(usize::MAX, 0, 0), None);
+        g.reconnect(usize::MAX, 1, 1);
+        assert_eq!(g.tiles, [204_444; 4]);
+    }
+
+    #[test]
+    fn neighbours_past_the_extremes_of_the_coordinates_are_off_the_map() {
+        let mut tiles = vec![204_444; 4];
+        let mut g = grid(&mut tiles, 2, 2);
+        g.reconnect(0, i32::MAX, i32::MIN);
+        assert_eq!(g.tiles, [204_444; 4]);
     }
 }

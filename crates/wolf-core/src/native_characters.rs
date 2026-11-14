@@ -184,6 +184,10 @@ pub struct CharacterBuild<'a> {
 impl CharacterBuild<'_> {
     /// The character of map event `saved` of `record`: the page `live` picks,
     /// the engine's values over it.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear sequence that fills the byte blocks of a single character record in the order of its layout, each block reading the same page-or-none locals"
+    )]
     pub fn map_event(
         &self,
         record: &EventRecord,
@@ -425,11 +429,8 @@ fn a4(
         return i16::try_from(index).unwrap_or(i16::MAX);
     }
     let stored = base.and_then(|base| {
-        let bytes = base
-            .raw_counters
-            .bytes
-            .get(ROUTE_INDEX_AT..ROUTE_INDEX_AT + 2)?;
-        Some(i16::from_le_bytes([bytes[0], bytes[1]]))
+        let bytes = base.raw_counters.bytes.get(ROUTE_INDEX_AT..)?;
+        Some(i16::from_le_bytes(*bytes.first_chunk()?))
     });
     stored.unwrap_or_else(|| {
         notes.guessed_a4.push(id);

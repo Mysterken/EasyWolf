@@ -42,6 +42,10 @@ pub(super) const SOUND_ROW_NONE: i32 = 0xFFFF;
 ///   reading 100 and a volume of 0 reading 100 under settings byte 39
 ///   (confirmed for the BGM list, applied to the BGS
 ///   and SE lists alike, provisional).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear decode of command 150 that mirrors Game.exe (source, stop rows, list lookup, request); splitting it would pass the closures and eight locals as arguments"
+)]
 pub(super) fn sound_command(
     command: &EventCommand,
     scope: &Scope<'_>,

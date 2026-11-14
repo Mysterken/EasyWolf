@@ -13,6 +13,12 @@ use crate::error::{ParserError, ParserResult};
 /// LZ4 cannot expand data by more than ~255x; a larger declared size is corrupt.
 pub(crate) const LZ4_MAX_RATIO: usize = 255;
 
+/// Widens a `u32` length to `usize`; saturates on a target narrower than 32 bits,
+/// where such a length cannot be satisfied anyway.
+pub(crate) fn u32_to_usize(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
 /// Reads a `u32` count or length field and rejects values above `max`.
 pub(crate) fn read_count<R: Read + Seek>(
     reader: &mut R,
@@ -20,7 +26,7 @@ pub(crate) fn read_count<R: Read + Seek>(
     what: &str,
     max: usize,
 ) -> ParserResult<usize> {
-    let count = u32::read_le(reader)? as usize;
+    let count = u32_to_usize(u32::read_le(reader)?);
     if count > max {
         return Err(ParserError::CorruptedData {
             file,
@@ -35,8 +41,9 @@ pub(crate) fn read_lz4_envelope<R: Read + Seek>(
     reader: &mut R,
     file: &'static str,
 ) -> ParserResult<Vec<u8>> {
-    let dec_size = u32::read_le(reader)? as usize;
-    let enc_size = u32::read_le(reader)? as usize;
+    let dec_size = u32_to_usize(u32::read_le(reader)?);
+    let enc_declared = u32::read_le(reader)?;
+    let enc_size = u32_to_usize(enc_declared);
 
     if dec_size > enc_size.saturating_mul(LZ4_MAX_RATIO) {
         return Err(ParserError::CorruptedData {
@@ -49,7 +56,7 @@ pub(crate) fn read_lz4_envelope<R: Read + Seek>(
     let mut compressed = Vec::new();
     reader
         .by_ref()
-        .take(enc_size as u64)
+        .take(u64::from(enc_declared))
         .read_to_end(&mut compressed)?;
     if compressed.len() != enc_size {
         return Err(ParserError::CorruptedData {

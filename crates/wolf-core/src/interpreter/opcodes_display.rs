@@ -117,8 +117,12 @@ pub(super) fn answer_choice(
 ) -> Option<CaseTarget> {
     let count = prompt.options.len().max(1);
     let moved = match input.wait.four {
-        Some(Direction::Up) => Some((prompt.cursor + count - 1) % count),
-        Some(Direction::Down) => Some((prompt.cursor + 1) % count),
+        Some(Direction::Up) => prompt
+            .cursor
+            .saturating_add(count)
+            .saturating_sub(1)
+            .checked_rem(count),
+        Some(Direction::Down) => prompt.cursor.saturating_add(1).checked_rem(count),
         _ => None,
     };
     if let Some(cursor) = moved {
@@ -135,7 +139,7 @@ pub(super) fn answer_choice(
     let cancel = match prompt.cancel {
         ChoiceCancel::Branch => Some(CaseTarget::Cancel),
         ChoiceCancel::AsChoice(index) => Some(CaseTarget::Case(
-            FIRST_CHOICE_CASE + i32::try_from(index).unwrap_or(0),
+            FIRST_CHOICE_CASE.saturating_add(i32::try_from(index).unwrap_or(0)),
         )),
         ChoiceCancel::Disabled => None,
     };
@@ -175,7 +179,14 @@ pub(super) fn evaluate_condition(command: &EventCommand, scope: &Scope<'_>) -> O
     let args = &command.int_args;
     let header = args.first().copied()?;
     let count = usize::try_from(header & 0x0F).unwrap_or(0);
-    for (n, &[left, right, op]) in (1..).zip(args[1..].as_chunks::<3>().0.iter().take(count)) {
+    for (n, &[left, right, op]) in (1..).zip(
+        args.get(1..)
+            .unwrap_or_default()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .take(count),
+    ) {
         let (left, right) = (scope.get_int(left), scope.get_int(right));
         if Comparison::from_code(op).is_some_and(|op| op.holds(left, right)) {
             return Some(CaseTarget::Case(n));

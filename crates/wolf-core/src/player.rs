@@ -52,7 +52,11 @@ fn pixel_axis(
         if blocked(*at) {
             // Back to the half tile going right / down; at most to it
             // going left / up.
-            return if forward { 0 } else { pixel + left.max(-pixel) };
+            return if forward {
+                0
+            } else {
+                pixel.wrapping_add(left.max(pixel.wrapping_neg()))
+            };
         }
         let total = pixel.saturating_add(left);
         if (forward && total < half) || (!forward && total >= 0) {
@@ -60,10 +64,10 @@ fn pixel_axis(
         }
         if forward {
             *at = along(*at, 1);
-            left -= half;
+            left = left.wrapping_sub(half);
         } else {
             *at = along(*at, -1);
-            left += half;
+            left = left.wrapping_add(half);
         }
         if left == 0 {
             break;
@@ -185,7 +189,7 @@ impl Player {
             following: true,
             synchro: false,
             followers: std::array::from_fn(|i| {
-                let mut follower = Follower::new(i + 1);
+                let mut follower = Follower::new(i.saturating_add(1));
                 follower.warp(tile_x, tile_y, Direction::Down);
                 follower
             }),
@@ -213,10 +217,21 @@ impl Player {
     /// Ticks a whole-tile step takes at `move_speed`, from the speed table
     /// and the tile size.
     pub fn step_ticks_at(&self, move_speed: u8) -> u8 {
-        let speed_idx = usize::from(move_speed).min(6);
-        let advance = i32::from(self.speed_table[speed_idx].max(1));
+        // A speed past the table's end reads its last entry.
+        let speed = self
+            .speed_table
+            .get(usize::from(move_speed))
+            .or(self.speed_table.last())
+            .copied()
+            .unwrap_or(1);
+        let advance = i32::from(speed.max(1));
         let distance = self.tile_size.saturating_mul(4);
-        u8::try_from((distance / advance).max(1)).unwrap_or(u8::MAX)
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`advance` is at least 1 (`max(1)` above), so neither a zero division nor `MIN / -1` can occur"
+        )]
+        let ticks = distance / advance;
+        u8::try_from(ticks.max(1)).unwrap_or(u8::MAX)
     }
 
     /// Whether the character stands: no step under way and not in the
@@ -228,7 +243,10 @@ impl Player {
     /// Sprite sheet column to draw (0: left foot, 1: neutral, 2: right foot).
     pub fn animation_column(&self) -> usize {
         if self.is_moving || self.walking_pose {
-            WALK_CYCLE_SEQUENCE[usize::from(self.cycle_index % 4)]
+            WALK_CYCLE_SEQUENCE
+                .get(usize::from(self.cycle_index % 4))
+                .copied()
+                .unwrap_or(NEUTRAL_COLUMN)
         } else {
             NEUTRAL_COLUMN
         }
@@ -236,6 +254,10 @@ impl Player {
 
     /// Pixel position for rendering, interpolated between tiles while
     /// moving, plus the [`Self::pixel`] offsets.
+    #[allow(
+        clippy::as_conversions,
+        reason = "half-tile positions and their differences are far below 2^24, so the i32 to f32 conversions are exact"
+    )]
     pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
         let unit = tile_size / UNITS_PER_TILE as f32;
         let at = self.position();
@@ -243,8 +265,8 @@ impl Player {
         if self.is_moving && self.step_duration > 0 {
             let to = self.target_position();
             let t = f32::from(self.step_progress) / f32::from(self.step_duration);
-            x += (to.x - at.x) as f32 * t;
-            y += (to.y - at.y) as f32 * t;
+            x += to.x.wrapping_sub(at.x) as f32 * t;
+            y += to.y.wrapping_sub(at.y) as f32 * t;
         }
         (
             x * unit + self.pixel.0 as f32,
@@ -301,6 +323,10 @@ impl Player {
         let anchors: Vec<HalfPoint> = std::iter::once(hero)
             .chain(self.followers.iter().map(Follower::position))
             .collect();
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "the operands are an i32 difference widened to i64 times a step below the spacing (1 or 4), far inside i64, and `whole` is that spacing, never 0"
+        )]
         let lerp = |from: i32, to: i32, step: usize| {
             let (step, whole) = (
                 i64::try_from(step).unwrap_or(0),
@@ -312,6 +338,11 @@ impl Player {
         self.step_history.clear();
         // Entry `j` is where the hero stood `j + 1` steps ago, so a follower `k` reaches its own
         // place at entry `spacing * (k + 1) - 1`.
+        #[allow(
+            clippy::arithmetic_side_effects,
+            clippy::indexing_slicing,
+            reason = "`spacing` is 1 or 4 and `FOLLOWER_COUNT` 5, so the products and `j + 1` stay tiny and the divisor is never 0; `m` is at most `FOLLOWER_COUNT`, and `anchors` holds the hero and the `FOLLOWER_COUNT` followers"
+        )]
         for j in 0..spacing * FOLLOWER_COUNT {
             let (m, r) = ((j + 1) / spacing, (j + 1) % spacing);
             let from = anchors[m];
@@ -349,16 +380,19 @@ impl Player {
     fn lead_followers(&mut self, from: HalfPoint) {
         let spacing = self.follower_spacing();
         self.step_history.insert(0, from);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`spacing` is 1 or 4 and `FOLLOWER_COUNT` 5, so the product is at most 20"
+        )]
         let kept = spacing * FOLLOWER_COUNT;
         self.pushed_out = self.step_history.get(kept).copied();
         self.step_history.truncate(kept);
         if !self.following {
             return;
         }
-        let oldest = self.step_history.len() - 1;
         let step = (
-            self.target_position().x - from.x,
-            self.target_position().y - from.y,
+            self.target_position().x.wrapping_sub(from.x),
+            self.target_position().y.wrapping_sub(from.y),
         );
         for (k, follower) in self.followers.iter_mut().enumerate() {
             if follower.routed {
@@ -371,7 +405,20 @@ impl Player {
                     y: at.y.saturating_add(step.1),
                 }
             } else {
-                self.step_history[(spacing * (k + 1) - 1).min(oldest)]
+                // The follower's place in the trail, the oldest one when the trail is shorter.
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "`spacing` is 1 or 4 and `k` is below `FOLLOWER_COUNT`, so `spacing * (k + 1)` is between 1 and 20"
+                )]
+                let place = spacing * (k + 1) - 1;
+                let Some(&to) = self
+                    .step_history
+                    .get(place)
+                    .or_else(|| self.step_history.last())
+                else {
+                    continue;
+                };
+                to
             };
             follower.start_step(to, self.step_duration);
         }
@@ -407,7 +454,10 @@ impl Player {
     fn unit_duration(duration: u8, units: i32) -> u8 {
         // Rounded up: a whole tile of an odd number of ticks (5 for a 40 pixel tile) takes the
         // 3rd tick for its half, as the walk of Game.exe does, and an even one halves exactly.
-        let scaled = (i32::from(duration) * units + (STEP_UNITS - 1)) / STEP_UNITS;
+        let scaled = i32::from(duration)
+            .wrapping_mul(units)
+            .wrapping_add(STEP_UNITS - 1)
+            / STEP_UNITS;
         u8::try_from(scaled.max(1)).unwrap_or(u8::MAX)
     }
 
@@ -718,7 +768,7 @@ impl Player {
         self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
         if self.accumulator > animation_threshold(self.animation_frequency) {
             self.accumulator = 0.0;
-            self.cycle_index = (self.cycle_index + 1) % 4;
+            self.cycle_index = self.cycle_index.wrapping_add(1) % 4;
         }
     }
 

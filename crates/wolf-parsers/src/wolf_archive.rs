@@ -81,7 +81,7 @@ const DXA_FLAG_NO_KEY: u32 = 0x01;
 const DXA_FLAG_NO_HEAD_PRESS: u32 = 0x02;
 /// Payload bytes, from the end of the header, that the AES layer covers in
 /// crypt version `0x14B`.
-const AES_PAYLOAD_LEN: usize = 0x400;
+const AES_PAYLOAD_LEN: u64 = 0x400;
 /// The salt of the whole-file key table of crypt version `0x15E`.
 const SALT_V35: &[u8; 3] = b"958";
 /// `huffman_encode_kb` value meaning the whole stream is Huffman encoded.
@@ -132,7 +132,7 @@ const DEFAULT_PASSWORDS: [&[u8]; 3] = [
 pub fn derive_dxa_key(password: Option<&[u8]>) -> [u8; DXA_KEY_LEN] {
     let mut k = [DXA_DEFAULT_KEY_BYTE; DXA_KEY_LEN];
     if let Some(password) = password.filter(|p| !p.is_empty()) {
-        let password = &password[..password.len().min(DXA_KEY_LEN)];
+        let password = password.get(..DXA_KEY_LEN).unwrap_or(password);
         for (byte, &p) in k.iter_mut().zip(password.iter().cycle()) {
             *byte = p;
         }
@@ -155,18 +155,67 @@ pub fn derive_dxa_key(password: Option<&[u8]>) -> [u8; DXA_KEY_LEN] {
 /// XORs `data` with the repeating `key`, as if `data` began at file offset
 /// `start`. Applying it twice restores the input.
 fn dxa_xor(key: &[u8; DXA_KEY_LEN], data: &mut [u8], start: u64) {
-    for (i, byte) in data.iter_mut().enumerate() {
-        *byte ^= key[(start.wrapping_add(i as u64) % DXA_KEY_LEN as u64) as usize];
-    }
+    repeating_xor(key, data, start);
 }
 
 /// XORs a v6 payload with the repeating `key`. The stream starts at the
 /// file's size modulo the key length, not at its place in the archive.
 fn dxa_v6_payload_xor(key: &[u8; DXA_KEY_LEN], data: &mut [u8], data_size: u64) {
-    let start = (data_size % DXA_KEY_LEN as u64) as usize;
-    for (i, byte) in data.iter_mut().enumerate() {
-        *byte ^= key[(start + i) % DXA_KEY_LEN];
+    repeating_xor(key, data, data_size);
+}
+
+/// XORs `data` with the repeating `key`, as if `data` began at stream
+/// position `start`: the first byte meets key byte `start % key.len()`.
+fn repeating_xor(key: &[u8], data: &mut [u8], start: u64) {
+    let stream = key.iter().cycle().skip(phase(start, key.len()));
+    for (byte, &k) in data.iter_mut().zip(stream) {
+        *byte ^= k;
     }
+}
+
+/// Splits a stream position into the number of the `period`-byte block it
+/// falls in and its offset inside that block. A zero `period` gives `(0, 0)`.
+fn split_position(position: u64, period: usize) -> (u64, usize) {
+    let period = to_u64(period);
+    let block = position.checked_div(period).unwrap_or(0);
+    let within = position
+        .checked_rem(period)
+        .and_then(|within| usize::try_from(within).ok())
+        .unwrap_or(0);
+    (block, within)
+}
+
+/// The offset of a stream position inside a repeating `period` (see
+/// [`split_position`]).
+fn phase(position: u64, period: usize) -> usize {
+    split_position(position, period).1
+}
+
+/// A length as a file offset; a `usize` always fits `u64` on the platforms
+/// the engine targets.
+fn to_u64(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
+/// The low byte of `value`: the truncation a 32-bit cast does.
+fn low_byte(value: u32) -> u8 {
+    let [low, ..] = value.to_le_bytes();
+    low
+}
+
+/// The low 16 bits of `value`: the truncation a 32-bit cast does.
+fn low_half(value: u32) -> u16 {
+    let [a, b, ..] = value.to_le_bytes();
+    u16::from_le_bytes([a, b])
+}
+
+/// The low and the high 32 bits of `value`.
+fn split_u64(value: u64) -> (u32, u32) {
+    let [a, b, c, d, e, f, g, h] = value.to_le_bytes();
+    (
+        u32::from_le_bytes([a, b, c, d]),
+        u32::from_le_bytes([e, f, g, h]),
+    )
 }
 
 /// The editor generation an archive's header names, from its first bytes
@@ -178,8 +227,7 @@ fn dxa_v6_payload_xor(key: &[u8; DXA_KEY_LEN], data: &mut [u8], data_size: u64) 
 #[must_use]
 pub fn probe_archive_version_label(header: &[u8]) -> Option<&'static str> {
     if header.starts_with(&MAGIC) {
-        let flags = header.get(44..48)?;
-        let crypt_version = u32::from_le_bytes([flags[0], flags[1], flags[2], flags[3]]) >> 16;
+        let crypt_version = read_u32(header, 44)? >> 16;
         return match crypt_version {
             CRYPT_VERSION_V35 => Some("WOLF RPG v3.50"),
             CRYPT_VERSION => Some("WOLF RPG v3.31"),
@@ -260,6 +308,31 @@ impl MsvcrtRng {
             .wrapping_add(0x0026_9EC3);
         (self.state >> 16) & 0x7FFF
     }
+
+    /// Returns the next value as the 16 bits the address scramble uses.
+    fn rand16(&mut self) -> u16 {
+        low_half(self.rand() & 0xFFFF)
+    }
+
+    /// Returns the next value reduced to a byte, as `rand() % 256` does.
+    fn rand8(&mut self) -> u8 {
+        low_byte(self.rand())
+    }
+}
+
+/// The 15 reserve bytes at the end of a v8 header: the password the keys of
+/// crypt versions `0x14B` and `0x15E` are made from.
+fn header_reserve(header: &[u8; HEADER_LEN]) -> [u8; 15] {
+    let mut reserve = [0u8; 15];
+    reserve.copy_from_slice(&header[49..64]);
+    reserve
+}
+
+/// Descrambles one four-word address group, last word first.
+fn xor_reversed(group: &mut [u16; 4], rng: &mut MsvcrtRng) {
+    for word in group.iter_mut().rev() {
+        *word ^= rng.rand16();
+    }
 }
 
 /// The 16 little-endian words of header bytes `8..40`, the four table
@@ -289,14 +362,14 @@ fn join_addresses(words: &[u16; 16]) -> [u64; 4] {
 /// Descrambles the four 64-bit table addresses in header bytes `8..40`:
 /// `[data_start, file_name_table, file_table, dir_table]`.
 fn crypt_addresses(header: &[u8; HEADER_LEN]) -> [u64; 4] {
-    let reserve = &header[49..64];
-    let seed = u32::from(reserve[0]) + u32::from(reserve[7]) * u32::from(reserve[12]);
+    let reserve = header_reserve(header);
+    // The original computes the seed in 32 bits; the sum is below 2^16.
+    let seed = u32::from(reserve[0])
+        .wrapping_add(u32::from(reserve[7]).wrapping_mul(u32::from(reserve[12])));
     let mut rng = MsvcrtRng::new(seed);
     let mut words = address_words(header);
     for group in words.as_chunks_mut::<4>().0 {
-        for word in group.iter_mut().rev() {
-            *word ^= (rng.rand() & 0xFFFF) as u16;
-        }
+        xor_reversed(group, &mut rng);
     }
     join_addresses(&words)
 }
@@ -305,30 +378,35 @@ fn crypt_addresses(header: &[u8; HEADER_LEN]) -> [u64; 4] {
 /// generator calls, as the file table address takes three, packed into two
 /// 32-bit words.
 fn crypt_addresses_0x15e(header: &[u8; HEADER_LEN]) -> [u64; 4] {
-    let reserve = &header[49..64];
+    let reserve = header_reserve(header);
     let seed = 12u32
         .wrapping_add(u32::from(reserve[3]))
-        .wrapping_add(u32::from(reserve[9]) * u32::from(reserve[10]));
+        .wrapping_add(u32::from(reserve[9]).wrapping_mul(u32::from(reserve[10])));
     let mut rng = MsvcrtRng::new(seed);
     let mut words = address_words(header);
-    for j in (0..=3).rev() {
-        words[j] ^= (rng.rand() & 0xFFFF) as u16;
+    let (groups, _) = words.as_chunks_mut::<4>();
+    // Words 0..8 are descrambled like in `crypt_addresses`.
+    for group in groups.iter_mut().take(2) {
+        xor_reversed(group, &mut rng);
     }
-    for j in (4..=7).rev() {
-        words[j] ^= (rng.rand() & 0xFFFF) as u16;
+    // Words 8..12 are the file table address: two 32-bit halves, scrambled
+    // by values packed from three generator calls.
+    if let Some([w8, w9, w10, w11]) = groups.get_mut(2) {
+        let r0 = u64::from(rng.rand()) << 17;
+        let r1 = u64::from(rng.rand()) << 31;
+        let (r0_low, r0_high) = split_u64(r0);
+        let (r1_low, r1_high) = split_u64(r1);
+        let v0 = r0_low | r1_low | rng.rand();
+        let v1 = r0_high | r1_high;
+        let low = (u32::from(*w8) | (u32::from(*w9) << 16)) ^ v0;
+        let high = (u32::from(*w10) | (u32::from(*w11) << 16)) ^ v1;
+        *w8 = low_half(low);
+        *w9 = low_half(low >> 16);
+        *w10 = low_half(high);
+        *w11 = low_half(high >> 16);
     }
-    let r0 = u64::from(rng.rand()) << 17;
-    let r1 = u64::from(rng.rand()) << 31;
-    let v0 = (r0 as u32) | (r1 as u32) | rng.rand();
-    let v1 = ((r0 >> 32) | (r1 >> 32)) as u32;
-    let low = (u32::from(words[8]) | (u32::from(words[9]) << 16)) ^ v0;
-    let high = (u32::from(words[10]) | (u32::from(words[11]) << 16)) ^ v1;
-    words[8] = low as u16;
-    words[9] = (low >> 16) as u16;
-    words[10] = high as u16;
-    words[11] = (high >> 16) as u16;
-    for j in (12..=15).rev() {
-        words[j] ^= (rng.rand() & 0xFFFF) as u16;
+    for group in groups.iter_mut().skip(3) {
+        xor_reversed(group, &mut rng);
     }
     join_addresses(&words)
 }
@@ -341,15 +419,16 @@ fn base_key(pwd: &[u8; 15], other: bool, v35: bool) -> ([u8; 768], u8) {
     let s0 = u32::from(pwd[2]);
     let s1 = u32::from(pwd[5]);
     let s2 = u32::from(pwd[12]);
-    let mut s3 = 0u8;
-    if other {
-        for i in 0..usize::from(pwd[8]) / 4 {
-            s3 = (i as u8) ^ (s3 ^ pwd[i % 15]).rotate_right(2);
-        }
+    // The round counter and the password byte it meets (the password repeats)
+    // feed `s3`; at most 85 rounds, so the counter stays a byte.
+    let (rounds, rotation) = if other {
+        (pwd[8] / 4, 2)
     } else {
-        for i in 0..usize::from(pwd[11]) / 3 {
-            s3 = (i as u8) ^ (s3 ^ pwd[i % 15]).rotate_right(3);
-        }
+        (pwd[11] / 3, 3)
+    };
+    let mut s3 = 0u8;
+    for (i, &p) in (0u8..).zip(pwd.iter().cycle()).take(usize::from(rounds)) {
+        s3 = i ^ (s3 ^ p).rotate_right(rotation);
     }
 
     let seed = s0
@@ -358,17 +437,26 @@ fn base_key(pwd: &[u8; 15], other: bool, v35: bool) -> ([u8; 768], u8) {
         .wrapping_add(u32::from(s3));
     let mut rng = MsvcrtRng::new(seed);
     let mut fac = [0u8; 3];
-    fac[usize::from(s3) % 3] = (rng.rand() % 256) as u8;
+    let first = rng.rand8();
+    if let Some(slot) = fac.get_mut(usize::from(s3) % 3) {
+        *slot = first;
+    }
     if v35 && !other {
-        fac[1] = (rng.rand() % 0xFB) as u8;
+        fac[1] = low_byte(rng.rand() % 0xFB);
     }
 
+    // Three 256-byte substitution rows, filled in step.
+    let mut rows = [[0u8; 256]; 3];
+    let [row0, row1, row2] = &mut rows;
+    for ((b0, b1), b2) in row0.iter_mut().zip(row1.iter_mut()).zip(row2.iter_mut()) {
+        let [rn_low, rn_high] = rng.rand16().to_le_bytes();
+        *b0 = fac[0] ^ rng.rand8();
+        *b1 = fac[1] ^ rn_high;
+        *b2 = fac[2] ^ rn_low;
+    }
     let mut key = [0u8; 768];
-    for i in 0..256 {
-        let rn = (rng.rand() & 0xFFFF) as u16;
-        key[i] = fac[0] ^ (rng.rand() & 0xFF) as u8;
-        key[i + 256] = fac[1] ^ (rn >> 8) as u8;
-        key[i + 512] = fac[2] ^ rn as u8;
+    for (byte, &row_byte) in key.iter_mut().zip(rows.as_flattened()) {
+        *byte = row_byte;
     }
     (key, s3)
 }
@@ -380,20 +468,32 @@ fn base_key(pwd: &[u8; 15], other: bool, v35: bool) -> ([u8; 768], u8) {
 pub fn init_wolf_crypt(pwd: &[u8; 15], other: bool, key_str: Option<&[u8]>) -> [u8; 768] {
     let (mut key, s3) = base_key(pwd, other, false);
     if other {
-        let key_bytes = key_str.unwrap_or(&[]);
-        let key_len = key_bytes
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(key_bytes.len());
+        // The key string up to its first NUL byte.
+        let key_bytes = key_str
+            .unwrap_or(&[])
+            .split(|&b| b == 0)
+            .next()
+            .unwrap_or_default();
         let mut salt = [0u8; 128];
-        if let Some(key_bytes) = key_bytes.get(..key_len).filter(|k| !k.is_empty()) {
-            for (i, s) in salt.iter_mut().enumerate() {
-                *s = ((i / key_len) as u8).wrapping_add(key_bytes[i % key_len]);
-            }
-        }
+        fill_salt(&mut salt, key_bytes);
         salt_key_rows(&mut key, &salt, s3, 7);
     }
     key
+}
+
+/// Fills `salt` with `pattern` repeated, byte `n` of each repetition `n`
+/// (counted from 0) added to the pattern byte. An empty pattern leaves the
+/// salt zero.
+fn fill_salt(salt: &mut [u8; 128], pattern: &[u8]) {
+    if pattern.is_empty() {
+        return;
+    }
+    // At most 128 repetitions, so the repetition number is a byte.
+    for (n, chunk) in (0u8..).zip(salt.chunks_mut(pattern.len())) {
+        for (s, &p) in chunk.iter_mut().zip(pattern) {
+            *s = n.wrapping_add(p);
+        }
+    }
 }
 
 /// Like [`init_wolf_crypt`] for crypt version `0x15E`, whose whole-file table
@@ -402,9 +502,7 @@ pub fn init_wolf_crypt_v35(pwd: &[u8; 15], other: bool) -> [u8; 768] {
     let (mut key, s3) = base_key(pwd, other, true);
     if other {
         let mut salt = [0u8; 128];
-        for (i, s) in salt.iter_mut().enumerate() {
-            *s = ((i / SALT_V35.len()) as u8).wrapping_add(SALT_V35[i % SALT_V35.len()]);
-        }
+        fill_salt(&mut salt, SALT_V35);
         salt_key_rows(&mut key, &salt, s3.wrapping_add(0x22), 16);
     }
     key
@@ -413,50 +511,65 @@ pub fn init_wolf_crypt_v35(pwd: &[u8; 15], other: bool) -> [u8; 768] {
 /// The salting pass of the `other` key table. `mod_factor` bounds the
 /// substitution round picked for each byte: 7 rounds in crypt version
 /// `0x14B`, 16 in `0x15E`, which has two more rounds to pick from.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`i` is below 3, `j` below 256 and every other operand a u8 or u16 widened, so no sum or product nears its type's maximum; `mod_factor` is the constant 7 or 16, never zero"
+)]
 fn salt_key_rows(key: &mut [u8; 768], salt: &[u8; 128], s3: u8, mod_factor: u16) {
-    for i in 0..3usize {
+    for (i, row) in (0u8..).zip(key.as_chunks_mut::<256>().0.iter_mut()) {
         let mut t = s3;
-        for j in 0..256usize {
-            let cur_s = salt[j & 0x7F];
-            let cur_s2 = salt[(j + i) % 0x80];
-            let cur_k = key[i * 256 + j];
+        // The salt repeats: byte `j` of the row meets `salt[j % 128]` and
+        // `salt[(j + i) % 128]`.
+        let salt_pairs = salt
+            .iter()
+            .cycle()
+            .zip(salt.iter().cycle().skip(usize::from(i)));
+        for (j, (k, (&cur_s, &cur_s2))) in (0u32..).zip(row.iter_mut().zip(salt_pairs)) {
+            let cur_k = *k;
             let s_x_k = cur_s ^ cur_k;
-            let round = ((u16::from(cur_s2) | (u16::from(cur_s) << 8)) % mod_factor) as u8;
+            let round = low_byte(u32::from(
+                (u16::from(cur_s2) | (u16::from(cur_s) << 8)) % mod_factor,
+            ));
             let mut new_k = s_x_k;
             let mut skip = false;
             match round {
                 1 if cur_s2.is_multiple_of(0xB) => new_k = cur_k,
                 2 if cur_s.is_multiple_of(0x1D) => new_k = !s_x_k,
-                3 if (u32::from(round) + j as u32).is_multiple_of(0x25) => new_k = cur_s2 ^ s_x_k,
+                3 if (u32::from(round) + j).is_multiple_of(0x25) => new_k = cur_s2 ^ s_x_k,
                 4 if (u32::from(cur_s) + u32::from(cur_s2)).is_multiple_of(97) => {
                     new_k = cur_s.wrapping_add(s_x_k)
                 }
-                5 if (j as u32 * u32::from(round)).is_multiple_of(0x7B) => new_k = s_x_k ^ t,
+                5 if (j * u32::from(round)).is_multiple_of(0x7B) => new_k = s_x_k ^ t,
                 6 if cur_s == 0xFF && cur_s2 == 0 => {
                     new_k = 0;
                     skip = true;
                 }
-                7 if (u32::from(round) + j as u32).is_multiple_of(0x33) => new_k ^= cur_s,
+                7 if (u32::from(round) + j).is_multiple_of(0x33) => new_k ^= cur_s,
                 8 if cur_s.is_multiple_of(0x1D) => new_k ^= cur_s,
                 _ => {}
             }
-            if (j + i) % (usize::from(cur_s % 5) + 1) == 0 {
+            if (j + u32::from(i)) % (u32::from(cur_s % 5) + 1) == 0 {
                 new_k ^= t;
             } else if skip {
                 new_k = !s_x_k;
             }
-            key[i * 256 + j] = new_k;
-            t = t.wrapping_add(i as u8);
+            *k = new_k;
+            t = t.wrapping_add(i);
         }
     }
 }
 
 /// XORs `data` with the 3-counter keystream of `key`, as if `data` began at
 /// stream position `start`. Applying it twice restores the input.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "v1, v2 and v3 are counters kept below 256 (reduced by `phase` and wrapped to 0 at 256), so key[v1], key[v2 + 256] and key[v3 + 512] stay inside the 768-byte table and the increments cannot overflow"
+)]
 pub fn wolf_crypt(key: &[u8; 768], data: &mut [u8], start: u64) {
-    let mut v1 = (start % 256) as usize;
-    let mut v2 = ((start / 256) % 256) as usize;
-    let mut v3 = ((start / 0x1_0000) % 256) as usize;
+    let mut v1 = phase(start, 256);
+    let mut v2 = phase(start / 256, 256);
+    let mut v3 = phase(start / 0x1_0000, 256);
     for byte in data {
         *byte ^= key[v1] ^ key[v2 + 256] ^ key[v3 + 512];
         v1 += 1;
@@ -474,13 +587,20 @@ pub fn wolf_crypt(key: &[u8; 768], data: &mut [u8], start: u64) {
 /// Like [`wolf_crypt`] for crypt version `0x15E`: two counters over a
 /// 512-byte table made from the first row of `key`. Applying it twice
 /// restores the input; any `start` is reached directly.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "v1 and v2 are counters kept below 256 (reduced by `phase` and wrapped to 0 at 256), so modded_key[v1] and modded_key[v2 + 256] stay inside the 512-byte table and the increments cannot overflow"
+)]
 pub fn wolf_crypt_v35(key: &[u8; 768], data: &mut [u8], start: u64) {
     let mut modded_key = [0u8; 512];
-    for (i, byte) in modded_key.iter_mut().enumerate() {
-        *byte = key[i % 256] ^ (7usize.wrapping_mul(i) as u8);
+    // The first key row twice, each byte XOR-ed with the low byte of 7 * i.
+    let first_row = key.iter().take(256).cycle();
+    for ((i, byte), &k) in (0u32..).zip(modded_key.iter_mut()).zip(first_row) {
+        *byte = k ^ low_byte(7u32.wrapping_mul(i));
     }
-    let mut v1 = (start % 256) as usize;
-    let mut v2 = ((start / 256) % 256) as usize;
+    let mut v1 = phase(start, 256);
+    let mut v2 = phase(start / 256, 256);
     for byte in data {
         *byte ^= modded_key[v1] ^ modded_key[v2 + 256];
         v1 += 1;
@@ -514,36 +634,59 @@ const RCON: [u8; 11] = [
     0x8D, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36,
 ];
 
+/// The S-box substitution of one byte.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the index is a u8 widened to usize and SBOX has 256 entries"
+)]
+fn sbox(byte: u8) -> u8 {
+    SBOX[usize::from(byte)]
+}
+
 /// AES-128 key expansion with WOLF RPG's altered word transformation.
+///
+/// The 176 bytes are 44 four-byte words; word `i` from the 5th on is word
+/// `i - 4` XOR-ed with word `i - 1`, which is transformed first when `i` is a
+/// multiple of 4.
 fn aes_key_expansion(key: &[u8; 16]) -> [u8; 176] {
     let mut round_key = [0u8; 176];
     round_key[..16].copy_from_slice(key);
-    for i in 4..44 {
-        let k = (i - 1) * 4;
-        let mut tempa = [
-            round_key[k],
-            round_key[k + 1],
-            round_key[k + 2],
-            round_key[k + 3],
-        ];
+    // The last four words written, oldest first.
+    let mut window = [[0u8; 4]; 4];
+    for (word, bytes) in window.iter_mut().zip(key.as_chunks::<4>().0) {
+        *word = *bytes;
+    }
+    for (i, out) in round_key
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+        .skip(4)
+    {
+        let [oldest, _, _, newest] = window;
+        let mut tempa = newest;
         if i % 4 == 0 {
             tempa.rotate_left(1);
-            tempa[0] = SBOX[usize::from(tempa[0])] ^ RCON[i / 4];
-            tempa[1] = SBOX[usize::from(tempa[1])] >> 4;
-            tempa[2] = !SBOX[usize::from(tempa[2])];
-            tempa[3] = SBOX[usize::from(tempa[3])].rotate_right(7);
+            // `i / 4` is at most 10, inside RCON's 11 entries.
+            let rcon = RCON.get(i / 4).copied().unwrap_or_default();
+            tempa[0] = sbox(tempa[0]) ^ rcon;
+            tempa[1] = sbox(tempa[1]) >> 4;
+            tempa[2] = !sbox(tempa[2]);
+            tempa[3] = sbox(tempa[3]).rotate_right(7);
         }
-        let j = i * 4;
-        let prev = (i - 4) * 4;
-        for n in 0..4 {
-            round_key[j + n] = round_key[prev + n] ^ tempa[n];
+        let mut word = oldest;
+        for (byte, t) in word.iter_mut().zip(tempa) {
+            *byte ^= t;
         }
+        *out = word;
+        let [_, second, third, fourth] = window;
+        window = [second, third, fourth, word];
     }
     round_key
 }
 
 fn xtime(x: u8) -> u8 {
-    (x << 1) ^ (((x >> 7) & 1) * 0x1B)
+    (x << 1) ^ if x & 0x80 != 0 { 0x1B } else { 0 }
 }
 
 fn add_round_key(state: &mut [u8; 16], round_key: &[u8]) {
@@ -554,18 +697,33 @@ fn add_round_key(state: &mut [u8; 16], round_key: &[u8]) {
 
 fn sub_bytes(state: &mut [u8; 16]) {
     for s in state {
-        *s = SBOX[usize::from(*s)];
+        *s = sbox(*s);
     }
 }
 
 /// Rotates row `r` of the column-major state left by `r` columns.
 fn shift_rows(state: &mut [u8; 16]) {
-    let old = *state;
-    for col in 0..4 {
-        for row in 0..4 {
-            state[col * 4 + row] = old[((col + row) % 4) * 4 + row];
-        }
-    }
+    let [
+        s0,
+        s1,
+        s2,
+        s3,
+        s4,
+        s5,
+        s6,
+        s7,
+        s8,
+        s9,
+        s10,
+        s11,
+        s12,
+        s13,
+        s14,
+        s15,
+    ] = *state;
+    *state = [
+        s0, s5, s10, s15, s4, s9, s14, s3, s8, s13, s2, s7, s12, s1, s6, s11,
+    ];
 }
 
 fn mix_columns(state: &mut [u8; 16]) {
@@ -580,16 +738,21 @@ fn mix_columns(state: &mut [u8; 16]) {
 }
 
 fn aes_encrypt_block(round_keys: &[u8; 176], block: &mut [u8; 16]) {
-    add_round_key(block, &round_keys[..16]);
-    for round in 1..10 {
+    // Eleven 16-byte round keys: the initial one, nine full rounds, the last.
+    let (keys, _) = round_keys.as_chunks::<16>();
+    let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
+        return;
+    };
+    add_round_key(block, first);
+    for key in keys.iter().skip(1).take(9) {
         sub_bytes(block);
         shift_rows(block);
         mix_columns(block);
-        add_round_key(block, &round_keys[round * 16..round * 16 + 16]);
+        add_round_key(block, key);
     }
     sub_bytes(block);
     shift_rows(block);
-    add_round_key(block, &round_keys[160..176]);
+    add_round_key(block, last);
 }
 
 /// The AES-128-CTR layer: expanded key plus the initial counter block.
@@ -601,6 +764,12 @@ struct AesCtr {
 
 impl AesCtr {
     /// Derives key and IV from the header's 15 reserve bytes.
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        reason = "`i` is the loop counter below 15, so `i`, `(i * 7) % 15` and `(i * 11) % 15` index the 15-byte password and 16-byte key and IV in range; the products stay below 256, so the `as u8` narrowing loses nothing"
+    )]
     fn new(pwd: &[u8; 15]) -> Self {
         let mut key = [0u8; 16];
         let mut iv = [0u8; 16];
@@ -617,18 +786,20 @@ impl AesCtr {
     }
 
     /// XORs `data` with the keystream starting at byte `offset` of the stream.
-    fn xcrypt(&self, data: &mut [u8], offset: usize) {
-        let first_block = (offset / 16) as u128;
-        let mut counter = u128::from_be_bytes(self.iv).wrapping_add(first_block);
-        let mut skip = offset % 16;
+    fn xcrypt(&self, data: &mut [u8], offset: u64) {
+        let (first_block, mut skip) = split_position(offset, 16);
+        let mut counter = u128::from_be_bytes(self.iv).wrapping_add(u128::from(first_block));
         let mut rest = data;
         while !rest.is_empty() {
             let mut keystream = counter.to_be_bytes();
             aes_encrypt_block(&self.round_keys, &mut keystream);
-            let take = (16 - skip).min(rest.len());
-            let (chunk, tail) = rest.split_at_mut(take);
-            for (byte, mask) in chunk.iter_mut().zip(&keystream[skip..]) {
-                *byte ^= mask;
+            // `skip` is below 16, so the rest of the block is never empty.
+            let Some(mask) = keystream.get(skip..) else {
+                break;
+            };
+            let (chunk, tail) = rest.split_at_mut(mask.len().min(rest.len()));
+            for (byte, key) in chunk.iter_mut().zip(mask) {
+                *byte ^= key;
             }
             rest = tail;
             skip = 0;
@@ -639,6 +810,12 @@ impl AesCtr {
 
 /// Derives the key and counter of crypt version `0x15E` from the header's 15
 /// reserve bytes, through index permutations.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    reason = "`i` is the loop counter below 15, so `i` and the indices reduced `% 15` stay inside the 15-byte password and 16-byte key and IV; every operand is a small value widened from a u8 or a counter below 15, so nothing overflows; the `as u8` casts narrow values reduced below 256 by a `%`, except the drift term, which the cipher truncates to its low byte; the other casts widen a counter below 15"
+)]
 fn init_aes128_v35(pwd: &[u8; 15]) -> AesCtr {
     let mut key = [0u8; 16];
     let mut iv = [0u8; 16];
@@ -672,6 +849,10 @@ fn xorshift32(state: &mut u32) -> u32 {
 /// The payload bytes, from the end of the header, that the AES layer covers
 /// in crypt version `0x15E`: 800 to 1299 of them, drawn from the password
 /// and the size of the archive. A smaller archive is covered whole.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the seed is made of u8 values widened to u32 (at most 255 * 255 + 255) and a window is a remainder below 500 plus 800, so none of it can overflow a u32"
+)]
 fn derive_body_size_0x15e(pwd: &[u8; 15], file_len: usize) -> usize {
     let mut seed = u32::from(pwd[2]) * u32::from(pwd[4]) + u32::from(pwd[12]);
     if seed == 0 {
@@ -679,13 +860,16 @@ fn derive_body_size_0x15e(pwd: &[u8; 15], file_len: usize) -> usize {
     }
     xorshift32(&mut seed);
 
-    if file_len >= (xorshift32(&mut seed) % 500 + 800) as usize {
+    // A window length, 800 to 1299, from the next generator value.
+    let window =
+        |seed: &mut u32| usize::try_from(xorshift32(seed) % 500 + 800).unwrap_or(usize::MAX);
+    if file_len >= window(&mut seed) {
         xorshift32(&mut seed);
     }
 
     let mut body_size = file_len.saturating_sub(HEADER_LEN);
-    if body_size >= (xorshift32(&mut seed) % 500 + 800) as usize {
-        body_size = (xorshift32(&mut seed) % 500 + 800) as usize;
+    if body_size >= window(&mut seed) {
+        body_size = window(&mut seed);
     }
     body_size
 }
@@ -713,18 +897,27 @@ impl<'a> MsbBitReader<'a> {
                 .data
                 .get(self.byte_idx)
                 .ok_or(WolfArchiveError::InvalidHuffmanStream("header truncated"))?;
-            res = (res << 1) | u64::from((byte >> (7 - self.bit_idx)) & 1);
-            self.bit_idx += 1;
-            if self.bit_idx == 8 {
-                self.byte_idx += 1;
-                self.bit_idx = 0;
+            // Bit `bit_idx` counted from the most significant end: rotating
+            // it to the top and shifting it down.
+            let bit = byte.rotate_left(u32::from(self.bit_idx)) >> 7;
+            res = (res << 1) | u64::from(bit);
+            self.bit_idx = self.bit_idx.wrapping_add(1) & 7;
+            if self.bit_idx == 0 {
+                self.byte_idx = self.byte_idx.saturating_add(1);
             }
         }
         Ok(res)
     }
 
+    /// Reads an `n`-bit field into the integer type `T`; a value too wide
+    /// for it is an error.
+    fn read_field<T: TryFrom<u64>>(&mut self, n: u8) -> Result<T, WolfArchiveError> {
+        T::try_from(self.read_bits(n)?)
+            .map_err(|_| WolfArchiveError::InvalidHuffmanStream("field too wide"))
+    }
+
     fn bytes_consumed(&self) -> usize {
-        self.byte_idx + usize::from(self.bit_idx != 0)
+        self.byte_idx.saturating_add(usize::from(self.bit_idx != 0))
     }
 }
 
@@ -744,16 +937,15 @@ impl<'a> LsbBitReader<'a> {
         }
     }
 
-    fn read_bit(&mut self) -> Result<usize, WolfArchiveError> {
+    fn read_bit(&mut self) -> Result<bool, WolfArchiveError> {
         let byte = *self
             .data
             .get(self.byte_idx)
             .ok_or(WolfArchiveError::InvalidHuffmanStream("payload truncated"))?;
-        let bit = usize::from((byte >> self.bit_idx) & 1);
-        self.bit_idx += 1;
-        if self.bit_idx == 8 {
-            self.byte_idx += 1;
-            self.bit_idx = 0;
+        let bit = byte.rotate_right(u32::from(self.bit_idx)) & 1 != 0;
+        self.bit_idx = self.bit_idx.wrapping_add(1) & 7;
+        if self.bit_idx == 0 {
+            self.byte_idx = self.byte_idx.saturating_add(1);
         }
         Ok(bit)
     }
@@ -782,25 +974,37 @@ fn build_huffman_tree(weights: &[u16; HUFFMAN_LEAVES]) -> [HuffmanNode; HUFFMAN_
         node.weight = u64::from(weight);
     }
     for node_num in HUFFMAN_LEAVES..HUFFMAN_NODES {
-        let mut min1: Option<usize> = None;
-        let mut min2: Option<usize> = None;
-        for idx in (0..node_num).filter(|&i| nodes[i].parent.is_none()) {
-            let weight = nodes[idx].weight;
-            if min1.is_none_or(|m| nodes[m].weight > weight) {
+        // The two lightest nodes still without a parent, as (index, weight).
+        let mut min1: Option<(usize, u64)> = None;
+        let mut min2: Option<(usize, u64)> = None;
+        let free = nodes
+            .iter()
+            .enumerate()
+            .take(node_num)
+            .filter(|(_, node)| node.parent.is_none());
+        for (idx, node) in free {
+            let weight = node.weight;
+            if min1.is_none_or(|(_, w)| w > weight) {
                 min2 = min1;
-                min1 = Some(idx);
-            } else if min2.is_none_or(|m| nodes[m].weight > weight) {
-                min2 = Some(idx);
+                min1 = Some((idx, weight));
+            } else if min2.is_none_or(|(_, w)| w > weight) {
+                min2 = Some((idx, weight));
             }
         }
         // 256 leaves give 255 merges, each with at least two free nodes.
-        let (Some(a), Some(b)) = (min1, min2) else {
+        let (Some((a, weight_a)), Some((b, weight_b))) = (min1, min2) else {
             break;
         };
-        nodes[node_num].weight = nodes[a].weight + nodes[b].weight;
-        nodes[node_num].child = [a, b];
-        nodes[a].parent = Some(node_num);
-        nodes[b].parent = Some(node_num);
+        if let Some(node) = nodes.get_mut(node_num) {
+            // At most 256 weights below 2^16 sum to far less than 2^64.
+            node.weight = weight_a.saturating_add(weight_b);
+            node.child = [a, b];
+        }
+        for child in [a, b] {
+            if let Some(node) = nodes.get_mut(child) {
+                node.parent = Some(node_num);
+            }
+        }
     }
     nodes
 }
@@ -809,24 +1013,33 @@ fn build_huffman_tree(weights: &[u16; HUFFMAN_LEAVES]) -> [HuffmanNode; HUFFMAN_
 /// LSB-first payload).
 fn huffman_decode(src: &[u8]) -> Result<Vec<u8>, WolfArchiveError> {
     let mut reader = MsbBitReader::new(src);
-    let orig_bits = reader.read_bits(6)? as u8 + 1;
+    // A 6-bit field plus one: 1 to 64 bits.
+    let orig_bits = reader.read_field::<u8>(6)?.saturating_add(1);
     let orig_size = reader.read_bits(orig_bits)?;
-    let press_bits = reader.read_bits(6)? as u8 + 1;
+    let press_bits = reader.read_field::<u8>(6)?.saturating_add(1);
     let _press_size = reader.read_bits(press_bits)?;
 
     let mut weights = [0u16; HUFFMAN_LEAVES];
-    for i in 0..HUFFMAN_LEAVES {
-        let bit_num = (reader.read_bits(3)? as u8 + 1) * 2;
+    let mut previous = 0u16;
+    for (i, weight) in weights.iter_mut().enumerate() {
+        // A 3-bit field plus one, doubled: 2 to 16 bits.
+        let bit_num = reader
+            .read_field::<u8>(3)?
+            .saturating_add(1)
+            .saturating_mul(2);
         let minus = reader.read_bits(1)? == 1;
-        let delta = reader.read_bits(bit_num)? as u16;
-        weights[i] = match (i, minus) {
+        let delta: u16 = reader.read_field(bit_num)?;
+        *weight = match (i, minus) {
             (0, _) => delta,
-            (_, true) => weights[i - 1].wrapping_sub(delta),
-            (_, false) => weights[i - 1].wrapping_add(delta),
+            (_, true) => previous.wrapping_sub(delta),
+            (_, false) => previous.wrapping_add(delta),
         };
+        previous = *weight;
     }
 
-    let payload = &src[reader.bytes_consumed()..];
+    let payload = src
+        .get(reader.bytes_consumed()..)
+        .ok_or(WolfArchiveError::InvalidHuffmanStream("header truncated"))?;
     // Every symbol costs at least one bit, so this bounds the allocation.
     let orig_size = usize::try_from(orig_size)
         .ok()
@@ -840,13 +1053,25 @@ fn huffman_decode(src: &[u8]) -> Result<Vec<u8>, WolfArchiveError> {
     let mut out = Vec::new();
     reserve(&mut out, orig_size, "Huffman output")?;
     for _ in 0..orig_size {
-        let mut node = HUFFMAN_ROOT;
-        while node >= HUFFMAN_LEAVES {
-            node = nodes[node].child[bits.read_bit()?];
-        }
-        out.push(node as u8);
+        out.push(decode_symbol(&nodes, &mut bits)?);
     }
     Ok(out)
+}
+
+/// Walks the tree from the root to a leaf, one payload bit per step (0 takes
+/// the first child, 1 the second); the leaf is the decoded byte.
+fn decode_symbol(
+    nodes: &[HuffmanNode; HUFFMAN_NODES],
+    bits: &mut LsbBitReader,
+) -> Result<u8, WolfArchiveError> {
+    const TREE: WolfArchiveError =
+        WolfArchiveError::InvalidHuffmanStream("tree walk left the table");
+    let mut node = HUFFMAN_ROOT;
+    while node >= HUFFMAN_LEAVES {
+        let [zero, one] = nodes.get(node).ok_or(TREE)?.child;
+        node = if bits.read_bit()? { one } else { zero };
+    }
+    u8::try_from(node).map_err(|_| TREE)
 }
 
 /// Makes room for `additional` bytes in `out`; memory that is not there is
@@ -860,20 +1085,30 @@ fn reserve(
         .map_err(|_| WolfArchiveError::OutOfRange(what))
 }
 
-fn lz_byte(src: &[u8], at: usize) -> Result<usize, WolfArchiveError> {
-    src.get(at)
-        .map(|&b| usize::from(b))
-        .ok_or(WolfArchiveError::InvalidLzStream("truncated"))
+/// A read position in an LZSS stream; every read past the end is an error.
+struct LzCursor<'a> {
+    src: &'a [u8],
+    at: usize,
+}
+
+impl LzCursor<'_> {
+    fn byte(&mut self) -> Result<u8, WolfArchiveError> {
+        let byte = *self
+            .src
+            .get(self.at)
+            .ok_or(WolfArchiveError::InvalidLzStream("truncated"))?;
+        self.at = self.at.saturating_add(1);
+        Ok(byte)
+    }
 }
 
 /// Decodes a 9-byte-header LZSS stream (`dest_size`, `src_size`, key byte).
 fn lz_decode(src: &[u8]) -> Result<Vec<u8>, WolfArchiveError> {
-    let header = src
-        .get(..LZ_HEADER_LEN)
-        .ok_or(WolfArchiveError::InvalidLzStream("header truncated"))?;
-    let dest_size = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
-    let src_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-    let keycode = header[8];
+    const HEADER: WolfArchiveError = WolfArchiveError::InvalidLzStream("header truncated");
+    let header = src.get(..LZ_HEADER_LEN).ok_or(HEADER)?;
+    let dest_size = to_usize(u64::from(read_u32(header, 0).ok_or(HEADER)?), "LZ size")?;
+    let src_size = to_usize(u64::from(read_u32(header, 4).ok_or(HEADER)?), "LZ size")?;
+    let keycode = *header.get(8).ok_or(HEADER)?;
     let end = src_size.min(src.len());
 
     // A reference expands by at most ~8 KiB for 3 input bytes.
@@ -883,33 +1118,31 @@ fn lz_decode(src: &[u8]) -> Result<Vec<u8>, WolfArchiveError> {
         dest_size.min(end.saturating_mul(4096)),
         "LZ output",
     )?;
-    let mut sp = LZ_HEADER_LEN;
-    while sp < end {
-        let byte = src[sp];
+    let mut input = LzCursor {
+        src,
+        at: LZ_HEADER_LEN,
+    };
+    while input.at < end {
+        let byte = input.byte()?;
         if byte != keycode {
             out.push(byte);
-            sp += 1;
             continue;
         }
-        let mut code = src
-            .get(sp + 1)
-            .copied()
-            .ok_or(WolfArchiveError::InvalidLzStream("truncated"))?;
-        sp += 2;
+        let mut code = input.byte()?;
         if code == keycode {
             out.push(keycode);
             continue;
         }
         if code > keycode {
-            code -= 1;
+            // `code` is above `keycode`, so it is at least 1.
+            code = code.saturating_sub(1);
         }
 
         let mut length = usize::from(code >> 3);
         if code & 0x04 != 0 {
-            length |= lz_byte(src, sp)? << 5;
-            sp += 1;
+            length |= usize::from(input.byte()?) << 5;
         }
-        length += LZ_MIN_COMPRESS;
+        let length = length.saturating_add(LZ_MIN_COMPRESS);
 
         let index_len = match code & 0x03 {
             0 => 1,
@@ -917,23 +1150,28 @@ fn lz_decode(src: &[u8]) -> Result<Vec<u8>, WolfArchiveError> {
             2 => 3,
             _ => return Err(WolfArchiveError::InvalidLzStream("bad offset width")),
         };
-        let mut distance = 0usize;
-        for n in 0..index_len {
-            distance |= lz_byte(src, sp + n)? << (8 * n);
+        // The distance is 1 to 3 little-endian bytes, plus one.
+        let mut distance_bytes = [0u8; 4];
+        for slot in distance_bytes.iter_mut().take(index_len) {
+            *slot = input.byte()?;
         }
-        sp += index_len;
-        distance += 1;
+        let distance = to_usize(u64::from(u32::from_le_bytes(distance_bytes)), "LZ distance")?
+            .saturating_add(1);
 
-        if distance > out.len() {
-            return Err(WolfArchiveError::InvalidBackreference);
-        }
-        if out.len() + length > dest_size {
+        let from = out
+            .len()
+            .checked_sub(distance)
+            .ok_or(WolfArchiveError::InvalidBackreference)?;
+        if out.len().saturating_add(length) > dest_size {
             return Err(WolfArchiveError::InvalidLzStream(
                 "output exceeds dest size",
             ));
         }
-        for _ in 0..length {
-            out.push(out[out.len() - distance]);
+        // The copy may overlap what it writes: each byte is read once it
+        // exists, `distance` bytes behind the end.
+        for at in from..from.saturating_add(length) {
+            let copied = *out.get(at).ok_or(WolfArchiveError::InvalidBackreference)?;
+            out.push(copied);
         }
     }
     if out.len() != dest_size {
@@ -1073,21 +1311,22 @@ impl V8Keys {
     /// in a file of `file_len` bytes.
     fn aes_body_len(&self, file_len: u64) -> u64 {
         match self.generation {
-            Generation::V331 => AES_PAYLOAD_LEN as u64,
+            Generation::V331 => AES_PAYLOAD_LEN,
             Generation::V350 { pwd } => {
                 // A length past `usize` is long past the window's bounds.
                 let len = usize::try_from(file_len).unwrap_or(usize::MAX);
-                derive_body_size_0x15e(&pwd, len) as u64
+                to_u64(derive_body_size_0x15e(&pwd, len))
             }
         }
     }
 
     /// Where the Table of Contents continues the AES stream: after the whole
     /// 16-byte blocks the payload window took, a block boundary.
-    fn toc_aes_offset(&self, file_len: u64) -> usize {
-        let blocks = self.aes_body_len(file_len).div_ceil(16);
+    fn toc_aes_offset(&self, file_len: u64) -> u64 {
         // The window is at most `AES_PAYLOAD_LEN` or 1299 bytes.
-        (blocks * 16) as usize
+        self.aes_body_len(file_len)
+            .checked_next_multiple_of(16)
+            .unwrap_or(u64::MAX)
     }
 
     /// Removes the whole-file XOR and the payload AES layers from `buf`, which
@@ -1095,20 +1334,17 @@ impl V8Keys {
     fn strip_whole_file_layers(&self, buf: &mut [u8], offset: u64, file_len: u64) {
         // Positions are file offsets; a region's indices into `buf` are at
         // most `buf.len()`, so they fit `usize` whatever the file size.
-        let header = HEADER_LEN as u64;
-        let buf_end = offset.saturating_add(buf.len() as u64);
-        let at = |position: u64| (position - offset) as usize;
+        let header = to_u64(HEADER_LEN);
+        let buf_end = offset.saturating_add(to_u64(buf.len()));
         let xor_from = offset.max(header);
         let xor_to = buf_end.min(file_len.saturating_sub(header));
-        if xor_from < xor_to {
-            let region = &mut buf[at(xor_from)..at(xor_to)];
+        if let Some(region) = region_mut(buf, offset, xor_from, xor_to) {
             self.xor(&self.key_other, region, xor_from);
         }
         let aes_from = offset.max(header);
-        let aes_to = buf_end.min(header + self.aes_body_len(file_len));
-        if aes_from < aes_to {
-            let region = &mut buf[at(aes_from)..at(aes_to)];
-            self.aes.xcrypt(region, (aes_from - header) as usize);
+        let aes_to = buf_end.min(header.saturating_add(self.aes_body_len(file_len)));
+        if let Some(region) = region_mut(buf, offset, aes_from, aes_to) {
+            self.aes.xcrypt(region, aes_from.saturating_sub(header));
         }
     }
 }
@@ -1161,19 +1397,22 @@ impl WolfArchive {
     ) -> Result<Self, WolfArchiveError> {
         // The first 24 bytes are a whole v3 header; a v8 header goes on to 64.
         let len = src.len();
+        const HEADER: WolfArchiveError = WolfArchiveError::OutOfRange("header");
         let first = usize::try_from(len).map_or(HEADER_LEN_V3, |len| len.min(HEADER_LEN_V3));
         let mut head = [0u8; HEADER_LEN];
-        src.read_at(0, &mut head[..first])?;
-        if head[..first].starts_with(&MAGIC) {
-            if len < HEADER_LEN as u64 {
-                return Err(WolfArchiveError::OutOfRange("header"));
+        let (v3_part, v8_rest) = head
+            .split_first_chunk_mut::<HEADER_LEN_V3>()
+            .ok_or(HEADER)?;
+        let read = v3_part.get_mut(..first).ok_or(HEADER)?;
+        src.read_at(0, read)?;
+        if read.starts_with(&MAGIC) {
+            if len < to_u64(HEADER_LEN) {
+                return Err(HEADER);
             }
-            src.read_at(HEADER_LEN_V3 as u64, &mut head[HEADER_LEN_V3..])?;
+            src.read_at(to_u64(HEADER_LEN_V3), v8_rest)?;
             return Self::open_v8(src, &head);
         }
-        let raw: [u8; HEADER_LEN_V3] = head[..first]
-            .try_into()
-            .map_err(|_| WolfArchiveError::OutOfRange("header"))?;
+        let raw: [u8; HEADER_LEN_V3] = (&*read).try_into().map_err(|_| HEADER)?;
         let defaults = DEFAULT_PASSWORDS.iter().map(|&password| Some(password));
         for default in defaults {
             match Self::open_dxa(src, &raw, &derive_dxa_key(default)) {
@@ -1219,7 +1458,12 @@ impl WolfArchive {
     }
 
     fn open_v8(src: &dyn ByteSource, header: &[u8; HEADER_LEN]) -> Result<Self, WolfArchiveError> {
-        let head_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        let head_size = to_usize(
+            u64::from(u32::from_le_bytes([
+                header[4], header[5], header[6], header[7],
+            ])),
+            "table of contents",
+        )?;
         let char_code = u32::from_le_bytes([header[40], header[41], header[42], header[43]]);
         let flags = u32::from_le_bytes([header[44], header[45], header[46], header[47]]);
         let crypt_version = flags >> 16;
@@ -1227,8 +1471,7 @@ impl WolfArchive {
         if crypt_version < CRYPT_VERSION {
             return Self::open_v8_legacy(src, header, crypt_version);
         }
-        let mut pwd = [0u8; 15];
-        pwd.copy_from_slice(&header[49..64]);
+        let pwd = header_reserve(header);
 
         let (addresses, keys) = match crypt_version {
             CRYPT_VERSION => (
@@ -1344,7 +1587,7 @@ impl WolfArchive {
         if head.len() != head_size {
             return Err(WolfArchiveError::SizeMismatch {
                 name: "table of contents".to_owned(),
-                expected: head_size as u64,
+                expected: to_u64(head_size),
                 actual: head.len(),
             });
         }
@@ -1361,18 +1604,22 @@ impl WolfArchive {
     /// material. The archive's payloads are not among them; they stay in the
     /// source until they are read.
     pub fn resident_bytes(&self) -> usize {
-        let entries = self.entries.capacity() * size_of::<WolfArchiveEntry>()
-            + self
-                .entries
-                .iter()
-                .map(|e| e.name.capacity())
-                .sum::<usize>();
+        let names: usize = self.entries.iter().map(|e| e.name.capacity()).sum();
+        let entries = self
+            .entries
+            .capacity()
+            .saturating_mul(size_of::<WolfArchiveEntry>())
+            .saturating_add(names);
         let keys = match &self.cipher {
-            Cipher::V8(keys) => size_of::<V8Keys>() + keys.key_other.len() + keys.key_normal.len(),
+            Cipher::V8(keys) => size_of::<V8Keys>()
+                .saturating_add(keys.key_other.len())
+                .saturating_add(keys.key_normal.len()),
             Cipher::V8Legacy { .. } | Cipher::ChaCha20 { .. } => 0,
             Cipher::V3 { .. } | Cipher::V6 { .. } => DXA_KEY_LEN,
         };
-        size_of::<Self>() + entries + keys
+        size_of::<Self>()
+            .saturating_add(entries)
+            .saturating_add(keys)
     }
 
     /// The `/`-separated paths of the files of every directory, in archive
@@ -1460,6 +1707,7 @@ impl WolfArchive {
             Cipher::V3 { .. } | Cipher::V6 { .. } => 0,
         };
         let window = u64::from(huffman_encode_kb) * 1024;
+        let double_window = window.saturating_mul(2);
 
         let stream = match entry.huff_press_data_size {
             None => self.read_payload(
@@ -1469,10 +1717,12 @@ impl WolfArchive {
                 entry.data_size,
                 entry.file_key.as_ref(),
             )?,
-            Some(huff_size) if huffman_encode_kb != HUFFMAN_WHOLE && stream_size > window * 2 => {
+            Some(huff_size)
+                if huffman_encode_kb != HUFFMAN_WHOLE && stream_size > double_window =>
+            {
                 // Head and tail windows are Huffman encoded; the middle is raw
                 // and stored right after them.
-                let raw_middle = stream_size - window * 2;
+                let raw_middle = stream_size.saturating_sub(double_window);
                 let packed_len = huff_size
                     .checked_add(raw_middle)
                     .ok_or(WolfArchiveError::OutOfRange("payload"))?;
@@ -1483,18 +1733,22 @@ impl WolfArchive {
                     entry.data_size,
                     entry.file_key.as_ref(),
                 )?;
-                let (huff, middle) = packed.split_at(to_usize(huff_size, "huffman size")?);
+                let (huff, middle) = packed
+                    .split_at_checked(to_usize(huff_size, "huffman size")?)
+                    .ok_or(WolfArchiveError::OutOfRange("payload"))?;
                 let windows = huffman_decode(huff)?;
                 let window = to_usize(window, "huffman window")?;
-                if windows.len() != window * 2 {
-                    return Err(WolfArchiveError::InvalidHuffmanStream(
-                        "head and tail windows have the wrong size",
-                    ));
+                const WRONG_WINDOWS: WolfArchiveError = WolfArchiveError::InvalidHuffmanStream(
+                    "head and tail windows have the wrong size",
+                );
+                let (head, tail) = windows.split_at_checked(window).ok_or(WRONG_WINDOWS)?;
+                if tail.len() != window {
+                    return Err(WRONG_WINDOWS);
                 }
-                let mut stream = Vec::with_capacity(windows.len() + middle.len());
-                stream.extend_from_slice(&windows[..window]);
+                let mut stream = Vec::with_capacity(windows.len().saturating_add(middle.len()));
+                stream.extend_from_slice(head);
                 stream.extend_from_slice(middle);
-                stream.extend_from_slice(&windows[window..]);
+                stream.extend_from_slice(tail);
                 stream
             }
             Some(huff_size) => {
@@ -1514,7 +1768,7 @@ impl WolfArchive {
         } else {
             stream
         };
-        if bytes.len() as u64 != entry.data_size {
+        if to_u64(bytes.len()) != entry.data_size {
             return Err(WolfArchiveError::SizeMismatch {
                 name: entry.name.clone(),
                 expected: entry.data_size,
@@ -1571,7 +1825,7 @@ impl LegacyTable {
         } else {
             toc
         };
-        if head.len() as u64 != self.head_size {
+        if to_u64(head.len()) != self.head_size {
             return Err(WolfArchiveError::SizeMismatch {
                 name: "table of contents".to_owned(),
                 expected: self.head_size,
@@ -1631,12 +1885,12 @@ fn read_dxa_v6(
     if magic != MAGIC_V6 {
         return Err(WolfArchiveError::InvalidMagic(magic));
     }
-    if src.len() < HEADER_LEN_V6 as u64 {
+    if src.len() < to_u64(HEADER_LEN_V6) {
         return Err(WolfArchiveError::OutOfRange("header"));
     }
     let mut header = [0u8; HEADER_LEN_V6];
     header[..HEADER_LEN_V3].copy_from_slice(raw_header);
-    src.read_at(HEADER_LEN_V3 as u64, &mut header[HEADER_LEN_V3..])?;
+    src.read_at(to_u64(HEADER_LEN_V3), &mut header[HEADER_LEN_V3..])?;
     dxa_xor(key, &mut header, 0);
 
     const HEADER: WolfArchiveError = WolfArchiveError::OutOfRange("header");
@@ -1861,15 +2115,14 @@ impl<'a> Tables<'a> {
         let first = to_usize(first, "file records")?;
         // Records have a fixed size, so the count is bounded by the TOC size.
         let record_len = self.layout.filehead_len();
-        if count > self.head.len() / record_len {
+        if count > self.head.len().checked_div(record_len).ok_or(TOC)? {
             return Err(TOC);
         }
 
+        let first_record = self.file_table.checked_add(first);
         for n in 0..count {
-            let at = self
-                .file_table
-                .checked_add(first)
-                .and_then(|p| p.checked_add(n * record_len))
+            let at = first_record
+                .and_then(|p| p.checked_add(n.checked_mul(record_len)?))
                 .ok_or(TOC)?;
             let rec = self
                 .head
@@ -1891,7 +2144,14 @@ impl<'a> Tables<'a> {
                 let child = to_usize(rec.data_address, "child directory")?;
                 if visited.insert(child) {
                     dirs.push(upper_name(self.head, name_address)?);
-                    let read = self.read_directory(child, &path, depth + 1, visited, dirs, entries);
+                    let read = self.read_directory(
+                        child,
+                        &path,
+                        depth.saturating_add(1),
+                        visited,
+                        dirs,
+                        entries,
+                    );
                     dirs.pop();
                     read?;
                 }
@@ -1928,27 +2188,42 @@ fn upper_name(head: &[u8], at: usize) -> Result<&[u8], WolfArchiveError> {
     const TOC: WolfArchiveError = WolfArchiveError::OutOfRange("name table");
     let start = at.checked_add(4).ok_or(TOC)?;
     let tail = head.get(start..).ok_or(TOC)?;
-    let len = tail.iter().position(|&b| b == 0).ok_or(TOC)?;
-    Ok(&tail[..len])
+    nul_terminated(tail).ok_or(TOC)
+}
+
+/// The bytes before the first NUL of `bytes`; `None` without a NUL.
+fn nul_terminated(bytes: &[u8]) -> Option<&[u8]> {
+    let len = bytes.iter().position(|&b| b == 0)?;
+    bytes.get(..len)
+}
+
+/// The part of `buf`, which holds archive bytes from file offset `offset` on,
+/// that covers the file positions `from..to`; `None` when they are not
+/// inside it.
+fn region_mut(buf: &mut [u8], offset: u64, from: u64, to: u64) -> Option<&mut [u8]> {
+    let start = usize::try_from(from.checked_sub(offset)?).ok()?;
+    let end = usize::try_from(to.checked_sub(offset)?).ok()?;
+    buf.get_mut(start..end)
 }
 
 /// Reads the original-case name that follows the upper-case copy in the name
 /// table. The `parity` checksum is informational and not validated.
 fn read_name(head: &[u8], at: usize, char_code: u32) -> Result<String, WolfArchiveError> {
     const TOC: WolfArchiveError = WolfArchiveError::OutOfRange("name table");
-    let upper_len = usize::from(read_u16(head, at).ok_or(TOC)?) * 4;
-    let start = at.checked_add(4 + upper_len).ok_or(TOC)?;
+    // The upper-case copy is a count of 4-byte units, after a 4-byte prefix.
+    let upper_len = usize::from(read_u16(head, at).ok_or(TOC)?).saturating_mul(4);
+    let start = at
+        .checked_add(4)
+        .and_then(|name| name.checked_add(upper_len))
+        .ok_or(TOC)?;
     let tail = head.get(start..).ok_or(TOC)?;
-    let len = tail.iter().position(|&b| b == 0).ok_or(TOC)?;
+    let name = nul_terminated(tail).ok_or(TOC)?;
     let encoding = if char_code == CODE_PAGE_UTF8 {
         UTF_8
     } else {
         SHIFT_JIS
     };
-    Ok(encoding
-        .decode_without_bom_handling(&tail[..len])
-        .0
-        .into_owned())
+    Ok(encoding.decode_without_bom_handling(name).0.into_owned())
 }
 
 #[cfg(any(test, feature = "test-support"))]

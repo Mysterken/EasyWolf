@@ -107,6 +107,12 @@ pub struct MapCollision<'a> {
     pub tileset: &'a WolfTileSet,
 }
 
+/// A `u32` count or ID as an index (`usize` is at least 32 bits wide on every
+/// supported target).
+fn widen(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
 /// Whether a tileset of `count` auto-tile files is one a save holds: the 31 of the later builds, or
 /// the 15 of the v2 game's.
 fn has_saved_autotile_count(count: usize) -> bool {
@@ -121,26 +127,39 @@ impl<'a> MapCollision<'a> {
     /// Converts a packed map tile ID to a tileset passability slot index.
     pub fn tile_slot(raw: u32) -> usize {
         if raw >= AUTOTILE_ID_BASE {
-            (raw / AUTOTILE_ID_BASE).saturating_sub(1) as usize
+            widen((raw / AUTOTILE_ID_BASE).saturating_sub(1))
         } else {
-            BASE_TILE_SLOT_OFFSET + raw as usize
+            BASE_TILE_SLOT_OFFSET.saturating_add(widen(raw))
         }
+    }
+
+    /// The map's layer count.
+    fn layers(&self) -> usize {
+        widen(self.map.layer_count)
+    }
+
+    /// The tiles of one layer; `None` for a map too large to count.
+    fn stride(&self) -> Option<usize> {
+        widen(self.map.width).checked_mul(widen(self.map.height))
     }
 
     /// Index of `(x, y)` within one layer, or `None` outside the map.
     fn cell_index(&self, x: i32, y: i32) -> Option<usize> {
         let x = usize::try_from(x).ok()?;
         let y = usize::try_from(y).ok()?;
-        let width = self.map.width as usize;
-        let height = self.map.height as usize;
-        (x < width && y < height).then(|| y * width + x)
+        let width = widen(self.map.width);
+        let height = widen(self.map.height);
+        if x < width && y < height {
+            y.checked_mul(width)?.checked_add(x)
+        } else {
+            None
+        }
     }
 
     /// Passability slot of the tile at `cell` on `layer`, or `None` if empty
     /// ([`is_empty_tile`]). A map with an omitted grid has only empty cells.
     fn slot_at(&self, cell: usize, layer: usize) -> Option<usize> {
-        let stride = (self.map.width as usize).checked_mul(self.map.height as usize)?;
-        let index = layer.checked_mul(stride)?.checked_add(cell)?;
+        let index = layer.checked_mul(self.stride()?)?.checked_add(cell)?;
         let raw = *self.map.tiles.get(index)?;
         (!is_empty_tile(raw, layer)).then(|| Self::tile_slot(raw))
     }
@@ -150,7 +169,7 @@ impl<'a> MapCollision<'a> {
         let Some(cell) = self.cell_index(x, y) else {
             return false;
         };
-        (0..self.map.layer_count as usize)
+        (0..self.layers())
             .rev()
             .filter_map(|layer| self.slot_at(cell, layer))
             .find(|&slot| {
@@ -184,7 +203,7 @@ impl<'a> MapCollision<'a> {
     pub fn tile_tag(&self, x: i32, y: i32) -> u8 {
         let row = y.wrapping_add(1).div_euclid(2);
         let columns = [x.div_euclid(2), x.wrapping_add(1).div_euclid(2)];
-        (0..self.map.layer_count as usize)
+        (0..self.layers())
             .rev()
             .map(|layer| {
                 columns
@@ -204,7 +223,7 @@ impl<'a> MapCollision<'a> {
     pub fn grid(&self) -> MapGrid {
         let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         let (width, height) = (size(self.map.width), size(self.map.height));
-        let layers = self.map.layer_count as usize;
+        let layers = self.layers();
         let cells = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
         let tags = cells
             .clone()
@@ -270,11 +289,10 @@ impl<'a> MapCollision<'a> {
     /// The tag number of the tile at `(x, y)` on `layer`.
     fn tag_at(&self, layer: usize, x: i32, y: i32) -> Option<u8> {
         let cell = self.cell_index(x, y)?;
-        let stride = (self.map.width as usize).checked_mul(self.map.height as usize)?;
         let raw = *self
             .map
             .tiles
-            .get(layer.checked_mul(stride)?.checked_add(cell)?)?;
+            .get(layer.checked_mul(self.stride()?)?.checked_add(cell)?)?;
         self.tileset.tag_number(Self::tile_slot(raw))
     }
 
@@ -302,8 +320,10 @@ impl<'a> MapCollision<'a> {
         let Some(cell) = self.cell_index(x.rem_euclid(width), y.rem_euclid(height)) else {
             return false;
         };
-        let stride = self.map.width as usize * self.map.height as usize;
-        (0..self.map.layer_count as usize).rev().any(|layer| {
+        let Some(stride) = self.stride() else {
+            return false;
+        };
+        (0..self.layers()).rev().any(|layer| {
             layer
                 .checked_mul(stride)
                 .and_then(|base| base.checked_add(cell))
@@ -321,7 +341,7 @@ impl<'a> MapCollision<'a> {
         let Some(cell) = self.cell_index(x, y) else {
             return false;
         };
-        (0..self.map.layer_count as usize)
+        (0..self.layers())
             .filter_map(|layer| self.slot_at(cell, layer))
             .any(|slot| self.tileset.is_square(slot))
     }
@@ -331,15 +351,9 @@ impl<'a> MapCollision<'a> {
     /// 1}, y + {0, 1})` around `at` has the counter attribute. Each layer
     /// reads all six (wrapping, empty tiles included).
     pub fn has_counter_near(&self, at: HalfPoint) -> bool {
-        let points = [
-            (at.x, at.y),
-            (at.x - 1, at.y),
-            (at.x + 1, at.y),
-            (at.x, at.y + 1),
-            (at.x - 1, at.y + 1),
-            (at.x + 1, at.y + 1),
-        ];
-        (0..self.map.layer_count as usize).rev().any(|layer| {
+        let points = [(0, 0), (-1, 0), (1, 0), (0, 1), (-1, 1), (1, 1)]
+            .map(|(dx, dy)| (at.x.wrapping_add(dx), at.y.wrapping_add(dy)));
+        (0..self.layers()).rev().any(|layer| {
             points.iter().any(|&(x, y)| {
                 self.unit_tile_flags(x, y, layer)
                     .is_some_and(|flags| flags & COUNTER != 0)
@@ -354,7 +368,7 @@ impl<'a> MapCollision<'a> {
                 i32::try_from(self.map.width).unwrap_or(0),
                 i32::try_from(self.map.height).unwrap_or(0),
             ),
-            layers: self.map.layer_count as usize,
+            layers: self.layers(),
             tiles: &self.map.tiles,
             flags: PassabilityFlags::Unsigned(&self.tileset.passability_flags),
         }
@@ -401,7 +415,17 @@ impl<'a> MapCollision<'a> {
                 && self.unit_step_tiles_open(from, horizontal, mover)
                 && self.unit_step_tiles_open(beside_horizontal, vertical, mover);
         }
+        #[allow(
+            clippy::as_conversions,
+            reason = "Direction is #[repr(u8)] valued by its numpad key, so the cast reads the discriminant"
+        )]
         let dir = i32::from(direction as u8);
+        // The numpad key of the opposite side.
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "dir is a u8 widened to i32, so 10 - dir cannot overflow"
+        )]
+        let opposite = 10 - dir;
         let rows = if mover.units == 1 && mover.full_hitbox {
             2
         } else {
@@ -410,12 +434,12 @@ impl<'a> MapCollision<'a> {
         (0..rows).all(|lift| {
             let at = HalfPoint {
                 x: from.x,
-                y: from.y - lift,
+                y: from.y.wrapping_sub(lift),
             };
             let to = at.toward_units(direction, mover.units);
             self.unit_in_bounds(to.x, to.y, mover.full_hitbox)
                 && self.unit_tiles_open(at.x, at.y, dir, mover.units, mover.full_hitbox)
-                && self.unit_tiles_open(to.x, to.y, 10 - dir, mover.units, mover.full_hitbox)
+                && self.unit_tiles_open(to.x, to.y, opposite, mover.units, mover.full_hitbox)
         })
     }
 
@@ -423,7 +447,7 @@ impl<'a> MapCollision<'a> {
     /// `(x, y, 0, …, units + 1, 0)` with
     /// half-tile movement.
     pub fn unit_takes_character(&self, at: HalfPoint, units: i32) -> bool {
-        self.unit_tiles_open(at.x, at.y, 0, units + 1, false)
+        self.unit_tiles_open(at.x, at.y, 0, units.wrapping_add(1), false)
     }
 
     /// Whether `(x, y)` is on the map and its tile stack takes a landing
@@ -436,7 +460,7 @@ impl<'a> MapCollision<'a> {
         let Some(cell) = self.cell_index(x, y) else {
             return false;
         };
-        for slot in (0..self.map.layer_count as usize)
+        for slot in (0..self.layers())
             .rev()
             .filter_map(|layer| self.slot_at(cell, layer))
             .filter(|&slot| !self.tileset.is_star_above(slot))
@@ -511,13 +535,23 @@ impl UnitTiles<'_> {
     /// the map): `raw / 100000 − 1` for autotiles, `raw + 32` for base tiles,
     /// read as a signed number (an unset `-1` is slot 31). `None` off the
     /// layers.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "raw is an i64 widened from an i32: raw / base - 1 has raw >= base so the quotient is at least 1, and raw + 32 cannot overflow; the divisions are by the non-zero constants UNITS_PER_TILE and base"
+    )]
+    #[allow(
+        clippy::as_conversions,
+        reason = "BASE_TILE_SLOT_OFFSET is the constant 32, which an i64 holds"
+    )]
     fn tile_slot(&self, x: i32, y: i32, layer: usize) -> Option<i64> {
         let (width, height) = self.size;
         if width <= 0 || height <= 0 {
             return None;
         }
-        let column = usize::try_from(x.rem_euclid(width * UNITS_PER_TILE) / UNITS_PER_TILE).ok()?;
-        let row = usize::try_from(y.rem_euclid(height * UNITS_PER_TILE) / UNITS_PER_TILE).ok()?;
+        let half_width = width.checked_mul(UNITS_PER_TILE)?;
+        let half_height = height.checked_mul(UNITS_PER_TILE)?;
+        let column = usize::try_from(x.rem_euclid(half_width) / UNITS_PER_TILE).ok()?;
+        let row = usize::try_from(y.rem_euclid(half_height) / UNITS_PER_TILE).ok()?;
         let (width, height) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
         let cell = row.checked_mul(width)?.checked_add(column)?;
         let stride = width.checked_mul(height)?;
@@ -547,8 +581,10 @@ impl UnitTiles<'_> {
     /// bounds are skipped here.)
     pub fn in_bounds(&self, x: i32, y: i32, full_hitbox: bool, loops: (bool, bool)) -> bool {
         let (width, height) = self.size;
-        (loops.0 || (0..width * UNITS_PER_TILE - 1).contains(&x))
-            && (loops.1 || (-i32::from(full_hitbox)..height * UNITS_PER_TILE - 1).contains(&y))
+        let x_end = width.saturating_mul(UNITS_PER_TILE).saturating_sub(1);
+        let y_end = height.saturating_mul(UNITS_PER_TILE).saturating_sub(1);
+        let y_start = if full_hitbox { -1 } else { 0 };
+        (loops.0 || (0..x_end).contains(&x)) && (loops.1 || (y_start..y_end).contains(&y))
     }
 
     /// Game.exe: the
@@ -573,6 +609,10 @@ impl UnitTiles<'_> {
     /// gives it no edge to test, and its movers split a diagonal into
     /// cardinal tests instead ([`MapCollision::is_unit_step_open`]).
     /// `loops` are the axes that wrap ([`Self::in_bounds`]).
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "dir / 2 is within +-2^30 so subtracting 1 cannot overflow; the two `layer` decrements below are guarded by `layer >= 1` and `layer == 0` before them"
+    )]
     pub fn tiles_open(
         &self,
         x: i32,
@@ -585,7 +625,7 @@ impl UnitTiles<'_> {
         if matches!(dir, 1 | 3 | 7 | 9) || !self.in_bounds(x, y, full_hitbox, loops) {
             return false;
         }
-        let row = y + 1;
+        let row = y.wrapping_add(1);
         let shift = dir / 2 - 1;
         let dir_bit = if (0..4).contains(&shift) {
             1u32 << shift
@@ -596,7 +636,7 @@ impl UnitTiles<'_> {
         let x_even = x & 1 == 0;
         let layers = self.layers;
         for column in 0..2 {
-            let cx = x + column;
+            let cx = x.wrapping_add(column);
             let Some(mut layer) = layers.checked_sub(1) else {
                 continue;
             };
@@ -729,17 +769,17 @@ impl<C: CollisionWorld> UnitOccupants<'_, C> {
         self.occupants.iter().any(|other| {
             let rows = other.at.y == to.y
                 || (other.full_hitbox
-                    && (other.at.y == to.y + 1
+                    && (other.at.y == to.y.wrapping_add(1)
                         || (!other.is_hero
                             && mover.units == 2
                             && mover.full_hitbox
-                            && other.at.y == to.y - 1)));
+                            && other.at.y == to.y.wrapping_sub(1))));
             let blocks = if self.mover_is_hero {
                 other.has_graphic
             } else {
                 !other.is_hero || self.mover_has_graphic
             };
-            rows && (other.at.x - to.x).abs() <= 1 && blocks
+            rows && other.at.x.abs_diff(to.x) <= 1 && blocks
         })
     }
 }
@@ -803,7 +843,7 @@ impl<C: CollisionWorld> CollisionWorld for UnitOccupants<'_, C> {
         (0..rows).all(|lift| {
             let at = HalfPoint {
                 x: from.x,
-                y: from.y - lift,
+                y: from.y.wrapping_sub(lift),
             };
             !self.in_the_way(at.toward_units(direction, mover.units), mover)
         })

@@ -78,6 +78,10 @@ pub(crate) enum Next {
 /// The search budget: twice the distance between
 /// the tiles plus 500, `0x396c` more with [`LARGE_BUDGET`], 300 less
 /// without.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the operands are i64 sums of two u32 distances plus small constants, far below i64::MAX"
+)]
 pub(crate) fn budget(options: u8, from: (i32, i32), to: (i32, i32)) -> i64 {
     let distance = i64::from(from.0.abs_diff(to.0)) + i64::from(from.1.abs_diff(to.1));
     let base = 2 * distance + 500;
@@ -130,13 +134,13 @@ impl Plan {
     /// the plan was made on.
     pub(crate) fn follow(&mut self, mover: &Mover<'_>, planning: bool) -> Next {
         let position = mover.position;
-        let at = |tile: (i32, i32)| (tile.0 * 2, tile.1 * 2) == position;
+        let at = |tile: (i32, i32)| half_tile(tile) == position;
         while self.waypoints.front().is_some_and(|&tile| at(tile)) {
             self.waypoints.pop_front();
         }
-        if self.waypoints.is_empty() {
+        let Some(&next) = self.waypoints.front() else {
             return self.arrive(mover);
-        }
+        };
         let replan = self.options & REPLAN != 0;
         // Built at most once a tick, and only if something asks.
         let table = OnceCell::new();
@@ -154,48 +158,56 @@ impl Plan {
             }
         }
         if !replan {
-            return Next::Step(mover.aim(self.waypoints[0]));
+            return Next::Step(mover.aim(next));
         }
 
         // Re-sync: forget the plan up to the waypoint the character stands on.
         if let Some(index) = self.waypoints.iter().position(|&tile| at(tile)) {
             self.waypoints.drain(..=index);
         }
-        if self.waypoints.is_empty() {
+        let Some(&next) = self.waypoints.front() else {
             return self.arrive(mover);
-        }
+        };
 
         let target = look_ahead(self.waypoints.len(), |index| {
-            !blocked(self.waypoints[index])
+            self.waypoints
+                .get(index)
+                .is_some_and(|&tile| !blocked(tile))
         });
         let here = tile_of(position);
-        let goal = self.waypoints[target];
+        let goal = self.waypoints.get(target).copied().unwrap_or(next);
         let mut detour = mover.search(here, goal, self.options).unwrap_or_default();
         if detour.first().is_some_and(|&tile| at(tile)) {
             detour.remove(0);
         }
         if detour.is_empty() {
             // No way round: on along the plan, into whatever is there.
-            return Next::Step(mover.aim(self.waypoints[0]));
+            return Next::Step(mover.aim(next));
         }
         let cell = mover.entering();
-        if planning
+        let (Some(&head), second) = (detour.first(), detour.get(1).copied()) else {
+            return Next::Step(mover.aim(next));
+        };
+        if let Some(second) = second
+            && planning
             && footprint_blocked()
-            && detour.len() > 1
-            && mover.footprint().any(|tile| tile == detour[0])
+            && mover.footprint().any(|tile| tile == head)
         {
-            return Next::Step(detour[1]);
+            return Next::Step(second);
         }
-        let skip_first = detour.len() > 1 && detour[1] == cell && detour[0] != cell;
-        Next::Step(mover.aim(detour[usize::from(skip_first)]))
+        Next::Step(mover.aim(match second {
+            Some(second) if second == cell && head != cell => second,
+            _ => head,
+        }))
     }
 
     /// The plan is spent.
     fn arrive(&mut self, mover: &Mover<'_>) -> Next {
         self.waypoints.clear();
         let (width, height) = mover.tiles.size();
-        let dx = reach(mover.position.0, self.goal.0 * 2, width, mover.loops.0);
-        let dy = reach(mover.position.1, self.goal.1 * 2, height, mover.loops.1);
+        let (goal_x, goal_y) = half_tile(self.goal);
+        let dx = reach(mover.position.0, goal_x, width, mover.loops.0);
+        let dy = reach(mover.position.1, goal_y, height, mover.loops.1);
         if dx.abs() <= ARRIVAL_RANGE && dy.abs() <= ARRIVAL_RANGE {
             return Next::Arrive(self.goal);
         }
@@ -270,6 +282,10 @@ impl Mover<'_> {
     /// The tile the character stands on, or the one it is entering when it
     /// is between tiles: the neighbour on the side it is heading to.
     fn entering(&self) -> (i32, i32) {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "div_euclid(2) is at most i32::MAX / 2, so adding 1 cannot overflow"
+        )]
         let axis = |half: i32, heading: i32| match (half.rem_euclid(2), heading < 0) {
             (0, _) => half / 2,
             (_, true) => half.div_euclid(2),
@@ -283,8 +299,8 @@ impl Mover<'_> {
 
     /// Whether the map lets a character onto `tile`.
     fn passable(&self, tile: (i32, i32)) -> bool {
-        self.tiles
-            .tile_open(tile.0 * 2, tile.1 * 2, 10, 0, false, self.loops)
+        let (x, y) = half_tile(tile);
+        self.tiles.tile_open(x, y, 10, 0, false, self.loops)
     }
 
     /// The step target for `tile`: a character that can walk
@@ -294,9 +310,9 @@ impl Mover<'_> {
         let (x, y) = self.position;
         if self.full_hitbox {
             tile
-        } else if x.rem_euclid(2) != 0 && tile.0 * 2 != x {
+        } else if x.rem_euclid(2) != 0 && half_tile(tile).0 != x {
             (tile.0, y / 2)
-        } else if y.rem_euclid(2) != 0 && tile.1 * 2 != y {
+        } else if y.rem_euclid(2) != 0 && half_tile(tile).1 != y {
             (x / 2, tile.1)
         } else {
             tile
@@ -313,7 +329,7 @@ fn look_ahead(count: usize, free: impl Fn(usize) -> bool) -> usize {
     if free(ahead) {
         return ahead;
     }
-    (ahead + 1..count.min(LOOK_AHEAD_END))
+    (ahead.saturating_add(1)..count.min(LOOK_AHEAD_END))
         .find(|&index| free(index))
         .or_else(|| (0..ahead).rev().find(|&index| free(index)))
         .unwrap_or(ahead)
@@ -322,14 +338,15 @@ fn look_ahead(count: usize, free: impl Fn(usize) -> bool) -> usize {
 /// The half-tile distance from `from` to `to` on an axis of `size` tiles,
 /// the short way round when the map loops on it.
 fn reach(from: i32, to: i32, size: i32, looped: bool) -> i32 {
-    let delta = to - from;
+    let delta = to.wrapping_sub(from);
     let span = size.saturating_mul(2);
+    let half_span = span / 2;
     if !looped {
         delta
-    } else if delta > span / 2 {
-        delta - span
-    } else if delta < -(span / 2) {
-        delta + span
+    } else if delta > half_span {
+        delta.wrapping_sub(span)
+    } else if delta < half_span.wrapping_neg() {
+        delta.wrapping_add(span)
     } else {
         delta
     }
@@ -344,10 +361,17 @@ fn seam_start(pos: i32, goal: i32, size: i32, looped: bool) -> i32 {
         return base;
     }
     if reach(pos, goal.saturating_mul(2), size, looped) >= 0 {
-        base + 1
+        // `base` is at most i32::MAX / 2, so this cannot saturate.
+        base.saturating_add(1)
     } else {
         base
     }
+}
+
+/// A tile as half-tile coordinates. Wraps at 32 bits like the original's
+/// integer arithmetic.
+fn half_tile((x, y): (i32, i32)) -> (i32, i32) {
+    (x.wrapping_mul(2), y.wrapping_mul(2))
 }
 
 fn tile_of((x, y): (i32, i32)) -> (i32, i32) {

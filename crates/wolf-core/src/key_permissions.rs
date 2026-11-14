@@ -226,7 +226,9 @@ impl KeyPermissions {
                             let dik = usize::try_from(resolve(code).saturating_sub(KEY_CODE_BASE))
                                 .unwrap_or(0)
                                 .min(DIK_COUNT - 1);
-                            mask.dik[dik] = enabled;
+                            if let Some(key) = mask.dik.get_mut(dik) {
+                                *key = enabled;
+                            }
                         }
                     }
                     1 => mask.mouse = enabled,

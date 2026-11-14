@@ -17,7 +17,7 @@ use std::io::{Cursor, Read, Seek};
 
 use binrw::{BinRead, Endian};
 
-use crate::bounded::{read_count, read_lz4_envelope};
+use crate::bounded::{read_count, read_lz4_envelope, u32_to_usize};
 use crate::error::{ParserError, ParserResult};
 use crate::legacy_cipher::{deobfuscate, plain_header};
 use crate::protection::strip_notice;
@@ -44,10 +44,10 @@ impl DbValueIndex {
     /// Decodes a `.dat` index info: `FIELD_STRING_BASE + slot` is a string slot,
     /// `FIELD_INT_BASE + slot` an int slot; anything lower is unassigned.
     pub fn from_index_info(info: u32) -> Self {
-        if info >= FIELD_STRING_BASE {
-            Self::String((info - FIELD_STRING_BASE) as usize)
-        } else if info >= FIELD_INT_BASE {
-            Self::Int((info - FIELD_INT_BASE) as usize)
+        if let Some(slot) = info.checked_sub(FIELD_STRING_BASE) {
+            Self::String(u32_to_usize(slot))
+        } else if let Some(slot) = info.checked_sub(FIELD_INT_BASE) {
+            Self::Int(u32_to_usize(slot))
         } else {
             Self::Unassigned
         }
@@ -230,7 +230,10 @@ impl DbTypeDat {
             .iter()
             .filter(|&&info| info < FIELD_STRING_BASE)
             .count();
-        let string_count = index_infos.len() - int_count;
+        let string_count = index_infos
+            .iter()
+            .filter(|&&info| info >= FIELD_STRING_BASE)
+            .count();
 
         let data_count = read_count(p, DAT_FILE, "data row count", MAX_ROWS)?;
         let mut rows = Vec::new();

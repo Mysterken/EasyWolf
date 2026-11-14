@@ -232,7 +232,7 @@ impl CharacterEffects {
     /// other side.
     pub fn tick(&mut self) {
         if self.flash_remaining > 0 {
-            self.flash_remaining -= 1;
+            self.flash_remaining = self.flash_remaining.saturating_sub(1);
         }
         self.tick_shake();
         self.tick_blink();
@@ -247,7 +247,13 @@ impl CharacterEffects {
             } else {
                 self.blink_interval.saturating_mul(2)
             };
-            self.blink_phase = self.blink_phase.wrapping_add(1) % cycle;
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "`blink_interval > 0` was checked above, so `cycle` is at least 1"
+            )]
+            {
+                self.blink_phase = self.blink_phase.wrapping_add(1) % cycle;
+            }
         }
     }
 
@@ -258,9 +264,13 @@ impl CharacterEffects {
             return;
         }
         let (counter, half) = (self.shake_counter, self.shake_half_period.max(1));
-        let side = if times & 1 == 1 { 1 } else { -1 };
+        let side: i32 = if times & 1 == 1 { 1 } else { -1 };
         // Out to the amplitude over the first half of the swing, back over
         // the second, truncated toward 0.
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`half` is at least 1, so the divisions cannot divide by zero or overflow"
+        )]
         let along = |amplitude: i32| {
             let out = if counter >= half {
                 let past = counter.wrapping_sub(half);
@@ -268,18 +278,18 @@ impl CharacterEffects {
             } else {
                 counter.wrapping_mul(amplitude) / half
             };
-            side * out
+            side.wrapping_mul(out)
         };
         self.shake_offset = (along(self.shake_amplitude.0), along(self.shake_amplitude.1));
         self.shake_counter = counter.wrapping_sub(1);
         if self.shake_counter <= 0 {
             // An endless shake alternates between two counts.
             let times = if times >= ENDLESS_SHAKE && times & 1 == 0 {
-                times + 2
+                times.wrapping_add(2)
             } else {
                 times
             };
-            self.shake_times = times - 1;
+            self.shake_times = times.wrapping_sub(1);
             self.shake_counter = half.wrapping_mul(2);
         }
     }
@@ -296,6 +306,10 @@ impl CharacterEffects {
     /// `(interval - phase) × 1000 / interval` (B); each channel is `trunc(
     /// trunc(c × blink / 1000) × 2.55 + trunc(trunc(f × flash / 1000) ×
     /// 2.55))`, so a full +100 flash gives 254.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "the divisor is `flash_total.max(1)`, at least 1"
+    )]
     pub fn flash_tint(&self) -> Option<[i32; 3]> {
         let blinking = self.blink_interval > 0;
         if self.flash_remaining <= 0 && !blinking {
@@ -319,6 +333,10 @@ impl CharacterEffects {
     }
 
     /// The blink's share of its colour, per mille; 0 when it is off.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "the divisor is `interval.max(1)`, at least 1"
+    )]
     fn blink_weight(&self) -> i32 {
         if self.blink_interval <= 0 {
             return 0;
@@ -343,7 +361,11 @@ impl CharacterEffects {
 
 /// `value` truncated toward 0; flash offsets stay within ±255.
 fn truncate(value: f64) -> i32 {
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float-to-int `as` saturates and maps NaN to 0, which is the intended truncation"
+    )]
     let value = value.trunc() as i32;
     value
 }
@@ -536,6 +558,31 @@ mod tests {
                 effects.offset()
             })
             .collect()
+    }
+
+    #[test]
+    fn extreme_shake_values_wrap_instead_of_overflowing() {
+        let mut effects = CharacterEffects::default();
+        effects.apply(CharacterEffect::Shake {
+            x: i32::MIN,
+            y: 0,
+            times: 2,
+            half_period: 1,
+        });
+        effects.tick();
+        effects.tick();
+        // The swing at the full amplitude, flipped to the left side, wraps.
+        assert_eq!(effects.offset(), (i32::MIN, 0));
+        // An endless count at the top of `i32` wraps when it flips sides.
+        effects.apply(CharacterEffect::Shake {
+            x: 1,
+            y: 1,
+            times: i32::MAX - 1,
+            half_period: 1,
+        });
+        for _ in 0..4 {
+            effects.tick();
+        }
     }
 
     #[test]

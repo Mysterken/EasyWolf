@@ -65,6 +65,10 @@ pub(super) fn effect_command(
     let (first, last) = (value(2)?, value(3)?);
     let (p1, p2, p3) = (value(4)?, value(5)?, value(6)?);
     let raw_duration = ticks(1);
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "the divisor is `frame_step.max(1)`, never 0"
+    )]
     let duration = if raw_duration >= 2 {
         raw_duration / frame_step.max(1)
     } else {
@@ -213,13 +217,14 @@ pub(super) fn character_effect_command(
             CharacterCommand::Change(CharacterChange::Facing(facing))
         }
         kind @ 10..=14 => {
-            let option = [
+            let options = [
                 page_options::IDLE_ANIMATION,
                 page_options::WALK_ANIMATION,
                 page_options::FIXED_DIRECTION,
                 page_options::PASS_THROUGH,
                 page_options::ABOVE_CHARACTERS,
-            ][usize::try_from(kind - 10).ok()?];
+            ];
+            let option = *options.get(usize::try_from(kind.saturating_sub(10)).ok()?)?;
             CharacterCommand::Change(CharacterChange::Option {
                 option,
                 on: flag()?,

@@ -121,10 +121,16 @@ impl PlayTime {
             self.window_ticks = self.window_ticks.saturating_add(1);
         }
         self.advance_clock(now);
-        let window = self.counted_ms - self.window_start_ms;
+        // `window_start_ms` is a past value of `counted_ms`, which never decreases.
+        let window = self.counted_ms.saturating_sub(self.window_start_ms);
         if window >= FPS_WINDOW_MS {
             let ticks = u64::from(self.window_ticks);
-            self.fps = i32::try_from((ticks * 1000 + window / 2) / window).unwrap_or(i32::MAX);
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "`ticks` is a u32 widened to u64, so `ticks * 1000` stays under 2^44 and adding `window / 2` (at most 2^63) cannot reach 2^64"
+            )]
+            let rounded = (ticks * 1000 + window / 2) / window;
+            self.fps = i32::try_from(rounded).unwrap_or(i32::MAX);
             self.window_ticks = 0;
             self.window_start_ms = self.counted_ms;
         }
@@ -162,8 +168,8 @@ impl PlayTime {
         self.seconds = i32::try_from(self.play_ms / 1000).unwrap_or(i32::MAX);
         vars.system.insert(SYSTEM_PLAY_TIME, self.seconds);
         // The low 32 bits, as a 32-bit counter would hold them.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-        let millis = (self.play_ms & 0xFFFF_FFFF) as u32 as i32;
+        let [b0, b1, b2, b3, ..] = self.play_ms.to_le_bytes();
+        let millis = i32::from_le_bytes([b0, b1, b2, b3]);
         vars.system.insert(SYSTEM_PLAY_TIME_MS, millis);
         vars.system.insert(SYSTEM_INNER_FPS, self.fps);
     }
