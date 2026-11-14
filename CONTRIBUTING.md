@@ -67,8 +67,10 @@ untrusted-input tests of `wolf-parsers` and `wolf-core` under Miri, and a line-c
 for the same two crates (`just fuzz-parsers`, `just miri`, `just coverage-gate`).
 `.github/workflows/mutants.yml` runs mutation testing of `wolf-core` (cargo-mutants) when started by hand
 (a full run is about 8,400 runner-minutes, so it has no schedule) and reports the mutants no test catches (`just mutants`, `just mutants-shard`).
-The tests that need the reference games skip (and count as passed) where a game is
-missing; `just test-corpus` runs the workspace tests with the games and fails on every skip
+The tests that need the reference games read frozen, read-only copies of them in
+`.targets/fixtures/` (`python3 tools/freeze_fixtures.py` makes them, `tools/lint_boundaries.py`
+refuses a test that reads a game folder or its `Save/` directly) and skip (and count as passed)
+where a fixture is missing; `just test-corpus` runs the workspace tests with the games and fails on every skip
 `tools/corpus_allowed_skips.txt` does not allow, and the `corpus` runner runs it. A machine
 keeps its own build limits in the git-ignored `.config/local.env` (see
 `docs/public/tutorials/building_from_source.md`).
