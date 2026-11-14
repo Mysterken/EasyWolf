@@ -16,13 +16,13 @@
 | :--- | :--- | :--- | :--- |
 | **Storage Release (`easywolf-android.apk`)** | `com.easywolf.engine` | All-files-access (`MANAGE_EXTERNAL_STORAGE`, feature `all-files`) | `just apk-storage` |
 | **Restricted Launcher** | `com.easywolf.engine.restricted` | System document picker (`VIBRATE` only) | `python3 tools/package_apk.py --blank` |
-| **Standalone Bundled Game** | `com.easywolf.game.<slug>` | Sandboxed per-game bundle with extracted icon/title | `just apk path/to/game/Data` |
+| **Standalone Bundled Game** | `com.easywolf.game.<slug>` | Sandboxed per-game bundle with imported icon/title | `just apk path/to/game/Data` |
 
 ---
 
 ## Key Features
 
-* 📱 **Console Shelf Launcher:** Organizes imported games into cards with extracted icons, play time tracking, and patch management.
+* 📱 **Console Shelf Launcher:** Organizes imported games into cards with imported icons, play time tracking, and patch management.
 * 🎮 **Customizable Virtual Touch Controls:** 4-way D-pad, 8-way octagonal pad, floating analog joystick, or drag-to-walk navigation with haptic vibration.
 * 🕹️ **Hardware Gamepad Support:** Plug-and-play support for USB-C and Bluetooth controllers (Xbox, DualSense, Switch Pro, handheld built-ins).
 * ⚡ **Low-Latency AAudio & Vulkan WGPU:** Direct hardware presentation via Vulkan (`wgpu`) with softbuffer fallback, paired with Android AAudio synthesis.

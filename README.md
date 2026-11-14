@@ -97,7 +97,7 @@ Download pre-built standalone binaries from [GitHub Releases](https://github.com
 ### Android
 1. Install `easywolf-android.apk` (`com.easywolf.engine`, the All-files-access storage release build; standalone restricted builds use `com.easywolf.engine.restricted`) on your device.
 2. Tap **Add game**, then select a game folder or `.zip` archive in the system picker (grant All-files-access permission when prompted for direct folder scanning).
-3. EasyWolf builds a game library card with the game's extracted icon and manages per-game saves and overlay patches.
+3. EasyWolf builds a game library card with the game's imported icon and manages per-game saves and overlay patches.
 
 ### Web Browser
 * **Online Demo:** Open [https://mysterken.github.io/EasyWolf/play/](https://mysterken.github.io/EasyWolf/play/)
