@@ -279,6 +279,10 @@ jobs:
           ln -sfn "${EASYWOLF_CORPUS:-$HOME/.targets}" .targets
       - name: Audit every game (all must pass)
         run: cargo run -p wolf-host --profile audit --example audit_corpus -- --dir .targets/woditor_games
+      # The tests that need the games return early, and count as passed, where a game is missing:
+      # this run fails on a skip that tools/corpus_allowed_skips.txt does not allow.
+      - name: Tests with the reference games (none may skip)
+        run: tools/test_corpus.sh
 
   boundary-lint:
     name: Boundary lint and tool tests

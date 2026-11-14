@@ -63,6 +63,8 @@ crates/wolf-web/dist/
 /local.just
 /override.just
 /.envrc
+# This machine's build limits, read by tools/cargo-slot.sh
+/.config/local.env
 
 # cargo-fuzz crate build output and run artifacts
 /fuzz/target/
