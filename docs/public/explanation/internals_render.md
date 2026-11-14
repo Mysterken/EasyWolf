@@ -1,0 +1,168 @@
+# wolf-render: 2D Rasterization & Compositing
+
+Technical breakdown of the `wolf-render` crate: pure CPU software rasterizer, 7-slot picture stack, typography engine, dialog system, and screen transitions.
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#crate-responsibilities">Crate Responsibilities</a></li>
+    <li><a href="#pure-rust-cpu-rasterization-architecture">Pure-Rust CPU Rasterization Architecture</a></li>
+    <li><a href="#multi-layer-tilemaps-and-software-autotiles">Multi-Layer Tilemaps and Software Autotiles</a></li>
+    <li><a href="#7-slot-picture-compositing-engine">7-Slot Picture Compositing Engine</a></li>
+    <li><a href="#typography--font-rasterization-engine">Typography & Font Rasterization Engine</a></li>
+    <li><a href="#dialog--window-skin-system">Dialog & Window Skin System</a></li>
+    <li><a href="#screen-transitions--tones--and-flashes">Screen Transitions, Tones, and Flashes</a></li>
+    <li><a href="#diagnostic-hud--developer-telemetry">Diagnostic HUD & Developer Telemetry</a></li>
+  </ul>
+</details>
+
+## Crate Responsibilities
+
+`wolf-render` translates scene descriptions and picture state from `wolf-core` into visual pixels:
+- Deterministic CPU software rasterizer drawing into a row-major `FrameBuffer` (`Vec<Color>`).
+- Multi-layer tilemap rasterization supporting dynamic layer counts with software autotile quarter-slicing.
+- Depth-sorted character sprite rendering with shadows, animation walking cycles, and direction facing.
+- 7-slot picture compositing engine with scaling, rotation, quad pinning, and 4 hardware-equivalent blend modes.
+- TrueType/OpenType font rasterization with pixel-accurate GDI proportional advances, ruby text, and inline icons.
+- 9-slice window skin dialogs, choice menus, rule-based image wipe transitions, and developer diagnostic overlays.
+
+## Pure-Rust CPU Rasterization Architecture
+
+`wolf-render` is deliberately designed as a **100% pure-Rust CPU software rasterizer**:
+- **Zero OS / GPU Driver Dependencies:** The crate contains no `wgpu`, DirectX, Vulkan, or OpenGL bindings. It compiles unconditionally to any target (`wasm32-unknown-unknown`, Android NDK, or headless Linux/Windows).
+- **Contiguous RGBA Framebuffer:** All drawing operations rasterize directly into `FrameBuffer`, wrapping a contiguous linear vector of 32-bit `Color` pixels (`pub pixels: Vec<Color>`).
+- **Decoupled GPU Presentation:** Presentation to screen surfaces (via `wgpu` texture upload or `softbuffer` blitting) is completely decoupled from `wolf-render` and handled by the outer frontend crates (`wolf-desktop`, `wolf-web`, `wolf-android`).
+
+## Multi-Layer Tilemaps and Software Autotiles
+
+Map scenes are rendered through `render_scene`:
+- **Dynamic Layer Iteration:** Dynamically iterates across all tile layers (`0..scene.tilemap.map.layer_count`), rather than being constrained to a fixed 3 layers.
+- **Star & Triangle Pass Separation:** Tiles marked with star (★) passability are rendered in an elevated pass above characters. Triangle (▲) tiles are interleaved with character foot-row depth sorting in the stacked scene pipelines (`render_scene_stacked`, `render_scene_with`).
+- **Software Autotile Quarter-Slicing:** Autotiles use a 5-row pattern (outer corner, vertical strip, horizontal strip, inner corner, center). Tile quarters (8×8 px sub-tiles for 16 px tiles) are resolved in software via `autotile_quarters` and blitted directly to the framebuffer with animated frame cycling.
+
+## 7-Slot Picture Compositing Engine
+
+Pictures are stored in an unbounded `BTreeMap<i32, Picture>`, partitioned across the **7-Slot Picture Behavior Ver 2 Stack** (`PictureSlot`):
+
+1. `UnderneathAll` (IDs `<= -400,000`): Under every map element, including the panorama.
+2. `AbovePanorama` (IDs `-399,999 .. -300,000`): Above panorama, under base tile layer 0.
+3. `AboveBaseTiles` (IDs `-299,999 .. -200,000`): Above base tiles, under characters and triangle tiles.
+4. `AboveCharacters` (IDs `-199,999 .. -100,000`): Above characters, under star passability tiles.
+5. `AboveStars` (IDs $-99{,}999 \dots -1$): Above star tiles, under fog and screen tone pass.
+6. `AfterScene` (IDs $0 \dots 99{,}999$): Screen-space pictures rendered over fog; unaffected by screen tone.
+7. `AfterWindows` (IDs $\ge 100{,}000$): Screen-space pictures drawn on top of dialogue boxes and choice prompts.
+
+*(Legacy Ver 1 games use `BehindGround` and `OverGround`).*
+
+<div id="picture-stack-widget" class="internals-widget-container">
+  <div class="internals-widget-header">
+    <div class="internals-widget-title">
+      <span>🖼️ Interactive 7-Slot Picture Layer Visualizer</span>
+      <span class="widget-badge">COMPOSITOR Z-ORDER</span>
+    </div>
+  </div>
+  <p style="font-size: 12.5px; color: var(--fg); margin-bottom: 14px;">
+    Click any picture layer below to inspect its compositing stage, Z-order bounds, and screen tone tint immunity:
+  </p>
+  <div class="picture-stack-container">
+    <div class="picture-layer-row" data-layer="7">
+      <span class="layer-rank">Layer 7</span>
+      <span class="layer-name">AfterWindows (Picture IDs &ge; 100,000)</span>
+      <span class="layer-tag immune">IMMUNE TO SCREEN TONE</span>
+    </div>
+    <div class="picture-layer-row" data-layer="6">
+      <span class="layer-rank">Layer 6</span>
+      <span class="layer-name">AfterScene (Picture IDs 0 &dots; 99,999)</span>
+      <span class="layer-tag tintable">Affected by Tone</span>
+    </div>
+    <div class="picture-layer-row" data-layer="5">
+      <span class="layer-rank">Layer 5</span>
+      <span class="layer-name">AboveStars (Picture IDs -99,999 &dots; -1)</span>
+      <span class="layer-tag tintable">Affected by Tone</span>
+    </div>
+    <div class="picture-layer-row active" data-layer="4">
+      <span class="layer-rank">Layer 4</span>
+      <span class="layer-name">AboveCharacters (Picture IDs -199,999 &dots; -100,000)</span>
+      <span class="layer-tag tintable">Affected by Tone</span>
+    </div>
+    <div class="picture-layer-row" data-layer="3">
+      <span class="layer-rank">Layer 3</span>
+      <span class="layer-name">AboveBaseTiles (Picture IDs -299,999 &dots; -200,000)</span>
+      <span class="layer-tag tintable">Affected by Tone</span>
+    </div>
+    <div class="picture-layer-row" data-layer="2">
+      <span class="layer-rank">Layer 2</span>
+      <span class="layer-name">AbovePanorama (Picture IDs -399,999 &dots; -300,000)</span>
+      <span class="layer-tag tintable">Affected by Tone</span>
+    </div>
+    <div class="picture-layer-row" data-layer="1">
+      <span class="layer-rank">Layer 1</span>
+      <span class="layer-name">UnderneathAll (Picture IDs &le; -400,000)</span>
+      <span class="layer-tag tintable">Affected by Tone</span>
+    </div>
+  </div>
+  <div class="archive-detail-card" style="margin-top: 14px;">
+    <div class="archive-detail-grid">
+      <div class="archive-detail-metric">
+        <div class="metric-label">Z-Order &amp; Slot Range</div>
+        <div class="metric-val pic-metric-z">Layer 4 (Standard Actors &amp; Default Pictures)</div>
+      </div>
+      <div class="archive-detail-metric">
+        <div class="metric-label">Screen Tone Tinting</div>
+        <div class="metric-val pic-metric-tint" style="color: #38bdf8;">Yes (Tinted by EventWorld.screen_tone)</div>
+      </div>
+      <div class="archive-detail-metric">
+        <div class="metric-label">Compositing Stage</div>
+        <div class="metric-val pic-metric-stage">Stage 4 Compositing (Actor Plane)</div>
+      </div>
+    </div>
+    <div style="font-size: 12.5px; line-height: 1.5; color: var(--fg); padding-top: 8px; border-top: 1px dashed rgba(128,128,128,0.2);">
+      <strong style="color: #ff7043;">Common Engine Use Cases:</strong> <span class="pic-metric-use">Standard dialogue cutscenes, enemy battler sprites, and map decorations.</span>
+    </div>
+  </div>
+</div>
+
+### Blend Modes and Quad Transforms
+- **4 Blend Modes:** `Normal` (standard alpha), `Add` (additive blending), `Subtract` (subtractive darkening), and `Multiply` (multiplicative blending). Opcode header `0xF` preserves the current mode.
+- **Quad Transforms:** Supports center/top-left anchor rotation, non-uniform scaling (including negative scale mirroring, about the anchor point: the box stands on the other side of it), and free-transform quad mapping with 4-corner coordinate pinning (`Corners = [(i32, i32); 4]`).
+- **Color Tints:** Additive RGB channel tint offsets (`PictureEffects::tint`) modify pixel colors per-channel without altering alpha.
+
+## Typography & Font Rasterization Engine
+
+The typography subsystem (`FontEngine`, `text_layout.rs`) delivers pixel-accurate Japanese text:
+- **Pure-Rust Rasterization:** TrueType and OpenType glyph rasterization via `fontdue` and `ttf-parser`, supporting CFF2 variable fonts and bitmap strike fallback (`bitmap_strike.rs`) with zero C dependencies.
+- **GDI-Proportional Advances:** Calibrated font metrics emulate Windows GDI proportional character spacing and bold weight simulation (`lfWeight = 500`).
+- **Rich Text Extensions:** Supports ruby furigana text layout (`PlacedRuby`), inline icon codes (`\i[n]`), font size overrides (`\s[n]`), color codes (`\c[n]`), and font face changes (`\f[face]`).
+- **Multi-Slot Font Architecture:** Manages 4 game font configuration slots (`Game.dat` primary font 0 and sub-fonts 1–3) plus 2 fixed fallback slots (`TOTAL_SLOTS = 6`). Rasterized glyph bitmaps (`Raster`) are cached in a capacity-bounded table (`CACHE_LIMIT = 4096`) that flushes completely upon reaching capacity.
+
+## Dialog & Window Skin System
+
+Dialogue and UI presentation are managed in `dialog.rs`:
+- **9-Slice Window Skins:** Stretches custom WOLF RPG window skins (`WindowSkin`) with corner preservation, stretched border edges (`DrawExtendGraph` equivalent), and background translucency.
+- **Choice Menus:** Interactive choice boxes (`render_choices_colored`) with cursor pulse animations (`CursorPulse`). Options without a `\c` code draw in row 0 of the game's "Text Colors" (white when it has none).
+- **Continue Indicator:** Prompts player confirmation via animated vertical frame cycling when `Text_Pause.png` is provided (5 ticks per frame), or renders a clean 5×3 downward indicator triangle fallback.
+
+## Screen Transitions, Tones, and Flashes
+
+Visual screen state changes are evaluated in `transition.rs` and `tone.rs`:
+- **Rule-Based Wipe Transitions (`apply_rule_transition`):** Command 162 transitions evaluate a grayscale rule image texture; pixel luminance determines the wipe progression curve across a 64-level soft border blend range (`0x40`).
+- **Linear Fades:** Smooth fade-in and fade-out to black or white over $N$ ticks.
+- **Color Tones:** Applies integer channel offsets:
+  $$C_{\text{final}} = \frac{C_{\text{src}} \times (255 + \text{offset})}{255}$$ clamped to $[0, 255]$.
+- **Screen Flashes:** Multi-tick additive screen flashes with independent decay rates.
+
+## Diagnostic HUD & Developer Telemetry
+
+An embedded telemetry HUD (`diagnostic_hud.rs`) renders in-engine developer overlays:
+- **Telemetry Pages:** Toggleable via function keys or mouse/touch tabs: Engine Status (<kbd>F1</kbd>, <kbd>F3</kbd>, or <kbd>F8</kbd>), Pictures (<kbd>F7</kbd>), and Variables (<kbd>F9</kbd>). Audio and Events tabs are navigated via mouse/touch or <kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> cycling.
+- **Live Memory & Cache Metrics:** Displays active picture count, texture cache size in MiB, font glyph cache utilization, audio voice occupancy, and simulation frame time.
+
+---
+
+## Next Steps & Related Documentation
+
+- **Scene Pipeline:** Review the 7-stage painter's algorithm in [Pipeline Data Flow & Tick Sequencing](arch_pipeline.md).
+- **Semantics & Transforms:** Understand picture transform and math rules in [Compositing & Picture Transforms](semantics_compositing.md).
+- **Platform Abstraction:** See how rendered framebuffers are presented in [wolf-host Abstraction](internals_host.md).
+- **Diagnostics HUD Guide:** Explore the [Diagnostics HUD Reference](../reference/diagnostics_hud.md).
+- **Overview:** Return to [Codebase Architecture & Internals](../codebase_internals.md).

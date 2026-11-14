@@ -1,0 +1,165 @@
+# wolf-host: Platform Abstraction Layer
+
+Technical breakdown of the `wolf-host` crate: Virtual File System (VFS), audio pipeline, pure-Rust font discovery, Slint UI integration, save/patch stores, and timing schedulers.
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#crate-responsibilities">Crate Responsibilities</a></li>
+    <li><a href="#virtual-filesystem--vfs--archive-mounting">Virtual Filesystem (VFS) & Archive Mounting</a></li>
+    <li><a href="#audio-synthesis-and-sample-tag-looping">Audio Synthesis and Sample Tag Looping</a></li>
+    <li><a href="#pure-rust-font-discovery-and-typography--fontdb--fontdue">Pure-Rust Font Discovery and Typography (fontdb & fontdue)</a></li>
+    <li><a href="#declarative-ui--slint--overlaylayer">Declarative UI (Slint & OverlayLayer)</a></li>
+    <li><a href="#game-library--save-manager--patch-store">Game Library, Save Manager & Patch Store</a></li>
+    <li><a href="#simulation-schedulers--fixedtimestep--vsyncsteps">Simulation Schedulers (FixedTimestep & VsyncSteps)</a></li>
+    <li><a href="#surface-scaling-and-aspect-ratio-preservation">Surface Scaling and Aspect-Ratio Preservation</a></li>
+  </ul>
+</details>
+
+## Crate Responsibilities
+
+`wolf-host` bridges the platform-agnostic simulation engine (`wolf-core`, `wolf-render`) with operating system capabilities:
+- **Filesystem & Archive Abstraction:** Unified VFS across directories, ZIP archives, encrypted `.wolf` packages, and HTTP streaming.
+- **Audio Decoding & Synthesis:** Symphonia decoders for Vorbis/MP3/WAV, sample-accurate loop tags, and `rustysynth` SoundFont MIDI.
+- **Font Discovery:** Pure-Rust system font discovery and fontconfig querying via `fontdb`.
+- **Declarative In-Game UI:** Embedded Slint UI software rendering for launcher shelves, configuration tabs, and in-game overlays.
+- **Game Management:** Save file validation with rollback protection (`SaveStore`) and layered mod patches (`PatchStore`).
+- **Timing & Schedulers:** Deterministic 60 UPS simulation scheduling (`FixedTimestep`, `VsyncSteps`).
+
+## Virtual Filesystem (VFS) & Archive Mounting
+
+The VFS (`files.rs`, `containers.rs`, `archive_window.rs`) unifies disparate file storage backends into a single read interface:
+- **Case-Insensitive Normalization:** Original WOLF RPG Editor titles author paths assuming Windows case-insensitivity (e.g. `Picture/hero.png` vs `picture/Hero.PNG`). The VFS maintains an internal lowercase lookup index, providing transparent case-insensitive resolution across Linux, macOS, Android, and Web without disk mutation.
+- **Layered Virtual Filesystem (`LayeredFiles`):** Stacks isolated filesystem layers in order of precedence. When resolving a path, queries descend through active overlay mod layers (`PatchStore`), loose disk files (`Data/`), and finally mounted archive packages (`Data.wolf`, `Graphic.wolf`). The topmost matching file wins, ensuring modifications never overwrite base game archives.
+- **Streaming Range VFS (`StreamingVfs`):** On Web/WASM, `streaming.rs` reads central directory records of remote ZIP archives and streams asset slices on demand via HTTP `Range` requests, avoiding multi-hundred megabyte initial game downloads.
+
+<div id="vfs-resolver-widget" class="internals-widget-container">
+  <div class="internals-widget-header">
+    <div class="internals-widget-title">
+      <span>📂 Interactive Multi-Tier VFS Resolution Waterfall</span>
+      <span class="widget-badge">LAYERED VFS</span>
+    </div>
+  </div>
+  <div class="var-resolver-input-row">
+    <input type="text" class="vfs-path-input" value="Picture/Face/Hero.png" placeholder="Enter relative asset path (e.g. Picture/Face/Hero.png)..." />
+  </div>
+  <div class="var-preset-pills">
+    <span style="font-size: 11px; color: #94a3b8; margin-right: 6px; align-self: center;">Path Presets:</span>
+    <button class="vfs-preset-btn" data-path="Picture/Face/Hero.png">Picture/Face/Hero.png</button>
+    <button class="vfs-preset-btn" data-path="Data/BasicData/SysDatabase.project">Data/BasicData/SysDatabase.project</button>
+    <button class="vfs-preset-btn" data-path="Data/MapData/Map001.mps">Data/MapData/Map001.mps</button>
+    <button class="vfs-preset-btn" data-path="BGM/Battle01.mid">BGM/Battle01.mid</button>
+    <button class="vfs-preset-btn" data-path="SE/Cursor.wav">SE/Cursor.wav</button>
+    <button class="vfs-preset-btn" data-path="Patch/Graphics/Hero_Alt.png">Patch/Graphics/Hero_Alt.png</button>
+  </div>
+  <div class="vfs-step-waterfall">
+    <div class="vfs-step-node" data-step="1">
+      <span class="vfs-step-badge tier">Tier 1</span>
+      <div style="flex: 1;">
+        <strong style="font-size: 13px; color: var(--fg);">Memory Mod / Patch Overlay (PatchStore)</strong>
+        <p style="margin: 2px 0 0 0; font-size: 11.5px; color: #94a3b8;">Checks for active hot-reload mod patches, language packs, or replacement textures in RAM.</p>
+      </div>
+      <span class="vfs-step-badge miss">PASSED</span>
+    </div>
+    <div class="vfs-step-node" data-step="2">
+      <span class="vfs-step-badge tier">Tier 2</span>
+      <div style="flex: 1;">
+        <strong style="font-size: 13px; color: var(--fg);">Loose Directory Filesystem (Disk / Data/)</strong>
+        <p style="margin: 2px 0 0 0; font-size: 11.5px; color: #94a3b8;">Scans game directory with case-insensitive normalization (<code style="font-size: 11px;">files.rs</code> DirectSource).</p>
+      </div>
+      <span class="vfs-step-badge miss">PASSED</span>
+    </div>
+    <div class="vfs-step-node matched" data-step="3">
+      <span class="vfs-step-badge tier">Tier 3</span>
+      <div style="flex: 1;">
+        <strong style="font-size: 13px; color: var(--fg);">Mounted Container Archives (Data.wolf / Graphic.wolf)</strong>
+        <p style="margin: 2px 0 0 0; font-size: 11.5px; color: #94a3b8;">Queries mounted DXArchive v3/v6/v8 containers via zero-copy byte slice or cached decoders.</p>
+      </div>
+      <span class="vfs-step-badge hit">MATCH / HIT</span>
+    </div>
+    <div class="vfs-step-node skipped" data-step="4">
+      <span class="vfs-step-badge tier">Tier 4</span>
+      <div style="flex: 1;">
+        <strong style="font-size: 13px; color: var(--fg);">Remote HTTP Streaming Range VFS (StreamingVfs)</strong>
+        <p style="margin: 2px 0 0 0; font-size: 11.5px; color: #94a3b8;">On Web/WASM: fetches exact file byte span via HTTP Range 206 without full download.</p>
+      </div>
+      <span class="vfs-step-badge miss">SKIPPED</span>
+    </div>
+  </div>
+  <div class="archive-detail-card" style="margin-top: 14px;">
+    <div class="archive-detail-grid">
+      <div class="archive-detail-metric">
+        <div class="metric-label">Target Asset Path</div>
+        <div class="metric-val vfs-metric-result" style="color: #38bdf8;">Picture/Face/Hero.png</div>
+      </div>
+      <div class="archive-detail-metric">
+        <div class="metric-label">Resolved Stream Type</div>
+        <div class="metric-val vfs-metric-type">In-Memory Game Package Entry</div>
+      </div>
+      <div class="archive-detail-metric">
+        <div class="metric-label">Memory &amp; Cache Tier</div>
+        <div class="metric-val vfs-metric-cache" style="color: #34d399;">Container Slice (RAM only)</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+## Audio Synthesis and Sample Tag Looping
+
+The host audio subsystem (`native_audio/`) prioritizes clickless, low-latency playback:
+- **Pre-Decoded PCM & Byte Buffering:** Sound effects are pre-decoded into memory as raw PCM buffers (`Arc<[f32]>`). BGM tracks cache encoded file byte buffers (`Arc<[u8]>`) to minimize memory footprint, decoding on the fly or sample-accurately looping between `LOOPSTART` and `LOOPLENGTH` tags without gap clicks.
+- **Capacity-Bounded Caches:** Music byte buffers are bounded by `BGM_CACHE_LIMIT = 4` active tracks, while decoded sound effects are bounded by `SOUND_CACHE_LIMIT = 64`. Reaching capacity flushes the table to guarantee bounded memory usage.
+- **BlockRing MIDI Pipeline:** MIDI synthesis (`rustysynth`) runs on a dedicated worker thread, rendering 512-frame blocks into a bounded, recycling channel (`BlockRing`). The audio device callback drains buffers via non-blocking `try_recv()`, completely isolating real-time audio output from simulation load or synthesis spikes.
+- **SoundFont Loader Abstraction:** `wolf-host` provides the `SoundFontLoader` trait to load General MIDI banks, while embedding of the default 128-instrument soundbank (`microGM.sf2`) is handled by the platform frontends (`wolf-desktop`, `wolf-web`).
+
+## Pure-Rust Font Discovery and Typography (fontdb & fontdue)
+
+EasyWolf enforces a strict zero-C-dependency architecture for text layout:
+- **Zero C Dependencies (No FreeType / No HarfBuzz):** Font parsing and rasterization rely entirely on pure-Rust `fontdb` and `fontdue`.
+- **Windows GDI Parity:** `Game.dat` defines 4 font family slots (Primary + 3 sub-fonts). System Variable 125 (`lfWeight = Thick * 100`) sets the primary font weight (default `500` / Medium-Semibold). EasyWolf emulates GDI face matching: selecting Semibold for Segoe UI, Regular for Meiryo, and parsing sub-font weights directly from family strings (`Black` → 900, `Bold` → 700, `Semibold` → 600).
+- **VFS Font Scanning:** Automatically indexes `*.ttf`, `*.otf`, and `*.ttc` files across game root, `fonts/`, `Font/`, `System/`, `Data/Font/`, and `Data/fonts/` to depth 4, giving bundled or modded fonts top priority over OS fonts.
+- **Multi-Platform Fallback Chains:**
+  - Family-name-only lookup, as GDI: a face's full or PostScript name finds nothing, and a slot whose name is no family takes `MS Gothic` (the face Windows' mapper picks) before the stand-in chain.
+  - Japanese family alias normalization (`FAMILY_ALIASES`: `msゴシック` → `MS Gothic`, `メイリオ` → `Meiryo`, `游ゴシック` → `Yu Gothic`).
+  - Metric-compatible Latin stand-ins (`SANS_ALIASES`: `Liberation Sans`, `Arial`, `Arimo`, `Noto Sans`, `Roboto`) for Windows sans-serifs (`Segoe UI`, `Arial`, `Tahoma`, `Verdana`, `Calibri`).
+  - Secondary script fallbacks (`JAPANESE_FALLBACKS`, `ARABIC_FALLBACKS`, `SYMBOL_FALLBACKS`) and an embedded 8×8 bitmap font fail-safe to guarantee zero crashes on missing glyphs.
+
+## Declarative UI (Slint & OverlayLayer)
+
+`wolf-host` embeds a complete declarative GUI without requiring external window handles:
+- **Slint Software Renderer:** UI components defined in Slint (`ui/settings/`) compile with `slint`'s `renderer-software` backend. Menus and launcher screens rasterize directly into pixel buffers.
+- **OverlayLayer Compositing:** `overlay_layer.rs` manages a 32-bit premultiplied alpha overlay surface with dirty-rectangle tracking (`LayerRect`). In-game configuration tabs, keybind remappers, and virtual touch pads blit onto the game viewport with minimal overhead.
+
+## Game Library, Save Manager & Patch Store
+
+High-level management of user data and title catalogs:
+- **DiskLibrary (`library/`):** Scans game collections, parsing title headers, icons, and aspect ratios to populate the visual launcher shelf.
+- **SaveStore (`saves.rs`):** Manages `Save*.sav` files with atomic directory rollback backups (`backup_dir` with atomic `fs::rename`), ZIP export/import packaging, integrity marker verification (`easywolf-saves.txt`), and undo rollback.
+- **PatchStore (`patches.rs`):** Reads `patches.txt` to apply layered directory and asset overlays (e.g., fan translations, high-res portraits, alternative music) without modifying original game files.
+
+## Simulation Schedulers (FixedTimestep & VsyncSteps)
+
+- **`FixedTimestep`:** Wall-clock monotonic scheduler for free-running simulation with a hard clamp at `MAX_CATCH_UP_TICKS = 5` (83.33 ms) to prevent spiral-of-death stalls.
+- **`VsyncSteps`:** Locked scheduler pacing simulation ticks to display refresh multiples $k$ (120 Hz → $k=2$, 240 Hz → $k=4$), counting presentation frames rather than timers to eliminate phase drift.
+
+## Surface Scaling and Aspect-Ratio Preservation
+
+`scaler/mod.rs` computes viewport scaling geometry:
+- **Aspect-Fit Calculations:** Preserves the native aspect ratio (4:3, 16:9, or custom) inside arbitrary window or display dimensions, calculating centering letterbox/pillarbox margins.
+- **Pixel Formatting:** The host utility `to_surface_pixel` packs 32-bit `Color` values into `0x00RRGGBB` format, ready for direct blitting by presentation crates (`wolf-desktop`'s `softbuffer` or canvas frontends).
+
+## Text Entry & CJK IME Inline Composition
+
+Interactive string entry (Command 122 / keyboard entry) coordinates platform window events with in-game text rendering:
+- **`TextEntry` State Machine:** The host manages cursor positioning, character entry limits, and committed text in `text_entry.rs`, communicating with the VM via `TextInputRequest` and `TextInputAnswer`.
+- **IME Lifecycle (`Ime::Preedit`, `Ime::Commit`, `Ime::Disabled`):** During CJK composition (Japanese Kana/Kanji, Chinese Pinyin, Korean Hangul), preedit text is rendered directly inline at the cursor position.
+- **Clause Underlining:** Active preedit composition displays a distinct underline, and the currently focused conversion clause receives a double-thickness underline. Upon `Ime::Commit`, text appends directly to the target system string without simulation latency, while cancelling drops uncommitted preedit text immediately.
+
+---
+
+## Next Steps & Related Documentation
+
+- **Web Runtime:** See how `wolf-host` abstractions adapt to the browser in [wolf-web Architecture](internals_web.md).
+- **Core Engine:** Understand VM and event sequencing in [wolf-core Architecture](internals_core.md).
+- **Audio & MIDI Semantics:** Learn more in [Audio Loop Tags & MIDI Synthesis](semantics_audio.md).
+- **Overview:** Return to [Codebase Architecture & Internals](../codebase_internals.md).

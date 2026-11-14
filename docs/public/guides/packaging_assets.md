@@ -1,0 +1,176 @@
+# Asset Packaging & Archive Formats
+
+A practical guide to organizing WOLF RPG Editor assets, mounting `.wolf` archive packages, configuring translation/mod overlays, and generating streaming-optimized ZIP packages for the web.
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#vfs-container-resolution-pipeline">VFS Container Resolution Pipeline</a></li>
+    <li><a href="#asset-directory-layout--organization">Asset Directory Layout & Organization</a></li>
+    <li><a href="#web-streaming-zip-packaging--tools-zip_game-py">Web Streaming ZIP Packaging (tools/zip_game.py)</a></li>
+    <li><a href="#tiered-streaming-architecture--webassembly">Tiered Streaming Architecture (WebAssembly)</a></li>
+    <li><a href="#package-passphrases--protected-games">Package Passphrases & Protected Games</a></li>
+    <li><a href="#supported-asset-media-formats">Supported Asset Media Formats</a></li>
+  </ul>
+</details>
+
+> [!NOTE]
+> **Looking for binary format references?**
+> - See [Format Overview & Container Architecture](../reference/formats_overview.md) and [wolf-parsers Architecture](../explanation/internals_parsers.md) for unprotected `.dat`, `.mps`, and `.sav` format details.
+
+---
+
+## VFS Container Resolution Pipeline
+
+When the engine requests a file (`AssetLoader::load("SE/hit.wav")`), the virtual filesystem navigates a deterministic resolution cascade across loose files and mounted container packages:
+
+```mermaid
+flowchart TD
+    Req["Request Asset Path<br/>e.g. 'SE/hit.wav'"] --> Loose{"Exists on disk as<br/>loose file in Data/?"}
+    Loose -- Yes --> ReadDisk["Return Loose File<br/>(Dev Modding & Patch Priority)"]
+    Loose -- No --> RootWolf{"Exists in root<br/>'Data.wolf'?"}
+    RootWolf -- Yes --> ReadRoot["Read from Data.wolf TOC<br/>(Root Mount)"]
+    RootWolf -- No --> PrefixWolf{"Exists in prefix container<br/>'SE.wolf' → 'SE/'?"}
+    PrefixWolf -- Yes --> ReadPrefix["Read from SE.wolf TOC<br/>(Prefix Mount)"]
+    PrefixWolf -- No --> SideloadArchive{"Mounted .zip, .7z, or .rar<br/>archive?"}
+    SideloadArchive -- Yes --> ReadArchive["Read from Archive VFS"]
+    SideloadArchive -- No --> Fail["Return NotFound / Fallback"]
+```
+
+### Key Resolution Rules
+
+1. **Loose-File Precedence (Modding & Patches):** Unpacked files inside `Data/` always take priority over packaged `.wolf` files. This enables rapid translation patching, texture replacement, and live script editing without rebuilding packages.
+2. **Container Prefixing:**
+   - Containers named `Data.wolf` (or `data.wolf`) mount directly as the root of the `Data/` virtual directory tree.
+   - Sibling packages automatically mount into subdirectories matching their file stem:
+     - `SE.wolf` → `Data/SE/`
+     - `BGM.wolf` → `Data/BGM/`
+     - `Graphic.wolf` → `Data/Graphic/`
+3. **Multi-Archive Mounting:** Multiple `.wolf` archives can sit side by side in the game directory. EasyWolf mounts all of them into a unified virtual directory tree.
+
+> [!NOTE]
+> **Authoring Boundaries for `.wolf` Archives:**
+> EasyWolf's `wolf-parsers` and VFS mount and stream existing `.wolf` archives natively, but EasyWolf intentionally does *not* provide a CLI tool to author proprietary `.wolf` archives. To author encrypted `.wolf` packages, use the official WOLF RPG Editor's built-in *Create Package Data* tool (`Editor.exe`). For native cross-platform and web distribution, EasyWolf provides streaming-optimized `.zip` archives (`tools/zip_game.py`) and staged loose asset directories.
+
+---
+
+## Asset Directory Layout & Organization
+
+When preparing an EasyWolf game for distribution, you can organize assets using either of two layouts:
+
+<div class="platform-tabs" data-sync="asset-layout">
+  <div class="tab-buttons">
+    <button class="tab-btn active" data-tab="unpacked">Unpacked Loose Layout</button>
+    <button class="tab-btn" data-tab="packed">Packaged .wolf Layout</button>
+  </div>
+  <div class="tab-content active" data-tab="unpacked">
+    <p><strong>Unpacked Loose Asset Layout:</strong></p>
+    <pre><code class="language-text">MyGame/
+├── Game.exe / Game   # EasyWolf executable
+├── Game.ini          # Game configuration defaults
+└── Data/             # Raw game data folder
+    ├── BasicData/    # Game.dat, System.dat, database files (.dat/.project)
+    ├── BGM/          # Background music (.ogg, .mp3, .mid)
+    ├── SE/           # Sound effects (.wav, .ogg)
+    ├── Graphic/      # Spritesheets, portraits, window skins (.png)
+    └── MapData/      # Map files (.mps) and MapTree.dat</code></pre>
+    <p><strong>Use Cases:</strong> Ideal during game development, modding, translation authoring, or continuous iteration where files change frequently.</p>
+  </div>
+  <div class="tab-content" data-tab="packed">
+    <p><strong>Packaged Container Layout:</strong></p>
+    <pre><code class="language-text">MyGame/
+├── Game.exe / Game   # EasyWolf executable
+├── Game.ini          # Game configuration defaults
+└── Data/
+    ├── BasicData/    # Core system databases (or bundled in Data.wolf)
+    ├── Data.wolf     # Root assets package
+    ├── Graphic.wolf  # Sprites and tilesets (mounted at Data/Graphic/)
+    ├── BGM.wolf      # Music package (mounted at Data/BGM/)
+    └── SE.wolf       # Sound effects package (mounted at Data/SE/)</code></pre>
+    <p><strong>Use Cases:</strong> Ideal for compact releases, protecting original assets, or distributing games across app stores.</p>
+  </div>
+</div>
+
+---
+
+## Web Streaming ZIP Packaging (tools/zip_game.py)
+
+For WebAssembly, mobile web, and cloud deployment, EasyWolf provides `tools/zip_game.py` to bundle games into streaming-optimized ZIP archives:
+
+```bash
+# Package game Data directory into a streaming web archive
+python3 tools/zip_game.py path/to/MyGame/Data dist/web/game.zip
+
+# Test streaming locally with HTTP Range header support
+python3 tools/range_server.py --directory dist/web --port 8080
+```
+
+### Packaging Workflow & Idempotency
+
+1. **Virtual Root Guarantee:** Files are placed strictly under `Data/` inside the ZIP archive. When loaded in the web player via `?stream=game.zip`, the virtual filesystem mounts `Data/` at the root automatically.
+2. **Nested Archive Preservation:** Sibling `.wolf` archives within `Data/` are packed as raw uncompressed blobs. The web runtime mounts them in-memory or reads them via byte ranges.
+3. **Timestamp Verification:** The script stores the absolute source directory path in the ZIP archive comment. On repeat runs, if the target ZIP is newer than all source files, packaging completes in **0.01 seconds** with zero disk I/O.
+
+---
+
+## Tiered Streaming Architecture (WebAssembly)
+
+When playing in a web browser, EasyWolf achieves instant startup (under 2 seconds) by splitting asset requests into three distinct dependency tiers (`crates/wolf-host/src/streaming.rs`):
+
+| Tier Level | Asset Category | Files & Dependencies | Loading Strategy |
+| :--- | :--- | :--- | :--- |
+| **Tier 1: Core Boot** | System Databases & Globals | `Game.dat`, `System.dat`, `SysDataBase.dat/.project`, `DataBase.dat/.project`, `CDataBase.dat/.project`, `TileSetData.dat`, `CommonEvent.dat`, and root `Data.wolf` | **Synchronous Upfront Fetch:** Mandatory payload requested before rendering frame 0. |
+| **Tier 2: Initial Scene** | Starting Map & Viewport | Starting map (`Map001.mps`), player character spritesheets, tileset textures, window skins, title screen images, and startup BGM | **Predictive Scene Fetch:** Downloaded while the title screen or intro cutscene initializes. |
+| **Tier 3: On-Demand** | Late Game & Transient Assets | Late-game maps, sound effects (`SE/`), battle animations, character portraits, and cutscene CGs | **Lazy HTTP Range Fetch:** Retrieved asynchronously over HTTP 206 as events fire. |
+
+> [!TIP]
+> Because `.wolf` archives stored inside `game.zip` are tagged `ZIP_STORED`, `StreamingVfs` issues direct HTTP `Range: bytes=start-end` requests to stream individual sound effects or textures without downloading the entire 500 MB game archive!
+
+---
+
+## Package Passphrases & Protected Games
+
+EasyWolf reads games packaged by the editor in memory, and handles creator-passphrased and Pro-protected packages as follows:
+
+### 1. Creator-Supplied Passphrases (`--game-passphrase`)
+
+If a game's creator distributed a custom passphrase for a standard packaged game, pass it across any platform frontend:
+
+**Desktop (CLI / Environment):**
+```bash
+# Pass creator-provided passphrase in hexadecimal via CLI flag
+wolf-desktop MyGame.zip --game-passphrase "4C5D170DDAA1D727C841"
+
+# Or via environment variable
+export EASYWOLF_GAME_PASSPHRASE="4C5D170DDAA1D727C841"
+wolf-desktop path/to/MyGame/
+```
+
+**Android (`game-passphrase.txt`):**
+Place the hexadecimal passphrase in `game-passphrase.txt` inside the app's external or internal files directory.
+
+**Web (Browser Prompt):**
+When a custom-passphrased game is loaded in the web player, the browser prompts for the passphrase and keeps it locally on your device.
+
+### 2. Commercial "Pro" Protection Notice
+
+Games packaged with **WOLF RPG Editor Pro** protection are intentionally unsupported. EasyWolf detects protected packages and stops with a refusal message rather than reading protected data:
+
+```text
+This game uses WOLF RPG Editor Pro protection, which EasyWolf does not support.
+```
+
+Individually protected `.wolfx` files are skipped.
+
+---
+
+## Supported Asset Media Formats
+
+EasyWolf handles standard asset formats natively across all desktop, mobile, and web targets:
+
+| Category | Formats | Processing & Engine Invariants |
+| :--- | :--- | :--- |
+| **Graphics** | PNG, BMP, JPEG | • Alpha channels supported natively.<br>• Automatic color-key transparency for 24-bit RGB using the top-left pixel or magenta `RGB(255, 0, 255)`.<br>• Scaled via nearest-neighbor or bilinear filtering in `wolf-render`. |
+| **Audio (BGM/BGS)** | Ogg Vorbis, MP3, WAV | • **Sample-Accurate Looping:** Vorbis comment tags (`<LOOPSTART>`, `<LOOPLENGTH>`) and ID3v2 `COMM` frames parsed seamlessly.<br>• **LRU Audio Cache:** Pre-decoded into `Arc<[f32]>` audio buffers with an LRU capacity of `BGM_CACHE_LIMIT = 4`. |
+| **MIDI Music** | `.mid`, `.midi` | • Real-time synthesis via pure-Rust `rustysynth`.<br>• Rendered using statically embedded or user-supplied SoundFont banks (`.sf2`). |
+| **Data & Scripts** | `.dat`, `.mps`, `.project` | • Strongly-typed zero-copy binary parsing via `wolf-parsers`.<br>• Automatic encoding detection between Japanese Shift-JIS (`CP932`) and UTF-8 (`0x55` mode byte). |

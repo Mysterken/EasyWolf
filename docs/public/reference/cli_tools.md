@@ -1,0 +1,267 @@
+# CLI Packaging & Runtime Reference
+
+EasyWolf provides dedicated Python CLI orchestration tools in `tools/` for building, packaging, serving, and archiving games across desktop, mobile, and web targets, alongside runtime execution switches for the `wolf-desktop` engine binary.
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#wolf-desktop-runtime-flags--environment-variables">wolf-desktop Runtime Flags & Environment Variables</a></li>
+    <li><a href="#tools-package_desktop-py">tools/package_desktop.py</a></li>
+    <li><a href="#tools-package_apk-py">tools/package_apk.py</a></li>
+    <li><a href="#tools-zip_game-py">tools/zip_game.py</a></li>
+    <li><a href="#tools-build_windows-py">tools/build_windows.py</a></li>
+    <li><a href="#tools-range_server-py">tools/range_server.py</a></li>
+    <li><a href="#tools-docker_pack-py">tools/docker_pack.py</a></li>
+    <li><a href="#tools-build_docs-py">tools/build_docs.py</a></li>
+    <li><a href="#tools-serve_docs-py">tools/serve_docs.py</a></li>
+    <li><a href="#tools-calibrate_typography-py">tools/calibrate_typography.py</a></li>
+    <li><a href="#exit-codes">Exit Codes</a></li>
+  </ul>
+</details>
+
+---
+
+## `wolf-desktop` Runtime Flags & Environment Variables
+
+### Usage
+```bash
+wolf-desktop [OPTIONS] [GAME]
+```
+Where `[GAME]` is an optional path to a game directory, or an archive file (`.zip`, `.7z`, `.rar`, `.wolf`). If omitted, the engine inspects `EASYWOLF_DATA_DIR` or probed local folders.
+
+> [!NOTE]
+> Flags such as `--scale`, `--fullscreen`, and `--hud` do not exist on the command line; display scaling and HUD views are controlled via runtime hotkeys (`F4` for window scale, `F11` for fullscreen, `F1`/`F3`/`F8` for Engine HUD, `F7` for Pictures, `F9` for Variables, `F2` for Settings).
+
+<div class="wolf-widget" id="packaging-target-resolver">
+<div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">🚀 Interactive Packaging & Deployment Target Resolver</div>
+<p style="font-size: 12.5px; color: var(--fg); opacity: 0.85; margin: 0 0 10px 0;">Select your deployment target and toggle CLI arguments, options, or flags to generate and inspect the exact build command in real time:</p>
+<div class="widget-submodes">
+<button class="widget-submode-btn active" data-target="android">📱 Android APK</button>
+<button class="widget-submode-btn" data-target="web">🌐 Web WASM / PWA</button>
+<button class="widget-submode-btn" data-target="desktop">🖥️ Standalone Desktop</button>
+<button class="widget-submode-btn" data-target="ci">🧪 Test Suites & CI</button>
+</div>
+<div class="hud-card" style="margin-top: 10px;">
+<div class="hud-card-title"><span data-role="pkg-title">Android APK Deployment (Primary Target)</span></div>
+<div class="hud-metric-row"><span>Dedicated Tool:</span><span class="pkg-tool-badge" data-role="pkg-tool">tools/package_apk.py</span></div>
+<div class="hud-metric-row"><span>System Prerequisites:</span><span data-role="pkg-prereqs">Java 17 JDK, Android SDK/NDK (25b+), cargo-apk, Rust target aarch64-linux-android</span></div>
+<div class="hud-metric-row"><span>Asset Invariants:</span><span class="hud-val-info" data-role="pkg-rules">Icons auto-generated (mipmap-*dpi); assets packaged in APK assets/Data/; OpenSLES/AAudio low-latency backend configured.</span></div>
+<div class="hud-metric-row"><span>Verification Suite:</span><span data-role="pkg-verify">python3 tools/test_package_apk.py</span></div>
+<div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
+<div style="font-size: 12px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px;">⚙️ Customize Arguments & Flags:</div>
+<div data-role="pkg-options" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; font-size: 12px;"></div>
+</div>
+<div class="pkg-cmd-terminal" style="margin-top: 14px;">
+<div class="pkg-cmd-content">
+<span class="pkg-cmd-prompt">$</span>
+<span class="pkg-cmd-text" data-role="pkg-cmd">python3 tools/package_apk.py --data Data --out-dir dist/android</span>
+</div>
+<button class="hud-btn" data-role="pkg-copy" style="white-space: nowrap;">Copy Command</button>
+</div>
+</div>
+</div>
+
+| CLI Flag | Environment Variable | Choices / Values | Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `[GAME]` | `EASYWOLF_DATA_DIR` | Directory or archive path | Probed local `Data/` | Game source folder or archive. |
+| `--present-mode MODE` | `EASYWOLF_PRESENT_MODE` | `auto-vsync`, `fifo`, `fifo-relaxed`<br>`mailbox`, `immediate`, `auto-no-vsync` | `auto-vsync` | Presentation mode on the display surface. |
+| `--frame-latency N` | `EASYWOLF_FRAME_LATENCY` | `1`, `2`, `3` | `2` | Swapchain frame queue depth (desired maximum frame latency). |
+| `--tick-source SOURCE` | `EASYWOLF_TICK_SOURCE` | `timer`, `vsync` | `timer` | Fixed 60 Hz monotonic clock (`timer`) vs refresh-locked presentation (`vsync`). |
+| `--timer MODE` | `EASYWOLF_TIMER` | `default`, `precise` | `default` | Standard OS timer vs 1 ms precision timer with spin wait. |
+| `--spin-ms N` | `EASYWOLF_SPIN_MS` | `0..16` | `0` (`1` with `--timer precise`) | Lead time in milliseconds before tick deadline to busy-spin. |
+| `--scale-filter FILTER` | `EASYWOLF_SCALE_FILTER` | `nearest`, `linear` | `nearest` | Frame sampling algorithm when upscaling into the window. |
+| `--integer-scale SWITCH`| `EASYWOLF_INTEGER_SCALE` | `on`, `off` | `off` | Lock display scaling to integer multiples (1x, 2x, 3x) with letterboxing. |
+| `--pacing-log FILE` | `EASYWOLF_PACING_LOG` | Path to CSV | `none` | Log per-frame presentation latency and delta timing metrics. |
+| `--game-passphrase HEX` | `EASYWOLF_GAME_PASSPHRASE` | Hexadecimal passphrase | `none` | Optional creator-provided passphrase for custom-keyed game packages. |
+| `--renderer MODE` | `EASYWOLF_RENDERER` | `auto`, `wgpu`, `software`<br>`softbuffer` | `auto` | Presentation backend: GPU hardware (`wgpu`), CPU software rasterizer (`software` / `softbuffer`), or auto-detection (`auto`). |
+| *(None)* | `EASYWOLF_SOUNDFONT` | Path to `.sf2` | Embedded `microGM` | Absolute path to custom SoundFont 2 bank for MIDI synthesis. |
+| *(None)* | `EASYWOLF_AUDIO_BUFFER` | Buffer frames (e.g. `512`, `1024`) | `1024` | Primary low-latency CPAL output buffer frame count. |
+| *(None)* | `EASYWOLF_LOG` / `RUST_LOG` | Directives (`vm,var,xfer`, `trace`, ...) | `none` | Engine telemetry and trace logging filter. |
+| *(None)* | `EASYWOLF_WHOLE_TILE_STEP` | `0`, `1` | `0` | Debug override: move full tiles instead of half tiles. |
+
+### Game.exe Compatibility Flags
+| Parameter | Description |
+| :--- | :--- |
+| `Test_Of_Main` | Boots directly into test play mode (sets system variable 112 to 1). |
+| `Use_Debug_Window` | Opens diagnostic HUD on start (used with `Test_Of_Main`). |
+| `-basic <DIR>` | Overrides default `BasicData` directory. |
+| `-basic2 <DIR>` | Secondary fallback base data directory. |
+| `-f <DIR>` | Overrides default `Data` directory. |
+
+---
+
+## `tools/package_desktop.py`
+
+Packages a WOLF RPG game into a standalone distribution directory for desktop platforms (`windows`, `linux`, `macos`). The tool automatically extracts the PE application icon (`tools/pe_icon.py`), inspects game title metadata from `Game.dat`, configures default settings, and produces a ready-to-distribute folder.
+
+### Usage
+```bash
+python3 tools/package_desktop.py --game <DIR> [OPTIONS]
+```
+
+### Options
+| Flag | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--game <DIR>` | Path | *Required* | Path to the game's root folder (or its `Data` folder). |
+| `--out-dir <DIR>` | Path | `dist/desktop` | Destination directory for packaged artifacts. |
+| `--platform <NAME>` | Choice | `windows` | Target platform: `windows` (cross-built `Game.exe` package), `linux` (portable standalone bundle with `.desktop` launcher), or `macos` (native `.app` bundle). |
+| `--target-dir <DIR>` | Path | `target/windows` or `target` | Cargo target directory to reuse or output build artifacts. |
+| `--compress <PROFILE>` | Choice | `none` | Asset compression profile: `none`, `lossless` (oxipng), `balanced`, or `lossy`. |
+
+## `tools/package_apk.py`
+
+Packages a game into a standalone, installable Android `.apk` using `cargo-apk`, AAPT2, and the Android NDK. It embeds assets, custom SoundFonts, and extracts Android launcher icons (`tools/make_android_icon.py`).
+
+### Usage
+```bash
+# Package a game by pointing to its Data folder
+python3 tools/package_apk.py --data <PATH_TO_DATA> [OPTIONS]
+
+# Package the blank engine launcher (shelf browser)
+python3 tools/package_apk.py --blank [OPTIONS]
+
+# Package the storage-access engine flavor (MANAGE_EXTERNAL_STORAGE)
+python3 tools/package_apk.py --storage [OPTIONS]
+```
+
+### Options
+| Flag | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--data <DIR>` | Path | None | Path to the game's `Data` folder to bundle into app assets. |
+| `--target <NAME>` | Choice | `sample` | Reference game target in `.targets/` when `--data` is not given (`sample`, `v2`, `v200`, `v224`, `v224z`, `v3`, `v300_utf8`, `v3691`, `v3733`, `v3735`). |
+| `--blank` | Flag | `false` | Package no bundled game: build the blank engine launcher that discovers games installed on device storage. |
+| `--storage` | Flag | `false` | Build the engine launcher with `MANAGE_EXTERNAL_STORAGE` permission as `com.easywolf.engine` (implies `--blank`; refused with `--data` or `--target`). |
+| `--out-dir <DIR>` | Path | `dist/android` | Output directory for the generated `.apk` file. |
+| `--soundfont <PATH>` | Path | None | Path to a `.sf2` SoundFont to bundle in addition to any found beside the game. |
+| `--compress <PROFILE>` | Choice | `none` | Asset compression profile: `none`, `lossless` (oxipng), `balanced`, or `lossy`. |
+| `--dev` | Flag | `false` | Build a debug APK instead of an optimized release APK. |
+| `--no-smoke` | Flag | `false` | Skip the post-build smoke verification check. |
+
+## `tools/zip_game.py`
+
+Packs a WOLF RPG game's `Data` folder into a ZIP archive with `Data/` at its root. Standardized for web HTTP Range streaming (`tools/range_server.py`) and standalone distribution.
+
+### Usage
+```bash
+python3 tools/zip_game.py <DATA_DIR> <OUT.zip>
+```
+
+### Arguments
+| Argument | Type | Description |
+| :--- | :--- | :--- |
+| `DATA_DIR` | Positional | Path to the game's `Data` folder (all contents are stored under `Data/` in the archive). |
+| `OUT.zip` | Positional | Destination path for the `.zip` archive. |
+
+### Invariants & Behavior
+- If the archive was previously packed from the same folder and is newer than every file it would hold, it is left untouched.
+- Existing `*.wolf` archives in the folder are stored with `ZIP_STORED` (uncompressed) to avoid wasteful recompression.
+- The web client streams files on demand from this archive using HTTP `Range` requests without downloading the entire game upfront.
+
+## `tools/build_windows.py`
+
+Cross-compiles `wolf-desktop` for Windows (`x86_64-pc-windows-msvc`) with custom application icons embedded into the PE binary resource table.
+
+### Usage
+```bash
+python3 tools/build_windows.py [OPTIONS]
+```
+
+### Options
+| Flag | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--out-dir <DIR>` | Path | `dist/windows` | Destination folder for the compiled executable. |
+| `--target-dir <DIR>` | Path | `target/windows` | Custom cargo build directory. |
+| `--icon <PATH>` | Path | None | Path to a `.ico` file to link directly into the PE executable resources. |
+| `--check` | Flag | `false` | Run `cargo clippy` against the Windows target without building the final package. |
+
+## `tools/range_server.py`
+
+A lightweight development static file server supporting RFC 7233 HTTP `Range` requests, enabling local testing of `StreamingVfs` WebAssembly archive streaming.
+
+### Usage
+```bash
+python3 tools/range_server.py [OPTIONS]
+```
+
+### Options
+| Flag | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--port <PORT>` | Integer | `8080` | Local TCP port to listen on. |
+| `--bind <IP>` | String | `127.0.0.1` | Local IP address to bind. |
+| `--directory <DIR>` | Path | Current directory | Root folder to serve. |
+
+## `tools/docker_pack.py`
+
+Containerized packaging wrapper executed inside Docker to build cross-platform game bundles without local toolchain dependencies.
+
+### Usage
+```bash
+python3 tools/docker_pack.py --target <TARGET> [OPTIONS]
+```
+
+### Options
+| Flag | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--target <TARGET>` | Choice | *Required* | Target format: `web`, `linux`, or `android`. *(Note: `windows` and `macos` are rejected with guidance to use `package_desktop.py` on their native toolchains).* |
+| `--game <DIR>` | Path | `/game` | Game root directory mounted inside the container. |
+| `--output <DIR>` | Path | `dist/` | Destination folder relative to the game root. |
+| `--soundfont <PATH>` | Path | None | Path to a `.sf2` SoundFont to bundle (for `android` target). |
+
+## `tools/build_docs.py`
+
+Orchestrates the build of the complete documentation portal, compiling the mdBook manual, the WebAssembly Web Player (`wolf-web`), the Rustdoc API Hub, and the Code Coverage dashboard into `docs/public/book/`.
+
+### Usage
+```bash
+python3 tools/build_docs.py [OPTIONS]
+```
+
+### Options
+| Flag | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--fast` | Flag | `false` | Fast build: compiles mdBook and visual hub only, reusing existing binary assets. |
+| `--no-wasm` | Flag | `false` | Skip compiling the WebAssembly Web Player. |
+| `--no-api` | Flag | `false` | Skip generating Rustdoc API documentation. |
+| `--no-coverage` | Flag | `false` | Skip test coverage generation. |
+| `--coverage` | Flag | `false` | Force running `cargo-llvm-cov` across workspace test suites. |
+| `--serve` | Flag | `false` | Start the local HTTP documentation server immediately after building. |
+| `--port <PORT>` | Integer | `8080` | Port to listen on when `--serve` is active. |
+
+## `tools/serve_docs.py`
+
+Launches a local development HTTP server with no-cache headers for previewing the documentation portal, Rustdoc API reference, and the interactive web player.
+
+### Usage
+```bash
+python3 tools/serve_docs.py [--port <PORT>]
+```
+
+### Options
+| Flag | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--port <PORT>` | Integer | `8080` | Local TCP port to bind. |
+
+## `tools/calibrate_typography.py`
+
+Calibrates text rasterization parameters (padding, line advance, glyph advance, thickness dilation) against authentic `Game.exe` Rosetta Stone calibration cards.
+
+### Usage
+```bash
+python3 tools/calibrate_typography.py --native-dir <DIR> --font <FILE.ttf> [OPTIONS]
+```
+
+### Options
+| Flag | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--native-dir <DIR>` | Path | *Required* | Directory containing authentic `native_card_<A-D>.png` captures. |
+| `--font <FILE>` | Path | Required (or `--engine-dir`) | Font file to render engine calibration cards. |
+| `--engine-dir <DIR>` | Path | `<native-dir>/engine` | Folder of pre-rendered `engine_card_<A-D>.png` images. |
+| `--emit-rust <FILE>` | Path | None | Write calibrated constants directly into `crates/wolf-render/src/typography_constants.rs`. |
+| `--require-ssim` | Flag | `false` | Return exit code 1 if core SSIM falls below target `0.985`. |
+
+## Exit Codes
+
+All CLI tools return standard process exit codes:
+- `0`: Success.
+- `1`: Validation error, missing required arguments, test failure, or Rust process error (`ExitCode::FAILURE`).
+- `2`: Invalid CLI option syntax in Python tools (`argparse`), unsupported target, or custom packaging error.

@@ -1,0 +1,235 @@
+# Web PWA & Android Distribution
+
+Learn how to package and distribute an EasyWolf game as an installable Progressive Web App (PWA) with HTTP Range streaming, or as a native Android APK with hardware-accelerated graphics and low-latency audio.
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#automated-mobile--web-packaging">Automated Mobile & Web Packaging</a></li>
+    <li><a href="#distribution-architecture-by-target">Distribution Architecture by Target</a></li>
+    <li><a href="#progressive-web-app-architecture--streaming">Progressive Web App Architecture & Streaming</a></li>
+    <li><a href="#android-nativeactivity-runtime-stack">Android NativeActivity Runtime Stack</a></li>
+    <li><a href="#touch-ui-customization--settings-ini">Touch UI Customization & settings.ini</a></li>
+    <li><a href="#app-store--web-deployment-compliance">App Store & Web Deployment Compliance</a></li>
+  </ul>
+</details>
+
+---
+
+## Automated Mobile & Web Packaging
+
+EasyWolf provides dedicated tools and `just` recipes to build portable web packages, native Android APKs, and headless Docker distribution artifacts:
+
+#### Using `just` Recipes
+```bash
+# Package standalone Android APK for a specific game
+just apk GAME=path/to/MyGame/Data COMPRESS=balanced
+
+# Package Android Engine Launcher with device storage browsing (easywolf.apk)
+just apk-storage
+
+# Build & stream game locally via WebAssembly PWA and HTTP Range server
+just web-stream GAME=path/to/MyGame/Data PORT=8080
+
+# Serve drag-and-drop web player locally
+just web-drop PORT=8080
+```
+
+#### Using Python CLI Tools
+```bash
+# Standalone Android APK (extracts icons, generates unique package ID)
+python3 tools/package_apk.py --data path/to/MyGame/Data --out-dir dist/android --compress balanced
+
+# Generic Android launcher (restricted scoped storage)
+python3 tools/package_apk.py --blank --out-dir dist/android
+
+# Generic Android launcher with All Files Access (com.easywolf.engine)
+python3 tools/package_apk.py --blank --storage --out-dir dist/android
+
+# Range-optimized web ZIP archive
+python3 tools/zip_game.py path/to/MyGame/Data dist/web/game.zip
+
+# Headless packaging in Docker (zero host dependencies)
+python3 tools/docker_pack.py --target web --game path/to/MyGame
+python3 tools/docker_pack.py --target android --game path/to/MyGame
+```
+
+---
+
+## Distribution Architecture by Target
+
+Select your distribution target below to view its packaging instructions, output artifacts, and platform-specific behaviors:
+
+<div class="platform-tabs" data-sync="mobile-web">
+  <div class="tab-buttons">
+    <button class="tab-btn active" data-tab="apk-game">🤖 Standalone Android APK</button>
+    <button class="tab-btn" data-tab="apk-launcher">📱 Android Engine Launcher</button>
+    <button class="tab-btn" data-tab="pwa">🌐 WebAssembly PWA</button>
+    <button class="tab-btn" data-tab="docker">🐳 Headless Docker</button>
+  </div>
+  <div class="tab-content active" data-tab="apk-game">
+    <p><strong>Standalone Game APK (<code>just apk</code> · <code>tools/package_apk.py --data</code>):</strong></p>
+    <pre><code class="language-bash"># Package a game into a self-contained APK
+just apk GAME=path/to/MyGame/Data COMPRESS=balanced
+# Or with custom SoundFont and debug flags:
+python3 tools/package_apk.py --data path/to/MyGame/Data --soundfont path/to/soundfont.sf2 --out-dir dist/android</code></pre>
+    <p><strong>APK Structure &amp; Identity:</strong></p>
+    <pre><code class="language-text">dist/android/MyGame.apk
+├── lib/arm64-v8a/libmain.so   # Native Rust engine (wolf-android)
+├── classes.dex                # Android Java activity (SAF file picker, singleTask)
+├── assets/Data/               # Packaged game data (read via AAssetManager)
+├── assets/soundfont.sf2       # Embedded SoundFont 2 bank (microGM default)
+└── res/mipmap-*/              # Adaptive launcher icons extracted across 6 densities</code></pre>
+    <p><strong>Technical Highlights:</strong></p>
+    <ul>
+      <li><strong>Stable Unique Package ID:</strong> Generates <code>com.easywolf.game.&lt;slug&gt;_&lt;hash&gt;</code> (6 hex digits of SHA-256 of name) so multiple games install cleanly side by side.</li>
+      <li><strong>Adaptive Icons (<code>tools/make_android_icon.py</code>):</strong> Automatically extracts original <code>.ico</code> from <code>Game.exe</code> and scales crisp adaptive icons across <code>mdpi</code> through <code>xxxhdpi</code>.</li>
+      <li><strong>Non-ASCII Japanese Filename Safety:</strong> AAPT rejects non-ASCII paths. The packager safely bypasses AAPT filename validation and injects UTF-8 filenames post-build into the APK zip directory.</li>
+      <li><strong>Fixed Sensor Landscape:</strong> Configured with <code>android:screenOrientation="sensorLandscape"</code> and <code>singleTask</code> launch mode.</li>
+      <li><strong>Release Signing (Google Play / Sideloading):</strong> Builds generated with <code>just apk</code> are signed with a development debug keystore. For store publishing or trusted distribution:
+        <pre><code class="language-bash"># 1. 4-byte page-align uncompressed assets
+zipalign -v -p 4 dist/android/MyGame.apk dist/android/MyGame-aligned.apk
+# 2. Cryptographically sign with your production release keystore
+apksigner sign --ks my-release-key.jks --ks-key-alias my-alias dist/android/MyGame-aligned.apk</code></pre>
+      </li>
+    </ul>
+  </div>
+  <div class="tab-content" data-tab="apk-launcher">
+    <p><strong>Engine Launcher APK (<code>just apk-storage</code> · <code>tools/package_apk.py --blank</code>):</strong></p>
+    <pre><code class="language-bash"># Package the engine app with All Files Access (easywolf.apk)
+just apk-storage
+# Or package the scoped-storage restricted build (easywolf-restricted.apk):
+python3 tools/package_apk.py --blank --out-dir dist/android</code></pre>
+    <p><strong>Flavors &amp; Capabilities:</strong></p>
+    <ul>
+      <li><strong>Storage Flavor (<code>com.easywolf.engine</code>):</strong> Requests <code>MANAGE_EXTERNAL_STORAGE</code> permission on Android 11+ (API 30+), allowing instant detection of <code>.zip</code> and uncompressed game folders located in device <code>Download/</code> or <code>EasyWolf/</code> directories.</li>
+      <li><strong>Restricted Scoped Storage (<code>com.easywolf.engine.restricted</code>):</strong> Installs alongside the storage build with zero special file permissions, relying on Android's System Document Picker (SAF) to import games.</li>
+      <li><strong>Material 3 Game Shelf:</strong> Features an embedded Slint UI console shelf to browse titles, launch games, manage save backups, and adjust controller mappings.</li>
+      <li><strong>Rotation Freedom:</strong> Built with <code>android:screenOrientation="fullSensor"</code> to support phone and tablet rotations seamlessly.</li>
+    </ul>
+  </div>
+  <div class="tab-content" data-tab="pwa">
+    <p><strong>WebAssembly PWA (<code>crates/wolf-web/build.sh</code> · <code>tools/zip_game.py</code>):</strong></p>
+    <pre><code class="language-bash"># 1. Compile WASM player and generate wasm-bindgen bindings
+./crates/wolf-web/build.sh path/to/MyGame/Data
+# 2. Package game assets into a streaming HTTP Range ZIP
+python3 tools/zip_game.py path/to/MyGame/Data dist/web/game.zip
+# 3. Test locally with HTTP Range server
+python3 tools/range_server.py --directory dist/web --port 8080</code></pre>
+    <p><strong>PWA Distribution Bundle (<code>dist/web/</code>):</strong></p>
+    <pre><code class="language-text">dist/web/
+├── index.html                 # Shell with OpenGraph, Twitter Card & Schema.org tags
+├── pkg/
+│   ├── wolf_web.js            # wasm-bindgen JavaScript glue
+│   └── wolf_web_bg.wasm       # Optimized WebAssembly binary
+├── manifest.webmanifest       # PWA manifest (Add to Home Screen)
+├── sw.js                      # Offline Service Worker cache
+├── game.zip                   # Streaming asset archive (Data/ root)
+└── assets/soundfont.sf2       # microGM General MIDI SoundFont</code></pre>
+    <p><strong>Browser Capabilities:</strong></p>
+    <ul>
+      <li><strong>HTTP 206 Partial Content Streaming:</strong> Reads assets on-demand via byte-range requests without downloading the entire game package upfront.</li>
+      <li><strong>WebGL2 &amp; Web Audio Synthesis:</strong> Hardware-accelerated canvas presentation and pure-Rust audio decoding (Symphonia Vorbis/MP3 + <code>rustysynth</code> MIDI).</li>
+      <li><strong>Offline Installation:</strong> Complies with PWA standards, allowing mobile users to install the game directly onto iOS Safari and Android Chrome home screens.</li>
+    </ul>
+  </div>
+  <div class="tab-content" data-tab="docker">
+    <p><strong>Headless Docker Packaging (<code>tools/docker_pack.py</code>):</strong></p>
+    <pre><code class="language-bash"># Package Web PWA inside isolated container
+python3 tools/docker_pack.py --target web --game path/to/MyGame
+# Package Android APK inside container (Android SDK/NDK included in image)
+python3 tools/docker_pack.py --target android --game path/to/MyGame
+# Package standalone Linux desktop folder
+python3 tools/docker_pack.py --target linux --game path/to/MyGame</code></pre>
+    <p><strong>Container Highlights:</strong></p>
+    <ul>
+      <li><strong>Zero Host Dependencies:</strong> Does not require local installations of Rust, wasm-bindgen, Java JDK, Android SDK, or NDK toolchains.</li>
+      <li><strong>Clean Host Permissions:</strong> Artifacts written to <code>dist/</code> are automatically chowned back to the host user rather than left with root permissions.</li>
+      <li><strong>CI/CD Integration:</strong> Ideal for automated GitHub Actions workflows, GitLab CI, or headless deployment servers.</li>
+    </ul>
+  </div>
+</div>
+
+---
+
+## Progressive Web App Architecture & Streaming
+
+EasyWolf's web player combines a lightweight WebAssembly binary with an offline Service Worker and HTTP Range streaming virtual filesystem:
+
+```mermaid
+flowchart LR
+    Browser["🌐 Web Browser<br/>(PWA Shell & Cache)"] -->|"1. HTTP Range Request"| CDN["📦 Remote game.zip<br/>(CDN / Static Host)"]
+    CDN -->|"2. Streamed Chunks"| Engine["⚙️ WebAssembly Engine<br/>(Memory VFS)"]
+    Engine -->|"3. Instant Play"| View["🎮 Canvas & Web Audio"]
+```
+
+### Web Audio & Pacing Guarantees
+
+- **Browser Audio Autoplay Handling:** Modern browsers mute or suspend Web Audio contexts until the user performs a first tap or click. EasyWolf's web shell intercepts the initial pointer gesture to unlock audio seamlessly.
+- **Spiral-of-Death Protection (`MAX_CATCH_UP_TICKS = 5`):** When browser tabs are backgrounded or minimized, animation frames halt while wall-clock time continues. Upon tab refocus, `wolf-web` caps catch-up ticks to 5 (83.3 ms), preventing physics drift or browser freeze.
+- **Save Data in IndexedDB:** Web player saves are written into browser `IndexedDB` storage with an automatic JSON export button, protecting save data across browser sessions.
+
+> [!TIP]
+> For the complete breakdown of WebAssembly memory budgets, async worker threads, and HTTP Range streaming mechanics, see [wolf-web Architecture & Clever Streaming](../explanation/internals_web.md).
+
+---
+
+## Android NativeActivity Runtime Stack
+
+On Android, EasyWolf operates as a pure native program (`crates/wolf-android`) with zero intermediate Java/JNI overhead during gameplay:
+
+```mermaid
+flowchart LR
+    Input["📱 Touch and Gamepad"] --> NDK["⚡ NativeActivity Loop<br/>(wolf-android NDK)"]
+    NDK --> Core["🎮 Engine Core and VM<br/>(wolf-core)"]
+    Core --> Render["🎨 Vulkan / GLES Surface<br/>(wolf-render)"]
+    Core --> Audio["🔊 Low-Latency AAudio<br/>(Sub-15ms Output)"]
+```
+
+### Low-Latency Audio via AAudio
+
+Rather than routing through Android's legacy OpenSL ES or Java AudioTrack APIs, `wolf-android` communicates directly with Google's low-latency **AAudio NDK API**. This delivers hardware-mixed audio buffers with sub-15ms latency, matching desktop audio responsiveness.
+
+> [!TIP]
+> For detailed coverage of Android lifecycle handling (`APP_CMD_INIT_WINDOW`, `APP_CMD_TERM_WINDOW`), AAudio callback scheduling, and NDK input pumping, see [wolf-host Platform Abstraction](../explanation/internals_host.md).
+
+---
+
+## Touch UI Customization & settings.ini
+
+When running on touchscreens, EasyWolf renders an adaptive virtual gamepad with complete customization:
+
+- **Virtual D-Pad Styles:** Switch between classic 4-way cross D-pad or floating dynamic thumbstick (`dpad_style`).
+- **Haptic Feedback:** Configurable vibration feedback on button presses and tile drag movement (`haptics = true`).
+- **Assisted Touch Actions:**
+  - **Single-finger tap:** Move directly to tile or interact with an event.
+  - **Two-finger tap:** Open Menu / Cancel (<kbd>X</kbd>).
+  - **Two-finger hold (2 seconds):** Return to launcher library.
+  - **Three-finger tap:** Cycle Diagnostics HUD (<kbd>F1</kbd>).
+  - **Side Swipe:** Edge-swipe from the right margin opens the Settings Drawer.
+- **Persistent Storage:** All player preferences, audio volume levels, and pad opacity/scale settings are preserved in `settings.ini`:
+  ```ini
+  [settings]
+  pad_opacity=0.60
+  pad_scale=1.10
+  haptics=true
+  master_volume=100
+  bgm_volume=85
+  se_volume=100
+  theme_mode=system
+  ```
+
+---
+
+## App Store & Web Deployment Compliance
+
+EasyWolf packages comply with modern distribution requirements across web servers and mobile app stores:
+
+| Platform / Store | Mandate / Specification | EasyWolf Implementation & Status |
+| :--- | :--- | :--- |
+| **Google Play / Android** | **64-Bit Native Code** | Compiles pure `arm64-v8a` Rust binaries (`libmain.so`); 32-bit legacy architectures are excluded. |
+| **Google Play / Android** | **Target SDK Level** | Targets Android 14+ (`target_sdk_version = 34`). |
+| **Android Storage** | **Scoped Storage (SAF)** | Complies with Android 11+ storage mandates; standalone game APKs bundle data in private `assets/`, while launcher builds use the Storage Access Framework. |
+| **PWA Standards** | **Installable Web App** | Includes standard `manifest.webmanifest`, 192px/512px maskable icons, and `sw.js` Service Worker for offline execution. |
+| **Web Server / CDN** | **HTTP 206 Byte Ranges** | Web hosts (GitHub Pages, Cloudflare Pages, S3, Netlify) must send `Accept-Ranges: bytes` headers to support streaming `game.zip`. |
+| **itch.io (HTML5 Game)** | **Zip Bundle Upload** | Compress `dist/web/` into a single `.zip` and upload as an HTML5 game. Note that itch.io static hosting handles HTTP Range requests for `game.zip` inside the sandbox iframe seamlessly. |

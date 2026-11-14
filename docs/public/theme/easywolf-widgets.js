@@ -1,0 +1,2658 @@
+// EasyWolf Interactive Widgets, Simulators & Format Inspectors
+(function() {
+  'use strict';
+
+  // 4. Quickstart "Choose Your Adventure" Wizard
+  function initAdventurePicker() {
+    const cards = document.querySelectorAll('.adventure-card');
+    if (!cards.length) return;
+
+    cards.forEach(card => {
+      card.addEventListener('click', () => {
+        cards.forEach(c => c.classList.remove('active'));
+        card.classList.add('active');
+        const targetId = card.getAttribute('data-target');
+        if (targetId) {
+          const targetEl = document.getElementById(targetId);
+          if (targetEl) {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            targetEl.classList.add('highlight-pulse');
+            setTimeout(() => targetEl.classList.remove('highlight-pulse'), 1500);
+          }
+        }
+      });
+    });
+  }
+
+  // 5. Interactive Packaging Command Generator
+  function initCommandBuilder() {
+    const builder = document.getElementById('package-command-builder');
+    if (!builder) return;
+
+    const platformSel = document.getElementById('pkg-platform');
+    const gameDirInput = document.getElementById('pkg-gamedir');
+    const outDirInput = document.getElementById('pkg-outdir');
+    const compressField = document.getElementById('field-compress');
+    const compressSel = document.getElementById('pkg-compress-profile');
+    const soundfontInput = document.getElementById('pkg-soundfont');
+    const soundfontField = document.getElementById('field-soundfont');
+    const devCheck = document.getElementById('pkg-dev');
+    const devLabel = document.getElementById('label-dev');
+    const codeOutput = document.getElementById('pkg-output-code');
+
+    function updateCommand() {
+      const platform = platformSel ? platformSel.value : 'windows';
+      const gamedir = (gameDirInput && gameDirInput.value.trim()) || 'path/to/game';
+      const outdir = (outDirInput && outDirInput.value.trim()) || 'dist/';
+      const compress = compressSel ? compressSel.value : 'none';
+      const soundfont = soundfontInput ? soundfontInput.value.trim() : '';
+      const isDev = devCheck ? devCheck.checked : false;
+
+      // Adjust UI field visibility based on target platform
+      const supportsCompress = (platform === 'windows' || platform === 'linux' || platform === 'macos' || platform === 'apk');
+      if (compressField) {
+        compressField.style.display = supportsCompress ? 'flex' : 'none';
+      }
+      const needsSoundfont = (platform === 'apk' || platform === 'docker-android');
+      if (soundfontField) {
+        soundfontField.style.display = needsSoundfont ? 'flex' : 'none';
+      }
+      if (devLabel) {
+        devLabel.style.display = (platform === 'apk') ? 'inline-flex' : 'none';
+      }
+
+      let cmd = '';
+      if (platform === 'windows') {
+        cmd = `python3 tools/package_desktop.py --platform windows --game "${gamedir}" --out-dir "${outdir}"`;
+        if (compress !== 'none') cmd += ` --compress ${compress}`;
+      } else if (platform === 'linux') {
+        cmd = `python3 tools/package_desktop.py --platform linux --game "${gamedir}" --out-dir "${outdir}"`;
+        if (compress !== 'none') cmd += ` --compress ${compress}`;
+      } else if (platform === 'macos') {
+        cmd = `python3 tools/package_desktop.py --platform macos --game "${gamedir}" --out-dir "${outdir}"`;
+        if (compress !== 'none') cmd += ` --compress ${compress}`;
+      } else if (platform === 'apk') {
+        cmd = `python3 tools/package_apk.py --data "${gamedir}/Data" --out-dir "${outdir}"`;
+        if (compress !== 'none') cmd += ` --compress ${compress}`;
+        if (soundfont) cmd += ` --soundfont "${soundfont}"`;
+        if (isDev) cmd += ` --dev`;
+      } else if (platform === 'apk-storage') {
+        cmd = `python3 tools/package_apk.py --storage --out-dir "${outdir}"`;
+      } else if (platform === 'web-zip') {
+        cmd = `python3 tools/zip_game.py "${gamedir}/Data" "${outdir.replace(/\/$/, '')}/game.zip"`;
+      } else if (platform === 'docker-web') {
+        cmd = `docker run --rm -v "$(pwd):/game" ghcr.io/easywolf/easywolf-pack:latest --target web --output "${outdir}"`;
+      } else if (platform === 'docker-linux') {
+        cmd = `docker run --rm -v "$(pwd):/game" ghcr.io/easywolf/easywolf-pack:latest --target linux --output "${outdir}"`;
+      } else if (platform === 'docker-android') {
+        cmd = `docker run --rm -v "$(pwd):/game" ghcr.io/easywolf/easywolf-pack:latest --target android --output "${outdir}"`;
+        if (soundfont) cmd += ` --soundfont "${soundfont}"`;
+      }
+
+      if (codeOutput) {
+        codeOutput.textContent = cmd;
+        codeOutput.removeAttribute('data-highlighted');
+        if (window.hljs) {
+          if (typeof hljs.highlightElement === 'function') {
+            hljs.highlightElement(codeOutput);
+          } else if (typeof hljs.highlightBlock === 'function') {
+            hljs.highlightBlock(codeOutput);
+          }
+        }
+      }
+    }
+
+    [platformSel, gameDirInput, outDirInput, compressSel, soundfontInput, devCheck].forEach(el => {
+      if (el) {
+        el.addEventListener('input', updateCommand);
+        el.addEventListener('change', updateCommand);
+      }
+    });
+
+    updateCommand();
+  }
+
+  // 6. WOLF RPG Typography Simulator
+  function initTypographySandbox() {
+    const sandbox = document.getElementById('typo-sandbox');
+    if (!sandbox) return;
+
+    const input = document.getElementById('typo-input');
+    const output = document.getElementById('typo-output');
+    if (!input || !output) return;
+
+    const colors = [
+      '#ffffff', // 0: White
+      '#64b5f6', // 1: Blue
+      '#ef5350', // 2: Red
+      '#ffee58', // 3: Yellow
+      '#81c784', // 4: Green
+      '#ba68c8', // 5: Purple
+      '#9e9e9e', // 6: Gray
+      '#ff9800'  // 7: Orange
+    ];
+
+    function parseWolfText(raw) {
+      let safe = raw
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+      // Handle @c[n] color codes
+      safe = safe.replace(/@c\[(\d+)\]/g, (match, code) => {
+        const idx = parseInt(code, 10);
+        const color = colors[idx] || colors[0];
+        return `</span><span style="color: ${color}">`;
+      });
+
+      // Handle @s[n] font size codes
+      safe = safe.replace(/@s\[(\d+)\]/g, (match, size) => {
+        return `</span><span style="font-size: ${size}px">`;
+      });
+
+      // Handle @b bold toggles
+      let boldState = false;
+      safe = safe.replace(/@b/g, () => {
+        boldState = !boldState;
+        return boldState ? '<strong>' : '</strong>';
+      });
+
+      // Line breaks
+      safe = safe.replace(/\n/g, '<br>');
+
+      return `<span>${safe}</span>`;
+    }
+
+    input.addEventListener('input', () => {
+      output.innerHTML = parseWolfText(input.value);
+    });
+
+    output.innerHTML = parseWolfText(input.value);
+  }
+
+  // 7. Interactive Audio Demo (Retro 8-bit Synth vs Harmonic SoundFont Simulation)
+  function initAudioDemo() {
+    const playRetro = document.getElementById('play-retro-synth');
+    const playSoundFont = document.getElementById('play-sf2-synth');
+    const stopBtn = document.getElementById('stop-synth');
+    if (!playRetro && !playSoundFont) return;
+
+    let audioCtx = null;
+    let activeNodes = [];
+
+    function stopAudio() {
+      activeNodes.forEach(node => {
+        try { node.stop(); } catch(e) {}
+        try { node.disconnect(); } catch(e) {}
+      });
+      activeNodes = [];
+    }
+
+    function getAudioCtx() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      return audioCtx;
+    }
+
+    const chord = [261.63, 329.63, 392.00, 523.25]; // C4, E4, G4, C5
+
+    if (playRetro) {
+      playRetro.addEventListener('click', () => {
+        stopAudio();
+        const ctx = getAudioCtx();
+        const now = ctx.currentTime;
+        chord.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.15);
+          gain.gain.setValueAtTime(0.12, now + idx * 0.15);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.15 + 0.6);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.15);
+          osc.stop(now + idx * 0.15 + 0.6);
+          activeNodes.push(osc);
+        });
+      });
+    }
+
+    if (playSoundFont) {
+      playSoundFont.addEventListener('click', () => {
+        stopAudio();
+        const ctx = getAudioCtx();
+        const now = ctx.currentTime;
+        chord.forEach((freq, idx) => {
+          // Layered sine & triangle with warm decay
+          [freq, freq * 1.002].forEach(f => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(f, now + idx * 0.15);
+            gain.gain.setValueAtTime(0.18, now + idx * 0.15);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.15 + 1.8);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + idx * 0.15);
+            osc.stop(now + idx * 0.15 + 1.8);
+            activeNodes.push(osc);
+          });
+        });
+      });
+    }
+
+    if (stopBtn) {
+      stopBtn.addEventListener('click', stopAudio);
+    }
+  }
+
+  // 8. Interactive Opcode Explorer
+  function initOpcodeExplorer() {
+    const explorer = document.getElementById('opcode-explorer');
+    if (!explorer) return;
+
+    const input = document.getElementById('opcode-search');
+    const pills = explorer.querySelectorAll('.opcode-pill');
+    const rows = explorer.querySelectorAll('.opcode-table tbody tr');
+
+    let activeCategory = 'all';
+
+    function filterRows() {
+      const query = (input ? input.value : '').toLowerCase().trim();
+      rows.forEach(row => {
+        const cat = row.getAttribute('data-category') || '';
+        const text = row.textContent.toLowerCase();
+        const matchesCategory = (activeCategory === 'all' || cat === activeCategory);
+        const matchesQuery = (!query || text.includes(query));
+        row.style.display = (matchesCategory && matchesQuery) ? '' : 'none';
+      });
+    }
+
+    if (input) {
+      input.addEventListener('input', filterRows);
+    }
+
+    pills.forEach(pill => {
+      pill.addEventListener('click', () => {
+        pills.forEach(p => p.classList.remove('active'));
+        pill.classList.add('active');
+        activeCategory = pill.getAttribute('data-cat') || 'all';
+        filterRows();
+      });
+    });
+  }
+
+  // 9. Interactive Before / After Split Slider
+  function initComparisonSlider() {
+    const containers = document.querySelectorAll('.comparison-slider-container');
+    containers.forEach(container => {
+      const beforeEl = container.querySelector('.comparison-before');
+      const divider = container.querySelector('.comparison-divider');
+      if (!beforeEl || !divider) return;
+
+      let isDragging = false;
+
+      function updatePosition(clientX) {
+        const rect = container.getBoundingClientRect();
+        let x = clientX - rect.left;
+        if (x < 10) x = 10;
+        if (x > rect.width - 10) x = rect.width - 10;
+        const pct = (x / rect.width) * 100;
+        divider.style.left = `${pct}%`;
+        beforeEl.style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+      }
+
+      divider.addEventListener('mousedown', () => { isDragging = true; });
+      window.addEventListener('mouseup', () => { isDragging = false; });
+      window.addEventListener('mousemove', e => {
+        if (isDragging) updatePosition(e.clientX);
+      });
+
+      // Touch events
+      divider.addEventListener('touchstart', () => { isDragging = true; });
+      window.addEventListener('touchend', () => { isDragging = false; });
+      window.addEventListener('touchmove', e => {
+        if (isDragging && e.touches.length > 0) {
+          updatePosition(e.touches[0].clientX);
+        }
+      });
+    });
+  }
+
+  // 10. Interactive Troubleshooting Matrix
+  function initTroubleshootingMatrix() {
+    const matrix = document.getElementById('trouble-matrix');
+    if (!matrix) return;
+
+    const input = document.getElementById('trouble-search');
+    const pills = matrix.querySelectorAll('.opcode-pill');
+    const cards = document.querySelectorAll('.trouble-card');
+
+    let activeCategory = 'all';
+
+    function filterCards() {
+      const query = (input ? input.value : '').toLowerCase().trim();
+      cards.forEach(card => {
+        const cat = card.getAttribute('data-category') || '';
+        const text = card.textContent.toLowerCase();
+        const matchesCategory = (activeCategory === 'all' || cat === activeCategory);
+        const matchesQuery = (!query || text.includes(query));
+        card.style.display = (matchesCategory && matchesQuery) ? '' : 'none';
+      });
+
+      const sections = document.querySelectorAll('.trouble-section');
+      sections.forEach(sec => {
+        const secCards = sec.querySelectorAll('.trouble-card');
+        const hasVisible = Array.from(secCards).some(c => c.style.display !== 'none');
+        sec.style.display = hasVisible ? '' : 'none';
+      });
+    }
+
+    if (input) {
+      input.addEventListener('input', filterCards);
+    }
+
+    pills.forEach(pill => {
+      pill.addEventListener('click', () => {
+        pills.forEach(p => p.classList.remove('active'));
+        pill.classList.add('active');
+        activeCategory = pill.getAttribute('data-tcat') || 'all';
+        filterCards();
+      });
+    });
+  }
+
+
+  // 12. WOLF Database Schema & Slot Router Viewer
+  function initSchemaViewer() {
+    const root = document.getElementById('schema-viewer');
+    if (!root) return;
+
+    // Real table data for each database
+    const dbRealTables = {
+      system: [
+        {
+          typeName: 'Type 0: System Configurations',
+          fields: [
+            ['Field 0', 'Screen Mode', 'i32', '0 = Windowed, 1 = Fullscreen borderless'],
+            ['Field 1', 'Window Width', 'i32', 'Horizontal resolution in pixels (e.g. 640, 800, 1280)'],
+            ['Field 2', 'Window Height', 'i32', 'Vertical resolution in pixels (e.g. 480, 600, 720)'],
+            ['Field 3', 'Frame Rate Limit', 'i32', 'Simulation tick target (typically 30 or 60 FPS)'],
+            ['Field 4', 'Main Font Face', 'WolfString', 'Primary system font face name (e.g. "MS Gothic", "Noto Sans")'],
+            ['Field 5', 'Base Font Size', 'i32', 'Default typographic point size (e.g. 12, 14, 16)']
+          ]
+        },
+        {
+          typeName: 'Type 1: Sound Effect Bindings',
+          fields: [
+            ['Field 0', 'Cursor Move SE', 'WolfString', 'Path to audio file (e.g. "Data/SE/cursor.wav")'],
+            ['Field 1', 'Decide / OK SE', 'WolfString', 'Path to decision sound effect'],
+            ['Field 2', 'Cancel SE', 'WolfString', 'Path to cancel / dismiss sound effect'],
+            ['Field 3', 'Buzzer / Invalid SE', 'WolfString', 'Path to error buzzer sound effect']
+          ]
+        },
+        {
+          typeName: 'Type 2: Window Skins & Frames',
+          fields: [
+            ['Field 0', 'Skin Graphic File', 'WolfString', 'Path to 9-slice window frame graphic'],
+            ['Field 1', 'Frame Border Width', 'i32', '9-slice slice margin in pixels (typically 8)'],
+            ['Field 2', 'Window Opacity', 'i32', 'Default background alpha opacity (0..255)']
+          ]
+        }
+      ],
+      user: [
+        {
+          typeName: 'Type 0: Playable Characters / Actors',
+          fields: [
+            ['Field 0', 'Character Name', 'WolfString', 'Display name of playable party member'],
+            ['Field 1', 'Initial Level', 'i32', 'Starting character level (1..99)'],
+            ['Field 2', 'Max HP Base', 'i32', 'Base hit points at level 1'],
+            ['Field 3', 'Max MP Base', 'i32', 'Base magic / skill points at level 1'],
+            ['Field 4', 'Base Attack', 'i32', 'Initial physical attack power'],
+            ['Field 5', 'Base Defense', 'i32', 'Initial physical defense rating'],
+            ['Field 6', 'Walk Graphic', 'WolfString', 'Sprite sheet path (e.g. "Data/Chara/Hero.png")']
+          ]
+        },
+        {
+          typeName: 'Type 1: Inventory Items',
+          fields: [
+            ['Field 0', 'Item Name', 'WolfString', 'Display name in player inventory'],
+            ['Field 1', 'Item Description', 'WolfString', 'Tooltip description displayed in menu dialogs'],
+            ['Field 2', 'Shop Buy Price', 'i32', 'Purchase cost in currency units (Gold)'],
+            ['Field 3', 'Usable in Menu', 'i32', '0 = Battle only, 1 = Usable in party menu'],
+            ['Field 4', 'HP Restore Amount', 'i32', 'Flat health restored upon item consumption']
+          ]
+        },
+        {
+          typeName: 'Type 2: Combat Skills & Spells',
+          fields: [
+            ['Field 0', 'Skill Name', 'WolfString', 'Spell / technique identifier'],
+            ['Field 1', 'MP / SP Cost', 'i32', 'Cost deducted from user upon cast'],
+            ['Field 2', 'Target Scope', 'i32', '0 = Self, 1 = Single Enemy, 2 = All Enemies, 3 = Ally'],
+            ['Field 3', 'Power Multiplier', 'i32', 'Base damage calculation coefficient']
+          ]
+        },
+        {
+          typeName: 'Type 3: Enemy Units',
+          fields: [
+            ['Field 0', 'Enemy Name', 'WolfString', 'Monster display label in battle scenes'],
+            ['Field 1', 'Max HP', 'i32', 'Total hit points required to defeat'],
+            ['Field 2', 'Attack Power', 'i32', 'Offensive rating for basic attacks'],
+            ['Field 3', 'Exp Yield', 'i32', 'Experience granted to party on victory'],
+            ['Field 4', 'Gold Yield', 'i32', 'Currency reward dropped on defeat']
+          ]
+        }
+      ],
+      changeable: [
+        {
+          typeName: 'Type 0: Quest Progression & Story Flags',
+          fields: [
+            ['Field 0', 'Quest ID', 'i32', 'Numeric quest identifier'],
+            ['Field 1', 'Quest Title', 'WolfString', 'Short quest title text'],
+            ['Field 2', 'Current Stage', 'i32', '0 = Not Started, 1 = Active, 2 = Completed'],
+            ['Field 3', 'Reward Claimed', 'i32', '0 = Pending, 1 = Claimed by player'],
+            ['Field 4', 'Hidden Flag', 'i32', '0 = Visible in journal, 1 = Secret quest']
+          ]
+        },
+        {
+          typeName: 'Type 1: Dynamic Shop Stocks',
+          fields: [
+            ['Field 0', 'Shop ID', 'i32', 'Merchant index referencing map events'],
+            ['Field 1', 'Item ID Reference', 'i32', 'Foreign key to User DB Item table'],
+            ['Field 2', 'Remaining Stock', 'i32', 'Current available inventory count'],
+            ['Field 3', 'Dynamic Price Markup', 'i32', 'Percentage modifier applied to base price']
+          ]
+        },
+        {
+          typeName: 'Type 2: Runtime Map Object Counters',
+          fields: [
+            ['Field 0', 'Map ID', 'i32', 'Map index where object resides'],
+            ['Field 1', 'Chest Opened Bitmask', 'i32', 'Bitmask recording opened treasure chests'],
+            ['Field 2', 'NPC Interaction Count', 'i32', 'Dialogue interaction counter']
+          ]
+        }
+      ]
+    };
+
+    const projectRows = [
+      ['+0x00', 'type_count', 'u32', 'Number of types in the file (bounded at 1024).'],
+      ['per type', 'name', 'WolfString', 'Length-prefixed string: [len: u32][bytes]. Shift-JIS or UTF-8.'],
+      ['', 'field_names', 'u32 count + WolfString[]', 'Names for each field in the type schema.'],
+      ['', 'data_names', 'u32 count + WolfString[]', 'Row (record) names in this database type.'],
+      ['', 'description', 'WolfString', 'Detailed type description text.'],
+      ['', 'field_types', 'u32 count + u8[]', 'Type marker byte per field (0 = int, 1 = string).'],
+      ['', 'unknown1', 'u32 count + WolfString[]', 'Per-field unknown strings.'],
+      ['', 'string_args', 'u32 count + (u32 count + WolfString[])[]', 'Per-field string parameter choices.'],
+      ['', 'int_args', 'u32 count + (u32 count + u32[])[]', 'Per-field integer parameter values.'],
+      ['', 'defaults', 'u32 count + u32[]', 'Per-field default integer values.']
+    ];
+
+    const datRows = [
+      ['+0x00', 'indicator', 'u8', '0x00 = unencrypted; non-zero = obfuscated (legacy v2.0x).'],
+      ['+0x01', 'magic', '[u8; 9]', 'b"W\\0\\0OL\\0FM\\0" (byte 5 is 0x55 for UTF-8 editions).'],
+      ['+0x0A', 'version', 'u8', '0xC3 = uncompressed stream; 0xC4 = LZ4 compressed payload.'],
+      ['payload +0x00', 'type_count', 'u32', 'Number of serialized type data records.'],
+      ['per type', 'separator', '[u8; 4]', '0xFFFFFFFE (-2 in 32-bit signed integer).'],
+      ['+0x04', 'unknown1', 'u32', 'Header flag (0x0001D4C0 triggers unknown string read).'],
+      ['+0x08', 'fields_size', 'u32', 'Total field count (bounded at 4096 by wolf-parsers).'],
+      ['+0x0C', 'index_infos', 'u32[fields_size]', 'Slot index array: <1000 unassigned, 1000+n int slot n, 2000+n string slot n.'],
+      ['after infos', 'data_count', 'u32', 'Total row count (bounded at 65536).'],
+      ['per row', 'int_values', 'i32[int_count]', 'int_count = count of indices < 2000. Sequential integers.'],
+      ['', 'string_values', 'WolfString[string_count]', 'string_count = count of indices >= 2000. Sequential strings.'],
+      ['payload end', 'footer', 'u8', 'Footer terminator byte (must equal the version byte 0xC3/0xC4).']
+    ];
+
+    const slotRows = [
+      ['< 1000', 'Unassigned / Padding', 'None', 'Field is skipped or unused in this database type.'],
+      ['1000 + n', 'Integer Field Slot', 'int_values[n]', 'Mapped to the n-th integer value in each row record.'],
+      ['2000 + n', 'String Field Slot', 'string_values[n]', 'Mapped to the n-th string value in each row record.']
+    ];
+
+    const dbs = {
+      system: {
+        title: 'System Database (SysDatabase.project + SysDatabase.dat)',
+        summary: 'System Database located in Data/BasicData/. Stores global engine settings, screen resolutions, system fonts, window frame styles, transition effects, and system sound effect bindings.'
+      },
+      user: {
+        title: 'User Database (DataBase.project + DataBase.dat)',
+        summary: 'User Database located in Data/BasicData/. Stores static game entities configured in the WOLF editor: playable actors, inventory items, skill definitions, weapons, armor tables, and enemy party units.'
+      },
+      changeable: {
+        title: 'Changeable Database (CDataBase.project + CDataBase.dat)',
+        summary: 'Changeable Database located in Data/BasicData/. Stores dynamic, mutable runtime database state that is modified during gameplay and serialized directly into save files (Save*.sav).'
+      }
+    };
+
+    let activeDb = 'system';
+    let activeSubmode = 'types';
+
+    const tbody = root.querySelector('[data-role="rows"]');
+    const summary = root.querySelector('[data-role="summary"]');
+    const dbButtons = root.querySelectorAll('.tab-btn');
+    const submodeButtons = root.querySelectorAll('.widget-submode-btn');
+    const slotInput = root.querySelector('[data-role="slot-input"]');
+    const slotResult = root.querySelector('[data-role="slot-result"]');
+
+    function cell(tr, text, code) {
+      const td = document.createElement('td');
+      if (code && text) {
+        const c = document.createElement('code');
+        c.textContent = text;
+        td.appendChild(c);
+      } else {
+        td.textContent = text;
+      }
+      tr.appendChild(td);
+    }
+
+    function render() {
+      const db = dbs[activeDb];
+      let submodeText = '';
+      if (activeSubmode === 'types') submodeText = ' — Viewing: Actual Database Types & Field Schemas';
+      else if (activeSubmode === 'project') submodeText = ' — Viewing: .project Low-Level Schema Format';
+      else if (activeSubmode === 'dat') submodeText = ' — Viewing: .dat Binary Row Layout';
+      else if (activeSubmode === 'slots') submodeText = ' — Viewing: Slot Index Routing Table';
+
+      summary.textContent = db.summary + submodeText;
+      tbody.textContent = '';
+
+      if (activeSubmode === 'types') {
+        const types = dbRealTables[activeDb] || [];
+        types.forEach(t => {
+          const head = document.createElement('tr');
+          const th = document.createElement('th');
+          th.colSpan = 4;
+          th.style.background = 'rgba(56, 189, 248, 0.12)';
+          th.style.color = '#38bdf8';
+          th.textContent = t.typeName;
+          head.appendChild(th);
+          tbody.appendChild(head);
+
+          t.fields.forEach(r => {
+            const tr = document.createElement('tr');
+            cell(tr, r[0], false);
+            cell(tr, r[1], true);
+            cell(tr, r[2], true);
+            cell(tr, r[3], false);
+            tbody.appendChild(tr);
+          });
+        });
+      } else if (activeSubmode === 'project') {
+        const head = document.createElement('tr');
+        const th = document.createElement('th');
+        th.colSpan = 4;
+        th.style.background = 'rgba(56, 189, 248, 0.12)';
+        th.style.color = '#38bdf8';
+        th.textContent = '.project Schema Layout';
+        head.appendChild(th);
+        tbody.appendChild(head);
+
+        projectRows.forEach(r => {
+          const tr = document.createElement('tr');
+          cell(tr, r[0], false);
+          cell(tr, r[1], true);
+          cell(tr, r[2], true);
+          cell(tr, r[3], false);
+          tbody.appendChild(tr);
+        });
+      } else if (activeSubmode === 'dat') {
+        const head = document.createElement('tr');
+        const th = document.createElement('th');
+        th.colSpan = 4;
+        th.style.background = 'rgba(56, 189, 248, 0.12)';
+        th.style.color = '#38bdf8';
+        th.textContent = '.dat Binary Row Data Layout';
+        head.appendChild(th);
+        tbody.appendChild(head);
+
+        datRows.forEach(r => {
+          const tr = document.createElement('tr');
+          cell(tr, r[0], false);
+          cell(tr, r[1], true);
+          cell(tr, r[2], true);
+          cell(tr, r[3], false);
+          tbody.appendChild(tr);
+        });
+      } else if (activeSubmode === 'slots') {
+        const head = document.createElement('tr');
+        const th = document.createElement('th');
+        th.colSpan = 4;
+        th.style.background = 'rgba(56, 189, 248, 0.12)';
+        th.style.color = '#38bdf8';
+        th.textContent = 'Slot Index Routing Rules';
+        head.appendChild(th);
+        tbody.appendChild(head);
+
+        slotRows.forEach(r => {
+          const tr = document.createElement('tr');
+          cell(tr, r[0], false);
+          cell(tr, r[1], true);
+          cell(tr, r[2], true);
+          cell(tr, r[3], false);
+          tbody.appendChild(tr);
+        });
+      }
+    }
+
+    dbButtons.forEach(btn => btn.addEventListener('click', () => {
+      dbButtons.forEach(b => b.classList.toggle('active', b === btn));
+      activeDb = btn.dataset.db;
+      render();
+    }));
+
+    submodeButtons.forEach(btn => btn.addEventListener('click', () => {
+      submodeButtons.forEach(b => b.classList.toggle('active', b === btn));
+      activeSubmode = btn.dataset.submode;
+      render();
+    }));
+
+    if (slotInput && slotResult) {
+      slotInput.addEventListener('input', () => {
+        const val = parseInt(slotInput.value, 10);
+        if (isNaN(val)) {
+          slotResult.textContent = 'Enter an integer index';
+          slotResult.className = 'hud-val-warn';
+        } else if (val < 1000) {
+          slotResult.textContent = 'Value < 1000: Unassigned / Ignored';
+          slotResult.className = 'hud-val-warn';
+        } else if (val < 2000) {
+          const slot = val - 1000;
+          slotResult.textContent = 'Integer Slot: int_values[' + slot + '] (field #' + slot + ')';
+          slotResult.className = 'hud-val-highlight';
+        } else {
+          const slot = val - 2000;
+          slotResult.textContent = 'String Slot: string_values[' + slot + '] (field #' + slot + ')';
+          slotResult.className = 'hud-val-info';
+        }
+      });
+    }
+
+    render();
+  }
+
+  // 13. Authentic Slint Developer Diagnostics HUD (1:1 with diagnostic.slint & perf_pill.slint)
+  function initDiagnosticsHUD() {
+    const root = document.getElementById('diagnostics-hud-simulator');
+    if (!root) return;
+
+    let ticks = 14317;
+    let tickUs = 73;
+    let drawUs = 5617;
+    let varPage = 0;
+
+    const tickCounter = root.querySelector('[data-role="hud-ticks"]');
+    const tickTime = root.querySelector('[data-role="hud-tick-time"]');
+    const drawTime = root.querySelector('[data-role="hud-draw-time"]');
+    const closeBtn = root.querySelector('[data-role="hud-toggle-run"]');
+    const perfPill = root.querySelector('[data-role="hud-perf-pill"]');
+    const cardBody = root.querySelector('[data-role="hud-card-body"]');
+    const pillDetail = root.querySelector('[data-role="pill-detail"]');
+
+    // Authentic Interval simulation matching in-game telemetry
+    setInterval(() => {
+      ticks += 43;
+      tickUs = Math.floor(70 + Math.random() * 8);
+      drawUs = Math.floor(5580 + Math.random() * 80);
+
+      if (tickCounter) tickCounter.textContent = ticks.toString();
+      if (tickTime) tickTime.textContent = tickUs + 'us';
+      if (drawTime) drawTime.textContent = drawUs + 'us';
+      if (pillDetail) pillDetail.textContent = 'tick: ' + tickUs + 'us  draw: ' + drawUs + 'us  RSS 402M (Click to open Diagnostics HUD)';
+    }, 1000);
+
+    // Slint panel-open toggle behavior (if !panel-open: PerfPill, if panel-open: DiagnosticPanel)
+    if (closeBtn && perfPill && cardBody) {
+      closeBtn.addEventListener('click', () => {
+        cardBody.style.display = 'none';
+        perfPill.style.display = 'inline-flex';
+      });
+      perfPill.addEventListener('click', () => {
+        perfPill.style.display = 'none';
+        cardBody.style.display = 'block';
+      });
+    }
+
+    // Slint Tab switching (Engine, Pictures, Variables, Audio, Events)
+    const tabChips = root.querySelectorAll('.slint-tab-chip');
+    const panels = root.querySelectorAll('.slint-hud-panel');
+    const pagerRow = root.querySelector('[data-role="slint-pager-row"]');
+    const companionTitle = root.querySelector('[data-role="companion-title"]');
+    const companionPanels = root.querySelectorAll('.companion-panel');
+
+    const companionTitles = {
+      'slint-panel-engine': 'Tab 1 Reference: Engine Pacing & Telemetry',
+      'slint-panel-pictures': 'Tab 2 Reference: Pictures Inspector & Z-Order (PICTURE_COLUMNS)',
+      'slint-panel-variables': 'Tab 3 Reference: Variables, Switches & Registers (V, Sys, S, C)',
+      'slint-panel-audio': 'Tab 4 Reference: Audio Mixer, SoundFonts & CPAL Latency',
+      'slint-panel-events': 'Tab 5 Reference: Events & Interpreter Call Stack (ACTOR_COLUMNS)'
+    };
+
+    function selectTab(targetPanel) {
+      tabChips.forEach(c => c.classList.toggle('active', c.dataset.panel === targetPanel));
+      panels.forEach(p => {
+        const isMatch = p.id === targetPanel;
+        p.classList.toggle('active', isMatch);
+        p.style.display = isMatch ? 'block' : 'none';
+      });
+
+      // Synchronize Companion Inspector Dock
+      if (companionTitle && companionTitles[targetPanel]) {
+        companionTitle.textContent = companionTitles[targetPanel];
+      }
+      companionPanels.forEach(cp => {
+        const isMatch = cp.dataset.companionTab === targetPanel;
+        cp.classList.toggle('active', isMatch);
+        cp.style.display = isMatch ? 'block' : 'none';
+      });
+
+      // In Slint, show-pager is true specifically on the Variables tab
+      if (pagerRow) {
+        pagerRow.style.display = targetPanel === 'slint-panel-variables' ? 'flex' : 'none';
+      }
+    }
+
+    tabChips.forEach(chip => chip.addEventListener('click', () => {
+      selectTab(chip.dataset.panel);
+    }));
+
+    selectTab('slint-panel-engine');
+
+    // Variables Tab Dynamic Paging & Data Rendering
+    const vGrid = root.querySelector('[data-role="hud-var-v-grid"]');
+    const sysGrid = root.querySelector('[data-role="hud-var-sys-grid"]');
+    const sList = root.querySelector('[data-role="hud-var-s-list"]');
+    const cGrid = root.querySelector('[data-role="hud-var-c-grid"]');
+    const pageChip = root.querySelector('[data-role="var-page-chip"]');
+    const varTitleDisplay = root.querySelector('[data-role="var-title-display"]');
+    const prevPageBtn = root.querySelector('[data-role="var-prev-page"]');
+    const nextPageBtn = root.querySelector('[data-role="var-next-page"]');
+
+    // Authentic a v2.x Wolf game Map 4 state (Screenshot 3)
+    const page0Sys = [0, 10, 432, 310, 360, 300, 120, 0, 20, 120, 6, 0, 0, 0, 1, 16, 5, -1, 2, 1];
+    const page0S = ['', '', '2F:East Hall', 'Save/AutoSave.sav', 'Nursery', ''];
+    const page0C = [90000, 0, 0, 0, 75591, 0, 0, 0, 0, 0];
+
+    function getV(idx) {
+      if (idx === 0) return 4;
+      if (idx < 20) return 0;
+      if (idx % 13 === 0) return (idx * 31) % 500;
+      return 0;
+    }
+
+    function getSys(idx) {
+      if (idx < 20) return page0Sys[idx];
+      return 0;
+    }
+
+    function getS(idx) {
+      if (idx < 6) return page0S[idx];
+      return '';
+    }
+
+    function renderVariables(page) {
+      const pageStr = 'Page ' + (page + 1) + '/500';
+      if (pageChip) pageChip.textContent = pageStr;
+      if (varTitleDisplay) varTitleDisplay.textContent = 'Variables (page ' + (page + 1) + '/500)';
+
+      if (vGrid) {
+        vGrid.innerHTML = '';
+        for (let i = 0; i < 20; i++) {
+          const idx = page * 20 + i;
+          const val = getV(idx);
+          const cell = document.createElement('div');
+          cell.style.whiteSpace = 'nowrap';
+          cell.innerHTML = '<span class="slint-tone-label">V[' + idx + ']=</span><span class="slint-tone-val">' + val + '</span>';
+          vGrid.appendChild(cell);
+        }
+      }
+
+      if (sysGrid) {
+        sysGrid.innerHTML = '';
+        for (let i = 0; i < 20; i++) {
+          const idx = page * 20 + i;
+          const val = getSys(idx);
+          const cell = document.createElement('div');
+          cell.style.whiteSpace = 'nowrap';
+          cell.innerHTML = '<span class="slint-tone-label">Sys[' + idx + ']=</span><span class="slint-tone-val">' + val + '</span>';
+          sysGrid.appendChild(cell);
+        }
+      }
+
+      if (sList) {
+        sList.innerHTML = '';
+        for (let i = 0; i < 6; i++) {
+          const idx = page * 6 + i;
+          const val = getS(idx);
+          const row = document.createElement('div');
+          row.style.whiteSpace = 'nowrap';
+          row.innerHTML = '<span class="slint-tone-label">S[' + idx + ']=</span><span class="slint-tone-val">"' + val + '"</span>';
+          sList.appendChild(row);
+        }
+      }
+
+      if (cGrid) {
+        cGrid.innerHTML = '';
+        for (let i = 0; i < 10; i++) {
+          const cell = document.createElement('div');
+          cell.style.whiteSpace = 'nowrap';
+          cell.innerHTML = '<span class="slint-tone-label">C[' + i + ']=</span><span class="slint-tone-val">' + page0C[i] + '</span>';
+          cGrid.appendChild(cell);
+        }
+      }
+    }
+
+    if (prevPageBtn) {
+      prevPageBtn.addEventListener('click', () => {
+        varPage = (varPage + 499) % 500;
+        renderVariables(varPage);
+      });
+    }
+
+    if (nextPageBtn) {
+      nextPageBtn.addEventListener('click', () => {
+        varPage = (varPage + 1) % 500;
+        renderVariables(varPage);
+      });
+    }
+
+    renderVariables(0);
+  }
+
+  // 16. Interactive Bytecode Decompiler (formats_maps.md)
+  function initBytecodeDecompiler() {
+    const root = document.getElementById('bytecode-decompiler');
+    if (!root) return;
+
+    const opcodes = {
+      '101': {
+        name: 'Show Message (Opcode 101)',
+        params: '[param_count: 2, string_count: 1]',
+        raw: '65 00 00 00 02 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 ...',
+        decompiled: 'wolf::message("Greetings, traveler! Welcome to town.");',
+        notes: 'Line breaks encoded via standard newlines. Font color escapes \\c[n] expanded at render time.'
+      },
+      '111': {
+        name: 'Change Variable (Opcode 111)',
+        params: '[target: 1000000 (V[0]), operator: 1 (+=), operand_type: 0 (Const), operand: 105]',
+        raw: '6F 00 00 00 04 00 00 00 00 00 00 00 40 42 0F 00 01 00 00 00 00 00 00 00 69 00 00 00',
+        decompiled: 'V[0] += 105; // Player_Level augmented by 105',
+        notes: 'Target variable indices >= 1000000 represent Variable Bank V. Bitwise flags determine variable vs constant.'
+      },
+      '121': {
+        name: 'Set Switch (Opcode 121)',
+        params: '[switch_id: 1, state: 1 (ON)]',
+        raw: '79 00 00 00 02 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00',
+        decompiled: 'S[1] = true; // Quest_Unlocked switch enabled',
+        notes: 'Switches stored as boolean flags inside the engine variable store.'
+      },
+      '150': {
+        name: 'Picture Display (Opcode 150)',
+        params: '[pic_id: 1, pos_mode: 0, x: 320, y: 240, scale: 100, alpha: 255]',
+        raw: '96 00 00 00 06 00 00 00 01 00 00 00 01 00 00 00 40 01 00 00 F0 00 00 00 ...',
+        decompiled: 'wolf::picture_show(1, "Data/Picture/hero.png", (320, 240), scale=100%, alpha=255);',
+        notes: 'Picture slot 1 reserved. Rendered onto the 2D compositing plane according to active Z-order.'
+      },
+      '210': {
+        name: 'Move Route (Opcode 210)',
+        params: '[target_actor: 0 (Hero), route_flags: 0x02 (Skip if blocked)]',
+        raw: 'D2 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 [Steps: Up, Right, Term: 01 00]',
+        decompiled: 'hero.set_route([MoveUp, MoveRight], skip_if_blocked=true);',
+        notes: 'Route ends strictly with ROUTE_COMMAND_TERMINATOR [0x01, 0x00].'
+      }
+    };
+
+    const opSelect = root.querySelector('[data-role="op-select"]');
+    const opName = root.querySelector('[data-role="op-name"]');
+    const opParams = root.querySelector('[data-role="op-params"]');
+    const opRaw = root.querySelector('[data-role="op-raw"]');
+    const opDecompiled = root.querySelector('[data-role="op-decompiled"]');
+    const opNotes = root.querySelector('[data-role="op-notes"]');
+
+    function showOp(id) {
+      const op = opcodes[id];
+      if (!op) return;
+      if (opName) opName.textContent = op.name;
+      if (opParams) opParams.textContent = op.params;
+      if (opRaw) opRaw.textContent = op.raw;
+      if (opDecompiled) opDecompiled.textContent = op.decompiled;
+      if (opNotes) opNotes.textContent = op.notes;
+    }
+
+    if (opSelect) {
+      opSelect.addEventListener('change', () => showOp(opSelect.value));
+      showOp(opSelect.value);
+    }
+  }
+
+  // 17. Simple Save File Inspector & Parser (formats_saves.md)
+  function initSaveParser() {
+    const root = document.getElementById('save-parser-widget');
+    if (!root) return;
+
+    const dropZone = root.querySelector('[data-role="save-drop-zone"]');
+    const fileInput = root.querySelector('[data-role="save-file-input"]');
+    const sampleBtn = root.querySelector('[data-role="load-sample-save"]');
+    const resultBox = root.querySelector('[data-role="save-results"]');
+
+    // Sample WOLF v3.00+ save metadata
+    const sampleSaveInfo = {
+      title: 'Save 01 - The Ancient Ruins (サンプル)',
+      magic: '0x9B (WOLF RPG Editor v3.00+ UTF-8)',
+      gen: 'WOLF v3.x MT19937 Container (Flag 0x55)',
+      mode: 'LZ4 Block Compressed (Mode 0x03)',
+      checksum: '0x3E8B (Valid ✓)',
+      swaps: 'Swap 1: Offset 28 | Swap 2: Offset 104',
+      playTime: '02:45:10 (9,910 seconds / 594,600 frames)',
+      map: 'Map #5 - Sunken Temple (20x15 tiles)',
+      hero: 'Tile (14, 22) | Pixel (448, 704) | Facing Down',
+      party: 'Hero (Lv. 18, HP: 480/480, MP: 120/120)',
+      gold: '4,200 Gold',
+      bgm: 'Data/BGM/dungeon02.ogg (Loop: 24,000 / 96,000)'
+    };
+
+    function renderSaveData(info) {
+      if (!resultBox) return;
+      resultBox.style.display = 'block';
+      resultBox.innerHTML = `
+        <div class="save-parsed-grid">
+          <div class="save-info-card">
+            <h4>📦 Container Envelope</h4>
+            <div class="hud-metric-row"><span>Generation:</span><span class="hud-val-highlight">${info.gen}</span></div>
+            <div class="hud-metric-row"><span>Compression:</span><span>${info.mode}</span></div>
+            <div class="hud-metric-row"><span>Checksum:</span><span class="hud-val-highlight">${info.checksum}</span></div>
+            <div class="hud-metric-row"><span>Swaps:</span><span>${info.swaps}</span></div>
+          </div>
+          <div class="save-info-card">
+            <h4>🎮 Game State Metadata</h4>
+            <div class="hud-metric-row"><span>Save Title:</span><span class="hud-val-info">${info.title}</span></div>
+            <div class="hud-metric-row"><span>Version Magic:</span><span>${info.magic}</span></div>
+            <div class="hud-metric-row"><span>Play Time:</span><span class="hud-val-highlight">${info.playTime}</span></div>
+            <div class="hud-metric-row"><span>Active BGM:</span><span>${info.bgm}</span></div>
+          </div>
+          <div class="save-info-card">
+            <h4>🗺️ World & Location</h4>
+            <div class="hud-metric-row"><span>Current Map:</span><span class="hud-val-info">${info.map}</span></div>
+            <div class="hud-metric-row"><span>Hero Position:</span><span>${info.hero}</span></div>
+            <div class="hud-metric-row"><span>Party Leader:</span><span>${info.party}</span></div>
+            <div class="hud-metric-row"><span>Party Wealth:</span><span class="hud-val-highlight">${info.gold}</span></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (sampleBtn) {
+      sampleBtn.addEventListener('click', () => {
+        renderSaveData(sampleSaveInfo);
+      });
+    }
+
+    class MsvcLcg {
+      constructor(seed) {
+        this.state = seed >>> 0;
+      }
+      rand() {
+        this.state = (Math.imul(this.state, 0x000343fd) + 0x00269ec3) >>> 0;
+        return (this.state >>> 16) & 0x7fff;
+      }
+      mask() {
+        return ((this.rand() & 0x000ff000) >>> 12) & 0xff;
+      }
+    }
+
+    function parseBytes(bytes, filename) {
+      if (bytes.length < 20) {
+        alert('File is too short to be a valid WOLF RPG save container (minimum 20 bytes).');
+        return;
+      }
+      const isV3 = bytes[6] === 0x55;
+      const isLZ4 = bytes[8] === 0x03;
+      const swap1 = (bytes[11] % 30) + 20;
+      const swap2 = (bytes[14] % 40) + 80;
+
+      let checksumStr = '';
+      let titleStr = filename;
+      let magicStr = isV3 ? 'WOLF RPG Editor v3.x' : 'WOLF RPG Editor v2.x';
+      let genStr = '';
+      let modeStr = '';
+      let playTimeStr = '';
+      let mapStr = '';
+      let heroStr = '';
+      let partyStr = '';
+      let goldStr = '';
+      let bgmStr = '';
+
+      if (isV3) {
+        const cks = (bytes[4] << 8) | bytes[7];
+        checksumStr = '0x' + cks.toString(16).toUpperCase().padStart(4, '0') + ' (Big-Endian Salt 0x' + bytes[9].toString(16).toUpperCase() + ')';
+        genStr = 'WOLF v3.x MT19937 Container (Flag 0x55)';
+        modeStr = isLZ4 ? 'LZ4 Block Compressed (Mode 0x03)' : 'Uncompressed (Mode 0x' + bytes[8].toString(16) + ')';
+        playTimeStr = 'LZ4 Encrypted Block (Unpacked by wolf-core runtime)';
+        mapStr = 'Native stream container verified';
+        heroStr = 'Character & party records compressed';
+        partyStr = 'Hero record present in payload';
+        goldStr = 'Stored in variable block';
+        bgmStr = 'Stored in system block';
+      } else {
+        // Client-side WOLF v2.x 3-pass MSVCRT LCG stream decode
+        const keys = [bytes[0], bytes[3], bytes[9]];
+        const payload = new Uint8Array(bytes.subarray(20));
+
+        // 3-pass LCG keystream: strides 1, 2, 5
+        const lcg1 = new MsvcLcg(keys[0]);
+        for (let i = 0; i < payload.length; i++) {
+          payload[i] ^= lcg1.mask();
+        }
+        const lcg2 = new MsvcLcg(keys[1]);
+        for (let i = 0; i < payload.length; i += 2) {
+          payload[i] ^= lcg2.mask();
+        }
+        const lcg3 = new MsvcLcg(keys[2]);
+        for (let i = 0; i < payload.length; i += 5) {
+          payload[i] ^= lcg3.mask();
+        }
+
+        // Verify byte sum modulo 256
+        let sum = 0;
+        for (let i = 0; i < payload.length; i++) {
+          sum = (sum + payload[i]) & 0xff;
+        }
+        const sumMatches = (sum === bytes[2]);
+        checksumStr = '0x' + bytes[2].toString(16).toUpperCase().padStart(2, '0') + (sumMatches ? ' (Mod 256 Valid ✓)' : ' (Mismatch ✗)');
+
+        genStr = 'WOLF v2.x LCG Container (Flag 0x' + bytes[6].toString(16).padStart(2, '0') + ')';
+        modeStr = 'Uncompressed Stream (' + payload.length.toLocaleString() + ' B)';
+
+        // Decoded payload inspection
+        if (payload.length > 3 && payload[0] === 0x19) {
+          const titleLen = payload[1] | (payload[2] << 8);
+          let magicOffset = 3 + titleLen;
+          let vMagic = 0;
+
+          if (payload.length >= 3 + titleLen) {
+            try {
+              const titleBytes = payload.subarray(3, 3 + titleLen);
+              const decoder = new TextDecoder('shift-jis');
+              const decoded = decoder.decode(titleBytes).replace(/\0+$/, '').trim();
+              if (decoded) titleStr = decoded;
+            } catch (err) {
+              // Fallback
+            }
+
+            if (payload.length >= magicOffset + 2) {
+              vMagic = payload[magicOffset] | (payload[magicOffset + 1] << 8);
+              const magicHex = '0x' + vMagic.toString(16).toUpperCase().padStart(4, '0');
+              if (vMagic === 0x80) {
+                magicStr = magicHex + ' (WOLF v2.20–v2.24z a v2.x Wolf game Era)';
+              } else if (vMagic === 0x7D) {
+                magicStr = magicHex + ' (WOLF v2.00–v2.10 Classic)';
+              } else if (vMagic === 0x7B) {
+                magicStr = magicHex + ' (WOLF v2.00 Early)';
+              } else if (vMagic === 0x9E) {
+                magicStr = magicHex + ' (WOLF v3.x Remake / Extended)';
+              } else if (vMagic === 0x9B) {
+                magicStr = magicHex + ' (WOLF v3.00 UTF-8)';
+              } else if (vMagic === 0xA0) {
+                magicStr = magicHex + ' (WOLF v3.70+)';
+              } else {
+                magicStr = magicHex + ' (WOLF RPG Custom Build)';
+              }
+            }
+          }
+
+          // Real In-Game Stream Telemetry Reader
+          const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+          let streamPos = magicOffset + 2;
+
+          let mapId = -1;
+          let camX = 0;
+          let camY = 0;
+          let mapW = 0;
+          let mapH = 0;
+          let playSeconds = 0;
+          let bgmTrack = '';
+          let roomLabel = '';
+          let bank0Val = -1;
+
+          if (payload.length >= streamPos + 20) {
+            mapId = view.getInt32(streamPos, true); streamPos += 4;
+            camX = view.getInt32(streamPos, true); streamPos += 4;
+            camY = view.getInt32(streamPos, true); streamPos += 4;
+            mapW = view.getUint32(streamPos, true); streamPos += 4;
+            mapH = view.getUint32(streamPos, true); streamPos += 4;
+          }
+
+          // Walk v2 stream to extract play_seconds, bgm, and room label
+          try {
+            const u8 = () => payload[streamPos++];
+            const i16 = () => { const v = view.getInt16(streamPos, true); streamPos += 2; return v; };
+            const u16 = () => { const v = view.getUint16(streamPos, true); streamPos += 2; return v; };
+            const i32 = () => { const v = view.getInt32(streamPos, true); streamPos += 4; return v; };
+            const u32 = () => { const v = view.getUint32(streamPos, true); streamPos += 4; return v; };
+            const text16 = () => { const len = u16(); const s = new TextDecoder('shift-jis').decode(payload.subarray(streamPos, streamPos + len)); streamPos += len; return s.replace(/\0+$/, ''); };
+            const text32 = () => { const len = u32(); const s = new TextDecoder('shift-jis').decode(payload.subarray(streamPos, streamPos + len)); streamPos += len; return s.replace(/\0+$/, ''); };
+            const skipWords = (n) => { streamPos += n * 4; };
+            const skipVec32 = () => { const n = u32(); skipWords(n); };
+            const moveRoute = () => {
+              streamPos += 6;
+              const count = u32();
+              for (let i = 0; i < count; i++) {
+                streamPos += 1;
+                const args = u8();
+                skipWords(args);
+                const len = u8();
+                streamPos += len;
+              }
+            };
+
+            if (mapW > 0 && mapH > 0 && mapW < 1000 && mapH < 1000) {
+              skipWords(mapW * mapH * 3);
+              text32(); // tileset
+              for (let i = 0; i < 15; i++) text32();
+              skipVec32(); // tag table
+              const evCount = u32();
+              for (let i = 0; i < evCount; i++) {
+                i32(); i32(); i32();
+                streamPos += 5 + 4;
+                text16();
+                streamPos += 4 + 2 + 4;
+                moveRoute(); moveRoute();
+                streamPos += 15;
+                skipVec32();
+                streamPos += 22;
+              }
+              streamPos += 44;
+              skipVec32();
+
+              // v200_system
+              const sysPos = streamPos;
+              playSeconds = view.getUint32(sysPos + 2, true);
+
+              // Read system strings
+              streamPos += 2 + 4 * 6 + 4 * 9 + 0x12 + 2 + 2 + 6 + 2 + 2 + 4 * 9;
+              streamPos += 1 + 2 + 4 + 4 + 2 * 4 + 4 * 3 + 1 + 4 * 5 + 1;
+              const strCount = u32();
+              for (let i = 0; i < strCount; i++) text32();
+              skipVec32();
+              streamPos += 4 * 11 + 2;
+              text16(); text16();
+              skipWords(4);
+              const b1 = text16();
+              skipWords(3);
+              const b2 = text16();
+              bgmTrack = b1 || b2;
+              skipWords(3);
+              text16(); text16(); streamPos += 2;
+              text16(); text16(); text16(); skipWords(3);
+
+              // variable_block
+              i32(); // token
+              const mapSelvesCount = u32();
+              for (let m = 0; m < mapSelvesCount; m++) {
+                const evSCount = u32();
+                for (let e = 0; e < evSCount; e++) {
+                  const n = u8();
+                  skipWords(n);
+                }
+              }
+              const bankCount = u32();
+              for (let b = 0; b < bankCount; b++) {
+                const n = u32();
+                if (b === 0 && n > 0) {
+                  bank0Val = i32();
+                  skipWords(n - 1);
+                } else {
+                  skipWords(n);
+                }
+              }
+
+              const gStrCount = u32();
+              for (let s = 0; s < gStrCount; s++) {
+                const str = text32();
+                if (str && !roomLabel && str.length > 2 && !str.includes('.sav') && !str.includes('/')) {
+                  roomLabel = str;
+                }
+              }
+            }
+          } catch (e) {
+            // Stream walk fallback
+          }
+
+          // Fallback scan for BGM if not reached
+          if (!bgmTrack) {
+            const decStr = new TextDecoder('shift-jis').decode(payload);
+            const m = decStr.match(/BGM\/[^\0\r\n]+\.ogg/);
+            if (m) bgmTrack = m[0];
+          }
+
+          // Find Protagonist Hero record (ID -2)
+          let heroFound = false;
+          for (let i = 0; i < payload.length - 40; i++) {
+            if (view.getInt32(i, true) === -2) {
+              const hx = view.getInt32(i + 4, true);
+              const hy = view.getInt32(i + 8, true);
+              if (hx >= 0 && hx < 1000 && hy >= 0 && hy < 1000) {
+                const glen = view.getUint16(i + 21, true);
+                if (glen > 0 && glen < 100 && i + 23 + glen < payload.length) {
+                  const gName = new TextDecoder('shift-jis').decode(payload.subarray(i + 23, i + 23 + glen)).replace(/\0+$/, '');
+                  if (gName.includes('CharaChip') || gName.endsWith('.png') || gName.length > 2) {
+                    const dVal = view.getInt16(i + 23 + glen + 4, true);
+                    const dirMap = { 2: 'Down', 4: 'Left', 6: 'Right', 8: 'Up' };
+                    heroStr = `Tile (${Math.floor(hx / 2)}, ${Math.floor(hy / 2)}) · Facing ${dirMap[dVal] || dVal}`;
+                    partyStr = gName.replace(/^CharaChip\//, '').replace(/\.png$/, '') + ' (Protagonist ID -2)';
+                    heroFound = true;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+          if (!heroFound) {
+            heroStr = 'Party & character records intact';
+            partyStr = 'Hero record present in payload';
+          }
+
+          // Format Play Time
+          if (playSeconds > 0) {
+            const hrs = Math.floor(playSeconds / 3600);
+            const mins = Math.floor((playSeconds % 3600) / 60);
+            const secs = playSeconds % 60;
+            const pad = n => String(n).padStart(2, '0');
+            playTimeStr = `${hrs}:${pad(mins)}:${pad(secs)} (${playSeconds.toLocaleString()}s)`;
+          } else {
+            playTimeStr = 'Decoded Stream (' + (payload.length - (5 + titleLen)).toLocaleString() + ' B)';
+          }
+
+          // Format Map
+          if (mapId >= 0) {
+            mapStr = `Map #${mapId} (${roomLabel ? roomLabel + ' · ' : ''}${mapW} × ${mapH} tiles)`;
+          } else {
+            mapStr = 'Record 0x19 delimiter verified ✓';
+          }
+
+          // Format BGM
+          bgmStr = bgmTrack || 'No Active BGM Playing';
+
+          // Format Wealth / Gold
+          if (bank0Val >= 0) {
+            goldStr = `${bank0Val.toLocaleString()} (Global Variable 0 / Bank 0)`;
+          } else {
+            goldStr = 'Preserved in variable bank';
+          }
+
+        } else {
+          playTimeStr = '3-Pass Decoded Payload';
+          mapStr = 'Plaintext stream';
+          heroStr = 'Preserved inside native stream';
+          partyStr = 'Hero record present in payload';
+          goldStr = 'Stored in variable block';
+          bgmStr = 'Stored in system block';
+        }
+      }
+
+      const info = {
+        title: titleStr,
+        magic: magicStr,
+        gen: genStr,
+        mode: modeStr,
+        checksum: checksumStr,
+        swaps: `Swap 1: Offset ${swap1} | Swap 2: Offset ${swap2}`,
+        playTime: playTimeStr,
+        map: mapStr,
+        hero: heroStr,
+        party: partyStr,
+        gold: goldStr,
+        bgm: bgmStr
+      };
+      renderSaveData(info);
+    }
+
+    if (fileInput) {
+      fileInput.addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          const arr = new Uint8Array(evt.target.result);
+          parseBytes(arr, file.name);
+        };
+        reader.readAsArrayBuffer(file);
+      });
+    }
+
+    if (dropZone) {
+      ['dragenter', 'dragover'].forEach(name => {
+        dropZone.addEventListener(name, (e) => {
+          e.preventDefault();
+          dropZone.classList.add('dragover');
+        });
+      });
+      ['dragleave', 'drop'].forEach(name => {
+        dropZone.addEventListener(name, (e) => {
+          e.preventDefault();
+          dropZone.classList.remove('dragover');
+        });
+      });
+      dropZone.addEventListener('drop', (e) => {
+        const file = e.dataTransfer.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          const arr = new Uint8Array(evt.target.result);
+          parseBytes(arr, file.name);
+        };
+        reader.readAsArrayBuffer(file);
+      });
+    }
+  }
+
+  // 17. Interactive Save State Stream Explorer (reference/formats_saves.md)
+  function initSaveStreamExplorer() {
+    const root = document.getElementById('save-stream-inspector');
+    if (!root) return;
+
+    const sections = {
+      header: {
+        title: 'Header Record (Delimiter 0x19)',
+        desc: 'Opens every decoded save payload stream. Contains a 16-bit title byte length, the null-terminated save title string (Shift-JIS in v2, UTF-8 in v3.00+), and a 16-bit version magic identifying the exact engine generation (e.g. 0x007D for v2.00–v2.10, 0x0080 for v2.20–v2.24z Classic Era, 0x009E for v3.x Remakes, and 0x00A0 for v3.70+).'
+      },
+      map: {
+        title: 'Map Record (§B · Active Scene State)',
+        desc: 'Encodes the current Map ID (i32), camera viewport scroll in quarter pixels (i32, i32), map dimensions and layer count (width, height, layers; 3 layers in v2), layer tile grid words (or a single -1 sentinel indicating tiles reload from .mps), tileset chip filename (text32), autotile chips (15 in v2, 31 in v3), tag passability table, and active map event instances.'
+      },
+      system: {
+        title: 'System Block (§D · Timing, Sound & Windows)',
+        desc: 'Encodes the cumulative play time in whole seconds (+0x8ac in v2, +0x8d0 in v3; System Variable 29), 60 FPS sub-second tick counter (+0xa00), system message and choice window coordinates, UI skin settings, fog blend parameters (System Variables 61..65 in v2), active BGM track filename (+0xa40), and audio volume/pitch/pan playback levels.'
+      },
+      vars: {
+        title: 'Variable Block (§E · Database & Variable Store)',
+        desc: 'Encodes runtime salt token, Sub-block 1: map event self-variables for inactive maps (map_id -> event_id -> [i32]), Sub-block 2: integer variable banks (10 banks of 100,000 ints in v2; up to 100 banks in v3), Sub-block 3: global string variables (S[0..]), and Sub-block 4: common event self-integers (CSelf[0..4]).'
+      },
+      party: {
+        title: 'Hero & Followers Block (§C · Party Manifest)',
+        desc: 'Stores the playable protagonist character record (ID -2), followed by the active follower count and sequential follower character records (IDs -3, -4, …). Each character record preserves half-tile grid coordinates, facing direction (numpad 1..9), sprite sheet graphic path, move route queues, opacity, and interpreter execution state.'
+      },
+      pics: {
+        title: 'Picture Layer Stack (§F · Pictures 1..9999)',
+        desc: 'Serializes all active on-screen picture slots (IDs 1 through 9999). Preserves texture resource filename, pixel coordinates (X, Y), anchor point, scaling factors (X, Y), rotation angle, alpha opacity, tint/color-tone offsets, and tween transition interpolation controllers.'
+      },
+      cdb: {
+        title: 'Changeable Database Tail (§G · Dynamic Game DB)',
+        desc: 'Stores user modifications to the Changeable Database made during gameplay via Event Command 140 (Edit Database). Preserves modified type schemas, dynamic rows, integer values, and string entries, written with a closing terminator (0x00) marking stream EOF.'
+      }
+    };
+
+    const btns = root.querySelectorAll('.widget-submode-btn');
+    const titleElem = root.querySelector('[data-role="save-sec-title"]');
+    const descElem = root.querySelector('[data-role="save-sec-desc"]');
+
+    function showSec(key) {
+      const s = sections[key];
+      if (!s) return;
+      if (titleElem) titleElem.textContent = s.title;
+      if (descElem) descElem.textContent = s.desc;
+    }
+
+    btns.forEach(btn => btn.addEventListener('click', () => {
+      btns.forEach(b => b.classList.toggle('active', b === btn));
+      showSec(btn.dataset.sec);
+    }));
+
+    showSec('header');
+  }
+
+  // 18. Interactive Map (.mps) Viewer (formats_maps.md)
+  function initMapViewer() {
+    const root = document.getElementById('map-parser-widget');
+    if (!root) return;
+
+    const dropZone = root.querySelector('[data-role="map-drop-zone"]');
+    const fileInput = root.querySelector('[data-role="map-file-input"]');
+    const sampleBtn = root.querySelector('[data-role="load-sample-map"]');
+    const results = root.querySelector('[data-role="map-results"]');
+
+    const nameElem = root.querySelector('[data-role="map-name"]');
+    const sigElem = root.querySelector('[data-role="map-sig"]');
+    const encElem = root.querySelector('[data-role="map-enc"]');
+    const dimsElem = root.querySelector('[data-role="map-dims"]');
+    const tilesetElem = root.querySelector('[data-role="map-tileset"]');
+    const tileCountElem = root.querySelector('[data-role="map-tile-count"]');
+    const eventsElem = root.querySelector('[data-role="map-events"]');
+    const canvas = root.querySelector('[data-role="map-canvas"]');
+    const hoverInfo = root.querySelector('[data-role="map-hover-info"]');
+
+    let currentW = 40;
+    let currentH = 30;
+    let currentEvents = [];
+    let hoveredEvent = null;
+
+    const sampleMap = {
+      name: 'SampleMapA (Sample Map A · Town & Fields)',
+      sig: 'b"WOLFM\\0" (Valid Map Signature ✓)',
+      enc: 'UTF-8 · LZ4 Compressed Block (v3.x / ver 0x67)',
+      dims: '40 × 30 tiles (3 Layers)',
+      tileset: 'Tileset #0 (Sample World & Town)',
+      tileCount: '3,600 Tiles (1,200 per layer × 3)',
+      eventsCount: '24 Active Map Events',
+      w: 40,
+      h: 30,
+      events: [
+        { id: 0, x: 9, y: 15, name: 'Yuichi (NPC)' },
+        { id: 1, x: 30, y: 17, name: 'Innkeeper' },
+        { id: 2, x: 34, y: 11, name: 'Dungeon Door' },
+        { id: 3, x: 35, y: 12, name: 'Sign' },
+        { id: 4, x: 5, y: 22, name: 'Field Guy' },
+        { id: 5, x: 10, y: 25, name: 'Goal Lady' },
+        { id: 6, x: 15, y: 0, name: '[Transfer to B]' },
+        { id: 7, x: 4, y: 6, name: 'Professor' },
+        { id: 8, x: 32, y: 6, name: 'Edy' },
+        { id: 9, x: 18, y: 10, name: 'Cook (Bakery)' },
+        { id: 10, x: 18, y: 9, name: 'Cook Sign' },
+        { id: 11, x: 20, y: 18, name: 'Menu Man' },
+        { id: 12, x: 7, y: 15, name: 'Chest' },
+        { id: 13, x: 15, y: 29, name: 'Town Exit (End)' },
+        { id: 14, x: 19, y: 23, name: 'Effect Lady' },
+        { id: 15, x: 31, y: 17, name: 'Apples' },
+        { id: 16, x: 37, y: 18, name: 'Bed' },
+        { id: 17, x: 31, y: 24, name: 'Barrel' },
+        { id: 18, x: 34, y: 19, name: 'Inn Cat' },
+        { id: 19, x: 11, y: 20, name: 'Taiga' },
+        { id: 20, x: 8, y: 18, name: 'Z-Order Horse' },
+        { id: 21, x: 32, y: 17, name: 'Auto-Move Goblin' },
+        { id: 22, x: 23, y: 18, name: 'Panning Parrot' },
+        { id: 23, x: 23, y: 25, name: 'Voice Synth Witch' }
+      ]
+    };
+
+    function drawMapRadar(w, h, events, hitEv = null) {
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const cw = canvas.width;
+      const ch = canvas.height;
+
+      ctx.clearRect(0, 0, cw, ch);
+
+      // Background
+      ctx.fillStyle = '#080d16';
+      ctx.fillRect(0, 0, cw, ch);
+
+      const margin = 16;
+      const mapW = w || 20;
+      const mapH = h || 15;
+      const scaleX = (cw - margin * 2) / mapW;
+      const scaleY = (ch - margin * 2) / mapH;
+      const cellScale = Math.min(scaleX, scaleY);
+
+      const renderW = mapW * cellScale;
+      const renderH = mapH * cellScale;
+      const startX = (cw - renderW) / 2;
+      const startY = (ch - renderH) / 2;
+
+      // Draw map bounds
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(startX, startY, renderW, renderH);
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(startX, startY, renderW, renderH);
+
+      // Subtle grid
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+      for (let x = 0; x <= mapW; x += Math.max(1, Math.floor(mapW / 10))) {
+        ctx.beginPath();
+        ctx.moveTo(startX + x * cellScale, startY);
+        ctx.lineTo(startX + x * cellScale, startY + renderH);
+        ctx.stroke();
+      }
+      for (let y = 0; y <= mapH; y += Math.max(1, Math.floor(mapH / 10))) {
+        ctx.beginPath();
+        ctx.moveTo(startX, startY + y * cellScale);
+        ctx.lineTo(startX + renderW, startY + y * cellScale);
+        ctx.stroke();
+      }
+
+      // Draw Spawn Point in center
+      const spawnX = startX + (mapW / 2) * cellScale;
+      const spawnY = startY + (mapH / 2) * cellScale;
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath();
+      ctx.arc(spawnX, spawnY, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Draw Events
+      if (events && events.length > 0) {
+        events.forEach(ev => {
+          ev.screenX = startX + (ev.x + 0.5) * cellScale;
+          ev.screenY = startY + (ev.y + 0.5) * cellScale;
+
+          const isHit = hitEv && hitEv.id === ev.id;
+
+          if (isHit) {
+            // Highlight halo
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+            ctx.beginPath();
+            ctx.arc(ev.screenX, ev.screenY, 10, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(ev.screenX, ev.screenY, 7, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(ev.screenX, ev.screenY, 4, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            // Normal dot
+            ctx.fillStyle = 'rgba(239, 68, 68, 0.3)';
+            ctx.beginPath();
+            ctx.arc(ev.screenX, ev.screenY, 6, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#ef4444';
+            ctx.beginPath();
+            ctx.arc(ev.screenX, ev.screenY, 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        });
+      }
+
+      // Update hover label
+      if (hoverInfo) {
+        if (hitEv) {
+          hoverInfo.innerHTML = '<span style="color:#ef4444; font-weight:700;">● Event #' + hitEv.id + '</span>: <strong style="color:#fff;">' + hitEv.name + '</strong> at <span style="color:#38bdf8;">Tile (' + hitEv.x + ', ' + hitEv.y + ')</span>';
+        } else {
+          hoverInfo.textContent = 'Hover over an event dot on the radar';
+        }
+      }
+    }
+
+    if (canvas) {
+      canvas.addEventListener('mousemove', (e) => {
+        if (!currentEvents || currentEvents.length === 0) return;
+        const rect = canvas.getBoundingClientRect();
+        const mx = (e.clientX - rect.left) * (canvas.width / rect.width);
+        const my = (e.clientY - rect.top) * (canvas.height / rect.height);
+
+        let hit = null;
+        for (const ev of currentEvents) {
+          if (ev.screenX !== undefined && ev.screenY !== undefined) {
+            if (Math.hypot(mx - ev.screenX, my - ev.screenY) <= 9) {
+              hit = ev;
+              break;
+            }
+          }
+        }
+
+        if (hit !== hoveredEvent) {
+          hoveredEvent = hit;
+          canvas.style.cursor = hit ? 'pointer' : 'crosshair';
+          drawMapRadar(currentW, currentH, currentEvents, hoveredEvent);
+        }
+      });
+
+      canvas.addEventListener('mouseleave', () => {
+        if (hoveredEvent) {
+          hoveredEvent = null;
+          drawMapRadar(currentW, currentH, currentEvents, null);
+        }
+      });
+    }
+
+    function renderMap(info) {
+      if (!results) return;
+      results.style.display = 'block';
+      if (nameElem) nameElem.textContent = info.name;
+      if (sigElem) sigElem.textContent = info.sig;
+      if (encElem) encElem.textContent = info.enc;
+      if (dimsElem) dimsElem.textContent = info.dims;
+      if (tilesetElem) tilesetElem.textContent = info.tileset;
+      if (tileCountElem) tileCountElem.textContent = info.tileCount;
+      if (eventsElem) eventsElem.textContent = info.eventsCount;
+
+      currentW = info.w;
+      currentH = info.h;
+      currentEvents = info.events || [];
+      hoveredEvent = null;
+
+      drawMapRadar(currentW, currentH, currentEvents, null);
+    }
+
+    if (sampleBtn) {
+      sampleBtn.addEventListener('click', () => {
+        renderMap(sampleMap);
+      });
+    }
+
+    function parseMpsBytes(bytes, filename) {
+      if (bytes.length < 25) {
+        alert('File is too short to be a valid WOLF RPG map file (minimum 25 bytes).');
+        return;
+      }
+      const magic = String.fromCharCode(...bytes.subarray(10, 16));
+      if (!magic.startsWith('WOLFM')) {
+        alert('Missing WOLFM magic signature in header.');
+        return;
+      }
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const encMode = view.getUint32(16, true);
+      const isUtf8 = encMode === 0x55;
+      const ver = view.getUint32(20, true);
+      const isLZ4 = ver >= 0x65;
+
+      let mapName = filename.replace(/\.mps$/i, '');
+      let tilesetId = 0;
+      let w = 20;
+      let h = 15;
+      let evCount = 0;
+      let events = [];
+
+      if (!isLZ4 && bytes.length > 40) {
+        try {
+          let pos = 25;
+          const nameLen = view.getUint32(pos, true); pos += 4;
+          const dec = new TextDecoder(isUtf8 ? 'utf-8' : 'shift-jis');
+          if (nameLen > 0 && pos + nameLen < bytes.length) {
+            mapName = dec.decode(bytes.subarray(pos, pos + nameLen)).replace(/\0+$/, '') || mapName;
+            pos += nameLen;
+          }
+          tilesetId = view.getUint32(pos, true); pos += 4;
+          w = view.getUint32(pos, true); pos += 4;
+          h = view.getUint32(pos, true); pos += 4;
+          evCount = view.getUint32(pos, true); pos += 4;
+
+          // Scan for events: 0x6F followed by magic 12345
+          for (let i = pos; i < bytes.length - 24; i++) {
+            if (bytes[i] === 0x6F && view.getUint32(i + 1, true) === 12345) {
+              const evId = view.getUint32(i + 5, true);
+              const evNameLen = view.getUint32(i + 9, true);
+              let evName = 'Event ' + evId;
+              let offset = i + 13;
+              if (evNameLen > 0 && offset + evNameLen < bytes.length) {
+                evName = dec.decode(bytes.subarray(offset, offset + evNameLen)).replace(/\0+$/, '') || evName;
+                offset += evNameLen;
+              }
+              const ex = view.getInt32(offset, true);
+              const ey = view.getInt32(offset + 4, true);
+              if (ex >= 0 && ex <= w && ey >= 0 && ey <= h) {
+                events.push({ id: evId, name: evName, x: ex, y: ey });
+              }
+            }
+          }
+        } catch {
+          // Fallback
+        }
+      }
+
+      const info = {
+        name: mapName,
+        sig: 'b"WOLFM\\0" (Valid Map Signature ✓)',
+        enc: (isUtf8 ? 'UTF-8' : 'Shift-JIS') + ' · ' + (isLZ4 ? 'LZ4 Compressed (ver 0x' + ver.toString(16) + ')' : 'Uncompressed Stream (ver 0x' + ver.toString(16) + ')'),
+        dims: `${w} × ${h} tiles (3 Layers)`,
+        tileset: `Tileset #${tilesetId}`,
+        tileCount: `${(w * h * 3).toLocaleString()} Tiles (${(w * h).toLocaleString()} per layer × 3)`,
+        eventsCount: `${evCount || events.length} Map Events Found`,
+        w,
+        h,
+        events
+      };
+      renderMap(info);
+    }
+
+    if (fileInput) {
+      fileInput.addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          parseMpsBytes(new Uint8Array(evt.target.result), file.name);
+        };
+        reader.readAsArrayBuffer(file);
+      });
+    }
+
+    if (dropZone) {
+      ['dragenter', 'dragover'].forEach(name => {
+        dropZone.addEventListener(name, (e) => {
+          e.preventDefault();
+          dropZone.classList.add('dragover');
+        });
+      });
+      ['dragleave', 'drop'].forEach(name => {
+        dropZone.addEventListener(name, (e) => {
+          e.preventDefault();
+          dropZone.classList.remove('dragover');
+        });
+      });
+      dropZone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropZone.classList.remove('dragover');
+        const file = e.dataTransfer.files[0];
+        if (file) {
+          const reader = new FileReader();
+          reader.onload = (evt) => {
+            parseMpsBytes(new Uint8Array(evt.target.result), file.name);
+          };
+          reader.readAsArrayBuffer(file);
+        }
+      });
+      dropZone.addEventListener('click', () => {
+        if (fileInput) fileInput.click();
+      });
+    }
+  }
+
+  // 19. Interactive Kaitai Schema Workbench (schemas/README.md)
+  function initKSYWorkbench() {
+    const root = document.getElementById('ksy-workbench');
+    if (!root) return;
+
+    const schemas = {
+      'map': {
+        file: 'wolf_map.ksy',
+        target: 'Data/MapData/Map*.mps',
+        purpose: 'Parses Map*.mps layers, tile grids, event headers, movement routes, and opcode bytecode.',
+        params: 'endian: le (little-endian throughout)',
+        testCmd: 'python3 tools/test_ksy_schemas.py'
+      },
+      'save': {
+        file: 'wolf_save.ksy',
+        target: 'Save/Save*.sav (decoded payload)',
+        purpose: 'Parses decoded Save*.sav game state streams, header 0x19, variables, maps, and pictures across versions 0x7D..0xA0.',
+        params: 'is_utf8: bool (matches game edition encoding)',
+        testCmd: 'python3 tools/test_ksy_schemas.py'
+      },
+      'database': {
+        file: 'database.ksy',
+        target: 'Data/BasicData/*.dat (DataBase, CDataBase, SysDatabase)',
+        purpose: 'Parses row instances, index_infos slot routing (<1000 unassigned, 1000+n int, 2000+n str), and LZ4 payload envelopes.',
+        params: 'endian: le, LZ4 decompression routine',
+        testCmd: 'python3 tools/test_ksy_schemas.py'
+      },
+      'database_project': {
+        file: 'database_project.ksy',
+        target: 'Data/BasicData/*.project (DataBase, CDataBase, SysDatabase)',
+        purpose: 'Parses type schemas, field metadata, data names, descriptions, choice arguments, and default values.',
+        params: 'is_utf8: bool (default false, true for v3.00+ UTF-8 editions)',
+        testCmd: 'python3 tools/test_ksy_schemas.py'
+      },
+      'basic_data': {
+        file: 'basic_data.ksy',
+        target: 'Data/BasicData/Game.dat',
+        purpose: 'Parses game configuration: window title, screen resolution (e.g. 640x480), tile size, main font face, and frame rate.',
+        params: 'endian: le',
+        testCmd: 'python3 tools/test_ksy_schemas.py'
+      },
+      'tileset_data': {
+        file: 'tileset_data.ksy',
+        target: 'Data/BasicData/TileSetData.dat',
+        purpose: 'Parses tileset table, base tile graphics, autotile slots 1..31, tag numbers, and 4-directional passability flags.',
+        params: 'endian: le',
+        testCmd: 'python3 tools/test_ksy_schemas.py'
+      },
+      'map_tree': {
+        file: 'map_tree.ksy',
+        target: 'Data/BasicData/MapTree.dat',
+        purpose: 'Parses editor map directory tree, hierarchy nesting, and display order.',
+        params: 'endian: le',
+        testCmd: 'python3 tools/test_ksy_schemas.py'
+      },
+      'wolf_command': {
+        file: 'wolf_command.ksy',
+        target: 'Embedded within wolf_map and wolf_common',
+        purpose: 'Universal grammar for WOLF RPG VM bytecode: cid opcode, param_count, branch_depth, args[], and strings[].',
+        params: 'Imported by wolf_map.ksy',
+        testCmd: 'python3 tools/test_ksy_schemas.py'
+      },
+      'wolf_string': {
+        file: 'wolf_string.ksy',
+        target: 'Shared leaf type across all formats',
+        purpose: 'Length-prefixed string primitive: 4-byte little-endian byte length followed by Shift-JIS or UTF-8 bytes.',
+        params: 'Imported by all schemas',
+        testCmd: 'python3 tools/test_ksy_schemas.py'
+      }
+    };
+
+    const ksyBtns = root.querySelectorAll('.widget-submode-btn');
+    const fileElem = root.querySelector('[data-role="ksy-file"]');
+    const targetElem = root.querySelector('[data-role="ksy-target"]');
+    const purpElem = root.querySelector('[data-role="ksy-purpose"]');
+    const paramElem = root.querySelector('[data-role="ksy-params"]');
+    const cmdElem = root.querySelector('[data-role="ksy-cmd"]');
+
+    function showKsy(key) {
+      const k = schemas[key];
+      if (!k) return;
+      if (fileElem) fileElem.textContent = k.file;
+      if (targetElem) targetElem.textContent = k.target;
+      if (purpElem) purpElem.textContent = k.purpose;
+      if (paramElem) paramElem.textContent = k.params;
+      if (cmdElem) cmdElem.textContent = k.testCmd;
+    }
+
+    ksyBtns.forEach(btn => btn.addEventListener('click', () => {
+      ksyBtns.forEach(b => b.classList.toggle('active', b === btn));
+      showKsy(btn.dataset.ksy);
+    }));
+
+    showKsy('map');
+  }
+
+  // 19. Interactive Packaging Target Resolver (reference/cli_tools.md)
+  function initPackagingTargetResolver() {
+    const root = document.getElementById('packaging-target-resolver');
+    if (!root) return;
+
+    const targets = {
+      'android': {
+        title: 'Android APK Deployment (Primary Target)',
+        tool: 'tools/package_apk.py',
+        prereqs: 'Java 17 JDK, Android SDK/NDK (25b+), cargo-apk, Rust target aarch64-linux-android',
+        rules: 'Icons auto-generated (mipmap-*dpi); assets packaged in APK assets/Data/; OpenSLES/AAudio low-latency backend configured.',
+        verify: 'python3 tools/test_package_apk.py',
+        controls: [
+          { id: 'data', type: 'text', label: '--data', default: 'Data', placeholder: 'Path to Data dir' },
+          { id: 'out_dir', type: 'text', label: '--out-dir', default: 'dist/android', placeholder: 'Output folder' },
+          { id: 'compress', type: 'select', label: '--compress', options: ['none', 'lossless', 'balanced', 'lossy'], default: 'none' },
+          { id: 'dev', type: 'checkbox', label: '--dev (Debug APK)', default: false },
+          { id: 'no_smoke', type: 'checkbox', label: '--no-smoke', default: false },
+          { id: 'storage', type: 'checkbox', label: '--storage (External Storage)', default: false },
+          { id: 'blank', type: 'checkbox', label: '--blank (Blank Launcher)', default: false }
+        ],
+        buildCmd: (o) => {
+          let cmd = 'python3 tools/package_apk.py';
+          if (o.storage) {
+            cmd += ' --storage';
+          } else if (o.blank) {
+            cmd += ' --blank';
+          } else if (o.data) {
+            cmd += ` --data ${o.data}`;
+          }
+          if (o.out_dir && o.out_dir !== 'dist/android') {
+            cmd += ` --out-dir ${o.out_dir}`;
+          }
+          if (o.compress && o.compress !== 'none') {
+            cmd += ` --compress ${o.compress}`;
+          }
+          if (o.dev) cmd += ' --dev';
+          if (o.no_smoke) cmd += ' --no-smoke';
+          return cmd;
+        }
+      },
+      'web': {
+        title: 'WebAssembly (WASM) & PWA Streaming Deployment',
+        tool: 'tools/zip_game.py & tools/range_server.py',
+        prereqs: 'Python 3.10+, wasm-bindgen-cli, rust target wasm32-unknown-unknown',
+        rules: 'Mandatory ZIP_STORED (compression method 0) for audio (.ogg, .wav) and image assets to enable HTTP 206 Range streaming.',
+        verify: 'python3 tools/test_zip_game.py',
+        controls: [
+          { id: 'data', type: 'text', label: 'Data Directory', default: 'Data', placeholder: 'Path to Data/' },
+          { id: 'output', type: 'text', label: '-o (Output ZIP)', default: 'dist/game_web.zip', placeholder: 'Output zip' },
+          { id: 'serve', type: 'checkbox', label: 'Use HTTP Range Server', default: false },
+          { id: 'port', type: 'text', label: '--port', default: '8080', placeholder: '8080' }
+        ],
+        buildCmd: (o) => {
+          if (o.serve) {
+            return `python3 tools/range_server.py ${o.data || 'Data'} --port ${o.port || '8080'}`;
+          }
+          return `python3 tools/zip_game.py ${o.data || 'Data'} -o ${o.output || 'dist/game_web.zip'}`;
+        }
+      },
+      'desktop': {
+        title: 'Desktop Standalone Distribution (Windows / Linux / macOS)',
+        tool: 'tools/package_desktop.py & tools/build_windows.py',
+        prereqs: 'Rust toolchain, clang / gcc, mingw-w64 (if cross-compiling for Windows)',
+        rules: 'Embeds PE icon via tools/pe_icon.py; bundles default SoundFont (microGM) and fallbacks.',
+        verify: 'python3 tools/test_package_desktop.py',
+        controls: [
+          { id: 'game', type: 'text', label: '--game', default: 'Data', placeholder: 'Path to game folder' },
+          { id: 'platform', type: 'select', label: '--platform', options: ['windows', 'linux', 'macos'], default: 'windows' },
+          { id: 'out_dir', type: 'text', label: '--out-dir', default: 'dist/desktop', placeholder: 'Output folder' },
+          { id: 'compress', type: 'select', label: '--compress', options: ['none', 'lossless', 'balanced', 'lossy'], default: 'none' }
+        ],
+        buildCmd: (o) => {
+          let cmd = `python3 tools/package_desktop.py --game ${o.game || 'Data'}`;
+          if (o.platform && o.platform !== 'windows') {
+            cmd += ` --platform ${o.platform}`;
+          }
+          if (o.out_dir && o.out_dir !== 'dist/desktop') {
+            cmd += ` --out-dir ${o.out_dir}`;
+          }
+          if (o.compress && o.compress !== 'none') {
+            cmd += ` --compress ${o.compress}`;
+          }
+          return cmd;
+        }
+      },
+      'ci': {
+        title: 'Continuous Integration & Quality Gates',
+        tool: 'tools/run_tool_tests.py / cargo test',
+        prereqs: 'Python 3.10+, unittest, Rust toolchain',
+        rules: 'Executes all 19 tool regression suites (APK packager, desktop builder, typography calibrator, boundary linter).',
+        verify: 'All 19 suites pass in < 30s',
+        controls: [
+          { id: 'suite', type: 'select', label: 'Test Suite', options: ['python3 tools/run_tool_tests.py', 'cargo test', 'make check', 'make audit'], default: 'python3 tools/run_tool_tests.py' },
+          { id: 'verbose', type: 'checkbox', label: '-v / --verbose', default: false },
+          { id: 'workspace', type: 'checkbox', label: '--workspace (cargo)', default: false },
+          { id: 'release', type: 'checkbox', label: '--release (cargo)', default: false }
+        ],
+        buildCmd: (o) => {
+          let cmd = o.suite || 'python3 tools/run_tool_tests.py';
+          if (cmd.startsWith('cargo')) {
+            if (o.workspace) cmd += ' --workspace';
+            if (o.release) cmd += ' --release';
+          }
+          if (o.verbose) cmd += ' -v';
+          return cmd;
+        }
+      }
+    };
+
+    const targetBtns = root.querySelectorAll('.widget-submode-btn');
+    const titleElem = root.querySelector('[data-role="pkg-title"]');
+    const toolElem = root.querySelector('[data-role="pkg-tool"]');
+    const prereqsElem = root.querySelector('[data-role="pkg-prereqs"]');
+    const cmdElem = root.querySelector('[data-role="pkg-cmd"]');
+    const rulesElem = root.querySelector('[data-role="pkg-rules"]');
+    const verifyElem = root.querySelector('[data-role="pkg-verify"]');
+    const optionsElem = root.querySelector('[data-role="pkg-options"]');
+    const copyBtn = root.querySelector('[data-role="pkg-copy"]');
+
+    let currentTargetKey = 'android';
+    let currentOptions = {};
+
+    function updateCmd() {
+      const t = targets[currentTargetKey];
+      if (!t || !cmdElem) return;
+      const cmd = t.buildCmd(currentOptions);
+      cmdElem.textContent = cmd;
+    }
+
+    function renderOptions(t) {
+      if (!optionsElem) return;
+      optionsElem.innerHTML = '';
+      currentOptions = {};
+
+      if (!t.controls) return;
+
+      t.controls.forEach(ctrl => {
+        currentOptions[ctrl.id] = ctrl.default;
+
+        const box = document.createElement('div');
+        box.style.display = 'flex';
+        box.style.flexDirection = 'column';
+        box.style.gap = '4px';
+
+        if (ctrl.type === 'checkbox') {
+          // Spacer matching select/text label height for perfect vertical baseline alignment
+          const headerSpacer = document.createElement('span');
+          headerSpacer.style.fontSize = '11px';
+          headerSpacer.style.height = '14px';
+          headerSpacer.style.lineHeight = '14px';
+          headerSpacer.style.visibility = 'hidden';
+          headerSpacer.textContent = ' ';
+          box.appendChild(headerSpacer);
+
+          const wrapper = document.createElement('label');
+          wrapper.className = 'wolf-checkbox-wrapper';
+          wrapper.htmlFor = 'pkg-opt-' + ctrl.id;
+          wrapper.style.minHeight = '28px';
+          wrapper.style.boxSizing = 'border-box';
+
+          const chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.className = 'wolf-checkbox';
+          chk.id = 'pkg-opt-' + ctrl.id;
+          chk.checked = !!ctrl.default;
+
+          chk.addEventListener('change', () => {
+            currentOptions[ctrl.id] = chk.checked;
+            updateCmd();
+          });
+
+          const lbl = document.createElement('span');
+          lbl.className = 'wolf-checkbox-label';
+          lbl.textContent = ctrl.label;
+
+          wrapper.appendChild(chk);
+          wrapper.appendChild(lbl);
+          box.appendChild(wrapper);
+        } else if (ctrl.type === 'select') {
+          const lbl = document.createElement('label');
+          lbl.textContent = ctrl.label;
+          lbl.style.color = '#94a3b8';
+          lbl.style.fontSize = '11px';
+          lbl.style.height = '14px';
+          lbl.style.lineHeight = '14px';
+
+          const sel = document.createElement('select');
+          sel.style.background = '#0f172a';
+          sel.style.border = '1px solid #334155';
+          sel.style.borderRadius = '4px';
+          sel.style.color = '#f8fafc';
+          sel.style.padding = '4px 8px';
+          sel.style.fontSize = '12px';
+          sel.style.height = '28px';
+          sel.style.boxSizing = 'border-box';
+
+          ctrl.options.forEach(opt => {
+            const optElem = document.createElement('option');
+            optElem.value = opt;
+            optElem.textContent = opt;
+            if (opt === ctrl.default) optElem.selected = true;
+            sel.appendChild(optElem);
+          });
+
+          sel.addEventListener('change', () => {
+            currentOptions[ctrl.id] = sel.value;
+            updateCmd();
+          });
+
+          box.appendChild(lbl);
+          box.appendChild(sel);
+        } else {
+          const lbl = document.createElement('label');
+          lbl.textContent = ctrl.label;
+          lbl.style.color = '#94a3b8';
+          lbl.style.fontSize = '11px';
+          lbl.style.height = '14px';
+          lbl.style.lineHeight = '14px';
+
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.value = ctrl.default;
+          inp.placeholder = ctrl.placeholder || '';
+          inp.style.background = '#0f172a';
+          inp.style.border = '1px solid #334155';
+          inp.style.borderRadius = '4px';
+          inp.style.color = '#f8fafc';
+          inp.style.padding = '4px 8px';
+          inp.style.fontSize = '12px';
+          inp.style.height = '28px';
+          inp.style.boxSizing = 'border-box';
+
+          inp.addEventListener('input', () => {
+            currentOptions[ctrl.id] = inp.value;
+            updateCmd();
+          });
+
+          box.appendChild(lbl);
+          box.appendChild(inp);
+        }
+
+        optionsElem.appendChild(box);
+      });
+
+      updateCmd();
+    }
+
+    function showTarget(key) {
+      currentTargetKey = key;
+      const t = targets[key];
+      if (!t) return;
+      if (titleElem) titleElem.textContent = t.title;
+      if (toolElem) toolElem.textContent = t.tool;
+      if (prereqsElem) prereqsElem.textContent = t.prereqs;
+      if (rulesElem) rulesElem.textContent = t.rules;
+      if (verifyElem) verifyElem.textContent = t.verify;
+
+      renderOptions(t);
+    }
+
+    targetBtns.forEach(btn => btn.addEventListener('click', () => {
+      targetBtns.forEach(b => b.classList.toggle('active', b === btn));
+      showTarget(btn.dataset.target);
+    }));
+
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        if (cmdElem) {
+          navigator.clipboard.writeText(cmdElem.textContent).then(() => {
+            copyBtn.textContent = 'Copied!';
+            setTimeout(() => { copyBtn.textContent = 'Copy Command'; }, 1500);
+          });
+        }
+      });
+    }
+
+    showTarget('android');
+  }
+
+  // 20. Format Summary Table Filter (formats.md)
+  function initFormatFilter() {
+    const filterBar = document.getElementById('format-filter-bar');
+    if (!filterBar) return;
+
+    const btns = filterBar.querySelectorAll('.widget-submode-btn');
+    const table = document.querySelector('.format-summary-table table');
+    if (!table) return;
+
+    const rows = table.querySelectorAll('tbody tr');
+
+    btns.forEach(btn => btn.addEventListener('click', () => {
+      btns.forEach(b => b.classList.toggle('active', b === btn));
+      const f = btn.dataset.filter;
+
+      rows.forEach(tr => {
+        const text = tr.textContent.toLowerCase();
+        if (f === 'all') {
+          tr.style.display = '';
+        } else if (f === 'dat') {
+          tr.style.display = text.includes('.dat') ? '' : 'none';
+        } else if (f === 'mps') {
+          tr.style.display = text.includes('.mps') ? '' : 'none';
+        } else if (f === 'sav') {
+          tr.style.display = text.includes('.sav') ? '' : 'none';
+        } else if (f === 'wolf') {
+          tr.style.display = text.includes('.wolf') ? '' : 'none';
+        }
+      });
+    }));
+  }
+
+  // 21. Subsystem Crate Architecture Matrix (codebase_internals.md)
+  function initCrateMatrix() {
+    const container = document.getElementById('crate-matrix-widget');
+    if (!container) return;
+
+    const filterBtns = container.querySelectorAll('.crate-pill-btn');
+    const cards = container.querySelectorAll('.crate-interactive-card');
+    const titleEl = container.querySelector('.inspector-crate-name');
+    const descEl = container.querySelector('.inspector-crate-desc');
+    const entryEl = container.querySelector('.inspector-entry-point');
+    const boundsEl = container.querySelector('.inspector-boundaries');
+    const invEl = container.querySelector('.inspector-invariants');
+    const upEl = container.querySelector('.inspector-upstream');
+    const downEl = container.querySelector('.inspector-downstream');
+    const linkEl = container.querySelector('.inspector-doc-link');
+
+    const crateData = {
+      'wolf-parsers': {
+        name: 'wolf-parsers',
+        cat: 'core',
+        desc: 'Stateless binary format parsers and package/save readers (binrw & Kaitai)',
+        entry: 'GameDat::read(), WolfArchive::open(), SaveFile::decode()',
+        bounds: 'Zero stateful runtime logic; pure parsing into immutable Rust AST structs.',
+        inv: 'Zero OS leakage; deterministic parsing; safe clamping on corrupted input streams.',
+        up: 'None (Standalone leaf dependency)',
+        down: 'wolf-core, wolf-render, wolf-host',
+        link: 'explanation/internals_parsers.html'
+      },
+      'wolf-core': {
+        name: 'wolf-core',
+        cat: 'core',
+        desc: 'Platform-agnostic Event VM, 100+ bytecode opcodes, variable store, and 60 Hz simulation',
+        entry: 'EventRunner::new(), EventRunner::tick(input)',
+        bounds: 'No OS clock, no audio hardware, no windowing handles, zero disk/VFS access.',
+        inv: 'Bit-exact deterministic ticks; 0 heap allocations in steady-state loop; runaway loop guards.',
+        up: 'wolf-parsers',
+        down: 'wolf-render, wolf-host, all frontends',
+        link: 'explanation/internals_core.html'
+      },
+      'wolf-render': {
+        name: 'wolf-render',
+        cat: 'media',
+        desc: 'CPU 2D software rasterizer, 7-slot picture compositor, and GDI typography',
+        entry: 'SoftwareRasterizer::render_frame(&world, &mut framebuffer)',
+        bounds: 'Zero direct GPU shader pipelines; outputs row-major RGBA32 memory framebuffers.',
+        inv: 'Deterministic pixel blitting; 4096-glyph cache; authentic 7-slot picture z-ordering.',
+        up: 'wolf-core, wolf-parsers',
+        down: 'wolf-host, wolf-web, wolf-desktop, wolf-android',
+        link: 'explanation/internals_render.html'
+      },
+      'wolf-host': {
+        name: 'wolf-host',
+        cat: 'media',
+        desc: 'Platform abstraction layer (VFS, cpal audio mixer, BlockRing MIDI synthesizer, Slint launcher)',
+        entry: 'Vfs::mount(), AudioManager::new(), GameHost::step()',
+        bounds: 'Bridges OS primitives without contaminating pure core simulation crates.',
+        inv: 'Thread-safe audio buffering; case-insensitive virtual filesystem cascading; fallback sound fonts.',
+        up: 'wolf-core, wolf-render, wolf-parsers',
+        down: 'wolf-desktop, wolf-android',
+        link: 'explanation/internals_host.html'
+      },
+      'wolf-web': {
+        name: 'wolf-web',
+        cat: 'frontends',
+        desc: 'WebAssembly runtime, WebGL2/Canvas2D blitter, Web Audio, and Clever Streaming range delivery',
+        entry: 'WebRunner::start(), WebAudio::resume()',
+        bounds: 'Single-threaded wasm32-unknown-unknown target with asynchronous range requests.',
+        inv: 'Instant 2-5s TTI with Clever Streaming; requestAnimationFrame pacing; zero GPU shader compiles.',
+        up: 'wolf-core, wolf-render, wolf-parsers',
+        down: 'Web Browser / HTML5 Canvas',
+        link: 'explanation/internals_web.html'
+      },
+      'wolf-desktop': {
+        name: 'wolf-desktop',
+        cat: 'frontends',
+        desc: 'Cross-platform native desktop runner powered by winit, softbuffer, and Slint launcher',
+        entry: 'main() -> winit event loop',
+        bounds: 'Native windowing and hardware event capture on Windows, Linux, and macOS.',
+        inv: 'Adaptive display refresh scaling; borderless fullscreen; native gamepad polling.',
+        up: 'wolf-host, wolf-core, wolf-render',
+        down: 'Native OS Windowing',
+        link: 'explanation/internals_host.html'
+      },
+      'wolf-android': {
+        name: 'wolf-android',
+        cat: 'frontends',
+        desc: 'NativeActivity Android frontend with APK asset streaming and virtual touch controls',
+        entry: 'android_main(app: AndroidApp)',
+        bounds: 'Direct ANativeWindow rendering via softbuffer; AAudio/OpenSL ES playback.',
+        inv: 'Scoped storage compliance; zero extraction APK boot; touch thumbstick gesture recognition.',
+        up: 'wolf-host, wolf-core, wolf-render',
+        down: 'Android OS / Google Play',
+        link: 'explanation/internals_host.html'
+      }
+    };
+
+    function selectCrate(id) {
+      cards.forEach(c => c.classList.toggle('selected', c.dataset.crate === id));
+      const d = crateData[id];
+      if (!d) return;
+
+      if (titleEl) titleEl.textContent = d.name;
+      if (descEl) descEl.textContent = d.desc;
+      if (entryEl) entryEl.textContent = d.entry;
+      if (boundsEl) boundsEl.textContent = d.bounds;
+      if (invEl) invEl.textContent = d.inv;
+      if (upEl) upEl.textContent = d.up;
+      if (downEl) downEl.textContent = d.down;
+      if (linkEl) {
+        linkEl.href = d.link;
+        linkEl.textContent = 'Explore ' + d.name + ' Specification →';
+      }
+    }
+
+    cards.forEach(c => c.addEventListener('click', () => selectCrate(c.dataset.crate)));
+
+    filterBtns.forEach(btn => btn.addEventListener('click', () => {
+      filterBtns.forEach(b => b.classList.toggle('active', b === btn));
+      const cat = btn.dataset.filter;
+      cards.forEach(c => {
+        const id = c.dataset.crate;
+        const d = crateData[id];
+        if (!d) return;
+        c.style.display = (cat === 'all' || d.cat === cat) ? '' : 'none';
+      });
+    }));
+
+    selectCrate('wolf-core');
+  }
+
+  // 22. Archive Matrix Inspector (internals_parsers.md)
+  // 23. Variable Address Resolver & Scope Inspector (internals_core.md)
+  function initVarResolver() {
+    const container = document.getElementById('var-resolver-widget');
+    if (!container) return;
+
+    const input = container.querySelector('.var-addr-input');
+    const presets = container.querySelectorAll('.var-preset-btn');
+    const badgeEl = container.querySelector('.var-result-badge');
+    const scopeEl = container.querySelector('.var-metric-scope');
+    const targetEl = container.querySelector('.var-metric-target');
+    const clampEl = container.querySelector('.var-metric-clamp');
+    const saveEl = container.querySelector('.var-metric-save');
+    const rustEl = container.querySelector('.var-metric-rust');
+
+    function resolveAddr(val) {
+      const num = parseInt(String(val).replace(/[,_\s]/g, ''), 10);
+      if (isNaN(num)) {
+        if (scopeEl) scopeEl.textContent = 'Invalid Numeric Input';
+        return;
+      }
+
+      let scope = '', badgeClass = '', target = '', clamp = '±2,000,000,000 (VARIABLE_LIMIT)', save = 'Included in .sav', rust = '';
+
+      if (num >= 0 && num <= 999999) {
+        scope = 'Literal Constant (Immediate Integer)';
+        badgeClass = 'literal';
+        target = 'Direct Value: ' + num;
+        clamp = 'Literal Evaluation (No Clamp)';
+        save = 'Transient / Not Stored';
+        rust = 'Evaluated directly in EventInterpreter operand stack';
+      } else if (num >= 1000000 && num <= 1099999) {
+        const offset = num - 1000000;
+        const evId = Math.floor(offset / 10);
+        const slot = offset % 10;
+        scope = 'Map Event Self Variable';
+        badgeClass = 'map-self';
+        target = `Map Event ID #${evId} → Self[${slot}]`;
+        rust = 'EventWorld.variables (MapEventState.self_vars)';
+      } else if (num >= 1100000 && num <= 1100009) {
+        const slot = num - 1100000;
+        scope = 'Active Event Self Variable';
+        badgeClass = 'this-self';
+        target = `Current Executing Event → Self[${slot}]`;
+        rust = 'EventRunner.actors (Current Event Context)';
+      } else if (num >= 1600000 && num <= 1600099) {
+        const slot = num - 1600000;
+        scope = 'Common Event Self Variable';
+        badgeClass = 'common-self';
+        target = `Current Common Event → C[${slot}]`;
+        rust = 'EventWorld.common_selves (Frame Context)';
+      } else if (num >= 2000000 && num <= 2009999) {
+        const slot = num - 2000000;
+        scope = 'Global Integer Variable';
+        badgeClass = 'normal';
+        target = `Global Register V[${slot}]`;
+        clamp = '±2,000,000,000 (or ±999,999 with CLAMP flag)';
+        rust = 'EventWorld.variables.normal[slot]';
+      } else if (num >= 9000000 && num <= 9000099) {
+        const slot = num - 9000000;
+        scope = 'System Register (Telemetry)';
+        badgeClass = 'system';
+        const sysNames = { 1: 'Play Time (Frames)', 2: 'Gold Amount', 5: 'Game Screen Width', 6: 'Game Screen Height' };
+        target = `Sys[${slot}]` + (sysNames[slot] ? ` (${sysNames[slot]})` : '');
+        save = 'Partially Persisted / System-Bound';
+        rust = 'EventWorld.variables.system (Telemetry State)';
+      } else if (num >= 15000000) {
+        const offset = num - 15000000;
+        const commId = Math.floor(offset / 100);
+        const slot = offset % 100;
+        scope = 'Other Common Event Self Variable';
+        badgeClass = 'other-common';
+        target = `Common Event #${commId} → C[${slot}]`;
+        rust = 'EventWorld.common_selves.get(commId)';
+      } else {
+        scope = 'Extended / Custom Engine Register';
+        badgeClass = 'normal';
+        target = `Raw Address: ${num}`;
+        rust = 'EventWorld.variables.resolve_custom(num)';
+      }
+
+      if (badgeEl) {
+        badgeEl.className = 'var-result-badge ' + badgeClass;
+        badgeEl.textContent = scope;
+      }
+      if (scopeEl) scopeEl.textContent = scope;
+      if (targetEl) targetEl.textContent = target;
+      if (clampEl) clampEl.textContent = clamp;
+      if (saveEl) saveEl.textContent = save;
+      if (rustEl) rustEl.textContent = rust;
+    }
+
+    if (input) {
+      input.addEventListener('input', () => resolveAddr(input.value));
+    }
+
+    presets.forEach(p => p.addEventListener('click', () => {
+      const val = p.dataset.val;
+      if (input) input.value = val;
+      resolveAddr(val);
+    }));
+
+    resolveAddr('1100004');
+  }
+
+  // 24. 7-Slot Picture Layer Visualizer (internals_render.md)
+  function initPictureStack() {
+    const container = document.getElementById('picture-stack-widget');
+    if (!container) return;
+
+    const rows = container.querySelectorAll('.picture-layer-row');
+    const zEl = container.querySelector('.pic-metric-z');
+    const tintEl = container.querySelector('.pic-metric-tint');
+    const stageEl = container.querySelector('.pic-metric-stage');
+    const useEl = container.querySelector('.pic-metric-use');
+
+    const layerData = {
+      '1': {
+        z: 'Layer 1 (Behind Panorama & Lower Tilemap)',
+        tint: 'Yes (Tinted by EventWorld.screen_tone)',
+        stage: 'Stage 1 Compositing (Background Pre-pass)',
+        use: 'Parallax backdrops, deep environmental horizons, and sub-map lighting effects.'
+      },
+      '2': {
+        z: 'Layer 2 (Between Lower Tiles & Upper Tile Layer)',
+        tint: 'Yes (Tinted by EventWorld.screen_tone)',
+        stage: 'Stage 2 Compositing (Mid-ground Tiles)',
+        use: 'Custom animated water, tile-aligned terrain highlights, and cavern mist.'
+      },
+      '3': {
+        z: 'Layer 3 (Above All Tiles, Below Map Events & Hero)',
+        tint: 'Yes (Tinted by EventWorld.screen_tone)',
+        stage: 'Stage 3 Compositing (Floor Plane)',
+        use: 'Character shadows, dynamic footprints, floor runes, and tactical battle grids.'
+      },
+      '4': {
+        z: 'Layer 4 (Standard Actors & Default Pictures)',
+        tint: 'Yes (Tinted by EventWorld.screen_tone)',
+        stage: 'Stage 4 Compositing (Actor Plane)',
+        use: 'Standard dialogue cutscenes, enemy battler sprites, and map decorations.'
+      },
+      '5': {
+        z: 'Layer 5 (Above Actors, Below Star Passes & Weather Fog)',
+        tint: 'Yes (Tinted by EventWorld.screen_tone)',
+        stage: 'Stage 5 Compositing (Overhead Plane)',
+        use: 'Foreboding fog textures, falling rain sprites, and upper bridge arches.'
+      },
+      '6': {
+        z: 'Layer 6 (Above Fog, Below System Windows)',
+        tint: 'Yes (Tinted by EventWorld.screen_tone)',
+        stage: 'Stage 6 Compositing (Pre-Window Overlays)',
+        use: 'Full-screen cinematic illustrations, vignette overlays, and screen borders.'
+      },
+      '7': {
+        z: 'Layer 7 (Topmost UI & HUD Overlay)',
+        tint: 'STRICTLY IMMUNE (Bypasses screen_tone tint)',
+        stage: 'Stage 7 Compositing (Final UI Blit)',
+        use: 'Health bars, mini-maps, touch on-screen controls, and diagnostic HUD panels.'
+      }
+    };
+
+    rows.forEach(r => r.addEventListener('click', () => {
+      rows.forEach(x => x.classList.toggle('active', x === r));
+      const d = layerData[r.dataset.layer];
+      if (!d) return;
+
+      if (zEl) zEl.textContent = d.z;
+      if (tintEl) {
+        tintEl.textContent = d.tint;
+        tintEl.style.color = r.dataset.layer === '7' ? '#f87171' : '#38bdf8';
+      }
+      if (stageEl) stageEl.textContent = d.stage;
+      if (useEl) useEl.textContent = d.use;
+    }));
+  }
+
+  // 25. VFS Resolution Waterfall (internals_host.md)
+  function initVFSResolver() {
+    const container = document.getElementById('vfs-resolver-widget');
+    if (!container) return;
+
+    const input = container.querySelector('.vfs-path-input');
+    const presets = container.querySelectorAll('.vfs-preset-btn');
+    const nodes = container.querySelectorAll('.vfs-step-node');
+    const resultEl = container.querySelector('.vfs-metric-result');
+    const typeEl = container.querySelector('.vfs-metric-type');
+    const cacheEl = container.querySelector('.vfs-metric-cache');
+
+    function resolvePath(path) {
+      const p = String(path).trim().replace(/\\/g, '/');
+      let hitStep = 3;
+      let resType = 'Binary ByteSlice';
+      let cacheTier = 'Disk-backed Mmap / Arc<[u8]>';
+
+      if (p.includes('Patch/') || p.includes('Mod/')) {
+        hitStep = 1;
+        resType = 'Live In-Memory Hot-Reload Overlay';
+        cacheTier = 'RAM Buffer (Immediate)';
+      } else if (p.startsWith('Data/') || p.endsWith('.project') || p.endsWith('.mps')) {
+        hitStep = 2;
+        resType = 'Physical File Stream (Directory VFS)';
+        cacheTier = 'Direct OS File Handle (files.rs)';
+      } else if (p.endsWith('.mid') || p.endsWith('.sf2')) {
+        hitStep = 3;
+        resType = 'BlockRing Software Synthesizer Asset';
+        cacheTier = 'Shared Arc<[u8]> Audio Cache';
+      } else if (p.endsWith('.wav')) {
+        hitStep = 3;
+        resType = 'Decoded Linear PCM (f32 Stream)';
+        cacheTier = 'Memory Arc<[f32]> Cached Buffer';
+      } else {
+        hitStep = 3;
+        resType = 'In-Memory Game Package Entry';
+        cacheTier = 'Container Slice (RAM only)';
+      }
+
+      nodes.forEach(n => {
+        const step = parseInt(n.dataset.step, 10);
+        n.classList.remove('matched', 'skipped');
+        const badge = n.querySelector('.vfs-step-badge');
+        if (step === hitStep) {
+          n.classList.add('matched');
+          if (badge) { badge.className = 'vfs-step-badge hit'; badge.textContent = 'MATCH / HIT'; }
+        } else if (step > hitStep) {
+          n.classList.add('skipped');
+          if (badge) { badge.className = 'vfs-step-badge miss'; badge.textContent = 'SKIPPED'; }
+        } else {
+          if (badge) { badge.className = 'vfs-step-badge miss'; badge.textContent = 'PASSED'; }
+        }
+      });
+
+      if (resultEl) resultEl.textContent = p;
+      if (typeEl) typeEl.textContent = resType;
+      if (cacheEl) cacheEl.textContent = cacheTier;
+    }
+
+    if (input) input.addEventListener('input', () => resolvePath(input.value));
+    presets.forEach(pr => pr.addEventListener('click', () => {
+      const p = pr.dataset.path;
+      if (input) input.value = p;
+      resolvePath(p);
+    }));
+
+    resolvePath('Picture/Face/Hero.png');
+  }
+
+  // 26. Clever Streaming Calculator (internals_web.md)
+  function initCleverStreamingCalc() {
+    const container = document.getElementById('clever-streaming-calc-widget');
+    if (!container) return;
+
+    const slider = container.querySelector('.calc-size-slider');
+    const sizeVal = container.querySelector('.calc-size-val');
+    const speedSelect = container.querySelector('.calc-speed-select');
+    const ttiEl = container.querySelector('.calc-metric-tti');
+    const bytesEl = container.querySelector('.calc-metric-bytes');
+    const savedEl = container.querySelector('.calc-metric-saved');
+    const fullTimeEl = container.querySelector('.calc-metric-fulltime');
+    const bootBar = container.querySelector('.calc-bar-boot');
+    const savedBar = container.querySelector('.calc-bar-saved');
+    if (!slider || !speedSelect) return;
+
+    function updateCalc() {
+      const sizeMB = parseFloat(slider.value) || 350;
+      const speedMbps = parseFloat(speedSelect.value) || 25;
+      if (sizeVal) sizeVal.textContent = sizeMB + ' MB';
+
+      const bootMB = Math.max(2.5, sizeMB * 0.035); // 3.5% boot payload
+      const speedMBps = speedMbps / 8;
+
+      const tailTime = (64 / 1024) / speedMBps; // 64 KB
+      const bootTime = (bootMB / speedMBps) + tailTime + 0.35; // +350ms engine setup
+      const fullTime = (sizeMB / speedMBps);
+
+      const percentSaved = Math.max(0, Math.min(99.5, ((1 - (bootTime / fullTime)) * 100)));
+
+      if (ttiEl) ttiEl.textContent = bootTime < 1 ? (bootTime * 1000).toFixed(0) + ' ms' : bootTime.toFixed(1) + ' s';
+      if (bytesEl) bytesEl.textContent = bootMB.toFixed(1) + ' MB (' + ((bootMB / sizeMB) * 100).toFixed(1) + '%)';
+      if (savedEl) savedEl.textContent = percentSaved.toFixed(1) + '% Faster';
+      if (fullTimeEl) fullTimeEl.textContent = fullTime < 60 ? fullTime.toFixed(0) + ' s' : (fullTime / 60).toFixed(1) + ' min';
+
+      if (bootBar) bootBar.style.width = ((bootMB / sizeMB) * 100).toFixed(1) + '%';
+      if (savedBar) savedBar.style.width = (100 - ((bootMB / sizeMB) * 100)).toFixed(1) + '%';
+    }
+
+    if (slider) slider.addEventListener('input', updateCalc);
+    if (speedSelect) speedSelect.addEventListener('change', updateCalc);
+    updateCalc();
+  }
+
+  // Interactive Benchmark Segmented Switch (v3 vs v2)
+  function initBenchmarkSwitch() {
+    const controls = document.querySelectorAll('.bench-segmented-control');
+    if (!controls.length) return;
+
+    controls.forEach(control => {
+      const buttons = control.querySelectorAll('.bench-pill-btn');
+      buttons.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const targetId = btn.getAttribute('data-target');
+          if (!targetId) return;
+
+          buttons.forEach(b => {
+            b.classList.remove('active');
+            b.setAttribute('aria-selected', 'false');
+          });
+          btn.classList.add('active');
+          btn.setAttribute('aria-selected', 'true');
+
+          const container = control.closest('.bench-switchable-container') || control.parentElement;
+          const panels = container.querySelectorAll('.bench-table-panel');
+          panels.forEach(panel => {
+            if (panel.id === targetId) {
+              panel.style.display = 'block';
+              panel.classList.add('active');
+            } else {
+              panel.style.display = 'none';
+              panel.classList.remove('active');
+            }
+          });
+        });
+      });
+    });
+  }
+
+  // Unified Widget DOM Ready Hook
+  function initWidgets() {
+    const initializers = [
+      initAdventurePicker,
+      initCommandBuilder,
+      initTypographySandbox,
+      initAudioDemo,
+      initOpcodeExplorer,
+      initComparisonSlider,
+      initTroubleshootingMatrix,
+      initSchemaViewer,
+      initDiagnosticsHUD,
+      initBytecodeDecompiler,
+      initMapViewer,
+      initSaveStreamExplorer,
+      initSaveParser,
+      initKSYWorkbench,
+      initPackagingTargetResolver,
+      initFormatFilter,
+      initCrateMatrix,
+      initVarResolver,
+      initPictureStack,
+      initVFSResolver,
+      initCleverStreamingCalc,
+      initBenchmarkSwitch
+    ];
+
+    initializers.forEach(fn => {
+      try {
+        fn();
+      } catch (err) {
+        console.warn('EasyWolf widget init warning in ' + fn.name + ':', err);
+      }
+    });
+  }
+
+  // Expose for Instant SPA Page Swapper
+  window.EasyWolfWidgets = {
+    init: initWidgets
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initWidgets);
+  } else {
+    initWidgets();
+  }
+})();

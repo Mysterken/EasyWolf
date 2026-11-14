@@ -1,0 +1,177 @@
+# Native Desktop Player Quickstart
+
+The native desktop runner (`wolf-desktop`) provides a high-performance cross-platform client for Windows, Linux, and macOS. It features hardware-accelerated rendering via `wgpu`, integer-ratio display scaling, plug-and-play gamepad support, and 100% byte-exact save compatibility with official WOLF RPG Editor releases.
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#step-1-download-the-desktop-player">Step 1: Download the Desktop Player</a></li>
+    <li><a href="#step-2-launch-your-game">Step 2: Launch Your Game</a></li>
+    <li><a href="#step-3-controls-settings--fullscreen">Step 3: Controls, Settings & Fullscreen</a></li>
+    <li><a href="#step-4--configuration--save-directories">Step 4: Configuration & Save Directories</a></li>
+    <li><a href="#diagnostics--telemetry-overlay">Diagnostics & Telemetry Overlay</a></li>
+    <li><a href="#architecture--internals">Architecture & Internals</a></li>
+  </ul>
+</details>
+
+---
+
+## Step 1: Download the Desktop Player
+
+Download the latest standalone release for your operating system:
+
+<div class="download-grid">
+  <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip" class="download-btn">
+    <div class="download-icon">🪟</div>
+    <div class="download-info">
+      <span class="download-platform">Windows x86_64</span>
+      <span class="download-file">easywolf-windows-x86_64.zip</span>
+    </div>
+    <span class="download-badge">⬇️ Download</span>
+  </a>
+  <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.tar.gz" class="download-btn">
+    <div class="download-icon">🐧</div>
+    <div class="download-info">
+      <span class="download-platform">Linux / Steam Deck</span>
+      <span class="download-file">easywolf-linux-x86_64.tar.gz</span>
+    </div>
+    <span class="download-badge">⬇️ Download</span>
+  </a>
+  <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos-universal.zip" class="download-btn">
+    <div class="download-icon">🍎</div>
+    <div class="download-info">
+      <span class="download-platform">macOS Universal</span>
+      <span class="download-file">easywolf-macos-universal.zip</span>
+    </div>
+    <span class="download-badge">⬇️ Download</span>
+  </a>
+</div>
+
+*(For release notes, checksums, and older versions, visit **[GitHub Releases](https://github.com/Mysterken/EasyWolf/releases/latest)**).*
+
+> [!TIP]
+> **Building from Source:**
+> If you are contributing to the engine or prefer compiling with custom toolchain optimizations, follow our [Building EasyWolf from Source](building_from_source.md) tutorial.
+
+---
+
+## Step 2: Launch Your Game
+
+Extract the downloaded archive and launch your game using your platform's method:
+
+### Windows
+- **Drag and Drop (Easiest):** Drag your game folder or `.zip` archive directly onto `wolf-desktop.exe` in Windows Explorer.
+- **Terminal:**
+  ```powershell
+  .\wolf-desktop.exe "C:\Path\To\MyGame\"
+  ```
+
+### Linux & Steam Deck
+- **Terminal:**
+  ```bash
+  ./wolf-desktop path/to/MyGame/
+  ```
+- **Steam Deck Gaming Mode:** In SteamOS Desktop Mode, right-click `wolf-desktop` and select **"Add to Steam"**. You can then launch games directly from your Gaming Mode library with native controller support.
+
+### macOS
+- **Finder:** Open `wolf-desktop.app` or drag your game folder onto the application bundle.
+- **Terminal:**
+  ```bash
+  ./wolf-desktop /path/to/MyGame/
+  ```
+
+### Direct Compressed Archive Playback
+You can run compressed game archives directly without extracting them to disk:
+```bash
+./wolf-desktop path/to/MyGame.zip
+./wolf-desktop path/to/MyGame.7z
+./wolf-desktop path/to/MyGame.rar
+```
+
+### Low-Memory & Software Rasterization Fallback
+For virtual machines, legacy integrated graphics, or environments without Vulkan/GPU drivers, force pure CPU presentation using `--renderer software`:
+```bash
+./wolf-desktop --renderer software path/to/MyGame/
+```
+This bypasses GPU driver initialization entirely, maintaining rock-solid 60 FPS presentation while reducing working set memory to 87–112 MiB.
+
+> [!TIP]
+> For the complete reference of all command-line switches, environment variables, presentation modes (`--present-mode`), and timing flags, consult the [CLI Packaging & Runtime Reference](../reference/cli_tools.md#wolf-desktop-runtime-flags--environment-variables).
+
+---
+
+## Step 3: Controls, Settings & Fullscreen
+
+EasyWolf maps standard keyboard controls, physical gamepads, and hotkeys automatically:
+
+### Player Controls
+
+| Action | Primary Key | Secondary Key | Gamepad |
+| :--- | :--- | :--- | :--- |
+| **Move** | <kbd>▲</kbd> <kbd>▼</kbd> <kbd>◄</kbd> <kbd>►</kbd> | <kbd>Num 8</kbd> <kbd>Num 4</kbd> <kbd>Num 2</kbd> <kbd>Num 6</kbd> | D-Pad / Left Stick |
+| **Confirm / Action** | <kbd>Z</kbd> | <kbd>Enter</kbd> / <kbd>Space</kbd> | <kbd>A</kbd> Button (South) |
+| **Cancel / Menu** | <kbd>X</kbd> | <kbd>Esc</kbd> / <kbd>Backspace</kbd> | <kbd>B</kbd> Button (East) |
+| **Sub Key (Dash / Turn)** | <kbd>C</kbd> | <kbd>Shift</kbd> | <kbd>X</kbd> Button (West) |
+
+### In-Game Calibration Hotkeys
+
+| Hotkey | Category | Function |
+| :--- | :--- | :--- |
+| <kbd>F2</kbd> (or <kbd>Start</kbd>) | Settings | Open and close the in-game Settings modal |
+| <kbd>F4</kbd> | Display | Cycle window scaling factor (1x, 2x, 3x, then 1x) |
+| <kbd>F11</kbd> | Display | Toggle exclusive fullscreen presentation |
+| <kbd>F12</kbd> | System | Soft reset back to the game's title screen |
+| <kbd>F1</kbd> | Telemetry | Toggle the in-game telemetry overlay |
+| <kbd>Esc</kbd> | Navigation | Dismiss settings modal or close active dialog |
+
+### In-Game Settings Modal (<kbd>F2</kbd>)
+Press <kbd>F2</kbd> (or <kbd>Start</kbd> on gamepad) to open the interactive settings overlay:
+- **Display Options:** Toggle integer pixel scaling, aspect ratio stretching, texture filtering (`nearest` vs `linear`), and theme mode.
+- **Audio Sliders:** Independent volume controls for Master, BGM, and Sound Effects (0–100%), and SoundFont bank selection.
+- **Gamepad Calibration:** Switch between Xbox layout (<kbd>A</kbd> confirms, <kbd>B</kbd> cancels) and Nintendo layout (<kbd>B</kbd> confirms, <kbd>A</kbd> cancels).
+
+---
+
+## Step 4: Configuration & Save Directories
+
+EasyWolf follows standard operating system conventions to keep your games and saves organized:
+
+### Game Saves (`Save/SaveData*.sav`)
+
+1. **Extracted Game Directories (Default / Portable):**
+   When launching from an uncompressed game folder, save files are written directly into the game's `Save/` folder (`MyGame/Save/SaveData*.sav` and `MyGame/Save/System.sav`). This matches original `Game.exe` behavior byte-for-byte, keeping your game folder fully self-contained and portable.
+
+2. **Compressed Archives (`.zip`, `.7z`, `.rar`):**
+   - **Beside Archive (Primary):** Saves are written to a companion `<ArchiveName>.saves/` folder directly beside the archive (e.g. `MyGame.zip` → `MyGame.saves/Save/SaveData01.sav`).
+   - **User Data Fallback:** If the archive sits in a read-only directory, saves fall back safely to your user profile:
+     - **Linux & Steam Deck:** `$XDG_DATA_HOME/easywolf/saves/<slug>/`
+     - **Windows:** `%LOCALAPPDATA%\easywolf\saves\<slug>\`
+     - **macOS:** `~/Library/Application Support/easywolf/saves/<slug>/`
+
+### Global Engine Preferences (`settings.ini`)
+
+Preferences set in the <kbd>F2</kbd> Settings modal are automatically stored in:
+- **Linux:** `$XDG_CONFIG_HOME/easywolf/settings.ini` (or `~/.config/easywolf/settings.ini`)
+- **Windows:** `%APPDATA%\EasyWolf\settings.ini`
+- **macOS:** `~/Library/Application Support/EasyWolf/settings.ini`
+
+---
+
+## Diagnostics & Telemetry Overlay
+
+EasyWolf includes a built-in 5-tab diagnostics HUD that monitors real-time simulation health, memory usage, and scene-graph states:
+
+- Press <kbd>F1</kbd>, <kbd>F3</kbd>, or <kbd>F8</kbd> to open the **Engine Telemetry** monitor (live FPS, microsecond tick times, texture memory, audio latency).
+- Press <kbd>F7</kbd> to open the **Pictures Inspector** (z-order compositing table).
+- Press <kbd>F9</kbd> to open the **Variables & Switches** explorer.
+- Press <kbd>Tab</kbd> to step sequentially through all five tabs.
+
+> [!NOTE]
+> For complete metric definitions, register maps, and CSV logging options, consult the [Diagnostics HUD & Telemetry Reference](../reference/diagnostics_hud.md).
+
+---
+
+## Architecture & Internals
+
+> [!TIP]
+> For an architectural overview of how `wolf-desktop` interfaces with `winit` for window management, `wgpu` for hardware acceleration, and `cpal` for low-latency audio ring buffers, see the [wolf-host Platform Abstraction Deep Dive](../explanation/internals_host.md).

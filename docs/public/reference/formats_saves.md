@@ -1,0 +1,162 @@
+# Save State Format (Save*.sav)
+
+Field-level specification for WOLF RPG Editor native save state files (`Save*.sav`).
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#container-architecture--crate-boundaries">Container Architecture & Crate Boundaries</a></li>
+    <li><a href="#native-container-header--stream-encoding">Native Container Header & Stream Encoding</a></li>
+    <li><a href="#decoded-payload-header--version-magics">Decoded Payload Header & Version Magics</a></li>
+    <li><a href="#state-stream-record-structure">State Stream Record Structure</a></li>
+  </ul>
+</details>
+
+## Container Architecture & Crate Boundaries
+
+In EasyWolf, save state deserialization is cleanly decoupled into two architectural tiers:
+
+```mermaid
+graph TD
+    subgraph ContainerTier ["1. Save Container Tier (wolf-parsers)"]
+        S[".sav File on Disk"] --> H["20-Byte Header (NATIVE_HEADER_LEN = 20)"]
+        H --> C{"Generation Flag<br/>(header[6])"}
+        C -->|0x00: v2.x| V2["MSVCRT LCG (3-Pass Stream)<br/>Strides 1, 2, 5 · Seeds header[0, 3, 9]"]
+        C -->|0x55: v3.x| V3["Permutation Block Swap (20B spans)<br/>+ MT19937 XOR Mask + LZ4 Decompress"]
+        V2 --> CHK2{"Checksum Modulo 256<br/>sum(payload) == header[2]"}
+        V3 --> CHK3{"16-Bit Modulo Checksum<br/>Mode 0..2 Salt == header[4, 7]"}
+    end
+    subgraph StateTier ["2. State Stream Serialization Tier (wolf-core)"]
+        CHK2 -->|Plaintext Stream| HDR["Save Header Record (0x19 Delimiter)"]
+        CHK3 -->|Plaintext Stream| HDR
+        HDR --> NS["NativeStream Parser (Lossless Tree)"]
+        SD["SaveData Runtime Object (VM State Machine)"]
+        NS --> SD
+    end
+```
+
+1. **Container Layer (`crates/wolf-parsers/src/save_cipher.rs`):** Strips the 20-byte header envelope, verifies checksums, unwinds MSVCRT LCG / MT19937 masks, and decompresses LZ4 blocks to payload bytes via `NativeSaveCipher`.
+2. **State Serialization Stream (`crates/wolf-core/src/native_stream.rs` and `crates/wolf-core/src/save.rs`):** Decodes the payload into the lossless `NativeStream` tree and projects it into the engine's `SaveData`.
+
+## Native Container Header & Stream Encoding
+
+Every native `.sav` file begins with a **20-byte container header** (`NATIVE_HEADER_LEN = 20`):
+
+| Offset | Field Name | Data Type | Generation Semantics |
+| :--- | :--- | :--- | :--- |
+| `0x00` | `seed_0` | `u8` | Primary PRNG seed byte (v2.x Key 0 / v3.x Key 0). |
+| `0x01` | `seed_1_v3` | `u8` | Secondary seed byte for MT19937 keystream in v3.x (`keys[1]`). |
+| `0x02` | `checksum_v2` | `u8` | **v2.x:** Plaintext payload byte sum modulo 256. (Unread in v3.x). |
+| `0x03` | `seed_1_v2` | `u8` | Secondary seed byte for second LCG pass in v2.x (`keys[1]`). |
+| `0x04` | `chk_hi_v3` | `u8` | **v3.x:** High byte of 16-bit big-endian payload checksum (`header[4] << 8 \| header[7]`). |
+| `0x05` | `seed_2_v3` | `u8` | Tertiary seed byte for MT19937 keystream in v3.x (`keys[2]`). |
+| `0x06` | `flag` | `u8` | Format generation: `0x55` indicates a v3.x container; `0x00` indicates v2.x. |
+| `0x07` | `chk_lo_v3` | `u8` | **v3.x:** Low byte of 16-bit big-endian payload checksum. |
+| `0x08` | `mode` | `u8` | `0x03` indicates LZ4-compressed payload in v3.x containers (`0x00` in v2.x). |
+| `0x09` | `seed_2_v2` / `salt` | `u8` | **v2.x:** Third LCG pass seed byte (`keys[2]`). **v3.x:** Checksum Salt (`salt: u8`). |
+| `0x0B` | `swap_1` | `u8` | **v3.x:** First permutation swap absolute file offset: `(header[11] % 30) + 20`. |
+| `0x0E` | `swap_2` | `u8` | **v3.x:** Second permutation swap absolute file offset: `(header[14] % 40) + 80`. |
+| `0x0A, 0x0C..0x0D, 0x0F..0x13` | `padding` | `[u8; 8]` | Unused noise bytes written by `Game.exe`. |
+
+<div class="save-inspector-container" id="save-parser-widget">
+  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">🔍 Interactive Save File Inspector & Header Parser</div>
+  <p style="font-size: 12.5px; color: #94a3b8; margin-top: 0;">Inspect any WOLF RPG Editor save file (<code>Save*.sav</code>) or test the parser with pre-loaded sample save data. The parser inspects the 20-byte native envelope, verifies checksums, detects the engine generation, and unpacks critical game state telemetry:</p>
+  
+  <div class="save-drop-zone" data-role="save-drop-zone">
+    <div style="font-size: 13px; font-weight: 600; color: #e2e8f0; margin-bottom: 6px;">📂 Drag & Drop a Save File (.sav) here, or browse</div>
+    <input type="file" accept=".sav" data-role="save-file-input" style="display: none;" id="save-file-picker" />
+    <div style="display: flex; justify-content: center; gap: 10px; margin-top: 8px;">
+      <label for="save-file-picker" class="hud-btn" style="cursor: pointer; padding: 6px 14px; font-size: 12px;">Browse File...</label>
+      <button class="hud-btn" data-role="load-sample-save" style="padding: 6px 14px; font-size: 12px; background: rgba(56, 189, 248, 0.15); border-color: #38bdf8; color: #38bdf8;">⚡ Load Sample Save</button>
+    </div>
+  </div>
+
+  <div data-role="save-results" style="display: none;"></div>
+</div>
+
+### Encodings by Generation
+
+- **WOLF v2.x Containers:** The payload behind the 20-byte header is masked by **three keystream passes** using the MSVCRT LCG generator (`state = state * 214013 + 2531011`):
+  - Pass 1: Stride 1 (every byte), seeded by `header[0]`.
+  - Pass 2: Stride 2 (every 2nd byte), seeded by `header[3]`.
+  - Pass 3: Stride 5 (every 5th byte), seeded by `header[9]`.
+  - Keystream Byte Extraction: `((rand() & 0x000F_F000) >> 12) as u8`.
+  - Integrity: `payload.iter().fold(0u8, |acc, &b| acc.wrapping_add(b)) == header[2]`.
+
+- **WOLF v3.x Containers:**
+  - **Decode Order:**
+    1. **Block Span Swap:** Swaps two 20-byte blocks (`V3_SWAP_LEN = 20`) at file offsets `first = (header[11] % 30) + 20` and `second = (header[14] % 40) + 80`.
+    2. **XOR Keystream Mask:** Body bytes from file offset 20 onwards are XORed with a 128-byte table: `byte ^= table[file_offset % 128]`.
+       - Seed derivation: `seed = (header[0] << 16) | (header[1] << 8) | header[5]`.
+       - 32-bit XorShift scrambling: `seed = seed ^ (seed << 13); seed = seed ^ (seed >> 17); seed = seed ^ (seed << 5);`.
+       - Table generation: 128 iterations of `(mt.next_u32() & 0xFF) as u8` using `MT19937(seed)`.
+    3. **Payload Header:** Two little-endian `u32` integers: `decompressed_len` and `compressed_len`. (Expansion guarded against `decompressed_len > compressed_len * 255`).
+    4. **Decompression:** Decompressed via LZ4 block decompression.
+    5. **16-bit Checksum Verification:** Computed over uncompressed payload using `salt = header[9]`:
+       - Payload XOR-sum: `si = payload.iter().fold(0u16, |acc, &b| acc ^ u16::from(b))`.
+       - Mode 0 (`salt % 3 == 0`): `7u16.wrapping_mul(salt ^ si).wrapping_add(0x11)`.
+       - Mode 1 (`salt % 3 == 1`): `(((salt >> 4) | (salt << 4)) ^ si ^ 0x55).wrapping_add(salt)` (16-bit nibble rotate).
+       - Mode 2 (`salt % 3 == 2`): `((!salt ^ si).wrapping_add(0x33).wrapping_mul(3)) ^ salt`.
+       - Verification: Stored `(header[4] << 8) | header[7] == checksum`.
+
+## Decoded Payload Header & Version Magics
+
+The decoded payload stream begins with the **Save Header Record** (`SaveHeaderRecord`):
+
+| Field Offset | Field Name | Data Type | Framing & Description |
+| :--- | :--- | :--- | :--- |
+| `+0x00` | `delimiter` | `u8` | Fixed opening sentinel byte: **`0x19`** (`RECORD_DELIMITER`). |
+| `+0x01` | `title_len` | `u16` (LE) | Byte length of the serialized save title string. |
+| `+0x03` | `title_raw` | `[u8; title_len]` | Null-terminated title string (Shift-JIS or UTF-8). |
+| `after title` | `version` | `u16` (LE) | 16-bit engine generation magic number. |
+
+### Version Magic Matrix
+
+The 16-bit version integer governs the internal record layout (`StateLayout`) of the remaining state stream:
+
+| Magic Value | Engine Version | Internal State Layout Enum | Character Encoding | Target Games / Era |
+| :--- | :--- | :--- | :--- | :--- |
+| **`0x007B`** | WOLF RPG v2.00 Early | `StateLayout::Version200` | Shift-JIS | Early Alpha v2 releases |
+| **`0x007D`** | WOLF RPG v2.00–v2.10 | `StateLayout::Version200` | Shift-JIS | Mid-era v2 classic adventure titles |
+| **`0x0080`** | WOLF RPG v2.20–v2.24z | `StateLayout::Version220` | Shift-JIS | Standard mature v2 commercial & indie titles |
+| **`0x009B`** | WOLF RPG v3.00+ UTF-8 | `StateLayout::Version300Utf8` | UTF-8 | Early v3.00 UTF-8 engine builds |
+| **`0x009E`** | WOLF RPG v2.24 Sample / Remake | `StateLayout::Version224` | Shift-JIS / UTF-8 | Official sample games & v3 remaster ports |
+| **`0x009F`** / **`0x00A0`** | WOLF RPG v3.70–v3.735 | `StateLayout::Version300` | UTF-8 | Modern contemporary WOLF RPG titles |
+
+---
+
+## State Stream Record Structure
+
+In the decoded payload (`NativeStream`), game state is serialized across eight sequential functional sections:
+
+<div class="wolf-widget" id="save-stream-inspector">
+  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">💾 Interactive Save State Stream Explorer</div>
+  <div class="widget-submodes">
+    <button class="widget-submode-btn active" data-sec="header">0x19 Header</button>
+    <button class="widget-submode-btn" data-sec="map">Map Record</button>
+    <button class="widget-submode-btn" data-sec="system">System Block</button>
+    <button class="widget-submode-btn" data-sec="vars">Variable Block</button>
+    <button class="widget-submode-btn" data-sec="party">Hero / Party</button>
+    <button class="widget-submode-btn" data-sec="pics">Pictures (1..9999)</button>
+    <button class="widget-submode-btn" data-sec="cdb">Changeable DB</button>
+  </div>
+  <div class="hud-card" style="margin-top: 10px;">
+    <div class="hud-card-title"><span data-role="save-sec-title">Header Record (0x19)</span></div>
+    <div style="font-size: 12.5px; line-height: 1.6; color: #e2e8f0;" data-role="save-sec-desc">
+      Opens the save stream. Contains save title length, title string (UTF-8 or Shift-JIS), and version magic number (0x7B..0xA0).
+    </div>
+  </div>
+</div>
+
+### Sequential Stream Sections
+
+| Section | Identifier | Primary Contents & Framing |
+| :--- | :--- | :--- |
+| **§A** | **Header Maps** *(v3 only)* | Two keyed maps of vector tables (`by_key` keyed by `u32`, `by_name` keyed by string). Empty in v2. |
+| **§B** | **Map Record** | **Active Scene State:** Current Map ID (`i32`), camera viewport scroll `(qx, qy)` in quarter pixels, map dimensions `(w, h, layers)`, tile grid words (or `-1` reload sentinel), tileset chip filename, autotile chips (15 in v2, 31 in v3), tag passability table, and active map event instances. |
+| **§C** | **Hero & Party** | **Party Manifest:** Protagonist character record (`ID -2`), followed by follower count and sequential follower character records (`IDs -3, -4, ...`). Preserves half-tile coordinates, facing direction (numpad `1..9`), sprite sheet graphic path, move route queues, opacity, and interpreter state. |
+| **§D** | **System Block** | **Timing & Audio State:** Cumulative play time in whole seconds (SysVar 29), 60 FPS sub-second frame counter, message window coordinates, font size, key repeat, fog settings (SysVars 61..65 in v2), active BGM filename, volume, pitch, and pan. |
+| **§E** | **Variable Block** | **Global State & Self Variables:** Runtime salt token, Sub-block 1 (inactive map event self-variables), Sub-block 2 (global integer banks: 10 banks of 100k ints in v2; up to 100 in v3), Sub-block 3 (global strings `S[0..]`), Sub-block 4 (common event self-integers `CSelf[0..4]`), Sub-block 5 (common event self-strings `CSelf[5..9]`), and keyed table `(i32, u8)` (v3 only). |
+| **§F** | **Picture Stack** | **Picture Layers (1..9999):** Picture count (`i16`), followed by picture records: picture ID, text/window flags, asset path or text, target/start X/Y coordinates `[i32; 4]`, window size, pattern index, opacity, zoom `[i32; 4]`, rotation angle `[i32; 2]`, Command 290 color blend words, free transform matrix (`corners: [i32; 16]`), and 50 effect words. |
+| **§G** | **Record List** *(v3 only)* | Named string and 3-word entries for modern v3 extension metadata. |
+| **§H** | **Changeable DB (CDB)** | **Dynamic Game Database:** Tail marker byte `0x6F`, CDB type count (`u32`), sequential types matching `CDataBase.dat` layout (separator `0xAA_AA_AA_AA`, `index_infos`, rows), closing null byte `0x00`, and stream trailer byte `0x19`. |
