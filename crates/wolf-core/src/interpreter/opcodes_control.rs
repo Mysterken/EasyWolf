@@ -121,7 +121,7 @@ impl Call {
                 cself.set_int(slot, value);
             }
             for (j, text) in self.strings.iter().enumerate() {
-                cself.set_string(COMMON_SELF_STRINGS.start + j, text);
+                cself.set_string(COMMON_SELF_STRINGS.start.saturating_add(j), text);
             }
         }
         self.frame
@@ -187,6 +187,10 @@ pub(super) fn map_event_call(
         .filter(|commands| !commands.is_empty());
     Some(commands)
 }
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the argument counts are 4-bit fields and `j` is below MAX_STRING_ARGS (5), so the indices `literal_offset + j`, `numbers + j` and `numbers + strings` stay under 64 and the shift count `12 + j` under 32"
+)]
 pub(super) fn call_frame(
     command: &EventCommand,
     caller: &Scope<'_>,
@@ -267,7 +271,7 @@ pub(super) fn find_label(
     commands
         .iter()
         .position(|c| c.command_type == OPCODE_LABEL && name(c) == wanted)
-        .map(|index| index + 1)
+        .map(|index| index.saturating_add(1))
 }
 /// A 213 at `at` jumping to `target` (the command after its label), as
 /// Game.exe does: the loop stack pops one loop for each loop
@@ -278,7 +282,7 @@ pub(super) fn find_label(
 /// and on its last pass for a 179 (count 0, ended by its `498`), whatever
 /// count it had when a jump left it.
 pub(super) fn jump_to_label(frame: &mut Frame, at: usize, target: usize) {
-    let label = target - 1;
+    let label = target.saturating_sub(1);
     let commands = &frame.commands;
     let around = |opener: usize, end: usize, at: usize| opener < at && at < end;
     let static_loops: Vec<OpenLoop> = commands
@@ -319,7 +323,7 @@ pub(super) fn open_loop(frame: &mut Frame, at: usize, count: Option<i32>) {
         return;
     };
     if count.is_some_and(|count| count <= 0) {
-        frame.pc = end + 1;
+        frame.pc = end.saturating_add(1);
         return;
     }
     let remaining = count;
@@ -347,10 +351,10 @@ pub(super) fn close_loop(frame: &mut Frame, at: usize) {
             frame.loops.pop();
         }
         Some(remaining) => {
-            *remaining -= 1;
-            frame.pc = open.opener + 1;
+            *remaining = remaining.saturating_sub(1);
+            frame.pc = open.opener.saturating_add(1);
         }
-        None => frame.pc = open.opener + 1,
+        None => frame.pc = open.opener.saturating_add(1),
     }
 }
 /// Index of the `498` closing the loop opened at `opener`: the first
@@ -360,7 +364,7 @@ pub(super) fn loop_end(commands: &[EventCommand], opener: usize) -> Option<usize
     let (index, command) = commands
         .iter()
         .enumerate()
-        .skip(opener + 1)
+        .skip(opener.saturating_add(1))
         .find(|(_, c)| c.branch_depth <= depth)?;
     (command.branch_depth == depth && command.command_type == OPCODE_LOOP_END).then_some(index)
 }
@@ -370,7 +374,7 @@ pub(super) fn skip_block(commands: &[EventCommand], opener: usize) -> usize {
     commands
         .iter()
         .enumerate()
-        .skip(opener + 1)
+        .skip(opener.saturating_add(1))
         .find(|(_, c)| c.branch_depth <= depth)
         .map_or(commands.len(), |(index, _)| index)
 }
@@ -403,7 +407,7 @@ pub(super) fn choice_prompt(
     for n in 0..SYSTEM_STRING_CHOICE_COUNT {
         scope
             .vars
-            .set_system_string(SYSTEM_STRING_FIRST_CHOICE + n, String::new());
+            .set_system_string(SYSTEM_STRING_FIRST_CHOICE.saturating_add(n), String::new());
     }
     for (index, (case, raw)) in (FIRST_CHOICE_CASE..)
         .zip(command.str_args.iter().take(count))
@@ -425,7 +429,7 @@ pub(super) fn choice_prompt(
         {
             scope
                 .vars
-                .set_system_string(SYSTEM_STRING_FIRST_CHOICE + n, with_codes);
+                .set_system_string(SYSTEM_STRING_FIRST_CHOICE.saturating_add(n), with_codes);
         }
         shown.push(visible);
         if visible {
@@ -442,13 +446,13 @@ pub(super) fn choice_prompt(
         .unwrap_or(0)
         .min(shown.len().saturating_sub(1));
     if let Some(enabled) = (0..shown.len())
-        .map(|step| (cursor + step) % shown.len())
-        .find(|&index| shown[index])
+        .filter_map(|step| cursor.saturating_add(step).checked_rem(shown.len()))
+        .find(|&index| shown.get(index).copied().unwrap_or(false))
     {
         cursor = enabled;
     }
     // The shown choices before it.
-    let cursor = shown[..cursor].iter().filter(|&&shown| shown).count();
+    let cursor = shown.iter().take(cursor).filter(|&&shown| shown).count();
     (!options.is_empty()).then_some(ChoicePrompt {
         options,
         colors,
@@ -476,6 +480,10 @@ pub(super) fn choice_prompt(
 ///
 /// `None` (skipped) when a side does not name a string (how Game.exe reads
 /// a number as a string is not confirmed) or for an operator above 6.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`count` is a 4-bit field (at most 15), so `1 + i`, `1 + count + i` and `i + 1` stay under 64"
+)]
 pub(super) fn evaluate_string_condition(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -556,7 +564,7 @@ pub(super) fn jump_to_case(
     target: Option<CaseTarget>,
 ) -> usize {
     let depth = commands.get(opener).map_or(0, |c| c.branch_depth);
-    for (index, command) in commands.iter().enumerate().skip(opener + 1) {
+    for (index, command) in commands.iter().enumerate().skip(opener.saturating_add(1)) {
         if command.branch_depth < depth {
             return index;
         }
@@ -569,12 +577,12 @@ pub(super) fn jump_to_case(
                 true
             }
             (OPCODE_CASE | OPCODE_CASE_402 | OPCODE_ELSE | OPCODE_CANCEL, _) => false,
-            (OPCODE_BRANCH_END, _) => return index + 1,
+            (OPCODE_BRANCH_END, _) => return index.saturating_add(1),
             // Not a marker at the branch's depth: malformed, resume here.
             _ => return index,
         };
         if matches {
-            return index + 1;
+            return index.saturating_add(1);
         }
     }
     commands.len()

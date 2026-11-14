@@ -3,6 +3,27 @@
 // The parsers read untrusted files: no `unsafe` block, ever (the workspace level is `deny`, this
 // one cannot be switched off with an `allow`).
 #![forbid(unsafe_code)]
+// The strict lints are cleared in the library code (`just lint-strict` reports 0): a new unwrap,
+// unchecked index, plain arithmetic on data, `as` cast or very long function fails the normal clippy.
+// A site that is sound by construction takes `#[allow(clippy::lint, reason = "...")]` on the smallest
+// scope. Test code and the `test-support` fixtures are outside the guard.
+#![cfg_attr(
+    not(any(test, feature = "test-support")),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        clippy::dbg_macro,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::print_stdout,
+        clippy::print_stderr
+    )
+)]
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod archive_fixture;

@@ -51,13 +51,19 @@ pub(crate) fn deobfuscate(
     key_offsets: [usize; 3],
     header: [u8; HEADER_LEN],
 ) -> Option<Vec<u8>> {
-    if bytes.len() <= HEADER_LEN || bytes[0] == 0 || bytes[1..5] == READABLE_MAGIC {
+    if bytes.len() <= HEADER_LEN
+        || bytes.first() == Some(&0)
+        || bytes.get(1..5) == Some(&READABLE_MAGIC[..])
+    {
         return None;
     }
-    let keys = key_offsets.map(|i| bytes[i]);
+    let [Some(k0), Some(k1), Some(k2)] = key_offsets.map(|i| bytes.get(i).copied()) else {
+        return None;
+    };
     let mut plain = bytes.to_vec();
-    decrypt_dat_payload(&mut plain[HEADER_LEN..], keys);
-    plain[..HEADER_LEN].copy_from_slice(&header);
+    let (plain_header, payload) = plain.split_at_mut_checked(HEADER_LEN)?;
+    decrypt_dat_payload(payload, [k0, k1, k2]);
+    plain_header.copy_from_slice(&header);
     Some(plain)
 }
 
@@ -83,6 +89,12 @@ mod tests {
         plain[0] = 1;
         plain[1..5].copy_from_slice(&READABLE_MAGIC);
         assert!(deobfuscate(&plain, [0, 3, 9], [0; HEADER_LEN]).is_none());
+    }
+
+    #[test]
+    fn key_offset_past_the_end_is_left_alone() {
+        let bytes = vec![0xC1; 16];
+        assert!(deobfuscate(&bytes, [0, 3, 99], [0; HEADER_LEN]).is_none());
     }
 
     #[test]

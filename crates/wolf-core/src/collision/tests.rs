@@ -882,3 +882,18 @@ fn a_whole_tile_diagonal_test_refuses_an_occupied_corner() {
     assert!(!passable(&[occupant((3, 2))]), "vertical corner");
     assert!(passable(&[occupant((2, 1))]), "off the corners");
 }
+
+#[test]
+fn a_map_too_wide_to_double_has_no_tile_under_a_position() {
+    // Twice the width does not fit an i32: no slot, so no step, where the
+    // half-tile arithmetic used to overflow.
+    let tiles = UnitTiles {
+        size: (i32::MAX, 1),
+        layers: 1,
+        tiles: &[],
+        flags: PassabilityFlags::Unsigned(&[]),
+    };
+    assert_eq!(tiles.tile_flags(0, 0, 0), None);
+    assert!(!tiles.tiles_open(0, 0, 2, 1, false, (true, true)));
+    assert!(!tiles.in_bounds(-1, 0, false, (false, false)));
+}

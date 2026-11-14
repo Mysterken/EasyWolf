@@ -21,11 +21,12 @@ use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE};
 use crate::native_stream::{
     CdbRow, CdbType, Character, EventTail, MapEvent, NativeStream, Picture, RawText, SystemPart,
     V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT,
-    V200_WINDOW_VARIABLES,
+    V200_WINDOW_VARIABLES, word_run_mut,
 };
 use crate::picture::{PictureSource, RestoredPicture};
 use crate::save::{
-    MapTiles, PLAY_FRAMES_PER_SECOND, SYSTEM_PLAY_TIME, SaveData, SavedEvent, StateLayout, numpad,
+    MapTiles, PLAY_FRAMES_PER_SECOND, SYSTEM_PLAY_TIME, SaveData, SavedEvent, StateLayout,
+    global_number, numpad,
 };
 use crate::text_codes::expand;
 use crate::variables::{
@@ -307,7 +308,10 @@ impl NativeStream {
         hero.direction = keep_direction(data.direction, hero.direction);
         text.keep(&mut hero.graphic, data.party.sprite(0));
         for (slot, follower) in self.hero_block.followers.iter_mut().enumerate() {
-            text.keep(&mut follower.graphic, data.party.sprite(slot + 1));
+            text.keep(
+                &mut follower.graphic,
+                data.party.sprite(slot.saturating_add(1)),
+            );
         }
         if coherent && !data.followers.is_empty() {
             // The party's own places: the save keeps the followers where they stood.
@@ -373,33 +377,33 @@ impl NativeStream {
                     // counter; the other bytes stay as the base has them.
                     if raw.name == V200_SYSTEM_RUN
                         && let Some(seconds) = seconds
-                        && let Some(at) = raw
-                            .bytes
-                            .get_mut(V200_PLAY_SECONDS_AT..V200_PLAY_SECONDS_AT + 4)
+                        && let Some([at]) = word_run_mut(&mut raw.bytes, V200_PLAY_SECONDS_AT, 1)
                     {
-                        at.copy_from_slice(&seconds.max(0).to_le_bytes());
+                        *at = seconds.max(0).to_le_bytes();
                     }
                     // The same record holds the live fog, system variables 61 to 65, as five
                     // `i32` from byte 110 (a variable never set reads as the start-up value
                     // the template holds).
                     if raw.name == V200_SYSTEM_RUN
-                        && raw.bytes.len() >= V200_FOG_AT + 4 * V200_FOG_VARIABLES.len()
+                        && let Some(words) =
+                            word_run_mut(&mut raw.bytes, V200_FOG_AT, V200_FOG_VARIABLES.len())
                     {
-                        for (i, n) in V200_FOG_VARIABLES.into_iter().enumerate() {
-                            let at = V200_FOG_AT + 4 * i;
-                            raw.bytes[at..at + 4]
-                                .copy_from_slice(&data.variables.system_var(n).to_le_bytes());
+                        for (word, n) in words.iter_mut().zip(V200_FOG_VARIABLES) {
+                            *word = data.variables.system_var(n).to_le_bytes();
                         }
                     }
                     // And the window positions, system variables 1 to 4, as the game left them:
                     // a variable the engine never held stays as the base has it.
                     if raw.name == V200_SYSTEM_RUN
-                        && raw.bytes.len() >= V200_WINDOW_AT + 4 * V200_WINDOW_VARIABLES.len()
+                        && let Some(words) = word_run_mut(
+                            &mut raw.bytes,
+                            V200_WINDOW_AT,
+                            V200_WINDOW_VARIABLES.len(),
+                        )
                     {
-                        for (i, n) in V200_WINDOW_VARIABLES.into_iter().enumerate() {
+                        for (word, n) in words.iter_mut().zip(V200_WINDOW_VARIABLES) {
                             if let Some(value) = data.variables.system.get(&n) {
-                                let at = V200_WINDOW_AT + 4 * i;
-                                raw.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                                *word = value.to_le_bytes();
                             }
                         }
                     }
@@ -408,12 +412,14 @@ impl NativeStream {
                     };
                     // The tone sits at offset 62 of the v2.00 system record and
                     // in its own run in the v2.24 and v3 layouts.
-                    if raw.name == V200_SYSTEM_RUN && raw.bytes.len() >= 94 {
-                        raw.bytes[62..94].copy_from_slice(&tone.to_raw());
-                    } else if raw.name == "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932"
-                        && raw.bytes.len() >= 32
+                    if raw.name == V200_SYSTEM_RUN
+                        && let Some(at) = raw.bytes.get_mut(62..94)
                     {
-                        raw.bytes[..32].copy_from_slice(&tone.to_raw());
+                        at.copy_from_slice(&tone.to_raw());
+                    } else if raw.name == "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932"
+                        && let Some(at) = raw.bytes.get_mut(..32)
+                    {
+                        at.copy_from_slice(&tone.to_raw());
                     }
                 }
             }
@@ -531,13 +537,24 @@ fn patch_event(character: &mut Character, saved: &SavedEvent, text: Text) {
     character.direction = keep_direction(saved.direction, character.direction);
 }
 
+/// `n` as an index; a number no index holds (`usize` narrower than `u32`) reads as past every
+/// list.
+fn index_of(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+/// How many entries a list needs to hold index `n`.
+fn entries_to_hold(n: u32) -> usize {
+    index_of(n).saturating_add(1)
+}
+
 /// The self variables of map events: one entry per map id, one record per
 /// event id. Records and counts at least as long as the base's.
 fn map_selves(base: &[Vec<Vec<i32>>], variables: &VariableStore) -> Vec<Vec<Vec<i32>>> {
     let maps = variables
         .self_vars
         .keys()
-        .map(|&(map, _)| map as usize + 1)
+        .map(|&(map, _)| entries_to_hold(map))
         .fold(base.len(), usize::max);
     (0..maps)
         .map(|map| {
@@ -545,8 +562,8 @@ fn map_selves(base: &[Vec<Vec<i32>>], variables: &VariableStore) -> Vec<Vec<Vec<
             let events = variables
                 .self_vars
                 .keys()
-                .filter(|&&(m, _)| m as usize == map)
-                .map(|&(_, event)| event as usize + 1)
+                .filter(|&&(m, _)| usize::try_from(m).is_ok_and(|m| m == map))
+                .map(|&(_, event)| entries_to_hold(event))
                 .fold(stored.len(), usize::max);
             (0..events)
                 .map(|event| {
@@ -558,13 +575,16 @@ fn map_selves(base: &[Vec<Vec<i32>>], variables: &VariableStore) -> Vec<Vec<Vec<
                     let Some(values) = variables.self_vars.get(&key) else {
                         return stored.to_vec();
                     };
-                    let used = values.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
+                    let used = values
+                        .iter()
+                        .rposition(|&v| v != 0)
+                        .map_or(0, |i| i.saturating_add(1));
                     let len = stored.len().max(used).min(usize::from(u8::MAX));
                     // Values past the engine's own slots are the base's.
                     (0..len)
                         .map(|i| {
                             if i < SELF_VARIABLE_COUNT {
-                                values[i]
+                                values.get(i).copied().unwrap_or(0)
                             } else {
                                 stored.get(i).copied().unwrap_or(0)
                             }
@@ -585,12 +605,12 @@ fn unwritten_numbers(base: &[Vec<i32>], variables: &VariableStore) -> Vec<Unwrit
         .globals
         .iter()
         .filter(|&(&n, &value)| {
-            let (bank, index) = ((n / BANK_SIZE) as usize, (n % BANK_SIZE) as usize);
+            let (bank, index) = (index_of(n / BANK_SIZE), index_of(n % BANK_SIZE));
             value != 0 && base.get(bank).is_none_or(|values| index >= values.len())
         })
         .map(|(&number, _)| UnwrittenNumber {
             number,
-            bank_length: base.get((number / BANK_SIZE) as usize).map(Vec::len),
+            bank_length: base.get(index_of(number / BANK_SIZE)).map(Vec::len),
         })
         .collect();
     lost.sort_unstable_by_key(|lost| lost.number);
@@ -604,9 +624,9 @@ fn banks(base: &[Vec<i32>], variables: &VariableStore) -> Vec<Vec<i32>> {
     // A number the engine no longer holds reads 0.
     for (bank, values) in (0u32..).zip(&mut banks) {
         for (index, value) in (0u32..).zip(values.iter_mut()) {
-            *value = variables
-                .globals
-                .get(&(bank * BANK_SIZE + index))
+            // A number past `u32` has no id, so it reads 0 too.
+            *value = global_number(bank, index)
+                .and_then(|number| variables.globals.get(&number))
                 .copied()
                 .unwrap_or(0);
         }
@@ -620,7 +640,7 @@ fn strings(base: &[RawText], variables: &VariableStore, text: Text) -> Vec<RawTe
         .strings
         .iter()
         .filter(|(_, value)| !value.is_empty())
-        .map(|(&n, _)| n as usize + 1)
+        .map(|(&n, _)| entries_to_hold(n))
         .fold(base.len(), usize::max);
     (0..count)
         .map(|n| {
@@ -640,7 +660,7 @@ fn common_ints(base: &[Vec<i32>], commons: &CommonSelves) -> Vec<Vec<i32>> {
     let count = commons
         .iter()
         .filter(|(_, cself)| (0..COMMON_SELF_COUNT).any(|n| cself.int(n) != 0))
-        .map(|(id, _)| id as usize + 1)
+        .map(|(id, _)| entries_to_hold(id))
         .fold(base.len(), usize::max);
     (0..count)
         .map(|id| {
@@ -670,7 +690,7 @@ fn common_strings(base: &[Vec<RawText>], commons: &CommonSelves, text: Text) -> 
                 .clone()
                 .any(|n| !cself.string(n).is_empty())
         })
-        .map(|(id, _)| id as usize + 1)
+        .map(|(id, _)| entries_to_hold(id))
         .fold(base.len(), usize::max);
     (0..count)
         .map(|id| {
@@ -679,8 +699,9 @@ fn common_strings(base: &[Vec<RawText>], commons: &CommonSelves, text: Text) -> 
             let cself = u32::try_from(id).ok().and_then(|id| commons.get(id));
             (0..len)
                 .map(|slot| {
-                    let value =
-                        cself.map_or("", |cself| cself.string(COMMON_SELF_STRINGS.start + slot));
+                    let value = cself.map_or("", |cself| {
+                        cself.string(COMMON_SELF_STRINGS.start.saturating_add(slot))
+                    });
                     text.kept(stored.and_then(|s| s.get(slot)), value)
                 })
                 .collect()
@@ -696,6 +717,10 @@ fn cdb_type(record: &DbTypeDat, base: Option<&CdbType>, text: Text) -> CdbType {
         .iter()
         .filter(|&&info| info < wolf_parsers::database::FIELD_STRING_BASE)
         .count();
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "`ints` counts a subset of `index_infos`, so it is at most its length"
+    )]
     let strings = record.index_infos.len() - ints;
     let rows = record
         .rows
@@ -816,11 +841,17 @@ fn write_picture(
     match look.free_transform {
         Some(corners) => {
             out.transform = out.transform.max(1);
-            for (i, &(x, y)) in corners.iter().enumerate() {
-                out.corners[i] = x;
-                out.corners[4 + i] = y;
-                out.corners[8 + i] = x;
-                out.corners[12 + i] = y;
+            // The four x, the four y, then both again.
+            let xs = corners.map(|(x, _)| x);
+            let ys = corners.map(|(_, y)| y);
+            for (chunk, values) in out
+                .corners
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip([xs, ys, xs, ys])
+            {
+                *chunk = values;
             }
         }
         None => out.transform = 0,

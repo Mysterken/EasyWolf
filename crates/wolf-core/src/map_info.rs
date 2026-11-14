@@ -157,7 +157,17 @@ impl MapGrid {
         if !(0..width).contains(&x) || !(0..height).contains(&y) {
             return None;
         }
-        usize::try_from(y * width + x).ok()
+        usize::try_from(y.checked_mul(width)?.checked_add(x)?).ok()
+    }
+
+    /// Index of `(x, y)` on `layer` within the flat tile arrays, `None` off
+    /// the map or the layers.
+    fn layer_cell(&self, x: i32, y: i32, layer: usize) -> Option<usize> {
+        if layer >= self.layers {
+            return None;
+        }
+        let cells = usize::try_from(self.size.0.checked_mul(self.size.1)?).ok()?;
+        layer.checked_mul(cells)?.checked_add(self.cell(x, y)?)
     }
 }
 
@@ -296,11 +306,7 @@ impl MapInfo {
     /// or the layers.
     pub fn tile_tag_layer(&self, x: i32, y: i32, layer: usize) -> Option<i32> {
         let grid = &*self.grid;
-        if layer >= grid.layers {
-            return None;
-        }
-        let cells = usize::try_from(grid.size.0.checked_mul(grid.size.1)?).ok()?;
-        let tag = *grid.layer_tags.get(layer * cells + grid.cell(x, y)?)?;
+        let tag = *grid.layer_tags.get(grid.layer_cell(x, y, layer)?)?;
         Some(i32::from(tag))
     }
 
@@ -308,11 +314,7 @@ impl MapInfo {
     /// the layers.
     pub fn tile_id(&self, x: i32, y: i32, layer: usize) -> Option<i32> {
         let grid = &*self.grid;
-        if layer >= grid.layers {
-            return None;
-        }
-        let cells = usize::try_from(grid.size.0.checked_mul(grid.size.1)?).ok()?;
-        let raw = *grid.tiles.get(layer * cells + grid.cell(x, y)?)?;
+        let raw = *grid.tiles.get(grid.layer_cell(x, y, layer)?)?;
         Some(raw.cast_signed())
     }
 

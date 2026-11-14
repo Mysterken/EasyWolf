@@ -83,13 +83,13 @@ impl Anchor {
     pub fn top_left_offset(self, width: i32, height: i32) -> (i32, i32) {
         let x = match self {
             Self::TopLeft | Self::BottomLeft => 0,
-            Self::Center | Self::TopCenter | Self::BottomCenter => -(width / 2),
-            Self::TopRight | Self::BottomRight => -width,
+            Self::Center | Self::TopCenter | Self::BottomCenter => (width / 2).wrapping_neg(),
+            Self::TopRight | Self::BottomRight => width.wrapping_neg(),
         };
         let y = match self {
             Self::TopLeft | Self::TopRight | Self::TopCenter => 0,
-            Self::Center => -(height / 2),
-            Self::BottomLeft | Self::BottomRight | Self::BottomCenter => -height,
+            Self::Center => (height / 2).wrapping_neg(),
+            Self::BottomLeft | Self::BottomRight | Self::BottomCenter => height.wrapping_neg(),
         };
         (x, y)
     }
@@ -107,8 +107,16 @@ impl Anchor {
     ) -> (i32, i32) {
         let (x, y) = self.top_left_offset(width, height);
         (
-            if flip.0 { -width - x } else { x },
-            if flip.1 { -height - y } else { y },
+            if flip.0 {
+                width.wrapping_neg().wrapping_sub(x)
+            } else {
+                x
+            },
+            if flip.1 {
+                height.wrapping_neg().wrapping_sub(y)
+            } else {
+                y
+            },
         )
     }
 }
@@ -179,11 +187,16 @@ impl PictureLook {
     /// linearly, rounded toward `self`; corners as Game.exe draws them
     /// ([`corners_toward`]).
     fn toward(&self, to: &Self, elapsed: u32, duration: u32) -> Self {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "the difference is of `i32`s widened to `i64` and the divisor is at least 1; the product and the sum wrap explicitly"
+        )]
         let lerp = |a: i32, b: i32| {
-            let step =
-                (i64::from(b) - i64::from(a)) * i64::from(elapsed) / i64::from(duration.max(1));
-            i32::try_from(i64::from(a) + step).unwrap_or(b)
+            let step = (i64::from(b) - i64::from(a)).wrapping_mul(i64::from(elapsed))
+                / i64::from(duration.max(1));
+            i32::try_from(i64::from(a).wrapping_add(step)).unwrap_or(b)
         };
+        let ([r, g, b], [to_r, to_g, to_b]) = (self.color, to.color);
         Self {
             x: lerp(self.x, to.x),
             y: lerp(self.y, to.y),
@@ -191,7 +204,7 @@ impl PictureLook {
             zoom_width: lerp(self.zoom_width, to.zoom_width),
             zoom_height: lerp(self.zoom_height, to.zoom_height),
             angle: lerp(self.angle, to.angle),
-            color: [0, 1, 2].map(|i| lerp(self.color[i], to.color[i])),
+            color: [lerp(r, to_r), lerp(g, to_g), lerp(b, to_b)],
             free_transform: match (self.free_transform, to.free_transform) {
                 (Some(from), Some(dest)) => Some(corners_toward(from, dest, elapsed, duration)),
                 (_, dest) => dest,
@@ -204,14 +217,33 @@ impl PictureLook {
 /// draw and the moves work them out:
 /// `dest + (from - dest) * remaining / duration` in integers, truncated
 /// toward zero, so rounding goes toward `dest`.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`duration` and `elapsed` are widened `u32`s, the divisor is at least 1, and `remaining <= duration` keeps the step within the `i32` difference; the product wraps explicitly"
+)]
 fn corners_toward(from: Corners, dest: Corners, elapsed: u32, duration: u32) -> Corners {
     let duration = i64::from(duration.max(1));
     let remaining = (duration - i64::from(elapsed)).max(0);
     let lerp = |a: i32, b: i32| {
-        let step = (i64::from(a) - i64::from(b)) * remaining / duration;
+        let step = (i64::from(a) - i64::from(b)).wrapping_mul(remaining) / duration;
         i32::try_from(i64::from(b) + step).unwrap_or(b)
     };
-    [0, 1, 2, 3].map(|i| (lerp(from[i].0, dest[i].0), lerp(from[i].1, dest[i].1)))
+    map_corners(from, dest, |from, dest| {
+        (lerp(from.0, dest.0), lerp(from.1, dest.1))
+    })
+}
+
+/// The corners `f(a, b)` of each slot of `a` and `b`.
+fn map_corners(
+    a: Corners,
+    b: Corners,
+    f: impl Fn((i32, i32), (i32, i32)) -> (i32, i32),
+) -> Corners {
+    let mut out = [(0, 0); 4];
+    for ((slot, a), b) in out.iter_mut().zip(a).zip(b) {
+        *slot = f(a, b);
+    }
+    out
 }
 
 /// `corners` moved by `(dx, dy)`, saturating.
@@ -344,17 +376,19 @@ impl Picture {
     /// in floating point then truncated (the draw truncates first, so the
     /// two can differ by one mid-move), or -1 without a free transform.
     fn corner_field(&self, index: usize) -> i32 {
+        // A field past the eighth names no corner coordinate, like no free
+        // transform.
         let pick = |corners: Corners| {
-            let (x, y) = corners[index / 2];
-            if index.is_multiple_of(2) { x } else { y }
+            let &(x, y) = corners.get(index / 2)?;
+            Some(if index.is_multiple_of(2) { x } else { y })
         };
-        let Some(dest) = self.target().free_transform.map(pick) else {
+        let Some(dest) = self.target().free_transform.and_then(pick) else {
             return -1;
         };
-        let Some((motion, start)) = self
-            .motion
-            .and_then(|m| m.from.free_transform.map(|from| (m, pick(from))))
-        else {
+        let Some((motion, start)) = self.motion.and_then(|m| {
+            let start = m.from.free_transform.and_then(pick)?;
+            Some((m, start))
+        }) else {
             return dest;
         };
         let duration = f64::from(motion.duration.max(1));
@@ -560,7 +594,7 @@ impl Pictures {
         self.next_shown = 0;
         for restored in pictures {
             let shown_at = i64::from(restored.show_order);
-            self.next_shown = self.next_shown.max(shown_at + 1);
+            self.next_shown = self.next_shown.max(shown_at.saturating_add(1));
             self.shown.insert(
                 restored.id,
                 Picture {
@@ -674,6 +708,10 @@ impl Pictures {
         );
         match command.action {
             PictureAction::Show { source, change } => {
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "an `i32` widened to `i64` plus the constant 100,000 cannot overflow"
+                )]
                 let shown_hi = (i64::from(lo) + MAX_SHOW_RANGE - 1).min(i64::from(hi));
                 for id in lo..=i32::try_from(shown_hi).unwrap_or(hi) {
                     self.show(id, source.clone(), &change, metrics);
@@ -767,7 +805,7 @@ impl Pictures {
                     erasing: false,
                     shown_at: self.next_shown,
                 };
-                self.next_shown += 1;
+                self.next_shown = self.next_shown.saturating_add(1);
                 picture.transition(full, change.duration);
                 picture
             }
@@ -855,10 +893,10 @@ fn move_picture(
     let mut to = change.apply_to(&picture.target(), corners.is_none());
     if let (Some(corners), Some(start)) = (corners, start) {
         to.free_transform = Some(if change.relative {
-            [0, 1, 2, 3].map(|i| {
+            map_corners(start, corners, |start, shift| {
                 (
-                    start[i].0.saturating_add(corners[i].0),
-                    start[i].1.saturating_add(corners[i].1),
+                    start.0.saturating_add(shift.0),
+                    start.1.saturating_add(shift.1),
                 )
             })
         } else {
@@ -882,7 +920,11 @@ fn corner_middle(corners: Corners) -> (i32, i32) {
 /// as Game.exe's `cvttsd2si` casts.
 fn trunc_to_i32(value: f64) -> i32 {
     // `as` from a float truncates and saturates, which is the intent.
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float-to-int `as` saturates and maps NaN to 0, which is the `cvttsd2si` behavior mirrored here"
+    )]
     let truncated = value as i32;
     truncated
 }
@@ -1025,7 +1067,12 @@ pub fn picture_info(
         SCALE_WIDTH => look.zoom_width,
         SCALE_HEIGHT => look.zoom_height,
         TOP_LEFT_X..=BOTTOM_RIGHT_Y => {
-            picture.corner_field(usize::try_from(field - TOP_LEFT_X).unwrap_or(0))
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "the match arm keeps `field` within `TOP_LEFT_X..=BOTTOM_RIGHT_Y`, a small range"
+            )]
+            let corner = usize::try_from(field - TOP_LEFT_X).unwrap_or(0);
+            picture.corner_field(corner)
         }
         Z_ORDER => picture.z_order,
         MOUSE_HOVER => i32::from(picture.is_under(mouse, metrics)),
@@ -1035,9 +1082,13 @@ pub fn picture_info(
 
 /// Whether `point` lies in the triangle `a`, `b`, `c` (edges included).
 fn in_triangle(point: (i32, i32), [a, b, c]: [(i32, i32); 3]) -> bool {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "the products are of two `i32`s widened to `i64` (below 2^62), so their difference cannot overflow; the `i32` differences wrap explicitly"
+    )]
     let side = |from: (i32, i32), to: (i32, i32)| {
-        let cross = i64::from(to.0 - from.0) * i64::from(point.1 - from.1)
-            - i64::from(to.1 - from.1) * i64::from(point.0 - from.0);
+        let cross = i64::from(to.0.wrapping_sub(from.0)) * i64::from(point.1.wrapping_sub(from.1))
+            - i64::from(to.1.wrapping_sub(from.1)) * i64::from(point.0.wrapping_sub(from.0));
         cross.signum()
     };
     let signs = [side(a, b), side(b, c), side(c, a)];
@@ -1068,6 +1119,10 @@ impl Picture {
         let Some((width, height)) = metrics.and_then(|metrics| self.base_size(metrics)) else {
             return false;
         };
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "two `i32`s widened to `i64` multiply below 2^62, and `FULL_PERCENT` is a non-zero constant"
+        )]
         let scale = |size: i32, percent: i32| {
             let scaled = i64::from(size) * i64::from(percent) / i64::from(FULL_PERCENT);
             i32::try_from(scaled).unwrap_or(i32::MAX)
@@ -1078,16 +1133,28 @@ impl Picture {
         );
         let (dx, dy) = self.anchor.top_left_offset(width, height);
         let (left, top) = (look.x.saturating_add(dx), look.y.saturating_add(dy));
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "sums of two `i32`s widened to `i64` cannot overflow"
+        )]
+        let (right, bottom) = (
+            i64::from(left) + i64::from(width),
+            i64::from(top) + i64::from(height),
+        );
         mouse.0 >= left
             && mouse.1 >= top
-            && i64::from(mouse.0) < i64::from(left) + i64::from(width)
-            && i64::from(mouse.1) < i64::from(top) + i64::from(height)
+            && i64::from(mouse.0) < right
+            && i64::from(mouse.1) < bottom
     }
 
     /// The size Game.exe keeps for a file or text picture: one cell of the
     /// image (the image cut into `divisions`; Game.exe reads it from the
     /// loaded cell's handle), or the laid-out text. A window's is its own
     /// width and height. `None` when the image cannot be measured.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "the divisors are `across.max(1)` and `down.max(1)`, at least 1"
+    )]
     pub fn base_size(&self, metrics: &dyn PictureMetrics) -> Option<(i32, i32)> {
         let to_i32 = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         match &self.source {
@@ -1113,6 +1180,10 @@ impl Picture {
             return Some((width, height));
         }
         let target = self.target();
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "two `i32`s widened to `i64` multiply below 2^62, and `FULL_PERCENT` is a non-zero constant"
+        )]
         let scale = |size: i32, percent: i32| {
             let scaled = i64::from(size) * i64::from(percent) / i64::from(FULL_PERCENT);
             i32::try_from(scaled).unwrap_or(if scaled < 0 { i32::MIN } else { i32::MAX })

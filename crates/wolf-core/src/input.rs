@@ -23,28 +23,39 @@ impl KeyboardKeys {
 
     /// True if key `code` is held.
     pub fn is_held(&self, code: u8) -> bool {
-        self.0[usize::from(code / 64)] & (1 << (code % 64)) != 0
+        self.0
+            .get(usize::from(code / 64))
+            .is_some_and(|word| word & (1 << (code % 64)) != 0)
     }
 
     /// Holds or releases key `code`.
     pub fn set(&mut self, code: u8, held: bool) {
         let bit = 1 << (code % 64);
-        let word = &mut self.0[usize::from(code / 64)];
-        if held {
-            *word |= bit;
-        } else {
-            *word &= !bit;
+        if let Some(word) = self.0.get_mut(usize::from(code / 64)) {
+            if held {
+                *word |= bit;
+            } else {
+                *word &= !bit;
+            }
         }
     }
 
     /// The keys held in `self` or in `other`.
     pub fn union(&self, other: &Self) -> Self {
-        Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
+        let mut words = self.0;
+        for (word, held) in words.iter_mut().zip(other.0) {
+            *word |= held;
+        }
+        Self(words)
     }
 
     /// The keys held in `self` that were not held in `before`.
     pub fn pressed_since(&self, before: &Self) -> Self {
-        Self(std::array::from_fn(|i| self.0[i] & !before.0[i]))
+        let mut words = self.0;
+        for (word, held) in words.iter_mut().zip(before.0) {
+            *word &= !held;
+        }
+        Self(words)
     }
 }
 
@@ -73,6 +84,10 @@ pub fn dik_code(code: &str) -> Option<u8> {
     if let Some(digit) = code.strip_prefix("Digit").and_then(single) {
         // DIK_1 (0x02) .. DIK_9 (0x0A), DIK_0 (0x0B).
         let n = digit.checked_sub(b'0').filter(|&n| n <= 9)?;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`n` is at most 9 (filtered above), so the sum is at most 10"
+        )]
         return Some(if n == 0 { 0x0B } else { 0x01 + n });
     }
     if let Some(digit) = code.strip_prefix("Numpad").and_then(single) {
@@ -81,6 +96,10 @@ pub fn dik_code(code: &str) -> Option<u8> {
             .copied();
     }
     if let Some(n) = code.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`n` is at most 15 in each arm, so the sums stay far below 255"
+        )]
         return match n {
             1..=10 => Some(0x3A + n),
             11 | 12 => Some(0x4C + n),
@@ -267,6 +286,10 @@ impl InputSnapshot {
     /// the event runner's hero walks by [`DirectionCodes::hero`] instead,
     /// as Game.exe's does.
     pub fn direction(&self) -> Option<Direction> {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "the difference of two values that are 0 or 1 is -1, 0 or 1"
+        )]
         let axis = |negative: bool, positive: bool| i32::from(positive) - i32::from(negative);
         Direction::from_delta(axis(self.left, self.right), axis(self.up, self.down))
     }
@@ -365,17 +388,21 @@ const fn settle(
     if now.holds(key) {
         return if before.holds(key) { state } else { Some(key) };
     }
+    #[allow(
+        clippy::as_conversions,
+        reason = "`Direction` is `repr(u8)` and `PartialEq` is not usable in a `const fn`, so the discriminants are compared"
+    )]
     if let Some(counted) = state
         && counted as u8 != key as u8
     {
         return state;
     }
-    let mut index = 0;
-    while index < fallbacks.len() {
-        if now.holds(fallbacks[index]) {
-            return Some(fallbacks[index]);
+    let mut rest = fallbacks;
+    while let [fallback, tail @ ..] = rest {
+        if now.holds(*fallback) {
+            return Some(*fallback);
         }
-        index += 1;
+        rest = tail;
     }
     None
 }
@@ -460,6 +487,10 @@ impl RepeatSettings {
     /// after it. Both waits are divided by the frame step, then kept at 1
     /// or more: at 30 frames a second the
     /// default 16 and 5 wait 8 and 2 frames.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "`step`, `first` and `next` are at least 1 (the `max(1)`s), so there is no zero divisor and no `MIN / -1`, and `frames > first >= 1` makes the difference positive"
+    )]
     pub fn repeats(&self, frames: i32) -> bool {
         let step = i32::try_from(self.frame_step.max(1)).unwrap_or(i32::MAX);
         let first = (self.first / step).max(1);
@@ -560,14 +591,17 @@ impl WaitCodes {
             now.holds(key) && !before.holds(key)
         }
         let mut four = None;
-        let mut index = 0;
-        let order = [Up, Down, Left, Right];
-        while index < order.len() {
-            if fresh(now, before, order[index]) {
-                four = Some(order[index]);
+        let mut rest: &[Direction] = &[Up, Down, Left, Right];
+        while let [key, tail @ ..] = rest {
+            if fresh(now, before, *key) {
+                four = Some(*key);
             }
-            index += 1;
+            rest = tail;
         }
+        #[allow(
+            clippy::as_conversions,
+            reason = "`Direction` is `repr(u8)` and `PartialEq` is not usable in a `const fn`, so the discriminants are compared"
+        )]
         let same = match (codes.eight, previous.eight) {
             (Some(a), Some(b)) => a as u8 == b as u8,
             (None, None) => true,
@@ -697,7 +731,7 @@ impl HeldFrames {
 
     /// Frames keyboard key `code` (`DirectInput`) has been held.
     pub fn key(&self, code: u8) -> i32 {
-        self.keys[usize::from(code)]
+        self.keys.get(usize::from(code)).copied().unwrap_or(0)
     }
 
     /// Frames pad button `button` (1 to 16) has been held; 0 for any other.

@@ -112,7 +112,7 @@ pub fn read_wolf_bytes<R: Read + Seek>(
     // length prefix yields an EOF error instead of a multi-GiB allocation.
     let mut buf = Vec::new();
     reader.by_ref().take(u64::from(len)).read_to_end(&mut buf)?;
-    if buf.len() != len as usize {
+    if buf.len() != crate::bounded::u32_to_usize(len) {
         return Err(binrw::Error::Io(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
             format!(

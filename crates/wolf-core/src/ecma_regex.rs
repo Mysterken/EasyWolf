@@ -23,7 +23,7 @@ const MAX_EXTRACTED_GROUPS: usize = 100;
 /// `pattern`, an ECMAScript regular expression, as the `regex` crate reads
 /// it.
 pub(crate) fn translate(pattern: &str) -> String {
-    let mut out = String::with_capacity(pattern.len() + 8);
+    let mut out = String::with_capacity(pattern.len().saturating_add(8));
     let mut chars = pattern.chars().peekable();
     let mut in_class = false;
     while let Some(c) = chars.next() {
@@ -112,7 +112,7 @@ pub(crate) fn extract(text: &str, pattern: &str) -> String {
         for group in 1..found.len() {
             result.push_str(found.get(group).map_or("", |m| m.as_str()));
             result.push('\n');
-            lines += 1;
+            lines = usize::saturating_add(lines, 1);
             if lines >= MAX_EXTRACTED_GROUPS {
                 result.pop();
                 return result;
@@ -122,7 +122,9 @@ pub(crate) fn extract(text: &str, pattern: &str) -> String {
             text[whole.end..]
                 .chars()
                 .next()
-                .map_or(text.len() + 1, |c| whole.end + c.len_utf8())
+                .map_or(text.len().saturating_add(1), |c| {
+                    whole.end.saturating_add(c.len_utf8())
+                })
         } else {
             whole.end
         };
@@ -152,6 +154,11 @@ pub(crate) fn replace_all(text: &str, pattern: &str, replacement: &str) -> Strin
     out
 }
 
+/// The value of the decimal digit `c`.
+fn digit_value(c: char) -> Option<usize> {
+    c.to_digit(10).and_then(|digit| usize::try_from(digit).ok())
+}
+
 /// Appends `format` to `out` with its ECMAScript references filled in: `$&`
 /// the match, `` $` `` the text before it, `$'` the text after it, `$n` and
 /// `$nn` a group (the two-digit form when the group exists, else the first
@@ -165,7 +172,7 @@ fn format_match(out: &mut String, format: &str, found: &Captures<'_>, text: &str
             out.push(c);
             continue;
         }
-        let rest = &format[at + 1..];
+        let rest = &format[at.saturating_add(1)..];
         match rest.chars().next() {
             Some('$') => {
                 out.push('$');
@@ -184,12 +191,12 @@ fn format_match(out: &mut String, format: &str, found: &Captures<'_>, text: &str
                 chars.next();
             }
             Some(d) if d.is_ascii_digit() => {
-                let first = d.to_digit(10).unwrap_or(0) as usize;
+                let first = digit_value(d).unwrap_or(0);
                 let two = rest
                     .chars()
                     .nth(1)
-                    .and_then(|second| second.to_digit(10))
-                    .map(|second| first * 10 + second as usize)
+                    .and_then(digit_value)
+                    .map(|second| first.saturating_mul(10).saturating_add(second))
                     .filter(|&n| n >= 1 && n < found.len());
                 let (group, digits) = match two {
                     Some(n) => (n, 2),

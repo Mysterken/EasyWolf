@@ -192,6 +192,10 @@ impl WolfCommonEventData {
             .collect::<ParserResult<Vec<_>>>()?;
 
         let footer_byte = u8::read_le(p)?;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "the guard `pro_plain` puts `v` in COMMON_EVENT_PRO_PLAIN_VERSION_FIRST..=LAST, so `v - FIRST` cannot underflow and `0x90 + (v - FIRST)` is at most 0x90 + (0xFF - 0xC9), which fits a u8"
+        )]
         let expected_footer = match version {
             MIN_COMMON_EVENT_VERSION => MIN_COMMON_EVENT_VERSION,
             0x90 => 0x90,

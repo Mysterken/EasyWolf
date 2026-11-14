@@ -179,9 +179,9 @@ impl Piece {
         match self {
             Self::Char { bytes, .. } => {
                 let taken = u64::from(bytes.min(2));
-                (units + taken, units + taken)
+                (units.saturating_add(taken), units.saturating_add(taken))
             }
-            Self::Marker { .. } => (units + 1, units),
+            Self::Marker { .. } => (units.saturating_add(1), units),
             Self::RubyText { .. } => (units, units),
         }
     }
@@ -241,8 +241,9 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
                     let bytes = format_marker_bytes(code, text_bytes);
                     let sound = match code {
                         FormatCode::Sound(file) => {
+                            let index = sounds.len();
                             sounds.push(message_sound(file));
-                            Some(sounds.len() - 1)
+                            Some(index)
                         }
                         _ => None,
                     };
@@ -396,7 +397,11 @@ impl ShownMessage {
             self.position = MAX_POSITION;
             let reached = self.draw();
             // The typewriter itself only got as far as the draw showed.
-            #[allow(clippy::cast_precision_loss)]
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::as_conversions,
+                reason = "`reached` is a count of typewriter units, far below the 2^53 an f64 holds exactly"
+            )]
             let reached = reached as f64;
             self.position = before.max(reached);
             if self.wait <= 0 {
@@ -410,11 +415,15 @@ impl ShownMessage {
     /// running the controls it reaches. Returns the position the last piece
     /// it showed needed.
     fn draw(&mut self) -> u64 {
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "a float to integer cast saturates, and the position is a plain count of units"
+        )]
         let position = self.position.trunc() as i64;
         let mut units = 0;
         let mut reached = 0;
-        let mut compensated = 0;
+        let mut compensated = 0_u64;
         let mut reveal = Reveal::default();
         for (index, &piece) in self.pieces.iter().enumerate() {
             // A `\.` holds what follows it, and so
@@ -432,9 +441,11 @@ impl ShownMessage {
             }
             units = after;
             reached = reached.max(needed);
-            compensated += u64::from(piece.compensated());
+            compensated = compensated.saturating_add(u64::from(piece.compensated()));
             match piece {
-                Piece::Char { glyph, .. } => reveal.chars += usize::from(glyph),
+                Piece::Char { glyph, .. } => {
+                    reveal.chars = reveal.chars.saturating_add(usize::from(glyph));
+                }
                 Piece::RubyText { .. } => {}
                 Piece::Marker {
                     image,
@@ -442,7 +453,7 @@ impl ShownMessage {
                     control,
                     ..
                 } => {
-                    reveal.images += usize::from(image);
+                    reveal.images = reveal.images.saturating_add(usize::from(image));
                     if let Some(index) = sound
                         && let Some(played) = self.played.get_mut(index)
                         && !std::mem::replace(played, true)
@@ -477,7 +488,11 @@ impl ShownMessage {
     /// Everything is shown: the position and the bytes the last draw added
     /// back reach the text's size.
     pub fn is_complete(&self) -> bool {
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "a float to integer cast saturates, and the position is a plain count of units"
+        )]
         let position = self.position.trunc() as i64;
         let size = i64::try_from(self.size).unwrap_or(i64::MAX);
         let compensated = i64::try_from(self.compensated).unwrap_or(i64::MAX);

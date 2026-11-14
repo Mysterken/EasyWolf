@@ -15,6 +15,10 @@ pub trait RandomSource {
     /// A value in `lo..=hi`, both bounds included; the bounds may come in
     /// either order: `min(lo, hi) + rand % (abs(lo - hi) + 1)`, as Game.exe
     /// rolls command 121's random operator.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "the operands are i32 values widened to i64, so the span (at most 2^32) and the sum cannot overflow, and the span is never below 1"
+    )]
     fn range_inclusive(&mut self, lo: i32, hi: i32) -> i32 {
         let (lo, hi) = (lo.min(hi), lo.max(hi));
         // At most 2^32 values: fits in u64.
@@ -48,7 +52,11 @@ impl SeededRandom {
     pub const DEFAULT_SEED: u32 = 0x5745_4F4C;
 
     /// A generator at `seed`, folded to 32 bits.
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "folding the seed to its low 32 bits is the intent"
+    )]
     pub const fn new(seed: u64) -> Self {
         Self::at(((seed >> 32) ^ seed) as u32)
     }

@@ -800,7 +800,7 @@ impl ChoiceCancel {
         match code {
             0 => Self::Branch,
             1 => Self::Disabled,
-            n => Self::AsChoice(usize::try_from(n - FIRST_CHOICE_CASE).unwrap_or(0)),
+            n => Self::AsChoice(usize::try_from(n.saturating_sub(FIRST_CHOICE_CASE)).unwrap_or(0)),
         }
     }
 }
@@ -818,15 +818,15 @@ pub struct ChoiceColor {
 /// [`ExpandedText::plain`].
 fn choice_colors(text: &ExpandedText) -> Vec<ChoiceColor> {
     let mut colors = Vec::new();
-    let mut at = 0;
+    let mut at: usize = 0;
     for (index, line) in text.lines.iter().enumerate() {
         if index > 0 {
-            at += 1;
+            at = at.saturating_add(1);
         }
         for span in &line.spans {
             match span {
                 TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => {
-                    at += text.chars().count();
+                    at = at.saturating_add(text.chars().count());
                 }
                 &TextSpan::Format(FormatCode::Color(row)) => {
                     colors.push(ChoiceColor { from: at, row });
@@ -1469,6 +1469,11 @@ impl EventInterpreter {
     ///
     /// A press that answers a message, choice or key wait is spent: commands
     /// run after it in the same call see it held, not pressed.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "the interpreter's dispatch loop: one match arm per Game.exe opcode over state shared by every arm (frame, scope, event), not separable without passing all of it"
+    )]
     pub fn resume(
         &mut self,
         input: ControlInput,
@@ -1632,7 +1637,7 @@ impl EventInterpreter {
                 continue;
             };
             let at = frame.pc;
-            frame.pc += 1;
+            frame.pc = frame.pc.saturating_add(1);
             let carried = dismissed.take();
             let location = (frame.common_event, event.scope, at);
             let mut scope = Scope {
@@ -1678,11 +1683,11 @@ impl EventInterpreter {
                     // a 101 whose next command is a 102 sets
                     // that one up at once: the message and the
                     // choice window are open together.
-                    if let Some(next) = commands.get(at + 1)
+                    if let Some(next) = commands.get(at.saturating_add(1))
                         && next.command_type == OPCODE_CHOICES
-                        && let Some(prompt) = choice_prompt(next, at + 1, &mut scope)
+                        && let Some(prompt) = choice_prompt(next, at.saturating_add(1), &mut scope)
                     {
-                        frame.pc = at + 2;
+                        frame.pc = at.saturating_add(2);
                         let signal = InterpreterSignal::ShowChoices {
                             choices: prompt.options.clone(),
                             cancel: prompt.cancel,
@@ -2311,7 +2316,7 @@ impl EventInterpreter {
                 }
                 OPCODE_LOOP_BREAK => {
                     if let Some(open) = frame.loops.pop() {
-                        frame.pc = open.end + 1;
+                        frame.pc = open.end.saturating_add(1);
                     }
                     true
                 }
@@ -2325,7 +2330,7 @@ impl EventInterpreter {
                     }
                     if let Some(end) = frame.loops.last().map(|open| open.end) {
                         // Leaves past the end on the last pass.
-                        frame.pc = end + 1;
+                        frame.pc = end.saturating_add(1);
                         close_loop(frame, end);
                     }
                     true

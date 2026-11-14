@@ -89,13 +89,13 @@ const WORD_EVENT_SPEED: usize = 2;
 /// The speed table read from `words` from `first` on, every other word; a
 /// missing or zero word keeps the standard doubling for its speed.
 fn speed_table(words: &[u16], first: usize) -> [u16; 7] {
-    std::array::from_fn(|speed| {
-        words
-            .get(first + 2 * speed)
-            .copied()
-            .filter(|&advance| advance > 0)
-            .unwrap_or(DEFAULT_SPEED_TABLE[speed])
-    })
+    let mut table = DEFAULT_SPEED_TABLE;
+    for (slot, &advance) in table.iter_mut().zip(words.iter().skip(first).step_by(2)) {
+        if advance > 0 {
+            *slot = advance;
+        }
+    }
+    table
 }
 
 /// `Game.dat` word holding the adjusted version (sys 114).
@@ -183,7 +183,12 @@ const SOFTWARE_MODE_TAG: &str = "【ソフトウェア】";
 /// replaced once, left to right, so a title that holds a tag is not expanded
 /// again.
 pub fn title_bar(template: &str, title: &str, title_plus: &str, software: bool) -> String {
-    let mut shown = String::with_capacity(template.len() + title.len() + title_plus.len());
+    let mut shown = String::with_capacity(
+        template
+            .len()
+            .saturating_add(title.len())
+            .saturating_add(title_plus.len()),
+    );
     let mut rest = template;
     while let Some(open) = rest.find('<') {
         shown.push_str(&rest[..open]);
@@ -560,7 +565,8 @@ pub struct SystemInfo {
 /// more.
 pub fn frame_step(fps: u8) -> u32 {
     let fps = i32::from(fps.cast_signed());
-    let step = BASE_FPS / if fps < 1 { 1 } else { fps };
+    // The divisor is at least 1.
+    let step = BASE_FPS.checked_div(fps.max(1)).unwrap_or(1);
     u32::try_from(step).unwrap_or(1).max(1)
 }
 
@@ -775,12 +781,18 @@ impl SystemInfo {
         } else {
             &self.event_speed_table
         };
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "the speed tables hold 7 entries and the index is at most 6"
+        )]
         let advance = i32::from(table[usize::from(move_speed).min(6)].max(1));
         let distance = self
             .tile_size
             .saturating_mul(2)
             .saturating_mul(units.max(1));
-        u8::try_from((distance / advance).max(1)).unwrap_or(u8::MAX)
+        // `advance` is at least 1.
+        let ticks = distance.checked_div(advance).unwrap_or(1);
+        u8::try_from(ticks.max(1)).unwrap_or(u8::MAX)
     }
 
     /// Writes the values into `vars`' system variables 111..=119 (113 is
@@ -839,6 +851,11 @@ impl SystemInfo {
     /// The divisor is [`Self::draw_multiplier`] for the legacy target and
     /// variable 119 for a short settings vector. Below version 2.30 the
     /// margins are -999. The Sample Game starts with 160, 68, a base font size of 12 and margins of 8.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "`m` and the tile branch divisor are at least 1, and the products are of two \
+                  `i32` values widened to `i64`"
+    )]
     pub fn window_defaults(&self) -> [(u32, i32); 12] {
         let m = i64::from(self.resolution_multiplier.max(1));
         let (width, height) = (
@@ -847,11 +864,23 @@ impl SystemInfo {
         );
         let tile = i64::from(self.tile_size);
         let (icon_x, icon_y, margin) = if !self.windows_use_tile_branch() {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_precision_loss,
+                clippy::as_conversions,
+                reason = "the game truncates a float; `height` is a screen height times the \
+                          multiplier, far below the 2^53 an f64 holds exactly"
+            )]
             let icon_y = (height as f64 * 4.3 / 15.0) as i64;
             (width / 2 / m, icon_y / m, width.min(height) / 30 / m)
         } else {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_precision_loss,
+                clippy::as_conversions,
+                reason = "the game truncates a float; `tile` is a tile size, far below the 2^53 \
+                          an f64 holds exactly"
+            )]
             let icon_y = (tile as f64 * 4.3) as i64;
             (
                 10 * tile,
@@ -873,7 +902,11 @@ impl SystemInfo {
         };
         let int = |value: i64| i32::try_from(value).unwrap_or(0);
         // Game.exe keeps 5 and 6 as 16-bit words.
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "the 16-bit truncation is Game.exe's"
+        )]
         let word = |value: i64| i32::from(value as i16);
         [
             (SYSTEM_MESSAGE_WINDOW_X, -1),
@@ -935,6 +968,11 @@ impl SystemInfo {
     /// on (system variables 3 / 4 at -1): `(width / 2, height /
     /// 5)` when screen-relative, else `(10 × tile, 170 / draw multiplier)`
     /// ([`Self::draw_multiplier`]). The Sample Game's is (160, 48).
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "`m` and the tile branch divisor are at least 1, and the products are of two \
+                  `i32` values widened to `i64`"
+    )]
     pub fn choice_center(&self) -> (i32, i32) {
         let m = i64::from(self.resolution_multiplier.max(1));
         let (width, height) = (

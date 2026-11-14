@@ -75,8 +75,8 @@ impl ScreenTone {
             self.flash_remaining,
             self.flash_total,
         ];
-        for (i, word) in words.iter().enumerate() {
-            out[i * 2..i * 2 + 2].copy_from_slice(&word.to_le_bytes());
+        for (pair, word) in out.as_chunks_mut::<2>().0.iter_mut().zip(words) {
+            *pair = word.to_le_bytes();
         }
         out
     }
@@ -85,16 +85,19 @@ impl ScreenTone {
     /// than 32 bytes are given.
     pub fn from_raw(bytes: &[u8]) -> Option<Self> {
         let bytes = bytes.get(..32)?;
-        let word = |i: usize| i16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
+        let (pairs, _) = bytes.as_chunks::<2>();
+        let mut words = pairs.iter().copied().map(i16::from_le_bytes);
+        // The fields are read in declaration order, as `to_raw` writes them.
+        let mut word = || words.next();
         Some(Self {
-            current: [word(0), word(1), word(2)],
-            target: [word(3), word(4), word(5)],
-            start: [word(6), word(7), word(8)],
-            remaining: word(9),
-            total: word(10),
-            flash_color: [word(11), word(12), word(13)],
-            flash_remaining: word(14),
-            flash_total: word(15),
+            current: [word()?, word()?, word()?],
+            target: [word()?, word()?, word()?],
+            start: [word()?, word()?, word()?],
+            remaining: word()?,
+            total: word()?,
+            flash_color: [word()?, word()?, word()?],
+            flash_remaining: word()?,
+            flash_total: word()?,
         })
     }
 
@@ -129,6 +132,10 @@ impl ScreenTone {
 
     /// The flash drawn this frame over the screen: its color and its alpha,
     /// or `None` when no flash shows.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "an `i16` widened to `i32` times 255 cannot overflow, and the divisor is at least 1"
+    )]
     pub fn flash_overlay(&self) -> Option<([u8; 3], u8)> {
         if self.flash_remaining <= 0 {
             return None;
@@ -151,15 +158,19 @@ impl ScreenTone {
         let step = i16::try_from(frame_step.max(1)).unwrap_or(i16::MAX);
         if self.remaining >= 0 {
             let (remaining, total) = (i32::from(self.remaining), i32::from(self.total));
-            for i in 0..3 {
-                let (start, target) = (i32::from(self.start[i]), i32::from(self.target[i]));
+            let channels = self.current.iter_mut().zip(self.start).zip(self.target);
+            for ((current, start), target) in channels {
                 // Game.exe divides by a zero total (frames -1) and faults;
                 // the engine shows the target instead.
-                let eased = (start - target)
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "the difference of two `i16`s widened to `i32` cannot overflow"
+                )]
+                let eased = (i32::from(start) - i32::from(target))
                     .checked_mul(remaining)
                     .and_then(|product| product.checked_div(total))
                     .unwrap_or(0);
-                self.current[i] = low16(eased).wrapping_add(self.target[i]);
+                *current = low16(eased).wrapping_add(target);
             }
             self.remaining = if self.remaining == 0 {
                 -1
@@ -262,21 +273,26 @@ impl MapZoom {
             self.current = self.to;
             return;
         }
-        self.remaining -= 1;
+        self.remaining = self.remaining.saturating_sub(1);
         if self.remaining <= 0 {
             self.from[2] = self.to[2];
         }
-        for i in 0..3 {
-            self.current[i] = eased(self.to[i], self.from[i], self.remaining, self.total);
+        for ((current, to), from) in self.current.iter_mut().zip(self.to).zip(self.from) {
+            *current = eased(to, from, self.remaining, self.total);
         }
     }
 
     /// Where screen point `(x, y)` of the unzoomed map is drawn.
     pub fn project(&self, x: i32, y: i32) -> (i32, i32) {
         let [cx, cy, zoom] = self.current.map(i64::from);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`p - c` and `zoom - 100` are differences of `i32`s widened to `i64`, and `/ 100` is a constant divisor; the product and sum wrap explicitly"
+        )]
         let scale = |p: i32, c: i64| {
             let p = i64::from(p);
-            i32::try_from(p + (p - c) * (zoom - 100) / 100).unwrap_or(i32::MAX)
+            i32::try_from(p.wrapping_add((p - c).wrapping_mul(zoom - 100) / 100))
+                .unwrap_or(i32::MAX)
         };
         (scale(x, cx), scale(y, cy))
     }
@@ -343,7 +359,7 @@ impl ShakeAxis {
             self.direction = 1;
         }
         if (1..ENDLESS_SHAKE).contains(&self.remaining) {
-            self.remaining -= 1;
+            self.remaining = self.remaining.saturating_sub(1);
         }
     }
 
@@ -510,6 +526,10 @@ impl ScreenScroll {
         // `2^(speed - 1)` pixels a frame, i.e. `distance × 2 / 2^speed`
         // frames, rounded up.
         let per_frame_halves = 1_i64 << speed.clamp(0, 7);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`distance` is a widened `u32` below 2^32, and `per_frame_halves` is a power of two in `1..=128`"
+        )]
         let frames = (distance * 2 + per_frame_halves - 1) / per_frame_halves;
         self.motion = Some(ScrollMotion {
             from,
@@ -524,12 +544,16 @@ impl ScreenScroll {
         let Some(mut motion) = self.motion else {
             return;
         };
-        motion.done += 1;
+        motion.done = motion.done.saturating_add(1);
         if motion.done >= motion.frames {
             self.offset = motion.to;
             self.motion = None;
             return;
         }
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`i32`s widened to `i64`: `step` is below 2^32 in magnitude, `done` is below `frames` (at most `i32::MAX`, at least 1), so the product stays below 2^63"
+        )]
         let at = |from: i32, to: i32| {
             let step = i64::from(to) - i64::from(from);
             i32::try_from(
@@ -563,7 +587,11 @@ impl ScreenScroll {
         if !self.locked {
             return;
         }
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "a float-to-int `as` saturates and maps NaN to 0, which is the intended rounding of the camera"
+        )]
         let anchor = (followed.0.round() as i32, followed.1.round() as i32);
         self.anchor = Some(anchor);
         self.offset = (0, 0);
@@ -588,7 +616,12 @@ impl ScreenScroll {
     /// A write on a locked screen cancels a timed scroll under way (the
     /// other axis keeps the shift it had reached).
     pub fn camera(&mut self, followed: (f32, f32)) -> (f32, f32) {
-        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "pixel positions go between `i32` and `f32`: float-to-int saturates and int-to-float rounds, both intended for the camera"
+        )]
         let (base, (dx, dy)) = {
             let base = if self.locked {
                 let anchor = self
@@ -613,7 +646,11 @@ impl ScreenScroll {
         };
         let mut camera = (base.0 + dx, base.1 + dy);
         if !self.locked {
-            #[allow(clippy::cast_precision_loss)]
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::as_conversions,
+                reason = "a pixel position rounds to `f32` on purpose"
+            )]
             {
                 camera.0 = self.placed[0].map_or(camera.0, |x| x as f32);
                 camera.1 = self.placed[1].map_or(camera.1, |y| y as f32);
@@ -656,6 +693,10 @@ impl CameraSpace {
         Self::clamp(value, self.map.1, self.screen.1, 1)
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "three `i32`s widened to `i64` cannot overflow a sum"
+    )]
     fn clamp(value: i32, map: i32, screen: i32, extra: i32) -> i32 {
         let high = i64::from(map) - i64::from(screen) + i64::from(extra);
         let clamped = i64::from(value).max(0).min(high).max(0);
@@ -664,6 +705,10 @@ impl CameraSpace {
 
     /// What variable 104 reads for the camera at `x`: modulo the map's
     /// width, less the width while above `(W - 10) * ts`.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "`10 * tile` is an `i32` widened to `i64` times 10, which cannot overflow"
+    )]
     pub fn wrap_x(&self, x: i32) -> i32 {
         Self::wrap(
             x,
@@ -674,10 +719,18 @@ impl CameraSpace {
 
     /// What variable 105 reads for the camera at `y`: modulo the map's
     /// height, less the height while above `(H - 1) * ts`.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "the difference of two `i32`s widened to `i64` cannot overflow"
+    )]
     pub fn wrap_y(&self, y: i32) -> i32 {
         Self::wrap(y, self.map.1, i64::from(self.map.1) - i64::from(self.tile))
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "`span` is a positive `i32` widened to `i64` (checked above) and `edge` is built from `i32`s, so every operand is below 2^37"
+    )]
     fn wrap(position: i32, span: i32, edge: i64) -> i32 {
         if span <= 0 {
             return position;
@@ -695,7 +748,11 @@ impl CameraSpace {
 /// on the map), kept inside a map of `map` pixels, or centered on an axis
 /// where the map is smaller than the screen.
 pub fn follow_camera(target: (f32, f32), screen: (i32, i32), map: (i32, i32)) -> (f32, f32) {
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "pixel sizes round to `f32` on purpose, as the camera math is single precision"
+    )]
     let axis = |target: f32, screen: i32, map: i32| {
         let (screen, map) = (screen as f32, map as f32);
         if map <= screen {
@@ -711,6 +768,10 @@ pub fn follow_camera(target: (f32, f32), screen: (i32, i32), map: (i32, i32)) ->
 }
 
 /// `to - (to - from) × remaining / total`, truncated; `to` when `total` is 0.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`i32`s widened to `i64`: the difference is below 2^32 and `remaining` below 2^31, so the product and the final difference stay below 2^63; a zero `total` returns first"
+)]
 fn eased(to: i32, from: i32, remaining: i32, total: i32) -> i32 {
     if total == 0 {
         return to;

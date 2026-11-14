@@ -29,7 +29,7 @@ use std::io::{Cursor, Read, Seek};
 
 use binrw::{BinRead, Endian};
 
-use crate::bounded::{read_count, read_lz4_envelope};
+use crate::bounded::{read_count, read_lz4_envelope, u32_to_usize};
 use crate::command::{
     CommandFooter, EventCommand, Payload, RouteCommand, expect_byte, read_command,
     read_route_commands, read_str,
@@ -255,13 +255,15 @@ impl WolfMap {
             DEFAULT_LAYER_COUNT
         };
 
-        let tile_count = width
-            .checked_mul(height)
-            .and_then(|n| n.checked_mul(layer_count))
-            .ok_or_else(|| ParserError::CorruptedData {
-                file: FILE,
-                details: format!("tile count overflows: {width} x {height} x {layer_count}"),
-            })? as usize;
+        let tile_count = u32_to_usize(
+            width
+                .checked_mul(height)
+                .and_then(|n| n.checked_mul(layer_count))
+                .ok_or_else(|| ParserError::CorruptedData {
+                    file: FILE,
+                    details: format!("tile count overflows: {width} x {height} x {layer_count}"),
+                })?,
+        );
 
         let grid_omitted = is_utf8 && {
             let start = p.position();
@@ -275,7 +277,7 @@ impl WolfMap {
             Vec::new()
         } else {
             let column_major = read_tiles(&mut p, tile_count)?;
-            to_row_major(&column_major, width as usize, height as usize)
+            to_row_major(&column_major, u32_to_usize(width), u32_to_usize(height))
         };
 
         let footer = if version >= VERSION_COMMAND_FOOTER {
@@ -289,7 +291,9 @@ impl WolfMap {
 
         let footer_byte = u8::read_le(&mut p)?;
         expect_byte(FILE, footer_byte, MAP_FOOTER_BYTE)?;
-        let trailing = payload.len() as u64 - p.position();
+        let trailing = u64::try_from(payload.len())
+            .unwrap_or(u64::MAX)
+            .saturating_sub(p.position());
         if trailing > 0 {
             return Err(ParserError::CorruptedData {
                 file: FILE,
@@ -319,7 +323,8 @@ pub fn find_hero_spawn_in_map_bytes(bytes: &[u8]) -> Option<(i32, i32)> {
     if bytes.len() < 25 {
         return None;
     }
-    if bytes[..10] != MAP_HEADER_PREFIX || bytes[10..16] != MAP_MAGIC {
+    if bytes.get(..10) != Some(&MAP_HEADER_PREFIX[..]) || bytes.get(10..16) != Some(&MAP_MAGIC[..])
+    {
         return None;
     }
     let version = u32::from_le_bytes(bytes.get(20..24)?.try_into().ok()?);
@@ -331,12 +336,12 @@ pub fn find_hero_spawn_in_map_bytes(bytes: &[u8]) -> Option<(i32, i32)> {
         bytes.get(25..)?.to_vec()
     };
     for window in payload.windows(16) {
-        let cid = u32::from_le_bytes(window[0..4].try_into().ok()?);
-        let target = i32::from_le_bytes(window[4..8].try_into().ok()?);
-        if cid == 130 && target == -1 {
-            let x = i32::from_le_bytes(window[8..12].try_into().ok()?);
-            let y = i32::from_le_bytes(window[12..16].try_into().ok()?);
-            return Some((x, y));
+        let (cid, rest) = window.split_first_chunk::<4>()?;
+        let (target, rest) = rest.split_first_chunk::<4>()?;
+        if u32::from_le_bytes(*cid) == 130 && i32::from_le_bytes(*target) == -1 {
+            let (x, rest) = rest.split_first_chunk::<4>()?;
+            let (y, _) = rest.split_first_chunk::<4>()?;
+            return Some((i32::from_le_bytes(*x), i32::from_le_bytes(*y)));
         }
     }
     None
@@ -389,16 +394,16 @@ fn read_page(
         .map(|_| read_command(p, FILE, encoding, footer))
         .collect::<ParserResult<Vec<_>>>()?;
     let settings_len = read_count(p, FILE, "page settings length", MAX_PAGE_SETTINGS)?;
-    if settings_len < BASE_PAGE_SETTINGS {
+    let Some(extra_len) = settings_len.checked_sub(BASE_PAGE_SETTINGS) else {
         return Err(ParserError::CorruptedData {
             file: FILE,
             details: format!(
                 "page settings length {settings_len} below the {BASE_PAGE_SETTINGS} every version stores"
             ),
         });
-    }
+    };
     let [shadow_graphic, contact_width, contact_height] = read_bytes(p)?;
-    let mut extra_settings = vec![0u8; settings_len - BASE_PAGE_SETTINGS];
+    let mut extra_settings = vec![0u8; extra_len];
     p.read_exact(&mut extra_settings)?;
     expect_byte(FILE, u8::read_le(p)?, PAGE_FOOTER_BYTE)?;
     Ok(WolfEventPage {
@@ -466,16 +471,19 @@ fn read_tiles(p: &mut Cursor<&[u8]>, count: usize) -> ParserResult<Vec<u32>> {
 /// Reorders layers stored column by column into row-major layers.
 /// `tiles.len()` is a multiple of `width * height`.
 fn to_row_major(tiles: &[u32], width: usize, height: usize) -> Vec<u32> {
-    let cells = width * height;
-    if cells == 0 {
+    // An overflowing `width * height` only happens with zero layers, so no tiles.
+    let Some(cells) = width.checked_mul(height).filter(|&cells| cells != 0) else {
         return tiles.to_vec();
+    };
+    let mut row_major = Vec::with_capacity(tiles.len());
+    for layer in tiles.chunks_exact(cells) {
+        // `height` is non-zero here: `cells` is non-zero.
+        let columns: Vec<&[u32]> = layer.chunks_exact(height).collect();
+        for y in 0..height {
+            row_major.extend(columns.iter().filter_map(|column| column.get(y).copied()));
+        }
     }
-    tiles
-        .chunks_exact(cells)
-        .flat_map(|layer| {
-            (0..height).flat_map(move |y| (0..width).map(move |x| layer[x * height + y]))
-        })
-        .collect()
+    row_major
 }
 
 #[cfg(test)]

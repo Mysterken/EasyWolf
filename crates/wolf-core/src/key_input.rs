@@ -282,7 +282,7 @@ impl DirectionKeys {
             Self::Left => key(held.left, pressed.left, Direction::Left),
             Self::Right => key(held.right, pressed.right, Direction::Right),
         };
-        read.map(|d| i32::from(d as u8))
+        read.map(numpad_code)
     }
 
     /// The numpad code this mode reads: the modes of several keys their
@@ -301,7 +301,7 @@ impl DirectionKeys {
             Self::Left => key(keys.left, Direction::Left),
             Self::Right => key(keys.right, Direction::Right),
         };
-        read.map(|d| i32::from(d as u8))
+        read.map(numpad_code)
     }
 }
 
@@ -329,7 +329,7 @@ pub fn code_is_held(input: &ControlInput, code: i32) -> bool {
             let keyboard = u8::try_from(code.wrapping_sub(KEYBOARD_CODE_BASE))
                 .is_ok_and(|key| held.keys.is_held(key));
             let pad = (PAD_CODE_FIRST..PAD_CODE_FIRST + PAD_BUTTONS).contains(&code)
-                && held.pad_buttons & (1u16 << (code - PAD_CODE_FIRST)) != 0;
+                && held.pad_buttons & pad_bit(code) != 0;
             keyboard || pad
         }
     }
@@ -491,7 +491,8 @@ impl KeyInput {
             KeyDevice::Mouse { .. } => 0,
             KeyDevice::Pad { key } => {
                 let count = |code: i32| {
-                    usize::try_from(code - PAD_CODE_FIRST + 1).map_or(0, |b| frames.pad_button(b))
+                    usize::try_from(code.saturating_sub(PAD_CODE_FIRST).saturating_add(1))
+                        .map_or(0, |b| frames.pad_button(b))
                 };
                 let buttons = PAD_CODE_FIRST..PAD_CODE_FIRST + PAD_BUTTONS;
                 match key.filter(|key| (PAD_CODE_FIRST..=320).contains(key)) {
@@ -607,7 +608,7 @@ fn keyboard_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Op
         // over a key that was down the frame before.
         let (now, before) = state(code);
         return if key_matches(read, now, before, false) {
-            KEYBOARD_CODE_BASE + i32::from(code)
+            keyboard_read(code)
         } else {
             0
         };
@@ -623,7 +624,31 @@ fn keyboard_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Op
         .flatten();
     scanned
         .find(|&code| matches(code) && (wait.is_none() || (!state(code).1 && Some(code) != noted)))
-        .map_or(0, |code| KEYBOARD_CODE_BASE + i32::from(code))
+        .map_or(0, keyboard_read)
+}
+
+/// The code a key of the keyboard table reads as: its table index from 100.
+fn keyboard_read(code: u8) -> i32 {
+    KEYBOARD_CODE_BASE.saturating_add(i32::from(code))
+}
+
+/// The bit of the pad-button mask that pad `code` (301 and up) reads; 0 outside the
+/// 15 buttons.
+fn pad_bit(code: i32) -> u16 {
+    u32::try_from(code.wrapping_sub(PAD_CODE_FIRST))
+        .ok()
+        .and_then(|button| 1u16.checked_shl(button))
+        .unwrap_or(0)
+}
+
+/// The numpad digit a direction reads as (its discriminant, `Direction::Up` 8).
+fn numpad_code(direction: Direction) -> i32 {
+    #[allow(
+        clippy::as_conversions,
+        reason = "`Direction` is `repr(u8)` and its discriminants are the numpad digits"
+    )]
+    let digit = direction as u8;
+    i32::from(digit)
 }
 
 /// A mouse read: the position of the pointer, or for the
@@ -659,11 +684,10 @@ fn mouse_code(input: &ControlInput, mode: MouseReadMode, read: KeyRead, wait: bo
 /// for any button passes over the buttons down on the command's own frame
 /// (noted as a mask).
 fn pad_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Option<bool>) -> i32 {
-    let bit = |code: i32| 1u16 << (code - PAD_CODE_FIRST);
     let matches = |code: i32| {
         (PAD_CODE_FIRST..PAD_CODE_FIRST + PAD_BUTTONS).contains(&code) && {
-            let now = input.held.pad_buttons & bit(code) != 0;
-            let before = input.previous.pad_buttons & bit(code) != 0;
+            let now = input.held.pad_buttons & pad_bit(code) != 0;
+            let before = input.previous.pad_buttons & pad_bit(code) != 0;
             key_matches(read, now, before, wait.is_some())
         }
     };
@@ -681,7 +705,7 @@ fn pad_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Option<
                 _ => 0,
             };
             (PAD_CODE_FIRST..PAD_CODE_FIRST + PAD_BUTTONS)
-                .find(|&code| matches(code) && noted & bit(code) == 0)
+                .find(|&code| matches(code) && noted & pad_bit(code) == 0)
                 .unwrap_or(0)
         }
     }

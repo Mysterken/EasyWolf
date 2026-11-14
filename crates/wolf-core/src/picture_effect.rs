@@ -115,7 +115,11 @@ fn scaled(steps: f64) -> f64 {
 
 /// `value` truncated toward 0. Tints stay within a few thousand.
 fn truncate(value: f64) -> i32 {
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float-to-int `as` saturates and maps NaN to 0, which is the intended truncation"
+    )]
     let value = value.trunc() as i32;
     value
 }
@@ -123,6 +127,10 @@ fn truncate(value: f64) -> i32 {
 impl PictureEffect {
     /// A channel value from a command parameter: `p / 2 + 100` (rounded
     /// toward 0), clamped to `0..=200`.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "`parameter / 2` is within +-2^30, so adding 100 cannot overflow"
+    )]
     pub fn channel(parameter: i32) -> i32 {
         (parameter / 2 + NEUTRAL).clamp(0, MAX_CHANNEL)
     }
@@ -148,19 +156,27 @@ impl Ease {
     }
 
     /// `to - (to - from) * remaining / duration`, rounded toward `to`.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "the differences are of `i32`s widened to `i64`, `remaining <= duration` keeps `step` within `gap`, and the divisor is at least 1"
+    )]
     fn current(&self) -> i32 {
         let gap = i64::from(self.to) - i64::from(self.from);
-        let step = gap * i64::from(self.remaining) / i64::from(self.duration.max(1));
+        let step = gap.wrapping_mul(i64::from(self.remaining)) / i64::from(self.duration.max(1));
         i32::try_from(i64::from(self.to) - step).unwrap_or(self.to)
     }
 
     /// [`Self::current`] in single precision, away from neutral, as the
     /// draw computes a color channel.
     fn current_f32(&self) -> f64 {
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "the draw computes the channel in single precision, so the integers round to `f32` on purpose"
+        )]
         let (to, gap, remaining, duration) = (
-            (self.to - NEUTRAL) as f32,
-            (self.to - self.from) as f32,
+            self.to.wrapping_sub(NEUTRAL) as f32,
+            self.to.wrapping_sub(self.from) as f32,
             self.remaining as f32,
             self.duration.max(1) as f32,
         );
@@ -201,15 +217,19 @@ impl Shake {
         if self.timer == 0 {
             // An endless shake alternates between two counts.
             if self.times >= ENDLESS_SHAKE && self.times % 2 == 0 {
-                self.times += 2;
+                self.times = self.times.wrapping_add(2);
             }
-            self.times -= 1;
+            self.times = self.times.wrapping_sub(1);
             self.timer = self.half_period.saturating_mul(2);
         }
     }
 
     /// The offset: out to the amplitude over the first half of the swing,
     /// back over the second, on the side the count's parity picks.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "`i32` and `u32` values widened to `i64` stay below 2^63 (`timer - half` and `half` are below 2^32, the amplitude within 2^31), and `half` is at least 1"
+    )]
     fn offset(&self) -> (i32, i32) {
         if self.times <= 0 {
             return (0, 0);
@@ -251,7 +271,13 @@ impl Blink {
 
     fn tick(&mut self) {
         if self.interval > 0 {
-            self.phase = (self.phase + 1) % self.cycle();
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "`interval > 0` was checked above, so the cycle length is at least 1"
+            )]
+            {
+                self.phase = self.phase.wrapping_add(1) % self.cycle();
+            }
         }
     }
 
@@ -310,8 +336,16 @@ impl AutoScale {
         if self.half == 0 || self.counter < 0 {
             return (0.0, 0.0);
         }
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "the operands are `i32`s widened to `i64`"
+        )]
         let wave = i64::from(self.half) - (i64::from(self.counter) - i64::from(self.half)).abs();
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "the draw computes the swell in single precision, so the integers round to `f32` on purpose"
+        )]
         let along = |amplitude: i32| f64::from(wave as f32 * amplitude as f32 / self.half as f32);
         (along(self.amplitude.0), along(self.amplitude.1))
     }
@@ -360,6 +394,10 @@ impl Zoom {
     fn restart(&mut self, centre: (i32, i32), percent: i32, duration: u32) {
         let span = i64::from(self.duration.max(1));
         let left = i64::from(self.remaining);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`i32` differences widened to `i64` times `remaining` stay below 2^63, `remaining <= duration` keeps the step within the difference, and `span` is at least 1"
+        )]
         let blend = |to: i32, from: i32| {
             let step = (i64::from(to) - i64::from(from)) * left / span;
             i32::try_from(i64::from(to) - step).unwrap_or(to)
@@ -388,7 +426,7 @@ impl Zoom {
     /// start percent becomes the target.
     fn tick(&mut self) {
         if self.remaining > 0 {
-            self.remaining -= 1;
+            self.remaining = self.remaining.saturating_sub(1);
             if self.remaining <= 0 {
                 self.from_percent = self.percent;
             }
@@ -407,10 +445,20 @@ impl Zoom {
                 percent: self.percent,
             });
         }
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "the draw computes the zoom in single precision, so the integers round to `f32` on purpose"
+        )]
         let left = self.remaining as f32 / self.duration as f32;
-        #[allow(clippy::cast_precision_loss)]
-        let at = |to: i32, from: i32| truncate(f64::from(to as f32 - (to - from) as f32 * left));
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "the draw computes the zoom in single precision, so the integers round to `f32` on purpose"
+        )]
+        let at = |to: i32, from: i32| {
+            truncate(f64::from(to as f32 - to.wrapping_sub(from) as f32 * left))
+        };
         Some(ZoomLook {
             centre: (
                 at(self.centre.0, self.from_centre.0),
@@ -644,26 +692,39 @@ impl PictureEffects {
     /// color, then blink, each sum truncated toward 0, in Game.exe's order
     /// of operations (so a full step of +100 gives 509, not 510).
     pub fn tint(&self) -> [i32; 3] {
-        [0, 1, 2].map(|i| {
-            let flash = if self.flash_remaining > 0 {
-                truncate(
-                    scaled(f64::from(self.flash_color[i] - NEUTRAL))
-                        * f64::from(self.flash_remaining)
-                        / f64::from(self.flash_duration.max(1)),
-                )
-            } else {
-                0
-            };
-            let color = truncate(scaled(self.color[i].current_f32()) + f64::from(flash));
-            if self.blink.interval > 0 {
-                let blink = scaled(f64::from(self.blink.color[i] - NEUTRAL))
-                    * self.blink.share_numerator()
-                    / f64::from(self.blink.interval);
-                truncate(blink + f64::from(color))
-            } else {
-                color
-            }
-        })
+        let mut tint = [0; 3];
+        let channels = self
+            .flash_color
+            .into_iter()
+            .zip(self.color)
+            .zip(self.blink.color);
+        for (out, ((flash_color, ease), blink_color)) in tint.iter_mut().zip(channels) {
+            *out = self.channel_tint(flash_color, &ease, blink_color);
+        }
+        tint
+    }
+
+    /// One channel of [`Self::tint`]: its flash target, its color ease and
+    /// its blink target.
+    fn channel_tint(&self, flash_color: i32, color: &Ease, blink_color: i32) -> i32 {
+        let flash = if self.flash_remaining > 0 {
+            truncate(
+                scaled(f64::from(flash_color.wrapping_sub(NEUTRAL)))
+                    * f64::from(self.flash_remaining)
+                    / f64::from(self.flash_duration.max(1)),
+            )
+        } else {
+            0
+        };
+        let color = truncate(scaled(color.current_f32()) + f64::from(flash));
+        if self.blink.interval > 0 {
+            let blink = scaled(f64::from(blink_color.wrapping_sub(NEUTRAL)))
+                * self.blink.share_numerator()
+                / f64::from(self.blink.interval);
+            truncate(blink + f64::from(color))
+        } else {
+            color
+        }
     }
 
     /// Percent points the auto scale adds to the picture's horizontal and

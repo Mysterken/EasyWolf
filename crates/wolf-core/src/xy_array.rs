@@ -76,7 +76,9 @@ impl XyArray {
         };
         let mut out = vec![0; usize::from(last) + 1];
         for (&(_, y), &value) in rows {
-            out[usize::from(y)] = value;
+            if let Some(slot) = out.get_mut(usize::from(y)) {
+                *slot = value;
+            }
         }
         out
     }
@@ -91,9 +93,14 @@ impl XyArray {
             return String::new();
         };
         let columns = self.column_count();
-        let mut lines = vec![vec![0; columns]; last + 1];
+        let mut lines = vec![vec![0; columns]; last.saturating_add(1)];
         for (&(x, y), &value) in &self.cells {
-            lines[usize::from(y)][usize::from(x)] = value;
+            if let Some(slot) = lines
+                .get_mut(usize::from(y))
+                .and_then(|line| line.get_mut(usize::from(x)))
+            {
+                *slot = value;
+            }
         }
         lines
             .iter()

@@ -29,13 +29,18 @@ const IDLE_CYCLE: u8 = 4;
 
 /// The accumulator value above which animation frequency `frequency`
 /// (clamped to `0..=6`) takes its next pattern.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "the index is clamped to `len - 1` of a constant, non-empty array"
+)]
 pub fn animation_threshold(frequency: u8) -> f64 {
     ANIM_THRESHOLDS[usize::from(frequency).min(ANIM_THRESHOLDS.len() - 1)]
 }
 
 /// The idle cycle step after `cycle_index`.
 pub(crate) fn next_cycle_index(cycle_index: u8) -> u8 {
-    (cycle_index + 1) % IDLE_CYCLE
+    cycle_index.wrapping_add(1) % IDLE_CYCLE
 }
 
 /// The sheet column at idle cycle step `cycle_index` for a character whose
@@ -44,6 +49,10 @@ pub(crate) fn next_cycle_index(cycle_index: u8) -> u8 {
 ///
 /// A base outside the 3-pattern sheet (`0..=2`) cycles around the neutral
 /// column 1, and the result stays on the sheet.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`base` is in `0..=2` and `step` in `0..4` after the reductions above, widened to `i32`"
+)]
 pub(crate) fn idle_pattern(base: u8, cycle_index: u8) -> usize {
     let base = if base > 2 { 1 } else { i32::from(base) };
     let step = i32::from(cycle_index % IDLE_CYCLE);
@@ -53,7 +62,11 @@ pub(crate) fn idle_pattern(base: u8, cycle_index: u8) -> usize {
         base + 2 - step
     };
     // Clamped to the sheet's columns, so it fits a usize.
-    #[allow(clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_sign_loss,
+        clippy::as_conversions,
+        reason = "the value is clamped to `0..=2` just above, so the sign cast is lossless"
+    )]
     {
         pattern.clamp(0, 2) as usize
     }
@@ -90,6 +103,13 @@ mod tests {
             })
             .collect();
         assert_eq!(steps, [0, 1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn the_cycle_index_wraps_instead_of_overflowing() {
+        // A corrupt save can hold any `u8`; 255 + 1 wraps to 0.
+        assert_eq!(next_cycle_index(255), 0);
+        assert_eq!(next_cycle_index(3), 0);
     }
 
     #[test]

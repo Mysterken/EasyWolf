@@ -146,9 +146,11 @@ pub(super) fn apply_database_file_io(
         };
         // The type grows to hold the file's rows.
         let rows = scope.dbs.row_count(kind, type_slot).unwrap_or(0);
-        let wanted = usize::try_from(row).map_or(0, |row| row + 1);
+        let wanted = usize::try_from(row).map_or(0, |row| row.saturating_add(1));
         if wanted > rows {
-            scope.dbs.insert_rows(kind, type_slot, rows, wanted - rows);
+            scope
+                .dbs
+                .insert_rows(kind, type_slot, rows, wanted.saturating_sub(rows));
         }
         // The cell flagged `<<!--DATANAME--!>>` is the row's name, not a field's: the cells
         // around it keep their field numbers.
@@ -255,12 +257,12 @@ pub(super) fn apply_database_lottery(
         .collect();
     let total: i64 = weights.iter().sum();
     let picked = if total > 0 {
-        let top = i32::try_from(total - 1).unwrap_or(i32::MAX);
+        let top = i32::try_from(total.saturating_sub(1)).unwrap_or(i32::MAX);
         let mut roll = i64::from(random.range_inclusive(0, top));
         weights
             .iter()
             .position(|&weight| {
-                roll -= weight;
+                roll = roll.saturating_sub(weight);
                 roll < 0
             })
             .and_then(|row| i32::try_from(row).ok())

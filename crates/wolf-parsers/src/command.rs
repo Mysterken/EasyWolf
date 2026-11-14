@@ -87,15 +87,15 @@ pub(crate) fn read_command(
     footer: CommandFooter,
 ) -> ParserResult<EventCommand> {
     let param_count = u8::read_le(p)?;
-    if param_count == 0 {
+    let Some(int_arg_count) = param_count.checked_sub(1) else {
         // Not seen in editor output, where a blank line is a 1-parameter opcode 0;
         // accepted as a bare blank line.
         skip_command_extra(p, footer)?;
         return Ok(EventCommand::blank());
-    }
+    };
 
     let command_type = u32::read_le(p)?;
-    let int_args = read_i32s(p, usize::from(param_count - 1))?;
+    let int_args = read_i32s(p, usize::from(int_arg_count))?;
     let branch_depth = u8::read_le(p)?;
     let string_count = u8::read_le(p)?;
     let str_args = read_strs(p, usize::from(string_count), encoding)?;
@@ -126,8 +126,8 @@ pub(crate) fn read_command(
 fn skip_command_extra(p: &mut Payload<'_>, footer: CommandFooter) -> ParserResult<()> {
     if footer == CommandFooter::Present {
         let extra_len = usize::from(u8::read_le(p)?);
-        let mut extra = [0u8; u8::MAX as usize];
-        p.read_exact(&mut extra[..extra_len])?;
+        let mut extra = vec![0u8; extra_len];
+        p.read_exact(&mut extra)?;
     }
     Ok(())
 }

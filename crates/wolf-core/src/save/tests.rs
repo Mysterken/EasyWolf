@@ -831,3 +831,27 @@ fn a_version_1_snapshot_loads_with_no_half_tile_and_no_followers() {
         Some(data)
     );
 }
+
+#[test]
+fn map_tiles_keep_the_stream_order_and_refuse_a_ragged_grid() {
+    // Two layers of 3 columns by 2 rows, held row by row.
+    let tiles: Vec<u32> = (0..12).collect();
+    let map = MapTiles::from_rows((3, 2, 2), &tiles).unwrap();
+    assert_eq!(map.ids, [0, 3, 1, 4, 2, 5, 6, 9, 7, 10, 8, 11]);
+    assert_eq!(MapTiles::from_rows((3, 2, 2), &tiles[..11]), None);
+    assert_eq!(MapTiles::from_rows((u32::MAX, u32::MAX, 2), &tiles), None);
+    // No cell, no id.
+    assert_eq!(MapTiles::from_rows((0, 5, 3), &[]).unwrap().ids, []);
+    assert_eq!(MapTiles::from_rows((3, 2, 0), &[]).unwrap().ids, []);
+    // An id the stream cannot hold.
+    assert_eq!(MapTiles::from_rows((1, 1, 1), &[u32::MAX]), None);
+}
+
+#[test]
+fn a_global_number_past_the_ids_is_none() {
+    assert_eq!(global_number(0, 7), Some(7));
+    assert_eq!(global_number(2, 5), Some(2 * BANK_SIZE + 5));
+    assert_eq!(global_number(u32::MAX, 0), None);
+    assert_eq!(global_number(0, u32::MAX), Some(u32::MAX));
+    assert_eq!(global_number(1, u32::MAX), None);
+}

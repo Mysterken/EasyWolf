@@ -235,6 +235,10 @@ impl ScreenTransition {
 
     /// The frozen frame over the scene this frame, while a transition
     /// draws.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "an `i32` widened to `i64` times 255 cannot overflow, and the divisor is at least 1"
+    )]
     pub fn overlay(&self) -> Option<TransitionOverlay> {
         let run = self.run?;
         let alpha = i64::from(run.drawn) * 255 / i64::from(run.total.max(1));

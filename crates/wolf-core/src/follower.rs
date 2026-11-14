@@ -149,7 +149,9 @@ impl Follower {
         if from == to {
             return;
         }
-        if let Some(facing) = Direction::from_delta(to.x - from.x, to.y - from.y) {
+        if let Some(facing) =
+            Direction::from_delta(to.x.wrapping_sub(from.x), to.y.wrapping_sub(from.y))
+        {
             self.facing = facing;
         }
         self.target_x = to.x.div_euclid(UNITS_PER_TILE);
@@ -204,7 +206,7 @@ impl Follower {
         self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
         if self.accumulator > animation_threshold(self.animation_frequency) {
             self.accumulator = 0.0;
-            self.cycle_index = (self.cycle_index + 1) % 4;
+            self.cycle_index = self.cycle_index.wrapping_add(1) % 4;
         }
     }
 
@@ -217,13 +219,20 @@ impl Follower {
     /// Sprite sheet column to draw (0: left foot, 1: neutral, 2: right foot).
     pub fn animation_column(&self) -> usize {
         if self.is_moving {
-            WALK_CYCLE_SEQUENCE[usize::from(self.cycle_index % 4)]
+            WALK_CYCLE_SEQUENCE
+                .get(usize::from(self.cycle_index % 4))
+                .copied()
+                .unwrap_or(NEUTRAL_COLUMN)
         } else {
             NEUTRAL_COLUMN
         }
     }
 
     /// Pixel position for rendering, interpolated between tiles while moving.
+    #[allow(
+        clippy::as_conversions,
+        reason = "half-tile positions and their differences are far below 2^24, so the i32 to f32 conversions are exact"
+    )]
     pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
         let unit = tile_size / UNITS_PER_TILE as f32;
         let at = self.position();
@@ -231,8 +240,8 @@ impl Follower {
         if self.is_moving && self.step_duration > 0 {
             let to = self.target_position();
             let t = f32::from(self.step_progress) / f32::from(self.step_duration);
-            x += (to.x - at.x) as f32 * t;
-            y += (to.y - at.y) as f32 * t;
+            x += to.x.wrapping_sub(at.x) as f32 * t;
+            y += to.y.wrapping_sub(at.y) as f32 * t;
         }
         (x * unit, y * unit)
     }
@@ -367,5 +376,16 @@ mod tests {
         follower.advance_step_by(1);
         assert!(!follower.cancel_unstarted_step());
         assert!(follower.is_moving);
+    }
+
+    #[test]
+    fn a_walk_cycle_index_at_the_top_of_its_range_wraps_to_the_first_pose() {
+        // A restored body can hold any index; one past 255 must not overflow.
+        let mut follower = Follower::new(1);
+        follower.cycle_index = u8::MAX;
+        follower.accumulator = f64::MAX;
+        follower.advance_animation(1);
+        assert_eq!(follower.cycle_index, 0);
+        assert_eq!(follower.accumulator, 0.0);
     }
 }

@@ -1230,3 +1230,14 @@ fn the_move_speed_sets_the_step_duration() {
     player.move_speed = 200;
     assert_eq!(player.step_ticks(), 1);
 }
+
+#[test]
+fn a_walk_cycle_index_at_the_top_of_its_range_wraps_to_the_first_pose() {
+    // A saved body can hold any index; one past 255 must not overflow.
+    let mut player = Player::new(0, 0);
+    player.cycle_index = u8::MAX;
+    player.accumulator = f64::MAX;
+    player.advance_animation(1);
+    assert_eq!(player.cycle_index, 0);
+    assert_eq!(player.accumulator, 0.0);
+}

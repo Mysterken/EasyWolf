@@ -89,7 +89,15 @@ impl ChoiceHitLayout {
         match self.form {
             ChoiceHitForm::Modern => {
                 let multiplier = settings.multiplier.max(1);
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "the divisor is at least 1 (`max(1)` above), so neither a zero division nor `MIN / -1` can occur"
+                )]
                 let reach = settings.margin.0.min(MODERN_REACH) / multiplier;
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "the divisor is at least 1 (`max(1)` above), so neither a zero division nor `MIN / -1` can occur"
+                )]
                 let overhang = MODERN_OVERHANG / multiplier;
                 (
                     self.x.saturating_sub(reach),

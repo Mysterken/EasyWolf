@@ -207,8 +207,16 @@ const OPAQUE: u8 = u8::MAX;
 /// divides by 1), as the drawn opacity: below 0 (after the last frame) is
 /// 0.
 fn fade_opacity(start: i32, remaining: i32, total: i32) -> u8 {
-    let value = i64::from(start) * i64::from(remaining) / i64::from(total.max(1));
+    let value = i64::from(start)
+        .saturating_mul(i64::from(remaining))
+        .checked_div(i64::from(total.max(1)))
+        .unwrap_or(0);
     u8::try_from(value.clamp(0, i64::from(OPAQUE))).unwrap_or(OPAQUE)
+}
+
+/// `a - b` as an `i64`, which the difference of two `i32`s cannot overflow.
+fn gap(a: i32, b: i32) -> i64 {
+    i64::from(a).wrapping_sub(i64::from(b))
 }
 
 /// Movement directions of route commands `0..=7` and `8..=15`.
@@ -670,7 +678,7 @@ impl EventActor {
     /// "Half-Tile Up" shown after the load is drawn half a tile up).
     pub fn place(&mut self, page: Option<&WolfEventPage>) {
         let at = contact::placed(0, 0, page);
-        self.shift = (-at.x, -at.y);
+        self.shift = (at.x.wrapping_neg(), at.y.wrapping_neg());
     }
 
     /// Takes the shift of `page`, a page shown after the load. An event
@@ -681,7 +689,10 @@ impl EventActor {
         let before = self.shift;
         self.place(Some(page));
         if self.moved {
-            let (dx, dy) = (self.shift.0 - before.0, self.shift.1 - before.1);
+            let (dx, dy) = (
+                self.shift.0.wrapping_sub(before.0),
+                self.shift.1.wrapping_sub(before.1),
+            );
             self.translate_body(dx, dy);
         }
     }
@@ -780,6 +791,10 @@ impl EventActor {
     /// the body's interpolated position ([`Player::render_position`]) less
     /// the half-tile shift, which Game.exe applies to the drawing as it does
     /// to [`Self::position`].
+    #[allow(
+        clippy::as_conversions,
+        reason = "the shift is 0 or 1 half tile and `UNITS_PER_TILE` is 2, so the i32 to f32 conversions are exact"
+    )]
     pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
         let (x, y) = self.body.render_position(tile_size);
         let unit = tile_size / contact::UNITS_PER_TILE as f32;
@@ -816,12 +831,8 @@ impl EventActor {
         let delta = half
             .wrapping_mul(half)
             .wrapping_sub(diff.wrapping_mul(diff));
-        let divisor = if tile_size > 0 { 160 / tile_size } else { 0 };
-        let arc = if divisor > 0 {
-            delta.wrapping_mul(3) / divisor
-        } else {
-            0
-        };
+        let divisor = 160_i32.checked_div(tile_size.max(0)).unwrap_or(0);
+        let arc = delta.wrapping_mul(3).checked_div(divisor).unwrap_or(0);
         arc.wrapping_add(self.height)
     }
 
@@ -881,45 +892,46 @@ impl EventActor {
     /// pixel offsets and looping maps.
     pub fn face_toward(&mut self, hero: HalfPoint, diagonal_sprites: bool) {
         let here = self.position();
-        let dx = i64::from(here.x) - i64::from(hero.x);
-        let dy = i64::from(here.y) - i64::from(hero.y);
+        let dx = gap(here.x, hero.x);
+        let dy = gap(here.y, hero.y);
         if (dx == 0 && dy == 0) || self.has_option(page_options::FIXED_DIRECTION) {
             return;
         }
         let (ax, ay) = (dx.abs(), dy.abs());
         let facing = self.body.facing;
-        self.body.facing = if ax > 0 && ay > 0 && 3 * ax >= ay && 3 * ay >= ax {
-            // The hero is left of the event (dx > 0) or right of it, and
-            // above it (dy > 0) or below.
-            let (side, diagonal) = match (dx > 0, dy > 0) {
-                (true, true) => (Direction::Left, Direction::UpLeft),
-                (true, false) => (Direction::Left, Direction::DownLeft),
-                (false, true) => (Direction::Right, Direction::UpRight),
-                (false, false) => (Direction::Right, Direction::DownRight),
-            };
-            let vertical = if dy > 0 {
+        self.body.facing =
+            if ax > 0 && ay > 0 && ax.saturating_mul(3) >= ay && ay.saturating_mul(3) >= ax {
+                // The hero is left of the event (dx > 0) or right of it, and
+                // above it (dy > 0) or below.
+                let (side, diagonal) = match (dx > 0, dy > 0) {
+                    (true, true) => (Direction::Left, Direction::UpLeft),
+                    (true, false) => (Direction::Left, Direction::DownLeft),
+                    (false, true) => (Direction::Right, Direction::UpRight),
+                    (false, false) => (Direction::Right, Direction::DownRight),
+                };
+                let vertical = if dy > 0 {
+                    Direction::Up
+                } else {
+                    Direction::Down
+                };
+                if diagonal_sprites {
+                    diagonal
+                } else if facing == side.opposite() {
+                    side
+                } else {
+                    vertical
+                }
+            } else if ax > ay {
+                if dx > 0 {
+                    Direction::Left
+                } else {
+                    Direction::Right
+                }
+            } else if dy > 0 {
                 Direction::Up
             } else {
                 Direction::Down
             };
-            if diagonal_sprites {
-                diagonal
-            } else if facing == side.opposite() {
-                side
-            } else {
-                vertical
-            }
-        } else if ax > ay {
-            if dx > 0 {
-                Direction::Left
-            } else {
-                Direction::Right
-            }
-        } else if dy > 0 {
-            Direction::Up
-        } else {
-            Direction::Down
-        };
     }
 
     /// The event starts as the main event (any trigger but
@@ -1257,8 +1269,9 @@ impl EventActor {
         host: &mut impl RouteHost,
     ) {
         let here = self.position();
-        let distance = (i64::from(here.x) - i64::from(context.hero.x)).abs()
-            + (i64::from(here.y) - i64::from(context.hero.y)).abs();
+        let distance = gap(here.x, context.hero.x)
+            .abs()
+            .saturating_add(gap(here.y, context.hero.y).abs());
         if distance >= TOWARD_HERO_RANGE {
             self.random_step(context, host);
             return;
@@ -1302,8 +1315,8 @@ impl EventActor {
         host: &mut impl RouteHost,
     ) -> bool {
         let here = self.position();
-        let dx = i64::from(here.x) - i64::from(context.hero.x);
-        let dy = i64::from(here.y) - i64::from(context.hero.y);
+        let dx = gap(here.x, context.hero.x);
+        let dy = gap(here.y, context.hero.y);
         if dx == 0 && dy == 0 {
             return false;
         }
@@ -1336,9 +1349,9 @@ impl EventActor {
                 let (mut ax, mut ay) = (dx.abs(), dy.abs());
                 if ax == ay {
                     if host.random() & 1 == 0 {
-                        ax += 1;
+                        ax = ax.saturating_add(1);
                     } else {
-                        ay += 1;
+                        ay = ay.saturating_add(1);
                     }
                 }
                 let (first, second, second_off) = if ax > ay {
@@ -1378,7 +1391,7 @@ impl EventActor {
             };
             let outcome = self.run(command, flags, common_event, context, host);
             if outcome != Outcome::Retry {
-                *index += 1;
+                *index = index.saturating_add(1);
             }
             if outcome != Outcome::Next || self.wait > 0 {
                 return false;
@@ -1387,6 +1400,10 @@ impl EventActor {
     }
 
     /// Runs `command`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a flat match over the route command table, one short arm per command, mirroring Game.exe's dispatch"
+    )]
     fn run<C: CollisionWorld>(
         &mut self,
         command: &RouteCommand,
@@ -1414,11 +1431,11 @@ impl EventActor {
         let done = |done: bool| if done { Outcome::Done } else { Outcome::Retry };
         match command.id {
             route::MOVE_FIRST..=route::MOVE_LAST => {
-                let direction = ROUTE_DIRECTIONS[usize::from(command.id - route::MOVE_FIRST)];
+                let direction = route_direction(command.id, route::MOVE_FIRST);
                 done(self.step(direction, flags, context))
             }
             route::FACE_FIRST..=route::FACE_LAST => {
-                self.face(ROUTE_DIRECTIONS[usize::from(command.id - route::FACE_FIRST)]);
+                self.face(route_direction(command.id, route::FACE_FIRST));
                 Outcome::Done
             }
             route::RANDOM_MOVE => {
@@ -1518,14 +1535,18 @@ impl EventActor {
                 Outcome::Next
             }
             route::OPTION_FIRST..=route::OPTION_LAST => {
-                let index = command.id - route::OPTION_FIRST;
+                let index = command.id.saturating_sub(route::OPTION_FIRST);
+                // Five options, each set by an even command and cleared by the odd one after it.
                 let option = [
                     page_options::IDLE_ANIMATION,
                     page_options::WALK_ANIMATION,
                     page_options::FIXED_DIRECTION,
                     page_options::PASS_THROUGH,
                     page_options::ABOVE_CHARACTERS,
-                ][usize::from(index / 2)];
+                ]
+                .get(usize::from(index / 2))
+                .copied()
+                .unwrap_or(0);
                 if index.is_multiple_of(2) {
                     self.options |= option;
                 } else {
@@ -1564,11 +1585,14 @@ impl EventActor {
                 Outcome::Next
             }
             route::PATTERN_1 | route::PATTERN_2 | route::PATTERN_3 => {
-                self.pattern = command.id - route::PATTERN_1;
+                self.pattern = command.id.saturating_sub(route::PATTERN_1);
                 Outcome::Next
             }
             route::PATTERN_4 | route::PATTERN_5 => {
-                self.pattern = command.id - route::PATTERN_4 + 3;
+                self.pattern = command
+                    .id
+                    .saturating_sub(route::PATTERN_4)
+                    .saturating_add(3);
                 Outcome::Next
             }
             route::SET_HEIGHT => {
@@ -1702,6 +1726,10 @@ impl EventActor {
     fn turn(&mut self, right: bool) {
         let (dx, dy) = self.body.facing.to_delta();
         // Screen y points down: a right turn maps (dx, dy) to (-dy, dx).
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "a direction's delta is -1, 0 or 1, so negating it cannot overflow"
+        )]
         let turned = if right {
             Direction::from_delta(-dy, dx)
         } else {
@@ -1922,9 +1950,9 @@ impl EventActor {
                 let (mut along_x, mut along_y) = (dx.unsigned_abs(), dy.unsigned_abs());
                 if along_x == along_y {
                     if host.random() & 1 == 0 {
-                        along_x += 1;
+                        along_x = along_x.saturating_add(1);
                     } else {
-                        along_y += 1;
+                        along_y = along_y.saturating_add(1);
                     }
                 }
                 let horizontal = if dx < 1 {
@@ -2044,6 +2072,10 @@ fn approach_event_goal<C>(id: i32, context: &RouteContext<'_, C>) -> Option<(i32
             (event.half.0, event.half.1, event.fraction)
         }
         ..=-3 => {
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "`id` is at most -3 in this arm, so `-3 - id` is between 0 and `i32::MAX - 2`"
+            )]
             let index = usize::try_from(-3 - id).ok()?;
             let follower = context.followers.get(index)?;
             let at = follower.target_position();
@@ -2062,8 +2094,10 @@ fn follower_fraction(follower: &Follower, tile_size: i32) -> i32 {
     if !follower.is_moving {
         return 0;
     }
-    i32::from(follower.step_progress) * (tile_size / UNITS_PER_TILE)
-        / i32::from(follower.step_duration.max(1))
+    i32::from(follower.step_progress)
+        .wrapping_mul(tile_size / UNITS_PER_TILE)
+        .checked_div(i32::from(follower.step_duration.max(1)))
+        .unwrap_or(0)
 }
 
 /// Random Move's direction from the raw value `roll`: with
@@ -2118,8 +2152,17 @@ fn random_facing(
         5 => fallback(Direction::DownRight, Direction::Right, Direction::Down),
         6 => fallback(Direction::UpLeft, Direction::Left, Direction::Up),
         7 => fallback(Direction::UpRight, Direction::Right, Direction::Up),
-        n => STRAIGHT[usize::try_from(n).ok()?],
+        n => *STRAIGHT.get(usize::try_from(n).ok()?)?,
     })
+}
+
+/// The direction of the movement or turn command `id`, `first` being the first command of its
+/// range of eight (the arm that calls this matches that range).
+fn route_direction(id: u8, first: u8) -> Direction {
+    ROUTE_DIRECTIONS
+        .get(usize::from(id.saturating_sub(first)))
+        .copied()
+        .unwrap_or_default()
 }
 
 /// A route setting value clamped to `0..=6`.
@@ -2131,8 +2174,8 @@ fn level(value: i32) -> u8 {
 /// (vertical on ties); `None` when they are the same tile. Provisional:
 /// the axis choice is not confirmed in Game.exe.
 fn toward(from: (i32, i32), to: (i32, i32)) -> Option<Direction> {
-    let dx = i64::from(to.0) - i64::from(from.0);
-    let dy = i64::from(to.1) - i64::from(from.1);
+    let dx = gap(to.0, from.0);
+    let dy = gap(to.1, from.1);
     if dx == 0 && dy == 0 {
         None
     } else if dx.abs() > dy.abs() {

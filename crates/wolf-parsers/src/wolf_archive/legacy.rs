@@ -6,6 +6,8 @@
 //! the upper-case names of its directories. Version `0x064` is `ChaCha20` with
 //! one fixed key and nonce for the table and every file.
 
+use super::{repeating_xor, split_position, split_u64};
+
 /// Length of the repeating key of the older v8 versions.
 pub(super) const KEY7_LEN: usize = 7;
 
@@ -70,7 +72,7 @@ pub(super) fn file_key(
     upper_name: &[u8],
     upper_dirs_nearest_first: &[&[u8]],
 ) -> [u8; 7] {
-    let mut text = Vec::with_capacity(seed.len() + upper_name.len());
+    let mut text = Vec::with_capacity(seed.len().saturating_add(upper_name.len()));
     text.extend_from_slice(seed);
     text.extend_from_slice(upper_name);
     for dir in upper_dirs_nearest_first {
@@ -82,10 +84,7 @@ pub(super) fn file_key(
 /// XORs `data` with the repeating `key`, as if `data` began at stream
 /// position `start`.
 pub(super) fn key7_xor(key: &[u8; KEY7_LEN], data: &mut [u8], start: u64) {
-    let start = (start % KEY7_LEN as u64) as usize;
-    for (i, byte) in data.iter_mut().enumerate() {
-        *byte ^= key[(start + i) % KEY7_LEN];
-    }
+    repeating_xor(key, data, start);
 }
 
 /// The `ChaCha20` key of crypt version `0x064`.
@@ -101,15 +100,20 @@ const CHACHA_NONCE: [u8; 12] = [
 
 const CHACHA_BLOCK: usize = 64;
 
-fn quarter_round(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
-    state[a] = state[a].wrapping_add(state[b]);
-    state[d] = (state[d] ^ state[a]).rotate_left(16);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_left(12);
-    state[a] = state[a].wrapping_add(state[b]);
-    state[d] = (state[d] ^ state[a]).rotate_left(8);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_left(7);
+/// The `ChaCha` quarter round on the four distinct state words at `indices`.
+fn quarter_round(state: &mut [u32; 16], indices: [usize; 4]) {
+    // The callers pass constant distinct indices below 16.
+    let Ok([a, b, c, d]) = state.get_disjoint_mut(indices) else {
+        return;
+    };
+    *a = a.wrapping_add(*b);
+    *d = (*d ^ *a).rotate_left(16);
+    *c = c.wrapping_add(*d);
+    *b = (*b ^ *c).rotate_left(12);
+    *a = a.wrapping_add(*b);
+    *d = (*d ^ *a).rotate_left(8);
+    *c = c.wrapping_add(*d);
+    *b = (*b ^ *c).rotate_left(7);
 }
 
 /// One 64-byte keystream block (RFC 8439 §2.3) for `counter`.
@@ -127,14 +131,14 @@ fn chacha_block(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> [u8; CHACHA_B
     }
     let mut state = initial;
     for _ in 0..10 {
-        quarter_round(&mut state, 0, 4, 8, 12);
-        quarter_round(&mut state, 1, 5, 9, 13);
-        quarter_round(&mut state, 2, 6, 10, 14);
-        quarter_round(&mut state, 3, 7, 11, 15);
-        quarter_round(&mut state, 0, 5, 10, 15);
-        quarter_round(&mut state, 1, 6, 11, 12);
-        quarter_round(&mut state, 2, 7, 8, 13);
-        quarter_round(&mut state, 3, 4, 9, 14);
+        quarter_round(&mut state, [0, 4, 8, 12]);
+        quarter_round(&mut state, [1, 5, 9, 13]);
+        quarter_round(&mut state, [2, 6, 10, 14]);
+        quarter_round(&mut state, [3, 7, 11, 15]);
+        quarter_round(&mut state, [0, 5, 10, 15]);
+        quarter_round(&mut state, [1, 6, 11, 12]);
+        quarter_round(&mut state, [2, 7, 8, 13]);
+        quarter_round(&mut state, [3, 4, 9, 14]);
     }
     let mut out = [0u8; CHACHA_BLOCK];
     let (out_words, _) = out.as_chunks_mut::<4>();
@@ -148,16 +152,19 @@ fn chacha_block(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> [u8; CHACHA_B
 /// began at stream position `position`. The counter of the stream's first
 /// block is 1.
 fn chacha_xor_with(key: &[u8; 32], nonce: &[u8; 12], data: &mut [u8], position: u64) {
-    let mut block_index = position / CHACHA_BLOCK as u64;
-    let mut skip = (position % CHACHA_BLOCK as u64) as usize;
+    let (mut block_index, mut skip) = split_position(position, CHACHA_BLOCK);
     let mut rest = data;
     while !rest.is_empty() {
         // The counter is 32 bits wide and wraps like the original's.
-        let counter = block_index.wrapping_add(1) as u32;
+        let (counter, _) = split_u64(block_index.wrapping_add(1));
         let stream = chacha_block(key, nonce, counter);
-        let take = (CHACHA_BLOCK - skip).min(rest.len());
-        let (now, later) = rest.split_at_mut(take);
-        for (byte, k) in now.iter_mut().zip(&stream[skip..]) {
+        // `skip` is below the block length, so the rest of the block is never
+        // empty.
+        let Some(mask) = stream.get(skip..) else {
+            break;
+        };
+        let (now, later) = rest.split_at_mut(mask.len().min(rest.len()));
+        for (byte, k) in now.iter_mut().zip(mask) {
             *byte ^= k;
         }
         rest = later;

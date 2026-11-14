@@ -225,6 +225,21 @@ impl VarRef {
     }
 }
 
+/// `n` as an index; `usize::MAX` (never in range) where `usize` is narrower
+/// than 32 bits.
+fn index(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+/// `n` split into the block of `per_block` slots it falls in and the slot
+/// within it (`(0, 0)` for an empty block size, which no caller passes).
+fn split(n: u32, per_block: u32) -> (u32, usize) {
+    (
+        n.checked_div(per_block).unwrap_or(0),
+        index(n.checked_rem(per_block).unwrap_or(0)),
+    )
+}
+
 impl VarRef {
     pub fn decode(raw: i32) -> Self {
         let offset = |base: i32, span: i32| {
@@ -237,18 +252,16 @@ impl VarRef {
         }
         if let Some(n) = offset(MAP_EVENT_SELF_BASE, MAP_EVENT_SELF_SPAN) {
             let per_event = u32::try_from(SELF_VARIABLE_COUNT).unwrap_or(u32::MAX);
-            return Self::MapEventSelf {
-                event_id: n / per_event,
-                slot: (n % per_event) as usize,
-            };
+            let (event_id, slot) = split(n, per_event);
+            return Self::MapEventSelf { event_id, slot };
         }
         let self_span = i32::try_from(SELF_VARIABLE_COUNT).unwrap_or(i32::MAX);
         if let Some(n) = offset(SELF_BASE, self_span) {
-            return Self::SelfVar(n as usize);
+            return Self::SelfVar(index(n));
         }
         let common_span = i32::try_from(COMMON_SELF_COUNT).unwrap_or(i32::MAX);
         if let Some(n) = offset(COMMON_SELF_BASE, common_span) {
-            return Self::CommonSelf(n as usize);
+            return Self::CommonSelf(index(n));
         }
         if let Some(n) = offset(NORMAL_BASE, NORMAL_SPAN) {
             return Self::Normal(n);
@@ -278,27 +291,23 @@ impl VarRef {
             let fields = CHARACTER_FIELDS;
             return if n >= THIS_EVENT_OFFSET {
                 Self::ThisEventCharacter {
-                    field: (n % fields) as usize,
+                    field: split(n, fields).1,
                 }
             } else if n >= HERO_OFFSET {
-                let n = n - HERO_OFFSET;
+                let (character, field) = split(n.saturating_sub(HERO_OFFSET), fields);
                 Self::Character {
-                    character: (n / fields) as usize,
-                    field: (n % fields) as usize,
+                    character: index(character),
+                    field,
                 }
             } else {
-                Self::MapEventCharacter {
-                    event_id: n / fields,
-                    field: (n % fields) as usize,
-                }
+                let (event_id, field) = split(n, fields);
+                Self::MapEventCharacter { event_id, field }
             };
         }
         if let Some(n) = offset(OTHER_COMMON_SELF_BASE, OTHER_COMMON_SELF_SPAN) {
             let per_event = u32::try_from(COMMON_SELF_COUNT).unwrap_or(u32::MAX);
-            return Self::OtherCommonSelf {
-                common_event: n / per_event,
-                slot: (n % per_event) as usize,
-            };
+            let (common_event, slot) = split(n, per_event);
+            return Self::OtherCommonSelf { common_event, slot };
         }
         Self::Unsupported(raw)
     }
@@ -440,11 +449,15 @@ impl VariableStore {
                     .self_vars
                     .entry((scope.map_id, scope.event_id))
                     .or_default();
-                vars[n] = value;
+                if let Some(cell) = vars.get_mut(n) {
+                    *cell = value;
+                }
             }
             VarRef::MapEventSelf { event_id, slot } => {
                 let vars = self.self_vars.entry((scope.map_id, event_id)).or_default();
-                vars[slot] = value;
+                if let Some(cell) = vars.get_mut(slot) {
+                    *cell = value;
+                }
             }
             VarRef::Normal(n) => {
                 self.globals.insert(n, value);
@@ -536,6 +549,10 @@ impl VariableStore {
             _ => return false,
         };
         match write {
+            #[allow(
+                clippy::as_conversions,
+                reason = "`Direction` is `repr(u8)` with the numpad values as discriminants"
+            )]
             HeroWrite::Facing(facing) => self.hero.facing = i32::from(facing as u8),
             HeroWrite::PixelX(x) => self.hero.pixel.0 = x,
             HeroWrite::PixelY(y) => self.hero.pixel.1 = y,
@@ -687,7 +704,12 @@ impl CommonSelf {
         if !COMMON_SELF_STRINGS.contains(&n) {
             return false;
         }
-        let slot = &mut self.strings[n - COMMON_SELF_STRINGS.start];
+        let Some(slot) = n
+            .checked_sub(COMMON_SELF_STRINGS.start)
+            .and_then(|i| self.strings.get_mut(i))
+        else {
+            return false;
+        };
         value.clone_into(slot);
         true
     }

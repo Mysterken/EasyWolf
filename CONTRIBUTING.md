@@ -46,9 +46,11 @@ no disassembly addresses anywhere) and `just lint-extra` (ruff on the Python
 tools, typos, shellcheck, actionlint and zizmor on the workflows; they run
 through `uvx`, so [uv](https://docs.astral.sh/uv/) is the only thing to install).
 `just deny` checks the dependency licenses and advisories against `deny.toml`
-(`cargo install cargo-deny --locked`). `just lint-strict` reports the warnings
-of the stricter clippy lints in `wolf-core` and `wolf-parsers`; it is not a
-gate. `just secrets` scans the history with
+(`cargo install cargo-deny --locked`). The stricter clippy lints (no `unwrap`, unchecked
+index, plain arithmetic on data or `as` cast) are `deny` in the library code of `wolf-core`
+and `wolf-parsers`; a site that is sound by construction takes a local
+`#[allow(clippy::<lint>, reason = "...")]`. `just lint-strict` reports them, plus the
+platform calls the two crates must not make. `just secrets` scans the history with
 [gitleaks](https://github.com/gitleaks/gitleaks).
 
 ### Continuous integration

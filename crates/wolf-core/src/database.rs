@@ -173,13 +173,18 @@ impl DynamicTypes {
         }
         let rows = self.types.entry(name.to_owned()).or_default();
         if rows.len() <= row {
-            rows.resize_with(row + 1, Vec::new);
+            rows.resize_with(row.saturating_add(1), Vec::new);
         }
-        let cells = &mut rows[row];
+        let Some(cells) = rows.get_mut(row) else {
+            return false;
+        };
         if cells.len() <= field {
-            cells.resize(field + 1, DbCell::Int(0));
+            cells.resize(field.saturating_add(1), DbCell::Int(0));
         }
-        cells[field] = cell;
+        let Some(slot) = cells.get_mut(field) else {
+            return false;
+        };
+        *slot = cell;
         true
     }
 
@@ -236,7 +241,7 @@ impl Databases {
         Some(std::array::from_fn(|bank| {
             database
                 .types
-                .get(FIRST_BANK_TYPE + bank)
+                .get(FIRST_BANK_TYPE.saturating_add(bank))
                 .map_or(1, |ty| ty.data.len().max(1))
         }))
     }
@@ -303,8 +308,12 @@ impl Databases {
                         ty.fields
                             .iter()
                             .map(|field| match field.value_index {
-                                DbValueIndex::Int(slot) => FIELD_INT_BASE + slot_info(slot),
-                                DbValueIndex::String(slot) => FIELD_STRING_BASE + slot_info(slot),
+                                DbValueIndex::Int(slot) => {
+                                    FIELD_INT_BASE.saturating_add(slot_info(slot))
+                                }
+                                DbValueIndex::String(slot) => {
+                                    FIELD_STRING_BASE.saturating_add(slot_info(slot))
+                                }
                                 DbValueIndex::Unassigned => 0,
                             })
                             .collect()
@@ -513,7 +522,9 @@ impl Databases {
                 // first type. Game.exe restarts the borrow count here; keeping it
                 // makes a malformed chain end instead of recursing for ever.
                 let above = self.database(kind).and_then(|database| {
-                    database.types[..type_index]
+                    database
+                        .types
+                        .get(..type_index)?
                         .iter()
                         .rposition(|t| t.name_source != NAME_SOURCE_TYPE_ABOVE)
                 });
@@ -535,7 +546,7 @@ impl Databases {
                 if same_source || depth >= NAME_BORROW_DEPTH_LIMIT {
                     return "";
                 }
-                self.resolved_row_name(other, other_type, row, depth + 1)
+                self.resolved_row_name(other, other_type, row, depth.saturating_add(1))
             }
             _ => "",
         }
@@ -710,8 +721,11 @@ impl Databases {
         while db_type.data.len() <= to {
             db_type.data.push(blank_row(&db_type.fields));
         }
-        let name = db_type.data[to].name.clone();
-        db_type.data[to] = DbDataEntry { name, ..source };
+        let Some(target) = db_type.data.get_mut(to) else {
+            return false;
+        };
+        let name = target.name.clone();
+        *target = DbDataEntry { name, ..source };
         true
     }
 
@@ -745,7 +759,9 @@ impl Databases {
         if start_row >= total || end.saturating_sub(start_row) <= 1 {
             return true;
         }
-        let rows = &mut db_type.data[start_row..end];
+        let Some(rows) = db_type.data.get_mut(start_row..end) else {
+            return true;
+        };
         let order = |ordering: std::cmp::Ordering| {
             if descending {
                 ordering.reverse()
@@ -839,7 +855,7 @@ pub fn expand_index_macro(name: &str, index: usize) -> String {
     let mut rest = name;
     while let Some(at) = rest.find('\\') {
         out.push_str(&rest[..at]);
-        let after = &rest[at + 1..];
+        let after = &rest[at.saturating_add(1)..];
         if let Some(tail) = after.strip_prefix('\\') {
             out.push_str("\\\\");
             rest = tail;
@@ -848,7 +864,7 @@ pub fn expand_index_macro(name: &str, index: usize) -> String {
         {
             let by = i64::from(parse_leading_int(&arg[..end]));
             out.push_str(&index.saturating_add(by).to_string());
-            rest = &arg[end + 1..];
+            rest = &arg[end.saturating_add(1)..];
         } else {
             out.push('\\');
             rest = after;
@@ -867,13 +883,15 @@ fn blank_row(fields: &[wolf_parsers::DbFieldSchema]) -> DbDataEntry {
         match field.value_index {
             DbValueIndex::Int(slot) => {
                 if int_values.len() <= slot {
-                    int_values.resize(slot + 1, 0);
+                    int_values.resize(slot.saturating_add(1), 0);
                 }
-                int_values[slot] = i32::from_ne_bytes(field.default_value.to_ne_bytes());
+                if let Some(cell) = int_values.get_mut(slot) {
+                    *cell = i32::from_ne_bytes(field.default_value.to_ne_bytes());
+                }
             }
             DbValueIndex::String(slot) => {
                 if string_values.len() <= slot {
-                    string_values.resize(slot + 1, WolfString::default());
+                    string_values.resize(slot.saturating_add(1), WolfString::default());
                 }
             }
             DbValueIndex::Unassigned => {}

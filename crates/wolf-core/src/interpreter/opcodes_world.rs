@@ -10,7 +10,9 @@ pub(super) fn route_target(id: i32, running: EventScope) -> Option<RouteTarget> 
     match id {
         -2 => Some(RouteTarget::Hero),
         -1 => (running.event_id != NO_MAP_EVENT).then_some(RouteTarget::Event(running.event_id)),
-        -7..=-3 => usize::try_from(-3 - id).ok().map(RouteTarget::Follower),
+        -7..=-3 => usize::try_from((-3_i32).saturating_sub(id))
+            .ok()
+            .map(RouteTarget::Follower),
         _ => u32::try_from(id).ok().map(RouteTarget::Event),
     }
 }

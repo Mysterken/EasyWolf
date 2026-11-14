@@ -159,6 +159,10 @@ pub enum AudioRequest {
 }
 
 /// WOLF's pan, -255 (left) .. 255 (right), as `-1.0 ..= 1.0`.
+#[allow(
+    clippy::as_conversions,
+    reason = "a pan is a few hundred at most, exact in an f32, and the result is clamped"
+)]
 pub fn pan_factor(pan: i32) -> f32 {
     (pan as f32 / 255.0).clamp(-1.0, 1.0)
 }
@@ -283,6 +287,10 @@ struct Fade {
 }
 
 impl Fade {
+    #[allow(
+        clippy::as_conversions,
+        reason = "`step` and `total` are frame counts, far below 2^24 so exact in an f32"
+    )]
     fn level(&self) -> f32 {
         let total = self.total.max(1) as f32;
         self.from + (self.to - self.from) * self.step as f32 / total
@@ -418,7 +426,7 @@ impl AudioMixer {
             match (delay, cue) {
                 (0, Cue::Play(sound)) => engine.play_sound(&sound),
                 (0, Cue::Stop(channel)) => engine.stop_sounds((channel != -1).then_some(channel)),
-                (delay, cue) => waiting.push((delay - 1, cue)),
+                (delay, cue) => waiting.push((delay.saturating_sub(1), cue)),
             }
         }
         self.queue = waiting;
@@ -504,7 +512,8 @@ impl AudioMixer {
         let Some(fade) = music.fade.as_mut() else {
             return;
         };
-        fade.step += 1;
+        // `step < total` while a fade runs, so this stays below `i32::MAX`.
+        fade.step = fade.step.saturating_add(1);
         music.level = fade.level();
         let done = fade.step >= fade.total;
         if done {
@@ -520,6 +529,10 @@ impl AudioMixer {
 }
 
 /// WOLF's percentages as factors: `percent / 100`, clamped to `0..=max`.
+#[allow(
+    clippy::as_conversions,
+    reason = "a percentage is a few hundred at most, exact in an f32, and the result is clamped"
+)]
 pub fn percent(value: i32, max: f32) -> f32 {
     (value as f32 / 100.0).clamp(0.0, max)
 }
@@ -685,6 +698,11 @@ pub fn parse_audio_spec(spec: &str) -> Option<AudioSpec> {
 /// and the file is what follows the first `>`. The file then
 /// is split like command 140's ([`parse_audio_spec`]): an
 /// empty file plays nothing. Not modelled: the error box for a missing file.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`at` and `close` are byte offsets of matches inside `text`, so adding the \
+              match length (`tag.len()`, 1 for `>`) stays within `text.len()`"
+)]
 pub fn message_sound(text: &str) -> Option<SoundEffect> {
     let mut volume = FULL_PERCENT;
     let mut pitch = FULL_PERCENT;
@@ -716,6 +734,12 @@ const FULL_PERCENT: i32 = 100;
 /// The C runtime's `atoi`: leading white space, a sign, then decimal
 /// digits up to the first other character; 0 without digits, clamped to
 /// the `i32` range.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the fold is capped at 2^31, so `n * 10 + digit` is at most 2^35 in an i64, \
+              `digit` is an ASCII digit so `digit - b'0'` cannot underflow, and the \
+              negation is of a value at most 2^31"
+)]
 fn atoi(text: &str) -> i32 {
     let text = text.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
     let (negative, digits) = match text.as_bytes().first() {

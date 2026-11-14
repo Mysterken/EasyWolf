@@ -5,6 +5,10 @@ use crate::ecma_regex;
 
 /// The angle of the point `(x, y)` in tenths of a degree, `0..3600`, 0 for
 /// the origin: `(3600 - t) % 3600` for `t = atan2(y, x) / -π * 1800`.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`truncate` saturates to the 2,000,000,000 bound, so `3600 - t` fits an i32"
+)]
 pub(super) fn angle_of(x: i32, y: i32) -> i32 {
     (3600 - truncate(f64::from(y).atan2(f64::from(x)) / -ANGLE_PI * 1800.0)).rem_euclid(3600)
 }
@@ -35,6 +39,10 @@ pub(super) fn angle_function(op: i32, current: i32, value: i32) -> Option<i32> {
 /// `0` =, `1` +=, `2` -=, `3` *=, `4` /=, `5` %=, `6` at least, `7` at
 /// most, `8` absolute value, `9..=12` the angle functions
 /// ([`angle_function`]). `None` for other codes and division by 0.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`wrapping_div` and `wrapping_rem` panic only on a zero divisor, which the `value != 0` test rules out"
+)]
 pub(super) fn assign(op: i32, current: i32, value: i32) -> Option<i32> {
     match op {
         0 => Some(value),
@@ -84,7 +92,11 @@ pub(super) fn saturate(value: i64) -> i32 {
 /// `vcvttpd2qq`, then clamps).
 pub(super) fn truncate(value: f64) -> i32 {
     // `as` saturates out-of-range doubles and maps NaN to 0.
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "the float to integer `as` saturates and maps NaN to 0, which is the conversion wanted"
+    )]
     saturate(value.trunc() as i64)
 }
 /// The divisor Game.exe uses for `divisor`: 0 divides by 1.
@@ -96,6 +108,10 @@ pub(super) fn nonzero(divisor: i32) -> i32 {
 /// to `b` (both included, either order), `7` or, `8` xor, `9` shift `a` left
 /// by `b` (right by `-b`), modulo 32, anything above that `a` alone. `+ - *`
 /// saturate; dividing by 0 divides by 1.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the operands are i32 values widened to i64, so their sum, difference and product cannot overflow an i64"
+)]
 pub(super) fn combine(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) -> Option<i32> {
     let (wide_a, wide_b) = (i64::from(a), i64::from(b));
     Some(match op {
@@ -126,6 +142,10 @@ pub(super) fn shift(a: i32, b: i32) -> i32 {
 }
 /// [`combine`] in real numbers (flag [`variable_flags::REAL`]): `+ - * /`
 /// keep fractions, the product saturates; the other operators are integer.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the product is of two i32 values widened to i64, which cannot overflow"
+)]
 pub(super) fn combine_real(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) -> Option<f64> {
     let (real_a, real_b) = (f64::from(a), f64::from(b));
     Some(match op {
@@ -141,6 +161,10 @@ pub(super) fn combine_real(op: i32, a: i32, b: i32, random: &mut dyn RandomSourc
 /// `7` at most, `8` absolute value, `9..=12` the angle functions
 /// ([`angle_function`]). Saturates; dividing by 0 divides by 1. `None` for
 /// other codes.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the operands are i32 values widened to i64, so their sum, difference and product cannot overflow an i64"
+)]
 pub(super) fn assign_variable(op: i32, current: i32, value: i32) -> Option<i32> {
     let (wide_current, wide_value) = (i64::from(current), i64::from(value));
     Some(match op {
@@ -191,6 +215,10 @@ pub(super) fn operand(scope: &Scope<'_>, raw: i32) -> i32 {
 }
 /// `text` as C's `atoi` reads it: leading white space, an optional sign,
 /// then digits up to the first other character; 0 without digits.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the running value is held to 2^31 before each step, so `n * 10 + digit` and the negation fit an i64"
+)]
 pub(crate) fn parse_leading_int(text: &str) -> i32 {
     let text = text.trim_start();
     let (negative, digits) = match text.as_bytes().first() {
@@ -421,6 +449,10 @@ pub(super) fn run_special(
 /// What Game.exe reads from a command 122 source "variable named by" when the
 /// variable it lands on is not a string one.
 pub(super) const STRING_SOURCE_ERROR: &str = "<<\"ERROR\">>";
+#[allow(
+    clippy::too_many_lines,
+    reason = "one flat sequence that mirrors Game.exe's command 122 handler: read the source, read the destination, then a match with one short arm per operation"
+)]
 pub(super) fn apply_string_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
@@ -689,7 +721,10 @@ pub(super) fn string_result(
     match operation {
         STRING_COPY_FIRST_LINE | STRING_CUT_FIRST_LINE => {
             let (line, rest) = match source.find('\n') {
-                Some(at) => (source[..at].to_owned(), source[at + 1..].to_owned()),
+                Some(at) => (
+                    source[..at].to_owned(),
+                    source[at.saturating_add(1)..].to_owned(),
+                ),
                 None => (source, String::new()),
             };
             let rest = (operation == STRING_CUT_FIRST_LINE).then_some(rest);
@@ -713,7 +748,7 @@ pub(super) fn string_result(
             None => (STRING_NOT_FOUND.to_owned(), None),
         },
         STRING_CUT_AFTER => match current.find(&source) {
-            Some(at) => (current[at + source.len()..].to_owned(), None),
+            Some(at) => (current[at.saturating_add(source.len())..].to_owned(), None),
             None => (STRING_NOT_FOUND.to_owned(), None),
         },
         _ => (current + &source, None),
@@ -730,7 +765,9 @@ fn first_character_end(text: &str) -> usize {
     if first == '\u{1}'
         && let Some((_, length)) = chars.next()
     {
-        let total = usize::try_from(u32::from(length)).unwrap_or(0) + 1;
+        let total = usize::try_from(u32::from(length))
+            .unwrap_or(0)
+            .saturating_add(1);
         return text
             .char_indices()
             .nth(total)
@@ -747,9 +784,9 @@ pub(super) fn replace_all(mut text: String, part: &str, with: &str) -> String {
     }
     let mut from = 0;
     while let Some(found) = text.get(from..).and_then(|tail| tail.find(part)) {
-        let at = from + found;
-        text.replace_range(at..at + part.len(), with);
-        from = at + with.len();
+        let at = from.saturating_add(found);
+        text.replace_range(at..at.saturating_add(part.len()), with);
+        from = at.saturating_add(with.len());
     }
     text
 }
@@ -762,7 +799,7 @@ pub(super) fn remove_all(mut text: String, part: &str) -> String {
         return text;
     }
     while let Some(at) = text.find(part) {
-        text.replace_range(at..at + part.len(), "");
+        text.replace_range(at..at.saturating_add(part.len()), "");
     }
     text
 }
@@ -794,18 +831,18 @@ pub(super) fn apply_database_operation(command: &EventCommand, scope: &mut Scope
     if flags >> 19 != 0 {
         return false;
     }
-    let name = |bit: i32, slot: usize| {
-        (flags & (1 << (16 + bit)) != 0)
+    let name = |mask: i32, slot: usize| {
+        (flags & mask != 0)
             .then(|| command.str_args.get(slot).map(|s| s.as_str()))
             .flatten()
     };
     let index = |slot: usize| args.get(slot).map_or(-1, |&raw| scope.get_int(raw));
     let address = DbAddress {
-        type_name: name(0, 1),
+        type_name: name(1 << 16, 1),
         type_index: index(0),
-        data_name: name(1, 2),
+        data_name: name(1 << 17, 2),
         data_index: index(1),
-        field_name: name(2, 3),
+        field_name: name(1 << 18, 3),
         field_index: index(2),
     };
     let op = (flags >> 4) & 0x0F;
@@ -1112,53 +1149,7 @@ pub(super) fn info_value(
                 CharacterLookup::Follower => Some(-1),
             }
         }
-        (3, &[field, ..]) => {
-            let or_none = |id: Option<u32>| id.map_or(Some(-1), |id| i32::try_from(id).ok());
-            match field {
-                system_field::MAP_ID => i32::try_from(map.map_id).ok(),
-                system_field::PLAYING_BGM => Some(sources.playing_bgm.unwrap_or(-1)),
-                // No sound is played in the engine's headless runs, nor is a
-                // position or length known (Game.exe leaves 0 when nothing
-                // plays).
-                system_field::PLAYING_BGS => Some(-1),
-                system_field::BGM_POSITION
-                | system_field::BGS_POSITION
-                | system_field::BGM_LENGTH
-                | system_field::BGS_LENGTH => Some(0),
-                system_field::THIS_EVENT => or_none(sources.this_event),
-                system_field::MAP_WIDTH => Some(map.size.0),
-                system_field::MAP_HEIGHT => Some(map.size.1),
-                system_field::THIS_COMMON_EVENT => or_none(sources.common_event),
-                system_field::MOUSE_LEFT => Some(mouse_button_state(
-                    sources.mouse.left,
-                    sources.mouse_before.left,
-                )),
-                system_field::MOUSE_RIGHT => Some(mouse_button_state(
-                    sources.mouse.right,
-                    sources.mouse_before.right,
-                )),
-                system_field::MOUSE_MIDDLE => Some(mouse_button_state(
-                    sources.mouse.middle,
-                    sources.mouse_before.middle,
-                )),
-                system_field::MOUSE_WHEEL => Some(sources.mouse.wheel),
-                system_field::MOUSE_DX => Some(sources.mouse.dx),
-                system_field::MOUSE_DY => Some(sources.mouse.dy),
-                system_field::MOUSE_EVENT => Some(event_under_mouse(sources)),
-                system_field::MOUSE_X => Some(mouse_in_screen(
-                    sources.mouse.x,
-                    scope.get_int(SYSTEM_VARIABLE_REF + SYSTEM_SCREEN_WIDTH.cast_signed()),
-                )),
-                system_field::MOUSE_Y => Some(mouse_in_screen(
-                    sources.mouse.y,
-                    scope.get_int(SYSTEM_VARIABLE_REF + SYSTEM_SCREEN_HEIGHT.cast_signed()),
-                )),
-                system_field::MOUSE_INSIDE => Some(i32::from(sources.mouse.inside)),
-                // The other cases of the table (0..=35) and the
-                // fields past it read 0.
-                _ => Some(0),
-            }
-        }
+        (3, &[field, ..]) => system_info(field, scope, sources),
         (2, &[raw_x, raw_y, ..]) => {
             let (mut x, mut y) = (scope.get_int(raw_x), scope.get_int(raw_y));
             let sub_mode = (header & info_flags::SUB_MODE_MASK) >> 16;
@@ -1195,11 +1186,11 @@ pub(super) fn info_value(
                 // command (provisional: what it then writes is not confirmed).
                 4 => Some(map.top_tile_id(x, y).unwrap_or(0)),
                 layer @ 5..=7 => {
-                    let layer = usize::try_from(layer - 5).ok()?;
+                    let layer = usize::try_from(layer.saturating_sub(5)).ok()?;
                     (layer < map.grid.layers).then(|| map.tile_id(x, y, layer).unwrap_or(0))
                 }
                 layer @ 8..=10 => {
-                    let layer = usize::try_from(layer - 8).ok()?;
+                    let layer = usize::try_from(layer.saturating_sub(8)).ok()?;
                     (layer < map.grid.layers).then(|| map.tile_tag_layer(x, y, layer).unwrap_or(0))
                 }
                 _ => None,
@@ -1209,14 +1200,68 @@ pub(super) fn info_value(
             sources.pictures.get(scope.get_int(id)),
             field,
             sources.metrics,
-            (
-                scope.get_int(SYSTEM_VARIABLE_REF + SYSTEM_MOUSE_X.cast_signed()),
-                scope.get_int(SYSTEM_VARIABLE_REF + SYSTEM_MOUSE_Y.cast_signed()),
-            ),
+            (scope.get_int(MOUSE_X_REF), scope.get_int(MOUSE_Y_REF)),
         ),
         _ => None,
     }
 }
+/// Command 124 source 3, the system fields (see [`info_value`]).
+fn system_info(field: i32, scope: &Scope<'_>, sources: &InfoSources<'_>) -> Option<i32> {
+    let map = sources.map;
+    let or_none = |id: Option<u32>| id.map_or(Some(-1), |id| i32::try_from(id).ok());
+    match field {
+        system_field::MAP_ID => i32::try_from(map.map_id).ok(),
+        system_field::PLAYING_BGM => Some(sources.playing_bgm.unwrap_or(-1)),
+        // No sound is played in the engine's headless runs, nor is a
+        // position or length known (Game.exe leaves 0 when nothing
+        // plays).
+        system_field::PLAYING_BGS => Some(-1),
+        system_field::BGM_POSITION
+        | system_field::BGS_POSITION
+        | system_field::BGM_LENGTH
+        | system_field::BGS_LENGTH => Some(0),
+        system_field::THIS_EVENT => or_none(sources.this_event),
+        system_field::MAP_WIDTH => Some(map.size.0),
+        system_field::MAP_HEIGHT => Some(map.size.1),
+        system_field::THIS_COMMON_EVENT => or_none(sources.common_event),
+        system_field::MOUSE_LEFT => Some(mouse_button_state(
+            sources.mouse.left,
+            sources.mouse_before.left,
+        )),
+        system_field::MOUSE_RIGHT => Some(mouse_button_state(
+            sources.mouse.right,
+            sources.mouse_before.right,
+        )),
+        system_field::MOUSE_MIDDLE => Some(mouse_button_state(
+            sources.mouse.middle,
+            sources.mouse_before.middle,
+        )),
+        system_field::MOUSE_WHEEL => Some(sources.mouse.wheel),
+        system_field::MOUSE_DX => Some(sources.mouse.dx),
+        system_field::MOUSE_DY => Some(sources.mouse.dy),
+        system_field::MOUSE_EVENT => Some(event_under_mouse(sources)),
+        system_field::MOUSE_X => Some(mouse_in_screen(
+            sources.mouse.x,
+            scope.get_int(SCREEN_WIDTH_REF),
+        )),
+        system_field::MOUSE_Y => Some(mouse_in_screen(
+            sources.mouse.y,
+            scope.get_int(SCREEN_HEIGHT_REF),
+        )),
+        system_field::MOUSE_INSIDE => Some(i32::from(sources.mouse.inside)),
+        // The other cases of the table (0..=35) and the
+        // fields past it read 0.
+        _ => Some(0),
+    }
+}
+/// The variable holding the screen width.
+const SCREEN_WIDTH_REF: i32 = SYSTEM_VARIABLE_REF + SYSTEM_SCREEN_WIDTH.cast_signed();
+/// The variable holding the screen height.
+const SCREEN_HEIGHT_REF: i32 = SYSTEM_VARIABLE_REF + SYSTEM_SCREEN_HEIGHT.cast_signed();
+/// The variable holding the mouse's X position.
+const MOUSE_X_REF: i32 = SYSTEM_VARIABLE_REF + SYSTEM_MOUSE_X.cast_signed();
+/// The variable holding the mouse's Y position.
+const MOUSE_Y_REF: i32 = SYSTEM_VARIABLE_REF + SYSTEM_MOUSE_Y.cast_signed();
 /// A mouse button as command 124 reads it (Game.exe's system information
 /// fields 7..=9): 2 on the frame the button goes down, 1 while it stays down
 /// and 0 up. Game.exe checks the press of this frame first, then the held
@@ -1264,7 +1309,7 @@ pub(super) fn event_under_mouse(sources: &InfoSources<'_>) -> i32 {
 /// `position` held to `0..size` pixels (`size` unknown, 0 or less: as it is).
 pub(super) fn mouse_in_screen(position: i32, size: i32) -> i32 {
     if size > 0 {
-        position.clamp(0, size - 1)
+        position.clamp(0, size.saturating_sub(1))
     } else {
         position
     }
