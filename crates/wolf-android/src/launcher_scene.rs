@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use winit::event::TouchPhase;
 use wolf_host::import::Progress;
+use wolf_host::importer::{DuplicateKind, DuplicateMatch};
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::slint_launcher::{DetailsForm, ImportShown, PatchData};
 use wolf_host::{
@@ -41,6 +42,16 @@ pub enum LauncherEvent {
     Remove(usize),
     /// "Install Game" of the `.7z` / `.rar` card `n` of the list: unpack it into the library.
     InstallGame(usize),
+    /// "Extract Game" of the `.zip` card `n` of the list: unpack it in place, into a folder that
+    /// keeps the game's name (and so its saves and patches).
+    ExtractGame(usize),
+    /// The player backed out of the question about a game that is in the library already
+    /// ([`LauncherScene::ask_duplicate`]): nothing is added.
+    DuplicateCancel,
+    /// The player chose to keep both games ("Import Copy Anyway", "Install Separately").
+    DuplicateKeepBoth,
+    /// The player chose to replace the game of the library with the one being added.
+    DuplicateReplace,
     /// The player kept the archive that was unpacked ([`LauncherScene::ask_delete_archive`]).
     KeepArchive,
     /// The player chose to delete the archive that was unpacked.
@@ -284,6 +295,8 @@ impl LauncherScene {
             events: VecDeque::new(),
             dirty: true,
         };
+        // A `.zip` game is unpacked in place by the app (`MobileApp::extract_game`).
+        scene.screen.set_extract_available(true);
         scene.set_games(games);
         if width > 0 && height > 0 {
             scene.screen.resize(width, height);
@@ -341,6 +354,16 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Marks the game `slug` as new (or not) on its card, without listing the library again.
+    pub fn set_game_new(&mut self, slug: &str, is_new: bool) {
+        if let Some(game) = self.games.iter_mut().find(|game| game.slug == slug)
+            && game.is_new != is_new
+        {
+            game.is_new = is_new;
+            self.push_games();
+        }
+    }
+
     /// Returns the games listed in the library.
     pub fn games(&self) -> &[GameDescriptor] {
         &self.games
@@ -373,6 +396,40 @@ impl LauncherScene {
             |name| name.to_string_lossy().into_owned(),
         );
         self.screen.ask_delete_archive(title, &shown);
+        self.dirty = true;
+    }
+
+    /// Asks whether to delete `archive`, the `.zip` the game `title` was just unpacked from in
+    /// place ("Game Extracted!"): the answer comes as [`LauncherEvent::DeleteArchive`] or
+    /// [`LauncherEvent::KeepArchive`].
+    pub fn ask_delete_zip(&mut self, title: &str, archive: &std::path::Path) {
+        let shown = archive.file_name().map_or_else(
+            || archive.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        self.screen.ask_delete_zip(title, &shown);
+        self.dirty = true;
+    }
+
+    /// Asks what to do with the game being added, which `found` says is in the library already: the
+    /// answer comes as [`LauncherEvent::DuplicateCancel`], [`LauncherEvent::DuplicateKeepBoth`] or
+    /// [`LauncherEvent::DuplicateReplace`].
+    pub fn ask_duplicate(&mut self, found: &DuplicateMatch) {
+        let exact = found.kind == DuplicateKind::Exact;
+        let sentence = if exact {
+            format!(
+                "This exact game is already in your library as '{}' ({}).",
+                found.existing_title, found.existing_label
+            )
+        } else {
+            format!(
+                "'{}' is already in your library as a {} (saves & patches use slug '{}'). Replacing it keeps them.",
+                found.existing_title, found.existing_label, found.existing_slug
+            )
+        };
+        let message = format!("Adding '{}'. {sentence}", found.incoming_title);
+        self.screen
+            .ask_duplicate(&message, exact, found.can_replace && !exact);
         self.dirty = true;
     }
 
@@ -582,6 +639,10 @@ impl LauncherScene {
                 LauncherUiEvent::CancelImport => LauncherEvent::CancelImport,
                 LauncherUiEvent::Remove(at) => LauncherEvent::Remove(at),
                 LauncherUiEvent::InstallGame(at) => LauncherEvent::InstallGame(at),
+                LauncherUiEvent::ExtractGame(at) => LauncherEvent::ExtractGame(at),
+                LauncherUiEvent::DuplicateCancel => LauncherEvent::DuplicateCancel,
+                LauncherUiEvent::DuplicateKeepBoth => LauncherEvent::DuplicateKeepBoth,
+                LauncherUiEvent::DuplicateReplace => LauncherEvent::DuplicateReplace,
                 LauncherUiEvent::KeepArchive => LauncherEvent::KeepArchive,
                 LauncherUiEvent::DeleteArchive => LauncherEvent::DeleteArchive,
                 LauncherUiEvent::OpenGameSettings(at) => LauncherEvent::OpenGameSettings(at),
@@ -673,6 +734,7 @@ impl LauncherScene {
             title,
             fraction: 0.0,
             status: progress_text(&Progress::default()),
+            indeterminate: true,
         };
         self.set_message(None);
         self.screen.set_import(Some(&shown));
@@ -687,9 +749,15 @@ impl LauncherScene {
         };
         let fraction = progress_fraction(&progress);
         let status = progress_text(&progress);
-        if (shown.fraction - fraction).abs() > f32::EPSILON || shown.status != status {
+        // Nothing is counted yet (the game is being read or prepared): the bar sweeps.
+        let indeterminate = progress.files_total == 0 && progress.bytes_total == 0;
+        if (shown.fraction - fraction).abs() > f32::EPSILON
+            || shown.status != status
+            || shown.indeterminate != indeterminate
+        {
             shown.fraction = fraction;
             shown.status = status;
+            shown.indeterminate = indeterminate;
             self.screen.set_import(Some(shown));
             self.dirty = true;
         }
@@ -731,6 +799,23 @@ impl LauncherScene {
     /// Time passes: Slint's timers (a long press on a card) and animations (a flick) run.
     pub fn advance(&mut self, elapsed: Duration) {
         self.screen.advance(elapsed);
+        // A notice that went by itself is gone from here too.
+        if self.notice && self.message.is_some() && !self.screen.has_message() {
+            self.message = None;
+            self.notice = false;
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the progress bar sweeps (the work has no total yet).
+    pub fn is_import_indeterminate(&self) -> bool {
+        self.screen.is_import_indeterminate()
+    }
+
+    /// Whether something on the screen moves (a spinner, a sweeping bar, a flick), so that the
+    /// app draws it again at the display's pace even between two ticks of the work.
+    pub fn is_animating(&self) -> bool {
+        self.screen.is_animating()
     }
 
     /// True when something changed that the screen must draw again; it is drawn then, into the
@@ -822,6 +907,12 @@ impl LauncherScene {
     #[cfg(test)]
     pub fn dialog_text_for_test(&self) -> String {
         self.screen.dialog_text()
+    }
+
+    /// Closes the question about a game that is in the library already.
+    pub fn close_duplicate(&mut self) {
+        self.dirty = true;
+        self.screen.close_duplicate();
     }
 
     /// The window pixel at the middle of `which`, as the screen is laid out now.
@@ -973,6 +1064,8 @@ mod tests {
             game_version: None,
             is_installable: false,
             is_favorite: false,
+            is_new: false,
+            last_played: None,
         }
     }
 

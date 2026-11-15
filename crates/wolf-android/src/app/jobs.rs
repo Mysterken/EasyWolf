@@ -1,6 +1,21 @@
 //! The background work the library starts: patches, saves export and import, adding, installing and
 //! removing games, and the notifications that say how far each is.
 
+/// What an import was started from: kept so that it can be started again when the player decides
+/// what to do about a duplicate.
+pub(super) struct ImportRequest {
+    pub(super) picker: Arc<dyn Picker>,
+    pub(super) picked: Picked,
+    /// The archive in the library being unpacked, if it is one.
+    pub(super) archive: Option<PathBuf>,
+}
+
+/// The question about a duplicate that is up: the import it stopped and what it found.
+pub(super) struct PendingDuplicate {
+    pub(super) request: ImportRequest,
+    pub(super) found: DuplicateMatch,
+}
+
 use super::*;
 /// The bytes of the image `picked` names, for an icon: at most
 /// [`wolf_host::game_metadata::MAX_ICON_BYTES`] of them.
@@ -656,7 +671,7 @@ impl MobileApp {
     /// progress bar of any import. When it is done the player is asked whether to delete the
     /// archive ([`MobileApp::poll_import`]).
     pub(super) fn install_game(&mut self, index: usize) {
-        if self.import.is_some() {
+        if self.modal_job_running() {
             return;
         }
         let Mode::Launcher(scene) = &mut self.mode else {
@@ -682,13 +697,74 @@ impl MobileApp {
             name,
         };
         self.pending_archive_cleanup = None;
-        if self.begin_import(picker, picked) {
+        // The archive lying in the library is the game being unpacked, not a copy of it.
+        let placement = Placement {
+            source_archive: Some(game.source_path.clone()),
+            ..Placement::default()
+        };
+        if self.begin_import_placed(picker, picked, placement) {
             self.pending_archive_cleanup = Some(game.source_path);
         }
     }
 
+    /// Unpacks the `.zip` game `index` of the list in place: into a folder of the library that
+    /// keeps the game's slug, so that its saves, patches, settings, favorite mark, details and
+    /// "new" mark stay with it. When it is done the player is asked whether to delete the `.zip`.
+    pub(super) fn extract_game(&mut self, index: usize) {
+        if self.modal_job_running() {
+            return;
+        }
+        let dest = self
+            .library
+            .as_ref()
+            .and_then(|library| library.import_dir());
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let Some(game) = scene.games().get(index).cloned() else {
+            return;
+        };
+        let is_zip = game
+            .source_path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
+        if !game.is_archive || game.is_installable || !is_zip {
+            return;
+        }
+        let (Some(picker), Some(dest)) = (self.picker.clone(), dest) else {
+            scene.set_message(Some("Extracting games is not possible here.".to_owned()));
+            return;
+        };
+        if dest.join(&game.slug).exists() {
+            scene.set_message(Some(format!(
+                "A folder named '{}' is in the library already. Remove it first.",
+                game.slug
+            )));
+            return;
+        }
+        let name = game
+            .source_path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let picked = Picked {
+            kind: PickedKind::File,
+            uri: game.source_path.to_string_lossy().into_owned(),
+            name,
+        };
+        self.pending_archive_cleanup = None;
+        let placement = Placement {
+            source_archive: Some(game.source_path.clone()),
+            target_slug_override: Some(game.slug.clone()),
+            ..Placement::default()
+        };
+        if self.begin_import_placed(picker, picked, placement) {
+            self.pending_archive_cleanup = Some(game.source_path);
+            self.pending_extract_preserve_new = Some(game.slug);
+        }
+    }
+
     /// Deletes the archive the player was asked about, through the library, which refuses
-    /// anything but a `.7z` / `.rar` file in its games folder; the unpacked game stays.
+    /// anything but a `.zip`, `.7z` or `.rar` file in its games folder; the unpacked game stays.
     pub(super) fn delete_archive(&mut self) {
         let Some(archive) = self.pending_archive_cleanup.take() else {
             return;
@@ -709,6 +785,17 @@ impl MobileApp {
 
     /// Starts the import of `picked`; whether it started.
     pub(super) fn begin_import(&mut self, picker: Arc<dyn Picker>, picked: Picked) -> bool {
+        self.begin_import_placed(picker, picked, Placement::default())
+    }
+
+    /// [`Self::begin_import`] with a [`Placement`]; the games of the library are added to it, to
+    /// tell a game that is in the library already.
+    pub(super) fn begin_import_placed(
+        &mut self,
+        picker: Arc<dyn Picker>,
+        picked: Picked,
+        mut placement: Placement,
+    ) -> bool {
         let dest = self
             .library
             .as_ref()
@@ -729,11 +816,26 @@ impl MobileApp {
                 false
             }
             Ok(plan) => {
-                let job = ImportJob::start(picker.clone(), picked, dest, plan);
+                if placement.target_slug_override.is_none() {
+                    placement.existing = scene
+                        .games()
+                        .iter()
+                        .map(ExistingGame::from_descriptor)
+                        .collect();
+                }
+                self.import_request = Some(ImportRequest {
+                    picker: picker.clone(),
+                    picked: picked.clone(),
+                    archive: placement.source_archive.clone(),
+                });
+                self.import_replacing = matches!(placement.choice, DuplicateChoice::Replace(_));
+                let job = ImportJob::start_placed(picker.clone(), picked, dest, plan, placement);
                 scene.show_import(job.name());
                 let title = format!("Importing {}...", job.name());
                 self.import = Some(job);
                 self.import_notice.reset();
+                // A notice of an earlier import is replaced by this one's.
+                self.pending_clear_import_on_launcher = false;
                 picker.ensure_notification_permission();
                 picker.show_job_notification(
                     NOTIFICATION_IMPORT,
@@ -787,63 +889,251 @@ impl MobileApp {
         if let Some(library) = &self.library {
             library.hide_from_media_scanner();
         }
-        self.refresh_games();
-        let Mode::Launcher(scene) = &mut self.mode else {
-            return;
-        };
-        scene.end_import();
+        let request = self.import_request.take();
+        let replacing = std::mem::take(&mut self.import_replacing);
+        let extracted = self.pending_extract_preserve_new.take();
         let archive = self.pending_archive_cleanup.take();
-        // Dismissible, whatever came of it; a cancelled import leaves a note too.
-        let (done_title, done_status) = match &outcome {
-            Ok(path) => {
-                let added = scene
+        // A game that is in the library already: nothing was written. The progress notification
+        // goes, and the player is asked what to do.
+        if let Err(ImportError::Duplicate(found)) = &outcome {
+            self.cancel_notification(NOTIFICATION_IMPORT);
+            if let Mode::Launcher(scene) = &mut self.mode {
+                scene.end_import();
+                scene.ask_duplicate(found);
+            }
+            if let Some(mut request) = request {
+                request.archive = archive;
+                self.pending_duplicate = Some(PendingDuplicate {
+                    request,
+                    found: (**found).clone(),
+                });
+            }
+            return;
+        }
+        self.refresh_games();
+        // The game that was added, as the library lists it now.
+        let added = match &outcome {
+            Ok(path) => self.scene().and_then(|scene| {
+                scene
                     .games()
                     .iter()
                     .find(|game| game.source_path == *path)
-                    .map_or_else(|| name.clone(), |game| game.title.clone());
-                ("Import complete".to_owned(), format!("Added {added}"))
+                    .map(|game| (game.slug.clone(), game.title.clone()))
+            }),
+            Err(_) => None,
+        };
+        let title = match (&outcome, &added) {
+            (_, Some((_, title))) => title.clone(),
+            (Ok(path), None) => path
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            (Err(_), None) => name.clone(),
+        };
+        // A game the import added is new until it is played: a game that was only unpacked in
+        // place or replaced keeps the mark it had.
+        let slug = added.map(|(slug, _)| slug);
+        if outcome.is_ok()
+            && !replacing
+            && extracted.is_none()
+            && let (Some(slug), Some(state)) = (&slug, self.library_state())
+        {
+            state.mark_new(slug);
+            if let Mode::Launcher(scene) = &mut self.mode {
+                scene.set_game_new(slug, true);
             }
+        }
+        let still_new = slug.as_ref().is_some_and(|slug| {
+            self.library_state()
+                .is_some_and(|state| state.new_slugs().contains(slug))
+        });
+        // Dismissible, whatever came of it; a cancelled import leaves a note too. While the
+        // player is looking at the library there is nothing to say twice: the notification goes.
+        let watched = self.launcher_watched();
+        let verb = if extracted.is_some() {
+            "Extracted"
+        } else if replacing {
+            "Updated"
+        } else {
+            "Added"
+        };
+        let (done_title, done_status) = match &outcome {
+            Ok(_) => ("Import complete".to_owned(), format!("{verb} {title}")),
             Err(ImportError::Cancelled) => (
                 "Import cancelled".to_owned(),
                 format!("{name} import cancelled"),
             ),
             Err(error) => ("Import failed".to_owned(), error.to_string()),
         };
-        if let Some(picker) = &self.picker {
-            picker.show_job_notification(
-                NOTIFICATION_IMPORT,
-                &done_title,
-                &done_status,
-                0,
-                0,
-                false,
-            );
+        if watched {
+            self.cancel_notification(NOTIFICATION_IMPORT);
+            self.notification_import_slug = None;
+        } else {
+            if let Some(picker) = &self.picker {
+                picker.show_job_notification(
+                    NOTIFICATION_IMPORT,
+                    &done_title,
+                    &done_status,
+                    0,
+                    0,
+                    false,
+                );
+            }
+            if outcome.is_ok() {
+                // The notification (and the icon's badge with it) stays until that game is
+                // started or removed.
+                self.notification_import_slug = slug.clone().filter(|_| still_new);
+                self.pending_clear_import_on_launcher = false;
+            } else {
+                self.pending_clear_import_on_launcher = true;
+            }
         }
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
         match outcome {
-            Ok(path) => {
-                let title = scene
-                    .games()
-                    .iter()
-                    .find(|game| game.source_path == path)
-                    .map(|game| game.title.clone())
-                    .or_else(|| {
-                        path.file_stem()
-                            .map(|name| name.to_string_lossy().into_owned())
-                    })
-                    .unwrap_or_default();
-                scene.set_notice(format!("Added {title}"));
+            Ok(_) => {
+                scene.set_notice(format!("{verb} {title}"));
                 // A game unpacked from an archive the player put in the library by hand: the
                 // archive is only taking room now, so the player is asked.
                 if let Some(archive) = archive {
-                    scene.ask_delete_archive(&title, &archive);
+                    let zip = archive
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
+                    if zip {
+                        scene.ask_delete_zip(&title, &archive);
+                    } else {
+                        scene.ask_delete_archive(&title, &archive);
+                    }
                     self.pending_archive_cleanup = Some(archive);
                 }
             }
             Err(ImportError::Cancelled) => {
-                scene.set_notice("Adding the game was cancelled.".to_owned())
+                scene.set_notice("Adding the game was cancelled.".to_owned());
             }
             Err(error) => scene.set_message(Some(error.to_string())),
         }
+    }
+
+    /// The player answered the question about a game that is in the library already.
+    pub(super) fn answer_duplicate(&mut self, event: LauncherEvent) {
+        let Some(pending) = self.pending_duplicate.take() else {
+            return;
+        };
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.close_duplicate();
+        }
+        let choice = match event {
+            LauncherEvent::DuplicateKeepBoth => DuplicateChoice::KeepBoth,
+            LauncherEvent::DuplicateReplace => {
+                DuplicateChoice::Replace(pending.found.existing_slug.clone())
+            }
+            _ => {
+                self.tell("Nothing was added.");
+                return;
+            }
+        };
+        let ImportRequest {
+            picker,
+            picked,
+            archive,
+        } = pending.request;
+        let placement = Placement {
+            source_archive: archive.clone(),
+            choice,
+            ..Placement::default()
+        };
+        self.pending_archive_cleanup = None;
+        if self.begin_import_placed(picker, picked, placement) {
+            self.pending_archive_cleanup = archive;
+        }
+    }
+
+    /// The library's memory of which games are new and when each was played, if it keeps one.
+    pub(super) fn library_state(&self) -> Option<wolf_host::library::LibraryState> {
+        self.library.as_ref()?.state()
+    }
+
+    /// Whether the player is looking at the library now: the window has the focus and shows it.
+    pub(super) fn launcher_watched(&self) -> bool {
+        self.window_focused && matches!(self.mode, Mode::Launcher(_))
+    }
+
+    /// Takes the notification `id` off the notification shade.
+    pub(super) fn cancel_notification(&self, id: u32) {
+        if let Some(picker) = &self.picker {
+            picker.cancel_job_notification(id);
+        }
+    }
+
+    /// The library is in front of the player: the notifications of an import that failed and of a
+    /// removal that ended while the app was away have been seen, and go.
+    pub(super) fn clear_seen_notifications(&mut self) {
+        if !self.launcher_watched() {
+            return;
+        }
+        if std::mem::take(&mut self.pending_clear_import_on_launcher) {
+            self.cancel_notification(NOTIFICATION_IMPORT);
+        }
+        if std::mem::take(&mut self.pending_clear_remove_on_launcher) {
+            self.cancel_notification(NOTIFICATION_REMOVE);
+        }
+    }
+
+    /// The game `slug` was started: it is no longer new, it was played now, and the notification
+    /// that said it was added goes.
+    pub(super) fn note_launched(&mut self, slug: &str) {
+        if let Some(state) = self.library_state() {
+            state.clear_new(slug);
+            state.record_played_now(slug);
+        }
+        self.forget_import_notification(slug);
+    }
+
+    /// Takes the notification of an import away when it was about the game `slug`.
+    fn forget_import_notification(&mut self, slug: &str) {
+        if self.notification_import_slug.as_deref() == Some(slug) {
+            self.notification_import_slug = None;
+            self.cancel_notification(NOTIFICATION_IMPORT);
+        }
+    }
+
+    /// Whether `event` starts work that would run beside the background work now running (or
+    /// changes the files it works on): the player is asked to wait, and nothing starts.
+    pub(super) fn refuse_while_busy(&mut self, event: LauncherEvent) -> bool {
+        use LauncherEvent as E;
+        let blocked = matches!(
+            event,
+            E::Launch(_)
+                | E::InstallGame(_)
+                | E::ExtractGame(_)
+                | E::ImportSavesFolder
+                | E::ImportSavesFile
+                | E::AddPatchFolder
+                | E::AddPatchFile
+                | E::Remove(_)
+                | E::PickFolder
+                | E::PickFile
+                | E::ChangeSharedFolder
+                | E::UseDefaultGamesFolder
+        );
+        if blocked && self.modal_job_running() {
+            self.say("Wait for the current task to finish before launching or modifying files.");
+            return true;
+        }
+        // A game being removed cannot be starred or edited.
+        if let E::ToggleFavorite(at) | E::SaveDetails(at) = event
+            && let Some(removing) = &self.active_remove_slug
+            && self
+                .scene()
+                .and_then(|scene| scene.games().get(at))
+                .is_some_and(|game| game.slug == *removing)
+        {
+            self.say("This game is being removed.");
+            return true;
+        }
+        false
     }
 
     /// True while background work that takes over the library screen runs (a game being read, an
@@ -883,6 +1173,7 @@ impl MobileApp {
         }
         match result {
             Ok((session, scan_files)) => {
+                self.note_launched(&game.slug);
                 self.begin(session, scope);
                 self.begin_controls(&game.slug, known, scan_files);
             }
@@ -912,6 +1203,7 @@ impl MobileApp {
             Some(Ok(job)) => {
                 scene.show_removal(job.name());
                 let title = format!("Removing {}...", job.name());
+                self.active_remove_slug = Some(game.slug.clone());
                 self.remove_job = Some(job);
                 self.remove_notice.reset();
                 if let Some(picker) = &self.picker {
@@ -930,7 +1222,7 @@ impl MobileApp {
             Some(Err(why)) => scene.set_message(Some(why)),
             None => {
                 let removed = library.remove(&game);
-                self.finish_removal(&game.title, removed);
+                self.finish_removal(&game.title, &game.slug, removed);
             }
         }
     }
@@ -1001,28 +1293,43 @@ impl MobileApp {
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.end_import();
         }
-        if let Some(picker) = &self.picker {
-            let (done_title, done_status) = match &outcome {
-                Ok(()) => (
-                    "Removal complete".to_owned(),
-                    format!("Removed {title}. Saves preserved."),
-                ),
-                Err(why) => ("Removal failed".to_owned(), why.clone()),
-            };
-            picker.show_job_notification(
-                NOTIFICATION_REMOVE,
-                &done_title,
-                &done_status,
-                0,
-                0,
-                false,
-            );
+        // While the player is looking at the library the result is on its screen: the
+        // notification goes. Otherwise it stays until the library is back in front of them.
+        if self.launcher_watched() {
+            self.cancel_notification(NOTIFICATION_REMOVE);
+        } else {
+            if let Some(picker) = &self.picker {
+                let (done_title, done_status) = match &outcome {
+                    Ok(()) => (
+                        "Removal complete".to_owned(),
+                        format!("Removed {title}. Saves preserved."),
+                    ),
+                    Err(why) => ("Removal failed".to_owned(), why.clone()),
+                };
+                picker.show_job_notification(
+                    NOTIFICATION_REMOVE,
+                    &done_title,
+                    &done_status,
+                    0,
+                    0,
+                    false,
+                );
+            }
+            self.pending_clear_remove_on_launcher = true;
         }
-        self.finish_removal(&title, outcome);
+        let slug = self.active_remove_slug.take().unwrap_or_default();
+        self.finish_removal(&title, &slug, outcome);
     }
 
     /// Lists the library again after the removal of `title` and says how it went.
-    pub(super) fn finish_removal(&mut self, title: &str, removed: Result<(), String>) {
+    pub(super) fn finish_removal(&mut self, title: &str, slug: &str, removed: Result<(), String>) {
+        if removed.is_ok() && !slug.is_empty() {
+            // A removed game is neither new nor recent; its notification has nothing to open.
+            if let Some(state) = self.library_state() {
+                state.forget(slug);
+            }
+            self.forget_import_notification(slug);
+        }
         self.refresh_games();
         let Mode::Launcher(scene) = &mut self.mode else {
             return;

@@ -4,7 +4,7 @@
 
 import { DotsIcon, FloppyIcon, GearIcon, PlusIcon, SearchIcon, SortBarsIcon, SpinnerIcon, StarIcon } from "../icons.slint";
 import { GameCard, GameListRow } from "game_card.slint";
-import { ActionSheet, AddGameSheet, AddPatchSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, DropOfferSheet, ExportSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
+import { ActionSheet, AddGameSheet, AddPatchSheet, ConfirmDuplicateSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, DropOfferSheet, ExportSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
 import { GameItem, Label, OptionItem, Pal, PatchItem, Spot } from "../palette.slint";
 import { Btn, CountPill, Dot, Hint, IconButton, LabelView, LayoutSwitch, SearchField, SurfaceCard } from "../widgets.slint";
 
@@ -25,6 +25,9 @@ export component LauncherWindow inherits Window {
     in property <Label> import-title;
     in property <string> import-status: "";
     in property <float> import-progress: 0.0;
+    // The work knows no total yet (it is being read, or prepared): a bar that sweeps instead of one
+    // that fills, and no percentage.
+    in property <bool> import-indeterminate: false;
 
     in property <Label> message;
     in property <bool> has-message: false;
@@ -44,6 +47,12 @@ export component LauncherWindow inherits Window {
     // sheet that asks whether to delete the archive.
     in property <Label> post-extract-title;
     in property <string> post-extract-archive-path: "";
+    in property <string> post-extract-heading: "Game Installed!";
+    // The question about a game that is in the library already.
+    in-out property <bool> duplicate-open: false;
+    in property <Label> duplicate-message;
+    in property <bool> duplicate-exact: false;
+    in property <bool> duplicate-can-replace: false;
 
     // Which controls the player is using, for the hints: 0 touch (none shown), 1 keyboard, 2 controller.
     in property <int> input-hint-mode: 0;
@@ -51,7 +60,7 @@ export component LauncherWindow inherits Window {
     // choose; the hints name the buttons the pad has.
     in property <bool> pad-swap: false;
     // A sheet or the search field has the controller: its hints are for going back.
-    property <bool> back-up: root.action-open || root.confirm-remove-open || root.add-open || root.options-open || root.saves-game >= 0 || root.import-saves-open || root.patches-game >= 0 || root.add-patch-open || root.confirm-remove-patch >= 0 || root.confirm-saves-open || root.shared-ask-open || root.post-extract-archive-open || root.edit-open || root.export-open || root.drop-open || root.search-focused;
+    property <bool> back-up: root.action-open || root.confirm-remove-open || root.add-open || root.options-open || root.saves-game >= 0 || root.import-saves-open || root.patches-game >= 0 || root.add-patch-open || root.confirm-remove-patch >= 0 || root.confirm-saves-open || root.shared-ask-open || root.post-extract-archive-open || root.duplicate-open || root.edit-open || root.export-open || root.drop-open || root.search-focused;
     // The card a controller's D-pad has reached (a place among the cards shown), -1 for none. The
     // ring is drawn only while the hints are a keyboard's or a controller's: a finger has no focus.
     in property <int> focused-index: -1;
@@ -61,7 +70,7 @@ export component LauncherWindow inherits Window {
     // ----- how the library shows -----
     // 0 the shelf of covers, 1 the compact list.
     in-out property <int> layout-mode: 0;
-    // Whether the search row is out; it opens by itself once the library has more than four games.
+    // Whether the search row is out; the search icon, `/` and the controller open it.
     in-out property <bool> search-open: false;
 
     // ----- which sheet is up -----
@@ -113,9 +122,13 @@ export component LauncherWindow inherits Window {
     // Only the starred games show. The host filters; the chips of the sub-header set it.
     in-out property <bool> favorites-only: false;
     // How the games are ordered: 0 title A-Z, 1 title Z-A, 2 most saves, 3 most patches, 4 the
-    // favorites first. The host sorts; a tap on the chip of the sub-header steps to the next.
+    // favorites first, 5 the last played first. The host sorts; a tap on the chip of the sub-header
+    // steps to the next (recent, A-Z, Z-A, favorites, most saves, most patches).
     in-out property <int> sort-mode: 0;
-    property <string> sort-label: root.sort-mode == 1 ? "TITLE Z-A" : root.sort-mode == 2 ? "MOST SAVES" : root.sort-mode == 3 ? "MOST PATCHES" : root.sort-mode == 4 ? "FAVORITES FIRST" : "TITLE A-Z";
+    property <string> sort-label: root.sort-mode == 1 ? "TITLE Z-A" : root.sort-mode == 2 ? "MOST SAVES" : root.sort-mode == 3 ? "MOST PATCHES" : root.sort-mode == 4 ? "FAVORITES FIRST" : root.sort-mode == 5 ? "RECENT" : "TITLE A-Z";
+    pure function next-sort(mode: int) -> int {
+        return mode == 5 ? 0 : mode == 0 ? 1 : mode == 1 ? 4 : mode == 4 ? 2 : mode == 2 ? 3 : 5;
+    }
 
     // ----- the details of a game -----
     // The sheet that edits a game's title, version and icon, and what it holds; the game is
@@ -136,6 +149,13 @@ export component LauncherWindow inherits Window {
     callback launch-game(int);
     // Unpack the `.7z` / `.rar` card `id` into the library.
     callback install-game(int);
+    // Unpack the `.zip` game `id` into a folder of the library.
+    callback extract-game(int);
+    callback duplicate-cancel();
+    callback duplicate-keep-both();
+    callback duplicate-replace();
+    // Whether the front end can unpack a `.zip` game in place: the game sheet then offers it.
+    in property <bool> extract-available: false;
     callback open-settings();
     callback add-game-folder();
     callback add-game-file();
@@ -704,7 +724,7 @@ export component LauncherWindow inherits Window {
                             }
                             sort-touch := TouchArea {
                                 clicked => {
-                                    root.sort-mode = Math.mod(root.sort-mode + 1, 5);
+                                    root.sort-mode = root.next-sort(root.sort-mode);
                                 }
                             }
                         }
@@ -718,7 +738,8 @@ export component LauncherWindow inherits Window {
                 width: parent.width;
                 height: parent.height - root.sub-h - root.strip-h;
                 content-width: self.width;
-                content-height: root.gap + root.rows * (root.card-h + root.row-gap) + 24px;
+                // While work runs the last row keeps clear of the progress card.
+                content-height: root.gap + root.rows * (root.card-h + root.row-gap) + 24px + (root.is-importing ? 76px : 0px);
                 for game[i] in root.games: Rectangle {
                     x: root.content-x + Math.mod(i, root.cols) * (root.card-w + root.gap);
                     y: root.gap + Math.floor(i / root.cols) * (root.card-h + root.row-gap);
@@ -762,13 +783,6 @@ export component LauncherWindow inherits Window {
                         }
                     }
                 }
-            }
-            // While work runs, the library does not take touches.
-            if root.is-importing: TouchArea {
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: parent.height - root.strip-h;
             }
             // The strip: the last message, the import's progress, or the hints.
             Rectangle {
@@ -872,10 +886,13 @@ export component LauncherWindow inherits Window {
                                 background: Pal.surface-hi;
                                 clip: true;
                                 Rectangle {
-                                    x: 0px;
-                                    width: parent.width * Math.min(1.0, Math.max(0.0, root.import-progress));
+                                    width: root.import-indeterminate ? parent.width * 0.34 : parent.width * Math.min(1.0, Math.max(0.0, root.import-progress));
+                                    x: root.import-indeterminate ? (parent.width - self.width) * (0.5 - 0.5 * cos(360deg * mod(animation-tick() / 1300ms, 1.0))) : 0px;
                                     background: Pal.primary;
                                     border-radius: 3px;
+                                    animate width {
+                                        duration: root.import-indeterminate ? 0ms : 120ms;
+                                    }
                                 }
                             }
                             HorizontalLayout {
@@ -888,7 +905,7 @@ export component LauncherWindow inherits Window {
                                     horizontal-stretch: 1;
                                     overflow: elide;
                                 }
-                                Text {
+                                if !root.import-indeterminate: Text {
                                     text: Math.round(root.import-progress * 100) + "%";
                                     color: Pal.dim;
                                     font-size: 12px;
@@ -968,6 +985,7 @@ export component LauncherWindow inherits Window {
         edit-title <=> root.edit-title;
         edit-version <=> root.edit-version;
         export-saves(a0) => { root.export-saves(a0); }
+        extract-game(a0) => { root.extract-game(a0); }
         favorite-row-text: root.favorite-row-text;
         import-saves-open <=> root.import-saves-open;
         install-game(a0) => { root.install-game(a0); }
@@ -977,6 +995,8 @@ export component LauncherWindow inherits Window {
         open-game-settings(a0) => { root.open-game-settings(a0); }
         open-package(a0) => { root.open-package(a0); }
         package-available: root.package-available;
+        extract-available: root.extract-available;
+        is-importing: root.is-importing;
         open-patches(a0) => { root.open-patches(a0); }
         open-saves(a0) => { root.open-saves(a0); }
         patch-items: root.patch-items;
@@ -1124,5 +1144,17 @@ export component LauncherWindow inherits Window {
         post-extract-archive-open <=> root.post-extract-archive-open;
         post-extract-archive-path: root.post-extract-archive-path;
         post-extract-title: root.post-extract-title;
+        post-extract-heading: root.post-extract-heading;
+    }
+    duplicate-sheet := ConfirmDuplicateSheet {
+        width: root.width;
+        height: root.height;
+        duplicate-open <=> root.duplicate-open;
+        duplicate-message: root.duplicate-message;
+        duplicate-exact: root.duplicate-exact;
+        duplicate-can-replace: root.duplicate-can-replace;
+        duplicate-cancel() => { root.duplicate-cancel(); }
+        duplicate-keep-both() => { root.duplicate-keep-both(); }
+        duplicate-replace() => { root.duplicate-replace(); }
     }
 }

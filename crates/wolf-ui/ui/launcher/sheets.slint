@@ -6,7 +6,7 @@
 import { ArchiveBoxIcon, ArrowRightIcon, ChevronIcon, FloppyIcon, FolderIcon, GamepadGlyph, GearIcon, PencilIcon, PuzzleIcon, ResetArrowIcon, StarIcon, TrashIcon } from "../icons.slint";
 import { Thumb } from "game_card.slint";
 import { GameItem, Label, OptionItem, Pal, PatchItem, Spot } from "../palette.slint";
-import { ActionRow, Btn, CtaRow, Dot, FieldBox, IconBtn, LabelView, RowBox, Sheet, SheetClose, SheetTitle, SourceActionRow, StepButton, Toggle } from "../widgets.slint";
+import { ActionRow, Btn, CtaRow, Dot, FieldBox, IconBtn, LabelView, RowBox, Sheet, SheetClose, SheetTitle, SourceActionRow, StepButton, Toggle, ZipBadge } from "../widgets.slint";
 
 export component ActionSheet inherits Sheet {
     in-out property <GameItem> action-item;
@@ -20,6 +20,14 @@ export component ActionSheet inherits Sheet {
     in-out property <string> edit-title;
     in-out property <string> edit-version;
     callback export-saves(int);
+    callback extract-game(int);
+    // Whether the front end unpacks a `.zip` game in place: the sheet of such a game offers it.
+    in property <bool> extract-available: false;
+    // Work runs: the rows that would start more of it are dimmed, and say so when tapped.
+    in property <bool> is-importing: false;
+    // A game played out of a `.zip` file, which can be unpacked.
+    property <bool> zipped: root.action-item.source-label == "Archive" && !root.action-item.is-installable;
+    property <bool> extract-shown: root.extract-available && root.zipped && !root.focus-patches;
     in property <string> favorite-row-text;
     in-out property <bool> import-saves-open;
     callback install-game(int);
@@ -67,7 +75,7 @@ export component ActionSheet inherits Sheet {
     property <bool> focus-patches: root.compact && root.patches-game >= 0;
 
     // The launch button, then the rows of the settings, the favorite and the details, and two gaps.
-    property <length> top-rows-h: root.focus-patches ? 0px : root.play-h + 3 * root.head-h + 2 * root.sheet-gap + (root.package-available ? root.head-h + root.sheet-gap : 0px);
+    property <length> top-rows-h: root.focus-patches ? 0px : root.play-h + 3 * root.head-h + 2 * root.sheet-gap + (root.package-available ? root.head-h + root.sheet-gap : 0px) + (root.extract-shown ? root.head-h + root.sheet-gap : 0px);
 
     // What the sheet holds besides the patch list when the patches are open: its padding, the rows
     // (the game, the launch button, the settings, two section headers, the removal) and the gaps
@@ -197,6 +205,10 @@ export component ActionSheet inherits Sheet {
                     label: root.action-item.title;
                     subtitle: root.action-item.path;
                 }
+                if root.zipped: VerticalLayout {
+                    alignment: center;
+                    ZipBadge { }
+                }
                 VerticalLayout {
                     alignment: start;
                     SheetClose {
@@ -212,6 +224,7 @@ export component ActionSheet inherits Sheet {
                 }
             }
             play-row := CtaRow {
+                opacity: root.is-importing ? 0.55 : 1.0;
                 visible: !root.focus-patches;
                 height: root.focus-patches ? 0px : root.play-h;
                 text: root.action-item.is-installable ? "Install Game" : "Play";
@@ -225,6 +238,48 @@ export component ActionSheet inherits Sheet {
                     root.action-open = false;
                     root.saves-game = -1;
                     root.patches-game = -1;
+                }
+            }
+            // Extract Game: unpacks the `.zip` into a folder of its own, keeping the game's name.
+            extract-row := RowBox {
+                opacity: root.is-importing ? 0.55 : 1.0;
+                visible: root.extract-shown;
+                height: root.extract-shown ? root.head-h : 0px;
+                clicked => {
+                    root.action-open = false;
+                    root.saves-game = -1;
+                    root.patches-game = -1;
+                    root.extract-game(root.action-item.id);
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ArchiveBoxIcon {
+                        fg: Pal.text;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: "Extract Game";
+                        color: Pal.text;
+                        font-size: 14px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Unpack .zip into a folder for faster startup & patching";
+                        color: Pal.muted;
+                        font-size: 11.5px;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ArrowRightIcon {
+                        fg: Pal.muted;
+                    }
                 }
             }
             game-settings-row := RowBox {
@@ -386,6 +441,7 @@ export component ActionSheet inherits Sheet {
             VerticalLayout {
                 spacing: 0px;
                 saves-row := RowBox {
+                    opacity: root.is-importing ? 0.55 : 1.0;
                     visible: root.saves-available && !root.action-item.is-installable;
                     height: (root.saves-available && !root.action-item.is-installable) ? root.head-h : 0px;
                     clicked => {
@@ -503,6 +559,7 @@ export component ActionSheet inherits Sheet {
             VerticalLayout {
                 spacing: 0px;
                 patches-row := RowBox {
+                    opacity: root.is-importing ? 0.55 : 1.0;
                     visible: root.patches-available && !root.action-item.is-installable;
                     height: (root.patches-available && !root.action-item.is-installable) ? root.head-h : 0px;
                     clicked => {
@@ -700,6 +757,7 @@ export component ActionSheet inherits Sheet {
                 }
             }
             remove-row := RowBox {
+                opacity: root.is-importing ? 0.55 : 1.0;
                 height: root.remove-h;
                 danger: true;
                 clicked => {
@@ -725,7 +783,7 @@ export component ActionSheet inherits Sheet {
                     overflow: elide;
                 }
                 Text {
-                    text: "Unlink folder";
+                    text: root.action-item.is-installable ? "Delete archive" : root.action-item.source-label == "Archive" ? "Deletes .zip \u{2022} keeps saves" : "Deletes files \u{2022} keeps saves";
                     color: Pal.dim;
                     font-size: 11.5px;
                     vertical-alignment: center;
@@ -1407,6 +1465,8 @@ export component SharedFolderSheet inherits Sheet {
 }
 
 export component PostExtractSheet inherits Sheet {
+    // "Game Installed!" after a `.7z` / `.rar` was unpacked, "Game Extracted!" after a `.zip`.
+    in property <string> post-extract-heading: "Game Installed!";
     callback delete-archive-file(string);
     callback keep-archive();
     in-out property <bool> post-extract-archive-open;
@@ -1426,7 +1486,7 @@ export component PostExtractSheet inherits Sheet {
         padding: 20px;
         spacing: 8px;
         Text {
-            text: "Game Installed!";
+            text: root.post-extract-heading;
             color: Pal.text;
             font-size: 17px;
             font-weight: 700;
@@ -1467,6 +1527,84 @@ export component PostExtractSheet inherits Sheet {
                     root.post-extract-archive-open = false;
                     root.delete-archive-file(root.post-extract-archive-path);
                 }
+            }
+        }
+    }
+}
+
+// The game being added is in the library already, or is another version of one: keep both, replace
+// it (its saves and patches stay), or give up. The host words the question (`duplicate-message`).
+export component ConfirmDuplicateSheet inherits Sheet {
+    in-out property <bool> duplicate-open;
+    in property <Label> duplicate-message;
+    // The same build (two choices) or another version of the same game.
+    in property <bool> duplicate-exact: false;
+    // The game of the library may be replaced (a folder or `.zip` in the games folder).
+    in property <bool> duplicate-can-replace: false;
+    callback duplicate-cancel();
+    callback duplicate-keep-both();
+    callback duplicate-replace();
+    property <int> choices: root.duplicate-exact ? 2 : (root.duplicate-can-replace ? 3 : 2);
+
+    wide: true;
+    open: root.duplicate-open;
+    card-height: 20px + 24px + 8px + 72px + 8px + root.choices * 44px + (root.choices - 1) * 8px + 20px;
+    dismiss => {
+        root.duplicate-open = false;
+        root.duplicate-cancel();
+    }
+    VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        Text {
+            height: 24px;
+            text: root.duplicate-exact ? "Already in Your Library" : "Game Already Added";
+            color: Pal.text;
+            font-size: 17px;
+            font-weight: 700;
+        }
+        LabelView {
+            height: 72px;
+            label: root.duplicate-message;
+            font-size: 13px;
+            fg: Pal.muted;
+            two-lines: true;
+        }
+        if root.duplicate-exact: Btn {
+            text: "Cancel Import";
+            primary: true;
+            clicked => {
+                root.duplicate-open = false;
+                root.duplicate-cancel();
+            }
+        }
+        if root.duplicate-exact: Btn {
+            text: "Import Copy Anyway";
+            clicked => {
+                root.duplicate-open = false;
+                root.duplicate-keep-both();
+            }
+        }
+        if !root.duplicate-exact && root.duplicate-can-replace: Btn {
+            text: "Update / Replace Existing";
+            primary: true;
+            clicked => {
+                root.duplicate-open = false;
+                root.duplicate-replace();
+            }
+        }
+        if !root.duplicate-exact: Btn {
+            text: "Install Separately";
+            clicked => {
+                root.duplicate-open = false;
+                root.duplicate-keep-both();
+            }
+        }
+        if !root.duplicate-exact: Btn {
+            text: "Cancel";
+            clicked => {
+                root.duplicate-open = false;
+                root.duplicate-cancel();
             }
         }
     }

@@ -840,3 +840,308 @@ fn a_removal_that_cannot_delete_says_which_game_and_why() {
         "{why}"
     );
 }
+
+/// The shipped game with a `DataBase.dat` of `database` bytes: the same title as
+/// [`zipped_game`], another build when `database` differs.
+fn zipped_build(database: usize) -> Vec<u8> {
+    let dat = game_dat();
+    let database = vec![7u8; database];
+    zip(&[
+        (b"Fixture Game/Data/BasicData/Game.dat", &dat, true),
+        (
+            b"Fixture Game/Data/BasicData/DataBase.dat",
+            &database,
+            false,
+        ),
+        (b"Fixture Game/Data/MapData/a.mps", b"map", false),
+    ])
+}
+
+/// The games of `dir`, as an import is told of them.
+fn library_of(dir: &Path) -> Vec<ExistingGame> {
+    scan_dirs(&[dir.to_path_buf()], &[])
+        .iter()
+        .map(ExistingGame::from_descriptor)
+        .collect()
+}
+
+/// Imports the `.zip` pick `name` holding `archive` into `dir`, with the games of `dir` known.
+fn import_zip_into(
+    dir: &Path,
+    name: &str,
+    archive: &[u8],
+    choice: DuplicateChoice,
+) -> Result<PathBuf, ImportError> {
+    let picker = Arc::new(FakePicker {
+        free: Some(u64::MAX),
+        ..FakePicker::answering_zip(zip_pick(name), archive)
+    });
+    let picked = zip_pick(name);
+    let plan = plan_for(&picked, dir).unwrap();
+    let placement = Placement {
+        existing: library_of(dir),
+        choice,
+        ..Placement::default()
+    };
+    wait(&mut ImportJob::start_placed(
+        picker,
+        picked,
+        dir.to_path_buf(),
+        plan,
+        placement,
+    ))
+}
+
+fn duplicate_of(outcome: Result<PathBuf, ImportError>) -> DuplicateMatch {
+    match outcome {
+        Err(ImportError::Duplicate(found)) => *found,
+        other => panic!("expected a duplicate, got {other:?}"),
+    }
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn print(title_slug: &str, hash: u64) -> GameFingerprint {
+    GameFingerprint {
+        title_slug: title_slug.into(),
+        raw_title: title_slug.into(),
+        content_hash: hash,
+        core_bytes: 10,
+    }
+}
+
+fn existing(slug: &str) -> ExistingGame {
+    ExistingGame {
+        slug: slug.into(),
+        title: slug.into(),
+        source_path: PathBuf::from(format!("/games/{slug}")),
+        is_archive: false,
+        is_installable: false,
+    }
+}
+
+#[test]
+fn the_same_data_is_an_exact_duplicate_whatever_its_name() {
+    let known = [
+        (existing("a"), Some(print("a", 1))),
+        (existing("b"), Some(print("b", 2))),
+    ];
+    let found = classify_duplicate(Some(&print("zzz", 2)), "zzz", &known).unwrap();
+    assert_eq!(
+        (found.0, found.1.slug.as_str()),
+        (DuplicateKind::Exact, "b")
+    );
+}
+
+#[test]
+fn the_same_title_with_other_data_is_a_newer_version() {
+    let known = [(existing("a"), Some(print("hero", 1)))];
+    let found = classify_duplicate(Some(&print("hero", 9)), "other", &known).unwrap();
+    assert_eq!(
+        (found.0, found.1.slug.as_str()),
+        (DuplicateKind::SameTitle, "a")
+    );
+    let by_name = classify_duplicate(None, "a", &known).unwrap();
+    assert_eq!(
+        by_name.0,
+        DuplicateKind::SameTitle,
+        "the same folder name counts too"
+    );
+}
+
+#[test]
+fn another_game_is_no_duplicate() {
+    let known = [
+        (existing("a"), Some(print("hero", 1))),
+        (existing("c"), None),
+    ];
+    assert!(classify_duplicate(Some(&print("villain", 9)), "villain", &known).is_none());
+    assert!(
+        classify_duplicate(Some(&print("", 9)), "villain", &known).is_none(),
+        "a title with no letters names no game"
+    );
+}
+
+#[test]
+fn a_renamed_copy_of_a_folder_game_is_an_exact_duplicate_and_writes_nothing() {
+    let temp = TempDir::new();
+    import_zip_into(
+        &temp.0,
+        "Fixture Game.zip",
+        &zipped_game(),
+        DuplicateChoice::Ask,
+    )
+    .unwrap();
+    let found = duplicate_of(import_zip_into(
+        &temp.0,
+        "Totally Renamed.zip",
+        &zipped_game(),
+        DuplicateChoice::Ask,
+    ));
+    assert_eq!(found.kind, DuplicateKind::Exact);
+    assert_eq!(found.existing_slug, "fixture-game");
+    assert_eq!(found.existing_label, "Folder");
+    assert!(found.can_replace);
+    assert_eq!(names_in(&temp.0), ["fixture-game"], "nothing was written");
+}
+
+#[test]
+fn a_renamed_copy_of_a_zip_game_is_an_exact_duplicate() {
+    let temp = TempDir::new();
+    std::fs::write(temp.0.join("old-name.zip"), zipped_game()).unwrap();
+    let found = duplicate_of(import_zip_into(
+        &temp.0,
+        "Brand New Name.zip",
+        &zipped_game(),
+        DuplicateChoice::Ask,
+    ));
+    assert_eq!(found.kind, DuplicateKind::Exact);
+    assert_eq!(found.existing_slug, "old-name");
+    assert_eq!(found.existing_label, "ZIP");
+    assert_eq!(names_in(&temp.0), ["old-name.zip"]);
+}
+
+#[test]
+fn another_build_of_the_same_title_is_asked_about_and_can_be_kept_beside() {
+    let temp = TempDir::new();
+    import_zip_into(
+        &temp.0,
+        "Fixture Game.zip",
+        &zipped_build(5),
+        DuplicateChoice::Ask,
+    )
+    .unwrap();
+    let found = duplicate_of(import_zip_into(
+        &temp.0,
+        "Fixture Game v2.zip",
+        &zipped_build(9),
+        DuplicateChoice::Ask,
+    ));
+    assert_eq!(found.kind, DuplicateKind::SameTitle);
+    assert_eq!(found.existing_slug, "fixture-game");
+
+    let kept = import_zip_into(
+        &temp.0,
+        "Fixture Game v2.zip",
+        &zipped_build(9),
+        DuplicateChoice::KeepBoth,
+    )
+    .unwrap();
+    assert_eq!(kept, temp.0.join("fixture-game-v2"));
+    assert_eq!(names_in(&temp.0), ["fixture-game", "fixture-game-v2"]);
+}
+
+#[test]
+fn replacing_a_game_keeps_its_saves_and_patches_and_leaves_no_staging_folder() {
+    let root = TempDir::new();
+    let games = root.0.join("Games");
+    std::fs::create_dir_all(&games).unwrap();
+    import_zip_into(
+        &games,
+        "Fixture Game.zip",
+        &zipped_build(5),
+        DuplicateChoice::Ask,
+    )
+    .unwrap();
+    for kept in ["Saves", "Patches"] {
+        let dir = root.0.join(kept).join("fixture-game");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep.dat"), b"mine").unwrap();
+    }
+
+    let replaced = import_zip_into(
+        &games,
+        "Fixture Game v2.zip",
+        &zipped_build(9),
+        DuplicateChoice::Replace("fixture-game".into()),
+    )
+    .unwrap();
+
+    assert_eq!(replaced, games.join("fixture-game"));
+    assert_eq!(
+        names_in(&games),
+        ["fixture-game"],
+        "no .replaced-* or .importing-*"
+    );
+    let database = std::fs::metadata(replaced.join("Data/BasicData/DataBase.dat")).unwrap();
+    assert_eq!(database.len(), 9, "the new build is in place");
+    for kept in ["Saves", "Patches"] {
+        assert_eq!(
+            std::fs::read(root.0.join(kept).join("fixture-game/keep.dat")).unwrap(),
+            b"mine",
+            "{kept} stay"
+        );
+    }
+}
+
+#[test]
+fn a_game_with_a_non_latin_name_is_named_for_its_title() {
+    let temp = TempDir::new();
+    let target =
+        import_zip_into(&temp.0, "冒険記.zip", &zipped_game(), DuplicateChoice::Ask).unwrap();
+    assert_eq!(target, temp.0.join("new-game"));
+    assert!(!temp.0.join("game").exists());
+    // A second one with another name does not take the first one's place.
+    let other = import_zip_into(
+        &temp.0,
+        "冒険記.zip",
+        &zipped_build(3),
+        DuplicateChoice::KeepBoth,
+    )
+    .unwrap();
+    assert_eq!(other, temp.0.join("new-game-2"));
+}
+
+#[test]
+fn an_archive_is_no_archive_by_hand_for_its_own_unpacking() {
+    let temp = TempDir::new();
+    let (zip_path, sevenz) = (temp.0.join("my-game.zip"), temp.0.join("my-game.7z"));
+    assert!(!archive_by_hand(&temp.0, "my-game", None));
+    std::fs::write(&zip_path, b"zip").unwrap();
+    assert!(archive_by_hand(&temp.0, "my-game", None));
+    assert!(!archive_by_hand(&temp.0, "my-game", Some(&zip_path)));
+    std::fs::write(&sevenz, b"7z").unwrap();
+    assert!(
+        archive_by_hand(&temp.0, "my-game", Some(&zip_path)),
+        "another archive still counts"
+    );
+    assert!(
+        archive_by_hand(&temp.0, "my-game", Some(&sevenz)),
+        "the zip counts against the 7z"
+    );
+}
+
+#[test]
+fn a_zip_in_the_library_is_unpacked_into_its_own_name() {
+    let temp = TempDir::new();
+    let archive = temp.0.join("my-game.zip");
+    std::fs::write(&archive, zipped_game()).unwrap();
+    let picker = Arc::new(FakePicker {
+        free: Some(u64::MAX),
+        ..FakePicker::answering_zip(zip_pick("my-game.zip"), &zipped_game())
+    });
+    let picked = zip_pick("my-game.zip");
+    let plan = plan_for(&picked, &temp.0).unwrap();
+    let placement = Placement {
+        source_archive: Some(archive),
+        ..Placement::default()
+    };
+    let target = wait(&mut ImportJob::start_placed(
+        picker,
+        picked,
+        temp.0.clone(),
+        plan,
+        placement,
+    ))
+    .unwrap();
+    assert_eq!(target, temp.0.join("my-game"));
+    assert!(target.join("Data/BasicData/Game.dat").is_file());
+}

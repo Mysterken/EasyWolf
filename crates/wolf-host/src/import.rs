@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use wolf_parsers::extract_pe_icon;
 
+use crate::importer::{DuplicateKind, DuplicateMatch};
 use crate::refusal::Refusal;
 use crate::sideload::{ICON_ICO, ICON_PNG, game_count, import_plan, refusal_for_paths};
 
@@ -85,6 +86,9 @@ pub enum ImportError {
         /// Bytes the device has free.
         free: u64,
     },
+    /// The game is one of the library already, or another version of one: nothing was written,
+    /// and the player is asked what to do ([`crate::importer::DuplicateChoice`]).
+    Duplicate(Box<DuplicateMatch>),
     /// The player cancelled.
     Cancelled,
     /// The source or the storage failed.
@@ -114,6 +118,18 @@ impl fmt::Display for ImportError {
                 size_text(*needed),
                 size_text(*free)
             ),
+            Self::Duplicate(found) => match found.kind {
+                DuplicateKind::Exact => write!(
+                    f,
+                    "This exact game is already in your library as '{}'.",
+                    found.existing_title
+                ),
+                DuplicateKind::SameTitle => write!(
+                    f,
+                    "'{}' is already in your library (saves & patches use slug '{}').",
+                    found.existing_title, found.existing_slug
+                ),
+            },
             Self::Cancelled => f.write_str("Cancelled."),
             Self::Failed(why) => write!(f, "The game could not be added: {why}"),
         }
@@ -156,9 +172,45 @@ pub fn import_game(
     options: &ImportOptions,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<PathBuf, ImportError> {
+    import_into(source, dest_root, slug, false, options, progress)
+}
+
+/// [`import_game`] for a game that is in the library already: the new copy is made in the hidden
+/// staging folder as usual, and replaces `dest_root/<folder>` in two renames (the old folder is
+/// set aside, the new one put in its place, the old one deleted), so that a failure or a cancel
+/// leaves the old game as it was. Only that folder is touched: the saves, the patches, the
+/// favorite mark and the details of the game are kept elsewhere, under its slug, and stay. When
+/// there is no such folder (the game was a `.zip`), the copy is simply put there.
+///
+/// # Errors
+///
+/// See [`ImportError`].
+pub fn import_game_replacing(
+    source: &dyn GameSource,
+    dest_root: &Path,
+    folder: &str,
+    options: &ImportOptions,
+    progress: &(dyn Fn(Progress) + Sync),
+) -> Result<PathBuf, ImportError> {
+    import_into(source, dest_root, folder, true, options, progress)
+}
+
+/// The folder an old game is set aside in while its replacement is renamed into place.
+fn replaced_name(slug: &str) -> String {
+    format!(".replaced-{slug}")
+}
+
+fn import_into(
+    source: &dyn GameSource,
+    dest_root: &Path,
+    slug: &str,
+    replace: bool,
+    options: &ImportOptions,
+    progress: &(dyn Fn(Progress) + Sync),
+) -> Result<PathBuf, ImportError> {
     check_slug(slug)?;
     let target = dest_root.join(slug);
-    if target.exists() {
+    if target.exists() && !replace {
         return Err(ImportError::AlreadyAdded(slug.to_owned()));
     }
     let entries = source.list().map_err(ImportError::Failed)?;
@@ -206,11 +258,35 @@ pub fn import_game(
         options,
         progress,
     )
-    .and_then(|()| std::fs::rename(&staging, &target).map_err(failed));
+    .and_then(|()| put_in_place(&staging, &target, &replaced_name(slug), replace));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
     }
     result.map(|()| target)
+}
+
+/// Renames `staging` to `target`; when `replace` and `target` is there, that is set aside as
+/// `aside` first and deleted after, or put back when the rename fails.
+fn put_in_place(
+    staging: &Path,
+    target: &Path,
+    aside: &str,
+    replace: bool,
+) -> Result<(), ImportError> {
+    if !(replace && target.exists()) {
+        return std::fs::rename(staging, target).map_err(failed);
+    }
+    let aside = target.with_file_name(aside);
+    // A folder a crash left behind.
+    let _ = std::fs::remove_dir_all(&aside);
+    std::fs::rename(target, &aside).map_err(failed)?;
+    if let Err(error) = std::fs::rename(staging, target) {
+        let _ = std::fs::rename(&aside, target);
+        return Err(failed(error));
+    }
+    // The old game's files are only taking room now; the swap is done.
+    let _ = std::fs::remove_dir_all(&aside);
+    Ok(())
 }
 
 /// The copy itself, into the empty folder `staging`: each of `copies` (an index into `entries`

@@ -3,7 +3,7 @@
 
 import { ArchiveBoxIcon, DotsIcon, GamepadGlyph, StarIcon } from "../icons.slint";
 import { GameItem, GameText, Pal, Spot } from "../palette.slint";
-import { Dot, LabelView } from "../widgets.slint";
+import { Dot, LabelView, NewDot, ZipBadge } from "../widgets.slint";
 
 // The thumbnail of a game in the list: its icon, or a small controller on a recessed well.
 export component Thumb inherits Rectangle {
@@ -53,6 +53,10 @@ export component GameCard inherits Rectangle {
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     property <bool> long-fired: false;
     property <bool> has-activity: root.game.saves-count > 0 || root.game.patches-count > 0;
+    // A game played out of a `.zip` file: its pill sits in the bottom right of the well.
+    property <bool> zipped: root.game.source-label == "Archive" && !root.game.is-installable;
+    // A game added and not played yet: a green dot in the top right of the well.
+    property <bool> fresh: root.game.is-new && !root.game.is-installable;
     background: transparent;
     // The well: the game's icon, crisp, on a recessed surface, as wide as the tile is.
     well := Rectangle {
@@ -106,7 +110,7 @@ export component GameCard inherits Rectangle {
             x: 8px;
             y: parent.height - self.height - 8px;
             height: 18px;
-            width: min(version-text.preferred-width + 14px, parent.width - 16px);
+            width: min(version-text.preferred-width + 14px, parent.width - 16px - (root.zipped ? 40px : 0px));
             border-radius: 9px;
             background: Pal.surface-hi;
             border-width: 1px;
@@ -123,10 +127,21 @@ export component GameCard inherits Rectangle {
                 overflow: elide;
             }
         }
-        // The amber light of a game with saves or patches.
+        // The ZIP pill, opposite the version in the bottom left.
+        if root.zipped: ZipBadge {
+            x: parent.width - self.width - 6px;
+            y: parent.height - 22px;
+        }
+        // The green dot of a new game, in the top right.
+        if root.fresh: NewDot {
+            x: parent.width - 16px;
+            y: 8px;
+            ring: Pal.surface-raised;
+        }
+        // The amber light of a game with saves or patches (left of the green dot when both show).
         if root.has-activity: Dot {
-            x: parent.width - 14px;
-            y: 10px;
+            x: root.fresh ? parent.width - 27px : parent.width - 14px;
+            y: root.fresh ? 9.5px : 10px;
             size: 6px;
             fg: Pal.amber;
         }
@@ -137,7 +152,7 @@ export component GameCard inherits Rectangle {
         height: root.title-h;
         padding-top: 6px;
         padding-left: 4px;
-        padding-right: 4px;
+        padding-right: 22px;
         spacing: 2px;
         LabelView {
             label: root.game.title;
@@ -178,6 +193,26 @@ export component GameCard inherits Rectangle {
             }
         }
     }
+    // The menu button under the well, for a finger that does not know the long press.
+    Rectangle {
+        x: parent.width - self.width - 2px;
+        y: root.width + 4px;
+        width: 20px;
+        height: 28px;
+        border-radius: 8px;
+        background: card-menu-touch.pressed ? Pal.surface-hi : transparent;
+        animate background { duration: 120ms; }
+        DotsIcon {
+            fg: Pal.muted;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        card-menu-touch := TouchArea {
+            clicked => {
+                root.actions();
+            }
+        }
+    }
     // The frame, over the well: a hairline, and a white ring while the tile is pressed.
     Rectangle {
         x: 0px;
@@ -201,6 +236,8 @@ export component GameListRow inherits Rectangle {
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     out property <Spot> menu-spot: { x: menu.absolute-position.x + menu.width / 2, y: menu.absolute-position.y + menu.height / 2 };
     property <bool> long-fired: false;
+    property <bool> zipped: root.game.source-label == "Archive" && !root.game.is-installable;
+    property <bool> fresh: root.game.is-new && !root.game.is-installable;
     // Every row says "X Saves", a drawn dot, "Y Patches": never where the game is.
     property <string> saves-part: GameText.saves(root.game.saves-count);
     property <string> patches-part: GameText.patches(root.game.patches-count);
@@ -241,6 +278,10 @@ export component GameListRow inherits Rectangle {
                         font-weight: 600;
                         overflow: elide;
                     }
+                }
+                if root.zipped: VerticalLayout {
+                    alignment: center;
+                    ZipBadge { }
                 }
                 if root.game.is-favorite: VerticalLayout {
                     alignment: center;
@@ -334,6 +375,12 @@ export component GameListRow inherits Rectangle {
                 root.launch();
             }
         }
+    }
+    // The green dot of a new game, over the top right corner of its thumbnail.
+    if root.fresh: NewDot {
+        x: 10px + 52px - 11px;
+        y: (parent.height - 52px) / 2 - 2px;
+        ring: Pal.surface;
     }
     menu := Rectangle {
         x: parent.width - self.width - 10px;

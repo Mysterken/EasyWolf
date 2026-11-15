@@ -791,6 +791,8 @@ fn a_folder_is_described_by_its_game_dat() {
             game_version: None,
             is_installable: false,
             is_favorite: false,
+            is_new: false,
+            last_played: None,
         })
     );
 }
@@ -812,6 +814,8 @@ fn an_unextracted_7z_or_rar_is_an_installable_card() {
             game_version: None,
             is_installable: true,
             is_favorite: false,
+            is_new: false,
+            last_played: None,
         })
     );
     let card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
@@ -1284,6 +1288,8 @@ fn a_zip_is_described_from_its_directory_and_two_entries() {
             game_version: None,
             is_installable: false,
             is_favorite: false,
+            is_new: false,
+            last_played: None,
         })
     );
     // A damaged entry that is not read does not matter.
@@ -1642,4 +1648,101 @@ fn the_plan_of_a_bundling_game_copies_only_the_outer_game() {
             .all(|path| !path.contains("Extras") && !path.contains("Other Data Collection")),
         "{needed:?}"
     );
+}
+
+fn blank_game_dat() -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/BasicData/Game.dat"),
+    )
+    .unwrap()
+}
+
+fn identity_of(files: &[(&str, &[u8])]) -> Option<GameFingerprint> {
+    probe_game_identity(&crate::import::test_support::MemorySource::new(files))
+}
+
+#[test]
+fn the_same_game_packed_under_another_name_has_the_same_fingerprint() {
+    let dat = blank_game_dat();
+    let one = identity_of(&[
+        ("One/Data/BasicData/Game.dat", &dat),
+        ("One/Data/BasicData/DataBase.dat", b"12345"),
+    ])
+    .unwrap();
+    let other = identity_of(&[
+        ("Other Name/Data/BasicData/Game.dat", &dat),
+        ("Other Name/Data/BasicData/DataBase.dat", b"12345"),
+    ])
+    .unwrap();
+    assert_eq!(one, other);
+    assert_eq!(one.raw_title, "New Game");
+    assert_eq!(one.title_slug, "new-game");
+}
+
+#[test]
+fn another_build_keeps_the_title_and_changes_the_hash() {
+    let dat = blank_game_dat();
+    let old = identity_of(&[
+        ("Data/BasicData/Game.dat", &dat),
+        ("Data/BasicData/DataBase.dat", b"12345"),
+    ])
+    .unwrap();
+    let new = identity_of(&[
+        ("Data/BasicData/Game.dat", &dat),
+        ("Data/BasicData/DataBase.dat", b"1234567"),
+    ])
+    .unwrap();
+    assert_eq!(old.title_slug, new.title_slug);
+    assert_ne!(old.content_hash, new.content_hash);
+    assert_ne!(old.core_bytes, new.core_bytes);
+}
+
+#[test]
+fn a_source_with_no_game_has_no_fingerprint() {
+    assert_eq!(identity_of(&[("notes/readme.txt", b"hi")]), None);
+    assert_eq!(fingerprint_from_bytes(&CoreFiles::default()), None);
+}
+
+#[test]
+fn a_packed_game_is_told_apart_by_the_head_of_its_archive() {
+    let head_a = [1u8; 64];
+    let head_b = [2u8; 64];
+    let packed = |head: &[u8]| {
+        fingerprint_from_bytes(&CoreFiles {
+            archive_head: Some(head),
+            archive_len: Some(5000),
+            ..CoreFiles::default()
+        })
+        .unwrap()
+    };
+    let (a, b) = (packed(&head_a), packed(&head_b));
+    assert_eq!(a, packed(&head_a));
+    assert_ne!(a.content_hash, b.content_hash);
+    assert_eq!((a.raw_title.as_str(), a.title_slug.as_str()), ("", ""));
+    assert_eq!(a.core_bytes, 5000);
+}
+
+#[test]
+fn a_zip_on_disk_and_its_folder_have_the_same_fingerprint() {
+    let dir = std::env::temp_dir().join(format!("wolf-host-print-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let loose = dir.join("loose/Data/BasicData");
+    std::fs::create_dir_all(&loose).unwrap();
+    let dat = blank_game_dat();
+    std::fs::write(loose.join("Game.dat"), &dat).unwrap();
+    std::fs::write(loose.join("DataBase.dat"), b"12345").unwrap();
+    std::fs::write(
+        dir.join("packed.zip"),
+        zip(&[
+            (b"Data/BasicData/Game.dat", &dat, true),
+            (b"Data/BasicData/DataBase.dat", b"12345", false),
+        ]),
+    )
+    .unwrap();
+    let from_folder = probe_disk_identity(&dir.join("loose"));
+    let from_zip = probe_zip_identity(&dir.join("packed.zip"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(from_folder.is_some());
+    assert_eq!(from_folder, from_zip);
 }

@@ -295,17 +295,23 @@ export component SortBarsIcon inherits Rectangle {
     }
 }
 
-// An arc open at one end: the mark of work that runs.
-export component SpinnerIcon inherits Path {
+// The mark of work that runs: a ring of eight pips with a comet tail that turns once in 900 ms.
+// Drawn from rectangles on the animation clock, as the software renderer cannot rotate a path. It
+// is only mounted while work runs, so an idle window asks for no frames because of it.
+export component SpinnerIcon inherits Rectangle {
     in property <color> fg: Pal.primary;
-    width: 18px;
-    height: 18px;
-    viewbox-width: 18;
-    viewbox-height: 18;
-    stroke: root.fg;
-    stroke-width: 2px;
-    stroke-line-cap: round;
-    commands: "M 9 2 A 7 7 0 1 1 2.2 10.8";
+    width: 20px;
+    height: 20px;
+    property <angle> phase: 360deg * mod(animation-tick() / 900ms, 1.0);
+    for i in 8: Rectangle {
+        width: 3px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: root.fg;
+        opacity: 1.0 - i * 0.11;
+        x: (parent.width - 3px) / 2 + 6.5px * cos(root.phase - i * 45deg);
+        y: (parent.height - 3px) / 2 + 6.5px * sin(root.phase - i * 45deg);
+    }
 }
 
 // A small controller, drawn: a body, a cross and two buttons.

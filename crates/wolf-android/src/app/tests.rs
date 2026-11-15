@@ -1293,6 +1293,8 @@ impl GameLibrary for FakeLibrary {
                 game_version: None,
                 is_installable: false,
                 is_favorite: false,
+                is_new: false,
+                last_played: None,
             })
             .collect()
     }
@@ -1477,6 +1479,8 @@ fn sliding_scrolls_the_library_without_starting_a_game() {
 fn the_search_field_takes_the_keyboard_and_filters_the_cards() {
     let (mut app, started, _) = launcher(6);
     assert!(!app.scene().unwrap().wants_text_input());
+    // The search row is shut until the player opens it with the magnifier.
+    tap_spot(&mut app, LauncherSpot::SearchToggle);
     tap_spot(&mut app, LauncherSpot::Search);
     assert!(app.scene().unwrap().wants_text_input());
     // The soft keyboard commits text; a newline is its Done key and types nothing.
@@ -4707,6 +4711,8 @@ mod shared_folder {
             game_version: None,
             is_installable: false,
             is_favorite: false,
+            is_new: false,
+            last_played: None,
         }
     }
 
@@ -5840,5 +5846,396 @@ mod background_start {
         app.start_game(0);
         assert!(app.start_job.is_some());
         tick_until(&mut app, |app| app.start_job.is_none());
+    }
+}
+
+// ----- notifications that clear themselves, extraction, duplicates -----
+
+mod library_ux {
+    use super::*;
+    use crate::location::AppFolders;
+    use crate::picker::fake::PostedNotification;
+    use pretty_assertions::assert_eq;
+    use std::sync::atomic::Ordering;
+
+    /// A library over the real folder `dest/Games` that remembers what is new.
+    fn disk_rig(dest: &Dest, picker: Arc<FakePicker>) -> Rig {
+        std::fs::create_dir_all(dest.0.join("Games")).unwrap();
+        let mut app = MobileApp::launcher(Box::new(crate::library::DiskLibrary {
+            location: Box::new(AppFolders::new(Some(dest.0.clone()))),
+            legacy: None,
+            key_file: None,
+            paths: Some(wolf_host::library::LibraryPaths::in_root(
+                &dest.0.join("internal"),
+            )),
+            with_audio: false,
+            registry: std::rc::Rc::default(),
+            platform: std::rc::Rc::new(wolf_host::library::SilentPlatform),
+            patches: None,
+        }));
+        app.set_picker(picker);
+        app.on_resize(PhysicalSize::new(W, H));
+        Rig {
+            app,
+            scans: std::rc::Rc::default(),
+            removed: Started::default(),
+            count: std::rc::Rc::default(),
+            hides: std::rc::Rc::default(),
+        }
+    }
+
+    fn folder_picker(name: &str, files: Vec<(String, Vec<u8>)>) -> Arc<FakePicker> {
+        Arc::new(FakePicker {
+            free: Some(u64::MAX),
+            ..FakePicker::answering(picked(PickedKind::Folder, name), files)
+        })
+    }
+
+    /// Adds the folder the picker holds and waits for the import to end (or to ask).
+    fn add_folder(rig: &mut Rig) {
+        // A line left by an earlier answer would end the wait below before the import began.
+        if let Mode::Launcher(scene) = &mut rig.app.mode {
+            scene.set_message(None);
+        }
+        tap_add(&mut rig.app);
+        tap_spot(&mut rig.app, LauncherSpot::AddFolder);
+        tick_until(&mut rig.app, |app| app.awaiting_pick.is_none());
+        tick_until(&mut rig.app, |app| {
+            app.import.is_none()
+                && (app.pending_duplicate.is_some()
+                    || app.scene().is_some_and(|scene| scene.message().is_some()))
+        });
+    }
+
+    fn finished_posts(picker: &FakePicker) -> Vec<PostedNotification> {
+        picker
+            .notifications
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|note| !note.ongoing)
+            .cloned()
+            .collect()
+    }
+
+    fn cancelled(picker: &FakePicker, id: u32) -> bool {
+        picker.cancelled_notifications.lock().unwrap().contains(&id)
+    }
+
+    fn new_slugs(rig: &Rig) -> Vec<String> {
+        let mut slugs: Vec<String> = rig
+            .app
+            .library_state()
+            .expect("a disk library keeps its state")
+            .new_slugs()
+            .into_iter()
+            .collect();
+        slugs.sort();
+        slugs
+    }
+
+    /// Two builds of one title: the second one has a bigger `DataBase.dat`.
+    fn build(database: usize) -> Vec<(String, Vec<u8>)> {
+        let mut files = files();
+        files.push((
+            "Fixture Game/Data/BasicData/DataBase.dat".into(),
+            vec![3; database],
+        ));
+        files
+    }
+
+    #[test]
+    fn an_import_that_ends_in_front_of_the_library_leaves_no_notification() {
+        let dest = Dest::new();
+        let picker = folder_picker("Fixture Game", files());
+        let mut rig = disk_rig(&dest, picker.clone());
+        rig.app.window_focused = true;
+        add_folder(&mut rig);
+        assert!(finished_posts(&picker).is_empty(), "nothing to say twice");
+        assert!(cancelled(&picker, NOTIFICATION_IMPORT));
+        assert_eq!(rig.app.notification_import_slug, None);
+        assert_eq!(
+            new_slugs(&rig),
+            ["fixture-game"],
+            "the game is new all the same"
+        );
+    }
+
+    #[test]
+    fn an_import_that_ends_in_the_background_stays_until_that_game_is_started() {
+        let dest = Dest::new();
+        let picker = folder_picker("Fixture Game", files());
+        let mut rig = disk_rig(&dest, picker.clone());
+        rig.app.window_focused = false;
+        add_folder(&mut rig);
+        let done = finished_posts(&picker);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].id, NOTIFICATION_IMPORT);
+        assert_eq!(done[0].title, "Import complete");
+        assert!(!cancelled(&picker, NOTIFICATION_IMPORT));
+        assert_eq!(
+            rig.app.notification_import_slug.as_deref(),
+            Some("fixture-game")
+        );
+
+        // Another game's start leaves it alone.
+        rig.app.note_launched("some-other-game");
+        assert!(!cancelled(&picker, NOTIFICATION_IMPORT));
+        assert_eq!(new_slugs(&rig), ["fixture-game"]);
+        // Its own start takes it away, and the game is no longer new.
+        rig.app.note_launched("fixture-game");
+        assert!(cancelled(&picker, NOTIFICATION_IMPORT));
+        assert_eq!(rig.app.notification_import_slug, None);
+        assert!(new_slugs(&rig).is_empty());
+        let state = rig.app.library_state().unwrap();
+        assert!(state.last_played().contains_key("fixture-game"));
+    }
+
+    #[test]
+    fn a_failed_import_is_cleared_when_the_library_is_looked_at_again() {
+        let dest = Dest::new();
+        let picker = folder_picker("Notes", vec![("Notes/readme.txt".into(), b"hi".to_vec())]);
+        let mut rig = disk_rig(&dest, picker.clone());
+        rig.app.window_focused = false;
+        add_folder(&mut rig);
+        let done = finished_posts(&picker);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].title, "Import failed");
+        assert!(rig.app.pending_clear_import_on_launcher);
+        assert!(!cancelled(&picker, NOTIFICATION_IMPORT));
+
+        rig.app.on_focus(true);
+        assert!(cancelled(&picker, NOTIFICATION_IMPORT));
+        assert!(!rig.app.pending_clear_import_on_launcher);
+        assert_eq!(rig.app.notification_import_slug, None);
+    }
+
+    #[test]
+    fn a_removal_notification_follows_the_focus_too() {
+        for focused in [true, false] {
+            let dest = Dest::new();
+            let picker = folder_picker("Fixture Game", files());
+            let mut rig = disk_rig(&dest, picker.clone());
+            add_folder(&mut rig);
+            picker.cancelled_notifications.lock().unwrap().clear();
+            picker.notifications.lock().unwrap().clear();
+            rig.app.window_focused = focused;
+            ask_remove(&mut rig.app, 0);
+            tap_spot(&mut rig.app, LauncherSpot::ConfirmRemove);
+            assert!(
+                rig.app.remove_job.is_some(),
+                "the removal runs in the background"
+            );
+            assert_eq!(rig.app.active_remove_slug.as_deref(), Some("fixture-game"));
+            tick_until(&mut rig.app, |app| app.remove_job.is_none());
+            assert_eq!(rig.app.active_remove_slug, None);
+            let done: Vec<_> = finished_posts(&picker)
+                .into_iter()
+                .filter(|note| note.id == NOTIFICATION_REMOVE)
+                .collect();
+            if focused {
+                assert!(done.is_empty(), "the result is on the screen already");
+                assert!(cancelled(&picker, NOTIFICATION_REMOVE));
+            } else {
+                assert_eq!(done.len(), 1);
+                assert_eq!(done[0].title, "Removal complete");
+                assert!(rig.app.pending_clear_remove_on_launcher);
+                rig.app.on_focus(true);
+                assert!(cancelled(&picker, NOTIFICATION_REMOVE));
+                assert!(!rig.app.pending_clear_remove_on_launcher);
+            }
+        }
+    }
+
+    #[test]
+    fn removing_the_game_a_notification_is_about_takes_the_notification_away() {
+        let dest = Dest::new();
+        let picker = folder_picker("Fixture Game", files());
+        let mut rig = disk_rig(&dest, picker.clone());
+        add_folder(&mut rig);
+        assert_eq!(
+            rig.app.notification_import_slug.as_deref(),
+            Some("fixture-game")
+        );
+        rig.app
+            .finish_removal("Fixture Game", "fixture-game", Ok(()));
+        assert_eq!(rig.app.notification_import_slug, None);
+        assert!(cancelled(&picker, NOTIFICATION_IMPORT));
+        assert!(new_slugs(&rig).is_empty());
+    }
+
+    #[test]
+    fn extracting_a_zip_in_place_keeps_its_slug_and_its_new_mark() {
+        for was_new in [true, false] {
+            let dest = Dest::new();
+            let games = dest.0.join("Games");
+            std::fs::create_dir_all(&games).unwrap();
+            let bytes = wolf_host::sideload::test_support::zip(&[
+                (b"Fixture Game/Data/BasicData/Game.dat", &game_dat(), true),
+                (b"Fixture Game/Data/MapData/a.mps", b"map", false),
+            ]);
+            let archive = games.join("Fixture Game.zip");
+            std::fs::write(&archive, &bytes).unwrap();
+            let picker = Arc::new(FakePicker {
+                free: Some(u64::MAX),
+                ..FakePicker::answering_zip(picked(PickedKind::File, "Fixture Game.zip"), &bytes)
+            });
+            let mut rig = disk_rig(&dest, picker);
+            rig.app.refresh_games();
+            assert_eq!(installed(&rig.app), [("fixture-game".to_owned(), false)]);
+            if was_new {
+                rig.app.library_state().unwrap().mark_new("fixture-game");
+            }
+
+            rig.app.extract_game(0);
+            assert!(rig.app.import.is_some(), "the zip is being unpacked");
+            tick_until(&mut rig.app, |app| app.import.is_none());
+
+            assert!(games.join("fixture-game/Data/BasicData/Game.dat").is_file());
+            assert!(archive.is_file(), "the zip stays until the player says so");
+            // The folder takes the zip's place: one card, the same slug.
+            assert_eq!(installed(&rig.app), [("fixture-game".to_owned(), false)]);
+            assert_eq!(new_slugs(&rig).len(), usize::from(was_new));
+            let scene = rig.app.scene().unwrap();
+            assert!(scene.has_dialog(), "the question about the zip is up");
+            tap_spot(&mut rig.app, LauncherSpot::DeleteArchive);
+            tick(&mut rig.app);
+            assert!(!archive.exists(), "the zip is deleted");
+            assert_eq!(installed(&rig.app), [("fixture-game".to_owned(), false)]);
+        }
+    }
+
+    #[test]
+    fn a_copy_of_a_game_is_asked_about_and_keep_both_replace_and_cancel_answer_it() {
+        // The same files under another name: an exact copy.
+        let copy = || {
+            folder_picker("Renamed Copy", {
+                files()
+                    .into_iter()
+                    .map(|(name, bytes)| (name.replace("Fixture Game", "Renamed Copy"), bytes))
+                    .collect()
+            })
+        };
+        let dest = Dest::new();
+        let mut rig = disk_rig(&dest, folder_picker("Fixture Game", files()));
+        add_folder(&mut rig);
+        assert_eq!(new_slugs(&rig), ["fixture-game"]);
+        let games = dest.0.join("Games");
+
+        // The copy is asked about; nothing was written.
+        let picker = copy();
+        rig.app.set_picker(picker);
+        rig.app.window_focused = true;
+        add_folder(&mut rig);
+        let asked = rig
+            .app
+            .pending_duplicate
+            .as_ref()
+            .expect("the player is asked");
+        assert_eq!(asked.found.existing_slug, "fixture-game");
+        assert_eq!(asked.found.kind, wolf_host::importer::DuplicateKind::Exact);
+        assert!(rig.app.scene().unwrap().has_dialog());
+        assert_eq!(std::fs::read_dir(&games).unwrap().count(), 1);
+
+        // Cancel adds nothing.
+        rig.app.answer_duplicate(LauncherEvent::DuplicateCancel);
+        assert!(rig.app.pending_duplicate.is_none());
+        assert_eq!(std::fs::read_dir(&games).unwrap().count(), 1);
+
+        // Keep both adds the copy beside it.
+        rig.app.set_picker(copy());
+        add_folder(&mut rig);
+        rig.app.answer_duplicate(LauncherEvent::DuplicateKeepBoth);
+        tick_until(&mut rig.app, |app| app.import.is_none());
+        assert_eq!(std::fs::read_dir(&games).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn replacing_a_game_keeps_the_marks_it_had() {
+        let dest = Dest::new();
+        let mut rig = disk_rig(&dest, folder_picker("Fixture Game", build(5)));
+        add_folder(&mut rig);
+        rig.app.library_state().unwrap().clear_new("fixture-game");
+        let games = dest.0.join("Games");
+
+        rig.app.set_picker(folder_picker("Fixture Game v2", {
+            build(9)
+                .into_iter()
+                .map(|(name, bytes)| (name.replace("Fixture Game", "Fixture Game v2"), bytes))
+                .collect()
+        }));
+        add_folder(&mut rig);
+        let asked = rig
+            .app
+            .pending_duplicate
+            .as_ref()
+            .expect("the same title is asked about");
+        assert_eq!(
+            asked.found.kind,
+            wolf_host::importer::DuplicateKind::SameTitle
+        );
+        rig.app.answer_duplicate(LauncherEvent::DuplicateReplace);
+        tick_until(&mut rig.app, |app| app.import.is_none());
+
+        let mut names: Vec<String> = std::fs::read_dir(&games)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["fixture-game"],
+            "replaced in place, nothing left over"
+        );
+        let database = games.join("fixture-game/Data/BasicData/DataBase.dat");
+        assert_eq!(std::fs::metadata(database).unwrap().len(), 9);
+        assert!(new_slugs(&rig).is_empty(), "an update is not a new game");
+    }
+
+    #[test]
+    fn while_a_task_runs_the_library_stays_usable_but_starting_and_removing_wait() {
+        let dest = Dest::new();
+        let (mut rig, _archive, picker) = hand_placed_archive_rig(&dest);
+        rig.app.refresh_games();
+        picker.hold.store(true, Ordering::Relaxed);
+        tap_card(&mut rig.app, 0);
+        tap_spot(&mut rig.app, LauncherSpot::Play);
+        tick(&mut rig.app);
+        assert!(rig.app.import.is_some());
+
+        for event in [
+            LauncherEvent::Launch(0),
+            LauncherEvent::Remove(0),
+            LauncherEvent::InstallGame(0),
+            LauncherEvent::ExtractGame(0),
+        ] {
+            assert!(rig.app.refuse_while_busy(event), "{event:?} waits");
+        }
+        assert!(
+            rig.app
+                .scene()
+                .unwrap()
+                .message()
+                .is_some_and(|text| text.contains("Wait for the current task")),
+        );
+        // Looking around is not held up.
+        for event in [
+            LauncherEvent::ToggleFavorite(0),
+            LauncherEvent::CancelImport,
+        ] {
+            assert!(!rig.app.refuse_while_busy(event), "{event:?} runs");
+        }
+        rig.app.import.as_ref().unwrap().cancel();
+        picker.hold.store(false, Ordering::Relaxed);
+        tick_until(&mut rig.app, |app| app.import.is_none());
+    }
+
+    #[test]
+    fn a_game_being_removed_cannot_be_starred() {
+        let mut rig = rig(3, None, None);
+        rig.app.active_remove_slug = Some("game-2".to_owned());
+        assert!(rig.app.refuse_while_busy(LauncherEvent::ToggleFavorite(2)));
+        assert!(!rig.app.refuse_while_busy(LauncherEvent::ToggleFavorite(0)));
     }
 }
