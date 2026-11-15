@@ -397,14 +397,27 @@ impl EventRunner {
         self.interpreter.is_running()
     }
 
-    /// The message shown by the running event, if any.
+    /// The message shown by the running event, if any: the main event's, else a parallel event's.
     pub fn message(&self) -> Option<&str> {
-        self.interpreter.message()
+        self.shown_message().map(|message| message.text.as_str())
     }
 
     /// [`Self::message`] with its expanded lines, for the message window.
+    ///
+    /// There is one message window, whichever event opened it: a parallel map event's or common
+    /// event's message is shown, and holds the hero, while the main event shows none (the main
+    /// event's takes the window first).
     pub fn shown_message(&self) -> Option<&ShownMessage> {
-        self.interpreter.shown_message()
+        self.interpreter
+            .shown_message()
+            .or_else(|| self.parallel_message())
+    }
+
+    /// The message a parallel event shows: a map event's, else a common event's.
+    fn parallel_message(&self) -> Option<&ShownMessage> {
+        self.parallel_events
+            .shown_message()
+            .or_else(|| self.parallel.shown_message())
     }
 
     /// The open choice prompt the choice window shows: the main event's, else a parallel map
@@ -1346,7 +1359,7 @@ impl EventRunner {
         self.world.screen_scroll.begin_frame();
         // What the message window's open flag is when its update starts: a message opened this
         // tick by the main event only opens in that update, after the flag is sampled.
-        let message_open_at_start = self.interpreter.message().is_some();
+        let message_open_at_start = self.shown_message().is_some();
         // Game.exe zeroes its command counter (system variable 108) here.
         self.world.variables.frame_commands = 0;
         self.world.basic_key_reads = BasicKeyReads::default();
@@ -1429,7 +1442,7 @@ impl EventRunner {
         // The next event started in the main event's step; one
         // still waiting (left over at the frame limit, or marked by a
         // parallel event) holds the hero too.
-        let busy = self.main_event_pending(events);
+        let busy = self.main_event_pending(events) || self.parallel_message().is_some();
         self.steer_hero(player, busy, control, events, collision);
         // The choice and message windows close on
         // the press after the hero's input: the closing press never reaches
@@ -1551,7 +1564,7 @@ impl EventRunner {
     }
 
     fn update_message_showing(&mut self) {
-        let showing = self.interpreter.message().is_some();
+        let showing = self.shown_message().is_some();
         self.write_message_showing(showing);
     }
 

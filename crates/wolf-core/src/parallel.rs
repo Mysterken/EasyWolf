@@ -20,6 +20,7 @@ use crate::common_event::{CommonEventDef, Trigger};
 use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
+use crate::message::ShownMessage;
 use crate::variables::EventScope;
 use wolf_parsers::EventCommand;
 
@@ -120,6 +121,11 @@ impl ParallelCommonEvents {
         events.clear();
         self.listed = events;
         transfer
+    }
+
+    /// The message a parallel common event shows, the lowest event ID first.
+    pub fn shown_message(&self) -> Option<&ShownMessage> {
+        self.runs.values().find_map(EventInterpreter::shown_message)
     }
 
     /// True while parallel common event `id` is in a run.
@@ -296,6 +302,11 @@ impl ParallelMapEvents {
             .filter(|(_, (_, run))| run.is_running())
             .map(|(&id, _)| id)
             .collect()
+    }
+
+    /// The message a map event's parallel page shows, the lowest event ID first.
+    pub fn shown_message(&self) -> Option<&ShownMessage> {
+        self.runs.values().find_map(|(_, run)| run.shown_message())
     }
 
     /// True while map event `event_id` runs its parallel page.

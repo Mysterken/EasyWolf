@@ -104,6 +104,25 @@ struct ForcedRoute {
     common_event: Option<u32>,
 }
 
+/// Whether `route` only changes settings (move speed and frequency, animation, options, sprite
+/// opacity, patterns, height) and so ends the frame it runs in, with no step, wait or jump.
+fn is_settings_route(route: &MovementRoute) -> bool {
+    route.flags & ROUTE_REPEAT == 0
+        && route.commands.iter().all(|command| {
+            matches!(
+                command.id,
+                route::SET_MOVE_SPEED
+                    | route::SET_MOVE_FREQUENCY
+                    | route::SET_ANIMATION_FREQUENCY
+                    | route::OPTION_FIRST..=route::OPTION_LAST
+                    | route::SET_OPACITY
+                    | route::PATTERN_1..=route::PATTERN_3
+                    | route::PATTERN_4..=route::PATTERN_5
+                    | route::SET_HEIGHT
+            )
+        })
+}
+
 /// Route command IDs (the editor's table order).
 pub mod route {
     /// `0..=7`: move down, left, right, up, down-left, down-right, up-left,
@@ -438,6 +457,9 @@ pub struct EventActor {
     /// The plan of the Auto Move command under way;
     /// none between commands.
     plan: Option<Plan>,
+    /// The forced route running is the host's (a tap walk, [`Self::force_host_route`]), not a
+    /// game's: a route of only settings that a game gives meanwhile does not replace it.
+    host_route: bool,
     /// Turned toward the hero when it started as the main event.
     turned_on_start: bool,
     /// The facing before that turn, put back when the event
@@ -517,6 +539,7 @@ impl EventActor {
             attempt: None,
             last_direction: None,
             plan: None,
+            host_route: false,
             turned_on_start: false,
             saved_facing: None,
             erase: None,
@@ -542,6 +565,17 @@ impl EventActor {
         self.wait = 0;
         self.saved_facing = None;
         self.plan = None;
+        self.host_route = false;
+    }
+
+    /// [`Self::force_route`] for a route the host runs for the player (a tap walk). An `EASYWolf`
+    /// host rule, not Game.exe's behaviour: a game that gives the hero a route made only of
+    /// settings while it runs (the dash common event sets the move speed after every step) has
+    /// them applied at once and the walk goes on ([`Self::start_forced_route`]); any other route
+    /// a game gives replaces it, as it replaces a route of its own.
+    pub fn force_host_route(&mut self, route: MovementRoute) {
+        self.force_route(route);
+        self.host_route = true;
     }
 
     /// Command 201's setter: [`Self::force_route`],
@@ -557,6 +591,19 @@ impl EventActor {
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
     ) {
+        if self.host_route && self.forced.is_some() && is_settings_route(&route) {
+            // The host's walk goes on: the settings take effect now, whatever the hero is doing.
+            let mut index = 0;
+            self.follow(
+                &route.commands,
+                route.flags,
+                common_event,
+                &mut index,
+                context,
+                host,
+            );
+            return;
+        }
         self.force_route_from(route, common_event);
         if self.at_rest() {
             self.run_forced(context, host);
@@ -568,6 +615,7 @@ impl EventActor {
     pub fn cancel_forced_route(&mut self) {
         self.forced = None;
         self.plan = None;
+        self.host_route = false;
     }
 
     /// The forced route running, if any, as it was given: a host that gave
