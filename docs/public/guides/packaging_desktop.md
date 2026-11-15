@@ -143,7 +143,7 @@ python3 tools/package_desktop.py --game path/to/MyGame --platform macos --compre
 
 ### Direct Archive Sideloading
 
-You can run compressed game archives directly from the command line without extracting them:
+From the command line (or by dragging an archive onto `wolf-desktop.exe`), you can run unencrypted, single-volume archives directly without extracting them to disk:
 
 ```bash
 # Launch a compressed archive directly
@@ -152,6 +152,7 @@ wolf-desktop path/to/MyGame.7z
 wolf-desktop path/to/MyGame.rar
 ```
 
+- **`.zip` vs. `.7z` / `.rar`:** `.zip` files read only their central directory at startup and inflate loose files on demand (though any `.wolf` containers inside the `.zip` are loaded whole into RAM at launch). `.7z` and `.rar` files decode the entire game into RAM at startup; for fastest launch and lowest memory usage, extract `.7z`/`.rar` downloads (and `.zip` archives holding large `.wolf` packages) into a game folder. See [Storage Layout & Loading Speed](packaging_assets.md#storage-layout--loading-speed).
 - **Archive Save Redirection:** When playing from an archive, save files are automatically isolated into a `MyGame.saves/` folder alongside the archive. If the archive sits in a read-only directory, saves fall back safely to:
   - **Linux:** `$XDG_DATA_HOME/easywolf/saves/<slug>` (or `~/.local/share/easywolf/saves/<slug>`)
   - **Windows:** `%LOCALAPPDATA%\easywolf\saves\<slug>`
@@ -161,7 +162,7 @@ wolf-desktop path/to/MyGame.rar
 ### The Console Shelf Launcher
 
 When `wolf-desktop` is launched without a game argument (and no `Data/` folder is present beside the binary), it opens the interactive **Console Shelf Launcher**:
-- **Game Library Discovery:** Automatically scans for game folders and archives inside a `Games/` directory beside the executable or in your user data directory (`~/.local/share/easywolf/Games` / `%LOCALAPPDATA%\easywolf\Games`).
+- **Game Library Discovery:** Automatically scans for game folders and `.zip` archives inside a `Games/` directory beside the executable or in your user data directory (`~/.local/share/easywolf/Games` / `%LOCALAPPDATA%\easywolf\Games`). Unextracted `.7z` and `.rar` files in `Games/` appear as installable cards and must be unpacked into `Games/` before launching from the shelf.
 - **Slint-Powered GUI:** Browse your game library visually with titles and extracted icons.
 - **Unified Settings:** Press <kbd>F2</kbd> or click the gear icon to configure display, audio, and gamepad preferences before launching any title.
 

@@ -50,9 +50,12 @@ Download the standalone universal APK to your Android device:
 
 The standard `easywolf-android.apk` acts as a multi-game library launcher:
 
-- **Direct ZIP Archives (Easiest):** Drop `.zip` game archives directly into your device's `Download/` or `EasyWolf/` folder. The launcher reads the ZIP central directory and mounts the game in-memory with zero unzipping required.
-- **Uncompressed Game Folders:** Place uncompressed game folders (containing `Data/` and `Game.dat`) anywhere on internal storage or an external microSD card.
-- **In-App File Picker:** Tap **"Add Game"** in the launcher interface to select any game folder or archive using Android's Storage Access Framework (SAF).
+- **Direct `.zip` Archives (`EasyWolf/Games/`):** When using the shared storage folder (`EasyWolf/Games/`), you can drop `.zip` game archives directly into it. The launcher reads only the ZIP central directory and serves loose entries on demand without unzipping (`.wolf` packages inside a `.zip` are loaded into RAM at launch).
+- **Unpacked Game Folders (Fastest):** Place game folders (containing `Data/` or `Data.wolf`) inside `EasyWolf/Games/` for the fastest startup and lowest memory usage.
+- **In-App File Picker (`.zip`, `.7z`, `.rar`, or Folder):** Tap **"Add Game"** in the launcher interface to import a game folder or `.zip` / `.7z` / `.rar` archive using Android's Storage Access Framework (SAF). Note that `.7z` and `.rar` archives do not run unextracted on Android: importing one—or tapping **"Install Game"** on a `.7z`/`.rar` placed in `EasyWolf/Games/`—unpacks it into a game folder first.
+
+> [!TIP]
+> For best performance and lowest RAM on mobile—especially for games packed with large `.wolf` files—keep games as unpacked folders rather than inside a `.zip`. See [Storage Layout & Loading Speed](../guides/packaging_assets.md#storage-layout--loading-speed).
 
 > [!NOTE]
 > Looking to package an individual game into its own dedicated, installable APK with custom app icons? Consult the [Web PWA & Android Distribution Guide](../guides/packaging_mobile_web.md).
