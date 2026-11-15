@@ -4273,3 +4273,43 @@ fn a_moving_character_holds_where_it_started_and_where_it_is_going() {
         ],
     );
 }
+
+#[test]
+fn half_tile_route_steps_work_in_whole_tile_games() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [
+        test_event(
+            0,
+            4,
+            4,
+            1,
+            vec![
+                // Hero (-2): half-tile steps (48), step left (1), full-tile steps (49), step left (1).
+                move_route(-2, ROUTE_WAIT, &[(48, &[]), (1, &[]), (49, &[]), (1, &[])]),
+                // Event 1: half-tile steps (48), step right (2), full-tile steps (49), step right (2).
+                move_route(1, ROUTE_WAIT, &[(48, &[]), (2, &[]), (49, &[]), (2, &[])]),
+                command(173, &[-1, 0]),
+            ],
+        ),
+        test_event(1, 2, 2, 0, Vec::new()),
+    ];
+    let mut runner = runner_with(&[]);
+    assert_eq!(runner.step_unit, StepUnit::Whole);
+    runner.reset_actors(&events);
+    let mut player = Player::new(5, 5);
+    let idle = InputSnapshot::default();
+    for _ in 0..80 {
+        runner.tick(&mut player, &idle, &events, &world);
+    }
+    assert_eq!(
+        player.position(),
+        HalfPoint { x: 7, y: 10 },
+        "hero moved 1 half-tile left (10 -> 9) then 1 full tile left (9 -> 7)"
+    );
+    assert_eq!(
+        runner.actors[1].position(),
+        HalfPoint { x: 7, y: 4 },
+        "event moved 1 half-tile right (4 -> 5) then 1 full tile right (5 -> 7)"
+    );
+}

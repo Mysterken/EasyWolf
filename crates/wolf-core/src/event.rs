@@ -856,11 +856,10 @@ impl EventRunner {
     /// event's, set by the page and route commands 48 / 49), hitbox and
     /// pass-through for its passability test; else whole tiles.
     fn apply_step_units(&mut self, player: &mut Player) {
-        let half = self.step_unit == StepUnit::Half;
-        player.step_units = half.then_some(self.hero.step_units);
+        player.step_units = self.hero.effective_step_units(self.step_unit);
         player.full_hitbox = self.hero_full_hitbox;
         for actor in &mut self.actors {
-            actor.body.step_units = half.then_some(actor.step_units);
+            actor.body.step_units = actor.effective_step_units(self.step_unit);
             actor.body.full_hitbox = actor.has_option(page_options::HITBOX_1X1);
         }
     }
@@ -1073,7 +1072,7 @@ impl EventRunner {
         if actor.is_solid(page) {
             return false;
         }
-        if self.step_unit == StepUnit::Half {
+        if self.step_unit == StepUnit::Half || actor.body.step_units.is_some() {
             return map.unit_takes_character(actor.position(), actor.step_units);
         }
         let tile = if actor.body.is_moving {
@@ -1780,7 +1779,7 @@ impl EventRunner {
         let movement = self.world.key_permissions.movement;
         let direction = self.hero_direction(control);
         let control = movement.filter_control(control);
-        let bumped = if self.step_unit == StepUnit::Half {
+        let bumped = if self.step_unit == StepUnit::Half || player.step_units.is_some() {
             self.with_unit_occupants(events, None, None, |this, occupants| {
                 let world = UnitOccupants {
                     world: map,
@@ -1980,7 +1979,11 @@ impl EventRunner {
             return;
         }
         let leader = (player.tile_x, player.tile_y);
-        if self.step_unit == StepUnit::Half {
+        let actor_half = self
+            .actors
+            .get(index)
+            .is_some_and(|actor| actor.body.step_units.is_some());
+        if self.step_unit == StepUnit::Half || actor_half {
             self.with_unit_occupants(events, Some(index), Some(player), |this, occupants| {
                 let world = UnitOccupants {
                     world: map,
@@ -2293,7 +2296,7 @@ impl EventRunner {
         map: &MapCollision<'_>,
         start: Option<MoveRoute>,
     ) {
-        if self.step_unit == StepUnit::Half {
+        if self.step_unit == StepUnit::Half || player.step_units.is_some() {
             self.with_unit_occupants(events, None, None, |this, occupants| {
                 let world = UnitOccupants {
                     world: map,
@@ -2420,7 +2423,11 @@ impl EventRunner {
         map: &MapCollision<'_>,
         start: Option<MoveRoute>,
     ) {
-        if self.step_unit == StepUnit::Half {
+        let follower_half = self
+            .follower_actors
+            .get(k)
+            .is_some_and(|actor| actor.effective_step_units(self.step_unit).is_some());
+        if self.step_unit == StepUnit::Half || follower_half {
             self.with_unit_occupants(events, None, None, |this, occupants| {
                 let world = UnitOccupants {
                     world: map,
