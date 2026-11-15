@@ -2426,6 +2426,126 @@ fn parallel_map_events_run_beside_the_main_event_until_their_page_changes() {
     assert!(!runner.parallel_events.is_running(7));
 }
 
+/// A choice command over `options`.
+fn choice_command(options: [&str; 2]) -> EventCommand {
+    let mut prompt = command(102, &[0x32]);
+    prompt.str_args = options.map(wolf_parsers::WolfString::new).to_vec();
+    prompt
+}
+
+#[test]
+fn a_parallel_map_events_choices_are_the_choice_window_and_answer_to_the_keys() {
+    // A parallel page asks and the main event is idle: the host draws the prompt the parallel run
+    // holds, its cursor follows the keys, and the sound of the answer is the run's own.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let asker = test_event(
+        7,
+        1,
+        1,
+        TRIGGER_PARALLEL,
+        vec![
+            choice_command(["Continue", "Bad end"]),
+            command(401, &[2]),
+            at(1, command(121, &[2_000_000, 1, 0, 0x100])),
+            command(401, &[3]),
+            at(1, command(121, &[2_000_000, 2, 0, 0x100])),
+            command(499, &[]),
+        ],
+    );
+    let events = [asker];
+    let mut runner = runner_with(&[]);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(runner.interpreter.choices(), None, "not the main event's");
+    let prompt = runner.shown_choices().expect("the parallel run's prompt");
+    assert_eq!(prompt.options, ["Continue", "Bad end"]);
+    assert_eq!(prompt.cursor, 0);
+    assert_eq!(
+        runner.world.variables.system_var(SYSTEM_CHOICE_CURSOR),
+        0,
+        "the cursor row is the shown prompt's"
+    );
+    // The host's own pointing at a row moves that prompt's cursor.
+    assert!(runner.set_choice_cursor(1));
+    assert_eq!(runner.shown_choices().map(|p| p.cursor), Some(1));
+    assert!(!runner.set_choice_cursor(2), "no such option");
+    // Confirm answers it; the picked case runs and the window closes.
+    runner.tick(&mut player, &held(None, true), &events, &world);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(v(&runner, 0), 2, "the second case");
+    // The page is parallel, so it asks again from the top: a fresh prompt on its first row.
+    assert_eq!(runner.shown_choices().map(|p| p.cursor), Some(0));
+}
+
+#[test]
+fn the_main_events_choices_win_over_a_parallel_ones() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let asker = test_event(
+        7,
+        1,
+        1,
+        TRIGGER_PARALLEL,
+        vec![choice_command(["Parallel A", "Parallel B"])],
+    );
+    let talker = visible(test_event(
+        3,
+        4,
+        5,
+        TRIGGER_ACTION_KEY,
+        vec![choice_command(["Main A", "Main B"])],
+    ));
+    let events = [asker, talker];
+    let mut runner = runner_with(&[]);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(
+        runner.shown_choices().map(|p| p.options[0].as_str()),
+        Some("Parallel A")
+    );
+    talk(&mut runner, &mut player, &events, &world);
+    assert_eq!(
+        runner.shown_choices().map(|p| p.options[0].as_str()),
+        Some("Main A"),
+        "the window belongs to the main event while it asks"
+    );
+    // The cursor the host sets is the main prompt's, not the parallel run's.
+    assert!(runner.set_choice_cursor(1));
+    assert_eq!(runner.interpreter.choices().map(|p| p.cursor), Some(1));
+    assert_eq!(
+        runner
+            .parallel_events
+            .choosing()
+            .and_then(|run| run.choices())
+            .map(|p| p.cursor),
+        Some(0)
+    );
+}
+
+#[test]
+fn a_parallel_common_events_choices_are_shown_too() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let asker = triggered_common_event(
+        5,
+        0x23,
+        2_000_001,
+        0,
+        vec![choice_command(["Yes", "No"]), command(499, &[])],
+    );
+    let mut runner = runner_with(&[asker]);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &[], &world);
+    assert_eq!(runner.interpreter.choices(), None);
+    assert_eq!(
+        runner.shown_choices().map(|p| p.options[1].as_str()),
+        Some("No")
+    );
+    assert!(runner.set_choice_cursor(1));
+    assert_eq!(runner.shown_choices().map(|p| p.cursor), Some(1));
+}
+
 // ---- autorun and parallel common events --------------------------------
 
 fn runner_with(events: &[wolf_parsers::CommonEvent]) -> EventRunner {

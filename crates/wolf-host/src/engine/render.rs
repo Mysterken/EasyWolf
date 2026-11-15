@@ -106,7 +106,7 @@ impl EngineHost {
     /// The open choice window's rows as the mouse hits them, laid out as
     /// [`Self::render_windows`] draws them; `None` without a prompt.
     pub(super) fn choice_hit_layout(&self) -> Option<ChoiceHitLayout> {
-        let prompt = self.events.interpreter.choices()?;
+        let prompt = self.events.shown_choices()?;
         let scale = self.window_scale();
         let base_size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
         let mut fonts = self.fonts.borrow_mut();
@@ -540,6 +540,7 @@ impl EngineHost {
             entities.push(
                 RenderEntity::player(&self.player, texture, self.tile_size)
                     .with_opacity(hero.opacity)
+                    .with_rest_pattern(hero.pattern)
                     .with_diagonal_sprites(diagonal_sprites)
                     .with_layout(self.leader_layout)
                     .with_effects(&hero.effects)
@@ -823,7 +824,7 @@ impl EngineHost {
         let mut continue_look = self.continue_look();
         continue_look.placement = continue_look.placement.scaled(scale);
         let message = self.events.shown_message();
-        let choices = self.events.interpreter.choices();
+        let choices = self.events.shown_choices();
         let style = WindowStyle {
             skin: &self.window_skin,
             images: &self.inline_images,

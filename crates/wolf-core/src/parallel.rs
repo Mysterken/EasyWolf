@@ -70,9 +70,9 @@ impl ParallelCommonEvents {
     /// ends.
     ///
     /// Returns the first [`InterpreterSignal::MapTransfer`] requested; the
-    /// event goes on after it on the next tick. Messages and choice prompts
-    /// of a parallel event wait for confirm like the main event's, but are
-    /// not shown.
+    /// event goes on after it on the next tick. Messages of a parallel event
+    /// wait for confirm like the main event's, but are not shown; its choice
+    /// prompts are ([`Self::choosing`], [`crate::EventRunner::shown_choices`]).
     pub fn tick(
         &mut self,
         input: ControlInput,
@@ -139,6 +139,16 @@ impl ParallelCommonEvents {
     /// The interpreter of parallel common event `id`, once it has started.
     pub fn run(&self, id: u32) -> Option<&EventInterpreter> {
         self.runs.get(&id)
+    }
+
+    /// The run that has a choice prompt open, the lowest ID first.
+    pub fn choosing(&self) -> Option<&EventInterpreter> {
+        self.runs.values().find(|run| run.choices().is_some())
+    }
+
+    /// [`Self::choosing`] for a caller that sets the prompt's cursor.
+    pub fn choosing_mut(&mut self) -> Option<&mut EventInterpreter> {
+        self.runs.values_mut().find(|run| run.choices().is_some())
     }
 
     /// The sound effects requested since the last call, by event ID, then
@@ -210,8 +220,9 @@ impl ParallelMapEvents {
     /// last tick starts over, and an event with no parallel page stops.
     ///
     /// Returns the first [`InterpreterSignal::MapTransfer`] requested; the
-    /// event goes on after it on the next tick. Messages and choice prompts
-    /// wait for confirm like the main event's, but are not shown.
+    /// event goes on after it on the next tick. Messages wait for confirm like
+    /// the main event's, but are not shown; choice prompts are
+    /// ([`Self::choosing`], [`crate::EventRunner::shown_choices`]).
     pub fn tick(
         &mut self,
         pages: &[ParallelPage<'_>],
@@ -292,6 +303,22 @@ impl ParallelMapEvents {
         self.runs
             .get(&event_id)
             .is_some_and(|(_, run)| run.is_running())
+    }
+
+    /// The run that has a choice prompt open, the lowest event ID first.
+    pub fn choosing(&self) -> Option<&EventInterpreter> {
+        self.runs
+            .values()
+            .map(|(_, run)| run)
+            .find(|run| run.choices().is_some())
+    }
+
+    /// [`Self::choosing`] for a caller that sets the prompt's cursor.
+    pub fn choosing_mut(&mut self) -> Option<&mut EventInterpreter> {
+        self.runs
+            .values_mut()
+            .map(|(_, run)| run)
+            .find(|run| run.choices().is_some())
     }
 
     /// The sound effects requested since the last call, by event ID, then

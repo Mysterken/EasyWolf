@@ -67,14 +67,14 @@ impl EngineHost {
         match tap {
             Tap::Two => self.assist_pulse.1 = true,
             Tap::One(at) => {
-                if self.events.interpreter.choices().is_some() {
+                if self.events.shown_choices().is_some() {
                     if !self.message_awaits_confirm() {
                         let settings = ChoiceHitSettings::of(&self.events.world.variables);
                         let row = self
                             .choice_hit_layout()
                             .and_then(|layout| layout.option_at(at, settings));
                         match row {
-                            Some(option) if self.events.interpreter.set_choice_cursor(option) => {}
+                            Some(option) if self.events.set_choice_cursor(option) => {}
                             _ => return false,
                         }
                     }
@@ -101,7 +101,7 @@ impl EngineHost {
         self.tap_assist
             && self.text_entry.is_none()
             && self.system_var(SYSTEM_ALLOW_MOUSE_ON_WINDOWS) == 0
-            && self.events.interpreter.choices().is_some()
+            && self.events.shown_choices().is_some()
             && !self.message_awaits_confirm()
     }
 
@@ -481,12 +481,8 @@ impl EngineHost {
             // Read by place: the cursor goes to the row, as a hover, and the distance counts
             // again from where the finger leaves it.
             pointer.restart_swipes();
-            let before = self
-                .events
-                .interpreter
-                .choices()
-                .map(|prompt| prompt.cursor);
-            if before == Some(option) || !self.events.interpreter.set_choice_cursor(option) {
+            let before = self.events.shown_choices().map(|prompt| prompt.cursor);
+            if before == Some(option) || !self.events.set_choice_cursor(option) {
                 return false;
             }
             if touching.is_some() {

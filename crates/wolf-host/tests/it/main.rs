@@ -21,6 +21,7 @@ mod native_save_pictures;
 mod native_save_writer;
 mod native_tiles;
 mod other_maps_self_variables;
+mod parallel_choice_window;
 mod play_time_load;
 mod play_time_v200;
 mod probe_taps;
