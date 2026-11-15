@@ -456,6 +456,29 @@ fn with_opacity_replaces_only_the_opacity() {
 }
 
 #[test]
+fn a_standing_player_draws_the_pattern_the_route_commands_left() {
+    // Route commands 50 to 52 on the hero set the column it stands on, as they do for an event
+    // ([`EventActor::sheet_column`]); a step brings back the walk cycle.
+    let sheet = solid_sheet(Color::RED);
+    let column_of = |entity: RenderEntity<'_>| match entity.graphic {
+        EntityGraphic::Sheet { column, .. } => column,
+        EntityGraphic::Tile(_) => panic!("expected a sheet graphic"),
+    };
+    let player = Player::new(2, 5);
+    assert_eq!(column_of(RenderEntity::player(&player, &sheet, 16)), 1);
+    for pattern in 0..3 {
+        let standing = RenderEntity::player(&player, &sheet, 16).with_rest_pattern(pattern);
+        assert_eq!(column_of(standing), usize::from(pattern));
+    }
+    let mut walking = Player::new(2, 5);
+    walking.is_moving = true;
+    walking.cycle_index = 1;
+    let plain = RenderEntity::player(&walking, &sheet, 16);
+    let stepping = plain.with_rest_pattern(0);
+    assert_eq!(column_of(stepping), column_of(plain), "the walk cycle");
+}
+
+#[test]
 fn follower_entity_follows_the_follower() {
     let sheet = solid_sheet(Color::RED);
     let mut follower = Follower::new(1);

@@ -16,8 +16,9 @@ impl EngineHost {
 
     /// Walks the hero to `target_tile` by auto-move (route command 61, the
     /// large search budget, "Skip" when blocked). Returns `false`, doing
-    /// nothing, while an event runs or the input box is open: dialogue and
-    /// choices are never interrupted.
+    /// nothing, while an event runs or the input box is open (dialogue and
+    /// choices are never interrupted) or while the game has a direction key of
+    /// the hero's walking switched off ([`Self::movement_locked`]).
     ///
     /// With [`Self::tap_interact`] on, a tap on a tile that holds a map event with an active
     /// action-key page (trigger 0, the page shown now) instead walks to the tile, nearest by path
@@ -31,7 +32,7 @@ impl EngineHost {
     /// An `EASYWolf` host rule, not Game.exe behaviour. The press is made by
     /// `Self::update_tap_to_walk` when the walk ends.
     pub fn start_tap_to_walk(&mut self, target_tile: (i32, i32)) -> bool {
-        if self.events.is_busy() || self.text_entry.is_some() {
+        if self.events.is_busy() || self.text_entry.is_some() || self.movement_locked() {
             return false;
         }
         self.tap_interaction = None;
@@ -64,6 +65,19 @@ impl EngineHost {
         self.tap_route = Some(route);
         self.tap_ring = Some(TapRing::at_tile(target_tile, tile_size));
         true
+    }
+
+    /// Whether the game has switched off a direction key of the hero's walking (command 126,
+    /// "Movement"): a walk is a run of those key presses, so a tap does not start one, and one under
+    /// way ends. A game locks the hero this way while its own screen reads the keys, such as a
+    /// button-mashing escape that a parallel event runs, where Game.exe's hero stays put.
+    pub(super) fn movement_locked(&self) -> bool {
+        !self
+            .events
+            .world
+            .key_permissions
+            .movement
+            .walks_every_direction()
     }
 
     /// The direction key the parallel interpreters' key reads (command 123, basic keys) see as
@@ -244,6 +258,9 @@ impl EngineHost {
     /// its own interpreters and never raises it. The walk also ends in
     /// [`Self::load_transfer`] and [`Self::return_to_title`].
     pub(super) fn update_tap_to_walk(&mut self, input: &InputSnapshot) {
+        if self.movement_locked() {
+            self.cancel_tap_to_walk();
+        }
         let running = self.events.is_busy();
         if running && !self.event_was_running {
             self.cancel_tap_to_walk();

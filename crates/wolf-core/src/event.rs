@@ -26,7 +26,7 @@ use crate::input::{
     DirectionRepeat, DirectionState, HeldFrames, InputSnapshot, RepeatSettings, WaitCodes,
 };
 use crate::interpreter::{
-    ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
+    ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
 use crate::key_input::BasicKeyReads;
 use crate::map_info::{CharacterInfo, EventInfo, FollowerPlace, MapGrid};
@@ -405,6 +405,32 @@ impl EventRunner {
     /// [`Self::message`] with its expanded lines, for the message window.
     pub fn shown_message(&self) -> Option<&ShownMessage> {
         self.interpreter.shown_message()
+    }
+
+    /// The open choice prompt the choice window shows: the main event's, else a parallel map
+    /// event's, else a parallel common event's. The window is the game's one (Game.exe has one
+    /// choice window whichever interpreter opens it), and a parallel event that asks (the v2
+    /// game's game-over screen, a common event a parallel map event calls) answers to the keys on
+    /// its own ([`EventInterpreter::resume`]); only the drawing needs it named.
+    pub fn shown_choices(&self) -> Option<&ChoicePrompt> {
+        self.interpreter
+            .choices()
+            .or_else(|| self.parallel_events.choosing()?.choices())
+            .or_else(|| self.parallel.choosing()?.choices())
+    }
+
+    /// Puts the cursor of the prompt [`Self::shown_choices`] names on option `option`, without a
+    /// sound (a host's own pointing at a row). False without a prompt or such an option.
+    pub fn set_choice_cursor(&mut self, option: usize) -> bool {
+        if self.interpreter.choices().is_some() {
+            return self.interpreter.set_choice_cursor(option);
+        }
+        if let Some(run) = self.parallel_events.choosing_mut() {
+            return run.set_choice_cursor(option);
+        }
+        self.parallel
+            .choosing_mut()
+            .is_some_and(|run| run.set_choice_cursor(option))
     }
 
     /// Shows the running event's message at once, up to its next `\!` or its
@@ -1420,12 +1446,9 @@ impl EventRunner {
             self.update_message_showing();
         }
         // The choice window's cursor row, or -1 without one.
-        let cursor = self
-            .interpreter
-            .choices()
-            .map_or(NO_CHOICE_CURSOR, |prompt| {
-                i32::try_from(prompt.cursor).unwrap_or(i32::MAX)
-            });
+        let cursor = self.shown_choices().map_or(NO_CHOICE_CURSOR, |prompt| {
+            i32::try_from(prompt.cursor).unwrap_or(i32::MAX)
+        });
         self.world
             .variables
             .system

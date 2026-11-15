@@ -1242,7 +1242,7 @@ impl EngineHost {
         // main loop), shown or not, then the message window's.
         self.cursor_pulse.step(self.window_skin.cursor_frames);
         let show_window = self.system_var(SYSTEM_SHOW_CHOICE_WINDOW);
-        let choosing = self.events.interpreter.choices().is_some();
+        let choosing = self.events.shown_choices().is_some();
         self.choice_fade.step(choosing, show_window);
         self.continue_icon.step(self.window_skin.pause_frames);
         self.update_camera();

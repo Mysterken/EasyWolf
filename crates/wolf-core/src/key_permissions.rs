@@ -133,6 +133,11 @@ impl KeyMask {
         }
     }
 
+    /// True when all four direction keys are enabled: the hero may step any way.
+    pub fn walks_every_direction(&self) -> bool {
+        self.down && self.left && self.right && self.up
+    }
+
     /// True if `direction`'s key is enabled; a diagonal needs both.
     fn allows(&self, direction: Direction) -> bool {
         self.walkable(direction) == Some(direction)

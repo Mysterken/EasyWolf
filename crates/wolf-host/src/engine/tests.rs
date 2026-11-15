@@ -4102,3 +4102,39 @@ fn returning_to_the_title_keeps_the_play_time() {
     host.step();
     assert_eq!(system(&host, SECONDS), 6);
 }
+
+#[test]
+fn the_standing_hero_is_drawn_on_the_column_its_route_commands_left() {
+    // Route commands 50 to 52 on the hero (a game's own attack or fright pose) pick the sheet
+    // column it stands on; walking brings back the walk cycle.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.render();
+    let neutral = host.framebuffer.pixels.clone();
+    host.events.hero.pattern = 0;
+    host.render();
+    assert_ne!(host.framebuffer.pixels, neutral, "the left foot column");
+    host.events.hero.pattern = 1;
+    host.render();
+    assert_eq!(host.framebuffer.pixels, neutral, "back on the neutral one");
+}
+
+#[test]
+fn a_tap_walk_does_not_start_while_a_direction_key_is_switched_off() {
+    // Command 126 locks the hero (a button-mashing escape a parallel event runs): Game.exe's hero
+    // stays put, so the host's tap walk, a run of those key presses, must not move it either.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    for _ in 0..30 {
+        host.step();
+    }
+    let tile = (host.player.tile_x + 2, host.player.tile_y);
+    assert!(host.events.world.key_permissions.apply(0x1F0));
+    assert!(!host.start_tap_to_walk(tile), "locked: no walk");
+    assert!(!host.is_tap_walking());
+    // Back on, it starts, and a lock that comes mid-walk ends it.
+    assert!(host.events.world.key_permissions.apply(0xF0));
+    assert!(host.start_tap_to_walk(tile));
+    assert!(host.is_tap_walking());
+    assert!(host.events.world.key_permissions.apply(0x1F0));
+    host.step();
+    assert!(!host.is_tap_walking(), "locked mid-walk: the walk ends");
+}

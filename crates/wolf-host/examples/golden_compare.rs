@@ -2443,6 +2443,7 @@ fn characters_at(host: &EngineHost) -> Vec<Character> {
     if let Some(texture) = &host.player_texture {
         let hero = &host.events.hero;
         let entity = RenderEntity::player(&host.player, texture, tile_size)
+            .with_rest_pattern(hero.pattern)
             .with_diagonal_sprites(diagonal)
             .with_lift_and_shadow(hero.lift(tile), None);
         let at = host.player.position();

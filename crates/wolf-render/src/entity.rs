@@ -140,6 +140,29 @@ impl<'a> RenderEntity<'a> {
         }
     }
 
+    /// This entity drawing sheet column `pattern` while it stands (no step under way and not in
+    /// the walking pose): the column an event's route commands 50 to 52 left it on
+    /// ([`EventActor::pattern`]). [`RenderEntity::player`] stands on the neutral column; the hero's
+    /// route commands change it, as a page's `frame` and the same commands change an event's
+    /// ([`EventActor::sheet_column`]). A walking entity keeps its walk cycle, and one with no sheet
+    /// graphic is left as it is.
+    #[must_use]
+    pub fn with_rest_pattern(self, pattern: u8) -> Self {
+        match self.graphic {
+            EntityGraphic::Sheet {
+                texture, facing, ..
+            } if self.idle => Self {
+                graphic: EntityGraphic::Sheet {
+                    texture,
+                    column: usize::from(pattern),
+                    facing,
+                },
+                ..self
+            },
+            _ => self,
+        }
+    }
+
     /// This entity with its sheet laid out as `layout` says
     /// ([`Self::layout`]).
     #[must_use]
