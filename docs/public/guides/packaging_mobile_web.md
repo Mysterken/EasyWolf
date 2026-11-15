@@ -61,10 +61,11 @@ python3 tools/docker_pack.py --target android --game path/to/MyGame
 ```bash
 wolf-desktop --pack path/to/MyGame --targets android,web --out ./builds
 wolf-desktop --pack path/to/MyGame --targets android --android-key release.pem   # your own key
+wolf-desktop --pack MyGame.zip --targets android,web --compress lossless         # from an archive, smaller PNGs
 python3 tools/package_apk.py --prebuilt --data path/to/MyGame/Data               # same, via the Python tool
 ```
 
-The APK is signed with an automatic creator key (`<data home>/easywolf/creator-signing.pem`, made on the first export, so repeat exports upgrade cleanly on test devices) unless `--android-key` names a PEM key, which is the one to use for a store release. The other flags (`--targets`, `--out`, `--template-dir`, `--release-tag`, `--compress`) and the template cache are described in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack); the same options are on the **Export / Package...** sheet of the Console Shelf. `tools/package_apk.py --prebuilt [--template APK_OR_DIR]` repacks the released APK without `cargo-apk`, `aapt`, `zipalign` or `apksigner`.
+The APK is signed with an automatic creator key (`<data home>/easywolf/creator-signing.pem`, made on the first export, so repeat exports upgrade cleanly on test devices) unless `--android-key` names a PEM key, which is the one to use for a store release. `GAME` may be a `.zip`, `.7z` or `.rar` archive of the game: it is unpacked to a temporary folder for the run and removed after. `--compress none|lossless|balanced|lossy` recompresses the PNGs under `assets/Data/` of the APK and in the `game.zip` of the web build (the audio step of `balanced` applies to the desktop builds only; `lossy` leaves `MapChip/` and `TileSet/` lossless). The Android and Web templates are one file each (`easywolf-android.apk`, `easywolf-web.zip`), so `--arch` (which picks the Windows and Linux runtimes) does not change them. The other flags (`--targets`, `--out`, `--template-dir`, `--release-tag`) and the template cache are described in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack); the same options are on the **Export / Package...** sheet of the Console Shelf. `tools/package_apk.py --prebuilt [--template APK_OR_DIR]` repacks the released APK without `cargo-apk`, `aapt`, `zipalign` or `apksigner`.
 
 ---
 

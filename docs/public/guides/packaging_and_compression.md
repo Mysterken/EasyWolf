@@ -76,11 +76,14 @@ The fastest way to ship a game needs nothing but the `wolf-desktop` download: it
 # Headless
 wolf-desktop --pack path/to/MyGame --targets windows,linux,macos,android,web --out ./builds
 
-# Or on screen: the Console Shelf's Export sheet (also reached by dropping a game folder on the window)
+# From an archive, with PNG recompression and 64-bit ARM runtimes
+wolf-desktop --pack MyGame.7z --targets windows,linux --compress lossless --arch arm64
+
+# Or on screen: the Console Shelf's Export sheet (also reached by dropping a game folder or .zip / .7z / .rar archive on the window)
 wolf-desktop --pack
 ```
 
-`--targets` takes `windows`, `linux`, `macos`, `android`, `web` or `all`; `--template-dir DIR` reads the release files from a folder (no network), `--release-tag TAG` pins a release, `--android-key PEM` signs the APK with your own key. `--compress` is accepted but not applied by `--pack` yet (the files are packaged as they are, with a note): run `tools/compress_release.py` on the output for the profiles below. The full reference is in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack) and the [mobile and web guide](packaging_mobile_web.html). The Python tools below also accept `--prebuilt [--template ...]`, which skips their build step and delegates to `wolf-desktop --pack`.
+`--targets` takes `windows`, `linux`, `macos`, `android`, `web` or `all`; `--template-dir DIR` reads the release files from a folder (no network), `--release-tag TAG` pins a release, `--android-key PEM` signs the APK with your own key. `GAME` may also be a `.zip`, `.7z` or `.rar` archive: it is unpacked to a temporary folder for the run and removed after. `--arch x86_64|x86|arm64` (`EASYWOLF_PACK_ARCH`, default `x86_64`) picks the Windows and Linux runtimes (Linux has no `x86`). `--compress none|lossless|balanced|lossy` recompresses the assets of every target in pure Rust, with the profiles described [below](#automated-release-compression-profiles---compress): `lossless` rewrites PNGs smaller without changing a pixel, `balanced` adds a lossless `ffmpeg` audio remux in the desktop builds when `ffmpeg` is on the `PATH`, and `lossy` also reduces PNGs outside `MapChip/` and `TileSet/` to 256 colors. The full reference is in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack) and the [mobile and web guide](packaging_mobile_web.html). The Python tools below also accept `--prebuilt [--template ...]`, which skips their build step and delegates to `wolf-desktop --pack`.
 
 ## Packaging Standalone Binaries
 
@@ -197,7 +200,10 @@ Games distributed for mobile devices or web browsers benefit significantly from 
 
 ### Automated Release Compression Profiles (`--compress`)
 
-EasyWolf provides an automated, multi-profile asset compression pipeline (`tools/compress_release.py`) integrated directly into `tools/package_desktop.py`, `tools/package_apk.py`, and the workspace `justfile`.
+EasyWolf provides an automated, multi-profile asset compression pipeline. `wolf-desktop --pack --compress PROFILE` applies it in pure Rust to every target (Windows, Linux, macOS, Android and Web), and `tools/compress_release.py` does the same for `tools/package_desktop.py`, `tools/package_apk.py`, and the workspace `justfile`.
+
+> [!NOTE]
+> The profiles of `wolf-desktop --pack` need no external tool: PNGs are recompressed in pure Rust (`lossy` quantizes them in pure Rust too), and only the audio remux of `balanced` calls `ffmpeg`, when it is on the `PATH`. It leaves the audio as it is otherwise, and in the Android and Web builds. A file that cannot be made smaller is kept byte for byte, and PNGs below `MapChip/` and `TileSet/` are never quantized. The tables below describe the Python tools; their `lossy` and `balanced` audio steps differ (`pngquant`, Vorbis re-encoding).
 
 | Profile | Image Optimization | Audio Optimization | External Tools Required |
 | :--- | :--- | :--- | :--- |

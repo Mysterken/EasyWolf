@@ -7,12 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use wolf_packer::apk;
+use wolf_packer::compress::CompressProfile;
 use wolf_packer::desktop;
 use wolf_packer::discovery::Game;
 use wolf_packer::sign::{CREATOR_KEY_FILE, SigningKey};
 use wolf_packer::web;
 
+pub use crate::templates::Arch;
 use crate::templates::{Fetch, Http, Offline, Source, Templates};
+use crate::unpack::{self, Scope, Unpacked};
 
 /// A platform a game can be packaged for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,14 +64,18 @@ impl Target {
         }
     }
 
-    /// The release file this target is made from.
-    pub const fn artifact(self) -> &'static str {
+    /// The release file this target is made from on processor `arch`: the Windows and Linux
+    /// runtimes come once per architecture, the others are one file for all.
+    ///
+    /// # Errors
+    /// A sentence: the release has no runtime of that target for `arch` (Linux on x86).
+    pub fn artifact(self, arch: Arch) -> Result<&'static str, String> {
         match self {
-            Self::Windows => "easywolf-windows-x86_64.exe",
-            Self::Linux => "easywolf-linux-x86_64",
-            Self::MacOs => "easywolf-macos-universal.zip",
-            Self::Android => "easywolf-android.apk",
-            Self::Web => "easywolf-web.zip",
+            Self::Windows => Ok(arch.windows_artifact()),
+            Self::Linux => arch.linux_artifact(),
+            Self::MacOs => Ok("easywolf-macos-universal.zip"),
+            Self::Android => Ok("easywolf-android.apk"),
+            Self::Web => Ok("easywolf-web.zip"),
         }
     }
 }
@@ -117,16 +124,28 @@ pub enum Compress {
     None,
     /// Lossless PNG.
     Lossless,
-    /// Lossless PNG and Vorbis.
+    /// Lossless PNG, and a lossless audio remux in the desktop builds when `ffmpeg` is on the `PATH`.
     Balanced,
     /// 8-bit PNG.
     Lossy,
 }
 
+impl From<Compress> for CompressProfile {
+    fn from(compress: Compress) -> Self {
+        match compress {
+            Compress::None => Self::None,
+            Compress::Lossless => Self::Lossless,
+            Compress::Balanced => Self::Balanced,
+            Compress::Lossy => Self::Lossy,
+        }
+    }
+}
+
 /// What a packaging run is asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackRequest {
-    /// The game's folder.
+    /// The game's folder, or its `.zip`, `.7z` or `.rar` archive (unpacked to a temporary folder
+    /// for the run).
     pub game: PathBuf,
     /// The title to give it, when it is not the game's own.
     pub title: Option<String>,
@@ -136,6 +155,8 @@ pub struct PackRequest {
     pub out: PathBuf,
     /// The compression profile.
     pub compress: Compress,
+    /// The processor of the Windows and Linux runtimes.
+    pub arch: Arch,
     /// Where the templates come from.
     pub source: Source,
     /// The Android signing key (PEM) of the creator's own; `None` for the automatic creator key.
@@ -182,7 +203,7 @@ pub struct GameInfo {
     pub summary: String,
     /// Its icon as PNG.
     pub icon_png: Vec<u8>,
-    /// The folder packaging reads (the game's folder).
+    /// What packaging reads: the game's folder, or the archive it is unpacked from.
     pub root: PathBuf,
     /// The folder name the builds are kept under.
     pub safe_name: String,
@@ -197,34 +218,76 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
-/// What the game at `path` is.
-///
-/// # Errors
-/// A sentence: the path is no folder, or holds no WOLF RPG game.
-pub fn inspect(path: &Path) -> Result<GameInfo, String> {
-    let game = Game::discover(path).map_err(|error| error.to_string())?;
-    let files = game.data_files().map_err(|error| error.to_string())?;
-    let archives = game.archive_files();
-    let bytes: u64 = files
-        .iter()
-        .chain(&archives)
-        .filter_map(|file| std::fs::metadata(&file.source).ok())
-        .map(|meta| meta.len())
-        .sum();
+/// The summary line of a game: "Data folder, 2 files, .wolf archives: 1, 143 MB".
+fn summary_of(data_files: Option<usize>, archives: usize, bytes: u64) -> String {
     let mut parts = Vec::new();
-    if game.data_dir.is_some() {
-        parts.push(format!("Data folder, {} files", files.len()));
+    if let Some(files) = data_files {
+        parts.push(format!("Data folder, {files} files"));
     }
-    if !archives.is_empty() {
-        parts.push(format!(".wolf archives: {}", archives.len()));
+    if archives > 0 {
+        parts.push(format!(".wolf archives: {archives}"));
     }
     parts.push(size_text(bytes));
+    parts.join(", ")
+}
+
+/// The game at `path` as a [`Game`]: a folder is read where it is; a `.zip`, `.7z` or `.rar`
+/// archive is unpacked (as `scope` says) first, and the [`Unpacked`] that is returned with it
+/// holds the files: it must outlive every use of the game.
+fn open_game(path: &Path, scope: Scope) -> Result<(Game, Option<Unpacked>), String> {
+    if unpack::is_archive(path) {
+        let unpacked = unpack::unpack(path, scope)?;
+        let game = Game::discover(&unpacked.root).map_err(|error| error.to_string())?;
+        Ok((game, Some(unpacked)))
+    } else {
+        let game = Game::discover(path).map_err(|error| error.to_string())?;
+        Ok((game, None))
+    }
+}
+
+/// What the game at `path` (a folder, or a `.zip`, `.7z` or `.rar` archive) is.
+///
+/// # Errors
+/// A sentence: the path is no folder or archive, or holds no WOLF RPG game.
+pub fn inspect(path: &Path) -> Result<GameInfo, String> {
+    let (game, unpacked) = open_game(path, Scope::Preview)?;
+    let summary = match &unpacked {
+        // The archive was only partly unpacked: its listing tells what it holds.
+        Some(unpacked) => {
+            let stats = unpacked.stats;
+            summary_of(
+                (game.data_dir.is_some() || stats.data_files > 0).then_some(stats.data_files),
+                stats.archives,
+                stats.bytes,
+            )
+        }
+        None => {
+            let files = game.data_files().map_err(|error| error.to_string())?;
+            let archives = game.archive_files();
+            let bytes: u64 = files
+                .iter()
+                .chain(&archives)
+                .filter_map(|file| std::fs::metadata(&file.source).ok())
+                .map(|meta| meta.len())
+                .sum();
+            summary_of(
+                game.data_dir.is_some().then_some(files.len()),
+                archives.len(),
+                bytes,
+            )
+        }
+    };
     Ok(GameInfo {
         title: game.label(),
-        summary: parts.join(", "),
+        summary,
         icon_png: game.icon().png,
         safe_name: game.safe_name(),
-        root: game.root,
+        // The temporary folder of an archive is gone when this returns: the archive is the source.
+        root: if unpacked.is_some() {
+            path.to_path_buf()
+        } else {
+            game.root
+        },
     })
 }
 
@@ -252,7 +315,8 @@ fn make<F: Fetch>(
     say: &mut dyn FnMut(&str),
 ) -> Result<PathBuf, String> {
     let failed = |error: wolf_packer::error::PackError| error.to_string();
-    let template = match templates.template(target.artifact(), say) {
+    let profile = CompressProfile::from(request.compress);
+    let template = match templates.template(target.artifact(request.arch)?, say) {
         Ok(path) => path,
         // A template folder may hold the macOS runtime as the bare binary the zip contains.
         Err(error) if target == Target::MacOs => match &request.source {
@@ -263,8 +327,12 @@ fn make<F: Fetch>(
     };
     say(&format!("Packaging for {}...", target.label()));
     match target {
-        Target::Windows => desktop::assemble_windows(game, &read(&template)?, &request.out),
-        Target::Linux => desktop::assemble_linux(game, &read(&template)?, &request.out),
+        Target::Windows => {
+            desktop::assemble_windows_with_compress(game, &read(&template)?, &request.out, profile)
+        }
+        Target::Linux => {
+            desktop::assemble_linux_with_compress(game, &read(&template)?, &request.out, profile)
+        }
         Target::MacOs => {
             let bytes = read(&template)?;
             let binary = if template.extension().is_some_and(|ext| ext == "zip") {
@@ -272,9 +340,11 @@ fn make<F: Fetch>(
             } else {
                 bytes
             };
-            desktop::assemble_macos(game, &binary, &request.out)
+            desktop::assemble_macos_with_compress(game, &binary, &request.out, profile)
         }
-        Target::Web => web::assemble_web(game, &read(&template)?, &request.out),
+        Target::Web => {
+            web::assemble_web_with_compress(game, &read(&template)?, &request.out, profile)
+        }
         Target::Android => {
             let key = match (&request.android_key, &request.creator_key) {
                 (Some(path), _) => SigningKey::from_files(path, None),
@@ -283,7 +353,7 @@ fn make<F: Fetch>(
             }
             .map_err(failed)?;
             let output = request.out.join(format!("{}.apk", game.safe_name()));
-            apk::package_apk(game, &template, &key, &output).map(|_| output)
+            apk::package_apk_with_compress(game, &template, &key, &output, profile).map(|_| output)
         }
     }
     .map_err(failed)
@@ -299,21 +369,15 @@ pub fn run<F: Fetch>(
     templates: &Templates<F>,
     say: &mut dyn FnMut(&str),
 ) -> Result<Outcome, String> {
-    let mut game = Game::discover(&request.game).map_err(|error| error.to_string())?;
+    if request.targets.is_empty() {
+        return Err("no platform chosen".to_owned());
+    }
+    // An archive's files are deleted when `_unpacked` is dropped: it lives until the run ends.
+    let (mut game, _unpacked) = open_game(&request.game, Scope::Release)?;
     if let Some(title) = request.title.as_deref().filter(|t| !t.trim().is_empty()) {
         game.title = Some(title.to_owned());
     }
     let mut outcome = Outcome::default();
-    if request.targets.is_empty() {
-        return Err("no platform chosen".to_owned());
-    }
-    if request.compress != Compress::None {
-        outcome.notes.push(
-            "Compression is not applied here: the files were packaged as they are (run \
-             tools/compress_release.py on the output to recompress them)."
-                .to_owned(),
-        );
-    }
     for &target in &request.targets {
         match make(target, &game, request, templates, say) {
             Ok(path) => outcome.done.push((target, path)),
@@ -470,6 +534,7 @@ mod tests {
             targets,
             out,
             compress: Compress::None,
+            arch: Arch::X86_64,
             source: Source::Dir(templates),
             android_key: None,
             creator_key: None,
@@ -496,9 +561,51 @@ mod tests {
 
     #[test]
     fn every_target_has_a_distinct_release_file() {
-        let names: std::collections::HashSet<_> =
-            Target::ALL.iter().map(|target| target.artifact()).collect();
+        let names: std::collections::HashSet<_> = Target::ALL
+            .iter()
+            .map(|target| target.artifact(Arch::X86_64).unwrap())
+            .collect();
         assert_eq!(names.len(), 5);
+    }
+
+    #[test]
+    fn the_architecture_picks_the_windows_and_linux_runtimes() {
+        let windows = |arch| Target::Windows.artifact(arch);
+        assert_eq!(windows(Arch::X86_64), Ok("easywolf-windows-x86_64.exe"));
+        assert_eq!(windows(Arch::X86), Ok("easywolf-windows-x86.exe"));
+        assert_eq!(windows(Arch::Arm64), Ok("easywolf-windows-arm64.exe"));
+        let linux = |arch| Target::Linux.artifact(arch);
+        assert_eq!(linux(Arch::X86_64), Ok("easywolf-linux-x86_64"));
+        assert_eq!(linux(Arch::Arm64), Ok("easywolf-linux-arm64"));
+        let error = linux(Arch::X86).unwrap_err();
+        assert!(error.contains("Linux") && error.contains("x86"), "{error}");
+        // One file for all processors.
+        for arch in [Arch::X86_64, Arch::X86, Arch::Arm64] {
+            assert_eq!(
+                Target::MacOs.artifact(arch),
+                Ok("easywolf-macos-universal.zip")
+            );
+            assert_eq!(Target::Android.artifact(arch), Ok("easywolf-android.apk"));
+            assert_eq!(Target::Web.artifact(arch), Ok("easywolf-web.zip"));
+        }
+        assert_eq!(Arch::default(), Arch::X86_64);
+    }
+
+    #[test]
+    fn the_compression_profiles_map_one_to_one() {
+        assert_eq!(CompressProfile::from(Compress::None), CompressProfile::None);
+        assert_eq!(
+            CompressProfile::from(Compress::Lossless),
+            CompressProfile::Lossless
+        );
+        assert_eq!(
+            CompressProfile::from(Compress::Balanced),
+            CompressProfile::Balanced
+        );
+        assert_eq!(
+            CompressProfile::from(Compress::Lossy),
+            CompressProfile::Lossy
+        );
     }
 
     #[test]
@@ -553,10 +660,18 @@ mod tests {
             )
             .unwrap();
         let zip = writer.finish().unwrap();
-        fs::write(templates.join(Target::Web.artifact()), &zip).unwrap();
+        fs::write(
+            templates.join(Target::Web.artifact(Arch::X86_64).unwrap()),
+            &zip,
+        )
+        .unwrap();
         fs::write(
             templates.join(SUMS_FILE),
-            format!("{}  {}\n", sha256_hex(&zip), Target::Web.artifact()),
+            format!(
+                "{}  {}\n",
+                sha256_hex(&zip),
+                Target::Web.artifact(Arch::X86_64).unwrap()
+            ),
         )
         .unwrap();
         let out = root.join("out");
@@ -579,7 +694,11 @@ mod tests {
         let game = fake_game(&root);
         let templates = root.join("templates");
         fs::create_dir_all(&templates).unwrap();
-        fs::write(templates.join(Target::Linux.artifact()), b"\x7fELF fake").unwrap();
+        fs::write(
+            templates.join(Target::Linux.artifact(Arch::X86_64).unwrap()),
+            b"\x7fELF fake",
+        )
+        .unwrap();
         let request = request(
             game,
             root.join("out"),
@@ -596,24 +715,252 @@ mod tests {
         assert!(outcome.summary().contains("Windows failed"));
     }
 
-    #[test]
-    fn a_compression_profile_is_reported_as_not_applied() {
-        let root = scratch("compress");
-        let game = fake_game(&root);
+    /// A valid PNG of `size` x `size` pixels with a metadata chunk, which a lossless run drops.
+    fn png_with_metadata(size: u32) -> Vec<u8> {
+        use image::ImageEncoder as _;
+        let mut raw = Vec::new();
+        let image = image::RgbaImage::from_fn(size, size, |x, y| {
+            image::Rgba([(x % 4) as u8 * 60, (y % 4) as u8 * 60, 7, 255])
+        });
+        image::codecs::png::PngEncoder::new_with_quality(
+            &mut raw,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::NoFilter,
+        )
+        .write_image(image.as_raw(), size, size, image::ExtendedColorType::Rgba8)
+        .unwrap();
+        // A text chunk after the header (length, type, data, CRC; the CRC is not checked here).
+        let text = b"Comment\0a comment that carries nothing a game shows";
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&u32::try_from(text.len()).unwrap().to_be_bytes());
+        chunk.extend_from_slice(b"tEXt");
+        chunk.extend_from_slice(text);
+        let mut crc = Vec::from(&b"tEXt"[..]);
+        crc.extend_from_slice(text);
+        chunk.extend_from_slice(&png_crc(&crc).to_be_bytes());
+        raw.splice(33..33, chunk);
+        raw
+    }
+
+    fn png_crc(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        !crc
+    }
+
+    /// The game of `fake_game` with a PNG added, and the Linux template it needs.
+    fn game_with_png(root: &Path) -> (PathBuf, PathBuf, Vec<u8>) {
+        let game = fake_game(root);
+        let png = png_with_metadata(64);
+        fs::create_dir_all(game.join("Data/BasicData")).unwrap();
+        fs::write(game.join("Data/BasicData/pic.png"), &png).unwrap();
         let templates = root.join("templates");
         fs::create_dir_all(&templates).unwrap();
-        fs::write(templates.join(Target::Linux.artifact()), b"\x7fELF fake").unwrap();
+        fs::write(
+            templates.join(Target::Linux.artifact(Arch::X86_64).unwrap()),
+            b"\x7fELF fake",
+        )
+        .unwrap();
+        (game, templates, png)
+    }
+
+    #[test]
+    fn a_compression_profile_is_applied_to_the_build() {
+        let root = scratch("compress");
+        let (game, templates, png) = game_with_png(&root);
+        let source = Templates::new(Source::Dir(templates.clone()), None, NoNetwork);
+        let size_of = |profile: Compress, name: &str| {
+            let mut request = request(
+                game.clone(),
+                root.join(name),
+                templates.clone(),
+                vec![Target::Linux],
+            );
+            request.compress = profile;
+            let outcome = run(&request, &source, &mut |_| {}).unwrap();
+            assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+            assert!(outcome.notes.is_empty(), "{:?}", outcome.notes);
+            fs::read(outcome.done[0].1.join("Data/BasicData/pic.png")).unwrap()
+        };
+        assert_eq!(size_of(Compress::None, "none"), png, "none keeps the file");
+        let lossless = size_of(Compress::Lossless, "lossless");
+        assert!(
+            lossless.len() < png.len(),
+            "{} < {}",
+            lossless.len(),
+            png.len()
+        );
+        // The pixels are the same.
+        let decode = |bytes: &[u8]| image::load_from_memory(bytes).unwrap().to_rgba8();
+        assert_eq!(decode(&lossless), decode(&png));
+        // The game's own folder is never touched.
+        assert_eq!(fs::read(game.join("Data/BasicData/pic.png")).unwrap(), png);
+    }
+
+    #[test]
+    fn every_target_is_made_with_the_profile_of_the_request() {
+        // Windows, macOS and the Web fail on a fake template before they compress anything; the
+        // Linux build shows the profile is passed on (the test above), and a note is no longer made.
+        let root = scratch("profile-note");
+        let (game, templates, _) = game_with_png(&root);
         let mut request = request(
             game,
             root.join("out"),
             templates.clone(),
             vec![Target::Linux],
         );
-        request.compress = Compress::Balanced;
+        request.compress = Compress::Lossy;
         let source = Templates::new(Source::Dir(templates), None, NoNetwork);
         let outcome = run(&request, &source, &mut |_| {}).unwrap();
-        assert_eq!(outcome.notes.len(), 1);
-        assert!(outcome.notes[0].contains("not applied"));
+        assert!(
+            outcome
+                .notes
+                .iter()
+                .all(|note| !note.contains("not applied"))
+        );
+    }
+
+    #[test]
+    fn a_linux_build_for_x86_fails_cleanly_and_the_others_go_on() {
+        let root = scratch("linux-x86");
+        let game = fake_game(&root);
+        let templates = root.join("templates");
+        fs::create_dir_all(&templates).unwrap();
+        let mut request = request(
+            game,
+            root.join("out"),
+            templates.clone(),
+            vec![Target::Windows, Target::Linux],
+        );
+        request.arch = Arch::X86;
+        let source = Templates::new(Source::Dir(templates), None, NoNetwork);
+        let outcome = run(&request, &source, &mut |_| {}).unwrap();
+        let linux = outcome
+            .failed
+            .iter()
+            .find(|(target, _)| *target == Target::Linux)
+            .unwrap();
+        assert!(linux.1.contains("no 32-bit"), "{}", linux.1);
+        // Windows was asked for its own x86 file, not the x86_64 one.
+        let windows = outcome
+            .failed
+            .iter()
+            .find(|(target, _)| *target == Target::Windows)
+            .unwrap();
+        assert!(
+            windows.1.contains("easywolf-windows-x86.exe"),
+            "{}",
+            windows.1
+        );
+    }
+
+    #[test]
+    fn the_arm64_runtime_is_the_one_a_linux_build_is_made_from() {
+        let root = scratch("linux-arm64");
+        let game = fake_game(&root);
+        let templates = root.join("templates");
+        fs::create_dir_all(&templates).unwrap();
+        fs::write(templates.join("easywolf-linux-arm64"), b"\x7fELF arm").unwrap();
+        let mut request = request(
+            game,
+            root.join("out"),
+            templates.clone(),
+            vec![Target::Linux],
+        );
+        request.arch = Arch::Arm64;
+        let source = Templates::new(Source::Dir(templates), None, NoNetwork);
+        let outcome = run(&request, &source, &mut |_| {}).unwrap();
+        assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+        assert_eq!(
+            fs::read(outcome.done[0].1.join("Game")).unwrap(),
+            b"\x7fELF arm"
+        );
+    }
+
+    /// The files of a loose game as a ZIP archive, below the folder `MyGame/`.
+    fn game_zip() -> Vec<u8> {
+        use wolf_host::sideload::test_support::zip;
+        zip(&[
+            (
+                &b"MyGame/Data/BasicData/Game.dat"[..],
+                &b"not a real Game.dat"[..],
+                true,
+            ),
+            (b"MyGame/Data/BasicData/note.txt", b"x", true),
+            (b"MyGame/Game.ini", b"[Game]\r\n", true),
+            (b"MyGame/Readme.txt", b"read me", true),
+        ])
+    }
+
+    #[test]
+    fn an_archive_is_described_for_the_sheet_and_named_as_the_source() {
+        let root = scratch("inspect-zip");
+        let archive = root.join("Archive Name.zip");
+        fs::write(&archive, game_zip()).unwrap();
+        let info = inspect(&archive).unwrap();
+        assert_eq!(info.root, archive, "the archive, not its temporary folder");
+        assert!(
+            info.summary.contains("Data folder, 2 files"),
+            "{}",
+            info.summary
+        );
+        assert!(info.summary.contains("MB"), "{}", info.summary);
+        assert!(!info.icon_png.is_empty());
+        assert_eq!(info.safe_name, "MyGame");
+        // The output goes beside the archive, not into a folder that is gone.
+        assert_eq!(
+            default_out_dir(&info.root, &info.safe_name, None),
+            root.join("EasyWolf-Exports/MyGame")
+        );
+    }
+
+    #[test]
+    fn an_archive_is_packaged_like_a_folder_and_its_files_are_removed_after() {
+        let root = scratch("pack-zip");
+        let archive = root.join("g.zip");
+        fs::write(&archive, game_zip()).unwrap();
+        let templates = root.join("templates");
+        fs::create_dir_all(&templates).unwrap();
+        fs::write(
+            templates.join(Target::Linux.artifact(Arch::X86_64).unwrap()),
+            b"\x7fELF fake",
+        )
+        .unwrap();
+        let request = request(
+            archive.clone(),
+            root.join("out"),
+            templates.clone(),
+            vec![Target::Linux],
+        );
+        let source = Templates::new(Source::Dir(templates), None, NoNetwork);
+        let outcome = run(&request, &source, &mut |_| {}).unwrap();
+        assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+        let build = &outcome.done[0].1;
+        assert!(build.starts_with(root.join("out")));
+        assert!(build.join("Game").is_file());
+        assert!(build.join("Data/BasicData/Game.dat").is_file());
+        assert!(build.join("Data/BasicData/note.txt").is_file());
+        assert!(build.join("Game.ini").is_file());
+        assert!(build.join("Readme.txt").is_file());
+        assert!(archive.is_file(), "the archive itself is left alone");
+    }
+
+    #[test]
+    fn an_archive_without_a_game_is_refused_before_any_template_is_needed() {
+        use wolf_host::sideload::test_support::zip;
+        let root = scratch("zip-nogame");
+        let archive = root.join("none.zip");
+        fs::write(&archive, zip(&[(&b"readme.txt"[..], &b"hi"[..], true)])).unwrap();
+        let error = inspect(&archive).unwrap_err();
+        assert!(error.contains("No WOLF RPG game"), "{error}");
+        let request = request(archive, root.join("out"), root.clone(), vec![Target::Web]);
+        let templates = Templates::new(Source::Dir(root.clone()), None, NoNetwork);
+        assert!(run(&request, &templates, &mut |_| {}).is_err());
     }
 
     #[test]
@@ -637,7 +984,11 @@ mod tests {
         let game = fake_game(&root);
         let templates = root.join("templates");
         fs::create_dir_all(&templates).unwrap();
-        fs::write(templates.join(Target::Linux.artifact()), b"\x7fELF fake").unwrap();
+        fs::write(
+            templates.join(Target::Linux.artifact(Arch::X86_64).unwrap()),
+            b"\x7fELF fake",
+        )
+        .unwrap();
         let job = spawn(
             request(game, root.join("out"), templates, vec![Target::Linux]),
             None,

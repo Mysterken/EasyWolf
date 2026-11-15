@@ -63,23 +63,30 @@ wolf-desktop --pack path/to/game_directory/ --targets windows,linux,android,web 
 wolf-desktop --pack path/to/game_directory/
 wolf-desktop --pack
 
+# Straight from a .zip, .7z or .rar archive: no need to unpack it first
+wolf-desktop --pack MyGame.7z --targets all --compress lossless
+
+# 64-bit ARM Windows and Linux builds
+wolf-desktop --pack game/ --targets windows,linux --arch arm64
+
 # Offline: read the release files from a folder instead of downloading them
 wolf-desktop --pack game/ --targets all --template-dir ./easywolf-release
 ```
 
 | Flag | Environment | Default |
 | :--- | :--- | :--- |
-| `--pack [GAME]` | | off. `GAME` is a game **folder** (archives must be unpacked first) |
+| `--pack [GAME]` | | off. `GAME` is a game **folder** or a `.zip`, `.7z` or `.rar` **archive** of one (unpacked to a temporary folder for the run, deleted after) |
 | `--targets LIST` | `EASYWOLF_PACK_TARGETS` | none: opens the Export sheet. `windows,linux,macos,android,web` or `all` |
 | `--out DIR` | `EASYWOLF_PACK_OUT` | `EasyWolf-Exports/<game>` on the Desktop, else beside the game |
-| `--compress none\|lossless\|balanced\|lossy` | `EASYWOLF_PACK_COMPRESS` | `none`. The profiles are parsed but **not applied** by `--pack` yet: the files are packaged as they are and a note says so (use `tools/compress_release.py` on the output) |
+| `--compress none\|lossless\|balanced\|lossy` | `EASYWOLF_PACK_COMPRESS` | `none`: every file as it is. `lossless` rewrites the `Data/` PNGs smaller without changing a pixel; `balanced` adds a lossless remux of `.ogg` / `.wav` files through `ffmpeg` in the Windows, Linux and macOS builds when it is on the `PATH` (skipped without it); `lossy` also reduces PNGs that are not map or tile sheets to 256 colors. Applied to every target; the game's own folder is never changed |
+| `--arch x86_64\|x86\|arm64` | `EASYWOLF_PACK_ARCH` | `x86_64`. The processor of the Windows (`x86_64`, `x86`, `arm64`) and Linux (`x86_64`, `arm64`) runtimes; Linux has no `x86` runtime, so that target fails with a message while the others go on. macOS, Android and Web have one file for all |
 | `--template-dir DIR` | `EASYWOLF_TEMPLATE_DIR` | none: templates come from the release. The folder holds the release files by name; a `SHA256SUMS.txt` beside them is checked |
 | `--release-tag TAG` | `EASYWOLF_RELEASE_TAG` | the newest GitHub release (offline: the newest cached one) |
 | `--android-key PEM` | `EASYWOLF_ANDROID_KEY` | the automatic creator key in `<data home>/easywolf/creator-signing.pem` |
 
-Templates are the released `easywolf-windows-x86_64.exe`, `easywolf-linux-x86_64`, `easywolf-macos-universal.zip`, `easywolf-android.apk` and `easywolf-web.zip`. They are cached in `$XDG_CACHE_HOME/easywolf/templates/<tag>/` (`~/.cache/...`), `%LOCALAPPDATA%\easywolf\templates\<tag>\` or `~/Library/Caches/easywolf/templates/<tag>/`; nothing is cached before its SHA-256 matches the release's `SHA256SUMS.txt`, and a cached file is used offline as long as it still matches. A release Windows build has no console, so run `--pack` from a debug build or use the Export sheet there. Downloads use rustls with the operating system's trust roots.
+Templates are the released `easywolf-windows-x86_64.exe`, `easywolf-windows-x86.exe`, `easywolf-windows-arm64.exe`, `easywolf-linux-x86_64`, `easywolf-linux-arm64`, `easywolf-macos-universal.zip`, `easywolf-android.apk` and `easywolf-web.zip` (the ones `--arch` and `--targets` ask for). They are cached in `$XDG_CACHE_HOME/easywolf/templates/<tag>/` (`~/.cache/...`), `%LOCALAPPDATA%\easywolf\templates\<tag>\` or `~/Library/Caches/easywolf/templates/<tag>/`; nothing is cached before its SHA-256 matches the release's `SHA256SUMS.txt`, and a cached file is used offline as long as it still matches. A release Windows build is a GUI program, but with `--pack` on the command line it attaches to the console of the CMD or PowerShell that started it, so what `--pack` prints appears there (a game started from the Explorer still opens no console). Downloads use rustls with the operating system's trust roots.
 
-On the **Console Shelf**, a game's action sheet has **Export / Package...**, and a game folder dropped onto the window is offered **Play Game** or **Package for Platforms...**. The Export sheet runs the work on a worker thread and ends with **Open Output Folder**.
+On the **Console Shelf**, a game's action sheet has **Export / Package...**, and a game folder or `.zip` / `.7z` / `.rar` archive dropped onto the window is offered **Play Game** or **Package for Platforms...**. Archive cards of the shelf can be exported too. The Export sheet runs the work on a worker thread and ends with **Open Output Folder**; its processor is `--arch` (or `EASYWOLF_PACK_ARCH`) given with `--pack`.
 
 ---
 
@@ -91,7 +98,8 @@ On the **Console Shelf**, a game's action sheet has **Export / Package...**, and
 | [`app.rs`](src/app.rs), [`engine.rs`](src/engine.rs) | Main event loop, window lifecycle, frame pacing |
 | [`wgpu_presenter.rs`](src/wgpu_presenter.rs), [`overlay_pass.rs`](src/overlay_pass.rs) | Hardware texture uploading, shader presentation, overlay pass |
 | [`shelf.rs`](src/shelf.rs) | Interactive console game library shelf, settings UI and the Export sheet |
-| [`pack.rs`](src/pack.rs), [`templates.rs`](src/templates.rs) | `--pack`: platform targets, the packaging run and its worker thread; the release template cache, HTTPS download and SHA-256 check |
+| [`pack.rs`](src/pack.rs), [`templates.rs`](src/templates.rs) | `--pack`: platform targets, compression profiles, the packaging run and its worker thread; the release template cache (per `--arch`), HTTPS download and SHA-256 check |
+| [`unpack.rs`](src/unpack.rs) | Unpacks a `.zip`, `.7z` or `.rar` game into a temporary folder for `--pack` and the Export sheet |
 | [`input_map.rs`](src/input_map.rs), [`pointer_map.rs`](src/pointer_map.rs) | Keyboard, mouse, and gamepad event translation |
 | [`audio.rs`](src/audio.rs), [`cpal_out.rs`](src/cpal_out.rs), [`midi.rs`](src/midi.rs) | Audio device management, SoundFont loading, and mixing |
 | [`diagnostics.rs`](src/diagnostics.rs), [`pacing_log.rs`](src/pacing_log.rs) | Runtime telemetry, HUD tabs, and frame pacing logs |
