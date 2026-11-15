@@ -839,3 +839,303 @@ fn pending_files_and_refusals_come_from_the_layers() {
     assert!(!files.is_pending("Now.png"));
     assert_eq!(files.refusal(), Some(Refusal::NeedsKey));
 }
+
+/// A set of files whose answer to [`GameFiles::has_protected_name`] is chosen, and that counts
+/// the folders listed.
+#[derive(Debug)]
+struct Probe {
+    inner: MemoryFiles,
+    knows_names: bool,
+    lists: std::cell::Cell<usize>,
+}
+
+impl Probe {
+    fn new(paths: &[&str], knows_names: bool) -> Self {
+        Self {
+            inner: memory(paths),
+            knows_names,
+            lists: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl GameFiles for Probe {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.inner.read(path)
+    }
+
+    fn list(&self, dir: &str) -> Vec<String> {
+        self.lists.set(self.lists.get() + 1);
+        self.inner.list(dir)
+    }
+
+    fn has_protected_name(&self) -> Option<bool> {
+        self.knows_names.then(|| self.inner.has_protected_name())?
+    }
+}
+
+#[test]
+fn a_table_of_files_knows_its_protected_names_by_every_part_of_a_path() {
+    let has = |paths: &[&str]| memory(paths).has_protected_name();
+    assert_eq!(has(&[]), Some(false));
+    assert_eq!(
+        has(&["Pic/a.png", "Fonts/a.ttf.wolfx", "wolfx.txt"]),
+        Some(false)
+    );
+    assert_eq!(has(&["Pic/Hero/Deep/a.png.WOLFX"]), Some(true));
+    assert_eq!(has(&["a.wolfx"]), Some(true));
+    // Like the walk by listing, a folder called like a protected file counts.
+    assert_eq!(has(&["Pic/b.png.wolfx/c.png"]), Some(true));
+}
+
+#[test]
+fn a_layer_that_knows_its_names_is_not_listed_and_one_that_cannot_is_walked() {
+    let clean = || Probe::new(&["Pic/a.png", "Pic/Hero/b.png"], true);
+    let walked_clean = || Probe::new(&["Pic/a.png", "Pic/Hero/b.png"], false);
+    let walked_protected = || Probe::new(&["Pic/Hero/Deep/c.png.wolfx"], false);
+
+    let (known, walked) = (Rc::new(clean()), Rc::new(walked_clean()));
+    let mut fallback = FallbackFiles::new();
+    fallback.push(known.clone());
+    fallback.push(walked.clone());
+    assert_eq!(fallback.has_protected_name(), Some(false));
+    assert_eq!(known.lists.get(), 0, "it answered by its names");
+    assert!(walked.lists.get() > 1, "the other was walked");
+
+    // A protected name in a layer that is walked, or in one that knows its names.
+    let mut fallback = FallbackFiles::new();
+    fallback.push(Rc::new(clean()));
+    fallback.push(Rc::new(walked_protected()));
+    assert_eq!(fallback.has_protected_name(), Some(true));
+    assert_eq!(
+        crate::refusal::refusal_of(&fallback),
+        Some(Refusal::Protected)
+    );
+    let mut fallback = FallbackFiles::new();
+    fallback.push(Rc::new(Probe::new(&["Pic/c.png.wolfx"], true)));
+    fallback.push(Rc::new(walked_clean()));
+    assert_eq!(fallback.has_protected_name(), Some(true));
+
+    // The layers of a patched game answer the same way.
+    let (known, walked) = (Rc::new(clean()), Rc::new(walked_protected()));
+    let layered = LayeredFiles::new(vec![known.clone(), walked.clone()]);
+    assert_eq!(layered.has_protected_name(), Some(true));
+    assert_eq!(known.lists.get(), 0);
+    let layered = LayeredFiles::new(vec![Rc::new(clean()), Rc::new(walked_clean())]);
+    assert_eq!(layered.has_protected_name(), Some(false));
+    assert_eq!(FallbackFiles::new().has_protected_name(), Some(false));
+}
+
+#[test]
+fn the_folder_swapped_for_basic_data_is_checked_by_name_or_by_its_listing() {
+    let paths = ["BasicData/old.png.wolfx", "BasicData-basic/Game.dat"];
+    // Files that know their names are checked in every folder, the hidden one too.
+    let known: Rc<dyn GameFiles> = Rc::new(Probe::new(&paths, true));
+    let swapped = use_basic_folder(known, &["BasicData-basic"]);
+    assert_eq!(swapped.has_protected_name(), Some(true));
+    // Files that do not are walked as the swapped files list them: the hidden folder is not seen.
+    let walked: Rc<dyn GameFiles> = Rc::new(Probe::new(&paths, false));
+    let swapped = use_basic_folder(walked, &["BasicData-basic"]);
+    assert_eq!(swapped.has_protected_name(), Some(false));
+    let walked: Rc<dyn GameFiles> = Rc::new(Probe::new(
+        &["BasicData-basic/x.png.wolfx", "BasicData/Game.dat"],
+        false,
+    ));
+    let swapped = use_basic_folder(walked, &["BasicData-basic"]);
+    assert_eq!(swapped.has_protected_name(), Some(true));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_folder_on_disk_knows_its_protected_names_without_listing_each_file() {
+    let (clean, protected, absent) = (
+        Scratch::new("wolfx-clean"),
+        Scratch::new("wolfx-found"),
+        Scratch::new("wolfx-absent"),
+    );
+    clean.write("Pic/Hero/a.png", b"png");
+    clean.write("Fonts/b.ttf.wolfx", b"font");
+    clean.write("wolfx.txt", b"x");
+    protected.write("Pic/Hero/Deep/a.png.wolfx", b"x");
+    assert_eq!(DirFiles::new(&clean.0).has_protected_name(), Some(false));
+    assert_eq!(DirFiles::new(&protected.0).has_protected_name(), Some(true));
+    assert_eq!(DirFiles::new(&absent.0).has_protected_name(), Some(false));
+    assert_eq!(
+        DirFiles::new(&absent.0.join("Nowhere")).has_protected_name(),
+        Some(false)
+    );
+    assert_eq!(
+        crate::refusal::refusal_of(&DirFiles::new(&protected.0)),
+        Some(Refusal::Protected)
+    );
+    assert_eq!(crate::refusal::refusal_of(&DirFiles::new(&clean.0)), None);
+}
+
+#[cfg(unix)]
+mod folder_index {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use std::time::{Duration, SystemTime};
+
+    fn set_mtime(path: &Path, time: SystemTime) {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    fn remembered(files: &DirFiles) -> Vec<bool> {
+        let folders = files.folders.lock().unwrap();
+        let mut all: Vec<_> = folders.iter().collect();
+        all.sort_by_key(|(path, _)| (*path).clone());
+        all.into_iter().map(|(_, index)| index.settled).collect()
+    }
+
+    #[test]
+    fn a_settled_folder_is_listed_once_and_listed_again_when_it_changes() {
+        let scratch = Scratch::new("index-settled");
+        scratch.write("Systemfile/Title.PNG", b"title");
+        let long_ago = SystemTime::now() - Duration::from_secs(3600);
+        for folder in [scratch.0.clone(), scratch.0.join("Systemfile")] {
+            set_mtime(&folder, long_ago);
+        }
+        let files = DirFiles::new(&scratch.0);
+        assert_eq!(files.read("SystemFile/title.png"), Some(b"title".to_vec()));
+        assert_eq!(
+            remembered(&files),
+            [true, true],
+            "both folders were listed once"
+        );
+        assert!(files.open_source("systemfile/TITLE.png").is_some());
+        assert_eq!(files.read("systemfile/Missing.png"), None);
+        assert_eq!(files.read("Nowhere/Title.png"), None);
+
+        // A file that appears without the folder's time moving is not seen: the remembered
+        // listing stands in for the folder...
+        scratch.write("Systemfile/New.PNG", b"new");
+        set_mtime(&scratch.0.join("Systemfile"), long_ago);
+        assert_eq!(files.read("SystemFile/new.png"), None);
+        assert_eq!(
+            files.list("SYSTEMFILE"),
+            ["SYSTEMFILE/New.PNG", "SYSTEMFILE/Title.PNG"]
+        );
+        // ...and once the time moves the folder is listed afresh.
+        set_mtime(
+            &scratch.0.join("Systemfile"),
+            long_ago + Duration::from_secs(10),
+        );
+        assert_eq!(files.read("SystemFile/new.png"), Some(b"new".to_vec()));
+        assert_eq!(files.read("SystemFile/title.png"), Some(b"title".to_vec()));
+    }
+
+    #[test]
+    fn a_folder_that_was_just_written_is_never_trusted() {
+        let scratch = Scratch::new("index-fresh");
+        scratch.write("Systemfile/Title.PNG", b"title");
+        let files = DirFiles::new(&scratch.0);
+        assert_eq!(files.read("SystemFile/title.png"), Some(b"title".to_vec()));
+        assert_eq!(
+            remembered(&files),
+            [false, false],
+            "listed, but not settled"
+        );
+        // A file made at once after the listing is found, whatever its spelling.
+        scratch.write("Systemfile/New.PNG", b"new");
+        assert_eq!(files.read("SystemFile/new.png"), Some(b"new".to_vec()));
+        scratch.write("Other/Extra.dat", b"extra");
+        assert_eq!(files.read("OTHER/extra.DAT"), Some(b"extra".to_vec()));
+    }
+
+    #[test]
+    fn two_spellings_still_take_the_first_sorted_and_the_exact_one_wins() {
+        let scratch = Scratch::new("index-twins");
+        scratch.write("Data/CommonEvent.dat", b"original");
+        scratch.write("Data/commonevent.dat", b"patch");
+        let long_ago = SystemTime::now() - Duration::from_secs(3600);
+        for folder in [scratch.0.clone(), scratch.0.join("Data")] {
+            set_mtime(&folder, long_ago);
+        }
+        let files = DirFiles::new(&scratch.0);
+        for _ in 0..2 {
+            assert_eq!(
+                files.read("DATA/COMMONEVENT.DAT"),
+                Some(b"original".to_vec())
+            );
+            assert_eq!(files.read("data/commonevent.dat"), Some(b"patch".to_vec()));
+        }
+        assert!(remembered(&files).iter().all(|settled| *settled));
+    }
+
+    #[test]
+    fn a_copy_of_the_files_starts_with_no_folder_remembered() {
+        let scratch = Scratch::new("index-clone");
+        scratch.write("Systemfile/Title.PNG", b"title");
+        let files = DirFiles::new(&scratch.0);
+        assert!(files.read("SystemFile/title.png").is_some());
+        assert!(!remembered(&files).is_empty());
+        let copy = files.clone();
+        assert!(remembered(&copy).is_empty());
+        assert_eq!(copy, files);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_tables_of_a_folders_archives_are_read_once_and_mounted_again() {
+    use crate::archive_fixtures::{V3_PLACEHOLDER_PASSWORD, v3_archive};
+    fn assert_send<T: Send>() {}
+    assert_send::<DirLayers>();
+
+    let dir = Scratch::new("layers");
+    dir.write("Pic/Loose.png", b"loose");
+    dir.write(
+        "SE.wolf",
+        &v3_archive(&V3_PLACEHOLDER_PASSWORD, &[("Step.ogg", b"step")]),
+    );
+    dir.write(
+        "BGM.wolf",
+        &v3_archive(b"another password", &[("Song.ogg", b"song")]),
+    );
+    dir.write("Broken.wolf", b"not an archive");
+    let keyed = ContainerRegistry::builtin().with_game_passphrase(V3_PLACEHOLDER_PASSWORD.to_vec());
+
+    let layers = DirLayers::open(&dir.0, &keyed);
+    assert_eq!(layers.data_dir(), dir.0);
+    // The first mount is what `open_dir_files_with` makes.
+    let plain = open_dir_files_with(&dir.0, &keyed);
+    let first = layers.files(&keyed);
+    for files in [&plain, &first] {
+        assert_eq!(files.read("Pic/loose.png"), Some(b"loose".to_vec()));
+        assert_eq!(files.read("SE/Step.ogg"), Some(b"step".to_vec()));
+        assert_eq!(
+            files.read("BGM/Song.ogg"),
+            None,
+            "locked with another password"
+        );
+        assert_eq!(files.read("Broken/anything.ogg"), None);
+        assert_eq!(files.refusal(), Some(Refusal::WrongKey));
+        // The archive files themselves are loose files of the folder.
+        assert_eq!(
+            files.list(""),
+            ["BGM.wolf", "Broken.wolf", "Pic", "SE", "SE.wolf"]
+        );
+    }
+    // Mounted again with a registry that holds no passphrase, so that an archive opened afresh
+    // would be refused: the table read the first time is the one mounted.
+    let unkeyed = ContainerRegistry::builtin();
+    let again = layers.files(&unkeyed);
+    assert_eq!(again.read("SE/Step.ogg"), Some(b"step".to_vec()));
+    assert_eq!(
+        again.refusal(),
+        Some(Refusal::WrongKey),
+        "the refusal is kept"
+    );
+    assert_eq!(
+        open_dir_files_with(&dir.0, &unkeyed).read("SE/Step.ogg"),
+        None
+    );
+
+    // The mounts are independent: each holds its own copy of the table and its own file.
+    drop(first);
+    assert_eq!(again.read("SE/step.OGG"), Some(b"step".to_vec()));
+}

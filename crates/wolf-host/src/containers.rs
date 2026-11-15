@@ -8,13 +8,14 @@
 //! this crate may [`ContainerRegistry::with`] more.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
 
 use wolf_parsers::{ArchiveKeyConfig, ByteSource, WolfArchive, WolfArchiveError};
 
 use crate::files::{GameFiles, MemoryFiles, data_path, is_archive_name};
-use crate::refusal::Refusal;
+use crate::refusal::{Refusal, is_wrapped_non_font};
 #[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
 use crate::sideload::ArchiveKind;
 
@@ -332,6 +333,39 @@ impl ContainerRegistry {
     }
 }
 
+impl ContainerRegistry {
+    /// The table of the container `name` read from `src`, when the provider that claims it is
+    /// the one of the editor's `.wolf` archives; `None` when another provider does (or none
+    /// does). The table is plain data, which can move to another thread and be mounted there
+    /// ([`WolfArchiveFiles::from_source`]) over a source opened again, as
+    /// [`Self::mount_source`] would have mounted it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mount_source`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_wolf_table(
+        &self,
+        name: &str,
+        src: &dyn ByteSource,
+    ) -> Option<Result<WolfArchive, ContainerError>> {
+        let mut head = [0u8; HEAD_LEN];
+        let have = usize::try_from(src.len()).map_or(HEAD_LEN, |len| len.min(HEAD_LEN));
+        if let Err(error) = src.read_at(0, &mut head[..have]) {
+            return Some(Err(ContainerError::Unreadable(error.to_string())));
+        }
+        let provider = self.provider_for(name, &head[..have])?;
+        (provider.id() == WolfArchiveProvider.id()).then(|| {
+            WolfArchive::open_source_with_config(
+                src,
+                self.game_passphrase.borrow().as_deref(),
+                &self.archive_keys.borrow(),
+            )
+            .map_err(ContainerError::from)
+        })
+    }
+}
+
 /// Every byte of `src`.
 fn read_whole(src: &dyn ByteSource) -> std::io::Result<Vec<u8>> {
     let len = usize::try_from(src.len())
@@ -525,6 +559,11 @@ pub struct WolfArchiveFiles {
     archive: WolfArchive,
     source: Rc<dyn ByteSource>,
     mount_prefix: Option<String>,
+    /// The archive's entry names in ASCII lower case, so that a path the archive does not hold is
+    /// told without a scan of its table ([`WolfArchive`] finds an entry by a linear scan).
+    names: Rc<HashSet<String>>,
+    /// Whether an entry is a per-file protected (`.wolfx`) file that does not wrap a font.
+    protected_entry: bool,
 }
 
 impl WolfArchiveFiles {
@@ -541,11 +580,24 @@ impl WolfArchiveFiles {
         source: Rc<dyn ByteSource>,
         mount_prefix: Option<String>,
     ) -> Self {
+        let mut names = HashSet::new();
+        let mut protected_entry = false;
+        for name in archive.names() {
+            protected_entry |= is_wrapped_non_font(name);
+            names.insert(name.to_ascii_lowercase());
+        }
         Self {
             archive,
             source,
             mount_prefix: mount_prefix.map(|prefix| prefix.trim_matches('/').to_owned()),
+            names: Rc::new(names),
+            protected_entry,
         }
+    }
+
+    /// Whether the archive holds an entry called `name` (ignoring ASCII case).
+    fn holds(&self, name: &str) -> bool {
+        self.names.contains(&name.to_ascii_lowercase())
     }
 }
 
@@ -571,12 +623,18 @@ impl GameFiles for WolfArchiveFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         archive_paths(self.mount_prefix.as_deref(), path)
             .iter()
+            .filter(|name| self.holds(name))
             .find_map(|name| self.archive.read_source(&*self.source, name).ok())
     }
 
     /// One level below `dir`, the archive's entries seen under the mount.
     fn list(&self, dir: &str) -> Vec<String> {
         list_archive(self.archive.names(), self.mount_prefix.as_deref(), dir)
+    }
+
+    /// Settled when the archive was opened: its table is not listed again.
+    fn has_protected_name(&self) -> Option<bool> {
+        Some(self.protected_entry)
     }
 }
 
@@ -602,16 +660,30 @@ fn archive_paths(mount_prefix: Option<&str>, path: &str) -> Vec<String> {
 }
 
 /// [`GameFiles::list`] over archive entry `names`, mounted at `mount_prefix`.
+///
+/// Every entry is seen as `{prefix}/{name}` under a mount, so a `dir` that is neither the mount,
+/// below it nor above it holds none of them and is answered without a scan; the root of a mount
+/// holds its first folder alone, and is answered by the first entry.
 fn list_archive<'a>(
-    names: impl Iterator<Item = &'a str>,
+    mut names: impl Iterator<Item = &'a str>,
     mount_prefix: Option<&str>,
     dir: &str,
 ) -> Vec<String> {
     let dir = data_path(dir);
     let dir = dir.trim_matches('/');
+    let prefix = mount_prefix.filter(|prefix| !prefix.is_empty());
+    if let Some(prefix) = prefix {
+        if dir.is_empty() {
+            let first = prefix.split('/').next().unwrap_or(prefix);
+            return names.next().map(|_| first.to_owned()).into_iter().collect();
+        }
+        if !within_mount(prefix, dir) {
+            return Vec::new();
+        }
+    }
     let mut entries: Vec<String> = names
         .filter_map(|name| {
-            let below = match mount_prefix.filter(|prefix| !prefix.is_empty()) {
+            let below = match prefix {
                 Some(prefix) => format!("{prefix}/{name}"),
                 None => name.to_owned(),
             };
@@ -631,6 +703,14 @@ fn list_archive<'a>(
     entries.sort();
     entries.dedup();
     entries
+}
+
+/// Whether the folder `dir` can hold an entry seen under the mount `prefix`: it is the mount,
+/// below it, or above it (a mount of `A/B` is held by `A`); ignoring ASCII case.
+fn within_mount(prefix: &str, dir: &str) -> bool {
+    strip_folder(dir, prefix).is_some()
+        || dir.eq_ignore_ascii_case(prefix)
+        || strip_folder(prefix, dir).is_some()
 }
 
 #[cfg(test)]
@@ -665,6 +745,123 @@ mod tests {
         assert!(list(Some("SE"), "BGM").is_empty());
         assert_eq!(list(None, ""), ["Sub", "a.ogg", "b.ogg"]);
         assert_eq!(list(None, "sub/"), ["sub/Deep", "sub/c.ogg"]);
+    }
+
+    /// An iterator over names that counts how many it gave.
+    struct Counted<'a> {
+        names: std::slice::Iter<'a, &'a str>,
+        pulled: &'a std::cell::Cell<usize>,
+    }
+
+    impl<'a> Iterator for Counted<'a> {
+        type Item = &'a str;
+        fn next(&mut self) -> Option<&'a str> {
+            let name = self.names.next()?;
+            self.pulled.set(self.pulled.get() + 1);
+            Some(name)
+        }
+    }
+
+    #[test]
+    fn a_mounted_listing_is_answered_without_a_scan_where_it_can_be() {
+        let names = ["b.ogg", "a.ogg", "Sub/c.ogg"];
+        let pulled = std::cell::Cell::new(0);
+        let list = |prefix, dir| {
+            pulled.set(0);
+            let counted = Counted {
+                names: names.iter(),
+                pulled: &pulled,
+            };
+            list_archive(counted, prefix, dir)
+        };
+        // The root of a mount holds the mount alone: the first entry settles it.
+        assert_eq!(list(Some("SE"), ""), ["SE"]);
+        assert_eq!(pulled.get(), 1);
+        assert_eq!(
+            list(Some("SE"), "/"),
+            ["SE"],
+            "a root spelled with a separator"
+        );
+        assert_eq!(pulled.get(), 1);
+        // A folder that is not the mount, below it or above it holds nothing, and no entry is seen.
+        for dir in ["BGM", "SEX", "S", "BGM/SE", "SEX/a.ogg"] {
+            assert!(list(Some("SE"), dir).is_empty(), "{dir}");
+            assert_eq!(pulled.get(), 0, "{dir}");
+        }
+        // The mount itself and what is below it are scanned, ignoring case.
+        assert_eq!(list(Some("SE"), "se"), ["se/Sub", "se/a.ogg", "se/b.ogg"]);
+        assert_eq!(pulled.get(), 3);
+        assert_eq!(list(Some("SE"), "SE/sub"), ["SE/sub/c.ogg"]);
+        // An archive with no entry has nothing at its root either.
+        assert!(list_archive(std::iter::empty(), Some("SE"), "").is_empty());
+        // Without a mount prefix every folder is scanned.
+        assert_eq!(list(None, "Sub"), ["Sub/c.ogg"]);
+        assert_eq!(pulled.get(), 3);
+        // A mount deeper than one folder is held by each folder above it.
+        assert_eq!(list(Some("A/B"), ""), ["A"]);
+        assert_eq!(list(Some("A/B"), "a"), ["a/B"]);
+        assert_eq!(
+            list(Some("A/B"), "A/B"),
+            ["A/B/Sub", "A/B/a.ogg", "A/B/b.ogg"]
+        );
+        assert!(list(Some("A/B"), "A/C").is_empty());
+        assert!(list(Some("A/B"), "AB").is_empty());
+    }
+
+    /// The archive `Data.wolf`-style: entries as the editor writes them, framed with a
+    /// placeholder password the registry is given.
+    fn mounted_v3(name: &str, files: &[(&str, &[u8])]) -> Rc<dyn GameFiles> {
+        use crate::archive_fixtures::{V3_PLACEHOLDER_PASSWORD, v3_archive};
+        let registry =
+            ContainerRegistry::builtin().with_game_passphrase(V3_PLACEHOLDER_PASSWORD.to_vec());
+        let bytes = v3_archive(&V3_PLACEHOLDER_PASSWORD, files);
+        registry.mount(name, bytes).unwrap()
+    }
+
+    #[test]
+    fn an_archive_reads_what_it_holds_and_misses_what_it_does_not() {
+        let files = mounted_v3(
+            "SE.wolf",
+            &[
+                ("Step.ogg", b"step"),
+                ("Sub/Deep.ogg", b"deep"),
+                ("SE/Own.ogg", b"own"),
+            ],
+        );
+        assert_eq!(files.read("SE/Step.ogg"), Some(b"step".to_vec()));
+        assert_eq!(files.read(r"se\sub\DEEP.ogg"), Some(b"deep".to_vec()));
+        // An entry the archive holds under a path that already starts with the mount.
+        assert_eq!(files.read("SE/Own.ogg"), Some(b"own".to_vec()));
+        assert_eq!(
+            files.read("Step.ogg"),
+            Some(b"step".to_vec()),
+            "the path as it is"
+        );
+        assert_eq!(files.read("SE/Missing.ogg"), None);
+        assert_eq!(files.read("Pic/a.png"), None);
+        assert_eq!(files.list(""), ["SE"]);
+        assert_eq!(files.list("Pic"), Vec::<String>::new());
+        // The entry that already starts with the mount is below it twice.
+        assert_eq!(files.list("SE"), ["SE/SE", "SE/Step.ogg", "SE/Sub"]);
+    }
+
+    #[test]
+    fn an_archive_says_whether_a_name_in_it_is_protected_without_being_listed() {
+        // Wrapped fonts do not refuse an archive, and an archive that is mounted holds nothing
+        // else that is protected: it was refused when it was opened.
+        let files = mounted_v3(
+            "Data.wolf",
+            &[("Fonts/a.ttf.wolfx", b"x"), ("Pic/a.png", b"png")],
+        );
+        assert_eq!(files.has_protected_name(), Some(false));
+        use crate::archive_fixtures::{V3_PLACEHOLDER_PASSWORD, v3_archive};
+        let registry =
+            ContainerRegistry::builtin().with_game_passphrase(V3_PLACEHOLDER_PASSWORD.to_vec());
+        let protected = v3_archive(&V3_PLACEHOLDER_PASSWORD, &[("Pic/a.png.wolfx", b"x")]);
+        assert_eq!(
+            registry.mount("Data.wolf", protected).err(),
+            Some(ContainerError::Refused(Refusal::Protected))
+        );
     }
 
     #[test]

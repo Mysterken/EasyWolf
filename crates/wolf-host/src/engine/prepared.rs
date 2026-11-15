@@ -26,6 +26,34 @@ impl EnginePrep {
     /// Reads the skin, the fonts of the game's `Data` folder and the shadows of the game
     /// `loaded` describes from `loaded.files`. A game without files gets the defaults.
     pub fn new(loaded: &LoadedGame) -> Self {
+        let (mut prep, has_files) = Self::read(loaded);
+        if has_files {
+            prep.assign_fonts();
+        }
+        prep
+    }
+
+    /// [`Self::new`], then [`Self::add_game_fonts`] with `fonts` and, off the web,
+    /// [`Self::use_system_fonts`]: the same fonts, found with the same priority (the game's
+    /// before the host's), but matched to the families the game names once, not after each step.
+    /// Each match searches the font libraries and copies the font file it finds, which for a
+    /// large library is the slowest part of the preparation.
+    pub fn new_with_fonts(loaded: &LoadedGame, fonts: impl IntoIterator<Item = Vec<u8>>) -> Self {
+        let (mut prep, _) = Self::read(loaded);
+        for bytes in fonts {
+            prep.game_fonts.add_font_data(bytes);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            prep.system_fonts = Some(FontLibrary::system());
+        }
+        prep.assign_fonts();
+        prep
+    }
+
+    /// Reads the skin, the game's font library and the shadows, without matching the fonts to
+    /// the names the game gives them; whether the game has files to read them from.
+    fn read(loaded: &LoadedGame) -> (Self, bool) {
         let mut fonts = FontEngine::new().with_base_size(loaded.fonts.base_size);
         fonts.set_font_mode(loaded.system_info.font_mode);
         fonts.set_line_spacing(loaded.system_info.line_spacing);
@@ -37,16 +65,16 @@ impl EnginePrep {
             shadow_textures: Vec::new(),
             font_names: loaded.fonts.names.clone(),
         };
-        if let Some(files) = loaded.files.as_deref() {
+        let files = loaded.files.as_deref();
+        if let Some(files) = files {
             prep.window_skin = load_window_skin(files, &loaded.databases);
             prep.fonts.set_palette(prep.window_skin.text_colors.clone());
             prep.game_fonts = game_font_library(files);
-            prep.assign_fonts();
             if loaded.system_info.shadows {
                 prep.shadow_textures = load_shadow_textures(files, &loaded.databases);
             }
         }
-        prep
+        (prep, files.is_some())
     }
 
     /// Adds font files found outside the `Data` folder (the game folder's own) to the game's
@@ -81,5 +109,92 @@ impl EngineHost {
     /// so that nothing slow is left to do. `loaded` must be the game `prep` was made for.
     pub fn from_prepared(loaded: LoadedGame, prep: EnginePrep) -> Self {
         Self::build(loaded, prep)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::assets::AssetLoader;
+    use crate::files::MemoryFiles;
+
+    /// The blank project's `Data` folder, in memory.
+    fn fixture() -> MemoryFiles {
+        fn walk(root: &Path, dir: &Path, files: &mut MemoryFiles) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, files);
+                } else {
+                    let relative = path.strip_prefix(root).unwrap().to_string_lossy();
+                    files.insert(&relative, std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data");
+        let mut files = MemoryFiles::new();
+        walk(&root, &root, &mut files);
+        files
+    }
+
+    /// What a preparation settled on, for comparing two.
+    fn outcome(
+        prep: &EnginePrep,
+    ) -> (Vec<usize>, Vec<Option<String>>, Option<String>, usize, bool) {
+        let slots = 0..wolf_render::FONT_SLOTS;
+        (
+            prep.fonts.loaded_slots(),
+            slots
+                .map(|slot| prep.fonts.font_name(slot).map(str::to_owned))
+                .collect(),
+            prep.fonts.fallback_name().map(str::to_owned),
+            prep.game_fonts.len(),
+            prep.system_fonts.is_some(),
+        )
+    }
+
+    /// `new`, `add_game_fonts` and `use_system_fonts` one after the other.
+    fn step_by_step(loaded: &LoadedGame, fonts: Vec<Vec<u8>>) -> EnginePrep {
+        let mut prep = EnginePrep::new(loaded);
+        prep.add_game_fonts(fonts);
+        #[cfg(not(target_arch = "wasm32"))]
+        prep.use_system_fonts();
+        prep
+    }
+
+    #[test]
+    fn preparing_with_the_fonts_at_once_settles_on_what_step_by_step_does() {
+        let files: Rc<dyn crate::GameFiles> = Rc::new(fixture());
+        let loaded = AssetLoader::load_from(Some(files));
+        // Bytes that are no font add none; a wrapped one is passed over.
+        let extra = || vec![b"not a font".to_vec(), b"WOLFX\x00\x01\x02\x03".to_vec()];
+
+        let at_once = EnginePrep::new_with_fonts(&loaded, extra());
+        let stepped = step_by_step(&loaded, extra());
+        assert_eq!(outcome(&at_once), outcome(&stepped));
+        assert_eq!(at_once.shadow_textures.len(), stepped.shadow_textures.len());
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(at_once.system_fonts.is_some(), "the host's fonts are used");
+
+        // With no extra font as well, and `new` alone keeps what it was: the game's fonts and
+        // not the host's.
+        let bare = EnginePrep::new_with_fonts(&loaded, Vec::new());
+        assert_eq!(outcome(&bare), outcome(&step_by_step(&loaded, Vec::new())));
+        let new_only = EnginePrep::new(&loaded);
+        assert!(new_only.system_fonts.is_none());
+    }
+
+    #[test]
+    fn a_game_without_files_is_prepared_the_same_both_ways() {
+        let loaded = AssetLoader::load_from(None);
+        assert!(loaded.files.is_none());
+        let at_once = EnginePrep::new_with_fonts(&loaded, Vec::new());
+        let stepped = step_by_step(&loaded, Vec::new());
+        assert_eq!(outcome(&at_once), outcome(&stepped));
+        assert!(at_once.shadow_textures.is_empty());
     }
 }

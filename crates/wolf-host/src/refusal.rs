@@ -102,11 +102,74 @@ fn is_protect_target(name: &str) -> bool {
             || lower.starts_with("maptree"))
 }
 
+/// Files that remember what was read of the data files the Pro protection can lock
+/// ([`is_protect_target`]), so that loading a game, which checks them for protection
+/// ([`refusal_of`]) and then parses them, reads each once: from an archive a read decodes the
+/// whole file. Everything else is passed on as it is, and what is remembered lasts as long as
+/// this value.
+#[derive(Debug)]
+pub(crate) struct ProtectTargetMemo<'a> {
+    inner: &'a dyn GameFiles,
+    reads: std::cell::RefCell<std::collections::HashMap<String, Option<Rc<Vec<u8>>>>>,
+}
+
+impl<'a> ProtectTargetMemo<'a> {
+    /// The files `inner`, with nothing read yet.
+    pub(crate) fn new(inner: &'a dyn GameFiles) -> Self {
+        Self {
+            inner,
+            reads: std::cell::RefCell::default(),
+        }
+    }
+}
+
+impl GameFiles for ProtectTargetMemo<'_> {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        if !is_protect_target(path.rsplit('/').next().unwrap_or(path)) {
+            return self.inner.read(path);
+        }
+        let memo = self.reads.borrow().get(path).cloned();
+        let bytes = memo.unwrap_or_else(|| {
+            let bytes = self.inner.read(path).map(Rc::new);
+            self.reads
+                .borrow_mut()
+                .insert(path.to_owned(), bytes.clone());
+            bytes
+        });
+        bytes.map(|bytes| bytes.as_ref().clone())
+    }
+
+    fn list(&self, dir: &str) -> Vec<String> {
+        self.inner.list(dir)
+    }
+
+    fn is_pending(&self, path: &str) -> bool {
+        self.inner.is_pending(path)
+    }
+
+    fn refusal(&self) -> Option<Refusal> {
+        self.inner.refusal()
+    }
+
+    fn has_protected_name(&self) -> Option<bool> {
+        self.inner.has_protected_name()
+    }
+
+    fn open_source(&self, path: &str) -> Option<Rc<dyn wolf_parsers::ByteSource>> {
+        self.inner.open_source(path)
+    }
+
+    #[cfg(feature = "mem-stats")]
+    fn held_bytes(&self) -> usize {
+        self.inner.held_bytes()
+    }
+}
+
 /// How many folders [`has_wolfx_file`] lists at most.
-const WOLFX_WALK_MAX_FOLDERS: usize = 100_000;
+pub(crate) const WOLFX_WALK_MAX_FOLDERS: usize = 100_000;
 
 /// How many entries [`has_wolfx_file`] looks at most.
-const WOLFX_WALK_MAX_ENTRIES: usize = 1_000_000;
+pub(crate) const WOLFX_WALK_MAX_ENTRIES: usize = 1_000_000;
 
 /// Whether the last part of `path` (`/` or `\\` separated) is a per-file
 /// protected (`.wolfx`) name that does not wrap a font. Nothing is read.
@@ -127,11 +190,22 @@ pub(crate) fn is_protected_payload(name: &str, bytes: &[u8]) -> bool {
 const WOLFX_HEAD_LEN: usize = 5;
 
 /// Whether any file of `files`, in any folder, is a per-file protected
-/// (`.wolfx`) file that does not wrap a font. Every folder is listed once,
+/// (`.wolfx`) file that does not wrap a font. By name only: no file is read.
+///
+/// A layer that knows its names ([`GameFiles::has_protected_name`]: a table, a folder on disk,
+/// an archive checked as it was opened, and the layers stacked of those) answers without being
+/// listed; any other is walked by its listings ([`has_wolfx_by_listing`]).
+fn has_wolfx_file(files: &dyn GameFiles) -> bool {
+    files
+        .has_protected_name()
+        .unwrap_or_else(|| has_wolfx_by_listing(files))
+}
+
+/// [`has_wolfx_file`] by walking the listings of `files`. Every folder is listed once,
 /// by name only: no file is read. The walk stops after
 /// [`WOLFX_WALK_MAX_FOLDERS`] folders or [`WOLFX_WALK_MAX_ENTRIES`] entries; a
 /// file past those limits is caught when the game reads it.
-fn has_wolfx_file(files: &dyn GameFiles) -> bool {
+pub(crate) fn has_wolfx_by_listing(files: &dyn GameFiles) -> bool {
     let mut seen: HashSet<String> = HashSet::new();
     let mut pending = vec![String::new()];
     let mut folders = 0usize;
@@ -224,6 +298,10 @@ impl GameFiles for ProtectionGuard {
             .get()
             .then_some(Refusal::Protected)
             .or_else(|| self.inner.refusal())
+    }
+
+    fn has_protected_name(&self) -> Option<bool> {
+        self.inner.has_protected_name()
     }
 
     fn open_source(&self, path: &str) -> Option<Rc<dyn wolf_parsers::ByteSource>> {
@@ -470,6 +548,44 @@ mod tests {
         }
         // Only the name decides: a folder called `x.wolfx` is not a protected file.
         assert_eq!(refusal_of(&files_of(&["x.wolfx.d/a.png"])), None);
+    }
+
+    /// Files that give their names only by listing, as a custom `GameFiles` does.
+    #[derive(Debug)]
+    struct ListedOnly(MemoryFiles);
+
+    impl GameFiles for ListedOnly {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            self.0.read(path)
+        }
+
+        fn list(&self, dir: &str) -> Vec<String> {
+            self.0.list(dir)
+        }
+    }
+
+    #[test]
+    fn files_that_only_list_are_walked_and_agree_with_files_that_know_their_names() {
+        let cases: [(&[&str], bool); 5] = [
+            (&["BasicData/Game.dat", "Pic/a.png"], false),
+            (&["Fonts/a.ttf.wolfx", "Fonts/b.OTF.WOLFX"], false),
+            (&["Pic/Hero/Faces/Deep/face.png.wolfx"], true),
+            (&["script.txt.wolfx"], true),
+            (&["x.wolfx.d/a.png"], false),
+        ];
+        for (paths, protected) in cases {
+            let known = files_of(paths);
+            let mut listed = MemoryFiles::new();
+            for path in paths {
+                listed.insert(path, b"WOLFX\x00\x01\x02".to_vec());
+            }
+            let listed = ListedOnly(listed);
+            assert_eq!(known.has_protected_name(), Some(protected), "{paths:?}");
+            assert_eq!(listed.has_protected_name(), None, "{paths:?}");
+            assert_eq!(has_wolfx_by_listing(&listed), protected, "{paths:?}");
+            assert_eq!(has_wolfx_file(&listed), protected, "{paths:?}");
+            assert_eq!(has_wolfx_file(&known), protected, "{paths:?}");
+        }
     }
 
     /// Lists a fresh set of folders under every folder, forever.

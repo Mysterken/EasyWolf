@@ -22,7 +22,7 @@ use wolf_render::{
 };
 
 use crate::files::{GameFiles, data_path, join};
-use crate::refusal::{Refusal, refusal_of};
+use crate::refusal::{ProtectTargetMemo, Refusal, refusal_of};
 use crate::target::target_for;
 
 /// Tile edge of the synthetic game, in pixels.
@@ -284,7 +284,9 @@ impl AssetLoader {
     /// Loads from the `Data` folder `files`; `None` yields a fully
     /// synthetic game.
     pub fn load_from(files: Option<Rc<dyn GameFiles>>) -> LoadedGame {
-        let data = files.as_deref();
+        // The data files are read to be checked for protection and to be parsed: once.
+        let memo = files.as_deref().map(ProtectTargetMemo::new);
+        let data = memo.as_ref().map(|memo| memo as &dyn GameFiles);
         let refusal = data.and_then(refusal_of);
         let mut synthetic = Vec::new();
 
@@ -329,9 +331,12 @@ impl AssetLoader {
         // A new game starts where the system database says; else on the
         // first map found, at its center. A synthetic map only makes sense
         // with its own tileset and texture.
+        // The system database is read and parsed once, for the start position, the map's file and
+        // ID, and the databases the events use.
+        let system = data.and_then(load_system_database);
         let start = data.and_then(|data| {
-            let (id, at) = load_start_position(data)?;
-            Some((Self::load_map_by_id(data, id)?, id, at))
+            let (id, at) = start_position_in(system.as_ref())?;
+            Some((load_map_in(data, system.as_ref(), id)?, id, at))
         });
         let player_start = start.as_ref().map(|&(_, _, at)| at);
         let real_map = data.and_then(|data| {
@@ -339,7 +344,7 @@ impl AssetLoader {
                 Some((map, id, _)) => (map, Some(id)),
                 None => {
                     let (map, path) = load_map(data)?;
-                    (map, map_id_for_path(data, &path))
+                    (map, map_id_for_path_in(system.as_ref(), &path))
                 }
             };
             Some((data, loaded))
@@ -418,7 +423,9 @@ impl AssetLoader {
             tile_size,
             player_start,
             map_id,
-            databases: data.map(load_databases).unwrap_or_default(),
+            databases: data
+                .map(|data| load_databases_with(data, system))
+                .unwrap_or_default(),
             common_events: data.map(load_common_events).unwrap_or_default(),
             files,
             synthetic,
@@ -463,9 +470,7 @@ impl AssetLoader {
     /// that, `MapData/Map<ID>.mps` (3 digits) is tried, then the Sample Game's
     /// layout ([`SAMPLE_GAME_MAPS`]).
     pub fn load_map_by_id(data: &dyn GameFiles, map_id: u32) -> Option<WolfMap> {
-        first_parsed(data, map_file_candidates(data, map_id), |b| {
-            WolfMap::from_bytes(b).ok()
-        })
+        load_map_in(data, load_system_database(data).as_ref(), map_id)
     }
 
     /// The files map `map_id` may be in, best first ([`Self::load_map_by_id`]
@@ -611,13 +616,31 @@ fn empty_texture() -> Texture {
 /// The files map `map_id` may be in, best first: the system database's,
 /// `MapData/Map<ID>.mps`, then the Sample Game's layout.
 fn map_file_candidates(data: &dyn GameFiles, map_id: u32) -> Vec<String> {
-    let named = map_file_from_system_db(data, map_id).map(|file| data_path(&file));
+    map_file_candidates_in(load_system_database(data).as_ref(), map_id)
+}
+
+/// [`map_file_candidates`] with the system database already parsed (`None` when the game has
+/// none).
+fn map_file_candidates_in(system: Option<&WolfDatabase>, map_id: u32) -> Vec<String> {
+    let named = map_file_from_database(system, map_id).map(|file| data_path(&file));
     let numbered = format!("MapData/Map{map_id:03}.mps");
     let sample = usize::try_from(map_id)
         .ok()
         .and_then(|index| SAMPLE_GAME_MAPS.get(index))
         .map(|&file| file.to_owned());
     named.into_iter().chain([numbered]).chain(sample).collect()
+}
+
+/// Map `map_id` parsed from `data`, its file named by the system database `system` when that
+/// is given ([`AssetLoader::load_map_by_id`]).
+fn load_map_in(
+    data: &dyn GameFiles,
+    system: Option<&WolfDatabase>,
+    map_id: u32,
+) -> Option<WolfMap> {
+    first_parsed(data, map_file_candidates_in(system, map_id), |b| {
+        WolfMap::from_bytes(b).ok()
+    })
 }
 
 /// Parses the first of `paths` that reads and parses successfully.
@@ -770,6 +793,11 @@ fn load_database(data: &dyn GameFiles, files: &[(&str, &str)]) -> Option<WolfDat
 /// The user (`DataBase`), variable (`CDataBase`) and system databases; each
 /// is `None` when missing or unparsable.
 pub fn load_databases(data: &dyn GameFiles) -> Databases {
+    load_databases_with(data, load_system_database(data))
+}
+
+/// [`load_databases`] with the system database already parsed.
+fn load_databases_with(data: &dyn GameFiles, system: Option<WolfDatabase>) -> Databases {
     Databases::new(
         load_database(
             data,
@@ -779,7 +807,7 @@ pub fn load_databases(data: &dyn GameFiles) -> Databases {
             data,
             &[("BasicData/CDataBase.project", "BasicData/CDataBase.dat")],
         ),
-        load_system_database(data),
+        system,
     )
 }
 
@@ -895,9 +923,8 @@ pub fn system_sound_candidates(data: &dyn GameFiles) -> Vec<String> {
 }
 
 /// The non-empty file name of map `map_id` in the system database.
-fn map_file_from_system_db(data: &dyn GameFiles, map_id: u32) -> Option<String> {
-    let database = load_system_database(data)?;
-    let row = database
+fn map_file_from_database(database: Option<&WolfDatabase>, map_id: u32) -> Option<String> {
+    let row = database?
         .types
         .get(MAP_SETTINGS_TYPE)?
         .get_row(usize::try_from(map_id).ok()?)?;
@@ -956,10 +983,14 @@ fn load_map(data: &dyn GameFiles) -> Option<(WolfMap, String)> {
 /// The map ID whose map settings name the file at `path` (relative to the
 /// `Data` folder; compared ignoring case and separator style).
 pub fn map_id_for_path(data: &dyn GameFiles, path: &str) -> Option<u32> {
+    map_id_for_path_in(load_system_database(data).as_ref(), path)
+}
+
+/// [`map_id_for_path`] with the system database already parsed.
+fn map_id_for_path_in(database: Option<&WolfDatabase>, path: &str) -> Option<u32> {
     let normalize = |p: &str| data_path(p).to_lowercase();
     let wanted = normalize(path);
-    let database = load_system_database(data)?;
-    let settings = database.types.get(MAP_SETTINGS_TYPE)?;
+    let settings = database?.types.get(MAP_SETTINGS_TYPE)?;
     let index = settings.data.iter().position(|row| {
         row.get_raw_string(MAP_FILENAME_SLOT)
             .is_some_and(|file| normalize(file) == wanted)
@@ -1191,8 +1222,12 @@ pub fn load_inline_image(data: &dyn GameFiles, image: &InlineImage) -> Option<Te
 /// Sample Game starts on map 0 `TitleMap.mps` at (6, 6), where the title
 /// event runs by itself.
 pub fn load_start_position(data: &dyn GameFiles) -> Option<(u32, (i32, i32))> {
-    let database = load_system_database(data)?;
-    let positions = database.types.get(POSITION_LIST_TYPE)?;
+    start_position_in(load_system_database(data).as_ref())
+}
+
+/// [`load_start_position`] with the system database already parsed.
+fn start_position_in(database: Option<&WolfDatabase>) -> Option<(u32, (i32, i32))> {
+    let positions = database?.types.get(POSITION_LIST_TYPE)?;
     let field = |index| positions.get_int(STARTING_POSITION_ROW, index);
     let map_id = u32::try_from(field(0)?).ok()?;
     Some((map_id, (field(1)?, field(2)?)))
@@ -1237,6 +1272,71 @@ mod tests {
             &Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../wolf-parsers/tests/fixtures/blank_project/Data"),
         )
+    }
+
+    /// Files that count how often each path is read.
+    #[derive(Debug)]
+    struct ReadCounts {
+        inner: MemoryFiles,
+        reads: std::cell::RefCell<HashMap<String, usize>>,
+    }
+
+    impl GameFiles for ReadCounts {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            *self.reads.borrow_mut().entry(path.to_owned()).or_default() += 1;
+            self.inner.read(path)
+        }
+
+        fn list(&self, dir: &str) -> Vec<String> {
+            self.inner.list(dir)
+        }
+    }
+
+    #[test]
+    fn the_system_database_is_read_once_to_load_a_game() {
+        let counted = Rc::new(ReadCounts {
+            inner: fixture_in_memory(),
+            reads: Default::default(),
+        });
+        let files: Rc<dyn GameFiles> = counted.clone();
+        let loaded = AssetLoader::load_from(Some(files));
+        assert!(loaded.refusal.is_none());
+        let reads = counted.reads.borrow();
+        // The blank project's database is `SysDatabase`; the Sample Game's spelling is tried
+        // first and is not there. Either way each file is asked for once.
+        for file in [
+            "BasicData/Game.dat",
+            "BasicData/SysDataBase.project",
+            "BasicData/SysDatabase.project",
+            "BasicData/SysDatabase.dat",
+        ] {
+            assert_eq!(reads.get(file), Some(&1), "{file}");
+        }
+    }
+
+    #[test]
+    fn the_standalone_system_database_loaders_agree_with_a_whole_load() {
+        let files = fixture_in_memory();
+        let loaded = AssetLoader::load_from(Some(Rc::new(files.clone())));
+        let start = load_start_position(&files);
+        if let Some((id, at)) = start {
+            assert_eq!(loaded.player_start, at);
+            assert_eq!(loaded.map_id, Some(id));
+            let map = AssetLoader::load_map_by_id(&files, id).expect("the starting map");
+            assert_eq!(map.width, loaded.map.width);
+            assert_eq!(map.height, loaded.map.height);
+        }
+        let databases = load_databases(&files);
+        assert_eq!(
+            databases.system.is_some(),
+            loaded.databases.system.is_some()
+        );
+        assert_eq!(databases.user.is_some(), loaded.databases.user.is_some());
+        assert_eq!(
+            map_id_for_path(&files, "MapData/Nowhere.mps"),
+            None,
+            "a file no map settings name"
+        );
     }
 
     #[test]

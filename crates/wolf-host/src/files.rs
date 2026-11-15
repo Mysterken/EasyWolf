@@ -6,13 +6,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
 
 use wolf_parsers::ByteSource;
+#[cfg(not(target_arch = "wasm32"))]
+use wolf_parsers::WolfArchive;
 
 use crate::containers::{ContainerError, ContainerRegistry};
 #[cfg(not(target_arch = "wasm32"))]
+use crate::containers::{WolfArchiveFiles, prefix_of_container};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::file_source::FileSource;
-use crate::refusal::Refusal;
+use crate::refusal::{Refusal, has_wolfx_by_listing, is_wrapped_non_font};
 
 /// Read-only access to a WOLF `Data` folder. Paths are relative to it and
 /// `/`-separated (`MapData/SampleMapA.mps`); callers normalize the `\` of
@@ -43,6 +49,16 @@ pub trait GameFiles: fmt::Debug {
     /// (a `.wolf` archive of a game); `None` when the layer cannot offer one, and the file
     /// is then read whole by [`Self::read`]. A layer on disk offers one without reading the file.
     fn open_source(&self, _path: &str) -> Option<Rc<dyn ByteSource>> {
+        None
+    }
+
+    /// Whether some entry of this layer, in any folder, is called like a per-file protected
+    /// (`.wolfx`) file that does not wrap a font ([`crate::refusal_of`]). Names only: nothing is
+    /// read. A layer that knows its names without being listed folder by folder (a table, a folder
+    /// on disk, an archive that was checked as it was opened) answers; `None`, the default, has
+    /// the caller walk the layer's listings, which lists every folder once and, as
+    /// [`Self::list`] does not tell a file from a folder, every file too.
+    fn has_protected_name(&self) -> Option<bool> {
         None
     }
 
@@ -491,6 +507,14 @@ impl GameFiles for MemoryFiles {
     fn list(&self, dir: &str) -> Vec<String> {
         list_in(&self.files, dir)
     }
+
+    fn has_protected_name(&self) -> Option<bool> {
+        Some(
+            self.files
+                .keys()
+                .any(|path| path.split('/').any(is_wrapped_non_font)),
+        )
+    }
 }
 
 /// [`GameFiles::list`] of a file table keyed by relative path: the files directly inside `dir`,
@@ -592,6 +616,17 @@ impl GameFiles for BasicFolderFiles {
         self.inner.refusal()
     }
 
+    /// The names of the files below, which include those of the `BasicData` folder this one
+    /// hides: a protected file there still refuses the game. When the files below cannot say,
+    /// the listing as this one shows it is walked.
+    fn has_protected_name(&self) -> Option<bool> {
+        Some(
+            self.inner
+                .has_protected_name()
+                .unwrap_or_else(|| has_wolfx_by_listing(self)),
+        )
+    }
+
     fn open_source(&self, path: &str) -> Option<Rc<dyn ByteSource>> {
         self.inner.open_source(&self.remap(path))
     }
@@ -625,6 +660,18 @@ impl FallbackFiles {
     /// stands.
     pub fn refuse(&mut self, refusal: Refusal) {
         self.refusal.get_or_insert(refusal);
+    }
+
+    /// Mounts the container file at `path` read by ranges, skipping it with a warning when it
+    /// cannot be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mount_path(&mut self, path: &Path, registry: &ContainerRegistry) {
+        let name = path.to_string_lossy();
+        // The archive stays on disk: its table is read now, a file's bytes when it is used.
+        match FileSource::open(path) {
+            Ok(source) => self.mounted(&name, registry.mount_source(&name, Rc::new(source))),
+            Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
+        }
     }
 
     /// Notes what mounting a container did, warning of what could not be read.
@@ -667,6 +714,21 @@ impl GameFiles for FallbackFiles {
         entries.dedup();
         entries
     }
+
+    fn has_protected_name(&self) -> Option<bool> {
+        Some(layers_have_protected_name(&self.layers))
+    }
+}
+
+/// Whether a layer of `layers` has a protected name ([`GameFiles::has_protected_name`]): each
+/// layer is asked on its own, and only one that cannot say is walked by its listings, so that a
+/// layer that knows its names is never listed folder by folder and file by file.
+fn layers_have_protected_name(layers: &[Rc<dyn GameFiles>]) -> bool {
+    layers.iter().any(|layer| {
+        layer
+            .has_protected_name()
+            .unwrap_or_else(|| has_wolfx_by_listing(&**layer))
+    })
 }
 
 /// `Data` folders stacked, the topmost first, as the patches of a game lie over it: a file is
@@ -726,6 +788,10 @@ impl GameFiles for LayeredFiles {
 
     fn refusal(&self) -> Option<Refusal> {
         self.layers.iter().find_map(|layer| layer.refusal())
+    }
+
+    fn has_protected_name(&self) -> Option<bool> {
+        Some(layers_have_protected_name(&self.layers))
     }
 
     #[cfg(feature = "mem-stats")]
@@ -858,10 +924,88 @@ pub(crate) fn layer_archives(
 }
 
 /// A `Data` directory on disk.
+///
+/// A name that is not there as asked is looked up ignoring case ([`resolve_ignoring_case`]). The
+/// folders that took part in such a lookup are remembered by name, so that a game whose files
+/// are in archives below this folder (every read of one misses here) does not list the folder
+/// again for each of them; see `FolderIndex` for when a remembered folder is trusted.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct DirFiles {
     root: PathBuf,
+    folders: Mutex<HashMap<PathBuf, FolderIndex>>,
+}
+
+/// A copy of the loose files has its own memory of the folders.
+#[cfg(not(target_arch = "wasm32"))]
+impl Clone for DirFiles {
+    fn clone(&self) -> Self {
+        Self::new(&self.root)
+    }
+}
+
+/// Equal when both read the same folder.
+#[cfg(not(target_arch = "wasm32"))]
+impl PartialEq for DirFiles {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Eq for DirFiles {}
+
+/// How many folders a [`DirFiles`] remembers.
+#[cfg(not(target_arch = "wasm32"))]
+const FOLDER_INDEX_MAX: usize = 64;
+
+/// How long a folder must have been left alone before its listing can be trusted: a change in
+/// the same tick of the file system's clock as the listing (a FAT volume ticks every two
+/// seconds) would leave the folder's time as it was.
+#[cfg(not(target_arch = "wasm32"))]
+const FOLDER_INDEX_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The entries of a folder by name ignoring case, as listed once.
+///
+/// It stands in for listing the folder again only while the folder's modification time is the
+/// one it was listed at, and only when the folder had been left alone for
+/// [`FOLDER_INDEX_SETTLE`] when it was listed. A folder that is being written to is therefore
+/// always listed afresh: a file made after the listing, whatever the spelling of its name, is
+/// found.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct FolderIndex {
+    /// The folder's modification time when it was listed.
+    modified: std::time::SystemTime,
+    /// Whether the folder was settled when it was listed.
+    settled: bool,
+    /// The entries' names by lower-cased name, each list sorted.
+    by_lower: HashMap<String, Vec<String>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FolderIndex {
+    /// The entry `name` names: that spelling if the folder has it, else the first by sorted name
+    /// that differs only in case ([`resolve_ignoring_case`]).
+    fn pick(&self, name: &str) -> Option<&str> {
+        let spellings = self.by_lower.get(&name.to_lowercase())?;
+        spellings
+            .iter()
+            .find(|own| own.as_str() == name)
+            .or_else(|| spellings.first())
+            .map(String::as_str)
+    }
+}
+
+/// What a remembered folder says of a name.
+#[cfg(not(target_arch = "wasm32"))]
+enum Remembered {
+    /// The folder is not remembered, or not to be trusted any more.
+    Unknown,
+    /// The folder has no entry of that name, in any case.
+    Absent,
+    /// The folder's entry of that name.
+    Entry(String),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -870,7 +1014,87 @@ impl DirFiles {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
+            folders: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// What the remembered listing of `folder` says of `name`, as long as `modified` (the
+    /// folder's modification time now) is the one it was listed at.
+    fn remembered(&self, folder: &Path, modified: std::time::SystemTime, name: &str) -> Remembered {
+        let Ok(folders) = self.folders.lock() else {
+            return Remembered::Unknown;
+        };
+        match folders
+            .get(folder)
+            .filter(|index| index.settled && index.modified == modified)
+        {
+            None => Remembered::Unknown,
+            Some(index) => index
+                .pick(name)
+                .map_or(Remembered::Absent, |own| Remembered::Entry(own.to_owned())),
+        }
+    }
+
+    /// Lists `folder` and remembers the listing. `None` when the folder cannot be listed.
+    fn list_folder_index(&self, folder: &Path) -> Option<FolderIndex> {
+        let modified = std::fs::metadata(folder)
+            .and_then(|meta| meta.modified())
+            .ok();
+        let listed_at = std::time::SystemTime::now();
+        let mut by_lower: HashMap<String, Vec<String>> = HashMap::new();
+        for entry in std::fs::read_dir(folder).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            by_lower.entry(name.to_lowercase()).or_default().push(name);
+        }
+        by_lower.values_mut().for_each(|names| names.sort());
+        // Without a time to compare there is nothing to trust the listing by.
+        let modified = modified.unwrap_or(std::time::UNIX_EPOCH);
+        let settled = modified != std::time::UNIX_EPOCH
+            && modified
+                .checked_add(FOLDER_INDEX_SETTLE)
+                .is_some_and(|settled_at| settled_at <= listed_at);
+        Some(FolderIndex {
+            modified,
+            settled,
+            by_lower,
+        })
+    }
+
+    /// The file at `relative` (`/`-separated) inside the folder, found as
+    /// [`resolve_ignoring_case`] finds it, without listing a folder that was listed already and
+    /// has not changed since.
+    fn resolve(&self, relative: &str) -> Option<PathBuf> {
+        let mut found = self.root.clone();
+        for name in relative.split('/').filter(|part| !part.is_empty()) {
+            if name == ".." || name.contains(':') {
+                return None;
+            }
+            let modified = std::fs::metadata(&found)
+                .and_then(|meta| meta.modified())
+                .ok();
+            match modified.map(|modified| self.remembered(&found, modified, name)) {
+                Some(Remembered::Absent) => return None,
+                Some(Remembered::Entry(own)) => {
+                    found = found.join(own);
+                    continue;
+                }
+                Some(Remembered::Unknown) | None => {}
+            }
+            let exact = found.join(name);
+            if exact.exists() {
+                found = exact;
+                continue;
+            }
+            let index = self.list_folder_index(&found)?;
+            let own = index.pick(name).map(str::to_owned);
+            if let Ok(mut folders) = self.folders.lock()
+                && (folders.len() < FOLDER_INDEX_MAX || folders.contains_key(&found))
+            {
+                folders.insert(found.clone(), index);
+            }
+            found = found.join(own?);
+        }
+        Some(found)
     }
 }
 
@@ -883,7 +1107,7 @@ impl GameFiles for DirFiles {
         let path = path.trim_start_matches('/');
         std::fs::read(self.root.join(path))
             .ok()
-            .or_else(|| std::fs::read(resolve_ignoring_case(&self.root, path)?).ok())
+            .or_else(|| std::fs::read(self.resolve(path)?).ok())
     }
 
     /// The open file, found as [`DirFiles::read`] finds it; a path that steps out of the folder
@@ -896,8 +1120,7 @@ impl GameFiles for DirFiles {
         let exact = inside
             .then(|| FileSource::open(&self.root.join(path)).ok())
             .flatten();
-        let source =
-            exact.or_else(|| FileSource::open(&resolve_ignoring_case(&self.root, path)?).ok())?;
+        let source = exact.or_else(|| FileSource::open(&self.resolve(path)?).ok())?;
         Some(Rc::new(source))
     }
 
@@ -909,7 +1132,7 @@ impl GameFiles for DirFiles {
         let dir = dir.trim_start_matches('/');
         let folder = Some(self.root.join(dir))
             .filter(|folder| folder.is_dir())
-            .or_else(|| resolve_ignoring_case(&self.root, dir));
+            .or_else(|| self.resolve(dir));
         let mut entries: Vec<String> = folder
             .and_then(|folder| std::fs::read_dir(folder).ok())
             .into_iter()
@@ -929,6 +1152,36 @@ impl GameFiles for DirFiles {
         entries.retain(|entry| seen.insert(entry.to_lowercase()));
         entries
     }
+
+    /// Walks the folders on disk by the names `read_dir` gives (which tell a folder from a file
+    /// without asking the file system again), stopping at the limits of the walk by listing.
+    fn has_protected_name(&self) -> Option<bool> {
+        let mut pending = vec![self.root.clone()];
+        let mut folders = 0usize;
+        let mut entries = 0usize;
+        while let Some(folder) = pending.pop() {
+            if folders >= crate::refusal::WOLFX_WALK_MAX_FOLDERS {
+                return Some(false);
+            }
+            folders += 1;
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                entries += 1;
+                if entries > crate::refusal::WOLFX_WALK_MAX_ENTRIES {
+                    return Some(false);
+                }
+                if is_wrapped_non_font(&entry.file_name().to_string_lossy()) {
+                    return Some(true);
+                }
+                let is_folder = entry.file_type().is_ok_and(|kind| {
+                    kind.is_dir() || (kind.is_symlink() && entry.path().is_dir())
+                });
+                if is_folder {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        Some(false)
+    }
 }
 
 /// The files of `data_dir`: the loose files first, then each container in it
@@ -938,10 +1191,115 @@ impl GameFiles for DirFiles {
 /// with a warning.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_dir_files_with(data_dir: &Path, registry: &ContainerRegistry) -> Rc<dyn GameFiles> {
-    let mut files = FallbackFiles::new();
-    files.push(Rc::new(DirFiles::new(data_dir)));
-    push_dir_archives(&mut files, data_dir, |_| true, registry);
-    Rc::new(files)
+    DirLayers::open(data_dir, registry).files(registry)
+}
+
+/// The containers directly in `dir` (sorted by path) that `registry` claims and `keep` accepts.
+#[cfg(not(target_arch = "wasm32"))]
+fn container_paths(
+    dir: &Path,
+    keep: impl Fn(&Path) -> bool,
+    registry: &ContainerRegistry,
+) -> Vec<PathBuf> {
+    let mut archives: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.to_str()
+                .is_some_and(|name| registry.is_container_name(name))
+                && keep(path)
+        })
+        .collect();
+    archives.sort();
+    archives
+}
+
+/// A container of a `Data` folder as [`DirLayers`] holds it.
+#[cfg(not(target_arch = "wasm32"))]
+enum DirContainer {
+    /// A `.wolf` archive whose table was read.
+    Wolf { path: PathBuf, archive: WolfArchive },
+    /// A container of another format, opened when the layers are mounted.
+    Other(PathBuf),
+    /// A container that was refused when it was opened.
+    Refused(Refusal),
+}
+
+/// The containers of a `Data` folder with their tables read: what mounting the folder
+/// ([`open_dir_files_with`]) needs besides the loose files, as plain data. It holds no `Rc`, so
+/// the tables can be read on a worker thread and mounted ([`Self::files`]) on the thread that
+/// plays without reading them again; a mount opens each archive file again, which reads nothing.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct DirLayers {
+    data_dir: PathBuf,
+    containers: Vec<DirContainer>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DirLayers {
+    /// Reads the table of each container directly in `data_dir` (sorted by path) that `registry`
+    /// claims. A container that cannot be read is skipped with a warning.
+    pub(crate) fn open(data_dir: &Path, registry: &ContainerRegistry) -> Self {
+        let containers = container_paths(data_dir, |_| true, registry)
+            .into_iter()
+            .filter_map(|path| {
+                let name = path.to_string_lossy().into_owned();
+                // The archive stays on disk: its table is read now, a file's bytes when it is used.
+                let source = match FileSource::open(&path) {
+                    Ok(source) => source,
+                    Err(error) => {
+                        eprintln!("skipped archive {}: {error}", path.display());
+                        return None;
+                    }
+                };
+                match registry.open_wolf_table(&name, &source) {
+                    Some(Ok(archive)) => Some(DirContainer::Wolf { path, archive }),
+                    Some(Err(ContainerError::Refused(refusal))) => {
+                        eprintln!("refused archive {name}: {refusal}");
+                        Some(DirContainer::Refused(refusal))
+                    }
+                    Some(Err(error)) => {
+                        eprintln!("skipped archive {name}: {error}");
+                        None
+                    }
+                    None => Some(DirContainer::Other(path)),
+                }
+            })
+            .collect();
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            containers,
+        }
+    }
+
+    /// The `Data` folder the layers are of.
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The files of the folder: the loose files first, then each container read as a folder.
+    /// `registry` opens the containers that are not `.wolf` archives.
+    pub(crate) fn files(&self, registry: &ContainerRegistry) -> Rc<dyn GameFiles> {
+        let mut files = FallbackFiles::new();
+        files.push(Rc::new(DirFiles::new(&self.data_dir)));
+        for container in &self.containers {
+            match container {
+                DirContainer::Wolf { path, archive } => match FileSource::open(path) {
+                    Ok(source) => files.push(Rc::new(WolfArchiveFiles::from_source(
+                        archive.clone(),
+                        Rc::new(source),
+                        prefix_of_container(&path.to_string_lossy()),
+                    ))),
+                    Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
+                },
+                DirContainer::Other(path) => files.mount_path(path, registry),
+                DirContainer::Refused(refusal) => files.refuse(*refusal),
+            }
+        }
+        Rc::new(files)
+    }
 }
 
 /// [`open_dir_files_with`] for the built-in containers.
@@ -960,25 +1318,8 @@ fn push_dir_archives(
     keep: impl Fn(&Path) -> bool,
     registry: &ContainerRegistry,
 ) {
-    let mut archives: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.to_str()
-                .is_some_and(|name| registry.is_container_name(name))
-                && keep(path)
-        })
-        .collect();
-    archives.sort();
-    for path in archives {
-        let name = path.to_string_lossy();
-        // The archive stays on disk: its table is read now, a file's bytes when it is used.
-        match FileSource::open(&path) {
-            Ok(source) => files.mounted(&name, registry.mount_source(&name, Rc::new(source))),
-            Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
-        }
+    for path in container_paths(dir, keep, registry) {
+        files.mount_path(&path, registry);
     }
 }
 
