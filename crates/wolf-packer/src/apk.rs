@@ -12,6 +12,7 @@ use image::{Rgba, RgbaImage};
 use sha2::{Digest, Sha256};
 
 use crate::axml::{ManifestPatch, PatchReport, patch_manifest};
+use crate::compress::{self, CompressProfile};
 use crate::discovery::Game;
 use crate::error::{PackError, Result, to_u32};
 use crate::icon;
@@ -71,6 +72,15 @@ impl ApkSpec {
     /// # Errors
     /// I/O errors walking the game.
     pub fn for_game(game: &Game) -> Result<Self> {
+        Self::for_game_with_compress(game, CompressProfile::None)
+    }
+
+    /// [`ApkSpec::for_game`] with the PNGs of `Data/` optimized as `profile` says. An optimized
+    /// PNG is held in memory as [`AssetData::Bytes`]; the game's files are only read.
+    ///
+    /// # Errors
+    /// I/O errors walking or reading the game.
+    pub fn for_game_with_compress(game: &Game, profile: CompressProfile) -> Result<Self> {
         let mut assets: BTreeMap<String, ApkAsset> = BTreeMap::new();
         fn add(assets: &mut BTreeMap<String, ApkAsset>, name: String, source: &Path) {
             assets.insert(
@@ -82,7 +92,24 @@ impl ApkSpec {
             );
         }
         for file in game.data_files()? {
-            add(&mut assets, format!("assets/{}", file.path), &file.source);
+            let name = format!("assets/{}", file.path);
+            if profile != CompressProfile::None && file.path.to_ascii_lowercase().ends_with(".png")
+            {
+                let original =
+                    fs::read(&file.source).map_err(|source| PackError::io(&file.source, source))?;
+                let optimized = compress::optimize_png(&file.path, &original, profile);
+                if optimized.len() < original.len() {
+                    assets.insert(
+                        name.clone(),
+                        ApkAsset {
+                            name,
+                            data: AssetData::Bytes(optimized),
+                        },
+                    );
+                    continue;
+                }
+            }
+            add(&mut assets, name, &file.source);
         }
         for file in game.archive_files() {
             add(
@@ -481,8 +508,22 @@ pub fn package_apk(
     key: &SigningKey,
     output: &Path,
 ) -> Result<ApkReport> {
+    package_apk_with_compress(game, template, key, output, CompressProfile::None)
+}
+
+/// [`package_apk`] with the PNGs of `Data/` optimized as `profile` says.
+///
+/// # Errors
+/// As [`package_apk`].
+pub fn package_apk_with_compress(
+    game: &Game,
+    template: &Path,
+    key: &SigningKey,
+    output: &Path,
+    profile: CompressProfile,
+) -> Result<ApkReport> {
     let template_bytes = fs::read(template).map_err(|source| PackError::io(template, source))?;
-    let spec = ApkSpec::for_game(game)?;
+    let spec = ApkSpec::for_game_with_compress(game, profile)?;
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent).map_err(|source| PackError::io(parent, source))?;
     }
@@ -956,5 +997,93 @@ mod tests {
                 && zip.find("assets/Data/run.bat").is_none()
         );
         assert!(!output.with_extension("apk.partial").exists());
+    }
+
+    fn png_game(root: &Path) -> Game {
+        crate::discovery::fixture::make_game(root, true);
+        crate::compress::fixture::add_pngs(root);
+        Game::discover(root).unwrap()
+    }
+
+    fn asset<'a>(spec: &'a ApkSpec, name: &str) -> &'a AssetData {
+        &spec.assets.iter().find(|a| a.name == name).unwrap().data
+    }
+
+    #[test]
+    fn optimized_pngs_become_in_memory_assets_and_the_rest_stay_paths() {
+        use crate::compress::fixture::{color_type, noisy_png};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        let game = png_game(&root);
+        let original = noisy_png();
+
+        let plain = ApkSpec::for_game(&game).unwrap();
+        assert!(matches!(
+            asset(&plain, "assets/Data/Pic/Face.png"),
+            AssetData::Path(_)
+        ));
+        let none = ApkSpec::for_game_with_compress(&game, CompressProfile::None).unwrap();
+        assert!(matches!(
+            asset(&none, "assets/Data/Pic/Face.png"),
+            AssetData::Path(_)
+        ));
+
+        for profile in [CompressProfile::Lossless, CompressProfile::Lossy] {
+            let spec = ApkSpec::for_game_with_compress(&game, profile).unwrap();
+            assert_eq!(spec.assets.len(), plain.assets.len());
+            let AssetData::Bytes(face) = asset(&spec, "assets/Data/Pic/Face.png") else {
+                panic!("an optimized PNG is held in memory");
+            };
+            let AssetData::Bytes(tiles) = asset(&spec, "assets/Data/MapChip/Tiles.png") else {
+                panic!("an optimized PNG is held in memory");
+            };
+            assert!(face.len() < original.len() && tiles.len() < original.len());
+            let rgba = |png: &[u8]| image::load_from_memory(png).unwrap().to_rgba8();
+            assert_eq!(rgba(tiles), rgba(&original));
+            assert_eq!(color_type(tiles), 6);
+            assert_eq!(
+                color_type(face),
+                if profile == CompressProfile::Lossy {
+                    3
+                } else {
+                    6
+                }
+            );
+            assert!(matches!(
+                asset(&spec, "assets/Data/BasicData/Game.dat"),
+                AssetData::Path(_)
+            ));
+        }
+        assert_eq!(fs::read(root.join("Data/Pic/Face.png")).unwrap(), original);
+    }
+
+    #[test]
+    fn a_compressed_apk_holds_the_smaller_pngs() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = png_game(&dir.path().join("game"));
+        let template = dir.path().join("easywolf-android.apk");
+        fs::write(&template, template_apk()).unwrap();
+        let output = dir.path().join("out/game.apk");
+        package_apk_with_compress(
+            &game,
+            &template,
+            &test_key(),
+            &output,
+            CompressProfile::Lossy,
+        )
+        .unwrap();
+        let apk = fs::read(&output).unwrap();
+        let zip = ZipArchive::parse(&apk).unwrap();
+        let face = zip
+            .read(zip.find("assets/Data/Pic/Face.png").unwrap())
+            .unwrap();
+        let tiles = zip
+            .read(zip.find("assets/Data/MapChip/Tiles.png").unwrap())
+            .unwrap();
+        let original = crate::compress::fixture::noisy_png();
+        assert!(face.len() < original.len() && tiles.len() < original.len());
+        assert_eq!(crate::compress::fixture::color_type(&face), 3);
+        assert_eq!(crate::compress::fixture::color_type(&tiles), 6);
+        assert!(zip.find("assets/Data/BasicData/Game.dat").is_some());
     }
 }

@@ -13,6 +13,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::compress::{self, CompressProfile};
 use crate::discovery::{Game, ReleaseFile};
 use crate::error::{PackError, Result};
 use crate::icon;
@@ -70,6 +71,16 @@ fn copy_game_files(game: &Game, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Optimizes the copied `Data/` folder of `destination` in place (the game's own files are never
+/// touched: the copy is).
+fn compress_copied(destination: &Path, profile: CompressProfile) -> Result<()> {
+    let data = destination.join("Data");
+    if profile != CompressProfile::None && data.is_dir() {
+        compress::optimize_data_dir(&data, profile)?;
+    }
+    Ok(())
+}
+
 /// Fails when the top level of `folder` holds a script, a log or a debug file.
 fn check_clean(folder: &Path) -> Result<()> {
     let entries = fs::read_dir(folder).map_err(|source| PackError::io(folder, source))?;
@@ -115,11 +126,25 @@ fn make_executable(_path: &Path) -> Result<()> {
 /// # Errors
 /// PE, image and I/O errors.
 pub fn assemble_windows(game: &Game, template_exe: &[u8], out_dir: &Path) -> Result<PathBuf> {
+    assemble_windows_with_compress(game, template_exe, out_dir, CompressProfile::None)
+}
+
+/// [`assemble_windows`] with the copied `Data/` folder compressed as `profile` says.
+///
+/// # Errors
+/// As [`assemble_windows`].
+pub fn assemble_windows_with_compress(
+    game: &Game,
+    template_exe: &[u8],
+    out_dir: &Path,
+    profile: CompressProfile,
+) -> Result<PathBuf> {
     let release = prepare_output(out_dir, &game.safe_name(), game)?;
     let own = game.icon();
     let exe = pe_rsrc::inject_icon(template_exe, &own.ico)?;
     write_executable(&release.join("Game.exe"), &exe)?;
     copy_game_files(game, &release)?;
+    compress_copied(&release, profile)?;
     check_clean(&release)?;
     Ok(release)
 }
@@ -142,10 +167,24 @@ pub fn desktop_entry(title: &str) -> String {
 /// # Errors
 /// I/O errors.
 pub fn assemble_linux(game: &Game, template_binary: &[u8], out_dir: &Path) -> Result<PathBuf> {
+    assemble_linux_with_compress(game, template_binary, out_dir, CompressProfile::None)
+}
+
+/// [`assemble_linux`] with the copied `Data/` folder compressed as `profile` says.
+///
+/// # Errors
+/// As [`assemble_linux`].
+pub fn assemble_linux_with_compress(
+    game: &Game,
+    template_binary: &[u8],
+    out_dir: &Path,
+    profile: CompressProfile,
+) -> Result<PathBuf> {
     let name = game.safe_name();
     let release = prepare_output(out_dir, &name, game)?;
     write_executable(&release.join("Game"), template_binary)?;
     copy_game_files(game, &release)?;
+    compress_copied(&release, profile)?;
     let png = release.join("icon.png");
     fs::write(&png, game.icon().png).map_err(|source| PackError::io(&png, source))?;
     write_executable(
@@ -231,6 +270,19 @@ pub fn icns(png: &[u8]) -> Result<Vec<u8>> {
 /// # Errors
 /// I/O and image errors.
 pub fn assemble_macos(game: &Game, template_binary: &[u8], out_dir: &Path) -> Result<PathBuf> {
+    assemble_macos_with_compress(game, template_binary, out_dir, CompressProfile::None)
+}
+
+/// [`assemble_macos`] with the copied `Data/` folder compressed as `profile` says.
+///
+/// # Errors
+/// As [`assemble_macos`].
+pub fn assemble_macos_with_compress(
+    game: &Game,
+    template_binary: &[u8],
+    out_dir: &Path,
+    profile: CompressProfile,
+) -> Result<PathBuf> {
     let name = game.safe_name();
     let app = prepare_output(out_dir, &format!("{name}.app"), game)?;
     let contents = app.join("Contents");
@@ -238,6 +290,7 @@ pub fn assemble_macos(game: &Game, template_binary: &[u8], out_dir: &Path) -> Re
     fs::create_dir_all(&resources).map_err(|source| PackError::io(&resources, source))?;
     write_executable(&contents.join("MacOS").join("Game"), template_binary)?;
     copy_game_files(game, &resources)?;
+    compress_copied(&resources, profile)?;
     let own = game.icon();
     for (file, bytes) in [
         ("icon.png", own.png.clone()),
@@ -545,5 +598,107 @@ mod tests {
         };
         assert_eq!(kinds(&icns(&small).unwrap()), ["ic07"]);
         assert_eq!(kinds(&icns(&big).unwrap()), ["ic07", "ic08", "ic09"]);
+    }
+
+    fn png_game() -> (tempfile::TempDir, Game) {
+        let (dir, game) = game(true);
+        crate::compress::fixture::add_pngs(&game.root);
+        let game = Game::discover(&game.root).unwrap();
+        (dir, game)
+    }
+
+    fn assert_compressed(data: &Path, profile: CompressProfile, source: &Path) {
+        use crate::compress::fixture::{color_type, noisy_png};
+        let original = noisy_png();
+        assert_eq!(
+            fs::read(source.join("Data/Pic/Face.png")).unwrap(),
+            original
+        );
+        let face = fs::read(data.join("Pic/Face.png")).unwrap();
+        let tiles = fs::read(data.join("MapChip/Tiles.png")).unwrap();
+        assert!(face.len() < original.len() && tiles.len() < original.len());
+        let rgba = |png: &[u8]| image::load_from_memory(png).unwrap().to_rgba8();
+        assert_eq!(
+            rgba(&tiles),
+            rgba(&original),
+            "tile sheets stay pixel-exact"
+        );
+        assert_eq!(color_type(&tiles), 6);
+        match profile {
+            CompressProfile::Lossy => assert_eq!(color_type(&face), 3),
+            _ => assert_eq!(rgba(&face), rgba(&original)),
+        }
+        assert_eq!(fs::read(data.join("BasicData/Game.dat")).unwrap().len(), {
+            fs::read(source.join("Data/BasicData/Game.dat"))
+                .unwrap()
+                .len()
+        });
+    }
+
+    #[test]
+    fn the_windows_release_can_hold_lossless_pngs() {
+        let (dir, game) = png_game();
+        let release = assemble_windows_with_compress(
+            &game,
+            &minimal_pe(false),
+            &dir.path().join("out"),
+            CompressProfile::Lossless,
+        )
+        .unwrap();
+        assert_compressed(&release.join("Data"), CompressProfile::Lossless, &game.root);
+    }
+
+    #[test]
+    fn the_linux_release_can_hold_lossy_pngs() {
+        let (dir, game) = png_game();
+        let release = assemble_linux_with_compress(
+            &game,
+            b"\x7fELFbinary",
+            &dir.path().join("out"),
+            CompressProfile::Lossy,
+        )
+        .unwrap();
+        assert_compressed(&release.join("Data"), CompressProfile::Lossy, &game.root);
+    }
+
+    #[test]
+    fn the_macos_bundle_can_hold_compressed_pngs() {
+        let (dir, game) = png_game();
+        let app = assemble_macos_with_compress(
+            &game,
+            b"binary",
+            &dir.path().join("out"),
+            CompressProfile::Balanced,
+        )
+        .unwrap();
+        assert_compressed(
+            &app.join("Contents/Resources/Data"),
+            CompressProfile::Balanced,
+            &game.root,
+        );
+    }
+
+    #[test]
+    fn the_plain_assemblers_and_the_none_profile_copy_pngs_unchanged() {
+        let (dir, game) = png_game();
+        let original = crate::compress::fixture::noisy_png();
+        let plain = assemble_linux(&game, b"bin", &dir.path().join("plain")).unwrap();
+        let none = assemble_windows_with_compress(
+            &game,
+            &minimal_pe(false),
+            &dir.path().join("none"),
+            CompressProfile::None,
+        )
+        .unwrap();
+        for release in [plain, none] {
+            assert_eq!(
+                fs::read(release.join("Data/Pic/Face.png")).unwrap(),
+                original
+            );
+            assert_eq!(
+                fs::read(release.join("Data/MapChip/Tiles.png")).unwrap(),
+                original
+            );
+        }
     }
 }
