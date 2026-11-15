@@ -168,9 +168,20 @@ pub(super) fn answer_choice(
     }
     target
 }
+/// Bit of a condition's operator word (`op & 0x10`): the right side is a plain number, never read
+/// as a variable, as 121's `0x04` / `0x08` do for their operands. A v2.01 game's save screen (CE 15)
+/// ends its loop with `111 [17, C10, 1103000100, 17]`: operator 1 (at least) with this bit, the
+/// right side being a database cell reference used as a number.
+///
+/// Inferred from that data (without the bit the 1103000100 would read the cell's value, and the
+/// loop, whose only exit this test is, never ends); not confirmed in Game.exe.
+const CONDITION_RIGHT_LITERAL: i32 = 0x10;
+
 /// Command 111: `int_args[0]` holds the condition count (low nibble) and the
 /// else flag (`0x10`); then `(left, right, operator)` per condition, both
-/// sides resolved as references. The first condition that holds picks case
+/// sides resolved as references unless the operator word says the right side
+/// is a literal ([`CONDITION_RIGHT_LITERAL`]); its low nibble is the comparison.
+/// The first condition that holds picks case
 /// `n` (1-based); with none, the else case. The flag is not required: the
 /// Woditor 3.733 sample's common event 40 has `420` else markers under
 /// headers without it, and its comments describe them running. A branch with
@@ -187,8 +198,15 @@ pub(super) fn evaluate_condition(command: &EventCommand, scope: &Scope<'_>) -> O
             .iter()
             .take(count),
     ) {
-        let (left, right) = (scope.get_int(left), scope.get_int(right));
-        if Comparison::from_code(op).is_some_and(|op| op.holds(left, right)) {
+        let left = scope.get_int(left);
+        let right = if op & CONDITION_RIGHT_LITERAL != 0 {
+            right
+        } else {
+            scope.get_int(right)
+        };
+        if Comparison::from_code(op & !CONDITION_RIGHT_LITERAL)
+            .is_some_and(|op| op.holds(left, right))
+        {
             return Some(CaseTarget::Case(n));
         }
     }

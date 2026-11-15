@@ -55,6 +55,35 @@ fn an_else_marker_runs_when_the_header_does_not_flag_it() {
 }
 
 #[test]
+fn the_literal_bit_of_the_operator_reads_the_right_side_as_a_number() {
+    // A v2.01 game's save screen ends its loop with `111 [17, C10, 1103000100, 17]`: operator 1 plus
+    // 0x10, the right side a database cell reference used as a plain number. Read as a variable
+    // the test never held and the loop never ended.
+    let branch = |operator: i32| {
+        vec![
+            command(111, &[0x01, 2_000_000, 2_000_001, operator]),
+            command(401, &[1]),
+            at(1, message("yes")),
+            command(420, &[0]),
+            at(1, message("no")),
+            command(499, &[]),
+        ]
+    };
+    let world = || {
+        let mut world = EventWorld::default();
+        // V0 = 3,000,000, V1 = 5,000,000.
+        world.variables.set_int(SCOPE, 2_000_000, 3_000_000);
+        world.variables.set_int(SCOPE, 2_000_001, 5_000_000);
+        world
+    };
+    // Variable: 3,000,000 >= V1 (5,000,000) fails.
+    assert_eq!(messages_with(&branch(1), world()), ["no"]);
+    // Literal: 3,000,000 >= 2,000,001 holds.
+    assert_eq!(messages_with(&branch(0x11), world()), ["yes"]);
+    // The comparison is still the low nibble: 3,000,000 < 2,000,001 fails.
+    assert_eq!(messages_with(&branch(0x14), world()), ["no"]);
+}
+#[test]
 fn conditions_compare_with_each_operator() {
     // One condition on V0 against 1 per operator code, with an else case.
     let branch = |operator: i32| {

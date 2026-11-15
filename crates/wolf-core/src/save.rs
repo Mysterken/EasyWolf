@@ -121,7 +121,21 @@ pub struct Saves {
     drawn: Rc<Cell<u64>>,
     /// What the last write did, for a tool or a test to read.
     last: Rc<RefCell<Option<(SaveWrite, PatchReport)>>>,
+    /// The Game.exe saves the readers (commands 221) decoded, by file, so a screen that asks
+    /// for many variables of each slot every frame decodes each file once.
+    reads: Rc<RefCell<HashMap<String, ReadSave>>>,
 }
+
+/// A save file read through [`Saves::int`] / [`Saves::string`]: its bytes (the proof that the
+/// file is unchanged) and what they decode to, `None` when they are not a Game.exe save.
+struct ReadSave {
+    bytes: Vec<u8>,
+    encoding: WolfEncoding,
+    save: Option<Rc<NativeSave>>,
+}
+
+/// The most files whose decoded saves are kept; a game has a few dozen slots.
+const READ_CACHE_FILES: usize = 64;
 
 /// A source of random bytes for the container of a native save.
 pub type SaveEntropy = Rc<dyn Fn() -> u8>;
@@ -205,6 +219,7 @@ impl Saves {
             entropy: None,
             drawn: Rc::default(),
             last: Rc::default(),
+            reads: Rc::default(),
         }
     }
 
@@ -430,6 +445,36 @@ impl Saves {
         (z ^ (z >> 31)).to_le_bytes()[0]
     }
 
+    /// The save file of `slot` and `path` as a Game.exe save, decoded once while its bytes stay
+    /// the same: the file is read every time (another program may have written it) but only
+    /// decrypted and walked when it changed. `Err(())` when there is no such file;
+    /// `Ok((bytes, None))` when it is not a Game.exe save.
+    #[allow(clippy::type_complexity)]
+    fn read_native(&self, slot: i32, path: &str) -> Result<(Vec<u8>, Option<Rc<NativeSave>>), ()> {
+        let file = save_file_name(slot, path).ok_or(())?;
+        let bytes = self.files.as_ref().ok_or(())?.read(&file).ok_or(())?;
+        let mut reads = self.reads.borrow_mut();
+        if let Some(read) = reads.get(&file)
+            && read.encoding == self.encoding
+            && read.bytes == bytes
+        {
+            return Ok((bytes, read.save.clone()));
+        }
+        let save = self.native(&bytes).ok().map(Rc::new);
+        if reads.len() >= READ_CACHE_FILES && !reads.contains_key(&file) {
+            reads.clear();
+        }
+        reads.insert(
+            file,
+            ReadSave {
+                bytes: bytes.clone(),
+                encoding: self.encoding,
+                save: save.clone(),
+            },
+        );
+        Ok((bytes, save))
+    }
+
     /// The bytes of the save file of `slot` and `path`.
     fn read(&self, slot: i32, path: &str) -> Option<Vec<u8>> {
         self.files.as_ref()?.read(&save_file_name(slot, path)?)
@@ -445,11 +490,11 @@ impl Saves {
         if is_map_self(var) || is_common_self(var) {
             return 0;
         }
-        let Some(bytes) = self.read(slot, path) else {
+        let Ok((bytes, native)) = self.read_native(slot, path) else {
             return 0;
         };
         let system_check = VarRef::decode(var) == VarRef::System(SYSTEM_SAVE_READ_CHECK);
-        if let Ok(native) = self.native(&bytes) {
+        if let Some(native) = native {
             return if system_check {
                 1
             } else {
@@ -472,10 +517,10 @@ impl Saves {
         if is_common_self(var) {
             return String::new();
         }
-        let Some(bytes) = self.read(slot, path) else {
+        let Ok((bytes, native)) = self.read_native(slot, path) else {
             return String::new();
         };
-        if let Ok(native) = self.native(&bytes) {
+        if let Some(native) = native {
             return native.get_string(var).unwrap_or_default();
         }
         SaveData::from_bytes(&bytes, self.encoding)
@@ -882,7 +927,40 @@ pub struct NativeSave {
     /// variable query so building or writing a save does not search for it
     /// Edits only touch bytes after it, so it stays valid.
     variable_offset: OnceLock<Result<usize, SaveError>>,
+    /// What reading a variable computes from `state`, kept so a save read over and over (a
+    /// load screen asks for a dozen variables of each slot every frame) is decoded once.
+    /// Dropped by every write that changes `state`.
+    memo: ReadMemo,
 }
+
+/// The decoded views of a [`NativeSave`]'s state that its readers share. A clone starts empty and
+/// two saves compare equal whatever they hold: it is a cache, not content.
+#[derive(Default)]
+struct ReadMemo {
+    layout: OnceLock<Result<VariableLayout, SaveError>>,
+    tail: OnceLock<Result<NativeTail, StateError>>,
+    play_seconds: OnceLock<Option<i32>>,
+}
+
+impl Clone for ReadMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl fmt::Debug for ReadMemo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReadMemo")
+    }
+}
+
+impl PartialEq for ReadMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ReadMemo {}
 
 impl NativeSave {
     /// A save holding `state` (the records after the header record). The
@@ -895,6 +973,7 @@ impl NativeSave {
             container: NativeContainer::V2,
             encoding: WolfEncoding::ShiftJis,
             variable_offset: OnceLock::new(),
+            memo: ReadMemo::default(),
         }
     }
 
@@ -1092,7 +1171,7 @@ impl NativeSave {
     pub fn parse_variables(&self) -> Result<(VariableStore, CommonSelves), SaveError> {
         let layout = self.variable_layout()?;
         let mut variables = VariableStore::new();
-        variables.self_vars = layout.map_selves;
+        variables.self_vars.clone_from(&layout.map_selves);
         for (b, &(start, len)) in (0u32..).zip(&layout.banks) {
             // `walk_variables` keeps every bank within `BANK_SIZE`.
             for i in 0..u32::try_from(len).unwrap_or(BANK_SIZE) {
@@ -1115,7 +1194,7 @@ impl NativeSave {
         if let Ok(stream) = self.native_stream() {
             variables.system.extend(stream.system.system_variables());
         }
-        Ok((variables, layout.commons))
+        Ok((variables, layout.commons.clone()))
     }
 
     /// Number variable `var` (`V[n]`, raw `2000000 + n`) or CDB cell
@@ -1124,9 +1203,14 @@ impl NativeSave {
     /// database cells and the other system variables are not saved.
     pub fn get_int(&self, var: i32) -> Option<i32> {
         match VarRef::decode(var) {
-            VarRef::Cdb(cell) => return self.native_tail().ok()?.cdb_int(cell),
+            VarRef::Cdb(cell) => return self.memo_tail().ok()?.cdb_int(cell),
             VarRef::System(SYSTEM_PLAY_TIME) => {
-                return self.native_state().ok()?.play_seconds.map(|s| s.max(0));
+                return *self.memo.play_seconds.get_or_init(|| {
+                    self.native_state()
+                        .ok()?
+                        .play_seconds
+                        .map(|seconds| seconds.max(0))
+                });
             }
             _ => {}
         }
@@ -1139,7 +1223,7 @@ impl NativeSave {
     pub fn get_string(&self, var: i32) -> Option<String> {
         let n = match VarRef::decode(var) {
             VarRef::String(n) => n,
-            VarRef::Cdb(cell) => return self.native_tail().ok()?.cdb_string(cell),
+            VarRef::Cdb(cell) => return self.memo_tail().ok()?.cdb_string(cell),
             _ => return None,
         };
         let layout = self.variable_layout().ok()?;
@@ -1153,6 +1237,7 @@ impl NativeSave {
         let Some(at) = self.int_offset(var) else {
             return false;
         };
+        self.memo = ReadMemo::default();
         let Some(slot) = self
             .state
             .get_mut(at..)
@@ -1200,6 +1285,7 @@ impl NativeSave {
         let mut record = byte_len.to_le_bytes().to_vec();
         record.extend_from_slice(&bytes);
         self.state.splice(at..end, record);
+        self.memo = ReadMemo::default();
         true
     }
 
@@ -1306,9 +1392,26 @@ impl NativeSave {
         head.is_some()
     }
 
-    fn variable_layout(&self) -> Result<VariableLayout, SaveError> {
-        let start = self.variable_record()?;
-        self.walk_variables(start).ok_or(SaveError::Truncated)
+    /// The variable store's blocks, walked once per save (and again after a write).
+    fn variable_layout(&self) -> Result<&VariableLayout, SaveError> {
+        self.memo
+            .layout
+            .get_or_init(|| {
+                let start = self.variable_record()?;
+                self.walk_variables(start).ok_or(SaveError::Truncated)
+            })
+            .as_ref()
+            .map_err(|&error| error)
+    }
+
+    /// [`Self::native_tail`], decoded once per save: reading the changeable database
+    /// cell by cell would otherwise decode the whole stream for each cell.
+    fn memo_tail(&self) -> Result<&NativeTail, StateError> {
+        self.memo
+            .tail
+            .get_or_init(|| self.native_tail())
+            .as_ref()
+            .map_err(|&error| error)
     }
 
     /// Walks the five sub-blocks of §6 from `start`.
