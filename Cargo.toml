@@ -8,7 +8,8 @@ members = [
     "crates/wolf-ui",
     "crates/wolf-desktop",
     "crates/wolf-web",
-    "crates/wolf-android"
+    "crates/wolf-android",
+    "crates/wolf-packer"
 ]
 # Vendored copies of third-party crates are patched in place (see [patch.crates-io]), not
 # workspace members: fmt, clippy and the workspace lints do not apply to them. `fuzz` is the

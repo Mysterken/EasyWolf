@@ -1,0 +1,285 @@
+//! What belongs in a release, and what a game's title becomes as a folder name, a slug or an
+//! application identifier. The rules are those of `tools/package_desktop.py` and
+//! `tools/package_apk.py`.
+
+use sha2::{Digest, Sha256};
+
+/// Documents copied from the game's folder, by extension (lower case, without the dot).
+pub const DOC_EXTENSIONS: [&str; 4] = ["txt", "html", "htm", "md"];
+
+/// Names (without extension, lower case) of files that look like documents but are what a test
+/// run leaves behind.
+pub const DEBUG_STEMS: [&str; 8] = [
+    "log", "logs", "debug", "crash", "error", "errors", "output", "trace",
+];
+
+/// Operating-system junk, by file name (lower case).
+pub const JUNK_NAMES: [&str; 4] = [".ds_store", "thumbs.db", "desktop.ini", "__macosx"];
+
+/// Extensions (lower case, without the dot) that never belong in a release.
+pub const FORBIDDEN_EXTENSIONS: [&str; 7] = ["bat", "cmd", "ps1", "sh", "log", "csv", "pdb"];
+
+/// The extension of `name` in lower case, without the dot; empty without one.
+fn extension(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// The part of `name` before its last dot, in lower case.
+fn stem(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_lowercase(),
+        _ => name.to_lowercase(),
+    }
+}
+
+/// Whether `name` is a file the operating system leaves behind (`.DS_Store`, `Thumbs.db` ...).
+#[must_use]
+pub fn is_junk_name(name: &str) -> bool {
+    JUNK_NAMES.contains(&name.to_lowercase().as_str())
+}
+
+/// Whether `name` has an extension that never belongs in a release (`.bat`, `.log` ...).
+#[must_use]
+pub fn has_forbidden_extension(name: &str) -> bool {
+    FORBIDDEN_EXTENSIONS.contains(&extension(name).as_str())
+}
+
+/// Whether `name` is a document by its extension (`.txt`, `.md`, `.html`, `.htm`).
+#[must_use]
+pub fn has_doc_extension(name: &str) -> bool {
+    DOC_EXTENSIONS.contains(&extension(name).as_str())
+}
+
+/// Whether `name` is called like the leftovers of a test run (`Log.txt`, `debug`, `Crash.md`,
+/// `trace.html` ...): a debug stem with a document extension or none. A picture called
+/// `error.png` is the game's own.
+#[must_use]
+pub fn is_debug_name(name: &str) -> bool {
+    let ext = extension(name);
+    (ext.is_empty() || DOC_EXTENSIONS.contains(&ext.as_str()) || ext == "log")
+        && DEBUG_STEMS.contains(&stem(name).as_str())
+}
+
+/// Whether the file called `name` beside a game's `Game.exe` is a document to ship with it.
+#[must_use]
+pub fn is_doc(name: &str) -> bool {
+    has_doc_extension(name) && !is_debug_name(name) && !is_junk_name(name)
+}
+
+/// Whether a file with the relative path `path` (`/`-separated) goes into a release: no
+/// component is junk, and the file is neither a script, a log, a debug dump nor a debug-named
+/// text.
+#[must_use]
+pub fn is_release_file(path: &str) -> bool {
+    let mut parts = path.split('/').filter(|part| !part.is_empty()).peekable();
+    while let Some(part) = parts.next() {
+        if is_junk_name(part) {
+            return false;
+        }
+        if parts.peek().is_none() && (has_forbidden_extension(part) || is_debug_name(part)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// One line: runs of ASCII whitespace and control characters become one space, trimmed.
+#[must_use]
+pub fn normalize_title(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch <= ' ' || ch == '\x7f' {
+            pending_space = true;
+        } else {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// `title` as a folder name any file system takes: forbidden characters and runs of whitespace
+/// become one space, trailing dots and spaces go; reserved device names get a `_`; `fallback`
+/// when nothing is left. At most 120 characters.
+#[must_use]
+pub fn safe_folder_name(title: &str, fallback: &str) -> String {
+    let mut name = String::new();
+    let mut pending_space = false;
+    for ch in title.chars() {
+        let forbidden = ch.is_control() && ch <= '\u{1f}'
+            || ch == '\x7f'
+            || "<>:\"/\\|?*".contains(ch)
+            || ch.is_whitespace();
+        if forbidden {
+            pending_space = true;
+        } else {
+            if pending_space {
+                name.push(' ');
+            }
+            pending_space = false;
+            name.push(ch);
+        }
+    }
+    // A leading run of forbidden characters leaves a leading space: trim as Python's strip.
+    let mut name = name.trim_matches(|c| c == ' ' || c == '.').to_string();
+    let upper = name.to_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && upper.as_bytes()[3].is_ascii_digit()
+            && upper.as_bytes()[3] != b'0');
+    if reserved {
+        name.push('_');
+    }
+    let cut: String = name.chars().take(120).collect();
+    let cut = cut.trim_end_matches([' ', '.']);
+    if cut.is_empty() { fallback.to_string() } else { cut.to_string() }
+}
+
+/// `title` as a lower case ASCII slug (words joined by hyphens), `game` when none is left. It
+/// names the Linux launcher entry and ends the macOS bundle identifier.
+#[must_use]
+pub fn slug_of(title: &str) -> String {
+    let mut slug = String::new();
+    let mut pending = false;
+    for ch in title.to_lowercase().chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            if pending && !slug.is_empty() {
+                slug.push('-');
+            }
+            pending = false;
+            slug.push(ch);
+        } else {
+            pending = true;
+        }
+    }
+    if slug.is_empty() { "game".to_string() } else { slug }
+}
+
+/// The folder name as a Java package segment: lower-case ASCII letters and digits, every other
+/// run of characters one `_`, trimmed, `g` in front of a start that is not a letter, at most 24
+/// characters, `game` for nothing.
+#[must_use]
+pub fn package_slug(folder_name: &str) -> String {
+    let mut slug = String::new();
+    let mut pending = false;
+    for ch in folder_name.to_lowercase().chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            if pending && !slug.is_empty() {
+                slug.push('_');
+            }
+            pending = false;
+            slug.push(ch);
+        } else {
+            pending = true;
+        }
+    }
+    if slug.chars().next().is_some_and(|c| !c.is_ascii_lowercase()) {
+        slug.insert(0, 'g');
+    }
+    slug.truncate(24);
+    let slug = slug.trim_end_matches('_');
+    if slug.is_empty() { "game".to_string() } else { slug.to_string() }
+}
+
+/// `com.easywolf.game.<slug>_<hash6>`; `hash6` is the first six hex digits of the SHA-256 of
+/// the label (UTF-8), so the id is the same on every build of a game, differs between games and
+/// carries no title.
+#[must_use]
+pub fn package_id(folder_name: &str, label: &str) -> String {
+    let digest = Sha256::digest(label.as_bytes());
+    let hash6: String = digest.iter().take(3).map(|byte| format!("{byte:02x}")).collect();
+    format!("com.easywolf.game.{}_{hash6}", package_slug(folder_name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn junk_and_forbidden_files_are_rejected() {
+        for bad in [
+            "Data/.DS_Store",
+            "Data/sub/Thumbs.db",
+            "desktop.ini",
+            "run.bat",
+            "Run.CMD",
+            "setup.ps1",
+            "x.sh",
+            "Data/out.log",
+            "table.csv",
+            "game.pdb",
+            "Log.txt",
+            "DEBUG.md",
+            "crash.html",
+            "Error.txt",
+            "trace",
+            "__MACOSX/Data/a.png",
+        ] {
+            assert!(!is_release_file(bad), "{bad} must be rejected");
+        }
+        for good in [
+            "Data/BasicData/Game.dat",
+            "Data/Pic/error.png",
+            "Data/Sound/log.ogg",
+            "Game.ini",
+            "Readme.txt",
+            "Data/日本語/画像.png",
+        ] {
+            assert!(is_release_file(good), "{good} must be kept");
+        }
+    }
+
+    #[test]
+    fn documents_are_the_readme_family_without_test_run_leftovers() {
+        assert!(is_doc("Readme.txt"));
+        assert!(is_doc("説明書.HTM"));
+        assert!(is_doc("manual.md"));
+        assert!(!is_doc("Log.txt"));
+        assert!(!is_doc("notes.pdf"));
+        assert!(!is_doc("Game.ini"));
+    }
+
+    #[test]
+    fn titles_become_safe_folder_names() {
+        assert_eq!(safe_folder_name("A: B/C?  D", "Game"), "A B C D");
+        assert_eq!(safe_folder_name("  ..Title.. ", "Game"), "Title");
+        assert_eq!(safe_folder_name("???", "Game"), "Game");
+        assert_eq!(safe_folder_name("con", "Game"), "con_");
+        assert_eq!(safe_folder_name("LPT1", "Game"), "LPT1_");
+        assert_eq!(safe_folder_name("COM0", "Game"), "COM0");
+        assert_eq!(safe_folder_name("魔女の家", "Game"), "魔女の家");
+        assert_eq!(safe_folder_name(&"x".repeat(300), "Game").chars().count(), 120);
+    }
+
+    #[test]
+    fn slugs_follow_the_python_packagers() {
+        assert_eq!(slug_of("My Game: Part 2!"), "my-game-part-2");
+        assert_eq!(slug_of("魔女の家"), "game");
+        assert_eq!(package_slug("2 Fast Game"), "g2_fast_game");
+        assert_eq!(package_slug("魔女"), "game");
+        assert_eq!(package_slug("A very long game name that goes on and on"), "a_very_long_game_name_th");
+        assert_eq!(normalize_title("  a \t\n b\u{0}c  "), "a b c");
+    }
+
+    #[test]
+    fn package_id_is_stable_and_valid() {
+        let id = package_id("My Game", "My Game");
+        assert_eq!(id, package_id("My Game", "My Game"));
+        assert_ne!(id, package_id("My Game", "Other"));
+        let (head, tail) = id.rsplit_once('_').unwrap();
+        assert_eq!(head, "com.easywolf.game.my_game");
+        assert_eq!(tail.len(), 6);
+        assert!(tail.bytes().all(|b| b.is_ascii_hexdigit()));
+        // The SHA-256 of "My Game" starts with the hash in the id.
+        let full = Sha256::digest(b"My Game");
+        assert_eq!(tail, format!("{:02x}{:02x}{:02x}", full[0], full[1], full[2]));
+    }
+}
