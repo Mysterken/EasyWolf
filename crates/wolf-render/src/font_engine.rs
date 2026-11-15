@@ -638,6 +638,13 @@ impl FontEngine {
         self.line_spacing.pixels(units, scale)
     }
 
+    /// The gap a choice window's `units` of row separation (system variable
+    /// 159) leaves between rows at `scale`; `legacy_tile` is the tile size of
+    /// a window sized from it ([`LineSpacing::choice_pixels`]).
+    pub fn choice_spacing_px(&self, units: i32, scale: i32, legacy_tile: Option<i32>) -> i32 {
+        self.line_spacing.choice_pixels(units, scale, legacy_tile)
+    }
+
     /// [`Self::line_spacing_px`] for a `\space` override
     /// ([`LineSpacing::override_pixels`]).
     pub fn line_spacing_override_px(&self, units: i32, scale: i32) -> i32 {

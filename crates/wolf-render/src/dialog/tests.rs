@@ -671,14 +671,67 @@ fn legacy_choice_windows_are_sized_and_placed_from_the_tile_size() {
     };
     let same = ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, margins).unwrap();
     assert_eq!(same.window, layout.window);
-    // Sys 3 and 4 at -1 center it: X = 10 T - W / 2, Y = 170 - H / 2.
+    // Sys 3 and 4 at -1 center its text on x = 10 T and put its top at the
+    // center's height: X = 10 T - W / 2, Y = 170.
     let centered = ChoicePlacement {
         x: -1,
         y: -1,
         ..LEGACY_PLACEMENT
     };
     let layout = ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, centered).unwrap();
-    assert_eq!(layout.window, (247, 139, 146, 63));
+    assert_eq!(layout.window, (247, 170, 146, 63));
+    // At tile 32 the frame is the window.
+    assert_eq!(layout.frame, layout.window);
+}
+
+/// A 320 x 240 game's placement (tile 16, drawn at 2x): the text centered on
+/// 160, its top at 85, rows separated by 9 units that the tile halves.
+const SMALL_LEGACY_PLACEMENT: ChoicePlacement = ChoicePlacement {
+    x: -1,
+    y: -1,
+    center: (160, 85),
+    margin: (7, 7),
+    separation: 9,
+    legacy_tile: Some(16),
+};
+
+#[test]
+fn a_tile_16_legacy_window_is_framed_and_barred_as_game_exe_draws_it() {
+    // Drawn at 2x: W = text + 26 * 2, H = rows + 26 * 2, the rows the cell
+    // plus 8 apart (9 units -> 4 at tile 16, times the scale); X = 160 *
+    // 2 - W / 2 and Y = 85 * 2.
+    let rows = options(&[
+        "From the start proper",
+        "From the opening",
+        "From the manual",
+    ]);
+    let placement = SMALL_LEGACY_PLACEMENT.scaled(2);
+    let layout = ChoiceLayout::scaled(&bitmap(), (640, 480), &rows, 0, placement, 2).unwrap();
+    let cell = to_i32(layout.text_height);
+    assert_eq!(layout.row_pitch, cell + 8);
+    let (left, top, width, height) = layout.window;
+    assert_eq!(top, 170);
+    assert_eq!(left, 320 - to_i32(width) / 2);
+    assert_eq!(to_i32(height), 3 * (cell + 8) - 8 + 52);
+    // The text sits 2 + 4 T / 10 = 8 logical pixels inside the window.
+    assert_eq!(layout.text, (left + 16, top + 16));
+    // The frame is 1 pixel (2 drawn) left of it, 7 (14) narrower and 10
+    // (20) shorter.
+    assert_eq!(
+        layout.frame,
+        (left - 2, top, width - 14, height - 20),
+        "confirmed at tile 16"
+    );
+    // The bar: left X + 6, right X + W - 15, top Y + 7 (T / 10 * 4 + 1)
+    // and the row's height + 9 under it, all doubled.
+    let ((bar_left, bar_top), (bar_width, bar_height)) = layout.cursor_box(1);
+    let row_top = layout.row_pitch;
+    assert_eq!(bar_left, left + 12);
+    assert_eq!(to_i32(bar_width), to_i32(width) - 30 - 12);
+    assert_eq!(bar_top, top + row_top + 14);
+    assert_eq!(to_i32(bar_height), cell + 12 + 6 - 14);
+    // The mouse hit rows are the same window's.
+    assert_eq!(layout.hit_layout(2).y, 85);
 }
 
 #[test]

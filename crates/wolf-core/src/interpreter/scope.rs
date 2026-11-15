@@ -161,6 +161,7 @@ impl Scope<'_> {
             speed: self.vars.system_var(SYSTEM_MESSAGE_SPEED),
             encoding,
             frame_step,
+            open_delay: u32::try_from(self.vars.system_var(SYSTEM_MESSAGE_WAIT)).unwrap_or(0),
         };
         let mut message = ShownMessage::new(raw, |name, arg| self.value(name, arg), typewriter);
         message.lines.ruby_size = self.ruby_size();
