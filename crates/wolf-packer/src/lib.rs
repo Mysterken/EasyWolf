@@ -1,6 +1,7 @@
 //! Zero-toolchain repacking of a WOLF RPG game onto the released `EASYWolf` runtimes.
 pub mod apk;
 pub mod axml;
+pub mod compress;
 pub mod desktop;
 pub mod discovery;
 pub mod error;

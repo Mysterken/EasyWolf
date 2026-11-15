@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use crate::compress::{self, CompressProfile};
 use crate::discovery::{Game, IconKind};
 use crate::error::{PackError, Result};
 use crate::icon;
@@ -117,6 +118,19 @@ pub fn patch_manifest_json(json: &str, title: &str) -> Result<String> {
 /// # Errors
 /// I/O errors, and [`PackError::Unsupported`] for more than 65 534 files or 4 GiB.
 pub fn write_game_zip<W: Write>(game: &Game, out: W) -> Result<W> {
+    write_game_zip_with_compress(game, out, CompressProfile::None)
+}
+
+/// [`write_game_zip`] with the PNGs stored as `profile` optimizes them (the game's own files are
+/// only read).
+///
+/// # Errors
+/// As [`write_game_zip`].
+pub fn write_game_zip_with_compress<W: Write>(
+    game: &Game,
+    out: W,
+    profile: CompressProfile,
+) -> Result<W> {
     let mut writer = ZipWriter::new(out);
     writer.add("Game.ini", &game.game_ini_bytes()?, EntryOptions::stored(1))?;
     let mut files = game.data_files()?;
@@ -124,6 +138,7 @@ pub fn write_game_zip<W: Write>(game: &Game, out: W) -> Result<W> {
     files.sort_by(|a, b| a.path.cmp(&b.path));
     for file in files {
         let data = fs::read(&file.source).map_err(|source| PackError::io(&file.source, source))?;
+        let data = compress::optimize_asset_bytes(&file.path, &data, profile);
         writer.add(&file.path, &data, EntryOptions::stored(1))?;
     }
     writer.finish()
@@ -147,6 +162,19 @@ fn safe_relative(name: &str) -> Option<PathBuf> {
 /// # Errors
 /// [`PackError::Malformed`] for a template without an `index.html`, I/O and image errors.
 pub fn assemble_web(game: &Game, template: &[u8], out_dir: &Path) -> Result<PathBuf> {
+    assemble_web_with_compress(game, template, out_dir, CompressProfile::None)
+}
+
+/// [`assemble_web`] with the PNGs of `game.zip` optimized as `profile` says.
+///
+/// # Errors
+/// As [`assemble_web`].
+pub fn assemble_web_with_compress(
+    game: &Game,
+    template: &[u8],
+    out_dir: &Path,
+    profile: CompressProfile,
+) -> Result<PathBuf> {
     let archive = ZipArchive::parse(template)?;
     // The template may keep its files in one wrapper folder.
     let prefix = archive
@@ -195,7 +223,7 @@ pub fn assemble_web(game: &Game, template: &[u8], out_dir: &Path) -> Result<Path
     }
     let zip_path = root.join(GAME_ZIP);
     let file = fs::File::create(&zip_path).map_err(|source| PackError::io(&zip_path, source))?;
-    let mut buffered = write_game_zip(game, BufWriter::new(file))?;
+    let mut buffered = write_game_zip_with_compress(game, BufWriter::new(file), profile)?;
     buffered
         .flush()
         .map_err(|source| PackError::io(&zip_path, source))?;
@@ -399,5 +427,73 @@ mod tests {
         assert_eq!(safe_relative("a/b.txt"), Some(PathBuf::from("a/b.txt")));
         assert_eq!(safe_relative("a/../b"), None);
         assert_eq!(safe_relative("c:evil"), None);
+    }
+
+    fn png_game() -> (tempfile::TempDir, Game) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        make_game(&root, true);
+        crate::compress::fixture::add_pngs(&root);
+        let game = Game::discover(&root).unwrap();
+        (dir, game)
+    }
+
+    #[test]
+    fn game_zip_holds_optimized_pngs_when_asked() {
+        use crate::compress::fixture::{color_type, noisy_png};
+        let (_dir, game) = png_game();
+        let original = noisy_png();
+        let rgba = |png: &[u8]| image::load_from_memory(png).unwrap().to_rgba8();
+        let read = |zip: &[u8], name: &str| {
+            let archive = ZipArchive::parse(zip).unwrap();
+            archive.read(archive.find(name).unwrap()).unwrap()
+        };
+
+        let plain = write_game_zip(&game, Vec::new()).unwrap();
+        assert_eq!(read(&plain, "Data/Pic/Face.png"), original);
+        for profile in [CompressProfile::Lossless, CompressProfile::Lossy] {
+            let zip = write_game_zip_with_compress(&game, Vec::new(), profile).unwrap();
+            let archive = ZipArchive::parse(&zip).unwrap();
+            assert!(
+                archive.entries().iter().all(|entry| entry.method == 0),
+                "entries stay stored"
+            );
+            let face = read(&zip, "Data/Pic/Face.png");
+            let tiles = read(&zip, "Data/MapChip/Tiles.png");
+            assert!(face.len() < original.len() && tiles.len() < original.len());
+            assert_eq!(rgba(&tiles), rgba(&original));
+            assert_eq!(color_type(&tiles), 6);
+            if profile == CompressProfile::Lossy {
+                assert_eq!(color_type(&face), 3);
+            } else {
+                assert_eq!(rgba(&face), rgba(&original));
+            }
+            assert_eq!(
+                read(&zip, "Data/BasicData/Game.dat"),
+                read(&plain, "Data/BasicData/Game.dat")
+            );
+        }
+        assert_eq!(
+            fs::read(game.root.join("Data/Pic/Face.png")).unwrap(),
+            original,
+            "the game's own files are not touched"
+        );
+    }
+
+    #[test]
+    fn a_web_package_can_hold_compressed_pngs() {
+        let (dir, game) = png_game();
+        let root = assemble_web_with_compress(
+            &game,
+            &template(),
+            &dir.path().join("out"),
+            CompressProfile::Lossy,
+        )
+        .unwrap();
+        let bytes = fs::read(root.join(GAME_ZIP)).unwrap();
+        let zip = ZipArchive::parse(&bytes).unwrap();
+        let face = zip.read(zip.find("Data/Pic/Face.png").unwrap()).unwrap();
+        assert!(face.len() < crate::compress::fixture::noisy_png().len());
+        assert_eq!(crate::compress::fixture::color_type(&face), 3);
     }
 }
