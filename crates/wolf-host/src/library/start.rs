@@ -6,8 +6,9 @@
 //!
 //! The file layers and the engine are `Rc`-based and stay on the thread that plays: the worker
 //! opens its own copy of the files to read from, and hands over plain data (the decoded game,
-//! [`EnginePrep`], and for a `.zip` the opened directory). The playing thread opens the files
-//! again (a folder or the index of a `.wolf` archive), which reads no asset.
+//! [`EnginePrep`], and for a `.zip` the opened directory, for a folder the tables of its `.wolf`
+//! archives). The playing thread mounts the files again over those (a folder, the archive files
+//! opened once more), which reads no asset and no archive table a second time.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -15,6 +16,7 @@ use std::thread::JoinHandle;
 
 use super::{DiskLibrary, Session, equip_host, font_files_in, refusal_message, seed_random};
 use crate::containers::RegistrySeed;
+use crate::files::DirLayers;
 use crate::sideload::{GameDescriptor, locate_game_dir};
 use crate::zip_files::{ZipFiles, layer_zip, open_zip_parts};
 use crate::{AssetLoader, EngineHost, EnginePrep, GameFiles, LoadedGame, PatchStore};
@@ -41,8 +43,8 @@ pub(super) struct StartRequest {
 
 /// Where the files of a prepared game are read from, to open them again on the playing thread.
 enum StartSource {
-    /// A folder: the `Data` folder of the game.
-    Dir(PathBuf),
+    /// A folder: the `Data` folder of the game, with the tables of its archives read.
+    Dir(DirLayers),
     /// The opened directory of a `.zip` file.
     Zip(ZipFiles),
 }
@@ -168,18 +170,18 @@ fn prepare(request: StartRequest) -> Result<PreparedStart, String> {
             .first()
             .map(|dir| font_files_in(dir))
             .unwrap_or_default();
-        let files = crate::open_dir_files_with(&found.data_dir, &registry);
-        (StartSource::Dir(found.data_dir), files, fonts)
+        // The tables of the archives are read here, once; the playing thread mounts them.
+        let layers = DirLayers::open(&found.data_dir, &registry);
+        let files = layers.files(&registry);
+        (StartSource::Dir(layers), files, fonts)
     };
     let files = patched_with(request.patches.as_ref(), &request.slug, files);
     let loaded = AssetLoader::load_from(Some(files));
     if let Some(refusal) = loaded.refusal {
         return Err(refusal_message(refusal, request.key_file.as_deref()));
     }
-    let mut prep = EnginePrep::new(&loaded);
-    prep.add_game_fonts(fonts);
-    #[cfg(not(target_arch = "wasm32"))]
-    prep.use_system_fonts();
+    // The fonts are matched to the families the game names once, with all they come from.
+    let prep = EnginePrep::new_with_fonts(&loaded, fonts);
     // The files stay with the worker; the playing thread opens its own.
     let (loaded, _files) = loaded.detach_files();
     log::debug!("{}: prepared", request.title);
@@ -238,7 +240,10 @@ impl DiskLibrary {
         } = prepared;
         let (files, data_dir) = match source {
             StartSource::Zip(zip) => (layer_zip(zip, &self.registry), None),
-            StartSource::Dir(dir) => (crate::open_dir_files_with(&dir, &self.registry), Some(dir)),
+            StartSource::Dir(layers) => (
+                layers.files(&self.registry),
+                Some(layers.data_dir().to_path_buf()),
+            ),
         };
         let scan_files = needs_scan_files.then(|| Rc::clone(&files));
         let files = self.patched(game, files);
