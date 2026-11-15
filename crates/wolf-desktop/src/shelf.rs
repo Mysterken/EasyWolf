@@ -41,6 +41,7 @@ use crate::options::PackCommand;
 use crate::pack::{self, PackRequest, Target, Update};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
 use crate::templates::{self, Source};
+use crate::unpack;
 
 /// The window's size, in logical pixels, when it opens.
 const WINDOW_SIZE: (f64, f64) = (1280.0, 720.0);
@@ -178,7 +179,7 @@ impl Shelf {
         self
     }
 
-    /// Opens the export sheet for the game folder `path`, which the shelf does not list.
+    /// Opens the export sheet for the game folder or archive `path`, which the shelf does not list.
     fn open_package_path(&mut self, path: PathBuf) {
         match pack::inspect(&path) {
             Ok(info) => {
@@ -197,14 +198,7 @@ impl Shelf {
         let Some(game) = self.games.get(at) else {
             return;
         };
-        if game.is_archive || game.is_installable {
-            let message = format!(
-                "{} is an archive: unpack it into a folder to package it.",
-                game.title
-            );
-            self.screen.set_message(Some(&message), false);
-            return;
-        }
+        // A game kept as a `.zip`, `.7z` or `.rar` is unpacked for the run: no folder is needed.
         match pack::inspect(&game.source_path) {
             Ok(info) => {
                 self.pack_path = None;
@@ -302,6 +296,7 @@ impl Shelf {
             targets,
             out: PathBuf::from(out),
             compress: self.pack_defaults.compress,
+            arch: self.pack_defaults.arch,
             source,
             android_key: (!key.is_empty())
                 .then(|| PathBuf::from(key))
@@ -387,14 +382,17 @@ impl Shelf {
         }
     }
 
-    /// A game folder was added by a drop: offers to play it or to package it. Archives and single
-    /// files are only added.
+    /// A game folder, or a `.zip`, `.7z` or `.rar` archive, was added by a drop: offers to play it
+    /// or to package it. Other single files are only added.
     fn offer_dropped(&mut self, added: &Path) {
-        if !added.is_dir() {
+        let archive = unpack::is_archive(added);
+        if !added.is_dir() && !archive {
             return;
         }
+        // The games of a dropped folder are folders; a dropped archive is itself the game.
         let Some(at) = self.games.iter().position(|game| {
-            !game.is_archive && !game.is_installable && game.source_path.starts_with(added)
+            (archive || (!game.is_archive && !game.is_installable))
+                && game.source_path.starts_with(added)
         }) else {
             return;
         };
@@ -941,6 +939,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pack::Arch;
     use pretty_assertions::assert_eq;
     use wolf_host::{ModalSpot, SettingsPresentation, SettingsTab};
 
@@ -1081,14 +1080,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A ZIP archive of a loose game below `MyGame/`, written to `dir/name`.
+    fn zipped_game(dir: &Path, name: &str) -> PathBuf {
+        use wolf_host::sideload::test_support::zip;
+        let bytes = zip(&[
+            (&b"MyGame/Data/BasicData/Game.dat"[..], &b"x"[..], true),
+            (b"MyGame/Game.exe", b"MZ", true),
+        ]);
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
     #[test]
-    fn an_archive_or_a_missing_game_opens_no_export_sheet() {
-        let root = scratch("pack-archive");
+    fn a_missing_game_or_a_folder_with_none_opens_no_export_sheet() {
+        let root = scratch("pack-missing");
         let out = root.join("exports");
-        let zip = root.join("g.zip");
-        let mut shelf = packing_shelf(&root, vec![listed("Zipped", &zip, true)], &out);
-        shelf.handle(LauncherUiEvent::OpenPackage(0));
-        assert!(!shelf.screen.package_is_open());
+        let mut shelf = packing_shelf(&root, Vec::new(), &out);
         shelf.handle(LauncherUiEvent::OpenPackage(7));
         assert!(!shelf.screen.package_is_open());
         let not_a_game = root.join("empty");
@@ -1096,6 +1105,60 @@ mod tests {
         shelf.games = vec![listed("Empty", &not_a_game, false)];
         shelf.handle(LauncherUiEvent::OpenPackage(0));
         assert!(!shelf.screen.package_is_open());
+        // An archive with no game in it says so instead of opening the sheet.
+        let bad = root.join("bad.zip");
+        std::fs::write(&bad, b"not an archive").unwrap();
+        shelf.games = vec![listed("Bad", &bad, true)];
+        shelf.handle(LauncherUiEvent::OpenPackage(0));
+        assert!(!shelf.screen.package_is_open());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_archive_card_opens_the_export_sheet_and_is_packaged_from_the_archive() {
+        let root = scratch("pack-archive-card");
+        let out = root.join("exports");
+        let archive = zipped_game(&root.join("Games"), "Zipped.zip");
+        let templates = root.join("templates");
+        std::fs::create_dir_all(&templates).unwrap();
+        std::fs::write(
+            templates.join(Target::Linux.artifact(Arch::X86_64).unwrap()),
+            b"\x7fELF fake",
+        )
+        .unwrap();
+        let mut shelf = packing_shelf(&root, vec![listed("Zipped", &archive, true)], &out);
+        shelf.pack_defaults.template_dir = Some(templates);
+        assert_eq!(shelf.handle(LauncherUiEvent::OpenPackage(0)), None);
+        assert!(shelf.screen.package_is_open());
+        assert_eq!(shelf.screen.package_form().game, 0);
+        shelf
+            .screen
+            .set_package_targets(false, true, false, false, false);
+        shelf.handle(LauncherUiEvent::RunPackage(0));
+        let (state, text) = wait_for_the_export(&mut shelf);
+        assert_eq!(state, wolf_host::PackageState::Done, "{text}");
+        let built: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().collect();
+        assert_eq!(built.len(), 1);
+        assert!(built[0].path().join("Game").is_file());
+        assert!(built[0].path().join("Data/BasicData/Game.dat").is_file());
+        assert!(archive.is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_architecture_of_pack_is_the_one_of_the_sheets_request() {
+        let root = scratch("pack-arch");
+        let game = packable_game(&root, "A");
+        let mut shelf = packing_shelf(&root, vec![listed("A", &game, false)], &root.join("o"));
+        let form = PackageForm {
+            game: 0,
+            windows: true,
+            out_dir: "/out".to_owned(),
+            ..PackageForm::default()
+        };
+        assert_eq!(shelf.package_request(&form).unwrap().arch, Arch::X86_64);
+        shelf.pack_defaults.arch = Arch::Arm64;
+        assert_eq!(shelf.package_request(&form).unwrap().arch, Arch::Arm64);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1122,7 +1185,11 @@ mod tests {
         let game = packable_game(&root, "Run Game");
         let templates = root.join("templates");
         std::fs::create_dir_all(&templates).unwrap();
-        std::fs::write(templates.join(Target::Linux.artifact()), b"\x7fELF fake").unwrap();
+        std::fs::write(
+            templates.join(Target::Linux.artifact(Arch::X86_64).unwrap()),
+            b"\x7fELF fake",
+        )
+        .unwrap();
         let out = root.join("exports");
         let mut shelf = packing_shelf(&root, vec![listed("Run Game", &game, false)], &out);
         shelf.pack_defaults.template_dir = Some(templates);
@@ -1214,10 +1281,28 @@ mod tests {
         // "Package for Platforms..." asks for the export sheet of that game.
         shelf.screen.back();
         assert!(!shelf.screen.has_dialog());
-        // A drop that is a file, or a folder the shelf does not list, offers nothing.
+        // A drop that is no folder or archive, or a folder the shelf does not list, offers
+        // nothing.
         shelf.offer_dropped(&root.join("nothing.zip"));
         shelf.offer_dropped(&root.join("elsewhere"));
+        let note = root.join("note.txt");
+        std::fs::write(&note, b"x").unwrap();
+        shelf.offer_dropped(&note);
         assert!(!shelf.screen.has_dialog());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_dropped_archive_is_offered_play_or_package_too() {
+        let root = scratch("pack-drop-zip");
+        let archive = zipped_game(&root.join("Games"), "Dropped.zip");
+        let mut shelf = packing_shelf(
+            &root,
+            vec![listed("Dropped", &archive, true)],
+            &root.join("o"),
+        );
+        shelf.offer_dropped(&archive);
+        assert!(shelf.screen.has_dialog());
         let _ = std::fs::remove_dir_all(root);
     }
 

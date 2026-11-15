@@ -55,6 +55,7 @@ mod shelf;
 mod templates;
 mod tick_source;
 mod timer;
+mod unpack;
 mod wgpu_presenter;
 
 use std::ffi::OsString;
@@ -251,6 +252,7 @@ pub fn run(
             targets: Some(targets),
             out,
             compress,
+            arch,
             template_dir,
             release_tag,
             android_key,
@@ -260,6 +262,7 @@ pub fn run(
                 targets,
                 out,
                 compress,
+                arch,
                 template_dir,
                 release_tag,
                 android_key,
@@ -478,12 +481,15 @@ fn template_cache() -> Option<PathBuf> {
     })
 }
 
-/// The request `--pack GAME --targets ...` makes: the game must be a folder with a game in it.
+/// The request `--pack GAME --targets ...` makes: the game must be a folder, or a `.zip`, `.7z` or
+/// `.rar` archive, with a game in it.
+#[allow(clippy::too_many_arguments)]
 fn pack_request(
     game: PathBuf,
     targets: Vec<pack::Target>,
     out: Option<PathBuf>,
     compress: pack::Compress,
+    arch: pack::Arch,
     template_dir: Option<PathBuf>,
     release_tag: Option<String>,
     android_key: Option<PathBuf>,
@@ -499,6 +505,7 @@ fn pack_request(
         title: None,
         targets,
         compress,
+        arch,
         source: match template_dir {
             Some(dir) => templates::Source::Dir(dir),
             None => templates::Source::Release { tag: release_tag },

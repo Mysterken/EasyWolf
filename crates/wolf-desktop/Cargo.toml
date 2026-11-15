@@ -57,6 +57,8 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde_json = "1"
+# The folder a `.zip`, `.7z` or `.rar` game is unpacked into for `--pack`; deleted when the run ends.
+tempfile = "3"
 
 [dev-dependencies]
 pretty_assertions = "1.4"

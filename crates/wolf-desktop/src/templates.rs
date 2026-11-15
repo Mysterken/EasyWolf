@@ -3,7 +3,8 @@
 //! the GitHub release and how they are checked against its `SHA256SUMS.txt`.
 //!
 //! A template is one of the files the release publishes (`easywolf-windows-x86_64.exe`,
-//! `easywolf-android.apk`, ...): the runtime itself, which holds no game. It comes from a folder
+//! `easywolf-android.apk`, ...): the runtime itself, which holds no game. The Windows and Linux
+//! ones come once per [`Arch`] (`--arch`). It comes from a folder
 //! the creator names (`--template-dir`, no network), from the cache of an earlier run, or from the
 //! release, in that order. Nothing is cached before its SHA-256 matches the release's list, and a
 //! cached file is used again only while it still matches.
@@ -36,6 +37,52 @@ const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 
 /// How long one download may take in all.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// The processor a desktop template is built for, as `--arch` names it. macOS (one universal zip),
+/// Android (one APK) and Web (one zip) have a single release file whatever the architecture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Arch {
+    /// 64-bit Intel/AMD.
+    #[default]
+    X86_64,
+    /// 32-bit Intel/AMD (Windows only).
+    X86,
+    /// 64-bit ARM.
+    Arm64,
+}
+
+impl Arch {
+    /// The spelling of `--arch`, in the order the help lists them.
+    pub const NAMES: [(&'static str, Self); 3] = [
+        ("x86_64", Self::X86_64),
+        ("x86", Self::X86),
+        ("arm64", Self::Arm64),
+    ];
+
+    /// The Windows runtime the release publishes for this architecture.
+    pub const fn windows_artifact(self) -> &'static str {
+        match self {
+            Self::X86_64 => "easywolf-windows-x86_64.exe",
+            Self::X86 => "easywolf-windows-x86.exe",
+            Self::Arm64 => "easywolf-windows-arm64.exe",
+        }
+    }
+
+    /// The Linux runtime the release publishes for this architecture.
+    ///
+    /// # Errors
+    /// A sentence: the release has no 32-bit Linux runtime.
+    pub fn linux_artifact(self) -> Result<&'static str, String> {
+        match self {
+            Self::X86_64 => Ok("easywolf-linux-x86_64"),
+            Self::Arm64 => Ok("easywolf-linux-arm64"),
+            Self::X86 => Err(
+                "there is no 32-bit (x86) Linux runtime: use --arch x86_64 or arm64 for Linux"
+                    .to_owned(),
+            ),
+        }
+    }
+}
 
 /// The operating systems whose cache folder differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,6 +399,27 @@ mod tests {
 
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn each_architecture_has_its_own_release_files() {
+        assert_eq!(Arch::default(), Arch::X86_64);
+        let windows: Vec<_> = Arch::NAMES
+            .iter()
+            .map(|(_, a)| a.windows_artifact())
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                "easywolf-windows-x86_64.exe",
+                "easywolf-windows-x86.exe",
+                "easywolf-windows-arm64.exe"
+            ]
+        );
+        assert_eq!(Arch::X86_64.linux_artifact(), Ok("easywolf-linux-x86_64"));
+        assert_eq!(Arch::Arm64.linux_artifact(), Ok("easywolf-linux-arm64"));
+        let error = Arch::X86.linux_artifact().unwrap_err();
+        assert!(error.contains("x86") && error.contains("Linux"), "{error}");
+    }
 
     const TAG: &str = "v0.1.0-alpha";
     const FILE: &str = "easywolf-web.zip";
