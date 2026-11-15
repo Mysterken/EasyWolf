@@ -122,15 +122,14 @@ fn draw_ground_pass(framebuffer: &mut FrameBuffer, camera: &Camera2D, scene: &Sc
     }
 }
 
-/// The characters, then what pass 0 left of every layer.
+/// The characters with the triangle (▲) tiles between them by row, then what
+/// is left of every layer: Game.exe's passes `(1, row)` in the character sort
+/// and `(2, -1)`, the same triangle rule as [`render_scene_stacked`]. A
+/// triangle tile on a row above a character's foot row is behind it, so a
+/// sprite taller than its tile (the heroine asleep, her head on a pillow one
+/// row up) is drawn over the pillow, not under it.
 fn draw_after_ground_pass(framebuffer: &mut FrameBuffer, camera: &Camera2D, scene: &Scene<'_>) {
-    render_entities(
-        framebuffer,
-        camera,
-        scene.entities,
-        scene.tilemap.texture,
-        scene.tilemap.tile_size,
-    );
+    draw_characters_and_triangles(framebuffer, camera, scene);
     for layer in 0..scene.tilemap.map.layer_count as usize {
         render_layer(
             framebuffer,
@@ -925,6 +924,60 @@ mod tests {
         // Above the triangle, the character is behind it: the tile is not
         // reached by the sprite, the ground stays.
         let above = triangle_frame(0);
+        assert_eq!(above.get_pixel(2, TILE + 2), Some(Color::RED));
+        assert_eq!(above.get_pixel(2, 2 * TILE + 2), Some(Color::GREEN));
+    }
+
+    /// [`triangle_frame`] drawn in the legacy order ([`render_scene_with`]).
+    fn legacy_triangle_frame(row: i32) -> FrameBuffer {
+        use wolf_parsers::tileset::passability::TRIANGLE_ABOVE;
+        let map = test_map(1, 3, &[&[1, 1, 1], &[0, 3, 0]]);
+        let mut tileset = test_tileset();
+        tileset.passability_flags[wolf_core::collision::BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
+        let tiles = solid_tiles_texture(TILE);
+        let player = Player::new(0, row);
+        let sheet = tall_sheet();
+        let entities = [RenderEntity::player(&player, &sheet, TILE)];
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &entities,
+            panorama: None,
+            fog: None,
+        };
+        let mut fb = FrameBuffer::new(TILE, 3 * TILE);
+        render_scene_with(
+            &mut fb,
+            &Camera2D::new(TILE, 3 * TILE),
+            &scene,
+            Color::BLACK,
+            &mut SceneInsets {
+                behind_ground: &mut nothing,
+                over_ground: &mut nothing,
+                zoom: None,
+            },
+        );
+        fb
+    }
+
+    #[test]
+    fn the_legacy_order_draws_a_triangle_tile_by_row_with_the_characters() {
+        // Game.exe's pass (1, row) sorts the triangle tiles in with the
+        // characters, in the legacy order too: a sprite one row below the
+        // tile covers it (the heroine's head over her pillow), one on its
+        // row or above is covered by it.
+        let on_it = legacy_triangle_frame(1);
+        assert_eq!(on_it.get_pixel(2, TILE + 2), Some(Color::RED), "hidden");
+        assert_eq!(on_it.get_pixel(2, 1), Some(PLAYER), "the head shows");
+        let below = legacy_triangle_frame(2);
+        assert_eq!(below.get_pixel(2, TILE + 2), Some(PLAYER), "in front");
+        let above = legacy_triangle_frame(0);
         assert_eq!(above.get_pixel(2, TILE + 2), Some(Color::RED));
         assert_eq!(above.get_pixel(2, 2 * TILE + 2), Some(Color::GREEN));
     }

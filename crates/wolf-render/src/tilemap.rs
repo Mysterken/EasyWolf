@@ -30,8 +30,11 @@ pub enum StarFilter {
     /// layers from the bottom, up to the first star or triangle tile. A
     /// plain tile above such a tile is left to the later passes.
     GroundPass,
-    /// What [`Self::GroundPass`] leaves: star and triangle tiles, and the
-    /// tiles above one in their cell.
+    /// What [`Self::GroundPass`] leaves, less the triangle (▲) tiles: the
+    /// star tiles and the tiles above a star or triangle tile in their cell.
+    /// The triangle tiles are Game.exe's pass `(1, row)`, drawn with the
+    /// characters by row ([`Self::TriangleChipsOnly`]); this is its pass
+    /// `(2, -1)`, after every character.
     AfterGroundPass,
     /// The star (★) tiles only: always drawn over the characters and the
     /// triangle tiles.
@@ -251,7 +254,10 @@ pub fn render_layer_rows(
                 StarFilter::NonStarOnly => !above,
                 StarFilter::StarOnly => above,
                 StarFilter::GroundPass => !above && !stopped_below(view, layer_index, cell),
-                StarFilter::AfterGroundPass => above || stopped_below(view, layer_index, cell),
+                StarFilter::AfterGroundPass => {
+                    (above || stopped_below(view, layer_index, cell))
+                        && !view.tileset.is_triangle_above(slot)
+                }
                 StarFilter::StarChipsOnly => view.tileset.is_star_above(slot),
                 StarFilter::TriangleChipsOnly => view.tileset.is_triangle_above(slot),
             };
