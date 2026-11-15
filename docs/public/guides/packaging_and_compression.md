@@ -5,6 +5,7 @@ This guide covers how to package games for distribution across Desktop, Android,
 <details open class="page-toc">
   <summary>📑 Table of Contents</summary>
   <ul>
+    <li><a href="#plug-and-play-packaging-wolf-desktop---pack">Plug-and-Play Packaging (wolf-desktop --pack)</a></li>
     <li><a href="#packaging-standalone-binaries">Packaging Standalone Binaries</a></li>
     <li><a href="#web-streaming-packages--tools-zip_game-py">Web Streaming Packages (tools/zip_game.py)</a></li>
     <li><a href="#asset-compression-techniques">Asset Compression Techniques</a></li>
@@ -66,6 +67,20 @@ This guide covers how to package games for distribution across Desktop, Android,
     <pre><code class="language-bash hljs" id="pkg-output-code">python3 tools/package_desktop.py --platform windows --game "./MyWolfGame" --out-dir dist/</code></pre>
   </div>
 </div>
+
+## Plug-and-Play Packaging (`wolf-desktop --pack`)
+
+The fastest way to ship a game needs nothing but the `wolf-desktop` download: it fetches the released EasyWolf runtimes for the platforms you pick (once, verified against `SHA256SUMS.txt`, then cached for offline use) and repacks them with your game in pure Rust, with no compiler, `llvm-rc`, `aapt`, `zipalign`, `apksigner`, Android SDK or Docker.
+
+```bash
+# Headless
+wolf-desktop --pack path/to/MyGame --targets windows,linux,macos,android,web --out ./builds
+
+# Or on screen: the Console Shelf's Export sheet (also reached by dropping a game folder on the window)
+wolf-desktop --pack
+```
+
+`--targets` takes `windows`, `linux`, `macos`, `android`, `web` or `all`; `--template-dir DIR` reads the release files from a folder (no network), `--release-tag TAG` pins a release, `--android-key PEM` signs the APK with your own key. `--compress` is accepted but not applied by `--pack` yet (the files are packaged as they are, with a note): run `tools/compress_release.py` on the output for the profiles below. The full reference is in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack) and the [mobile and web guide](packaging_mobile_web.html). The Python tools below also accept `--prebuilt [--template ...]`, which skips their build step and delegates to `wolf-desktop --pack`.
 
 ## Packaging Standalone Binaries
 

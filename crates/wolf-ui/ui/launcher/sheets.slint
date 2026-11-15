@@ -27,8 +27,11 @@ export component ActionSheet inherits Sheet {
     callback move-patch-down(int, int);
     callback move-patch-up(int, int);
     callback open-game-settings(int);
+    callback open-package(int);
     callback open-patches(int);
     callback open-saves(int);
+    // Whether the front end packages games: the desktop's "Export / Package" row shows only then.
+    in property <bool> package-available: false;
     in property <[PatchItem]> patch-items;
     in property <bool> patches-any-enabled;
     in property <bool> patches-available;
@@ -64,7 +67,7 @@ export component ActionSheet inherits Sheet {
     property <bool> focus-patches: root.compact && root.patches-game >= 0;
 
     // The launch button, then the rows of the settings, the favorite and the details, and two gaps.
-    property <length> top-rows-h: root.focus-patches ? 0px : root.play-h + 3 * root.head-h + 2 * root.sheet-gap;
+    property <length> top-rows-h: root.focus-patches ? 0px : root.play-h + 3 * root.head-h + 2 * root.sheet-gap + (root.package-available ? root.head-h + root.sheet-gap : 0px);
 
     // What the sheet holds besides the patch list when the patches are open: its padding, the rows
     // (the game, the launch button, the settings, two section headers, the removal) and the gaps
@@ -125,6 +128,8 @@ export component ActionSheet inherits Sheet {
     }
     out property <Spot> favorite-row-spot: favorite-row.spot;
     out property <Spot> edit-row-spot: edit-row.spot;
+    out property <Spot> package-row-spot: package-row.spot;
+    out property <bool> package-row-shown: package-row.visible;
 
     // The patch list scrolls over at least its own height, so its empty note sits at the top.
     out property <bool> patch-list-fills: patch-list.content-height >= patch-list.height;
@@ -324,6 +329,47 @@ export component ActionSheet inherits Sheet {
                     }
                     Text {
                         text: "Change the title, version and icon shown here";
+                        color: Pal.muted;
+                        font-size: 11.5px;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ArrowRightIcon {
+                        fg: Pal.muted;
+                    }
+                }
+            }
+            // Export / Package: opens the sheet that builds standalone versions of the game.
+            package-row := RowBox {
+                visible: root.package-available && !root.focus-patches && !root.action-item.is-installable;
+                height: (root.package-available && !root.focus-patches && !root.action-item.is-installable) ? root.head-h : 0px;
+                clicked => {
+                    root.action-open = false;
+                    root.saves-game = -1;
+                    root.patches-game = -1;
+                    root.open-package(root.action-item.id);
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ArchiveBoxIcon {
+                        fg: Pal.text;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: "Export / Package...";
+                        color: Pal.text;
+                        font-size: 14px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Build Windows, Linux, macOS, Android and Web versions";
                         color: Pal.muted;
                         font-size: 11.5px;
                         overflow: elide;
@@ -1421,6 +1467,367 @@ export component PostExtractSheet inherits Sheet {
                     root.post-extract-archive-open = false;
                     root.delete-archive-file(root.post-extract-archive-path);
                 }
+            }
+        }
+    }
+}
+
+// One platform of the export sheet: its name, a line about what it makes, and a switch.
+component PlatformRow inherits RowBox {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> locked: false;
+    in-out property <bool> on;
+    height: 48px;
+    enabled: !root.locked;
+    clicked => {
+        root.on = !root.on;
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.title;
+            color: Pal.text;
+            font-size: 14px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            text: root.note;
+            color: Pal.muted;
+            font-size: 11.5px;
+            overflow: elide;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            on: root.on;
+            clicked => {
+                if (!root.locked) {
+                    root.on = !root.on;
+                }
+            }
+        }
+    }
+}
+
+// Export / Package: the title and icon of a game, the platforms to build for, where the builds go
+// and (for Android) which key signs the APK. The host runs the work and says how it went in
+// `export-status`; `export-state` is 0 before it, 1 while it runs, 2 when it succeeded, 3 when not.
+export component ExportSheet inherits Sheet {
+    // A cursor is in one of the sheet's fields: the keyboard is up.
+    out property <bool> text-focused: title-field.focused || out-field.focused || key-field.focused;
+    in-out property <bool> export-open;
+    in-out property <int> export-game: -1;
+    in-out property <string> export-title;
+    in property <string> export-summary;
+    in property <image> export-icon;
+    in property <bool> export-has-icon: false;
+    in-out property <bool> export-windows: true;
+    in-out property <bool> export-linux: false;
+    in-out property <bool> export-macos: false;
+    in-out property <bool> export-android: false;
+    in-out property <bool> export-web: false;
+    in-out property <string> export-out;
+    in-out property <string> export-key;
+    in property <string> export-status;
+    in property <int> export-state: 0;
+    property <bool> busy: root.export-state == 1;
+    property <bool> any-platform: root.export-windows || root.export-linux || root.export-macos || root.export-android || root.export-web;
+    callback run-export(int);
+    callback open-export-folder();
+    out property <Spot> title-field-spot: title-field.spot;
+    out property <Spot> out-field-spot: out-field.spot;
+    out property <Spot> key-field-spot: key-field.spot;
+    out property <Spot> windows-spot: windows-row.spot;
+    out property <Spot> linux-spot: linux-row.spot;
+    out property <Spot> macos-spot: macos-row.spot;
+    out property <Spot> android-spot: android-row.spot;
+    out property <Spot> web-spot: web-row.spot;
+    out property <Spot> run-spot: run-btn.spot;
+    out property <Spot> cancel-spot: cancel-btn.spot;
+    out property <Spot> folder-spot: folder-btn.spot;
+
+    wide: true;
+    card-width: 560px;
+    open: root.export-open;
+    card-height: sheet-col.preferred-height;
+    dismiss => {
+        if (!root.busy) {
+            root.export-open = false;
+        }
+    }
+    Flickable {
+        content-width: self.width;
+        content-height: sheet-col.preferred-height;
+        sheet-col := VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            alignment: start;
+            HorizontalLayout {
+                height: 32px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Dot {
+                        size: 8px;
+                        fg: Pal.primary;
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Export / Package";
+                    color: Pal.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                SheetClose {
+                    clicked => {
+                        if (!root.busy) {
+                            root.export-open = false;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 60px;
+                spacing: 12px;
+                Rectangle {
+                    width: 52px;
+                    height: 52px;
+                    y: 8px;
+                    background: Pal.surface-well;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Pal.outline;
+                    clip: true;
+                    if root.export-has-icon: Image {
+                        source: root.export-icon;
+                        image-rendering: pixelated;
+                        image-fit: contain;
+                        x: 2px;
+                        y: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height - 4px;
+                    }
+                    if !root.export-has-icon: GamepadGlyph {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    Text {
+                        height: 16px;
+                        text: "Game Title";
+                        color: Pal.muted;
+                        font-size: 12px;
+                        font-weight: 700;
+                    }
+                    title-field := FieldBox {
+                        placeholder: "The game's own title";
+                        text <=> root.export-title;
+                    }
+                }
+            }
+            Text {
+                height: 16px;
+                text: root.export-summary;
+                color: Pal.dim;
+                font-size: 11.5px;
+                overflow: elide;
+            }
+            Text {
+                height: 16px;
+                text: "Platforms";
+                color: Pal.muted;
+                font-size: 12px;
+                font-weight: 700;
+            }
+            windows-row := PlatformRow {
+                title: "Windows";
+                note: "Game.exe with the game's icon (64-bit)";
+                locked: root.busy;
+                on <=> root.export-windows;
+            }
+            linux-row := PlatformRow {
+                title: "Linux / Steam Deck";
+                note: "A Game binary and a desktop entry (64-bit)";
+                locked: root.busy;
+                on <=> root.export-linux;
+            }
+            macos-row := PlatformRow {
+                title: "macOS";
+                note: "A universal .app bundle";
+                locked: root.busy;
+                on <=> root.export-macos;
+            }
+            android-row := PlatformRow {
+                title: "Android";
+                note: "A signed .apk that opens straight into the game";
+                locked: root.busy;
+                on <=> root.export-android;
+            }
+            web-row := PlatformRow {
+                title: "Web / PWA";
+                note: "A static site for itch.io, GitHub Pages or any host";
+                locked: root.busy;
+                on <=> root.export-web;
+            }
+            VerticalLayout {
+                height: 60px;
+                spacing: 4px;
+                Text {
+                    height: 16px;
+                    text: "Output Folder";
+                    color: Pal.muted;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+                out-field := FieldBox {
+                    placeholder: "Where the builds go";
+                    text <=> root.export-out;
+                }
+            }
+            VerticalLayout {
+                visible: root.export-android;
+                height: root.export-android ? 60px : 0px;
+                spacing: 4px;
+                Text {
+                    height: 16px;
+                    text: root.export-key == "" ? "Android Signing Key: Auto Creator Key" : "Android Signing Key (PEM file)";
+                    color: Pal.muted;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+                key-field := FieldBox {
+                    placeholder: "Leave empty for the Auto Creator Key";
+                    text <=> root.export-key;
+                }
+            }
+            if root.export-state != 0: Rectangle {
+                height: 112px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: root.export-state == 3 ? Pal.danger-tint : Pal.outline;
+                background: root.export-state == 3 ? Pal.danger-faint : Pal.surface-well;
+                clip: true;
+                Text {
+                    x: 10px;
+                    y: 8px;
+                    width: parent.width - 20px;
+                    height: parent.height - 16px;
+                    text: root.export-status;
+                    color: root.export-state == 3 ? Pal.danger : Pal.text;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    vertical-alignment: top;
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                cancel-btn := Btn {
+                    text: root.export-state == 2 ? "Close" : "Cancel";
+                    enabled: !root.busy;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.export-open = false;
+                    }
+                }
+                folder-btn := Btn {
+                    visible: root.export-state == 2;
+                    text: "Open Output Folder";
+                    horizontal-stretch: root.export-state == 2 ? 1 : 0;
+                    max-width: root.export-state == 2 ? 10000px : 0px;
+                    clicked => {
+                        root.open-export-folder();
+                    }
+                }
+                run-btn := Btn {
+                    text: root.busy ? "Packaging..." : root.export-state == 0 ? "Package" : "Package Again";
+                    primary: true;
+                    enabled: !root.busy && root.any-platform;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.run-export(root.export-game);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A game was dropped onto the window: play it, or package it for other platforms.
+export component DropOfferSheet inherits Sheet {
+    in-out property <bool> drop-open;
+    in-out property <int> drop-game: -1;
+    in property <string> drop-title;
+    callback launch-game(int);
+    callback open-package(int);
+    out property <Spot> drop-play-spot: drop-play-btn.spot;
+    out property <Spot> drop-package-spot: drop-package-btn.spot;
+
+    wide: true;
+    open: root.drop-open;
+    card-height: 20px + 32px + 3 * 8px + 36px + 48px + 48px + 20px;
+    dismiss => {
+        root.drop-open = false;
+    }
+    VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 32px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Dot {
+                    size: 8px;
+                    fg: Pal.primary;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "Game Added";
+                color: Pal.text;
+                font-size: 18px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            SheetClose {
+                clicked => {
+                    root.drop-open = false;
+                }
+            }
+        }
+        Text {
+            height: 36px;
+            text: root.drop-title;
+            color: Pal.muted;
+            font-size: 13px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        drop-play-btn := Btn {
+            text: "Play Game";
+            primary: true;
+            clicked => {
+                root.drop-open = false;
+                root.launch-game(root.drop-game);
+            }
+        }
+        drop-package-btn := Btn {
+            text: "Package for Platforms...";
+            clicked => {
+                root.drop-open = false;
+                root.open-package(root.drop-game);
             }
         }
     }

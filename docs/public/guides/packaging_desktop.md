@@ -33,6 +33,40 @@ python3 tools/package_desktop.py --game path/to/MyGame [--platform windows|linux
 
 ---
 
+## Plug-and-Play Packaging (`wolf-desktop --pack`)
+
+You need no Rust, Python, Android SDK or `llvm-rc`: `wolf-desktop` repacks the released EasyWolf runtimes itself, in pure Rust. Windows gets `Game.exe` with the game's own icon injected into its resources, Linux a `Game` binary with `icon.png` and a `.desktop` entry, macOS a `<Title>.app` bundle, each beside the game's `Data/`, `.wolf` archives, `Game.ini` and documents.
+
+```bash
+# Build the three desktop versions, headless
+wolf-desktop --pack path/to/MyGame --targets windows,linux,macos --out ./builds
+
+# Offline, from release files you downloaded yourself
+wolf-desktop --pack path/to/MyGame --targets windows --template-dir ./easywolf-release
+
+# Open the Export sheet to choose everything on screen
+wolf-desktop --pack path/to/MyGame
+```
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--pack [GAME]` | Package the game **folder** `GAME`. Without `--targets` (or without `GAME`) the Console Shelf opens on its Export sheet. |
+| `--targets LIST` | `windows`, `linux`, `macos`, `android`, `web`, comma-separated, or `all`. |
+| `--out DIR` | Output folder. Default `EasyWolf-Exports/<game>` on the Desktop, else beside the game. |
+| `--template-dir DIR` | Read the release files from `DIR` (named as in the release) instead of downloading; a `SHA256SUMS.txt` there is checked. |
+| `--release-tag TAG` | Download the templates of that release (default: the newest; `EASYWOLF_RELEASE_TAG`). |
+| `--android-key PEM` | Sign the APK with your own PEM key instead of the automatic creator key. |
+| `--compress none\|lossless\|balanced\|lossy` | Accepted, but **not applied** by `--pack` yet: files are packaged as they are, with a note. Recompress the output with `tools/compress_release.py`. |
+
+The templates are the files of the GitHub release (`easywolf-windows-x86_64.exe`, `easywolf-linux-x86_64`, `easywolf-macos-universal.zip`, `easywolf-android.apk`, `easywolf-web.zip`). Each is downloaded once, verified against the release's `SHA256SUMS.txt` before it is kept, and cached in `$XDG_CACHE_HOME/easywolf/templates/<tag>/` (`~/.cache/easywolf/templates/<tag>/`), `%LOCALAPPDATA%\easywolf\templates\<tag>\` or `~/Library/Caches/easywolf/templates/<tag>/`. Later runs read the cache with no network request.
+
+**On the Console Shelf:** open a game's action sheet and choose **Export / Package...**, or drop a game folder onto the window and pick **Package for Platforms...** (**Play Game** starts it instead). The Export sheet shows the game's title (editable) and icon, switches for Windows, Linux, macOS, Android and Web, the output folder, and the Android signing key; packaging runs on a worker thread, the banner lists the paths it made, and **Open Output Folder** shows them. A game that is a `.zip`, `.7z` or `.rar` archive must be unpacked into a folder first. A release Windows build of `wolf-desktop` has no console: use the Export sheet there for output.
+
+> [!NOTE]
+> `tools/package_desktop.py --prebuilt [--template FILE_OR_DIR]` skips `cargo` and `llvm-rc` and hands the work to `wolf-desktop --pack` (found with `--wolf-desktop PATH`, on the `PATH`, or in `target/release/`).
+
+---
+
 ## Asset Discovery & Release Sanitization
 
 When `tools/package_desktop.py` runs, it inspects and cleanses the distribution folder automatically:

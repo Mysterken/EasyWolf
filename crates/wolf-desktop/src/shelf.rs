@@ -7,6 +7,10 @@
 //! The gear of the top bar and `F2` open the system settings over the shelf: the modal the game has
 //! (the player's settings, the Diagnostics card with "Export Logs", the About section with the
 //! credits), kept in the file the games read, so what is changed here holds when one starts.
+//!
+//! A game's sheet offers "Export / Package...", and a game folder dropped onto the window is offered
+//! "Play Game" or "Package for Platforms...": both open the export sheet, whose work (the builds
+//! of [`crate::pack`]) runs on a worker thread while the shelf stays alive.
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -31,7 +35,12 @@ use wolf_host::{
 };
 use wolf_render::overlay::HudStats;
 
+use wolf_host::{PackageForm, PackageState};
+
+use crate::options::PackCommand;
+use crate::pack::{self, PackRequest, Target, Update};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
+use crate::templates::{self, Source};
 
 /// The window's size, in logical pixels, when it opens.
 const WINDOW_SIZE: (f64, f64) = (1280.0, 720.0);
@@ -102,6 +111,14 @@ pub struct Shelf {
     /// The left button went down on the modal and has not come up: moves drag its sliders.
     modal_held: bool,
     export_logs: LogExporter,
+    /// What `--pack` gave: the platforms, the folder and the templates the export sheet starts from.
+    pack_defaults: PackCommand,
+    /// The game folder an export is for when it is not one of the shelf's (`--pack GAME`).
+    pack_path: Option<PathBuf>,
+    /// The packaging run in progress.
+    pack_job: Option<pack::Job>,
+    /// Where the last export put its builds.
+    pack_out: Option<PathBuf>,
 }
 
 impl Shelf {
@@ -132,9 +149,206 @@ impl Shelf {
             store,
             modal_held: false,
             export_logs: Box::new(|| crate::diagnostics::export_logs(None)),
+            pack_defaults: PackCommand::default(),
+            pack_path: None,
+            pack_job: None,
+            pack_out: None,
         };
+        shelf.screen.set_package_available(true);
         shelf.refresh();
         shelf
+    }
+
+    /// The shelf of `--pack`: its flags are what the export sheet starts from, and the game it
+    /// names (when it names one) is the sheet's game.
+    pub fn with_pack(mut self, command: PackCommand) -> Self {
+        self.pack_defaults = command;
+        if let Some(path) = self.pack_defaults.game.clone() {
+            self.open_package_path(path);
+        }
+        if let Some(targets) = self.pack_defaults.targets.clone() {
+            self.screen.set_package_targets(
+                targets.contains(&Target::Windows),
+                targets.contains(&Target::Linux),
+                targets.contains(&Target::MacOs),
+                targets.contains(&Target::Android),
+                targets.contains(&Target::Web),
+            );
+        }
+        self
+    }
+
+    /// Opens the export sheet for the game folder `path`, which the shelf does not list.
+    fn open_package_path(&mut self, path: PathBuf) {
+        match pack::inspect(&path) {
+            Ok(info) => {
+                self.pack_path = Some(path);
+                self.show_package(0, &info);
+            }
+            Err(error) => {
+                let message = format!("Cannot package {}: {error}", path.display());
+                self.screen.set_message(Some(&message), false);
+            }
+        }
+    }
+
+    /// Opens the export sheet for the listed game `at`.
+    fn open_package(&mut self, at: usize) {
+        let Some(game) = self.games.get(at) else {
+            return;
+        };
+        if game.is_archive || game.is_installable {
+            let message = format!(
+                "{} is an archive: unpack it into a folder to package it.",
+                game.title
+            );
+            self.screen.set_message(Some(&message), false);
+            return;
+        }
+        match pack::inspect(&game.source_path) {
+            Ok(info) => {
+                self.pack_path = None;
+                self.show_package(at, &info);
+            }
+            Err(error) => {
+                let message = format!("Cannot package {}: {error}", game.title);
+                self.screen.set_message(Some(&message), false);
+            }
+        }
+    }
+
+    fn show_package(&mut self, at: usize, info: &pack::GameInfo) {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        let out =
+            self.pack_defaults.out.clone().unwrap_or_else(|| {
+                pack::default_out_dir(&info.root, &info.safe_name, home.as_deref())
+            });
+        self.screen.show_package(
+            at,
+            &info.title,
+            &info.summary,
+            Some(&info.icon_png),
+            &out.display().to_string(),
+        );
+    }
+
+    /// Starts the packaging the export sheet asks for, on a worker thread.
+    fn run_package(&mut self) {
+        let form = self.screen.package_form();
+        if self.pack_job.is_some() {
+            return;
+        }
+        match self.package_request(&form) {
+            Ok(request) => {
+                self.pack_out = Some(request.out.clone());
+                let cache = templates::cache_root(templates::CacheOs::current(), &|name| {
+                    std::env::var(name).ok()
+                });
+                self.pack_job = Some(pack::spawn(request, cache));
+                self.screen
+                    .set_package_status("Starting...", PackageState::Running);
+            }
+            Err(error) => self.screen.set_package_status(&error, PackageState::Failed),
+        }
+    }
+
+    /// What the export sheet asks for, as a request.
+    fn package_request(&self, form: &PackageForm) -> Result<PackRequest, String> {
+        let targets: Vec<Target> = Target::ALL
+            .into_iter()
+            .filter(|target| match target {
+                Target::Windows => form.windows,
+                Target::Linux => form.linux,
+                Target::MacOs => form.macos,
+                Target::Android => form.android,
+                Target::Web => form.web,
+            })
+            .collect();
+        if targets.is_empty() {
+            return Err("Choose at least one platform.".to_owned());
+        }
+        let game = match &self.pack_path {
+            Some(path) => path.clone(),
+            None => self
+                .games
+                .get(form.game)
+                .ok_or("That game is not on the shelf any more.")?
+                .source_path
+                .clone(),
+        };
+        let out = form.out_dir.trim();
+        if out.is_empty() {
+            return Err("Name a folder for the builds.".to_owned());
+        }
+        let title = form.title.trim();
+        let edited = !title.is_empty() && title != form.opened_title.trim();
+        let key = form.android_key.trim();
+        let source = match &self.pack_defaults.template_dir {
+            Some(dir) => Source::Dir(dir.clone()),
+            None => Source::Release {
+                tag: self
+                    .pack_defaults
+                    .release_tag
+                    .clone()
+                    .or_else(|| std::env::var(templates::RELEASE_TAG_ENV).ok())
+                    .filter(|tag| !tag.trim().is_empty()),
+            },
+        };
+        Ok(PackRequest {
+            game,
+            title: edited.then(|| title.to_owned()),
+            targets,
+            out: PathBuf::from(out),
+            compress: self.pack_defaults.compress,
+            source,
+            android_key: (!key.is_empty())
+                .then(|| PathBuf::from(key))
+                .or_else(|| self.pack_defaults.android_key.clone()),
+            creator_key: pack::creator_key_path(crate::launch::data_home().as_deref()),
+        })
+    }
+
+    /// Takes what the packaging worker said since the last call into the sheet. True when the
+    /// sheet changed, so that the window must be drawn again.
+    pub fn poll_pack(&mut self) -> bool {
+        let Some(job) = &self.pack_job else {
+            return false;
+        };
+        let mut changed = false;
+        for update in job.poll() {
+            changed = true;
+            match update {
+                Update::Progress(text) => {
+                    self.screen.set_package_status(&text, PackageState::Running)
+                }
+                Update::Done(result) => {
+                    self.pack_job = None;
+                    match result {
+                        Ok(outcome) if outcome.failed.is_empty() => self
+                            .screen
+                            .set_package_status(&outcome.summary(), PackageState::Done),
+                        Ok(outcome) => self
+                            .screen
+                            .set_package_status(&outcome.summary(), PackageState::Failed),
+                        Err(error) => self.screen.set_package_status(&error, PackageState::Failed),
+                    }
+                    break;
+                }
+            }
+        }
+        changed
+    }
+
+    /// "Open Output Folder": shows where the last export put its builds.
+    fn open_output_folder(&mut self) {
+        let Some(folder) = self.pack_out.clone() else {
+            return;
+        };
+        if let Err(error) = pack::open_folder(&folder) {
+            self.screen.set_message(Some(&error), false);
+        }
     }
 
     /// Lists the games that are in the library now.
@@ -167,9 +381,28 @@ impl Shelf {
                 self.refresh();
                 self.screen
                     .set_message(Some(&format!("Added {name}.")), true);
+                self.offer_dropped(&dir.join(&name));
             }
             Err(error) => self.screen.set_message(Some(&error), false),
         }
+    }
+
+    /// A game folder was added by a drop: offers to play it or to package it. Archives and single
+    /// files are only added.
+    fn offer_dropped(&mut self, added: &Path) {
+        if !added.is_dir() {
+            return;
+        }
+        let Some(at) = self.games.iter().position(|game| {
+            !game.is_archive && !game.is_installable && game.source_path.starts_with(added)
+        }) else {
+            return;
+        };
+        let text = format!(
+            "{} is on the shelf. Play it now, or build Windows, Linux, macOS, Android and Web versions of it.",
+            self.games[at].title
+        );
+        self.screen.show_drop_offer(at, &text);
     }
 
     /// Answers what the player pressed. `Some` is the game chosen.
@@ -202,6 +435,9 @@ impl Shelf {
                 self.say_where_games_go();
             }
             LauncherUiEvent::OpenSettings => self.open_settings(),
+            LauncherUiEvent::OpenPackage(at) => self.open_package(at),
+            LauncherUiEvent::RunPackage(_) => self.run_package(),
+            LauncherUiEvent::OpenPackageFolder => self.open_output_folder(),
             LauncherUiEvent::ToggleFavorite(_) => self.screen.set_message(
                 Some("Favorites are not kept by the desktop shelf yet."),
                 false,
@@ -217,6 +453,7 @@ impl Shelf {
     /// Answers every press the screen has seen. `Some` is the game chosen.
     pub fn pump(&mut self) -> Option<PathBuf> {
         let mut chosen = None;
+        self.poll_pack();
         for event in self.screen.take_events() {
             chosen = chosen.or(self.handle(event));
         }
@@ -651,6 +888,9 @@ impl ApplicationHandler for ShelfApp {
         if self.shelf.screen.is_animating() || self.shelf.settings_are_animating() {
             self.redraw();
         }
+        if self.shelf.poll_pack() {
+            self.redraw();
+        }
         self.answer_timers(event_loop);
         event_loop.set_control_flow(ControlFlow::wait_duration(TICK));
     }
@@ -666,7 +906,8 @@ impl ShelfApp {
 }
 
 /// Shows the shelf of `library` on `event_loop` until the player chooses a game or closes the
-/// window. The settings the player edits there are kept in `store`.
+/// window. The settings the player edits there are kept in `store`. `pack` is `--pack`: the export
+/// sheet then opens for its game, and its flags are what the sheet starts from.
 ///
 /// # Errors
 ///
@@ -675,9 +916,14 @@ pub fn run(
     event_loop: &mut EventLoop<()>,
     library: DiskLibrary,
     store: SettingsStore,
+    pack: Option<PackCommand>,
 ) -> Result<Choice, Box<dyn std::error::Error>> {
+    let shelf = Shelf::new(library, store);
     let mut app = ShelfApp {
-        shelf: Shelf::new(library, store),
+        shelf: match pack {
+            Some(command) => shelf.with_pack(command),
+            None => shelf,
+        },
         window: None,
         surface: None,
         pointer: (0.0, 0.0),
@@ -774,6 +1020,240 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(dropped.parent().unwrap());
+    }
+
+    /// A listed game folder of `title` at `source`, as the library would list it.
+    fn listed(title: &str, source: &Path, archive: bool) -> GameDescriptor {
+        GameDescriptor {
+            title: title.to_owned(),
+            slug: title.to_lowercase(),
+            icon: None,
+            source_path: source.to_path_buf(),
+            is_archive: archive,
+            engine_version: String::new(),
+            game_version: None,
+            is_installable: false,
+            is_favorite: false,
+        }
+    }
+
+    /// A game folder with a loose `Data/BasicData`, as the packer wants it.
+    fn packable_game(parent: &Path, name: &str) -> PathBuf {
+        let game = parent.join(name);
+        std::fs::create_dir_all(game.join("Data/BasicData")).unwrap();
+        std::fs::write(game.join("Data/BasicData/Game.dat"), b"x").unwrap();
+        game
+    }
+
+    /// A shelf that lists `games`, with its exports going below `out`.
+    fn packing_shelf(root: &Path, games: Vec<GameDescriptor>, out: &Path) -> Shelf {
+        let mut shelf = shelf_in(root);
+        shelf.screen.set_games(&games, Vec::new());
+        shelf.games = games;
+        shelf.pack_defaults.out = Some(out.to_path_buf());
+        shelf
+    }
+
+    fn wait_for_the_export(shelf: &mut Shelf) -> (wolf_host::PackageState, String) {
+        for _ in 0..400 {
+            shelf.poll_pack();
+            let (state, text) = shelf.screen.package_status();
+            if state != wolf_host::PackageState::Running {
+                return (state, text);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the export did not end");
+    }
+
+    #[test]
+    fn the_game_sheets_export_row_opens_the_export_sheet_for_the_game() {
+        let root = scratch("pack-open");
+        let out = root.join("exports");
+        let game = packable_game(&root, "Shelf Game");
+        let mut shelf = packing_shelf(&root, vec![listed("Shelf Game", &game, false)], &out);
+        assert_eq!(shelf.handle(LauncherUiEvent::OpenPackage(0)), None);
+        assert!(shelf.screen.package_is_open());
+        let form = shelf.screen.package_form();
+        assert_eq!(form.game, 0);
+        assert_eq!(form.out_dir, out.display().to_string());
+        assert!(!form.title.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_archive_or_a_missing_game_opens_no_export_sheet() {
+        let root = scratch("pack-archive");
+        let out = root.join("exports");
+        let zip = root.join("g.zip");
+        let mut shelf = packing_shelf(&root, vec![listed("Zipped", &zip, true)], &out);
+        shelf.handle(LauncherUiEvent::OpenPackage(0));
+        assert!(!shelf.screen.package_is_open());
+        shelf.handle(LauncherUiEvent::OpenPackage(7));
+        assert!(!shelf.screen.package_is_open());
+        let not_a_game = root.join("empty");
+        std::fs::create_dir_all(&not_a_game).unwrap();
+        shelf.games = vec![listed("Empty", &not_a_game, false)];
+        shelf.handle(LauncherUiEvent::OpenPackage(0));
+        assert!(!shelf.screen.package_is_open());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn packaging_with_no_platform_chosen_says_so() {
+        let root = scratch("pack-none");
+        let game = packable_game(&root, "G");
+        let mut shelf = packing_shelf(&root, vec![listed("G", &game, false)], &root.join("o"));
+        shelf.handle(LauncherUiEvent::OpenPackage(0));
+        shelf
+            .screen
+            .set_package_targets(false, false, false, false, false);
+        shelf.handle(LauncherUiEvent::RunPackage(0));
+        let (state, text) = shelf.screen.package_status();
+        assert_eq!(state, wolf_host::PackageState::Failed);
+        assert!(text.contains("at least one platform"), "{text}");
+        assert!(shelf.pack_job.is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn packaging_runs_on_a_worker_and_reports_where_the_build_went() {
+        let root = scratch("pack-run");
+        let game = packable_game(&root, "Run Game");
+        let templates = root.join("templates");
+        std::fs::create_dir_all(&templates).unwrap();
+        std::fs::write(templates.join(Target::Linux.artifact()), b"\x7fELF fake").unwrap();
+        let out = root.join("exports");
+        let mut shelf = packing_shelf(&root, vec![listed("Run Game", &game, false)], &out);
+        shelf.pack_defaults.template_dir = Some(templates);
+        shelf.handle(LauncherUiEvent::OpenPackage(0));
+        shelf
+            .screen
+            .set_package_targets(false, true, false, false, false);
+        shelf.handle(LauncherUiEvent::RunPackage(0));
+        assert!(shelf.pack_job.is_some(), "the work is on its thread");
+        let (state, text) = wait_for_the_export(&mut shelf);
+        assert_eq!(state, wolf_host::PackageState::Done, "{text}");
+        assert!(text.contains("Linux:"), "{text}");
+        assert!(shelf.pack_job.is_none());
+        let built: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().collect();
+        assert_eq!(built.len(), 1);
+        assert!(built[0].path().join("Game").is_file());
+        assert_eq!(shelf.pack_out, Some(out));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_failed_target_turns_the_banner_to_a_failure() {
+        let root = scratch("pack-fail");
+        let game = packable_game(&root, "Fail Game");
+        let templates = root.join("templates");
+        std::fs::create_dir_all(&templates).unwrap();
+        let mut shelf = packing_shelf(
+            &root,
+            vec![listed("Fail Game", &game, false)],
+            &root.join("exports"),
+        );
+        shelf.pack_defaults.template_dir = Some(templates);
+        shelf.handle(LauncherUiEvent::OpenPackage(0));
+        shelf.handle(LauncherUiEvent::RunPackage(0));
+        let (state, text) = wait_for_the_export(&mut shelf);
+        assert_eq!(state, wolf_host::PackageState::Failed);
+        assert!(text.contains("Windows failed"), "{text}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_an_edited_title_is_sent_to_the_packer() {
+        let root = scratch("pack-title");
+        let game = packable_game(&root, "T");
+        let mut shelf = packing_shelf(&root, vec![listed("T", &game, false)], &root.join("o"));
+        let mut form = PackageForm {
+            game: 0,
+            title: "Same".to_owned(),
+            opened_title: "Same".to_owned(),
+            windows: true,
+            out_dir: "/out".to_owned(),
+            ..PackageForm::default()
+        };
+        assert_eq!(shelf.package_request(&form).unwrap().title, None);
+        form.title = "  New Name ".to_owned();
+        assert_eq!(
+            shelf.package_request(&form).unwrap().title.as_deref(),
+            Some("New Name")
+        );
+        form.android = true;
+        form.android_key = " my.pem ".to_owned();
+        let request = shelf.package_request(&form).unwrap();
+        assert_eq!(request.android_key, Some(PathBuf::from("my.pem")));
+        assert_eq!(request.targets, vec![Target::Windows, Target::Android]);
+        shelf.pack_defaults.release_tag = Some("v9".to_owned());
+        assert_eq!(
+            shelf.package_request(&form).unwrap().source,
+            Source::Release {
+                tag: Some("v9".to_owned())
+            }
+        );
+        form.out_dir = " ".to_owned();
+        assert!(shelf.package_request(&form).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_dropped_game_folder_is_offered_play_or_package() {
+        let root = scratch("pack-drop");
+        let games_dir = root.join("Games");
+        let game = packable_game(&games_dir, "Dropped");
+        let mut shelf = packing_shelf(
+            &root,
+            vec![listed("Dropped", &game, false)],
+            &root.join("o"),
+        );
+        shelf.offer_dropped(&game);
+        assert!(shelf.screen.has_dialog());
+        // "Package for Platforms..." asks for the export sheet of that game.
+        shelf.screen.back();
+        assert!(!shelf.screen.has_dialog());
+        // A drop that is a file, or a folder the shelf does not list, offers nothing.
+        shelf.offer_dropped(&root.join("nothing.zip"));
+        shelf.offer_dropped(&root.join("elsewhere"));
+        assert!(!shelf.screen.has_dialog());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pack_with_a_game_and_targets_opens_the_sheet_ready() {
+        let root = scratch("pack-cli");
+        let game = packable_game(&root, "Cli Game");
+        let command = PackCommand {
+            game: Some(game),
+            targets: Some(vec![Target::Web, Target::Android]),
+            out: Some(root.join("o")),
+            ..PackCommand::default()
+        };
+        let shelf = shelf_in(&root).with_pack(command);
+        assert!(shelf.screen.package_is_open());
+        let form = shelf.screen.package_form();
+        assert!(!form.windows && form.web && form.android);
+        assert_eq!(form.out_dir, root.join("o").display().to_string());
+        // A path that is no game says why instead of opening the sheet.
+        let shelf = shelf_in(&root).with_pack(PackCommand {
+            game: Some(root.join("nope")),
+            ..PackCommand::default()
+        });
+        assert!(!shelf.screen.package_is_open());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_shelf_dismisses_the_export_sheet_with_back() {
+        let root = scratch("pack-back");
+        let game = packable_game(&root, "B");
+        let mut shelf = packing_shelf(&root, vec![listed("B", &game, false)], &root.join("o"));
+        shelf.handle(LauncherUiEvent::OpenPackage(0));
+        assert!(shelf.screen.back());
+        assert!(!shelf.screen.package_is_open());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

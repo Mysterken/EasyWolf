@@ -16,10 +16,17 @@
 //! | `--pacing-log FILE`           | `EASYWOLF_PACING_LOG`     | none         |
 //! | `--game-passphrase HEX`           | `EASYWOLF_GAME_PASSPHRASE`    | none         |
 //! | `--keys-file PATH`            | `EASYWOLF_KEYS_FILE`      | none         |
+//!
+//! `--pack [GAME]` switches the program to packaging a game for other platforms (see
+//! [`PackCommand`]); its own flags (`--targets`, `--out`, `--compress`, `--template-dir`,
+//! `--release-tag`, `--android-key`) only count with it.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
+
+use crate::pack::{Compress, Target, parse_targets};
+use crate::templates::RELEASE_TAG_ENV;
 
 /// A setting with a fixed set of spellings.
 trait Choice: Sized + Copy + PartialEq + 'static {
@@ -47,6 +54,35 @@ trait Choice: Sized + Copy + PartialEq + 'static {
             .collect::<Vec<_>>()
             .join(", ")
     }
+}
+
+impl Choice for Compress {
+    const CHOICES: &'static [(&'static str, Self)] = &[
+        ("none", Self::None),
+        ("lossless", Self::Lossless),
+        ("balanced", Self::Balanced),
+        ("lossy", Self::Lossy),
+    ];
+}
+
+/// What `--pack` asks for: the game (a folder) and how to turn it into builds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackCommand {
+    /// The game's folder, from `--pack GAME` or the game argument; `None` opens the shelf's Export
+    /// sheet to pick one.
+    pub game: Option<PathBuf>,
+    /// `--targets`: the platforms. `None` opens the Export sheet instead of packaging at once.
+    pub targets: Option<Vec<Target>>,
+    /// `--out`: where the builds go; `None` for the default (`EasyWolf-Exports/<game>`).
+    pub out: Option<PathBuf>,
+    /// `--compress`: the compression profile.
+    pub compress: Compress,
+    /// `--template-dir`: a folder with the release files, so that nothing is downloaded.
+    pub template_dir: Option<PathBuf>,
+    /// `--release-tag`: the release the templates come from; the newest when `None`.
+    pub release_tag: Option<String>,
+    /// `--android-key`: the PEM key the APK is signed with; the automatic creator key when `None`.
+    pub android_key: Option<PathBuf>,
 }
 
 /// wgpu's present modes, as `--present-mode` names them.
@@ -324,6 +360,8 @@ pub struct CommandLine {
     pub pacing: PacingOptions,
     /// Game.exe's own launch arguments.
     pub boot: BootFlags,
+    /// `--pack`: package a game instead of playing one.
+    pub pack: Option<PackCommand>,
 }
 
 /// Game.exe's launch arguments, as `01control` spells them.
@@ -427,6 +465,60 @@ const INTEGER_SCALE: Flag = Flag {
            the window as far as its aspect ratio allows.",
 };
 
+const TARGETS: Flag = Flag {
+    name: "--targets",
+    env: "EASYWOLF_PACK_TARGETS",
+    value: "LIST",
+    help: "With --pack: the platforms to build for, comma-separated: windows, linux, macos, android, \
+           web, or all. Without it --pack opens the shelf's Export sheet.",
+};
+const OUT: Flag = Flag {
+    name: "--out",
+    env: "EASYWOLF_PACK_OUT",
+    value: "DIR",
+    help: "With --pack: the folder the builds go to. Default EasyWolf-Exports/<game> on the Desktop, \
+           else beside the game's folder.",
+};
+const COMPRESS: Flag = Flag {
+    name: "--compress",
+    env: "EASYWOLF_PACK_COMPRESS",
+    value: "none|lossless|balanced|lossy",
+    help: "With --pack: the compression profile of the release. Default none. The profiles are \
+           named but not applied by --pack yet: the files are packaged as they are, with a note.",
+};
+const TEMPLATE_DIR: Flag = Flag {
+    name: "--template-dir",
+    env: "EASYWOLF_TEMPLATE_DIR",
+    value: "DIR",
+    help: "With --pack: a folder holding the release files (easywolf-windows-x86_64.exe, \
+           easywolf-linux-x86_64, easywolf-macos-universal.zip, easywolf-android.apk, \
+           easywolf-web.zip). Nothing is downloaded; a SHA256SUMS.txt beside them is checked.",
+};
+const RELEASE_TAG: Flag = Flag {
+    name: "--release-tag",
+    env: RELEASE_TAG_ENV,
+    value: "TAG",
+    help: "With --pack: the release the templates are downloaded from (checked against its \
+           SHA256SUMS.txt and cached). Default the newest release.",
+};
+const ANDROID_KEY: Flag = Flag {
+    name: "--android-key",
+    env: "EASYWOLF_ANDROID_KEY",
+    value: "PEM",
+    help: "With --pack: the PEM key (and its certificate) the APK is signed with, for a release \
+           of your own. Default the creator key kept in the user's data folder.",
+};
+
+/// The flags that only mean something with `--pack`.
+const PACK_FLAGS: &[&Flag] = &[
+    &TARGETS,
+    &OUT,
+    &COMPRESS,
+    &TEMPLATE_DIR,
+    &RELEASE_TAG,
+    &ANDROID_KEY,
+];
+
 const FLAGS: &[&Flag] = &[
     &GAME_PASSPHRASE,
     &KEYS_FILE,
@@ -439,6 +531,12 @@ const FLAGS: &[&Flag] = &[
     &SPIN_MS,
     &SCALE_FILTER,
     &INTEGER_SCALE,
+    &TARGETS,
+    &OUT,
+    &COMPRESS,
+    &TEMPLATE_DIR,
+    &RELEASE_TAG,
+    &ANDROID_KEY,
 ];
 
 /// A setting's value and where it came from (the flag, or the variable).
@@ -486,12 +584,23 @@ pub fn parse_command_line(
     let mut game = None;
     let mut help = false;
     let mut boot = BootFlags::default();
+    let mut pack = false;
+    let mut pack_game: Option<PathBuf> = None;
     let mut given: Vec<(&'static Flag, String)> = Vec::new();
-    let mut args = args.into_iter().skip(1);
+    let mut args = args.into_iter().skip(1).peekable();
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy();
         if text == "--help" || text == "-h" {
             help = true;
+        } else if text == "--pack" {
+            pack = true;
+            // The game may follow: `--pack GAME`.
+            if let Some(next) = args.next_if(|next| !next.to_string_lossy().starts_with('-')) {
+                pack_game = Some(PathBuf::from(next));
+            }
+        } else if let Some(value) = text.strip_prefix("--pack=") {
+            pack = true;
+            pack_game = Some(PathBuf::from(value));
         } else if text == TEST_OF_MAIN {
             boot.test_play = true;
         } else if text == USE_DEBUG_WINDOW {
@@ -551,6 +660,32 @@ pub fn parse_command_line(
                     .map(|value| (flag.env, value))
             })
     };
+    if !pack
+        && let Some((flag, _)) = given
+            .iter()
+            .find(|(flag, _)| PACK_FLAGS.iter().any(|pack| pack.name == flag.name))
+    {
+        return Err(format!("{} only means something with --pack", flag.name));
+    }
+    let pack = if pack {
+        let targets = match lookup(&TARGETS) {
+            Some((source, text)) => {
+                Some(parse_targets(&text).map_err(|error| format!("{source}: {error}"))?)
+            }
+            None => None,
+        };
+        Some(PackCommand {
+            game: pack_game.or_else(|| game.take()),
+            targets,
+            out: lookup(&OUT).map(|(_, path)| PathBuf::from(path)),
+            compress: choice(lookup(&COMPRESS))?.unwrap_or_default(),
+            template_dir: lookup(&TEMPLATE_DIR).map(|(_, path)| PathBuf::from(path)),
+            release_tag: lookup(&RELEASE_TAG).map(|(_, tag)| tag.trim().to_owned()),
+            android_key: lookup(&ANDROID_KEY).map(|(_, path)| PathBuf::from(path)),
+        })
+    } else {
+        None
+    };
     let defaults = PacingOptions::default();
     let pacing = PacingOptions {
         renderer: choice(lookup(&RENDERER))?.unwrap_or(defaults.renderer),
@@ -576,6 +711,7 @@ pub fn parse_command_line(
         help,
         pacing,
         boot,
+        pack,
     })
 }
 
@@ -611,6 +747,9 @@ pub fn help_text() -> String {
          Plays a WOLF RPG game in a window. GAME is a .zip, .7z or .rar archive or a game folder\n\
          of any shape; without one the data folder comes from EASYWOLF_DATA_DIR or the usual\n\
          places.\n\n\
+         With --pack [GAME] it builds standalone Windows, Linux, macOS, Android and Web versions of\n\
+         the game folder instead: with --targets it runs at once and prints where the builds went,\n\
+         without it the shelf's Export sheet opens.\n\n\
          Every option has an environment variable; the option wins over it. The defaults are the\n\
          behaviour without any option.\n\nOptions:\n",
     );
@@ -619,6 +758,9 @@ pub fn help_text() -> String {
         text.push_str(&wrap(flag.help, 84, "        "));
         let _ = writeln!(text, "        Environment: {}", flag.env);
     }
+    text.push_str(
+        "  --pack [GAME]\n        Package GAME (a game folder) for other platforms; see --targets.\n",
+    );
     text.push_str("  -h, --help\n        Print this text and exit.\n");
     text.push_str(
         "\nGame.exe's launch arguments, as a game's shortcut passes them:\n\
@@ -1068,6 +1210,114 @@ mod tests {
             pacing(&["--present-mode", "fifo", "--present-mode", "mailbox"]).present_mode,
             PresentModeChoice::Mailbox
         );
+    }
+
+    #[test]
+    fn pack_takes_its_game_after_it_or_as_the_game_argument() {
+        let pack = |args: &[&str]| parse(args).unwrap().pack.unwrap();
+        assert_eq!(pack(&["--pack"]).game, None);
+        assert_eq!(pack(&["--pack", "G"]).game, Some(PathBuf::from("G")));
+        assert_eq!(pack(&["--pack=G"]).game, Some(PathBuf::from("G")));
+        assert_eq!(
+            pack(&["--pack", "--targets", "web", "G"]).game,
+            Some(PathBuf::from("G"))
+        );
+        assert_eq!(pack(&["G", "--pack"]).game, Some(PathBuf::from("G")));
+        let command = parse(&["--pack", "G"]).unwrap();
+        assert_eq!(command.game, None, "the game belongs to the pack command");
+        assert!(parse(&["G"]).unwrap().pack.is_none());
+    }
+
+    #[test]
+    fn the_pack_flags_parse_with_their_defaults() {
+        let plain = parse(&["--pack", "G"]).unwrap().pack.unwrap();
+        assert_eq!(plain.targets, None);
+        assert_eq!(plain.out, None);
+        assert_eq!(plain.compress, Compress::None);
+        assert_eq!(plain.template_dir, None);
+        assert_eq!(plain.release_tag, None);
+        assert_eq!(plain.android_key, None);
+        let full = parse(&[
+            "--pack",
+            "G",
+            "--targets",
+            "windows,web",
+            "--out",
+            "O",
+            "--compress",
+            "Balanced",
+            "--template-dir=T",
+            "--release-tag",
+            "v1",
+            "--android-key",
+            "K.pem",
+        ])
+        .unwrap()
+        .pack
+        .unwrap();
+        assert_eq!(full.targets, Some(vec![Target::Windows, Target::Web]));
+        assert_eq!(full.out, Some(PathBuf::from("O")));
+        assert_eq!(full.compress, Compress::Balanced);
+        assert_eq!(full.template_dir, Some(PathBuf::from("T")));
+        assert_eq!(full.release_tag.as_deref(), Some("v1"));
+        assert_eq!(full.android_key, Some(PathBuf::from("K.pem")));
+    }
+
+    #[test]
+    fn the_pack_environment_fills_in_and_the_flag_wins() {
+        let env = [
+            ("EASYWOLF_PACK_TARGETS", "linux"),
+            (RELEASE_TAG_ENV, "v2"),
+            ("EASYWOLF_PACK_COMPRESS", "lossy"),
+        ];
+        let pack = parse_with(&["--pack", "G"], &env).unwrap().pack.unwrap();
+        assert_eq!(pack.targets, Some(vec![Target::Linux]));
+        assert_eq!(pack.release_tag.as_deref(), Some("v2"));
+        assert_eq!(pack.compress, Compress::Lossy);
+        let pack = parse_with(&["--pack", "--targets", "web", "G"], &env)
+            .unwrap()
+            .pack
+            .unwrap();
+        assert_eq!(pack.targets, Some(vec![Target::Web]));
+    }
+
+    #[test]
+    fn bad_pack_values_name_the_flag() {
+        let error = parse(&["--pack", "--targets", "beos"]).unwrap_err();
+        assert!(
+            error.contains("--targets") && error.contains("beos"),
+            "{error}"
+        );
+        let error = parse(&["--pack", "--compress", "max"]).unwrap_err();
+        assert!(
+            error.contains("--compress") && error.contains("lossless"),
+            "{error}"
+        );
+        let error = parse_with(&["--pack"], &[("EASYWOLF_PACK_TARGETS", "x")]).unwrap_err();
+        assert!(error.contains("EASYWOLF_PACK_TARGETS"), "{error}");
+    }
+
+    #[test]
+    fn the_pack_flags_need_pack() {
+        let error = parse(&["G", "--targets", "web"]).unwrap_err();
+        assert!(
+            error.contains("--targets") && error.contains("--pack"),
+            "{error}"
+        );
+        // Their variables alone change nothing for a player.
+        assert!(
+            parse_with(&["G"], &[("EASYWOLF_PACK_TARGETS", "web")])
+                .unwrap()
+                .pack
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_help_names_pack() {
+        let help = help_text();
+        assert!(help.contains("--pack [GAME]"), "{help}");
+        assert!(help.contains("--targets"), "{help}");
     }
 
     #[test]
