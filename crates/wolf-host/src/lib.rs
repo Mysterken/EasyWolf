@@ -121,10 +121,12 @@ pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title, game_titles, ha
 pub use audio_volume::{VolumeHandle, Volumes};
 #[cfg(not(target_arch = "wasm32"))]
 pub use clock::InstantClock;
-pub use containers::{ContainerError, ContainerProvider, ContainerRegistry, WolfArchiveFiles};
+pub use containers::{
+    ContainerError, ContainerProvider, ContainerRegistry, RegistrySeed, WolfArchiveFiles,
+};
 pub use engine::{
-    EngineHost, MemoryPressureLevel, PendingTransfer, REPLAY_TICKS_PER_STEP, TapInteraction,
-    TransferError, WarningSink,
+    EngineHost, EnginePrep, MemoryPressureLevel, PendingTransfer, REPLAY_TICKS_PER_STEP,
+    TapInteraction, TransferError, WarningSink,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file_source::FileSource;
@@ -176,3 +178,11 @@ pub use slint_overlay::{
 pub use text_entry::{Composition, EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};
 pub use wolf_parsers::{ArchiveKeyConfig, KeyConfigError};
+
+/// Indexes the host's fonts ([`FontLibrary::system`]) if that was not done yet. The index is
+/// built once per process and takes seconds on a phone, so a front end calls this from a
+/// background thread as soon as it opens, long before a game starts.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn warm_system_fonts() {
+    let _ = FontLibrary::system();
+}

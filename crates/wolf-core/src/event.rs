@@ -2,7 +2,6 @@
 //! parallel process) and the per-tick driver that runs triggered events,
 //! autorun and parallel common events, and locks player movement meanwhile.
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
@@ -1657,7 +1656,7 @@ impl EventRunner {
                     *mark = false;
                 }
             }
-            let event = Rc::clone(self.world.common_events.get(id)?);
+            let event = Arc::clone(self.world.common_events.get(id)?);
             self.interpreter
                 .start_common(trigger_scope(self.map_id), &event);
             return Some(self.interpreter.resume(ControlInput::NONE, &mut self.world));
@@ -2604,7 +2603,7 @@ impl EventRunner {
     }
 
     /// The first autorun common event (by ID) whose condition holds.
-    fn autorun_common_event(&self) -> Option<&Rc<CommonEventDef>> {
+    fn autorun_common_event(&self) -> Option<&Arc<CommonEventDef>> {
         let scope = trigger_scope(self.map_id);
         let world = &self.world;
         world.common_events.triggered().find(|event| {

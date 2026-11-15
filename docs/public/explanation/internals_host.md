@@ -119,7 +119,7 @@ The host audio subsystem (`native_audio/`) prioritizes clickless, low-latency pl
 EasyWolf enforces a strict zero-C-dependency architecture for text layout:
 - **Zero C Dependencies (No FreeType / No HarfBuzz):** Font parsing and rasterization rely entirely on pure-Rust `fontdb` and `fontdue`.
 - **Windows GDI Parity:** `Game.dat` defines 4 font family slots (Primary + 3 sub-fonts). System Variable 125 (`lfWeight = Thick * 100`) sets the primary font weight (default `500` / Medium-Semibold). EasyWolf emulates GDI face matching: selecting Semibold for Segoe UI, Regular for Meiryo, and parsing sub-font weights directly from family strings (`Black` → 900, `Bold` → 700, `Semibold` → 600).
-- **VFS Font Scanning:** Automatically indexes `*.ttf`, `*.otf`, and `*.ttc` files across game root, `fonts/`, `Font/`, `System/`, `Data/Font/`, and `Data/fonts/` to depth 4, giving bundled or modded fonts top priority over OS fonts.
+- **VFS Font Scanning:** Automatically indexes `*.ttf`, `*.otf`, and `*.ttc` files across game root, `fonts/`, `Font/`, `System/`, `Data/Font/`, and `Data/fonts/` to depth 4, giving bundled or modded fonts top priority over OS fonts. Frontends with slow system font trees (such as Android) can pre-warm the process-wide system index via `wolf_host::warm_system_fonts()` on a background thread at launcher startup.
 - **Multi-Platform Fallback Chains:**
   - Family-name-only lookup, as GDI: a face's full or PostScript name finds nothing, and a slot whose name is no family takes `MS Gothic` (the face Windows' mapper picks) before the stand-in chain.
   - Japanese family alias normalization (`FAMILY_ALIASES`: `msゴシック` → `MS Gothic`, `メイリオ` → `Meiryo`, `游ゴシック` → `Yu Gothic`).
@@ -135,7 +135,7 @@ EasyWolf enforces a strict zero-C-dependency architecture for text layout:
 ## Game Library, Save Manager & Patch Store
 
 High-level management of user data and title catalogs:
-- **DiskLibrary (`library/`):** Scans game collections, parsing title headers, icons, and aspect ratios to populate the visual launcher shelf.
+- **DiskLibrary (`library/`):** Scans game collections (title headers, icons, aspect ratios) for the visual launcher shelf, and provides `prepare_start` / `finish_start` (`StartJob`, `EnginePrep`) so archive mounting, `.dat` decoding, window skin / shadow textures, and font indexing run on a worker thread before assembling the `Session` on the event-loop thread.
 - **SaveStore (`saves.rs`):** Manages `Save*.sav` files with atomic directory rollback backups (`backup_dir` with atomic `fs::rename`), ZIP export/import packaging, integrity marker verification (`easywolf-saves.txt`), and undo rollback.
 - **PatchStore (`patches.rs`):** Reads `patches.txt` to apply layered directory and asset overlays (e.g., fan translations, high-res portraits, alternative music) without modifying original game files.
 

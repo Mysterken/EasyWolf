@@ -103,9 +103,15 @@ impl MobileApp {
         self.exit_requested || self.host.should_exit
     }
 
-    /// Starts the game at `index` of the library screen. One that cannot be
-    /// read keeps the library up with the reason at the bottom.
+    /// Starts the game at `index` of the library screen. A library that can read the game on a
+    /// worker thread does so behind a "Starting ..." bar (the screen keeps drawing, so the system
+    /// does not call the app unresponsive) and `MobileApp::poll_start` enters the game when it is
+    /// read; one that cannot starts it before the call returns. A game that cannot be read keeps
+    /// the library up with the reason at the bottom. A tap while something else runs is ignored.
     pub fn start_game(&mut self, index: usize) {
+        if self.modal_job_running() {
+            return;
+        }
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };
@@ -129,18 +135,37 @@ impl MobileApp {
             .get(&game.slug)
             .copied()
             .or_else(|| cache.as_ref()?.load(&game.slug));
-        // A game not yet scanned is scanned while it plays; the pad shows every button until then.
-        let scan_files = if known.is_none() {
-            library.scan_files(&game)
-        } else {
-            None
-        };
-        match library.start(&game) {
-            Ok(session) => {
-                self.begin(session, scope);
-                self.begin_controls(&game.slug, known, scan_files);
+        match library.prepare_start(&game, known.is_none()) {
+            Some(Ok(job)) => {
+                scene.show_task(format!("Starting {}...", game.title));
+                scene.set_import_cancellable(false);
+                self.start_job = Some(StartGameJob {
+                    job,
+                    game,
+                    scope,
+                    known,
+                });
+                self.sync_wake_lock();
             }
-            Err(message) => scene.set_message(Some(format!("{}: {message}", game.title))),
+            Some(Err(message)) => scene.set_message(Some(format!("{}: {message}", game.title))),
+            None => {
+                // A game not yet scanned is scanned while it plays; the pad shows every button
+                // until then.
+                let scan_files = if known.is_none() {
+                    library.scan_files(&game)
+                } else {
+                    None
+                };
+                match library.start(&game) {
+                    Ok(session) => {
+                        self.begin(session, scope);
+                        self.begin_controls(&game.slug, known, scan_files);
+                    }
+                    Err(message) => {
+                        scene.set_message(Some(format!("{}: {message}", game.title)));
+                    }
+                }
+            }
         }
     }
 

@@ -28,7 +28,7 @@
 //! ([`EventInterpreter::take_unsupported`]).
 
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use regex::Regex;
 use wolf_parsers::{EventCommand, WolfEncoding};
@@ -1220,7 +1220,7 @@ struct TextWait {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Frame {
-    commands: Rc<Vec<EventCommand>>,
+    commands: Arc<Vec<EventCommand>>,
     /// Next command to run.
     pc: usize,
     /// Open loops, innermost last.
@@ -1233,7 +1233,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(commands: Rc<Vec<EventCommand>>, common_event: Option<u32>) -> Self {
+    fn new(commands: Arc<Vec<EventCommand>>, common_event: Option<u32>) -> Self {
         Self {
             commands,
             pc: 0,
@@ -1447,12 +1447,12 @@ impl EventInterpreter {
     /// change while it runs), replacing any running event. Nothing runs until
     /// [`Self::resume`].
     pub fn start(&mut self, scope: EventScope, commands: &[EventCommand]) {
-        self.start_shared(scope, Rc::new(commands.to_vec()));
+        self.start_shared(scope, Arc::new(commands.to_vec()));
     }
 
     /// [`Self::start`] with a command list the caller already holds, which a page that starts
     /// again every tick shares instead of copying.
-    pub fn start_shared(&mut self, scope: EventScope, commands: Rc<Vec<EventCommand>>) {
+    pub fn start_shared(&mut self, scope: EventScope, commands: Arc<Vec<EventCommand>>) {
         self.run_frame(scope, Frame::new(commands, None));
     }
 
@@ -1461,7 +1461,7 @@ impl EventInterpreter {
     /// self variables as they are: no arguments are passed. `scope` names the
     /// map event whose self variables `1100000 + n` refer to.
     pub fn start_common(&mut self, scope: EventScope, event: &CommonEventDef) {
-        let frame = Frame::new(Rc::clone(&event.commands), Some(event.id));
+        let frame = Frame::new(Arc::clone(&event.commands), Some(event.id));
         self.run_frame(scope, frame);
     }
 
@@ -1661,7 +1661,7 @@ impl EventInterpreter {
                 }
                 return Some(InterpreterSignal::Completed);
             };
-            let commands = Rc::clone(&frame.commands);
+            let commands = Arc::clone(&frame.commands);
             let Some(command) = commands.get(frame.pc) else {
                 return_from_frame(event, variables, common_selves, databases);
                 continue;

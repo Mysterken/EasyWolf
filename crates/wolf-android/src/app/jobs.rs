@@ -846,11 +846,59 @@ impl MobileApp {
         }
     }
 
+    /// True while background work that takes over the library screen runs (a game being read, an
+    /// import, a removal, a patch, a restore of saves, a SoundFont): a tap on a game waits for it.
+    pub(super) fn modal_job_running(&self) -> bool {
+        self.start_job.is_some()
+            || self.import.is_some()
+            || self.remove_job.is_some()
+            || self.patch_job.is_some()
+            || self.saves_import.is_some()
+            || self.soundfont_job.is_some()
+    }
+
+    /// Follows the game being read: when it is, puts it together and begins it; when it cannot be
+    /// read, the library stays up with the reason.
+    pub(super) fn poll_start(&mut self) {
+        let Some(start) = &mut self.start_job else {
+            return;
+        };
+        let Some(outcome) = start.job.finished() else {
+            return;
+        };
+        let Some(StartGameJob {
+            game, scope, known, ..
+        }) = self.start_job.take()
+        else {
+            return;
+        };
+        self.sync_wake_lock();
+        let result = match (outcome, &mut self.library) {
+            (Ok(prepared), Some(library)) => library.finish_start(&game, prepared),
+            (Ok(_), None) => Err("The game library is gone.".to_owned()),
+            (Err(message), _) => Err(message),
+        };
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.end_import();
+        }
+        match result {
+            Ok((session, scan_files)) => {
+                self.begin(session, scope);
+                self.begin_controls(&game.slug, known, scan_files);
+            }
+            Err(message) => {
+                if let Mode::Launcher(scene) = &mut self.mode {
+                    scene.set_message(Some(format!("{}: {message}", game.title)));
+                }
+            }
+        }
+    }
+
     /// Deletes game `index` of the list from the library; its saves stay. A library that can
     /// delete in the background does so with a progress bar and no Cancel button; the others
     /// delete before the call returns.
     pub(super) fn remove_game(&mut self, index: usize) {
-        if self.remove_job.is_some() {
+        if self.remove_job.is_some() || self.start_job.is_some() {
             return;
         }
         let Mode::Launcher(scene) = &mut self.mode else {
@@ -890,7 +938,7 @@ impl MobileApp {
     /// Holds the wake lock while an import or a removal runs and lets it go when the last one
     /// ends, so that a copy goes on with the screen off.
     pub(super) fn sync_wake_lock(&mut self) {
-        let wanted = self.import.is_some() || self.remove_job.is_some();
+        let wanted = self.import.is_some() || self.remove_job.is_some() || self.start_job.is_some();
         if wanted == self.wake_lock_held {
             return;
         }
@@ -908,11 +956,12 @@ impl MobileApp {
     /// or removal, so that its notification moves and its end is noticed, and wakes again soon
     /// while one runs. Otherwise it waits for the window to come back.
     pub(super) fn background_flow(&mut self) -> ControlFlow {
-        if self.import.is_some() || self.remove_job.is_some() {
+        if self.import.is_some() || self.remove_job.is_some() || self.start_job.is_some() {
+            self.poll_start();
             self.poll_import();
             self.poll_remove();
         }
-        if self.import.is_some() || self.remove_job.is_some() {
+        if self.import.is_some() || self.remove_job.is_some() || self.start_job.is_some() {
             ControlFlow::WaitUntil(Instant::now() + BACKGROUND_POLL)
         } else {
             ControlFlow::Wait

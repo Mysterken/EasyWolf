@@ -139,13 +139,13 @@ fn slots_loaded_from_the_same_face_share_one_parsed_font() {
     fonts.load_font_bytes(2, &bytes).unwrap();
     fonts.load_fallback_bytes(&bytes, 0).unwrap();
     let first = fonts.fonts[0].clone().unwrap();
-    assert!(Rc::ptr_eq(&first, fonts.fonts[2].as_ref().unwrap()));
-    assert!(Rc::ptr_eq(&first, fonts.fonts[FALLBACK].as_ref().unwrap()));
+    assert!(Arc::ptr_eq(&first, fonts.fonts[2].as_ref().unwrap()));
+    assert!(Arc::ptr_eq(&first, fonts.fonts[FALLBACK].as_ref().unwrap()));
     // Other bytes are another font, and the shared one stays with the others.
     fonts
         .load_font_bytes(1, &synthetic_font("Other Sans"))
         .unwrap();
-    assert!(!Rc::ptr_eq(&first, fonts.fonts[1].as_ref().unwrap()));
+    assert!(!Arc::ptr_eq(&first, fonts.fonts[1].as_ref().unwrap()));
     assert_eq!(fonts.font_name(1), Some("Other Sans"));
     assert_eq!(fonts.font_name(2), Some("Test Sans"));
 }
@@ -195,7 +195,7 @@ fn loading_a_slots_own_face_again_keeps_its_font_and_glyphs() {
     let font = fonts.fonts[0].clone().unwrap();
     assert!(!fonts.cache.borrow().is_empty());
     fonts.load_font_bytes(0, &bytes).unwrap();
-    assert!(Rc::ptr_eq(&font, fonts.fonts[0].as_ref().unwrap()));
+    assert!(Arc::ptr_eq(&font, fonts.fonts[0].as_ref().unwrap()));
     assert!(
         !fonts.cache.borrow().is_empty(),
         "the glyph cache was dropped"
@@ -205,7 +205,7 @@ fn loading_a_slots_own_face_again_keeps_its_font_and_glyphs() {
     fonts
         .load_font_bytes(0, &synthetic_font("Other Sans"))
         .unwrap();
-    assert!(!Rc::ptr_eq(&font, fonts.fonts[0].as_ref().unwrap()));
+    assert!(!Arc::ptr_eq(&font, fonts.fonts[0].as_ref().unwrap()));
     assert!(fonts.cache.borrow().is_empty());
     assert_eq!(fonts.font_name(0), Some("Other Sans"));
 }

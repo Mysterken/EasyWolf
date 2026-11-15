@@ -13,6 +13,7 @@ use crate::test_support::{
     triggered_common_event,
 };
 use pretty_assertions::assert_eq;
+use std::rc::Rc;
 use wolf_parsers::tileset::passability::{self, ALL_BLOCKED};
 use wolf_parsers::{EventCommand, WolfMap, WolfString, WolfTileSet};
 

@@ -22,7 +22,7 @@
 
 ## Key Features
 
-* 📱 **Console Shelf Launcher:** Organizes imported games into cards with imported icons, play time tracking, and patch management.
+* 📱 **Console Shelf Launcher:** Organizes imported games into cards with imported icons, play time tracking, background system-font pre-warming (`wolf_host::warm_system_fonts`), non-blocking background game startup (`StartJob`), and patch management.
 * 🎮 **Customizable Virtual Touch Controls:** 4-way D-pad, 8-way octagonal pad, floating analog joystick, or drag-to-walk navigation with haptic vibration.
 * 🕹️ **Hardware Gamepad Support:** Plug-and-play support for USB-C and Bluetooth controllers (Xbox, DualSense, Switch Pro, handheld built-ins).
 * ⚡ **Low-Latency AAudio & Vulkan WGPU:** Direct hardware presentation via Vulkan (`wgpu`) with softbuffer fallback, paired with Android AAudio synthesis.

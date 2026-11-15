@@ -659,6 +659,10 @@ impl MobileApp {
         if !state.is_pressed() {
             return;
         }
+        // A game being read takes the screen: Back is swallowed by the bar, the rest waits.
+        if self.start_job.is_some() && !matches!(logical, Key::Named(NamedKey::BrowserBack)) {
+            return;
+        }
         let typing = matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input());
         // F2 and the Start button of a controller open the settings.
         let start = matches!(logical, Key::Named(NamedKey::F2)) || is_pad_start(logical);

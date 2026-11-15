@@ -17,7 +17,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use fontdue::{Font, Metrics};
 use wolf_core::system_info::{DEFAULT_LINE_SPACING_UNITS, FontMode, LineSpacing};
@@ -270,7 +270,7 @@ impl FontSource {
 /// The four fonts of a game and the text drawn with them.
 pub struct FontEngine {
     /// The slots, then the fallback font and the symbol fallback font.
-    fonts: [Option<Rc<LazyFace>>; TOTAL_SLOTS],
+    fonts: [Option<Arc<LazyFace>>; TOTAL_SLOTS],
     /// What each loaded slot's font was parsed from, so that a face that serves several slots is
     /// parsed once and a slot assigned the same face again keeps what it has.
     sources: [Option<FontSource>; TOTAL_SLOTS],
@@ -285,9 +285,9 @@ pub struct FontEngine {
     /// `SysDataBase` type 12 "Text Colors", by row: what `\cE` and `\cS`
     /// name.
     palette: Vec<Color>,
-    cache: RefCell<HashMap<GlyphKey, Rc<Raster>>>,
+    cache: RefCell<HashMap<GlyphKey, Arc<Raster>>>,
     /// The embedded bitmap strikes of each font, where it has any.
-    strikes: [Option<Rc<BitmapStrikes>>; TOTAL_SLOTS],
+    strikes: [Option<Arc<BitmapStrikes>>; TOTAL_SLOTS],
     /// How text on the logical layer (picture text) is rasterised.
     picture_text: Cell<PictureText>,
     /// Whether text is being laid out and drawn on the logical layer.
@@ -305,7 +305,7 @@ pub struct FontEngine {
     /// break under [`LineSpacing::GameDat`]; kept by
     /// [`Self::set_message_spacing`].
     message_spacing: i32,
-    strike_cache: RefCell<HashMap<GlyphKey, Option<Rc<StrikeRaster>>>>,
+    strike_cache: RefCell<HashMap<GlyphKey, Option<Arc<StrikeRaster>>>>,
 }
 
 /// How picture text, drawn on the logical layer one bit per pixel, picks its
@@ -504,8 +504,8 @@ impl FontEngine {
         let (face, strikes) = match shared {
             Some(shared) => shared,
             None => (
-                Rc::new(LazyFace::open(bytes, index).map_err(|e| RenderError::Font(e.0))?),
-                BitmapStrikes::parse(bytes, index).map(Rc::new),
+                Arc::new(LazyFace::open(bytes, index).map_err(|e| RenderError::Font(e.0))?),
+                BitmapStrikes::parse(bytes, index).map(Arc::new),
             ),
         };
         self.fonts[place] = Some(face);
@@ -539,8 +539,8 @@ impl FontEngine {
         let mut stats = crate::lazy_face::BuildStats::default();
         let mut seen_faces: Vec<*const LazyFace> = Vec::new();
         for face in self.fonts.iter().flatten() {
-            if !seen_faces.contains(&Rc::as_ptr(face)) {
-                seen_faces.push(Rc::as_ptr(face));
+            if !seen_faces.contains(&Arc::as_ptr(face)) {
+                seen_faces.push(Arc::as_ptr(face));
                 let one = face.build_stats();
                 stats.builds += one.builds;
                 stats.total += one.total;
@@ -555,7 +555,7 @@ impl FontEngine {
                     self.fonts
                         .iter()
                         .flatten()
-                        .find(|face| Rc::as_ptr(face) == at)
+                        .find(|face| Arc::as_ptr(face) == at)
                 })
                 .map(|face| face.held_bytes())
                 .sum(),
@@ -567,7 +567,7 @@ impl FontEngine {
                     .iter()
                     .flatten()
                     .filter(|font| {
-                        let at = Rc::as_ptr(font);
+                        let at = Arc::as_ptr(font);
                         let fresh = !seen.contains(&at);
                         seen.push(at);
                         fresh
@@ -589,7 +589,7 @@ impl FontEngine {
                     .iter()
                     .flatten()
                     .filter(|strikes| {
-                        let at = Rc::as_ptr(strikes);
+                        let at = Arc::as_ptr(strikes);
                         let fresh = !seen.contains(&at);
                         seen.push(at);
                         fresh
@@ -726,7 +726,7 @@ impl FontEngine {
         face: &LazyFace,
         c: char,
         size: i32,
-    ) -> Option<Rc<StrikeRaster>> {
+    ) -> Option<Arc<StrikeRaster>> {
         if !self.on_logical_layer.get()
             || !matches!(self.picture_text.get(), PictureText::Strike { .. })
         {
@@ -748,7 +748,7 @@ impl FontEngine {
             let advance = strikes
                 .glyph(ppem.max(advance_from), id)
                 .map_or(glyph.advance, |glyph| glyph.advance);
-            Some(Rc::new(StrikeRaster {
+            Some(Arc::new(StrikeRaster {
                 raster: Raster {
                     xmin: i32::from(glyph.bearing_x),
                     ymin: i32::from(glyph.bearing_y) - i32::from(glyph.height),
@@ -916,7 +916,7 @@ impl FontEngine {
     }
 
     /// [`Self::face`] with its glyph of `c` built, to measure or draw it.
-    fn face_with_font(&self, slot: usize, c: char) -> Option<(usize, &LazyFace, Rc<Font>)> {
+    fn face_with_font(&self, slot: usize, c: char) -> Option<(usize, &LazyFace, Arc<Font>)> {
         let (used, face) = self.face(slot, c)?;
         Some((used, face, face.font_for(c)?))
     }
@@ -1176,12 +1176,12 @@ impl FontEngine {
 
     /// `c` rasterized at `size` by font `used` and grown by `grow` pixels,
     /// kept for the next frame.
-    fn raster(&self, used: usize, font: &Font, c: char, size: i32, grow: u8) -> Rc<Raster> {
+    fn raster(&self, used: usize, font: &Font, c: char, size: i32, grow: u8) -> Arc<Raster> {
         let mut cache = self.cache.borrow_mut();
         if cache.len() >= CACHE_LIMIT {
             cache.clear();
         }
-        Rc::clone(cache.entry((used, c, size, grow)).or_insert_with(|| {
+        Arc::clone(cache.entry((used, c, size, grow)).or_insert_with(|| {
             // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
             let (metrics, coverage) = font.rasterize(c, self.em_px(used, size));
             let mut plain = Raster::new(metrics, coverage);
@@ -1189,7 +1189,7 @@ impl FontEngine {
             if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
                 plain = plain.thickened(dilation);
             }
-            Rc::new(if grow == 0 {
+            Arc::new(if grow == 0 {
                 plain
             } else {
                 plain.dilated(grow)

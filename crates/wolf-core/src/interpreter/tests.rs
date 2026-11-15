@@ -5,6 +5,7 @@ use crate::audio::BgmChange;
 use crate::screen::ScreenTone;
 use crate::test_support::command;
 use pretty_assertions::assert_eq;
+use std::rc::Rc;
 use wolf_parsers::WolfString;
 
 const SCOPE: EventScope = EventScope {

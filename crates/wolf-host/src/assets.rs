@@ -129,8 +129,12 @@ impl GameFonts {
 }
 
 /// Everything the engine needs to run, real or synthetic.
+///
+/// `F` is what [`Self::files`] holds: the game's files, which are `Rc`-based and stay on the
+/// thread that made them, or `()` for a game that was detached from them
+/// ([`LoadedGame::detach_files`]) and, holding nothing `Rc`-based, can move to another thread.
 #[derive(Debug, Clone)]
-pub struct LoadedGame {
+pub struct LoadedGame<F = Rc<dyn GameFiles>> {
     /// The title the window shows.
     pub title: String,
     /// `Game.dat`'s main title and additional title as the file holds them (`strings[0]`,
@@ -169,7 +173,7 @@ pub struct LoadedGame {
     /// The hero's starting tile.
     pub player_start: (i32, i32),
     /// The `Data` folder assets were read from, if any.
-    pub files: Option<Rc<dyn GameFiles>>,
+    pub files: Option<F>,
     /// The map's ID in the map settings, if it could be resolved.
     pub map_id: Option<u32>,
     /// The user, variable and system databases events read and write.
@@ -186,6 +190,78 @@ pub struct LoadedGame {
     /// Why the game is not played, when it is not ([`Refusal`]): front ends
     /// show the reason and do not start it.
     pub refusal: Option<Refusal>,
+}
+
+impl<F> LoadedGame<F> {
+    /// The same game with its files mapped to `G`.
+    fn with_files<G>(self, files: Option<G>) -> (LoadedGame<G>, Option<F>) {
+        let Self {
+            title,
+            title_main,
+            title_plus,
+            resolution_width,
+            resolution_height,
+            fps,
+            map,
+            tileset,
+            base_texture,
+            autotile_textures,
+            player_texture,
+            player_layout,
+            event_textures,
+            tile_size,
+            player_start,
+            files: old,
+            map_id,
+            databases,
+            common_events,
+            synthetic,
+            system_info,
+            fonts,
+            refusal,
+        } = self;
+        let game = LoadedGame {
+            title,
+            title_main,
+            title_plus,
+            resolution_width,
+            resolution_height,
+            fps,
+            map,
+            tileset,
+            base_texture,
+            autotile_textures,
+            player_texture,
+            player_layout,
+            event_textures,
+            tile_size,
+            player_start,
+            files,
+            map_id,
+            databases,
+            common_events,
+            synthetic,
+            system_info,
+            fonts,
+            refusal,
+        };
+        (game, old)
+    }
+}
+
+impl LoadedGame {
+    /// The game without its files, and the files: what stays on the thread that made them, while
+    /// the game, which holds nothing `Rc`-based any more, moves to another.
+    pub fn detach_files(self) -> (LoadedGame<()>, Option<Rc<dyn GameFiles>>) {
+        self.with_files(None)
+    }
+}
+
+impl LoadedGame<()> {
+    /// The game with `files` to read from again ([`LoadedGame::detach_files`]).
+    pub fn attach_files(self, files: Option<Rc<dyn GameFiles>>) -> LoadedGame {
+        self.with_files(files).0
+    }
 }
 
 /// What a map is drawn with besides itself.
