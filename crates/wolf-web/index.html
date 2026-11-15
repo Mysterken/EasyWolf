@@ -30,6 +30,12 @@
   stored as a thin bar along the bottom edge, which fades out when all of it
   is.
 
+  A repacked page can name its archive instead of the URL: with
+  <meta name="easywolf-autoboot" content="game.zip"> in the head, the page
+  streams that archive (resolved against the page's own URL) when `?stream=`
+  is absent. `?stream=` wins over the tag; an absent or empty tag leaves the
+  drop screen as it is.
+
   Text is drawn from TrueType / OpenType fonts. The font files in the
   game's Data folder are used for the families Game.dat names; when the
   game brings none for its primary font, Noto Sans JP (SIL Open Font
@@ -794,8 +800,17 @@
     };
 
     /** An archive to stream by byte ranges (`?stream=game.zip`) rather than
-        a folder of files; the server must answer `Range` requests. */
-    const streamUrl = params.has("stream") ? new URL(params.get("stream"), location.href).href : null;
+        a folder of files; the server must answer `Range` requests. Without
+        `?stream=`, a repacked page names its archive in
+        `<meta name="easywolf-autoboot" content="game.zip">`, so it boots on a
+        static host with no query string; an absent or empty tag changes
+        nothing. */
+    const autobootPath = document.querySelector('meta[name="easywolf-autoboot"]')?.content.trim() ?? "";
+    const streamUrl = params.has("stream")
+      ? new URL(params.get("stream"), location.href).href
+      : autobootPath !== ""
+        ? new URL(autobootPath, location.href).href
+        : null;
 
     /** A Data-relative path as a URL under `game/Data/`. */
     const dataUrl = (path) =>

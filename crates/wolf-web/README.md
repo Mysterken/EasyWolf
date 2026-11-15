@@ -15,6 +15,7 @@
 * 🌐 **Drag-and-Drop Instant Play:** Drop any `.zip` game archive or folder directly onto the browser window to start playing immediately.
 * ⚡ **HTTP Byte-Range Streaming:** Remote games begin booting within seconds by fetching only required header and map bytes on demand rather than downloading the entire archive upfront.
 * 🔑 **Client-Side Key Import (`keys.toml`):** Supports importing optional `keys.toml` / game passphrases locally via `localStorage` with zero server uploads.
+* 📦 **Auto-Boot Hook:** A repacked page can add `<meta name="easywolf-autoboot" content="game.zip">` to its `<head>` to stream that archive on any static host (itch.io, GitHub Pages, Netlify) with no `?stream=` query string. `?stream=` takes precedence; an absent or empty tag keeps the normal drag-and-drop player.
 * 📱 **Touch & Virtual Controls:** Built-in mobile browser support featuring responsive touch D-pad, dynamic joystick, and action buttons.
 * 💾 **Browser Save Persistence:** Game saves automatically persist to `localStorage` across play sessions.
 * 🔌 **PWA & Offline Capability:** Progressive Web App support with service worker asset caching for offline play.
