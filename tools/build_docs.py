@@ -10,6 +10,7 @@ Subsystems assembled into docs/public/book/:
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -329,6 +330,116 @@ def build_coverage_dashboard(env, run_cov: bool = True):
         (coverage_dir / "index.html").write_text(placeholder, encoding="utf-8")
 
 
+PAGES_BASE_URL = "https://mysterken.github.io/EasyWolf"
+WORKSPACE_CRATES = (
+    "wolf-parsers",
+    "wolf-core",
+    "wolf-render",
+    "wolf-host",
+    "wolf-ui",
+    "wolf-desktop",
+    "wolf-web",
+    "wolf-android",
+)
+
+
+def parse_summary_sections(summary_path: Path) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Parse mdBook SUMMARY.md into [(section_title, [(page_title, rel_md_path)])]."""
+    sections: list[tuple[str, list[tuple[str, str]]]] = []
+    current_section = "Overview"
+    current_items: list[tuple[str, str]] = []
+    link_re = re.compile(r"\[([^\]]+)\]\(([^)#\s]+\.md)\)")
+
+    for raw_line in summary_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if line.startswith("# "):
+            heading = line[2:].strip()
+            if heading.lower() == "summary":
+                continue
+            if current_items:
+                sections.append((current_section, current_items))
+                current_items = []
+            current_section = heading
+            continue
+        match = link_re.search(line)
+        if match:
+            current_items.append((match.group(1), match.group(2)))
+
+    if current_items:
+        sections.append((current_section, current_items))
+    return sections
+
+
+def assemble_llm_docs():
+    """Copy raw Markdown mirrors and generate llms.txt / llms-full.txt in BOOK_DIR."""
+    print("==> [5/5] Generating LLM documentation (llms.txt, llms-full.txt, raw .md mirrors)...")
+    summary_path = DOCS_DIR / "SUMMARY.md"
+    if not summary_path.exists():
+        return
+
+    BOOK_DIR.mkdir(parents=True, exist_ok=True)
+    sections = parse_summary_sections(summary_path)
+    seen_paths: set[str] = set()
+    ordered_pages: list[tuple[str, Path]] = []
+
+    llms_lines = [
+        "# EasyWolf",
+        "",
+        "> Clean-room Rust implementation of the WOLF RPG Editor runtime targeting Desktop, Web/WASM, and Android.",
+        "",
+        f"Full concatenated Markdown bundle: [{PAGES_BASE_URL}/llms-full.txt]({PAGES_BASE_URL}/llms-full.txt)",
+        f"Rustdoc API portal: [{PAGES_BASE_URL}/api/]({PAGES_BASE_URL}/api/)",
+        "",
+    ]
+
+    for section_title, items in sections:
+        llms_lines.append(f"## {section_title}")
+        for page_title, rel_path in items:
+            src_md = DOCS_DIR / rel_path
+            if src_md.exists():
+                dst_md = BOOK_DIR / rel_path
+                dst_md.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_md, dst_md)
+                if rel_path not in seen_paths:
+                    seen_paths.add(rel_path)
+                    ordered_pages.append((rel_path, src_md))
+                llms_lines.append(f"- [{page_title}]({PAGES_BASE_URL}/{rel_path})")
+        llms_lines.append("")
+
+    crates_out = BOOK_DIR / "crates"
+    crate_links: list[str] = []
+    for crate_name in WORKSPACE_CRATES:
+        crate_readme = ROOT_DIR / "crates" / crate_name / "README.md"
+        if crate_readme.exists():
+            crates_out.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(crate_readme, crates_out / f"{crate_name}.md")
+            ordered_pages.append((f"crates/{crate_name}.md", crate_readme))
+            crate_links.append(f"- [{crate_name}]({PAGES_BASE_URL}/crates/{crate_name}.md)")
+    if crate_links:
+        llms_lines.extend(["## Crates", *crate_links, ""])
+
+    schemas_dir = DOCS_DIR / "schemas"
+    if schemas_dir.exists():
+        schema_files = sorted(schemas_dir.glob("*.ksy"))
+        if schema_files:
+            llms_lines.append("## Kaitai Struct Binary Schemas")
+            for ksy in schema_files:
+                llms_lines.append(f"- [{ksy.name}]({PAGES_BASE_URL}/schemas/{ksy.name})")
+            llms_lines.append("")
+
+    (BOOK_DIR / "llms.txt").write_text("\n".join(llms_lines), encoding="utf-8")
+
+    bundle_parts = [
+        "# EasyWolf — Full Documentation Bundle",
+        "",
+        "Concatenated clean-room documentation, crate READMEs, and technical references.",
+    ]
+    for source_label, md_path in ordered_pages:
+        content = md_path.read_text(encoding="utf-8").strip()
+        bundle_parts.append(f"\n\n---\n<!-- Source: {source_label} -->\n\n{content}")
+    (BOOK_DIR / "llms-full.txt").write_text("\n".join(bundle_parts) + "\n", encoding="utf-8")
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--no-wasm", action="store_true", help="Skip building WebAssembly Web Player")
@@ -361,6 +472,9 @@ def main():
         build_coverage_dashboard(env, run_cov=False)
     else:
         build_coverage_dashboard(env, run_cov=args.coverage)
+
+    # 5. LLM endpoints (llms.txt, llms-full.txt, raw .md mirrors)
+    assemble_llm_docs()
 
     print("\nDocumentation portal successfully assembled in docs/public/book/")
 
