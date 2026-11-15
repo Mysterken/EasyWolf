@@ -32,7 +32,11 @@ impl EngineHost {
     /// An `EASYWolf` host rule, not Game.exe behaviour. The press is made by
     /// `Self::update_tap_to_walk` when the walk ends.
     pub fn start_tap_to_walk(&mut self, target_tile: (i32, i32)) -> bool {
-        if self.events.is_busy() || self.text_entry.is_some() || self.movement_locked() {
+        if self.events.is_busy()
+            || self.events.shown_message().is_some()
+            || self.text_entry.is_some()
+            || self.movement_locked()
+        {
             return false;
         }
         self.tap_interaction = None;
@@ -61,7 +65,7 @@ impl EngineHost {
         };
         // A step an earlier route of the hero's tried is not this walk's.
         self.events.hero.take_step_attempt();
-        self.events.hero.force_route(route.clone());
+        self.events.hero.force_host_route(route.clone());
         self.tap_route = Some(route);
         self.tap_ring = Some(TapRing::at_tile(target_tile, tile_size));
         true
@@ -261,7 +265,7 @@ impl EngineHost {
         if self.movement_locked() {
             self.cancel_tap_to_walk();
         }
-        let running = self.events.is_busy();
+        let running = self.events.is_busy() || self.events.shown_message().is_some();
         if running && !self.event_was_running {
             self.cancel_tap_to_walk();
         }

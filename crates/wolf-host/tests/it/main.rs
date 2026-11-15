@@ -22,6 +22,7 @@ mod native_save_writer;
 mod native_tiles;
 mod other_maps_self_variables;
 mod parallel_choice_window;
+mod parallel_events_and_the_hero;
 mod play_time_load;
 mod play_time_v200;
 mod probe_taps;
