@@ -1,0 +1,50 @@
+{
+  "$schema": "https://repomix.com/schemas/latest/schema.json",
+  "output": {
+    "filePath": "repomix-output.xml",
+    "style": "xml",
+    "parsableStyle": false,
+    "fileSummary": true,
+    "directoryStructure": true,
+    "removeComments": false,
+    "removeEmptyLines": false,
+    "showLineNumbers": false,
+    "includeEmptyDirectories": false
+  },
+  "include": [
+    "Cargo.toml",
+    "README.md",
+    "CONTRIBUTING.md",
+    "justfile",
+    "context7.json",
+    "crates/**/Cargo.toml",
+    "crates/**/README.md",
+    "crates/**/src/**/*.rs",
+    "crates/wolf-ui/ui/**/*.slint",
+    "docs/public/**/*.md",
+    "docs/public/schemas/*.ksy",
+    "docs/public/api-index.html",
+    "tools/*.py",
+    "tools/*.sh"
+  ],
+  "ignore": {
+    "useGitignore": true,
+    "useDefaultPatterns": true,
+    "customPatterns": [
+      "docs/public/book/**",
+      "docs/public/data/**",
+      ".targets/**",
+      "crates/**/tests/fixtures/**",
+      "original_assets/**",
+      "**/*.png",
+      "**/*.sf2",
+      "**/*.bin",
+      "**/*.ttf",
+      "**/*.otf",
+      "**/*.dat",
+      "**/*.sav",
+      "**/*.mps",
+      "**/*.map"
+    ]
+  }
+}

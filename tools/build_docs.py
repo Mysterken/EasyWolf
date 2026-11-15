@@ -136,6 +136,7 @@ def assemble_web_player(env, rebuild: bool = True):
         <a href="/EasyWolf/play/" class="easywolf-nav-item active"><span>🎮</span><span class="nav-text"> Play Online</span></a>
         <a href="/EasyWolf/api/" class="easywolf-nav-item"><span>🦀</span><span class="nav-text"> API Docs</span></a>
         <a href="/EasyWolf/coverage/" class="easywolf-nav-item"><span>📊</span><span class="nav-text"> Coverage</span></a>
+        <a href="/EasyWolf/reference/llms.html" class="easywolf-nav-item"><span>🤖</span><span class="nav-text"> LLMs</span></a>
       </nav>
     </div>
   </header>
@@ -314,6 +315,7 @@ def build_coverage_dashboard(env, run_cov: bool = True):
         <a href="/EasyWolf/play/" class="easywolf-nav-item"><span>🎮</span><span class="nav-text"> Play Online</span></a>
         <a href="/EasyWolf/api/" class="easywolf-nav-item"><span>🦀</span><span class="nav-text"> API Docs</span></a>
         <a href="/EasyWolf/coverage/" class="easywolf-nav-item active"><span>📊</span><span class="nav-text"> Coverage</span></a>
+        <a href="/EasyWolf/reference/llms.html" class="easywolf-nav-item"><span>🤖</span><span class="nav-text"> LLMs</span></a>
       </nav>
     </div>
   </header>
@@ -370,9 +372,44 @@ def parse_summary_sections(summary_path: Path) -> list[tuple[str, list[tuple[str
     return sections
 
 
+def write_markdown_bundle(out_path: Path, title: str, description: str, pages: list[tuple[str, Path]]):
+    """Concatenate ordered Markdown pages into a single LLM-friendly bundle file."""
+    parts = [f"# {title}", "", description]
+    for source_label, md_path in pages:
+        content = md_path.read_text(encoding="utf-8").strip()
+        parts.append(f"\n\n---\n<!-- Source: {source_label} -->\n\n{content}")
+    out_path.write_text("\n".join(parts) + "\n", encoding="utf-8")
+
+
+def inject_alternate_links(rel_path: str):
+    """Advertise raw Markdown and llms.txt alternates in a built mdBook HTML page."""
+    html_rel = Path("index.html") if rel_path == "README.md" else Path(rel_path).with_suffix(".html")
+    html_path = BOOK_DIR / html_rel
+    if not html_path.exists():
+        return
+    html_text = html_path.read_text(encoding="utf-8")
+    if '<link rel="alternate" type="text/markdown"' in html_text or "</head>" not in html_text:
+        return
+    depth = len(html_rel.parts) - 1
+    prefix = "../" * depth
+    alt_tags = (
+        f'        <link rel="alternate" type="text/markdown" title="Markdown Source" href="{prefix}{rel_path}">\n'
+        f'        <link rel="alternate" type="text/plain" title="LLM Documentation Index" href="{prefix}llms.txt">\n'
+    )
+    html_path.write_text(html_text.replace("</head>", alt_tags + "    </head>", 1), encoding="utf-8")
+
+
+def _classify_topic_bundle(rel_path: str) -> str:
+    if rel_path in ("README.md", "architecture.md", "codebase_internals.md", "engine_semantics.md", "benchmarks.md") or rel_path.startswith("explanation/"):
+        return "architecture"
+    if rel_path in ("formats.md", "schemas/README.md") or rel_path.startswith("reference/"):
+        return "formats"
+    return "guides"
+
+
 def assemble_llm_docs():
-    """Copy raw Markdown mirrors and generate llms.txt / llms-full.txt in BOOK_DIR."""
-    print("==> [5/5] Generating LLM documentation (llms.txt, llms-full.txt, raw .md mirrors)...")
+    """Copy raw Markdown mirrors, add alternate link tags, and emit llms.txt bundles."""
+    print("==> [5/5] Generating LLM documentation (llms.txt, topic bundles, raw .md mirrors)...")
     summary_path = DOCS_DIR / "SUMMARY.md"
     if not summary_path.exists():
         return
@@ -381,6 +418,11 @@ def assemble_llm_docs():
     sections = parse_summary_sections(summary_path)
     seen_paths: set[str] = set()
     ordered_pages: list[tuple[str, Path]] = []
+    topic_pages: dict[str, list[tuple[str, Path]]] = {
+        "architecture": [],
+        "formats": [],
+        "guides": [],
+    }
 
     llms_lines = [
         "# EasyWolf",
@@ -389,6 +431,13 @@ def assemble_llm_docs():
         "",
         f"Full concatenated Markdown bundle: [{PAGES_BASE_URL}/llms-full.txt]({PAGES_BASE_URL}/llms-full.txt)",
         f"Rustdoc API portal: [{PAGES_BASE_URL}/api/]({PAGES_BASE_URL}/api/)",
+        "",
+        "## Bundles",
+        f"- [Full Documentation Bundle (all pages + crates)]({PAGES_BASE_URL}/llms-full.txt)",
+        f"- [Architecture & Engine Semantics Bundle]({PAGES_BASE_URL}/llms-architecture.txt)",
+        f"- [Binary Formats & Technical Reference Bundle]({PAGES_BASE_URL}/llms-formats.txt)",
+        f"- [Tutorials & Contributor Guides Bundle]({PAGES_BASE_URL}/llms-guides.txt)",
+        f"- [Workspace Crates README Bundle]({PAGES_BASE_URL}/llms-crates.txt)",
         "",
     ]
 
@@ -400,21 +449,26 @@ def assemble_llm_docs():
                 dst_md = BOOK_DIR / rel_path
                 dst_md.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_md, dst_md)
+                inject_alternate_links(rel_path)
                 if rel_path not in seen_paths:
                     seen_paths.add(rel_path)
                     ordered_pages.append((rel_path, src_md))
+                    topic_pages[_classify_topic_bundle(rel_path)].append((rel_path, src_md))
                 llms_lines.append(f"- [{page_title}]({PAGES_BASE_URL}/{rel_path})")
         llms_lines.append("")
 
     crates_out = BOOK_DIR / "crates"
+    crate_pages: list[tuple[str, Path]] = []
     crate_links: list[str] = []
     for crate_name in WORKSPACE_CRATES:
         crate_readme = ROOT_DIR / "crates" / crate_name / "README.md"
         if crate_readme.exists():
             crates_out.mkdir(parents=True, exist_ok=True)
             shutil.copy2(crate_readme, crates_out / f"{crate_name}.md")
-            ordered_pages.append((f"crates/{crate_name}.md", crate_readme))
-            crate_links.append(f"- [{crate_name}]({PAGES_BASE_URL}/crates/{crate_name}.md)")
+            rel = f"crates/{crate_name}.md"
+            ordered_pages.append((rel, crate_readme))
+            crate_pages.append((rel, crate_readme))
+            crate_links.append(f"- [{crate_name}]({PAGES_BASE_URL}/{rel})")
     if crate_links:
         llms_lines.extend(["## Crates", *crate_links, ""])
 
@@ -429,15 +483,36 @@ def assemble_llm_docs():
 
     (BOOK_DIR / "llms.txt").write_text("\n".join(llms_lines), encoding="utf-8")
 
-    bundle_parts = [
-        "# EasyWolf — Full Documentation Bundle",
-        "",
+    write_markdown_bundle(
+        BOOK_DIR / "llms-full.txt",
+        "EasyWolf — Full Documentation Bundle",
         "Concatenated clean-room documentation, crate READMEs, and technical references.",
-    ]
-    for source_label, md_path in ordered_pages:
-        content = md_path.read_text(encoding="utf-8").strip()
-        bundle_parts.append(f"\n\n---\n<!-- Source: {source_label} -->\n\n{content}")
-    (BOOK_DIR / "llms-full.txt").write_text("\n".join(bundle_parts) + "\n", encoding="utf-8")
+        ordered_pages,
+    )
+    write_markdown_bundle(
+        BOOK_DIR / "llms-architecture.txt",
+        "EasyWolf — Architecture & Engine Semantics",
+        "Core pipeline design, internal subsystem architecture, fixed-tick VM semantics, and benchmarks.",
+        topic_pages["architecture"],
+    )
+    write_markdown_bundle(
+        BOOK_DIR / "llms-formats.txt",
+        "EasyWolf — Binary Formats & Technical Reference",
+        "WOLF RPG file formats, database/map/save specs, CLI flags, diagnostics HUD, and Kaitai schema guide.",
+        topic_pages["formats"],
+    )
+    write_markdown_bundle(
+        BOOK_DIR / "llms-guides.txt",
+        "EasyWolf — Tutorials, Guides & Workflows",
+        "Quickstarts, packaging, patches/overlays, typography/audio guides, and contributor workflows.",
+        topic_pages["guides"],
+    )
+    write_markdown_bundle(
+        BOOK_DIR / "llms-crates.txt",
+        "EasyWolf — Workspace Crates Reference",
+        "Per-crate README overviews, responsibilities, and Rust API usage examples across all 8 crates.",
+        crate_pages,
+    )
 
 
 def parse_args():
@@ -447,6 +522,7 @@ def parse_args():
     parser.add_argument("--no-coverage", action="store_true", help="Skip running code coverage tests")
     parser.add_argument("--coverage", action="store_true", help="Force running cargo-llvm-cov test suite")
     parser.add_argument("--fast", action="store_true", help="Fast build: mdBook and visual hub only, reusing existing binary assets")
+    parser.add_argument("--llm-only", action="store_true", help="Only generate llms.txt, topic bundles, and raw Markdown mirrors in docs/public/book/")
     parser.add_argument("--serve", action="store_true", help="Start local documentation server after build")
     parser.add_argument("--port", type=int, default=8080, help="Port to listen on when --serve is passed (default: 8080)")
     return parser.parse_args()
@@ -454,6 +530,10 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.llm_only:
+        assemble_llm_docs()
+        return
+
     env = get_build_env()
 
     # 1. mdBook

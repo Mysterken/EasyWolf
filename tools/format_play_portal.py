@@ -25,6 +25,9 @@ GLOBAL_NAV_HTML = """
       <a href="/EasyWolf/coverage/" class="easywolf-nav-item">
         <span>📊</span><span class="nav-text"> Coverage</span>
       </a>
+      <a href="/EasyWolf/reference/llms.html" class="easywolf-nav-item">
+        <span>🤖</span><span class="nav-text"> LLMs</span>
+      </a>
     </nav>
   </div>
   <div class="easywolf-nav-right">
