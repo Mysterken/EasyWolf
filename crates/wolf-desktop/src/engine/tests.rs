@@ -1715,6 +1715,12 @@ fn sample_game_professor_message_controls() {
     // up to its `\!`, 62 characters in, where the icon shows.
     assert!(host.events.message().unwrap().ends_with("Like this."));
     assert_eq!(shown(&host), (0, false), "opened: nothing yet");
+    // System variable 10 holds the open delay: the typewriter and the
+    // keys stay held for those frames before the text starts.
+    for _ in 0..9 {
+        host.step();
+        assert_eq!(shown(&host), (0, false), "open delay");
+    }
     host.step();
     assert_eq!(shown(&host), (16, false));
     for _ in 0..30 {
@@ -1731,8 +1737,9 @@ fn sample_game_professor_message_controls() {
         steps += 1;
         assert!(steps < 200, "closes by itself");
     }
-    // Five `\\.` holds of 16 frames, the typing, then `\\^`.
-    assert_eq!(steps, 83);
+    // Five `\\.` holds of 16 frames, the typing, then `\\^` (one frame
+    // more than before the open delay was honored).
+    assert_eq!(steps, 84);
     // The event goes on with line 56 on the next tick.
     host.step();
     assert!(

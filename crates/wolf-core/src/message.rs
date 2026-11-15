@@ -373,7 +373,7 @@ impl ShownMessage {
     pub fn update(&mut self, pressed: bool) -> bool {
         // The open delay holds the whole update, keys included.
         if self.delay > 0 {
-            self.delay -= 1;
+            self.delay = self.delay.saturating_sub(1);
             return false;
         }
         if !self.confirm && self.wait <= 0 {
