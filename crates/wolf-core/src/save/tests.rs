@@ -174,6 +174,36 @@ fn a_gameplay_save_of_the_engine_holds_its_store_after_the_state_records() {
 }
 
 #[test]
+fn a_decoded_save_is_reused_only_while_its_file_keeps_its_bytes() {
+    let memory = MemorySaves::new();
+    let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0x7D));
+    let var = 2_100_000;
+    memory.write("Save/SaveData01.sav", &synthetic_native().to_bytes());
+    // Read again and again, the file answers the same.
+    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, var), 7);
+    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, var), 7);
+    assert_eq!(saves.string(1, DEFAULT_SAVE_PATH, 3_000_000), "ab");
+    // Another program rewrites the file: the next read sees it.
+    let mut other = synthetic_native();
+    assert!(other.set_int(var, 11));
+    memory.write("Save/SaveData01.sav", &other.to_bytes());
+    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, var), 11);
+    // The engine's own writes show at once, and so do a longer string and
+    // the variables behind it.
+    assert!(saves.set_int(1, DEFAULT_SAVE_PATH, var, 12));
+    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, var), 12);
+    assert!(saves.set_string(1, DEFAULT_SAVE_PATH, 3_000_000, "longer"));
+    assert_eq!(saves.string(1, DEFAULT_SAVE_PATH, 3_000_000), "longer");
+    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, var), 12);
+    // A slot with no file reads empty, and a save of the engine's format
+    // still answers from its own reader.
+    assert_eq!(saves.int(2, DEFAULT_SAVE_PATH, var), 0);
+    memory.write("Save/SaveData03.sav", &saved().to_bytes());
+    assert_eq!(saves.int(3, DEFAULT_SAVE_PATH, 2_000_000), 4);
+    assert_eq!(saves.string(3, DEFAULT_SAVE_PATH, 3_000_000), "Hero");
+}
+
+#[test]
 fn engine_saves_are_not_native_and_garbage_is_rejected() {
     let engine = saved().to_bytes();
     assert!(NativeSave::parse(&engine).is_err());
