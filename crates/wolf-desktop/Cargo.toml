@@ -16,6 +16,7 @@ bundled-sample = ["wolf-host/bundled-sample"]
 [dependencies]
 log = { version = "0.4", features = ["std"] }
 wolf-core = { path = "../wolf-core" }
+wolf-packer = { path = "../wolf-packer" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
 wolf-host = { path = "../wolf-host", default-features = false, features = ["archive-zip", "native-audio", "winit-keys"] }
@@ -43,9 +44,19 @@ rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav
 cpal = "0.15"
 # MIDI background music through a SoundFont; pure Rust, no dependencies.
 rustysynth = "1.3"
+sha2 = "0.10"
 # Decodes the window icon (a PNG, an ICO, or the one embedded in Game.exe) and
 # encodes test PNGs.
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+
+# Downloads the release templates `--pack` repacks (HTTPS) and checks them against SHA256SUMS.txt.
+# The TLS provider is rustls on `ring`, and the trust roots are the operating system's
+# (rustls-native-certs): ureq's own root store, webpki-roots, carries a CDLA license that
+# deny.toml does not allow, and so does the root store of rustls-platform-verifier on wasm32.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+serde_json = "1"
 
 [dev-dependencies]
 pretty_assertions = "1.4"

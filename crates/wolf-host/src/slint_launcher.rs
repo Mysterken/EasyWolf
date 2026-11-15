@@ -107,6 +107,15 @@ pub enum LauncherUiEvent {
     /// The details sheet of game `n` came up: the host may tell what controls the game reads
     /// ([`SlintLauncher::set_controls`]).
     OpenDetails(usize),
+    /// "Export / Package..." of the game sheet, or "Package for Platforms..." of the offer after a
+    /// drop, for game `n`: the host answers with [`SlintLauncher::show_package`]. Only a front end
+    /// that called [`SlintLauncher::set_package_available`] sees it.
+    OpenPackage(usize),
+    /// "Package" of the export sheet of game `n`: the host reads [`SlintLauncher::package_form`],
+    /// starts the work and reports it with [`SlintLauncher::set_package_status`].
+    RunPackage(usize),
+    /// "Open Output Folder" of the export sheet: the host opens the folder the builds went to.
+    OpenPackageFolder,
 }
 
 /// A widget of the launcher a front end (or a test) can aim a pointer at.
@@ -144,6 +153,34 @@ pub enum LauncherSpot {
     ChangeIcon,
     /// "Reset Icon" of the details sheet.
     ResetIcon,
+    /// "Export / Package..." of the action sheet.
+    PackageRow,
+    /// The title field of the export sheet.
+    ExportTitle,
+    /// The output folder field of the export sheet.
+    ExportOut,
+    /// The signing key field of the export sheet.
+    ExportKey,
+    /// The Windows switch of the export sheet.
+    ExportWindows,
+    /// The Linux switch of the export sheet.
+    ExportLinux,
+    /// The macOS switch of the export sheet.
+    ExportMacos,
+    /// The Android switch of the export sheet.
+    ExportAndroid,
+    /// The Web switch of the export sheet.
+    ExportWeb,
+    /// "Package" of the export sheet.
+    ExportRun,
+    /// "Cancel" / "Close" of the export sheet.
+    ExportCancel,
+    /// "Open Output Folder" of the export sheet.
+    ExportFolder,
+    /// "Play Game" of the offer after a drop.
+    DropPlay,
+    /// "Package for Platforms..." of the offer after a drop.
+    DropPackage,
     /// "Save Changes" of the details sheet.
     SaveDetails,
     /// "Cancel" of the details sheet.
@@ -319,6 +356,55 @@ pub struct DetailsForm {
     pub icon: IconEdit,
 }
 
+/// What the export sheet holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PackageForm {
+    /// The game's place in the list.
+    pub game: usize,
+    /// The title as it stands in the field.
+    pub title: String,
+    /// The title the sheet opened with, to tell whether it was edited.
+    pub opened_title: String,
+    /// Build for Windows.
+    pub windows: bool,
+    /// Build for Linux.
+    pub linux: bool,
+    /// Build for macOS.
+    pub macos: bool,
+    /// Build for Android.
+    pub android: bool,
+    /// Build for the Web.
+    pub web: bool,
+    /// Where the builds go, as typed.
+    pub out_dir: String,
+    /// The signing key file, as typed; empty for the automatic creator key.
+    pub android_key: String,
+}
+
+/// How the export work stands, as the sheet shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageState {
+    /// Not started.
+    Idle,
+    /// Running: the sheet cannot be closed.
+    Running,
+    /// Done: the sheet offers the output folder.
+    Done,
+    /// Failed.
+    Failed,
+}
+
+impl PackageState {
+    fn index(self) -> i32 {
+        match self {
+            Self::Idle => 0,
+            Self::Running => 1,
+            Self::Done => 2,
+            Self::Failed => 3,
+        }
+    }
+}
+
 /// A patch of the game whose patches show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchData {
@@ -464,6 +550,8 @@ pub struct SlintLauncher {
     shown_favorites_only: bool,
     /// The image the details sheet was given by [`Self::set_details_icon`].
     details_icon: Option<Vec<u8>>,
+    /// The title the export sheet opened with.
+    package_opened_title: String,
     /// The card a controller's D-pad stands on, a place among the cards shown; -1 for none.
     focused: i32,
     /// What each game (by slug) was found to read, in words ([`Self::set_controls`]).
@@ -523,6 +611,7 @@ impl SlintLauncher {
             shown_sort: 0,
             shown_favorites_only: false,
             details_icon: None,
+            package_opened_title: String::new(),
             focused: -1,
             controls: std::collections::HashMap::new(),
             details_announced: false,
@@ -605,6 +694,9 @@ impl SlintLauncher {
         ui.on_toggle_favorite(with_index(LauncherUiEvent::ToggleFavorite));
         ui.on_save_details(with_index(LauncherUiEvent::SaveDetails));
         ui.on_change_icon(push(LauncherUiEvent::ChangeIcon));
+        ui.on_open_package(with_index(LauncherUiEvent::OpenPackage));
+        ui.on_run_export(with_index(LauncherUiEvent::RunPackage));
+        ui.on_open_export_folder(push(LauncherUiEvent::OpenPackageFolder));
     }
 
     // ----- what the library shows -----
@@ -1112,6 +1204,8 @@ impl SlintLauncher {
             || ui.get_add_open()
             || ui.get_options_open()
             || ui.get_edit_open()
+            || ui.get_export_open()
+            || ui.get_drop_open()
             || ui.get_saves_game() >= 0
             || ui.get_patches_game() >= 0
             || ui.get_confirm_saves_open()
@@ -1161,6 +1255,13 @@ impl SlintLauncher {
             if ui.get_import_cancellable() {
                 events.push(LauncherUiEvent::CancelImport);
             }
+        } else if ui.get_export_open() {
+            // The work that runs cannot be closed over: the key is taken and does nothing.
+            if ui.get_export_state() != PackageState::Running.index() {
+                ui.set_export_open(false);
+            }
+        } else if ui.get_drop_open() {
+            ui.set_drop_open(false);
         } else if ui.get_edit_open() {
             ui.set_edit_open(false);
         } else if ui.get_confirm_remove_patch() >= 0 {
@@ -1240,6 +1341,111 @@ impl SlintLauncher {
     /// Whether the filter shows the starred games only.
     pub fn favorites_only(&self) -> bool {
         self.ui.get_favorites_only()
+    }
+
+    // ----- exporting -----
+
+    /// Tells whether this front end packages games: the game sheet then offers "Export /
+    /// Package...".
+    pub fn set_package_available(&mut self, available: bool) {
+        self.ui.set_package_available(available);
+    }
+
+    /// Opens the export sheet for game `game` with its `title`, a line about what it holds
+    /// (`summary`), its `icon` (the bytes of an image) and the folder the builds go to. What the
+    /// player chose of the platforms stays from the last time.
+    pub fn show_package(
+        &mut self,
+        game: usize,
+        title: &str,
+        summary: &str,
+        icon: Option<&[u8]>,
+        out_dir: &str,
+    ) {
+        self.package_opened_title = title.to_owned();
+        let ui = &self.ui;
+        ui.set_export_game(index(game));
+        ui.set_export_title(SharedString::from(title));
+        ui.set_export_summary(SharedString::from(summary));
+        match icon.and_then(icon_image) {
+            Some(image) => {
+                ui.set_export_icon(image);
+                ui.set_export_has_icon(true);
+            }
+            None => ui.set_export_has_icon(false),
+        }
+        ui.set_export_out(SharedString::from(out_dir));
+        ui.set_export_status(SharedString::default());
+        ui.set_export_state(PackageState::Idle.index());
+        ui.set_drop_open(false);
+        ui.set_action_open(false);
+        ui.set_export_open(true);
+        self.fresh = true;
+    }
+
+    /// Switches the platforms of the export sheet on or off (`--targets` of the command line).
+    pub fn set_package_targets(
+        &mut self,
+        windows: bool,
+        linux: bool,
+        macos: bool,
+        android: bool,
+        web: bool,
+    ) {
+        let ui = &self.ui;
+        ui.set_export_windows(windows);
+        ui.set_export_linux(linux);
+        ui.set_export_macos(macos);
+        ui.set_export_android(android);
+        ui.set_export_web(web);
+    }
+
+    /// What the export sheet holds now.
+    pub fn package_form(&self) -> PackageForm {
+        let ui = &self.ui;
+        PackageForm {
+            game: place(ui.get_export_game()).unwrap_or(0),
+            title: ui.get_export_title().to_string(),
+            opened_title: self.package_opened_title.clone(),
+            windows: ui.get_export_windows(),
+            linux: ui.get_export_linux(),
+            macos: ui.get_export_macos(),
+            android: ui.get_export_android(),
+            web: ui.get_export_web(),
+            out_dir: ui.get_export_out().to_string(),
+            android_key: ui.get_export_key().to_string(),
+        }
+    }
+
+    /// Says how the export work stands: `status` fills the banner of the sheet.
+    pub fn set_package_status(&mut self, status: &str, state: PackageState) {
+        self.ui.set_export_status(SharedString::from(status));
+        self.ui.set_export_state(state.index());
+    }
+
+    /// How the export work stands, and what the banner says of it.
+    pub fn package_status(&self) -> (PackageState, String) {
+        let state = match self.ui.get_export_state() {
+            1 => PackageState::Running,
+            2 => PackageState::Done,
+            3 => PackageState::Failed,
+            _ => PackageState::Idle,
+        };
+        (state, self.ui.get_export_status().to_string())
+    }
+
+    /// Whether the export sheet is up.
+    pub fn package_is_open(&self) -> bool {
+        self.ui.get_export_open()
+    }
+
+    /// Offers to play or package game `game`, which was just dropped onto the window, saying
+    /// `text` of it.
+    pub fn show_drop_offer(&mut self, game: usize, text: &str) {
+        self.ui.set_drop_game(index(game));
+        self.ui.set_drop_title(SharedString::from(text));
+        self.ui.set_drop_open(true);
+        self.fresh = true;
     }
 
     /// What the details sheet holds now: the typed title and version, and what to do to the icon.
@@ -1680,6 +1886,20 @@ impl SlintLauncher {
             LauncherSpot::VersionField => ui.get_version_field_spot(),
             LauncherSpot::ChangeIcon => ui.get_change_icon_spot(),
             LauncherSpot::ResetIcon => ui.get_reset_icon_spot(),
+            LauncherSpot::PackageRow => ui.get_package_row_spot(),
+            LauncherSpot::ExportTitle => ui.get_export_title_spot(),
+            LauncherSpot::ExportOut => ui.get_export_out_spot(),
+            LauncherSpot::ExportKey => ui.get_export_key_spot(),
+            LauncherSpot::ExportWindows => ui.get_export_windows_spot(),
+            LauncherSpot::ExportLinux => ui.get_export_linux_spot(),
+            LauncherSpot::ExportMacos => ui.get_export_macos_spot(),
+            LauncherSpot::ExportAndroid => ui.get_export_android_spot(),
+            LauncherSpot::ExportWeb => ui.get_export_web_spot(),
+            LauncherSpot::ExportRun => ui.get_export_run_spot(),
+            LauncherSpot::ExportCancel => ui.get_export_cancel_spot(),
+            LauncherSpot::ExportFolder => ui.get_export_folder_spot(),
+            LauncherSpot::DropPlay => ui.get_drop_play_spot(),
+            LauncherSpot::DropPackage => ui.get_drop_package_spot(),
             LauncherSpot::SaveDetails => ui.get_save_details_spot(),
             LauncherSpot::CancelDetails => ui.get_cancel_details_spot(),
             LauncherSpot::Card(at) => ui.invoke_card_spot(index(at)),

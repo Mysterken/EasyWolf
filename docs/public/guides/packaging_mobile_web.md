@@ -54,6 +54,18 @@ python3 tools/docker_pack.py --target web --game path/to/MyGame
 python3 tools/docker_pack.py --target android --game path/to/MyGame
 ```
 
+#### Without Any Toolchain (`wolf-desktop --pack`)
+
+`wolf-desktop` can build the Android APK and the Web PWA of a game folder by itself, in pure Rust: it patches the binary `AndroidManifest.xml` of the released `easywolf-android.apk` (package id `com.easywolf.game.<slug>_<hash6>`, the game's title as label, landscape sensor orientation, no `MANAGE_EXTERNAL_STORAGE`), swaps the launcher icons, adds the game under `assets/Data/` with 4-byte-aligned stored entries and signs it (APK Signature Scheme v2, ECDSA P-256). The web build unpacks `easywolf-web.zip`, writes `game.zip` (stored, for HTTP Range streaming) and sets the `easywolf-autoboot` meta tag, so the folder boots the game from any static host (itch.io HTML5, GitHub Pages, Netlify).
+
+```bash
+wolf-desktop --pack path/to/MyGame --targets android,web --out ./builds
+wolf-desktop --pack path/to/MyGame --targets android --android-key release.pem   # your own key
+python3 tools/package_apk.py --prebuilt --data path/to/MyGame/Data               # same, via the Python tool
+```
+
+The APK is signed with an automatic creator key (`<data home>/easywolf/creator-signing.pem`, made on the first export, so repeat exports upgrade cleanly on test devices) unless `--android-key` names a PEM key, which is the one to use for a store release. The other flags (`--targets`, `--out`, `--template-dir`, `--release-tag`, `--compress`) and the template cache are described in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack); the same options are on the **Export / Package...** sheet of the Console Shelf. `tools/package_apk.py --prebuilt [--template APK_OR_DIR]` repacks the released APK without `cargo-apk`, `aapt`, `zipalign` or `apksigner`.
+
 ---
 
 ## Distribution Architecture by Target

@@ -21,6 +21,7 @@
   * **F2:** In-game settings modal (audio volume, display resolution, scaling filters).
   * **F9:** Real-time event debugger and variable state inspector.
   * **F12:** Soft reset back to game title screen.
+* 📦 **Plug-and-Play Packager (`--pack`):** Turn a game folder into standalone Windows, Linux, macOS, Android (signed APK) and Web (PWA) builds with no compiler or SDK: the released EasyWolf runtimes are downloaded once (checked against `SHA256SUMS.txt`), cached, and repacked in pure Rust through [`wolf-packer`](../wolf-packer).
 * 🔑 **Custom Key Configs (`keys.toml`):** Supports `--keys-file <PATH>` / `EASYWOLF_KEYS_FILE` plus `--game-passphrase <HEX>`.
 * 🎵 **Dedicated Audio Thread:** Low-latency MIDI synthesis and audio mixing powered by `cpal`, `rodio`, and `rustysynth`.
 
@@ -52,6 +53,34 @@ cargo run -p wolf-desktop --release
 cargo run -p wolf-desktop --release -- --renderer software --keys-file keys.toml path/to/game.zip
 ```
 
+### Packaging a game (`--pack`)
+
+```bash
+# Headless: build for the chosen platforms and print where each build went
+wolf-desktop --pack path/to/game_directory/ --targets windows,linux,android,web --out ./builds
+
+# Open the shelf on the Export sheet (pick platforms, title, output folder, signing key)
+wolf-desktop --pack path/to/game_directory/
+wolf-desktop --pack
+
+# Offline: read the release files from a folder instead of downloading them
+wolf-desktop --pack game/ --targets all --template-dir ./easywolf-release
+```
+
+| Flag | Environment | Default |
+| :--- | :--- | :--- |
+| `--pack [GAME]` | | off. `GAME` is a game **folder** (archives must be unpacked first) |
+| `--targets LIST` | `EASYWOLF_PACK_TARGETS` | none: opens the Export sheet. `windows,linux,macos,android,web` or `all` |
+| `--out DIR` | `EASYWOLF_PACK_OUT` | `EasyWolf-Exports/<game>` on the Desktop, else beside the game |
+| `--compress none\|lossless\|balanced\|lossy` | `EASYWOLF_PACK_COMPRESS` | `none`. The profiles are parsed but **not applied** by `--pack` yet: the files are packaged as they are and a note says so (use `tools/compress_release.py` on the output) |
+| `--template-dir DIR` | `EASYWOLF_TEMPLATE_DIR` | none: templates come from the release. The folder holds the release files by name; a `SHA256SUMS.txt` beside them is checked |
+| `--release-tag TAG` | `EASYWOLF_RELEASE_TAG` | the newest GitHub release (offline: the newest cached one) |
+| `--android-key PEM` | `EASYWOLF_ANDROID_KEY` | the automatic creator key in `<data home>/easywolf/creator-signing.pem` |
+
+Templates are the released `easywolf-windows-x86_64.exe`, `easywolf-linux-x86_64`, `easywolf-macos-universal.zip`, `easywolf-android.apk` and `easywolf-web.zip`. They are cached in `$XDG_CACHE_HOME/easywolf/templates/<tag>/` (`~/.cache/...`), `%LOCALAPPDATA%\easywolf\templates\<tag>\` or `~/Library/Caches/easywolf/templates/<tag>/`; nothing is cached before its SHA-256 matches the release's `SHA256SUMS.txt`, and a cached file is used offline as long as it still matches. A release Windows build has no console, so run `--pack` from a debug build or use the Export sheet there. Downloads use rustls with the operating system's trust roots.
+
+On the **Console Shelf**, a game's action sheet has **Export / Package...**, and a game folder dropped onto the window is offered **Play Game** or **Package for Platforms...**. The Export sheet runs the work on a worker thread and ends with **Open Output Folder**.
+
 ---
 
 ## Internal Modules
@@ -61,7 +90,8 @@ cargo run -p wolf-desktop --release -- --renderer software --keys-file keys.toml
 | [`main.rs`](src/main.rs), [`launch.rs`](src/launch.rs), [`options.rs`](src/options.rs) | CLI argument parsing, environment inspection, bootstrap |
 | [`app.rs`](src/app.rs), [`engine.rs`](src/engine.rs) | Main event loop, window lifecycle, frame pacing |
 | [`wgpu_presenter.rs`](src/wgpu_presenter.rs), [`overlay_pass.rs`](src/overlay_pass.rs) | Hardware texture uploading, shader presentation, overlay pass |
-| [`shelf.rs`](src/shelf.rs) | Interactive console game library shelf and settings UI |
+| [`shelf.rs`](src/shelf.rs) | Interactive console game library shelf, settings UI and the Export sheet |
+| [`pack.rs`](src/pack.rs), [`templates.rs`](src/templates.rs) | `--pack`: platform targets, the packaging run and its worker thread; the release template cache, HTTPS download and SHA-256 check |
 | [`input_map.rs`](src/input_map.rs), [`pointer_map.rs`](src/pointer_map.rs) | Keyboard, mouse, and gamepad event translation |
 | [`audio.rs`](src/audio.rs), [`cpal_out.rs`](src/cpal_out.rs), [`midi.rs`](src/midi.rs) | Audio device management, SoundFont loading, and mixing |
 | [`diagnostics.rs`](src/diagnostics.rs), [`pacing_log.rs`](src/pacing_log.rs) | Runtime telemetry, HUD tabs, and frame pacing logs |
@@ -72,7 +102,7 @@ cargo run -p wolf-desktop --release -- --renderer software --keys-file keys.toml
 
 * 🚀 [**Desktop Quickstart Guide**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html) — Step-by-step launch instructions, Steam Deck integration, and controller bindings.
 * 📚 [**CLI Tools & Diagnostics Reference**](https://mysterken.github.io/EasyWolf/reference/cli_tools.html) — Complete command-line flags and environment variables.
-* 📦 **Standalone Packaging:** Use `just package-desktop` (or `tools/package_desktop.py`) to assemble standalone Windows, Linux, or macOS distributions.
+* 📦 **Standalone Packaging:** Use `wolf-desktop --pack` (no toolchain needed), or `just package-desktop` (`tools/package_desktop.py`, which hands `--prebuilt` runs to `wolf-desktop --pack`) to assemble standalone Windows, Linux, or macOS distributions.
 
 ---
 

@@ -969,6 +969,109 @@ fn the_details_sheet_starts_from_the_game_version_and_leaves_the_engine_alone() 
     );
 }
 
+/// A launcher on the desktop shelf: the game sheet offers packaging.
+fn packaging_library() -> SlintLauncher {
+    let mut launcher = launcher(2, SIZES[1]);
+    launcher.set_package_available(true);
+    launcher
+}
+
+#[test]
+fn the_package_row_only_shows_where_the_front_end_packages() {
+    let mut phone = launcher(2, SIZES[1]);
+    tap(&mut phone, LauncherSpot::CardMenu(0));
+    assert!(!phone.ui.get_package_row_shown(), "a phone has no such row");
+
+    let mut desktop = packaging_library();
+    tap(&mut desktop, LauncherSpot::CardMenu(0));
+    assert!(desktop.ui.get_package_row_shown());
+}
+
+#[test]
+fn the_package_row_asks_the_host_for_the_export_sheet() {
+    let mut launcher = packaging_library();
+    tap(&mut launcher, LauncherSpot::CardMenu(1));
+    tap(&mut launcher, LauncherSpot::PackageRow);
+    assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenPackage(1)]);
+    assert!(
+        !launcher.package_is_open(),
+        "the host opens the sheet itself"
+    );
+    launcher.show_package(
+        1,
+        "Game 1",
+        "Data folder, 12 files, 3 MB",
+        None,
+        "/out/Game 1",
+    );
+    assert!(launcher.package_is_open());
+    assert!(launcher.has_dialog());
+    let form = launcher.package_form();
+    assert_eq!(form.game, 1);
+    assert_eq!(form.title, "Game 1");
+    assert_eq!(form.opened_title, "Game 1");
+    assert_eq!(form.out_dir, "/out/Game 1");
+    assert!(form.windows && !form.linux && !form.macos && !form.android && !form.web);
+    assert_eq!(form.android_key, "");
+}
+
+#[test]
+fn the_platform_switches_and_the_package_button_report_what_was_chosen() {
+    let mut launcher = packaging_library();
+    launcher.show_package(0, "Game 0", "", None, "/out");
+    tap(&mut launcher, LauncherSpot::ExportWindows);
+    tap(&mut launcher, LauncherSpot::ExportLinux);
+    tap(&mut launcher, LauncherSpot::ExportAndroid);
+    tap(&mut launcher, LauncherSpot::ExportWeb);
+    let form = launcher.package_form();
+    assert!(!form.windows && form.linux && !form.macos && form.android && form.web);
+    // Android shows its key field.
+    assert!(launcher.ui.get_export_android());
+    tap(&mut launcher, LauncherSpot::ExportRun);
+    assert_eq!(launcher.take_events(), [LauncherUiEvent::RunPackage(0)]);
+}
+
+#[test]
+fn the_package_button_does_nothing_with_no_platform() {
+    let mut launcher = packaging_library();
+    launcher.show_package(0, "Game 0", "", None, "/out");
+    tap(&mut launcher, LauncherSpot::ExportWindows);
+    assert!(!launcher.package_form().windows);
+    tap(&mut launcher, LauncherSpot::ExportRun);
+    assert_eq!(launcher.take_events(), []);
+}
+
+#[test]
+fn a_running_export_cannot_be_closed_and_a_finished_one_offers_its_folder() {
+    let mut launcher = packaging_library();
+    launcher.show_package(0, "Game 0", "", None, "/out");
+    launcher.set_package_status("Packaging for Windows...", PackageState::Running);
+    assert!(launcher.back(), "Back is taken");
+    assert!(
+        launcher.package_is_open(),
+        "but the sheet stays while the work runs"
+    );
+    launcher.set_package_status("Windows: /out/Game 0", PackageState::Done);
+    tap(&mut launcher, LauncherSpot::ExportFolder);
+    assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenPackageFolder]);
+    assert!(launcher.back());
+    assert!(!launcher.package_is_open());
+}
+
+#[test]
+fn a_dropped_game_is_offered_to_play_or_to_package() {
+    let mut launcher = packaging_library();
+    launcher.show_drop_offer(1, "Game 1 is on the shelf.");
+    assert!(launcher.has_dialog());
+    tap(&mut launcher, LauncherSpot::DropPackage);
+    assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenPackage(1)]);
+    assert!(!launcher.has_dialog(), "the offer closes");
+
+    launcher.show_drop_offer(0, "Game 0 is on the shelf.");
+    tap(&mut launcher, LauncherSpot::DropPlay);
+    assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(0)]);
+}
+
 /// Games titled `title`, with `saves` and `patches` each.
 fn counted_library() -> SlintLauncher {
     let mut launcher = SlintLauncher::new();

@@ -48,9 +48,11 @@ mod options;
 mod overlay_pass;
 mod pacing_log;
 mod pacing_session;
+mod pack;
 mod pointer_map;
 mod settings_keys;
 mod shelf;
+mod templates;
 mod tick_source;
 mod timer;
 mod wgpu_presenter;
@@ -241,6 +243,31 @@ pub fn run(
         print!("{}", options::help_text());
         return Ok(());
     }
+    // `--pack GAME --targets ...` builds at once and ends; `--pack` without them opens the shelf
+    // on its Export sheet.
+    let pack_ui = match command.pack {
+        Some(options::PackCommand {
+            game: Some(game),
+            targets: Some(targets),
+            out,
+            compress,
+            template_dir,
+            release_tag,
+            android_key,
+        }) => {
+            let request = pack_request(
+                game,
+                targets,
+                out,
+                compress,
+                template_dir,
+                release_tag,
+                android_key,
+            )?;
+            return Ok(pack::run_cli(&request, template_cache())?);
+        }
+        other => other,
+    };
     let registry = match command.game_passphrase {
         Some(key) => registry.with_game_passphrase(wolf_host::parse_game_passphrase(&key)?),
         None => registry,
@@ -255,7 +282,7 @@ pub fn run(
     // one: its path is then the argument. The shelf and the game share one event loop.
     let mut shelf_loop = None;
     let argument = match command.game {
-        None if needs_shelf(&registry) => {
+        None if pack_ui.is_some() || needs_shelf(&registry) => {
             let mut event_loop = event_loop()?;
             let root = shelf::library_root(
                 std::env::current_exe()
@@ -275,6 +302,7 @@ pub fn run(
                 &mut event_loop,
                 shelf::disk_library(root, std::rc::Rc::clone(&registry)),
                 store,
+                pack_ui,
             )? {
                 shelf::Choice::Game(path) => {
                     shelf_loop = Some(event_loop);
@@ -441,6 +469,43 @@ pub fn run(
         None => event_loop()?.run_app(&mut app)?,
     }
     Ok(())
+}
+
+/// The folder the release templates are cached in, when the system has one.
+fn template_cache() -> Option<PathBuf> {
+    templates::cache_root(templates::CacheOs::current(), &|name| {
+        std::env::var(name).ok()
+    })
+}
+
+/// The request `--pack GAME --targets ...` makes: the game must be a folder with a game in it.
+fn pack_request(
+    game: PathBuf,
+    targets: Vec<pack::Target>,
+    out: Option<PathBuf>,
+    compress: pack::Compress,
+    template_dir: Option<PathBuf>,
+    release_tag: Option<String>,
+    android_key: Option<PathBuf>,
+) -> Result<pack::PackRequest, String> {
+    let info = pack::inspect(&game)?;
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    Ok(pack::PackRequest {
+        out: out
+            .unwrap_or_else(|| pack::default_out_dir(&info.root, &info.safe_name, home.as_deref())),
+        game,
+        title: None,
+        targets,
+        compress,
+        source: match template_dir {
+            Some(dir) => templates::Source::Dir(dir),
+            None => templates::Source::Release { tag: release_tag },
+        },
+        android_key,
+        creator_key: pack::creator_key_path(launch::data_home().as_deref()),
+    })
 }
 
 /// Whether there is no game to play at all, so the shelf is what the player should see: no

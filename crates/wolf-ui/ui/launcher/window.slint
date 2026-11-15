@@ -4,7 +4,7 @@
 
 import { DotsIcon, FloppyIcon, GearIcon, PlusIcon, SearchIcon, SortBarsIcon, SpinnerIcon, StarIcon } from "../icons.slint";
 import { GameCard, GameListRow } from "game_card.slint";
-import { ActionSheet, AddGameSheet, AddPatchSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
+import { ActionSheet, AddGameSheet, AddPatchSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, DropOfferSheet, ExportSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
 import { GameItem, Label, OptionItem, Pal, PatchItem, Spot } from "../palette.slint";
 import { Btn, CountPill, Dot, Hint, IconButton, LabelView, LayoutSwitch, SearchField, SurfaceCard } from "../widgets.slint";
 
@@ -51,7 +51,7 @@ export component LauncherWindow inherits Window {
     // choose; the hints name the buttons the pad has.
     in property <bool> pad-swap: false;
     // A sheet or the search field has the controller: its hints are for going back.
-    property <bool> back-up: root.action-open || root.confirm-remove-open || root.add-open || root.options-open || root.saves-game >= 0 || root.import-saves-open || root.patches-game >= 0 || root.add-patch-open || root.confirm-remove-patch >= 0 || root.confirm-saves-open || root.shared-ask-open || root.post-extract-archive-open || root.edit-open || root.search-focused;
+    property <bool> back-up: root.action-open || root.confirm-remove-open || root.add-open || root.options-open || root.saves-game >= 0 || root.import-saves-open || root.patches-game >= 0 || root.add-patch-open || root.confirm-remove-patch >= 0 || root.confirm-saves-open || root.shared-ask-open || root.post-extract-archive-open || root.edit-open || root.export-open || root.drop-open || root.search-focused;
     // The card a controller's D-pad has reached (a place among the cards shown), -1 for none. The
     // ring is drawn only while the hints are a keyboard's or a controller's: a finger has no focus.
     in property <int> focused-index: -1;
@@ -84,6 +84,30 @@ export component LauncherWindow inherits Window {
     in-out property <bool> shared-ask-open: false;
     in-out property <bool> post-extract-archive-open: false;
 
+    // ----- exporting a game (the desktop shelf) -----
+    // Whether the front end packages games: the game sheet then offers "Export / Package...".
+    in property <bool> package-available: false;
+    // The export sheet: the game, what the sheet edits, and how the work stands (see `ExportSheet`).
+    in-out property <bool> export-open: false;
+    in-out property <int> export-game: -1;
+    in-out property <string> export-title: "";
+    in property <string> export-summary: "";
+    in property <image> export-icon;
+    in property <bool> export-has-icon: false;
+    in-out property <bool> export-windows: true;
+    in-out property <bool> export-linux: false;
+    in-out property <bool> export-macos: false;
+    in-out property <bool> export-android: false;
+    in-out property <bool> export-web: false;
+    in-out property <string> export-out: "";
+    in-out property <string> export-key: "";
+    in property <string> export-status: "";
+    in property <int> export-state: 0;
+    // The offer after a game was dropped onto the window: play it or package it.
+    in-out property <bool> drop-open: false;
+    in-out property <int> drop-game: -1;
+    in property <string> drop-title: "";
+
     in-out property <string> search-text: "";
     out property <bool> search-focused: search-field.focused;
     // Only the starred games show. The host filters; the chips of the sub-header set it.
@@ -106,7 +130,7 @@ export component LauncherWindow inherits Window {
     out property <string> empty-note: root.favorites-only && root.search-text == "" ? "No favorite games yet. Tap the star in a game's sheet to pin it here." : "No game matches the search";
     out property <string> favorite-row-text: root.action-item.is-favorite ? "Unfavorite" : "Favorite";
     // A cursor is in one of the sheet's fields, or in the search field: the keyboard is up.
-    out property <bool> text-focused: search-field.focused || (root.edit-open && details-sheet.text-focused);
+    out property <bool> text-focused: search-field.focused || (root.edit-open && details-sheet.text-focused) || (root.export-open && export-sheet.text-focused);
 
     // ----- callbacks to the host -----
     callback launch-game(int);
@@ -142,6 +166,9 @@ export component LauncherWindow inherits Window {
     callback toggle-favorite(int);
     callback save-details(int);
     callback change-icon();
+    callback open-package(int);
+    callback run-export(int);
+    callback open-export-folder();
 
     // ----- layout -----
     property <bool> wide: root.width >= 600px;
@@ -188,6 +215,21 @@ export component LauncherWindow inherits Window {
     public function patch-switch-spot(index: int) -> Spot { return action-sheet.patch-switch-spot(index); }
     out property <Spot> favorite-row-spot <=> action-sheet.favorite-row-spot;
     out property <Spot> edit-row-spot <=> action-sheet.edit-row-spot;
+    out property <Spot> package-row-spot <=> action-sheet.package-row-spot;
+    out property <bool> package-row-shown <=> action-sheet.package-row-shown;
+    out property <Spot> export-title-spot <=> export-sheet.title-field-spot;
+    out property <Spot> export-out-spot <=> export-sheet.out-field-spot;
+    out property <Spot> export-key-spot <=> export-sheet.key-field-spot;
+    out property <Spot> export-windows-spot <=> export-sheet.windows-spot;
+    out property <Spot> export-linux-spot <=> export-sheet.linux-spot;
+    out property <Spot> export-macos-spot <=> export-sheet.macos-spot;
+    out property <Spot> export-android-spot <=> export-sheet.android-spot;
+    out property <Spot> export-web-spot <=> export-sheet.web-spot;
+    out property <Spot> export-run-spot <=> export-sheet.run-spot;
+    out property <Spot> export-cancel-spot <=> export-sheet.cancel-spot;
+    out property <Spot> export-folder-spot <=> export-sheet.folder-spot;
+    out property <Spot> drop-play-spot <=> drop-offer-sheet.drop-play-spot;
+    out property <Spot> drop-package-spot <=> drop-offer-sheet.drop-package-spot;
     out property <bool> patch-list-fills <=> action-sheet.patch-list-fills;
     out property <Spot> play-spot <=> action-sheet.play-spot;
     out property <Spot> game-settings-row-spot <=> action-sheet.game-settings-row-spot;
@@ -933,6 +975,8 @@ export component LauncherWindow inherits Window {
         move-patch-down(a0, a1) => { root.move-patch-down(a0, a1); }
         move-patch-up(a0, a1) => { root.move-patch-up(a0, a1); }
         open-game-settings(a0) => { root.open-game-settings(a0); }
+        open-package(a0) => { root.open-package(a0); }
+        package-available: root.package-available;
         open-patches(a0) => { root.open-patches(a0); }
         open-saves(a0) => { root.open-saves(a0); }
         patch-items: root.patch-items;
@@ -972,6 +1016,40 @@ export component LauncherWindow inherits Window {
         edit-title <=> root.edit-title;
         edit-version <=> root.edit-version;
         save-details(a0) => { root.save-details(a0); }
+    }
+
+    // Exporting a game: the platforms, where the builds go, how the work stands.
+    export-sheet := ExportSheet {
+        width: root.width;
+        height: root.height;
+        export-open <=> root.export-open;
+        export-game <=> root.export-game;
+        export-title <=> root.export-title;
+        export-summary: root.export-summary;
+        export-icon: root.export-icon;
+        export-has-icon: root.export-has-icon;
+        export-windows <=> root.export-windows;
+        export-linux <=> root.export-linux;
+        export-macos <=> root.export-macos;
+        export-android <=> root.export-android;
+        export-web <=> root.export-web;
+        export-out <=> root.export-out;
+        export-key <=> root.export-key;
+        export-status: root.export-status;
+        export-state: root.export-state;
+        run-export(a0) => { root.run-export(a0); }
+        open-export-folder() => { root.open-export-folder(); }
+    }
+
+    // A dropped game: play it, or package it.
+    drop-offer-sheet := DropOfferSheet {
+        width: root.width;
+        height: root.height;
+        drop-open <=> root.drop-open;
+        drop-game <=> root.drop-game;
+        drop-title: root.drop-title;
+        launch-game(a0) => { root.launch-game(a0); }
+        open-package(a0) => { root.open-package(a0); }
     }
 
     // The library options: what the host offers beyond the settings.

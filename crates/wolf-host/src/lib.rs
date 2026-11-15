@@ -168,7 +168,7 @@ pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, S
 pub use settings_session::{SettingsContext, SettingsSession, StorageRequest};
 pub use slint_launcher::{
     ImportShown, InputHintMode, LauncherSortMode, LauncherSpot, LauncherUiEvent, LayoutMode,
-    PatchData, SlintLauncher,
+    PackageForm, PackageState, PatchData, SlintLauncher,
 };
 pub use slint_overlay::{
     About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,
