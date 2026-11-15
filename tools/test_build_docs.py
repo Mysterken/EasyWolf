@@ -10,7 +10,7 @@ Path = pathlib.Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from build_docs import assemble_rustdoc_api, get_build_env, parse_args  # noqa: E402
+from build_docs import assemble_llm_docs, assemble_rustdoc_api, get_build_env, parse_args  # noqa: E402
 
 
 class TestBuildDocs(unittest.TestCase):
@@ -70,6 +70,50 @@ class TestBuildDocs(unittest.TestCase):
             self.assertTrue((api_dir / "wolf_android" / "index.html").exists())
             crates_js = (api_dir / "crates.js").read_text(encoding="utf-8")
             self.assertIn("'wolf_ui'", crates_js)
+
+    def test_assemble_llm_docs_generates_endpoints(self):
+        import tempfile
+        import build_docs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs_dir = root / "docs" / "public"
+            book_dir = docs_dir / "book"
+            (docs_dir / "reference").mkdir(parents=True)
+            (docs_dir / "schemas").mkdir(parents=True)
+            (docs_dir / "README.md").write_text("# Intro\nHello", encoding="utf-8")
+            (docs_dir / "reference" / "llms.md").write_text("# LLM Docs\nGuide", encoding="utf-8")
+            (docs_dir / "schemas" / "wolf_map.ksy").write_text("meta:\n  id: wolf_map\n", encoding="utf-8")
+            (docs_dir / "SUMMARY.md").write_text(
+                "# Summary\n\n[Introduction](README.md)\n\n# Reference\n\n- [AI & LLM Documentation](reference/llms.md)\n- [Live Web Player](play/index.html)\n",
+                encoding="utf-8",
+            )
+            crate_dir = root / "crates" / "wolf-core"
+            crate_dir.mkdir(parents=True)
+            (crate_dir / "README.md").write_text("# wolf-core\nVM runtime", encoding="utf-8")
+
+            with (
+                patch.object(build_docs, "ROOT_DIR", root),
+                patch.object(build_docs, "DOCS_DIR", docs_dir),
+                patch.object(build_docs, "BOOK_DIR", book_dir),
+            ):
+                assemble_llm_docs()
+
+            self.assertTrue((book_dir / "README.md").exists())
+            self.assertTrue((book_dir / "reference" / "llms.md").exists())
+            self.assertTrue((book_dir / "crates" / "wolf-core.md").exists())
+
+            llms_txt = (book_dir / "llms.txt").read_text(encoding="utf-8")
+            self.assertIn("# EasyWolf", llms_txt)
+            self.assertIn("reference/llms.md", llms_txt)
+            self.assertIn("crates/wolf-core.md", llms_txt)
+            self.assertIn("schemas/wolf_map.ksy", llms_txt)
+            self.assertNotIn("play/index.html", llms_txt)
+
+            llms_full = (book_dir / "llms-full.txt").read_text(encoding="utf-8")
+            self.assertIn("<!-- Source: README.md -->", llms_full)
+            self.assertIn("<!-- Source: reference/llms.md -->", llms_full)
+            self.assertIn("<!-- Source: crates/wolf-core.md -->", llms_full)
 
 
 if __name__ == "__main__":

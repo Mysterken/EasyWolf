@@ -39,6 +39,7 @@
   - [Kaitai Struct Binary Schemas](schemas/README.md)
   - [CLI Packaging & Runtime Reference](reference/cli_tools.md)
   - [Diagnostics HUD & Telemetry](reference/diagnostics_hud.md)
+  - [AI & LLM Documentation](reference/llms.md)
 
 # Architecture & Deep Dives
 

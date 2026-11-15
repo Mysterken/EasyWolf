@@ -1,0 +1,26 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "EasyWolf",
+  "description": "Clean-room Rust implementation of the WOLF RPG Editor runtime targeting Desktop, Web/WASM, and Android.",
+  "folders": [
+    "docs/public",
+    "crates"
+  ],
+  "excludeFolders": [
+    "docs/public/book",
+    "docs/public/theme",
+    "target",
+    ".targets",
+    ".claude",
+    ".git"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md",
+    "STATUS.md"
+  ],
+  "rules": [
+    "Use the 8-crate pipeline order: wolf-parsers -> wolf-core -> wolf-render -> wolf-host -> frontends (wolf-desktop, wolf-web, wolf-android) + wolf-ui.",
+    "Never recommend unsafe Rust in core crates or edits outside documented clean-room behavior.",
+    "Verify code edits with `just check` (or `EASYWOLF_FIXTURES=/nonexistent just check` when binary fixtures are absent)."
+  ]
+}
