@@ -10,7 +10,14 @@ Path = pathlib.Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from build_docs import assemble_llm_docs, assemble_rustdoc_api, get_build_env, parse_args  # noqa: E402
+from build_docs import (  # noqa: E402
+    assemble_llm_docs,
+    assemble_rustdoc_api,
+    get_build_env,
+    get_site_config,
+    parse_args,
+    rewrite_portal_urls,
+)
 
 
 class TestBuildDocs(unittest.TestCase):
@@ -143,6 +150,39 @@ class TestBuildDocs(unittest.TestCase):
             self.assertIn("<!-- Source: README.md -->", llms_full)
             self.assertIn("<!-- Source: reference/llms.md -->", llms_full)
             self.assertIn("<!-- Source: crates/wolf-core.md -->", llms_full)
+
+    def test_get_site_config_and_rewrite_portal_urls(self):
+        import os
+        import tempfile
+
+        slug, repo_url, pages_url, base_path = get_site_config({"EASYWOLF_REPO": "Alice/MyWolf"})
+        self.assertEqual(slug, "Alice/MyWolf")
+        self.assertEqual(repo_url, "https://github.com/Alice/MyWolf")
+        self.assertEqual(pages_url, "https://alice.github.io/MyWolf")
+        self.assertEqual(base_path, "/MyWolf")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            book_dir = Path(tmp)
+            (book_dir / "index.html").write_text(
+                '<a href="/EasyWolf/api/">API</a><a href="https://github.com/Mysterken/EasyWolf">GH</a>',
+                encoding="utf-8",
+            )
+            (book_dir / "llms.txt").write_text(
+                "- [Intro](https://mysterken.github.io/EasyWolf/README.md)\n",
+                encoding="utf-8",
+            )
+            with patch.dict(
+                os.environ,
+                {"EASYWOLF_REPO": "Alice/MyWolf", "EASYWOLF_PAGES_URL": "https://docs.example.org/wolf/"},
+                clear=False,
+            ):
+                rewrite_portal_urls(book_dir)
+
+            html = (book_dir / "index.html").read_text(encoding="utf-8")
+            self.assertIn('href="/MyWolf/api/"', html)
+            self.assertIn('href="https://github.com/Alice/MyWolf"', html)
+            llms = (book_dir / "llms.txt").read_text(encoding="utf-8")
+            self.assertIn("https://docs.example.org/wolf/README.md", llms)
 
 
 if __name__ == "__main__":

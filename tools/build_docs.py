@@ -24,6 +24,56 @@ TOOLS_DIR = ROOT_DIR / "tools"
 WOLF_WEB_DIR = ROOT_DIR / "crates" / "wolf-web"
 
 
+DEFAULT_REPO = "Mysterken/EasyWolf"
+DEFAULT_REPO_URL = f"https://github.com/{DEFAULT_REPO}"
+DEFAULT_PAGES_URL = "https://mysterken.github.io/EasyWolf"
+DEFAULT_BASE_PATH = "/EasyWolf"
+
+
+def get_site_config(env: dict[str, str] | None = None) -> tuple[str, str, str, str]:
+    """Return (repo_slug, repo_url, pages_url, base_path) from EASYWOLF_* or GITHUB_REPOSITORY."""
+    source = env if env is not None else os.environ
+    repo_slug = (source.get("EASYWOLF_REPO") or source.get("GITHUB_REPOSITORY") or DEFAULT_REPO).strip()
+    if "/" not in repo_slug:
+        repo_slug = DEFAULT_REPO
+    owner, repo_name = repo_slug.split("/", 1)
+
+    repo_url = f"https://github.com/{repo_slug}"
+    default_pages = f"https://{owner.lower()}.github.io/{repo_name}"
+    pages_url = (source.get("EASYWOLF_PAGES_URL") or default_pages).rstrip("/")
+    base_path = (source.get("EASYWOLF_BASE_PATH") or f"/{repo_name}").rstrip("/")
+    if not base_path.startswith("/"):
+        base_path = f"/{base_path}"
+    return repo_slug, repo_url, pages_url, base_path
+
+
+def rewrite_portal_urls(book_dir: Path, env: dict[str, str] | None = None):
+    """Rewrite default repository/Pages URLs in built portal text assets when overridden."""
+    _, repo_url, pages_url, base_path = get_site_config(env)
+    if (
+        repo_url == DEFAULT_REPO_URL
+        and pages_url == DEFAULT_PAGES_URL
+        and base_path == DEFAULT_BASE_PATH
+    ):
+        return
+
+    text_exts = {".html", ".md", ".txt", ".js", ".css", ".json", ".svg", ".webmanifest"}
+    for path in book_dir.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in text_exts:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        updated = (
+            text.replace(DEFAULT_REPO_URL, repo_url)
+            .replace(DEFAULT_PAGES_URL, pages_url)
+            .replace(f"{DEFAULT_BASE_PATH}/", f"{base_path}/")
+        )
+        if updated != text:
+            path.write_text(updated, encoding="utf-8")
+
+
 def get_build_env():
     env = os.environ.copy()
     cargo_bin = Path.home() / ".cargo" / "bin"
@@ -35,8 +85,15 @@ def get_build_env():
 
 def build_mdbook(env):
     print("==> [1/4] Building mdBook documentation...")
+    _, repo_url, _, base_path = get_site_config(env)
+    mdbook_env = {
+        **env,
+        "MDBOOK_OUTPUT__HTML__GIT_REPOSITORY_URL": repo_url,
+        "MDBOOK_OUTPUT__HTML__EDIT_URL_TEMPLATE": f"{repo_url}/edit/master/docs/public/{{path}}",
+        "MDBOOK_OUTPUT__HTML__SITE_URL": f"{base_path}/",
+    }
     cmd = ["mdbook", "build", str(DOCS_DIR)]
-    subprocess.run(cmd, env=env, check=True)
+    subprocess.run(cmd, env=mdbook_env, check=True)
 
     # Alias schemas/README.html -> schemas/index.html to prevent 404s
     schemas_index = BOOK_DIR / "schemas" / "index.html"
@@ -424,20 +481,22 @@ def assemble_llm_docs():
         "guides": [],
     }
 
+    _, _, pages_base_url, _ = get_site_config()
+
     llms_lines = [
         "# EasyWolf",
         "",
         "> Clean-room Rust implementation of the WOLF RPG Editor runtime targeting Desktop, Web/WASM, and Android.",
         "",
-        f"Full concatenated Markdown bundle: [{PAGES_BASE_URL}/llms-full.txt]({PAGES_BASE_URL}/llms-full.txt)",
-        f"Rustdoc API portal: [{PAGES_BASE_URL}/api/]({PAGES_BASE_URL}/api/)",
+        f"Full concatenated Markdown bundle: [{pages_base_url}/llms-full.txt]({pages_base_url}/llms-full.txt)",
+        f"Rustdoc API portal: [{pages_base_url}/api/]({pages_base_url}/api/)",
         "",
         "## Bundles",
-        f"- [Full Documentation Bundle (all pages + crates)]({PAGES_BASE_URL}/llms-full.txt)",
-        f"- [Architecture & Engine Semantics Bundle]({PAGES_BASE_URL}/llms-architecture.txt)",
-        f"- [Binary Formats & Technical Reference Bundle]({PAGES_BASE_URL}/llms-formats.txt)",
-        f"- [Tutorials & Contributor Guides Bundle]({PAGES_BASE_URL}/llms-guides.txt)",
-        f"- [Workspace Crates README Bundle]({PAGES_BASE_URL}/llms-crates.txt)",
+        f"- [Full Documentation Bundle (all pages + crates)]({pages_base_url}/llms-full.txt)",
+        f"- [Architecture & Engine Semantics Bundle]({pages_base_url}/llms-architecture.txt)",
+        f"- [Binary Formats & Technical Reference Bundle]({pages_base_url}/llms-formats.txt)",
+        f"- [Tutorials & Contributor Guides Bundle]({pages_base_url}/llms-guides.txt)",
+        f"- [Workspace Crates README Bundle]({pages_base_url}/llms-crates.txt)",
         "",
     ]
 
@@ -454,7 +513,7 @@ def assemble_llm_docs():
                     seen_paths.add(rel_path)
                     ordered_pages.append((rel_path, src_md))
                     topic_pages[_classify_topic_bundle(rel_path)].append((rel_path, src_md))
-                llms_lines.append(f"- [{page_title}]({PAGES_BASE_URL}/{rel_path})")
+                llms_lines.append(f"- [{page_title}]({pages_base_url}/{rel_path})")
         llms_lines.append("")
 
     crates_out = BOOK_DIR / "crates"
@@ -468,7 +527,7 @@ def assemble_llm_docs():
             rel = f"crates/{crate_name}.md"
             ordered_pages.append((rel, crate_readme))
             crate_pages.append((rel, crate_readme))
-            crate_links.append(f"- [{crate_name}]({PAGES_BASE_URL}/{rel})")
+            crate_links.append(f"- [{crate_name}]({pages_base_url}/{rel})")
     if crate_links:
         llms_lines.extend(["## Crates", *crate_links, ""])
 
@@ -478,7 +537,7 @@ def assemble_llm_docs():
         if schema_files:
             llms_lines.append("## Kaitai Struct Binary Schemas")
             for ksy in schema_files:
-                llms_lines.append(f"- [{ksy.name}]({PAGES_BASE_URL}/schemas/{ksy.name})")
+                llms_lines.append(f"- [{ksy.name}]({pages_base_url}/schemas/{ksy.name})")
             llms_lines.append("")
 
     (BOOK_DIR / "llms.txt").write_text("\n".join(llms_lines), encoding="utf-8")
@@ -532,6 +591,7 @@ def main():
     args = parse_args()
     if args.llm_only:
         assemble_llm_docs()
+        rewrite_portal_urls(BOOK_DIR)
         return
 
     env = get_build_env()
@@ -553,8 +613,9 @@ def main():
     else:
         build_coverage_dashboard(env, run_cov=args.coverage)
 
-    # 5. LLM endpoints (llms.txt, llms-full.txt, raw .md mirrors)
+    # 5. LLM endpoints (llms.txt, llms-full.txt, raw .md mirrors) & custom repo URL rewrites
     assemble_llm_docs()
+    rewrite_portal_urls(BOOK_DIR, env)
 
     print("\nDocumentation portal successfully assembled in docs/public/book/")
 
