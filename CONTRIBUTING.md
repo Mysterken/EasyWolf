@@ -39,7 +39,8 @@ just check      # formatting, strict clippy, unit and tool tests, wasm build
 
 Everything must pass with no warnings before a pull request is opened.
 Commits follow Conventional Commits (`feat(host): …`). Describe what changed
-and why in the body.
+and why in the body when the change is not self-explanatory; run
+`just setup-commit-template` to enable [`.gitmessage`](.gitmessage).
 
 `just check` also runs `just lint-boundaries` (no gameplay logic in a front end,
 no disassembly addresses anywhere) and `just lint-extra` (ruff on the Python
