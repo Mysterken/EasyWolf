@@ -55,6 +55,12 @@ pub struct Typewriter {
     /// second): the position advances `step × speed / 30` a frame and a
     /// `\.` counts down by it.
     pub frame_step: u32,
+    /// Frames the window waits after it opens before it types: system variable 10 "Message
+    /// Wait" as the window opened. A v2.01 `Game.exe` copies it into the window's
+    /// counter when the window opens, and while the counter is above 0 the update
+    /// only counts it down (no typing, no key read). It is the time a game has to place a window
+    /// of its own (a v2.01 game draws one as pictures and sets 7).
+    pub open_delay: u32,
 }
 
 impl Default for Typewriter {
@@ -64,6 +70,7 @@ impl Default for Typewriter {
             speed: DEFAULT_MESSAGE_SPEED,
             encoding: WolfEncoding::ShiftJis,
             frame_step: 1,
+            open_delay: 0,
         }
     }
 }
@@ -330,6 +337,8 @@ pub struct ShownMessage {
     /// The continue icon shows: from a `\!` or from when all
     /// is shown, until the window closes.
     icon: bool,
+    /// Frames left of the open delay ([`Typewriter::open_delay`]).
+    delay: u32,
 }
 
 impl ShownMessage {
@@ -352,6 +361,7 @@ impl ShownMessage {
             size,
             step: f64::from(typewriter.speed) * f64::from(typewriter.frame_step.max(1)) / 30.0,
             frame_step: typewriter.frame_step.max(1),
+            delay: typewriter.open_delay,
             ..Self::default()
         };
         message.draw();
@@ -361,6 +371,11 @@ impl ShownMessage {
     /// One frame of the window: its update, `pressed` the
     /// confirm or cancel key, then its draw. True when the window closes.
     pub fn update(&mut self, pressed: bool) -> bool {
+        // The open delay holds the whole update, keys included.
+        if self.delay > 0 {
+            self.delay -= 1;
+            return false;
+        }
         if !self.confirm && self.wait <= 0 {
             self.position = (self.position + self.step).min(MAX_POSITION);
         }
@@ -391,6 +406,7 @@ impl ShownMessage {
     /// [`Self::update`] closes a finished message exactly as it would after
     /// the typewriter had got there.
     pub fn finish_reveal(&mut self) {
+        self.delay = 0;
         if self.confirm {
             return;
         }
@@ -607,6 +623,7 @@ mod tests {
         speed: 500,
         encoding: WolfEncoding::Utf8,
         frame_step: 1,
+        open_delay: 0,
     };
 
     fn shown(raw: &str, typewriter: Typewriter) -> ShownMessage {
@@ -624,6 +641,32 @@ mod tests {
             chars.push(message.reveal().chars);
         }
         (chars, None)
+    }
+
+    #[test]
+    fn the_open_delay_holds_the_typewriter_and_the_keys_for_its_frames() {
+        // A v2.01 window waits `sys 10` frames after it opens: nothing is typed and a key
+        // press is not read until the counter runs out.
+        let delayed = Typewriter {
+            open_delay: 3,
+            ..Typewriter::default()
+        };
+        let mut hello = shown("Hello", delayed);
+        let (chars, closed) = chars_per_frame(&mut hello, 6);
+        assert_eq!(chars, [0, 0, 0, 0, 4, 5, 5]);
+        assert_eq!(closed, None);
+        let mut pressed = shown("Hi", delayed);
+        for _ in 0..3 {
+            assert!(
+                !pressed.update(true),
+                "a key during the delay closes nothing"
+            );
+        }
+        assert_eq!(pressed.reveal(), Reveal::default());
+        // A bot that shows the text at once skips the delay too.
+        let mut at_once = shown("Hi", delayed);
+        at_once.finish_reveal();
+        assert_eq!(at_once.reveal().chars, 2);
     }
 
     #[test]

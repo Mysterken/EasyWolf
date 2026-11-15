@@ -377,6 +377,18 @@ impl LineSpacing {
         }
     }
 
+    /// The pixels a choice window's row separation of `units` (system
+    /// variable 159) adds at `scale`. A window sized from the tile size
+    /// (`legacy_tile`) scales the separation by it before anything else even
+    /// under [`Self::Fixed`] (confirmed in a v2.01 executable: 9 at tile 16 is
+    /// 4); the other rules are [`Self::pixels`].
+    pub fn choice_pixels(self, units: i32, scale: i32, legacy_tile: Option<i32>) -> i32 {
+        match (self, legacy_tile) {
+            (Self::Fixed, Some(tile)) => tile_scaled(units, tile).saturating_mul(scale),
+            _ => self.pixels(units, scale),
+        }
+    }
+
     /// [`Self::pixels`] for a `\space` override, whose legacy order is
     /// `trunc(e0 * override / 2)` first and the tile scaling after.
     pub fn override_pixels(self, units: i32, scale: i32) -> i32 {
@@ -464,6 +476,9 @@ pub const SYSTEM_REPEAT_CANCEL: u32 = 60;
 /// 9 "Message Speed (X chars/s)": what the message window's typewriter
 /// adds per frame, over 30.
 pub const SYSTEM_MESSAGE_SPEED: u32 = 9;
+/// 10 "Message Wait": the frames the message window waits after it opens before it types
+/// ([`crate::message::Typewriter::open_delay`]).
+pub const SYSTEM_MESSAGE_WAIT: u32 = 10;
 /// System variable 9's value before any event sets it.
 pub const DEFAULT_MESSAGE_SPEED: i32 = 120;
 /// System variable 23 "Ruby Font Size" (setter,
@@ -672,11 +687,12 @@ impl SystemInfo {
     /// or `Game.dat`'s settings vector has no byte 35 ([`Self::short_settings`]).
     ///
     /// The second case is the behaviour kept from before the branch followed
-    /// the target: those games' executables (the v2 game, v2.24) are unconfirmed,
-    /// and with the file byte absent (not 1) their windows were always laid out
-    /// from the tile size. Nothing confirmed says that is right, nothing
-    /// contradicts it, and no golden checks it. A game without a `Game.dat`
-    /// keeps the screen branch, the executable's own initial cell.
+    /// the target: those games' executables (the v2 game, v2.24) are mostly
+    /// unconfirmed, and with the file byte absent (not 1) their windows were
+    /// always laid out from the tile size. A v2.01 executable of a 320 x 240
+    /// game (confirmed) lays its choice window out from the tile size too. A game
+    /// without a `Game.dat` keeps the screen branch, the executable's own
+    /// initial cell.
     /// Only the window defaults and the choice center ask: the picture order
     /// and the line spacing follow [`Self::legacy_windows`] alone.
     pub fn windows_use_tile_branch(&self) -> bool {
@@ -684,14 +700,13 @@ impl SystemInfo {
     }
 
     /// What the tile branch divides its margin and choice center height by:
-    /// [`Self::draw_multiplier`] for the confirmed legacy branch, variable 119
-    /// for the short-vector games, which kept the division they always had.
+    /// [`Self::draw_multiplier`], for the confirmed legacy target and for a
+    /// short settings vector alike. The v2.01 executable of a 320 x 240 game
+    /// reads its draw scale (2) there, where variable 119 stays 1; a game
+    /// larger than that draws at variable 119, which is what the v2 game's
+    /// 640 x 480 screen divided by before.
     fn tile_branch_divisor(&self) -> i64 {
-        if self.legacy_windows {
-            self.draw_multiplier()
-        } else {
-            i64::from(self.resolution_multiplier.max(1))
-        }
+        self.draw_multiplier()
     }
 
     /// The scale the legacy window branch divides by at draw time: the one the
@@ -861,8 +876,7 @@ impl SystemInfo {
     /// | 26 / 27 choice margins | `min(width, height) / 30` | `14 / divisor` |
     /// | 125 font thickness | 5 | 5 |
     ///
-    /// The divisor is [`Self::draw_multiplier`] for the legacy target and
-    /// variable 119 for a short settings vector. Below version 2.30 the
+    /// The divisor is [`Self::draw_multiplier`]. Below version 2.30 the
     /// margins are -999. The Sample Game starts with 160, 68, a base font size of 12 and margins of 8.
     #[allow(
         clippy::arithmetic_side_effects,

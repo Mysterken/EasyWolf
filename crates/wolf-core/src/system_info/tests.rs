@@ -603,11 +603,22 @@ fn a_short_settings_vector_takes_the_tile_branch() {
         assert_eq!(info.line_spacing, LineSpacing::Fixed, "{len} bytes");
         // Tile 16 on a 320 x 240 screen: icon (160, 68.8 -> 68) as the
         // tile branch gives, margins 14 and center (160, 170) divided
-        // by variable 119, as before the branch followed the target.
+        // by the draw scale (2), as a confirmed v2.01 executable does.
         assert_eq!(info.window_defaults()[4..6], [(5, 160), (6, 68)], "{len}");
-        assert_eq!(info.window_defaults()[9..11], [(26, 14), (27, 14)], "{len}");
-        assert_eq!(info.choice_center(), (160, 170), "{len} bytes");
+        assert_eq!(info.window_defaults()[9..11], [(26, 7), (27, 7)], "{len}");
+        assert_eq!(info.choice_center(), (160, 85), "{len} bytes");
     }
+    // A larger screen is not enlarged: its divisor is variable 119 (1), as
+    // the v2 game's 640 x 480 always was.
+    let v2 = SystemInfo {
+        screen_width: 640,
+        screen_height: 480,
+        tile_size: 32,
+        ..SystemInfo::from_game_dat(&game_with(21))
+    };
+    assert!(v2.short_settings);
+    assert_eq!(v2.choice_center(), (320, 170));
+    assert_eq!(v2.window_defaults()[9..11], [(26, 14), (27, 14)]);
     // 41 bytes (the Sample Game's) and 36 (byte 35 present): screen.
     for len in [36, 41] {
         let info = SystemInfo::from_game_dat(&game_with(len));
@@ -626,6 +637,25 @@ fn a_short_settings_vector_takes_the_tile_branch() {
     let none = SystemInfo::default();
     assert!(!none.short_settings && !none.windows_use_tile_branch());
     assert_eq!(none.choice_center(), (320, 96));
+}
+
+#[test]
+fn a_choice_separation_follows_the_tile_size_of_a_legacy_window() {
+    // Tile 16 halves it (9 -> 4) before the scale, whatever the rule; the
+    // tile 32 of the v2 game leaves it, and a window with margins is
+    // untouched.
+    for rule in [
+        LineSpacing::Fixed,
+        LineSpacing::GameDat {
+            tile: 16,
+            legacy: true,
+        },
+    ] {
+        assert_eq!(rule.choice_pixels(9, 2, Some(16)), 8, "{rule:?}");
+    }
+    assert_eq!(LineSpacing::Fixed.choice_pixels(21, 1, Some(32)), 21);
+    assert_eq!(LineSpacing::Fixed.choice_pixels(9, 2, None), 18);
+    assert_eq!(LineSpacing::Fixed.choice_pixels(21, 1, Some(40)), 21);
 }
 
 #[test]
