@@ -93,7 +93,8 @@ jobs:
       - name: Build Web Player (wasm32)
         if: steps.cache-web.outputs.cache-hit != 'true'
         run: |
-          cargo build --release -p wolf-web --target wasm32-unknown-unknown
+          # Keep the target_features custom section for wasm-bindgen (wasm-opt strips after).
+          CARGO_PROFILE_RELEASE_STRIP=false cargo build --release -p wolf-web --target wasm32-unknown-unknown
           mkdir -p docs/public/book/play
           wasm-bindgen --target web --no-typescript \
             --remove-name-section --remove-producers-section \
