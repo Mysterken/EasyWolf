@@ -30,6 +30,7 @@ use crate::sideload::{
 use crate::zip_source::{Cursor, ReadAt};
 
 /// The files below a game's data root, read from a ZIP archive when asked for.
+#[derive(Clone)]
 pub struct ZipFiles {
     source: Arc<dyn ReadAt>,
     len: u64,
@@ -93,18 +94,40 @@ pub struct ZipGame {
 /// cannot be unpacked at all ([`crate::sideload::open_zip_file`] fails on the same).
 pub fn open_zip_game(path: &Path, registry: &ContainerRegistry) -> Result<ZipGame, SideloadError> {
     let (zip, fonts, icon) = open_zip_files(path)?;
+    Ok(ZipGame {
+        files: layer_zip(zip, registry),
+        fonts,
+        icon,
+    })
+}
+
+/// The directory of the ZIP file at `path` and the fonts it holds, without mounting the `.wolf`
+/// archives inside it: what [`open_zip_game`] reads from the file. [`ZipFiles`] holds no `Rc`,
+/// so it can be made on a worker thread and finished with [`layer_zip`] on the thread that
+/// plays.
+///
+/// # Errors
+///
+/// As [`open_zip_game`].
+pub fn open_zip_parts(path: &Path) -> Result<(ZipFiles, Vec<Vec<u8>>), SideloadError> {
+    let (zip, fonts, _icon) = open_zip_files(path)?;
+    Ok((zip, fonts))
+}
+
+/// The files of `zip` with each `.wolf` archive among them that `registry` claims mounted below
+/// the loose files.
+pub fn layer_zip(zip: ZipFiles, registry: &ContainerRegistry) -> Rc<dyn GameFiles> {
     let archives: Vec<String> = zip
         .paths()
         .filter(|path| registry.is_container_name(path))
         .map(str::to_owned)
         .collect();
     let zip: Rc<dyn GameFiles> = Rc::new(zip);
-    let files = if archives.is_empty() {
+    if archives.is_empty() {
         zip
     } else {
         layer_archives(zip, &archives, registry)
-    };
-    Ok(ZipGame { files, fonts, icon })
+    }
 }
 
 /// The game in the `.zip`, `.7z` or `.rar` file at `path`, whichever it is by its signature (else

@@ -1071,7 +1071,7 @@ pub struct ChoiceLayout {
     pub window: (i32, i32, u32, u32),
     /// The rectangle the window's frame is drawn in: the window's own, but
     /// for a tile 16 window below 2.30, whose frame is 1 pixel further left
-    /// and 7 narrower, 10 shorter ([`legacy_frame_rect`]).
+    /// and 7 narrower, 10 shorter (`legacy_frame_rect`).
     pub frame: (i32, i32, u32, u32),
     /// Top-left of the text.
     pub text: (i32, i32),

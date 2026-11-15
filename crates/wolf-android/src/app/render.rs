@@ -32,6 +32,7 @@ impl MobileApp {
             scene.advance(elapsed);
         }
         self.poll_picker();
+        self.poll_start();
         self.poll_import();
         self.poll_remove();
         self.poll_patch_job();

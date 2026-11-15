@@ -14,7 +14,8 @@
 
 | Module | Responsibility | Key Structs & Traits |
 | :--- | :--- | :--- |
-| [`engine`](src/engine/) | Engine game loop, tick pacing, and frame rendering | `EngineHost`, `MemoryPressureLevel`, `PendingTransfer` |
+| [`engine`](src/engine/) | Engine game loop, tick pacing, and frame rendering | `EngineHost`, `EnginePrep`, `MemoryPressureLevel`, `PendingTransfer` |
+| [`library`](src/library/) | Game shelf discovery, background start preparation, and sessions | `GameLibrary`, `DiskLibrary`, `StartJob`, `PreparedStart`, `Session` |
 | [`files`](src/files.rs) | Unified Virtual File System (VFS) abstraction | `GameFiles`, `MemoryFiles`, `LayeredFiles`, `DirFiles` |
 | [`containers`](src/containers.rs) | Archive registry (`.zip`, `.7z`, `.rar`, `.wolf`) & key config | `ContainerRegistry`, `ContainerProvider`, `ArchiveKeyConfig` |
 | [`patches`](src/patches.rs) | Non-destructive overlay mods & translation layers | `PatchStore`, `PatchPlan`, `PatchEntry`, `patch_plan` |

@@ -18,7 +18,7 @@ impl EngineHost {
     /// large search budget, "Skip" when blocked). Returns `false`, doing
     /// nothing, while an event runs or the input box is open (dialogue and
     /// choices are never interrupted) or while the game has a direction key of
-    /// the hero's walking switched off ([`Self::movement_locked`]).
+    /// the hero's walking switched off (`Self::movement_locked`).
     ///
     /// With [`Self::tap_interact`] on, a tap on a tile that holds a map event with an active
     /// action-key page (trigger 0, the page shown now) instead walks to the tile, nearest by path

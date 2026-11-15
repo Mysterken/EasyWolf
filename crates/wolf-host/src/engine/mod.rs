@@ -50,10 +50,10 @@ use wolf_render::{
 
 use crate::assets::{
     AssetLoader, LoadedGame, MapAssets, event_sheet_paths, load_event_texture, load_inline_image,
-    load_picture_texture, load_shadow_textures, load_textures, load_window_skin,
+    load_picture_texture, load_textures,
 };
 use crate::files::{GameFiles, MemoryGameFolder, data_path};
-use crate::fonts::{FontFace, FontLibrary, assign_fonts, game_font_library, primary_face};
+use crate::fonts::{FontFace, FontLibrary, assign_fonts, primary_face};
 use crate::pointer::{PointerInput, Swipe, Tap};
 use crate::probe::{
     Explored, Explorer, ProbeBudget, ProbeFailure, ProbeLog, ProbeReplay, ProbeResult,
@@ -70,12 +70,15 @@ mod gameplay;
 mod hotkeys;
 #[cfg(feature = "mem-stats")]
 mod mem_report;
+mod prepared;
 mod render;
 mod save_manager;
 mod sprites;
 #[cfg(test)]
 mod tests;
 mod touch;
+
+pub use prepared::EnginePrep;
 
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
@@ -822,6 +825,13 @@ struct GameStart {
 impl EngineHost {
     /// Places the player at `loaded.player_start` and aims the camera at it.
     pub fn new(loaded: LoadedGame) -> Self {
+        let prep = EnginePrep::new(&loaded);
+        Self::build(loaded, prep)
+    }
+
+    /// [`Self::new`] and [`Self::from_prepared`]: the engine of `loaded` with the skin, fonts and
+    /// shadows `prep` read.
+    fn build(loaded: LoadedGame, prep: EnginePrep) -> Self {
         let player = Player::new(loaded.player_start.0, loaded.player_start.1);
         let boot_player_texture = loaded.player_texture.clone();
         // Everything the game reads at run time goes through the guard.
@@ -852,7 +862,7 @@ impl EngineHost {
             event_textures: loaded.event_textures,
             waiting_sheets: Vec::new(),
             missing_sprites: HashSet::new(),
-            shadow_textures: Vec::new(),
+            shadow_textures: prep.shadow_textures,
             camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
             panorama_spec: None,
             panorama_texture: None,
@@ -880,7 +890,7 @@ impl EngineHost {
             picture_textures: HashMap::new(),
             picture_budget: PictureBudget::default(),
             missing_pictures: HashSet::new(),
-            window_skin: WindowSkin::default(),
+            window_skin: prep.window_skin,
             cursor_pulse: CursorPulse::default(),
             choice_fade: ChoiceFade::default(),
             continue_icon: ContinueIconState::default(),
@@ -912,12 +922,7 @@ impl EngineHost {
             game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
             transition_images: HashMap::new(),
-            fonts: Rc::new(RefCell::new({
-                let mut fonts = FontEngine::new().with_base_size(loaded.fonts.base_size);
-                fonts.set_font_mode(loaded.system_info.font_mode);
-                fonts.set_line_spacing(loaded.system_info.line_spacing);
-                fonts
-            })),
+            fonts: Rc::new(RefCell::new(prep.fonts)),
             ui_scale: 1,
             presentation: FrameBuffer::new(0, 0),
             font_names: loaded.fonts.names,
@@ -931,8 +936,8 @@ impl EngineHost {
                 player_texture: boot_player_texture,
                 player_layout: loaded.player_layout,
             },
-            game_fonts: FontLibrary::new(),
-            system_fonts: None,
+            game_fonts: prep.game_fonts,
+            system_fonts: prep.system_fonts,
             hud: DiagnosticHud::new(),
             audio_levels: None,
             soundfont_name: None,
@@ -1008,19 +1013,6 @@ impl EngineHost {
             image_sizes: RefCell::new(HashMap::new()),
             inline_sizes: RefCell::new(HashMap::new()),
         }));
-        if let Some(files) = host.files.as_deref() {
-            host.window_skin = load_window_skin(files, &host.events.world.databases);
-            host.fonts
-                .borrow_mut()
-                .set_palette(host.window_skin.text_colors.clone());
-            host.game_fonts = game_font_library(files);
-            host.assign_fonts();
-        }
-        if loaded.system_info.shadows
-            && let Some(files) = host.files.as_deref()
-        {
-            host.shadow_textures = load_shadow_textures(files, &host.events.world.databases);
-        }
         host.events.reset_actors(&host.map.events);
         if let Some(map_id) = loaded.map_id
             && let Some(bgm) = host.events.world.start_map_bgm(map_id)

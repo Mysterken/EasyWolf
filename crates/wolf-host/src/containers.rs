@@ -152,6 +152,25 @@ pub trait ContainerProvider {
     }
 }
 
+/// The settings of a [`ContainerRegistry`] of the built-in formats, which can move to another thread
+/// (the registry itself holds `Rc`-based providers and cannot): [`ContainerRegistry::seed`] takes
+/// them and [`Self::registry`] builds a registry from them.
+#[derive(Debug, Clone)]
+pub struct RegistrySeed {
+    game_passphrase: Option<Vec<u8>>,
+    archive_keys: ArchiveKeyConfig,
+}
+
+impl RegistrySeed {
+    /// The registry of the built-in formats with these settings.
+    pub fn registry(&self) -> ContainerRegistry {
+        let registry = ContainerRegistry::builtin();
+        registry.set_game_passphrase(self.game_passphrase.clone());
+        registry.set_archive_keys(self.archive_keys.clone());
+        registry
+    }
+}
+
 /// The container formats a front end reads.
 pub struct ContainerRegistry {
     providers: Vec<Box<dyn ContainerProvider>>,
@@ -160,6 +179,8 @@ pub struct ContainerRegistry {
     /// The archive key configuration `.wolf` archives are opened with: the
     /// platform default, plus what the player added ([`Self::merge_archive_keys`]).
     archive_keys: RefCell<ArchiveKeyConfig>,
+    /// Whether a provider was added to the built-in ones ([`Self::with`]).
+    extended: bool,
 }
 
 impl ContainerRegistry {
@@ -176,7 +197,19 @@ impl ContainerRegistry {
             ],
             game_passphrase: RefCell::new(None),
             archive_keys: RefCell::new(ArchiveKeyConfig::platform_default()),
+            extended: false,
         }
+    }
+
+    /// What another thread needs to build a registry that reads as this one does: the game
+    /// passphrase and the archive keys it holds now ([`RegistrySeed::registry`]). `None` when a
+    /// provider was added to the built-in ones ([`Self::with`]): a provider cannot be copied to
+    /// another thread, and the work is left to this registry's own thread.
+    pub fn seed(&self) -> Option<RegistrySeed> {
+        (!self.extended).then(|| RegistrySeed {
+            game_passphrase: self.game_passphrase.borrow().clone(),
+            archive_keys: self.archive_keys.borrow().clone(),
+        })
     }
 
     /// The registry with `key` as the game passphrase: the password the creator
@@ -221,6 +254,7 @@ impl ContainerRegistry {
     /// that claim a container, the first added reads it.
     #[must_use]
     pub fn with(mut self, provider: Box<dyn ContainerProvider>) -> Self {
+        self.extended = true;
         self.providers.push(provider);
         self
     }

@@ -33,7 +33,7 @@ use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use wolf_core::common_event::{MAX_NUMBER_ARGS, MAX_STRING_ARGS};
@@ -655,7 +655,7 @@ fn main() -> ExitCode {
         if options.event.is_some_and(|id| id != raw.id) {
             continue;
         }
-        let Some(def) = events.get(raw.id).map(Rc::clone) else {
+        let Some(def) = events.get(raw.id).map(Arc::clone) else {
             continue;
         };
         let result = fuzz_event(&events, &databases, raw, &def, &options);
@@ -711,7 +711,7 @@ mod tests {
         CommonEventDef {
             id,
             name: format!("event {id}"),
-            commands: Rc::new(commands),
+            commands: Arc::new(commands),
             default_numbers: [0; MAX_NUMBER_ARGS],
             return_index: None,
             trigger: Trigger::CallOnly,

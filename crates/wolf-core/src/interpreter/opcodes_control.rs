@@ -168,7 +168,7 @@ pub(super) fn map_event_call(
     caller: &Scope<'_>,
     map: &MapInfo,
     this_event: Option<u32>,
-) -> Option<Option<Rc<Vec<EventCommand>>>> {
+) -> Option<Option<Arc<Vec<EventCommand>>>> {
     let args = &command.int_args;
     let target = caller.get_int(*args.first()?);
     if target >= COMMON_EVENT_BASE {
@@ -183,7 +183,7 @@ pub(super) fn map_event_call(
         .and_then(|id| map.pages.event(id))
         .zip(usize::try_from(page).ok())
         .and_then(|(record, page)| record.pages.get(page))
-        .map(|page| Rc::new(page.commands.to_vec()))
+        .map(|page| Arc::new(page.commands.to_vec()))
         .filter(|commands| !commands.is_empty());
     Some(commands)
 }
@@ -244,7 +244,7 @@ pub(super) fn call_frame(
     let destination = (header & CALL_RETURN_FLAG != 0)
         .then(|| values.get(numbers + strings).copied())
         .flatten();
-    let mut frame = Frame::new(Rc::clone(&callee.commands), Some(callee.id));
+    let mut frame = Frame::new(Arc::clone(&callee.commands), Some(callee.id));
     frame.returns = callee.return_index.zip(destination);
     Some(Call {
         frame,

@@ -302,6 +302,17 @@ mod entry {
         mobile.set_haptics(move || crate::haptics::tick(&buzzer));
         // The device's own face (Roboto) for the overlay and the library screen.
         mobile.set_ui_font(wolf_host::FontLibrary::system_ui_font());
+        if mobile.is_launcher() {
+            // Indexing the device's fonts takes seconds on a phone: it runs while the library is
+            // on screen, and a game started at once finds it done or joins it
+            // ([`wolf_host::warm_system_fonts`]).
+            if let Err(e) = std::thread::Builder::new()
+                .name("font-scan".to_owned())
+                .spawn(wolf_host::warm_system_fonts)
+            {
+                log::warn!("the font scan could not start early: {e}");
+            }
+        }
         let event_loop = EventLoop::builder().with_android_app(app).build()?;
         event_loop.run_app(&mut mobile)?;
         Ok(())

@@ -18,10 +18,9 @@
 //!   appended after the file for the length of one build. The room for it is reserved when the face is
 //!   opened, so a build copies no more than the table.
 
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::num::NonZeroU16;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fontdue::{Font, FontSettings};
 use ttf_parser::Face;
@@ -103,10 +102,10 @@ pub(crate) struct LazyFace {
     win_extent: Option<u32>,
     /// The character map `fontdue` would make of the whole file, by character.
     glyphs: Vec<(char, NonZeroU16)>,
-    state: RefCell<State>,
+    state: Mutex<State>,
     /// How many builds ran and how long they took (the memory report).
     #[cfg(feature = "mem-stats")]
-    stats: std::cell::Cell<BuildStats>,
+    stats: Mutex<BuildStats>,
 }
 
 /// What building the face cost.
@@ -133,7 +132,7 @@ struct State {
 #[derive(Default)]
 struct Built {
     chars: BTreeSet<char>,
-    font: Option<Rc<Font>>,
+    font: Option<Arc<Font>>,
 }
 
 impl LazyFace {
@@ -187,8 +186,8 @@ impl LazyFace {
             }),
             glyphs: unique,
             #[cfg(feature = "mem-stats")]
-            stats: std::cell::Cell::default(),
-            state: RefCell::new(State {
+            stats: Mutex::default(),
+            state: Mutex::new(State {
                 len: bytes.len(),
                 bytes: owned,
                 old: Built::default(),
@@ -196,6 +195,12 @@ impl LazyFace {
                 seeded: 0,
             }),
         })
+    }
+
+    /// The build state. A build that panicked leaves the sets and fonts consistent (they are
+    /// assigned after a build succeeds), so a poisoned lock is taken over, not propagated.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The name the face gives itself (name ID 4), as `fontdue::Font::name`.
@@ -242,39 +247,39 @@ impl LazyFace {
     /// The bytes the face holds: the file, and the characters built.
     #[cfg(feature = "mem-stats")]
     pub(crate) fn held_bytes(&self) -> usize {
-        let state = self.state.borrow();
+        let state = self.lock();
         state.bytes.capacity() + self.glyphs.capacity() * std::mem::size_of::<(char, NonZeroU16)>()
     }
 
     /// What the builds of the face cost so far.
     #[cfg(feature = "mem-stats")]
     pub(crate) fn build_stats(&self) -> BuildStats {
-        self.stats.get()
+        *self.stats.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// How many characters the face has built (the large face's and the small one's).
     #[cfg(test)]
     pub(crate) fn built_chars(&self) -> usize {
-        let state = self.state.borrow();
+        let state = self.lock();
         state.old.chars.len() + state.young.chars.len()
     }
 
     /// A built font that holds the glyph of `c`, building it if no font does yet. `None` for a
     /// character the face lacks.
-    pub(crate) fn font_for(&self, c: char) -> Option<Rc<Font>> {
+    pub(crate) fn font_for(&self, c: char) -> Option<Arc<Font>> {
         if self.glyph_index(c) == 0 {
             return None;
         }
-        let mut state = self.state.borrow_mut();
+        let mut state = self.lock();
         if state.young.chars.contains(&c)
             && let Some(font) = &state.young.font
         {
-            return Some(Rc::clone(font));
+            return Some(Arc::clone(font));
         }
         if state.old.chars.contains(&c)
             && let Some(font) = &state.old.font
         {
-            return Some(Rc::clone(font));
+            return Some(Arc::clone(font));
         }
         if let Some(block) = Block::of(c).filter(|block| state.seeded & block.bit() == 0) {
             // The first character of a script: the large face takes the script's usual characters.
@@ -291,7 +296,7 @@ impl LazyFace {
             state.seeded |= block.bit();
             state.old = Built {
                 chars,
-                font: Some(Rc::clone(&font)),
+                font: Some(Arc::clone(&font)),
             };
             state.young = Built::default();
             return Some(font);
@@ -304,7 +309,7 @@ impl LazyFace {
             let font = self.build(&mut state, &chars)?;
             state.old = Built {
                 chars,
-                font: Some(Rc::clone(&font)),
+                font: Some(Arc::clone(&font)),
             };
             state.young = Built::default();
             return Some(font);
@@ -312,29 +317,28 @@ impl LazyFace {
         let font = self.build(&mut state, &chars)?;
         state.young = Built {
             chars,
-            font: Some(Rc::clone(&font)),
+            font: Some(Arc::clone(&font)),
         };
         Some(font)
     }
 
     /// A font of the file whose `cmap` holds `chars` only.
-    fn build(&self, state: &mut State, chars: &BTreeSet<char>) -> Option<Rc<Font>> {
+    fn build(&self, state: &mut State, chars: &BTreeSet<char>) -> Option<Arc<Font>> {
         #[cfg(feature = "mem-stats")]
         let started = std::time::Instant::now();
         let font = self.build_font(state, chars);
         #[cfg(feature = "mem-stats")]
         {
             let took = started.elapsed();
-            let mut stats = self.stats.get();
+            let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
             stats.builds += 1;
             stats.total += took;
             stats.worst = stats.worst.max(took);
-            self.stats.set(stats);
         }
         font
     }
 
-    fn build_font(&self, state: &mut State, chars: &BTreeSet<char>) -> Option<Rc<Font>> {
+    fn build_font(&self, state: &mut State, chars: &BTreeSet<char>) -> Option<Arc<Font>> {
         let settings = FontSettings {
             collection_index: self.index,
             // The engine draws characters, never the glyphs only a substitution reaches.
@@ -362,7 +366,7 @@ impl LazyFace {
         let font = Font::from_bytes(&state.bytes[..], settings).ok();
         state.bytes[record + 8..record + 16].copy_from_slice(&saved);
         state.bytes.truncate(file_len);
-        font.map(Rc::new)
+        font.map(Arc::new)
     }
 }
 
@@ -655,7 +659,7 @@ mod tests {
         for c in ['a', 'あ', '亜', '漢'] {
             let _ = face.font_for(c);
         }
-        let state = face.state.borrow();
+        let state = face.lock();
         assert_eq!(state.bytes, bytes);
     }
 

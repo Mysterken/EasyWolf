@@ -970,3 +970,107 @@ fn a_library_with_a_store_offers_it_and_the_default_does_not() {
     assert!(Bare.patches().is_none());
     assert!(Bare.saves().is_none());
 }
+
+/// The outcome of a start in the background, waited for.
+fn started_in_background(
+    library: &mut DiskLibrary,
+    game: &GameDescriptor,
+    needs_scan_files: bool,
+) -> Result<(Session, Option<Rc<dyn GameFiles>>), String> {
+    let mut job = library
+        .prepare_start(game, needs_scan_files)
+        .expect("a disk library starts in the background")
+        .expect("the job is created");
+    assert_eq!(job.title(), game.title);
+    let prepared = job.wait().expect("the outcome is there")?;
+    assert!(job.wait().is_none(), "the outcome is handed over once");
+    assert!(job.finished().is_none());
+    library.finish_start(game, prepared)
+}
+
+#[test]
+fn a_folder_game_started_in_the_background_serves_what_the_direct_start_serves() {
+    let temp = library();
+    temp.write("Games/Fixture Game/Data/MapData/a.mps", b"base map");
+    let mut library = disk_library(&temp);
+    let game = game_named(&mut library, "fixture-game");
+    let (session, scan_files) = started_in_background(&mut library, &game, true).unwrap();
+    assert!(
+        scan_files.is_some(),
+        "the files come back for the scan of the controls"
+    );
+    assert_eq!(session.fps, library.start(&game).unwrap().fps);
+    assert_eq!(
+        served(&session),
+        served(&library.start(&game).unwrap()),
+        "both read the same files"
+    );
+}
+
+#[test]
+fn a_zipped_game_started_in_the_background_serves_its_files() {
+    let temp = library();
+    let mut library = disk_library(&temp);
+    let game = game_named(&mut library, "sample");
+    let (session, scan_files) = started_in_background(&mut library, &game, false).unwrap();
+    assert!(
+        scan_files.is_none(),
+        "the scan files come back only when asked for"
+    );
+    let files = session.host.files.as_ref().unwrap();
+    assert_eq!(files.read("MapData/a.mps"), Some(b"map".to_vec()));
+}
+
+#[test]
+fn a_game_that_vanished_fails_in_the_background_with_a_message() {
+    let temp = library();
+    let mut library = disk_library(&temp);
+    let gone = GameDescriptor {
+        title: "Gone".to_owned(),
+        slug: "gone".to_owned(),
+        icon: None,
+        source_path: temp.0.join("Games/Missing"),
+        is_archive: false,
+        engine_version: "WOLF RPG v3.50".to_owned(),
+        game_version: None,
+        is_installable: false,
+        is_favorite: false,
+    };
+    let error = started_in_background(&mut library, &gone, false)
+        .err()
+        .unwrap();
+    assert!(error.contains("Missing"), "{error}");
+    let broken = GameDescriptor {
+        is_archive: true,
+        source_path: temp.0.join("Games/broken.zip"),
+        ..gone
+    };
+    assert!(started_in_background(&mut library, &broken, false).is_err());
+}
+
+#[test]
+fn a_start_job_polled_with_finished_ends_once() {
+    let temp = library();
+    let mut library = disk_library(&temp);
+    let game = game_named(&mut library, "fixture-game");
+    let mut job = library.prepare_start(&game, false).unwrap().unwrap();
+    let outcome = loop {
+        if let Some(outcome) = job.finished() {
+            break outcome;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(outcome.is_ok());
+    assert!(job.finished().is_none());
+}
+
+#[test]
+fn a_start_job_whose_thread_could_not_be_spawned_ends_with_the_error() {
+    let mut job = StartJob::failed("Fixture", "no thread");
+    assert_eq!(job.title(), "Fixture");
+    assert_eq!(job.finished().unwrap().err().as_deref(), Some("no thread"));
+    assert!(job.finished().is_none());
+    let mut waited = StartJob::failed("Fixture", "no thread");
+    assert_eq!(waited.wait().unwrap().err().as_deref(), Some("no thread"));
+    assert!(waited.wait().is_none());
+}

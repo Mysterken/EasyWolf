@@ -13,7 +13,7 @@
 //! once done, and on later passes finds it set and waits for good).
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::audio::SoundEffect;
 use crate::common_event::{CommonEventDef, Trigger};
@@ -45,7 +45,7 @@ pub struct ParallelCommonEvents {
     runs: BTreeMap<u32, EventInterpreter>,
     /// The triggered events of the tick in progress, kept between ticks (empty then) so that
     /// listing them takes no allocation.
-    listed: Vec<Rc<CommonEventDef>>,
+    listed: Vec<Arc<CommonEventDef>>,
 }
 
 impl ParallelCommonEvents {
@@ -206,7 +206,7 @@ pub struct ParallelMapEvents {
     runs: BTreeMap<u32, (usize, EventInterpreter)>,
     /// The command list each run starts again with, one copy per event: a page that ends starts
     /// again on the next tick, and shares this list instead of copying the page's.
-    commands: BTreeMap<u32, Rc<Vec<EventCommand>>>,
+    commands: BTreeMap<u32, Arc<Vec<EventCommand>>>,
 }
 
 impl ParallelMapEvents {
@@ -281,11 +281,11 @@ impl ParallelMapEvents {
             let shared = self
                 .commands
                 .entry(page.event_id)
-                .or_insert_with(|| Rc::new(page.commands.to_vec()));
+                .or_insert_with(|| Arc::new(page.commands.to_vec()));
             if shared.as_slice() != page.commands {
-                *shared = Rc::new(page.commands.to_vec());
+                *shared = Arc::new(page.commands.to_vec());
             }
-            run.start_shared(scope, Rc::clone(shared));
+            run.start_shared(scope, Arc::clone(shared));
         }
         match run.resume(input, world) {
             signal @ Some(

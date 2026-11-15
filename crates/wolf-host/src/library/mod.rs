@@ -19,6 +19,7 @@ use crate::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFile
 
 mod location;
 mod paths;
+mod start;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use location::test_support;
@@ -27,6 +28,7 @@ pub use paths::{
     LibraryPaths, NOMEDIA_NAME, NoMedia, ensure_nomedia_file, font_files_in,
     hide_from_media_scanner,
 };
+pub use start::{PreparedStart, StartJob};
 
 #[cfg(test)]
 mod tests;
@@ -136,6 +138,38 @@ pub trait GameLibrary {
     ///
     /// The game cannot be read; the message is for the player.
     fn start(&mut self, game: &GameDescriptor) -> Result<Session, String>;
+
+    /// Starts reading `game` on a worker thread, with what [`GameLibrary::start`] reads, so that
+    /// the screen shows that the game is starting instead of waiting for it. When the player
+    /// has no scan of the controls the game reads yet, `needs_scan_files` asks for the files of
+    /// the game to come back with the session ([`GameLibrary::finish_start`]) instead of being
+    /// opened apart by [`GameLibrary::scan_files`]. `None` when the library cannot start in the
+    /// background, and the app falls back to [`GameLibrary::start`].
+    ///
+    /// # Errors
+    ///
+    /// The game cannot be started at all; the message is for the player.
+    fn prepare_start(
+        &mut self,
+        _game: &GameDescriptor,
+        _needs_scan_files: bool,
+    ) -> Option<Result<StartJob, String>> {
+        None
+    }
+
+    /// Puts together, on the thread that plays, the game [`GameLibrary::prepare_start`] read: its
+    /// session, and the files for the scan of its controls when that was asked for.
+    ///
+    /// # Errors
+    ///
+    /// The game cannot be started; the message is for the player.
+    fn finish_start(
+        &mut self,
+        _game: &GameDescriptor,
+        _prepared: PreparedStart,
+    ) -> Result<(Session, Option<Rc<dyn GameFiles>>), String> {
+        Err("This game cannot be started in the background.".to_owned())
+    }
 
     /// The folder an added game is copied into; `None` when the library takes no new game.
     fn import_dir(&self) -> Option<PathBuf> {
@@ -432,17 +466,38 @@ pub fn start_session(
     }
     let fps = loaded.fps;
     let mut host = EngineHost::new(loaded);
+    equip_host(&mut host, platform, audio.engine, save_folder);
+    host.add_game_fonts(fonts);
+    host.use_system_fonts();
+    seed_random(&mut host);
+    Ok(Session {
+        host,
+        fps,
+        audio: audio.handle,
+        soundfont: audio.soundfont,
+    })
+}
+
+/// Gives `host` what the platform and the library decide: a clock, the texture budget, the sound,
+/// and the folder of the saves.
+fn equip_host(
+    host: &mut EngineHost,
+    platform: &dyn SessionPlatform,
+    audio: Option<Box<dyn AudioEngine>>,
+    save_folder: Option<&Path>,
+) {
     host.set_clock(Rc::new(crate::InstantClock::new()));
     host.set_texture_budget(platform.texture_budget());
-    if let Some(engine) = audio.engine {
+    if let Some(engine) = audio {
         host.set_audio(engine);
     }
     if let Some(dir) = save_folder {
         host.set_game_folder(Rc::new(DiskGameFolder::with_data(dir, host.files.clone())));
     }
-    host.add_game_fonts(fonts);
-    host.use_system_fonts();
-    // A new run rolls new numbers; tests keep the default seed.
+}
+
+/// A new run rolls new numbers; tests keep the default seed.
+fn seed_random(host: &mut EngineHost) {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
@@ -451,12 +506,6 @@ pub fn start_session(
     host.events
         .world
         .set_random(wolf_core::SeededRandom::new(seed));
-    Ok(Session {
-        host,
-        fps,
-        audio: audio.handle,
-        soundfont: audio.soundfont,
-    })
 }
 
 /// What a player is told when `refusal` stops a game. A game passphrase can lift some refusals: it is left
@@ -673,6 +722,22 @@ impl GameLibrary for DiskLibrary {
             paths.saves_dir.clone(),
             paths.saves_backup_dir.clone(),
         ))
+    }
+
+    fn prepare_start(
+        &mut self,
+        game: &GameDescriptor,
+        needs_scan_files: bool,
+    ) -> Option<Result<StartJob, String>> {
+        self.begin_start(game, needs_scan_files).map(Ok)
+    }
+
+    fn finish_start(
+        &mut self,
+        game: &GameDescriptor,
+        prepared: PreparedStart,
+    ) -> Result<(Session, Option<Rc<dyn GameFiles>>), String> {
+        self.finish_prepared(game, prepared)
     }
 
     fn start(&mut self, game: &GameDescriptor) -> Result<Session, String> {

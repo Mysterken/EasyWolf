@@ -2,7 +2,7 @@
 //! triggers that start them on their own.
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_parsers::{CommonEvent, CommonEventTrigger, EventCommand};
 
@@ -63,7 +63,7 @@ pub struct CommonEventDef {
     /// The common event's name; empty for an unnamed one.
     pub name: String,
     /// Shared so a call does not copy the list.
-    pub commands: Rc<Vec<EventCommand>>,
+    pub commands: Arc<Vec<EventCommand>>,
     /// Values of `C[0..5]` for numeric arguments the caller leaves out.
     pub default_numbers: [i32; MAX_NUMBER_ARGS],
     /// The common self variable returned to the caller, if any.
@@ -125,7 +125,7 @@ impl From<&CommonEvent> for CommonEventDef {
         Self {
             id: event.id,
             name: event.name.as_str().to_owned(),
-            commands: Rc::new(event.commands.clone()),
+            commands: Arc::new(event.commands.clone()),
             default_numbers,
             return_index,
             trigger: event.trigger_type().into(),
@@ -141,14 +141,14 @@ impl From<&CommonEvent> for CommonEventDef {
 /// Every common event, by ID and by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommonEvents {
-    inner: Rc<CommonEventsInner>,
+    inner: Arc<CommonEventsInner>,
 }
 
 /// The tables of [`CommonEvents`], built once: a clone of the table (the
 /// event runner is cloned for every probe branch) shares them.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct CommonEventsInner {
-    by_id: HashMap<u32, Rc<CommonEventDef>>,
+    by_id: HashMap<u32, Arc<CommonEventDef>>,
     by_name: HashMap<String, u32>,
     /// Events with a trigger other than [`Trigger::CallOnly`], by ID.
     triggered: Vec<u32>,
@@ -159,7 +159,7 @@ impl CommonEvents {
     pub fn new(events: &[CommonEvent]) -> Self {
         let mut table = CommonEventsInner::default();
         for event in events {
-            let def = Rc::new(CommonEventDef::from(event));
+            let def = Arc::new(CommonEventDef::from(event));
             // Game.exe fills its name table with `table[name] = id` over the list, so the
             // highest ID of several events sharing a name wins, and an unnamed event is
             // never entered.
@@ -178,7 +178,7 @@ impl CommonEvents {
         table.triggered.sort_unstable();
         table.triggered.dedup();
         Self {
-            inner: Rc::new(table),
+            inner: Arc::new(table),
         }
     }
 
@@ -193,12 +193,12 @@ impl CommonEvents {
     }
 
     /// Returns the common event with this `id`, if any.
-    pub fn get(&self, id: u32) -> Option<&Rc<CommonEventDef>> {
+    pub fn get(&self, id: u32) -> Option<&Arc<CommonEventDef>> {
         self.inner.by_id.get(&id)
     }
 
     /// Returns the common event named `name` (the highest ID among events sharing it), if any.
-    pub fn by_name(&self, name: &str) -> Option<&Rc<CommonEventDef>> {
+    pub fn by_name(&self, name: &str) -> Option<&Arc<CommonEventDef>> {
         self.get(*self.inner.by_name.get(name)?)
     }
 
@@ -213,7 +213,7 @@ impl CommonEvents {
     }
 
     /// The autorun and parallel events, in ID order.
-    pub fn triggered(&self) -> impl Iterator<Item = &Rc<CommonEventDef>> {
+    pub fn triggered(&self) -> impl Iterator<Item = &Arc<CommonEventDef>> {
         self.inner
             .triggered
             .iter()
@@ -268,7 +268,7 @@ mod tests {
     fn a_clone_shares_the_tables() {
         let table = CommonEvents::new(&[test_common_event(1, "A", 0, 0, None, vec![])]);
         let copy = table.clone();
-        assert!(Rc::ptr_eq(&table.inner, &copy.inner));
+        assert!(Arc::ptr_eq(&table.inner, &copy.inner));
         assert_eq!(table, copy);
     }
 

@@ -100,6 +100,15 @@ struct GameScope {
     file: PathBuf,
 }
 
+/// A game being read on a worker thread ([`MobileApp::start_game`]), with what the app needs to
+/// begin it once it is read: the game's settings scope and what is known of its controls.
+struct StartGameJob {
+    job: wolf_host::library::StartJob,
+    game: wolf_host::sideload::GameDescriptor,
+    scope: Option<GameScope>,
+    known: Option<wolf_core::KeyRequirements>,
+}
+
 /// The mobile host: touches and keys to the engine, ticked at a fixed rate,
 /// each new frame presented scaled to the screen. With a [`GameLibrary`] it
 /// starts as the library screen and returns to it from a game's title.
@@ -135,6 +144,8 @@ pub struct MobileApp {
     /// The hand-placed `.7z` / `.rar` the running import unpacks; once it is unpacked, the
     /// archive the player is asked about deleting.
     pending_archive_cleanup: Option<std::path::PathBuf>,
+    /// The game being read on a worker thread before it begins, if any.
+    start_job: Option<StartGameJob>,
     /// The game being deleted from the library, if any.
     remove_job: Option<RemoveJob>,
     /// What the notification of the import shows, and when it was posted.
@@ -267,6 +278,7 @@ impl MobileApp {
             update_check: None,
             import: None,
             pending_archive_cleanup: None,
+            start_job: None,
             remove_job: None,
             import_notice: NoticeThrottle::default(),
             remove_notice: NoticeThrottle::default(),

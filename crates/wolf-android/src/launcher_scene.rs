@@ -703,6 +703,12 @@ impl LauncherScene {
         }
     }
 
+    /// The title of the work the progress bar shows (`Starting <game>...`, `Removing <game>`), if
+    /// any.
+    pub fn import_title(&self) -> Option<&str> {
+        self.import.as_ref().map(|shown| shown.title.as_str())
+    }
+
     /// Returns whether an import is running.
     pub fn is_importing(&self) -> bool {
         self.import.is_some()

@@ -3919,7 +3919,7 @@ impl PatchRig {
     fn started_map(&mut self) -> Option<Vec<u8>> {
         self.app.show_library();
         self.app.start_game(0);
-        assert!(!self.app.is_launcher(), "the game did not start");
+        tick_until(&mut self.app, |app| !app.is_launcher());
         let bytes = self.app.host.files.as_ref().unwrap().read("MapData/a.mps");
         self.app.show_library();
         bytes
@@ -5733,5 +5733,112 @@ mod settings_wiring {
         app.on_touch(2, TouchPhase::Ended, x + 40.0, y);
         assert!(app.modal_fingers.is_empty());
         assert!(!app.session.has_unsaved());
+    }
+}
+
+/// Starting a game from a library that reads it on a worker thread ([`MobileApp::start_game`]).
+mod background_start {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    /// A library over `Games/Fixture Game` holding the `Game.dat` given.
+    fn app_with_game(game_dat: Vec<u8>) -> (MobileApp, Dest) {
+        let root = Dest::new();
+        for (path, bytes) in [
+            ("Games/Fixture Game/Data/BasicData/Game.dat", game_dat),
+            ("Games/Fixture Game/Data/MapData/a.mps", b"map".to_vec()),
+        ] {
+            let file = root.0.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+        let library = crate::library::DiskLibrary {
+            location: Box::new(crate::location::AppFolders::new(Some(root.0.clone()))),
+            key_file: None,
+            legacy: None,
+            paths: Some(wolf_host::library::LibraryPaths::in_root(
+                &root.0.join("internal"),
+            )),
+            with_audio: false,
+            registry: std::rc::Rc::default(),
+            platform: std::rc::Rc::new(wolf_host::library::SilentPlatform),
+            patches: None,
+        };
+        let mut app = MobileApp::launcher(Box::new(library));
+        app.on_resize(PhysicalSize::new(W, H));
+        (app, root)
+    }
+
+    #[test]
+    fn a_game_is_read_in_the_background_and_begins_once_it_is() {
+        let (mut app, _root) = app_with_game(game_dat());
+        app.start_game(0);
+        assert!(
+            app.is_launcher(),
+            "the call returns before the game is read"
+        );
+        assert!(app.start_job.is_some());
+        let scene = app.scene().unwrap();
+        assert!(scene.is_importing());
+        assert!(!scene.is_import_cancellable());
+        let title = scene.games()[0].title.clone();
+        assert_eq!(
+            scene.import_title(),
+            Some(format!("Starting {title}...").as_str())
+        );
+        tick_until(&mut app, |app| !app.is_launcher());
+        assert!(app.start_job.is_none());
+    }
+
+    #[test]
+    fn a_tap_on_a_game_that_is_starting_is_ignored() {
+        let (mut app, _root) = app_with_game(game_dat());
+        app.start_game(0);
+        assert!(app.start_job.is_some());
+        let first = app.start_job.as_ref().map(|start| start.game.slug.clone());
+        app.start_game(0);
+        app.remove_game(0);
+        assert_eq!(
+            app.start_job.as_ref().map(|start| start.game.slug.clone()),
+            first,
+            "the job that runs is the first one"
+        );
+        assert!(app.remove_job.is_none(), "nothing else starts over it");
+        assert!(app.is_launcher());
+        tick_until(&mut app, |app| !app.is_launcher());
+    }
+
+    #[test]
+    fn keys_wait_while_a_game_is_starting() {
+        let (mut app, _root) = app_with_game(game_dat());
+        app.start_game(0);
+        let key = Key::Named(NamedKey::Enter);
+        app.on_launcher_key(&key, None, ElementState::Pressed, false);
+        assert!(app.is_launcher());
+        assert!(
+            app.start_job.is_some(),
+            "Confirm did not start a second one"
+        );
+        tick_until(&mut app, |app| !app.is_launcher());
+    }
+
+    #[test]
+    fn a_game_that_cannot_be_read_leaves_its_reason_on_the_library() {
+        let (mut app, root) = app_with_game(game_dat());
+        let title = app.scene().unwrap().games()[0].title.clone();
+        // The game goes away after the library listed it.
+        std::fs::remove_dir_all(root.0.join("Games/Fixture Game")).unwrap();
+        app.start_game(0);
+        assert!(app.start_job.is_some());
+        tick_until(&mut app, |app| app.start_job.is_none());
+        assert!(app.is_launcher());
+        let scene = app.scene().unwrap();
+        assert!(!scene.is_importing(), "the bar is taken down");
+        let message = scene.message().expect("the reason is shown");
+        assert!(message.starts_with(&format!("{title}: ")), "{message}");
+        // The library answers again: a tap starts another try.
+        app.start_game(0);
+        assert!(app.start_job.is_some());
+        tick_until(&mut app, |app| app.start_job.is_none());
     }
 }
