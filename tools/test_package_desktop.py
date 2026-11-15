@@ -10,6 +10,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 from xml.etree import ElementTree
 
@@ -18,6 +19,7 @@ sys.path.insert(0, str(HERE))
 
 import build_windows  # noqa: E402
 import icon_image  # noqa: E402
+import package_apk  # noqa: E402
 import package_desktop  # noqa: E402
 import pe_icon  # noqa: E402
 from test_pe_icon import RED, dib32, exe_with_icon, pe_file, pixels_of  # noqa: E402
@@ -666,6 +668,145 @@ class PlatformPackageTest(GameFolder):
             self.assertEqual(package.call_args.kwargs["platform"], "windows")
         with self.assertRaises(SystemExit):
             package_desktop.main(["--game", str(self.game), "--platform", "beos"])
+
+
+class PrebuiltTest(GameFolder):
+    """--prebuilt / --template: no cargo, no cross-build, no llvm-rc."""
+
+    def setUp(self):
+        super().setUp()
+        self.wd = self.root / "wolf-desktop"
+        self.wd.write_bytes(b"#!wd")
+        self.no_build = [
+            mock.patch.object(build_windows, "cross_build", side_effect=AssertionError("cross-build")),
+            mock.patch.object(build_windows, "compile_icon_resource", side_effect=AssertionError("llvm-rc")),
+            mock.patch.object(package_desktop, "build_native", side_effect=AssertionError("native build")),
+        ]
+        for patch in self.no_build:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def prebuilt(self, platform="linux", **kwargs):
+        return package_desktop.package_prebuilt(
+            self.game, self.out, platform=platform, title_of=lambda *_: "My: Title", **kwargs
+        )
+
+    def no_wolf_desktop(self):
+        patch = mock.patch.object(package_apk.shutil, "which", return_value=None)
+        patch.start()
+        self.addCleanup(patch.stop)
+        local = mock.patch.object(package_apk, "ROOT", self.root)
+        local.start()
+        self.addCleanup(local.stop)
+
+    def test_the_flags_are_parsed(self):
+        with mock.patch.object(package_desktop, "package_prebuilt", return_value=self.out) as prebuilt, \
+                mock.patch.object(package_desktop, "package", side_effect=AssertionError("source build")):
+            code = package_desktop.main(["--game", str(self.game), "--prebuilt", "--platform", "macos",
+                                         "--wolf-desktop", str(self.wd)])
+            self.assertEqual(code, 0)
+            self.assertEqual(prebuilt.call_args.kwargs["platform"], "macos")
+            self.assertEqual(prebuilt.call_args.kwargs["wolf_desktop"], self.wd)
+            self.assertIsNone(prebuilt.call_args.kwargs["template"])
+            package_desktop.main(["--game", str(self.game), "--template", str(self.root)])
+            self.assertEqual(prebuilt.call_args.kwargs["template"], self.root)  # --template implies it
+
+    def test_without_the_flags_the_source_build_is_unchanged(self):
+        with mock.patch.object(package_desktop, "package_prebuilt", side_effect=AssertionError("prebuilt")), \
+                mock.patch.object(package_desktop, "package") as package:
+            self.assertEqual(package_desktop.main(["--game", str(self.game)]), 0)
+            self.assertEqual(package.call_args.kwargs["platform"], "windows")
+
+    def test_a_template_folder_is_delegated_to_wolf_desktop(self):
+        templates = self.root / "templates"
+        templates.mkdir()
+        run = mock.Mock(return_value=mock.Mock(returncode=0))
+        result = self.prebuilt("windows", template=templates, wolf_desktop=self.wd, compress="lossless", run=run)
+        self.assertEqual(result, self.out)
+        command = run.call_args.args[0]
+        self.assertEqual(command[:2], [str(self.wd), "--pack"])
+        self.assertEqual(command[2], str(self.game.resolve()))
+        self.assertEqual(command[command.index("--targets") + 1], "windows")
+        self.assertEqual(command[command.index("--out") + 1], str(self.out))
+        self.assertEqual(command[command.index("--template-dir") + 1], str(templates))
+        self.assertEqual(command[command.index("--compress") + 1], "lossless")
+
+    def test_no_template_leaves_wolf_desktop_to_its_cache(self):
+        run = mock.Mock(return_value=mock.Mock(returncode=0))
+        self.prebuilt("linux", wolf_desktop=self.wd, run=run)
+        command = run.call_args.args[0]
+        self.assertNotIn("--template-dir", command)
+        self.assertNotIn("--compress", command)
+
+    def test_a_failed_wolf_desktop_is_an_error(self):
+        run = mock.Mock(return_value=mock.Mock(returncode=2))
+        with self.assertRaisesRegex(ValueError, "failed"):
+            self.prebuilt(wolf_desktop=self.wd, run=run)
+        run = mock.Mock(side_effect=OSError(8, "Exec format error"))
+        with self.assertRaisesRegex(ValueError, "could not run"):
+            self.prebuilt(wolf_desktop=self.wd, run=run)
+
+    def test_neither_wolf_desktop_nor_a_template_says_what_to_give(self):
+        self.no_wolf_desktop()
+        with self.assertRaisesRegex(ValueError, "--wolf-desktop"):
+            self.prebuilt("linux", run=mock.Mock(side_effect=AssertionError("run")))
+
+    def test_a_missing_template_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "was not found"):
+            self.prebuilt(template=self.root / "nope.exe", wolf_desktop=self.wd)
+
+    def test_a_missing_wolf_desktop_path_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "not found"):
+            self.prebuilt(wolf_desktop=self.root / "nope")
+
+    def test_a_linux_template_file_is_assembled_without_wolf_desktop(self):
+        template = self.root / "easywolf-linux-x86_64"
+        template.write_bytes(b"ELF engine")
+        run = mock.Mock(side_effect=AssertionError("run"))
+        release = self.prebuilt("linux", template=template, wolf_desktop=self.wd, run=run)
+        self.assertEqual(release, self.out / "My Title")
+        self.assertEqual(self.names(release), ["Data", "Game", "Game.ini", "icon.png", "my-title.desktop"])
+        self.assertEqual((release / "Game").read_bytes(), b"ELF engine")
+
+    def test_a_windows_template_file_becomes_game_exe(self):
+        template = self.root / "easywolf-windows-x86_64.exe"
+        template.write_bytes(b"MZ template")
+        release = self.prebuilt("windows", template=template)
+        self.assertEqual(self.names(release), ["Data", "Game.exe", "Game.ini"])
+        self.assertEqual((release / "Game.exe").read_bytes(), b"MZ template")
+
+    def test_a_template_folder_without_wolf_desktop_picks_the_platform_file(self):
+        self.no_wolf_desktop()
+        templates = self.root / "templates"
+        templates.mkdir()
+        (templates / "easywolf-linux-arm64").write_bytes(b"arm")
+        (templates / "easywolf-linux-x86_64").write_bytes(b"x86")
+        release = self.prebuilt("linux", template=templates)
+        self.assertEqual((release / "Game").read_bytes(), b"x86")
+        with self.assertRaisesRegex(ValueError, "no windows template"):
+            self.prebuilt("windows", template=templates)
+
+    def test_a_macos_template_zip_gives_its_engine_to_the_bundle(self):
+        template = self.root / "easywolf-macos-universal.zip"
+        with zipfile.ZipFile(template, "w") as archive:
+            archive.writestr("EasyWolf.app/Contents/Info.plist", "plist")
+            archive.writestr("EasyWolf.app/Contents/MacOS/wolf-desktop", b"MACHO")
+        release = self.prebuilt("macos", template=template)
+        self.assertEqual(release, self.out / "My Title.app")
+        self.assertEqual((release / "Contents" / "MacOS" / "Game").read_bytes(), b"MACHO")
+        empty = self.root / "empty.zip"
+        with zipfile.ZipFile(empty, "w") as archive:
+            archive.writestr("readme.txt", "x")
+        with self.assertRaisesRegex(ValueError, "no engine executable"):
+            self.prebuilt("macos", template=empty)
+
+    def test_an_unknown_platform_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "unknown platform"):
+            self.prebuilt("beos", wolf_desktop=self.wd)
+
+    def test_main_reports_an_error_and_exits_1(self):
+        self.no_wolf_desktop()
+        self.assertEqual(package_desktop.main(["--game", str(self.game), "--prebuilt"]), 1)
 
 
 if __name__ == "__main__":
