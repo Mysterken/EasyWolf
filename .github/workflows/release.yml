@@ -16,7 +16,7 @@
 #   easywolf-macos-universal           standalone macOS binary (Universal)
 #   easywolf-android.apk               the game launcher, no game inside
 #   easywolf-web.zip                   the browser client and its PWA shell
-#   SHA256SUMS                         checksums of the files above
+#   SHA256SUMS.txt                     checksums of the files above
 #
 # The release stays a draft: review it, then publish it from GitHub. Its notes
 # are written from the Conventional Commit headers since the previous tag
@@ -421,7 +421,12 @@ jobs:
       - name: Checksums
         run: |
           cd artifacts
-          sha256sum -- * | tee SHA256SUMS
+          # `<sha256_hex>  <filename>` lines, basenames only, sorted by name;
+          # the file lists every artifact uploaded below except itself.
+          export LC_ALL=C
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | sort > "$RUNNER_TEMP/artifact-names.txt"
+          xargs -d '\n' -a "$RUNNER_TEMP/artifact-names.txt" sha256sum -- > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
         with:
           tool: git-cliff
@@ -459,7 +464,7 @@ jobs:
               echo "**Full changelog:** https://github.com/${GITHUB_REPOSITORY}/compare/${previous}...${TAG}"
               echo
             fi
-            echo "Verify a download with \`sha256sum -c SHA256SUMS\`."
+            echo "Verify a download with \`sha256sum -c SHA256SUMS.txt\`."
           } > notes.md
           cat notes.md
       - name: Create or update the draft release
