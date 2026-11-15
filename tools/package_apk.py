@@ -57,6 +57,15 @@ Usage:
         [--soundfont FILE] [--no-smoke] [--dev]
     python3 tools/package_apk.py --blank [--out-dir dist/android]
     python3 tools/package_apk.py --blank --storage [--out-dir dist/android]
+    python3 tools/package_apk.py --prebuilt --data path/to/Game/Data [--template APK_OR_DIR]
+        [--wolf-desktop PATH] [--out-dir dist/android]
+
+--prebuilt (or --template) repacks the released easywolf-android.apk instead of building one:
+cargo-apk, aapt, zipalign and apksigner are not run, and neither is the Java build. The
+repacking (manifest patch, assets, 4-byte alignment, signing) is `wolf-desktop --pack`'s
+(section 6): this script finds wolf-desktop
+(--wolf-desktop, the PATH, target/release/), checks the template and runs it. --template is the
+APK, or a folder holding easywolf-android.apk; without it wolf-desktop uses its template cache.
 """
 
 import argparse
@@ -79,6 +88,9 @@ import make_android_icon  # noqa: E402
 import pe_icon  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+# The released Android template and the engine binary that repacks templates (--prebuilt).
+APK_TEMPLATE_NAME = "easywolf-android.apk"
+WOLF_DESKTOP_NAME = "wolf-desktop"
 TARGETS_DIR = ROOT / ".targets"
 ANDROID_CRATE_DIR = ROOT / "crates" / "wolf-android"
 STAGING_ASSETS_DIR = ANDROID_CRATE_DIR / "assets"
@@ -1033,6 +1045,121 @@ def resolve_game(args):
     return target, game_dir, data_dir
 
 
+class PrebuiltError(ValueError):
+    """A --prebuilt run cannot go on: no wolf-desktop, a template that is not one, or a failed pack."""
+
+
+def find_wolf_desktop(explicit=None):
+    """The wolf-desktop executable that repacks templates: `explicit` (which must exist), else the
+    PATH's, else target/release/ of this checkout; None when there is none."""
+    if explicit:
+        path = Path(explicit)
+        if not path.is_file():
+            raise PrebuiltError(f"wolf-desktop {path} not found (--wolf-desktop)")
+        return path
+    found = shutil.which(WOLF_DESKTOP_NAME)
+    if found:
+        return Path(found)
+    local = ROOT / "target" / "release" / WOLF_DESKTOP_NAME
+    return local if local.is_file() else None
+
+
+def require_wolf_desktop(explicit, what):
+    """The wolf-desktop executable, or a PrebuiltError that says how to get one."""
+    found = find_wolf_desktop(explicit)
+    if found is None:
+        raise PrebuiltError(
+            f"no wolf-desktop to repack {what}: give --wolf-desktop PATH, put wolf-desktop on the PATH "
+            f"or build it (`cargo build --release -p wolf-desktop`)"
+        )
+    return found
+
+
+def pack_command(wolf_desktop, game, targets, out_dir, template_dir=None, compress="none"):
+    """The `wolf-desktop --pack` command line (3.2)."""
+    command = [str(wolf_desktop), "--pack", str(game), "--targets", targets, "--out", str(out_dir)]
+    if template_dir is not None:
+        command += ["--template-dir", str(template_dir)]
+    if compress != "none":
+        command += ["--compress", compress]
+    return command
+
+
+def run_pack(command, run=subprocess.run):
+    """Runs a `wolf-desktop --pack` command; PrebuiltError when it cannot start or fails."""
+    print("+ " + " ".join(command), flush=True)
+    try:
+        failed = run(command).returncode != 0
+    except OSError as error:
+        raise PrebuiltError(f"wolf-desktop could not run ({error.strerror or error})") from error
+    if failed:
+        raise PrebuiltError("wolf-desktop --pack failed")
+
+
+def check_apk_template(apk):
+    """Raises PrebuiltError unless `apk` is a file that looks like the released Android template."""
+    apk = Path(apk)
+    if not apk.is_file():
+        raise PrebuiltError(f"the template APK {apk} was not found")
+    if not zipfile.is_zipfile(apk):
+        raise PrebuiltError(f"the template {apk} is not an APK (not a zip file)")
+    with zipfile.ZipFile(apk) as archive:
+        if "AndroidManifest.xml" not in archive.namelist():
+            raise PrebuiltError(f"the template {apk} is not an APK (no AndroidManifest.xml)")
+
+
+def template_apk(template):
+    """The APK that `template` names: the file itself, or easywolf-android.apk of a folder."""
+    template = Path(template)
+    if template.is_dir():
+        template = template / APK_TEMPLATE_NAME
+        if not template.is_file():
+            raise PrebuiltError(f"{template.parent} holds no {APK_TEMPLATE_NAME}")
+    return template
+
+
+def package_prebuilt_apk(args, run=subprocess.run):
+    """--prebuilt: the game's APK from the released template, made by `wolf-desktop --pack`; nothing
+    is built or signed here. Raises PrebuiltError."""
+    if args.blank or args.storage:
+        raise PrebuiltError("--prebuilt repacks the template with a game: it cannot take --blank or --storage")
+    if args.soundfont or args.dev:
+        raise PrebuiltError("--prebuilt takes neither --soundfont nor --dev (the SoundFont comes "
+                            "from the game or the template, and the template is already a release build)")
+    name, game_dir, _data_dir = resolve_game(args)
+    apk = None
+    if args.template:
+        template = Path(args.template)
+        if not template.exists():
+            raise PrebuiltError(f"the template {template} was not found")
+        apk = template_apk(template)
+        check_apk_template(apk)
+    wolf_desktop = require_wolf_desktop(args.wolf_desktop, "an APK")
+
+    out_dir = Path(args.out_dir)
+    if not out_dir.is_absolute():
+        out_dir = ROOT / out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Repacking the prebuilt Android template for '{name}'...")
+    print(f"  Game:        {game_dir}")
+    print(f"  Template:    {apk if apk else 'wolf-desktop template cache'}")
+    print(f"  Output dir:  {out_dir}")
+
+    with tempfile.TemporaryDirectory(prefix="easywolf-template-") as work:
+        template_dir = None
+        if apk is not None:
+            if apk.name == APK_TEMPLATE_NAME:
+                template_dir = apk.parent
+            else:  # wolf-desktop looks templates up by their release names
+                template_dir = Path(work)
+                shutil.copy2(apk, template_dir / APK_TEMPLATE_NAME)
+        command = pack_command(wolf_desktop, game_dir, "android", out_dir, template_dir, args.compress)
+        run_pack(command, run=run)
+
+    apks = sorted(out_dir.glob("*.apk"))
+    print(f"OK: {', '.join(str(a) for a in apks) if apks else out_dir}")
+
+
 def refuse_storage_with_a_game(args):
     """Stops the run when --storage is asked for with a game: the storage flavour is the engine app, and
     a packaged game APK cannot be a storage build."""
@@ -1042,6 +1169,12 @@ def refuse_storage_with_a_game(args):
 
 
 def package_apk(args):
+    if args.prebuilt or args.template:
+        try:
+            package_prebuilt_apk(args)
+        except PrebuiltError as error:
+            fail(str(error))
+        return
     refuse_storage_with_a_game(args)
     storage = args.storage
     blank = args.blank or storage  # the storage flavour is a flavour of the blank app
@@ -1153,6 +1286,15 @@ def parse_args(argv=None):
                         help="a .sf2 to bundle in addition to any beside the game")
     parser.add_argument("--dev", action="store_true", help="build debug APK instead of release")
     parser.add_argument("--no-smoke", action="store_true", help="skip post-build smoke check")
+    parser.add_argument("--prebuilt", action="store_true",
+                        help="repack the released easywolf-android.apk with `wolf-desktop --pack` "
+                             "instead of building (no cargo-apk, aapt, zipalign or apksigner)")
+    parser.add_argument("--template", type=Path,
+                        help=f"the template {APK_TEMPLATE_NAME}, or a folder holding it (implies "
+                             "--prebuilt; default: wolf-desktop's template cache)")
+    parser.add_argument("--wolf-desktop", type=Path,
+                        help="the wolf-desktop executable for --prebuilt (default: the PATH's, "
+                             "else target/release/wolf-desktop)")
     return parser.parse_args(argv)
 
 

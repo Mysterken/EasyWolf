@@ -44,9 +44,25 @@ so run it on Linux or on a Mac; nothing is cross-compiled):
         MacOS/Game          the engine
         Resources/          Data/ (or the archives), Game.ini, icon.png, the documents
 
+--prebuilt (or --template) packages from a released template instead of building: no cargo,
+tools/build_windows.py or llvm-rc is run (section 6).
+    --template DIR (or no --template)   `wolf-desktop --pack GAME --targets PLATFORM --out DIR`
+                                        does it all, icon included; wolf-desktop is --wolf-desktop,
+                                        else the PATH's, else target/release/. DIR holds the
+                                        released files (easywolf-windows-<arch>.exe,
+                                        easywolf-linux-<arch>, easywolf-macos-universal.zip);
+                                        without --template wolf-desktop uses its template cache.
+    --template FILE                     the folder is assembled here from that one file (the .exe,
+                                        the Linux binary, or the macOS zip), as for a built engine;
+                                        a Windows Game.exe keeps the template's icon (injecting the
+                                        game's needs wolf-desktop), a message says so.
+Without wolf-desktop and without a --template, the run stops and says what to give.
+
 Usage:
     python3 tools/package_desktop.py --game PATH [--platform windows|linux|macos]
                                      [--out-dir dist/desktop] [--target-dir DIR]
+    python3 tools/package_desktop.py --game PATH --prebuilt [--template FILE_OR_DIR]
+                                     [--wolf-desktop PATH] [--platform ...] [--out-dir ...]
 """
 
 import argparse
@@ -55,6 +71,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -368,6 +385,98 @@ def package(game, out_dir, target_dir, build=None, title_of=read_title, platform
     return release
 
 
+def find_template_file(folder, platform):
+    """The released template of `platform` in `folder` (easywolf-windows-<arch>.exe,
+    easywolf-linux-<arch>, easywolf-macos-universal.zip); x86_64 first. ValueError when none."""
+    patterns = {
+        "windows": "easywolf-windows-*.exe",
+        "linux": "easywolf-linux-*",
+        "macos": "easywolf-macos-*.zip",
+    }
+    found = sorted(path for path in Path(folder).glob(patterns[platform]) if path.is_file())
+    found.sort(key=lambda path: "x86_64" not in path.name)  # stable: x86_64 ahead
+    if not found:
+        raise ValueError(f"{folder} holds no {platform} template ({patterns[platform]})")
+    return found[0]
+
+
+def macos_engine(template, work):
+    """The engine executable of the macOS template zip `template`, extracted into `work`: the
+    file in a Contents/MacOS/ folder, else a top-level Game, wolf-desktop or easywolf."""
+    with zipfile.ZipFile(template) as archive:
+        files = [info for info in archive.infolist() if not info.is_dir()]
+        chosen = next((i for i in files if "/Contents/MacOS/" in "/" + i.filename), None)
+        if chosen is None:
+            chosen = next((i for i in files if i.filename in ("Game", "wolf-desktop", "easywolf")), None)
+        if chosen is None:
+            raise ValueError(f"{template} holds no engine executable (Contents/MacOS/<name>)")
+        exe = Path(work) / "Game"
+        exe.write_bytes(archive.read(chosen))
+    return exe
+
+
+def check_template(template):
+    """Raises ValueError unless `template` exists."""
+    if not Path(template).exists():
+        raise ValueError(f"the template {template} was not found")
+
+
+def package_prebuilt(game, out_dir, platform="windows", template=None, wolf_desktop=None,
+                     compress="none", title_of=read_title, run=subprocess.run):
+    """Packages the game at `game` for `platform` from a released template; nothing is built.
+    With wolf-desktop and a template folder (or none) `wolf-desktop --pack` does it; with a
+    template file the folder is assembled here. Returns the release folder (or `out_dir` when
+    wolf-desktop made it). ValueError (PrebuiltError) when it cannot go on."""
+    if platform not in PLATFORMS:
+        raise ValueError(f"unknown platform {platform!r} (one of {', '.join(PLATFORMS)})")
+    if template is not None:
+        check_template(template)
+    template_is_file = template is not None and Path(template).is_file()
+    game_dir, data_dir = resolve_game(game)
+    out_dir = Path(out_dir)
+
+    if not template_is_file:
+        found = package_apk.find_wolf_desktop(wolf_desktop)
+        if found is not None:
+            print(f"Game:        {game_dir}")
+            print(f"Platform:    {platform}")
+            print(f"Template:    {template if template is not None else 'wolf-desktop template cache'}")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            command = package_apk.pack_command(found, game_dir, platform, out_dir, template, compress)
+            package_apk.run_pack(command, run=run)
+            return out_dir
+        if template is None:
+            package_apk.require_wolf_desktop(None, "a desktop release without --template")
+        template_file = find_template_file(template, platform)
+    else:
+        template_file = Path(template)
+
+    title = package_apk.normalize_title(title_of(game_dir, data_dir) or "")
+    name = safe_folder_name(title, safe_folder_name(game_dir.name, "Game"))
+    print(f"Game:        {game_dir}")
+    print(f"Title:       {name} ({'Game.dat' if title else 'folder name'})")
+    print(f"Platform:    {platform}")
+    print(f"Template:    {template_file}")
+    if compress != "none":
+        print(f"Compress:    {compress}")
+    game_exe = package_apk.find_game_exe(game_dir)
+
+    with tempfile.TemporaryDirectory(prefix="easywolf-template-") as work:
+        if platform == "windows":
+            print("Icon:        the template's own (the game's is injected by wolf-desktop --pack)")
+            release = assemble_release(game_dir, data_dir, out_dir / name, template_file, compress=compress)
+        else:
+            png, found_icon = icon_png(game_exe)
+            print_icon(found_icon)
+            if platform == "linux":
+                release = assemble_linux(game_dir, data_dir, out_dir / name, template_file, name, png, compress=compress)
+            else:
+                exe = macos_engine(template_file, work)
+                release = assemble_macos(game_dir, data_dir, out_dir / f"{name}.app", exe, name, png, compress=compress)
+    print(f"\nRelease: {release}")
+    return release
+
+
 def print_icon(found):
     if found.kind == pe_icon.CUSTOM:
         print(f"Icon:        {found.detail}")
@@ -386,11 +495,28 @@ def main(argv=None):
                         help="asset compression profile: none (default), lossless (oxipng), balanced, or lossy")
     parser.add_argument("--target-dir", type=Path,
                         help="cargo target folder (default: target/windows for windows, target)")
+    parser.add_argument("--prebuilt", action="store_true",
+                        help="package from a released template instead of building (no cargo, "
+                             "build_windows.py or llvm-rc); see --template and --wolf-desktop")
+    parser.add_argument("--template", type=Path,
+                        help="a released template file (.exe, Linux binary, macOS .zip) or a folder "
+                             "holding them (implies --prebuilt; default: wolf-desktop's template cache)")
+    parser.add_argument("--wolf-desktop", type=Path,
+                        help="the wolf-desktop executable that repacks the template (default: the "
+                             "PATH's, else target/release/wolf-desktop)")
     args = parser.parse_args(argv)
     out_dir = args.out_dir if args.out_dir.is_absolute() else ROOT / args.out_dir
     if not str(args.game):
         print("error: no game given (the recipe takes GAME, or EASYWOLF_DATA_DIR)", file=sys.stderr)
         return 1
+    if args.prebuilt or args.template:
+        try:
+            package_prebuilt(args.game, out_dir, platform=args.platform, template=args.template,
+                             wolf_desktop=args.wolf_desktop, compress=args.compress)
+        except (ValueError, OSError, zipfile.BadZipFile) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+        return 0
     target_dir = args.target_dir or (ROOT / "target" / "windows" if args.platform == "windows" else ROOT / "target")
     try:
         package(args.game, out_dir, target_dir, platform=args.platform, compress=args.compress)

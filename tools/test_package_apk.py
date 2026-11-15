@@ -1030,5 +1030,141 @@ class JavaDexTest(unittest.TestCase):
             )
 
 
+class PrebuiltTest(unittest.TestCase):
+    """--prebuilt / --template: wolf-desktop repacks; no cargo-apk, aapt, zipalign or apksigner."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.dir.name)
+        self.addCleanup(self.dir.cleanup)
+        data = self.root / "My Game" / "Data"
+        data.mkdir(parents=True)
+        self.data = data
+        self.out = self.root / "out"
+        self.wd = self.root / "wolf-desktop"
+        self.wd.write_bytes(b"#!wd")
+        self.apk = self.root / "easywolf-android.apk"
+        with zipfile.ZipFile(self.apk, "w") as archive:
+            archive.writestr("AndroidManifest.xml", b"axml")
+        for name in ("setup_android_env", "build_apk", "align_and_sign", "compile_java", "inject_dex"):
+            patch = mock.patch.object(pkg, name, side_effect=AssertionError(name))
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(pkg.subprocess, "run", side_effect=AssertionError("subprocess"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def args(self, *extra):
+        return pkg.parse_args(["--data", str(self.data), "--out-dir", str(self.out), *extra])
+
+    def packed(self, *extra, returncode=0):
+        run = mock.Mock(return_value=mock.Mock(returncode=returncode))
+        with contextlib.redirect_stdout(io.StringIO()):
+            pkg.package_prebuilt_apk(self.args("--wolf-desktop", str(self.wd), *extra), run=run)
+        return run
+
+    def test_the_flags_are_parsed(self):
+        args = self.args()
+        self.assertFalse(args.prebuilt)
+        self.assertIsNone(args.template)
+        args = self.args("--prebuilt", "--template", str(self.apk), "--wolf-desktop", str(self.wd))
+        self.assertTrue(args.prebuilt)
+        self.assertEqual(args.template, self.apk)
+        self.assertEqual(args.wolf_desktop, self.wd)
+
+    def test_package_apk_takes_the_prebuilt_path_without_building(self):
+        with mock.patch.object(pkg, "package_prebuilt_apk") as prebuilt:
+            pkg.package_apk(self.args("--prebuilt"))
+            prebuilt.assert_called_once()
+            pkg.package_apk(self.args("--template", str(self.apk)))  # --template implies it
+            self.assertEqual(prebuilt.call_count, 2)
+
+    def test_an_apk_template_is_delegated_to_wolf_desktop(self):
+        run = self.packed("--template", str(self.apk))
+        command = run.call_args.args[0]
+        self.assertEqual(command[:2], [str(self.wd), "--pack"])
+        self.assertEqual(command[2], str((self.data.parent)))
+        self.assertEqual(command[command.index("--targets") + 1], "android")
+        self.assertEqual(command[command.index("--out") + 1], str(self.out))
+        self.assertEqual(command[command.index("--template-dir") + 1], str(self.root))
+        self.assertTrue(self.out.is_dir())
+
+    def test_a_template_with_another_name_is_staged_under_the_release_name(self):
+        other = self.root / "downloads" / "my-template.apk"
+        other.parent.mkdir()
+        other.write_bytes(self.apk.read_bytes())
+        seen = []
+
+        def run(command):
+            template_dir = pathlib.Path(command[command.index("--template-dir") + 1])
+            seen.append((template_dir / "easywolf-android.apk").is_file())
+            return mock.Mock(returncode=0)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            pkg.package_prebuilt_apk(self.args("--wolf-desktop", str(self.wd), "--template", str(other)), run=run)
+        self.assertEqual(seen, [True])
+
+    def test_a_template_folder_is_resolved_to_its_apk(self):
+        run = self.packed("--template", str(self.root))
+        self.assertEqual(run.call_args.args[0][run.call_args.args[0].index("--template-dir") + 1], str(self.root))
+        empty = self.root / "empty"
+        empty.mkdir()
+        with self.assertRaisesRegex(pkg.PrebuiltError, "holds no easywolf-android.apk"):
+            self.packed("--template", str(empty))
+
+    def test_without_a_template_wolf_desktop_uses_its_cache(self):
+        command = self.packed().call_args.args[0]
+        self.assertNotIn("--template-dir", command)
+
+    def test_compress_is_passed_on(self):
+        command = self.packed("--compress", "balanced").call_args.args[0]
+        self.assertEqual(command[command.index("--compress") + 1], "balanced")
+
+    def test_a_missing_template_is_refused(self):
+        with self.assertRaisesRegex(pkg.PrebuiltError, "was not found"):
+            self.packed("--template", str(self.root / "nope.apk"))
+
+    def test_a_template_that_is_not_an_apk_is_refused(self):
+        junk = self.root / "junk.apk"
+        junk.write_bytes(b"not a zip")
+        with self.assertRaisesRegex(pkg.PrebuiltError, "not an APK"):
+            self.packed("--template", str(junk))
+        nomanifest = self.root / "nomanifest.apk"
+        with zipfile.ZipFile(nomanifest, "w") as archive:
+            archive.writestr("classes.dex", b"x")
+        with self.assertRaisesRegex(pkg.PrebuiltError, "no AndroidManifest.xml"):
+            self.packed("--template", str(nomanifest))
+
+    def test_no_wolf_desktop_says_what_to_give(self):
+        with mock.patch.object(pkg.shutil, "which", return_value=None), \
+                mock.patch.object(pkg, "ROOT", self.root):
+            with self.assertRaisesRegex(pkg.PrebuiltError, "--wolf-desktop PATH"):
+                pkg.package_prebuilt_apk(self.args("--template", str(self.apk)), run=mock.Mock())
+
+    def test_a_missing_wolf_desktop_path_is_refused(self):
+        with self.assertRaisesRegex(pkg.PrebuiltError, "not found"):
+            pkg.package_prebuilt_apk(self.args("--wolf-desktop", str(self.root / "nope")), run=mock.Mock())
+
+    def test_wolf_desktop_is_found_on_the_path(self):
+        with mock.patch.object(pkg.shutil, "which", return_value=str(self.wd)):
+            self.assertEqual(pkg.find_wolf_desktop(), self.wd)
+
+    def test_a_failed_pack_is_an_error(self):
+        with self.assertRaisesRegex(pkg.PrebuiltError, "failed"):
+            self.packed(returncode=3)
+
+    def test_flags_that_make_no_sense_with_a_template_are_refused(self):
+        for extra in (["--blank"], ["--storage"], ["--dev"], ["--soundfont", str(self.apk)]):
+            with self.assertRaises(pkg.PrebuiltError, msg=extra):
+                pkg.package_prebuilt_apk(self.args("--prebuilt", *extra), run=mock.Mock())
+
+    def test_main_path_exits_with_the_message(self):
+        args = self.args("--template", str(self.root / "nope.apk"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            pkg.package_apk(args)
+        self.assertIn("was not found", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
