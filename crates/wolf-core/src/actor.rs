@@ -41,7 +41,7 @@ use crate::animation::{
 use crate::character_effect::CharacterEffects;
 use crate::character_path::{LARGE_BUDGET, Mover, Next, Plan, REPLAN};
 use crate::collision::{CollisionWorld, MapCollision, PassThrough};
-use crate::contact::{self, HalfPoint, UNITS_PER_TILE};
+use crate::contact::{self, HalfPoint, StepUnit, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::find_path::{self, Entity};
 use crate::follower::Follower;
@@ -398,6 +398,9 @@ pub struct EventActor {
     pub height: i32,
     /// Position units per step (see `DEFAULT_STEP_UNITS`).
     pub step_units: i32,
+    /// Step units explicitly set by route commands 48 / 49, so a
+    /// [`StepUnit::Whole`] game still honours half-tile steps during a route.
+    route_step_units: Option<i32>,
     /// The sheet route command 44 set, drawn instead of the page's.
     pub sprite: Option<String>,
     route_index: usize,
@@ -499,6 +502,7 @@ impl EventActor {
             pattern: 1,
             height: 0,
             step_units: DEFAULT_STEP_UNITS,
+            route_step_units: None,
             sprite: None,
             route_index: 0,
             wait: 0,
@@ -682,7 +686,18 @@ impl EventActor {
             self.opacity = page.opacity;
             self.pattern = page.frame;
             self.step_units = DEFAULT_STEP_UNITS;
+            self.route_step_units = None;
             self.sprite = None;
+        }
+    }
+
+    /// Step units to apply to [`Self::body`] for `step_unit`: in
+    /// [`StepUnit::Half`] always `Some(self.step_units)`; in [`StepUnit::Whole`]
+    /// `Some(1)` while route command 48 ("Half-Tile Steps") is active, else `None`.
+    pub fn effective_step_units(&self, step_unit: StepUnit) -> Option<i32> {
+        match step_unit {
+            StepUnit::Half => Some(self.step_units),
+            StepUnit::Whole => (self.route_step_units == Some(1)).then_some(1),
         }
     }
 
@@ -1605,10 +1620,16 @@ impl EventActor {
             }
             route::HALF_TILE_STEPS => {
                 self.step_units = 1;
+                self.route_step_units = Some(1);
+                self.body.step_units = Some(1);
                 Outcome::Next
             }
             route::FULL_TILE_STEPS => {
                 self.step_units = 2;
+                self.route_step_units = Some(2);
+                if self.body.step_units.is_some() {
+                    self.body.step_units = Some(2);
+                }
                 Outcome::Next
             }
             route::PATTERN_1 | route::PATTERN_2 | route::PATTERN_3 => {
