@@ -11,6 +11,7 @@
       if (path.includes('/play/')) activeNav = 'play';
       else if (path.includes('/api/')) activeNav = 'api';
       else if (path.includes('/coverage/')) activeNav = 'coverage';
+      else if (path.includes('/reference/llms')) activeNav = 'llms';
 
       const header = document.createElement('header');
       header.className = 'easywolf-global-nav';
@@ -32,6 +33,9 @@
             <a href="/EasyWolf/coverage/" class="easywolf-nav-item ${activeNav === 'coverage' ? 'active' : ''}">
               <span>📊</span><span class="nav-text"> Coverage</span>
             </a>
+            <a href="/EasyWolf/reference/llms.html" class="easywolf-nav-item ${activeNav === 'llms' ? 'active' : ''}">
+              <span>🤖</span><span class="nav-text"> LLMs</span>
+            </a>
           </nav>
         </div>
         <div class="easywolf-nav-right">
@@ -44,6 +48,12 @@
       document.body.insertBefore(header, document.body.firstChild);
     } else {
       document.body.classList.add('easywolf-mdbook');
+      if (window.location.pathname.includes('/reference/llms')) {
+        document.querySelectorAll('.easywolf-nav-item').forEach(el => {
+          const href = el.getAttribute('href') || '';
+          el.classList.toggle('active', href.includes('/reference/llms'));
+        });
+      }
     }
   }
 

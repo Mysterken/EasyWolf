@@ -34,9 +34,10 @@ class TestBuildDocs(unittest.TestCase):
             self.assertEqual(args.port, 8080)
 
     def test_parse_args_custom(self):
-        with patch("sys.argv", ["build_docs.py", "--fast", "--serve", "--port", "9090"]):
+        with patch("sys.argv", ["build_docs.py", "--fast", "--llm-only", "--serve", "--port", "9090"]):
             args = parse_args()
             self.assertTrue(args.fast)
+            self.assertTrue(args.llm_only)
             self.assertTrue(args.serve)
             self.assertEqual(args.port, 9090)
 
@@ -82,12 +83,22 @@ class TestBuildDocs(unittest.TestCase):
             (docs_dir / "reference").mkdir(parents=True)
             (docs_dir / "schemas").mkdir(parents=True)
             (docs_dir / "README.md").write_text("# Intro\nHello", encoding="utf-8")
+            (docs_dir / "architecture.md").write_text("# Arch\nPipeline", encoding="utf-8")
+            (docs_dir / "tutorials").mkdir(parents=True)
+            (docs_dir / "tutorials" / "quickstart.md").write_text("# Quick\nStart", encoding="utf-8")
             (docs_dir / "reference" / "llms.md").write_text("# LLM Docs\nGuide", encoding="utf-8")
             (docs_dir / "schemas" / "wolf_map.ksy").write_text("meta:\n  id: wolf_map\n", encoding="utf-8")
             (docs_dir / "SUMMARY.md").write_text(
-                "# Summary\n\n[Introduction](README.md)\n\n# Reference\n\n- [AI & LLM Documentation](reference/llms.md)\n- [Live Web Player](play/index.html)\n",
+                "# Summary\n\n[Introduction](README.md)\n\n"
+                "# Tutorials\n\n- [Quickstart](tutorials/quickstart.md)\n\n"
+                "# Reference\n\n- [AI & LLM Documentation](reference/llms.md)\n\n"
+                "# Architecture\n\n- [Architecture](architecture.md)\n"
+                "- [Live Web Player](play/index.html)\n",
                 encoding="utf-8",
             )
+            (book_dir / "reference").mkdir(parents=True)
+            (book_dir / "index.html").write_text("<html><head></head><body></body></html>", encoding="utf-8")
+            (book_dir / "reference" / "llms.html").write_text("<html><head></head><body></body></html>", encoding="utf-8")
             crate_dir = root / "crates" / "wolf-core"
             crate_dir.mkdir(parents=True)
             (crate_dir / "README.md").write_text("# wolf-core\nVM runtime", encoding="utf-8")
@@ -98,6 +109,8 @@ class TestBuildDocs(unittest.TestCase):
                 patch.object(build_docs, "BOOK_DIR", book_dir),
             ):
                 assemble_llm_docs()
+                # Second call verifies idempotent <link rel="alternate"> injection.
+                assemble_llm_docs()
 
             self.assertTrue((book_dir / "README.md").exists())
             self.assertTrue((book_dir / "reference" / "llms.md").exists())
@@ -105,10 +118,26 @@ class TestBuildDocs(unittest.TestCase):
 
             llms_txt = (book_dir / "llms.txt").read_text(encoding="utf-8")
             self.assertIn("# EasyWolf", llms_txt)
+            self.assertIn("llms-architecture.txt", llms_txt)
+            self.assertIn("llms-formats.txt", llms_txt)
+            self.assertIn("llms-guides.txt", llms_txt)
+            self.assertIn("llms-crates.txt", llms_txt)
             self.assertIn("reference/llms.md", llms_txt)
             self.assertIn("crates/wolf-core.md", llms_txt)
             self.assertIn("schemas/wolf_map.ksy", llms_txt)
             self.assertNotIn("play/index.html", llms_txt)
+
+            self.assertIn("<!-- Source: architecture.md -->", (book_dir / "llms-architecture.txt").read_text(encoding="utf-8"))
+            self.assertIn("<!-- Source: reference/llms.md -->", (book_dir / "llms-formats.txt").read_text(encoding="utf-8"))
+            self.assertIn("<!-- Source: tutorials/quickstart.md -->", (book_dir / "llms-guides.txt").read_text(encoding="utf-8"))
+            self.assertIn("<!-- Source: crates/wolf-core.md -->", (book_dir / "llms-crates.txt").read_text(encoding="utf-8"))
+
+            root_html = (book_dir / "index.html").read_text(encoding="utf-8")
+            self.assertEqual(root_html.count('type="text/markdown"'), 1)
+            self.assertIn('href="README.md"', root_html)
+            ref_html = (book_dir / "reference" / "llms.html").read_text(encoding="utf-8")
+            self.assertIn('href="../reference/llms.md"', ref_html)
+            self.assertIn('href="../llms.txt"', ref_html)
 
             llms_full = (book_dir / "llms-full.txt").read_text(encoding="utf-8")
             self.assertIn("<!-- Source: README.md -->", llms_full)

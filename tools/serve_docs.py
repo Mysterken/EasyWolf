@@ -107,6 +107,7 @@ def serve(port: int = 8080):
                 print(f"  Rustdoc API:    http://localhost:{p}/EasyWolf/api/wolf_core/index.html")
                 print(f"  Coverage:       http://localhost:{p}/EasyWolf/coverage/")
                 print(f"  Play Online:    http://localhost:{p}/EasyWolf/play/")
+                print(f"  LLM Index:      http://localhost:{p}/EasyWolf/llms.txt")
                 print("=" * 64)
                 print("Serving... Press Ctrl+C to stop.")
                 sys.stdout.flush()
