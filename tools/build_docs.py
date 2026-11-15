@@ -52,7 +52,9 @@ def assemble_web_player(env, rebuild: bool = True):
     if rebuild:
         print("==> [2/4] Building Web Player (wasm32)...")
         cmd = ["cargo", "build", "--release", "-p", "wolf-web", "--target", "wasm32-unknown-unknown"]
-        subprocess.run(cmd, env=env, check=True)
+        # Keep the target_features custom section for wasm-bindgen (wasm-opt strips after).
+        wasm_env = {**env, "CARGO_PROFILE_RELEASE_STRIP": "false"}
+        subprocess.run(cmd, env=wasm_env, check=True)
     else:
         print("==> [2/4] Assembling Web Player...")
 

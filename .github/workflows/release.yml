@@ -281,7 +281,8 @@ jobs:
           cp "binaryen-${BINARYEN_VERSION}/bin/wasm-opt" "$HOME/tools/"
 
           echo "$HOME/tools" >> "$GITHUB_PATH"
-      - run: cargo build --release -p wolf-web --target wasm32-unknown-unknown
+      # Keep the target_features custom section for wasm-bindgen (wasm-opt strips after).
+      - run: CARGO_PROFILE_RELEASE_STRIP=false cargo build --release -p wolf-web --target wasm32-unknown-unknown
       - name: Assemble dist/
         run: |
           mkdir -p dist

@@ -28,7 +28,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 target_dir=${CARGO_TARGET_DIR:-$root/target}
 
-cargo build --manifest-path "$root/Cargo.toml" -p wolf-web \
+# Keep the target_features custom section so wasm-bindgen detects enabled Wasm features.
+CARGO_PROFILE_RELEASE_STRIP=false cargo build --manifest-path "$root/Cargo.toml" -p wolf-web \
     --target wasm32-unknown-unknown --release
 wasm-bindgen --target web --no-typescript --out-dir "$here/pkg" \
     "$target_dir/wasm32-unknown-unknown/release/wolf_web.wasm"
