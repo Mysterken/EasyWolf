@@ -1,22 +1,21 @@
 //! Signing keys and the DER structures an APK signature needs: a self-signed certificate, the
-//! PKCS#7 `CERT.RSA` of the v1 (JAR) signature, and RSA PKCS#1 v1.5 signatures with SHA-256.
-//! All pure Rust (`RustCrypto` `rsa` and `sha2`); no OpenSSL, no `keytool`.
+//! PKCS#7 `CERT.EC` of the v1 (JAR) signature, and ECDSA P-256 signatures with SHA-256 (DER
+//! `(r, s)`, deterministic per RFC 6979). All pure Rust (`RustCrypto` `p256` and `sha2`); no
+//! OpenSSL, no `keytool`.
 
 use std::path::Path;
 
-use rsa::RsaPrivateKey;
-use rsa::pkcs1::DecodeRsaPrivateKey;
-use rsa::pkcs1v15::SigningKey as RsaSigningKey;
-use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
-use rsa::signature::{SignatureEncoding, Signer};
+use p256::SecretKey;
+use p256::ecdsa::signature::Signer;
+use p256::ecdsa::{Signature, SigningKey as EcdsaSigningKey};
+use p256::elliptic_curve::Generate;
+use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
 use sha2::{Digest, Sha256};
 
 use crate::error::{PackError, Result};
 
 /// The name of the persistent key a creator's exports are signed with.
 pub const CREATOR_KEY_FILE: &str = "creator-signing.pem";
-/// The size of a generated key.
-pub const KEY_BITS: usize = 2048;
 
 fn signing_error(error: impl std::fmt::Display) -> PackError {
     PackError::Signing(error.to_string())
@@ -139,12 +138,18 @@ fn oid(arcs: &[u64]) -> Vec<u8> {
 
 const NULL: [u8; 2] = [0x05, 0x00];
 
+/// An `AlgorithmIdentifier` with `NULL` parameters (the digest algorithms).
 fn algorithm(arcs: &[u64]) -> Vec<u8> {
     sequence(&[&oid(arcs), &NULL])
 }
 
-const SHA256_WITH_RSA: [u64; 7] = [1, 2, 840, 113_549, 1, 1, 11];
-const RSA_ENCRYPTION: [u64; 7] = [1, 2, 840, 113_549, 1, 1, 1];
+/// An `AlgorithmIdentifier` without parameters, as RFC 5758 requires for `ecdsa-with-SHA256`.
+fn algorithm_absent_parameters(arcs: &[u64]) -> Vec<u8> {
+    sequence(&[&oid(arcs)])
+}
+
+/// `ecdsa-with-SHA256`, the signature algorithm of the certificate and of the `SignerInfo`.
+const ECDSA_WITH_SHA256: [u64; 7] = [1, 2, 840, 10_045, 4, 3, 2];
 const SHA256: [u64; 9] = [2, 16, 840, 1, 101, 3, 4, 2, 1];
 
 /// One DER element read from `data`: `(tag, content, whole element, rest)`.
@@ -243,10 +248,10 @@ fn pem_encode(label: &str, der: &[u8]) -> String {
     out
 }
 
-/// An RSA signing key with its certificate.
+/// An ECDSA P-256 signing key with its certificate.
 #[derive(Clone)]
 pub struct SigningKey {
-    key: RsaPrivateKey,
+    key: EcdsaSigningKey,
     certificate: Vec<u8>,
     parts: std::sync::Arc<(Vec<u8>, Vec<u8>, Vec<u8>)>,
 }
@@ -260,10 +265,10 @@ impl std::fmt::Debug for SigningKey {
 }
 
 impl SigningKey {
-    fn with_certificate(key: RsaPrivateKey, certificate: Vec<u8>) -> Result<Self> {
+    fn with_certificate(key: EcdsaSigningKey, certificate: Vec<u8>) -> Result<Self> {
         let parts = parse_certificate(&certificate)?;
         let ours = key
-            .to_public_key()
+            .verifying_key()
             .to_public_key_der()
             .map_err(signing_error)?;
         if ours.as_bytes() != parts.public_key_info.as_slice() {
@@ -278,21 +283,13 @@ impl SigningKey {
         })
     }
 
-    /// A new RSA-2048 key with a self-signed certificate (`CN=EASYWolf Creator`).
+    /// A new ECDSA P-256 key with a self-signed certificate (`CN=EASYWolf Creator`).
     ///
     /// # Errors
-    /// [`PackError::Signing`] when key generation fails.
+    /// [`PackError::Signing`] when the system random number generator fails or the certificate
+    /// cannot be signed.
     pub fn generate() -> Result<Self> {
-        Self::generate_with_bits(KEY_BITS)
-    }
-
-    /// As [`SigningKey::generate`] with a chosen modulus size (smaller keys make tests fast;
-    /// Android accepts 1024 bits and up).
-    ///
-    /// # Errors
-    /// [`PackError::Signing`] when key generation fails.
-    pub fn generate_with_bits(bits: usize) -> Result<Self> {
-        let key = RsaPrivateKey::new(&mut rand_core::OsRng, bits).map_err(signing_error)?;
+        let key = EcdsaSigningKey::try_generate().map_err(signing_error)?;
         Self::from_key(key)
     }
 
@@ -301,9 +298,9 @@ impl SigningKey {
     ///
     /// # Errors
     /// [`PackError::Signing`] when the certificate cannot be signed.
-    pub fn from_key(key: RsaPrivateKey) -> Result<Self> {
+    pub fn from_key(key: EcdsaSigningKey) -> Result<Self> {
         let spki = key
-            .to_public_key()
+            .verifying_key()
             .to_public_key_der()
             .map_err(signing_error)?;
         let spki = spki.as_bytes();
@@ -318,7 +315,7 @@ impl SigningKey {
             &tlv(0x0c, b"EASYWolf Creator"),
         ])])]);
         let validity = sequence(&[&tlv(0x17, b"200101000000Z"), &tlv(0x18, b"20700101000000Z")]);
-        let signature_algorithm = algorithm(&SHA256_WITH_RSA);
+        let signature_algorithm = algorithm_absent_parameters(&ECDSA_WITH_SHA256);
         let tbs = sequence(&[
             &tlv(0xa0, &integer(&[2])),
             &integer(&serial),
@@ -335,12 +332,12 @@ impl SigningKey {
         Self::with_certificate(key, certificate)
     }
 
-    /// Reads a private key (PKCS#8 `PRIVATE KEY` or PKCS#1 `RSA PRIVATE KEY` PEM) and, when the
-    /// text has one, its `CERTIFICATE`; without a certificate a self-signed one is made.
+    /// Reads a P-256 private key (PKCS#8 `PRIVATE KEY` or SEC1 `EC PRIVATE KEY` PEM) and, when
+    /// the text has one, its `CERTIFICATE`; without a certificate a self-signed one is made.
     ///
     /// # Errors
-    /// [`PackError::Signing`] for text with no readable RSA key, or a certificate that does not
-    /// match it.
+    /// [`PackError::Signing`] for text with no readable P-256 key, or a certificate that does
+    /// not match it.
     pub fn from_pem(pem: &str) -> Result<Self> {
         let blocks = pem_blocks(pem);
         let key = blocks
@@ -348,13 +345,15 @@ impl SigningKey {
             .find_map(|(label, body)| {
                 let der = base64_decode(body).ok()?;
                 match label.as_str() {
-                    "PRIVATE KEY" => RsaPrivateKey::from_pkcs8_der(&der).ok(),
-                    "RSA PRIVATE KEY" => RsaPrivateKey::from_pkcs1_der(&der).ok(),
+                    "PRIVATE KEY" => EcdsaSigningKey::from_pkcs8_der(&der).ok(),
+                    "EC PRIVATE KEY" => SecretKey::from_sec1_der(&der)
+                        .ok()
+                        .map(EcdsaSigningKey::from),
                     _ => None,
                 }
             })
             .ok_or_else(|| {
-                PackError::Signing("no RSA private key (PKCS#8 or PKCS#1 PEM) found".into())
+                PackError::Signing("no P-256 private key (PKCS#8 or SEC1 PEM) found".into())
             })?;
         match blocks.into_iter().find(|(label, _)| label == "CERTIFICATE") {
             Some((_, body)) => Self::with_certificate(key, base64_decode(&body)?),
@@ -427,20 +426,19 @@ impl SigningKey {
         &self.parts.2
     }
 
-    fn raw_sign(key: &RsaPrivateKey, message: &[u8]) -> Vec<u8> {
-        RsaSigningKey::<Sha256>::new(key.clone())
-            .sign(message)
-            .to_bytes()
-            .into_vec()
+    fn raw_sign(key: &EcdsaSigningKey, message: &[u8]) -> Vec<u8> {
+        let signature: Signature = key.sign(message);
+        signature.to_der().as_bytes().to_vec()
     }
 
-    /// RSASSA-PKCS1-v1_5 with SHA-256 over `message`.
+    /// ECDSA P-256 with SHA-256 over `message`: a DER `(r, s)` `Ecdsa-Sig-Value`, deterministic
+    /// (RFC 6979), so the same key and message always give the same signature.
     #[must_use]
     pub fn sign_sha256(&self, message: &[u8]) -> Vec<u8> {
         Self::raw_sign(&self.key, message)
     }
 
-    /// The PKCS#7 `SignedData` (detached, SHA-256 with RSA) over `content`: the `META-INF/CERT.RSA`
+    /// The PKCS#7 `SignedData` (detached, SHA-256 with ECDSA) over `content`: the `META-INF/CERT.EC`
     /// of a v1 signature whose signature file is `content`.
     #[must_use]
     pub fn pkcs7_signature(&self, content: &[u8]) -> Vec<u8> {
@@ -450,7 +448,7 @@ impl SigningKey {
             &integer(&[1]),
             &sequence(&[issuer, serial]),
             &digest_algorithm,
-            &algorithm(&RSA_ENCRYPTION),
+            &algorithm_absent_parameters(&ECDSA_WITH_SHA256),
             &tlv(0x04, &self.sign_sha256(content)),
         ]);
         let signed_data = sequence(&[
@@ -470,24 +468,25 @@ impl SigningKey {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use rsa::pkcs1v15::{Signature, VerifyingKey};
-    use rsa::signature::Verifier;
+    use p256::ecdsa::signature::Verifier;
 
-    /// A small key makes the tests fast; the format is the same as for 2048 bits.
     pub(crate) fn test_key() -> SigningKey {
         static KEY: std::sync::OnceLock<SigningKey> = std::sync::OnceLock::new();
-        KEY.get_or_init(|| SigningKey::generate_with_bits(1024).unwrap())
-            .clone()
+        KEY.get_or_init(|| SigningKey::generate().unwrap()).clone()
     }
 
     pub(crate) fn verify(key: &SigningKey, message: &[u8], signature: &[u8]) -> bool {
-        let public = key.key.to_public_key();
-        let Ok(signature) = Signature::try_from(signature) else {
+        let Ok(signature) = Signature::from_der(signature) else {
             return false;
         };
-        VerifyingKey::<Sha256>::new(public)
-            .verify(message, &signature)
-            .is_ok()
+        key.key.verifying_key().verify(message, &signature).is_ok()
+    }
+
+    /// Whether `haystack` contains `needle` as a run of bytes.
+    pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
     }
 
     #[test]
@@ -507,18 +506,24 @@ pub(crate) mod tests {
     fn der_primitives_encode_as_specified() {
         assert_eq!(integer(&[0x80]), [0x02, 0x02, 0x00, 0x80]);
         assert_eq!(integer(&[0, 0, 5]), [0x02, 0x01, 0x05]);
+        // ecdsa-with-SHA256, 1.2.840.10045.4.3.2.
         assert_eq!(
-            oid(&SHA256_WITH_RSA),
-            [
-                0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b
-            ]
+            oid(&ECDSA_WITH_SHA256),
+            [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]
         );
         assert_eq!(tlv(0x04, &[0; 200])[..3], [0x04, 0x81, 200]);
+        // id-sha256 carries NULL parameters, ecdsa-with-SHA256 has none (RFC 5758).
         assert_eq!(
-            algorithm(&SHA256_WITH_RSA),
+            algorithm(&SHA256),
             [
-                0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05,
+                0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
                 0x00
+            ]
+        );
+        assert_eq!(
+            algorithm_absent_parameters(&ECDSA_WITH_SHA256),
+            [
+                0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02
             ]
         );
     }
@@ -533,9 +538,34 @@ pub(crate) mod tests {
         // The certificate's own signature verifies over its TBS part.
         let (_, certificate, _, _) = read_element(key.certificate_der()).unwrap();
         let (_, _, tbs, rest) = read_element(certificate).unwrap();
-        let (_, _, _, rest) = read_element(rest).unwrap();
+        let (_, _, algorithm_identifier, rest) = read_element(rest).unwrap();
+        assert_eq!(
+            algorithm_identifier,
+            algorithm_absent_parameters(&ECDSA_WITH_SHA256)
+        );
         let (_, bits, _, _) = read_element(rest).unwrap();
         assert!(verify(&key, tbs, &bits[1..]));
+    }
+
+    #[test]
+    fn the_public_key_is_a_p256_subject_public_key_info() {
+        let key = test_key();
+        let (tag, spki, _, rest) = read_element(key.public_key_der()).unwrap();
+        assert_eq!((tag, rest.len()), (0x30, 0));
+        // AlgorithmIdentifier { id-ecPublicKey 1.2.840.10045.2.1, prime256v1 1.2.840.10045.3.1.7 }.
+        let (_, _, algorithm_identifier, rest) = read_element(spki).unwrap();
+        assert_eq!(
+            algorithm_identifier,
+            sequence(&[
+                &oid(&[1, 2, 840, 10_045, 2, 1]),
+                &oid(&[1, 2, 840, 10_045, 3, 1, 7]),
+            ])
+        );
+        // BIT STRING: no unused bits, then an uncompressed 65-byte point.
+        let (tag, bits, _, _) = read_element(rest).unwrap();
+        assert_eq!(tag, 0x03);
+        assert_eq!((bits[0], bits[1], bits.len()), (0, 0x04, 66));
+        assert!(contains(key.certificate_der(), &oid(&ECDSA_WITH_SHA256)));
     }
 
     #[test]
@@ -566,7 +596,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_default_key_is_rsa_2048_and_load_or_create_persists_it() {
+    fn the_default_key_is_p256_and_load_or_create_persists_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config").join(CREATOR_KEY_FILE);
         let created = SigningKey::load_or_create(&path).unwrap();
@@ -574,19 +604,34 @@ pub(crate) mod tests {
         let again = SigningKey::load_or_create(&path).unwrap();
         assert_eq!(created.certificate_der(), again.certificate_der());
         assert_eq!(created.sign_sha256(b"m"), again.sign_sha256(b"m"));
-        assert_eq!(created.sign_sha256(b"m").len(), KEY_BITS / 8);
+        // RFC 6979: the same key and message always give the same DER (r, s) signature.
+        let signature = created.sign_sha256(b"m");
+        assert_eq!(signature[0], 0x30);
+        assert!(verify(&created, b"m", &signature));
+        let pem = std::fs::read_to_string(&path).unwrap();
+        assert!(pem.starts_with("-----BEGIN PRIVATE KEY-----"));
     }
 
     #[test]
     fn a_certificate_of_another_key_is_refused() {
         let key = test_key();
-        let other = SigningKey::generate_with_bits(1024).unwrap();
+        let other = SigningKey::generate().unwrap();
         let mixed = format!(
             "{}{}",
             key.key.to_pkcs8_pem(LineEnding::LF).unwrap().as_str(),
             pem_encode("CERTIFICATE", other.certificate_der())
         );
         assert!(SigningKey::from_pem(&mixed).is_err());
+    }
+
+    #[test]
+    fn a_sec1_ec_private_key_pem_is_read() {
+        let key = test_key();
+        let secret = SecretKey::from(key.key.clone());
+        let sec1 = secret.to_sec1_der().unwrap();
+        let pem = pem_encode("EC PRIVATE KEY", &sec1);
+        let again = SigningKey::from_pem(&pem).unwrap();
+        assert_eq!(again.certificate_der(), key.certificate_der());
     }
 
     #[test]
@@ -607,6 +652,7 @@ pub(crate) mod tests {
         assert_eq!(certificates, key.certificate_der());
         let (_, signer_infos, _, _) = read_element(rest).unwrap();
         let (_, signer_info, _, _) = read_element(signer_infos).unwrap();
+        assert!(contains(signer_info, &oid(&ECDSA_WITH_SHA256)));
         let mut rest = signer_info;
         let mut last = &[][..];
         while !rest.is_empty() {

@@ -22,8 +22,8 @@ use crate::zip::{EntryOptions, ZipArchive, ZipWriter};
 const SIGNING_BLOCK_MAGIC: &[u8; 16] = b"APK Sig Block 42";
 /// The id of the APK Signature Scheme v2 block.
 pub const V2_BLOCK_ID: u32 = 0x7109_871a;
-/// RSASSA-PKCS1-v1_5 with SHA2-256.
-pub const SIGNATURE_RSA_PKCS1_SHA256: u32 = 0x0103;
+/// ECDSA with SHA2-256 (signature algorithm id of the v2 block); the signature is a DER `(r, s)`.
+pub const SIGNATURE_ECDSA_SHA256: u32 = 0x0201;
 const CHUNK: usize = 1 << 20;
 /// Files that are stored uncompressed, as `aapt` does: formats that are compressed already.
 const STORED_SUFFIXES: [&str; 29] = [
@@ -216,7 +216,7 @@ fn sha256_base64(data: &[u8]) -> String {
     base64_encode(&Sha256::digest(data))
 }
 
-/// `META-INF/MANIFEST.MF`, `CERT.SF` and `CERT.RSA` for entries with these `(name, SHA-256)`.
+/// `META-INF/MANIFEST.MF`, `CERT.SF` and `CERT.EC` for entries with these `(name, SHA-256)`.
 fn v1_signature_files(
     entries: &[(String, [u8; 32])],
     key: &SigningKey,
@@ -251,7 +251,7 @@ fn v1_signature_files(
     [
         ("META-INF/MANIFEST.MF", manifest),
         ("META-INF/CERT.SF", signature_file),
-        ("META-INF/CERT.RSA", block),
+        ("META-INF/CERT.EC", block),
     ]
 }
 
@@ -310,7 +310,7 @@ fn finish_with_v2<S: Read + Write + Seek>(writer: ZipWriter<S>, key: &SigningKey
     top.update(&chunk_digests);
     let content_digest = top.finalize();
 
-    let algorithm = SIGNATURE_RSA_PKCS1_SHA256.to_le_bytes();
+    let algorithm = SIGNATURE_ECDSA_SHA256.to_le_bytes();
     let digest_record = length_prefixed(&[&algorithm, &length_prefixed(&[&content_digest])]);
     let digests = length_prefixed(&[&digest_record]);
     let certificates = length_prefixed(&[&length_prefixed(&[key.certificate_der()])]);
@@ -668,7 +668,7 @@ mod tests {
         for name in [
             "META-INF/MANIFEST.MF",
             "META-INF/CERT.SF",
-            "META-INF/CERT.RSA",
+            "META-INF/CERT.EC",
         ] {
             assert!(zip.find(name).is_some(), "{name}");
         }
@@ -790,7 +790,8 @@ mod tests {
         let (digests_field, next) = lp(signed_data, 0);
         let (certificates, _) = lp(signed_data, next);
         let (record, _) = lp(digests_field, 0);
-        assert_eq!(u32_at(record, 0), SIGNATURE_RSA_PKCS1_SHA256);
+        assert_eq!(SIGNATURE_ECDSA_SHA256, 0x0201);
+        assert_eq!(u32_at(record, 0), 0x0201);
         assert_eq!(
             lp(record, 4).0,
             expected.as_slice(),
@@ -798,7 +799,7 @@ mod tests {
         );
         assert_eq!(lp(certificates, 0).0, key.certificate_der());
         let (signature_record, _) = lp(signatures, 0);
-        assert_eq!(u32_at(signature_record, 0), SIGNATURE_RSA_PKCS1_SHA256);
+        assert_eq!(u32_at(signature_record, 0), SIGNATURE_ECDSA_SHA256);
         let signature = lp(signature_record, 4).0;
         assert!(
             verify(&key, signed_data, signature),
@@ -862,15 +863,17 @@ mod tests {
                 .replace("\r\n ", "")
                 .contains(&format!("SHA-256-Digest: {}", sha256_base64(section)))
         );
-        // CERT.RSA carries the certificate and the signature of CERT.SF.
-        let rsa = read("META-INF/CERT.RSA");
+        // CERT.EC (PKCS#7, ECDSA with SHA-256) carries the certificate and the signature of CERT.SF.
+        let pkcs7 = read("META-INF/CERT.EC");
         assert!(
-            rsa.windows(key.certificate_der().len())
+            pkcs7
+                .windows(key.certificate_der().len())
                 .any(|w| w == key.certificate_der())
         );
         let expected_signature = key.sign_sha256(signature_file.as_bytes());
         assert!(
-            rsa.windows(expected_signature.len())
+            pkcs7
+                .windows(expected_signature.len())
                 .any(|w| w == expected_signature.as_slice())
         );
         assert!(verify(&key, signature_file.as_bytes(), &expected_signature));
