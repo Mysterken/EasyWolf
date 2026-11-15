@@ -1,0 +1,22 @@
+# <type>(<scope>): <imperative summary, aim <= 72 chars (max 100), no period>
+# Scope is optional; multiple scopes can be comma-separated (e.g. parsers,host)
+
+# Optional body (omit for small/self-explanatory changes). Wrap at 72 chars.
+# Explain why the change is needed and what it changed.
+
+
+# --- Quick Reference (lines starting with '#' are ignored) ---
+# Release-note types (cliff.toml): feat | fix | perf | refactor | build | ci | docs
+# Internal types (skipped in notes): test | style | chore | revert
+#
+# Common scopes:
+#   core | parsers | render | host | desktop | web
+#   tools | docs | public | ci | crates
+#
+# Optional trailers:
+#   BREAKING CHANGE: <description>
+#   Refs: #<issue>
+#
+# Rules:
+#   - No trailing '.' on the subject line; leave line 2 blank if adding a body
+#   - Never include game-specific keys or game data

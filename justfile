@@ -597,6 +597,11 @@ setup-hooks:
     git config core.hooksPath .githooks
 
 [group('maintenance')]
+[doc('Use the project commit message template (.gitmessage)')]
+setup-commit-template:
+    git config commit.template .gitmessage
+
+[group('maintenance')]
 [doc('Remove build artifacts')]
 clean:
     cargo clean
