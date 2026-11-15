@@ -47,6 +47,7 @@ struct PeImage<'a> {
     optional: usize,
     directories: usize,
     directory_count: usize,
+    declared_directories: usize,
     sections: Vec<Section>,
     section_table_end: usize,
     section_alignment: u32,
@@ -71,9 +72,17 @@ impl<'a> PeImage<'a> {
         let (directories, count_at) = match reader.u16(optional)? {
             0x10b => (optional + 96, optional + 92),
             0x20b => (optional + 112, optional + 108),
-            other => return Err(PackError::malformed(WHAT, format!("unknown optional header magic {other:#x}"))),
+            other => {
+                return Err(PackError::malformed(
+                    WHAT,
+                    format!("unknown optional header magic {other:#x}"),
+                ));
+            }
         };
-        let directory_count = reader.usize32(count_at)?.min(16);
+        // Readable directories: those the optional header has room for. Some tool-made images
+        // declare fewer (even none); `declared_directories` is what a loader would honour.
+        let declared_directories = reader.usize32(count_at)?.min(16);
+        let directory_count = ((optional + optional_size).saturating_sub(directories) / 8).min(16);
         let section_alignment = reader.u32(optional + 32)?;
         let file_alignment = reader.u32(optional + 36)?;
         if section_count > 96 {
@@ -97,6 +106,7 @@ impl<'a> PeImage<'a> {
             optional,
             directories,
             directory_count,
+            declared_directories,
             sections,
             section_table_end: first + section_count * SECTION_HEADER_LEN,
             section_alignment,
@@ -121,7 +131,8 @@ impl<'a> PeImage<'a> {
     fn file_offset(&self, rva: u32) -> Option<usize> {
         self.sections.iter().find_map(|section| {
             let delta = rva.checked_sub(section.virtual_address)?;
-            (delta < section.extent()).then(|| usize::try_from(section.raw_pointer.checked_add(delta)?).ok())?
+            (delta < section.extent())
+                .then(|| usize::try_from(section.raw_pointer.checked_add(delta)?).ok())?
         })
     }
 
@@ -142,16 +153,18 @@ impl<'a> PeImage<'a> {
         if rva == 0 || size == 0 {
             return Ok(Vec::new());
         }
-        let root = self
-            .file_offset(rva)
-            .ok_or_else(|| PackError::malformed(WHAT, "resource directory is outside every section"))?;
+        let root = self.file_offset(rva).ok_or_else(|| {
+            PackError::malformed(WHAT, "resource directory is outside every section")
+        })?;
         let walker = Walker { image: self, root };
         let mut out = Vec::new();
         for (ty, ty_target) in walker.entries(0)? {
             for (name, name_target) in walker.subdirectory(ty_target)? {
                 for (lang, lang_target) in walker.subdirectory(name_target)? {
                     if lang_target & SUBDIRECTORY != 0 {
-                        return Err(PackError::Unsupported("resource tree deeper than three levels".into()));
+                        return Err(PackError::Unsupported(
+                            "resource tree deeper than three levels".into(),
+                        ));
                     }
                     out.push(walker.leaf(ty.clone(), name.clone(), lang, lang_target)?);
                     if out.len() > MAX_RESOURCES {
@@ -178,7 +191,11 @@ impl Walker<'_, '_> {
         let at = self.root + (word & !SUBDIRECTORY) as usize;
         let len = usize::from(reader.u16(at)?);
         let raw = reader.bytes(at + 2, len * 2)?;
-        Ok(Key::Name(raw.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect()))
+        Ok(Key::Name(
+            (0..raw.len() / 2)
+                .map(|index| u16::from_le_bytes([raw[2 * index], raw[2 * index + 1]]))
+                .collect(),
+        ))
     }
 
     /// The `(key, target)` entries of the directory at `offset` from the root.
@@ -196,7 +213,9 @@ impl Walker<'_, '_> {
 
     fn subdirectory(&self, target: u32) -> Result<Vec<(Key, u32)>> {
         if target & SUBDIRECTORY == 0 {
-            return Err(PackError::Unsupported("resource tree shallower than three levels".into()));
+            return Err(PackError::Unsupported(
+                "resource tree shallower than three levels".into(),
+            ));
         }
         self.entries(target & !SUBDIRECTORY)
     }
@@ -249,7 +268,6 @@ fn directory_len(entries: usize) -> usize {
     16 + 8 * entries
 }
 
-
 /// Writes the directory at `at` listing `entries` (sorted: names first). Names go to `strings`,
 /// which will start at `strings_start` of the section.
 fn write_directory(
@@ -259,13 +277,21 @@ fn write_directory(
     at: usize,
     entries: &[(&Key, u32)],
 ) -> Result<()> {
-    let named = entries.iter().filter(|(key, _)| matches!(key, Key::Name(_))).count();
+    let named = entries
+        .iter()
+        .filter(|(key, _)| matches!(key, Key::Name(_)))
+        .count();
     put_u16(out, at + 12, to_u16(named, "named resources")?);
     put_u16(out, at + 14, to_u16(entries.len() - named, "resource ids")?);
     for (index, (key, target)) in entries.iter().enumerate() {
         let word = match key {
             Key::Id(id) if id & SUBDIRECTORY == 0 => *id,
-            Key::Id(id) => return Err(PackError::malformed(WHAT, format!("resource id {id:#x} is too large"))),
+            Key::Id(id) => {
+                return Err(PackError::malformed(
+                    WHAT,
+                    format!("resource id {id:#x} is too large"),
+                ));
+            }
             Key::Name(units) => {
                 let offset = to_u32(strings_start + strings.len(), "resource names")?;
                 strings.extend_from_slice(&to_u16(units.len(), "resource name")?.to_le_bytes());
@@ -336,13 +362,30 @@ fn build_tree(resources: &[Resource], rva: u32) -> Result<Vec<u8>> {
             .zip(&name_dirs[t])
             .map(|((key, _), at)| Ok((*key, SUBDIRECTORY | to_u32(*at, "resource tree")?)))
             .collect::<Result<_>>()?;
-        write_directory(&mut out, &mut strings, strings_start, type_dirs[t], &entries)?;
+        write_directory(
+            &mut out,
+            &mut strings,
+            strings_start,
+            type_dirs[t],
+            &entries,
+        )?;
         for (n, (_, langs)) in names.iter().enumerate() {
             let entries: Vec<(&Key, u32)> = langs
                 .iter()
-                .map(|&index| Ok((&sorted[index].lang, to_u32(data_entries + 16 * index, "resource tree")?)))
+                .map(|&index| {
+                    Ok((
+                        &sorted[index].lang,
+                        to_u32(data_entries + 16 * index, "resource tree")?,
+                    ))
+                })
                 .collect::<Result<_>>()?;
-            write_directory(&mut out, &mut strings, strings_start, name_dirs[t][n], &entries)?;
+            write_directory(
+                &mut out,
+                &mut strings,
+                strings_start,
+                name_dirs[t][n],
+                &entries,
+            )?;
         }
     }
 
@@ -353,8 +396,20 @@ fn build_tree(resources: &[Resource], rva: u32) -> Result<Vec<u8>> {
         out.extend_from_slice(&resource.data);
         out.resize(align_up(out.len(), 4), 0);
         let entry = data_entries + 16 * index;
-        put_u32(&mut out, entry, to_u32(at, "resource data")?.checked_add(rva).ok_or_else(|| PackError::Unsupported("resource section address overflow".into()))?);
-        put_u32(&mut out, entry + 4, to_u32(resource.data.len(), "resource data")?);
+        put_u32(
+            &mut out,
+            entry,
+            to_u32(at, "resource data")?
+                .checked_add(rva)
+                .ok_or_else(|| {
+                    PackError::Unsupported("resource section address overflow".into())
+                })?,
+        );
+        put_u32(
+            &mut out,
+            entry + 4,
+            to_u32(resource.data.len(), "resource data")?,
+        );
         put_u32(&mut out, entry + 8, resource.code_page);
     }
     Ok(out)
@@ -369,7 +424,14 @@ fn icon_resources(entries: &[IcoEntry]) -> Result<Vec<Resource>> {
         let id = to_u16(index + 1, "icon images")?;
         group.extend_from_slice(&[entry.width, entry.height, entry.colors, 0]);
         group.extend_from_slice(&entry.planes.max(1).to_le_bytes());
-        group.extend_from_slice(&if entry.bit_count == 0 { 32 } else { entry.bit_count }.to_le_bytes());
+        group.extend_from_slice(
+            &if entry.bit_count == 0 {
+                32
+            } else {
+                entry.bit_count
+            }
+            .to_le_bytes(),
+        );
         group.extend_from_slice(&to_u32(entry.data.len(), "icon image")?.to_le_bytes());
         group.extend_from_slice(&id.to_le_bytes());
         out.push(Resource {
@@ -398,7 +460,10 @@ fn icon_resources(entries: &[IcoEntry]) -> Result<Vec<Resource>> {
 pub fn extract_icon_entries(pe: &[u8]) -> Result<Option<Vec<IcoEntry>>> {
     let image = PeImage::parse(pe)?;
     let resources = image.resources()?;
-    let mut groups: Vec<&Resource> = resources.iter().filter(|r| r.ty == Key::Id(RT_GROUP_ICON)).collect();
+    let mut groups: Vec<&Resource> = resources
+        .iter()
+        .filter(|r| r.ty == Key::Id(RT_GROUP_ICON))
+        .collect();
     groups.sort_by(|a, b| (&a.name, &a.lang).cmp(&(&b.name, &b.lang)));
     let Some(group) = groups.first() else {
         return Ok(None);
@@ -409,7 +474,10 @@ pub fn extract_icon_entries(pe: &[u8]) -> Result<Option<Vec<IcoEntry>>> {
     for index in 0..count {
         let at = 6 + index * 14;
         let id = u32::from(reader.u16(at + 12)?);
-        let Some(icon) = resources.iter().find(|r| r.ty == Key::Id(RT_ICON) && r.name == Key::Id(id)) else {
+        let Some(icon) = resources
+            .iter()
+            .find(|r| r.ty == Key::Id(RT_ICON) && r.name == Key::Id(id))
+        else {
             continue;
         };
         entries.push(IcoEntry {
@@ -429,7 +497,9 @@ pub fn extract_icon_entries(pe: &[u8]) -> Result<Option<Vec<IcoEntry>>> {
 /// # Errors
 /// As [`extract_icon_entries`].
 pub fn extract_ico(pe: &[u8]) -> Result<Option<Vec<u8>>> {
-    extract_icon_entries(pe)?.map(|entries| build_ico(&entries)).transpose()
+    extract_icon_entries(pe)?
+        .map(|entries| build_ico(&entries))
+        .transpose()
 }
 
 /// The PE checksum of `bytes`, the 4 bytes of the checksum field at `field` left out.
@@ -460,8 +530,10 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
         return Err(PackError::Image("the icon file holds no image".into()));
     }
     let image = PeImage::parse(pe)?;
-    if image.directory_count <= DIR_RESOURCE {
-        return Err(PackError::Unsupported("PE image without a resource data directory".into()));
+    if image.declared_directories <= DIR_RESOURCE {
+        return Err(PackError::Unsupported(
+            "PE image without a resource data directory".into(),
+        ));
     }
     if image.section_alignment == 0 || image.file_alignment == 0 {
         return Err(PackError::malformed(WHAT, "zero section or file alignment"));
@@ -485,14 +557,30 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
     let (certificate, _) = image.directory(DIR_SECURITY)?;
     let tail_end = match certificate as usize {
         0 => pe.len(),
-        at if at < content_end => return Err(PackError::Unsupported("certificate inside the sections".into())),
+        at if at < content_end => {
+            return Err(PackError::Unsupported(
+                "certificate inside the sections".into(),
+            ));
+        }
         at => at.min(pe.len()),
     };
-    let tail = pe.get(content_end..tail_end.max(content_end)).unwrap_or_default();
+    let tail = pe
+        .get(content_end..tail_end.max(content_end))
+        .unwrap_or_default();
 
     let existing = image.resource_section()?;
-    let last_by_address = image.sections.iter().enumerate().max_by_key(|(_, s)| s.virtual_address).map(|(i, _)| i);
-    let last_in_file = image.sections.iter().enumerate().max_by_key(|(_, s)| s.raw_pointer).map(|(i, _)| i);
+    let last_by_address = image
+        .sections
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, s)| s.virtual_address)
+        .map(|(i, _)| i);
+    let last_in_file = image
+        .sections
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, s)| s.raw_pointer)
+        .map(|(i, _)| i);
     let mut out;
     let (rsrc_rva, rsrc_len, virtual_end);
     let patch_section: (usize, u32, u32); // header offset, new VirtualSize, new SizeOfRawData
@@ -508,7 +596,10 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
             let raw_size = align_up(data.len(), file_alignment);
             let start = section.raw_pointer as usize;
             if start > content_end {
-                return Err(PackError::malformed(WHAT, "resource section starts after the file's content"));
+                return Err(PackError::malformed(
+                    WHAT,
+                    "resource section starts after the file's content",
+                ));
             }
             out = pe[..start].to_vec();
             out.extend_from_slice(&data);
@@ -517,11 +608,19 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
             rsrc_rva = section.virtual_address;
             rsrc_len = data.len();
             virtual_end = align_up(rsrc_rva as usize + data.len(), section_alignment);
-            patch_section = (section.header_at, to_u32(data.len(), "resources")?, to_u32(raw_size, "resources")?);
+            patch_section = (
+                section.header_at,
+                to_u32(data.len(), "resources")?,
+                to_u32(raw_size, "resources")?,
+            );
         }
         Some(index)
             if length <= image.sections[index].raw_size as usize
-                && length <= align_up(image.sections[index].virtual_size as usize, section_alignment) =>
+                && length
+                    <= align_up(
+                        image.sections[index].virtual_size as usize,
+                        section_alignment,
+                    ) =>
         {
             // The new tree fits where the old one was.
             let section = &image.sections[index];
@@ -529,7 +628,10 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
             let start = section.raw_pointer as usize;
             let end = start + section.raw_size as usize;
             if end > pe.len() {
-                return Err(PackError::malformed(WHAT, "resource section runs past the file"));
+                return Err(PackError::malformed(
+                    WHAT,
+                    "resource section runs past the file",
+                ));
             }
             out = pe.to_vec();
             out[start..end].fill(0);
@@ -538,7 +640,11 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
             rsrc_rva = section.virtual_address;
             rsrc_len = data.len();
             virtual_end = 0;
-            patch_section = (section.header_at, to_u32(data.len(), "resources")?, section.raw_size);
+            patch_section = (
+                section.header_at,
+                to_u32(data.len(), "resources")?,
+                section.raw_size,
+            );
         }
         _ => {
             // A new section after the last one.
@@ -602,7 +708,10 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
         }
         // SizeOfInitializedData grows by the new section.
         let at = image.optional + 8;
-        let grown = image.reader().u32(at)?.saturating_add(to_u32(appended_raw, "resources")?);
+        let grown = image
+            .reader()
+            .u32(at)?
+            .saturating_add(to_u32(appended_raw, "resources")?);
         put_u32(&mut out, at, grown);
     } else {
         let (at, virtual_size, raw_size) = patch_section;
@@ -628,12 +737,19 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// A tiny PE image without resources, for the tests of the modules above this one.
 #[cfg(test)]
+pub(crate) fn minimal_pe(plus: bool) -> Vec<u8> {
+    tests::make_pe(plus, vec![(".text", tests::Body::Raw(vec![0x90; 600]))], 0)
+}
+
+#[cfg(test)]
+#[allow(clippy::cast_possible_truncation)] // the synthetic images are tiny
 mod tests {
     use super::*;
-    use crate::icon::{generic_icon, encode_png};
+    use crate::icon::{encode_png, generic_icon};
 
-    enum Body {
+    pub(super) enum Body {
         Raw(Vec<u8>),
         Rsrc(Vec<Resource>),
     }
@@ -659,13 +775,24 @@ mod tests {
     }
 
     fn old_icon() -> Vec<Resource> {
-        let old = IcoEntry { width: 16, height: 16, colors: 0, planes: 1, bit_count: 32, data: vec![0xaa; 100] };
+        let old = IcoEntry {
+            width: 16,
+            height: 16,
+            colors: 0,
+            planes: 1,
+            bit_count: 32,
+            data: vec![0xaa; 100],
+        };
         icon_resources(&[old]).unwrap()
     }
 
     /// A PE image with the given sections (`.text`-like raw data or a resource tree).
-    fn make_pe(plus: bool, sections: Vec<(&str, Body)>, checksum: u32) -> Vec<u8> {
-        let (opt_len, dirs_at) = if plus { (240usize, 112usize) } else { (224, 96) };
+    pub(super) fn make_pe(plus: bool, sections: Vec<(&str, Body)>, checksum: u32) -> Vec<u8> {
+        let (opt_len, dirs_at) = if plus {
+            (240usize, 112usize)
+        } else {
+            (224, 96)
+        };
         let mut pe = vec![0u8; 0x40];
         pe[..2].copy_from_slice(b"MZ");
         pe[0x3c] = 0x40;
@@ -728,8 +855,22 @@ mod tests {
         let big = encode_png(&generic_icon(64)).unwrap();
         let small = encode_png(&generic_icon(32)).unwrap();
         let entries = vec![
-            IcoEntry { width: 32, height: 32, colors: 0, planes: 1, bit_count: 32, data: small },
-            IcoEntry { width: 64, height: 64, colors: 0, planes: 1, bit_count: 32, data: big },
+            IcoEntry {
+                width: 32,
+                height: 32,
+                colors: 0,
+                planes: 1,
+                bit_count: 32,
+                data: small,
+            },
+            IcoEntry {
+                width: 64,
+                height: 64,
+                colors: 0,
+                planes: 1,
+                bit_count: 32,
+                data: big,
+            },
         ];
         (build_ico(&entries).unwrap(), entries)
     }
@@ -745,7 +886,12 @@ mod tests {
         assert_eq!(section.raw_size % image.file_alignment, 0);
         assert!(section.raw_size >= section.virtual_size);
         assert!(section.raw_pointer as usize + section.raw_size as usize <= pe.len());
-        let top = image.sections.iter().map(|s| s.virtual_address + s.extent()).max().unwrap();
+        let top = image
+            .sections
+            .iter()
+            .map(|s| s.virtual_address + s.extent())
+            .max()
+            .unwrap();
         let size_of_image = image.reader().u32(image.optional + 56).unwrap();
         assert_eq!(size_of_image % image.section_alignment, 0);
         assert!(size_of_image >= top);
@@ -763,7 +909,10 @@ mod tests {
             let image = assert_valid_and_icon(&out, &entries);
             assert_eq!(image.sections.len(), 2);
             assert_eq!(&out[image.sections[1].header_at..][..5], b".rsrc");
-            let characteristics = image.reader().u32(image.sections[1].header_at + 36).unwrap();
+            let characteristics = image
+                .reader()
+                .u32(image.sections[1].header_at + 36)
+                .unwrap();
             assert_eq!(characteristics, 0x4000_0040);
             assert_eq!(image.sections[1].virtual_address, 0x2000);
             // The extracted .ico file is the injected one.
@@ -782,17 +931,28 @@ mod tests {
             resources.push(named_resource());
             let pe = make_pe(
                 plus,
-                vec![(".text", Body::Raw(vec![0x90; 300])), (".rsrc", Body::Rsrc(resources))],
+                vec![
+                    (".text", Body::Raw(vec![0x90; 300])),
+                    (".rsrc", Body::Rsrc(resources)),
+                ],
                 0,
             );
             let out = inject_icon(&pe, &ico).unwrap();
             let image = assert_valid_and_icon(&out, &entries);
             assert_eq!(image.sections.len(), 2, "replaced in place, no new section");
             let kept = image.resources().unwrap();
-            assert!(kept.iter().any(|r| r.ty == Key::Id(24) && r.data == b"<assembly/>"));
+            assert!(
+                kept.iter()
+                    .any(|r| r.ty == Key::Id(24) && r.data == b"<assembly/>")
+            );
             let named = kept.iter().find(|r| matches!(r.ty, Key::Name(_))).unwrap();
             assert_eq!((named.code_page, named.data.clone()), (1252, vec![7; 5]));
-            assert_eq!(kept.iter().filter(|r| r.ty == Key::Id(RT_GROUP_ICON)).count(), 1);
+            assert_eq!(
+                kept.iter()
+                    .filter(|r| r.ty == Key::Id(RT_GROUP_ICON))
+                    .count(),
+                1
+            );
             assert_eq!(kept.iter().filter(|r| r.ty == Key::Id(RT_ICON)).count(), 2);
             // Injecting again gives the same image.
             assert_eq!(inject_icon(&out, &ico).unwrap(), out);
@@ -804,26 +964,61 @@ mod tests {
         let (ico, entries) = test_ico();
         // A roomy middle section: the new tree fits, nothing is appended.
         let mut roomy = old_icon();
-        roomy.push(Resource { data: vec![1; 3000], ..manifest() });
-        let pe = make_pe(false, vec![(".text", Body::Raw(vec![0x90; 100])), (".rsrc", Body::Rsrc(roomy)), (".reloc", Body::Raw(vec![5; 64]))], 0);
+        roomy.push(Resource {
+            data: vec![1; 3000],
+            ..manifest()
+        });
+        let pe = make_pe(
+            false,
+            vec![
+                (".text", Body::Raw(vec![0x90; 100])),
+                (".rsrc", Body::Rsrc(roomy)),
+                (".reloc", Body::Raw(vec![5; 64])),
+            ],
+            0,
+        );
         let tiny_ico = {
-            let one = IcoEntry { width: 16, height: 16, colors: 0, planes: 1, bit_count: 32, data: vec![0x42; 40] };
+            let one = IcoEntry {
+                width: 16,
+                height: 16,
+                colors: 0,
+                planes: 1,
+                bit_count: 32,
+                data: vec![0x42; 40],
+            };
             build_ico(&[one]).unwrap()
         };
         let out = inject_icon(&pe, &tiny_ico).unwrap();
         let image = PeImage::parse(&out).unwrap();
         assert_eq!(image.sections.len(), 3);
-        assert_eq!(extract_icon_entries(&out).unwrap().unwrap()[0].data, vec![0x42; 40]);
+        assert_eq!(
+            extract_icon_entries(&out).unwrap().unwrap()[0].data,
+            vec![0x42; 40]
+        );
 
         // A tight middle section: a new section is appended and the old one renamed.
-        let pe = make_pe(true, vec![(".text", Body::Raw(vec![0x90; 100])), (".rsrc", Body::Rsrc(vec![manifest()])), (".reloc", Body::Raw(vec![5; 64]))], 0);
+        let pe = make_pe(
+            true,
+            vec![
+                (".text", Body::Raw(vec![0x90; 100])),
+                (".rsrc", Body::Rsrc(vec![manifest()])),
+                (".reloc", Body::Raw(vec![5; 64])),
+            ],
+            0,
+        );
         let out = inject_icon(&pe, &ico).unwrap();
         let image = assert_valid_and_icon(&out, &entries);
         assert_eq!(image.sections.len(), 4);
         assert_eq!(&out[image.sections[1].header_at..][..8], b".oldrsrc");
         assert_eq!(&out[image.sections[3].header_at..][..5], b".rsrc");
         assert_eq!(image.sections[3].virtual_address, 0x4000);
-        assert!(image.resources().unwrap().iter().any(|r| r.ty == Key::Id(24)));
+        assert!(
+            image
+                .resources()
+                .unwrap()
+                .iter()
+                .any(|r| r.ty == Key::Id(24))
+        );
         // The .reloc payload did not move.
         assert_eq!(&out[0x600..0x640], &[5; 64]);
     }
@@ -846,7 +1041,10 @@ mod tests {
     #[test]
     fn exhausted_header_padding_fails_cleanly() {
         let (ico, _) = test_ico();
-        let sections: Vec<(&str, Body)> = [".a", ".b", ".c", ".d", ".e"].iter().map(|n| (*n, Body::Raw(vec![1; 10]))).collect();
+        let sections: Vec<(&str, Body)> = [".a", ".b", ".c", ".d", ".e"]
+            .iter()
+            .map(|n| (*n, Body::Raw(vec![1; 10])))
+            .collect();
         let pe = make_pe(false, sections, 0);
         let error = inject_icon(&pe, &ico).unwrap_err();
         assert!(matches!(error, PackError::Unsupported(_)), "{error}");
@@ -884,7 +1082,14 @@ mod tests {
     #[test]
     fn broken_images_are_errors_never_panics() {
         let (ico, _) = test_ico();
-        let pe = make_pe(false, vec![(".text", Body::Raw(vec![1; 50])), (".rsrc", Body::Rsrc(old_icon()))], 0);
+        let pe = make_pe(
+            false,
+            vec![
+                (".text", Body::Raw(vec![1; 50])),
+                (".rsrc", Body::Rsrc(old_icon())),
+            ],
+            0,
+        );
         assert!(inject_icon(b"", &ico).is_err());
         assert!(inject_icon(b"MZ", &ico).is_err());
         assert!(inject_icon(&[0xff; 4096], &ico).is_err());

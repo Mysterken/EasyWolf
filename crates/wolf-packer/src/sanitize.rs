@@ -140,7 +140,11 @@ pub fn safe_folder_name(title: &str, fallback: &str) -> String {
     }
     let cut: String = name.chars().take(120).collect();
     let cut = cut.trim_end_matches([' ', '.']);
-    if cut.is_empty() { fallback.to_string() } else { cut.to_string() }
+    if cut.is_empty() {
+        fallback.to_string()
+    } else {
+        cut.to_string()
+    }
 }
 
 /// `title` as a lower case ASCII slug (words joined by hyphens), `game` when none is left. It
@@ -160,7 +164,11 @@ pub fn slug_of(title: &str) -> String {
             pending = true;
         }
     }
-    if slug.is_empty() { "game".to_string() } else { slug }
+    if slug.is_empty() {
+        "game".to_string()
+    } else {
+        slug
+    }
 }
 
 /// The folder name as a Java package segment: lower-case ASCII letters and digits, every other
@@ -186,7 +194,11 @@ pub fn package_slug(folder_name: &str) -> String {
     }
     slug.truncate(24);
     let slug = slug.trim_end_matches('_');
-    if slug.is_empty() { "game".to_string() } else { slug.to_string() }
+    if slug.is_empty() {
+        "game".to_string()
+    } else {
+        slug.to_string()
+    }
 }
 
 /// `com.easywolf.game.<slug>_<hash6>`; `hash6` is the first six hex digits of the SHA-256 of
@@ -195,7 +207,11 @@ pub fn package_slug(folder_name: &str) -> String {
 #[must_use]
 pub fn package_id(folder_name: &str, label: &str) -> String {
     let digest = Sha256::digest(label.as_bytes());
-    let hash6: String = digest.iter().take(3).map(|byte| format!("{byte:02x}")).collect();
+    let hash6: String = digest
+        .iter()
+        .take(3)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     format!("com.easywolf.game.{}_{hash6}", package_slug(folder_name))
 }
 
@@ -256,7 +272,10 @@ mod tests {
         assert_eq!(safe_folder_name("LPT1", "Game"), "LPT1_");
         assert_eq!(safe_folder_name("COM0", "Game"), "COM0");
         assert_eq!(safe_folder_name("魔女の家", "Game"), "魔女の家");
-        assert_eq!(safe_folder_name(&"x".repeat(300), "Game").chars().count(), 120);
+        assert_eq!(
+            safe_folder_name(&"x".repeat(300), "Game").chars().count(),
+            120
+        );
     }
 
     #[test]
@@ -265,7 +284,10 @@ mod tests {
         assert_eq!(slug_of("魔女の家"), "game");
         assert_eq!(package_slug("2 Fast Game"), "g2_fast_game");
         assert_eq!(package_slug("魔女"), "game");
-        assert_eq!(package_slug("A very long game name that goes on and on"), "a_very_long_game_name_th");
+        assert_eq!(
+            package_slug("A very long game name that goes on and on"),
+            "a_very_long_game_name_th"
+        );
         assert_eq!(normalize_title("  a \t\n b\u{0}c  "), "a b c");
     }
 
@@ -280,6 +302,9 @@ mod tests {
         assert!(tail.bytes().all(|b| b.is_ascii_hexdigit()));
         // The SHA-256 of "My Game" starts with the hash in the id.
         let full = Sha256::digest(b"My Game");
-        assert_eq!(tail, format!("{:02x}{:02x}{:02x}", full[0], full[1], full[2]));
+        assert_eq!(
+            tail,
+            format!("{:02x}{:02x}{:02x}", full[0], full[1], full[2])
+        );
     }
 }
