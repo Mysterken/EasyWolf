@@ -137,8 +137,8 @@ Download the standalone universal APK to your Android device:
 
 ### 2. Adding Games to Your Device
 
-- **Direct ZIP Archives:** Place your game `.zip` files directly into your device's `Download/` or `EasyWolf/` folder. The launcher detects them automatically and mounts them in-memory with zero unzipping required.
-- **In-App File Picker:** Tap **"Add Game"** in the launcher to select any game folder or archive using Android's system document picker.
+- **Direct `.zip` Archives (`EasyWolf/Games/`):** When using the shared storage folder (`EasyWolf/Games/`), you can drop `.zip` game archives directly into it; the launcher reads the ZIP central directory without unzipping. (For fastest launch and lowest RAM—especially if the game uses `.wolf` packages—prefer an unpacked game folder.)
+- **In-App File Picker:** Tap **"Add Game"** in the launcher to import a game folder or `.zip` / `.7z` / `.rar` archive using Android's system document picker. (`.7z` and `.rar` archives are unpacked into a library folder on import before playing.)
 
 ### 3. Touch Controls, Gestures & Physical Handhelds
 

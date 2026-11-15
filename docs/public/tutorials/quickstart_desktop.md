@@ -81,12 +81,18 @@ Extract the downloaded archive and launch your game using your platform's method
   ```
 
 ### Direct Compressed Archive Playback
-You can run compressed game archives directly without extracting them to disk:
+From the command line (or by dragging an archive directly onto `wolf-desktop.exe`), you can run unencrypted, single-volume archives without extracting them to disk:
 ```bash
 ./wolf-desktop path/to/MyGame.zip
 ./wolf-desktop path/to/MyGame.7z
 ./wolf-desktop path/to/MyGame.rar
 ```
+
+- **`.zip` archives** read only their central directory at launch and inflate loose entries on demand (any `.wolf` packages inside a `.zip` are loaded whole into RAM at launch).
+- **`.7z` and `.rar` archives** use solid compression, so `wolf-desktop` reads and decodes the entire game into RAM at startup. From the **Console Shelf** launcher (`Games/` folder), `.zip` archives launch directly while `.7z` and `.rar` archives must be unpacked into `Games/` first.
+
+> [!TIP]
+> **Best speed & lowest RAM:** Extracting `.7z`/`.rar` downloads (and `.zip` archives that contain large `.wolf` packages) into a regular game folder gives the fastest startup and lowest memory usage. See [Storage Layout & Loading Speed](../guides/packaging_assets.md#storage-layout--loading-speed) for details.
 
 ### Low-Memory & Software Rasterization Fallback
 For virtual machines, legacy integrated graphics, or environments without Vulkan/GPU drivers, force pure CPU presentation using `--renderer software`:
