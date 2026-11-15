@@ -152,7 +152,7 @@ export component GameCard inherits Rectangle {
         height: root.title-h;
         padding-top: 6px;
         padding-left: 4px;
-        padding-right: 22px;
+        padding-right: 4px;
         spacing: 2px;
         LabelView {
             label: root.game.title;
@@ -190,26 +190,6 @@ export component GameCard inherits Rectangle {
         clicked => {
             if (!root.long-fired) {
                 root.launch();
-            }
-        }
-    }
-    // The menu button under the well, for a finger that does not know the long press.
-    Rectangle {
-        x: parent.width - self.width - 2px;
-        y: root.width + 4px;
-        width: 20px;
-        height: 28px;
-        border-radius: 8px;
-        background: card-menu-touch.pressed ? Pal.surface-hi : transparent;
-        animate background { duration: 120ms; }
-        DotsIcon {
-            fg: Pal.muted;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-        }
-        card-menu-touch := TouchArea {
-            clicked => {
-                root.actions();
             }
         }
     }
