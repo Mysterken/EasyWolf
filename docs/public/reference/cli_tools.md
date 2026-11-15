@@ -75,6 +75,13 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `--game-passphrase HEX` | `EASYWOLF_GAME_PASSPHRASE` | Hexadecimal passphrase | `none` | Optional creator-provided passphrase for custom-keyed game packages. |
 | `--keys-file PATH` | `EASYWOLF_KEYS_FILE` | Path to a `keys.toml` | `none` | Optional additive archive key file for future or custom framing profiles. It adds to the built-in parameters and never replaces them. The file must exist and be valid. |
 | `--renderer MODE` | `EASYWOLF_RENDERER` | `auto`, `wgpu`, `software`<br>`softbuffer` | `auto` | Presentation backend: GPU hardware (`wgpu`), CPU software rasterizer (`software` / `softbuffer`), or auto-detection (`auto`). |
+| `--pack [GAME]` | *(None)* | Optional path to a game folder | None | Switch to packaging mode instead of playing. With `--targets` and a game folder, packs headlessly; otherwise opens the Console Shelf directly on the Export sheet. |
+| `--targets LIST` | `EASYWOLF_PACK_TARGETS` | Comma-separated: `windows`, `linux`, `macos`, `android`, `web`, or `all` | Opens Export sheet | With `--pack`: target platforms to package. |
+| `--out DIR` | `EASYWOLF_PACK_OUT` | Directory path | `EasyWolf-Exports/<game>` | With `--pack`: destination folder for exported releases. |
+| `--compress PROFILE` | `EASYWOLF_PACK_COMPRESS` | `none`, `lossless`, `balanced`, `lossy` | `none` | With `--pack`: release compression profile (currently parsed and validated; files are packaged unchanged). |
+| `--template-dir DIR` | `EASYWOLF_TEMPLATE_DIR` | Directory path | Cached GitHub release | With `--pack`: read release templates locally (`easywolf-windows-x86_64.exe`, `easywolf-linux-x86_64`, `easywolf-macos-universal.zip`, `easywolf-android.apk`, `easywolf-web.zip`) without downloading; checks `SHA256SUMS.txt` if present. |
+| `--release-tag TAG` | `EASYWOLF_RELEASE_TAG` | Release tag (e.g. `v0.1.0-alpha`) | Latest release | With `--pack`: release tag to download templates from and cache locally. |
+| `--android-key PEM` | `EASYWOLF_ANDROID_KEY` | Path to PEM key + certificate | Auto creator key in user data dir | With `--pack`: signing key for Android `.apk` exports. |
 | *(None)* | `EASYWOLF_SOUNDFONT` | Path to `.sf2` | Embedded `microGM` | Absolute path to custom SoundFont 2 bank for MIDI synthesis. |
 | *(None)* | `EASYWOLF_AUDIO_BUFFER` | Buffer frames (e.g. `512`, `1024`) | `1024` | Primary low-latency CPAL output buffer frame count. |
 | *(None)* | `EASYWOLF_LOG` / `RUST_LOG` | Directives (`vm,var,xfer`, `trace`, ...) | `none` | Engine telemetry and trace logging filter. |
@@ -112,6 +119,9 @@ python3 tools/package_desktop.py --game <DIR> [OPTIONS]
 | `--platform <NAME>` | Choice | `windows` | Target platform: `windows` (cross-built `Game.exe` package), `linux` (portable standalone bundle with `.desktop` launcher), or `macos` (native `.app` bundle). |
 | `--target-dir <DIR>` | Path | `target/windows` or `target` | Cargo target directory to reuse or output build artifacts. |
 | `--compress <PROFILE>` | Choice | `none` | Asset compression profile: `none`, `lossless` (oxipng), `balanced`, or `lossy`. |
+| `--prebuilt` | Flag | `false` | Skip `cargo build` / `llvm-rc` and repack from prebuilt release templates (delegating to `wolf-desktop --pack` when available, or using `--template`). |
+| `--template <PATH>` | Path | None | Path to a prebuilt template executable/archive or template directory (implies `--prebuilt`). |
+| `--wolf-desktop <PATH>` | Path | Auto-detected | Path to the `wolf-desktop` binary to use in `--prebuilt` mode. |
 
 ## `tools/package_apk.py`
 
@@ -139,8 +149,14 @@ python3 tools/package_apk.py --storage [OPTIONS]
 | `--out-dir <DIR>` | Path | `dist/android` | Output directory for the generated `.apk` file. |
 | `--soundfont <PATH>` | Path | None | Path to a `.sf2` SoundFont to bundle in addition to any found beside the game. |
 | `--compress <PROFILE>` | Choice | `none` | Asset compression profile: `none`, `lossless` (oxipng), `balanced`, or `lossy`. |
+| `--prebuilt` | Flag | `false` | Skip `cargo build` / `llvm-rc` and repack from prebuilt release templates (delegating to `wolf-desktop --pack` when available, or using `--template`). |
+| `--template <PATH>` | Path | None | Path to a prebuilt template executable/archive or template directory (implies `--prebuilt`). |
+| `--wolf-desktop <PATH>` | Path | Auto-detected | Path to the `wolf-desktop` binary to use in `--prebuilt` mode. |
 | `--dev` | Flag | `false` | Build a debug APK instead of an optimized release APK. |
 | `--no-smoke` | Flag | `false` | Skip the post-build smoke verification check. |
+| `--prebuilt` | Flag | `false` | Skip `cargo-apk`, `aapt`, `zipalign`, and `apksigner`, repacking from a prebuilt `easywolf-android.apk` template via `wolf-desktop --pack`. |
+| `--template <PATH>` | Path | None | Path to a prebuilt `easywolf-android.apk` or template directory (implies `--prebuilt`). |
+| `--wolf-desktop <PATH>` | Path | Auto-detected | Path to the `wolf-desktop` binary to use in `--prebuilt` mode. |
 
 ## `tools/zip_game.py`
 
