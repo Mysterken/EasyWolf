@@ -1,0 +1,26 @@
+[package]
+name = "wolf-packer"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Zero-toolchain repacking of a WOLF RPG game onto the released EASYWolf runtimes"
+
+[dependencies]
+crc32fast = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+miniz_oxide = "0.9"
+rand_core = { version = "0.6", features = ["getrandom"] }
+rsa = { version = "0.9", features = ["sha2"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2.0"
+wolf-parsers = { path = "../wolf-parsers" }
+
+[dev-dependencies]
+tempfile = "3"
+wolf-parsers = { path = "../wolf-parsers", features = ["test-support"] }
+
+[lints]
+workspace = true
