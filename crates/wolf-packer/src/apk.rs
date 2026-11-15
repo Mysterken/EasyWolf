@@ -1,0 +1,957 @@
+//! Repacking `easywolf-android.apk` into a standalone game: a patched manifest, the game's
+//! files as `assets/Data/`, replaced launcher icons, `zipalign`-style alignment and both
+//! signatures an Android device checks (v1 JAR signature and APK Signature Scheme v2), all in
+//! pure Rust.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use image::{Rgba, RgbaImage};
+use sha2::{Digest, Sha256};
+
+use crate::axml::{ManifestPatch, PatchReport, patch_manifest};
+use crate::discovery::Game;
+use crate::error::{PackError, Result, to_u32};
+use crate::icon;
+use crate::sign::{SigningKey, base64_encode};
+use crate::zip::{EntryOptions, ZipArchive, ZipWriter};
+
+/// `APK Sig Block 42`.
+const SIGNING_BLOCK_MAGIC: &[u8; 16] = b"APK Sig Block 42";
+/// The id of the APK Signature Scheme v2 block.
+pub const V2_BLOCK_ID: u32 = 0x7109_871a;
+/// RSASSA-PKCS1-v1_5 with SHA2-256.
+pub const SIGNATURE_RSA_PKCS1_SHA256: u32 = 0x0103;
+const CHUNK: usize = 1 << 20;
+/// Files that are stored uncompressed, as `aapt` does: formats that are compressed already.
+const STORED_SUFFIXES: [&str; 29] = [
+    "jpg", "jpeg", "png", "gif", "wav", "mp2", "mp3", "ogg", "aac", "mpg", "mpeg", "mid", "midi",
+    "smf", "jet", "rtttl", "imy", "xmf", "mp4", "m4a", "m4v", "3gp", "3gpp", "3g2", "3gpp2", "amr",
+    "wma", "wolf", "sf2",
+];
+
+/// What goes into an asset entry.
+#[derive(Clone, Debug)]
+pub enum AssetData {
+    /// A file read when it is written.
+    Path(PathBuf),
+    /// Bytes in memory.
+    Bytes(Vec<u8>),
+}
+
+/// One file added to the APK.
+#[derive(Clone, Debug)]
+pub struct ApkAsset {
+    /// The entry name (`assets/Data/...`).
+    pub name: String,
+    /// Its content.
+    pub data: AssetData,
+}
+
+/// What to make of the template APK.
+#[derive(Clone, Debug)]
+pub struct ApkSpec {
+    /// The application id (`com.easywolf.game.<slug>_<hash6>`).
+    pub package: String,
+    /// The app's label: the game's title.
+    pub label: String,
+    /// The game's icon as PNG; `None` keeps the template's launcher icons.
+    pub icon_png: Option<Vec<u8>>,
+    /// The files to add.
+    pub assets: Vec<ApkAsset>,
+}
+
+impl ApkSpec {
+    /// The spec of `game`: its id and title, its own icon when it has one, `Data/` and the
+    /// `.wolf` archives as `assets/Data/...`, and its SoundFont as `assets/soundfont.sf2` (and
+    /// `assets/Data/soundfont.sf2` unless the game has that file).
+    ///
+    /// # Errors
+    /// I/O errors walking the game.
+    pub fn for_game(game: &Game) -> Result<Self> {
+        let mut assets: BTreeMap<String, ApkAsset> = BTreeMap::new();
+        fn add(assets: &mut BTreeMap<String, ApkAsset>, name: String, source: &Path) {
+            assets.insert(
+                name.clone(),
+                ApkAsset {
+                    name,
+                    data: AssetData::Path(source.to_path_buf()),
+                },
+            );
+        }
+        for file in game.data_files()? {
+            add(&mut assets, format!("assets/{}", file.path), &file.source);
+        }
+        for file in game.archive_files() {
+            add(
+                &mut assets,
+                format!("assets/Data/{}", file.path),
+                &file.source,
+            );
+        }
+        if let Some(font) = game.soundfont_files().first() {
+            add(
+                &mut assets,
+                "assets/soundfont.sf2".to_string(),
+                &font.source,
+            );
+            if !assets.contains_key("assets/Data/soundfont.sf2") {
+                add(
+                    &mut assets,
+                    "assets/Data/soundfont.sf2".to_string(),
+                    &font.source,
+                );
+            }
+        }
+        let own = game.icon();
+        Ok(Self {
+            package: game.package_id(),
+            label: game.label(),
+            icon_png: (own.kind == crate::discovery::IconKind::Custom).then_some(own.png),
+            assets: assets.into_values().collect(),
+        })
+    }
+}
+
+/// What [`build_apk`] did.
+#[derive(Clone, Debug)]
+pub struct ApkReport {
+    /// The application id written to the manifest.
+    pub package: String,
+    /// Entries in the finished APK.
+    pub entries: usize,
+    /// Launcher icon files that were replaced.
+    pub icons_replaced: usize,
+    /// What the manifest patch changed.
+    pub manifest: PatchReport,
+}
+
+fn is_signature_file(name: &str) -> bool {
+    let upper = name.to_uppercase();
+    upper.starts_with("META-INF/")
+        && !upper["META-INF/".len()..].contains('/')
+        && ["MANIFEST.MF", ".SF", ".RSA", ".DSA", ".EC"]
+            .iter()
+            .any(|tail| upper.ends_with(tail))
+}
+
+fn is_launcher_icon(name: &str) -> bool {
+    name.starts_with("res/mipmap-")
+        && name.ends_with(".png")
+        && name
+            .rsplit('/')
+            .next()
+            .is_some_and(|file| file.starts_with("ic_launcher"))
+}
+
+fn is_native_library(name: &str) -> bool {
+    name.starts_with("lib/") && name.ends_with(".so")
+}
+
+fn asset_options(name: &str) -> EntryOptions {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_lowercase())
+        .unwrap_or_default();
+    if STORED_SUFFIXES.contains(&extension.as_str()) {
+        EntryOptions::stored(4)
+    } else {
+        EntryOptions::deflated()
+    }
+}
+
+/// The pixel size of a PNG from its header.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    if png.len() < 24 || png[..8] != [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a] {
+        return None;
+    }
+    let read = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
+    Some((read(16), read(20)))
+}
+
+/// The launcher icon replacing `name` (a template PNG of the same size). A foreground layer
+/// keeps the picture inside the 66/108 safe zone of an adaptive icon.
+fn launcher_icon(name: &str, template: &[u8], game_png: &[u8]) -> Result<Vec<u8>> {
+    let (width, height) = png_size(template)
+        .ok_or_else(|| PackError::malformed("launcher icon", format!("{name} is not a PNG")))?;
+    if !name.contains("foreground") {
+        return icon::resize_png(game_png, width, height);
+    }
+    let inner_w = (width * 66 / 108).max(1);
+    let inner_h = (height * 66 / 108).max(1);
+    let scaled = icon::decode_png(&icon::resize_png(game_png, inner_w, inner_h)?)?;
+    let mut canvas = RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 0]));
+    image::imageops::overlay(
+        &mut canvas,
+        &scaled,
+        i64::from((width - inner_w) / 2),
+        i64::from((height - inner_h) / 2),
+    );
+    icon::encode_png(&canvas)
+}
+
+// --- v1 (JAR) signature ---------------------------------------------------------------------
+
+/// Appends `line` and CRLF, wrapped at 72 bytes with continuation lines that begin with a space.
+fn push_wrapped(out: &mut Vec<u8>, line: &str) {
+    let mut budget = 72usize;
+    let mut used = 0usize;
+    let mut buffer = [0u8; 4];
+    for ch in line.chars() {
+        let encoded = ch.encode_utf8(&mut buffer).as_bytes();
+        if used + encoded.len() > budget {
+            out.extend_from_slice(b"\r\n ");
+            budget = 71;
+            used = 0;
+        }
+        out.extend_from_slice(encoded);
+        used += encoded.len();
+    }
+    out.extend_from_slice(b"\r\n");
+}
+
+fn sha256_base64(data: &[u8]) -> String {
+    base64_encode(&Sha256::digest(data))
+}
+
+/// `META-INF/MANIFEST.MF`, `CERT.SF` and `CERT.RSA` for entries with these `(name, SHA-256)`.
+fn v1_signature_files(
+    entries: &[(String, [u8; 32])],
+    key: &SigningKey,
+) -> [(&'static str, Vec<u8>); 3] {
+    let mut manifest = b"Manifest-Version: 1.0\r\nCreated-By: EASYWolf packer\r\n\r\n".to_vec();
+    let mut sections = Vec::with_capacity(entries.len());
+    for (name, digest) in entries {
+        let mut section = Vec::new();
+        push_wrapped(&mut section, &format!("Name: {name}"));
+        push_wrapped(
+            &mut section,
+            &format!("SHA-256-Digest: {}", base64_encode(digest)),
+        );
+        section.extend_from_slice(b"\r\n");
+        manifest.extend_from_slice(&section);
+        sections.push((name, section));
+    }
+    let mut signature_file = format!(
+        "Signature-Version: 1.0\r\nCreated-By: EASYWolf packer\r\nSHA-256-Digest-Manifest: {}\r\nX-Android-APK-Signed: 2\r\n\r\n",
+        sha256_base64(&manifest)
+    )
+    .into_bytes();
+    for (name, section) in &sections {
+        push_wrapped(&mut signature_file, &format!("Name: {name}"));
+        push_wrapped(
+            &mut signature_file,
+            &format!("SHA-256-Digest: {}", sha256_base64(section)),
+        );
+        signature_file.extend_from_slice(b"\r\n");
+    }
+    let block = key.pkcs7_signature(&signature_file);
+    [
+        ("META-INF/MANIFEST.MF", manifest),
+        ("META-INF/CERT.SF", signature_file),
+        ("META-INF/CERT.RSA", block),
+    ]
+}
+
+// --- v2 signing block -----------------------------------------------------------------------
+
+fn length_prefixed(parts: &[&[u8]]) -> Vec<u8> {
+    let total: usize = parts.iter().map(|part| part.len()).sum();
+    let mut out = Vec::with_capacity(total + 4);
+    out.extend_from_slice(&u32::try_from(total).unwrap_or(u32::MAX).to_le_bytes());
+    for part in parts {
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+/// The chunk digests of one section: SHA-256 of `0xa5`, the chunk length and the chunk.
+fn push_chunk_digest(digests: &mut Vec<u8>, chunk: &[u8]) {
+    let mut hash = Sha256::new();
+    hash.update([0xa5]);
+    hash.update(u32::try_from(chunk.len()).unwrap_or(u32::MAX).to_le_bytes());
+    hash.update(chunk);
+    digests.extend_from_slice(&hash.finalize());
+}
+
+/// Writes the signing block, the central directory and the end record after the entries of
+/// `writer`, and returns the finished APK's output.
+fn finish_with_v2<S: Read + Write + Seek>(writer: ZipWriter<S>, key: &SigningKey) -> Result<S> {
+    let contents_len = writer.position();
+    let central = writer.central_directory()?;
+    // The end record as the digest sees it: its directory offset is where the block starts.
+    let digest_end = writer.end_record(central.len(), contents_len)?;
+    let mut out = writer.into_inner();
+    let io = |source| PackError::io(Path::new("<apk output>"), source);
+
+    let mut chunk_digests = Vec::new();
+    let mut count = 0u32;
+    out.seek(SeekFrom::Start(0)).map_err(io)?;
+    let mut remaining = contents_len;
+    let mut buffer = vec![0u8; CHUNK];
+    while remaining > 0 {
+        let take = usize::try_from(remaining.min(CHUNK as u64)).unwrap_or(CHUNK);
+        out.read_exact(&mut buffer[..take]).map_err(io)?;
+        push_chunk_digest(&mut chunk_digests, &buffer[..take]);
+        count += 1;
+        remaining -= take as u64;
+    }
+    for section in [&central[..], &digest_end[..]] {
+        for chunk in section.chunks(CHUNK) {
+            push_chunk_digest(&mut chunk_digests, chunk);
+            count += 1;
+        }
+    }
+    let mut top = Sha256::new();
+    top.update([0x5a]);
+    top.update(count.to_le_bytes());
+    top.update(&chunk_digests);
+    let content_digest = top.finalize();
+
+    let algorithm = SIGNATURE_RSA_PKCS1_SHA256.to_le_bytes();
+    let digest_record = length_prefixed(&[&algorithm, &length_prefixed(&[&content_digest])]);
+    let digests = length_prefixed(&[&digest_record]);
+    let certificates = length_prefixed(&[&length_prefixed(&[key.certificate_der()])]);
+    let attributes = length_prefixed(&[]);
+    let signed_data_content = [&digests[..], &certificates[..], &attributes[..]].concat();
+    let signed_data = length_prefixed(&[&signed_data_content]);
+    let signature = key.sign_sha256(&signed_data_content);
+    let signature_record = length_prefixed(&[&algorithm, &length_prefixed(&[&signature])]);
+    let signatures = length_prefixed(&[&signature_record]);
+    let public_key = length_prefixed(&[key.public_key_der()]);
+    let signer = length_prefixed(&[&signed_data, &signatures, &public_key]);
+    let value = length_prefixed(&[&signer]);
+
+    let pair_len = 4 + value.len() as u64;
+    let mut block = Vec::with_capacity(value.len() + 48);
+    let size_field = pair_len + 8 + 8 + 16; // pair (length field + id + value), size again, magic
+    block.extend_from_slice(&size_field.to_le_bytes());
+    block.extend_from_slice(&pair_len.to_le_bytes());
+    block.extend_from_slice(&V2_BLOCK_ID.to_le_bytes());
+    block.extend_from_slice(&value);
+    block.extend_from_slice(&size_field.to_le_bytes());
+    block.extend_from_slice(SIGNING_BLOCK_MAGIC);
+
+    let final_end = {
+        let mut end = digest_end.clone();
+        let offset = to_u32(
+            usize::try_from(contents_len + block.len() as u64).unwrap_or(usize::MAX),
+            "APK",
+        )?;
+        end[16..20].copy_from_slice(&offset.to_le_bytes());
+        end
+    };
+    out.seek(SeekFrom::Start(contents_len)).map_err(io)?;
+    out.write_all(&block).map_err(io)?;
+    out.write_all(&central).map_err(io)?;
+    out.write_all(&final_end).map_err(io)?;
+    out.flush().map_err(io)?;
+    Ok(out)
+}
+
+// --- the build ------------------------------------------------------------------------------
+
+/// Makes the standalone APK of `spec` from the template APK `template`, written to `out`
+/// (which must be empty and positioned at its start).
+///
+/// The result has the patched manifest, the game's assets, replaced launcher icons, every
+/// stored entry aligned to 4 bytes (`lib/*.so` to 4096) and a v1 and a v2 signature.
+///
+/// # Errors
+/// [`PackError::Malformed`] for a template that is not an APK with an `AndroidManifest.xml`,
+/// duplicate asset names, I/O and signing errors.
+pub fn build_apk<S: Read + Write + Seek>(
+    template: &[u8],
+    spec: &ApkSpec,
+    key: &SigningKey,
+    out: S,
+) -> Result<(S, ApkReport)> {
+    let archive = ZipArchive::parse(template)?;
+    let manifest_entry = archive
+        .find("AndroidManifest.xml")
+        .ok_or_else(|| PackError::malformed("template APK", "no AndroidManifest.xml"))?;
+    let (manifest, manifest_report) = patch_manifest(
+        &archive.read(manifest_entry)?,
+        &ManifestPatch::standalone(&spec.package, &spec.label),
+    )?;
+
+    let mut overridden = std::collections::HashSet::new();
+    for asset in &spec.assets {
+        if !overridden.insert(asset.name.as_str()) {
+            return Err(PackError::malformed(
+                "assets",
+                format!("{} is listed twice", asset.name),
+            ));
+        }
+    }
+
+    let mut writer = ZipWriter::new(out);
+    let mut digests: Vec<(String, [u8; 32])> = Vec::new();
+    fn put<S: Read + Write + Seek>(
+        writer: &mut ZipWriter<S>,
+        digests: &mut Vec<(String, [u8; 32])>,
+        name: &str,
+        data: &[u8],
+        options: EntryOptions,
+    ) -> Result<()> {
+        writer.add(name, data, options)?;
+        digests.push((name.to_string(), Sha256::digest(data).into()));
+        Ok(())
+    }
+
+    put(
+        &mut writer,
+        &mut digests,
+        "AndroidManifest.xml",
+        &manifest,
+        EntryOptions::deflated(),
+    )?;
+    let mut icons_replaced = 0;
+    for entry in archive.entries() {
+        let name = entry.name.as_str();
+        if entry.is_dir()
+            || is_signature_file(name)
+            || name == "AndroidManifest.xml"
+            || overridden.contains(name)
+        {
+            continue;
+        }
+        let data = archive.read(entry)?;
+        if let (true, Some(png)) = (is_launcher_icon(name), &spec.icon_png) {
+            put(
+                &mut writer,
+                &mut digests,
+                name,
+                &launcher_icon(name, &data, png)?,
+                EntryOptions::stored(4),
+            )?;
+            icons_replaced += 1;
+            continue;
+        }
+        let align = if entry.method != 0 {
+            1
+        } else if is_native_library(name) {
+            4096
+        } else {
+            4
+        };
+        writer.copy_entry(&archive, entry, align)?;
+        digests.push((name.to_string(), Sha256::digest(&data).into()));
+    }
+    for asset in &spec.assets {
+        let data = match &asset.data {
+            AssetData::Bytes(bytes) => bytes.clone(),
+            AssetData::Path(path) => {
+                fs::read(path).map_err(|source| PackError::io(path, source))?
+            }
+        };
+        put(
+            &mut writer,
+            &mut digests,
+            &asset.name,
+            &data,
+            asset_options(&asset.name),
+        )?;
+    }
+    for (name, data) in v1_signature_files(&digests, key) {
+        writer.add(name, &data, EntryOptions::deflated())?;
+    }
+    let entries = writer.entry_count();
+    let out = finish_with_v2(writer, key)?;
+    Ok((
+        out,
+        ApkReport {
+            package: spec.package.clone(),
+            entries,
+            icons_replaced,
+            manifest: manifest_report,
+        },
+    ))
+}
+
+/// Packages `game` from the template APK file `template` into `output`, signed with `key`.
+///
+/// # Errors
+/// As [`build_apk`], and I/O errors on the files.
+pub fn package_apk(
+    game: &Game,
+    template: &Path,
+    key: &SigningKey,
+    output: &Path,
+) -> Result<ApkReport> {
+    let template_bytes = fs::read(template).map_err(|source| PackError::io(template, source))?;
+    let spec = ApkSpec::for_game(game)?;
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent).map_err(|source| PackError::io(parent, source))?;
+    }
+    let partial = output.with_extension("apk.partial");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&partial)
+        .map_err(|source| PackError::io(&partial, source))?;
+    let result = build_apk(&template_bytes, &spec, key, file);
+    match result {
+        Ok((file, report)) => {
+            drop(file);
+            fs::rename(&partial, output).map_err(|source| PackError::io(output, source))?;
+            Ok(report)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&partial);
+            Err(error)
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::cast_possible_truncation)] // the synthetic images are tiny
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+    use crate::axml::{Value, fixture::template_manifest};
+    use crate::icon::{decode_png, encode_png, generic_icon};
+    use crate::sign::tests::{test_key, verify};
+
+    fn template_apk() -> Vec<u8> {
+        let mut zip = ZipWriter::new(Vec::new());
+        let plain = EntryOptions::stored(1);
+        zip.add(
+            "AndroidManifest.xml",
+            &template_manifest(true),
+            EntryOptions::deflated(),
+        )
+        .unwrap();
+        zip.add("resources.arsc", &[7; 1001], plain).unwrap();
+        zip.add("classes.dex", &[3; 5000], EntryOptions::deflated())
+            .unwrap();
+        zip.add("lib/arm64-v8a/libwolf.so", &[9; 777], plain)
+            .unwrap();
+        zip.add(
+            "res/mipmap-mdpi-v4/ic_launcher.png",
+            &encode_png(&generic_icon(48)).unwrap(),
+            plain,
+        )
+        .unwrap();
+        zip.add(
+            "res/mipmap-xxhdpi-v4/ic_launcher_foreground.png",
+            &encode_png(&generic_icon(324)).unwrap(),
+            plain,
+        )
+        .unwrap();
+        zip.add("assets/soundfont.sf2", &[5; 333], plain).unwrap();
+        zip.add("META-INF/OLD.SF", b"old", plain).unwrap();
+        zip.add("META-INF/OLD.RSA", b"old", plain).unwrap();
+        zip.add(
+            "META-INF/MANIFEST.MF",
+            b"Manifest-Version: 1.0\r\n\r\n",
+            plain,
+        )
+        .unwrap();
+        zip.add(
+            "META-INF/com/android/build/gradle/app-metadata.properties",
+            b"keep",
+            plain,
+        )
+        .unwrap();
+        zip.finish().unwrap()
+    }
+
+    fn spec() -> ApkSpec {
+        ApkSpec {
+            package: "com.easywolf.game.my_game_1a2b3c".into(),
+            label: "魔女の家".into(),
+            icon_png: Some(encode_png(&generic_icon(128)).unwrap()),
+            assets: vec![
+                ApkAsset {
+                    name: "assets/Data/BasicData/Game.dat".into(),
+                    data: AssetData::Bytes(vec![1; 3000]),
+                },
+                ApkAsset {
+                    name: "assets/Data/日本語/ほげ.ogg".into(),
+                    data: AssetData::Bytes(vec![2; 99]),
+                },
+                ApkAsset {
+                    name: "assets/Data/Data.wolf".into(),
+                    data: AssetData::Bytes(vec![4; 10]),
+                },
+            ],
+        }
+    }
+
+    fn build() -> (Vec<u8>, ApkReport) {
+        let (cursor, report) = build_apk(
+            &template_apk(),
+            &spec(),
+            &test_key(),
+            Cursor::new(Vec::new()),
+        )
+        .unwrap();
+        (cursor.into_inner(), report)
+    }
+
+    fn offset_of(bytes: &[u8], payload: &[u8]) -> usize {
+        payload.as_ptr() as usize - bytes.as_ptr() as usize
+    }
+
+    fn u32_at(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    fn u64_at(bytes: &[u8], at: usize) -> u64 {
+        u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+    }
+
+    fn lp(bytes: &[u8], at: usize) -> (&[u8], usize) {
+        let len = u32_at(bytes, at) as usize;
+        (&bytes[at + 4..at + 4 + len], at + 4 + len)
+    }
+
+    #[test]
+    fn entries_are_aligned_flagged_utf8_and_replaced_as_the_spec_says() {
+        let (apk, report) = build();
+        let zip = ZipArchive::parse(&apk).unwrap();
+        assert_eq!(report.entries, zip.entries().len());
+        assert_eq!(report.icons_replaced, 2);
+        assert_eq!(report.manifest.permissions_removed, 1);
+        for entry in zip.entries() {
+            assert_eq!(
+                entry.flags & 0x0800,
+                0x0800,
+                "{} lacks the UTF-8 flag",
+                entry.name
+            );
+            if entry.method == 0 {
+                let start = offset_of(&apk, zip.raw(entry).unwrap());
+                let align = if entry.name.starts_with("lib/") {
+                    4096
+                } else {
+                    4
+                };
+                assert_eq!(start % align, 0, "{} starts at {start}", entry.name);
+            }
+        }
+        // The local headers carry the UTF-8 flag too.
+        for entry in zip.entries() {
+            let start = offset_of(&apk, zip.raw(entry).unwrap());
+            let name_len = entry.name.len();
+            let local = (0..start)
+                .rev()
+                .find(|&at| {
+                    apk[at..].starts_with(b"PK\x03\x04")
+                        && u32_at(&apk, at + 18) == entry.compressed_size
+                        && &apk[at + 30..at + 30 + name_len] == entry.name.as_bytes()
+                })
+                .unwrap();
+            assert_eq!(apk[local + 6..local + 8], [0x00, 0x08], "{}", entry.name);
+        }
+        let japanese = zip.find("assets/Data/日本語/ほげ.ogg").unwrap();
+        assert_eq!(zip.read(japanese).unwrap(), vec![2; 99]);
+        assert_eq!(japanese.method, 0, ".ogg is stored");
+        assert_eq!(
+            zip.find("assets/Data/BasicData/Game.dat").unwrap().method,
+            8,
+            ".dat is deflated"
+        );
+        assert_eq!(zip.find("assets/Data/Data.wolf").unwrap().method, 0);
+        assert_eq!(zip.find("resources.arsc").unwrap().method, 0);
+        assert!(zip.find("META-INF/OLD.SF").is_none() && zip.find("META-INF/OLD.RSA").is_none());
+        assert!(
+            zip.find("META-INF/com/android/build/gradle/app-metadata.properties")
+                .is_some()
+        );
+        for name in [
+            "META-INF/MANIFEST.MF",
+            "META-INF/CERT.SF",
+            "META-INF/CERT.RSA",
+        ] {
+            assert!(zip.find(name).is_some(), "{name}");
+        }
+        // Untouched entries survive byte for byte.
+        assert_eq!(
+            zip.read(zip.find("classes.dex").unwrap()).unwrap(),
+            vec![3; 5000]
+        );
+        assert_eq!(
+            zip.read(zip.find("lib/arm64-v8a/libwolf.so").unwrap())
+                .unwrap(),
+            vec![9; 777]
+        );
+        assert_eq!(
+            zip.read(zip.find("assets/soundfont.sf2").unwrap()).unwrap(),
+            vec![5; 333]
+        );
+    }
+
+    #[test]
+    fn manifest_and_icons_are_patched() {
+        let (apk, _) = build();
+        let zip = ZipArchive::parse(&apk).unwrap();
+        let manifest =
+            crate::axml::Axml::parse(&zip.read(zip.find("AndroidManifest.xml").unwrap()).unwrap())
+                .unwrap();
+        let elements = manifest.elements();
+        let attr = |element: &str, name: &str| {
+            elements
+                .iter()
+                .find(|e| e.name == element)
+                .and_then(|e| e.attributes.iter().find(|(n, _)| n == name))
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(
+            attr("manifest", "package"),
+            Some(Value::Str("com.easywolf.game.my_game_1a2b3c".into()))
+        );
+        assert_eq!(
+            attr("application", "label"),
+            Some(Value::Str("魔女の家".into()))
+        );
+        assert_eq!(attr("activity", "screenOrientation"), Some(Value::Int(6)));
+        assert!(!elements.iter().any(|e| {
+            e.attributes
+                .iter()
+                .any(|(_, v)| *v == Value::Str(crate::axml::MANAGE_EXTERNAL_STORAGE.into()))
+        }));
+
+        let small = decode_png(
+            &zip.read(zip.find("res/mipmap-mdpi-v4/ic_launcher.png").unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(small.dimensions(), (48, 48));
+        let foreground = decode_png(
+            &zip.read(
+                zip.find("res/mipmap-xxhdpi-v4/ic_launcher_foreground.png")
+                    .unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(foreground.dimensions(), (324, 324));
+        assert_eq!(
+            foreground.get_pixel(2, 2).0[3],
+            0,
+            "the safe-zone margin is transparent"
+        );
+        assert!(foreground.get_pixel(162, 162).0[3] > 0);
+    }
+
+    #[test]
+    fn the_v2_signing_block_is_where_android_looks_and_verifies() {
+        let (apk, _) = build();
+        let key = test_key();
+        let eocd = apk.len() - 22;
+        assert_eq!(&apk[eocd..eocd + 4], b"PK\x05\x06");
+        let cd_offset = u32_at(&apk, eocd + 16) as usize;
+        let cd_size = u32_at(&apk, eocd + 12) as usize;
+        assert_eq!(
+            &apk[cd_offset..cd_offset + 4],
+            b"PK\x01\x02",
+            "the central directory starts at the offset in the end record"
+        );
+        assert_eq!(cd_offset + cd_size, eocd);
+        // The block ends right before the central directory with its magic.
+        assert_eq!(&apk[cd_offset - 16..cd_offset], b"APK Sig Block 42");
+        let size_field = u64_at(&apk, cd_offset - 24) as usize;
+        let block_start = cd_offset - (size_field + 8);
+        assert_eq!(u64_at(&apk, block_start) as usize, size_field);
+        let pair_len = u64_at(&apk, block_start + 8) as usize;
+        assert_eq!(u32_at(&apk, block_start + 16), V2_BLOCK_ID);
+        let value = &apk[block_start + 20..block_start + 16 + pair_len];
+
+        // Recompute the content digest the way the scheme defines it, from the finished file.
+        let mut end_record = apk[eocd..].to_vec();
+        end_record[16..20].copy_from_slice(&(block_start as u32).to_le_bytes());
+        let mut digests = Vec::new();
+        let mut count = 0u32;
+        for section in [&apk[..block_start], &apk[cd_offset..eocd], &end_record[..]] {
+            for chunk in section.chunks(CHUNK) {
+                push_chunk_digest(&mut digests, chunk);
+                count += 1;
+            }
+        }
+        let mut top = Sha256::new();
+        top.update([0x5a]);
+        top.update(count.to_le_bytes());
+        top.update(&digests);
+        let expected = top.finalize();
+
+        let (signers, _) = lp(value, 0);
+        let (signer, _) = lp(signers, 0);
+        let (signed_data, after) = lp(signer, 0);
+        let (signatures, after) = lp(signer, after);
+        let (public_key, _) = lp(signer, after);
+        assert_eq!(public_key, key.public_key_der());
+        let (digests_field, next) = lp(signed_data, 0);
+        let (certificates, _) = lp(signed_data, next);
+        let (record, _) = lp(digests_field, 0);
+        assert_eq!(u32_at(record, 0), SIGNATURE_RSA_PKCS1_SHA256);
+        assert_eq!(
+            lp(record, 4).0,
+            expected.as_slice(),
+            "the digest in the block is the file's"
+        );
+        assert_eq!(lp(certificates, 0).0, key.certificate_der());
+        let (signature_record, _) = lp(signatures, 0);
+        assert_eq!(u32_at(signature_record, 0), SIGNATURE_RSA_PKCS1_SHA256);
+        let signature = lp(signature_record, 4).0;
+        assert!(
+            verify(&key, signed_data, signature),
+            "the signature covers the signed data"
+        );
+        // Every entry still reads through the shifted-free central directory.
+        let zip = ZipArchive::parse(&apk).unwrap();
+        for entry in zip.entries() {
+            zip.read(entry).unwrap();
+        }
+        assert_eq!(zip.central_directory_offset(), cd_offset);
+    }
+
+    #[test]
+    fn the_v1_signature_files_describe_every_entry() {
+        let (apk, _) = build();
+        let key = test_key();
+        let zip = ZipArchive::parse(&apk).unwrap();
+        let read = |name: &str| zip.read(zip.find(name).unwrap()).unwrap();
+        let manifest = read("META-INF/MANIFEST.MF");
+        let signature_file = String::from_utf8(read("META-INF/CERT.SF")).unwrap();
+        assert!(manifest.starts_with(b"Manifest-Version: 1.0\r\n"));
+        assert!(signature_file.contains(&format!(
+            "SHA-256-Digest-Manifest: {}",
+            sha256_base64(&manifest)
+        )));
+        assert!(signature_file.contains("X-Android-APK-Signed: 2"));
+        let manifest_text = String::from_utf8(manifest.clone())
+            .unwrap()
+            .replace("\r\n ", "");
+        for entry in zip.entries() {
+            if entry.name.starts_with("META-INF/CERT.") || entry.name == "META-INF/MANIFEST.MF" {
+                continue;
+            }
+            let digest = sha256_base64(&zip.read(entry).unwrap());
+            assert!(
+                manifest_text.contains(&format!(
+                    "Name: {}\r\nSHA-256-Digest: {digest}\r\n",
+                    entry.name
+                )),
+                "{} missing or wrong in MANIFEST.MF",
+                entry.name
+            );
+        }
+        // No physical line is longer than 72 bytes.
+        assert!(manifest.split(|b| *b == b'\n').all(|line| line.len() <= 73));
+        // Each section digest in the .SF is that of the section in the manifest.
+        let long = "assets/Data/日本語/ほげ.ogg";
+        let start = String::from_utf8(manifest.clone())
+            .unwrap()
+            .find(&format!("Name: {long}"))
+            .unwrap();
+        let section_end = manifest[start..]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap()
+            + 4;
+        let section = &manifest[start..start + section_end];
+        assert!(
+            signature_file
+                .replace("\r\n ", "")
+                .contains(&format!("SHA-256-Digest: {}", sha256_base64(section)))
+        );
+        // CERT.RSA carries the certificate and the signature of CERT.SF.
+        let rsa = read("META-INF/CERT.RSA");
+        assert!(
+            rsa.windows(key.certificate_der().len())
+                .any(|w| w == key.certificate_der())
+        );
+        let expected_signature = key.sign_sha256(signature_file.as_bytes());
+        assert!(
+            rsa.windows(expected_signature.len())
+                .any(|w| w == expected_signature.as_slice())
+        );
+        assert!(verify(&key, signature_file.as_bytes(), &expected_signature));
+    }
+
+    #[test]
+    fn long_names_wrap_at_72_bytes_on_character_boundaries() {
+        let mut out = Vec::new();
+        push_wrapped(&mut out, &format!("Name: {}", "日本語".repeat(20)));
+        let text = String::from_utf8(out.clone()).unwrap();
+        assert!(out.split(|b| *b == b'\n').all(|line| line.len() <= 73));
+        assert_eq!(
+            text.replace("\r\n ", "").trim_end(),
+            format!("Name: {}", "日本語".repeat(20))
+        );
+    }
+
+    #[test]
+    fn builds_are_reproducible_and_templates_are_checked() {
+        assert_eq!(build().0, build().0);
+        let key = test_key();
+        let empty = ZipWriter::new(Vec::new()).finish().unwrap();
+        assert!(build_apk(&empty, &spec(), &key, Cursor::new(Vec::new())).is_err());
+        assert!(build_apk(b"not a zip", &spec(), &key, Cursor::new(Vec::new())).is_err());
+        let mut twice = spec();
+        twice.assets.push(twice.assets[0].clone());
+        assert!(build_apk(&template_apk(), &twice, &key, Cursor::new(Vec::new())).is_err());
+        // Without a game icon the template's launcher icons stay.
+        let mut plain = spec();
+        plain.icon_png = None;
+        let (cursor, report) =
+            build_apk(&template_apk(), &plain, &key, Cursor::new(Vec::new())).unwrap();
+        assert_eq!(report.icons_replaced, 0);
+        let apk = cursor.into_inner();
+        let zip = ZipArchive::parse(&apk).unwrap();
+        let kept = zip
+            .read(zip.find("res/mipmap-mdpi-v4/ic_launcher.png").unwrap())
+            .unwrap();
+        assert_eq!(kept, encode_png(&generic_icon(48)).unwrap());
+    }
+
+    #[test]
+    fn a_game_becomes_an_apk_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("my game");
+        crate::discovery::fixture::make_game(&root, true);
+        let template = dir.path().join("easywolf-android.apk");
+        fs::write(&template, template_apk()).unwrap();
+        let output = dir.path().join("out").join("game.apk");
+        let report = package_apk(
+            &Game::discover(&root).unwrap(),
+            &template,
+            &test_key(),
+            &output,
+        )
+        .unwrap();
+        assert!(
+            report.package.starts_with("com.easywolf.game.my_game_"),
+            "{}",
+            report.package
+        );
+        assert_eq!(report.icons_replaced, 2);
+        let apk = fs::read(&output).unwrap();
+        let zip = ZipArchive::parse(&apk).unwrap();
+        assert!(zip.find("assets/Data/BasicData/Game.dat").is_some());
+        assert!(zip.find("assets/Data/日本語/ほげ.ogg").is_none());
+        assert!(zip.find("assets/Data/Sound/日本語/ほげ.ogg").is_some());
+        assert!(zip.find("assets/Data/extra.WOLF").is_some());
+        assert_eq!(
+            zip.read(zip.find("assets/soundfont.sf2").unwrap()).unwrap(),
+            b"sf2"
+        );
+        assert_eq!(
+            zip.read(zip.find("assets/Data/soundfont.sf2").unwrap())
+                .unwrap(),
+            b"sf2"
+        );
+        assert!(
+            zip.find("assets/Data/Thumbs.db").is_none()
+                && zip.find("assets/Data/run.bat").is_none()
+        );
+        assert!(!output.with_extension("apk.partial").exists());
+    }
+}

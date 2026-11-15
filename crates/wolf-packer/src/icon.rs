@@ -129,7 +129,9 @@ pub fn decode_png(png: &[u8]) -> Result<RgbaImage> {
 /// [`PackError::Image`] when the encoder fails.
 pub fn encode_png(image: &RgbaImage) -> Result<Vec<u8>> {
     let mut out = Cursor::new(Vec::new());
-    image.write_to(&mut out, ImageFormat::Png).map_err(image_error)?;
+    image
+        .write_to(&mut out, ImageFormat::Png)
+        .map_err(image_error)?;
     Ok(out.into_inner())
 }
 
@@ -142,7 +144,12 @@ pub fn resize_png(png: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     if source.dimensions() == (width, height) {
         return encode_png(&source);
     }
-    encode_png(&image::imageops::resize(&source, width, height, FilterType::Lanczos3))
+    encode_png(&image::imageops::resize(
+        &source,
+        width,
+        height,
+        FilterType::Lanczos3,
+    ))
 }
 
 /// Decodes an icon image, PNG or DIB, into RGBA pixels.
@@ -150,7 +157,11 @@ pub fn resize_png(png: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
 /// # Errors
 /// [`PackError::Image`] / [`PackError::Malformed`] for an unreadable image.
 pub fn decode_entry(entry: &IcoEntry) -> Result<RgbaImage> {
-    if entry.is_png() { decode_png(&entry.data) } else { decode_dib(&entry.data) }
+    if entry.is_png() {
+        decode_png(&entry.data)
+    } else {
+        decode_dib(&entry.data)
+    }
 }
 
 /// Decodes the DIB of an icon: a `BITMAPINFOHEADER` with the height doubled, the pixels
@@ -187,6 +198,7 @@ fn decode_dib(data: &[u8]) -> Result<RgbaImage> {
     let mask_at = pixels_at + stride * h;
     let mask_stride = w.div_ceil(32) * 4;
     let have_mask = data.len() >= mask_at + mask_stride * h;
+    let px = |value: usize| u32::try_from(value).unwrap_or(0);
     let mut image = RgbaImage::new(width, height);
     let mut any_alpha = false;
     for y in 0..h {
@@ -196,7 +208,12 @@ fn decode_dib(data: &[u8]) -> Result<RgbaImage> {
             let (b, g, r, a) = match bits {
                 32 => {
                     let at = row + x * 4;
-                    (reader.u8(at)?, reader.u8(at + 1)?, reader.u8(at + 2)?, reader.u8(at + 3)?)
+                    (
+                        reader.u8(at)?,
+                        reader.u8(at + 1)?,
+                        reader.u8(at + 2)?,
+                        reader.u8(at + 3)?,
+                    )
                 }
                 24 => {
                     let at = row + x * 3;
@@ -216,12 +233,12 @@ fn decode_dib(data: &[u8]) -> Result<RgbaImage> {
                 }
             };
             any_alpha |= bits == 32 && a != 0;
-            image.put_pixel(x as u32, y as u32, Rgba([r, g, b, a]));
+            image.put_pixel(px(x), px(y), Rgba([r, g, b, a]));
         }
         if have_mask && bits != 32 {
             for x in 0..w {
                 if reader.u8(mask_row + x / 8)? >> (7 - x % 8) & 1 == 1 {
-                    image.get_pixel_mut(x as u32, y as u32).0[3] = 0;
+                    image.get_pixel_mut(px(x), px(y)).0[3] = 0;
                 }
             }
         }
@@ -232,7 +249,7 @@ fn decode_dib(data: &[u8]) -> Result<RgbaImage> {
             let mask_row = mask_at + mask_stride * (h - 1 - y);
             for x in 0..w {
                 let opaque = !have_mask || reader.u8(mask_row + x / 8)? >> (7 - x % 8) & 1 == 0;
-                image.get_pixel_mut(x as u32, y as u32).0[3] = if opaque { 255 } else { 0 };
+                image.get_pixel_mut(px(x), px(y)).0[3] = if opaque { 255 } else { 0 };
             }
         }
     }
@@ -270,7 +287,11 @@ pub fn largest_png(entries: &[IcoEntry]) -> Result<Vec<u8>> {
 pub fn png_to_ico(png: &[u8]) -> Result<Vec<u8>> {
     let source = decode_png(png)?;
     let largest = source.width().max(source.height()).min(256);
-    let mut sizes: Vec<u32> = ICO_SIZES.iter().copied().filter(|size| *size <= largest).collect();
+    let mut sizes: Vec<u32> = ICO_SIZES
+        .iter()
+        .copied()
+        .filter(|size| *size <= largest)
+        .collect();
     if sizes.last() != Some(&largest) && largest >= 8 {
         sizes.push(largest);
     }
@@ -304,10 +325,17 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     ((apx - abx * t).powi(2) + (apy - aby * t).powi(2)).sqrt()
 }
 
-/// The generic EASYWolf icon at `size` x `size` pixels: a rounded blue tile with a white `W`.
+/// The generic `EASYWolf` icon at `size` x `size` pixels: a rounded blue tile with a white `W`.
 #[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // pixel values are clamped to 0..=255
 pub fn generic_icon(size: u32) -> RgbaImage {
-    const W: [(f32, f32); 5] = [(0.2, 0.3), (0.35, 0.72), (0.5, 0.45), (0.65, 0.72), (0.8, 0.3)];
+    const W: [(f32, f32); 5] = [
+        (0.2, 0.3),
+        (0.35, 0.72),
+        (0.5, 0.45),
+        (0.65, 0.72),
+        (0.8, 0.3),
+    ];
     let side = size.max(1) as f32;
     let mut image = RgbaImage::new(size.max(1), size.max(1));
     for (px, py, pixel) in image.enumerate_pixels_mut() {
@@ -326,7 +354,12 @@ pub fn generic_icon(size: u32) -> RgbaImage {
         let (r, g, b) = (blend(48.0, 13.0), blend(88.0, 27.0), blend(140.0, 42.0));
         let mix = |base: f32| base + (255.0 - base) * ink;
         let to_byte = |value: f32| value.round().clamp(0.0, 255.0) as u8;
-        *pixel = Rgba([to_byte(mix(r)), to_byte(mix(g)), to_byte(mix(b)), to_byte(tile * 255.0)]);
+        *pixel = Rgba([
+            to_byte(mix(r)),
+            to_byte(mix(g)),
+            to_byte(mix(b)),
+            to_byte(tile * 255.0),
+        ]);
     }
     image
 }
@@ -371,7 +404,14 @@ mod tests {
 
     #[test]
     fn dib_icons_decode_with_their_mask() {
-        let entry = IcoEntry { width: 2, height: 2, colors: 0, planes: 1, bit_count: 24, data: dib_2x2() };
+        let entry = IcoEntry {
+            width: 2,
+            height: 2,
+            colors: 0,
+            planes: 1,
+            bit_count: 24,
+            data: dib_2x2(),
+        };
         let image = decode_entry(&entry).unwrap();
         assert_eq!(image.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(image.get_pixel(1, 0).0, [0, 255, 0, 255]);
@@ -396,7 +436,11 @@ mod tests {
     #[test]
     fn small_sources_give_small_icons_and_resizing_works() {
         let tiny = encode_png(&generic_icon(40)).unwrap();
-        let sizes: Vec<_> = parse_ico(&png_to_ico(&tiny).unwrap()).unwrap().iter().map(IcoEntry::size).collect();
+        let sizes: Vec<_> = parse_ico(&png_to_ico(&tiny).unwrap())
+            .unwrap()
+            .iter()
+            .map(IcoEntry::size)
+            .collect();
         assert_eq!(sizes, [(16, 16), (32, 32), (40, 40)]);
         let resized = decode_png(&resize_png(&tiny, 48, 48).unwrap()).unwrap();
         assert_eq!(resized.dimensions(), (48, 48));
@@ -407,6 +451,9 @@ mod tests {
         let icon = generic_icon(64);
         assert_eq!(icon.get_pixel(0, 0).0[3], 0, "corner is transparent");
         assert_eq!(icon.get_pixel(32, 32).0[3], 255);
-        assert!(icon.pixels().any(|p| p.0[0] > 200 && p.0[3] == 255), "the W is drawn");
+        assert!(
+            icon.pixels().any(|p| p.0[0] > 200 && p.0[3] == 255),
+            "the W is drawn"
+        );
     }
 }

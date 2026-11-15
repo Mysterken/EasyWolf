@@ -73,7 +73,12 @@ impl<'a> Reader<'a> {
     fn slice(&self, at: usize, len: usize) -> Result<&'a [u8]> {
         at.checked_add(len)
             .and_then(|end| self.bytes.get(at..end))
-            .ok_or_else(|| PackError::malformed(self.what, format!("read of {len} bytes at {at} runs past the end")))
+            .ok_or_else(|| {
+                PackError::malformed(
+                    self.what,
+                    format!("read of {len} bytes at {at} runs past the end"),
+                )
+            })
     }
 
     pub(crate) fn u8(&self, at: usize) -> Result<u8> {
@@ -91,7 +96,8 @@ impl<'a> Reader<'a> {
     }
 
     pub(crate) fn usize32(&self, at: usize) -> Result<usize> {
-        usize::try_from(self.u32(at)?).map_err(|_| PackError::malformed(self.what, "offset too large"))
+        usize::try_from(self.u32(at)?)
+            .map_err(|_| PackError::malformed(self.what, "offset too large"))
     }
 
     pub(crate) fn bytes(&self, at: usize, len: usize) -> Result<&'a [u8]> {

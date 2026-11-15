@@ -69,7 +69,10 @@ impl<'a> ZipArchive<'a> {
         const WHAT: &str = "ZIP archive";
         let reader = Reader::new(bytes, WHAT);
         if bytes.len() < EOCD_LEN {
-            return Err(PackError::malformed(WHAT, "shorter than an end-of-central-directory record"));
+            return Err(PackError::malformed(
+                WHAT,
+                "shorter than an end-of-central-directory record",
+            ));
         }
         let lowest = bytes.len().saturating_sub(EOCD_LEN + 0xffff);
         let eocd = (lowest..=bytes.len() - EOCD_LEN)
@@ -91,12 +94,17 @@ impl<'a> ZipArchive<'a> {
         let cd_end = central_offset
             .checked_add(usize::try_from(cd_size).unwrap_or(usize::MAX))
             .filter(|&end| end <= eocd)
-            .ok_or_else(|| PackError::malformed(WHAT, "central directory runs past its end record"))?;
+            .ok_or_else(|| {
+                PackError::malformed(WHAT, "central directory runs past its end record")
+            })?;
         let mut entries = Vec::with_capacity(count);
         let mut at = central_offset;
         for _ in 0..count {
             if reader.u32(at)? != CENTRAL_SIGNATURE {
-                return Err(PackError::malformed(WHAT, "bad central directory record signature"));
+                return Err(PackError::malformed(
+                    WHAT,
+                    "bad central directory record signature",
+                ));
             }
             let made_by = reader.u16(at + 4)?;
             let flags = reader.u16(at + 8)?;
@@ -112,7 +120,8 @@ impl<'a> ZipArchive<'a> {
             if flags & FLAG_ENCRYPTED != 0 {
                 return Err(PackError::Unsupported("encrypted ZIP entry".into()));
             }
-            if compressed_size == 0xffff_ffff || size == 0xffff_ffff || local_offset == 0xffff_ffff {
+            if compressed_size == 0xffff_ffff || size == 0xffff_ffff || local_offset == 0xffff_ffff
+            {
                 return Err(PackError::Unsupported("ZIP64 entry".into()));
             }
             let raw_name = reader.bytes(at + 46, name_len)?;
@@ -130,7 +139,10 @@ impl<'a> ZipArchive<'a> {
             });
             at += 46 + name_len + extra_len + comment_len;
             if at > cd_end {
-                return Err(PackError::malformed(WHAT, "central directory record runs past the directory"));
+                return Err(PackError::malformed(
+                    WHAT,
+                    "central directory record runs past the directory",
+                ));
             }
         }
         Ok(Self {
@@ -168,7 +180,10 @@ impl<'a> ZipArchive<'a> {
         let at = usize::try_from(entry.local_offset)
             .map_err(|_| PackError::malformed("ZIP archive", "local header offset too large"))?;
         if reader.u32(at)? != LOCAL_SIGNATURE {
-            return Err(PackError::malformed("ZIP archive", format!("bad local header for {}", entry.name)));
+            return Err(PackError::malformed(
+                "ZIP archive",
+                format!("bad local header for {}", entry.name),
+            ));
         }
         let name_len = usize::from(reader.u16(at + 26)?);
         let extra_len = usize::from(reader.u16(at + 28)?);
@@ -188,11 +203,21 @@ impl<'a> ZipArchive<'a> {
         let data = match entry.method {
             0 => raw.to_vec(),
             8 => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, entry.size as usize)
-                .map_err(|error| PackError::malformed("ZIP archive", format!("{}: {error:?}", entry.name)))?,
-            other => return Err(PackError::Unsupported(format!("ZIP method {other} ({})", entry.name))),
+                .map_err(|error| {
+                    PackError::malformed("ZIP archive", format!("{}: {error:?}", entry.name))
+                })?,
+            other => {
+                return Err(PackError::Unsupported(format!(
+                    "ZIP method {other} ({})",
+                    entry.name
+                )));
+            }
         };
         if data.len() != entry.size as usize || crc32fast::hash(&data) != entry.crc32 {
-            return Err(PackError::malformed("ZIP archive", format!("{} fails its checksum", entry.name)));
+            return Err(PackError::malformed(
+                "ZIP archive",
+                format!("{} fails its checksum", entry.name),
+            ));
         }
         Ok(data)
     }
@@ -328,7 +353,9 @@ impl<W: Write> ZipWriter<W> {
         unix_mode: u32,
     ) -> Result<()> {
         if self.records.len() >= 0xfffe {
-            return Err(PackError::Unsupported("more than 65 534 ZIP entries".into()));
+            return Err(PackError::Unsupported(
+                "more than 65 534 ZIP entries".into(),
+            ));
         }
         let name_bytes = name.as_bytes().to_vec();
         let name_len = to_u16(name_bytes.len(), name)?;
@@ -388,10 +415,27 @@ impl<W: Write> ZipWriter<W> {
     ///
     /// # Errors
     /// As [`ZipWriter::add_raw`], and [`PackError::Malformed`] for a bad source entry.
-    pub fn copy_entry(&mut self, archive: &ZipArchive<'_>, entry: &ZipEntry, align: usize) -> Result<()> {
+    pub fn copy_entry(
+        &mut self,
+        archive: &ZipArchive<'_>,
+        entry: &ZipEntry,
+        align: usize,
+    ) -> Result<()> {
         let payload = archive.raw(entry)?;
-        let unix_mode = if entry.unix_mode == 0 { 0o100_644 } else { entry.unix_mode };
-        self.add_raw(&entry.name, entry.method, entry.crc32, entry.size, payload, align, unix_mode)
+        let unix_mode = if entry.unix_mode == 0 {
+            0o100_644
+        } else {
+            entry.unix_mode
+        };
+        self.add_raw(
+            &entry.name,
+            entry.method,
+            entry.crc32,
+            entry.size,
+            payload,
+            align,
+            unix_mode,
+        )
     }
 
     /// The number of entries written.
@@ -474,9 +518,23 @@ mod tests {
 
     fn sample() -> Vec<u8> {
         let mut writer = ZipWriter::new(Vec::new());
-        writer.add("a.txt", b"hello hello hello hello hello", EntryOptions::deflated()).unwrap();
-        writer.add("日本語/画像.png", &[1, 2, 3, 4, 5, 6, 7], EntryOptions::stored(4)).unwrap();
-        writer.add("lib/x.so", &[9; 100], EntryOptions::stored(4096)).unwrap();
+        writer
+            .add(
+                "a.txt",
+                b"hello hello hello hello hello",
+                EntryOptions::deflated(),
+            )
+            .unwrap();
+        writer
+            .add(
+                "日本語/画像.png",
+                &[1, 2, 3, 4, 5, 6, 7],
+                EntryOptions::stored(4),
+            )
+            .unwrap();
+        writer
+            .add("lib/x.so", &[9; 100], EntryOptions::stored(4096))
+            .unwrap();
         writer.finish().unwrap()
     }
 
@@ -485,7 +543,10 @@ mod tests {
         let bytes = sample();
         let zip = ZipArchive::parse(&bytes).unwrap();
         assert_eq!(zip.entries().len(), 3);
-        assert_eq!(zip.read(zip.find("a.txt").unwrap()).unwrap(), b"hello hello hello hello hello");
+        assert_eq!(
+            zip.read(zip.find("a.txt").unwrap()).unwrap(),
+            b"hello hello hello hello hello"
+        );
         let japanese = zip.find("日本語/画像.png").unwrap();
         assert_eq!(japanese.flags & FLAG_UTF8, FLAG_UTF8);
         assert_eq!(zip.read(japanese).unwrap(), [1, 2, 3, 4, 5, 6, 7]);
