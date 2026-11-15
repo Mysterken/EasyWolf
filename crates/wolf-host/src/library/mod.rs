@@ -20,6 +20,7 @@ use crate::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFile
 mod location;
 mod paths;
 mod start;
+mod state;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use location::test_support;
@@ -29,6 +30,7 @@ pub use paths::{
     hide_from_media_scanner,
 };
 pub use start::{PreparedStart, StartJob};
+pub use state::LibraryState;
 
 #[cfg(test)]
 mod tests;
@@ -181,14 +183,14 @@ pub trait GameLibrary {
     /// file manager). Never fails; the default does nothing.
     fn hide_from_media_scanner(&self) {}
 
-    /// Deletes the `.7z` or `.rar` file `path`, the original of a game that was unpacked into
-    /// the library. Only such a file directly in a games folder is deleted; the unpacked game
+    /// Deletes the `.zip`, `.7z` or `.rar` file `path`, the original of a game that was unpacked
+    /// into the library. Only such a file directly in a games folder is deleted; the unpacked game
     /// is not touched.
     ///
     /// # Errors
     ///
-    /// `path` is not a `.7z` or `.rar` file in a games folder, or cannot be deleted; the message
-    /// is for the player.
+    /// `path` is not a `.zip`, `.7z` or `.rar` file in a games folder, or cannot be deleted; the
+    /// message is for the player.
     fn delete_archive_file(&mut self, _path: &Path) -> Result<(), String> {
         Err("This archive cannot be deleted.".to_owned())
     }
@@ -278,6 +280,12 @@ pub trait GameLibrary {
         None
     }
 
+    /// Where the library remembers which games are new and when each was last played; `None`
+    /// when it remembers nothing (no card is new, and "Recent" has nothing to order by).
+    fn state(&self) -> Option<LibraryState> {
+        None
+    }
+
     /// Where the saves of the games are kept, for exporting and importing them; `None` when the
     /// library keeps them nowhere the app can reach, and the app shows nothing about saves.
     fn saves(&self) -> Option<SaveStore> {
@@ -361,9 +369,49 @@ pub fn scan_dirs(dirs: &[PathBuf], singles: &[PathBuf]) -> Vec<GameDescriptor> {
             games.push(game);
         }
     }
+    drop_extracted_archives(&mut games);
     games.extend(unextracted_archives(dirs, &games));
     games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
     games
+}
+
+/// Takes out of `games` each `.zip` game whose folder is next to it: after "Keep Archive" the
+/// unpacked game and the archive it came from are one game, not two cards. The folder is the
+/// one named like the archive, or the one with its slug (which a name with no Latin letters
+/// takes from the game's title). When the folder is gone, the archive is listed again.
+fn drop_extracted_archives(games: &mut Vec<GameDescriptor>) {
+    let folders: Vec<(Option<&Path>, String, &str)> = games
+        .iter()
+        .filter(|game| !game.is_archive)
+        .map(|game| {
+            let name = game
+                .source_path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            (game.source_path.parent(), name, game.slug.as_str())
+        })
+        .collect();
+    let extracted = |game: &GameDescriptor| {
+        let stem = game
+            .source_path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        folders.iter().any(|(parent, name, slug)| {
+            *parent == game.source_path.parent()
+                && (*name == stem || (game.slug != GENERIC_SLUG && *slug == game.slug))
+        })
+    };
+    let hidden: Vec<bool> = games
+        .iter()
+        .map(|game| game.is_archive && extracted(game))
+        .collect();
+    let mut at = 0;
+    games.retain(|_| {
+        at += 1;
+        !hidden[at - 1]
+    });
 }
 
 /// The slug of a source whose name has no Latin letters or digits: it names no game in
@@ -596,6 +644,9 @@ impl GameLibrary for DiskLibrary {
         if let Some(store) = self.metadata_store() {
             store.apply_all(&mut games);
         }
+        if let Some(state) = self.state() {
+            state.apply(&mut games);
+        }
         games
     }
 
@@ -678,11 +729,13 @@ impl GameLibrary for DiskLibrary {
 
     fn delete_archive_file(&mut self, path: &Path) -> Result<(), String> {
         let is_archive = path.extension().is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("7z") || extension.eq_ignore_ascii_case("rar")
+            ["zip", "7z", "rar"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
         });
         if !is_archive || !path.is_file() || !self.holds_path(path) {
             return Err(
-                "Only a .7z or .rar archive in the games folder can be deleted.".to_owned(),
+                "Only a .zip, .7z or .rar archive in the games folder can be deleted.".to_owned(),
             );
         }
         std::fs::remove_file(path)
@@ -714,6 +767,10 @@ impl GameLibrary for DiskLibrary {
 
     fn patches(&self) -> Option<&PatchStore> {
         self.patches.as_ref()
+    }
+
+    fn state(&self) -> Option<LibraryState> {
+        Some(LibraryState::new(self.paths.as_ref()?.state_dir.clone()))
     }
 
     fn saves(&self) -> Option<SaveStore> {

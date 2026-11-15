@@ -172,6 +172,39 @@ export component Dot inherits Rectangle {
     background: root.fg;
 }
 
+// The pill of a game that is played out of a `.zip` file: a card, a row and the game's sheet carry it.
+export component ZipBadge inherits Rectangle {
+    width: zip-text.preferred-width + 12px;
+    height: 16px;
+    border-radius: 4px;
+    background: Pal.surface-well.with-alpha(0.88);
+    border-width: 1px;
+    border-color: Pal.primary.with-alpha(0.45);
+    zip-text := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: "ZIP";
+        color: Pal.primary;
+        font-size: 9px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// The green dot of a game that was added and not played yet; `ring` is the color of what it sits on.
+export component NewDot inherits Rectangle {
+    in property <color> ring: Pal.surface-raised;
+    width: 9px;
+    height: 9px;
+    border-radius: 4.5px;
+    background: Pal.ok;
+    border-width: 1.5px;
+    border-color: root.ring;
+}
+
 // The round close button of a sheet: a cross.
 export component SheetClose inherits Rectangle {
     callback clicked();

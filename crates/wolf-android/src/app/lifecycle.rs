@@ -158,6 +158,7 @@ impl MobileApp {
                 };
                 match library.start(&game) {
                     Ok(session) => {
+                        self.note_launched(&game.slug);
                         self.begin(session, scope);
                         self.begin_controls(&game.slug, known, scan_files);
                     }
@@ -319,6 +320,7 @@ impl MobileApp {
         self.sync_saves();
         self.sync_location();
         self.refresh_settings();
+        self.clear_seen_notifications();
         self.request_redraw();
     }
 
@@ -369,6 +371,7 @@ impl MobileApp {
     /// The window gained or lost focus. Lifts are not delivered once it
     /// loses it; the system bars may be back when it gains it.
     pub(super) fn on_focus(&mut self, focused: bool) {
+        self.window_focused = focused;
         if focused {
             self.reapply_system_ui();
             // The system's All files access page may have run meanwhile.
@@ -376,6 +379,7 @@ impl MobileApp {
                 self.refresh_games();
                 self.refresh_settings();
             }
+            self.clear_seen_notifications();
         } else {
             self.flush_settings();
             self.modal_fingers.clear();
@@ -404,6 +408,7 @@ impl MobileApp {
     /// The activity lost its window: nothing may be drawn until the next
     /// `Resumed`, and no lift events will arrive for the fingers down.
     pub fn suspend(&mut self) {
+        self.window_focused = false;
         self.flush_settings();
         self.presenter = None;
         self.modal_fingers.clear();
@@ -436,6 +441,8 @@ impl MobileApp {
         self.presenter = Some(presenter);
         self.set_system_theme(theme);
         self.host.set_window_active(true);
+        self.window_focused = true;
+        self.clear_seen_notifications();
         self.audio.resume();
         self.timestep.reset(Instant::now());
         // The gap while the app was away is not a frame interval.

@@ -29,7 +29,10 @@ use wolf_host::{
 
 use crate::gpu::{LOCKED_GAME_FRAME_RATE_HZ, NO_FRAME_RATE_PREFERENCE_HZ};
 use crate::hardware_keys::{HardwareKeys, StickDirection, StickSteps, is_pad_start, merge, pad};
-use crate::importer::{ImportJob, PatchJob, RemoveJob, patch_name_for, plan_for};
+use crate::importer::{
+    DuplicateChoice, DuplicateMatch, ExistingGame, ImportJob, PatchJob, Placement, RemoveJob,
+    patch_name_for, plan_for,
+};
 use crate::input::{PadMode, PadOptions, TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene, OptionRow, PatchRow, SavesView};
 use crate::library::{GameLibrary, Session};
@@ -144,6 +147,28 @@ pub struct MobileApp {
     /// The hand-placed `.7z` / `.rar` the running import unpacks; once it is unpacked, the
     /// archive the player is asked about deleting.
     pending_archive_cleanup: Option<std::path::PathBuf>,
+    /// What the running import was started from, kept to start it again once the player answered
+    /// the question about a game that is in the library already.
+    import_request: Option<ImportRequest>,
+    /// The question about a duplicate that is up: the import it stopped and what it found.
+    pending_duplicate: Option<PendingDuplicate>,
+    /// The game of this slug is being unpacked in place from its `.zip`: its "new" mark stays as
+    /// it was, and the player is asked about the `.zip` when it is done.
+    pending_extract_preserve_new: Option<String>,
+    /// The running import replaces a game of the library: the game is not new for it.
+    import_replacing: bool,
+    /// The game the notification of the import (`NOTIFICATION_IMPORT`) says was added while the
+    /// app was away; the notification stays until that game is started or removed.
+    notification_import_slug: Option<String>,
+    /// An import that failed or was cancelled while the app was away left its notification: it
+    /// goes once the library is in front of the player again.
+    pending_clear_import_on_launcher: bool,
+    /// The same for the notification of a removal that ended while the app was away.
+    pending_clear_remove_on_launcher: bool,
+    /// The slug of the game being removed in the background; it cannot be starred or edited.
+    active_remove_slug: Option<String>,
+    /// The window has the focus (the app is in front of the player).
+    window_focused: bool,
     /// The game being read on a worker thread before it begins, if any.
     start_job: Option<StartGameJob>,
     /// The game being deleted from the library, if any.
@@ -278,6 +303,15 @@ impl MobileApp {
             update_check: None,
             import: None,
             pending_archive_cleanup: None,
+            import_request: None,
+            pending_duplicate: None,
+            pending_extract_preserve_new: None,
+            import_replacing: false,
+            notification_import_slug: None,
+            pending_clear_import_on_launcher: false,
+            pending_clear_remove_on_launcher: false,
+            active_remove_slug: None,
+            window_focused: false,
             start_job: None,
             remove_job: None,
             import_notice: NoticeThrottle::default(),

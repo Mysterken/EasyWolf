@@ -22,12 +22,15 @@ pub struct LibraryPaths {
     pub controls_dir: PathBuf,
     /// The patches laid over the games: `<patches_dir>/<slug>/<patch id>/`.
     pub patches_dir: PathBuf,
+    /// Which games are new and when each was last played: `<state_dir>/new_games.txt` and
+    /// `recent_games.txt` ([`super::LibraryState`]).
+    pub state_dir: PathBuf,
 }
 
 impl LibraryPaths {
     /// The paths of a library whose games and patches are below `library_root` (`Games`, `Patches`)
     /// and whose saves and per-game files are below `private_root` (`Saves`, `SavesBackup`,
-    /// `GameMetadata`, `GameSettings`, `GameControls`). The two are one folder where nothing
+    /// `GameMetadata`, `GameSettings`, `GameControls`, `LibraryState`). The two are one folder where nothing
     /// separates what the player may see from what the app keeps.
     pub fn under(library_root: &Path, private_root: &Path) -> Self {
         Self {
@@ -38,6 +41,7 @@ impl LibraryPaths {
             settings_dir: private_root.join("GameSettings"),
             controls_dir: private_root.join("GameControls"),
             patches_dir: library_root.join("Patches"),
+            state_dir: private_root.join("LibraryState"),
         }
     }
 

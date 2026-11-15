@@ -1033,6 +1033,8 @@ mod tests {
             game_version: None,
             is_installable: false,
             is_favorite: false,
+            is_new: false,
+            last_played: None,
         }
     }
 

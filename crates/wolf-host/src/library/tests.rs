@@ -295,6 +295,8 @@ fn a_game_that_vanished_is_an_error_for_the_player() {
         game_version: None,
         is_installable: false,
         is_favorite: false,
+        is_new: false,
+        last_played: None,
     };
     assert!(library.start(&gone).err().unwrap().contains("Missing"));
     let zipped = GameDescriptor {
@@ -365,23 +367,32 @@ fn the_original_archive_is_deleted_and_the_installed_game_stays() {
 }
 
 #[test]
-fn only_a_7z_or_rar_file_in_the_library_folder_is_deleted_as_an_archive() {
+fn only_an_archive_file_in_the_library_folder_is_deleted_as_an_archive() {
     let temp = library();
     let mut library = disk_library(&temp);
     let elsewhere = temp.write("Elsewhere/Mine.7z", b"7z");
     let notes = temp.0.join("Games/notes.txt");
-    let zip = temp.0.join("Games/Sample.zip");
     let folder = temp.0.join("Games/Fixture Game");
     let missing = temp.0.join("Games/missing.7z");
     let nested = temp.write("Games/Fixture Game/inner.7z", b"7z");
     let escaping = temp.0.join("Games/../Elsewhere/Mine.7z");
-    for refused in [
-        &elsewhere, &notes, &zip, &folder, &missing, &nested, &escaping,
-    ] {
+    for refused in [&elsewhere, &notes, &folder, &missing, &nested, &escaping] {
         assert!(library.delete_archive_file(refused).is_err(), "{refused:?}");
     }
-    assert!(elsewhere.is_file() && notes.is_file() && zip.is_file() && nested.is_file());
+    assert!(elsewhere.is_file() && notes.is_file() && nested.is_file());
     assert!(folder.is_dir());
+}
+
+#[test]
+fn a_zip_in_the_library_folder_is_deleted_and_one_outside_it_is_not() {
+    let temp = library();
+    let mut library = disk_library(&temp);
+    let inside = temp.0.join("Games/Sample.zip");
+    let outside = temp.write("Elsewhere/Mine.ZIP", b"PK");
+    assert!(library.delete_archive_file(&outside).is_err());
+    assert!(outside.is_file());
+    library.delete_archive_file(&inside).unwrap();
+    assert!(!inside.exists());
 }
 
 #[test]
@@ -470,6 +481,8 @@ fn only_a_game_in_the_library_folder_can_be_removed() {
         game_version: None,
         is_installable: false,
         is_favorite: false,
+        is_new: false,
+        last_played: None,
     };
     assert!(library.remove(&outside).is_err());
     assert!(temp.0.join("Elsewhere/Mine").is_dir());
@@ -1035,6 +1048,8 @@ fn a_game_that_vanished_fails_in_the_background_with_a_message() {
         game_version: None,
         is_installable: false,
         is_favorite: false,
+        is_new: false,
+        last_played: None,
     };
     let error = started_in_background(&mut library, &gone, false)
         .err()
@@ -1073,4 +1088,104 @@ fn a_start_job_whose_thread_could_not_be_spawned_ends_with_the_error() {
     let mut waited = StartJob::failed("Fixture", "no thread");
     assert_eq!(waited.wait().unwrap().err().as_deref(), Some("no thread"));
     assert!(waited.wait().is_none());
+}
+
+fn listed(games: &[GameDescriptor]) -> Vec<String> {
+    let mut slugs: Vec<String> = games.iter().map(|game| game.slug.clone()).collect();
+    slugs.sort();
+    slugs
+}
+
+#[test]
+fn a_zip_beside_the_folder_it_was_extracted_to_is_listed_once() {
+    let temp = library();
+    let zipped = zip(&[(b"Data/BasicData/Game.dat", &game_dat(), true)]);
+    temp.write("Games/Fixture Game.zip", &zipped);
+    let games = scan_dirs(&[temp.0.join("Games")], &[]);
+    assert_eq!(listed(&games), ["fixture-game", "packed-game", "sample"]);
+    assert!(
+        games
+            .iter()
+            .filter(|game| game.slug == "fixture-game")
+            .all(|game| !game.is_archive),
+        "the folder is the one that stays"
+    );
+}
+
+#[test]
+fn a_zip_whose_slug_is_a_folders_is_hidden_and_comes_back_when_the_folder_goes() {
+    let temp = library();
+    let zipped = zip(&[(b"Data/BasicData/Game.dat", &game_dat(), true)]);
+    // `Fixture-Game.zip` has the slug of `Fixture Game/` but not its name.
+    temp.write("Games/Fixture-Game.zip", &zipped);
+    let before = scan_dirs(&[temp.0.join("Games")], &[]);
+    assert!(
+        before
+            .iter()
+            .all(|game| !game.is_archive || game.slug == "sample")
+    );
+
+    std::fs::remove_dir_all(temp.0.join("Games/Fixture Game")).unwrap();
+    let after = scan_dirs(&[temp.0.join("Games")], &[]);
+    assert!(
+        after
+            .iter()
+            .any(|game| game.is_archive && game.slug == "fixture-game"),
+        "with no folder the zip is the game"
+    );
+}
+
+#[test]
+fn a_zip_beside_an_unrelated_folder_stays_listed() {
+    let temp = library();
+    let games = scan_dirs(&[temp.0.join("Games")], &[]);
+    assert!(
+        games
+            .iter()
+            .any(|game| game.is_archive && game.slug == "sample")
+    );
+}
+
+#[test]
+fn the_new_and_played_marks_are_kept_apart_from_the_games() {
+    let temp = TempDir::new();
+    let state = LibraryState::new(temp.0.join("state"));
+    assert!(state.new_slugs().is_empty());
+    state.mark_new("a");
+    state.mark_new("b");
+    state.mark_new("a");
+    assert_eq!(state.new_slugs().len(), 2, "marking twice keeps one mark");
+    assert!(state.clear_new("a"));
+    assert!(!state.clear_new("a"), "nothing left to clear");
+    assert_eq!(state.new_slugs().into_iter().collect::<Vec<_>>(), ["b"]);
+
+    state.record_played("b", 100);
+    state.record_played("b", 250);
+    assert_eq!(state.last_played().get("b"), Some(&250));
+    state.forget("b");
+    assert!(state.new_slugs().is_empty());
+    assert!(state.last_played().is_empty());
+}
+
+#[test]
+fn a_scan_carries_the_marks_to_the_games() {
+    let temp = library();
+    let mut library = disk_library(&temp);
+    let state = library.state().expect("a library with a private folder");
+    state.mark_new("sample");
+    state.record_played("fixture-game", 4242);
+    let games = library.scan();
+    let sample = games.iter().find(|game| game.slug == "sample").unwrap();
+    let fixture = games
+        .iter()
+        .find(|game| game.slug == "fixture-game")
+        .unwrap();
+    assert!(sample.is_new && !fixture.is_new);
+    assert_eq!(
+        (fixture.last_played, sample.last_played),
+        (Some(4242), None)
+    );
+    state.clear_new("sample");
+    let games = library.scan();
+    assert!(games.iter().all(|game| !game.is_new));
 }

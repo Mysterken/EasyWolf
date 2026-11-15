@@ -15,6 +15,8 @@ fn descriptor(title: &str, archive: bool) -> GameDescriptor {
         game_version: None,
         is_installable: false,
         is_favorite: false,
+        is_new: false,
+        last_played: None,
     }
 }
 
@@ -393,18 +395,16 @@ fn the_import_shows_its_progress_and_can_be_cancelled() {
         title: "Adding Game".to_owned(),
         fraction: 0.4,
         status: "12 of 340 files, 54 of 800 MB".to_owned(),
+        indeterminate: false,
     }));
     launcher.refresh();
     assert!(launcher.is_importing());
-    assert!(launcher.has_dialog());
+    assert!(!launcher.is_import_indeterminate());
+    // The library stays open to the touch while work runs (the host decides what a tap may start).
+    assert!(!launcher.has_dialog());
     dump("importing", &mut launcher);
-    // The library behind it takes no touch while it runs.
-    let (x, y) = launcher.spot(LauncherSpot::Card(0));
-    #[allow(clippy::cast_precision_loss)]
-    launcher.dispatch_pointer(x as f32, y as f32, PointerPhase::Press);
-    #[allow(clippy::cast_precision_loss)]
-    launcher.dispatch_pointer(x as f32, y as f32, PointerPhase::Release);
-    assert!(launcher.take_events().is_empty());
+    tap(&mut launcher, LauncherSpot::Card(0));
+    assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(0)]);
     tap(&mut launcher, LauncherSpot::CancelImport);
     assert_eq!(launcher.take_events(), [LauncherUiEvent::CancelImport]);
     assert!(launcher.back());
@@ -533,6 +533,8 @@ fn installable(title: &str) -> GameDescriptor {
         game_version: None,
         is_installable: true,
         is_favorite: false,
+        is_new: false,
+        last_played: None,
     }
 }
 
@@ -648,6 +650,7 @@ fn library_options_are_listed_and_chosen() {
 fn a_library_of_more_than_four_games_can_be_searched() {
     let mut launcher = launcher(6, SIZES[0]);
     assert_eq!(launcher.shown_games().len(), 6);
+    tap(&mut launcher, LauncherSpot::SearchToggle);
     tap(&mut launcher, LauncherSpot::Search);
     assert!(launcher.wants_text_input(), "the field has the focus");
     launcher.type_text("game 3");
@@ -1088,19 +1091,21 @@ fn counted_library() -> SlintLauncher {
 }
 
 #[test]
-fn the_sort_chip_cycles_the_five_orders_and_keeps_each_games_place() {
+fn the_sort_chip_cycles_the_orders_and_keeps_each_games_place() {
     let mut launcher = counted_library();
     assert_eq!(launcher.sort_mode(), LauncherSortMode::TitleAsc);
     // Titles A-Z ignoring case: Alpha(1) beta(0) Charlie(3) delta(2).
     assert_eq!(launcher.shown_games(), [1, 0, 3, 2]);
     for (mode, shown) in [
         (LauncherSortMode::TitleDesc, [2, 3, 0, 1]),
+        // No game is starred: the favorites-first order is the order by title.
+        (LauncherSortMode::FavoritesFirst, [1, 0, 3, 2]),
         // Most saves first, ties by title: delta 5, beta 2, Charlie 2, Alpha 0.
         (LauncherSortMode::MostSaves, [2, 0, 3, 1]),
         // Most patches first, ties by title: Alpha 3, Charlie 3, delta 1, beta 0.
         (LauncherSortMode::MostPatches, [1, 3, 2, 0]),
-        // No game is starred: the favorites-first order is the order by title.
-        (LauncherSortMode::FavoritesFirst, [1, 0, 3, 2]),
+        // No game was played: the order by title.
+        (LauncherSortMode::RecentlyPlayed, [1, 0, 3, 2]),
         (LauncherSortMode::TitleAsc, [1, 0, 3, 2]),
     ] {
         tap(&mut launcher, LauncherSpot::Sort);
@@ -1215,7 +1220,7 @@ fn with_no_favorite_the_filter_says_so_and_the_chips_stay_to_go_back() {
 #[test]
 fn the_favorites_first_order_puts_the_starred_games_ahead_each_group_by_title() {
     let mut launcher = starred_library(&[0, 2]);
-    for _ in 0..4 {
+    for _ in 0..2 {
         tap(&mut launcher, LauncherSpot::Sort);
         launcher.take_events();
     }
@@ -1380,6 +1385,7 @@ fn work_that_cannot_be_cancelled_shows_no_cancel_and_swallows_back() {
         title: "Removing Game 0".to_owned(),
         fraction: 0.5,
         status: "3 of 6 files".to_owned(),
+        indeterminate: false,
     };
     launcher.set_import(Some(&shown));
     launcher.set_import_cancellable(false);
@@ -1404,14 +1410,16 @@ fn work_that_cannot_be_cancelled_shows_no_cancel_and_swallows_back() {
 }
 
 #[test]
-fn a_library_that_outgrows_four_games_opens_its_search_once() {
+fn a_library_that_outgrows_four_games_leaves_its_search_shut() {
     let mut launcher = launcher(5, SIZES[0]);
-    assert!(launcher.is_search_open());
-    tap(&mut launcher, LauncherSpot::SearchToggle);
-    assert!(!launcher.is_search_open());
+    assert!(!launcher.is_search_open(), "a phone shows more cards first");
     let list = games(6);
     launcher.set_games(&list, vec![String::new(); 6]);
-    assert!(!launcher.is_search_open(), "a closed search stays closed");
+    assert!(!launcher.is_search_open());
+    tap(&mut launcher, LauncherSpot::SearchToggle);
+    assert!(launcher.is_search_open());
+    launcher.set_games(&games(7), vec![String::new(); 7]);
+    assert!(launcher.is_search_open(), "an open search stays open");
     launcher.set_games(&[], Vec::new());
     assert!(!launcher.is_search_open());
 }
@@ -1525,6 +1533,7 @@ fn the_cards_stay_where_their_spots_are_while_an_import_runs() {
         title: "Adding Game".to_owned(),
         fraction: 0.5,
         status: String::new(),
+        indeterminate: false,
     }));
     let (width, height) = launcher.size();
     let mut frame = vec![0u32; width as usize * height as usize];
@@ -1628,4 +1637,128 @@ fn the_theme_switches_the_palette_and_the_baked_text() {
     assert_eq!(launcher.text_color(), LIGHT_TEXT_COLOR);
     launcher.set_theme(ThemeMode::Dark);
     assert_eq!(launcher.text_color(), TEXT_COLOR);
+}
+
+#[test]
+fn a_new_game_carries_its_mark_to_the_card() {
+    let mut launcher = SlintLauncher::new();
+    let mut fresh = descriptor("Fresh", false);
+    fresh.is_new = true;
+    launcher.set_games(&[fresh, descriptor("Old", false)], vec![String::new(); 2]);
+    launcher.resize(SIZES[0].0, SIZES[0].1);
+    launcher.refresh();
+    let items = launcher.ui.get_games();
+    let marks: Vec<bool> = (0..2)
+        .map(|row| slint::Model::row_data(&items, row).unwrap().is_new)
+        .collect();
+    assert_eq!(marks, [true, false]);
+}
+
+#[test]
+fn a_library_that_grows_past_four_games_leaves_its_search_shut() {
+    let mut launcher = launcher(6, SIZES[0]);
+    launcher.refresh();
+    assert!(!launcher.wants_text_input());
+    launcher.set_games(&games(8), vec![String::new(); 8]);
+    launcher.refresh();
+    assert!(!launcher.wants_text_input(), "no search opens by itself");
+}
+
+#[test]
+fn a_notice_goes_by_itself_after_four_seconds_and_an_error_stays() {
+    let mut launcher = launcher(2, SIZES[0]);
+    launcher.set_message(Some("Game extracted"), true);
+    let deadline = launcher.notice_deadline().expect("a notice has a deadline");
+    assert!(launcher.has_message());
+    assert!(
+        launcher.is_animating(),
+        "the host keeps ticking until it goes"
+    );
+    launcher.expire_notice(deadline - Duration::from_millis(1));
+    assert!(launcher.has_message(), "not yet");
+    launcher.expire_notice(deadline);
+    assert!(!launcher.has_message());
+    assert_eq!(launcher.notice_deadline(), None);
+
+    launcher.set_message(Some("Cannot start"), false);
+    assert_eq!(
+        launcher.notice_deadline(),
+        None,
+        "an error sets no deadline"
+    );
+    launcher.expire_notice(deadline + Duration::from_secs(3600));
+    assert!(
+        launcher.has_message(),
+        "an error stays until it is dismissed"
+    );
+}
+
+#[test]
+fn the_recently_played_order_puts_the_latest_first_and_the_unplayed_by_title() {
+    let mut launcher = SlintLauncher::new();
+    let mut list = Vec::new();
+    for (title, played) in [
+        ("beta", Some(100)),
+        ("Alpha", None),
+        ("delta", Some(300)),
+        ("Charlie", Some(200)),
+        ("Bravo", None),
+    ] {
+        let mut game = descriptor(title, false);
+        game.last_played = played;
+        list.push(game);
+    }
+    launcher.set_games(&list, vec![String::new(); 5]);
+    launcher.resize(SIZES[1].0, SIZES[1].1);
+    launcher.refresh();
+    for _ in 0..5 {
+        tap(&mut launcher, LauncherSpot::Sort);
+    }
+    launcher.take_events();
+    launcher.refresh();
+    assert_eq!(launcher.sort_mode(), LauncherSortMode::RecentlyPlayed);
+    // delta 300, Charlie 200, beta 100, then the unplayed by title: Alpha, Bravo.
+    assert_eq!(launcher.shown_games(), [2, 3, 0, 1, 4]);
+}
+
+#[test]
+fn work_with_no_size_yet_shows_an_indeterminate_bar() {
+    let mut launcher = launcher(2, SIZES[0]);
+    let shown = |indeterminate| ImportShown {
+        title: "Extracting".to_owned(),
+        fraction: 0.0,
+        status: String::new(),
+        indeterminate,
+    };
+    launcher.set_import(Some(&shown(true)));
+    assert!(launcher.is_importing() && launcher.is_import_indeterminate());
+    assert!(launcher.is_animating(), "the bar moves");
+    launcher.set_import(Some(&shown(false)));
+    assert!(!launcher.is_import_indeterminate());
+    launcher.set_import(None);
+    assert!(!launcher.is_importing());
+}
+
+#[test]
+fn the_extract_row_and_the_duplicate_sheet_report_their_answers() {
+    let mut launcher = launcher(2, SIZES[0]);
+    launcher.set_extract_available(true);
+    launcher.ui.invoke_extract_game(1);
+    assert_eq!(launcher.take_events(), [LauncherUiEvent::ExtractGame(1)]);
+
+    launcher.ask_duplicate("\"Hero\" is already in the library.", true, true);
+    launcher.refresh();
+    assert!(launcher.has_dialog());
+    launcher.ui.invoke_duplicate_keep_both();
+    launcher.ui.invoke_duplicate_replace();
+    assert_eq!(
+        launcher.take_events(),
+        [
+            LauncherUiEvent::DuplicateKeepBoth,
+            LauncherUiEvent::DuplicateReplace
+        ]
+    );
+    assert!(launcher.back(), "back answers the sheet");
+    assert_eq!(launcher.take_events(), [LauncherUiEvent::DuplicateCancel]);
+    assert!(!launcher.has_dialog());
 }

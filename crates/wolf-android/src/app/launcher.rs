@@ -216,6 +216,12 @@ impl MobileApp {
             let Some(event) = scene.take_event() else {
                 return;
             };
+            if self.refuse_while_busy(event) {
+                continue;
+            }
+            let Mode::Launcher(scene) = &mut self.mode else {
+                return;
+            };
             match event {
                 LauncherEvent::Launch(index) => self.start_game(index),
                 LauncherEvent::OpenDetails(index) => self.show_controls_for(index),
@@ -253,6 +259,10 @@ impl MobileApp {
                 }
                 LauncherEvent::Remove(index) => self.remove_game(index),
                 LauncherEvent::InstallGame(index) => self.install_game(index),
+                LauncherEvent::ExtractGame(index) => self.extract_game(index),
+                LauncherEvent::DuplicateCancel
+                | LauncherEvent::DuplicateKeepBoth
+                | LauncherEvent::DuplicateReplace => self.answer_duplicate(event),
                 LauncherEvent::KeepArchive => self.pending_archive_cleanup = None,
                 LauncherEvent::DeleteArchive => self.delete_archive(),
                 LauncherEvent::OpenSettings => self.open_settings(),

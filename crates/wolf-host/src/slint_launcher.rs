@@ -40,6 +40,16 @@ pub enum LauncherUiEvent {
     Launch(usize),
     /// "Install Game" of the sheet of the `.7z` / `.rar` card `n`: unpack it into the library.
     InstallGame(usize),
+    /// "Extract Game" of the sheet of the `.zip` game `n`: unpack it in place, into a folder of the
+    /// library that keeps its slug. Only a front end that called
+    /// [`SlintLauncher::set_extract_available`] sees it.
+    ExtractGame(usize),
+    /// "Cancel" on the question [`SlintLauncher::ask_duplicate`] put, or the question was dismissed.
+    DuplicateCancel,
+    /// "Import Copy Anyway" or "Install Separately" on that question: keep both games.
+    DuplicateKeepBoth,
+    /// "Update / Replace Existing" on that question.
+    DuplicateReplace,
     /// "Keep Archive" on the question [`SlintLauncher::ask_delete_archive`] put, or the question
     /// was dismissed.
     KeepArchive,
@@ -293,6 +303,8 @@ pub enum LauncherSortMode {
     MostPatches = 3,
     /// The starred games first, each group by title.
     FavoritesFirst = 4,
+    /// The game started last first; the games never started follow, by title.
+    RecentlyPlayed = 5,
 }
 
 impl LauncherSortMode {
@@ -302,8 +314,31 @@ impl LauncherSortMode {
             2 => Self::MostSaves,
             3 => Self::MostPatches,
             4 => Self::FavoritesFirst,
+            5 => Self::RecentlyPlayed,
             _ => Self::TitleAsc,
         }
+    }
+
+    /// The order the sort chip steps through, from the one the player sees first.
+    const CYCLE: [Self; 6] = [
+        Self::RecentlyPlayed,
+        Self::TitleAsc,
+        Self::TitleDesc,
+        Self::FavoritesFirst,
+        Self::MostSaves,
+        Self::MostPatches,
+    ];
+
+    /// The mode `steps` places on (back with a negative number) in the chip's order.
+    fn stepped(self, steps: isize) -> Self {
+        let at = Self::CYCLE
+            .iter()
+            .position(|mode| *mode == self)
+            .unwrap_or(0);
+        let len = Self::CYCLE.len() as isize;
+        #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+        let next = (at as isize + steps).rem_euclid(len) as usize;
+        Self::CYCLE[next]
     }
 }
 
@@ -423,6 +458,9 @@ pub struct ImportShown {
     pub fraction: f32,
     /// "12 of 340 files, 54 of 800 MB".
     pub status: String,
+    /// The work knows no total yet (it is being read or prepared): the bar sweeps instead of
+    /// filling, and there is no percentage.
+    pub indeterminate: bool,
 }
 
 /// What the launcher keeps of a game to draw it again at another size.
@@ -442,6 +480,10 @@ struct Game {
     patches: u32,
     installable: bool,
     favorite: bool,
+    /// Added by an import and not played since.
+    is_new: bool,
+    /// When it was last started, in seconds since the Unix epoch.
+    last_played: Option<u64>,
 }
 
 /// What a state of the text the launcher shows asks: the strings behind its `Label`s.
@@ -451,6 +493,7 @@ struct Texts {
     message: String,
     confirm_saves_title: String,
     post_extract_game: String,
+    duplicate_message: String,
 }
 
 /// The characters Slint's embedded glyphs draw: printable ASCII.
@@ -528,9 +571,6 @@ fn index(value: usize) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
 
-/// How many orders the sub-header's sort chip steps through ([`LauncherSortMode`]).
-const SORT_MODES: i32 = 5;
-
 /// A component index as a place in a list, `None` for the "none" of -1.
 fn place(value: i32) -> Option<usize> {
     usize::try_from(value).ok()
@@ -561,6 +601,9 @@ pub struct SlintLauncher {
     patches: Vec<PatchData>,
     texts: Texts,
     message_is_notice: bool,
+    /// When the notice shown goes by itself, on the clock of [`slint_platform::now`]; `None` for
+    /// no message and for an error, which stays until it is dismissed.
+    notice_expires_at: Option<Duration>,
     font: Option<Arc<fontdue::Font>>,
     /// The last frame, premultiplied; empty until the first [`Self::resize`].
     buffer: Vec<PremultipliedRgbaColor>,
@@ -618,6 +661,7 @@ impl SlintLauncher {
             patches: Vec::new(),
             texts: Texts::default(),
             message_is_notice: false,
+            notice_expires_at: None,
             font: None,
             buffer: Vec::new(),
             size: (0, 0),
@@ -660,6 +704,10 @@ impl SlintLauncher {
         };
         ui.on_launch_game(with_index(LauncherUiEvent::Launch));
         ui.on_install_game(with_index(LauncherUiEvent::InstallGame));
+        ui.on_extract_game(with_index(LauncherUiEvent::ExtractGame));
+        ui.on_duplicate_cancel(push(LauncherUiEvent::DuplicateCancel));
+        ui.on_duplicate_keep_both(push(LauncherUiEvent::DuplicateKeepBoth));
+        ui.on_duplicate_replace(push(LauncherUiEvent::DuplicateReplace));
         ui.on_keep_archive(push(LauncherUiEvent::KeepArchive));
         // The path the sheet shows is for the eye: the host deletes the archive it asked about.
         ui.on_delete_archive_file({
@@ -730,14 +778,14 @@ impl SlintLauncher {
                 patches: patches.get(at).copied().unwrap_or(0),
                 installable: game.is_installable,
                 favorite: game.is_favorite,
+                is_new: game.is_new,
+                last_played: game.last_played,
             })
             .collect();
-        let before = place(self.ui.get_library_count()).unwrap_or(0);
         self.ui.set_library_count(index(self.games.len()));
-        // The search row comes out once the library outgrows four games, and goes with the library.
-        if self.games.len() > SEARCHABLE_FROM && before <= SEARCHABLE_FROM {
-            self.ui.set_search_open(true);
-        } else if self.games.is_empty() {
+        // The search row stays shut (a phone shows more cards) until the player opens it; it goes
+        // with the library.
+        if self.games.is_empty() {
             self.ui.set_search_open(false);
         }
         self.rebuild_games();
@@ -786,6 +834,12 @@ impl SlintLauncher {
         self.ui.get_search_open()
     }
 
+    /// Whether the front end unpacks a `.zip` game in place: the sheet of such a game then offers
+    /// "Extract Game" ([`LauncherUiEvent::ExtractGame`]).
+    pub fn set_extract_available(&mut self, available: bool) {
+        self.ui.set_extract_available(available);
+    }
+
     /// Whether the library keeps saves: the action sheet offers the Saves Manager.
     pub fn set_saves_available(&mut self, available: bool) {
         self.ui.set_saves_available(available);
@@ -825,12 +879,14 @@ impl SlintLauncher {
                         .set_import_title(self.label(&shown.title, 15.0, self.text_color()));
                 }
                 self.ui.set_import_progress(shown.fraction.clamp(0.0, 1.0));
+                self.ui.set_import_indeterminate(shown.indeterminate);
                 self.ui
                     .set_import_status(SharedString::from(shown.status.as_str()));
                 self.ui.set_is_importing(true);
             }
             None => {
                 self.ui.set_is_importing(false);
+                self.ui.set_import_indeterminate(false);
                 self.ui.set_import_cancellable(true);
             }
         }
@@ -1027,14 +1083,9 @@ impl SlintLauncher {
 
     /// The controller's shoulder buttons: the order of the games steps on (`forward`) or back.
     pub fn step_sort(&mut self, forward: bool) {
-        let modes = SORT_MODES;
-        let now = self.ui.get_sort_mode().rem_euclid(modes);
-        let next = if forward {
-            (now + 1) % modes
-        } else {
-            (now + modes - 1) % modes
-        };
-        self.ui.set_sort_mode(next);
+        let now = LauncherSortMode::from_index(self.ui.get_sort_mode());
+        let next = now.stepped(if forward { 1 } else { -1 });
+        self.ui.set_sort_mode(next as i32);
         self.apply_search();
         self.fresh = true;
     }
@@ -1065,15 +1116,30 @@ impl SlintLauncher {
         self.ui.get_import_cancellable()
     }
 
+    /// Whether a message (an error or a notice) shows at the bottom.
+    pub fn has_message(&self) -> bool {
+        self.ui.get_has_message()
+    }
+
     /// Whether the progress of work shows.
     pub fn is_importing(&self) -> bool {
         self.ui.get_is_importing()
     }
 
+    /// Whether the progress shown has no total (a bar that sweeps, no percentage).
+    pub fn is_import_indeterminate(&self) -> bool {
+        self.ui.get_import_indeterminate()
+    }
+
+    /// How long a notice (good news) shows before it goes by itself.
+    pub const NOTICE_SECONDS: u64 = 4;
+
     /// Shows `message` at the bottom (as good news when `notice`), or takes it away with `None`.
     pub fn set_message(&mut self, message: Option<&str>, notice: bool) {
         self.message_is_notice = notice;
         self.ui.set_message_is_notice(notice);
+        self.notice_expires_at = (message.is_some() && notice)
+            .then(|| slint_platform::now() + Duration::from_secs(Self::NOTICE_SECONDS));
         match message {
             Some(text) => {
                 self.texts.message = text.to_owned();
@@ -1158,6 +1224,33 @@ impl SlintLauncher {
     /// that was just unpacked into the library: the answer comes as
     /// [`LauncherUiEvent::DeleteArchive`] or [`LauncherUiEvent::KeepArchive`].
     pub fn ask_delete_archive(&mut self, title: &str, archive: &str) {
+        self.ui
+            .set_post_extract_heading(SharedString::from("Game Installed!"));
+        self.ask_delete_archive_sheet(title, archive);
+    }
+
+    /// [`Self::ask_delete_archive`] for a `.zip` that was unpacked in place ("Game Extracted!").
+    pub fn ask_delete_zip(&mut self, title: &str, archive: &str) {
+        self.ui
+            .set_post_extract_heading(SharedString::from("Game Extracted!"));
+        self.ask_delete_archive_sheet(title, archive);
+    }
+
+    /// Asks about a game being added that is in the library already (`message` words it, with the
+    /// title of the game the library has): the answer comes as [`LauncherUiEvent::DuplicateCancel`],
+    /// [`LauncherUiEvent::DuplicateKeepBoth`] or, when `can_replace` and not `exact`,
+    /// [`LauncherUiEvent::DuplicateReplace`].
+    pub fn ask_duplicate(&mut self, message: &str, exact: bool, can_replace: bool) {
+        self.texts.duplicate_message = message.to_owned();
+        self.ui
+            .set_duplicate_message(self.label(message, 13.0, self.text_color()));
+        self.ui.set_duplicate_exact(exact);
+        self.ui.set_duplicate_can_replace(can_replace);
+        self.ui.set_duplicate_open(true);
+        self.fresh = true;
+    }
+
+    fn ask_delete_archive_sheet(&mut self, title: &str, archive: &str) {
         let quoted = format!("'{title}'");
         self.ui
             .set_post_extract_title(self.label(&quoted, 14.0, self.text_color()));
@@ -1196,6 +1289,12 @@ impl SlintLauncher {
         )
     }
 
+    /// Closes the question [`SlintLauncher::ask_duplicate`] put, when the answer came by another
+    /// way than a tap on one of its buttons.
+    pub fn close_duplicate(&mut self) {
+        self.ui.set_duplicate_open(false);
+    }
+
     /// Whether a sheet or a question is up over the library.
     pub fn has_dialog(&self) -> bool {
         let ui = &self.ui;
@@ -1211,14 +1310,16 @@ impl SlintLauncher {
             || ui.get_confirm_saves_open()
             || ui.get_shared_ask_open()
             || ui.get_post_extract_archive_open()
-            || ui.get_is_importing()
+            || ui.get_duplicate_open()
     }
 
     /// The words of the question or sheet that is up, empty when none has any: what the player is
     /// asked, the removal's note, or where the games are kept on the add sheet.
     pub fn dialog_text(&self) -> String {
         let ui = &self.ui;
-        if ui.get_confirm_saves_open() {
+        if ui.get_duplicate_open() {
+            self.texts.duplicate_message.clone()
+        } else if ui.get_confirm_saves_open() {
             self.texts.confirm_saves_title.clone()
         } else if ui.get_post_extract_archive_open() {
             format!(
@@ -1241,7 +1342,10 @@ impl SlintLauncher {
     pub fn back(&mut self) -> bool {
         let ui = &self.ui;
         let mut events = self.events.borrow_mut();
-        if ui.get_confirm_saves_open() {
+        if ui.get_duplicate_open() {
+            ui.set_duplicate_open(false);
+            events.push(LauncherUiEvent::DuplicateCancel);
+        } else if ui.get_confirm_saves_open() {
             ui.set_confirm_saves_open(false);
             events.push(LauncherUiEvent::DeclineSavesImport);
         } else if ui.get_post_extract_archive_open() {
@@ -1250,11 +1354,6 @@ impl SlintLauncher {
         } else if ui.get_shared_ask_open() {
             ui.set_shared_ask_open(false);
             events.push(LauncherUiEvent::SkipSharedFolder);
-        } else if ui.get_is_importing() {
-            // Work that cannot be cancelled takes the key and does nothing.
-            if ui.get_import_cancellable() {
-                events.push(LauncherUiEvent::CancelImport);
-            }
         } else if ui.get_export_open() {
             // The work that runs cannot be closed over: the key is taken and does nothing.
             if ui.get_export_state() != PackageState::Running.index() {
@@ -1282,6 +1381,12 @@ impl SlintLauncher {
             ui.set_options_open(false);
         } else if ui.get_action_open() {
             ui.set_action_open(false);
+        } else if ui.get_is_importing() {
+            // Browsing goes on while work runs; with nothing else up, Back asks to cancel it. Work
+            // that cannot be cancelled takes the key and does nothing.
+            if ui.get_import_cancellable() {
+                events.push(LauncherUiEvent::CancelImport);
+            }
         } else {
             return false;
         }
@@ -1551,6 +1656,7 @@ impl SlintLauncher {
             remove_note: SharedString::from(game.remove_note.as_str()),
             is_installable: game.installable,
             is_favorite: game.favorite,
+            is_new: game.is_new,
         }
     }
 
@@ -1609,6 +1715,14 @@ impl SlintLauncher {
             LauncherSortMode::FavoritesFirst => {
                 shown.sort_by(|a, b| b.1.favorite.cmp(&a.1.favorite).then_with(|| by_title(a, b)));
             }
+            // The last started first; a game never started has none, which sorts below any.
+            LauncherSortMode::RecentlyPlayed => {
+                shown.sort_by(|a, b| {
+                    b.1.last_played
+                        .cmp(&a.1.last_played)
+                        .then_with(|| by_title(a, b))
+                });
+            }
         }
         let items: Vec<GameItem> = shown
             .into_iter()
@@ -1649,6 +1763,9 @@ impl SlintLauncher {
         let ask = self.texts.confirm_saves_title.clone();
         self.ui
             .set_confirm_saves_title(self.label(&ask, 17.0, self.text_color()));
+        let duplicate = self.texts.duplicate_message.clone();
+        self.ui
+            .set_duplicate_message(self.label(&duplicate, 13.0, self.text_color()));
         // The cards a sheet was opened for keep the title they had; they are shown again.
         let mut action = self.ui.get_action_item();
         if let Some(game) = place(action.id).and_then(|at| self.games.get(at)) {
@@ -1761,12 +1878,35 @@ impl SlintLauncher {
     pub fn advance(&mut self, step: Duration) {
         slint_platform::advance_clock(step);
         update_timers_and_animations();
+        self.expire_notice(slint_platform::now());
+    }
+
+    /// Takes a notice away once its time is up at `now` (an error is never taken away).
+    fn expire_notice(&mut self, now: Duration) {
+        if self
+            .notice_expires_at
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.notice_expires_at = None;
+            if self.message_is_notice {
+                self.set_message(None, true);
+                self.fresh = true;
+            }
+        }
+    }
+
+    /// When the notice shown goes away, on the clock [`Self::expire_notice`] reads.
+    #[cfg(test)]
+    fn notice_deadline(&self) -> Option<Duration> {
+        self.notice_expires_at
     }
 
     /// Whether something on the launcher is still moving (a flick, a bar), so the host should
     /// draw again and [`Self::advance`] even without input.
     pub fn is_animating(&self) -> bool {
         self.window.has_active_animations()
+            || self.notice_expires_at.is_some()
+            || self.is_importing()
     }
 
     /// Hands a pointer at window pixel `(x, y)` to the launcher. A press, a move and a release
@@ -1860,8 +2000,6 @@ impl SlintLauncher {
 /// and in the light one.
 const TEXT_COLOR: Color = Color::rgba(0xf8, 0xfa, 0xfc, 255);
 const LIGHT_TEXT_COLOR: Color = Color::rgba(0x11, 0x13, 0x18, 255);
-/// A library with more games than this has its search row out by itself.
-const SEARCHABLE_FROM: usize = 4;
 /// White, for the text on the message strip.
 const WHITE: Color = Color::rgba(255, 255, 255, 255);
 

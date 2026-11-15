@@ -163,6 +163,9 @@ public class EasyWolfActivity extends NativeActivity {
                 NotificationChannel channel = new NotificationChannel(
                         CHANNEL_ID_JOBS, "Background Tasks", NotificationManager.IMPORTANCE_LOW);
                 channel.setDescription("Progress of game imports and removals");
+                // A finished "Added ..." notification lights the app icon's badge until the game
+                // is started, so the player can tell a game is waiting.
+                channel.setShowBadge(true);
                 manager.createNotificationChannel(channel);
             }
         }
@@ -226,17 +229,18 @@ public class EasyWolfActivity extends NativeActivity {
                     .setContentTitle(title)
                     .setContentText(status)
                     .setOngoing(ongoing)
+                    // A finished notification goes when tapped; a running one stays.
+                    .setAutoCancel(!ongoing)
                     .setOnlyAlertOnce(true);
             if (max > 0) {
                 builder.setProgress(max, progress, false);
             } else if (ongoing) {
                 builder.setProgress(0, 0, true);
             }
-            if (!ongoing) {
-                builder.setAutoCancel(true);
-            }
-            // A tap returns to the app.
+            // A tap brings the running launcher to the front (the activity is single-task).
             Intent intent = new Intent(this, EasyWolfActivity.class);
+            intent.setAction(Intent.ACTION_MAIN);
+            intent.addCategory(Intent.CATEGORY_LAUNCHER);
             intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

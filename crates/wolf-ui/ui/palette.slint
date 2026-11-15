@@ -102,6 +102,8 @@ export struct GameItem {
     is-installable: bool,
     // The player starred it: a golden star on its card, and in the favorites filter.
     is-favorite: bool,
+    // Added by an import and not played since: a green dot on its card until it is started.
+    is-new: bool,
 }
 
 export struct PatchItem {
