@@ -649,12 +649,12 @@ fn picture_z_order_is_set_by_effect_28_and_read_by_field_23() {
 
 #[test]
 fn non_picture_updates_and_command_240_run_on() {
-    // 177 / 178 set Game.exe's flag and return 1; 240 is the
-    // dispatcher's default continuation.
+    // 177 / 178 set Game.exe's flag and return 1; 240 without a tileset to
+    // change (or short of its flags) changes nothing and goes on.
     let commands = [
         command(OPCODE_STOP_NON_PIC, &[0]),
         command(OPCODE_RESUME_NON_PIC, &[0]),
-        command(OPCODE_DEPRECATED_240, &[0]),
+        command(OPCODE_CHANGE_TILE_PASSABILITY, &[0]),
         command(121, &[2_000_000, 1, 0, 0]),
     ];
     let mut world = EventWorld::default();

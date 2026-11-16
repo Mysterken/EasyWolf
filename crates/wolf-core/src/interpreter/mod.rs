@@ -82,6 +82,7 @@ use crate::system_info::{
 use crate::text_codes::{
     Align, ExpandedText, FormatCode, TextSpan, expand, expand_regex_values, expand_values,
 };
+use crate::tile_passability::TilePassability;
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelves, Comparison, DbRef, EventScope, SYSTEM_BGM_PITCH,
@@ -280,8 +281,9 @@ pub const OPCODE_RETURN_TO_TITLE: u32 = 174;
 pub const OPCODE_STOP_NON_PIC: u32 = 177;
 /// Command 178: resume them.
 pub const OPCODE_RESUME_NON_PIC: u32 = 178;
-/// Command 240, which Game.exe's dispatcher passes over.
-pub const OPCODE_DEPRECATED_240: u32 = 240;
+/// Command 240: change the passability flags of a tile slot of the map's
+/// tileset, or restore them all ([`crate::tile_passability::TilePassability`]).
+pub const OPCODE_CHANGE_TILE_PASSABILITY: u32 = 240;
 /// Command 242: overwrite a rectangle of map tiles.
 pub const OPCODE_OVERWRITE_MAP_CHIPS: u32 = 242;
 /// Command 281: scroll the screen, lock it or return it to the hero.
@@ -607,6 +609,10 @@ pub struct EventWorld {
     /// The tileset ID command 241 last asked for, which the host loads for
     /// the map shown and clears.
     pub tileset_request: Option<u32>,
+    /// The passability flags of the map's tileset as command 240 changed
+    /// them, and as the tileset loaded. The host rebases it whenever it
+    /// loads a tileset and copies the changes into the tileset it draws with.
+    pub tile_passability: TilePassability,
     /// The Game.exe save the running game was loaded from (command 220),
     /// which a later save is written over; none for a game that was not
     /// loaded.
@@ -1565,6 +1571,7 @@ impl EventInterpreter {
             map_chip_overwrites,
             click_move,
             tileset_request,
+            tile_passability,
             loaded_save,
             no_clip: _,
         } = world;
@@ -1883,6 +1890,18 @@ impl EventInterpreter {
                 OPCODE_CLICK_MOVE => {
                     *click_move = command.int_args.first().copied();
                     click_move.is_some()
+                }
+                OPCODE_CHANGE_TILE_PASSABILITY => {
+                    // The flags are read raw; the target resolves a variable
+                    // reference. A command short of its arguments does nothing.
+                    if let [raw_target, raw_flags, ..] = command.int_args.as_slice() {
+                        tile_passability.change(
+                            *raw_target,
+                            scope.get_int(*raw_target),
+                            *raw_flags,
+                        );
+                    }
+                    true
                 }
                 OPCODE_CHANGE_TILESET => {
                     let tileset = command.int_args.first().map(|&raw| scope.get_int(raw));
@@ -2292,7 +2311,7 @@ impl EventInterpreter {
                     self.running = None;
                     return Some(InterpreterSignal::ReturnToTitle);
                 }
-                OPCODE_STOP_NON_PIC | OPCODE_RESUME_NON_PIC | OPCODE_DEPRECATED_240 => {
+                OPCODE_STOP_NON_PIC | OPCODE_RESUME_NON_PIC => {
                     // Game.exe only flips the flag
                     // which nothing in the core reads.
                     true

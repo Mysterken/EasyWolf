@@ -258,12 +258,18 @@ impl<'a> MapCollision<'a> {
     }
 
     /// Whether `grid` was built from this tileset: its base chip file and
-    /// flag count are the tileset's (cheap enough to ask every tick).
+    /// passability flags are the tileset's (cheap enough to ask every tick; a
+    /// command 240 that changed a flag makes it false).
     pub fn is_tileset_of(&self, grid: &MapGrid) -> bool {
         match &grid.tileset {
             Some(held) => {
                 held.chip == self.tileset.base_tileset_file.as_str()
                     && held.passability.len() == self.tileset.passability_flags.len()
+                    && held
+                        .passability
+                        .iter()
+                        .zip(&self.tileset.passability_flags)
+                        .all(|(&held, &flags)| held.cast_unsigned() == flags)
             }
             None => !has_saved_autotile_count(self.tileset.auto_tile_files.len()),
         }

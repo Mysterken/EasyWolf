@@ -983,6 +983,7 @@ impl EngineHost {
             .apply_window_defaults(&mut host.events.world.variables);
         host.events.hero_full_hitbox = loaded.system_info.hero_full_hitbox;
         host.events.adjusted_version = loaded.system_info.adjusted_version;
+        host.rebase_tile_passability();
         host.events.tile_size = i32::try_from(loaded.tile_size).unwrap_or(i32::MAX);
         host.events.character_settings = loaded.system_info.character_settings;
         host.events.event_speed_table = loaded.system_info.event_speed_table;
@@ -1140,6 +1141,7 @@ impl EngineHost {
         let signal = self
             .events
             .tick(&mut self.player, &input, &self.map.events, &world);
+        self.sync_tile_passability();
         match signal {
             // The interpreter started the transfer's transition;
             // the frame shown before the move is copied below.

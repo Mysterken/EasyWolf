@@ -4434,3 +4434,131 @@ fn half_tile_route_steps_work_in_whole_tile_games() {
         "event moved 1 half-tile right (4 -> 5) then 1 full tile right (5 -> 7)"
     );
 }
+
+/// A 9 x 9 map whose column 4, rows 0..=4, is autotile slot 1 (a canopy),
+/// under a tileset whose slot 1 holds `canopy_flags`.
+fn canopy(canopy_flags: u32) -> (WolfMap, WolfTileSet) {
+    let mut tiles = vec![0; 81];
+    for row in 0..5 {
+        tiles[row * 9 + 4] = 2 * crate::collision::AUTOTILE_ID_BASE + 4444;
+    }
+    let mut tileset = tileset(&[]);
+    tileset.passability_flags[1] = canopy_flags;
+    (map(9, 9, &[&tiles]), tileset)
+}
+
+/// The tick (from 1) on which the hero, standing below the canopy, starts the
+/// step up that an autorun event's `commands` end with, after `ticks`.
+fn hero_step_tick(
+    commands: Vec<EventCommand>,
+    (map, tileset): &(WolfMap, WolfTileSet),
+    ticks: usize,
+) -> (Option<usize>, EventRunner) {
+    let world = MapCollision::new(map, tileset);
+    let events = [visible(test_event(0, 0, 0, TRIGGER_AUTORUN, commands))];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 5);
+    let idle = held(None, false);
+    for tick in 1..=ticks {
+        runner.tick(&mut player, &idle, &events, &world);
+        if player.is_moving {
+            return (Some(tick), runner);
+        }
+    }
+    (None, runner)
+}
+
+#[test]
+fn command_240_opens_the_canopy_for_a_route_of_the_same_tick() {
+    let walk_up = || move_route(-2, ROUTE_SKIP | ROUTE_WAIT, &[(3, &[])]);
+    let open = hero_step_tick(vec![walk_up()], &canopy(0), 8).0;
+    let first = open.expect("the hero walks over open ground");
+    // Blocked as the tileset loaded, the skipped step never starts ...
+    let blocked = hero_step_tick(vec![walk_up()], &canopy(ALL_BLOCKED), 8);
+    assert_eq!(blocked.0, None);
+    // ... until command 240 made slot 1 STAR_ABOVE just before it, which takes the
+    // step on the very tick the open ground does: no tick passes in between.
+    let (opened, runner) = hero_step_tick(
+        vec![command(240, &[1, 16]), walk_up()],
+        &canopy(ALL_BLOCKED),
+        8,
+    );
+    assert_eq!(opened, Some(first));
+    assert_eq!(runner.world.tile_passability.live()[1], 0x10);
+}
+
+#[test]
+fn command_240_reset_blocks_the_canopy_again_within_the_tick() {
+    let walk_up = || move_route(-2, ROUTE_SKIP | ROUTE_WAIT, &[(3, &[])]);
+    let commands = vec![
+        command(240, &[1, 16]),
+        command(240, &[-1_000_000, 0]),
+        walk_up(),
+    ];
+    let (step, runner) = hero_step_tick(commands, &canopy(ALL_BLOCKED), 8);
+    assert_eq!(step, None, "the reset is as immediate as the change");
+    assert_eq!(runner.world.tile_passability.live()[1], ALL_BLOCKED);
+}
+
+#[test]
+fn command_240_slots_follow_the_tilesets_autotile_count() {
+    // A tileset of 31 autotile files (the test tileset names none: the same layout).
+    let (map, tileset) = canopy(0);
+    let commands = vec![
+        command(240, &[8, 100]),
+        command(240, &[-11, 101]),
+        command(240, &[-19, 102]),
+    ];
+    let (_, runner) = hero_step_tick(commands.clone(), &(map.clone(), tileset), 3);
+    let live = runner.world.tile_passability.live();
+    assert_eq!(
+        (
+            live[crate::collision::BASE_TILE_SLOT_OFFSET],
+            live[8],
+            live[16]
+        ),
+        (100, 101, 102)
+    );
+    // Fifteen files leave the upper autotiles out and variable 0 (16: base tile 0) moves up.
+    let mut v2 = canopy(0).1;
+    v2.auto_tile_files = vec![WolfString::default(); 15];
+    let mut commands = commands;
+    commands.push(command(121, &[2_000_000, 16, 0, 0]));
+    commands.push(command(240, &[2_000_000, 1_000_001]));
+    let (_, runner) = hero_step_tick(commands, &(map, v2), 3);
+    let live = runner.world.tile_passability.live();
+    assert_eq!(live[16], 0, "-19 is no chip of 15 files");
+    assert_eq!(live[crate::collision::BASE_TILE_SLOT_OFFSET], 1_000_001);
+}
+
+#[test]
+fn the_map_grid_follows_the_flags_command_240_changed() {
+    let (map, mut tileset) = canopy(ALL_BLOCKED);
+    tileset.auto_tile_files = vec![WolfString::new("auto.png"); 31];
+    let world = MapCollision::new(&map, &tileset);
+    let events = [visible(test_event(
+        0,
+        0,
+        0,
+        TRIGGER_AUTORUN,
+        vec![command(240, &[1, 16])],
+    ))];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 5);
+    let idle = held(None, false);
+    runner.tick(&mut player, &idle, &events, &world);
+    let held_flag = |runner: &EventRunner| {
+        let grid = &runner.world.map_info.grid;
+        grid.tileset.as_ref().map(|tileset| tileset.passability[1])
+    };
+    assert_eq!(held_flag(&runner), Some(ALL_BLOCKED.cast_signed()));
+    // The tick after the one that ran 240 shows the flags it left, even where the
+    // host (as here) has not copied them into its tileset.
+    for _ in 0..2 {
+        runner.tick(&mut player, &idle, &events, &world);
+    }
+    assert_eq!(runner.world.tile_passability.live()[1], 0x10);
+    assert_eq!(held_flag(&runner), Some(0x10));
+}

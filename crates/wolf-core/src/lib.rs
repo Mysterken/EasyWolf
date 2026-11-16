@@ -106,6 +106,7 @@ pub mod screen_position;
 pub mod string_command;
 pub mod system_info;
 pub mod text_codes;
+pub mod tile_passability;
 pub mod transition;
 pub mod variables;
 pub mod xy_array;
@@ -171,6 +172,7 @@ pub use text_codes::{
     Align, DialogControl, ExpandedText, InlineImage, LayoutCode, MAX_ICON_ID, TextLine, TextSpan,
     icon_file,
 };
+pub use tile_passability::TilePassability;
 pub use transition::{ScreenCapture, ScreenTransition, Transition, TransitionOverlay};
 pub use variables::{
     CommonSelf, CommonSelves, EventScope, RESET_BY_F12, RESET_BY_TITLE_COMMAND,
