@@ -1329,13 +1329,13 @@ fn info_reads_characters() {
 }
 
 /// [`info_map`] with a 4 x 3 grid of 2 layers: tile `100 + cell` on
-/// layer 0, `7` on layer 1 at (1, 1) only, tag 3 at (1, 1), a wall at
+/// layer 0, `7` on layer 1 at (1, 1) only (`NO_TILE` elsewhere), tag 3 at (1, 1), a wall at
 /// (2, 1); event 7 stands on tile (4, 3) off the grid, and event 12 on
 /// (2, 2) is solid.
 fn gridded_info_map() -> MapInfo {
     use wolf_core::map_info::MapGrid;
     let mut tiles: Vec<u32> = (0..12).map(|cell| 100 + cell).collect();
-    tiles.extend((0..12).map(|cell| if cell == 5 { 7 } else { 0 }));
+    tiles.extend((0..12).map(|cell| if cell == 5 { 7 } else { u32::MAX }));
     let mut tags = vec![0; 12];
     tags[5] = 3;
     // Layer 0 tags (1, 1) with 2, layer 1 with 3.
@@ -1354,6 +1354,7 @@ fn gridded_info_map() -> MapInfo {
         tags,
         layer_tags,
         passable,
+        tag_numbers: std::sync::Arc::default(),
         tileset: None,
     });
     map
@@ -1394,7 +1395,7 @@ fn info_reads_map_coordinates() {
     );
     assert_eq!(
         values[..17],
-        [3, 0, 12, -1, 0, 1, 1, 1, 2, 3, 0, 1, 0, 7, 100, 105, 7]
+        [3, 0, 12, -1, 0, 1, 1, 1, 2, 3, 0, 1, 0, 23, 116, 121, 23]
     );
     assert_eq!(values[18..], [0, 0, 0]);
     assert_eq!(skipped, [10, 17]);
@@ -1413,7 +1414,7 @@ fn info_reads_map_coordinates_in_half_tiles_through_references() {
         2,
     );
     // The second tile is off the grid: the chip reads 0.
-    assert_eq!(values, [105, 0]);
+    assert_eq!(values, [121, 0]);
     assert_eq!(skipped, [] as [usize; 0]);
 }
 

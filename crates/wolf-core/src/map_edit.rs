@@ -12,7 +12,7 @@ use crate::collision::{AUTOTILE_ID_BASE, NO_TILE};
 
 /// Autotile slots of a v2.0x tileset (the blank one and 15 more); an
 /// internal slot from here on is a base tile (`slot - 16`).
-const AUTOTILE_SLOTS: i32 = 16;
+pub(crate) const AUTOTILE_SLOTS: i32 = 16;
 /// The cell value of an autotile with every quarter at the interior.
 const INTERIOR_PATTERN: u32 = 4444;
 

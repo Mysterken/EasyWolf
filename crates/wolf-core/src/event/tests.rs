@@ -4562,3 +4562,30 @@ fn the_map_grid_follows_the_flags_command_240_changed() {
     assert_eq!(runner.world.tile_passability.live()[1], 0x10);
     assert_eq!(held_flag(&runner), Some(0x10));
 }
+
+#[test]
+fn replaying_this_ticks_overwrites_updates_the_snapshot_without_touching_the_cached_grid() {
+    let (map, tileset) = floor();
+    let collision = MapCollision::new(&map, &tileset);
+    let cached = Arc::new(collision.grid());
+    let mut snapshot = Arc::clone(&cached);
+    let overwrite = ChipOverwrite {
+        layer: 0,
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 1,
+        tile: 1,
+    };
+    replay_overwrites(&mut snapshot, &[]);
+    assert!(Arc::ptr_eq(&snapshot, &cached), "nothing pending: no copy");
+    replay_overwrites(&mut snapshot, &[overwrite]);
+    assert_eq!(snapshot.tiles[9 + 1], 1);
+    assert_eq!(snapshot.tiles[9 + 2], 1);
+    assert_eq!(snapshot.tiles[9], 0);
+    assert_eq!(
+        cached.tiles[9 + 1],
+        0,
+        "the cache still mirrors the host's map"
+    );
+}

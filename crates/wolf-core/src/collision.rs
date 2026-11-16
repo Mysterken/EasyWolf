@@ -1,8 +1,10 @@
 //! Tile passability: the [`CollisionWorld`] interface and its map-backed implementation.
 
+use std::sync::Arc;
+
 use wolf_parsers::tileset::passability::{
     ALL_BLOCKED, COUNTER, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, QUARTER_TILE,
-    RIGHT_BLOCKED, UP_BLOCKED,
+    RIGHT_BLOCKED, STAR_ABOVE, UP_BLOCKED,
 };
 use wolf_parsers::tileset::{AUTOTILE_COUNT_V209, AUTOTILE_COUNT_V210};
 use wolf_parsers::{WolfMap, WolfTileSet};
@@ -107,6 +109,31 @@ pub struct MapCollision<'a> {
     pub map: &'a WolfMap,
     /// The tileset whose passability flags apply to the map's tiles.
     pub tileset: &'a WolfTileSet,
+}
+
+/// The tag number of the tile `raw` under a tileset's `tag_numbers` (indexed
+/// by tile slot, [`MapCollision::tile_slot`]); 0 for a slot it does not define.
+pub(crate) fn tile_tag(tag_numbers: &[u8], raw: u32) -> u8 {
+    tag_numbers
+        .get(MapCollision::tile_slot(raw))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Whether a cell is open on all four edges, given the passability slots of
+/// its non-empty tiles from the top layer down: the first tile that is
+/// neither a star nor "match layer below" decides, and a cell with none is
+/// open. A slot `flags` does not define blocks.
+pub(crate) fn stack_fully_passable(
+    mut slots: impl Iterator<Item = usize>,
+    flags: PassabilityFlags<'_>,
+) -> bool {
+    let deciding = slots.find(|&slot| {
+        flags
+            .get(slot)
+            .is_none_or(|f| f & (STAR_ABOVE | MATCH_LAYER_BELOW) == 0)
+    });
+    deciding.is_none_or(|slot| flags.get(slot).is_some_and(|f| f & ALL_BLOCKED == 0))
 }
 
 /// A `u32` count or ID as an index (`usize` is at least 32 bits wide on every
@@ -253,6 +280,7 @@ impl<'a> MapCollision<'a> {
             tags,
             layer_tags,
             passable,
+            tag_numbers: Arc::from(self.tileset.tag_numbers.as_slice()),
             tileset: self.map_tileset(),
         }
     }
@@ -302,15 +330,21 @@ impl<'a> MapCollision<'a> {
             .map
             .tiles
             .get(layer.checked_mul(self.stride()?)?.checked_add(cell)?)?;
-        self.tileset.tag_number(Self::tile_slot(raw))
+        Some(tile_tag(&self.tileset.tag_numbers, raw))
     }
 
     /// Whether `(x, y)` is on the map and open on all four edges: the tiles
     /// Auto Move paths may use ("all tiles fully passable (1x1)").
     pub fn is_fully_passable(&self, x: i32, y: i32) -> bool {
-        Direction::CARDINAL
-            .iter()
-            .all(|&edge| self.edge_open(x, y, edge))
+        let Some(cell) = self.cell_index(x, y) else {
+            return false;
+        };
+        stack_fully_passable(
+            (0..self.layers())
+                .rev()
+                .filter_map(|layer| self.slot_at(cell, layer)),
+            PassabilityFlags::Unsigned(&self.tileset.passability_flags),
+        )
     }
 
     /// Whether a tile of any layer at `(x, y)` has the counter attribute
