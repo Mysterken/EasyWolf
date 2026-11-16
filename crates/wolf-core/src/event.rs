@@ -1405,6 +1405,9 @@ impl EventRunner {
         self.apply_step_units(player);
         self.refresh_map_info(player, events, collision);
         self.world.pictures.set_camera(self.world.variables.camera);
+        self.world.pictures.set_keep_erased_effects(
+            self.adjusted_version < crate::picture::ERASE_RESETS_EFFECTS_VERSION,
+        );
         let repeat = RepeatSettings::from_system(
             |n| self.world.variables.system_var(n),
             self.world.frame_step,
@@ -1423,29 +1426,19 @@ impl EventRunner {
         let read_control = self
             .read_keys
             .advance(&self.with_walk_key(keys_in), &repeat);
-        // A parallel runner with an open prompt resumes without presses: its
-        // message window takes the answer after the hero's input, like the
-        // main event's.
+        // A parallel runner with an open prompt resumes without presses (its message window
+        // takes the answer after the hero's input, like the main event's); the runners
+        // strip them per run, so a sibling waiting on a press still sees the edge.
         let map_prompt = self.parallel_events.has_prompt();
         let common_prompt = self.parallel.has_prompt();
         // The main event's open prompt: it takes its answer after the hero's input.
         let prompt_open = self.interpreter.has_prompt();
-        let map_read_control = if map_prompt {
-            read_control.without_presses()
-        } else {
-            read_control
-        };
-        let common_read_control = if common_prompt {
-            read_control.without_presses()
-        } else {
-            read_control
-        };
         let scope = trigger_scope(self.map_id);
         self.publish_event_active(scope);
         self.world.screen_shake.tick();
         self.world.map_zoom.tick();
         self.world.screen_scroll.tick();
-        let map_parallel = self.update_map_events(player, events, collision, map_read_control);
+        let map_parallel = self.update_map_events(player, events, collision, read_control);
         let steering = self.hero_direction(control);
         self.move_hero(player, steering, events, collision);
         self.refresh_map_info(player, events, collision);
@@ -1486,7 +1479,7 @@ impl EventRunner {
             None
         } else {
             self.parallel
-                .tick(common_read_control, &mut self.world, self.map_id)
+                .tick(read_control, &mut self.world, self.map_id)
         };
         // ... or one a common event's parallel interpreter ran.
         let live_tileset = self.live_tileset(collision);

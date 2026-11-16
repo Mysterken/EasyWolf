@@ -2086,6 +2086,82 @@ fn a_text_picture_zoom_is_a_percentage_of_the_scaled_box() {
     assert!(bottom > 8 && bottom <= 16, "{bottom}");
 }
 
+/// "I" with a 4-pixel red border in a text picture whose 8 x 8 layout box has its
+/// top-left at (20, 20) on a black 60 x 60 frame, zoomed `zoom` percent and
+/// turned by `angle` about its top-left (anchor `TopLeft`).
+fn bordered_text(zoom: i32, angle: i32) -> FrameBuffer {
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        angle: Some(angle),
+        zoom_width: Some(zoom),
+        zoom_height: Some(zoom),
+        ..at(20, 20)
+    };
+    // Row 1 of the palette is the border's color: a black border would not
+    // show on the black frame.
+    let mut fonts = bitmap();
+    fonts.set_palette(vec![Color::WHITE, Color::RED]);
+    let text = expand("\\wE[4]\\cE[1]I", |_, _| None);
+    show(&mut pictures, 1, PictureSource::Text(text), change);
+    let mut fb = FrameBuffer::new(60, 60);
+    render_pictures(
+        &mut fb,
+        &fonts,
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+    );
+    fb
+}
+
+/// The width and height of the pixels `fb` lights.
+fn drawn_size(fb: &FrameBuffer) -> (i64, i64) {
+    let (left, top, right, bottom) = drawn_box(fb);
+    (
+        i64::from(right) - i64::from(left),
+        i64::from(bottom) - i64::from(top),
+    )
+}
+
+#[test]
+fn zoomed_text_keeps_the_border_outside_its_layout_box() {
+    let (w, h) = drawn_size(&bordered_text(100, 0));
+    // The unzoomed border leaves the 8 x 8 box at (20, 20) by 4 pixels at
+    // the top: the glyph and its border are taller than the box.
+    assert!(drawn_box(&bordered_text(100, 0)).1 <= 16);
+    // Doubled, the box is 16 x 16 at the same top-left and the border 8
+    // pixels wide: it still leaves the box above its top edge, twice as far,
+    // and the lit area is twice the size, none of it cut at the box.
+    let doubled = bordered_text(200, 0);
+    let (_, top, _, _) = drawn_box(&doubled);
+    assert!(top <= 12, "clipped at the box's top: {top}");
+    let (zw, zh) = drawn_size(&doubled);
+    assert!(
+        (zw - 2 * w).abs() <= 2 && (zh - 2 * h).abs() <= 2,
+        "{zw}x{zh} of {w}x{h}"
+    );
+}
+
+#[test]
+fn turned_text_keeps_the_border_outside_its_layout_box() {
+    // A turn moves the lit area, never changes its size: half a turn
+    // leaves the plain text's, the border and shadow cut off at the layout
+    // box would leave only the box's 8 x 8.
+    let plain = drawn_size(&bordered_text(100, 0));
+    let half = drawn_size(&bordered_text(100, 1800));
+    assert!(
+        (half.0 - plain.0).abs() <= 1 && (half.1 - plain.1).abs() <= 1,
+        "{half:?} of {plain:?}"
+    );
+    // Zoomed and turned: twice the plain text's size.
+    let doubled = drawn_size(&bordered_text(200, 1800));
+    assert!(
+        (doubled.0 - 2 * plain.0).abs() <= 2 && (doubled.1 - 2 * plain.1).abs() <= 2,
+        "{doubled:?} of {plain:?}"
+    );
+}
+
 #[test]
 fn turned_text_pictures_keep_their_zoom() {
     let (l, t, r, b) = drawn_box(&zoomed_text((100, 100), 900));
@@ -2640,6 +2716,98 @@ fn pictures_clipped_by_the_frame_draw_what_a_larger_canvas_shows() {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fill_rect_matches_the_per_pixel_put_loop() {
+    let colors = [
+        Color {
+            r: 200,
+            g: 90,
+            b: 30,
+            a: 255,
+        },
+        Color {
+            r: 10,
+            g: 250,
+            b: 120,
+            a: 140,
+        },
+        Color {
+            r: 77,
+            g: 5,
+            b: 240,
+            a: 0,
+        },
+    ];
+    let rects = [
+        (2, 1, (5, 4)),
+        (-3, -2, (6, 5)),
+        (6, 5, (9, 9)),
+        (20, 20, (3, 3)),
+        (1, 1, (0, 3)),
+    ];
+    let blends = [
+        BlendMode::Normal,
+        BlendMode::Add,
+        BlendMode::Subtract,
+        BlendMode::Multiply,
+    ];
+    let paints = |blend| {
+        [
+            Paint {
+                opacity: 255,
+                color: [100; 3],
+                tint: [0; 3],
+                blend,
+            },
+            Paint {
+                opacity: 100,
+                color: [100; 3],
+                tint: [0; 3],
+                blend,
+            },
+            Paint {
+                opacity: 0,
+                color: [100; 3],
+                tint: [0; 3],
+                blend,
+            },
+            Paint {
+                opacity: 200,
+                color: [50, 120, 100],
+                tint: [30, -40, 0],
+                blend,
+            },
+        ]
+    };
+    let mut base = FrameBuffer::new(8, 7);
+    for (i, px) in base.pixels.iter_mut().enumerate() {
+        let v = u8::try_from(i * 5 % 256).unwrap_or(0);
+        *px = Color {
+            r: v,
+            g: v.wrapping_mul(3),
+            b: 255 - v,
+            a: 255,
+        };
+    }
+    for blend in blends {
+        for paint in paints(blend) {
+            for color in colors {
+                for (x, y, size) in rects {
+                    let mut fast = base.clone();
+                    fill_rect(&mut fast, x, y, size, color, paint);
+                    let mut slow = base.clone();
+                    for row in 0..size.1 {
+                        for col in 0..size.0 {
+                            paint.put(&mut slow, x + to_i32(col), y + to_i32(row), color);
+                        }
+                    }
+                    assert_eq!(fast, slow, "{blend:?} {paint:?} {color:?} {x},{y} {size:?}");
                 }
             }
         }

@@ -455,14 +455,36 @@ pub(super) fn fill_rect(
     color: Color,
     paint: Paint,
 ) {
-    for row in 0..size.1 {
-        for col in 0..size.0 {
-            paint.put(
-                dest,
-                x.saturating_add(to_i32(col)),
-                y.saturating_add(to_i32(row)),
-                color,
-            );
+    let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), size, (dest.width, dest.height)) else {
+        return;
+    };
+    // The color is uniform over the rect: tint and opacity resolve once.
+    let prepared = PreparedPaint::from_paint(paint);
+    let src = prepared.prepare_color(color);
+    if src.a == 0 {
+        return;
+    }
+    let dest_width = dest.width as usize;
+    for dy in y0..y1 {
+        let dy = usize::try_from(dy).unwrap_or(0);
+        let Some(row) = dest
+            .pixels
+            .get_mut(dy * dest_width + x0..dy * dest_width + x1)
+        else {
+            continue;
+        };
+        if prepared.blend == BlendMode::Normal {
+            if src.a == u8::MAX {
+                row.fill(src);
+            } else {
+                for dp in row {
+                    *dp = src.blend_over(*dp);
+                }
+            }
+        } else {
+            for dp in row {
+                blend_non_normal(src, dp, prepared.blend);
+            }
         }
     }
 }
