@@ -1,6 +1,7 @@
 //! Text pictures: layout, the built-in font and inline icons.
 
 use super::*;
+use crate::font_engine::MAX_BORDER_WIDTH;
 
 /// The loaded images of texts' icons (`\i[n]`) and images (`\img[path]`).
 pub type InlineImages = HashMap<InlineImage, Texture>;
@@ -282,4 +283,101 @@ pub(super) fn text_texture(
         height: canvas.height,
         pixels: canvas.pixels,
     }
+}
+
+/// How far a stroke of `laid_out` can reach past its layout box on any side:
+/// a glyph's size (a large glyph's outline rises above or hangs below the
+/// line, and the box is only as tall as the line), plus the widest border
+/// and the shadow's offset.
+fn overhang_bound(laid_out: &TextLayout, fonts: &FontEngine) -> u32 {
+    let size = |size: i32| u32::try_from(size).unwrap_or(0);
+    let em = laid_out
+        .glyphs
+        .iter()
+        .map(|glyph| size(glyph.size))
+        .chain(laid_out.rubies.iter().map(|ruby| size(ruby.size)))
+        .max()
+        .unwrap_or(0);
+    let border = laid_out
+        .glyphs
+        .iter()
+        .map(|glyph| u32::from(glyph.style.border_width))
+        .max()
+        .unwrap_or(0)
+        .min(u32::from(MAX_BORDER_WIDTH));
+    let shadow = u32::try_from(fonts.shadow_distance()).unwrap_or(1);
+    em.saturating_add(border).saturating_add(shadow)
+}
+
+/// [`text_texture`] with what lies outside the layout box kept: glyphs
+/// taller than their line, borders, shadows and rubies reach past
+/// `(0, 0)..(width, height)`, and a turned or stretched picture must not cut
+/// them off there.
+///
+/// Returns the texture and its `(x, y)` margin: the texture is `2 * margin`
+/// larger than the layout box each way, with the box's top-left at
+/// `(margin.0, margin.1)`, so its middle pixel is the box's middle pixel too
+/// (rotation pivots on it). The margin is the smallest symmetric one that
+/// holds every drawn pixel, `(0, 0)` for text that stays inside its box:
+/// the texture is then [`text_texture`]'s.
+pub(super) fn padded_text_texture(
+    laid_out: &TextLayout,
+    fonts: &FontEngine,
+    images: &InlineImages,
+    pass: TextPass,
+) -> (Texture, (u32, u32)) {
+    let reach = overhang_bound(laid_out, fonts);
+    let (w, h) = (laid_out.width, laid_out.height);
+    let mut canvas = FrameBuffer::new(
+        w.saturating_add(reach.saturating_mul(2)),
+        h.saturating_add(reach.saturating_mul(2)),
+    );
+    canvas.clear(Color::TRANSPARENT);
+    let paint = Paint {
+        opacity: u8::MAX,
+        color: [FULL_PERCENT; 3],
+        tint: [0; 3],
+        blend: BlendMode::Normal,
+    };
+    let origin = to_i32(reach);
+    draw_text_box(
+        &mut canvas,
+        laid_out,
+        fonts,
+        images,
+        (origin, origin),
+        (paint, pass),
+    );
+    // How far the drawn pixels leave the box on each side; the box itself
+    // counts as drawn, so the margin is never negative.
+    let (mut left, mut top, mut right, mut bottom) = (reach, reach, reach + w, reach + h);
+    for (y, row) in (0..canvas.height).zip(canvas.pixels.chunks(canvas.width.max(1) as usize)) {
+        for (x, pixel) in (0..canvas.width).zip(row) {
+            if pixel.a != 0 {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
+            }
+        }
+    }
+    let margin = (
+        (reach - left).max(right - (reach + w)),
+        (reach - top).max(bottom - (reach + h)),
+    );
+    let (x0, y0) = (reach - margin.0, reach - margin.1);
+    let (width, height) = (w + 2 * margin.0, h + 2 * margin.1);
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    for y in y0..y0 + height {
+        let start = (y * canvas.width + x0) as usize;
+        pixels.extend_from_slice(&canvas.pixels[start..start + width as usize]);
+    }
+    (
+        Texture {
+            width,
+            height,
+            pixels,
+        },
+        margin,
+    )
 }

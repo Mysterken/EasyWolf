@@ -516,13 +516,11 @@ pub fn draw_picture_scaled(
                     flip: (false, false),
                     angle: look.angle,
                 };
-                draw_rotated(
-                    dest,
-                    &text_texture(&laid_out, fonts, images, TextPass::Whole),
-                    Rect::new(0, 0, w, h),
-                    turn,
-                    paint,
-                );
+                // Strokes outside the layout box turn with it: the padded
+                // texture's middle pixel is the box's, so the pivot holds.
+                let (texture, _) = padded_text_texture(&laid_out, fonts, images, TextPass::Whole);
+                let whole = Rect::new(0, 0, texture.width, texture.height);
+                draw_rotated(dest, &texture, whole, turn, paint);
                 return;
             }
             if zoomed != (FULL_PERCENT, FULL_PERCENT) {
@@ -535,14 +533,22 @@ pub fn draw_picture_scaled(
                     let (dx, dy) = picture
                         .anchor
                         .top_left_offset(to_i32(size.0), to_i32(size.1));
-                    let texture = text_texture(&laid_out, fonts, images, TextPass::Whole);
+                    // What the glyphs, borders and shadows draw outside the
+                    // layout box is stretched with it, so the box itself
+                    // stays where the anchor puts it.
+                    let (texture, margin) =
+                        padded_text_texture(&laid_out, fonts, images, TextPass::Whole);
+                    let (pad_x, pad_y) = (part(margin.0, zoomed.0), part(margin.1, zoomed.1));
                     draw_scaled(
                         dest,
                         &texture,
-                        Rect::new(0, 0, w, h),
-                        at_x + dx,
-                        at_y + dy,
-                        size,
+                        Rect::new(0, 0, texture.width, texture.height),
+                        at_x + dx - to_i32(pad_x),
+                        at_y + dy - to_i32(pad_y),
+                        (
+                            size.0.saturating_add(pad_x.saturating_mul(2)),
+                            size.1.saturating_add(pad_y.saturating_mul(2)),
+                        ),
                         paint,
                     );
                 }

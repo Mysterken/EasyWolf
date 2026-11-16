@@ -25,6 +25,11 @@ pub const FULL_PERCENT: i32 = 100;
 /// erases millions of IDs) are not capped.
 const MAX_SHOW_RANGE: i64 = 100_000;
 
+/// The `adjusted_version` from which a 0-frame Erase resets a slot's effects
+/// and Z order at once (`0x14a`); below it they live on until the end of the
+/// frame, so a Show of the same ID in that frame inherits them.
+pub const ERASE_RESETS_EFFECTS_VERSION: i32 = 330;
+
 /// Where a picture's image comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PictureSource {
@@ -611,6 +616,12 @@ pub struct Pictures {
     /// Screenshot sources (`<SCREENSHOT>`, `<MAP_SCREENSHOT>`) a Show asked to
     /// capture again since the last [`Self::take_screenshot_requests`].
     screenshot_requests: Vec<String>,
+    /// Whether a 0-frame Erase keeps the slot's effects and Z order until the
+    /// end of the frame ([`Self::set_keep_erased_effects`]).
+    keep_erased_effects: bool,
+    /// The `(effects, z_order)` of the pictures a 0-frame Erase removed during
+    /// the current tick, while `keep_erased_effects` is set.
+    erased_in_tick: BTreeMap<i32, (PictureEffects, i32)>,
 }
 
 /// A picture as a loaded Game.exe save puts it back: the settled state, at
@@ -648,6 +659,7 @@ impl Pictures {
     pub fn replace(&mut self, pictures: impl IntoIterator<Item = RestoredPicture>) {
         self.shown.clear();
         self.pending.clear();
+        self.erased_in_tick.clear();
         self.next_shown = 0;
         for restored in pictures {
             let shown_at = i64::from(restored.show_order);
@@ -714,6 +726,17 @@ impl Pictures {
         self.legacy_move = legacy;
     }
 
+    /// Sets whether a 0-frame Erase keeps the slot's effects and Z order until
+    /// the end of the frame (`adjusted_version` below
+    /// [`ERASE_RESETS_EFFECTS_VERSION`]), so a Show of the same ID in that
+    /// frame inherits them.
+    pub fn set_keep_erased_effects(&mut self, keep: bool) {
+        self.keep_erased_effects = keep;
+        if !keep {
+            self.erased_in_tick.clear();
+        }
+    }
+
     /// Drains the screenshot sources (`<SCREENSHOT>`, `<MAP_SCREENSHOT>`) that
     /// a Show asked to capture again, even over a picture already showing
     /// them; each name appears once, in request order.
@@ -732,6 +755,7 @@ impl Pictures {
         for picture in self.shown.values_mut() {
             picture.effects = PictureEffects::default();
         }
+        self.erased_in_tick.clear();
     }
 
     /// Returns whether no picture is shown.
@@ -807,7 +831,15 @@ impl Pictures {
             }
             PictureAction::Erase { duration } => {
                 if duration == 0 {
-                    self.shown.retain(|id, _| !(lo..=hi).contains(id));
+                    let keep = self.keep_erased_effects;
+                    let erased = &mut self.erased_in_tick;
+                    self.shown.retain(|id, picture| {
+                        let erase = (lo..=hi).contains(id);
+                        if erase && keep {
+                            erased.insert(*id, (picture.effects, picture.z_order));
+                        }
+                        !erase
+                    });
                 } else {
                     for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
                         let to = PictureLook {
@@ -824,6 +856,15 @@ impl Pictures {
                     match effect {
                         PictureEffect::ZOrder(z_order) => picture.z_order = z_order,
                         _ => picture.effects.apply(effect),
+                    }
+                }
+                if self.keep_erased_effects {
+                    for (effects, z_order) in self.erased_in_tick.range_mut(lo..=hi).map(|(_, e)| e)
+                    {
+                        match effect {
+                            PictureEffect::ZOrder(z) => *z_order = z,
+                            _ => effects.apply(effect),
+                        }
                     }
                 }
             }
@@ -874,6 +915,10 @@ impl Pictures {
                 picture
             }
             None => {
+                let (effects, z_order) = self
+                    .erased_in_tick
+                    .remove(&id)
+                    .unwrap_or((PictureEffects::default(), 0));
                 let mut full =
                     change.apply_to(&PictureLook::default(), change.free_transform.is_none());
                 full.free_transform = change.free_transform;
@@ -885,8 +930,8 @@ impl Pictures {
                     pattern: change.pattern.unwrap_or(1),
                     link_to_scroll: false,
                     look: PictureLook { opacity: 0, ..full },
-                    effects: PictureEffects::default(),
-                    z_order: 0,
+                    effects,
+                    z_order,
                     motion: None,
                     erasing: false,
                     shown_at: self.next_shown,
@@ -935,6 +980,7 @@ impl Pictures {
             self.apply_measured(command, metrics);
         }
         self.shown.retain(|_, picture| !picture.tick(step));
+        self.erased_in_tick.clear();
     }
 }
 
