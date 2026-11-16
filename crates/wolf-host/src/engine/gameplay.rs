@@ -432,8 +432,32 @@ impl EngineHost {
         let assets =
             AssetLoader::load_map_assets(files, &self.map, self.tile_size, &mut Vec::new());
         self.tileset = assets.tileset;
+        self.rebase_tile_passability();
         self.base_texture = assets.base_texture;
         self.autotile_textures = assets.autotile_textures;
+    }
+
+    /// Takes the passability flags of the tileset just loaded as the ones
+    /// command 240 changes and restores: a map load or command 241 drops
+    /// every change an earlier command 240 made.
+    pub(super) fn rebase_tile_passability(&mut self) {
+        self.events.world.tile_passability.rebase(
+            &self.tileset.passability_flags,
+            self.tileset.auto_tile_files.len(),
+        );
+    }
+
+    /// Copies the passability flags command 240 changed this tick into the
+    /// tileset, so the next tick's collision, the touch walk and the renderer
+    /// (whose tile priorities read `STAR_ABOVE` and `TRIANGLE_ABOVE` from it)
+    /// all see them.
+    pub(super) fn sync_tile_passability(&mut self) {
+        let Some(live) = self.events.world.tile_passability.take_changed() else {
+            return;
+        };
+        if live.len() == self.tileset.passability_flags.len() {
+            self.tileset.passability_flags.copy_from_slice(live);
+        }
     }
 
     /// Moves the characters in the game's own unit: half tiles
@@ -697,6 +721,7 @@ impl EngineHost {
         } = AssetLoader::load_map_assets(files, &map, self.tile_size, &mut Vec::new());
         self.map = map;
         self.tileset = tileset;
+        self.rebase_tile_passability();
         self.base_texture = base_texture;
         self.autotile_textures = autotile_textures;
         self.event_textures = event_textures;

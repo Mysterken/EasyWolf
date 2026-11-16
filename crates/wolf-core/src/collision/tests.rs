@@ -899,3 +899,18 @@ fn a_map_too_wide_to_double_has_no_tile_under_a_position() {
     assert!(!tiles.tiles_open(0, 0, 2, 1, false, (true, true)));
     assert!(!tiles.in_bounds(-1, 0, false, (false, false)));
 }
+
+#[test]
+fn a_grid_is_stale_once_a_passability_flag_changes() {
+    // A save-shaped tileset (31 autotile files): the grid holds a copy of the flags.
+    let mut tileset = test_tileset();
+    tileset.auto_tile_files = vec![WolfString::new("auto.png"); 31];
+    let map = map(2, 1, &[&[FLOOR, WALL]]);
+    let grid = MapCollision::new(&map, &tileset).grid();
+    assert!(MapCollision::new(&map, &tileset).is_tileset_of(&grid));
+    // Same length and chip file, one flag different: command 240's change.
+    tileset.passability_flags[1] = STAR_ABOVE;
+    let changed = MapCollision::new(&map, &tileset);
+    assert!(!changed.is_tileset_of(&grid));
+    assert!(changed.is_tileset_of(&changed.grid()));
+}

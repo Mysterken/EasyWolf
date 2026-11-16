@@ -72,6 +72,14 @@ Passability is evaluated by combining three sources:
 2. **Terrain Tags:** Numeric bytes (`0..=255`) assigned per tile slot for game script queries (e.g. footstep sounds, damage zones, or encounter tables), separate from physical collision.
 3. **Event Hitboxes:** Solid map events block player and NPC movement unless marked as `Through` (passable).
 
+### Live Passability (Command 240)
+
+The bitmasks above are the **live** flags of the map, which events can rewrite while it is shown. Like `Game.exe`, the engine keeps a second, unmodified **baseline** copy of the tileset's flags, taken whenever a map loads or command 241 (Change Tileset) installs a tileset.
+
+- **Change (`ChangeTilePassability`, command 240):** `int_args[0]` names the tile slot (an editor chip number such as autotile `0..=7`, `-11..=-18` for autotiles 8..15, `-19..=-34` for autotiles 16..31 on 31-autotile tilesets, or base tile `n` as chip `n + 8`; a value from 1,000,000 up reads a variable holding the slot number) and `int_args[1]` becomes that slot's flags. The flags are read **raw**, never as a variable reference, so `16` (`0x10`) turns a blocked canopy into a passable `STAR_ABOVE` tile drawn above characters.
+- **Reset:** `int_args[0] == -1,000,000` copies the baseline back over every slot. A map transfer or command 241 replaces both copies, so changes never outlive the tileset they were made on.
+- **Timing:** The command is synchronous. Movement routes started by the commands that follow it in the same event, and the rest of the same tick, collide with the new flags at once; the host copies them into the tileset it draws with before the frame renders, so the `STAR_ABOVE` and `TRIANGLE_ABOVE` passes follow the change.
+
 ## Actor Hitboxes and Touch Triggers
 
 - **Player Touch (`TRIGGER_PLAYER_TOUCH = 3`):** Triggers when the player arrives on an event tile (doors, floor traps), and when the player's movement bumps into a solid/non-floor event.

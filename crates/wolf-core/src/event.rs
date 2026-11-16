@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use wolf_parsers::WolfTileSet;
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
 use crate::actor::{
@@ -810,6 +811,34 @@ impl EventRunner {
         info.adjusted_version = self.adjusted_version;
     }
 
+    /// Starts the passability flags of command 240 from `collision`'s tileset
+    /// when the runner holds none for it (the host rebases them whenever it
+    /// loads a tileset), and gives the command the game's version.
+    fn sync_tile_passability(&mut self, collision: &MapCollision<'_>) {
+        let flags = &collision.tileset.passability_flags;
+        let passability = &mut self.world.tile_passability;
+        passability.set_adjusted_version(self.adjusted_version);
+        if passability.needs_rebase(flags.len()) {
+            passability.rebase(flags, collision.tileset.auto_tile_files.len());
+        }
+    }
+
+    /// The tileset of `collision` with the passability flags command 240 left,
+    /// when they are not the ones it holds: what the rest of the tick has to
+    /// collide with, since the host copies them into its tileset only after
+    /// the tick.
+    fn live_tileset(&self, collision: &MapCollision<'_>) -> Option<WolfTileSet> {
+        let live = self.world.tile_passability.live();
+        if live.len() != collision.tileset.passability_flags.len()
+            || live == collision.tileset.passability_flags.as_slice()
+        {
+            return None;
+        }
+        let mut tileset = collision.tileset.clone();
+        tileset.passability_flags.copy_from_slice(live);
+        Some(tileset)
+    }
+
     /// The tiles of `collision`'s map, kept while its size and tile IDs stay
     /// the same (a map edit or a new map rebuilds them).
     fn map_grid(&mut self, collision: &MapCollision<'_>) -> Arc<MapGrid> {
@@ -1363,6 +1392,13 @@ impl EventRunner {
         self.world.variables.frame_commands = 0;
         self.world.basic_key_reads = BasicKeyReads::default();
         self.world.mouse_polled = false;
+        self.sync_tile_passability(collision);
+        // A host that did not copy the last tick's command 240 into its tileset collides with it.
+        let live_tileset = self.live_tileset(collision);
+        let live_collision = live_tileset
+            .as_ref()
+            .map(|tileset| MapCollision::new(collision.map, tileset));
+        let collision = live_collision.as_ref().unwrap_or(collision);
         self.sync_actors(events);
         self.sync_hero_variables(player);
         self.sync_mouse_variables(input);
@@ -1409,6 +1445,12 @@ impl EventRunner {
         };
         self.apply_close_message();
         let signal = self.run_main_event(main_control, player, events);
+        // A command 240 the main event ran changes what the rest of the tick collides with.
+        let live_tileset = self.live_tileset(collision);
+        let live_collision = live_tileset
+            .as_ref()
+            .map(|tileset| MapCollision::new(collision.map, tileset));
+        let collision = live_collision.as_ref().unwrap_or(collision);
         // Game.exe reads system variable 13 from the main event's state when a command asks, so
         // the interpreters after the main event's step see the event it just started or ended.
         self.publish_event_active(scope);
@@ -1430,6 +1472,12 @@ impl EventRunner {
             self.parallel
                 .tick(read_control, &mut self.world, self.map_id)
         };
+        // ... or one a common event's parallel interpreter ran.
+        let live_tileset = self.live_tileset(collision);
+        let live_collision = live_tileset
+            .as_ref()
+            .map(|tileset| MapCollision::new(collision.map, tileset));
+        let collision = live_collision.as_ref().unwrap_or(collision);
         self.apply_erase_requests(events);
         self.apply_event_transfers(events);
         self.apply_character_effects(events);

@@ -556,6 +556,50 @@ fn a_tileset_request_changes_the_maps_tileset() {
 }
 
 #[test]
+fn command_240_changes_reach_the_tileset_and_the_baseline_restores_them() {
+    // Command 240 rewrites the live flags in the runner; the host copies them into the
+    // tileset it collides and draws with, and the reset brings the loaded flags back.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.step();
+    let loaded = host.tileset.passability_flags.clone();
+    assert!(
+        !host
+            .events
+            .world
+            .tile_passability
+            .needs_rebase(loaded.len())
+    );
+    host.events.world.tile_passability.change(1, 1, 0x10);
+    host.step();
+    assert_eq!(host.tileset.passability_flags[1], 0x10);
+    host.events
+        .world
+        .tile_passability
+        .change(-1_000_000, -1_000_000, 0);
+    host.step();
+    assert_eq!(host.tileset.passability_flags, loaded);
+}
+
+#[test]
+fn a_new_tileset_replaces_the_baseline_command_240_restores() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.step();
+    host.events.world.tile_passability.change(1, 1, 0x10);
+    host.step();
+    // What a map load or command 241 does with the tileset it loads.
+    host.tileset.passability_flags[2] = 0x0f;
+    host.rebase_tile_passability();
+    let loaded = host.tileset.passability_flags.clone();
+    host.events
+        .world
+        .tile_passability
+        .change(-1_000_000, -1_000_000, 0);
+    host.step();
+    assert_eq!(host.tileset.passability_flags, loaded);
+    assert_eq!(host.tileset.passability_flags[2], 0x0f);
+}
+
+#[test]
 fn the_camera_follows_the_screen_scroll() {
     use wolf_core::screen::SCROLL_INSTANT;
     let mut host = EngineHost::new(AssetLoader::load_from(None));
