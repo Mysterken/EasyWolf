@@ -96,7 +96,7 @@ pub(super) fn draw_scaled_flipped(
 }
 
 /// Clips `(origin, extent)` to `0..limit`, returning inclusive-exclusive `usize` bounds when non-empty.
-fn clip_axis(origin: i32, extent: u32, limit: u32) -> Option<(usize, usize)> {
+pub(super) fn clip_axis(origin: i32, extent: u32, limit: u32) -> Option<(usize, usize)> {
     let start = i64::from(origin).max(0);
     let end = (i64::from(origin) + i64::from(extent)).min(i64::from(limit));
     if start >= end {
@@ -109,7 +109,7 @@ fn clip_axis(origin: i32, extent: u32, limit: u32) -> Option<(usize, usize)> {
 }
 
 /// Clips a destination rectangle against `(dest_w, dest_h)`.
-fn clip_rect(
+pub(super) fn clip_rect(
     (x, y): (i32, i32),
     (w, h): (u32, u32),
     (dest_w, dest_h): (u32, u32),
@@ -149,6 +149,19 @@ fn draw_scaled_clipped(
             let dy = usize::try_from(dy).unwrap_or(0);
             let dst_slice = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
             prepared.blend_unscaled_row(src_slice, dst_slice);
+        }
+        return;
+    }
+    if src.width == 1 && src.height == 1 {
+        // A single texel stretched over the box (a flat dark overlay): the same color on every
+        // pixel whatever the flips, so it is prepared once and filled row by row.
+        let texel = texture.pixels[src.y as usize * texture_width + src.x as usize];
+        for dy in y0..y1 {
+            let dy = usize::try_from(dy).unwrap_or(0);
+            prepared.fill_row(
+                texel,
+                &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1],
+            );
         }
         return;
     }
@@ -500,7 +513,7 @@ impl Paint {
 
 /// [`Paint`] with its channel brightness factors computed once per draw call.
 #[derive(Debug, Clone, Copy)]
-struct PreparedPaint {
+pub(super) struct PreparedPaint {
     opacity: u8,
     bright: [u32; 3],
     untinted: bool,
@@ -508,7 +521,7 @@ struct PreparedPaint {
 }
 
 impl PreparedPaint {
-    fn from_paint(paint: Paint) -> Self {
+    pub(super) fn from_paint(paint: Paint) -> Self {
         let one = |percent: i32, tint: i32| {
             let base = percent.saturating_mul(255) / 100;
             u32::try_from(base.saturating_add(tint).clamp(0, 510)).unwrap_or(0)
@@ -553,7 +566,7 @@ impl PreparedPaint {
     }
 
     #[inline]
-    fn blend_pixel(self, src: Color, dst: &mut Color) {
+    pub(super) fn blend_pixel(self, src: Color, dst: &mut Color) {
         if src.a == 0 {
             return;
         }
@@ -569,7 +582,7 @@ impl PreparedPaint {
     }
 
     /// Blends an unscaled 1:1 row slice (`src.len() == dst.len()`).
-    fn blend_unscaled_row(self, src: &[Color], dst: &mut [Color]) {
+    pub(super) fn blend_unscaled_row(self, src: &[Color], dst: &mut [Color]) {
         if self.untinted && self.opacity == u8::MAX {
             match self.blend {
                 BlendMode::Add => {
@@ -583,6 +596,36 @@ impl PreparedPaint {
                 BlendMode::Multiply | BlendMode::Normal => {}
             }
         }
+        // Dispatch the blend mode outside the pixel loop so each mode gets a tight loop.
+        match self.blend {
+            BlendMode::Normal => self.blend_chunked(src, dst, |color, dp| {
+                *dp = color.blend_over(*dp);
+            }),
+            BlendMode::Add => self.blend_chunked(src, dst, |color, dp| {
+                blend_non_normal(color, dp, BlendMode::Add);
+            }),
+            BlendMode::Subtract => self.blend_chunked(src, dst, |color, dp| {
+                blend_non_normal(color, dp, BlendMode::Subtract);
+            }),
+            BlendMode::Multiply => self.blend_chunked(src, dst, |color, dp| {
+                blend_non_normal(color, dp, BlendMode::Multiply);
+            }),
+        }
+    }
+
+    /// Row loop of [`Self::blend_unscaled_row`]: skips 4-pixel chunks that are fully transparent,
+    /// and hands `blend` each visible pixel's prepared (tinted, opacity-scaled) color.
+    #[inline]
+    fn blend_chunked(self, src: &[Color], dst: &mut [Color], blend: impl Fn(Color, &mut Color)) {
+        let one = |sp: Color, dp: &mut Color| {
+            if sp.a == 0 {
+                return;
+            }
+            let color = self.prepare_color(sp);
+            if color.a != 0 {
+                blend(color, dp);
+            }
+        };
         let (src_chunks, src_rest) = src.as_chunks::<4>();
         let (dst_chunks, dst_rest) = dst.as_chunks_mut::<4>();
         for (s, d) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
@@ -594,11 +637,47 @@ impl PreparedPaint {
                 continue;
             }
             for (&sp, dp) in s.iter().zip(d.iter_mut()) {
-                self.blend_pixel(sp, dp);
+                one(sp, dp);
             }
         }
         for (&sp, dp) in src_rest.iter().zip(dst_rest.iter_mut()) {
-            self.blend_pixel(sp, dp);
+            one(sp, dp);
+        }
+    }
+
+    /// Blends the one source color `src` over every pixel of `dst`, as [`Self::blend_pixel`]
+    /// would for each: the tint and opacity are applied once, then the pixels are filled
+    /// (opaque `Normal`) or blended in a loop of the paint's single mode.
+    pub(super) fn fill_row(self, src: Color, dst: &mut [Color]) {
+        if src.a == 0 {
+            return;
+        }
+        let color = self.prepare_color(src);
+        if color.a == 0 {
+            return;
+        }
+        match self.blend {
+            BlendMode::Normal if color.a == u8::MAX => dst.fill(color),
+            BlendMode::Normal => {
+                for dp in dst {
+                    *dp = color.blend_over(*dp);
+                }
+            }
+            BlendMode::Add => {
+                for dp in dst {
+                    blend_non_normal(color, dp, BlendMode::Add);
+                }
+            }
+            BlendMode::Subtract => {
+                for dp in dst {
+                    blend_non_normal(color, dp, BlendMode::Subtract);
+                }
+            }
+            BlendMode::Multiply => {
+                for dp in dst {
+                    blend_non_normal(color, dp, BlendMode::Multiply);
+                }
+            }
         }
     }
 

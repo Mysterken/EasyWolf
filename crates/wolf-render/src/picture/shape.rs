@@ -195,6 +195,14 @@ pub(super) fn draw_shape(
     if (w == 0 || h == 0) && !matches!(shape, Shape::Line { .. }) {
         return;
     }
+    // A rectangle or gradient stays inside its box: one off the frame changes nothing.
+    if matches!(
+        shape,
+        Shape::Square { .. } | Shape::GradientX(..) | Shape::GradientY(..)
+    ) && misses_frame(dest, (x, y), size)
+    {
+        return;
+    }
     let mut plot = |px: i32, py: i32| paint.put(dest, px, py, white);
     match shape {
         Shape::Square { filled: true } => fill_rect(dest, x, y, size, white, paint),
@@ -246,18 +254,34 @@ pub(super) fn draw_shape(
             fill_rect(dest, right, y, (t_w, h), white, paint);
         }
         Shape::GradientX(first, second) => {
-            for i in 0..w {
+            // Only the strips over the frame matter.
+            let Some((x0, x1)) = clip_axis(x, w, dest.width) else {
+                return;
+            };
+            for i in strip_range(x0, x1, x) {
                 let strip = color(gradient_step(first, second, i, w));
                 fill_rect(dest, x.saturating_add(to_i32(i)), y, (1, h), strip, paint);
             }
         }
         Shape::GradientY(first, second) => {
-            for i in 0..h {
+            let Some((y0, y1)) = clip_axis(y, h, dest.height) else {
+                return;
+            };
+            for i in strip_range(y0, y1, y) {
                 let strip = color(gradient_step(first, second, i, h));
                 fill_rect(dest, x, y.saturating_add(to_i32(i)), (w, 1), strip, paint);
             }
         }
     }
+}
+
+/// Strip indices of a gradient whose box starts at `origin` that fall on the frame columns or
+/// rows `start..end` (from [`clip_axis`]).
+fn strip_range(start: usize, end: usize, origin: i32) -> std::ops::Range<u32> {
+    let index = |at: usize| {
+        u32::try_from(i64::try_from(at).unwrap_or(i64::MAX) - i64::from(origin)).unwrap_or(0)
+    };
+    index(start)..index(end)
 }
 
 /// `(a + b) / 2`, halved toward zero as Game.exe's `cdq; sub; sar`.
@@ -447,6 +471,9 @@ pub(super) fn gradient_step(first: [u8; 3], second: [u8; 3], i: u32, n: u32) -> 
     out
 }
 
+/// Fills the `size` rectangle at `(x, y)` with `color`, clipped to `dest`: the pixels outside
+/// it are never visited, and the paint is prepared once rather than per pixel, so the result is
+/// that of [`Paint::put`] on every covered pixel.
 pub(super) fn fill_rect(
     dest: &mut FrameBuffer,
     x: i32,
@@ -455,15 +482,17 @@ pub(super) fn fill_rect(
     color: Color,
     paint: Paint,
 ) {
-    for row in 0..size.1 {
-        for col in 0..size.0 {
-            paint.put(
-                dest,
-                x.saturating_add(to_i32(col)),
-                y.saturating_add(to_i32(row)),
-                color,
-            );
-        }
+    // Offsets past `i32::MAX` saturate there, so a box reaches `2^31` pixels at most.
+    let reach = |extent: u32| extent.min(u32::MAX / 2 + 1);
+    let size = (reach(size.0), reach(size.1));
+    let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), size, (dest.width, dest.height)) else {
+        return;
+    };
+    let prepared = PreparedPaint::from_paint(paint);
+    let width = dest.width as usize;
+    for row in y0..y1 {
+        let row = usize::try_from(row).unwrap_or(0);
+        prepared.fill_row(color, &mut dest.pixels[row * width + x0..row * width + x1]);
     }
 }
 

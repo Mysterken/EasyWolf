@@ -2645,3 +2645,239 @@ fn pictures_clipped_by_the_frame_draw_what_a_larger_canvas_shows() {
         }
     }
 }
+
+/// A varied backdrop (translucent and opaque pixels) so blends can't hide behind uniform input.
+fn varied_backdrop(width: u32, height: u32) -> FrameBuffer {
+    let pixels = (0..width * height)
+        .map(|i| {
+            let v = u8::try_from(i * 37 % 256).unwrap_or(0);
+            Color::rgba(
+                v,
+                255 - v,
+                v / 2 + 20,
+                [255, 255, 200, 90][(i % 4) as usize],
+            )
+        })
+        .collect();
+    FrameBuffer {
+        width,
+        height,
+        pixels,
+    }
+}
+
+/// Every blend mode with plain, dimmed, tinted, translucent and invisible paints.
+fn every_paint() -> Vec<Paint> {
+    let mut paints = Vec::new();
+    for blend in [
+        BlendMode::Normal,
+        BlendMode::Add,
+        BlendMode::Subtract,
+        BlendMode::Multiply,
+    ] {
+        for opacity in [0, 1, 130, 255] {
+            for (color, tint) in [
+                ([FULL_PERCENT; 3], [0; 3]),
+                ([100, 40, 0], [0; 3]),
+                ([100; 3], [30, -20, 120]),
+                ([250, 100, 10], [200, 0, -255]),
+            ] {
+                paints.push(Paint {
+                    opacity,
+                    color,
+                    tint,
+                    blend,
+                });
+            }
+        }
+    }
+    paints
+}
+
+#[test]
+fn fill_rect_matches_putting_every_pixel() {
+    let backdrop = varied_backdrop(9, 7);
+    let colors = [
+        Color::rgb(255, 255, 255),
+        Color::rgba(200, 30, 90, 128),
+        Color::rgba(200, 30, 90, 1),
+        Color::rgba(200, 30, 90, 0),
+    ];
+    // Inside, negative origin, overhanging every edge, covering the frame, oversized, and wholly
+    // off the frame on each side.
+    let rects = [
+        (2, 1, (4, 3)),
+        (-3, -2, (5, 4)),
+        (6, 5, (10, 10)),
+        (-50, -50, (200, 200)),
+        (0, 0, (9, 7)),
+        (-1, 3, (11, 1)),
+        (4, 0, (0, 5)),
+        (4, 0, (5, 0)),
+        (-20, 0, (5, 5)),
+        (0, -20, (5, 5)),
+        (9, 0, (4, 4)),
+        (0, 7, (4, 4)),
+        (i32::MAX, i32::MAX, (u32::MAX, u32::MAX)),
+        (i32::MIN, i32::MIN, (10, 10)),
+        (i32::MIN, 0, (u32::MAX, 3)),
+    ];
+    for paint in every_paint() {
+        for color in colors {
+            for (x, y, size) in rects {
+                let mut fast = backdrop.clone();
+                fill_rect(&mut fast, x, y, size, color, paint);
+                let mut slow = backdrop.clone();
+                // Extreme boxes cannot be walked pixel by pixel; they only reach the frame if
+                // they start near it, which none of them does.
+                if size.0 <= 300 && size.1 <= 300 {
+                    for row in 0..size.1 {
+                        for col in 0..size.0 {
+                            paint.put(
+                                &mut slow,
+                                x.saturating_add(to_i32(col)),
+                                y.saturating_add(to_i32(row)),
+                                color,
+                            );
+                        }
+                    }
+                }
+                assert_eq!(fast, slow, "{paint:?} {color:?} at ({x}, {y}) {size:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn off_frame_and_oversized_squares_and_gradients_draw_correctly() {
+    let backdrop = varied_backdrop(8, 6);
+    let paint = Paint {
+        opacity: 200,
+        color: [FULL_PERCENT; 3],
+        tint: [0; 3],
+        blend: BlendMode::Normal,
+    };
+    let draw = |shape, at, size| {
+        let mut fb = backdrop.clone();
+        draw_shape(&mut fb, shape, at, size, (paint, 1));
+        fb
+    };
+    let gradient = Shape::GradientX([203, 116, 116], [116, 0, 0]);
+    let down = Shape::GradientY([203, 116, 116], [116, 0, 0]);
+    let square = Shape::Square { filled: true };
+    // Wholly off the frame: nothing changes, however big the box.
+    for shape in [square, gradient, down] {
+        for at in [(100, 0), (0, 100), (-300, 0), (0, -300), (8, 0), (0, 6)] {
+            assert_eq!(draw(shape, at, (200, 200)), backdrop, "{shape:?} {at:?}");
+        }
+    }
+    // An oversized box over the frame equals the same box clipped to it.
+    assert_eq!(
+        draw(square, (-1000, -1000), (9999, 9999)),
+        draw(square, (0, 0), (8, 6))
+    );
+    // A gradient only shows the strips on the frame: the colors are those of the full box.
+    let wide = draw(gradient, (-4, 0), (16, 6));
+    let mut by_strip = backdrop.clone();
+    for i in 0..16_u32 {
+        let strip = gradient_step([203, 116, 116], [116, 0, 0], i, 16);
+        fill_rect(
+            &mut by_strip,
+            -4 + to_i32(i),
+            0,
+            (1, 6),
+            Color::rgb(strip[0], strip[1], strip[2]),
+            paint,
+        );
+    }
+    assert_eq!(wide, by_strip);
+    let tall = draw(down, (0, -3), (8, 12));
+    let mut by_row = backdrop.clone();
+    for i in 0..12_u32 {
+        let strip = gradient_step([203, 116, 116], [116, 0, 0], i, 12);
+        fill_rect(
+            &mut by_row,
+            0,
+            -3 + to_i32(i),
+            (8, 1),
+            Color::rgb(strip[0], strip[1], strip[2]),
+            paint,
+        );
+    }
+    assert_eq!(tall, by_row);
+}
+
+#[test]
+fn one_texel_textures_fill_like_per_pixel_blends() {
+    let backdrop = varied_backdrop(9, 7);
+    let texels = [
+        Color::rgb(0, 0, 0),
+        Color::rgba(10, 20, 30, 128),
+        Color::rgba(250, 200, 100, 255),
+        Color::rgba(250, 200, 100, 0),
+    ];
+    let boxes = [
+        (0, 0, (9, 7)),
+        (-5, -5, (30, 30)),
+        (3, 2, (4, 3)),
+        (7, 5, (10, 10)),
+        (0, 0, (1, 1)),
+        (-100, -100, (50, 50)),
+    ];
+    for paint in every_paint() {
+        for texel in texels {
+            // The texel sits at (1, 1) of a larger texture, to cover a non-zero source origin.
+            let mut pixels = vec![Color::rgba(1, 2, 3, 255); 9];
+            pixels[4] = texel;
+            let texture = Texture::from_rgba(3, 3, pixels).expect("valid texture");
+            let src = Rect::new(1, 1, 1, 1);
+            for (x, y, size) in boxes {
+                for flip in [(false, false), (true, true)] {
+                    let mut fast = backdrop.clone();
+                    draw_scaled_flipped(&mut fast, &texture, src, (x, y), size, paint, flip);
+                    let mut slow = backdrop.clone();
+                    if paint.opacity != 0 {
+                        for row in 0..size.1 {
+                            for col in 0..size.0 {
+                                paint.put(&mut slow, x + to_i32(col), y + to_i32(row), texel);
+                            }
+                        }
+                    }
+                    assert_eq!(
+                        fast, slow,
+                        "{paint:?} {texel:?} at ({x}, {y}) {size:?} {flip:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn unscaled_rows_match_per_pixel_blends() {
+    // Lengths around the 4-pixel chunk size, with fully transparent, opaque and partial chunks.
+    let source: Vec<Color> = (0..23_u8)
+        .map(|i| {
+            let alpha = match i / 4 {
+                0 => 0,
+                1 => 255,
+                2 => [255, 255, 255, 0][usize::from(i % 4)],
+                _ => i.wrapping_mul(53),
+            };
+            Color::rgba(i.wrapping_mul(11), 255 - i * 9, i.wrapping_mul(29), alpha)
+        })
+        .collect();
+    let backdrop = varied_backdrop(23, 1);
+    for paint in every_paint() {
+        let prepared = PreparedPaint::from_paint(paint);
+        for len in 0..=source.len() {
+            let mut fast = backdrop.pixels.clone();
+            prepared.blend_unscaled_row(&source[..len], &mut fast[..len]);
+            let mut slow = backdrop.pixels.clone();
+            for (sp, dp) in source[..len].iter().zip(&mut slow[..len]) {
+                prepared.blend_pixel(*sp, dp);
+            }
+            assert_eq!(fast, slow, "{paint:?} length {len}");
+        }
+    }
+}
