@@ -393,7 +393,9 @@ impl ExpandedText {
 /// An alignment tag applies from its line on, until the next tag: Game.exe
 /// keeps the alignment across line breaks (the draw sets it once per text).
 pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> ExpandedText {
-    let text = expand_values(&raw.replace("\r\n", "\n"), value);
+    // Line breaks are read after the value codes ran: a database or string
+    // variable value carries its own `\r\n`, and a lone `\r` is no glyph.
+    let text = normalize_line_breaks(&expand_values(raw, value));
     let mut lines = Vec::new();
     let mut align = Align::Left;
     for line in text.split('\n') {
@@ -442,6 +444,11 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
         lines,
         ruby_size: 0,
     }
+}
+
+/// `text` with `\r\n` read as `\n` and any other `\r` removed.
+fn normalize_line_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "")
 }
 
 /// Appends `text` to the spans, joining it to a text span before it.
@@ -1116,6 +1123,25 @@ mod tests {
             ("cdb", "18:15:0") => "DB".to_owned(),
             _ => return None,
         })
+    }
+
+    #[test]
+    fn crlf_inside_an_expanded_value_is_a_line_break_not_a_glyph() {
+        // A database or string variable holds Windows line breaks; they come
+        // out of the value code after the raw text was read.
+        let text = expand("\\s[0]", |name, arg| {
+            (name == "s" && arg == "0").then(|| "line1\r\nline2\r\nline3".to_owned())
+        });
+        let lines: Vec<&str> = text.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["line1", "line2", "line3"]);
+        assert!(!text.compiled().contains('\r'));
+    }
+
+    #[test]
+    fn stray_carriage_returns_are_never_kept_in_the_text() {
+        let text = expand("a\rb\r\nc", |_, _| None);
+        let lines: Vec<&str> = text.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["ab", "c"]);
     }
 
     #[test]
