@@ -2275,7 +2275,13 @@ impl EventInterpreter {
                     true
                 }
                 OPCODE_OVERWRITE_MAP_CHIPS => {
-                    map_chip_overwrites.extend(overwrite_command(command, &scope));
+                    // Applied to the snapshot at once: the commands that follow
+                    // in this tick read the new tiles; the host's map follows
+                    // at the end of the tick.
+                    if let Some(overwrite) = overwrite_command(command, &scope) {
+                        Arc::make_mut(&mut map_info.grid).apply_overwrite(&overwrite);
+                        map_chip_overwrites.push(overwrite);
+                    }
                     command.int_args.len() >= OVERWRITE_ARGS
                 }
                 OPCODE_SCROLL_SCREEN => {

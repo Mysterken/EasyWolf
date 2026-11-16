@@ -29,6 +29,7 @@ use crate::interpreter::{
     ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
 use crate::key_input::BasicKeyReads;
+use crate::map_edit::ChipOverwrite;
 use crate::map_info::{CharacterInfo, EventInfo, FollowerPlace, MapGrid};
 use crate::message::ShownMessage;
 use crate::native_characters::{LiveEvent, MapEventPages};
@@ -150,6 +151,17 @@ fn shadow_number(graphic: u8) -> i32 {
         -1
     } else {
         i32::from(graphic)
+    }
+}
+
+/// Applies the `overwrites` command 242 made this tick to `grid`, a snapshot
+/// of the host's map, which only takes them at the end of the tick.
+fn replay_overwrites(grid: &mut Arc<MapGrid>, overwrites: &[ChipOverwrite]) {
+    if !overwrites.is_empty() {
+        let grid = Arc::make_mut(grid);
+        for overwrite in overwrites {
+            grid.apply_overwrite(overwrite);
+        }
     }
 }
 
@@ -806,6 +818,9 @@ impl EventRunner {
         info.camera = camera;
         info.screen = screen;
         info.grid = grid;
+        // Overwrites made earlier in this tick (by the map events) are not in
+        // the host's map yet: they stay visible to the commands that follow.
+        replay_overwrites(&mut info.grid, &self.world.map_chip_overwrites);
         info.hero_full_hitbox = self.hero_full_hitbox;
         info.map_loop = self.map_loop;
         info.adjusted_version = self.adjusted_version;
