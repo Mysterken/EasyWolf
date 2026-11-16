@@ -123,6 +123,21 @@ fn is_settings_route(route: &MovementRoute) -> bool {
         })
 }
 
+/// Whether route command `id` moves the character: a step, a jump, an approach or an auto move.
+fn route_moves(id: u8) -> bool {
+    matches!(
+        id,
+        route::MOVE_FIRST..=route::MOVE_LAST
+            | route::RANDOM_MOVE..=route::STEP_BACKWARD
+            | route::JUMP
+            | route::APPROACH_EVENT
+            | route::APPROACH_POSITION
+            | route::AUTO_MOVE_STRICT..=route::AUTO_MOVE_LARGE
+            | route::AUTO_MOVE_STRICT_ONCE..=route::AUTO_MOVE_LARGE_ONCE
+            | route::JUMP_TO_POSITION
+    )
+}
+
 /// Route command IDs (the editor's table order).
 pub mod route {
     /// `0..=7`: move down, left, right, up, down-left, down-right, up-left,
@@ -633,6 +648,15 @@ impl EventActor {
     /// Whether a forced route is running.
     pub fn has_forced_route(&self) -> bool {
         self.forced.is_some()
+    }
+
+    /// Whether the running forced route has a command that moves the character (a step, a jump,
+    /// an approach or an auto move). A route of turns and settings, such as the repeating "face
+    /// the leader" a game keeps on its follower, never leads the character anywhere.
+    pub fn forced_route_moves(&self) -> bool {
+        self.forced
+            .as_ref()
+            .is_some_and(|forced| forced.route.commands.iter().any(|c| route_moves(c.id)))
     }
 
     /// Command 173 on this event: the

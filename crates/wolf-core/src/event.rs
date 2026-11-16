@@ -2622,6 +2622,14 @@ impl EventRunner {
         actor.body.full_hitbox = player.full_hitbox;
         actor.body.speed_table = player.speed_table;
         actor.body.tile_size = player.tile_size;
+        // A route that never moves the follower (a repeating "face the leader") leaves it on the
+        // hero's trail, which then owns its steps: the route runs only while the follower is at
+        // rest, or it would advance a step under way a second time.
+        if start.is_none() && follower.is_moving && !actor.forced_route_moves() {
+            follower.routed = false;
+            self.scratch.entities = entities;
+            return;
+        }
         follower.lend_to(&mut actor.body);
         match start {
             Some(request) => {
@@ -2630,7 +2638,7 @@ impl EventRunner {
             None => actor.tick_hero(&context, &mut host),
         }
         follower.take_from(&actor.body);
-        follower.routed = actor.has_forced_route();
+        follower.routed = actor.forced_route_moves();
         self.scratch.entities = entities;
     }
 
