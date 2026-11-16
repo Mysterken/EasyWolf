@@ -64,6 +64,7 @@ use crate::target::target_for;
 use crate::text_entry::{EntryKey, TextEntry};
 use crate::texture_cache::PictureBudget;
 use crate::touch_map::{DragMode, ScreenSignature, TouchMap};
+use videos::{VideoMeta, Videos, is_ogv_file, probe_video};
 
 mod diagnostics;
 mod gameplay;
@@ -77,6 +78,7 @@ mod sprites;
 #[cfg(test)]
 mod tests;
 mod touch;
+mod videos;
 
 pub use prepared::EnginePrep;
 
@@ -302,9 +304,27 @@ struct FileMetrics {
     fonts: Rc<RefCell<FontEngine>>,
     image_sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
     inline_sizes: RefCell<HashMap<InlineImage, Option<(u32, u32)>>>,
+    /// The size and length of each video file asked about, read once.
+    video_metas: RefCell<HashMap<String, Option<VideoMeta>>>,
+    /// Where each playing video is, in milliseconds ([`Videos::positions`]).
+    video_positions: Rc<RefCell<HashMap<String, i32>>>,
 }
 
 impl FileMetrics {
+    /// The size and length of the Ogg video `file`, `None` when it is not a
+    /// video the host plays.
+    fn video_meta(&self, file: &str) -> Option<VideoMeta> {
+        if let Some(&meta) = self.video_metas.borrow().get(file) {
+            return meta;
+        }
+        let meta = self
+            .files
+            .as_deref()
+            .and_then(|files| probe_video(files, file));
+        self.video_metas.borrow_mut().insert(file.to_owned(), meta);
+        meta
+    }
+
     /// The size of an icon's or inline image's file, read once.
     fn inline_size(&self, image: &InlineImage) -> Option<(u32, u32)> {
         if let Some(&size) = self.inline_sizes.borrow().get(image) {
@@ -322,6 +342,9 @@ impl FileMetrics {
 
 impl PictureMetrics for FileMetrics {
     fn image_size(&self, file: &str) -> Option<(u32, u32)> {
+        if is_ogv_file(file) {
+            return self.video_meta(file).map(|meta| meta.size);
+        }
         if let Some(&size) = self.image_sizes.borrow().get(file) {
             return size;
         }
@@ -338,6 +361,20 @@ impl PictureMetrics for FileMetrics {
         let fonts = self.fonts.borrow();
         wolf_render::picture::text_size(&fonts, text, |image| self.inline_size(image))
     }
+
+    fn video_timing(&self, _id: i32, file: &str) -> Option<(i32, i32)> {
+        if !is_ogv_file(file) {
+            return None;
+        }
+        let meta = self.video_meta(file)?;
+        let position = self
+            .video_positions
+            .borrow()
+            .get(file)
+            .copied()
+            .unwrap_or(0);
+        Some((position, meta.duration_ms))
+    }
 }
 
 /// The file `picture` is drawn from, none for the names of windows
@@ -353,8 +390,8 @@ fn tile_inside(pos: i32, len: u32) -> bool {
     }
 }
 
-/// Whether `file` is a movie, which the engine does not play: a picture that
-/// names one is drawn as nothing.
+/// Whether `file` is a movie: a picture that names one is drawn as nothing,
+/// unless it is an Ogg Theora video the host plays ([`videos`]).
 fn is_video_file(file: &str) -> bool {
     let Some((_, extension)) = file.rsplit_once('.') else {
         return false;
@@ -546,6 +583,8 @@ pub struct EngineHost {
     picture_budget: PictureBudget,
     /// Picture files that failed to load, so they are tried once.
     missing_pictures: HashSet<String>,
+    /// The Ogg Theora videos playing as pictures.
+    videos: Videos,
     /// The message and choice windows' images (`SysDataBase` type 10).
     pub window_skin: WindowSkin,
     /// The choice cursor's pulse, stepped every tick.
@@ -890,6 +929,7 @@ impl EngineHost {
             picture_textures: HashMap::new(),
             picture_budget: PictureBudget::default(),
             missing_pictures: HashSet::new(),
+            videos: Videos::default(),
             window_skin: prep.window_skin,
             cursor_pulse: CursorPulse::default(),
             choice_fade: ChoiceFade::default(),
@@ -1013,6 +1053,8 @@ impl EngineHost {
             fonts: Rc::clone(&host.fonts),
             image_sizes: RefCell::new(HashMap::new()),
             inline_sizes: RefCell::new(HashMap::new()),
+            video_metas: RefCell::new(HashMap::new()),
+            video_positions: Rc::clone(&host.videos.positions),
         }));
         host.events.reset_actors(&host.map.events);
         if let Some(map_id) = loaded.map_id
@@ -1230,6 +1272,7 @@ impl EngineHost {
         for message in self.audio.take_errors() {
             self.record_fault(FaultCategory::MissingAudio, message);
         }
+        self.step_videos();
         self.load_picture_textures();
         self.load_shown_images();
         // The choice window's update runs every frame (from the

@@ -107,6 +107,7 @@ mod texture_cache;
 pub mod timestep;
 mod touch_map;
 pub mod update_check;
+pub mod video;
 pub mod vorbis_comments;
 pub mod vsync_steps;
 #[cfg(feature = "winit-keys")]

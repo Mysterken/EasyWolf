@@ -21,6 +21,7 @@ Technical breakdown of the `wolf-host` crate: Virtual File System (VFS), audio p
 `wolf-host` bridges the platform-agnostic simulation engine (`wolf-core`, `wolf-render`) with operating system capabilities:
 - **Filesystem & Archive Abstraction:** Unified VFS across directories, ZIP archives, encrypted `.wolf` packages, and HTTP streaming.
 - **Audio Decoding & Synthesis:** Symphonia decoders for Vorbis/MP3/WAV, sample-accurate loop tags, and `rustysynth` SoundFont MIDI.
+- **Pure-Rust Picture Video (`video/`):** `#![forbid(unsafe_code)]` Ogg Theora (`3.2.x`) video decoder and 60 Hz frame player for `.ogv` pictures.
 - **Font Discovery:** Pure-Rust system font discovery and fontconfig querying via `fontdb`.
 - **Declarative In-Game UI:** Embedded Slint UI software rendering for launcher shelves, configuration tabs, and in-game overlays.
 - **Game Management:** Save file validation with rollback protection (`SaveStore`) and layered mod patches (`PatchStore`).
@@ -156,6 +157,13 @@ Interactive string entry (Command 122 / keyboard entry) coordinates platform win
 - **`TextEntry` State Machine:** The host manages cursor positioning, character entry limits, and committed text in `text_entry.rs`, communicating with the VM via `TextInputRequest` and `TextInputAnswer`.
 - **IME Lifecycle (`Ime::Preedit`, `Ime::Commit`, `Ime::Disabled`):** During CJK composition (Japanese Kana/Kanji, Chinese Pinyin, Korean Hangul), preedit text is rendered directly inline at the cursor position.
 - **Clause Underlining:** Active preedit composition displays a distinct underline, and the currently focused conversion clause receives a double-thickness underline. Upon `Ime::Commit`, text appends directly to the target system string without simulation latency, while cancelling drops uncommitted preedit text immediately.
+
+## Ogg Theora Picture Video Playback
+
+When a Show Picture command (`Command 150`) displays an `.ogv` file that exists in the VFS, `wolf-host` decodes it with the pure-Rust `#![forbid(unsafe_code)]` Theora I decoder in `video/` built on `ogg`:
+- **Cross-Platform Safe Rust:** Header parsing, RLE bitstrings, macroblock modes, motion vectors, DC prediction, 2D iDCT, loop filtering, cropping, and BT.601 Y'CbCr-to-RGBA conversion run entirely in safe Rust across Desktop, Android, Web/WASM, and iOS.
+- **60 Hz Pacing & Looping (`engine/videos.rs`):** `VideoPlayer` steps against the host's 60 Hz tick clock (decoding on demand when the target frame advances) and loops back to frame 0 when the filename contains `_loop.` or `_LOOP.`; non-looping videos hold their final frame.
+- **Metrics & Fallbacks:** Picture Info (`Command 124`) reads the video pixel dimensions (fields `2`/`3`) as well as current playback position and total duration in milliseconds (fields `21`/`22`). Non-`.ogv` extensions and unreadable `.ogv` paths continue resolving to a silent `1x1` transparent stand-in without raising `MissingPicture` faults.
 
 ---
 
