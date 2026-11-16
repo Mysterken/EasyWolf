@@ -537,8 +537,11 @@ fn string_operations_expand_value_codes_first() {
     let world = run_to_end(&[command(210, &[500_179, 0])], world_with(events));
     assert_eq!(
         world.common_selves.get(179).map(|c| c.string(7)),
-        Some("\\-[1]<C>\\E\\f[12]Slime\nHP \\font[1]35"),
-        "value codes expanded, formatting codes kept"
+        Some(
+            "\\-[1]\u{1}\u{2}\u{13}\u{1}\u{2}\u{5}\u{1}\u{5}\u{3}\u{f}\u{1c}\u{22}Slime\nHP \
+             \u{1}\u{5}\u{11}\u{f}\u{1c}\u{17}35"
+        ),
+        "value codes expanded, the codes Game.exe compiles turned into markers"
     );
 }
 
@@ -1668,4 +1671,57 @@ fn spare_variable_text_codes_read_the_slot_of_their_digit() {
     assert_eq!(loaded(&mut world, "Data/Talk_\\v[3].csv"), -1);
     assert_eq!(loaded(&mut world, "Data/Talk_\\v0[3].csv"), -1);
     assert_eq!(loaded(&mut world, "Data/Talk_\\v2[3].csv"), -1);
+}
+
+/// The icon marker of `\i[708]`: `01 05 16` and three digits plus 14.
+const ICON_708: &str = "\u{1}\u{5}\u{16}\u{e}\u{19}\u{12}";
+
+#[test]
+fn string_literals_compile_text_codes_and_cut_first_character_takes_a_marker() {
+    let mut world = EventWorld::default();
+    world.variables.set_int(SCOPE, 2_000_000, 708);
+    let commands = [
+        string_op(3_000_000, 0, &[r"\i[\v[0]]\!\w[20]"]),
+        string_op(3_000_003, 0, &[r"\\"]),
+        command(122, &[3_000_001, 0x401, 3_000_000]),
+        command(122, &[3_000_002, 0x401, 3_000_000]),
+    ];
+    let world = run_to_end(&commands, world);
+    assert_eq!(world.variables.string(1), ICON_708);
+    assert_eq!(world.variables.string(2), "\u{1}\u{2}\u{f}");
+    assert_eq!(world.variables.string(0), r"\w[20]");
+    assert_eq!(world.variables.string(3), "\u{1}\u{2}\u{1}");
+}
+
+#[test]
+fn string_conditions_compare_compiled_markers_with_literal_codes() {
+    let world = with_s0("\u{1}\u{2}\u{f}");
+    let branch = string_branch(0x11, &[3_000_000], &[r"\!"]);
+    assert_eq!(messages_with(&branch, world.clone()), ["yes"]);
+    let branch = string_branch(0x11, &[3_000_000], &[r"\."]);
+    assert_eq!(messages_with(&branch, world), ["no"]);
+}
+
+#[test]
+fn load_file_of_a_missing_file_stores_no_file() {
+    let load = command(122, &[3_000_000, 0x500, 0, 0]);
+    let load = EventCommand {
+        str_args: vec![WolfString::new("Save/config.sys")],
+        ..load
+    };
+    let mut host = MemoryFolders::default();
+    host.files
+        .insert("Save/there.txt".to_owned(), br"a\!b".to_vec());
+    let (mut interpreter, mut world) = run(&[
+        load.clone(),
+        EventCommand {
+            str_args: vec![WolfString::new("Save/there.txt")],
+            ..command(122, &[3_000_001, 0x500, 0, 0])
+        },
+    ]);
+    world.strings = StringServices::new(Rc::new(host));
+    world.variables.set_string(3_000_000, "stale");
+    interpreter.resume(NONE, &mut world);
+    assert_eq!(world.variables.string(0), "<NoFile>");
+    assert_eq!(world.variables.string(1), "a\u{1}\u{2}\u{f}b");
 }

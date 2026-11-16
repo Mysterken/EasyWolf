@@ -33,6 +33,11 @@
 //!
 //! Escapes not in the list, and value codes the caller cannot resolve, stay
 //! as written.
+//!
+//! Command 122 and 112 read their strings through [`encode_markers`], which
+//! compiles the recognised codes into `0x01` markers the way Game.exe's text compiler does;
+//! [`expand`] reads a marker like the code it came from, so a string
+//! compiled when it was stored and one written out in full show alike.
 
 use std::sync::LazyLock;
 
@@ -50,7 +55,7 @@ const BRACKETED_FORMATTING: [&str; 23] = [
 ];
 /// Escapes without an argument that display nothing, as written after the
 /// backslash.
-const BARE_FORMATTING: [(&str, FormatCode); 8] = [
+const BARE_FORMATTING: [(&str, FormatCode); 10] = [
     ("E", FormatCode::Border(true)),
     ("N", FormatCode::Border(false)),
     (">", FormatCode::Instant(true)),
@@ -59,6 +64,8 @@ const BARE_FORMATTING: [(&str, FormatCode); 8] = [
     ("A-", FormatCode::AntiAlias(false)),
     ("sh+", FormatCode::Shadow(true)),
     ("sh-", FormatCode::Shadow(false)),
+    ("sp+", FormatCode::Shadow(true)),
+    ("sp-", FormatCode::Shadow(false)),
 ];
 /// `\.`'s wait.
 pub const DOT_WAIT_FRAMES: u32 = 16;
@@ -406,6 +413,12 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
                         }
                     }
                 }
+                TextSpan::Format(FormatCode::Align(tag)) => {
+                    // An alignment tag compiled to a marker.
+                    line_align.get_or_insert(tag);
+                    align = tag;
+                    spans.push(TextSpan::Format(FormatCode::Align(tag)));
+                }
                 code => spans.push(code),
             }
         }
@@ -517,6 +530,249 @@ pub fn expand_regex_values(pattern: &str, value: impl Fn(&str, &str) -> Option<S
         .into_owned()
 }
 
+/// The byte every compiled marker starts with.
+const MARKER_START: char = '\u{1}';
+/// A marker's digits are 6-bit values biased by 14, so each lies in `0x0e..=0x4d`.
+const DIGIT_BIAS: u8 = 14;
+/// Digits in a number: 18 bits, `0..=262_143`.
+const DIGIT_COUNT: usize = 3;
+/// The largest number a marker holds.
+const MAX_MARKER_NUMBER: u32 = 0x3_ffff;
+/// A signed argument is stored biased by this (the pen codes' own range).
+const SIGNED_BIAS: i32 = 5000;
+/// The largest value of a `0..=9999` argument.
+const SMALL_LIMIT: i32 = 9999;
+/// A marker's length byte stays a single-byte character.
+const MAX_MARKER_LENGTH_BYTE: usize = 0x7f;
+
+/// The tag byte of each compiled marker (the third byte, after `0x01` and the
+/// length).
+mod marker_tag {
+    pub(super) const BACKSLASH: u8 = 0x01;
+    pub(super) const COLOR: u8 = 0x02;
+    pub(super) const FONT_SIZE: u8 = 0x03;
+    pub(super) const LINE_SIZE: u8 = 0x04;
+    pub(super) const BORDER_ON: u8 = 0x05;
+    pub(super) const BORDER_OFF: u8 = 0x06;
+    pub(super) const INSTANT_OFF: u8 = 0x0b;
+    pub(super) const SPEED: u8 = 0x0c;
+    pub(super) const WAIT: u8 = 0x0e;
+    pub(super) const CONFIRM: u8 = 0x0f;
+    pub(super) const DISMISS: u8 = 0x10;
+    pub(super) const FONT: u8 = 0x11;
+    pub(super) const LINE_SPACING: u8 = 0x12;
+    pub(super) const CENTER: u8 = 0x13;
+    pub(super) const RIGHT: u8 = 0x14;
+    pub(super) const LEFT: u8 = 0x15;
+    pub(super) const ICON: u8 = 0x16;
+    pub(super) const IMAGE: u8 = 0x17;
+    pub(super) const MOVE_X: u8 = 0x18;
+    pub(super) const MOVE_Y: u8 = 0x19;
+    pub(super) const ANTI_ALIAS_ON: u8 = 0x1a;
+    pub(super) const ANTI_ALIAS_OFF: u8 = 0x1b;
+    pub(super) const PEN_X: u8 = 0x1d;
+    pub(super) const PEN_Y: u8 = 0x1e;
+    pub(super) const ICON_S: u8 = 0x1f;
+    pub(super) const INSTANT_ON: u8 = 0x20;
+    pub(super) const BORDER_COLOR: u8 = 0x21;
+    pub(super) const IMAGE_S: u8 = 0x22;
+    pub(super) const BORDER_WIDTH: u8 = 0x23;
+    pub(super) const SHADOW_COLOR: u8 = 0x24;
+    pub(super) const ICON_SIZE: u8 = 0x25;
+    pub(super) const LINE_START: u8 = 0x26;
+    pub(super) const FONT_UP: u8 = 0x27;
+    pub(super) const SHADOW_ON: u8 = 0x28;
+    pub(super) const SHADOW_OFF: u8 = 0x29;
+}
+
+/// The escapes without an argument, written after the backslash, and their
+/// marker tags.
+const BARE_MARKERS: [(&str, u8); 14] = [
+    ("\\", marker_tag::BACKSLASH),
+    ("E", marker_tag::BORDER_ON),
+    ("N", marker_tag::BORDER_OFF),
+    ("<", marker_tag::INSTANT_OFF),
+    (">", marker_tag::INSTANT_ON),
+    (".", marker_tag::WAIT),
+    ("!", marker_tag::CONFIRM),
+    ("^", marker_tag::DISMISS),
+    ("A+", marker_tag::ANTI_ALIAS_ON),
+    ("A-", marker_tag::ANTI_ALIAS_OFF),
+    ("sp+", marker_tag::SHADOW_ON),
+    ("sp-", marker_tag::SHADOW_OFF),
+    ("sh+", marker_tag::SHADOW_ON),
+    ("sh-", marker_tag::SHADOW_OFF),
+];
+/// The alignment tags and their marker tags.
+const ALIGN_MARKERS: [(&str, u8); 3] = [
+    ("<C>", marker_tag::CENTER),
+    ("<R>", marker_tag::RIGHT),
+    ("<L>", marker_tag::LEFT),
+];
+
+/// How a numbered code's argument is held in its marker.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Number {
+    /// `-5000..` stored biased by 5000.
+    Signed,
+    /// The same, within ±5000 like the pen codes.
+    Pen,
+    /// `0..=9999`; `trailer` is the byte `0x01` after the digits.
+    Small { trailer: bool },
+}
+
+/// The codes `\name[arg]` that compile to a number, with their marker tags.
+const NUMBERED_MARKERS: [(&str, u8, Number); 18] = [
+    ("f", marker_tag::FONT_SIZE, Number::Signed),
+    ("m", marker_tag::LINE_SIZE, Number::Signed),
+    ("font", marker_tag::FONT, Number::Signed),
+    ("space", marker_tag::LINE_SPACING, Number::Signed),
+    ("mx", marker_tag::MOVE_X, Number::Pen),
+    ("my", marker_tag::MOVE_Y, Number::Pen),
+    ("ax", marker_tag::PEN_X, Number::Pen),
+    ("ay", marker_tag::PEN_Y, Number::Pen),
+    ("isize", marker_tag::ICON_SIZE, Number::Signed),
+    ("bx", marker_tag::LINE_START, Number::Signed),
+    ("wE", marker_tag::BORDER_WIDTH, Number::Signed),
+    ("cE", marker_tag::BORDER_COLOR, Number::Signed),
+    ("cS", marker_tag::SHADOW_COLOR, Number::Signed),
+    ("fS", marker_tag::FONT_UP, Number::Signed),
+    ("i", marker_tag::ICON, Number::Small { trailer: false }),
+    ("iS", marker_tag::ICON_S, Number::Small { trailer: false }),
+    ("c", marker_tag::COLOR, Number::Small { trailer: true }),
+    ("s", marker_tag::SPEED, Number::Small { trailer: true }),
+];
+
+/// `raw` as Command 122 and 112 keep a string: its value codes replaced by
+/// `value(name, arg)` ([`expand_values`]), then each text code
+/// compiled to the marker Game.exe's text compiler makes of it.
+///
+/// A marker is `0x01`, its length less one, a tag, and the argument:
+/// the bare codes (`\\`, `\E`, `\N`, `\<`, `\>`, `\.`, `\!`, `\^`, `\A+`,
+/// `\A-`, `\sp+`, `\sp-` and `\sh+`, `\sh-`, `<L>`, `<C>`, `<R>`) have none; `\i`, `\iS`,
+/// `\c` and `\s` hold `0..=9999` and the other numbered codes (`\f`, `\m`,
+/// `\font`, `\space`, `\mx`, `\my`, `\ax`, `\ay`, `\isize`, `\bx`, `\wE`, `\cE`,
+/// `\cS`, `\f+`, `\fS`) a number in three digits, each digit a 6-bit value
+/// plus 14; `\img` and `\imgS` hold their path. Every byte of a marker
+/// but a path's is below `0x80`, so the string stays text.
+///
+/// What no marker holds stays as written: the codes not listed (`\w[20]`,
+/// `\-[n]`, `\cR[n]`, `\se[file]`, `\r[base,ruby]`), and a number out of the
+/// range its marker holds (an icon past 9999) or a path too long for one.
+/// [`expand`] reads both the same.
+pub fn encode_markers(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> String {
+    compile_markers(&expand_values(raw, value))
+}
+
+/// `text` with its text codes compiled to markers ([`encode_markers`] after
+/// the values are in).
+fn compile_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(['\\', '<']) {
+        out.push_str(&rest[..index]);
+        let tail = &rest[index..];
+        match compile_at(tail) {
+            Some((marker, len)) => {
+                out.push_str(&marker);
+                rest = &tail[len..];
+            }
+            None => {
+                // The backslash or `<` stays, one byte.
+                out.push_str(&tail[..1]);
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The marker for the code at the start of `tail` (a backslash or `<`) and
+/// the bytes of `tail` it takes.
+fn compile_at(tail: &str) -> Option<(String, usize)> {
+    let Some(after) = tail.strip_prefix('\\') else {
+        return ALIGN_MARKERS
+            .iter()
+            .find(|(tag, _)| tail.starts_with(tag))
+            .and_then(|(text, tag)| Some((marker(*tag, "")?, text.len())));
+    };
+    let (marker, used) = compile_escape(after)?;
+    Some((marker, used.saturating_add(1)))
+}
+
+/// The marker for the escape at the start of `after` (the text after a
+/// backslash) and the bytes of `after` it takes.
+fn compile_escape(after: &str) -> Option<(String, usize)> {
+    if let Some((escape, tag)) = BARE_MARKERS
+        .iter()
+        .find(|(escape, _)| after.starts_with(escape))
+    {
+        return Some((marker(*tag, "")?, escape.len()));
+    }
+    let (name, arg, tail) = if after.starts_with("f+[") {
+        let (arg, tail) = bracketed_arg(&after[2..])?;
+        ("fS", arg, tail)
+    } else {
+        bracketed(after)?
+    };
+    let used = after.len().saturating_sub(tail.len());
+    if let "img" | "imgS" = name {
+        let tag = if name == "img" {
+            marker_tag::IMAGE
+        } else {
+            marker_tag::IMAGE_S
+        };
+        let plain = !arg.is_empty() && !arg.contains(['\n', '\r', MARKER_START]);
+        return plain.then(|| marker(tag, arg)).flatten().zip(Some(used));
+    }
+    let &(_, tag, number) = NUMBERED_MARKERS.iter().find(|(code, ..)| *code == name)?;
+    let digits = number_digits(number, atoi(arg))?;
+    let trailer = matches!(number, Number::Small { trailer: true });
+    let mut payload = digits.iter().map(|&d| char::from(d)).collect::<String>();
+    if trailer {
+        payload.push(MARKER_START);
+    }
+    Some((marker(tag, &payload)?, used))
+}
+
+/// The three digits of argument `n` of a code held as `number`; `None` when
+/// the marker cannot hold it.
+fn number_digits(number: Number, n: i32) -> Option<[u8; DIGIT_COUNT]> {
+    let stored = match number {
+        Number::Small { .. } => (0..=SMALL_LIMIT).contains(&n).then_some(n)?,
+        Number::Pen => n
+            .clamp(-SIGNED_BIAS, SIGNED_BIAS)
+            .saturating_add(SIGNED_BIAS),
+        Number::Signed => n.checked_add(SIGNED_BIAS)?,
+    };
+    let stored = u32::try_from(stored)
+        .ok()
+        .filter(|&v| v <= MAX_MARKER_NUMBER)?;
+    let digit = |shift: u32| {
+        u8::try_from((stored >> shift) & 0x3f)
+            .unwrap_or(0)
+            .saturating_add(DIGIT_BIAS)
+    };
+    Some([digit(12), digit(6), digit(0)])
+}
+
+/// A marker of tag `tag` holding `payload`: `0x01`, the length less one, the
+/// tag, the payload. `None` when the length byte would not be a single-byte
+/// character.
+fn marker(tag: u8, payload: &str) -> Option<String> {
+    let length = payload.len().saturating_add(2);
+    let length_byte = u8::try_from(length)
+        .ok()
+        .filter(|_| length <= MAX_MARKER_LENGTH_BYTE)?;
+    let mut text = String::with_capacity(payload.len().saturating_add(3));
+    text.push(MARKER_START);
+    text.push(char::from(length_byte));
+    text.push(char::from(tag));
+    text.push_str(payload);
+    Some(text)
+}
+
 /// One pass replacing every innermost value code (one whose argument holds
 /// no escape) that `value` resolves; `None` when nothing changed.
 #[allow(
@@ -567,9 +823,30 @@ fn parse_line(line: &str) -> Vec<TextSpan> {
     let mut spans = Vec::new();
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
-    while let Some(index) = rest.find('\\') {
+    while let Some(index) = rest.find(['\\', MARKER_START]) {
         out.push_str(&rest[..index]);
         let after = &rest[index + 1..];
+        if rest[index..].starts_with(MARKER_START) {
+            rest = match decode_marker(&rest[index..]) {
+                Some((marker, len)) => {
+                    match marker {
+                        Marker::Backslash => out.push('\\'),
+                        Marker::Span(span) => {
+                            push_text(&mut spans, &out);
+                            out.clear();
+                            spans.push(span);
+                        }
+                        Marker::Ignored => {}
+                    }
+                    &rest[index + len..]
+                }
+                None => {
+                    out.push(MARKER_START);
+                    after
+                }
+            };
+            continue;
+        }
         rest = match (after.chars().next(), FormatCode::bare(after)) {
             (Some('\\'), _) => {
                 out.push('\\');
@@ -587,18 +864,20 @@ fn parse_line(line: &str) -> Vec<TextSpan> {
                 spans.extend(DialogControl::from_escape(c).map(TextSpan::Control));
                 &after[c.len_utf8()..]
             }
-            _ if after.starts_with("f+[") => match bracketed_arg(&after[2..]) {
-                Some((arg, tail)) => {
-                    push_text(&mut spans, &out);
-                    out.clear();
-                    spans.push(TextSpan::Format(FormatCode::FontSizeUp(atoi(arg))));
-                    tail
+            _ if after.starts_with("f+[") || after.starts_with("fS[") => {
+                match bracketed_arg(&after[2..]) {
+                    Some((arg, tail)) => {
+                        push_text(&mut spans, &out);
+                        out.clear();
+                        spans.push(TextSpan::Format(FormatCode::FontSizeUp(atoi(arg))));
+                        tail
+                    }
+                    None => {
+                        out.push('\\');
+                        after
+                    }
                 }
-                None => {
-                    out.push('\\');
-                    after
-                }
-            },
+            }
             _ => match bracketed(after) {
                 Some((name, arg, tail)) if BRACKETED_FORMATTING.contains(&name) => {
                     let span = LayoutCode::parse(name, arg)
@@ -636,6 +915,116 @@ fn parse_line(line: &str) -> Vec<TextSpan> {
     out.push_str(rest);
     push_text(&mut spans, &out);
     spans
+}
+
+/// What a compiled marker stands for ([`decode_marker`]).
+enum Marker {
+    /// `\\`: a backslash in the text.
+    Backslash,
+    /// A code or an image, kept in its place.
+    Span(TextSpan),
+    /// A marker that shows nothing and sets nothing the layout reads.
+    Ignored,
+}
+
+/// Reads the marker at the start of `text` (which starts with the marker byte)
+/// and the bytes it takes: `0x01`, its length less one, a tag, its payload. `None` when
+/// the bytes after are not a whole marker, which stays text.
+///
+/// An `\img` or `\imgS` marker with no payload is followed by its path and `]`
+/// in the text (a string Game.exe compiled), which it takes.
+fn decode_marker(text: &str) -> Option<(Marker, usize)> {
+    let bytes = text.as_bytes();
+    let length_byte = *bytes.get(1)?;
+    let total = usize::from(length_byte).saturating_add(1);
+    if length_byte >= 0x80 || total < 3 {
+        return None;
+    }
+    let tag = *bytes.get(2)?;
+    let payload = text.get(3..total)?;
+    let number = || -> Option<i32> {
+        let digits: Vec<u8> = payload.bytes().take(DIGIT_COUNT).collect();
+        let mut value = 0u32;
+        for &digit in &digits {
+            value = value
+                .saturating_mul(64)
+                .saturating_add(u32::from(digit.checked_sub(DIGIT_BIAS)?));
+        }
+        (digits.len() == DIGIT_COUNT)
+            .then(|| i32::try_from(value).ok())
+            .flatten()
+    };
+    let signed = || number().map(|n| n.saturating_sub(SIGNED_BIAS));
+    let layout =
+        |code: fn(i32) -> LayoutCode| signed().map(|n| Marker::Span(TextSpan::Code(code(n))));
+    let format =
+        |code: fn(i32) -> FormatCode| signed().map(|n| Marker::Span(TextSpan::Format(code(n))));
+    let fixed = |span: TextSpan| Some(Marker::Span(span));
+    let marker = match tag {
+        marker_tag::BACKSLASH => Some(Marker::Backslash),
+        marker_tag::BORDER_ON => fixed(TextSpan::Format(FormatCode::Border(true))),
+        marker_tag::BORDER_OFF => fixed(TextSpan::Format(FormatCode::Border(false))),
+        marker_tag::INSTANT_ON => fixed(TextSpan::Format(FormatCode::Instant(true))),
+        marker_tag::INSTANT_OFF => fixed(TextSpan::Format(FormatCode::Instant(false))),
+        marker_tag::ANTI_ALIAS_ON => fixed(TextSpan::Format(FormatCode::AntiAlias(true))),
+        marker_tag::ANTI_ALIAS_OFF => fixed(TextSpan::Format(FormatCode::AntiAlias(false))),
+        marker_tag::SHADOW_ON => fixed(TextSpan::Format(FormatCode::Shadow(true))),
+        marker_tag::SHADOW_OFF => fixed(TextSpan::Format(FormatCode::Shadow(false))),
+        marker_tag::WAIT => fixed(TextSpan::Control(DialogControl::WaitFrames(
+            DOT_WAIT_FRAMES,
+        ))),
+        marker_tag::CONFIRM => fixed(TextSpan::Control(DialogControl::WaitConfirm)),
+        marker_tag::DISMISS => fixed(TextSpan::Control(DialogControl::InstantDismiss)),
+        marker_tag::CENTER => fixed(TextSpan::Format(FormatCode::Align(Align::Center))),
+        marker_tag::RIGHT => fixed(TextSpan::Format(FormatCode::Align(Align::Right))),
+        marker_tag::LEFT => fixed(TextSpan::Format(FormatCode::Align(Align::Left))),
+        marker_tag::COLOR => number().map(|n| Marker::Span(TextSpan::Format(FormatCode::Color(n)))),
+        marker_tag::SPEED => number().map(|n| Marker::Span(TextSpan::Format(FormatCode::Speed(n)))),
+        marker_tag::ICON | marker_tag::ICON_S => number()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&id| id <= MAX_ICON_ID)
+            .map(|id| Marker::Span(TextSpan::Image(InlineImage::Icon(id)))),
+        marker_tag::FONT_SIZE => layout(LayoutCode::FontSize),
+        marker_tag::LINE_SIZE => layout(LayoutCode::LineSize),
+        marker_tag::LINE_SPACING => layout(LayoutCode::LineSpacing),
+        marker_tag::MOVE_X => layout(LayoutCode::MoveX),
+        marker_tag::MOVE_Y => layout(LayoutCode::MoveY),
+        marker_tag::PEN_X => layout(LayoutCode::PenX),
+        marker_tag::PEN_Y => layout(LayoutCode::PenY),
+        marker_tag::ICON_SIZE => layout(LayoutCode::IconSize),
+        marker_tag::FONT => format(FormatCode::Font),
+        marker_tag::LINE_START => format(FormatCode::LineStartX),
+        marker_tag::BORDER_WIDTH => format(FormatCode::BorderWidth),
+        marker_tag::BORDER_COLOR => format(FormatCode::BorderColor),
+        marker_tag::SHADOW_COLOR => format(FormatCode::ShadowColor),
+        marker_tag::FONT_UP => format(FormatCode::FontSizeUp),
+        marker_tag::IMAGE | marker_tag::IMAGE_S => {
+            return decode_image(text, payload, total);
+        }
+        _ => None,
+    };
+    Some((marker.unwrap_or(Marker::Ignored), total))
+}
+
+/// The image marker whose payload is `payload`, `total` bytes long; with no
+/// payload the path follows in `text`, up to its `]`.
+fn decode_image(text: &str, payload: &str, total: usize) -> Option<(Marker, usize)> {
+    let (path, used) = if payload.is_empty() {
+        let following = text.get(total..)?;
+        let end = following.find(']')?;
+        (
+            following.get(..end)?,
+            total.saturating_add(end).saturating_add(1),
+        )
+    } else {
+        (payload, total)
+    };
+    let marker = if path.is_empty() {
+        Marker::Ignored
+    } else {
+        Marker::Span(TextSpan::Image(InlineImage::File(path.to_owned())))
+    };
+    Some((marker, used))
 }
 
 /// C `atoi`: optional blanks and sign, then digits; 0 without digits.
@@ -1101,5 +1490,274 @@ mod tests {
         assert_eq!(expand("\\v1[5]|\\v[5]", values).plain(), "S1V5|V5");
         // A digit after another letter is not a spare slot.
         assert_eq!(expand("\\s1[5]", values).plain(), "\\s1[5]");
+    }
+
+    /// The marker of tag `tag` holding the digits of `stored`: `0x01`, 5, the tag,
+    /// three digits plus 14.
+    fn numbered(tag: u8, stored: u32) -> String {
+        let digit = |shift: u32| char::from(u8::try_from((stored >> shift) & 0x3f).unwrap() + 14);
+        format!(
+            "\u{1}\u{5}{}{}{}{}",
+            char::from(tag),
+            digit(12),
+            digit(6),
+            digit(0)
+        )
+    }
+
+    fn encode(raw: &str) -> String {
+        encode_markers(raw, values)
+    }
+
+    #[test]
+    fn icons_and_colors_compile_to_the_markers_game_exe_makes() {
+        // `\i[708]`: `01 05 16` and the digits 0, 11, 4 plus 14.
+        assert_eq!(
+            encode(r"\\i[708]"),
+            "\u{1}\u{2}\u{1}i[708]",
+            "an escaped backslash is not a code"
+        );
+        assert_eq!(encode(r"\i[708]"), "\u{1}\u{5}\u{16}\u{e}\u{19}\u{12}");
+        assert_eq!(encode(r"\i[0]"), "\u{1}\u{5}\u{16}\u{e}\u{e}\u{e}");
+        assert_eq!(encode(r"\iS[31]"), "\u{1}\u{5}\u{1f}\u{e}\u{e}\u{2d}");
+        // `\c` and `\s` carry a trailing `01` (7 bytes).
+        assert_eq!(encode(r"\c[11]"), "\u{1}\u{6}\u{2}\u{e}\u{e}\u{19}\u{1}");
+        assert_eq!(encode(r"\s[3]"), "\u{1}\u{6}\u{c}\u{e}\u{e}\u{11}\u{1}");
+        // The other numbered codes hold their argument plus 5000.
+        assert_eq!(encode(r"\f[16]"), numbered(0x03, 5016));
+        assert_eq!(encode(r"\m[-2]"), numbered(0x04, 4998));
+        assert_eq!(encode(r"\ax[5000]"), numbered(0x1d, 10_000));
+        assert_eq!(
+            encode(r"\my[-9000]"),
+            numbered(0x19, 0),
+            "pen moves stay within 5000"
+        );
+        assert_eq!(encode(r"\f+[2]"), numbered(0x27, 5002));
+        assert_eq!(encode(r"\fS[2]"), numbered(0x27, 5002));
+        for (code, tag) in [
+            ("font", 0x11),
+            ("space", 0x12),
+            ("mx", 0x18),
+            ("ay", 0x1e),
+            ("cE", 0x21),
+            ("wE", 0x23),
+            ("cS", 0x24),
+            ("isize", 0x25),
+            ("bx", 0x26),
+        ] {
+            assert_eq!(
+                encode(&format!(r"\{code}[7]")),
+                numbered(tag, 5007),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_codes_compile_to_three_byte_markers() {
+        for (raw, tag) in [
+            (r"\\", 0x01),
+            (r"\E", 0x05),
+            (r"\N", 0x06),
+            (r"\<", 0x0b),
+            (r"\.", 0x0e),
+            (r"\!", 0x0f),
+            (r"\^", 0x10),
+            ("<C>", 0x13),
+            ("<R>", 0x14),
+            ("<L>", 0x15),
+            (r"\A+", 0x1a),
+            (r"\A-", 0x1b),
+            (r"\>", 0x20),
+            (r"\sp+", 0x28),
+            (r"\sp-", 0x29),
+            (r"\sh+", 0x28),
+            (r"\sh-", 0x29),
+        ] {
+            assert_eq!(
+                encode(raw),
+                format!("\u{1}\u{2}{}", char::from(tag)),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_and_unrepresentable_codes_stay_as_written() {
+        // Game.exe's compiler reads `\wE[` but never `\w[`.
+        for raw in [
+            r"\w[20]",
+            r"\-[1]",
+            r"\cR[3]",
+            r"\fR[3]",
+            r"\se[Bell]",
+            r"\r[base,ruby]",
+            r"\self[3]",
+            r"\f[x",
+            r"a < b <X> \",
+            // Past what the marker holds.
+            r"\i[10000]",
+            r"\i[-1]",
+            r"\c[10000]",
+            r"\f[300000]",
+            r"\img[]",
+        ] {
+            assert_eq!(encode(raw), raw);
+        }
+        // A path the length byte cannot count.
+        let long = format!(r"\img[{}]", "a".repeat(200));
+        assert_eq!(encode(&long), long);
+    }
+
+    #[test]
+    fn markers_keep_their_invariants() {
+        let all = r"\i[708]\iS[1]\c[2]\s[3]\f[16]\m[1]\font[1]\space[2]\mx[3]\my[4]\ax[5]\ay[6]\isize[7]\bx[8]\wE[9]\cE[1]\cS[2]\f+[3]\fS[4]\E\N\<\>\.\!\^\A+\A-\sp+\sp-<L><C><R>\\\img[Picture/a.png]\imgS[b.png]";
+        let compiled = encode(all);
+        assert!(compiled.is_ascii());
+        assert!(!compiled.contains(['\\', '\n', '\r', '\0']));
+        // Walk it marker by marker: `01`, the length less one, the rest.
+        let bytes = compiled.as_bytes();
+        let mut at = 0;
+        let mut count = 0;
+        while at < bytes.len() {
+            assert_eq!(bytes[at], 1, "a marker starts at {at}");
+            at += usize::from(bytes[at + 1]) + 1;
+            count += 1;
+        }
+        assert_eq!(at, bytes.len());
+        assert_eq!(count, 36);
+        // A path marker: `01`, 2 + length, the tag, the path.
+        assert_eq!(
+            encode(r"\img[Picture/a.png]"),
+            "\u{1}\u{f}\u{17}Picture/a.png"
+        );
+        assert_eq!(encode(r"\imgS[b.png]"), "\u{1}\u{7}\u{22}b.png");
+    }
+
+    fn numbered_icon(id: u32) -> String {
+        let digit = |shift: u32| char::from(u8::try_from((id >> shift) & 0x3f).unwrap() + 14);
+        format!("\u{1}\u{5}\u{16}{}{}{}", digit(12), digit(6), digit(0))
+    }
+
+    #[test]
+    fn value_codes_resolve_before_the_codes_compile() {
+        // `\i[\v[8]]` with `\v[8]` = "708".
+        let value = |name: &str, arg: &str| (name == "v").then(|| format!("70{arg}"));
+        assert_eq!(encode_markers(r"\i[\v[8]]", value), numbered_icon(708));
+        // A value holding a code is compiled: `\s[0]` is "\c[2]red".
+        let value = |name: &str, _: &str| (name == "s").then(|| r"\c[2]red".to_owned());
+        assert_eq!(
+            encode_markers(r"\s[0]!", value),
+            "\u{1}\u{6}\u{2}\u{e}\u{e}\u{10}\u{1}red!"
+        );
+        // A marker is no code for the next expansion.
+        let marker = encode(r"\\i[31]");
+        assert_eq!(marker, "\u{1}\u{2}\u{1}i[31]");
+        assert_eq!(expand_values(&marker, values), marker);
+        assert_eq!(expand(&marker, values).plain(), r"\i[31]");
+    }
+
+    #[test]
+    fn a_compiled_string_shows_like_the_text_it_came_from() {
+        // Every code `encode_markers` compiles, once through it and once not.
+        for raw in [
+            r"\i[708]",
+            r"\i[0]x",
+            r"A \iS[31]\isize[50]b",
+            r"\f[16]\c[11]Title\c[0]",
+            r"Pro\.fes\!sor\^",
+            "<C>a<R>b<L>c\n<R>d",
+            r"\\i[31]Book \\",
+            r"\ax[-5]\ay[7]\mx[3]\my[-4]\m[20]\space[2]\font[1]",
+            r"\E\f+[2]\fS[3]\wE[1]\cE[4]\cS[5]\bx[16]\N",
+            r"\>\<\A+\A-\sp+\sp-\sh+\sh-",
+            r"a\img[Picture/x.png]\isize[200]\imgS[Picture/y.png]b",
+            r"\img[画像.png]x",
+            r"\w[20] \r[jinsei,life] \se[Bell] \-[1]\i[10000]",
+        ] {
+            assert_eq!(
+                expand(&encode(raw), values),
+                expand(raw, values),
+                "{raw:?} compiled: {:?}",
+                encode(raw)
+            );
+        }
+    }
+
+    #[test]
+    fn markers_decode_into_the_spans_of_their_codes() {
+        let line = |raw: &str| expand(&encode(raw), values).lines[0].clone();
+        let first = line(r"\f[16]\c[11]\i[708]<C>x\!\\");
+        assert_eq!(
+            first.spans,
+            [
+                TextSpan::Code(LayoutCode::FontSize(16)),
+                TextSpan::Format(FormatCode::Color(11)),
+                icon(708),
+                TextSpan::Format(FormatCode::Align(Align::Center)),
+                TextSpan::Text("x".to_owned()),
+                TextSpan::Control(DialogControl::WaitConfirm),
+                TextSpan::Text("\\".to_owned()),
+            ]
+        );
+        // An alignment marker aligns its line and the lines after it.
+        assert_eq!(first.align, Align::Center);
+        let text = expand(&encode("<R>a\nb\n<L>c"), values);
+        let aligns: Vec<Align> = text.lines.iter().map(|l| l.align).collect();
+        assert_eq!(aligns, [Align::Right, Align::Right, Align::Left]);
+        // The speed `\s[n]` stands for (no value resolved it).
+        assert_eq!(
+            line(r"\s[3]").spans,
+            [TextSpan::Format(FormatCode::Speed(3))]
+        );
+    }
+
+    #[test]
+    fn markers_cut_short_or_unknown_are_handled_safely() {
+        // A marker the text ends inside, or with a length below 2, is text.
+        for text in ["a\u{1}", "\u{1}\u{5}\u{16}", "\u{1}\u{1}x", "\u{1}\u{0}"] {
+            assert_eq!(expand(text, values).lines[0].text, text, "{text:?}");
+        }
+        // An unknown tag is read and shows nothing; a bad digit too.
+        let text = expand("a\u{1}\u{2}\u{63}b\u{1}\u{5}\u{16}\u{1}\u{1}\u{1}c", values);
+        assert_eq!(text.lines[0].text, "abc");
+        // A length byte that is not ASCII is not a marker.
+        assert_eq!(expand("\u{1}\u{e9}", values).lines[0].text, "\u{1}\u{e9}");
+    }
+
+    #[test]
+    fn a_marker_without_a_payload_takes_the_path_after_it() {
+        // A native string holds `\img[path]` as the tag, then the path and `]`.
+        let text = "a\u{1}\u{2}\u{17}Picture/x.png]b\u{1}\u{2}\u{22}y.png]";
+        let line = &expand(text, values).lines[0];
+        assert_eq!(
+            line.spans,
+            [
+                TextSpan::Text("a".to_owned()),
+                TextSpan::Image(InlineImage::File("Picture/x.png".to_owned())),
+                TextSpan::Text("b".to_owned()),
+                TextSpan::Image(InlineImage::File("y.png".to_owned())),
+            ]
+        );
+        // No `]`: text.
+        assert_eq!(
+            expand("\u{1}\u{2}\u{17}nope", values).lines[0].text,
+            "\u{1}\u{2}\u{17}nope"
+        );
+    }
+
+    #[test]
+    fn the_raw_forms_of_the_compiled_only_codes_are_read_too() {
+        // `\fS[n]` is `\f+[n]`; `\sp+` / `\sp-` are `\sh+` / `\sh-`.
+        let spans = |raw: &str| expand(raw, values).lines[0].spans.clone();
+        assert_eq!(
+            spans(r"\fS[3]\f+[4]\sp+\sp-"),
+            [
+                TextSpan::Format(FormatCode::FontSizeUp(3)),
+                TextSpan::Format(FormatCode::FontSizeUp(4)),
+                TextSpan::Format(FormatCode::Shadow(true)),
+                TextSpan::Format(FormatCode::Shadow(false)),
+            ]
+        );
     }
 }
