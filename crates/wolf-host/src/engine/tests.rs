@@ -3506,6 +3506,108 @@ fn a_video_picture_is_a_blank_stand_in_not_a_missing_file() {
     assert!(host.picture_textures.contains_key("Movie/b.MP4"));
 }
 
+/// A host whose game folder holds the 16 x 16 Theora video `sample_file` (three frames, 100 ms)
+/// as each of `names`, and a stub that is no video as `Picture/Broken.ogv`.
+fn host_with_videos(names: &[&str]) -> EngineHost {
+    let mut memory = crate::files::MemoryFiles::new();
+    for name in names {
+        memory.insert(name, crate::video::tests::sample_file());
+    }
+    memory.insert("Picture/Broken.ogv", b"not a video".to_vec());
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(crate::files::open_memory_files(memory));
+    EngineHost::new(game)
+}
+
+#[test]
+fn an_ogv_picture_plays_one_video_frame_every_two_steps() {
+    let mut host = host_with_videos(&["Picture/Noise.ogv"]);
+    show_picture(&mut host, 1, "Picture/Noise.ogv");
+    host.step();
+    assert_eq!(host.faults(), []);
+    assert!(host.missing_pictures().is_empty());
+    let first = host.picture_textures["Picture/Noise.ogv"].clone();
+    assert_eq!((first.width, first.height), (16, 16));
+    // The 30 fps video advances on every second 60 Hz step.
+    host.step();
+    assert_eq!(host.picture_textures["Picture/Noise.ogv"], first);
+    host.step();
+    assert_ne!(host.picture_textures["Picture/Noise.ogv"], first);
+}
+
+#[test]
+fn a_video_reports_its_size_and_timing_to_picture_info() {
+    let mut host = host_with_videos(&["Picture/Noise.ogv"]);
+    show_picture(&mut host, 1, "Picture/Noise.ogv");
+    host.step();
+    let metrics = host.events.world.metrics.get().expect("metrics installed");
+    assert_eq!(metrics.image_size("Picture/Noise.ogv"), Some((16, 16)));
+    assert_eq!(metrics.video_timing(1, "Picture/Noise.ogv"), Some((0, 100)));
+    for _ in 0..30 {
+        host.step();
+    }
+    let metrics = host.events.world.metrics.get().unwrap();
+    assert_eq!(
+        metrics.video_timing(1, "Picture/Noise.ogv"),
+        Some((100, 100))
+    );
+    assert_eq!(metrics.video_timing(1, "Picture/A.png"), None);
+    assert_eq!(metrics.image_size("Picture/Broken.ogv"), None);
+}
+
+#[test]
+fn a_loop_video_restarts_and_a_plain_one_holds_its_last_frame() {
+    let mut host = host_with_videos(&["Picture/Noise_loop.ogv", "Picture/Hold.ogv"]);
+    show_picture(&mut host, 1, "Picture/Noise_loop.ogv");
+    show_picture(&mut host, 2, "Picture/Hold.ogv");
+    host.step();
+    let start = host.picture_textures["Picture/Noise_loop.ogv"].clone();
+    for _ in 0..4 {
+        host.step();
+    }
+    let last = host.picture_textures["Picture/Hold.ogv"].clone();
+    assert_ne!(last, start);
+    assert_eq!(host.picture_textures["Picture/Noise_loop.ogv"], last);
+    for _ in 0..2 {
+        host.step();
+    }
+    assert_eq!(host.picture_textures["Picture/Noise_loop.ogv"], start);
+    assert_eq!(host.picture_textures["Picture/Hold.ogv"], last);
+}
+
+#[test]
+fn a_video_shown_anew_starts_from_its_first_frame() {
+    let mut host = host_with_videos(&["Picture/Noise.ogv"]);
+    show_picture(&mut host, 1, "Picture/Noise.ogv");
+    host.step();
+    let start = host.picture_textures["Picture/Noise.ogv"].clone();
+    for _ in 0..3 {
+        host.step();
+    }
+    assert_ne!(host.picture_textures["Picture/Noise.ogv"], start);
+    erase_picture(&mut host, 1);
+    host.step();
+    assert!(!host.picture_textures.contains_key("Picture/Noise.ogv"));
+    show_picture(&mut host, 1, "Picture/Noise.ogv");
+    host.step();
+    assert_eq!(host.picture_textures["Picture/Noise.ogv"], start);
+}
+
+#[test]
+fn an_ogv_that_is_no_video_keeps_the_blank_stand_in() {
+    let mut host = host_with_videos(&[]);
+    show_picture(&mut host, 1, "Picture/Broken.ogv");
+    show_picture(&mut host, 2, "Picture/Absent.ogv");
+    host.step();
+    host.step();
+    assert_eq!(host.faults(), []);
+    assert!(host.missing_pictures().is_empty());
+    for file in ["Picture/Broken.ogv", "Picture/Absent.ogv"] {
+        let stand_in = &host.picture_textures[file];
+        assert_eq!((stand_in.width, stand_in.height), (1, 1));
+    }
+}
+
 #[test]
 fn a_picture_that_is_not_a_video_and_not_there_is_still_a_fault() {
     let mut host = host_with_pictures();
