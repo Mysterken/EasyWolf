@@ -350,6 +350,9 @@ pub struct HeroFields {
     pub position: (i32, i32),
     /// Field 4: the height off the ground.
     pub height: i32,
+    /// The hero's drawn position in half tiles: where it stands now, which
+    /// differs from [`Self::position`] (the target) while it slides there.
+    pub drawn_position: (i32, i32),
     /// Field 6: the facing, numpad 1..=9.
     pub facing: i32,
     /// Field 7 and 8: the sub-tile pixel offset.
@@ -366,7 +369,17 @@ pub enum HeroWrite {
     PixelX(i32),
     /// Sets the pixel offset below the hero's position.
     PixelY(i32),
+    /// Sets the target position's half-tile column; the hero slides there.
+    HalfX(i32),
+    /// Sets the target position's half-tile row; the hero slides there.
+    HalfY(i32),
+    /// Sets the hero's height off the ground.
+    Height(i32),
 }
+
+/// System variable 35, "Hero Moving? (1=YES)": 1 while the hero's drawn
+/// position differs from its target position.
+pub const SYSTEM_HERO_MOVING: u32 = 35;
 
 /// System string 25: `[RO] メッセージ文` (message text), the text of the
 /// latest message (command 101) that the game's own message window reads.
@@ -553,14 +566,21 @@ impl VariableStore {
         }
     }
 
-    /// Writes the hero's facing (field 6, clamped to `1..=9` where 5 and no
-    /// direction change nothing) or pixel offset (fields 7 and 8), queued
-    /// for the runner. False for the other fields and characters.
+    /// Writes the hero's position (fields 0..=3, the tile or half-tile the
+    /// hero slides to), height (field 4), facing (field 6, clamped to `1..=9`
+    /// where 5 and no direction change nothing) or pixel offset (fields 7
+    /// and 8), queued for the runner. False for the other fields and
+    /// characters.
     fn set_character_field(&mut self, character: usize, field: usize, value: i32) -> bool {
         if character != 0 {
             return false;
         }
         let write = match field {
+            0 => HeroWrite::HalfX(value.saturating_mul(2)),
+            1 => HeroWrite::HalfY(value.saturating_mul(2)),
+            2 => HeroWrite::HalfX(value),
+            3 => HeroWrite::HalfY(value),
+            4 => HeroWrite::Height(value),
             6 => {
                 let key = u8::try_from(value.clamp(1, 9)).unwrap_or(2);
                 match Direction::from_numpad(key) {
@@ -580,9 +600,30 @@ impl VariableStore {
             HeroWrite::Facing(facing) => self.hero.facing = i32::from(facing as u8),
             HeroWrite::PixelX(x) => self.hero.pixel.0 = x,
             HeroWrite::PixelY(y) => self.hero.pixel.1 = y,
+            HeroWrite::HalfX(x) => {
+                self.hero.position.0 = x;
+                self.hero.tile.0 = if field == 0 { value } else { x.div_euclid(2) };
+            }
+            HeroWrite::HalfY(y) => {
+                self.hero.position.1 = y;
+                self.hero.tile.1 = if field == 1 { value } else { y.div_euclid(2) };
+            }
+            HeroWrite::Height(height) => self.hero.height = height,
+        }
+        if field <= 3 {
+            self.system.insert(
+                SYSTEM_HERO_MOVING,
+                i32::from(self.hero.position != self.hero.drawn_position),
+            );
         }
         self.hero_writes.push(write);
         true
+    }
+
+    /// Whether a hero write is waiting for the runner: the hero fields then
+    /// hold what an event set, ahead of the player they are applied to.
+    pub fn has_hero_writes(&self) -> bool {
+        !self.hero_writes.is_empty()
     }
 
     /// The hero writes made since the last call, oldest first.
@@ -1088,6 +1129,7 @@ mod tests {
             tile: (4, 5),
             position: (9, 11),
             height: 3,
+            drawn_position: (9, 11),
             facing: 8,
             pixel: (-2, 7),
         };
@@ -1112,9 +1154,44 @@ mod tests {
             ]
         );
         assert!(vars.take_hero_writes().is_empty());
-        // The position fields are the runner's to move.
-        assert!(!vars.set_int(SCOPE, 9_180_000, 1));
-        assert_eq!(read(&vars, 0), 4);
+        // The position fields set the target the runner slides the hero to.
+        assert!(vars.set_int(SCOPE, 9_180_000, 1));
+        assert_eq!((read(&vars, 0), read(&vars, 2)), (1, 2));
+        assert_eq!(vars.system_var(SYSTEM_HERO_MOVING), 1);
+        assert!(vars.set_int(SCOPE, 9_180_001, -3));
+        assert_eq!((read(&vars, 1), read(&vars, 3)), (-3, -6));
+        assert!(vars.set_int(SCOPE, 9_180_002, 9));
+        assert!(vars.set_int(SCOPE, 9_180_003, 11));
+        assert_eq!(
+            [
+                read(&vars, 0),
+                read(&vars, 1),
+                read(&vars, 2),
+                read(&vars, 3)
+            ],
+            [4, 5, 9, 11]
+        );
+        assert_eq!(
+            vars.system_var(SYSTEM_HERO_MOVING),
+            0,
+            "back on the drawn position"
+        );
+        assert!(vars.set_int(SCOPE, 9_180_003, 13));
+        assert_eq!((read(&vars, 1), read(&vars, 3)), (6, 13));
+        assert_eq!(vars.system_var(SYSTEM_HERO_MOVING), 1);
+        assert!(vars.set_int(SCOPE, 9_180_004, 12));
+        assert_eq!(read(&vars, 4), 12);
+        assert_eq!(
+            vars.take_hero_writes(),
+            [
+                HeroWrite::HalfX(2),
+                HeroWrite::HalfY(-6),
+                HeroWrite::HalfX(9),
+                HeroWrite::HalfY(11),
+                HeroWrite::HalfY(13),
+                HeroWrite::Height(12),
+            ]
+        );
         // A direction the facing cannot take (5, or none) changes nothing.
         assert!(vars.set_int(SCOPE, 9_180_006, 5));
         assert_eq!(read(&vars, 6), 6);
