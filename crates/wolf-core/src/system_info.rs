@@ -138,6 +138,9 @@ const SETTING_LINE_SPACING: usize = 11;
 /// from `Game.dat`: the vector of the confirmed the UTF-8 3.x game, Sample and v3
 /// executables. The v2 game's is 0x15 bytes and v2.24's 0x16.
 const LINE_SPACING_SETTINGS_LEN: usize = 0x26;
+/// The adjusted version from which the line spacing is read even from a
+/// short settings vector (v3.x; below it the builds are unconfirmed).
+const LINE_SPACING_VERSION: i32 = 300;
 /// The length of the settings vector that has byte 35, the one the window
 /// defaults and the choice window's placement read. The v2 game's
 /// vector (0x15 bytes) and
@@ -333,7 +336,15 @@ impl LineSpacing {
     /// the executable that was confirmed (section 10.1, "Open for the older
     /// builds"); a shorter one keeps [`Self::Fixed`].
     pub fn from_settings(settings: &[u8]) -> Self {
-        if settings.len() < LINE_SPACING_SETTINGS_LEN {
+        Self::from_settings_for_version(settings, 0)
+    }
+
+    /// [`Self::from_settings`] for a game of `adjusted_version`: a v3.x game
+    /// (`>= LINE_SPACING_VERSION`) reads the rule even from a settings vector
+    /// shorter than `LINE_SPACING_SETTINGS_LEN`; only the unconfirmed v2.x
+    /// builds keep [`Self::Fixed`].
+    pub fn from_settings_for_version(settings: &[u8], adjusted_version: i32) -> Self {
+        if settings.len() < LINE_SPACING_SETTINGS_LEN && adjusted_version < LINE_SPACING_VERSION {
             return Self::Fixed;
         }
         let tile = settings.get(SETTING_TILE_SIZE).copied().unwrap_or(0);
@@ -785,7 +796,10 @@ impl SystemInfo {
             legacy_choice_window: game.footer_byte == V2_GAME_DAT_FOOTER
                 || word(WORD_ADJUSTED_VERSION, defaults.adjusted_version) < CHOICE_MARGIN_VERSION,
             short_settings: game.settings_bytes.len() < WINDOW_BRANCH_SETTINGS_LEN,
-            line_spacing: LineSpacing::from_settings(&game.settings_bytes),
+            line_spacing: LineSpacing::from_settings_for_version(
+                &game.settings_bytes,
+                adjusted_version,
+            ),
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
             native_save_magic: Some(deduce_native_save_magic(
                 game.settings_bytes.len(),
