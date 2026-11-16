@@ -497,6 +497,11 @@ pub struct PictureChange {
     pub free_transform: Keep<Corners>,
     /// Whether the picture scrolls with the map.
     pub link_to_scroll: bool,
+    /// A move only: leave the picture's link to the scroll as it is and
+    /// apply the position as given, without the camera conversion of
+    /// [`link_to_scroll`](Self::link_to_scroll). The move function of
+    /// 3.3x games ignores the link bit this way.
+    pub preserve_link: bool,
     /// Ticks the change takes.
     pub duration: u32,
 }
@@ -769,9 +774,13 @@ impl Pictures {
             PictureAction::Move(change) => {
                 let camera = self.camera;
                 for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-                    let linked = change.linked_for(picture.link_to_scroll, camera);
-                    move_picture(picture, &linked, metrics);
-                    picture.link_to_scroll = change.link_to_scroll;
+                    if change.preserve_link {
+                        move_picture(picture, &change, metrics);
+                    } else {
+                        let linked = change.linked_for(picture.link_to_scroll, camera);
+                        move_picture(picture, &linked, metrics);
+                        picture.link_to_scroll = change.link_to_scroll;
+                    }
                 }
             }
             PictureAction::Erase { duration } => {

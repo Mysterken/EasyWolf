@@ -237,6 +237,47 @@ fn pictures_take_files_and_variable_arguments() {
     assert_eq!((sheet.divisions, sheet.pattern), ((2, 3), 2));
 }
 
+/// A linked file show (`0x0200_1010`, name from S1) of picture 5 at screen
+/// `(100, 200)` followed by a move (`1`, bit 25 clear) to `(300, 400)`, on
+/// a map of `adjusted_version` with the camera at `(64, 32)`.
+fn linked_show_then_move(adjusted_version: i32) -> EventWorld {
+    let mut world = EventWorld::default();
+    world.map_info.adjusted_version = adjusted_version;
+    world.pictures.set_camera((64, 32));
+    world.variables.set_string(3_000_001, "Picture/Actor.png");
+    let keep = -1_000_000;
+    run_to_end(
+        &[
+            command(
+                150,
+                &[0x0200_1010, 5, 0, 1, 1, 1, 255, 100, 200, 100, 0, 3_000_001],
+            ),
+            command(150, &[1, 5, 0, keep, keep, keep, keep, 300, 400]),
+        ],
+        world,
+    )
+}
+
+#[test]
+fn a_move_of_a_3_3x_game_keeps_the_picture_linked_without_the_camera() {
+    // The 3.3x move function ignores the link bit and the camera: the
+    // picture stays linked and goes to the map position given.
+    let world = linked_show_then_move(334);
+    let actor = world.pictures.get(5).unwrap();
+    assert!(actor.link_to_scroll);
+    assert_eq!((actor.look.x, actor.look.y), (300, 400));
+}
+
+#[test]
+fn a_move_of_a_3_00_game_still_follows_the_link_bit() {
+    // Before 3.30 a move without the link bit unlinks the picture and
+    // stores the position as given.
+    let world = linked_show_then_move(300);
+    let actor = world.pictures.get(5).unwrap();
+    assert!(!actor.link_to_scroll);
+    assert_eq!((actor.look.x, actor.look.y), (300, 400));
+}
+
 /// Images 96 x 64; text 6 px per character, 12 px per line.
 struct TestMetrics;
 
