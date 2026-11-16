@@ -749,3 +749,73 @@ fn db_lottery_without_weight_picks_nothing() {
     assert_eq!(skipped_running(&mut world, &[lottery(9)]), []);
     assert_eq!(v(&world, 7), -1);
 }
+
+/// Command 250 read of a `-3` name: `[type, data, field, 0x1000 | flags, dest]`.
+fn read_name(ids: [i32; 3], names: [&str; 3], flags: i32, dest: i32) -> EventCommand {
+    EventCommand {
+        str_args: ["", names[0], names[1], names[2]]
+            .map(WolfString::new)
+            .to_vec(),
+        ..command(250, &[ids[0], ids[1], ids[2], 0x1000 | flags, dest])
+    }
+}
+
+/// Runs `command` with number variable 0 at `number` and string 0 at "stale".
+fn read_into(number: i32, command: EventCommand) -> (i32, String) {
+    let mut world = db_world();
+    for (row, name) in [(0, "Stone"), (1, "Herb")] {
+        assert!(
+            world
+                .databases
+                .set_data_name(wolf_core::database::DbKind::Variable, 1, row, name)
+        );
+    }
+    world.variables.set_int(SCOPE, 2_000_000, number);
+    world.variables.set_string(3_000_000, "stale");
+    let world = run_to_end(&[command], world);
+    (v(&world, 0), world.variables.string(0).to_owned())
+}
+
+#[test]
+fn command_250_minus_3_reads_follow_the_by_name_flags() {
+    const NUM: i32 = 2_000_000;
+    const STR: i32 = 3_000_000;
+    let none = ["", "", ""];
+    // Both -3, type by name: the type's index, through the operators.
+    let by_type =
+        |op: i32, dest| read_name([0, -3, -3], ["Items", "", ""], 0x10000 | op << 4, dest);
+    assert_eq!(read_into(9, by_type(0, NUM)).0, 1);
+    assert_eq!(read_into(9, by_type(1, NUM)).0, 10);
+    assert_eq!(read_into(0, by_type(6, NUM)).0, 1);
+    assert_eq!(read_into(5, by_type(7, NUM)).0, 1);
+    assert_eq!(read_into(9, by_type(0, STR)), (9, "stale".to_owned()));
+    // Both -3, type by index: the type's name into a string.
+    let by_index = |op: i32| read_name([1, -3, -3], none, op << 4, STR);
+    assert_eq!(read_into(0, by_index(0)).1, "Items");
+    assert_eq!(read_into(0, by_index(1)).1, "staleItems");
+    // Field -3, data by name: the row's index; a missing row writes nothing.
+    let row =
+        |name: &str, op: i32, dest| read_name([1, 0, -3], ["", name, ""], 0x20000 | op << 4, dest);
+    assert_eq!(read_into(7, row("Herb", 0, NUM)).0, 1);
+    assert_eq!(read_into(7, row("Herb", 1, NUM)).0, 8);
+    assert_eq!(read_into(7, row("Nope", 0, NUM)).0, 7);
+    assert_eq!(read_into(7, row("Herb", 0, STR)).1, "stale");
+    // Field -3, data by index: the row's name.
+    assert_eq!(read_into(0, read_name([1, 1, -3], none, 0, STR)).1, "Herb");
+    assert_eq!(
+        read_into(0, read_name([1, 0, -3], none, 0x10, STR)).1,
+        "staleStone"
+    );
+    // Data -3, field by name: the field's index; a missing field writes nothing.
+    let field =
+        |name: &str, op: i32, dest| read_name([1, -3, 0], ["", "", name], 0x40000 | op << 4, dest);
+    assert_eq!(read_into(7, field("Price", 0, NUM)).0, 1);
+    assert_eq!(read_into(7, field("Item Name", 1, NUM)).0, 7);
+    assert_eq!(read_into(7, field("Nope", 0, NUM)).0, 7);
+    // Data -3, field by index: the field's name.
+    assert_eq!(read_into(0, read_name([1, -3, 1], none, 0, STR)).1, "Price");
+    assert_eq!(
+        read_into(0, read_name([1, -3, 0], none, 0x10, STR)).1,
+        "staleItem Name"
+    );
+}

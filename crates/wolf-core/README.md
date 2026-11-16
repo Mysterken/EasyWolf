@@ -21,7 +21,7 @@ The crate contains zero OS dependencies, zero windowing, and zero file I/O. All 
 | [`collision`](src/collision.rs) | Tile passability, hitboxes, character collision | `CollisionWorld`, `MapCollision`, `Mover` |
 | [`find_path`](src/find_path.rs) | Deterministic grid pathfinding & navigation | `find_path`, `find_path_with_flags` |
 | [`picture`](src/picture.rs) | Picture transform hierarchy, layering, effects | `Pictures`, `Picture`, `PictureLook`, `BlendMode` |
-| [`message`](src/message.rs), [`text_codes`](src/text_codes.rs) | Dialog windows, word wrapping, inline codes | `DialogControl`, `ExpandedText`, `TextSpan` |
+| [`message`](src/message.rs), [`text_codes`](src/text_codes.rs) | Dialog windows, word wrapping, inline & `0x01` marker codes | `DialogControl`, `ExpandedText`, `TextSpan`, `encode_markers` |
 | [`database`](src/database.rs) | In-memory game databases (User, Changeable, System) | `Databases`, `DbCell`, `DbKind` |
 | [`save`](src/save.rs) | Binary save serialization & round-trip parity | `SaveData`, `SaveFiles`, `NativeSave` |
 | [`audio`](src/audio.rs) | Abstract audio mixer & sound effect dispatch | `AudioEngine`, `AudioMixer`, `SoundEffect` |

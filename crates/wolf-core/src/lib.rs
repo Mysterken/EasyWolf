@@ -129,7 +129,7 @@ pub use collision::{
 };
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
 pub use contact::{HalfPoint, StepUnit};
-pub use database::{CdbMismatch, Databases, DbCell, DbKind, map_loop};
+pub use database::{CdbMismatch, Databases, DbCell, DbKind, NameRead, map_loop};
 pub use direction::Direction;
 pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
 pub use fog::{

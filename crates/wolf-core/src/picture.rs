@@ -986,6 +986,12 @@ pub trait PictureMetrics {
     fn image_size(&self, file: &str) -> Option<(u32, u32)>;
     /// Width and height of `text` as a text picture lays it out.
     fn text_size(&self, text: &ExpandedText) -> (u32, u32);
+    /// Playback `(position_ms, duration_ms)` of the video picture `id` showing
+    /// `file`, or `None` when the host plays no video under that ID (the
+    /// default: command 124 fields 21 and 22 then read 0).
+    fn video_timing(&self, _id: i32, _file: &str) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 /// The host's [`PictureMetrics`], if it installed one. It measures and
@@ -1059,9 +1065,10 @@ pub mod picture_field {
     pub const TOP_LEFT_X: i32 = 13;
     /// Free transform bottom-right corner Y.
     pub const BOTTOM_RIGHT_Y: i32 = 20;
-    /// A video picture's playback position; the engine plays none.
+    /// A video picture's playback position in milliseconds (0 without a
+    /// playing video, see [`super::PictureMetrics::video_timing`]).
     pub const VIDEO_POSITION: i32 = 21;
-    /// A video picture's length; the engine plays none.
+    /// A video picture's length in milliseconds (0 without a playing video).
     pub const VIDEO_DURATION: i32 = 22;
     /// The drawing order, [`super::Picture::z_order`] (case 23).
     pub const Z_ORDER: i32 = 23;
@@ -1085,7 +1092,9 @@ pub mod picture_field {
 /// - 13..=20, the free transform corners (`Picture::corner_field`): -1
 ///   when the picture has none (clear);
 /// - "String Display Done?": -1 for file and window pictures (set only by the string picture show, is clear);
-/// - 21 and 22, a video's position and length: 0, the engine plays none;
+/// - 21 and 22, a video's position and length in milliseconds, as the host's
+///   [`PictureMetrics::video_timing`] gives them for a file picture; 0 when it
+///   plays no video under `id`;
 /// - 23, the Z-order ([`Picture::z_order`]).
 ///
 /// A size the host cannot measure (no [`PictureMetrics`], or an image that
@@ -1099,6 +1108,7 @@ pub mod picture_field {
 ///
 /// `None` (not answered) for the fields after 23.
 pub fn picture_info(
+    id: i32,
     picture: Option<&Picture>,
     field: i32,
     metrics: Option<&dyn PictureMetrics>,
@@ -1128,7 +1138,18 @@ pub fn picture_info(
             PictureSource::Text(_) => 1,
             PictureSource::File(_) | PictureSource::Window { .. } => -1,
         },
-        VIDEO_POSITION | VIDEO_DURATION => 0,
+        VIDEO_POSITION | VIDEO_DURATION => {
+            let timing = match (&picture.source, metrics) {
+                (PictureSource::File(file), Some(metrics)) => metrics.video_timing(id, file),
+                _ => None,
+            };
+            let (position, duration) = timing.unwrap_or((0, 0));
+            if field == VIDEO_POSITION {
+                position
+            } else {
+                duration
+            }
+        }
         SCALE_WIDTH => look.zoom_width,
         SCALE_HEIGHT => look.zoom_height,
         TOP_LEFT_X..=BOTTOM_RIGHT_Y => {

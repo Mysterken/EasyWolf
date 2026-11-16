@@ -44,7 +44,7 @@ use crate::character_effect::{
 use crate::choice_hit::{ChoiceHitLayout, ChoiceHitSettings};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::contact::HalfPoint;
-use crate::database::{Databases, DbAddress, DbCell, DbKind};
+use crate::database::{Databases, DbAddress, DbCell, DbKind, NameRead};
 use crate::direction::Direction;
 use crate::input::{
     DirectionCodes, DirectionState, HeldFrames, InputSnapshot, MouseState, WaitCodes,
@@ -80,7 +80,8 @@ use crate::system_info::{
     SYSTEM_STRING_CHOICE_COUNT, SYSTEM_STRING_FIRST_CHOICE, SYSTEM_TILE_SIZE, is_read_only_system,
 };
 use crate::text_codes::{
-    Align, ExpandedText, FormatCode, TextSpan, expand, expand_regex_values, expand_values,
+    Align, ExpandedText, FormatCode, TextSpan, encode_markers, expand, expand_regex_values,
+    expand_values,
 };
 use crate::tile_passability::TilePassability;
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
