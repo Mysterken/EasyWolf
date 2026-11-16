@@ -3624,6 +3624,26 @@ fn screenshot_pictures_bind_the_framebuffer_without_a_file() {
 }
 
 #[test]
+fn showing_a_screenshot_again_captures_the_framebuffer_anew() {
+    let mut host = host_with_pictures();
+    host.framebuffer.pixels.fill(Color::rgb(10, 20, 30));
+    show_picture(&mut host, -1, "<SCREENSHOT>");
+    host.step();
+    assert_eq!(
+        host.picture_textures["<SCREENSHOT>"].pixels[0],
+        Color::rgb(10, 20, 30)
+    );
+    // Shown again while still showing: the capture is of the screen as it is now.
+    host.framebuffer.pixels.fill(Color::rgb(200, 100, 50));
+    show_picture(&mut host, -1, "<SCREENSHOT>");
+    host.step();
+    assert_eq!(
+        host.picture_textures["<SCREENSHOT>"].pixels[0],
+        Color::rgb(200, 100, 50)
+    );
+}
+
+#[test]
 fn pictures_over_the_texture_budget_are_dropped_unless_shown() {
     let mut host = host_with_pictures();
     let mib = 1024 * 1024;

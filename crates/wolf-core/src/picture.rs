@@ -603,6 +603,9 @@ pub struct Pictures {
     /// Whether a Move keeps the picture's link to the scroll instead of
     /// taking it from the header (a v2.x game, [`Self::set_legacy_move`]).
     legacy_move: bool,
+    /// Screenshot sources (`<SCREENSHOT>`, `<MAP_SCREENSHOT>`) a Show asked to
+    /// capture again since the last [`Self::take_screenshot_requests`].
+    screenshot_requests: Vec<String>,
 }
 
 /// A picture as a loaded Game.exe save puts it back: the settled state, at
@@ -704,6 +707,13 @@ impl Pictures {
     /// (a v2.x game) instead of overwriting it from header bit 25.
     pub fn set_legacy_move(&mut self, legacy: bool) {
         self.legacy_move = legacy;
+    }
+
+    /// Drains the screenshot sources (`<SCREENSHOT>`, `<MAP_SCREENSHOT>`) that
+    /// a Show asked to capture again, even over a picture already showing
+    /// them; each name appears once, in request order.
+    pub fn take_screenshot_requests(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.screenshot_requests)
     }
 
     /// Returns the picture shown under `id`, if any.
@@ -838,6 +848,12 @@ impl Pictures {
         change: &PictureChange,
         metrics: Option<&dyn PictureMetrics>,
     ) {
+        if let PictureSource::File(name) = &source
+            && matches!(name.as_str(), "<SCREENSHOT>" | "<MAP_SCREENSHOT>")
+            && !self.screenshot_requests.contains(name)
+        {
+            self.screenshot_requests.push(name.clone());
+        }
         // The link conversion of the setter, against
         // the linked state of the picture shown under this ID, if any.
         let was_linked = self.shown.get(&id).is_some_and(|p| p.link_to_scroll);

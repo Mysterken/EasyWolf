@@ -278,17 +278,20 @@ impl EngineHost {
     /// Binds the framebuffer to the pictures that show a screenshot
     /// (`<SCREENSHOT>`, `<MAP_SCREENSHOT>`): the capture is taken when the
     /// picture first shows, and dropped once nothing shows it, so showing it
-    /// again captures the screen as it is then.
+    /// again captures the screen as it is then. A Show over a picture already
+    /// showing a screenshot captures it again too.
     pub(super) fn capture_screenshot_pictures(&mut self) {
         let shown = |host: &Self, name: &str| {
             host.events.world.pictures.iter().any(|(_, picture)| {
                 is_picture_active_and_visible(picture) && drawn_by_file(picture) == Some(name)
             })
         };
+        let requested = self.events.world.pictures.take_screenshot_requests();
         for name in SCREENSHOT_PICTURES {
             if !shown(self, name) {
                 self.picture_textures.remove(name);
-            } else if !self.picture_textures.contains_key(name)
+            } else if (!self.picture_textures.contains_key(name)
+                || requested.iter().any(|r| r == name))
                 && let Ok(texture) = Texture::from_rgba(
                     self.framebuffer.width,
                     self.framebuffer.height,

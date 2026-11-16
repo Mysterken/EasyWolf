@@ -2914,6 +2914,64 @@ fn the_mouse_is_polled_only_by_the_ticks_that_read_it() {
     assert!(!tick(&mut runner));
 }
 
+/// System variable 73 (allow the mouse on windows), as an event writes it.
+const ALLOW_MOUSE_RAW: i32 = 9_000_073;
+
+/// A parallel mouse wait and a main event that opens a message; `allow_mouse` is V73.
+/// Returns the parallel wait's variable after a click on the open main message.
+fn click_on_open_message_wakes_parallel_wait(allow_mouse: i32) -> i32 {
+    const WAIT_MOUSE_LEFT: i32 = 912;
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [visible(test_event(
+        0,
+        4,
+        5,
+        TRIGGER_ACTION_KEY,
+        vec![message("Hi"), command(499, &[])],
+    ))];
+    let click = InputSnapshot {
+        mouse: crate::input::MouseState {
+            left: true,
+            ..crate::input::MouseState::NONE
+        },
+        ..InputSnapshot::default()
+    };
+    let wait = triggered_common_event(
+        1,
+        0x23,
+        2_000_009,
+        0,
+        vec![command(123, &[2_000_000, WAIT_MOUSE_LEFT])],
+    );
+    let mut runner = runner_with(&[wait]);
+    runner
+        .world
+        .variables
+        .set_int(trigger_scope(1), ALLOW_MOUSE_RAW, allow_mouse);
+    let mut player = Player::new(4, 4);
+    talk(&mut runner, &mut player, &events, &world);
+    for _ in 0..3 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    assert!(runner.interpreter.shown_message().is_some());
+    assert_eq!(v(&runner, 0), 0);
+    runner.tick(&mut player, &click, &events, &world);
+    v(&runner, 0)
+}
+
+#[test]
+fn a_click_answering_the_main_prompt_does_not_wake_a_parallel_mouse_wait() {
+    // V73 == 1: the message window takes the click, so the wait does not see it.
+    assert_eq!(click_on_open_message_wakes_parallel_wait(1), 0);
+}
+
+#[test]
+fn a_click_still_wakes_a_parallel_mouse_wait_when_windows_ignore_the_mouse() {
+    // V73 == 0: the message window does not read the click, so the wait does.
+    assert_eq!(click_on_open_message_wakes_parallel_wait(0), 20);
+}
+
 #[test]
 fn the_main_event_waiting_for_a_basic_key_is_told_until_the_wait_ends() {
     // Autorun while V[9] == 0: one 4-Dir key wait.
