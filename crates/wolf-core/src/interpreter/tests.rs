@@ -365,8 +365,42 @@ fn extended_picture_effect_kinds_are_accepted() {
     assert_eq!(found(16), Some(PictureAction::Effect(PictureEffect::NoOp)));
     assert_eq!(
         found(14),
+        Some(PictureAction::Effect(PictureEffect::RelOpacity {
+            opacity: 255,
+            duration: 3,
+        }))
+    );
+    assert_eq!(
+        found(11),
+        Some(PictureAction::Effect(PictureEffect::RelPos {
+            x: 255,
+            y: 0,
+            duration: 3,
+        }))
+    );
+    assert_eq!(
+        found(12),
+        Some(PictureAction::Effect(PictureEffect::RelZoom {
+            x: 255,
+            y: 0,
+            duration: 3,
+        }))
+    );
+    assert_eq!(
+        found(13),
+        Some(PictureAction::Effect(PictureEffect::RelAngle {
+            angle: 255,
+            duration: 3,
+        }))
+    );
+    assert_eq!(
+        found(25),
+        Some(PictureAction::Effect(PictureEffect::ResetEffects))
+    );
+    assert_eq!(
+        found(21),
         Some(PictureAction::Effect(PictureEffect::Extended {
-            kind: 14,
+            kind: 21,
             value: 255,
             duration: 3,
         }))

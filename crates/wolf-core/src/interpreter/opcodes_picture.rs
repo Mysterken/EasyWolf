@@ -39,10 +39,14 @@ pub(super) const COLORS_GIVEN: i32 = 2;
 ///   from pattern `p1` to `p2`, one step every
 ///   `duration` frames (`p3` unused). The UTF-8 3.x game map 151 event 0: `[128, 2,
 ///   -1510, -1510, 1, 4, 0]`, `[144, 5, -1520, -1520, 1, 4, 0]`;
-/// - `15` and `16` do nothing, `11..=14` and
-///   `17..=27` are accepted without being modelled
-///   ([`PictureEffect::Extended`]; the UTF-8 3.x game's CE 400 `[224, 0, 1600002,
-///   1600002, 255, 0, 0]` is kind 14);
+/// - `11` relative position `(p1, p2)`, `12` relative zoom `(p1, p2)` percent,
+///   `13` relative angle `p1` (tenths of a degree) and `14` relative opacity
+///   `p1` (`p2` and `p3` unused): each eases to its value over `duration`
+///   frames. The UTF-8 3.x game's CE 400 `[224, 0, 1600002, 1600002, 255, 0, 0]`
+///   is kind 14;
+/// - `25` resets every effect on the picture;
+/// - `15` and `16` do nothing, `17..=24`, `26` and `27` are accepted
+///   without being modelled ([`PictureEffect::Extended`]);
 /// - `28` change Z-order to `p1` (Sample Game
 ///   `SampleMapA` event 20: `[448, 0, 10, 10, 1, 0, 0]`).
 ///
@@ -117,7 +121,26 @@ pub(super) fn effect_command(
             },
         },
         15 | 16 => PictureEffect::NoOp,
-        kind @ (11..=14 | 17..=27) => PictureEffect::Extended {
+        11 => PictureEffect::RelPos {
+            x: p1,
+            y: p2,
+            duration,
+        },
+        12 => PictureEffect::RelZoom {
+            x: p1,
+            y: p2,
+            duration,
+        },
+        13 => PictureEffect::RelAngle {
+            angle: p1,
+            duration,
+        },
+        14 => PictureEffect::RelOpacity {
+            opacity: p1,
+            duration,
+        },
+        25 => PictureEffect::ResetEffects,
+        kind @ (17..=24 | 26..=27) => PictureEffect::Extended {
             kind,
             value: p1,
             duration,

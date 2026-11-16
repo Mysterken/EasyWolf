@@ -108,11 +108,54 @@ pub enum PictureEffect {
     /// picture ([`crate::picture::Picture::z_order`]) rather than among its
     /// effects. Game.exe stores `p1` at the picture's
     ZOrder(i32),
+    /// Type 11 ("Relative Position"): eases an extra pixel offset, added to the
+    /// shift and the shake, from its current value to `(x, y)` over `duration`
+    /// frames (neutral `(0, 0)`).
+    RelPos {
+        /// Horizontal offset in pixels (`p1`).
+        x: i32,
+        /// Vertical offset in pixels (`p2`).
+        y: i32,
+        /// The divided duration in frames.
+        duration: u32,
+    },
+    /// Type 12 ("Relative Zoom"): eases an extra zoom, in percent, to `(x, y)`
+    /// over `duration` frames (neutral `(100, 100)`). It scales the picture
+    /// without moving it about a screen point, unlike type 4.
+    RelZoom {
+        /// Horizontal zoom in percent (`p1`).
+        x: i32,
+        /// Vertical zoom in percent (`p2`).
+        y: i32,
+        /// The divided duration in frames.
+        duration: u32,
+    },
+    /// Type 13 ("Relative Angle"): eases an extra angle, in tenths of a
+    /// degree, to `angle` over `duration` frames (neutral `0`).
+    RelAngle {
+        /// The angle added to the picture's own (`p1`).
+        angle: i32,
+        /// The divided duration in frames.
+        duration: u32,
+    },
+    /// Type 14 ("Relative Opacity"): eases an extra opacity to `opacity` over
+    /// `duration` frames (neutral `0`); the sum is clamped to `0..=255` when
+    /// drawn, so `-255` hides the picture. `p2` and `p3` are unused.
+    RelOpacity {
+        /// The opacity added to the picture's own (`p1`).
+        opacity: i32,
+        /// The divided duration in frames.
+        duration: u32,
+    },
+    /// Type 25 ("Reset Effects"): every effect on the picture goes back to
+    /// its neutral state. The picture's look, motion, pattern and Z-order are
+    /// kept.
+    ResetEffects,
     /// Types 15 and 16: Game.exe's table jumps straight to the
     /// exit; the editor offers them, and nothing
     /// happens.
     NoOp,
-    /// Types 11..=14 and 17..=27, understood but not modelled: the setter
+    /// Types 17..=24, 26 and 27, understood but not modelled: the setter
     /// takes the command and the picture's look stays as it is. `value` is
     /// the first parameter (`p1`), `duration` the divided duration.
     Extended {
@@ -595,6 +638,10 @@ pub struct PictureEffects {
     auto_pattern: Option<AutoPattern>,
     auto_scale: AutoScale,
     zoom: Zoom,
+    rel_pos: (Ease, Ease),
+    rel_zoom: (Ease, Ease),
+    rel_angle: Ease,
+    rel_opacity: Ease,
 }
 
 impl Default for PictureEffects {
@@ -610,6 +657,10 @@ impl Default for PictureEffects {
             auto_pattern: None,
             auto_scale: AutoScale::default(),
             zoom: Zoom::default(),
+            rel_pos: (Ease::default(), Ease::default()),
+            rel_zoom: (Ease::settled(NEUTRAL), Ease::settled(NEUTRAL)),
+            rel_angle: Ease::default(),
+            rel_opacity: Ease::default(),
         }
     }
 }
@@ -687,6 +738,19 @@ impl PictureEffects {
                 percent,
                 duration,
             } => self.zoom.restart((x, y), percent, duration),
+            PictureEffect::RelPos { x, y, duration } => {
+                self.rel_pos.0.restart(x, duration);
+                self.rel_pos.1.restart(y, duration);
+            }
+            PictureEffect::RelZoom { x, y, duration } => {
+                self.rel_zoom.0.restart(x, duration);
+                self.rel_zoom.1.restart(y, duration);
+            }
+            PictureEffect::RelAngle { angle, duration } => self.rel_angle.restart(angle, duration),
+            PictureEffect::RelOpacity { opacity, duration } => {
+                self.rel_opacity.restart(opacity, duration);
+            }
+            PictureEffect::ResetEffects => *self = Self::default(),
             // Set on the picture by [`crate::picture::Pictures`].
             PictureEffect::ZOrder(_) => {}
             // Understood, not modelled (see the variants).
@@ -709,6 +773,12 @@ impl PictureEffects {
         }
         self.auto_scale.tick();
         self.zoom.tick();
+        self.rel_pos.0.tick();
+        self.rel_pos.1.tick();
+        self.rel_zoom.0.tick();
+        self.rel_zoom.1.tick();
+        self.rel_angle.tick();
+        self.rel_opacity.tick();
     }
 
     /// The pattern an auto switch shows, or `None` when the picture has
@@ -719,14 +789,39 @@ impl PictureEffects {
         self.auto_pattern.map(|auto| auto.current)
     }
 
-    /// Pixels to draw the picture away from its position: shift plus
-    /// shake.
+    /// Pixels to draw the picture away from its position: shift, shake and
+    /// the relative position.
     pub fn offset(&self) -> (i32, i32) {
         let (shake_x, shake_y) = self.shake.offset();
         (
-            self.shift.0.current().saturating_add(shake_x),
-            self.shift.1.current().saturating_add(shake_y),
+            self.shift
+                .0
+                .current()
+                .saturating_add(shake_x)
+                .saturating_add(self.rel_pos.0.current()),
+            self.shift
+                .1
+                .current()
+                .saturating_add(shake_y)
+                .saturating_add(self.rel_pos.1.current()),
         )
+    }
+
+    /// The relative zoom (type 12) in percent, horizontal then vertical;
+    /// `(100, 100)` when none runs.
+    pub fn rel_zoom(&self) -> (i32, i32) {
+        (self.rel_zoom.0.current(), self.rel_zoom.1.current())
+    }
+
+    /// The angle (type 13), in tenths of a degree, added to the picture's own.
+    pub fn angle_delta(&self) -> i32 {
+        self.rel_angle.current()
+    }
+
+    /// The opacity (type 14) added to the picture's own, before the draw
+    /// clamps it to `0..=255`.
+    pub fn opacity_delta(&self) -> i32 {
+        self.rel_opacity.current()
     }
 
     /// Signed red, green, blue offsets on the `0..=255` scale: flash, then
@@ -793,6 +888,9 @@ impl PictureEffects {
             && self.tint() == [0; 3]
             && self.zoom_delta() == (0.0, 0.0)
             && self.zoom().is_none_or(|zoom| zoom.percent == NEUTRAL)
+            && self.rel_zoom() == (NEUTRAL, NEUTRAL)
+            && self.angle_delta() == 0
+            && self.opacity_delta() == 0
     }
 }
 
@@ -1328,6 +1426,155 @@ mod tests {
         effects.tick();
         assert_eq!(effects.zoom(), None);
         assert!(effects.is_idle());
+    }
+
+    #[test]
+    fn relative_effects_start_neutral() {
+        let effects = PictureEffects::default();
+        assert_eq!(effects.rel_zoom(), (100, 100));
+        assert_eq!((effects.angle_delta(), effects.opacity_delta()), (0, 0));
+        assert!(effects.is_idle());
+    }
+
+    #[test]
+    fn a_relative_opacity_of_zero_frames_applies_at_once() {
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::RelOpacity {
+            opacity: -255,
+            duration: 0,
+        });
+        assert_eq!(effects.opacity_delta(), -255);
+        assert!(!effects.is_idle());
+    }
+
+    #[test]
+    fn relative_effects_ease_to_their_values() {
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::RelOpacity {
+            opacity: -100,
+            duration: 4,
+        });
+        effects.apply(PictureEffect::RelAngle {
+            angle: 900,
+            duration: 4,
+        });
+        effects.apply(PictureEffect::RelZoom {
+            x: 200,
+            y: 50,
+            duration: 2,
+        });
+        effects.apply(PictureEffect::RelPos {
+            x: 40,
+            y: -20,
+            duration: 4,
+        });
+        assert_eq!(effects.opacity_delta(), 0);
+        assert_eq!(effects.rel_zoom(), (100, 100));
+        effects.tick();
+        effects.tick();
+        assert_eq!(effects.opacity_delta(), -50);
+        assert_eq!(effects.angle_delta(), 450);
+        assert_eq!(effects.rel_zoom(), (200, 50), "two frames of two");
+        assert_eq!(effects.offset(), (20, -10));
+        effects.tick();
+        effects.tick();
+        assert_eq!(effects.opacity_delta(), -100);
+        assert_eq!(effects.angle_delta(), 900);
+        assert_eq!(effects.offset(), (40, -20));
+    }
+
+    #[test]
+    fn a_relative_position_adds_to_the_shift() {
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::Shift {
+            x: 5,
+            y: 6,
+            duration: 0,
+        });
+        effects.apply(PictureEffect::RelPos {
+            x: 10,
+            y: 20,
+            duration: 0,
+        });
+        assert_eq!(effects.offset(), (15, 26));
+    }
+
+    #[test]
+    fn a_second_relative_effect_continues_from_the_first_half_way() {
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::RelAngle {
+            angle: 100,
+            duration: 2,
+        });
+        effects.tick();
+        assert_eq!(effects.angle_delta(), 50);
+        effects.apply(PictureEffect::RelAngle {
+            angle: 0,
+            duration: 2,
+        });
+        assert_eq!(effects.angle_delta(), 50);
+        effects.tick();
+        assert_eq!(effects.angle_delta(), 25);
+    }
+
+    #[test]
+    fn resetting_effects_restores_every_effect() {
+        let mut effects = PictureEffects::default();
+        for effect in [
+            PictureEffect::Flash {
+                color: [200, 100, 100],
+                duration: 9,
+            },
+            PictureEffect::AdjustColor {
+                color: [200, 0, 100],
+                duration: 0,
+            },
+            PictureEffect::Shift {
+                x: 5,
+                y: 6,
+                duration: 0,
+            },
+            PictureEffect::Shake {
+                x: 3,
+                y: 3,
+                times: 8,
+                half_period: 2,
+            },
+            PictureEffect::Blink {
+                color: [200, 200, 200],
+                interval: 4,
+                auto_flash: false,
+            },
+            PictureEffect::RelPos {
+                x: 1,
+                y: 2,
+                duration: 0,
+            },
+            PictureEffect::RelZoom {
+                x: 150,
+                y: 120,
+                duration: 0,
+            },
+            PictureEffect::RelAngle {
+                angle: 450,
+                duration: 0,
+            },
+            PictureEffect::RelOpacity {
+                opacity: -255,
+                duration: 0,
+            },
+        ] {
+            effects.apply(effect);
+        }
+        effects.tick();
+        assert!(!effects.is_idle());
+        assert!(effects.is_blinking());
+        effects.apply(PictureEffect::ResetEffects);
+        assert_eq!(effects, PictureEffects::default());
+        assert!(effects.is_idle());
+        assert!(!effects.is_blinking());
+        assert_eq!(effects.opacity_delta(), 0);
+        assert_eq!(effects.rel_zoom(), (100, 100));
     }
 
     #[test]
