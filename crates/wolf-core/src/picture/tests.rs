@@ -1194,3 +1194,20 @@ fn a_corner_field_past_the_eighth_reads_as_no_corner() {
     let picture = pictures.get(1).expect("shown");
     assert_eq!(picture.corner_field(8), -1);
 }
+
+#[test]
+fn a_legacy_move_keeps_the_link_to_the_scroll() {
+    let mut pictures = Pictures::new();
+    pictures.set_legacy_move(true);
+    pictures.apply(show_with(1, linked(0, 0)));
+    pictures.apply(moved(1, PictureChange::default()));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn a_v3_move_still_clears_the_link_to_the_scroll() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show_with(1, linked(0, 0)));
+    pictures.apply(moved(1, PictureChange::default()));
+    assert!(!pictures.get(1).unwrap().link_to_scroll);
+}

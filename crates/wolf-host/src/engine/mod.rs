@@ -989,6 +989,9 @@ impl EngineHost {
         host.events.event_speed_table = loaded.system_info.event_speed_table;
         host.player.speed_table = loaded.system_info.hero_speed_table;
         host.player.tile_size = host.events.tile_size;
+        host.events.world.pictures.set_legacy_move(
+            loaded.system_info.legacy_windows || loaded.system_info.short_settings,
+        );
         host.events.world.zero_volume_is_full = loaded.system_info.zero_volume_is_full;
         host.events.world.choice_ignores_key_input = !loaded.system_info.choice_reads_key_input();
         host.events.world.basic_keys_follow_key_input =

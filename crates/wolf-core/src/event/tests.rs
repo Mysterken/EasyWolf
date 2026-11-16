@@ -4562,3 +4562,43 @@ fn the_map_grid_follows_the_flags_command_240_changed() {
     assert_eq!(runner.world.tile_passability.live()[1], 0x10);
     assert_eq!(held_flag(&runner), Some(0x10));
 }
+
+#[test]
+fn a_parallel_events_message_types_on_and_a_held_confirm_does_not_close_it_at_once() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let long = "A fairly long line of text that types slowly, one character after another";
+    let barrier = test_event(7, 1, 1, TRIGGER_PARALLEL, vec![message(long)]);
+    let events = [barrier];
+    let mut runner = runner_with(&[]);
+    let mut player = Player::new(4, 4);
+    let confirm = held(None, true);
+    // The message opens on the first tick, with the confirm key already held.
+    runner.tick(&mut player, &confirm, &events, &world);
+    assert!(runner.parallel_events.has_prompt(), "the message is open");
+    let mut last = runner.shown_message().expect("shown").reveal().chars;
+    let mut grew = 0;
+    for _ in 0..40 {
+        runner.tick(&mut player, &confirm, &events, &world);
+        let Some(shown) = runner.shown_message() else {
+            break;
+        };
+        let chars = shown.reveal().chars;
+        assert!(chars >= last, "the reveal never goes back");
+        if chars > last {
+            grew += 1;
+        }
+        last = chars;
+        if shown.is_complete() {
+            break;
+        }
+    }
+    assert!(grew > 3, "the typewriter advances every tick: {grew}");
+    // Pressing confirm on a fresh edge after the text is complete closes it.
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    runner.tick(&mut player, &confirm, &events, &world);
+    assert!(
+        runner.shown_message().is_none() || runner.shown_message().unwrap().reveal().chars == 0,
+        "a fresh confirm answers the completed message"
+    );
+}

@@ -36,6 +36,12 @@ pub fn trigger_scope(map_id: u32) -> EventScope {
     }
 }
 
+/// Whether `run` waits on a message alone. A parallel run's choice prompt
+/// is answered inside its own resume, as before, so it does not count.
+fn has_message_prompt(run: &EventInterpreter) -> bool {
+    run.has_prompt() && run.choices().is_none()
+}
+
 /// The parallel common events ([`Trigger::Parallel`],
 /// [`Trigger::ParallelAlways`]) and their runs.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -121,6 +127,22 @@ impl ParallelCommonEvents {
         events.clear();
         self.listed = events;
         transfer
+    }
+
+    /// True while a parallel common event's message waits for an answer (a
+    /// choice prompt is answered by its own resume).
+    pub fn has_prompt(&self) -> bool {
+        self.runs.values().any(has_message_prompt)
+    }
+
+    /// Answers the open prompts of the parallel common events with `input`
+    /// ([`EventInterpreter::answer_prompt`]). True if one was answered.
+    pub fn answer_prompt(&mut self, input: ControlInput, world: &EventWorld) -> bool {
+        let mut answered = false;
+        for run in self.runs.values_mut().filter(|run| has_message_prompt(run)) {
+            answered |= run.answer_prompt(input, world);
+        }
+        answered
     }
 
     /// The message a parallel common event shows, the lowest event ID first.
@@ -302,6 +324,26 @@ impl ParallelMapEvents {
             .filter(|(_, (_, run))| run.is_running())
             .map(|(&id, _)| id)
             .collect()
+    }
+
+    /// True while a map event's parallel page has a message open (a choice
+    /// prompt is answered by its own resume).
+    pub fn has_prompt(&self) -> bool {
+        self.runs.values().any(|(_, run)| has_message_prompt(run))
+    }
+
+    /// Answers the open prompts of the parallel pages with `input`
+    /// ([`EventInterpreter::answer_prompt`]). True if one was answered.
+    pub fn answer_prompt(&mut self, input: ControlInput, world: &EventWorld) -> bool {
+        let mut answered = false;
+        for (_, run) in self
+            .runs
+            .values_mut()
+            .filter(|(_, run)| has_message_prompt(run))
+        {
+            answered |= run.answer_prompt(input, world);
+        }
+        answered
     }
 
     /// The message a map event's parallel page shows, the lowest event ID first.

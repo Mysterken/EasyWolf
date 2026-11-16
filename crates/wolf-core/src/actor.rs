@@ -591,8 +591,8 @@ impl EventActor {
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
     ) {
-        if self.host_route && self.forced.is_some() && is_settings_route(&route) {
-            // The host's walk goes on: the settings take effect now, whatever the hero is doing.
+        if self.forced.is_some() && is_settings_route(&route) {
+            // The running route goes on (the host's walk or an event's): the settings take effect now, whatever the character is doing.
             let mut index = 0;
             self.follow(
                 &route.commands,
