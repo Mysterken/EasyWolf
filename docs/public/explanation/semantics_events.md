@@ -58,12 +58,13 @@ flowchart TD
 ## Blocking vs Non-Blocking Commands
 
 - **Non-Blocking Commands:**
-  - Variable arithmetic (121), string operations (122), condition branches (111/112), and database accesses (250) execute synchronously within the current tick without yielding.
+  - Variable arithmetic (121), string operations (122), condition branches (111/112), database accesses (250/252), and picture effects (290) execute synchronously within the current tick without yielding.
+  - Command 180 (`Wait`) with a non-positive duration (`<= 0`, i.e. `Wait 0`) continues executing within the current frame (`Game.exe` yields only while the remaining wait count is strictly positive).
   - Command 162 (`Execute Transition`) runs non-blocking unless the `(Wait)` flag (`TRANSITION_WAIT = 0x1_0000`) is explicitly set.
   - Command 123 (`Key Input`) executes non-blocking when polling key states without the wait flag.
   - Command 201 (`Move Route`) runs non-blocking unless configured with `ROUTE_WAIT = 0x01`.
 - **Blocking Commands:**
-  - Command 180 (`Wait`): yields execution for the requested duration; even a `Wait 0` yields execution for the remainder of the current tick to prevent infinite synchronous loops.
+  - Command 180 (`Wait`) with a positive duration (`> 0`): yields execution for the requested duration (`ceil(duration / frame_step)` ticks).
   - Dialogue message boxes (101) and choice prompts (102): yield until the player confirms or makes a selection. A choice whose expanded text is empty is hidden; one made only of codes (an inline `\img[..]`) is shown. When no option is shown the window is skipped and the cancel result is taken.
   - Command 123 with `WAIT_FLAG = 0x80`: yields until a key meeting the filter condition is pressed.
   - Command 202 (`Move Route Wait`): yields until the target character's move route completes.

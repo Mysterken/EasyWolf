@@ -136,9 +136,17 @@ fn movie_event() -> CommonEvent {
     }
 }
 
-/// Plays clip row `row` through a call like the battle's: `210 [500325, 1, row]`. Returns the world
-/// and the ticks the event took, `None` if it did not complete.
-fn play(row: i32) -> (EventWorld, Option<u32>) {
+/// What one run of the movie event left behind.
+struct Played {
+    world: EventWorld,
+    /// The ticks the event took, `None` if it did not complete.
+    ticks: Option<u32>,
+    /// Whether a picture was on screen at the end of any tick, i.e. across a frame boundary.
+    showing: bool,
+}
+
+/// Plays clip row `row` through a call like the battle's: `210 [500325, 1, row]`.
+fn play(row: i32) -> Played {
     let mut world = EventWorld {
         common_events: CommonEvents::new(&[movie_event()]),
         databases: Databases::new(Some(user_database()), None, None),
@@ -152,24 +160,33 @@ fn play(row: i32) -> (EventWorld, Option<u32>) {
     let mut interpreter = EventInterpreter::new();
     interpreter.start(scope, &[call]);
     let mut showing = false;
+    let mut ticks = None;
     for tick in 1..=TICK_LIMIT {
         let signal = interpreter.resume(ControlInput::NONE, &mut world);
         showing |= !world.pictures.restorable().is_empty();
         if signal == Some(InterpreterSignal::Completed) {
-            assert!(showing, "the clip was never shown as a picture");
-            return (world, Some(tick));
+            ticks = Some(tick);
+            break;
         }
     }
-    (world, None)
+    Played {
+        world,
+        ticks,
+        showing,
+    }
 }
 
 #[test]
 fn a_clip_event_waits_its_listed_frames_then_completes() {
-    let (world, ticks) = play(CLIP_ROW);
-    let ticks = ticks.expect("the movie event completes");
+    let Played {
+        world,
+        ticks,
+        showing,
+    } = play(CLIP_ROW);
+    assert!(showing, "the clip was never shown as a picture");
     // The first tick runs the reads and the show and sets the wait; the wait then holds the event
     // for the listed frames, and the tick after the last one erases the picture and ends it.
-    assert_eq!(ticks, CLIP_TICKS + 1);
+    assert_eq!(ticks, Some(CLIP_TICKS + 1));
     assert!(
         world.pictures.restorable().is_empty(),
         "the clip's picture is erased at the end"
@@ -178,7 +195,18 @@ fn a_clip_event_waits_its_listed_frames_then_completes() {
 
 #[test]
 fn a_longer_clip_row_waits_longer() {
-    let (_, short) = play(CLIP_ROW);
-    let (_, none) = play(0);
-    assert!(none.expect("completes") < short.expect("completes"));
+    let short = play(CLIP_ROW);
+    let none = play(0);
+    // `Wait 0` does not yield: the show, the wait and the erase all run inside the first tick, so
+    // the picture never survives a frame boundary.
+    assert_eq!(none.ticks, Some(1));
+    assert!(
+        !none.showing,
+        "a 0-frame clip is erased in the tick it is shown"
+    );
+    assert!(
+        short.showing,
+        "a listed-length clip stays shown while it waits"
+    );
+    assert!(none.ticks < short.ticks);
 }
