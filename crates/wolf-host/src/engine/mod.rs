@@ -78,6 +78,8 @@ mod sprites;
 #[cfg(test)]
 mod tests;
 mod touch;
+#[cfg(not(target_arch = "wasm32"))]
+mod video_worker;
 mod videos;
 
 pub use prepared::EnginePrep;
