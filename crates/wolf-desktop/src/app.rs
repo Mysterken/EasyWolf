@@ -1268,6 +1268,12 @@ impl DesktopApp {
         if ticks == 0 || self.session.freezes_game() {
             return;
         }
+        // The F1 panel holds the game still too (a cutscene video must not run out behind it), but
+        // still serves its own presses, which is how a backdrop press closes it.
+        if self.host.hud.is_open() {
+            self.session.sync_host(&mut self.host, self.no_clip_held);
+            return;
+        }
         self.session.sync_host(&mut self.host, self.no_clip_held);
         self.pointer.set_long_press_ms(self.host.long_press_ms);
         self.pointer
@@ -1587,6 +1593,26 @@ mod tests {
         assert_eq!(app.host.tick_count, began + 3, "no tick while open");
         assert!(key(app, KeyCode::F2));
         app.run_ticks(2, Instant::now());
+        assert_eq!(app.host.tick_count, began + 5, "and it goes on after");
+    }
+
+    #[test]
+    fn the_simulation_stands_still_while_the_hud_is_open() {
+        let mut rig = rig("hud-freeze");
+        let app = &mut rig.app;
+        let began = app.host.tick_count;
+        app.run_ticks(2, Instant::now());
+        assert_eq!(app.host.tick_count, began + 2);
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        app.run_ticks(5, Instant::now());
+        assert_eq!(
+            app.host.tick_count,
+            began + 2,
+            "no tick while the HUD is open"
+        );
+        assert!(app.host.hud_key(HudKey::Close));
+        assert!(!app.host.hud.is_open());
+        app.run_ticks(3, Instant::now());
         assert_eq!(app.host.tick_count, began + 5, "and it goes on after");
     }
 
