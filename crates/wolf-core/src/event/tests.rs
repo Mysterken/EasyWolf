@@ -1473,6 +1473,35 @@ fn a_follower_route_walks_the_follower_and_can_be_waited_for() {
 }
 
 #[test]
+fn a_repeating_turn_route_leaves_the_follower_on_the_hero_trail() {
+    // A game keeps a repeating "face the leader" route on its follower (command 201 on `-3`,
+    // route command 26). It never moves her, so she still trails the hero's steps.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let commands = vec![move_route(-3, ROUTE_SKIP | ROUTE_REPEAT, &[(26, &[])])];
+    let events = [visible(test_event(3, 1, 3, TRIGGER_ACTION_KEY, commands))];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(1, 2);
+    talk(&mut runner, &mut player, &events, &world);
+    assert_eq!(runner.world.routes_running, [RouteTarget::Follower(0)]);
+    let right = held(Some(Direction::Right), false);
+    for _ in 0..30 {
+        runner.tick(&mut player, &right, &events, &world);
+    }
+    for _ in 0..30 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    assert!(player.tile_x >= 3, "the hero walked on");
+    assert_eq!(
+        (player.followers[0].tile_x, player.followers[0].tile_y),
+        (player.tile_x - 1, player.tile_y),
+        "one tile behind the hero"
+    );
+    assert!(!player.followers[0].routed);
+    assert_eq!(runner.world.routes_running, [RouteTarget::Follower(0)]);
+}
+#[test]
 fn follower_actors_are_readable_by_slot() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
@@ -1530,7 +1559,7 @@ fn a_follower_route_with_command_44_sets_follower_sprite() {
 
 #[test]
 fn a_hero_step_does_not_lead_a_follower_under_a_route() {
-    // A repeating route that only waits keeps follower 0 under route
+    // A repeating route that steps keeps follower 0 under route (it stays near where it started)
     // while the hero walks away; the others still trail the hero.
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
@@ -1539,7 +1568,7 @@ fn a_hero_step_does_not_lead_a_follower_under_a_route() {
         0,
         0,
         TRIGGER_PARALLEL,
-        vec![move_route(-3, ROUTE_REPEAT, &[(29, &[3])])],
+        vec![move_route(-3, ROUTE_REPEAT, &[(1, &[]), (2, &[])])],
     )];
     let mut runner = EventRunner::new();
     runner.reset_actors(&events);
@@ -1550,11 +1579,8 @@ fn a_hero_step_does_not_lead_a_follower_under_a_route() {
     }
     assert!(player.tile_x >= 4, "the hero walked");
     assert_eq!(runner.world.routes_running, [RouteTarget::Follower(0)]);
-    assert_eq!(
-        (player.followers[0].tile_x, player.followers[0].tile_y),
-        (1, 4)
-    );
-    assert!(player.followers[1].tile_x > 1, "the others trail");
+    assert!(player.followers[0].tile_x <= 2, "the route holds it back");
+    assert!(player.followers[1].tile_x > 2, "the others trail");
 }
 
 #[test]
@@ -4797,6 +4823,9 @@ fn replaying_this_ticks_overwrites_updates_the_snapshot_without_touching_the_cac
         0,
         "the cache still mirrors the host's map"
     );
+}
+
+#[test]
 fn a_same_frame_erase_and_show_keeps_picture_effects_only_below_version_330() {
     // A parallel event fades picture 70 (`RelOpacity(-255)`), then in the
     // same frame erases 0..=3000 at once and shows it again.
