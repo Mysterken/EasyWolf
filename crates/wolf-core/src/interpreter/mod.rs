@@ -2230,12 +2230,9 @@ impl EventInterpreter {
                     if let Ok(ticks) = u32::try_from(ticks) {
                         event.wait = ticks;
                     }
-                    // A wait that sets no count still ends the turn: a loop with a
-                    // `Wait 0` runs once a frame instead of spinning through the
-                    // frame (the counted waits end it on the next command's check).
-                    if event.wait == 0 {
-                        return None;
-                    }
+                    // A `Wait 0` sets no count, so the next command's check does
+                    // not yield and execution goes on in the same frame (Game.exe
+                    // yields only when the count is above 0).
                     true
                 }
                 OPCODE_CALL | OPCODE_CALL_BY_NAME if depth >= MAX_CALL_DEPTH => {

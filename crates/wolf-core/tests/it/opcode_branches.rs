@@ -270,16 +270,17 @@ fn waits_pause_for_ticks() {
         assert_eq!(interpreter.resume(NONE, &mut world), None, "tick {tick}");
     }
     assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
-    // A wait of 0 still ends the frame, and holds no longer.
+    // A wait of 0 sets no count: Game.exe goes on to the next command in
+    // the same frame.
     let (mut interpreter, mut world) = run(&[command(180, &[0]), message("now")]);
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
     assert_eq!(interpreter.resume(NONE, &mut world), shown("now"));
 }
 
 #[test]
-fn a_loop_with_a_wait_of_0_runs_once_a_frame() {
-    // A footstep loop `Loop { SE; Wait 0 }` played its sound 50,000 times a
-    // frame before the wait ended the frame.
+fn a_loop_with_a_wait_of_0_runs_on_until_the_budget() {
+    // Game.exe yields only for a count above 0, so `Loop { add; Wait 0 }`
+    // spins through the frame like a loop without a wait, ending at the
+    // per-resume command budget instead of after one pass.
     let body = [
         command(170, &[]),
         at(1, add(0, 1)),
@@ -287,10 +288,17 @@ fn a_loop_with_a_wait_of_0_runs_once_a_frame() {
         command(498, &[]),
     ];
     let (mut interpreter, mut world) = run(&body);
-    for frame in 1..=3 {
-        assert_eq!(interpreter.resume(NONE, &mut world), None);
-        assert_eq!(v(&world, 0), frame, "frame {frame}");
-    }
+    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    assert!(interpreter.is_running());
+    // The body's add, wait and loop end: three commands a pass.
+    let after_one = v(&world, 0);
+    assert_eq!(
+        after_one,
+        i32::try_from(MAX_COMMANDS_PER_RESUME / 3).unwrap()
+    );
+    // The next resume carries on from where the budget stopped it.
+    interpreter.resume(NONE, &mut world);
+    assert!(v(&world, 0) > after_one + after_one / 2);
 }
 
 #[test]
