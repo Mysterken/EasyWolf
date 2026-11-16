@@ -40,19 +40,20 @@ pub(super) fn indexed_address(
 }
 /// Most rows command 252 inserts or deletes at once.
 pub(super) const MAX_DYNAMIC_ROWS: i32 = 100;
-/// Command 252: `[type, row, source, flags, count]` (confirmed in Game.exe). The
+/// Command 252: `[type, row, column, flags, count]` (confirmed in Game.exe). The
 /// action is `(flags >> 12) & 0x0F`: `0` inserts `count` default rows at
 /// `row` (a row past the last appends), `1` deletes up to `count` rows from
-/// `row`, `2` copies row `source` over row `row` (a destination past the
-/// last row grows the type), `3` sorts `count` rows from `row` by the field
-/// `source` (see `Databases::sort_rows`). For the other actions `count` is
-/// held to `1..=100`. The type is given by name (bit 16, `str_args[1]`) or
+/// `row`, `2` copies row `count` (the fifth argument is the *source row* here,
+/// not held to `1..=100`; the third argument is ignored) over row `row` (a
+/// destination past the last row grows the type), `3` sorts `count` rows from
+/// `row` by the field `column` (see `Databases::sort_rows`). For actions 0 and
+/// 1 `count` is held to `1..=100`. The type is given by name (bit 16, `str_args[1]`) or
 /// index; the database is the one in bits 8..12 (the variable database
 /// otherwise; a 3.3 game's CE 8 `[1, 1600015, 0, 69632, 1]` deletes the row
 /// `C[15]` of type `InputTarget`, whose flags are `0x11000`).
 /// Other actions are skipped (false).
 pub(super) fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
-    let [type_index, row, source, flags, count, ..] = command.int_args.as_slice() else {
+    let [type_index, row, column, flags, count, ..] = command.int_args.as_slice() else {
         return false;
     };
     let kind = write_kind(*flags);
@@ -65,6 +66,7 @@ pub(super) fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) 
     let Some(type_index) = scope.dbs.type_index(kind, &address) else {
         return false;
     };
+    // The fifth argument is a row count (0, 1, 3) or the source row (2).
     let wanted = scope.get_int(*count);
     let count = usize::try_from(wanted.clamp(1, MAX_DYNAMIC_ROWS)).unwrap_or(1);
     // A negative row names none: an insert appends, a delete does nothing.
@@ -73,7 +75,7 @@ pub(super) fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) 
         0 => scope.dbs.insert_rows(kind, type_index, row, count),
         1 => scope.dbs.remove_rows(kind, type_index, row, count),
         2 => {
-            let source = usize::try_from(scope.get_int(*source)).ok();
+            let source = usize::try_from(wanted).ok();
             let target = (row != usize::MAX).then_some(row);
             // A source or target row that is missing copies nothing and
             // is not an error.
@@ -82,11 +84,11 @@ pub(super) fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) 
             }
             true
         }
-        // Sort `count` rows from `row` by field `source` (not held to
+        // Sort `count` rows from `row` by field `column` (not held to
         // `MAX_DYNAMIC_ROWS`; the rows there are bound it). Bits 20..24 of
         // the flags give the order: 1 descending, else ascending.
         3 => {
-            let column = usize::try_from(scope.get_int(*source)).unwrap_or(usize::MAX);
+            let column = usize::try_from(scope.get_int(*column)).unwrap_or(usize::MAX);
             let descending = (*flags >> 20) & 0x0F == 1;
             let rows = usize::try_from(wanted).unwrap_or(0);
             // A negative start names no row, so there is nothing to sort.
