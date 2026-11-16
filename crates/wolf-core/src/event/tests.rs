@@ -2961,9 +2961,9 @@ fn click_on_open_message_wakes_parallel_wait(allow_mouse: i32) -> i32 {
 }
 
 #[test]
-fn a_click_answering_the_main_prompt_does_not_wake_a_parallel_mouse_wait() {
-    // V73 == 1: the message window takes the click, so the wait does not see it.
-    assert_eq!(click_on_open_message_wakes_parallel_wait(1), 0);
+fn a_click_answering_the_main_prompt_still_wakes_a_parallel_mouse_wait() {
+    // V73 == 1: a parallel common event still sees the click that answers the message.
+    assert_eq!(click_on_open_message_wakes_parallel_wait(1), 20);
 }
 
 #[test]
