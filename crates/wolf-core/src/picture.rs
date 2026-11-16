@@ -721,6 +721,41 @@ impl Pictures {
         std::mem::take(&mut self.screenshot_requests)
     }
 
+    /// What command 124 reads of picture `id`'s `field` ([`picture_info`]), with a picture
+    /// linked to the scroll read in screen coordinates: its stored map position less the
+    /// camera, for X and Y and for the free transform corners (the same "less the scroll"
+    /// Game.exe applies to them). A fog layer that tiles the map relies on it: it reads
+    /// a cloud's position, adds the camera back and wraps it at the map's size.
+    pub fn info(
+        &self,
+        id: i32,
+        field: i32,
+        metrics: Option<&dyn PictureMetrics>,
+        mouse: (i32, i32),
+    ) -> Option<i32> {
+        use picture_field::{BOTTOM_RIGHT_Y, TOP_LEFT_X, X, Y};
+        let picture = self.get(id);
+        let value = picture_info(id, picture, field, metrics, mouse)?;
+        let linked = picture.is_some_and(|p| p.link_to_scroll);
+        let corner = (TOP_LEFT_X..=BOTTOM_RIGHT_Y).contains(&field)
+            && picture.is_some_and(|p| p.look.free_transform.is_some());
+        let (camera_x, camera_y) = self.camera;
+        Some(match field {
+            X if linked => value.saturating_sub(camera_x),
+            Y if linked => value.saturating_sub(camera_y),
+            _ if linked && corner => {
+                // Corner fields alternate X, Y from field 13.
+                let camera = if field.saturating_sub(TOP_LEFT_X) % 2 == 0 {
+                    camera_x
+                } else {
+                    camera_y
+                };
+                value.saturating_sub(camera)
+            }
+            _ => value,
+        })
+    }
+
     /// Returns the picture shown under `id`, if any.
     pub fn get(&self, id: i32) -> Option<&Picture> {
         self.shown.get(&id)
