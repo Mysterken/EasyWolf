@@ -40,9 +40,9 @@ use crate::random::SharedRandom;
 use crate::save::SavedEvent;
 use crate::screen::{CameraSpace, follow_camera};
 use crate::system_info::{
-    ERASE_HALTS_ROUTE_VERSION, LATEST_ADJUSTED_VERSION, NO_CHOICE_CURSOR,
-    SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_CHOICE_CURSOR, SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X,
-    SYSTEM_MOUSE_Y, SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
+    ERASE_HALTS_ROUTE_VERSION, LATEST_ADJUSTED_VERSION, NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR,
+    SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y, SYSTEM_SCREEN_HEIGHT,
+    SYSTEM_SCREEN_WIDTH,
 };
 use crate::variables::{
     CommonSelves, Comparison, EventScope, HeroFields, HeroWrite, VarRef, VariableStore,
@@ -1428,28 +1428,15 @@ impl EventRunner {
         // main event's.
         let map_prompt = self.parallel_events.has_prompt();
         let common_prompt = self.parallel.has_prompt();
-        // The press that answers the main event's open prompt is not for them either.
+        // The main event's open prompt: it takes its answer after the hero's input.
         let prompt_open = self.interpreter.has_prompt();
-        // The main event's message window takes the mouse edge only when variable 73
-        // allows the mouse (`answer_prompt`); key presses stay for the others.
-        let main_takes_mouse = prompt_open
-            && self
-                .world
-                .variables
-                .system_var(SYSTEM_ALLOW_MOUSE_ON_WINDOWS)
-                == 1
-            && self.interpreter.shown_message().is_some();
         let map_read_control = if map_prompt {
             read_control.without_presses()
-        } else if main_takes_mouse {
-            read_control.without_mouse_presses()
         } else {
             read_control
         };
         let common_read_control = if common_prompt {
             read_control.without_presses()
-        } else if main_takes_mouse {
-            read_control.without_mouse_presses()
         } else {
             read_control
         };
