@@ -494,7 +494,7 @@ fn rows_flags(action: i32) -> i32 {
 
 #[test]
 fn dynamic_rows_are_inserted_with_defaults_and_deleted() {
-    // `[type, row, source, flags, count]`; the type is named.
+    // `[type, row, column, flags, count]`; the type is named.
     let mut world = db_world();
     // "Owned Items" holds rows [0, 3]: insert two blank rows at 1.
     let insert = dynamic_row(&[7, 1, 0, rows_flags(0), 2]);
@@ -539,7 +539,7 @@ fn dynamic_rows_take_the_type_from_the_first_argument_not_the_action() {
 #[test]
 fn dynamic_rows_copy_a_row_and_expand_the_type() {
     let mut world = db_world();
-    // Copy row 1 (quantity 3) over row 0.
+    // Copy row 1 (quantity 3, the fifth argument) over row 0 (the second).
     let copy = dynamic_row(&[7, 0, 1, rows_flags(2), 1]);
     assert_eq!(skipped_running(&mut world, &[copy]), []);
     assert_eq!(rows_of(&world, "Owned Items"), [3, 3]);
@@ -551,16 +551,44 @@ fn dynamic_rows_copy_a_row_and_expand_the_type() {
 
 #[test]
 fn copying_a_missing_source_row_is_not_a_skipped_command() {
-    // A negative source names no row: nothing is copied, and the
-    // command is not reported as skipped.
+    // A negative source (the fifth argument) names no row: nothing is
+    // copied, and the command is not reported as skipped.
     let mut world = db_world();
-    let copy = dynamic_row(&[7, 0, -1, rows_flags(2), 1]);
+    let copy = dynamic_row(&[7, 0, 1, rows_flags(2), -1]);
     assert_eq!(skipped_running(&mut world, &[copy]), []);
     assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
     // A negative target names none either.
     let copy = dynamic_row(&[7, -1, 1, rows_flags(2), 1]);
     assert_eq!(skipped_running(&mut world, &[copy]), []);
     assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+}
+
+#[test]
+fn copy_row_reads_the_source_from_the_fifth_argument_and_ignores_the_third() {
+    // `[type, target, stale, flags, source]`: the third argument is a stale
+    // editor value in this action.
+    let mut world = db_world();
+    // Row 0 (quantity 0) is a valid source, not raised to 1: grow to
+    // [0, 3, 3], then copy row 0 over row 1.
+    let grow = dynamic_row(&[7, 2, 9, rows_flags(2), 1]);
+    assert_eq!(skipped_running(&mut world, &[grow]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 3, 3]);
+    let from_zero = dynamic_row(&[7, 1, 9, rows_flags(2), 0]);
+    assert_eq!(skipped_running(&mut world, &[from_zero]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 0, 3]);
+}
+
+#[test]
+fn copy_row_source_is_not_held_to_the_row_count_limit() {
+    // Row 150 (grown by a copy of row 1) is a source past the 100 an insert
+    // or delete count is held to.
+    let mut world = db_world();
+    let grow = dynamic_row(&[7, 150, 0, rows_flags(2), 1]);
+    assert_eq!(skipped_running(&mut world, &[grow]), []);
+    let from_far = dynamic_row(&[7, 0, 1, rows_flags(2), 150]);
+    assert_eq!(skipped_running(&mut world, &[from_far]), []);
+    let rows = rows_of(&world, "Owned Items");
+    assert_eq!((rows.len(), rows[0], rows[150]), (151, 3, 3));
 }
 
 /// Rows of "Items" as `(name, price)`.
