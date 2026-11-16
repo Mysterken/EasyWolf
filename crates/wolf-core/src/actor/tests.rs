@@ -1108,9 +1108,9 @@ fn a_route_with_a_step_holds_until_its_last_command_is_consumed() {
 }
 
 #[test]
-fn a_route_installed_mid_step_waits_for_the_arrival_pass() {
-    // The runner's gate (not between tiles) fails: the
-    // flag stays pending and the first pass is the arrival frame's.
+fn a_settings_route_installed_mid_step_applies_at_once_and_the_step_route_goes_on() {
+    // A settings-only route does not replace the route under way, host's or
+    // event's: its settings take effect now and the first route finishes.
     let (m, t) = floor();
     let tiles = MapCollision::new(&m, &t);
     let context = context(&tiles, (4, 6));
@@ -1124,8 +1124,8 @@ fn a_route_installed_mid_step_waits_for_the_arrival_pass() {
     assert!(hero.body.is_moving);
     let route = forced(ROUTE_SKIP, next_only());
     hero.start_forced_route(route, None, &context, &mut DetachedHost);
-    assert!(hero.has_forced_route());
-    assert_eq!(hero.move_speed, 3, "nothing consumed while stepping");
+    assert!(hero.has_forced_route(), "the step route goes on");
+    assert_eq!(hero.move_speed, 5, "the settings apply at once");
     for _ in 0..40 {
         hero.tick_hero(&context, &mut DetachedHost);
         if !hero.has_forced_route() {
@@ -1133,7 +1133,7 @@ fn a_route_installed_mid_step_waits_for_the_arrival_pass() {
         }
     }
     assert!(!hero.has_forced_route());
-    assert_eq!(hero.move_speed, 5, "consumed in the arrival frame's pass");
+    assert_eq!(hero.move_speed, 5);
 }
 
 fn forced(flags: u8, commands: Vec<RouteCommand>) -> MovementRoute {
@@ -2650,4 +2650,26 @@ fn the_forced_route_can_be_read_and_is_replaced_whole() {
     );
     actor.cancel_forced_route();
     assert_eq!(actor.forced_route(), None);
+}
+
+#[test]
+fn a_settings_only_route_does_not_replace_an_active_event_route() {
+    let (m, t) = floor();
+    let tiles = MapCollision::new(&m, &t);
+    let context = context(&tiles, (8, 8));
+    let mut host = TestHost::default();
+    let mut hero = EventActor::hero();
+    hero.body.warp(1, 2);
+    let walk = forced(ROUTE_SKIP, vec![cmd(route::AUTO_MOVE_POSITION, &[1, 8])]);
+    hero.start_forced_route(walk.clone(), None, &context, &mut host);
+    assert!(!hero.host_route, "an event-issued route");
+    assert!(hero.forced_route().is_some());
+    hero.start_forced_route(
+        forced(ROUTE_SKIP, vec![cmd(route::SET_MOVE_SPEED, &[5])]),
+        None,
+        &context,
+        &mut host,
+    );
+    assert_eq!(hero.move_speed, 5, "the setting applies at once");
+    assert_eq!(hero.forced_route(), Some(&walk), "the walk goes on");
 }

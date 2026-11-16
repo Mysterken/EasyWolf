@@ -600,6 +600,9 @@ pub struct Pictures {
     camera: (i32, i32),
     /// The creation index the next new picture takes.
     next_shown: i64,
+    /// Whether a Move keeps the picture's link to the scroll instead of
+    /// taking it from the header (a v2.x game, [`Self::set_legacy_move`]).
+    legacy_move: bool,
 }
 
 /// A picture as a loaded Game.exe save puts it back: the settled state, at
@@ -697,6 +700,12 @@ impl Pictures {
         self.camera = camera;
     }
 
+    /// Sets whether a Move preserves the picture's link to the scroll
+    /// (a v2.x game) instead of overwriting it from header bit 25.
+    pub fn set_legacy_move(&mut self, legacy: bool) {
+        self.legacy_move = legacy;
+    }
+
     /// Returns the picture shown under `id`, if any.
     pub fn get(&self, id: i32) -> Option<&Picture> {
         self.shown.get(&id)
@@ -767,11 +776,20 @@ impl Pictures {
                 }
             }
             PictureAction::Move(change) => {
-                let camera = self.camera;
+                let (camera, legacy) = (self.camera, self.legacy_move);
                 for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-                    let linked = change.linked_for(picture.link_to_scroll, camera);
+                    let was_linked = picture.link_to_scroll;
+                    // A legacy Move has no header link bit: the change is
+                    // applied as given and the picture keeps its link.
+                    let linked = if legacy {
+                        change.clone()
+                    } else {
+                        change.linked_for(was_linked, camera)
+                    };
                     move_picture(picture, &linked, metrics);
-                    picture.link_to_scroll = change.link_to_scroll;
+                    if !legacy {
+                        picture.link_to_scroll = change.link_to_scroll;
+                    }
                 }
             }
             PictureAction::Erase { duration } => {
