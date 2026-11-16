@@ -675,6 +675,69 @@ impl Player {
         true
     }
 
+    /// The half-tile distance between two positions along their longer axis.
+    fn distance_units(from: HalfPoint, to: HalfPoint) -> i32 {
+        let dx = to.x.wrapping_sub(from.x).unsigned_abs();
+        let dy = to.y.wrapping_sub(from.y).unsigned_abs();
+        i32::try_from(dx.max(dy)).unwrap_or(i32::MAX)
+    }
+
+    /// Slides the player to `to` (half tiles), as a write to the hero's
+    /// position character variables does: the drawn position moves toward
+    /// the new target at the move speed, a tile in [`Self::step_ticks`]
+    /// ticks. A slide under way is retargeted from where it has got to.
+    pub fn slide_to(&mut self, to: HalfPoint) {
+        if self.is_moving && self.step_duration > 0 && self.step_progress > 0 {
+            let from = self.position();
+            let target = self.target_position();
+            let progress = i32::from(self.step_progress);
+            let duration = i32::from(self.step_duration);
+            let along = |from: i32, target: i32| {
+                let moved = i64::from(target.wrapping_sub(from))
+                    .wrapping_mul(i64::from(progress))
+                    .checked_div(i64::from(duration))
+                    .unwrap_or(0);
+                from.saturating_add(i32::try_from(moved).unwrap_or(0))
+            };
+            let now = HalfPoint {
+                x: along(from.x, target.x),
+                y: along(from.y, target.y),
+            };
+            self.tile_x = now.x.div_euclid(UNITS_PER_TILE);
+            self.tile_y = now.y.div_euclid(UNITS_PER_TILE);
+            self.half = (
+                now.x.rem_euclid(UNITS_PER_TILE),
+                now.y.rem_euclid(UNITS_PER_TILE),
+            );
+        }
+        let from = self.position();
+        self.set_target(to);
+        let units = Self::distance_units(from, to);
+        if units == 0 {
+            self.tile_x = self.target_x;
+            self.tile_y = self.target_y;
+            self.half = self.target_half;
+            self.is_moving = false;
+            self.step_progress = 0;
+        } else {
+            self.is_moving = true;
+            self.step_progress = 0;
+            self.step_duration = Self::unit_duration(self.step_ticks(), units);
+            self.chained_step = false;
+            self.arrived = false;
+        }
+    }
+
+    /// Sets the move speed, and times a step that has not yet run a tick by
+    /// it: a speed set on the tick a slide started applies to that slide.
+    pub fn set_move_speed(&mut self, speed: u8) {
+        self.move_speed = speed;
+        if self.is_moving && self.step_progress == 0 {
+            let units = Self::distance_units(self.position(), self.target_position());
+            self.step_duration = Self::unit_duration(self.step_ticks(), units);
+        }
+    }
+
     /// Restarts the walk cycle at its neutral pose, as on coming to rest;
     /// not while [`Self::walking_pose`] keeps it going.
     pub fn reset_animation(&mut self) {

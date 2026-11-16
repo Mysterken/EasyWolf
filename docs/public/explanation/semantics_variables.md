@@ -27,7 +27,7 @@ In WOLF RPG event bytecode, integer operands represent either literal numbers or
 | `8_000_000`–`8_999_999` | `8_000_000 + x` | Read-only dynamic random number in $[0, x]$ generated on each read. |
 | `9_000_000`–`9_099_999` | `9_000_000 + n` | System variable $n$ (span: 100,000; e.g., `9000013` Event Active, `9000095` BGM Volume, `9000104`/`105` Camera X/Y, `9000110` PRNG Seed). |
 | `9_100_000`–`9_179_999` | `9_100_000 + 10 * e + f` | Field $f$ of map event $e$ on the current map. |
-| `9_180_000`–`9_180_059` | `9_180_000 + 10 * c + f` | Field $f$ of character $c$ ($c = 0$ hero, $c \in [1, 5]$ followers). |
+| `9_180_000`–`9_180_059` | `9_180_000 + 10 * c + f` | Field $f$ of character $c$ ($c = 0$ hero, $c \in [1, 5]$ followers). On the hero ($c = 0$), fields `0..=3` (tile X/Y and half-tile X/Y) are writable and slide the hero toward the target coordinate at its move speed while keeping system variable `35` (`SYSTEM_HERO_MOVING`) at `1`; fields `4` (height), `6` (facing `1..=9`), and `7..=8` (pixel offset X/Y) are also writable. |
 | `9_190_000`–`9_199_999` | `9_190_000 + f` | Field $f$ of the currently running map event ("this event"). |
 | `9_900_000`–`9_999_999` | `9_900_000 + n` | System string $n$ (span: 100,000; `Editor.Lang.SystemString.txt`). Strings 40–49 hold the option texts of the last Show Choices (102) window, formatting codes such as `\img[..]` kept, and are cleared when the next window opens. |
 | `15_000_000`–`15_999_999` | `15_000_000 + 100 * y + n` | Common self variable $C[n]$ of specific common event $y \in [0, 9999]$ ($n \in [0, 99]$). |

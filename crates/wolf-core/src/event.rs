@@ -17,7 +17,7 @@ use crate::collision::{
     CollisionWorld, MapCollision, NoClip, Occupant, UnitOccupants, WithOccupants,
 };
 use crate::common_event::{CommonEventDef, Trigger};
-use crate::contact::{self, EventBody, HalfPoint, StepUnit};
+use crate::contact::{self, EventBody, HalfPoint, StepUnit, UNITS_PER_TILE};
 use crate::database::{Databases, DbAddress, DbCell, DbKind, map_loop};
 use crate::direction::Direction;
 use crate::find_path::{self, Entity};
@@ -46,7 +46,8 @@ use crate::system_info::{
     SYSTEM_SCREEN_WIDTH,
 };
 use crate::variables::{
-    CommonSelves, Comparison, EventScope, HeroFields, HeroWrite, VarRef, VariableStore,
+    CommonSelves, Comparison, EventScope, HeroFields, HeroWrite, SYSTEM_HERO_MOVING, VarRef,
+    VariableStore,
 };
 
 /// `trigger_type` of events started by the confirm button.
@@ -77,10 +78,6 @@ pub const FRAME_COMMAND_LIMIT: u64 = 5_000_000;
 /// while it is set.
 pub const SYSTEM_EVENT_ACTIVE: i32 = 9_000_013;
 
-/// System variable 35, "Hero Moving? (1=YES)": 1 while the hero is between
-/// tiles. Sample Game-era footsteps (the v2 game CE 25)
-/// test it.
-const SYSTEM_HERO_MOVING: u32 = 35;
 /// The farthest half-tile position (per axis) command 130 may put a map
 /// event at; a safety bound, far beyond any map, not a Game.exe limit.
 #[allow(
@@ -2279,11 +2276,18 @@ impl EventRunner {
     /// Shows the player's fields to the character variables
     /// (`9180000..=9180009`).
     fn sync_hero_variables(&mut self, player: &Player) {
-        let position = player.position();
+        // The position fields read the target the hero is stepping or sliding to, as Game.exe
+        // moves the position when a step starts; the drawn position follows it.
+        let drawn = player.position();
+        let target = Self::hero_position(player);
         self.world.variables.hero = HeroFields {
-            tile: (player.tile_x, player.tile_y),
-            position: (position.x, position.y),
+            tile: (
+                target.x.div_euclid(UNITS_PER_TILE),
+                target.y.div_euclid(UNITS_PER_TILE),
+            ),
+            position: (target.x, target.y),
             height: self.hero.height,
+            drawn_position: (drawn.x, drawn.y),
             facing: i32::from(numpad_digit(player.facing)),
             pixel: player.pixel,
         };
@@ -2302,15 +2306,31 @@ impl EventRunner {
     }
 
     /// Applies the writes events made to the hero's character variables:
-    /// the facing, and the pixel offset set as it is (not moved to, as
-    /// command 290's pixel movement does).
+    /// the facing, the height, the pixel offset set as it is (not moved to,
+    /// as command 290's pixel movement does), and the position, which the
+    /// hero slides to ([`Player::slide_to`]) once every write is read.
     fn apply_hero_writes(&mut self, player: &mut Player) {
+        let mut slide_target: Option<HalfPoint> = None;
         for write in self.world.variables.take_hero_writes() {
             match write {
                 HeroWrite::Facing(facing) => player.facing = facing,
                 HeroWrite::PixelX(x) => player.pixel.0 = x,
                 HeroWrite::PixelY(y) => player.pixel.1 = y,
+                HeroWrite::HalfX(x) => {
+                    slide_target
+                        .get_or_insert_with(|| Self::hero_position(player))
+                        .x = x;
+                }
+                HeroWrite::HalfY(y) => {
+                    slide_target
+                        .get_or_insert_with(|| Self::hero_position(player))
+                        .y = y;
+                }
+                HeroWrite::Height(height) => self.hero.height = height,
             }
+        }
+        if let Some(to) = slide_target {
+            player.slide_to(to);
         }
     }
 
@@ -2465,7 +2485,7 @@ impl EventRunner {
         // Route command 29 sets the hero's one move speed: the steps its keys take as well as its
         // route's (the dash common event sets it while a key is held).
         if self.hero.move_speed != speed_before {
-            player.move_speed = self.hero.move_speed;
+            player.set_move_speed(self.hero.move_speed);
         }
         self.scratch.entities = entities;
         // The hero is party slot 0 in Game.exe: a

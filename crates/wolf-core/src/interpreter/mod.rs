@@ -87,7 +87,7 @@ use crate::tile_passability::TilePassability;
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelves, Comparison, DbRef, EventScope, SYSTEM_BGM_PITCH,
-    SYSTEM_BGM_VOLUME, SYSTEM_STRING_MESSAGE_TEXT, VarRef, VariableStore,
+    SYSTEM_BGM_VOLUME, SYSTEM_HERO_MOVING, SYSTEM_STRING_MESSAGE_TEXT, VarRef, VariableStore,
 };
 use crate::xy_array::XyTarget;
 use wolf_parsers::map::page_options;
@@ -1760,7 +1760,11 @@ impl EventInterpreter {
                     frame.pc = jump_to_case(&commands, at, target.flatten());
                     target.is_some()
                 }
-                OPCODE_VARIABLE => apply_variable_operation(command, &mut scope, &mut random),
+                OPCODE_VARIABLE => {
+                    let done = apply_variable_operation(command, &mut scope, &mut random);
+                    sync_hero_info(map_info, scope.vars);
+                    done
+                }
                 OPCODE_STRING
                     if command.int_args.get(1).copied().unwrap_or(0) & 0x0F
                         == STRING_SOURCE_KEYBOARD =>
@@ -1842,7 +1846,9 @@ impl EventInterpreter {
                         mouse_before: input.previous.mouse,
                     };
                     *mouse_polled |= reads_mouse_info(command);
-                    apply_info_operation(command, &mut scope, &sources)
+                    let done = apply_info_operation(command, &mut scope, &sources);
+                    sync_hero_info(map_info, scope.vars);
+                    done
                 }
                 OPCODE_PICTURE => match picture_command(command, &scope, map_info.adjusted_version)
                 {
@@ -1926,7 +1932,11 @@ impl EventInterpreter {
                     }
                     None => false,
                 },
-                OPCODE_DATABASE => apply_database_operation(command, &mut scope),
+                OPCODE_DATABASE => {
+                    let done = apply_database_operation(command, &mut scope);
+                    sync_hero_info(map_info, scope.vars);
+                    done
+                }
                 OPCODE_DB_QUERY => apply_database_operation(command, &mut scope),
                 OPCODE_DB_DYNAMIC_ROW => apply_dynamic_rows(command, &mut scope),
                 OPCODE_DB_FILE_IO => apply_database_file_io(command, &mut scope, strings),
@@ -2413,6 +2423,22 @@ impl EventInterpreter {
         }
         None
     }
+}
+
+/// Shows the hero's position, height and moving flag, as an event's writes to the character
+/// variables set them, to the map info that character queries read: the queries after the write
+/// in the same tick see it. Without a write waiting, the runner's own view stands.
+fn sync_hero_info(map_info: &mut MapInfo, vars: &VariableStore) {
+    if !vars.has_hero_writes() {
+        return;
+    }
+    let hero = &mut map_info.hero;
+    hero.position = HalfPoint {
+        x: vars.hero.position.0,
+        y: vars.hero.position.1,
+    };
+    hero.lift = vars.hero.height;
+    hero.moving = vars.system_var(SYSTEM_HERO_MOVING) != 0;
 }
 
 /// The event a command 210 calls or a command 211 reserves.
