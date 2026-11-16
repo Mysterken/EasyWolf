@@ -1364,3 +1364,27 @@ fn a_v3_move_still_clears_the_link_to_the_scroll() {
     pictures.apply(moved(1, PictureChange::default()));
     assert!(!pictures.get(1).unwrap().link_to_scroll);
 }
+
+#[test]
+fn command_124_reads_a_linked_pictures_position_less_the_camera() {
+    // A fog layer that tiles the map reads each cloud's X / Y, adds the
+    // camera back (system variables 104 / 105) and compares that with the map
+    // size: the read is the screen position, which the setter's stored map
+    // position less the scroll gives.
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(20, 5)));
+    pictures.apply(show(2, 7, 9));
+    pictures.set_camera((300, 40));
+    let read = |id, field| pictures.info(id, field, None, (0, 0));
+    // Stored (120, 15), seen from camera (300, 40).
+    assert_eq!(read(1, picture_field::X), Some(-180));
+    assert_eq!(read(1, picture_field::Y), Some(-25));
+    // An unlinked picture is in screen coordinates already.
+    assert_eq!(read(2, picture_field::X), Some(7));
+    assert_eq!(read(2, picture_field::Y), Some(9));
+    // Not a position: unchanged.
+    assert_eq!(read(1, picture_field::OPACITY), Some(255));
+    // No picture: the sentinel is not shifted.
+    assert_eq!(read(9, picture_field::X), Some(-1));
+}
