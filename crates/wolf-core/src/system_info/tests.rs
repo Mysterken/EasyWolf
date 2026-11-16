@@ -166,7 +166,12 @@ fn reads_the_sample_games_values() {
             legacy_windows: false,
             // The ten settings bytes stop short of byte 35.
             short_settings: true,
-            line_spacing: LineSpacing::Fixed,
+            // Version word 10_000 ("Latest") is a v3.x game: the spacing is read
+            // even from the short vector.
+            line_spacing: LineSpacing::GameDat {
+                tile: 16,
+                legacy: false
+            },
             text_encoding: WolfEncoding::Utf8,
             // Ten settings bytes: a build whose saves are not decoded.
             // 10 settings bytes: no longer than v2.24's, so a v2 game.
@@ -188,6 +193,37 @@ fn spacing_settings(len: usize, tile: u8) -> Vec<u8> {
 /// `legacy` branch or the screen one.
 fn rule(len: usize, tile: u8, legacy: bool) -> LineSpacing {
     LineSpacing::from_settings(&spacing_settings(len, tile)).with_legacy(legacy)
+}
+
+#[test]
+fn v3_games_read_the_line_spacing_from_a_short_settings_vector() {
+    let spacing_for = |version: u16| {
+        let mut game = sample_game();
+        game.words[WORD_ADJUSTED_VERSION] = version;
+        // Ten settings bytes, well below LINE_SPACING_SETTINGS_LEN.
+        let mut settings = vec![0; 10];
+        settings[0] = 16;
+        game.settings_bytes = settings;
+        SystemInfo::from_game_dat(&game).line_spacing
+    };
+    assert_eq!(
+        spacing_for(334),
+        LineSpacing::GameDat {
+            tile: 16,
+            legacy: false
+        }
+    );
+    assert_eq!(
+        spacing_for(300),
+        LineSpacing::GameDat {
+            tile: 16,
+            legacy: false
+        }
+    );
+    assert_eq!(spacing_for(299), LineSpacing::Fixed, "v2.x stays unconfirmed");
+    assert_eq!(spacing_for(224), LineSpacing::Fixed);
+    // The settings-only entry point keeps the length gate.
+    assert_eq!(LineSpacing::from_settings(&[16; 10]), LineSpacing::Fixed);
 }
 
 #[test]
@@ -311,10 +347,13 @@ fn data_below_0x26_settings_bytes_keeps_the_fixed_constant() {
 #[test]
 fn the_legacy_flag_and_the_tile_size_come_from_the_target_and_game_dat() {
     let mut game = sample_game();
+    // A v2.x game with a short vector keeps the fixed spacing.
+    game.words[WORD_ADJUSTED_VERSION] = 224;
     assert_eq!(
         SystemInfo::from_game_dat(&game).line_spacing,
         LineSpacing::Fixed
     );
+    game.words[WORD_ADJUSTED_VERSION] = 10_000;
     game.settings_bytes = spacing_settings(0x29, 16);
     game.settings_bytes[11] = 3;
     let info = SystemInfo::from_game_dat(&game);
@@ -600,7 +639,16 @@ fn a_short_settings_vector_takes_the_tile_branch() {
         assert!(info.short_settings, "{len} bytes");
         assert!(!info.legacy_windows, "{len} bytes");
         assert!(info.windows_use_tile_branch(), "{len} bytes");
-        assert_eq!(info.line_spacing, LineSpacing::Fixed, "{len} bytes");
+        // The fixture's version word is "Latest" (v3.x), so the spacing is read;
+        // v2.x version words keep `Fixed` (see the v3 short-vector test).
+        assert_eq!(
+            info.line_spacing,
+            LineSpacing::GameDat {
+                tile: 16,
+                legacy: false
+            },
+            "{len} bytes"
+        );
         // Tile 16 on a 320 x 240 screen: icon (160, 68.8 -> 68) as the
         // tile branch gives, margins 14 and center (160, 170) divided
         // by the draw scale (2), as a confirmed v2.01 executable does.
