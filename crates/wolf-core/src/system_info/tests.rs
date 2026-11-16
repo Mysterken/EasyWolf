@@ -764,6 +764,37 @@ fn v2_0x_games_take_the_legacy_choice_window() {
 }
 
 #[test]
+fn latest_adjusted_version_normalizes_for_pre_v230_footers() {
+    for footer in [0xC2, 0xC3] {
+        let mut game = game_dat(vec![32], vec![0; 16]);
+        game.footer_byte = footer;
+        game.words[15] = 10_000;
+        let info = SystemInfo::from_game_dat(&game);
+        assert_eq!(info.adjusted_version, PRE_V230_ADJUSTED_VERSION);
+        assert_eq!(info.adjusted_version, 229);
+        assert!(info.legacy_choice_window);
+
+        // A missing word defaults to "Latest" and normalizes the same.
+        let mut short = game_dat(vec![32], vec![0; 15]);
+        short.footer_byte = footer;
+        assert_eq!(SystemInfo::from_game_dat(&short).adjusted_version, 229);
+
+        // Below "Latest" the word stands.
+        for version in [0, 300] {
+            game.words[15] = version;
+            assert_eq!(
+                SystemInfo::from_game_dat(&game).adjusted_version,
+                i32::from(version)
+            );
+        }
+    }
+    // The v2.30+ footer keeps "Latest".
+    let info = SystemInfo::from_game_dat(&sample_game());
+    assert_eq!(info.adjusted_version, 10_000);
+    assert!(!info.legacy_choice_window);
+}
+
+#[test]
 fn words_and_settings_read_as_signed() {
     let mut words = vec![0; 18];
     words[15] = 0xFFFF;

@@ -109,7 +109,7 @@ fn clip_axis(origin: i32, extent: u32, limit: u32) -> Option<(usize, usize)> {
 }
 
 /// Clips a destination rectangle against `(dest_w, dest_h)`.
-fn clip_rect(
+pub(super) fn clip_rect(
     (x, y): (i32, i32),
     (w, h): (u32, u32),
     (dest_w, dest_h): (u32, u32),
@@ -500,15 +500,15 @@ impl Paint {
 
 /// [`Paint`] with its channel brightness factors computed once per draw call.
 #[derive(Debug, Clone, Copy)]
-struct PreparedPaint {
+pub(super) struct PreparedPaint {
     opacity: u8,
     bright: [u32; 3],
     untinted: bool,
-    blend: BlendMode,
+    pub(super) blend: BlendMode,
 }
 
 impl PreparedPaint {
-    fn from_paint(paint: Paint) -> Self {
+    pub(super) fn from_paint(paint: Paint) -> Self {
         let one = |percent: i32, tint: i32| {
             let base = percent.saturating_mul(255) / 100;
             u32::try_from(base.saturating_add(tint).clamp(0, 510)).unwrap_or(0)
@@ -543,7 +543,7 @@ impl PreparedPaint {
     }
 
     #[inline]
-    fn prepare_color(self, src: Color) -> Color {
+    pub(super) fn prepare_color(self, src: Color) -> Color {
         let tinted = self.apply_tint(src);
         if self.opacity == u8::MAX {
             tinted
@@ -725,7 +725,7 @@ fn blend_opaque_saturating_row<const ADD: bool>(src: &[Color], dst: &mut [Color]
 }
 
 #[inline]
-fn blend_non_normal(color: Color, dst: &mut Color, blend: BlendMode) {
+pub(super) fn blend_non_normal(color: Color, dst: &mut Color, blend: BlendMode) {
     if color.a == u8::MAX {
         match blend {
             BlendMode::Add => {

@@ -1364,3 +1364,83 @@ fn a_v3_move_still_clears_the_link_to_the_scroll() {
     pictures.apply(moved(1, PictureChange::default()));
     assert!(!pictures.get(1).unwrap().link_to_scroll);
 }
+
+fn effect_cmd(id: i32, effect: PictureEffect) -> PictureCommand {
+    PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Effect(effect),
+    }
+}
+
+fn erase_now(lo: i32, hi: i32) -> PictureCommand {
+    PictureCommand {
+        ids: (lo, hi),
+        delay: 0,
+        action: PictureAction::Erase { duration: 0 },
+    }
+}
+
+fn faded_and_raised(pictures: &mut Pictures) {
+    pictures.apply(show(5, 0, 0));
+    pictures.tick();
+    pictures.apply(effect_cmd(
+        5,
+        PictureEffect::RelOpacity {
+            opacity: -255,
+            duration: 0,
+        },
+    ));
+    pictures.apply(effect_cmd(5, PictureEffect::ZOrder(7)));
+}
+
+#[test]
+fn erased_effects_carry_to_a_show_in_the_same_tick_below_the_version_gate() {
+    let mut pictures = Pictures::default();
+    pictures.set_keep_erased_effects(true);
+    faded_and_raised(&mut pictures);
+    pictures.apply(erase_now(0, 3000));
+    assert!(pictures.get(5).is_none());
+    pictures.apply(show_file(5, "Picture/B.png"));
+    let picture = pictures.get(5).expect("shown again");
+    assert_eq!(picture.effects.opacity_delta(), -255);
+    assert_eq!(picture.z_order, 7);
+    assert_eq!(picture.source, file("Picture/B.png"));
+}
+
+#[test]
+fn erased_effects_are_gone_after_the_tick() {
+    let mut pictures = Pictures::default();
+    pictures.set_keep_erased_effects(true);
+    faded_and_raised(&mut pictures);
+    pictures.apply(erase_now(5, 5));
+    pictures.tick();
+    pictures.apply(show_file(5, "Picture/B.png"));
+    let picture = pictures.get(5).expect("shown again");
+    assert!(picture.effects.is_idle());
+    assert_eq!(picture.z_order, 0);
+}
+
+#[test]
+fn effects_issued_after_the_erase_reach_the_erased_slot_in_the_same_tick() {
+    let mut pictures = Pictures::default();
+    pictures.set_keep_erased_effects(true);
+    pictures.apply(show(5, 0, 0));
+    pictures.tick();
+    pictures.apply(erase_now(5, 5));
+    pictures.apply(effect_cmd(5, PictureEffect::ZOrder(9)));
+    pictures.apply(show_file(5, "Picture/B.png"));
+    assert_eq!(pictures.get(5).map(|p| p.z_order), Some(9));
+}
+
+#[test]
+fn erased_effects_are_reset_at_once_from_the_version_gate() {
+    let mut pictures = Pictures::default();
+    pictures.set_keep_erased_effects(false);
+    faded_and_raised(&mut pictures);
+    pictures.apply(erase_now(5, 5));
+    pictures.apply(show_file(5, "Picture/B.png"));
+    let picture = pictures.get(5).expect("shown again");
+    assert!(picture.effects.is_idle());
+    assert_eq!(picture.z_order, 0);
+}
