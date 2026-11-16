@@ -209,6 +209,68 @@ fn a_relative_move_that_clears_the_link_converts_the_offset() {
 }
 
 #[test]
+fn a_link_preserving_move_keeps_the_link_and_the_given_position() {
+    // The 3.3x move function neither reads the link bit nor adds the
+    // camera: the position is the picture's new map position as given.
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(0, 0)));
+    assert_eq!(at(&pictures, 1), (100, 10));
+    pictures.set_camera((300, 40));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(150),
+            y: Some(25),
+            preserve_link: true,
+            ..PictureChange::default()
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (150, 25));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn a_link_preserving_relative_move_of_a_linked_picture_keeps_its_offset() {
+    // Unlike a plain relative move that clears the link, the offset is not
+    // converted against the camera.
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(0, 0)));
+    pictures.set_camera((130, 15));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(5),
+            y: Some(7),
+            relative: true,
+            preserve_link: true,
+            ..PictureChange::default()
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (105, 17));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn a_link_preserving_move_leaves_an_unlinked_picture_unlinked() {
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show(1, 5, 5));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(20),
+            y: Some(30),
+            preserve_link: true,
+            ..linked(20, 30)
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (20, 30));
+    assert!(!pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
 fn a_show_over_a_linked_picture_follows_the_same_rules() {
     let mut pictures = Pictures::new();
     pictures.set_camera((100, 10));

@@ -1844,7 +1844,8 @@ impl EventInterpreter {
                     *mouse_polled |= reads_mouse_info(command);
                     apply_info_operation(command, &mut scope, &sources)
                 }
-                OPCODE_PICTURE => match picture_command(command, &scope) {
+                OPCODE_PICTURE => match picture_command(command, &scope, map_info.adjusted_version)
+                {
                     Some(picture) => {
                         pictures.apply_measured(picture, metrics.get());
                         true
