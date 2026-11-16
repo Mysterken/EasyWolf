@@ -863,10 +863,29 @@ impl Pictures {
                 }
             }
             PictureAction::ResetDelay => {
-                self.pending.retain(|(_, pending)| {
-                    let (a, b) = pending.ids;
-                    b.max(a) < lo || a.min(b) > hi
-                });
+                // Only the IDs inside `lo..=hi` lose their pending commands;
+                // a queued range that overlaps keeps its outside parts.
+                let queued = std::mem::take(&mut self.pending);
+                for (delay, pending) in queued {
+                    let (a, b) = (
+                        pending.ids.0.min(pending.ids.1),
+                        pending.ids.0.max(pending.ids.1),
+                    );
+                    if b < lo || a > hi {
+                        self.pending.push((delay, pending));
+                        continue;
+                    }
+                    if a < lo {
+                        let mut below = pending.clone();
+                        below.ids = (a, lo.saturating_sub(1));
+                        self.pending.push((delay, below));
+                    }
+                    if b > hi {
+                        let mut above = pending;
+                        above.ids = (hi.saturating_add(1), b);
+                        self.pending.push((delay, above));
+                    }
+                }
             }
         }
     }
