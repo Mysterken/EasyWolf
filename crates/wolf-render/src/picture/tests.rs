@@ -498,6 +498,205 @@ fn auto_scale_rounds_the_zoom_to_the_nearest_percent() {
     assert_eq!(pulsed_extent(100, (12, 12), 3).0, 104);
 }
 
+/// A 100 x 50 white picture at the origin of a black 300 x 200 frame, after
+/// `effects` and `ticks` frames: the extent of its white part.
+fn relative_extent(effects: &[PictureEffect], ticks: usize) -> (u32, u32) {
+    let images = textures(&[("box.png", solid(100, 50, Color::WHITE))]);
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 1, file("box.png"), at(0, 0));
+    for &applied in effects {
+        effect(&mut pictures, 1, applied);
+    }
+    for _ in 0..ticks {
+        pictures.tick();
+    }
+    let mut fb = FrameBuffer::new(300, 200);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    let white = |x, y| fb.get_pixel(x, y) == Some(Color::WHITE);
+    let width = (0..300).take_while(|&x| white(x, 0)).count();
+    let height = (0..200).take_while(|&y| white(0, y)).count();
+    (
+        u32::try_from(width).unwrap(),
+        u32::try_from(height).unwrap(),
+    )
+}
+
+#[test]
+fn a_relative_opacity_of_minus_255_hides_the_picture_at_once() {
+    let hide = PictureEffect::RelOpacity {
+        opacity: -255,
+        duration: 0,
+    };
+    assert_eq!(relative_extent(&[], 0), (100, 50));
+    assert_eq!(relative_extent(&[hide], 0), (0, 0));
+    // Reset Effects shows it again (Fukutsu's overlays).
+    assert_eq!(
+        relative_extent(&[hide, PictureEffect::ResetEffects], 0),
+        (100, 50)
+    );
+}
+
+#[test]
+fn a_relative_opacity_fades_the_picture_over_its_duration() {
+    let images = textures(&[("box.png", solid(1, 1, Color::WHITE))]);
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 1, file("box.png"), at(0, 0));
+    let fade = PictureEffect::RelOpacity {
+        opacity: -255,
+        duration: 2,
+    };
+    effect(&mut pictures, 1, fade);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let mut fb = FrameBuffer::new(2, 2);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        seen.push(fb.get_pixel(0, 0).unwrap().r);
+        pictures.tick();
+    }
+    // Opaque, about half, gone.
+    assert_eq!(seen[0], 255);
+    assert!((120..=135).contains(&seen[1]), "{seen:?}");
+    assert_eq!(seen[2], 0);
+}
+
+#[test]
+fn a_relative_zoom_scales_each_axis_without_moving_the_picture() {
+    let zoom = |x, y, duration| PictureEffect::RelZoom { x, y, duration };
+    assert_eq!(relative_extent(&[zoom(200, 100, 0)], 0), (200, 50));
+    assert_eq!(relative_extent(&[zoom(100, 300, 0)], 0), (100, 150));
+    assert_eq!(relative_extent(&[zoom(50, 50, 0)], 0), (50, 25));
+    // Eased: half way at 150 %.
+    assert_eq!(relative_extent(&[zoom(200, 200, 4)], 2), (150, 75));
+}
+
+#[test]
+fn a_relative_zoom_multiplies_the_zoom_of_a_zoom_effect() {
+    let both = [
+        PictureEffect::Zoom {
+            x: 0,
+            y: 0,
+            percent: 200,
+            duration: 0,
+        },
+        PictureEffect::RelZoom {
+            x: 150,
+            y: 100,
+            duration: 0,
+        },
+    ];
+    assert_eq!(relative_extent(&both, 0), (300, 100));
+}
+
+#[test]
+fn a_relative_position_moves_the_picture() {
+    let images = textures(&[("dot.png", solid(1, 1, Color::WHITE))]);
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 1, file("dot.png"), at(0, 0));
+    effect(
+        &mut pictures,
+        1,
+        PictureEffect::RelPos {
+            x: 3,
+            y: 2,
+            duration: 0,
+        },
+    );
+    let mut fb = FrameBuffer::new(6, 6);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK));
+    assert_eq!(fb.get_pixel(3, 2), Some(Color::WHITE));
+}
+
+#[test]
+fn a_relative_angle_turns_the_picture() {
+    let mut pictures = Pictures::new();
+    let images = textures(&[("n.png", numbered())]);
+    let change = PictureChange {
+        anchor: Some(Anchor::TopLeft),
+        ..at(10, 10)
+    };
+    show(&mut pictures, 1, file("n.png"), change);
+    effect(
+        &mut pictures,
+        1,
+        PictureEffect::RelAngle {
+            angle: 900,
+            duration: 0,
+        },
+    );
+    let mut fb = FrameBuffer::new(24, 24);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    // The same quarter turn as an own angle of 900.
+    assert_eq!(drawn_box(&fb), (11, 9, 13, 13));
+    assert_eq!(fb.get_pixel(12, 9), Some(texel(0, 0)));
+}
+
+#[test]
+fn reset_effects_keeps_the_look_and_the_z_order() {
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        zoom_width: Some(150),
+        opacity: Some(200),
+        ..at(7, 9)
+    };
+    show(&mut pictures, 1, file("box.png"), change);
+    effect(&mut pictures, 1, PictureEffect::ZOrder(42));
+    effect(
+        &mut pictures,
+        1,
+        PictureEffect::RelOpacity {
+            opacity: -255,
+            duration: 0,
+        },
+    );
+    effect(
+        &mut pictures,
+        1,
+        PictureEffect::Shift {
+            x: 4,
+            y: 4,
+            duration: 0,
+        },
+    );
+    effect(&mut pictures, 1, PictureEffect::ResetEffects);
+    let picture = pictures.get(1).unwrap();
+    assert!(picture.effects.is_idle());
+    assert_eq!(picture.z_order, 42);
+    assert_eq!(
+        (picture.look.x, picture.look.y, picture.look.zoom_width),
+        (7, 9, 150)
+    );
+    assert_eq!(picture.look.opacity, 200);
+}
+
 /// A 100 x 50 white picture at `(100, 80)` of a black 600 x 400 frame
 /// (surface `scale` times larger), its own zoom `own` percent, zoomed at
 /// once by `percent` about `centre`: the box the white part fills as

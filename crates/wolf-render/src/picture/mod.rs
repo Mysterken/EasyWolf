@@ -320,6 +320,17 @@ fn effect_look(picture: &Picture) -> PictureLook {
         look.zoom_width = times(look.zoom_width);
         look.zoom_height = times(look.zoom_height);
     }
+    // The relative effects (types 12..=14) scale and turn the picture on its
+    // own, without spreading it about a screen point as type 4 does.
+    let (rel_x, rel_y) = picture.effects.rel_zoom();
+    let scaled = |percent: i32, rel: i32| {
+        let product = i64::from(percent) * i64::from(rel) / i64::from(FULL_PERCENT);
+        i32::try_from(product).unwrap_or(i32::MAX)
+    };
+    look.zoom_width = scaled(look.zoom_width, rel_x);
+    look.zoom_height = scaled(look.zoom_height, rel_y);
+    look.angle = look.angle.saturating_add(picture.effects.angle_delta());
+    look.opacity = look.opacity.saturating_add(picture.effects.opacity_delta());
     look
 }
 
