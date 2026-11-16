@@ -448,11 +448,28 @@ impl ControlInput {
     }
 
     /// This tick with its presses taken: none pressed, nothing for a wait
-    /// to read.
+    /// to read, and no mouse press or release edge (the mouse is as held in
+    /// the previous tick too).
     pub const fn without_presses(self) -> Self {
         Self {
             pressed: InputSnapshot::NONE,
             wait: WaitCodes::NONE,
+            previous: InputSnapshot {
+                mouse: self.held.mouse,
+                ..self.previous
+            },
+            ..self
+        }
+    }
+
+    /// This tick without a mouse press or release edge (the mouse is as held
+    /// in the previous tick too); `pressed` and `wait` stay intact.
+    pub const fn without_mouse_presses(self) -> Self {
+        Self {
+            previous: InputSnapshot {
+                mouse: self.held.mouse,
+                ..self.previous
+            },
             ..self
         }
     }

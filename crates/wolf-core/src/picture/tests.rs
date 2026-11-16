@@ -22,6 +22,35 @@ fn show(id: i32, x: i32, y: i32) -> PictureCommand {
     }
 }
 
+fn show_file(id: i32, name: &str) -> PictureCommand {
+    PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file(name),
+            change: PictureChange::default(),
+        },
+    }
+}
+
+#[test]
+fn showing_a_screenshot_again_asks_for_a_new_capture() {
+    let mut pictures = Pictures::default();
+    pictures.apply(show(1, 0, 0));
+    assert_eq!(pictures.take_screenshot_requests(), Vec::<String>::new());
+    pictures.apply(show_file(1, "<SCREENSHOT>"));
+    pictures.apply(show_file(2, "<MAP_SCREENSHOT>"));
+    assert_eq!(
+        pictures.take_screenshot_requests(),
+        ["<SCREENSHOT>", "<MAP_SCREENSHOT>"]
+    );
+    assert_eq!(pictures.take_screenshot_requests(), Vec::<String>::new());
+    // The same picture, already showing it, asks again; the pair counts once.
+    pictures.apply(show_file(1, "<SCREENSHOT>"));
+    pictures.apply(show_file(3, "<SCREENSHOT>"));
+    assert_eq!(pictures.take_screenshot_requests(), ["<SCREENSHOT>"]);
+}
+
 fn moved(id: i32, change: PictureChange) -> PictureCommand {
     PictureCommand {
         ids: (id, id),

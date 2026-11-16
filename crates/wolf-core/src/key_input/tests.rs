@@ -192,6 +192,32 @@ fn a_held_button_is_pressed_once_and_released_once() {
 }
 
 #[test]
+fn without_presses_hides_the_mouse_click_edge_but_not_the_held_button() {
+    use crate::input::MouseState;
+    let down = InputSnapshot {
+        mouse: MouseState {
+            left: true,
+            ..MouseState::default()
+        },
+        ..InputSnapshot::default()
+    };
+    let click = ControlInput::between(&down, &InputSnapshot::default());
+    let pressed = decode(&[0, 0x2_0310]).unwrap();
+    let held = decode(&[0, 0x1_0310]).unwrap();
+    let held_wait = decode(&[0, 0x1_0390]).unwrap();
+    assert_eq!(pressed.poll(&click), 20, "the click is seen");
+    assert_eq!(
+        held_wait.wait_code(&click, false),
+        20,
+        "a wait sees the new press"
+    );
+    let taken = click.without_presses();
+    assert_eq!(pressed.poll(&taken), 0, "pressed edge taken");
+    assert_eq!(held_wait.wait_code(&taken, false), 0, "wait edge taken");
+    assert_eq!(held.poll(&taken), 20, "a plain held read still sees it");
+}
+
+#[test]
 fn the_mouse_position_reads_the_pointer_and_the_wheel_nothing() {
     use crate::input::MouseState;
     let at = InputSnapshot {
