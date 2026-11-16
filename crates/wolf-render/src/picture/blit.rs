@@ -48,72 +48,119 @@ pub(super) fn draw_scaled_flipped(
     flip: (bool, bool),
 ) {
     let (w, h) = size;
-    if w == 0 || h == 0 || src.width == 0 || src.height == 0 {
+    if w == 0 || h == 0 || src.width == 0 || src.height == 0 || paint.opacity == 0 {
         return;
     }
     if (w, h) == (src.width, src.height) && paint.is_plain() && flip == (false, false) {
         texture.blit_rect_with_opacity(dest, x, y, src, paint.opacity);
         return;
     }
+    let prepared = PreparedPaint::from_paint(paint);
     let inside_texture = u64::from(src.x) + u64::from(src.width) <= u64::from(texture.width)
         && u64::from(src.y) + u64::from(src.height) <= u64::from(texture.height);
-    if paint.is_plain() && inside_texture {
-        draw_scaled_plain(dest, texture, src, (x, y), size, (paint.opacity, flip));
+    if inside_texture {
+        draw_scaled_clipped(dest, texture, src, (x, y), size, prepared, flip);
         return;
     }
-    for row in 0..h {
-        let dy = y.saturating_add(to_i32(row));
-        if dy < 0 || u32::try_from(dy).is_ok_and(|dy| dy >= dest.height) {
-            continue;
-        }
-        let row_index = if flip.1 { h - 1 - row } else { row };
-        let sy = src.y + row_index * src.height / h;
-        for col in 0..w {
-            let col_index = if flip.0 { w - 1 - col } else { col };
-            let sx = src.x + col_index * src.width / w;
-            paint.put(
-                dest,
-                x.saturating_add(to_i32(col)),
-                dy,
-                texture.get_pixel(sx, sy),
-            );
+    let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), (w, h), (dest.width, dest.height)) else {
+        return;
+    };
+    let first_col = u64::try_from(i64::try_from(x0).unwrap_or(0) - i64::from(x)).unwrap_or(0);
+    let dest_width = dest.width as usize;
+    let columns: Vec<u32> = (0..(x1 - x0))
+        .map(|i| {
+            let col = first_col + u64::try_from(i).unwrap_or(0);
+            let col_index = if flip.0 {
+                u64::from(w).saturating_sub(1).saturating_sub(col)
+            } else {
+                col
+            };
+            src.x + u32::try_from(col_index * u64::from(src.width) / u64::from(w)).unwrap_or(0)
+        })
+        .collect();
+    for dy in y0..y1 {
+        let row = u64::try_from(dy - i64::from(y)).unwrap_or(0);
+        let row_index = if flip.1 {
+            u64::from(h).saturating_sub(1).saturating_sub(row)
+        } else {
+            row
+        };
+        let sy =
+            src.y + u32::try_from(row_index * u64::from(src.height) / u64::from(h)).unwrap_or(0);
+        let dy = usize::try_from(dy).unwrap_or(0);
+        let dst_row = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
+        for (dp, &sx) in dst_row.iter_mut().zip(&columns) {
+            prepared.blend_pixel(texture.get_pixel(sx, sy), dp);
         }
     }
 }
 
-/// [`draw_scaled`] for a plain source-over paint and a `src` inside `texture`:
-/// the destination rows and columns the frame clips are never visited, and
-/// each row is blended from a slice of the texture's row, with no per-pixel
-/// bounds checks or dispatch on the paint. A 2x scale writes each source
-/// pixel twice without dividing.
-pub(super) fn draw_scaled_plain(
+/// Clips `(origin, extent)` to `0..limit`, returning inclusive-exclusive `usize` bounds when non-empty.
+fn clip_axis(origin: i32, extent: u32, limit: u32) -> Option<(usize, usize)> {
+    let start = i64::from(origin).max(0);
+    let end = (i64::from(origin) + i64::from(extent)).min(i64::from(limit));
+    if start >= end {
+        return None;
+    }
+    Some((
+        usize::try_from(start).unwrap_or(0),
+        usize::try_from(end).unwrap_or(0),
+    ))
+}
+
+/// Clips a destination rectangle against `(dest_w, dest_h)`.
+fn clip_rect(
+    (x, y): (i32, i32),
+    (w, h): (u32, u32),
+    (dest_w, dest_h): (u32, u32),
+) -> Option<((usize, usize), (i64, i64))> {
+    let x_span = clip_axis(x, w, dest_w)?;
+    let y_start = i64::from(y).max(0);
+    let y_end = (i64::from(y) + i64::from(h)).min(i64::from(dest_h));
+    (y_start < y_end).then_some((x_span, (y_start, y_end)))
+}
+
+/// [`draw_scaled_flipped`] when `src` lies inside `texture`: the destination rows and columns the
+/// frame clips are never visited, and each row operates on contiguous slices without per-pixel
+/// bounds checks or runtime divisions for tinting/1:1 blits.
+fn draw_scaled_clipped(
     dest: &mut FrameBuffer,
     texture: &Texture,
     src: Rect,
     (x, y): (i32, i32),
     (w, h): (u32, u32),
-    (opacity, (flip_x, flip_y)): (u8, (bool, bool)),
+    prepared: PreparedPaint,
+    (flip_x, flip_y): (bool, bool),
 ) {
-    let clip = |origin: i32, extent: u32, limit: u32| {
-        let start = i64::from(origin).max(0);
-        let end = (i64::from(origin) + i64::from(extent)).min(i64::from(limit));
-        (start < end).then_some((start, end))
-    };
-    let (Some((x0, x1)), Some((y0, y1))) = (clip(x, w, dest.width), clip(y, h, dest.height)) else {
+    let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), (w, h), (dest.width, dest.height)) else {
         return;
     };
+    let dest_width = dest.width as usize;
+    let texture_width = texture.width as usize;
+    let first_col = usize::try_from(i64::try_from(x0).unwrap_or(0) - i64::from(x)).unwrap_or(0);
+    let unscaled_unflipped = (w, h) == (src.width, src.height) && !flip_x && !flip_y;
+    if unscaled_unflipped {
+        let len = x1 - x0;
+        let sx0 = src.x as usize + first_col;
+        for dy in y0..y1 {
+            let sy = src.y as usize + usize::try_from(dy - i64::from(y)).unwrap_or(0);
+            let s0 = sy * texture_width + sx0;
+            let src_slice = &texture.pixels[s0..s0 + len];
+            let dy = usize::try_from(dy).unwrap_or(0);
+            let dst_slice = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
+            prepared.blend_unscaled_row(src_slice, dst_slice);
+        }
+        return;
+    }
     let doubled = !flip_x
         && u64::from(w) == u64::from(src.width) * 2
         && u64::from(h) == u64::from(src.height) * 2;
-    let dest_width = dest.width as usize;
-    let texture_width = texture.width as usize;
-    // Destination column -> source column, for the scales that need a division.
     let columns: Vec<usize> = if doubled {
         Vec::new()
     } else {
         (x0..x1)
             .map(|dx| {
-                let col = u64::try_from(dx - i64::from(x)).unwrap_or(0);
+                let col = u64::try_from(i64::try_from(dx).unwrap_or(0) - i64::from(x)).unwrap_or(0);
                 let col = if flip_x {
                     u64::from(w).saturating_sub(1).saturating_sub(col)
                 } else {
@@ -124,11 +171,6 @@ pub(super) fn draw_scaled_plain(
             })
             .collect()
     };
-    let (x0, x1) = (
-        usize::try_from(x0).unwrap_or(0),
-        usize::try_from(x1).unwrap_or(0),
-    );
-    let first_col = usize::try_from(i64::try_from(x0).unwrap_or(0) - i64::from(x)).unwrap_or(0);
     for dy in y0..y1 {
         let row = u64::try_from(dy - i64::from(y)).unwrap_or(0);
         let row = if flip_y {
@@ -141,18 +183,10 @@ pub(super) fn draw_scaled_plain(
         let source_row = &texture.pixels[sy * texture_width..(sy + 1) * texture_width];
         let dy = usize::try_from(dy).unwrap_or(0);
         let dest_row = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
-        let put = |pixel: &mut Color, color: Color| {
-            *pixel = with_opacity(color, opacity).blend_over(*pixel);
-        };
         if doubled {
-            // Column `first_col + i` reads source column `(first_col + i) / 2`.
-            for (i, pixel) in dest_row.iter_mut().enumerate() {
-                put(pixel, source_row[src.x as usize + (first_col + i) / 2]);
-            }
+            prepared.blend_doubled_row(source_row, src.x as usize, first_col, dest_row);
         } else {
-            for (pixel, &sx) in dest_row.iter_mut().zip(&columns) {
-                put(pixel, source_row[sx]);
-            }
+            prepared.blend_indexed_row(source_row, &columns, dest_row);
         }
     }
 }
@@ -225,9 +259,10 @@ pub(super) fn draw_rotated(
         flip: (flip_x, flip_y),
         angle,
     } = rotation;
-    if src.width == 0 || src.height == 0 || scale_x <= 0.0 || scale_y <= 0.0 {
+    if src.width == 0 || src.height == 0 || scale_x <= 0.0 || scale_y <= 0.0 || paint.opacity == 0 {
         return;
     }
+    let prepared = PreparedPaint::from_paint(paint);
     let (sin, cos) = (f64::from(angle) * RADIANS_PER_TENTH).sin_cos();
     let (w, h) = (f64::from(src.width), f64::from(src.height));
     let origin = (f64::from(src.width / 2), f64::from(src.height / 2));
@@ -252,8 +287,15 @@ pub(super) fn draw_rotated(
     };
     let rows = span(|corner| corner.1, dest.height);
     let columns = span(|corner| corner.0, dest.width);
+    let dest_width = dest.width as usize;
     for row in rows {
         let ry = f64::from(row) + 0.5 - py;
+        let Ok(uy) = usize::try_from(row) else {
+            continue;
+        };
+        let Some(dst_row) = dest.pixels.get_mut(uy * dest_width..(uy + 1) * dest_width) else {
+            continue;
+        };
         for col in columns.clone() {
             let rx = f64::from(col) + 0.5 - px;
             // The inverse turn, then the inverse scale.
@@ -262,9 +304,10 @@ pub(super) fn draw_rotated(
             if !(0.0..w).contains(&u) || !(0.0..h).contains(&v) {
                 continue;
             }
-            let (Ok(sx), Ok(sy)) = (
+            let (Ok(sx), Ok(sy), Ok(ux)) = (
                 u32::try_from(trunc_to_i32(u)),
                 u32::try_from(trunc_to_i32(v)),
+                usize::try_from(col),
             ) else {
                 continue;
             };
@@ -272,7 +315,9 @@ pub(super) fn draw_rotated(
                 src.x + sx.min(src.width - 1),
                 src.y + sy.min(src.height - 1),
             );
-            paint.put(dest, col, row, texel);
+            if let Some(dp) = dst_row.get_mut(ux) {
+                prepared.blend_pixel(texel, dp);
+            }
         }
     }
 }
@@ -295,9 +340,10 @@ pub(super) fn draw_quad(
     corners: Corners,
     paint: Paint,
 ) {
-    if src.width == 0 || src.height == 0 {
+    if src.width == 0 || src.height == 0 || paint.opacity == 0 {
         return;
     }
+    let prepared = PreparedPaint::from_paint(paint);
     let point = corners.map(|(cx, cy)| (f64::from(cx), f64::from(cy)));
     let [top_left, top_right, bottom_left, bottom_right] = point;
     let (w, h) = (f64::from(src.width), f64::from(src.height));
@@ -325,8 +371,15 @@ pub(super) fn draw_quad(
     };
     let rows = span(|corner| corner.1, dest.height);
     let columns = span(|corner| corner.0, dest.width);
+    let dest_width = dest.width as usize;
     for row in rows {
         let py = f64::from(row) + 0.5;
+        let Ok(uy) = usize::try_from(row) else {
+            continue;
+        };
+        let Some(dst_row) = dest.pixels.get_mut(uy * dest_width..(uy + 1) * dest_width) else {
+            continue;
+        };
         for col in columns.clone() {
             let px = f64::from(col) + 0.5;
             let Some((u, v)) = triangles
@@ -342,7 +395,11 @@ pub(super) fn draw_quad(
             };
             let texel =
                 texture.get_pixel(src.x + clamp(u, src.width), src.y + clamp(v, src.height));
-            paint.put(dest, col, row, texel);
+            if let Ok(ux) = usize::try_from(col)
+                && let Some(dp) = dst_row.get_mut(ux)
+            {
+                prepared.blend_pixel(texel, dp);
+            }
         }
     }
 }
@@ -427,36 +484,286 @@ impl Paint {
     /// Draws source pixel `color` at `(x, y)`: tinted, its alpha scaled by
     /// the opacity, then blended.
     pub(super) fn put(&self, dest: &mut FrameBuffer, x: i32, y: i32, color: Color) {
-        let color = with_opacity(self.tinted(color), self.opacity);
-        if self.blend == BlendMode::Normal {
-            dest.blend_pixel(x, y, color);
+        if self.opacity == 0 || color.a == 0 {
             return;
         }
-        let (Ok(ux), Ok(uy)) = (u32::try_from(x), u32::try_from(y)) else {
+        let (Ok(ux), Ok(uy)) = (usize::try_from(x), usize::try_from(y)) else {
             return;
         };
-        let Some(under) = dest.get_pixel(ux, uy) else {
+        if ux >= dest.width as usize || uy >= dest.height as usize {
             return;
-        };
-        let alpha = u32::from(color.a);
-        let weighted = |src: u8| u32::from(src) * alpha / 255;
-        let mix = |dst: u8, src: u8| {
-            let dst = u32::from(dst);
-            let value = match self.blend {
-                BlendMode::Add => dst + weighted(src),
-                BlendMode::Subtract => dst.saturating_sub(weighted(src)),
-                // Toward `dst * src / 255` by the pixel's alpha.
-                BlendMode::Multiply => dst * (255 - alpha + weighted(src)) / 255,
-                BlendMode::Normal => dst,
-            };
-            u8::try_from(value.min(255)).unwrap_or(u8::MAX)
-        };
-        let blended = Color {
-            r: mix(under.r, color.r),
-            g: mix(under.g, color.g),
-            b: mix(under.b, color.b),
-            a: under.a,
-        };
-        dest.set_pixel(x, y, blended);
+        }
+        let dp = &mut dest.pixels[uy * dest.width as usize + ux];
+        PreparedPaint::from_paint(*self).blend_pixel(color, dp);
     }
+}
+
+/// [`Paint`] with its channel brightness factors computed once per draw call.
+#[derive(Debug, Clone, Copy)]
+struct PreparedPaint {
+    opacity: u8,
+    bright: [u32; 3],
+    untinted: bool,
+    blend: BlendMode,
+}
+
+impl PreparedPaint {
+    fn from_paint(paint: Paint) -> Self {
+        let one = |percent: i32, tint: i32| {
+            let base = percent.saturating_mul(255) / 100;
+            u32::try_from(base.saturating_add(tint).clamp(0, 510)).unwrap_or(0)
+        };
+        let bright = [
+            one(paint.color[0], paint.tint[0]),
+            one(paint.color[1], paint.tint[1]),
+            one(paint.color[2], paint.tint[2]),
+        ];
+        Self {
+            opacity: paint.opacity,
+            bright,
+            untinted: bright == [255, 255, 255],
+            blend: paint.blend,
+        }
+    }
+
+    #[inline]
+    fn apply_tint(self, color: Color) -> Color {
+        if self.untinted {
+            return color;
+        }
+        let scale = |value: u8, b: u32| {
+            u8::try_from((u32::from(value) * b / 255).min(255)).unwrap_or(u8::MAX)
+        };
+        Color {
+            r: scale(color.r, self.bright[0]),
+            g: scale(color.g, self.bright[1]),
+            b: scale(color.b, self.bright[2]),
+            a: color.a,
+        }
+    }
+
+    #[inline]
+    fn prepare_color(self, src: Color) -> Color {
+        let tinted = self.apply_tint(src);
+        if self.opacity == u8::MAX {
+            tinted
+        } else {
+            with_opacity(tinted, self.opacity)
+        }
+    }
+
+    #[inline]
+    fn blend_pixel(self, src: Color, dst: &mut Color) {
+        if src.a == 0 {
+            return;
+        }
+        let color = self.prepare_color(src);
+        if color.a == 0 {
+            return;
+        }
+        if self.blend == BlendMode::Normal {
+            *dst = color.blend_over(*dst);
+            return;
+        }
+        blend_non_normal(color, dst, self.blend);
+    }
+
+    /// Blends an unscaled 1:1 row slice (`src.len() == dst.len()`).
+    fn blend_unscaled_row(self, src: &[Color], dst: &mut [Color]) {
+        if self.untinted && self.opacity == u8::MAX {
+            match self.blend {
+                BlendMode::Add => {
+                    blend_opaque_saturating_row::<true>(src, dst);
+                    return;
+                }
+                BlendMode::Subtract => {
+                    blend_opaque_saturating_row::<false>(src, dst);
+                    return;
+                }
+                BlendMode::Multiply | BlendMode::Normal => {}
+            }
+        }
+        let (src_chunks, src_rest) = src.as_chunks::<4>();
+        let (dst_chunks, dst_rest) = dst.as_chunks_mut::<4>();
+        for (s, d) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+            let alphas = u32::from(s[0].a)
+                | (u32::from(s[1].a) << 8)
+                | (u32::from(s[2].a) << 16)
+                | (u32::from(s[3].a) << 24);
+            if alphas == 0 {
+                continue;
+            }
+            for (&sp, dp) in s.iter().zip(d.iter_mut()) {
+                self.blend_pixel(sp, dp);
+            }
+        }
+        for (&sp, dp) in src_rest.iter().zip(dst_rest.iter_mut()) {
+            self.blend_pixel(sp, dp);
+        }
+    }
+
+    /// Blends a 2x-horizontally-scaled row slice (`source_row` at `src_x + (first_col + i) / 2`).
+    fn blend_doubled_row(
+        self,
+        source_row: &[Color],
+        src_x: usize,
+        first_col: usize,
+        dst: &mut [Color],
+    ) {
+        self.apply_indexed(
+            dst.iter_mut()
+                .enumerate()
+                .map(|(i, dp)| (dp, source_row[src_x + (first_col + i) / 2])),
+        );
+    }
+
+    /// Blends an arbitrary-scale row slice using precomputed source column indices.
+    fn blend_indexed_row(self, source_row: &[Color], columns: &[usize], dst: &mut [Color]) {
+        self.apply_indexed(
+            dst.iter_mut()
+                .zip(columns)
+                .map(|(dp, &sx)| (dp, source_row[sx])),
+        );
+    }
+
+    #[inline]
+    fn apply_indexed<'a>(self, pixels: impl Iterator<Item = (&'a mut Color, Color)>) {
+        // Dispatch blend mode outside the pixel loop so LLVM generates a tight single-mode loop.
+        match self.blend {
+            BlendMode::Normal => {
+                for (dp, sp) in pixels {
+                    if sp.a == 0 {
+                        continue;
+                    }
+                    let color = self.prepare_color(sp);
+                    if color.a != 0 {
+                        *dp = color.blend_over(*dp);
+                    }
+                }
+            }
+            BlendMode::Add => {
+                for (dp, sp) in pixels {
+                    if sp.a == 0 {
+                        continue;
+                    }
+                    let color = self.prepare_color(sp);
+                    if color.a != 0 {
+                        blend_non_normal(color, dp, BlendMode::Add);
+                    }
+                }
+            }
+            BlendMode::Subtract => {
+                for (dp, sp) in pixels {
+                    if sp.a == 0 {
+                        continue;
+                    }
+                    let color = self.prepare_color(sp);
+                    if color.a != 0 {
+                        blend_non_normal(color, dp, BlendMode::Subtract);
+                    }
+                }
+            }
+            BlendMode::Multiply => {
+                for (dp, sp) in pixels {
+                    if sp.a == 0 {
+                        continue;
+                    }
+                    let color = self.prepare_color(sp);
+                    if color.a != 0 {
+                        blend_non_normal(color, dp, BlendMode::Multiply);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Fast row blitter for untinted `Add` (`ADD = true`) or `Subtract` (`ADD = false`) at full
+/// opacity: skips 4-pixel transparent chunks (`alphas == 0`) and vectorizes 4-pixel opaque chunks
+/// (`alphas == u32::MAX`) using branchless saturating byte arithmetic.
+fn blend_opaque_saturating_row<const ADD: bool>(src: &[Color], dst: &mut [Color]) {
+    let blend = if ADD {
+        BlendMode::Add
+    } else {
+        BlendMode::Subtract
+    };
+    let (src_chunks, src_rest) = src.as_chunks::<4>();
+    let (dst_chunks, dst_rest) = dst.as_chunks_mut::<4>();
+    for (s, d) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+        let alphas = u32::from(s[0].a)
+            | (u32::from(s[1].a) << 8)
+            | (u32::from(s[2].a) << 16)
+            | (u32::from(s[3].a) << 24);
+        if alphas == 0 {
+            continue;
+        }
+        if alphas == u32::MAX {
+            for (sp, dp) in s.iter().zip(d.iter_mut()) {
+                if ADD {
+                    dp.r = dp.r.saturating_add(sp.r);
+                    dp.g = dp.g.saturating_add(sp.g);
+                    dp.b = dp.b.saturating_add(sp.b);
+                } else {
+                    dp.r = dp.r.saturating_sub(sp.r);
+                    dp.g = dp.g.saturating_sub(sp.g);
+                    dp.b = dp.b.saturating_sub(sp.b);
+                }
+            }
+            continue;
+        }
+        for (&sp, dp) in s.iter().zip(d.iter_mut()) {
+            if sp.a != 0 {
+                blend_non_normal(sp, dp, blend);
+            }
+        }
+    }
+    for (&sp, dp) in src_rest.iter().zip(dst_rest.iter_mut()) {
+        if sp.a != 0 {
+            blend_non_normal(sp, dp, blend);
+        }
+    }
+}
+
+#[inline]
+fn blend_non_normal(color: Color, dst: &mut Color, blend: BlendMode) {
+    if color.a == u8::MAX {
+        match blend {
+            BlendMode::Add => {
+                dst.r = dst.r.saturating_add(color.r);
+                dst.g = dst.g.saturating_add(color.g);
+                dst.b = dst.b.saturating_add(color.b);
+            }
+            BlendMode::Subtract => {
+                dst.r = dst.r.saturating_sub(color.r);
+                dst.g = dst.g.saturating_sub(color.g);
+                dst.b = dst.b.saturating_sub(color.b);
+            }
+            BlendMode::Multiply => {
+                let mul = |d: u8, s: u8| {
+                    u8::try_from(u32::from(d) * u32::from(s) / 255).unwrap_or(u8::MAX)
+                };
+                dst.r = mul(dst.r, color.r);
+                dst.g = mul(dst.g, color.g);
+                dst.b = mul(dst.b, color.b);
+            }
+            BlendMode::Normal => {}
+        }
+        return;
+    }
+    let alpha = u32::from(color.a);
+    let weighted = |src: u8| u32::from(src) * alpha / 255;
+    let mix = |under: u8, src: u8| {
+        let under = u32::from(under);
+        let value = match blend {
+            BlendMode::Add => under + weighted(src),
+            BlendMode::Subtract => under.saturating_sub(weighted(src)),
+            // Toward `dst * src / 255` by the pixel's alpha.
+            BlendMode::Multiply => under * (255 - alpha + weighted(src)) / 255,
+            BlendMode::Normal => under,
+        };
+        u8::try_from(value.min(255)).unwrap_or(u8::MAX)
+    };
+    dst.r = mix(dst.r, color.r);
+    dst.g = mix(dst.g, color.g);
+    dst.b = mix(dst.b, color.b);
 }

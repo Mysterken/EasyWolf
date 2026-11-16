@@ -116,11 +116,29 @@ fn scaled_pictures_match_the_per_pixel_reference() {
     let paints = [
         plain,
         Paint {
+            opacity: 0,
+            ..plain
+        },
+        Paint {
             opacity: 130,
             ..plain
         },
         Paint {
             blend: BlendMode::Add,
+            ..plain
+        },
+        Paint {
+            blend: BlendMode::Add,
+            opacity: 130,
+            ..plain
+        },
+        Paint {
+            blend: BlendMode::Subtract,
+            ..plain
+        },
+        Paint {
+            blend: BlendMode::Subtract,
+            opacity: 130,
             ..plain
         },
         Paint {
@@ -133,15 +151,21 @@ fn scaled_pictures_match_the_per_pixel_reference() {
             tint: [10, 0, 30],
             ..plain
         },
+        Paint {
+            color: [50, 100, 150],
+            tint: [10, 0, 30],
+            blend: BlendMode::Add,
+            ..plain
+        },
     ];
     let sources = [
         Rect::new(0, 0, 7, 5),
         Rect::new(1, 1, 4, 3),
         Rect::new(3, 2, 9, 9),
     ];
-    // 2x, 3x, a non-integer scale and a shrink; placed inside, clipped on
+    // 1:1, 2x, 3x, a non-integer scale and a shrink; placed inside, clipped on
     // every side and off the frame.
-    let sizes = [(14, 10), (21, 15), (11, 8), (3, 2)];
+    let sizes = [(7, 5), (4, 3), (14, 10), (21, 15), (11, 8), (3, 2)];
     let places = [
         (0, 0),
         (5, 4),
@@ -162,6 +186,71 @@ fn scaled_pictures_match_the_per_pixel_reference() {
                     draw_scaled(&mut actual, &texture, src, at.0, at.1, size, paint);
                     assert!(expected == actual, "{paint:?} {src:?} {w}x{h} at {at:?}");
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn opaque_chunked_add_and_subtract_match_per_pixel_reference() {
+    // Width 11 covers two 4-pixel chunks plus 3 remainder pixels across clear, opaque, and mixed runs.
+    let width = 11u32;
+    let height = 3u32;
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let a = match (y, x / 4) {
+                (0, 0) => 0,
+                (0, 1) => 255,
+                (1, _) => 255,
+                _ => [0, 255, 128, 255][usize::try_from(x % 4).unwrap()],
+            };
+            pixels.push(Color::rgba(
+                u8::try_from(x * 23).unwrap(),
+                u8::try_from(y * 71 + x * 9).unwrap(),
+                200u8.saturating_sub(u8::try_from(x * 17).unwrap()),
+                a,
+            ));
+        }
+    }
+    let texture = Texture::from_rgba(width, height, pixels).unwrap();
+    let backdrop = FrameBuffer {
+        width: 15,
+        height: 5,
+        pixels: (0..15 * 5)
+            .map(|i: u32| {
+                Color::rgba(
+                    u8::try_from((i * 19) % 256).unwrap(),
+                    u8::try_from((i * 43) % 256).unwrap(),
+                    u8::try_from((i * 89) % 256).unwrap(),
+                    200,
+                )
+            })
+            .collect(),
+    };
+    for blend in [BlendMode::Add, BlendMode::Subtract, BlendMode::Multiply] {
+        for opacity in [255, 140] {
+            let paint = Paint {
+                opacity,
+                color: [FULL_PERCENT; 3],
+                tint: [0; 3],
+                blend,
+            };
+            for at in [(2, 1), (-3, 0), (8, 2)] {
+                let src = Rect::new(0, 0, width, height);
+                let mut expected = backdrop.clone();
+                draw_scaled_per_pixel(&mut expected, &texture, src, at, (width, height), paint);
+                let mut actual = backdrop.clone();
+                draw_scaled(
+                    &mut actual,
+                    &texture,
+                    src,
+                    at.0,
+                    at.1,
+                    (width, height),
+                    paint,
+                );
+                assert_eq!(expected, actual, "{blend:?} op={opacity} at={at:?}");
             }
         }
     }
