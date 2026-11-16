@@ -501,6 +501,16 @@ const NO_CHOICE_MARGIN: i32 = -999;
 /// `0xC4` 2.20 and later).
 pub const V2_GAME_DAT_FOOTER: u8 = 0xC2;
 
+/// The `Game.dat` footer byte of WOLF RPG Editor 2.20 and later data (the
+/// header byte 9 `'U'` is present exactly then). Game.exe normalizes a
+/// "Latest" adjusted version only for files with another footer.
+pub const V230_GAME_DAT_FOOTER: u8 = 0xC4;
+
+/// The adjusted version (`0xE5`) Game.exe substitutes for a "Latest"
+/// ([`LATEST_ADJUSTED_VERSION`]) word when the footer is not
+/// [`V230_GAME_DAT_FOOTER`].
+pub const PRE_V230_ADJUSTED_VERSION: i32 = 229;
+
 /// The values behind system variables 111..=119.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SystemInfo {
@@ -746,7 +756,14 @@ impl SystemInfo {
         let resolution = |pixels: u32| i32::try_from(pixels).unwrap_or(i32::MAX);
         // A game built for one editor version (300..10_000) expects that
         // version in Sys[115]; "Latest" (10_000) expects Game.exe's own.
-        let adjusted_version = word(WORD_ADJUSTED_VERSION, defaults.adjusted_version);
+        let raw_adjusted_version = word(WORD_ADJUSTED_VERSION, defaults.adjusted_version);
+        let adjusted_version = if game.footer_byte != V230_GAME_DAT_FOOTER
+            && raw_adjusted_version >= LATEST_ADJUSTED_VERSION
+        {
+            PRE_V230_ADJUSTED_VERSION
+        } else {
+            raw_adjusted_version
+        };
         let game_exe_version = if (300..defaults.adjusted_version).contains(&adjusted_version) {
             adjusted_version
         } else {
@@ -783,7 +800,7 @@ impl SystemInfo {
             ),
             shadows: setting(SETTING_SHADOWS).map_or(defaults.shadows, |b| b == 1),
             legacy_choice_window: game.footer_byte == V2_GAME_DAT_FOOTER
-                || word(WORD_ADJUSTED_VERSION, defaults.adjusted_version) < CHOICE_MARGIN_VERSION,
+                || adjusted_version < CHOICE_MARGIN_VERSION,
             short_settings: game.settings_bytes.len() < WINDOW_BRANCH_SETTINGS_LEN,
             line_spacing: LineSpacing::from_settings(&game.settings_bytes),
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
@@ -791,7 +808,7 @@ impl SystemInfo {
                 game.settings_bytes.len(),
                 game.footer_byte,
                 game.is_utf8,
-                word(WORD_ADJUSTED_VERSION, defaults.adjusted_version),
+                adjusted_version,
             )),
             font_mode: setting(SETTING_FONT_MODE)
                 .map_or(defaults.font_mode, FontMode::from_settings_byte),

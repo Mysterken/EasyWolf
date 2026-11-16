@@ -4,7 +4,9 @@ use crate::audio::{MAP_SETTINGS_TYPE, system_cell};
 use crate::interpreter::parse_leading_int;
 use crate::xy_array::XyArrayStore;
 use wolf_parsers::database::{FIELD_INT_BASE, FIELD_STRING_BASE};
-use wolf_parsers::{DbDataEntry, DbRawDataRow, DbTypeDat, DbValueIndex, WolfDatabase, WolfString};
+use wolf_parsers::{
+    DbDataEntry, DbRawDataRow, DbType, DbTypeDat, DbValueIndex, WolfDatabase, WolfString,
+};
 
 /// Map settings field holding the loop setting (`Loop: 1 Horz/2 Vert/3 Both`).
 const MAP_LOOP_FIELD: i32 = 3;
@@ -407,6 +409,20 @@ impl Databases {
         let type_index = find_name(address.type_name, database.types.iter().map(|t| &t.name))
             .or_else(|| index(address.type_index))?;
         let db_type = database.types.get(type_index)?;
+        let (data_index, field_index) = self.locate_cell(kind, type_index, db_type, address)?;
+        Some((type_index, data_index, field_index))
+    }
+
+    /// `(data, field)` indices of `address` within the already located
+    /// `db_type` (index `type_index`), `None` when either is out of range.
+    fn locate_cell(
+        &self,
+        kind: DbKind,
+        type_index: usize,
+        db_type: &DbType,
+        address: &DbAddress<'_>,
+    ) -> Option<(usize, usize)> {
+        let index = |raw: i32| usize::try_from(raw).ok();
         let data_index = self
             .find_row(kind, type_index, address.data_name)
             .or_else(|| index(address.data_index))?;
@@ -416,11 +432,8 @@ impl Databases {
             DbKind::Variable => VARIABLE_DB_MAX_ROWS.max(db_type.data.len()),
             DbKind::System | DbKind::User => db_type.data.len(),
         };
-        (data_index < row_limit && field_index < db_type.fields.len()).then_some((
-            type_index,
-            data_index,
-            field_index,
-        ))
+        (data_index < row_limit && field_index < db_type.fields.len())
+            .then_some((data_index, field_index))
     }
 
     /// The cell at `address`, or `None` when it does not exist.
@@ -484,8 +497,7 @@ impl Databases {
             let row_name = self.data_name(kind, type_index, data_index)?;
             return Some(DbCell::Str(row_name));
         }
-        let (t, d, f) = self.locate(kind, address)?;
-        let db_type = self.database(kind)?.types.get(t)?;
+        let (d, f) = self.locate_cell(kind, type_index, db_type, address)?;
         let field = db_type.fields.get(f)?;
         let row = db_type.data.get(d);
         match field.value_index {

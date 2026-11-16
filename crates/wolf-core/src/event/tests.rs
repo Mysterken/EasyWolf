@@ -2973,6 +2973,58 @@ fn a_click_still_wakes_a_parallel_mouse_wait_when_windows_ignore_the_mouse() {
 }
 
 #[test]
+fn a_click_closing_a_parallel_message_still_wakes_a_sibling_parallel_mouse_wait() {
+    // CE 1 (parallel while V[9] == 0) opens a message, then sets V[9]; CE 2 (parallel
+    // always) waits on the mouse's left button. With V73 == 1 the click closes CE 1's
+    // message, and CE 2 must see the same press edge instead of having it stripped.
+    const WAIT_MOUSE_LEFT: i32 = 912;
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let click = InputSnapshot {
+        mouse: crate::input::MouseState {
+            left: true,
+            ..crate::input::MouseState::NONE
+        },
+        ..InputSnapshot::default()
+    };
+    let dialogue = triggered_common_event(
+        1,
+        0x22,
+        2_000_009,
+        0,
+        vec![message("Hi"), command(121, &[2_000_009, 1, 0, 0x100])],
+    );
+    let waiter = triggered_common_event(
+        2,
+        0x23,
+        2_000_009,
+        0,
+        vec![command(123, &[2_000_001, WAIT_MOUSE_LEFT])],
+    );
+    let mut runner = runner_with(&[dialogue, waiter]);
+    runner
+        .world
+        .variables
+        .set_int(trigger_scope(1), ALLOW_MOUSE_RAW, 1);
+    let mut player = Player::new(4, 4);
+    for _ in 0..3 {
+        runner.tick(&mut player, &held(None, false), &[], &world);
+    }
+    assert!(runner.parallel.has_prompt(), "CE 1's message is open");
+    assert_eq!(v(&runner, 9), 0);
+    assert_eq!(v(&runner, 1), 0, "CE 2 is still waiting");
+    runner.tick(&mut player, &click, &[], &world);
+    // The window closes at the end of the click's tick; CE 1 goes on the next one.
+    assert!(
+        !runner.parallel.has_prompt(),
+        "the click closed CE 1's message"
+    );
+    assert_eq!(v(&runner, 1), 20, "the click woke CE 2's mouse wait");
+    runner.tick(&mut player, &held(None, false), &[], &world);
+    assert_eq!(v(&runner, 9), 1, "CE 1 went on after its message");
+}
+
+#[test]
 fn the_main_event_waiting_for_a_basic_key_is_told_until_the_wait_ends() {
     // Autorun while V[9] == 0: one 4-Dir key wait.
     let wait = triggered_common_event(
@@ -4659,4 +4711,62 @@ fn a_parallel_events_message_types_on_and_a_held_confirm_does_not_close_it_at_on
         runner.shown_message().is_none() || runner.shown_message().unwrap().reveal().chars == 0,
         "a fresh confirm answers the completed message"
     );
+}
+
+#[test]
+fn a_same_frame_erase_and_show_keeps_picture_effects_only_below_version_330() {
+    // A parallel event fades picture 70 (`RelOpacity(-255)`), then in the
+    // same frame erases 0..=3000 at once and shows it again.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let run = |adjusted_version: i32| {
+        let mut runner = runner_with(&[]);
+        runner.adjusted_version = adjusted_version;
+        let mut player = Player::new(2, 1);
+        let idle = held(None, false);
+        let pictures = |runner: &mut EventRunner, action| {
+            runner.world.pictures.apply(crate::picture::PictureCommand {
+                ids: (70, 70),
+                delay: 0,
+                action,
+            });
+        };
+        runner.tick(&mut player, &idle, &[], &world);
+        pictures(
+            &mut runner,
+            crate::picture::PictureAction::Show {
+                source: crate::picture::PictureSource::File("Picture/A.png".to_owned()),
+                change: crate::picture::PictureChange::default(),
+            },
+        );
+        runner.tick(&mut player, &idle, &[], &world);
+        pictures(
+            &mut runner,
+            crate::picture::PictureAction::Effect(
+                crate::picture_effect::PictureEffect::RelOpacity {
+                    opacity: -255,
+                    duration: 0,
+                },
+            ),
+        );
+        runner.world.pictures.apply(crate::picture::PictureCommand {
+            ids: (0, 3000),
+            delay: 0,
+            action: crate::picture::PictureAction::Erase { duration: 0 },
+        });
+        pictures(
+            &mut runner,
+            crate::picture::PictureAction::Show {
+                source: crate::picture::PictureSource::File("Picture/A.png".to_owned()),
+                change: crate::picture::PictureChange::default(),
+            },
+        );
+        runner
+            .world
+            .pictures
+            .get(70)
+            .map(|p| p.effects.opacity_delta())
+    };
+    assert_eq!(run(329), Some(-255), "an old game keeps the fade");
+    assert_eq!(run(330), Some(0), "a newer game resets it");
 }

@@ -117,9 +117,16 @@ impl ParallelCommonEvents {
             if !run.is_running() {
                 run.start_common(scope, event);
             }
+            // A run with an open message resumes without presses (its window takes the
+            // answer after the hero's input); a sibling still sees the press edge.
+            let run_input = if has_message_prompt(run) {
+                input.without_presses()
+            } else {
+                input
+            };
             if let Some(
                 signal @ (InterpreterSignal::MapTransfer { .. } | InterpreterSignal::ReturnToTitle),
-            ) = run.resume(input, world)
+            ) = run.resume(run_input, world)
             {
                 transfer.get_or_insert(signal);
             }
@@ -309,6 +316,13 @@ impl ParallelMapEvents {
             }
             run.start_shared(scope, Arc::clone(shared));
         }
+        // A run with an open message resumes without presses (its window takes the answer
+        // after the hero's input); a sibling still sees the press edge.
+        let input = if has_message_prompt(run) {
+            input.without_presses()
+        } else {
+            input
+        };
         match run.resume(input, world) {
             signal @ Some(
                 InterpreterSignal::MapTransfer { .. } | InterpreterSignal::ReturnToTitle,
