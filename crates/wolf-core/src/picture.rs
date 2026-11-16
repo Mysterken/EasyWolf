@@ -972,15 +972,22 @@ impl Pictures {
     /// `metrics`), then every motion steps, and finished erases are removed.
     /// Delays, moves and effects count down by `frame_step`, Game.exe's
     /// frame step.
+    ///
+    /// Like Game.exe (`WolfPicture::Tick`, which tests the remaining delay
+    /// before subtracting the step), a command runs only when its delay is
+    /// already `0` at the start of the tick, and the others count down. A
+    /// command queued with `delay = n` therefore counts down at the end of
+    /// the frame that queued it and runs `n` frames later, the same frame an
+    /// event's `Wait(n)` resumes on.
     pub fn tick_measured_by(&mut self, metrics: Option<&dyn PictureMetrics>, frame_step: u32) {
         let step = frame_step.max(1);
         let mut due = Vec::new();
         self.pending.retain_mut(|(remaining, command)| {
-            *remaining = remaining.saturating_sub(step);
             if *remaining == 0 {
                 due.push(command.clone());
                 false
             } else {
+                *remaining = remaining.saturating_sub(step);
                 true
             }
         });

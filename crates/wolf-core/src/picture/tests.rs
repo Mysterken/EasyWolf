@@ -318,7 +318,10 @@ fn a_delayed_linked_show_uses_the_camera_when_it_runs() {
     command.delay = 2;
     pictures.apply(command);
     pictures.set_camera((40, 50));
+    // The first tick is the end of the frame that queued it.
     pictures.tick();
+    pictures.tick();
+    assert!(pictures.get(1).is_none(), "not yet: two frames later");
     pictures.tick();
     assert_eq!(at(&pictures, 1), (41, 52));
 }
@@ -429,10 +432,12 @@ fn moves_delays_and_effects_count_down_by_the_frame_step() {
     }
     assert_eq!(xs, [20, 40, 40], "four frames in two ticks");
     assert!(!pictures.get(1).unwrap().is_moving());
-    // A delay of 4 frames runs on the second tick, not the fourth.
+    // A delay of 4 frames counts down on the first two ticks and runs on the
+    // third, not the fifth.
     let mut delayed = erase((1, 1), 0);
     delayed.delay = 4;
     pictures.apply(delayed);
+    pictures.tick_measured_by(None, 2);
     pictures.tick_measured_by(None, 2);
     assert!(pictures.get(1).is_some());
     pictures.tick_measured_by(None, 2);
@@ -543,6 +548,7 @@ fn ranges_and_delays() {
     let mut delayed = erase((20, 20), 0);
     delayed.delay = 2;
     pictures.apply(delayed.clone());
+    pictures.tick();
     pictures.tick();
     assert!(pictures.get(20).is_some());
     pictures.tick();
@@ -670,6 +676,8 @@ fn effects_reach_shown_pictures_and_end_with_them() {
         duration: 0,
     });
     pictures.apply(shift);
+    assert_eq!(pictures.get(1).unwrap().effects.offset(), (7, 3));
+    pictures.tick();
     assert_eq!(pictures.get(1).unwrap().effects.offset(), (7, 3));
     pictures.tick();
     assert_eq!(pictures.get(1).unwrap().effects.offset(), (0, 0));
@@ -1425,7 +1433,7 @@ fn reset_delay_of_one_picture_keeps_the_pending_range_commands_of_the_others() {
     }
     pictures.apply(delayed_opacity((1, 3), 255, 5));
     pictures.apply(reset_delay(3, 3));
-    for _ in 0..5 {
+    for _ in 0..6 {
         pictures.tick();
     }
     assert_eq!(look(&pictures, 1).opacity, 255);
@@ -1442,6 +1450,7 @@ fn reset_delay_in_the_middle_of_a_pending_range_splits_it_in_order() {
     pictures.apply(delayed_opacity((5, 1), 40, 2));
     pictures.apply(delayed_opacity((1, 5), 90, 2));
     pictures.apply(reset_delay(2, 4));
+    pictures.tick();
     pictures.tick();
     pictures.tick();
     // Both commands ran for the pictures outside the reset, in queue order.
