@@ -21,6 +21,8 @@ use std::io::Cursor;
 
 pub use headers::Info;
 pub use player::VideoPlayer;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use player::{clock_seq, seq_to_frame, timing_ms};
 
 use bits::BitReader;
 use headers::Setup;
