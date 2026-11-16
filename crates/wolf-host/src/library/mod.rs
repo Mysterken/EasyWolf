@@ -536,6 +536,7 @@ fn equip_host(
 ) {
     host.set_clock(Rc::new(crate::InstantClock::new()));
     host.set_texture_budget(platform.texture_budget());
+    host.set_async_video(true);
     if let Some(engine) = audio {
         host.set_audio(engine);
     }

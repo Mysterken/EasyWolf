@@ -47,9 +47,9 @@ fn files_load_into_and_save_from_string_variables() {
         Some(&b"line \\v[3]"[..])
     );
     assert!(!stored.contains_key("../escape.txt"), "refused");
-    // Loading expands the value codes; a missing file changes nothing.
+    // Loading expands the value codes; a missing file answers `<NoFile>`.
     assert_eq!(world.variables.string(1), "line 7");
-    assert_eq!(world.variables.string(2), "kept");
+    assert_eq!(world.variables.string(2), "<NoFile>");
     assert_eq!(
         world.variables.string(0),
         "line \\v[3]",
@@ -110,11 +110,11 @@ fn load_file_empty_path_writes_no_file_at_every_version() {
 }
 
 #[test]
-fn load_file_missing_named_path_leaves_dest_unchanged_across_versions() {
+fn load_file_missing_named_path_writes_no_file_across_versions() {
     for version in [330, 373, 3729, 3730] {
         assert_eq!(
             load_file_into_original("nonexistent_file.txt", version),
-            "original",
+            "<NoFile>",
             "{version}"
         );
     }

@@ -20,6 +20,7 @@
 | [`containers`](src/containers.rs) | Archive registry (`.zip`, `.7z`, `.rar`, `.wolf`) & key config | `ContainerRegistry`, `ContainerProvider`, `ArchiveKeyConfig` |
 | [`patches`](src/patches.rs) | Non-destructive overlay mods & translation layers | `PatchStore`, `PatchPlan`, `PatchEntry`, `patch_plan` |
 | [`native_audio`](src/native_audio/) | Lock-free MIDI synthesis & SoundFont sound bank | `native_audio` (`rodio` + `rustysynth` when enabled) |
+| [`video`](src/video/) | Pure-Rust Ogg Theora (`.ogv`) video decoder & 60 Hz player (with per-video background decode-ahead in [`engine/video_worker.rs`](src/engine/video_worker.rs)) | `Decoder`, `Video`, `VideoPlayer`, `Info` |
 | [`block_ring`](src/block_ring.rs) | Lock-free audio ring buffer for dedicated threads | `BlockRing` |
 | [`scaler`](src/scaler/) | Aspect ratio preservation, integer & fractional scaling | `scaler` viewport layout helpers |
 | [`preferences`](src/preferences.rs), [`settings`](src/settings.rs) | Persistent settings management (`settings.ini`) | `SettingsStore`, `PlayerSettings`, `default_settings_path` |

@@ -472,8 +472,9 @@ pub(super) fn choice_prompt(
 ///   value with the string `int_args[count + 1 + i]` refers to;
 /// - bits 28..32: the operator ([`string_holds`]).
 ///
-/// The right side's value codes are expanded first (as 122
-/// does), whether literal or read from a variable; for operator 6 only
+/// The right side's value codes are expanded first and its text codes
+/// compiled to markers (as 122 does, [`encode_markers`]), whether literal or
+/// read from a variable, so `\!` equals a string 122 stored; for operator 6 only
 /// those inside `<<..>>` ([`expand_regex_values`]). The left
 /// side is used as it is. The first condition that holds picks case
 /// `i + 1`; with none, the else case if flagged.
@@ -508,7 +509,7 @@ pub(super) fn evaluate_string_condition(
         let holds = if op == STRING_REGEX_MATCH {
             regex_matches(&left, &expand_regex_values(&right, value))
         } else {
-            string_holds(op, &left, &expand_values(&right, value))?
+            string_holds(op, &left, &encode_markers(&right, value))?
         };
         let case = i32::try_from(i + 1).ok()?;
         if holds {

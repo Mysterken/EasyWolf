@@ -2840,6 +2840,65 @@ fn character_variables_move_the_hero() {
     assert_eq!(runner.world.variables.hero.facing, 8);
 }
 
+#[test]
+fn indirect_position_writes_slide_the_hero_at_its_move_speed() {
+    // A board game's camera move: V[10] and V[11] hold the character
+    // variable numbers of the hero's tile, and the destination-indirect
+    // writes through them (`DEST_INDIRECT`) set the tile it slides to.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = runner_with(&[]);
+    let events = [visible(test_event(
+        3,
+        4,
+        5,
+        TRIGGER_ACTION_KEY,
+        vec![
+            command(121, &[2_000_010, 9_180_000, 0, 4]),
+            command(121, &[2_000_011, 9_180_001, 0, 4]),
+            command(121, &[2_000_012, 6, 0, 0]),
+            command(121, &[2_000_013, 4, 0, 0]),
+            command(121, &[2_000_010, 2_000_012, 0, 16]),
+            command(121, &[2_000_011, 2_000_013, 0, 16]),
+        ],
+    ))];
+    let mut player = Player::new(4, 4);
+    player.move_speed = 3;
+    assert_eq!(player.step_ticks(), 8, "8 ticks a tile at speed 3");
+    let scope = trigger_scope(runner.map_id);
+    let (none, confirm) = (held(None, false), held(None, true));
+    runner.tick(&mut player, &confirm, &events, &world);
+    for _ in 0..3 {
+        if player.is_moving {
+            break;
+        }
+        runner.tick(&mut player, &none, &events, &world);
+    }
+    assert!(player.is_moving, "the writes started a slide");
+    assert_eq!(player.target_position(), HalfPoint { x: 12, y: 8 });
+    assert_eq!(player.step_duration, 16, "two tiles, 4 ticks a half tile");
+    assert_eq!(runner.world.variables.get_int(scope, 9_000_035), 1);
+    // The fields read the target at once, the drawn position lags behind.
+    assert_eq!(runner.world.variables.get_int(scope, 9_180_000), 6);
+    assert_eq!(runner.world.variables.get_int(scope, 9_180_002), 12);
+    let mut x = player.render_position(16.0).0;
+    let mut ticks = 0;
+    while player.is_moving {
+        runner.tick(&mut player, &none, &events, &world);
+        ticks += 1;
+        let next = player.render_position(16.0).0;
+        assert!(next > x || !player.is_moving, "slides a little each tick");
+        x = next;
+        let moving = runner.world.variables.get_int(scope, 9_000_035);
+        assert_eq!(moving, i32::from(player.is_moving));
+        assert!(ticks <= 40, "the slide never ends");
+    }
+    assert_eq!(ticks, 16, "16 ticks for the 2 tile step");
+    assert_eq!((player.tile_x, player.tile_y), (6, 4));
+    assert_eq!(player.position(), HalfPoint { x: 12, y: 8 });
+    assert_eq!(runner.world.variables.get_int(scope, 9_000_035), 0);
+}
+
 // ---- reads of the basic keys, by where the command ran -----------------
 
 const POLL_BASIC: i32 = 0x01;
@@ -4658,5 +4717,32 @@ fn a_parallel_events_message_types_on_and_a_held_confirm_does_not_close_it_at_on
     assert!(
         runner.shown_message().is_none() || runner.shown_message().unwrap().reveal().chars == 0,
         "a fresh confirm answers the completed message"
+    );
+}
+
+#[test]
+fn replaying_this_ticks_overwrites_updates_the_snapshot_without_touching_the_cached_grid() {
+    let (map, tileset) = floor();
+    let collision = MapCollision::new(&map, &tileset);
+    let cached = Arc::new(collision.grid());
+    let mut snapshot = Arc::clone(&cached);
+    let overwrite = ChipOverwrite {
+        layer: 0,
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 1,
+        tile: 1,
+    };
+    replay_overwrites(&mut snapshot, &[]);
+    assert!(Arc::ptr_eq(&snapshot, &cached), "nothing pending: no copy");
+    replay_overwrites(&mut snapshot, &[overwrite]);
+    assert_eq!(snapshot.tiles[9 + 1], 1);
+    assert_eq!(snapshot.tiles[9 + 2], 1);
+    assert_eq!(snapshot.tiles[9], 0);
+    assert_eq!(
+        cached.tiles[9 + 1],
+        0,
+        "the cache still mirrors the host's map"
     );
 }

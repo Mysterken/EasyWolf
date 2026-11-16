@@ -165,6 +165,32 @@ fn info_map() -> MapInfo {
 }
 
 #[test]
+fn a_hero_position_write_shows_to_the_character_info_after_it() {
+    // A board game writes the hero's tile through a variable and reads it
+    // back with command 124 in the same tick.
+    let mut world = EventWorld {
+        map_info: info_map(),
+        ..EventWorld::default()
+    };
+    world.variables.hero.tile = (7, 11);
+    world.variables.hero.position = (14, 22);
+    world.variables.hero.drawn_position = (14, 22);
+    let commands = [
+        command(121, &[2_000_010, 9_180_000, 0, 4]),
+        command(121, &[2_000_010, 12, 0, 16]),
+        command(124, &[2_000_000, 0x1000, -2, 0]),
+        command(124, &[2_000_001, 0x1000, -2, 1]),
+        command(124, &[2_000_002, 0x1000, -2, 17]),
+    ];
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(SCOPE, &commands);
+    interpreter.resume(ControlInput::press(InputSnapshot::NONE), &mut world);
+    let read = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
+    assert_eq!((read(0), read(1)), (12, 11), "the hero's tile");
+    assert_eq!(read(2), 1, "moving toward the written tile");
+}
+
+#[test]
 fn info_reads_the_mouse() {
     // A mouse-driven game polls the pointer with source 3 fields
     // 7..=13, 20, 21 and 29.

@@ -405,7 +405,9 @@ pub(super) fn run_special(
 /// Command 122, `[dest, flags, ..]`. The low nibble of `flags` picks the source:
 ///
 /// - `0`: the literal `str_args[0]` (empty without one), its value codes
-///   expanded first: Sample Game "Cook" sets a choice text,
+///   expanded first and its text codes compiled to markers
+///   ([`encode_markers`]; what a string operation stores is compiled the same way):
+///   Sample Game "Cook" sets a choice text,
 ///   CE 179 adds "\n\cself[8] ..." to the enemy name;
 /// - `1`: the string variable `int_args[2]`, as it is: CE 182
 ///   copies `C[5]` into `C[9]`, CE 70 / 186 cut the first line of `C[7]`;
@@ -426,9 +428,8 @@ pub(super) fn run_special(
 ///   are expanded again, and it is stored;
 /// - Load File `0x500`: the file the source names, decoded by the fourth
 ///   number ([`decode_file`], each `\r\n` read as `\n`) and value-expanded,
-///   is stored; an empty name
-///   stores `<NoFile>`; a file the host does not have leaves the
-///   destination as it was. A
+///   is stored; an empty name, or a file the host does not have,
+///   stores `<NoFile>`. A
 ///   name starting `<<` goes to the special commands, as `0x40200` does;
 /// - Save to File `0x600`: the destination's text is written to the file
 ///   the source names ([`encode_file`]), unless [`may_save_to`] refuses
@@ -492,7 +493,7 @@ pub(super) fn apply_string_operation(
     };
     let literal = |scope: &Scope<'_>, slot: usize| {
         let raw = command.str_args.get(slot).map_or("", |s| s.as_str());
-        expand_values(raw, |name, arg| scope.value(name, arg))
+        encode_markers(raw, |name, arg| scope.value(name, arg))
     };
     // The source, and the string variable it came from (for the cuts).
     let regex_form = matches!(operation, STRING_REGEX_REPLACE | STRING_REGEX_EXTRACT_ALL);
@@ -505,6 +506,20 @@ pub(super) fn apply_string_operation(
                 expand_regex_values(raw, |name, arg| scope.value(name, arg)),
                 None,
             )
+        }
+        // A file name or a special command is read as written, value codes
+        // expanded and no text code compiled.
+        0 if matches!(
+            operation,
+            STRING_SPECIAL
+                | STRING_LOAD_FILE
+                | STRING_SAVE_FILE
+                | STRING_LIST_FOLDER
+                | STRING_LOAD_DECRYPT
+        ) =>
+        {
+            let raw = command.str_args.first().map_or("", |s| s.as_str());
+            (expand_values(raw, |name, arg| scope.value(name, arg)), None)
         }
         0 => (literal(scope, 0), None),
         1 => {
@@ -557,7 +572,7 @@ pub(super) fn apply_string_operation(
     // The fourth number: a file's encoding.
     let encoding = command.int_args.get(3).copied().unwrap_or(0);
     let expanded =
-        |scope: &Scope<'_>, text: &str| expand_values(text, |name, arg| scope.value(name, arg));
+        |scope: &Scope<'_>, text: &str| encode_markers(text, |name, arg| scope.value(name, arg));
     let value = match operation {
         STRING_SPECIAL => {
             let answer = if source.starts_with("<<") {
@@ -583,12 +598,16 @@ pub(super) fn apply_string_operation(
                 // the handler; before 3.730 it was a "path too long" error).
                 STRING_NO_FILE.to_owned()
             } else {
-                let Some(bytes) = sources.host.read_file(&source) else {
-                    return true;
-                };
-                // Windows line breaks come in as line feeds (see the doc).
-                let text = decode_file(&bytes, encoding).replace("\r\n", "\n");
-                current + &expanded(scope, &text)
+                match sources.host.read_file(&source) {
+                    Some(bytes) => {
+                        // Windows line breaks come in as line feeds (see the doc).
+                        let text = decode_file(&bytes, encoding).replace("\r\n", "\n");
+                        current + &expanded(scope, &text)
+                    }
+                    // A file the host does not have answers `<NoFile>`, as an
+                    // empty name does.
+                    None => STRING_NO_FILE.to_owned(),
+                }
             }
         }
         STRING_LIST_FOLDER => {
@@ -755,8 +774,10 @@ pub(super) fn string_result(
     }
 }
 /// Where the first character of `text` ends: a character, or a whole marker of the compiled text
-/// (`0x01`, its length, then that many bytes less one: `01 02 0f` is `\!`), which the text
-/// of system string 25 holds for each message control.
+/// (`0x01`, its length less one, then that many bytes: `01 02 0f` is `\!`, an icon is
+/// six bytes), which the compiled text of Command 122 and of system string 25 holds. A
+/// marker cut short by the end of the text takes all that is left, and one that ends inside
+/// a character takes it whole.
 fn first_character_end(text: &str) -> usize {
     let mut chars = text.char_indices();
     let Some((_, first)) = chars.next() else {
@@ -768,10 +789,9 @@ fn first_character_end(text: &str) -> usize {
         let total = usize::try_from(u32::from(length))
             .unwrap_or(0)
             .saturating_add(1);
-        return text
-            .char_indices()
-            .nth(total)
-            .map_or(text.len(), |(at, _)| at);
+        return (total..=text.len())
+            .find(|&end| text.is_char_boundary(end))
+            .unwrap_or(text.len());
     }
     first.len_utf8()
 }
@@ -860,41 +880,7 @@ pub(super) fn apply_database_operation(command: &EventCommand, scope: &mut Scope
     match (mode, flags & 0x0F) {
         // Read the cell into `value`; Game.exe does not look at the low
         // nibble of a read's flags.
-        (1, _) => {
-            let Some(&dest) = args.get(4) else {
-                return false;
-            };
-            match scope.dbs.get(kind, &address) {
-                Some(DbCell::Int(cell)) => {
-                    if let Some(result) = assign(op, scope.get_int(dest), cell) {
-                        scope.set_int(dest, result);
-                    }
-                }
-                Some(DbCell::Str(cell)) => match op {
-                    0 => {
-                        // A number takes the index of the field whose name a
-                        // read of data `-3` gives (Game.exe, command 250).
-                        let field = (address.data_index == DB_FIELD_NAME_DATA
-                            && address.data_name.is_none()
-                            && address.field_name.is_none())
-                        .then_some(address.field_index)
-                        .filter(|field| *field >= 0);
-                        if !scope.set_string(dest, &cell)
-                            && let Some(field) = field
-                        {
-                            scope.set_int(dest, field);
-                        }
-                    }
-                    1 => {
-                        let mut current = scope.get_string(dest).unwrap_or_default();
-                        current.push_str(&cell);
-                        scope.set_string(dest, &current);
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
+        (1, _) => return read_database_cell(command, scope, kind, &address, op),
         // Write `value` (a number, or a string reference) to the cell.
         (0, 0) => {
             let Some(&raw) = args.get(4) else {
@@ -923,6 +909,85 @@ pub(super) fn apply_database_operation(command: &EventCommand, scope: &mut Scope
             }
         }
         _ => return false,
+    }
+    true
+}
+/// The read of command 250 (`mode` 1): the cell into reference `value`.
+/// False when the command has no `value`.
+fn read_database_cell(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    kind: DbKind,
+    address: &DbAddress<'_>,
+    op: i32,
+) -> bool {
+    let args = &command.int_args;
+    let Some(&dest) = args.get(4) else {
+        return false;
+    };
+    if let Some(read) = scope.dbs.name_read(kind, address)
+        && store_name_read(scope, dest, op, read)
+    {
+        return true;
+    }
+    match scope.dbs.get(kind, address) {
+        Some(DbCell::Int(cell)) => {
+            if let Some(result) = assign(op, scope.get_int(dest), cell) {
+                scope.set_int(dest, result);
+            }
+        }
+        Some(DbCell::Str(cell)) => match op {
+            0 => {
+                // A number takes the index of the field whose name a
+                // read of data `-3` gives (Game.exe, command 250).
+                let field = (address.data_index == DB_FIELD_NAME_DATA
+                    && address.data_name.is_none()
+                    && address.field_name.is_none())
+                .then_some(address.field_index)
+                .filter(|field| *field >= 0);
+                if !scope.set_string(dest, &cell)
+                    && let Some(field) = field
+                {
+                    scope.set_int(dest, field);
+                }
+            }
+            1 => {
+                let mut current = scope.get_string(dest).unwrap_or_default();
+                current.push_str(&cell);
+                scope.set_string(dest, &current);
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    true
+}
+/// Command 250's read of a `-3` name ([`Databases::name_read`]) into
+/// `dest`: an index goes to a number variable through the [`assign`] operator
+/// `op` (a string variable takes none); a name goes to a string variable
+/// through `=` (`0`) or `+=` (`1`). False when a name is read into a number
+/// variable, which the caller then serves from the cell as it always did.
+fn store_name_read(scope: &mut Scope<'_>, dest: i32, op: i32, read: NameRead) -> bool {
+    let current = scope.get_string(dest);
+    match read {
+        NameRead::Missing => {}
+        NameRead::Index(index) => {
+            if current.is_none()
+                && let Some(result) = assign(op, scope.get_int(dest), index)
+            {
+                scope.set_int(dest, result);
+            }
+        }
+        NameRead::Name(name) => {
+            let Some(current) = current else {
+                return false;
+            };
+            match op {
+                0 => scope.set_string(dest, &name),
+                1 => scope.set_string(dest, &(current + &name)),
+                _ => false,
+            };
+        }
     }
     true
 }
@@ -1197,6 +1262,7 @@ pub(super) fn info_value(
             }
         }
         (4, &[id, field, ..]) => picture_info(
+            scope.get_int(id),
             sources.pictures.get(scope.get_int(id)),
             field,
             sources.metrics,

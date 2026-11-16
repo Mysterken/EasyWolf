@@ -27,7 +27,7 @@ In WOLF RPG event bytecode, integer operands represent either literal numbers or
 | `8_000_000`–`8_999_999` | `8_000_000 + x` | Read-only dynamic random number in $[0, x]$ generated on each read. |
 | `9_000_000`–`9_099_999` | `9_000_000 + n` | System variable $n$ (span: 100,000; e.g., `9000013` Event Active, `9000095` BGM Volume, `9000104`/`105` Camera X/Y, `9000110` PRNG Seed). |
 | `9_100_000`–`9_179_999` | `9_100_000 + 10 * e + f` | Field $f$ of map event $e$ on the current map. |
-| `9_180_000`–`9_180_059` | `9_180_000 + 10 * c + f` | Field $f$ of character $c$ ($c = 0$ hero, $c \in [1, 5]$ followers). |
+| `9_180_000`–`9_180_059` | `9_180_000 + 10 * c + f` | Field $f$ of character $c$ ($c = 0$ hero, $c \in [1, 5]$ followers). On the hero ($c = 0$), fields `0..=3` (tile X/Y and half-tile X/Y) are writable and slide the hero toward the target coordinate at its move speed while keeping system variable `35` (`SYSTEM_HERO_MOVING`) at `1`; fields `4` (height), `6` (facing `1..=9`), and `7..=8` (pixel offset X/Y) are also writable. |
 | `9_190_000`–`9_199_999` | `9_190_000 + f` | Field $f$ of the currently running map event ("this event"). |
 | `9_900_000`–`9_999_999` | `9_900_000 + n` | System string $n$ (span: 100,000; `Editor.Lang.SystemString.txt`). Strings 40–49 hold the option texts of the last Show Choices (102) window, formatting codes such as `\img[..]` kept, and are cleared when the next window opens. |
 | `15_000_000`–`15_999_999` | `15_000_000 + 100 * y + n` | Common self variable $C[n]$ of specific common event $y \in [0, 9999]$ ($n \in [0, 99]$). |
@@ -50,7 +50,11 @@ WOLF RPG Editor implements defensive arithmetic to prevent hardware traps:
   - **Division by Zero:** $a / 0 = a / 1 = a$. The dividend is returned unchanged.
   - **Modulo by Zero:** $a \bmod 0 = a \bmod 1 = 0$. Evaluates safely to `0`.
 - **Command 250 (Database Operation):** If a database operation attempts division or modulo by zero (`op == 4` or `op == 5`), the evaluator yields `None`, aborting the assignment and leaving the target database cell unmodified.
-- **Command 250 (name reads):** A data field of `-3` reads the row's name, resolved through the type's name source (stored name, first string value, the type above, or another database's type); see [Row Names](../reference/formats_database.md#row-names). Rows given by name are matched against those resolved names.
+- **Command 250 (`-3` / `DB_NAME` reads):** When a read (`mode == 1`) targets `-3` in `data` and/or `field`, the operand's by-name flag decides whether an index or a name is returned:
+  - `data == -3 && field == -3`: reads the resolved `type_index` as a numeric assignment when `type_name` (`0x10000`) is set, or the type name as a string (`=` / `+=`) when clear.
+  - `field == -3` (`data != -3`): reads the resolved `data_index` as a numeric assignment when `data_name` (`0x20000`) is set, or the row name (resolved via [Row Names](../reference/formats_database.md#row-names)) as a string when clear.
+  - `data == -3` (`field != -3`): reads the resolved `field_index` as a numeric assignment when `field_name` (`0x40000`) is set, or the field name as a string when clear.
+- **Command 122 / 112 (text-code markers & missing files):** Command 122 (`String Operation`) and Command 112 (`Condition String`) compile recognized inline formatting, color, icon, and alignment codes into `0x01`-prefixed atomic markers while leaving value-expanded file paths and regex patterns plain; `STRING_CUT_FIRST_CHARACTER` consumes an entire marker in one cut so typewriter loops emit icons cleanly. Command 122 `Load File` assigns `"<NoFile>"` (`STRING_NO_FILE`) when a requested file cannot be opened.
 
 ## Park-Miller MINSTD PRNG
 

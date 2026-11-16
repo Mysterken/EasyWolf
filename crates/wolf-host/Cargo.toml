@@ -53,6 +53,8 @@ fontdue = "0.9"
 bytemuck = "1.19"
 # Font family lookup in game-folder and host fonts; pure Rust.
 fontdb = { version = "0.16", default-features = false, features = ["std"] }
+# Ogg page and packet demuxing for `.ogv` video pictures (the Theora decoder in `video` is first-party); pure Rust.
+ogg = "0.8"
 
 # The settings modal, HUD and launcher: declarative Material 3 UI (the `wolf-ui` crate) rendered by
 # Slint's software renderer into the overlay's pixel buffer; Slint owns no window, event loop or GPU
