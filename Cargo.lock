@@ -6541,6 +6541,7 @@ dependencies = [
  "image",
  "log",
  "miniz_oxide 0.9.1",
+ "ogg",
  "png",
  "pretty_assertions",
  "rars",

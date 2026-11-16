@@ -91,6 +91,20 @@ pub enum DbCell {
     Str(String),
 }
 
+/// What command 250's read of the special index `-3` (`DB_NAME`) gives
+/// ([`Databases::name_read`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameRead {
+    /// The index of the type, row or field: the part is addressed by name
+    /// (flag bits 16, 17, 18), and the destination is a number.
+    Index(i32),
+    /// The name of the type, row or field: the part is addressed by index,
+    /// and the destination is a string.
+    Name(String),
+    /// The type, row or field is not there: nothing is written.
+    Missing,
+}
+
 /// A cell address: type, data (row) and field, each by name or by index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DbAddress<'a> {
@@ -618,6 +632,76 @@ impl Databases {
         self.database(kind)?.types.get(type_index)?;
         self.find_row(kind, type_index, address.data_name)
             .or_else(|| usize::try_from(address.data_index).ok())
+    }
+
+    /// The index of the field of type `type_index` in `kind` that `name`
+    /// (when given) names; `None` without a name or without such a field.
+    pub fn field_index(
+        &self,
+        kind: DbKind,
+        type_index: usize,
+        name: Option<&str>,
+    ) -> Option<usize> {
+        let db_type = self.database(kind)?.types.get(type_index)?;
+        find_name(name, db_type.fields.iter().map(|f| &f.name))
+    }
+
+    /// Command 250's read with `-3` (`DB_NAME`) in the data or the field,
+    /// where the by-name flag of the part read decides what is
+    /// given:
+    ///
+    /// - data and field both `-3`: the type; its index when the type is
+    ///   addressed by name, else its name;
+    /// - field `-3`: the data row; its index when the row is addressed by
+    ///   name (a name no row has reads [`NameRead::Missing`]), else its name;
+    /// - data `-3`: the field; its index when the field is addressed by
+    ///   name (likewise), else its name.
+    ///
+    /// `None` when `address` is not such a read, or is one [`Self::get`]
+    /// answers differently (a count with `-1`, the type's name with a
+    /// negative field): the caller reads the cell instead.
+    pub fn name_read(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<NameRead> {
+        let counts = (address.field_index == DB_COUNT && address.field_name.is_none())
+            || (address.data_index == DB_COUNT && address.data_name.is_none());
+        let data_sentinel = address.data_index == DB_NAME && address.data_name.is_none();
+        let field_sentinel = address.field_index == DB_NAME && address.field_name.is_none();
+        if counts || !(data_sentinel || field_sentinel) {
+            return None;
+        }
+        let index = |n: usize| NameRead::Index(i32::try_from(n).unwrap_or(i32::MAX));
+        let Some(type_index) = self.type_index(kind, address) else {
+            return Some(NameRead::Missing);
+        };
+        let Some(db_type) = self
+            .database(kind)
+            .and_then(|database| database.types.get(type_index))
+        else {
+            return Some(NameRead::Missing);
+        };
+        let named = |found: Option<usize>| found.map_or(NameRead::Missing, index);
+        let called = |found: Option<String>| found.map_or(NameRead::Missing, NameRead::Name);
+        Some(match (data_sentinel, field_sentinel) {
+            (true, true) if address.type_name.is_some() => index(type_index),
+            (true, true) => NameRead::Name(db_type.name.as_str().to_owned()),
+            (false, true) if address.data_name.is_some() => {
+                named(self.find_row(kind, type_index, address.data_name))
+            }
+            (false, true) => called(
+                usize::try_from(address.data_index)
+                    .ok()
+                    .and_then(|row| self.data_name(kind, type_index, row)),
+            ),
+            (true, false) if address.field_name.is_some() => {
+                named(self.field_index(kind, type_index, address.field_name))
+            }
+            (true, false) => match usize::try_from(address.field_index) {
+                Ok(field) => called(self.field_name(kind, type_index, field)),
+                // A field that is no index and no name: `get` reads the
+                // type's name.
+                Err(_) => return None,
+            },
+            (false, false) => return None,
+        })
     }
 
     /// The first row of type `type_index` whose resolved name (see
@@ -1728,5 +1812,55 @@ mod tests {
             without.restore_variable(&saved()),
             Err(CdbMismatch::NoDatabase)
         );
+    }
+
+    #[test]
+    fn name_reads_choose_index_or_name_by_the_by_name_flags() {
+        let mut database = test_database();
+        database.types[1].data[0].name = WolfString::new("Stone");
+        database.types[1].data[1].name = WolfString::new("Herb");
+        let dbs = Databases::new(None, Some(database), None);
+        let at = |data: i32, field: i32| DbAddress {
+            type_name: None,
+            type_index: 1,
+            data_name: None,
+            data_index: data,
+            field_name: None,
+            field_index: field,
+        };
+        let read = |address: &DbAddress<'_>| dbs.name_read(DbKind::Variable, address);
+        let text = |s: &str| Some(NameRead::Name(s.to_owned()));
+        assert_eq!(read(&at(-3, -3)), text("Items"));
+        let typed = DbAddress {
+            type_name: Some("Owned Items"),
+            ..at(-3, -3)
+        };
+        assert_eq!(read(&typed), Some(NameRead::Index(0)));
+        assert_eq!(read(&at(1, -3)), text("Herb"));
+        let row = DbAddress {
+            data_name: Some("Herb"),
+            ..at(0, -3)
+        };
+        assert_eq!(read(&row), Some(NameRead::Index(1)));
+        let no_row = DbAddress {
+            data_name: Some("Nope"),
+            ..at(0, -3)
+        };
+        assert_eq!(read(&no_row), Some(NameRead::Missing));
+        assert_eq!(read(&at(-3, 1)), text("Price"));
+        let field = DbAddress {
+            field_name: Some("Price"),
+            ..at(-3, -1)
+        };
+        assert_eq!(read(&field), Some(NameRead::Index(1)));
+        assert_eq!(dbs.field_index(DbKind::Variable, 1, Some("Price")), Some(1));
+        assert_eq!(dbs.field_index(DbKind::Variable, 1, Some("Nope")), None);
+        assert_eq!(dbs.field_index(DbKind::Variable, 1, None), None);
+        // Counts, ordinary cells and the type's name for a negative field are `get`'s.
+        assert_eq!(read(&at(-1, -3)), None);
+        assert_eq!(read(&at(-3, -1)), None);
+        assert_eq!(read(&at(0, 1)), None);
+        assert_eq!(read(&at(-3, -2)), None);
+        assert_eq!(read(&at(-3, 99)), Some(NameRead::Missing));
     }
 }

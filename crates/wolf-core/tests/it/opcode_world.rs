@@ -1035,3 +1035,86 @@ fn overwrite_map_chips_queues_the_rectangle_for_the_host() {
         ]
     );
 }
+
+/// A 4 x 3, one-layer map of blank autotiles (slot 0, fully blocked) whose
+/// tileset leaves base tile 0 (slot 32) open and tagged 5.
+fn blank_map_with_open_tagged_base_tile() -> MapInfo {
+    use std::sync::Arc;
+    use wolf_core::map_info::MapGrid;
+    use wolf_core::save::MapTileset;
+    let mut passability = vec![0; 33];
+    passability[0] = 0x0F;
+    let mut tag_numbers = vec![0; 33];
+    tag_numbers[32] = 5;
+    MapInfo {
+        size: (4, 3),
+        grid: Arc::new(MapGrid {
+            size: (4, 3),
+            layers: 1,
+            tiles: vec![104_444; 12],
+            tags: vec![0; 12],
+            layer_tags: vec![0; 12],
+            passable: vec![false; 12],
+            tag_numbers: Arc::from(tag_numbers),
+            tileset: Some(MapTileset {
+                chip: String::new(),
+                autotile_chips: Vec::new(),
+                passability,
+            }),
+        }),
+        ..info_map()
+    }
+}
+
+#[test]
+fn overwrite_map_chips_is_visible_to_command_124_in_the_same_tick() {
+    let read = |i: i32, header: i32, x, y| command(124, &[2_000_000 + i, header, x, y]);
+    // Source 2 (`0x2000`) with sub-mode 0 (terrain tag), 2 (tile-only
+    // passability), 4 (top chip) and 5 (layer 0 chip).
+    let (tag, open, top, chip) = (0x02000, 0x22000, 0x42000, 0x52000);
+    let reads = |first: i32, x, y| {
+        [
+            read(first, chip, x, y),
+            read(first + 1, top, x, y),
+            read(first + 2, tag, x, y),
+            read(first + 3, open, x, y),
+        ]
+    };
+    let mut commands = Vec::new();
+    // Before: the blank autotile reads slot 0 and blocks.
+    commands.extend(reads(0, 1, 1));
+    // Slot 16 (V[90]) over the 2 x 1 rectangle at (1, 1), same tick.
+    commands.push(command(
+        OPCODE_OVERWRITE_MAP_CHIPS,
+        &[1, 1, 1, 2, 1, 2_000_090],
+    ));
+    commands.extend(reads(4, 1, 1));
+    commands.extend(reads(8, 2, 1));
+    commands.extend(reads(12, 0, 1));
+    let mut world = EventWorld {
+        map_info: blank_map_with_open_tagged_base_tile(),
+        ..EventWorld::default()
+    };
+    world.variables.set_int(SCOPE, 2_000_090, 16);
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(SCOPE, &commands);
+    interpreter.resume(NONE, &mut world);
+    let values: Vec<i32> = (0..16)
+        .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            // The passability read is 1 for a blocked tile.
+            0, 0, 0, 1, // before: blank autotile, no tag, blocked
+            16, 16, 5, 0, // (1, 1) after: base tile 0 = slot 16, tag 5, open
+            16, 16, 5, 0, // (2, 1), the rectangle's second cell
+            0, 0, 0, 1, // (0, 1), outside the rectangle
+        ]
+    );
+    assert_eq!(
+        world.map_chip_overwrites.len(),
+        1,
+        "still queued for the host"
+    );
+}

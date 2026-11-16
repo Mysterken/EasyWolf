@@ -3,8 +3,12 @@
 
 use std::sync::Arc;
 
-use crate::collision::{PassabilityFlags, UnitTiles};
+use crate::collision::{
+    AUTOTILE_ID_BASE, MapCollision, NO_TILE, PassabilityFlags, UnitTiles, is_empty_tile,
+    stack_fully_passable, tile_tag,
+};
 use crate::contact::HalfPoint;
+use crate::map_edit::{AUTOTILE_SLOTS, ChipOverwrite, TileGrid};
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::save::MapTileset;
 use crate::system_info::LATEST_ADJUSTED_VERSION;
@@ -151,6 +155,10 @@ pub struct MapGrid {
     pub layer_tags: Vec<u8>,
     /// Per cell: the tiles let a character in on all four edges.
     pub passable: Vec<bool>,
+    /// The tileset's tag number of each tile slot ([`MapCollision::tile_slot`]),
+    /// which an overwrite ([`Self::apply_overwrite`]) tags its new tiles from;
+    /// empty for a grid with no tileset.
+    pub tag_numbers: Arc<[u8]>,
     /// The tileset's chip files and passability flags, as a save holds them;
     /// `None` when the tileset lacks the 31 auto-tile files of the build.
     pub tileset: Option<MapTileset>,
@@ -167,6 +175,56 @@ impl MapGrid {
             tiles: &self.tiles,
             flags: PassabilityFlags::Signed(&tileset.passability),
         })
+    }
+
+    /// Command 242 as Game.exe runs it, at once: fills the rectangle of
+    /// `op`, reconnects the autotiles around it and refreshes the tags and
+    /// passability of the cells it covers, so that a later read in the same
+    /// tick sees them. The tags and passability follow the tileset the grid
+    /// holds; a grid with no tileset keeps its passability.
+    pub fn apply_overwrite(&mut self, op: &ChipOverwrite) {
+        let (width, height) = self.size;
+        let written = TileGrid {
+            tiles: &mut self.tiles,
+            width,
+            height,
+        }
+        .overwrite(op);
+        if !written || op.layer >= self.layers || op.width <= 0 || op.height <= 0 {
+            return;
+        }
+        let right = op.x.saturating_add(op.width).min(width);
+        let bottom = op.y.saturating_add(op.height).min(height);
+        for y in op.y.max(0)..bottom {
+            for x in op.x.max(0)..right {
+                self.refresh_cell(op.layer, x, y);
+            }
+        }
+    }
+
+    /// Recomputes the tags and passability of `(x, y)` after its tile on
+    /// `layer` changed; nothing happens off the map.
+    fn refresh_cell(&mut self, layer: usize, x: i32, y: i32) -> Option<()> {
+        let cell = self.cell(x, y)?;
+        let cells = usize::try_from(self.size.0.checked_mul(self.size.1)?).ok()?;
+        let at = |layer: usize| layer.checked_mul(cells)?.checked_add(cell);
+        let raw = *self.tiles.get(at(layer)?)?;
+        *self.layer_tags.get_mut(at(layer)?)? = tile_tag(&self.tag_numbers, raw);
+        let tag = (0..self.layers)
+            .rev()
+            .filter_map(|layer| self.layer_tags.get(at(layer)?).copied())
+            .find(|&tag| tag > 0)
+            .unwrap_or(0);
+        *self.tags.get_mut(cell)? = tag;
+        if let Some(tileset) = &self.tileset {
+            let slots = (0..self.layers).rev().filter_map(|layer| {
+                let raw = *self.tiles.get(at(layer)?)?;
+                (!is_empty_tile(raw, layer)).then(|| MapCollision::tile_slot(raw))
+            });
+            let open = stack_fully_passable(slots, PassabilityFlags::Signed(&tileset.passability));
+            *self.passable.get_mut(cell)? = open;
+        }
+        Some(())
     }
 
     /// Index of `(x, y)` within one layer, `None` off the map.
@@ -186,6 +244,22 @@ impl MapGrid {
         }
         let cells = usize::try_from(self.size.0.checked_mul(self.size.1)?).ok()?;
         layer.checked_mul(cells)?.checked_add(self.cell(x, y)?)
+    }
+}
+
+/// The editor tile slot command 124 reads for a raw map tile word (command
+/// 124's tile-slot helper): an autotile word is `word / 100000 - 1` (the blank autotile
+/// 104444 is 0, 204444 is 1), a base tile `word + 16` (tile 0 is 16, the slot
+/// command 242 writes it from); [`NO_TILE`] is no tile, 0.
+pub fn raw_tile_to_slot(raw: u32) -> i32 {
+    match raw {
+        NO_TILE => 0,
+        AUTOTILE_ID_BASE.. => i32::try_from(raw / AUTOTILE_ID_BASE)
+            .unwrap_or(1)
+            .saturating_sub(1),
+        _ => i32::try_from(raw)
+            .unwrap_or(0)
+            .saturating_add(AUTOTILE_SLOTS),
     }
 }
 
@@ -309,17 +383,15 @@ impl MapInfo {
             .unwrap_or(false)
     }
 
-    /// The raw ID of the highest layer's tile at `(x, y)` that is not 0, 0
-    /// when every layer is empty, `None` off the map.
+    /// The editor tile slot ([`raw_tile_to_slot`]) of the highest layer's
+    /// tile at `(x, y)` that is not slot 0, 0 when every layer is empty,
+    /// `None` off the map.
     pub fn top_tile_id(&self, x: i32, y: i32) -> Option<i32> {
-        let top = (0..self.grid.layers)
+        (0..self.grid.layers)
             .rev()
-            .map(|layer| self.tile_id(x, y, layer))
-            .find(|id| id != &Some(0));
-        match top {
-            Some(id) => id,
-            None => self.tile_id(x, y, 0).map(|_| 0),
-        }
+            .filter_map(|layer| self.tile_id(x, y, layer))
+            .find(|&slot| slot != 0)
+            .or_else(|| self.tile_id(x, y, 0).map(|_| 0))
     }
 
     /// The tag number of the tile at `(x, y)` on `layer`, `None` off the map
@@ -330,12 +402,12 @@ impl MapInfo {
         Some(i32::from(tag))
     }
 
-    /// The raw tile ID of tile `(x, y)` on `layer`, `None` off the map or
-    /// the layers.
+    /// The editor tile slot ([`raw_tile_to_slot`]) of tile `(x, y)` on
+    /// `layer`, `None` off the map or the layers.
     pub fn tile_id(&self, x: i32, y: i32, layer: usize) -> Option<i32> {
         let grid = &*self.grid;
         let raw = *grid.tiles.get(grid.layer_cell(x, y, layer)?)?;
-        Some(raw.cast_signed())
+        Some(raw_tile_to_slot(raw))
     }
 
     /// The character `id` names: `-1` the map event
@@ -680,10 +752,11 @@ mod tests {
     }
 
     /// A 4 x 3 map of 2 layers: layer 0 holds tile `10 + cell`, layer 1 the
-    /// tile `20` at cell 5 only; cell 5 carries tag 3, cell 6 is a wall.
+    /// tile `20` at cell 5 only (`NO_TILE` elsewhere); cell 5 carries tag 3,
+    /// cell 6 is a wall.
     fn gridded() -> MapInfo {
         let mut tiles: Vec<u32> = (0..12).map(|cell| 10 + cell).collect();
-        tiles.extend((0..12).map(|cell| if cell == 5 { 20 } else { 0 }));
+        tiles.extend((0..12).map(|cell| if cell == 5 { 20 } else { NO_TILE }));
         let mut tags = vec![0; 12];
         tags[5] = 3;
         // Layer 0 tags cell 5 with 2, layer 1 with 3 (the cell's tag).
@@ -701,6 +774,7 @@ mod tests {
                 tags,
                 layer_tags,
                 passable,
+                tag_numbers: Arc::default(),
                 tileset: None,
             }),
             events: vec![
@@ -763,9 +837,35 @@ mod tests {
     #[test]
     fn the_top_chip_is_the_highest_layer_with_a_tile() {
         let map = gridded();
-        assert_eq!(map.top_tile_id(0, 0), Some(10), "only layer 0 has one");
-        assert_eq!(map.top_tile_id(1, 1), Some(20), "layer 1 covers layer 0");
+        assert_eq!(map.top_tile_id(0, 0), Some(26), "only layer 0 has one");
+        assert_eq!(map.top_tile_id(1, 1), Some(36), "layer 1 covers layer 0");
         assert_eq!(map.top_tile_id(4, 0), None, "off the map");
+    }
+
+    #[test]
+    fn the_top_chip_skips_blank_autotiles_and_empty_cells() {
+        let mut map = gridded();
+        let grid = Arc::make_mut(&mut map.grid);
+        // Cell 0: a blank autotile under an empty layer 1 reads 0; cell 1:
+        // base tile 0 (slot 16) under a blank autotile; cell 2: autotile 2.
+        grid.tiles[0] = 104_444;
+        grid.tiles[1] = 0;
+        grid.tiles[12 + 1] = 104_444;
+        grid.tiles[2] = 204_444;
+        assert_eq!(map.top_tile_id(0, 0), Some(0), "nothing drawn");
+        assert_eq!(map.top_tile_id(1, 0), Some(16), "base tile 0 is slot 16");
+        assert_eq!(map.top_tile_id(2, 0), Some(1), "autotile 2 is slot 1");
+    }
+
+    #[test]
+    fn raw_tile_ids_convert_to_editor_tile_slots() {
+        assert_eq!(raw_tile_to_slot(0), 16);
+        assert_eq!(raw_tile_to_slot(1), 17);
+        assert_eq!(raw_tile_to_slot(10), 26);
+        assert_eq!(raw_tile_to_slot(104_444), 0);
+        assert_eq!(raw_tile_to_slot(204_444), 1);
+        assert_eq!(raw_tile_to_slot(1_604_444), 15);
+        assert_eq!(raw_tile_to_slot(NO_TILE), 0);
     }
 
     #[test]
@@ -814,9 +914,10 @@ mod tests {
     #[test]
     fn tile_ids_are_read_per_layer() {
         let map = gridded();
-        assert_eq!(map.tile_id(0, 0, 0), Some(10));
-        assert_eq!(map.tile_id(1, 1, 0), Some(15));
-        assert_eq!(map.tile_id(1, 1, 1), Some(20));
+        assert_eq!(map.tile_id(0, 0, 0), Some(26));
+        assert_eq!(map.tile_id(1, 1, 0), Some(31));
+        assert_eq!(map.tile_id(1, 1, 1), Some(36));
+        assert_eq!(map.tile_id(0, 0, 1), Some(0), "an empty cell reads 0");
         assert_eq!(map.tile_id(0, 0, 2), None, "no third layer");
         assert_eq!(map.tile_id(4, 0, 0), None, "off the map");
     }

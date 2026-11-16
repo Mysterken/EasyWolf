@@ -497,6 +497,11 @@ pub struct PictureChange {
     pub free_transform: Keep<Corners>,
     /// Whether the picture scrolls with the map.
     pub link_to_scroll: bool,
+    /// A move only: leave the picture's link to the scroll as it is and
+    /// apply the position as given, without the camera conversion of
+    /// [`link_to_scroll`](Self::link_to_scroll). The move function of
+    /// 3.3x games ignores the link bit this way.
+    pub preserve_link: bool,
     /// Ticks the change takes.
     pub duration: u32,
 }
@@ -788,16 +793,14 @@ impl Pictures {
             PictureAction::Move(change) => {
                 let (camera, legacy) = (self.camera, self.legacy_move);
                 for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-                    let was_linked = picture.link_to_scroll;
-                    // A legacy Move has no header link bit: the change is
-                    // applied as given and the picture keeps its link.
-                    let linked = if legacy {
-                        change.clone()
+                    // A legacy (v2.x) Move has no header link bit, and the move
+                    // function of 3.3x games ignores it: the change is applied
+                    // as given and the picture keeps its link.
+                    if legacy || change.preserve_link {
+                        move_picture(picture, &change, metrics);
                     } else {
-                        change.linked_for(was_linked, camera)
-                    };
-                    move_picture(picture, &linked, metrics);
-                    if !legacy {
+                        let linked = change.linked_for(picture.link_to_scroll, camera);
+                        move_picture(picture, &linked, metrics);
                         picture.link_to_scroll = change.link_to_scroll;
                     }
                 }
@@ -1020,6 +1023,12 @@ pub trait PictureMetrics {
     fn image_size(&self, file: &str) -> Option<(u32, u32)>;
     /// Width and height of `text` as a text picture lays it out.
     fn text_size(&self, text: &ExpandedText) -> (u32, u32);
+    /// Playback `(position_ms, duration_ms)` of the video picture `id` showing
+    /// `file`, or `None` when the host plays no video under that ID (the
+    /// default: command 124 fields 21 and 22 then read 0).
+    fn video_timing(&self, _id: i32, _file: &str) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 /// The host's [`PictureMetrics`], if it installed one. It measures and
@@ -1093,9 +1102,10 @@ pub mod picture_field {
     pub const TOP_LEFT_X: i32 = 13;
     /// Free transform bottom-right corner Y.
     pub const BOTTOM_RIGHT_Y: i32 = 20;
-    /// A video picture's playback position; the engine plays none.
+    /// A video picture's playback position in milliseconds (0 without a
+    /// playing video, see [`super::PictureMetrics::video_timing`]).
     pub const VIDEO_POSITION: i32 = 21;
-    /// A video picture's length; the engine plays none.
+    /// A video picture's length in milliseconds (0 without a playing video).
     pub const VIDEO_DURATION: i32 = 22;
     /// The drawing order, [`super::Picture::z_order`] (case 23).
     pub const Z_ORDER: i32 = 23;
@@ -1119,7 +1129,9 @@ pub mod picture_field {
 /// - 13..=20, the free transform corners (`Picture::corner_field`): -1
 ///   when the picture has none (clear);
 /// - "String Display Done?": -1 for file and window pictures (set only by the string picture show, is clear);
-/// - 21 and 22, a video's position and length: 0, the engine plays none;
+/// - 21 and 22, a video's position and length in milliseconds, as the host's
+///   [`PictureMetrics::video_timing`] gives them for a file picture; 0 when it
+///   plays no video under `id`;
 /// - 23, the Z-order ([`Picture::z_order`]).
 ///
 /// A size the host cannot measure (no [`PictureMetrics`], or an image that
@@ -1133,6 +1145,7 @@ pub mod picture_field {
 ///
 /// `None` (not answered) for the fields after 23.
 pub fn picture_info(
+    id: i32,
     picture: Option<&Picture>,
     field: i32,
     metrics: Option<&dyn PictureMetrics>,
@@ -1162,7 +1175,18 @@ pub fn picture_info(
             PictureSource::Text(_) => 1,
             PictureSource::File(_) | PictureSource::Window { .. } => -1,
         },
-        VIDEO_POSITION | VIDEO_DURATION => 0,
+        VIDEO_POSITION | VIDEO_DURATION => {
+            let timing = match (&picture.source, metrics) {
+                (PictureSource::File(file), Some(metrics)) => metrics.video_timing(id, file),
+                _ => None,
+            };
+            let (position, duration) = timing.unwrap_or((0, 0));
+            if field == VIDEO_POSITION {
+                position
+            } else {
+                duration
+            }
+        }
         SCALE_WIDTH => look.zoom_width,
         SCALE_HEIGHT => look.zoom_height,
         TOP_LEFT_X..=BOTTOM_RIGHT_Y => {

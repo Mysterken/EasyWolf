@@ -238,6 +238,68 @@ fn a_relative_move_that_clears_the_link_converts_the_offset() {
 }
 
 #[test]
+fn a_link_preserving_move_keeps_the_link_and_the_given_position() {
+    // The 3.3x move function neither reads the link bit nor adds the
+    // camera: the position is the picture's new map position as given.
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(0, 0)));
+    assert_eq!(at(&pictures, 1), (100, 10));
+    pictures.set_camera((300, 40));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(150),
+            y: Some(25),
+            preserve_link: true,
+            ..PictureChange::default()
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (150, 25));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn a_link_preserving_relative_move_of_a_linked_picture_keeps_its_offset() {
+    // Unlike a plain relative move that clears the link, the offset is not
+    // converted against the camera.
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(0, 0)));
+    pictures.set_camera((130, 15));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(5),
+            y: Some(7),
+            relative: true,
+            preserve_link: true,
+            ..PictureChange::default()
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (105, 17));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn a_link_preserving_move_leaves_an_unlinked_picture_unlinked() {
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show(1, 5, 5));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(20),
+            y: Some(30),
+            preserve_link: true,
+            ..linked(20, 30)
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (20, 30));
+    assert!(!pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
 fn a_show_over_a_linked_picture_follows_the_same_rules() {
     let mut pictures = Pictures::new();
     pictures.set_camera((100, 10));
@@ -644,6 +706,7 @@ fn hover_pictures(free: Option<Corners>) -> Pictures {
 
 fn hover(pictures: &Pictures, id: i32, mouse: (i32, i32)) -> Option<i32> {
     picture_info(
+        id,
         pictures.get(id),
         picture_field::MOUSE_HOVER,
         Some(&FixedMetrics),
@@ -673,7 +736,13 @@ fn hover_reads_minus_one_without_a_picture() {
 #[test]
 fn hover_is_zero_when_the_picture_cannot_be_measured() {
     let pictures = hover_pictures(None);
-    let blind = picture_info(pictures.get(1), picture_field::MOUSE_HOVER, None, (100, 50));
+    let blind = picture_info(
+        1,
+        pictures.get(1),
+        picture_field::MOUSE_HOVER,
+        None,
+        (100, 50),
+    );
     assert_eq!(blind, Some(0));
 }
 
@@ -767,7 +836,7 @@ impl PictureMetrics for FixedMetrics {
 }
 
 fn info(pictures: &Pictures, id: i32, field: i32) -> Option<i32> {
-    picture_info(pictures.get(id), field, Some(&FixedMetrics), (0, 0))
+    picture_info(id, pictures.get(id), field, Some(&FixedMetrics), (0, 0))
 }
 
 #[test]
@@ -778,7 +847,7 @@ fn info_reads_a_missing_picture_as_minus_one_but_not_in_use() {
     assert_eq!(info(&pictures, 5, picture_field::IN_USE), Some(0));
     // Answered without metrics too.
     assert_eq!(
-        picture_info(None, picture_field::HEIGHT, None, (0, 0)),
+        picture_info(1, None, picture_field::HEIGHT, None, (0, 0)),
         Some(-1)
     );
 }
@@ -860,8 +929,14 @@ fn info_sizes_cells_and_text_unscaled_and_windows_by_their_target_zoom() {
     // 120 x 200 % and 33 x 50 %, truncated.
     assert_eq!(size(4), (Some(240), Some(16)));
     // No host to measure with: 0, not an unanswered read.
-    assert_eq!(picture_info(pictures.get(1), WIDTH, None, (0, 0)), Some(0));
-    assert_eq!(picture_info(pictures.get(1), HEIGHT, None, (0, 0)), Some(0));
+    assert_eq!(
+        picture_info(1, pictures.get(1), WIDTH, None, (0, 0)),
+        Some(0)
+    );
+    assert_eq!(
+        picture_info(1, pictures.get(1), HEIGHT, None, (0, 0)),
+        Some(0)
+    );
 }
 
 #[test]
@@ -885,6 +960,55 @@ fn info_reads_the_z_order_at_23_and_no_video_state() {
     assert_eq!(info(&pictures, 1, VIDEO_DURATION), Some(0));
     // Past the table: still unanswered.
     assert_eq!(info(&pictures, 1, 24), None);
+}
+
+/// A host that plays the video `Picture/V.ogv` under picture 5 only.
+struct VideoMetrics;
+
+impl PictureMetrics for VideoMetrics {
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+
+    fn text_size(&self, _: &ExpandedText) -> (u32, u32) {
+        (0, 0)
+    }
+
+    fn video_timing(&self, id: i32, file: &str) -> Option<(i32, i32)> {
+        (id == 5 && file == "Picture/V.ogv").then_some((1500, 60_030))
+    }
+}
+
+#[test]
+fn info_reads_a_playing_videos_timing_from_the_host() {
+    use picture_field::{VIDEO_DURATION, VIDEO_POSITION};
+    let mut pictures = Pictures::new();
+    for (id, name) in [
+        (5, "Picture/V.ogv"),
+        (6, "Picture/V.ogv"),
+        (7, "Picture/Other.png"),
+    ] {
+        pictures.apply(PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Show {
+                source: file(name),
+                change: PictureChange::default(),
+            },
+        });
+    }
+    let read = |id: i32, field: i32, metrics: Option<&dyn PictureMetrics>| {
+        picture_info(id, pictures.get(id), field, metrics, (0, 0))
+    };
+    let host: &dyn PictureMetrics = &VideoMetrics;
+    assert_eq!(read(5, VIDEO_POSITION, Some(host)), Some(1500));
+    assert_eq!(read(5, VIDEO_DURATION, Some(host)), Some(60_030));
+    // Another ID, another file, no host: nothing plays, both fields read 0.
+    assert_eq!(read(6, VIDEO_POSITION, Some(host)), Some(0));
+    assert_eq!(read(7, VIDEO_DURATION, Some(host)), Some(0));
+    assert_eq!(read(5, VIDEO_DURATION, None), Some(0));
+    // The default hook plays nothing.
+    assert_eq!(FixedMetrics.video_timing(5, "Picture/V.ogv"), None);
 }
 
 const QUAD: Corners = [(0, 0), (40, 0), (0, 30), (40, 30)];

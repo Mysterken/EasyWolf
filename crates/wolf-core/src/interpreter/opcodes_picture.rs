@@ -8,6 +8,9 @@ pub(super) const MAX_VARIABLE_RANGE: i32 = 100_000;
 pub(super) const PICTURE_RELATIVE: i32 = 0x0001_0000;
 pub(super) const PICTURE_RANGE: i32 = 0x0100_0000;
 pub(super) const PICTURE_LINK_TO_SCROLL: i32 = 0x0200_0000;
+/// From this `adjusted_version` on, a picture move neither reads the link
+/// bit nor converts the position by the camera: the picture keeps its link.
+const PRESERVE_MOVE_LINK_VERSION: i32 = 330;
 pub(super) const PICTURE_FREE_TRANSFORM: i32 = 0x0400_0000;
 /// Header bits 20..24 of a show or move: the zoom mode.
 pub(super) const ZOOM_SEPARATE: i32 = 3;
@@ -341,7 +344,11 @@ pub(super) fn picture_file(mut name: String) -> String {
 ///
 /// A move keeps the anchor (provisional: the Sample Game's moves carry anchor
 /// 0 on pictures shown centered). Pictures never make the event wait.
-pub(super) fn picture_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureCommand> {
+pub(super) fn picture_command(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    adjusted_version: i32,
+) -> Option<PictureCommand> {
     let args = &command.int_args;
     let header = *args.first()?;
     let arg = |i: usize| args.get(i).map(|&raw| scope.get_int(raw));
@@ -399,6 +406,7 @@ pub(super) fn picture_command(command: &EventCommand, scope: &Scope<'_>) -> Opti
                 color,
                 free_transform,
                 link_to_scroll: header & PICTURE_LINK_TO_SCROLL != 0,
+                preserve_link: op == 1 && adjusted_version >= PRESERVE_MOVE_LINK_VERSION,
                 duration: ticks(2),
             };
             let action = if op == 1 {
