@@ -577,7 +577,7 @@ struct V200Music {
 impl V200Music {
     fn find(record: &[u8]) -> Option<Self> {
         let mut reader = StateReader::new(record, StateLayout::Version200);
-        let rest = reader.v200_system_scan().ok()?;
+        let (rest, _) = reader.v200_system_scan().ok()?;
         let at = record.len().checked_sub(rest)?;
         let len = usize::from(u16::from_le_bytes(*record.get(at..)?.first_chunk()?));
         let text_at = at.checked_add(2)?;
@@ -624,6 +624,14 @@ impl V200Music {
         bytes.extend_from_slice(tail);
         Some(bytes)
     }
+}
+
+/// Where system variable 37 (an `i16`) sits in a `0x7D` system record, `None` when the
+/// record does not walk.
+pub(crate) fn v200_follower_spacing_at(record: &[u8]) -> Option<usize> {
+    let mut reader = StateReader::new(record, StateLayout::Version200);
+    let (_, rest) = reader.v200_system_scan().ok()?;
+    record.len().checked_sub(rest)
 }
 
 /// The `count` words that start at byte `at` of `bytes`, `None` unless all of them lie inside.
@@ -699,6 +707,16 @@ impl SystemBlock {
             for (n, word) in V200_FOG_VARIABLES.into_iter().zip(words) {
                 variables.push((n, i32::from_le_bytes(*word)));
             }
+        }
+        // System variable 37 of a `0x7D` record, the `i16`.
+        if let Some(bytes) = run(V200_SYSTEM_RUN)
+            && let Some(at) = v200_follower_spacing_at(bytes)
+            && let Some(word) = bytes.get(at..).and_then(|b| b.first_chunk())
+        {
+            variables.push((
+                SYSTEM_FOLLOWER_SPACING,
+                i32::from(i16::from_le_bytes(*word)),
+            ));
         }
         // The window positions of a `0x7D` record.
         if let Some(words) = run(V200_SYSTEM_RUN)
@@ -2251,7 +2269,7 @@ impl<'a> StateReader<'a> {
     /// Walks the record as [`Self::v200_system_walk`] does and returns how many bytes follow
     /// the start of the music's text, the first of the two `u16`-length strings
     /// of.
-    fn v200_system_scan(&mut self) -> Result<usize, StateError> {
+    fn v200_system_scan(&mut self) -> Result<(usize, usize), StateError> {
         // six words, (18 bytes),.
         self.skip(2 + 4 * 6 + 4 * 9 + 0x12 + 2 + 2 + 6 + 2 + 2 + 4 * 9)?;
         //
@@ -2261,8 +2279,10 @@ impl<'a> StateReader<'a> {
             self.skip_text32()?;
         }
         self.skip_vec32()?;
-        //
-        self.skip(4 * 11 + 2)?;
+        // then (system variable 37, an `i16`).
+        self.skip(4 * 11)?;
+        let spacing_rest = self.rest.len();
+        self.skip(2)?;
         // then.
         self.skip_text16()?;
         self.skip_text16()?;
@@ -2282,7 +2302,7 @@ impl<'a> StateReader<'a> {
             self.skip_text16()?;
         }
         self.skip_words(3)?;
-        Ok(music_rest)
+        Ok((music_rest, spacing_rest))
     }
 
     /// A character of the `0x7D` layout: a map event, the hero
@@ -2832,6 +2852,35 @@ mod tests {
                     .system_variables()
                     .contains(&(SYSTEM_FOLLOWER_SPACING, -3)),
                 "{layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_0x954_word_gives_the_follower_spacing_in_the_0x7d_layout() {
+        let mut stream =
+            NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None).unwrap();
+        for value in [4i16, 2, -3] {
+            let mut found = false;
+            for part in &mut stream.system.parts {
+                if let SystemPart::Raw(raw) = part
+                    && raw.name == V200_SYSTEM_RUN
+                    && let Some(at) = v200_follower_spacing_at(&raw.bytes)
+                {
+                    raw.bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+                    found = true;
+                }
+            }
+            assert!(found);
+            let values = stream.system.system_variables();
+            assert!(values.contains(&(SYSTEM_FOLLOWER_SPACING, i32::from(value))));
+            // Written and read back through the stream.
+            let reread = NativeStream::parse(&stream.write(), StateLayout::Version200).unwrap();
+            assert!(
+                reread
+                    .system
+                    .system_variables()
+                    .contains(&(SYSTEM_FOLLOWER_SPACING, i32::from(value)))
             );
         }
     }
