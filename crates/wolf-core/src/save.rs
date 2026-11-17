@@ -49,7 +49,8 @@ use crate::native_stream::{
     Character, NativeStream, Picture, ROUTE_INDEX_AT, RawText, StateReader, SystemPart,
 };
 use crate::party::{PARTY_SLOTS, Party};
-use crate::picture::{Corners, PictureLook, PictureSource, RestoredPicture};
+use crate::picture::{Corners, PictureLook, PictureSource, PictureTraits, RestoredPicture};
+use crate::save_pictures;
 use crate::screen::ScreenTone;
 use crate::text_codes::expand;
 use crate::variables::{
@@ -270,7 +271,15 @@ impl Saves {
     /// there and holds a save.
     pub fn load(&self, slot: i32, path: &str) -> Option<SaveData> {
         let file = save_file_name(slot, path)?;
-        SaveData::from_bytes(&self.files.as_ref()?.read(&file)?, self.encoding)
+        let files = self.files.as_ref()?;
+        let bytes = files.read(&file)?;
+        let mut data = SaveData::from_bytes(&bytes, self.encoding)?;
+        // The pictures the engine kept beside a save that cannot hold them
+        // ([`save_pictures`]) are the save's pictures.
+        if let Some(kept) = kept_pictures(files.as_ref(), &file, &bytes) {
+            data.pictures = Some(kept);
+        }
+        Some(data)
     }
 
     /// Writes `data` as the save of `slot` and `path`, with system
@@ -312,26 +321,34 @@ impl Saves {
         };
         let mut data = data.clone();
         data.variables.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
-        let (bytes, written, report) = match self.native_bytes(path, &data) {
-            Ok((bytes, report)) => {
+        let (bytes, written, report, holds_pictures) = match self.native_bytes(path, &data) {
+            Ok((bytes, report, holds_pictures)) => {
                 let written = if report.rebuilt_map {
                     SaveWrite::NativeRebuilt
                 } else {
                     SaveWrite::Native
                 };
-                (bytes, written, report)
+                (bytes, written, report, holds_pictures)
             }
             Err(skip) => (
                 data.to_bytes(),
                 SaveWrite::Snapshot(skip),
                 PatchReport::default(),
+                false,
             ),
         };
-        if files.write(&file, &bytes) {
-            (written, report)
-        } else {
-            (SaveWrite::Failed, report)
+        if !files.write(&file, &bytes) {
+            return (SaveWrite::Failed, report);
         }
+        // A save that cannot hold the pictures gets them in a file of their own; a stale one
+        // is told by its fingerprint.
+        if !holds_pictures && let Some(pictures) = &data.pictures {
+            files.write(
+                &save_pictures::file_of(&file),
+                &save_pictures::encode(pictures, &bytes),
+            );
+        }
+        (written, report)
     }
 
     /// The Game.exe save holding `data`, written over a base.
@@ -339,7 +356,7 @@ impl Saves {
         &self,
         path: &str,
         data: &SaveData,
-    ) -> Result<(Vec<u8>, PatchReport), NativeSkip> {
+    ) -> Result<(Vec<u8>, PatchReport, bool), NativeSkip> {
         let magic = self.native_magic.ok_or(NativeSkip::UnknownBuild)?;
         if data.camera.is_none() {
             return Err(NativeSkip::NoGameState);
@@ -365,7 +382,8 @@ impl Saves {
         let bytes = NativeSave::new(base.header.clone(), stream.write(), keys)
             .with_container(container)
             .to_bytes();
-        Ok((bytes, report))
+        // The `0x7D` layout holds a picture undecoded: the pictures are not in the bytes.
+        Ok((bytes, report, stream.layout != StateLayout::Version200))
     }
 
     /// The Game.exe save to write over: the one the game was loaded from, else
@@ -585,14 +603,36 @@ impl Saves {
                 bytes
             }
         };
+        let kept = kept_pictures(files.as_ref(), &file, &bytes);
         if let Ok(mut save) = self.native(&bytes) {
-            return native(&mut save) && files.write(&file, &save.to_bytes());
+            if !native(&mut save) {
+                return false;
+            }
+            let rewritten = save.to_bytes();
+            if !files.write(&file, &rewritten) {
+                return false;
+            }
+            // The pictures kept beside the save go with it into its new bytes.
+            if let Some(kept) = kept {
+                files.write(
+                    &save_pictures::file_of(&file),
+                    &save_pictures::encode(&kept, &rewritten),
+                );
+            }
+            return true;
         }
         let Some(mut data) = SaveData::from_bytes(&bytes, self.encoding) else {
             return false;
         };
+        data.pictures = kept;
         engine(&mut data) && self.save(slot, path, &data)
     }
+}
+
+/// The pictures the engine kept beside `file`, whose bytes are `bytes`, if there are any
+/// written for exactly these bytes ([`save_pictures`]).
+fn kept_pictures(files: &dyn SaveFiles, file: &str, bytes: &[u8]) -> Option<Vec<RestoredPicture>> {
+    save_pictures::decode(&files.read(&save_pictures::file_of(file))?, bytes)
 }
 
 impl fmt::Debug for Saves {
@@ -1938,6 +1978,7 @@ impl NativePicture {
             },
             z_order: self.z_order,
             show_order: self.show_order,
+            traits: PictureTraits::default(),
         }
     }
 }

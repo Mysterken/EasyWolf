@@ -87,6 +87,10 @@ Events on the active map and global common events are evaluated in a strict 6-ph
 5. **Routes &amp; Input Steering:** Routes assigned via Command 201 begin; the hero consumes directional steering; choice prompts and dialogue message windows consume decision key presses (the key that closes a window never leaks to the hero's action key).
 6. **Pictures &amp; Screen Tones:** Picture transforms advance (a move started this tick takes its first step this tick); screen tones and flashes tick; Command 162 transitions countdown.
 
+**Loading from an event.** Command 220 loads a save from the main event thread and from a parallel common event, and a load stops every parallel event queued after it in that tick. Only a parallel map event page refuses it (the command is skipped with a warning). A load of the map already shown rebuilds its events from their pages before the saved state goes over them, so nothing a route did to an event (opacity, sheet, erase) outlives the load.
+
+**Character graphic variables.** Writing a string to field 9 of a character variable (`9100000 + 10 * event + 9` for a map event, `9180009` for the party leader, `9190009` for the running event) changes that character's sprite sheet, as a command 290 graphic change does.
+
 ---
 
 ## Variable Arithmetic &amp; PRNG
