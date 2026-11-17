@@ -677,12 +677,14 @@ fn numpad_code(direction: Direction) -> i32 {
 /// A mouse read: the position of the pointer, or for the
 /// buttons the code of the first one read that matches (left 20, right 21,
 /// middle 22), which a pressed or released read judges from the frame before
-/// as a key's does. The wheel is not kept: it reads 0.
+/// as a key's does. The wheel (mode 3) reads the signed notches the pointer's
+/// snapshot holds ([`crate::input::MouseState::wheel`]): positive up, negative
+/// down, 0 when it did not turn.
 fn mouse_code(input: &ControlInput, mode: MouseReadMode, read: KeyRead, wait: bool) -> i32 {
     match mode {
         MouseReadMode::PositionX => input.held.mouse.x,
         MouseReadMode::PositionY => input.held.mouse.y,
-        MouseReadMode::Wheel => 0,
+        MouseReadMode::Wheel => input.held.mouse.wheel,
         MouseReadMode::Buttons {
             left,
             right,
