@@ -21,7 +21,7 @@ use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE};
 use crate::native_stream::{
     CdbRow, CdbType, Character, EventTail, MapEvent, NativeStream, Picture, RawText, SystemPart,
     V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT,
-    V200_WINDOW_VARIABLES, word_run_mut,
+    V200_WINDOW_VARIABLES, v200_follower_spacing_at, word_run_mut,
 };
 use crate::picture::{PictureSource, RestoredPicture};
 use crate::save::{
@@ -424,6 +424,19 @@ impl NativeStream {
                         )]
                         let word = data.variables.system_var(SYSTEM_FOLLOWER_SPACING) as i16;
                         at.copy_from_slice(&word.to_le_bytes());
+                    }
+                    // In a `0x7D` record the same 16-bit word sits.
+                    if raw.name == V200_SYSTEM_RUN
+                        && let Some(at) = v200_follower_spacing_at(&raw.bytes)
+                        && let Some(word_bytes) = raw.bytes.get_mut(at..at.saturating_add(2))
+                    {
+                        #[allow(
+                            clippy::cast_possible_truncation,
+                            clippy::as_conversions,
+                            reason = "the 16-bit truncation is Game.exe's"
+                        )]
+                        let word = data.variables.system_var(SYSTEM_FOLLOWER_SPACING) as i16;
+                        word_bytes.copy_from_slice(&word.to_le_bytes());
                     }
                     let Some(tone) = &data.screen_tone else {
                         continue;
@@ -1025,6 +1038,29 @@ mod tests {
                 Some((SYSTEM_FOLLOWER_SPACING, 5)),
                 "{layout:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_follower_spacing_is_written_into_the_0x954_word_of_a_0x7d_record() {
+        let text = Text(WolfEncoding::ShiftJis);
+        let spacing = |stream: &NativeStream| {
+            stream
+                .system
+                .system_variables()
+                .into_iter()
+                .find(|&(n, _)| n == SYSTEM_FOLLOWER_SPACING)
+                .map(|(_, v)| v)
+        };
+        for (set, want) in [(4, 4), (2, 2), (-7, -7), (0x1_0005, 5)] {
+            let mut data = SaveData::default();
+            data.variables.system.insert(SYSTEM_FOLLOWER_SPACING, set);
+            let mut stream =
+                NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None).unwrap();
+            stream.patch_system(&data, text);
+            assert_eq!(spacing(&stream), Some(want));
+            let reread = NativeStream::parse(&stream.write(), StateLayout::Version200).unwrap();
+            assert_eq!(spacing(&reread), Some(want));
         }
     }
 
