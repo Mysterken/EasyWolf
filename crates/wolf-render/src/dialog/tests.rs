@@ -22,6 +22,7 @@ fn the_shipped_calibration_leaves_the_traced_origin() {
 const GREEN: Color = Color::rgb(0, 200, 0);
 const NO_SKIN: WindowSkin = WindowSkin {
     window: None,
+    window_unnamed: false,
     cursor: None,
     cursor_frames: 1,
     pause: None,
@@ -906,6 +907,39 @@ fn the_message_window_rect_holds_everything_the_message_draws() {
     let at =
         |x, y| message_window_rect((320, 240), &message, MessageOrigin { x, y }, style).unwrap();
     assert!(at(0, 0).1 < at(-1, -1).1);
+}
+
+#[test]
+fn choices_draw_no_frame_when_the_game_names_no_window_image() {
+    let rows = options(&["View the prolog", "Skip the prolog"]);
+    let images = no_images();
+    let draw = |unnamed: bool| {
+        let mut fb = FrameBuffer::new(640, 480);
+        let skin = WindowSkin {
+            window_unnamed: unnamed,
+            ..WindowSkin::default()
+        };
+        let style = WindowStyle {
+            skin: &skin,
+            ..plain_style(&images)
+        };
+        render_choices(
+            &mut fb,
+            &rows,
+            1,
+            LEGACY_PLACEMENT,
+            style,
+            ChoiceLook::default(),
+        );
+        fb
+    };
+    // The window starts at (237, 360): its corner and fill are drawn from the
+    // fallback frame, unless the game's Choice Window row is empty.
+    assert_eq!(draw(false).get_pixel(237, 360), Some(WINDOW_OUTER));
+    let bare = draw(true);
+    assert_eq!(bare.get_pixel(237, 360), Some(Color::BLACK));
+    assert_eq!(bare.get_pixel(238, 361), Some(Color::BLACK));
+    assert_eq!(bare.get_pixel(240, 365), Some(Color::BLACK));
 }
 
 #[test]
