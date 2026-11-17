@@ -48,8 +48,11 @@ const FALLBACK: usize = FONT_SLOTS;
 /// The symbol fallback font's place, after the fallback font: it draws
 /// what neither the slots nor the fallback have, such as `✔` (U+2714).
 const SYMBOL_FALLBACK: usize = FONT_SLOTS + 1;
-/// The slots, the fallback and the symbol fallback.
-const TOTAL_SLOTS: usize = FONT_SLOTS + 2;
+/// The Hangul fallback font's place, after the symbol fallback: it draws
+/// the Korean text the other fonts lack, as Windows links Malgun Gothic.
+const HANGUL_FALLBACK: usize = FONT_SLOTS + 2;
+/// The slots, the fallback, the symbol fallback and the Hangul fallback.
+const TOTAL_SLOTS: usize = FONT_SLOTS + 3;
 
 /// How much larger Windows draws a font linked to the primary one than the
 /// size asked for. GDI font linking scales a linked face (Meiryo UI under
@@ -418,7 +421,7 @@ impl FontEngine {
     /// [`DEFAULT_BASE_FONT_SIZE`].
     pub fn new() -> Self {
         Self {
-            fonts: [None, None, None, None, None, None],
+            fonts: [None, None, None, None, None, None, None],
             sources: [None; TOTAL_SLOTS],
             base_size: to_i32(DEFAULT_BASE_FONT_SIZE),
             shadow: 0,
@@ -426,7 +429,7 @@ impl FontEngine {
             stem_dilation: STEM_DILATION_LOOKUP,
             palette: Vec::new(),
             cache: RefCell::new(HashMap::new()),
-            strikes: [None, None, None, None, None, None],
+            strikes: [None, None, None, None, None, None, None],
             picture_text: Cell::new(PictureText::default()),
             on_logical_layer: Cell::new(false),
             deferred: RefCell::new(None),
@@ -491,6 +494,15 @@ impl FontEngine {
         self.load_into(SYMBOL_FALLBACK, bytes, index)
     }
 
+    /// Loads face `index` of `bytes` as the Hangul fallback font, searched
+    /// last: it draws the Korean text (`한국어`) that no other font has.
+    pub fn load_hangul_fallback_bytes(
+        &mut self,
+        bytes: &[u8],
+        index: u32,
+    ) -> Result<(), RenderError> {
+        self.load_into(HANGUL_FALLBACK, bytes, index)
+    }
     fn load_into(&mut self, place: usize, bytes: &[u8], index: u32) -> Result<(), RenderError> {
         let source = FontSource::of(bytes, index);
         if self.sources[place] == Some(source) {
