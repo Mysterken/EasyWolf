@@ -31,7 +31,12 @@ impl Rect {
 }
 
 /// A `width` x `height` row-major RGBA image.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// A texture records the tight box of its non-transparent pixels when it is
+/// built ([`Self::content_bounds`]), so the blits skip transparent margins.
+/// Code that edits [`Self::pixels`] in place must call
+/// [`Self::refresh_content_bounds`] afterwards.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Texture {
     /// Width in pixels.
     pub width: u32,
@@ -39,6 +44,9 @@ pub struct Texture {
     pub height: u32,
     /// Row-major pixels, `width * height` of them.
     pub pixels: Vec<Color>,
+    /// The smallest rectangle holding every pixel with `a > 0`; `None` when
+    /// the whole texture is transparent.
+    content_bounds: Option<Rect>,
 }
 
 impl Texture {
@@ -50,11 +58,25 @@ impl Texture {
         if pixels.len() != expected {
             return Err(RenderError::InvalidDimensions { width, height });
         }
+        let content_bounds = content_bounds_of(width, &pixels);
         Ok(Self {
             width,
             height,
             pixels,
+            content_bounds,
         })
+    }
+
+    /// The tight rectangle of the pixels with `a > 0` (`None` when every
+    /// pixel is fully transparent).
+    pub fn content_bounds(&self) -> Option<Rect> {
+        self.content_bounds
+    }
+
+    /// Recomputes [`Self::content_bounds`] after [`Self::pixels`] was edited
+    /// in place.
+    pub fn refresh_content_bounds(&mut self) {
+        self.content_bounds = content_bounds_of(self.width, &self.pixels);
     }
 
     /// Decodes a PNG or JPEG, whichever the bytes hold; `DxLib` links both
@@ -130,8 +152,22 @@ impl Texture {
         if opacity == 0 {
             return;
         }
-        let src_w = src.width.min(self.width.saturating_sub(src.x));
-        let src_h = src.height.min(self.height.saturating_sub(src.y));
+        // Pixels outside the content bounds are transparent and leave `dest`
+        // alone, so the source shrinks to their intersection with `src`.
+        let Some(bounds) = self.content_bounds else {
+            return;
+        };
+        let (Some((left, right)), Some((top, bottom))) = (
+            span_overlap(src.x, src.width, self.width, bounds.x, bounds.width),
+            span_overlap(src.y, src.height, self.height, bounds.y, bounds.height),
+        ) else {
+            return;
+        };
+        let to_i32 = |delta: u32| i32::try_from(delta).unwrap_or(i32::MAX);
+        let dest_x = dest_x.saturating_add(to_i32(left - src.x));
+        let dest_y = dest_y.saturating_add(to_i32(top - src.y));
+        let src = Rect::new(left, top, right - left, bottom - top);
+        let (src_w, src_h) = (src.width, src.height);
         let Some((skip_x, start_x, copy_w)) = clip_axis(dest_x, src_w, dest.width) else {
             return;
         };
@@ -359,6 +395,46 @@ fn blit_pixel(src: Color, dst: &mut Color) {
     }
 }
 
+/// The tight rectangle of the pixels with `a > 0` of a `width`-wide row-major
+/// image, `None` when there is none.
+fn content_bounds_of(width: u32, pixels: &[Color]) -> Option<Rect> {
+    let stride = width as usize;
+    if stride == 0 {
+        return None;
+    }
+    let (mut left, mut right) = (usize::MAX, 0);
+    let (mut top, mut bottom) = (usize::MAX, 0);
+    for (y, row) in pixels.chunks_exact(stride).enumerate() {
+        let Some(first) = row.iter().position(|pixel| pixel.a != 0) else {
+            continue;
+        };
+        let last = row.iter().rposition(|pixel| pixel.a != 0).unwrap_or(first);
+        left = left.min(first);
+        right = right.max(last);
+        top = top.min(y);
+        bottom = y;
+    }
+    if top == usize::MAX {
+        return None;
+    }
+    let to_u32 = |value: usize| u32::try_from(value).ok();
+    Some(Rect::new(
+        to_u32(left)?,
+        to_u32(top)?,
+        to_u32(right - left + 1)?,
+        to_u32(bottom - top + 1)?,
+    ))
+}
+
+/// The overlap `[start, end)` of the span `pos..pos + len` (clipped to
+/// `0..limit`) with the span `from..from + extent`, `None` when empty.
+fn span_overlap(pos: u32, len: u32, limit: u32, from: u32, extent: u32) -> Option<(u32, u32)> {
+    let span_end = pos.saturating_add(len.min(limit.saturating_sub(pos)));
+    let start = pos.max(from);
+    let end = span_end.min(from.saturating_add(extent));
+    (start < end).then_some((start, end))
+}
+
 /// Clips a span of `len` pixels placed at `pos` against `0..limit`.
 /// Returns `(source pixels skipped, first destination pixel, visible length)`,
 /// or `None` when nothing is visible.
@@ -422,7 +498,99 @@ mod tests {
         let mut texture = Texture::from_rgba(4, 4, vec![Color::RED; 16]).unwrap();
         texture.pixels[5] = Color::TRANSPARENT;
         texture.pixels[2 * 4 + 3] = Color::rgba(0, 0, 255, 100);
+        texture.refresh_content_bounds();
         texture
+    }
+
+    /// A `w` x `h` texture, transparent but for the opaque `rect`.
+    fn margined(w: u32, h: u32, rect: Rect) -> Texture {
+        let pixels = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let inside = x >= rect.x
+                    && x < rect.x + rect.width
+                    && y >= rect.y
+                    && y < rect.y + rect.height;
+                if inside {
+                    Color::rgb(u8::try_from(x).unwrap(), u8::try_from(y).unwrap(), 9)
+                } else {
+                    Color::TRANSPARENT
+                }
+            })
+            .collect();
+        Texture::from_rgba(w, h, pixels).unwrap()
+    }
+
+    #[test]
+    fn content_bounds_are_the_tight_box_of_the_visible_pixels() {
+        let clear = Texture::from_rgba(4, 3, vec![Color::TRANSPARENT; 12]).unwrap();
+        assert_eq!(clear.content_bounds(), None);
+        assert_eq!(Texture::default().content_bounds(), None);
+        let full = Texture::from_rgba(2, 2, vec![Color::RED; 4]).unwrap();
+        assert_eq!(full.content_bounds(), Some(Rect::new(0, 0, 2, 2)));
+        let boxed = margined(8, 6, Rect::new(2, 1, 3, 4));
+        assert_eq!(boxed.content_bounds(), Some(Rect::new(2, 1, 3, 4)));
+        // One pixel with a tiny alpha counts as content.
+        let mut faint = Texture::from_rgba(5, 5, vec![Color::TRANSPARENT; 25]).unwrap();
+        faint.pixels[3 * 5 + 4] = Color::rgba(1, 2, 3, 1);
+        assert_eq!(faint.content_bounds(), None, "stale until refreshed");
+        faint.refresh_content_bounds();
+        assert_eq!(faint.content_bounds(), Some(Rect::new(4, 3, 1, 1)));
+    }
+
+    #[test]
+    fn blitting_skips_the_transparent_margins_without_changing_a_pixel() {
+        let boxed = margined(12, 9, Rect::new(3, 2, 5, 4));
+        let clear = Texture::from_rgba(12, 9, vec![Color::TRANSPARENT; 108]).unwrap();
+        let backdrop = Color::rgb(7, 7, 7);
+        let srcs = [
+            Rect::new(0, 0, 12, 9),
+            Rect::new(2, 1, 4, 3),
+            Rect::new(5, 4, 20, 20),
+            Rect::new(0, 0, 3, 9),
+            Rect::new(8, 0, 4, 9),
+            Rect::new(11, 8, 1, 1),
+            Rect::new(40, 40, 3, 3),
+        ];
+        for src in srcs {
+            for (dx, dy) in [(0, 0), (-2, -1), (10, 7), (-30, 3), (4, 4)] {
+                for (opacity, offsets) in [(255, [0; 3]), (128, [0; 3]), (255, [20, -30, 0])] {
+                    let draw = |texture: &Texture| {
+                        let mut frame = FrameBuffer::new(14, 10);
+                        frame.clear(backdrop);
+                        texture.blit_rect_toned(&mut frame, dx, dy, src, opacity, offsets);
+                        frame
+                    };
+                    // The reference blit of the same pixels, margins included,
+                    // row by row through the per-pixel path.
+                    let mut expected = FrameBuffer::new(14, 10);
+                    expected.clear(backdrop);
+                    for sy in src.y..(src.y + src.height).min(boxed.height) {
+                        for sx in src.x..(src.x + src.width).min(boxed.width) {
+                            let px = boxed.get_pixel(sx, sy);
+                            if px.a == 0 {
+                                continue;
+                            }
+                            let one = Texture::from_rgba(1, 1, vec![px]).unwrap();
+                            let at = (
+                                dx + i32::try_from(sx - src.x).unwrap(),
+                                dy + i32::try_from(sy - src.y).unwrap(),
+                            );
+                            one.blit_rect_toned(
+                                &mut expected,
+                                at.0,
+                                at.1,
+                                Rect::new(0, 0, 1, 1),
+                                opacity,
+                                offsets,
+                            );
+                        }
+                    }
+                    assert_eq!(draw(&boxed), expected, "{src:?} at ({dx}, {dy})");
+                    assert_eq!(draw(&clear).pixels, vec![backdrop; 140]);
+                }
+            }
+        }
     }
 
     #[test]

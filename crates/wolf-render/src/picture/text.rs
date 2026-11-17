@@ -253,11 +253,7 @@ pub(super) fn logical_blocks(
             }
         }
     }
-    Texture {
-        width: canvas.width,
-        height: canvas.height,
-        pixels: canvas.pixels,
-    }
+    Texture::from_rgba(canvas.width, canvas.height, canvas.pixels).unwrap_or_default()
 }
 
 /// The glyphs of `laid_out` in white on a transparent image its size, for
@@ -278,11 +274,7 @@ pub(super) fn text_texture(
         blend: BlendMode::Normal,
     };
     draw_text_box(&mut canvas, laid_out, fonts, images, (0, 0), (paint, pass));
-    Texture {
-        width: canvas.width,
-        height: canvas.height,
-        pixels: canvas.pixels,
-    }
+    Texture::from_rgba(canvas.width, canvas.height, canvas.pixels).unwrap_or_default()
 }
 
 /// How far a stroke of `laid_out` can reach past its layout box on any side:
@@ -373,11 +365,7 @@ pub(super) fn padded_text_texture(
         pixels.extend_from_slice(&canvas.pixels[start..start + width as usize]);
     }
     (
-        Texture {
-            width,
-            height,
-            pixels,
-        },
+        Texture::from_rgba(width, height, pixels).unwrap_or_default(),
         margin,
     )
 }

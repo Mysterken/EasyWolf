@@ -1245,6 +1245,13 @@ pub mod picture_field {
     pub const VIDEO_DURATION: i32 = 22;
     /// The drawing order, [`super::Picture::z_order`] (case 23).
     pub const Z_ORDER: i32 = 23;
+    /// The picture's red color percentage, [`super::PictureLook::color`]`[0]`
+    /// (case 27, `100` unchanged).
+    pub const COLOR_R: i32 = 27;
+    /// The picture's green color percentage (case 28).
+    pub const COLOR_G: i32 = 28;
+    /// The picture's blue color percentage (case 29).
+    pub const COLOR_B: i32 = 29;
 }
 
 /// What field `field` of command 124 reads from `picture` (`None`: no
@@ -1268,7 +1275,10 @@ pub mod picture_field {
 /// - 21 and 22, a video's position and length in milliseconds, as the host's
 ///   [`PictureMetrics::video_timing`] gives them for a file picture; 0 when it
 ///   plays no video under `id`;
-/// - 23, the Z-order ([`Picture::z_order`]).
+/// - 23, the Z-order ([`Picture::z_order`]);
+/// - 27..=29, the current interpolated color percentages red, green and blue
+///   (`0..=200`, `100` unchanged), without the active command 290 flash /
+///   color adjustment offsets.
 ///
 /// A size the host cannot measure (no [`PictureMetrics`], or an image that
 /// does not load) reads 0, and a string picture's "String Display Done?"
@@ -1279,7 +1289,7 @@ pub mod picture_field {
 ///   lies on the picture ([`Picture::is_under`]), else 0. Provisional: the
 ///   hit test is not confirmed in Game.exe.
 ///
-/// `None` (not answered) for the fields after 23.
+/// `None` (not answered) for fields 24..=26 and those after 29.
 pub fn picture_info(
     id: i32,
     picture: Option<&Picture>,
@@ -1288,8 +1298,9 @@ pub fn picture_info(
     mouse: (i32, i32),
 ) -> Option<i32> {
     use picture_field::{
-        ANGLE, BOTTOM_RIGHT_Y, HEIGHT, IN_USE, MOUSE_HOVER, OPACITY, PATTERN, SCALE, SCALE_HEIGHT,
-        SCALE_WIDTH, STRING_DONE, TOP_LEFT_X, VIDEO_DURATION, VIDEO_POSITION, WIDTH, X, Y, Z_ORDER,
+        ANGLE, BOTTOM_RIGHT_Y, COLOR_B, COLOR_G, COLOR_R, HEIGHT, IN_USE, MOUSE_HOVER, OPACITY,
+        PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH, STRING_DONE, TOP_LEFT_X, VIDEO_DURATION,
+        VIDEO_POSITION, WIDTH, X, Y, Z_ORDER,
     };
     let Some(picture) = picture else {
         return Some(if field == IN_USE { 0 } else { -1 });
@@ -1334,6 +1345,9 @@ pub fn picture_info(
             picture.corner_field(corner)
         }
         Z_ORDER => picture.z_order,
+        COLOR_R => look.color[0],
+        COLOR_G => look.color[1],
+        COLOR_B => look.color[2],
         MOUSE_HOVER => i32::from(picture.is_under(mouse, metrics)),
         _ => return None,
     })

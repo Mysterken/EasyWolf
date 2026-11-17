@@ -2957,3 +2957,122 @@ fn unscaled_rows_match_per_pixel_blends() {
         }
     }
 }
+
+/// `draw_rotated` as it was before the scanline clipping: every pixel of the
+/// bounding box maps back with two divisions.
+fn draw_rotated_reference(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    rotation: blit::Rotation,
+    paint: blit::Paint,
+) {
+    let blit::Rotation {
+        pivot,
+        scale: (scale_x, scale_y),
+        flip: (flip_x, flip_y),
+        angle,
+    } = rotation;
+    let prepared = blit::PreparedPaint::from_paint(paint);
+    let (sin, cos) = (f64::from(angle) * blit::RADIANS_PER_TENTH).sin_cos();
+    let (w, h) = (f64::from(src.width), f64::from(src.height));
+    let origin = (f64::from(src.width / 2), f64::from(src.height / 2));
+    let (px, py) = (f64::from(pivot.0), f64::from(pivot.1));
+    let signed_x = if flip_x { -scale_x } else { scale_x };
+    let signed_y = if flip_y { -scale_y } else { scale_y };
+    for row in 0..i32::try_from(dest.height).unwrap() {
+        for col in 0..i32::try_from(dest.width).unwrap() {
+            let (rx, ry) = (f64::from(col) + 0.5 - px, f64::from(row) + 0.5 - py);
+            let u = (rx * cos + ry * sin) / signed_x + origin.0;
+            let v = (ry * cos - rx * sin) / signed_y + origin.1;
+            if !(0.0..w).contains(&u) || !(0.0..h).contains(&v) {
+                continue;
+            }
+            let (sx, sy) = (
+                u32::try_from(blit::trunc_to_i32(u)).unwrap(),
+                u32::try_from(blit::trunc_to_i32(v)).unwrap(),
+            );
+            let texel = texture.get_pixel(
+                src.x + sx.min(src.width - 1),
+                src.y + sy.min(src.height - 1),
+            );
+            if let Some(mut dp) =
+                dest.get_pixel(u32::try_from(col).unwrap(), u32::try_from(row).unwrap())
+            {
+                prepared.blend_pixel(texel, &mut dp);
+                dest.set_pixel(col, row, dp);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_scanline_clipped_rotation_matches_the_per_pixel_reference() {
+    let sheet = numbered();
+    let (sheet_w, sheet_h) = (sheet.width, sheet.height);
+    let paint = blit::Paint {
+        opacity: 255,
+        color: [100; 3],
+        tint: [0; 3],
+        blend: BlendMode::Normal,
+    };
+    let mut compared = 0;
+    for src in [
+        Rect::new(0, 0, sheet_w, sheet_h),
+        Rect::new(1, 0, sheet_w.saturating_sub(2).max(1), sheet_h),
+    ] {
+        for angle in [0, 1, 450, 900, 1234, 1800, 2700, 3599, 3600, -450] {
+            for scale in [(1.0, 1.0), (0.37, 2.5), (3.0, 3.0), (0.5, 0.25)] {
+                for flip in [(false, false), (true, false), (false, true)] {
+                    for pivot in [(0, 0), (11, 7), (-5, 20), (40, 40)] {
+                        let rotation = blit::Rotation {
+                            pivot,
+                            scale,
+                            flip,
+                            angle,
+                        };
+                        let mut fast = FrameBuffer::new(32, 24);
+                        fast.clear(Color::rgb(0, 0, 100));
+                        let mut slow = fast.clone();
+                        blit::draw_rotated(&mut fast, &sheet, src, rotation, paint);
+                        draw_rotated_reference(&mut slow, &sheet, src, rotation, paint);
+                        assert_eq!(fast, slow, "{src:?} {rotation:?}");
+                        compared += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(compared, 960);
+}
+
+#[test]
+fn a_rotation_of_a_cell_clear_of_the_content_draws_nothing() {
+    // Opaque only in the left 2 x 2 corner of a 8 x 4 sheet.
+    let mut pixels = vec![Color::TRANSPARENT; 32];
+    for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        pixels[y * 8 + x] = Color::RED;
+    }
+    let sheet = Texture::from_rgba(8, 4, pixels).unwrap();
+    let rotation = blit::Rotation {
+        pivot: (8, 8),
+        scale: (1.0, 1.0),
+        flip: (false, false),
+        angle: 300,
+    };
+    let paint = blit::Paint {
+        opacity: 255,
+        color: [100; 3],
+        tint: [0; 3],
+        blend: BlendMode::Normal,
+    };
+    let mut frame = FrameBuffer::new(16, 16);
+    frame.clear(Color::rgb(0, 0, 255));
+    let before = frame.clone();
+    // The right cell has no content.
+    blit::draw_rotated(&mut frame, &sheet, Rect::new(4, 0, 4, 4), rotation, paint);
+    assert_eq!(frame, before);
+    // The left cell does.
+    blit::draw_rotated(&mut frame, &sheet, Rect::new(0, 0, 4, 4), rotation, paint);
+    assert_ne!(frame, before);
+}

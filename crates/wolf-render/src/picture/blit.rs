@@ -275,6 +275,18 @@ pub(super) fn draw_rotated(
     if src.width == 0 || src.height == 0 || scale_x <= 0.0 || scale_y <= 0.0 || paint.opacity == 0 {
         return;
     }
+    // Transparent texels draw nothing: a `src` clear of the content is skipped.
+    let Some(bounds) = texture.content_bounds() else {
+        return;
+    };
+    let clear_of = |pos: u32, len: u32, from: u32, extent: u32| {
+        pos.saturating_add(len) <= from || pos >= from.saturating_add(extent)
+    };
+    if clear_of(src.x, src.width, bounds.x, bounds.width)
+        || clear_of(src.y, src.height, bounds.y, bounds.height)
+    {
+        return;
+    }
     let prepared = PreparedPaint::from_paint(paint);
     let (sin, cos) = (f64::from(angle) * RADIANS_PER_TENTH).sin_cos();
     let (w, h) = (f64::from(src.width), f64::from(src.height));
@@ -300,6 +312,10 @@ pub(super) fn draw_rotated(
     };
     let rows = span(|corner| corner.1, dest.height);
     let columns = span(|corner| corner.0, dest.width);
+    // The inverse turn and scale of a frame pixel's center are affine in the
+    // column: `u = u_at_0 + col * du_dx`, `v = v_at_0 + col * dv_dx`.
+    let (inv_sx, inv_sy) = (1.0 / signed_x, 1.0 / signed_y);
+    let (du_dx, dv_dx) = (cos * inv_sx, -sin * inv_sy);
     let dest_width = dest.width as usize;
     for row in rows {
         let ry = f64::from(row) + 0.5 - py;
@@ -309,18 +325,27 @@ pub(super) fn draw_rotated(
         let Some(dst_row) = dest.pixels.get_mut(uy * dest_width..(uy + 1) * dest_width) else {
             continue;
         };
-        for col in columns.clone() {
-            let rx = f64::from(col) + 0.5 - px;
-            // The inverse turn, then the inverse scale.
-            let u = (rx * cos + ry * sin) / signed_x + origin.0;
-            let v = (ry * cos - rx * sin) / signed_y + origin.1;
+        let u_at_0 = ((0.5 - px) * cos + ry * sin) * inv_sx + origin.0;
+        let v_at_0 = (ry * cos - (0.5 - px) * sin) * inv_sy + origin.1;
+        let Some((first, end)) = active_columns(&columns, (u_at_0, du_dx, w), (v_at_0, dv_dx, h))
+        else {
+            continue;
+        };
+        let (Ok(from), Ok(to)) = (usize::try_from(first), usize::try_from(end)) else {
+            continue;
+        };
+        let Some(span_row) = dst_row.get_mut(from..to) else {
+            continue;
+        };
+        for (col, dp) in (first..end).zip(span_row) {
+            let at = f64::from(col);
+            let (u, v) = (u_at_0 + at * du_dx, v_at_0 + at * dv_dx);
             if !(0.0..w).contains(&u) || !(0.0..h).contains(&v) {
                 continue;
             }
-            let (Ok(sx), Ok(sy), Ok(ux)) = (
+            let (Ok(sx), Ok(sy)) = (
                 u32::try_from(trunc_to_i32(u)),
                 u32::try_from(trunc_to_i32(v)),
-                usize::try_from(col),
             ) else {
                 continue;
             };
@@ -328,11 +353,38 @@ pub(super) fn draw_rotated(
                 src.x + sx.min(src.width - 1),
                 src.y + sy.min(src.height - 1),
             );
-            if let Some(dp) = dst_row.get_mut(ux) {
-                prepared.blend_pixel(texel, dp);
-            }
+            prepared.blend_pixel(texel, dp);
         }
     }
+}
+
+/// The columns of `columns` where `value + col * slope` may lie in `0.0..limit`
+/// for both `(value, slope, limit)` lines, `None` when there are none: the
+/// half-planes of the two coordinates intersected along the scanline. The
+/// range is widened by one column each side so rounding at an edge never drops
+/// a pixel; the caller still tests every pixel it visits.
+fn active_columns(
+    columns: &std::ops::Range<i32>,
+    (u0, du, u_limit): (f64, f64, f64),
+    (v0, dv, v_limit): (f64, f64, f64),
+) -> Option<(i32, i32)> {
+    let (mut first, mut end) = (columns.start, columns.end);
+    for (value, slope, limit) in [(u0, du, u_limit), (v0, dv, v_limit)] {
+        let (low, high) = if slope == 0.0 {
+            // Constant along the row: all of it or none.
+            if !(0.0..limit).contains(&value) {
+                return None;
+            }
+            continue;
+        } else {
+            let (a, b) = (-value / slope, (limit - value) / slope);
+            (a.min(b), a.max(b))
+        };
+        // `col >= low` and `col <= high` (the open end is kept, then tested).
+        first = first.max(trunc_to_i32(low.floor()).saturating_sub(1));
+        end = end.min(trunc_to_i32(high.ceil()).saturating_add(2));
+    }
+    (first < end).then_some((first, end))
 }
 
 /// Draws `src` of `texture` stretched to the quad `corners` (top-left,

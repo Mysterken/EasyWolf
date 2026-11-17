@@ -637,6 +637,7 @@ fn a_transparent_base_tile_zero_is_never_drawn_under_autotiles() {
             ground.pixels[(y * ground.width + x) as usize] = Color::TRANSPARENT;
         }
     }
+    ground.refresh_content_bounds();
     let hole = Texture::from_rgba(
         4,
         AUTOTILE_ROWS * 4,

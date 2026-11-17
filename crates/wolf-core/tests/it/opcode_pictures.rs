@@ -378,6 +378,55 @@ fn info_reads_pictures() {
 }
 
 #[test]
+fn info_reads_the_picture_color_percentages_in_fields_27_to_29() {
+    use wolf_core::picture::PictureChange;
+    let mut world = EventWorld::default();
+    // A shown picture whose color is already at `[200, 0, 50]`.
+    world.pictures.apply(wolf_core::picture::PictureCommand {
+        ids: (3, 3),
+        delay: 0,
+        action: wolf_core::picture::PictureAction::Show {
+            source: wolf_core::picture::PictureSource::File("Picture/A.png".to_owned()),
+            change: PictureChange {
+                color: Some([200, 0, 50]),
+                ..PictureChange::default()
+            },
+        },
+    });
+    let commands = [
+        // `=` (0x4000): the channel as is.
+        command(124, &[2_000_000, 0x4000, 3, 27]),
+        command(124, &[2_000_001, 0x4000, 3, 28]),
+        command(124, &[2_000_002, 0x4000, 3, 29]),
+        // `-=` (0x4200) from 1000.
+        command(121, &[2_000_003, 1000, 0, 0]),
+        command(121, &[2_000_004, 1000, 0, 0]),
+        command(121, &[2_000_005, 1000, 0, 0]),
+        command(124, &[2_000_003, 0x4200, 3, 27]),
+        command(124, &[2_000_004, 0x4200, 3, 28]),
+        command(124, &[2_000_005, 0x4200, 3, 29]),
+        // A missing picture reads -1.
+        command(124, &[2_000_006, 0x4000, 8, 27]),
+    ];
+    let mut world = run_to_end(&commands, world);
+    let v = |world: &EventWorld, n| world.variables.get_int(SCOPE, 2_000_000 + n);
+    assert_eq!([v(&world, 0), v(&world, 1), v(&world, 2)], [200, 0, 50]);
+    assert_eq!([v(&world, 3), v(&world, 4), v(&world, 5)], [800, 1000, 950]);
+    assert_eq!(v(&world, 6), -1);
+    // A picture shown without a color change reads 100 for each channel.
+    world = run_to_end(
+        &[
+            picture(&[0x20, 4, 0, 0, 0, 1, 255, 0, 0], "x"),
+            command(124, &[2_000_000, 0x4000, 4, 27]),
+            command(124, &[2_000_001, 0x4000, 4, 28]),
+            command(124, &[2_000_002, 0x4000, 4, 29]),
+        ],
+        world,
+    );
+    assert_eq!([v(&world, 0), v(&world, 1), v(&world, 2)], [100; 3]);
+}
+
+#[test]
 fn info_field_8_hit_tests_the_picture_at_the_mouse_position() {
     // A text picture "1234" at (40, 30): 24 x 12 pixels, top-left anchor.
     let hover_at = |mouse: (i32, i32), id: i32| {
