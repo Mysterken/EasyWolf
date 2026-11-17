@@ -352,7 +352,7 @@ fn saves_written_read_back_and_loaded() {
             file: "BGM/Battle.ogg".into(),
             volume: 110,
             pitch: 90,
-            fade: 0,
+            fade: 20,
             start: 0,
             loop_start: 0,
             pan: 0,

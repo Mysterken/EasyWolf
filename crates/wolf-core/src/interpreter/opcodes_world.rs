@@ -119,6 +119,11 @@ pub(super) fn write_save_command(command: &EventCommand, scope: &Scope<'_>, save
     };
     true
 }
+/// Frames the music of a loaded game fades over. The original runtime restarts the saved BGM and
+/// BGS one frame after the load with a 20-frame fade, the length of the load's own screen
+/// transition.
+const LOAD_MUSIC_FADE: i32 = 20;
+
 /// The music a loaded save plays: its BGM list row, else its file at the
 /// levels the save held (100 % for an engine save), else none.
 pub(super) fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
@@ -126,7 +131,7 @@ pub(super) fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
         file,
         volume,
         pitch,
-        fade: 0,
+        fade: LOAD_MUSIC_FADE,
         start: 0,
         loop_start: 0,
         pan,
@@ -151,7 +156,9 @@ pub(super) fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
                 levels.pan,
             )
         }
-        None => BgmChange::Stop { fade: 0 },
+        None => BgmChange::Stop {
+            fade: LOAD_MUSIC_FADE,
+        },
     }
 }
 /// Puts a loaded save's state into the world: its variables (the

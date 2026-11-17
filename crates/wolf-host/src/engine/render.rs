@@ -402,8 +402,9 @@ impl EngineHost {
     pub fn render(&mut self) {
         self.sync_text_variables();
         if self.boot_veil {
-            // A load on the first tick restores a scene the player never saw: the screen it
-            // fades in from is blank, and the scene's pictures are not drawn over it.
+            // A load on the first tick restores a scene the player never saw, and the game
+            // goes on to its title: the screen stays blank while the fade runs, with neither
+            // the restored pictures nor the map behind them.
             self.framebuffer.clear(self.clear_color);
             self.upscale_scene();
             self.extended_scene = None;
