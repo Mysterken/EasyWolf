@@ -200,10 +200,51 @@ fn text_pictures_expand_their_codes() {
     ]);
     assert!(world.pictures.get(1).is_some(), "erase waits its delay");
     let mut world = world;
+    // The delay counts down at the end of the frame that queued it, then
+    // runs three frames later.
     for _ in 0..3 {
         world.pictures.tick();
     }
+    assert!(world.pictures.get(1).is_some(), "not before its delay");
+    world.pictures.tick();
     assert!(world.pictures.get(1).is_none());
+}
+
+#[test]
+fn a_delayed_erase_fires_on_the_frame_the_same_length_wait_resumes() {
+    // a Wolf game CE 109 (the inn scene) through CE 92: a fade-out move, an
+    // `Erase` with a delay of 60, `Wait 60`, then the next show of the same
+    // picture. Game.exe's picture tick (the end of the frame, after the
+    // interpreter) tests the remaining delay before counting down, so the
+    // erase runs at the end of frame 60, the frame the wait resumes on:
+    // the new show is erased at once instead of staying on the screen.
+    let mut world = EventWorld::default();
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(
+        SCOPE,
+        &[
+            picture(&[0, 1, 0, 1, 1, 0, 255, 0, 0, 100, 0], "Picture/Black.png"),
+            // Erase: `[header, id, ticks, delay]`.
+            command(150, &[2, 1, 0, 60]),
+            command(180, &[60]),
+            picture(&[0, 1, 80, 1, 1, 0, 255, 0, 0, 100, 0], "Picture/Black.png"),
+        ],
+    );
+    for frame in 0..=60 {
+        interpreter.resume(NONE, &mut world);
+        assert!(
+            world.pictures.get(1).is_some(),
+            "frame {frame}: shown until the end-of-frame tick"
+        );
+        // The end of the frame, as `EventRunner::step` ticks the pictures.
+        world.pictures.tick();
+        assert_eq!(
+            world.pictures.get(1).is_some(),
+            frame < 60,
+            "after the tick of frame {frame}"
+        );
+    }
+    assert!(!interpreter.is_running());
 }
 
 #[test]
