@@ -307,6 +307,9 @@ pub struct DesktopApp {
     /// The frame generation the settings froze the game on, once that frame was drawn: drawing
     /// it again at every redraw of the open modal is what is skipped.
     frozen_at: Option<u64>,
+    /// At least one tick has been simulated: until then the host still shows its state before
+    /// `Update()`, which Game.exe never presents (it runs a tick before its first draw).
+    has_stepped: bool,
     /// The presentation and pacing switches of the command line.
     options: PacingOptions,
     /// When the host was made: the clock the HUD's frame rate counts by.
@@ -398,6 +401,7 @@ impl DesktopApp {
             vsync: None,
             audio_probe: None,
             frozen_at: None,
+            has_stepped: false,
             options,
             started,
             presenter: None,
@@ -1126,6 +1130,7 @@ impl ApplicationHandler for DesktopApp {
                 if let Some((due, ticks)) = locked {
                     self.run_ticks(ticks, due.unwrap_or_else(Instant::now));
                 }
+                self.ensure_first_tick();
                 self.sync_extend_aspect();
                 // The settings stand the game still: the frame shown is the one it froze on, drawn
                 // once, not again at every frame of a drag on the modal.
@@ -1260,6 +1265,14 @@ impl DesktopApp {
         self.audio_probe = probe;
     }
 
+    /// Runs one tick when none has run yet, so the first frame drawn is the one after the first
+    /// `Update()` and not the bare initial map (a one-frame flash of Map 0 before the title).
+    fn ensure_first_tick(&mut self) {
+        if !self.has_stepped {
+            self.run_ticks(1, Instant::now());
+        }
+    }
+
     /// Simulates `ticks` ticks with the input the window has seen so far; the first
     /// was scheduled for `first_due`.
     fn run_ticks(&mut self, ticks: u32, first_due: Instant) {
@@ -1286,6 +1299,7 @@ impl DesktopApp {
             // Taps made and released since the last tick still count for this one.
             ..self.input_map.sample_and_clear()
         };
+        self.has_stepped = true;
         let began = Instant::now();
         // The developer fast-forward runs several ticks for each one that is due.
         let simulated = ticks.saturating_mul(self.session.tick_multiplier(self.fast_forward_held));
@@ -1461,6 +1475,32 @@ mod tests {
 
     fn rig(tag: &str) -> Rig {
         rig_with(tag, PlayerSettings::default())
+    }
+
+    #[test]
+    fn the_first_frame_is_drawn_after_one_tick() {
+        let mut rig = rig("first-tick");
+        assert!(!rig.app.has_stepped);
+        // A redraw before any tick is due still simulates one.
+        rig.app.ensure_first_tick();
+        assert!(rig.app.has_stepped);
+        // Later redraws leave the pacing to the schedule: no extra tick.
+        let before = rig.app.host.frame_generation();
+        rig.app.ensure_first_tick();
+        assert_eq!(rig.app.host.frame_generation(), before);
+    }
+
+    #[test]
+    fn a_tick_held_by_the_settings_modal_is_not_a_first_tick() {
+        let mut rig = rig("first-tick-frozen");
+        assert!(key(&mut rig.app, KeyCode::F2));
+        assert!(rig.app.session.freezes_game());
+        rig.app.ensure_first_tick();
+        assert!(!rig.app.has_stepped);
+        // Closed again, the next redraw runs it.
+        assert!(key(&mut rig.app, KeyCode::F2));
+        rig.app.ensure_first_tick();
+        assert!(rig.app.has_stepped);
     }
 
     fn key(app: &mut DesktopApp, code: KeyCode) -> bool {
