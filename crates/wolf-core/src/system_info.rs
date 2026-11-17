@@ -436,6 +436,12 @@ pub const SYSTEM_SHOW_CHOICE_WINDOW: u32 = 14;
 /// System variable 8 "Base Font Size": the size message and choice windows
 /// start their text at.
 pub const SYSTEM_BASE_FONT_SIZE: u32 = 8;
+
+/// System variable 40, where Game.exe draws the typed text of a keyboard input (command 122
+/// source 3): its left edge, in logical pixels. Events write it.
+pub const SYSTEM_KEYBOARD_INPUT_X: u32 = 40;
+/// System variable 41, the top edge of the keyboard input text; see [`SYSTEM_KEYBOARD_INPUT_X`].
+pub const SYSTEM_KEYBOARD_INPUT_Y: u32 = 41;
 /// System variables 15 / 16 "Direction Key Repeat First / Next Wait
 /// (frames)" (setters
 /// keep them at 1 or more), read by the key repeat of `Input::update`.

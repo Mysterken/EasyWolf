@@ -20,8 +20,8 @@ use wolf_core::system_info::{
     FontMode, SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X,
     SYSTEM_CHOICE_MARGIN_Y, SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X,
     SYSTEM_CHOICE_WINDOW_Y, SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_FONT_THICKNESS,
-    SYSTEM_LINE_SPACING, SYSTEM_MESSAGE_WINDOW_X, SYSTEM_MESSAGE_WINDOW_Y,
-    SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
+    SYSTEM_KEYBOARD_INPUT_X, SYSTEM_KEYBOARD_INPUT_Y, SYSTEM_LINE_SPACING, SYSTEM_MESSAGE_WINDOW_X,
+    SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
 };
 use wolf_core::system_info::{SYSTEM_STRING_TITLE_BAR, SYSTEM_TOUCH_TO_MOUSE, title_bar};
 use wolf_core::{
@@ -39,12 +39,13 @@ use wolf_render::debug_overlay;
 use wolf_render::{
     AudioLevels, AudioStatus, AudioTelemetry, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook,
     ChoicePlacement, Color, ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook,
-    CursorPulse, DiagnosticHud, FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages,
-    MessageOrigin, OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder, PictureSlot,
-    PictureStack, RenderEntity, Scene, SceneInsets, Shadow, SheetLayout, StreamProgress, TapRing,
-    Texture, TileMapView, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
-    apply_screen_tone, apply_transition, event_entities_indexed, message_window_rect,
-    render_choices_colored, render_message, render_scene_stacked, render_scene_with,
+    CursorPulse, DiagnosticHud, EntryColors, FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView,
+    InlineImages, MessageOrigin, OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder,
+    PictureSlot, PictureStack, Preedit, RenderEntity, Scene, SceneInsets, Shadow, SheetLayout,
+    StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle, apply_rule_transition,
+    apply_screen_flash, apply_screen_tone, apply_transition, event_entities_indexed,
+    message_window_rect, render_choices_colored, render_key_input_at, render_message,
+    render_scene_stacked, render_scene_with,
 };
 
 use crate::assets::{
@@ -1159,9 +1160,13 @@ impl EngineHost {
             self.panorama_accum.1 += spec.speed_y as f32 / PANORAMA_SPEED_UNITS;
         }
         self.update_fog();
-        // The input box takes the keys while it is open.
+        // The input box takes the keys while it is open; the mouse still reaches the game
+        // (a click on its own OK button answers through command 125).
         let mut input = if self.text_entry.is_some() {
-            InputSnapshot::default()
+            InputSnapshot {
+                mouse: self.input.mouse,
+                ..InputSnapshot::default()
+            }
         } else {
             self.input
         };
