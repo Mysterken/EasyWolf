@@ -298,6 +298,9 @@ pub struct FontFace {
 #[derive(Debug, Clone, Default)]
 pub struct FontLibrary {
     db: fontdb::Database,
+    /// The `nameID 1` family of each face (what GDI matches besides `nameID 16`, which
+    /// `fontdb` keeps instead of it when a font has both).
+    gdi_families: std::collections::HashMap<fontdb::ID, Vec<String>>,
 }
 
 impl FontLibrary {
@@ -326,6 +329,24 @@ impl FontLibrary {
             }
         }
         self.db.load_font_data(bytes);
+        self.index_gdi_families();
+    }
+
+    /// Reads the `nameID 1` families of the faces added since the last call.
+    fn index_gdi_families(&mut self) {
+        let ids: Vec<fontdb::ID> = self
+            .db
+            .faces()
+            .map(|face| face.id)
+            .filter(|id| !self.gdi_families.contains_key(id))
+            .collect();
+        for id in ids {
+            let names = self
+                .db
+                .with_face_data(id, name_id_1_families)
+                .unwrap_or_default();
+            self.gdi_families.insert(id, names);
+        }
     }
 
     /// The fonts installed on the host: the platform's font folders and
@@ -339,6 +360,7 @@ impl FontLibrary {
             .get_or_init(|| {
                 let mut library = Self::new();
                 library.db.load_system_fonts();
+                library.index_gdi_families();
                 #[cfg(target_os = "android")]
                 {
                     for dir in ANDROID_FONT_DIRS
@@ -348,6 +370,7 @@ impl FontLibrary {
                     {
                         library.db.load_fonts_dir(dir);
                     }
+                    library.index_gdi_families();
                 }
                 for dir in HOST_WINDOWS_FONT_DIRS
                     .map(std::path::Path::new)
@@ -391,6 +414,7 @@ impl FontLibrary {
         if !found {
             self.db.load_fonts_dir(dir);
         }
+        self.index_gdi_families();
     }
 
     /// Adds the `*.ttf`, `*.otf` and `*.ttc` files found under each of
@@ -400,6 +424,7 @@ impl FontLibrary {
         for dir in dirs.iter().filter(|dir| dir.is_dir()) {
             self.db.load_fonts_dir(dir);
         }
+        self.index_gdi_families();
     }
 
     /// The number of faces.
@@ -440,24 +465,27 @@ impl FontLibrary {
         if wanted.is_empty() {
             return None;
         }
-        let face = self
-            .db
-            .faces()
-            .filter(|face| {
-                face.families
-                    .iter()
-                    .any(|(name, _)| family_key(name) == wanted)
-            })
-            .min_by_key(|face| {
-                (
-                    face.style != fontdb::Style::Normal,
-                    face.stretch != fontdb::Stretch::Normal,
-                    face.weight.0.abs_diff(weight.0),
-                    // A tie goes to the heavier face, as GDI's matcher does (Segoe UI at
-                    // 500: Regular and Semibold are both 100 away, Semibold is drawn).
-                    std::cmp::Reverse(face.weight.0),
-                )
-            })?;
+        let face =
+            self.db
+                .faces()
+                .filter(|face| {
+                    face.families
+                        .iter()
+                        .any(|(name, _)| family_key(name) == wanted)
+                        || self.gdi_families.get(&face.id).is_some_and(|names| {
+                            names.iter().any(|name| family_key(name) == wanted)
+                        })
+                })
+                .min_by_key(|face| {
+                    (
+                        face.style != fontdb::Style::Normal,
+                        face.stretch != fontdb::Stretch::Normal,
+                        face.weight.0.abs_diff(weight.0),
+                        // A tie goes to the heavier face, as GDI's matcher does (Segoe UI at
+                        // 500: Regular and Semibold are both 100 away, Semibold is drawn).
+                        std::cmp::Reverse(face.weight.0),
+                    )
+                })?;
         let name = face.families.first().map(|(name, _)| name.clone())?;
         let weight = face.weight.0;
         self.db.with_face_data(face.id, |bytes, index| FontFace {
@@ -467,6 +495,73 @@ impl FontLibrary {
             weight,
         })
     }
+}
+
+/// The `nameID 1` (GDI family) strings of face `index` of the font file `data`, from its `name`
+/// table: UTF-16BE of the Unicode and Windows platforms, and the ASCII of the Macintosh one. Never
+/// `nameID 4` (full name) or `nameID 6` (`PostScript` name). A malformed table gives what was read.
+fn name_id_1_families(data: &[u8], index: u32) -> Vec<String> {
+    fn u16_at(data: &[u8], at: usize) -> Option<usize> {
+        let bytes = data.get(at..at.checked_add(2)?)?;
+        Some(usize::from(u16::from_be_bytes([bytes[0], bytes[1]])))
+    }
+    fn u32_at(data: &[u8], at: usize) -> Option<usize> {
+        let bytes = data.get(at..at.checked_add(4)?)?;
+        usize::try_from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])).ok()
+    }
+    let mut names = Vec::new();
+    let _: Option<()> = (|| {
+        let font = if data.starts_with(b"ttcf") {
+            u32_at(
+                data,
+                12usize.checked_add(usize::try_from(index).ok()?.checked_mul(4)?)?,
+            )?
+        } else {
+            0
+        };
+        let tables = u16_at(data, font.checked_add(4)?)?;
+        let table = (0..tables).find_map(|n| {
+            let record = font.checked_add(12)?.checked_add(n * 16)?;
+            (data.get(record..record.checked_add(4)?)? == b"name")
+                .then(|| (u32_at(data, record + 8), u32_at(data, record + 12)))
+        })?;
+        let (start, length) = (table.0?, table.1?);
+        let name = data.get(start..start.checked_add(length)?)?;
+        let count = u16_at(name, 2)?;
+        let strings = u16_at(name, 4)?;
+        for n in 0..count {
+            let record = 6 + n * 12;
+            if u16_at(name, record + 6)? != 1 {
+                continue;
+            }
+            let (platform, encoding) = (u16_at(name, record)?, u16_at(name, record + 2)?);
+            let (len, offset) = (u16_at(name, record + 8)?, u16_at(name, record + 10)?);
+            let raw = name.get(strings + offset..strings + offset + len);
+            let Some(raw) = raw else { continue };
+            let text = match (platform, encoding) {
+                (0 | 3, _) => {
+                    let units: Vec<u16> = raw
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|pair| u16::from_be_bytes(*pair))
+                        .collect();
+                    String::from_utf16_lossy(&units)
+                }
+                (1, 0) => raw
+                    .iter()
+                    .map(|&b| char::from(b))
+                    .filter(char::is_ascii)
+                    .collect(),
+                _ => continue,
+            };
+            if !text.is_empty() && !names.contains(&text) {
+                names.push(text);
+            }
+        }
+        Some(())
+    })();
+    names
 }
 
 /// `name` as compared: full-width ASCII narrowed, white space dropped, lower
