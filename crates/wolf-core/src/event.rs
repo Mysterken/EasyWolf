@@ -2254,6 +2254,14 @@ impl EventRunner {
         }
         for request in std::mem::take(&mut self.world.character_changes) {
             if let RouteTarget::Follower(k) = request.target {
+                // A graphic is the party slot's sprite (as with route
+                // command 44).
+                if let CharacterChange::Graphic(name) = &request.change {
+                    if let Ok(position) = i32::try_from(k.saturating_add(2)) {
+                        self.world.party.set(position, name);
+                    }
+                    continue;
+                }
                 // Route settings and the facing; the rest of command 290 is
                 // not modelled on followers.
                 if let Some(actor) = self.follower_actors.get_mut(k) {
@@ -2652,7 +2660,13 @@ impl EventRunner {
         }
         follower.take_from(&actor.body);
         follower.routed = actor.forced_route_moves();
+        // Follower k is party position k + 2: a route's graphic is that slot's
+        // sprite, taken once so that a later party change replaces it.
+        let sprite = actor.sprite.take();
         self.scratch.entities = entities;
+        if let (Some(file), Ok(position)) = (sprite, i32::try_from(k.saturating_add(2))) {
+            self.world.party.set(position, &file);
+        }
     }
 
     /// The characters running a forced route.

@@ -386,23 +386,23 @@ fn follower_textures_follow_the_party_slots() {
 }
 
 #[test]
-fn follower_route_44_sheet_overrides_party_sprite_in_host() {
+fn follower_route_44_sheet_is_replaced_by_a_later_party_change_in_host() {
     let mut host = EngineHost::new(AssetLoader::load_from(None));
     host.events.world.party.insert(2, "CharaChip/Friend.png");
     host.load_follower_sprites();
     assert_eq!(host.follower_sprites[0], "CharaChip/Friend.png");
-    // Route command 44 on the follower sets its own sheet, which wins
-    // over the party slot.
-    host.events
-        .follower_actor_mut(0)
-        .expect("follower 0")
-        .sprite = Some("CharaChip/Mask.png".to_owned());
+    // Route command 44 on the follower writes its party slot.
+    host.events.world.party.set(2, "CharaChip/Blank.png");
     host.load_follower_sprites();
-    assert_eq!(host.follower_sprites[0], "CharaChip/Mask.png");
-    // An emptied party slot still draws the sheet the route assigned.
+    assert_eq!(host.follower_sprites[0], "CharaChip/Blank.png");
+    // A later party command replaces it (a Wolf game's Blank -> Akari).
+    host.events.world.party.set(2, "CharaChip/Akari.png");
+    host.load_follower_sprites();
+    assert_eq!(host.follower_sprites[0], "CharaChip/Akari.png");
+    // And a slot taken away is forgotten.
     host.events.world.party.remove(2);
     host.load_follower_sprites();
-    assert_eq!(host.follower_sprites[0], "CharaChip/Mask.png");
+    assert_eq!(host.follower_sprites[0], "");
 }
 
 #[test]

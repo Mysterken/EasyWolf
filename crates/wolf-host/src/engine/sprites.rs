@@ -55,13 +55,9 @@ impl EngineHost {
     /// whose sprite changed, or is still downloading; an empty slot has none.
     pub(super) fn load_follower_sprites(&mut self) {
         for slot in 0..FOLLOWER_COUNT {
-            // A sheet set by route command 44 on the follower wins over the
-            // party's.
-            let sprite = self
-                .events
-                .follower_actor(slot)
-                .and_then(|actor| actor.sprite.as_deref())
-                .unwrap_or_else(|| self.events.world.party.sprite(slot + 1));
+            // Route command 44 on a follower writes the party slot, so the
+            // party is the single source, as for the leader.
+            let sprite = self.events.world.party.sprite(slot + 1);
             if sprite == self.follower_sprites[slot] {
                 if self.follower_waiting[slot] {
                     self.load_follower_sheet(slot);

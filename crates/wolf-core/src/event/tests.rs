@@ -1586,14 +1586,16 @@ fn a_follower_route_with_command_44_sets_follower_sprite() {
             break;
         }
     }
+    // The sheet is written to party slot 2 (follower 0), taken once from the actor.
+    assert_eq!(runner.world.party.sprite(1), "CharaChip/Mask.png");
+    assert_eq!(runner.world.party.sprite(2), "");
     assert_eq!(
         runner.follower_actor(0).and_then(|a| a.sprite.as_deref()),
-        Some("CharaChip/Mask.png")
-    );
-    assert_eq!(
-        runner.follower_actor(1).and_then(|a| a.sprite.as_deref()),
         None
     );
+    // A later party change replaces it (a Wolf game's Blank -> Akari).
+    runner.world.party.set(2, "CharaChip/Akari.png");
+    assert_eq!(runner.world.party.sprite(1), "CharaChip/Akari.png");
 }
 
 #[test]
