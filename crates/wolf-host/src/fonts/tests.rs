@@ -1075,3 +1075,79 @@ fn fonts_are_loaded_from_extra_folders_that_exist() {
     assert_eq!(library.find("Meiryo").unwrap().family, "Meiryo");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `font` with its `name` table replaced by Windows (3, 1, 0x409) records of `names`.
+fn with_names(font: &[u8], names: &[(u16, &str)]) -> Vec<u8> {
+    let be16 = |n: usize| u16::try_from(n).unwrap().to_be_bytes();
+    let mut strings = Vec::new();
+    let mut records = Vec::new();
+    for (id, text) in names {
+        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for field in [3, 1, 0x409, usize::from(*id), utf16.len(), strings.len()] {
+            records.extend(be16(field));
+        }
+        strings.extend(utf16);
+    }
+    let mut table = [
+        0u16.to_be_bytes(),
+        be16(names.len()),
+        be16(6 + records.len()),
+    ]
+    .concat();
+    table.extend(records);
+    table.extend(strings);
+
+    let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    let mut tables = Vec::new();
+    for n in 0..count {
+        let entry = &font[12 + n * 16..28 + n * 16];
+        let offset = u32::from_be_bytes(entry[8..12].try_into().unwrap()) as usize;
+        let length = u32::from_be_bytes(entry[12..16].try_into().unwrap()) as usize;
+        let data = if &entry[..4] == b"name" {
+            table.clone()
+        } else {
+            font[offset..offset + length].to_vec()
+        };
+        tables.push((entry[..4].to_vec(), data));
+    }
+    let mut out = font[..12].to_vec();
+    let mut offset = 12 + count * 16;
+    let mut body = Vec::new();
+    for (tag, data) in &tables {
+        out.extend(tag);
+        out.extend(0u32.to_be_bytes());
+        out.extend(u32::try_from(offset + body.len()).unwrap().to_be_bytes());
+        out.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
+        body.extend(data);
+        while body.len() % 4 != 0 {
+            body.push(0);
+        }
+    }
+    offset = out.len();
+    assert_eq!(offset, 12 + count * 16);
+    out.extend(body);
+    out
+}
+
+#[test]
+fn a_name_id_1_family_is_found_beside_the_typographic_family() {
+    // GDI matches name ID 1 and 16, never the full name (4) or the PostScript name (6):
+    // `fontdb` keeps only ID 16 when a font has both, so ID 1 is indexed on its own.
+    let font = with_names(
+        &synthetic_font("Example Sans"),
+        &[
+            (1, "Example Sans Light"),
+            (4, "Example Sans Light Regular"),
+            (6, "ExampleSans-Light"),
+            (16, "Example Sans"),
+            (17, "Light"),
+        ],
+    );
+    let mut library = FontLibrary::new();
+    library.add_font_data(font);
+    assert_eq!(library.len(), 1);
+    assert!(library.find("Example Sans Light").is_some());
+    assert!(library.find("Example Sans").is_some());
+    assert_eq!(library.find("Example Sans Light Regular"), None);
+    assert_eq!(library.find("ExampleSans-Light"), None);
+}
