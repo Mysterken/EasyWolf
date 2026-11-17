@@ -174,6 +174,42 @@ fn keyboard_input_waits_for_the_host_and_appends_or_cancels() {
 }
 
 #[test]
+fn command_125_simulated_enter_submits_the_open_keyboard_input() {
+    let (mut interpreter, mut world) =
+        run(&[command(122, &[3_000_000, 0x1003, 30]), message("done")]);
+    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    world.text_input.set_typed("Taro");
+    world.click_move = Some(5);
+    // Not Enter, or not the key-press form: the input stays open.
+    for args in [[0x1000_0000, 127], [0, 128], [0x2000_0000, 128]] {
+        assert_eq!(skipped_running(&mut world, &[command(125, &args)]), []);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert!(world.text_input.request().is_some(), "{args:?}");
+    }
+    assert_eq!(world.click_move, Some(0), "the 0 form still sets the flags");
+    world.click_move = Some(5);
+    assert_eq!(
+        skipped_running(&mut world, &[command(125, &[0x1000_0000, 128])]),
+        []
+    );
+    assert_eq!(world.click_move, Some(5), "the key press keeps the flags");
+    assert!(world.text_input.request().is_some(), "answered next frame");
+    assert_eq!(
+        interpreter.resume(NONE, &mut world),
+        Some(InterpreterSignal::ShowMessage("done".to_owned()))
+    );
+    assert_eq!(world.variables.string(0), "Taro");
+    assert_eq!(world.text_input.request(), None);
+    assert!(!world.simulated_enter);
+    // With no input open the press is dropped, not kept for a later one.
+    assert_eq!(
+        skipped_running(&mut world, &[command(125, &[0x1000_0000, 128])]),
+        []
+    );
+    assert!(!world.simulated_enter);
+}
+
+#[test]
 fn speech_without_a_voice_leaves_its_text() {
     // SampleMapA event 23 (Voice Synth Witch): no speech host, so the
     // command's text stays in the variable, and nothing is skipped.

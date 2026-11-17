@@ -348,15 +348,16 @@ fn keyboard_input_box_takes_typed_text() {
         "Taro",
         "system string 68 mirrors the box"
     );
+    // Game.exe draws no box for the input: the game's own UI shows the text.
     host.render();
-    // 16-pixel text (the base size without Game.dat), 18 a line: the
-    // second line of the box, four 16-pixel glyphs in.
-    let line_y = host.framebuffer.height - 4 - (2 * 18 + 12) + 6 + 18 + 3;
-    assert_eq!(
-        host.framebuffer.get_pixel(4 + 6 + 4 * 16, line_y),
-        Some(wolf_render::dialog::DIALOG_TEXT),
-        "the cursor after \"Taro\""
+    let with_entry = host.framebuffer.clone();
+    let entry = host.text_entry.take();
+    host.render();
+    assert!(
+        host.framebuffer == with_entry,
+        "an open keyboard input draws nothing of its own"
     );
+    host.text_entry = entry;
     host.input = InputSnapshot::default();
     // Flag 0x1000: Escape would cancel; Enter answers.
     assert!(

@@ -200,6 +200,14 @@ impl TextInput {
         self.answer = None;
     }
 
+    /// Enter was pressed for the open input: answers it with the text typed
+    /// so far unless the host already answered.
+    pub(crate) fn simulate_enter(&mut self) {
+        if self.request.is_some() && self.answer.is_none() {
+            self.answer = Some(TextInputAnswer::Entered(self.typed.clone()));
+        }
+    }
+
     /// Drops the open input and any answer: the event waiting on it is gone.
     pub(crate) fn close(&mut self) {
         self.request = None;
