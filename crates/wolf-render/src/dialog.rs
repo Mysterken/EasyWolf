@@ -136,6 +136,10 @@ pub const INDICATOR_SIZE: u32 = 5;
 pub struct WindowSkin {
     /// Data 1 "Choice Window" (`SystemFile/WindowBase.png`).
     pub window: Option<Texture>,
+    /// Data 1 names no image (an empty file name): Game.exe draws the choice
+    /// window without any frame, so the fallback frame of a skin that is not
+    /// loaded from a game is not drawn behind the options.
+    pub window_unnamed: bool,
     /// Data 2 "Choice Cursor" (`SystemFile/CursorBase.png`), its frames
     /// stacked.
     pub cursor: Option<Texture>,
@@ -1408,7 +1412,7 @@ pub fn render_choices_colored(
     ) else {
         return;
     };
-    if look.opacity > 0 {
+    if look.opacity > 0 && !style.skin.window_unnamed {
         let (x, y, width, height) = layout.frame;
         draw_window_faded(
             dest,

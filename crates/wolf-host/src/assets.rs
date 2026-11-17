@@ -1165,6 +1165,9 @@ pub fn load_window_skin(data: &dyn GameFiles, databases: &Databases) -> WindowSk
         let file = images.get_string(row, 0).filter(|file| !file.is_empty())?;
         load_picture_texture(data, file)
     };
+    let window_unnamed = images
+        .get_string(CHOICE_WINDOW_ROW, 0)
+        .is_some_and(str::is_empty);
     let frames = |row| {
         images
             .get_int(row, 1)
@@ -1174,6 +1177,7 @@ pub fn load_window_skin(data: &dyn GameFiles, databases: &Databases) -> WindowSk
     };
     WindowSkin {
         window: image(CHOICE_WINDOW_ROW),
+        window_unnamed,
         cursor: image(CHOICE_CURSOR_ROW),
         cursor_frames: frames(CHOICE_CURSOR_ROW),
         pause: image(CONTINUE_ICON_ROW),
