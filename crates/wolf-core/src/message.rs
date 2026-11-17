@@ -547,18 +547,41 @@ impl ShownMessage {
     }
 }
 
-/// Most digits a face line holds: Game.exe takes the line only when the text
-/// between the `@` and the newline is at most 9 bytes.
-const MAX_FACE_DIGITS: usize = 9;
+/// Most bytes a face line holds after the `@`: Game.exe takes the line only
+/// when the text between the `@` and the newline is at most 9 bytes.
+const MAX_FACE_BYTES: usize = 9;
 
-/// `@` followed by one to [`MAX_FACE_DIGITS`] ASCII digits and nothing else.
+/// `@` followed by at most [`MAX_FACE_BYTES`] bytes. Game.exe does not check
+/// what they are: it reads the number with `atoi`, so `@-1` is a face line
+/// (system variable 0 becomes -1) and so is `@` alone or `@abc` (0).
 fn is_face_line(line: &str) -> bool {
-    line.strip_prefix('@').is_some_and(|digits| {
-        (1..=MAX_FACE_DIGITS).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
-    })
+    line.strip_prefix('@')
+        .is_some_and(|rest| rest.len() <= MAX_FACE_BYTES)
 }
 
-/// The face number of a message that starts with an `@<digits>` line ended
+/// C `atoi`: skips leading whitespace, takes an optional sign and the digits
+/// after it, and stops at the first other byte (0 when there are none).
+fn atoi(text: &str) -> i32 {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let magnitude = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i32, |acc, digit| {
+            acc.wrapping_mul(10).wrapping_add(i32::from(digit - b'0'))
+        });
+    if negative {
+        magnitude.wrapping_neg()
+    } else {
+        magnitude
+    }
+}
+
+/// The face number of a message that starts with an `@<number>` line ended
 /// by a newline: the value Game.exe writes to system variable 0 before it
 /// strips the line. `None` without such a line.
 pub fn face_id(raw: &str) -> Option<i32> {
@@ -567,7 +590,7 @@ pub fn face_id(raw: &str) -> Option<i32> {
     if !is_face_line(first) {
         return None;
     }
-    first[1..].parse().ok()
+    Some(atoi(&first[1..]))
 }
 
 #[cfg(test)]
@@ -583,8 +606,17 @@ mod tests {
             "Yuichi\n  Hey there, I am Yuichi!"
         );
         assert_eq!(display_text("@12"), "");
+        // Game.exe reads the number with atoi: a sign, trailing text or no
+        // number at all still make a face line.
+        assert_eq!(
+            display_text("@-1\nPlease select a difficulty."),
+            "Please select a difficulty."
+        );
+        for raw in ["@\nx", "@3a\nx", "@abc\nx"] {
+            assert_eq!(display_text(raw), "x", "{raw:?}");
+        }
         // Not a face line: kept.
-        for raw in ["@\nx", "@3a\nx", "Mail @3\nx"] {
+        for raw in ["Mail @3\nx", "@1234567890\nx"] {
             assert_eq!(display_text(raw), raw);
         }
         assert_eq!(display_text("Welcome!\r\nHi"), "Welcome!\nHi");
@@ -595,7 +627,13 @@ mod tests {
         assert_eq!(face_id("@34\nHello"), Some(34));
         assert_eq!(face_id("@0\r\nHello"), Some(0));
         assert_eq!(face_id("@999999999\nx"), Some(999_999_999));
-        for raw in ["@12", "@\nx", "@3a\nx", "x\n@3\n", "@1234567890\nx", ""] {
+        assert_eq!(face_id("@-1\nx"), Some(-1));
+        assert_eq!(face_id("@+7\nx"), Some(7));
+        assert_eq!(face_id("@ 5\nx"), Some(5));
+        assert_eq!(face_id("@3a\nx"), Some(3));
+        assert_eq!(face_id("@\nx"), Some(0));
+        assert_eq!(face_id("@abc\nx"), Some(0));
+        for raw in ["@12", "x\n@3\n", "@1234567890\nx", ""] {
             assert_eq!(face_id(raw), None, "{raw:?}");
         }
     }
