@@ -582,7 +582,8 @@ fn a_loaded_save_resumes_its_music_at_the_levels_it_held() {
         file: "BGM/Town.mid".into(),
         volume,
         pitch,
-        fade: 0,
+        // Game.exe restarts it with a fade of 20 frames.
+        fade: 20,
         start: 0,
         loop_start: 0,
         pan,
@@ -604,7 +605,7 @@ fn a_loaded_save_resumes_its_music_at_the_levels_it_held() {
     });
     assert_eq!(load_music(&data, &databases), play(100, 100, 0));
     data.bgm_file.clear();
-    assert_eq!(load_music(&data, &databases), BgmChange::Stop { fade: 0 });
+    assert_eq!(load_music(&data, &databases), BgmChange::Stop { fade: 20 });
 }
 
 #[test]
