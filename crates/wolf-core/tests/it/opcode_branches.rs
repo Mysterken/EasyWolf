@@ -624,10 +624,10 @@ fn jumps_go_to_the_named_label() {
     let (mut interpreter, mut world) = run(&commands);
     assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
     assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 3);
-    // A missing label is skipped and reported.
+    // A missing label is a silent no-op: nothing is reported.
     let (mut interpreter, mut world) = run(&[label(213, "nowhere"), message("on")]);
     assert_eq!(interpreter.resume(NONE, &mut world), shown("on"));
-    assert_eq!(interpreter.take_unsupported().len(), 1);
+    assert!(interpreter.take_unsupported().is_empty());
 }
 
 /// `loop` around a subroutine call shaped like CE 86 "Update Shop
@@ -685,7 +685,7 @@ fn jumps_back_into_a_loop_enter_it_again() {
 fn missing_labels_are_skipped() {
     let (mut interpreter, mut world) = run(&[label(213, "nowhere"), message("on")]);
     assert_eq!(interpreter.resume(NONE, &mut world), shown("on"));
-    assert_eq!(interpreter.take_unsupported().len(), 1);
+    assert!(interpreter.take_unsupported().is_empty());
 }
 
 #[test]

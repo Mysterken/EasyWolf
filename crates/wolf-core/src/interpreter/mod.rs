@@ -2395,7 +2395,9 @@ impl EventInterpreter {
                         jump_to_label(frame, at, target);
                         true
                     }
-                    None => false,
+                    // Game.exe returns true without touching the loop stack
+                    // when no label matches: a silent no-op.
+                    None => true,
                 },
                 OPCODE_LOOP => {
                     open_loop(frame, at, None);

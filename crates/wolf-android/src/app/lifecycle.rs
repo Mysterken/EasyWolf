@@ -269,6 +269,7 @@ impl MobileApp {
         self.fps = session.fps;
         self.timestep = FixedTimestep::new(session.fps, Instant::now());
         self.pacing = PacingStats::new(PACING_FRAMES);
+        self.has_stepped = false;
         self.mode = Mode::Game;
         self.host.set_window_active(self.presenter.is_some());
         if self.presenter.is_some() {

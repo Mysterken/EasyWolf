@@ -60,6 +60,13 @@ impl MobileApp {
     /// and the extended map. Returns whether it drew.
     pub(super) fn draw_game_frame(&mut self) -> bool {
         let frozen = self.session.freezes_game();
+        // Game.exe runs a tick before its first draw: a frame shown before one would flash the
+        // bare initial map ahead of the title.
+        if !self.has_stepped && !frozen {
+            self.host.input = self.input();
+            self.host.step();
+            self.has_stepped = true;
+        }
         let frame_for = (self.screen, self.session.settings().extend_map);
         let draw = !frozen || self.frozen_frame_for != Some(frame_for);
         if draw {
@@ -103,6 +110,7 @@ impl MobileApp {
         }
         let mut text_entry = None;
         if ticks > 0 {
+            self.has_stepped = true;
             let typing = self.host.text_entry.is_some();
             // A finger resting on the game turns into a right click.
             self.pointer.advance(self.timestep.elapsed(ticks));

@@ -128,6 +128,9 @@ pub struct MobileApp {
     /// What the frozen game frame was last drawn for (the screen and the extended map), so that
     /// a frame shown behind the settings is drawn again only when one of them changes.
     frozen_frame_for: Option<((u32, u32), bool)>,
+    /// At least one tick of the running game has been simulated: until then the host shows its
+    /// state before `Update()`, which Game.exe never presents. Cleared whenever a game begins.
+    has_stepped: bool,
     fps: u32,
     timestep: FixedTimestep,
     presenter: Option<Presenter>,
@@ -292,6 +295,7 @@ impl MobileApp {
             screen: (0, 0),
             hardware_keys: HardwareKeys::default(),
             frozen_frame_for: None,
+            has_stepped: false,
             fps,
             timestep: FixedTimestep::new(fps, epoch),
             presenter: None,
