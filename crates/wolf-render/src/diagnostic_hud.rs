@@ -1828,12 +1828,28 @@ impl HudRow {
                 if cell.width > 0 {
                     cell.width as usize
                 } else {
-                    cell.text.chars().count()
+                    display_columns(&cell.text)
                 }
             })
             .sum();
         let gaps = self.cells.len().saturating_sub(1) * 2;
         u32::try_from(cells + gaps).map_or(u32::MAX, |width| width.saturating_add(self.indent))
+    }
+
+    /// The row as a line of text: its indent, then each cell padded to the room it keeps.
+    fn plain_text(&self) -> String {
+        let mut line = " ".repeat(self.indent as usize);
+        for (at, cell) in self.cells.iter().enumerate() {
+            if at > 0 {
+                line.push(' ');
+            }
+            line.push_str(&cell.text);
+            let room = cell.width as usize;
+            for _ in cell.text.chars().count()..room {
+                line.push(' ');
+            }
+        }
+        line
     }
 
     fn of_line(line: &Line) -> Self {
@@ -1865,6 +1881,14 @@ impl HudRow {
             panel: HudPanel::None,
         }
     }
+}
+
+/// How many 7-pixel characters `text` takes on the panel: a kana, a kanji or a full-width form
+/// is drawn about twice as wide as a Latin letter.
+fn display_columns(text: &str) -> usize {
+    text.chars()
+        .map(|c| if u32::from(c) >= 0x2E80 { 2 } else { 1 })
+        .sum()
 }
 
 /// `lines` as rows. With `narrow` a line of several `label value` pairs is a row to a pair: the
@@ -1917,6 +1941,16 @@ pub struct HudSnapshot {
 }
 
 impl HudSnapshot {
+    /// The rows as plain text, one line each, a table's columns lined up: what the clipboard gets.
+    pub fn to_text(&self) -> String {
+        let mut text = String::new();
+        for row in self.pinned.iter().chain(&self.rows) {
+            text.push_str(row.plain_text().trim_end());
+            text.push('\n');
+        }
+        text
+    }
+
     /// How many characters the widest row is wide ([`HudRow::columns`]): the width the rows need.
     pub fn columns(&self) -> u32 {
         self.pinned
@@ -1942,8 +1976,13 @@ impl DiagnosticHud {
     /// The open tab as rows (empty while closed). `narrow` puts a pair of a label and its figure
     /// on a row of its own, for a window with little room across.
     pub fn snapshot(&self, view: &HudView<'_>, narrow: bool) -> HudSnapshot {
-        let mut snapshot = HudSnapshot::new(self.tab, self.page);
-        match self.tab {
+        Self::snapshot_of(self.tab, self.page, view, narrow)
+    }
+
+    /// `tab` (its variable `page`) as rows, whichever tab is open.
+    fn snapshot_of(tab: HudTab, page: u32, view: &HudView<'_>, narrow: bool) -> HudSnapshot {
+        let mut snapshot = HudSnapshot::new(tab, page);
+        match tab {
             HudTab::None => {}
             HudTab::Engine => snapshot.rows = engine_cards(view, narrow),
             HudTab::Audio => snapshot.rows = rows_of(&audio_lines(view), narrow),
@@ -1977,10 +2016,10 @@ impl DiagnosticHud {
             HudTab::Variables => {
                 snapshot.pinned = vec![HudRow::of_line(&plain(
                     TITLE,
-                    format!("Variables (page {}/{VARIABLE_PAGES})", self.page + 1),
+                    format!("Variables (page {}/{VARIABLE_PAGES})", page + 1),
                 ))];
                 let across = if narrow { 2 } else { VARIABLE_COLUMNS };
-                for section in variable_sections(view, self.page) {
+                for section in variable_sections(view, page) {
                     snapshot
                         .rows
                         .push(HudRow::of_line(&plain(LABEL, section.title)));
@@ -2034,6 +2073,83 @@ impl DiagnosticHud {
         }
         snapshot
     }
+}
+
+/// What the panel's copy buttons put on the clipboard.
+impl DiagnosticHud {
+    /// The open tab as plain text, for the clipboard: its rows with their columns lined up. The
+    /// variable tab is every variable that is set (not the one page on screen), as a page is 20
+    /// numbers of a table that has 10 000. `None` while no tab is open.
+    pub fn export_text(&self, view: &HudView<'_>) -> Option<String> {
+        (self.tab != HudTab::None).then(|| tab_text(self.tab, view))
+    }
+
+    /// Everything a bug report wants from the panel: the engine, pictures, audio, events and the
+    /// variables that are set, then the engine's recent faults.
+    pub fn report_text(view: &HudView<'_>) -> String {
+        let mut text = String::new();
+        for tab in [
+            HudTab::Engine,
+            HudTab::Pictures,
+            HudTab::Audio,
+            HudTab::Events,
+            HudTab::Variables,
+        ] {
+            text.push_str(&format!("## {}\n", tab.name()));
+            text.push_str(&tab_text(tab, view));
+            text.push('\n');
+        }
+        text.push_str(&format!("## Faults ({})\n", view.fault_count));
+        for fault in view.recent_faults {
+            text.push_str(fault);
+            text.push('\n');
+        }
+        text
+    }
+}
+
+/// The text of one tab (see [`DiagnosticHud::export_text`]).
+fn tab_text(tab: HudTab, view: &HudView<'_>) -> String {
+    match tab {
+        HudTab::Variables => variables_text(view),
+        _ => DiagnosticHud::snapshot_of(tab, 0, view, false).to_text(),
+    }
+}
+
+/// Every `V`, `Sys`, `S` and `C` variable that is not zero or empty, one per line, whole.
+fn variables_text(view: &HudView<'_>) -> String {
+    let runner = view.runner;
+    let variables = &runner.world.variables;
+    let scope = EventScope {
+        map_id: runner.map_id,
+        event_id: 0,
+    };
+    let mut text = String::from("Variables that are set (V[n], Sys[n], S[n], C[n])\n");
+    for (name, base) in [("V", 2_000_000), ("Sys", 9_000_000)] {
+        for n in 0..VARIABLE_PAGES * NUMBERS_PER_PAGE {
+            let raw = i32::try_from(n).map_or(i32::MAX, |n| base + n);
+            let value = variables.get_int(scope, raw);
+            if value != 0 {
+                text.push_str(&format!("{name}[{n}]={value}\n"));
+            }
+        }
+    }
+    for n in 0..VARIABLE_PAGES * STRINGS_PER_PAGE {
+        let value = variables.string(n);
+        if !value.is_empty() {
+            let flat = value.replace('\n', "\\n");
+            text.push_str(&format!("S[{n}]=\"{flat}\"\n"));
+        }
+    }
+    if let Some(id) = inspected_common_event(runner) {
+        for n in 0..10usize {
+            let value = runner.world.common_selves.int(id, n);
+            if value != 0 {
+                text.push_str(&format!("C[{n}]={value} (common event {id})\n"));
+            }
+        }
+    }
+    text
 }
 
 #[cfg(test)]

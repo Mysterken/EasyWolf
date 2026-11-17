@@ -60,6 +60,12 @@ serde_json = "1"
 # The folder a `.zip`, `.7z` or `.rar` game is unpacked into for `--pack`; deleted when the run ends.
 tempfile = "3"
 
+# The system clipboard, for the Developer HUD's copy buttons. Text only (no `image-data`, which
+# would pull an image decoder), and the Wayland data-control protocol besides X11. Where it cannot
+# be had the text is saved to a file instead, so no other platform needs it.
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+
 [dev-dependencies]
 pretty_assertions = "1.4"
 wolf-host = { path = "../wolf-host", features = ["test-support"] }

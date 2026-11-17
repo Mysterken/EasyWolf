@@ -1090,3 +1090,92 @@ fn an_external_panel_keeps_the_press_for_its_renderer() {
     assert!(hud.handle_click(0, 0, 640, 480));
     assert_eq!(hud.take_press(), None, "the console took it itself");
 }
+
+#[test]
+fn the_copy_of_a_closed_panel_is_nothing() {
+    let (runner, player) = (EventRunner::new(), Player::new(0, 0));
+    assert_eq!(
+        DiagnosticHud::new().export_text(&view(&runner, &player)),
+        None
+    );
+}
+
+#[test]
+fn the_copy_of_the_variable_tab_is_every_variable_that_is_set_and_not_one_page() {
+    let (mut runner, player) = (EventRunner::new(), Player::new(0, 0));
+    let scope = EventScope {
+        map_id: 0,
+        event_id: 0,
+    };
+    runner.world.variables.set_int(scope, 2_000_007, 42);
+    runner.world.variables.set_int(scope, 2_000_000 + 9_990, -3);
+    runner.world.variables.set_int(scope, 9_000_001, 5);
+    runner
+        .world
+        .variables
+        .set_string(3_002_999, "line one\nline two");
+    let mut hud = DiagnosticHud::new();
+    hud.toggle(HudTab::Variables);
+    let text = hud.export_text(&view(&runner, &player)).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    // The engine's own system variables are set too; the ones this test wrote are all there,
+    // and a zero is not.
+    for wanted in [
+        "V[7]=42",
+        "V[9990]=-3",
+        "Sys[1]=5",
+        "S[2999]=\"line one\\nline two\"",
+    ] {
+        assert!(lines.contains(&wanted), "{wanted} missing: {text}");
+    }
+    assert!(!lines.contains(&"V[0]=0"));
+}
+
+#[test]
+fn the_copy_of_a_table_tab_lines_up_its_columns() {
+    let (mut runner, player) = (EventRunner::new(), Player::new(0, 0));
+    show(
+        &mut runner,
+        1,
+        PictureSource::File("\u{65e5}\u{672c}.png".to_owned()),
+    );
+    let mut hud = DiagnosticHud::new();
+    hud.toggle(HudTab::Pictures);
+    let text = hud.export_text(&view(&runner, &player)).unwrap();
+    assert!(text.contains("Active Pictures: 1"), "{text}");
+    assert!(
+        text.contains("\u{65e5}\u{672c}.png"),
+        "Japanese text stays text: {text}"
+    );
+    let title = text.lines().find(|line| line.starts_with("ID")).unwrap();
+    let row = text.lines().find(|line| line.starts_with('1')).unwrap();
+    let column = |line: &str| line.find("Size").or_else(|| line.find("0x0"));
+    assert!(column(title).is_some() || column(row).is_some(), "{text}");
+}
+
+#[test]
+fn the_report_holds_every_tab_and_the_faults() {
+    let (runner, player) = (EventRunner::new(), Player::new(0, 0));
+    let faults = ["map 3 event 4: missing picture".to_owned()];
+    let mut report_view = view(&runner, &player);
+    report_view.fault_count = 1;
+    report_view.recent_faults = &faults;
+    let report = DiagnosticHud::report_text(&report_view);
+    for heading in [
+        "## Engine",
+        "## Pictures",
+        "## Audio",
+        "## Events",
+        "## Variables",
+        "## Faults (1)",
+    ] {
+        assert!(report.contains(heading), "{heading} missing: {report}");
+    }
+    assert!(report.ends_with("map 3 event 4: missing picture\n"));
+}
+
+#[test]
+fn a_wide_character_takes_two_columns_of_the_panel() {
+    assert_eq!(display_columns("ab"), 2);
+    assert_eq!(display_columns("\u{65e5}\u{672c}a"), 5);
+}

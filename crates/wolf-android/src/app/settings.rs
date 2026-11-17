@@ -21,6 +21,16 @@ impl MobileApp {
         }
         self.session
             .sync_host(&mut self.host, self.hardware_keys.no_clip());
+        // The developer panel's Copy and Report chips: the share sheet, where "Copy" is one of
+        // the targets.
+        if let Some(clip) = self.session.take_hud_copy() {
+            let shared = self
+                .picker
+                .as_ref()
+                .is_some_and(|picker| picker.share_text("EASYWolf developer panel", &clip.text));
+            self.session
+                .set_hud_copy_status(clip.copy, if shared { "Shared" } else { "Failed" });
+        }
         self.pointer.set_long_press_ms(self.host.long_press_ms);
         self.pointer
             .set_touch_conversion(self.host.touch_conversion());

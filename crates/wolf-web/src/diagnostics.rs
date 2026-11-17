@@ -70,6 +70,20 @@ pub fn export_text(game: Option<String>) -> String {
 ///
 /// The browser refused to make the blob or the link.
 pub fn download(document: &Document, text: &str) -> Result<(), JsValue> {
+    download_as(document, LOG_FILE, text)
+}
+
+/// The name of the download a copy of the developer panel becomes when the clipboard is refused.
+pub const HUD_FILE: &str = "easywolf-hud.txt";
+/// The name of the download of a copied report.
+pub const REPORT_FILE: &str = "easywolf-hud-report.txt";
+
+/// Hands `text` to the browser as a download named `name`.
+///
+/// # Errors
+///
+/// The browser refused to make the blob or the link.
+pub fn download_as(document: &Document, name: &str, text: &str) -> Result<(), JsValue> {
     let parts = js_sys::Array::of1(&JsValue::from_str(text));
     let options = BlobPropertyBag::new();
     options.set_type("text/plain;charset=utf-8");
@@ -77,7 +91,7 @@ pub fn download(document: &Document, text: &str) -> Result<(), JsValue> {
     let url = Url::create_object_url_with_blob(&blob)?;
     let anchor: HtmlAnchorElement = document.create_element("a")?.dyn_into()?;
     anchor.set_href(&url);
-    anchor.set_download(LOG_FILE);
+    anchor.set_download(name);
     anchor.set_hidden(true);
     let body = document.body().ok_or("the page has no body")?;
     body.append_child(&anchor)?;
@@ -92,5 +106,51 @@ pub fn export_logs(document: &Document, game: Option<String>) -> String {
     match download(document, &export_text(game)) {
         Ok(()) => format!("Downloaded {LOG_FILE}"),
         Err(_) => "Could not start the download".to_owned(),
+    }
+}
+
+/// Starts `navigator.clipboard.writeText(text)`; false when the page has no clipboard or the call
+/// threw. The browser answers later: a refusal then becomes the download `file`.
+fn write_clipboard(document: &Document, text: &str, file: &'static str) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let navigator = JsValue::from(window.navigator());
+    let Ok(clipboard) = js_sys::Reflect::get(&navigator, &JsValue::from_str("clipboard")) else {
+        return false;
+    };
+    if clipboard.is_undefined() || clipboard.is_null() {
+        return false;
+    }
+    let Ok(write) = js_sys::Reflect::get(&clipboard, &JsValue::from_str("writeText"))
+        .and_then(|write| write.dyn_into::<js_sys::Function>())
+    else {
+        return false;
+    };
+    let Ok(promise) = write.call1(&clipboard, &JsValue::from_str(text)) else {
+        return false;
+    };
+    if let Ok(promise) = promise.dyn_into::<js_sys::Promise>() {
+        let document = document.clone();
+        let text = text.to_owned();
+        let refused = wasm_bindgen::closure::Closure::once(move |_: JsValue| {
+            let _ = download_as(&document, file, &text);
+        });
+        let _ = promise.catch(&refused);
+        refused.forget();
+    }
+    true
+}
+
+/// What the developer panel's copy buttons do on the page: the clipboard, or a download when the
+/// browser has none or refuses it. Returns the word for the chip.
+pub fn copy_text(document: &Document, text: &str, report: bool) -> &'static str {
+    let file = if report { REPORT_FILE } else { HUD_FILE };
+    if write_clipboard(document, text, file) {
+        return "Copied";
+    }
+    match download_as(document, file, text) {
+        Ok(()) => "Saved",
+        Err(_) => "Failed",
     }
 }

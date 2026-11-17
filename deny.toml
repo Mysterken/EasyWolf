@@ -45,6 +45,9 @@ allow = [
     "0BSD",
     "CC0-1.0",
     "bzip2-1.0.6",
+    # Boost: permissive, like the MIT license. clipboard-win and error-code (Windows only), which
+    # the clipboard of the Developer HUD's copy buttons (arboard) builds on.
+    "BSL-1.0",
 ]
 
 # Two licenses are outside the permissive list, each for a named set of crates only:

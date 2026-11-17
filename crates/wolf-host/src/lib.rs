@@ -168,7 +168,7 @@ pub use settings::{
     ScaleMode, Settings, SoundFontChoice, ThemeMode, VsyncMode,
 };
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
-pub use settings_session::{SettingsContext, SettingsSession, StorageRequest};
+pub use settings_session::{HudClip, SettingsContext, SettingsSession, StorageRequest};
 pub use slint_launcher::{
     ImportShown, InputHintMode, LauncherSortMode, LauncherSpot, LauncherUiEvent, LayoutMode,
     PackageForm, PackageState, PatchData, SlintLauncher,

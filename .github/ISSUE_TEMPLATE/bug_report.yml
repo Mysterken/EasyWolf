@@ -9,7 +9,9 @@ body:
         the game instead. Please attach your log and save file below so the bug can be investigated
         directly. Screenshots or screen recordings are also welcome if visual. GitHub has no upload
         button in a form: **drag the file into the box** (or paste it). Use **Settings > System > Export Logs**
-        to get `easywolf.log`.
+        to get `easywolf.log`. For a bug inside a game, open the developer panel (F1) and press **Report**
+        too: it copies the engine state, the variables that are set and the recent log in one block you
+        can paste into the description.
   - type: dropdown
     id: os
     attributes:

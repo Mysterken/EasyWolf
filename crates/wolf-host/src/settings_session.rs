@@ -7,6 +7,7 @@
 //! settings, and an edit is reported once for the front end to save. The session reads no file
 //! and draws on no window; the front end gives it input and takes pixels.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ use crate::settings::{
     SoundFontChoice,
 };
 use crate::settings_overlay::{SettingsNav, SettingsOverlay, SettingsTab};
-use crate::slint_hud::{HudEvent, HudTool, HudTools, MAX_SPEED, SlintHud};
+use crate::slint_hud::{HudCopy, HudEvent, HudTool, HudTools, MAX_SPEED, SlintHud};
 use crate::slint_overlay::{
     About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,
 };
@@ -164,8 +165,19 @@ pub struct SettingsSession {
     hud_drawn: Option<HudBounds>,
     /// The Fast-Forward the panel's stepper set, 1 for none. Not saved: a session's own.
     hud_speed: u32,
+    /// What a copy button of the panel asked for that [`Self::take_hud_copy`] has not handed over.
+    hud_clip: Option<HudClip>,
     /// The selected row has its ring: a keyboard or a pad drove the modal last, not a finger.
     focus_visible: bool,
+}
+
+/// What a copy button of the Developer HUD's panel wants on the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudClip {
+    /// The button that was pressed.
+    pub copy: HudCopy,
+    /// The text to copy, the player's folder already hidden.
+    pub text: String,
 }
 
 /// What the Storage card of the System tab asks of the front end, which owns the games' folder.
@@ -212,6 +224,7 @@ impl SettingsSession {
             hud: None,
             hud_drawn: None,
             hud_speed: 1,
+            hud_clip: None,
             focus_visible: false,
         }
     }
@@ -368,6 +381,9 @@ impl SettingsSession {
     /// `font`, a face of the device; `None` returns to the built-in 8 x 8 font. The next
     /// [`Self::compose`] redraws the whole overlay in it.
     pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+        if let Some(hud) = &mut self.hud {
+            hud.set_font(font.clone());
+        }
         self.font = font;
         self.layer = OverlayLayer::new();
         self.layer_is_slint = false;
@@ -839,12 +855,26 @@ impl SettingsSession {
             return;
         };
         hud.press(press.x, press.y);
-        for event in hud.take_events() {
+        let events = hud.take_events();
+        // A move to another tab or page, or the close, clears the word on the Copy chips.
+        let mut clear_note = false;
+        for event in events {
             match event {
-                HudEvent::Tab(tab) => host.hud.select(tab),
-                HudEvent::Close => host.hud.close(),
+                HudEvent::Tab(tab) => {
+                    host.hud.select(tab);
+                    clear_note = true;
+                }
+                HudEvent::Close => {
+                    host.hud.close();
+                    clear_note = true;
+                }
                 HudEvent::PagePrevious => host.hud.page_previous(),
                 HudEvent::PageNext => host.hud.page_next(),
+                HudEvent::Copy(copy) => {
+                    if let Some(text) = host.hud_copy_text(copy == HudCopy::Report) {
+                        self.hud_clip = Some(HudClip { copy, text });
+                    }
+                }
                 HudEvent::Tool(tool) => self.toggle_tool(tool),
                 HudEvent::Speed(delta) => {
                     let speed = i64::from(self.hud_speed) + i64::from(delta);
@@ -852,6 +882,21 @@ impl SettingsSession {
                         u32::try_from(speed.clamp(1, i64::from(MAX_SPEED))).unwrap_or(1);
                 }
             }
+        }
+        if clear_note && let Some(hud) = &mut self.hud {
+            hud.set_copy_note(HudCopy::Tab, "");
+        }
+    }
+    /// What a copy button of the Developer HUD's panel asked for, once per press: the front end
+    /// puts `text` on the clipboard (or saves it where it cannot) and tells the chip how it went
+    /// with [`Self::set_hud_copy_status`].
+    pub fn take_hud_copy(&mut self) -> Option<HudClip> {
+        self.hud_clip.take()
+    }
+    /// Puts a word on the Copy chip of `copy` ("Copied", "Saved"); an empty one clears it.
+    pub fn set_hud_copy_status(&mut self, copy: HudCopy, note: &str) {
+        if let Some(hud) = &mut self.hud {
+            hud.set_copy_note(copy, note);
         }
     }
 
@@ -895,8 +940,14 @@ impl SettingsSession {
         };
         let panel = host.filter(|host| host.hud.is_open());
         let (mode, corner) = (self.settings.hud_mode, self.settings.hud_corner);
-        let hud = self.hud.get_or_insert_with(SlintHud::new);
+        let font = self.font.clone();
+        let hud = self.hud.get_or_insert_with(|| {
+            let mut hud = SlintHud::new();
+            hud.set_font(font);
+            hud
+        });
         if let Some(host) = panel {
+            hud.set_engine_fonts(Some(Rc::clone(&host.fonts)));
             let narrow = SlintHud::is_narrow(width, height, ui_scale);
             let snapshot = host.hud_snapshot(narrow);
             hud.show_panel(
