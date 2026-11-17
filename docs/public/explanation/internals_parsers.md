@@ -35,7 +35,7 @@ Technical breakdown of the `wolf-parsers` crate, Kaitai Struct integration, `bin
 EasyWolf reads standard game packages bundled by the editor strictly in memory while the game runs, mirroring `Game.exe`:
 - No decoded package data is ever written to disk, browser storage, or caches.
 - No extraction, listing-and-dumping API, or command-line dumper exists.
-- Games using WOLF RPG Editor Pro protection are recognized and refused: a protected header or any `.wolfx` file other than a wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) stops playback immediately. A wrapped font is never read; an open-source fallback font is substituted.
+- Games using WOLF RPG Editor Pro protection are recognized and refused: a protected header or any `.wolfx` file other than a wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) stops playback immediately. Keyless wrapped fonts are decoded strictly in volatile RAM (`wolfx::unwrap_wolfx_font`, gated by `default-framing` and SFNT/TTC header validation) so authorial typography renders in game without ever writing to disk; keyed or non-font payloads are rejected.
 
 ---
 
@@ -78,7 +78,7 @@ EasyWolf provides flexible stream reading across desktop, Android, and web targe
 
 - **Zero `unsafe` Code:** `#![forbid(unsafe_code)]` across the parser crate with strict bounds checking and bounded allocations.
 - **Wrapping Arithmetic:** Numeric parsers use explicit wrapping operations (`wrapping_add`, `wrapping_sub`) to match 32-bit x86 behavior safely without overflow panics.
-- **Pro Protection Refusal:** Packages protected by **WOLF RPG Editor Pro** are detected and refused with a user-facing message (`WolfArchiveError::Protected` in the parser crate, `Refusal::Protected` in the host). The only `.wolfx` exception is a wrapped commercial font, which is left unread and replaced by an open-source fallback font. The crate has no Pro decryption or bypass logic.
+- **Pro Protection Refusal:** Packages protected by **WOLF RPG Editor Pro** are detected and refused with a user-facing message (`WolfArchiveError::Protected` in the parser crate, `Refusal::Protected` in the host). The only `.wolfx` exception is a keyless wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`), which is decoded strictly in RAM for typography rendering (with fallback if `default-framing` is off or invalid). The crate contains no Pro archive or general `.wolfx` decryption logic.
 
 ---
 

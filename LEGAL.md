@@ -52,11 +52,13 @@ that the original Windows player does not support.
   message: *"This game uses WOLF RPG Editor Pro protection, which EasyWolf does
   not support."* EasyWolf contains no Pro decryption or bypass logic and will
   not support Pro-protected games or archives.
-- **Exception for unsupported `.wolfx` font files:** If an otherwise
-  unprotected game bundles a commercial font wrapped in `.wolfx` (`.ttf.wolfx`,
-  `.otf.wolfx`, `.ttc.wolfx`), EasyWolf leaves the protected font untouched and
-  substitutes a standard open-source fallback font so the game remains
-  playable without accessing the protected typeface.
+- **Exception for keyless wrapped `.wolfx` font files:** If an otherwise
+  unprotected game bundles a keyless wrapped font (`.ttf.wolfx`,
+  `.otf.wolfx`, `.ttc.wolfx`), EasyWolf decodes it strictly in volatile memory
+  (RAM) for rendering typography in game without extracting or writing font
+  files to disk, validates an SFNT/TTC font header, and falls back to an
+  open-source font when disabled (`--no-default-features`) or invalid. Any
+  keyed `.wolfx` file or any other `.wolfx` asset remains strictly refused.
 - **Games opted out by their rights holders** (see below).
 
 ## For Rights Holders & Game Developers

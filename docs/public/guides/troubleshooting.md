@@ -172,7 +172,7 @@ wolf-desktop path/to/game</code></pre>
 
 <div class="trouble-box trouble-diagnosis">
   <div class="trouble-box-label">🔍 Root Cause & Diagnosis</div>
-  The game package uses a custom creator-set passphrase, or uses WOLF RPG Editor Pro protection (which EasyWolf refuses; only wrapped <code>.ttf.wolfx</code>, <code>.otf.wolfx</code> and <code>.ttc.wolfx</code> fonts are tolerated, and they are replaced by an open-source fallback font).
+  The game package uses a custom creator-set passphrase, or uses WOLF RPG Editor Pro protection (which EasyWolf refuses; only keyless wrapped <code>.ttf.wolfx</code>, <code>.otf.wolfx</code> and <code>.ttc.wolfx</code> fonts are decoded in RAM for typography rendering).
 </div>
 
 <div class="trouble-box trouble-solution">

@@ -12,23 +12,25 @@
 //! Windows' font mapper picks, else a stand-in family; text no font covers is
 //! drawn by the engine's bitmap font.
 //!
-//! Wrapped fonts (`*.ttf.wolfx`, `*.otf.wolfx`, `*.ttc.wolfx`) and bitmap fonts
-//! (`*.fnt`) are not read: a wrapped font is only recognised, by its name or its
-//! `WOLFX` magic, and passed over for the fallback font; its bytes never reach a
-//! font parser.
+//! Wrapped fonts (`*.ttf.wolfx`, `*.otf.wolfx`, `*.ttc.wolfx`) are found like plain ones and
+//! unwrapped in memory by [`FontLibrary::add_font_data`] when they are keyless
+//! ([`wolf_parsers::unwrap_wolfx_font`]): the plain font bytes live in RAM only, are never
+//! written anywhere, and reach the font parser only after they pass a font-header check. A
+//! wrapped font that is keyed, corrupt, wraps something other than a font, or cannot be read in
+//! a build without the `default-framing` feature is passed over for the fallback font. Bitmap
+//! fonts (`*.fnt`) are not read.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
 
-use wolf_parsers::protection::{is_wolfx, is_wolfx_font_name};
+#[cfg(not(target_arch = "wasm32"))]
+use wolf_parsers::protection::is_wolfx_font_name;
+use wolf_parsers::protection::{is_font_file_name, is_wolfx};
 use wolf_render::{FONT_SLOTS, FontEngine};
 
 use crate::files::GameFiles;
-
-/// File extensions of the fonts a game folder may hold.
-const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 
 /// The weight of the primary font: system variable 125 defaults to 5, which
 /// `DxLib` passes to GDI as `lfWeight` 500 (`Thick * 100`).
@@ -77,8 +79,8 @@ const PRIMARY_FALLBACKS: [&str; 25] = [
 
 /// The Windows sans-serif families (compared by [`family_key`]) whose
 /// absence is made up by [`SANS_ALIASES`].
-/// The families that stand in for an Arabic font the game ships wrapped (`.wolfx`, never read) or
-/// the host lacks, best first: the Noto Arabic faces (Android's `/system/fonts`, or a font the user
+/// The families that stand in for an Arabic font the host lacks or the game ships wrapped
+/// (`.wolfx`) in a form that cannot be unwrapped, best first: the Noto Arabic faces (Android's `/system/fonts`, or a font the user
 /// dropped in), then the Windows faces that cover the Arabic Presentation Forms the games' pre-shaped
 /// text is written in.
 const ARABIC_FALLBACKS: [&str; 5] = [
@@ -304,13 +306,24 @@ impl FontLibrary {
         Self::default()
     }
 
-    /// Adds every face of the font file `bytes` (a font that does not
-    /// parse adds none, and neither does a wrapped (`WOLFX`) font, which is
-    /// passed over for the fallback font and never handed to the parser).
-    pub fn add_font_data(&mut self, bytes: Vec<u8>) {
+    /// Adds every face of the font file `bytes`. A font that does not parse adds none.
+    ///
+    /// A wrapped (`WOLFX`) font is first unwrapped in memory
+    /// ([`wolf_parsers::unwrap_wolfx_font`]); the plain bytes go straight to the parser and are
+    /// never written out. A wrapped font that cannot be unwrapped (keyed, corrupt, not a font,
+    /// or a build without the `default-framing` feature) adds none, and a fallback font stands
+    /// in for it.
+    pub fn add_font_data(&mut self, mut bytes: Vec<u8>) {
         if is_wolfx("", &bytes) {
-            log::info!("a wrapped font is not read; a fallback font stands in for it");
-            return;
+            match wolf_parsers::unwrap_wolfx_font(&bytes) {
+                Ok(font) => bytes = font,
+                Err(error) => {
+                    log::info!(
+                        "a wrapped font is not read ({error}); a fallback font stands in for it"
+                    );
+                    return;
+                }
+            }
         }
         self.db.load_font_data(bytes);
     }
@@ -486,7 +499,9 @@ const FONT_SEARCH_DEPTH: usize = 4;
 /// which are searched to that depth on their own.
 const FONT_FOLDERS: [&str; 6] = ["", "fonts", "Font", "System", "Data/Font", "Data/fonts"];
 
-/// The font files of the game's `Data` folder and its subfolders, sorted.
+/// The font files of the game's `Data` folder and its subfolders, sorted: plain `.ttf`, `.otf`
+/// and `.ttc` files and their keyless wrapped forms (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`,
+/// [`is_font_file_name`]). A `.wolfx` file that is not a font is never listed.
 ///
 /// A folder is searched `FONT_SEARCH_DEPTH` levels down, from the root and
 /// from each of `FONT_FOLDERS`. [`GameFiles::list`] does not tell folders
@@ -506,16 +521,9 @@ pub fn font_file_paths(files: &dyn GameFiles) -> Vec<String> {
 fn collect_font_files(files: &dyn GameFiles, folder: &str, depth: usize, found: &mut Vec<String>) {
     for entry in files.list(folder) {
         let name = entry.rsplit('/').next().unwrap_or(&entry);
-        if is_wolfx_font_name(name) {
-            log::info!("{entry}: a wrapped font is not read; a fallback font stands in for it");
-            continue;
-        }
         match name.rsplit_once('.') {
-            Some((_, extension)) => {
-                if FONT_EXTENSIONS
-                    .iter()
-                    .any(|known| extension.eq_ignore_ascii_case(known))
-                {
+            Some(_) => {
+                if is_font_file_name(name) {
                     found.push(entry);
                 }
             }

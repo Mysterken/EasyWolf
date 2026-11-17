@@ -2,7 +2,8 @@
 //!
 //! The recognition is by outcome, never by decoding: a file or archive the
 //! free editor's own scheme does not open is refused. Nothing here reads
-//! protected data, and nothing derives or stores a key.
+//! protected data, and nothing derives or stores a key. The one exception
+//! is a keyless wrapped font, which [`crate::wolfx`] opens in memory.
 
 use crate::legacy_cipher;
 
@@ -45,7 +46,8 @@ const WOLFX_SUFFIX: &str = ".wolfx";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WolfxKind {
     /// A wrapped commercial font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`):
-    /// the player never reads it and uses a fallback font instead.
+    /// a keyless one is unwrapped in memory ([`crate::unwrap_wolfx_font`]);
+    /// any other, or one that fails to unwrap, gives way to a fallback font.
     Font,
     /// Any other protected file: the game is refused.
     Other,

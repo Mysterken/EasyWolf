@@ -18,6 +18,7 @@
 //! - [`save_cipher`] - the native `.sav` container.
 //! - [`text`] - length-prefixed strings in Shift-JIS or UTF-8 ([`WolfString`], [`WolfEncoding`]).
 //! - [`protection`] - recognition of the editor's Pro protection, which is refused.
+//! - [`wolfx`] - keyless wrapped fonts (`.ttf.wolfx`, ...), unwrapped in memory for the font loader.
 //! - [`pe_icon`] - the icon of a Windows executable.
 //! - [`error`] - [`ParserError`] and [`ParserResult`].
 //!
@@ -67,6 +68,7 @@ pub mod save_cipher;
 pub mod text;
 pub mod tileset;
 mod wolf_archive;
+pub mod wolfx;
 
 pub use byte_source::ByteSource;
 pub use command::{EventCommand, MovementRoute, RouteCommand};
@@ -88,3 +90,4 @@ pub use wolf_archive::{
     ArchiveKeyConfig, KeyConfigError, LegacySeedSet, WolfArchive, WolfArchiveError,
     probe_archive_version_label, probe_archive_version_label_with_config,
 };
+pub use wolfx::{WolfxFontError, unwrap_wolfx_font};

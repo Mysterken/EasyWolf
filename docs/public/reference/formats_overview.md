@@ -39,7 +39,7 @@ Games protected with **WOLF RPG Editor Pro** protection are detected and refused
 This game uses WOLF RPG Editor Pro protection, which EasyWolf does not support.
 ```
 
-EasyWolf contains no Pro decryption or bypass logic. The single exception is a wrapped commercial font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) in an otherwise unprotected game: it is never read, and an open-source fallback font is substituted so the game stays playable.
+EasyWolf contains no Pro archive or general asset decryption logic. The single exception is a keyless wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) in an otherwise unprotected game: EasyWolf decodes it strictly in volatile RAM for typography rendering (never extracting or writing it to disk, and falling back to an open-source font if invalid or when built without `default-framing`).
 
 ## Games Opted Out by Their Developers
 

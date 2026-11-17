@@ -32,7 +32,7 @@ Ensure the target directory contains either:
 The engine refuses to start with a Pro-protection message, or prompts for a game passphrase.
 
 ### Cause
-- **WOLF RPG Editor Pro protection:** EasyWolf intentionally refuses Pro-protected games. A Pro-protected header, or any `.wolfx` file other than a wrapped font, halts playback immediately. The one exception is a wrapped commercial font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`): it is never read and an open-source fallback font is used instead, so a game whose only `.wolfx` files are fonts still plays.
+- **WOLF RPG Editor Pro protection:** EasyWolf intentionally refuses Pro-protected games. A Pro-protected header, or any `.wolfx` file other than a wrapped font, halts playback immediately. The one exception is a keyless wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`): EasyWolf decodes it strictly in RAM for rendering typography (with fallback if invalid or disabled) and never writes it to disk, so a game whose only `.wolfx` files are fonts still plays.
 - **Creator-set passphrase:** A standard package built with a custom creator passphrase requires that passphrase to run.
 - **Opted-out game:** A game whose developer asked not to be played with EasyWolf stops with `The developer of this game has asked that it not be played with EasyWolf.` The built-in list matches by SHA-256 hash only.
 

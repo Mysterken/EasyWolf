@@ -639,7 +639,7 @@ fn a_protected_file_that_is_not_a_font_refuses_the_game_by_its_name() {
 }
 
 #[test]
-fn a_wrapped_font_is_ingested_untouched_and_never_taken_for_a_font() {
+fn a_wrapped_font_is_ingested_untouched_and_collected_when_beside_the_data_folder() {
     let wrapped = b"WOLFX\x00\x01\x02".to_vec();
     let items = vec![
         ("G/Data/BasicData/Game.dat".to_owned(), b"dat".to_vec()),
@@ -649,10 +649,12 @@ fn a_wrapped_font_is_ingested_untouched_and_never_taken_for_a_font() {
     let loaded = ingest(items, Ok).unwrap();
     assert_eq!(
         loaded.files.read("Fonts/a.ttf.wolfx"),
-        Some(wrapped),
+        Some(wrapped.clone()),
         "the bytes are kept as they are"
     );
-    assert!(loaded.fonts.is_empty(), "no wrapped font is a font to load");
+    // The wrapped font beside the Data folder is the game's own font, kept as it is: the font
+    // library unwraps it in memory. The one inside `Data` is already a file of the folder.
+    assert_eq!(loaded.fonts, vec![wrapped]);
 }
 
 #[test]
@@ -666,7 +668,8 @@ fn a_payload_with_the_protected_magic_refuses_the_game_unless_it_is_a_font() {
     };
     let error = ingest(items("Pic/a.png"), Ok).unwrap_err();
     assert_eq!(error.to_string(), Refusal::Protected.to_string());
-    // A font name is never read by the player, whatever it holds.
+    // A font name does not make the game protected: a wrapped font is decoded only in memory
+    // for text rendering and never written out. Wrapped non-fonts stay refused.
     assert!(ingest(items("Fonts/a.ttf"), Ok).is_ok());
     assert!(ingest(items("Fonts/a.otf.wolfx"), Ok).is_ok());
 }
@@ -1576,6 +1579,44 @@ fn fonts_in_a_container_root_are_fonts_not_data() {
         layout.role("fukutsu/Data.wolf"),
         Some(Role::Data("Data.wolf"))
     ));
+}
+
+#[test]
+fn wrapped_fonts_in_a_container_root_are_fonts_and_other_wrapped_files_are_not() {
+    let layout = Layout::new(find_data_root([
+        "fukutsu/Game.exe",
+        "fukutsu/Data.wolf",
+        "fukutsu/Bold.ttf.wolfx",
+    ]));
+    for font in [
+        "fukutsu/Bold.ttf.wolfx",
+        "fukutsu/Light.OTF.WOLFX",
+        "fukutsu/Fancy.ttc.wolfx",
+    ] {
+        assert!(matches!(layout.role(font), Some(Role::Font)), "{font}");
+    }
+    for other in [
+        "fukutsu/Pic.png.wolfx",
+        "fukutsu/Fancy.fnt.wolfx",
+        "fukutsu/a.wolfx",
+    ] {
+        assert!(!matches!(layout.role(other), Some(Role::Font)), "{other}");
+    }
+}
+
+#[test]
+fn wrapped_fonts_beside_a_data_archive_are_copied_with_the_fonts() {
+    let archive = paths(&[
+        "Game/Game.exe",
+        "Game/Data/BasicData.wolf",
+        "Game/Data/Bold.ttf.wolfx",
+        "Game/Data/Light.OTF.WOLFX",
+        "Game/Data/readme.txt",
+    ]);
+    assert_eq!(
+        destinations(&archive),
+        ["BasicData.wolf", "Bold.ttf.wolfx", "Light.OTF.WOLFX"]
+    );
 }
 
 #[test]

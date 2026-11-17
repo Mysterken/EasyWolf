@@ -123,7 +123,8 @@ fn classify(folder: &Path) -> Option<Game> {
     }) || has_entry(&data, |entry| entry == "basicdata.wolf");
     let pro = has_entry(folder, |entry| {
         // A wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) is no mark of the Pro
-        // protection: the player uses a fallback font for it and plays the game.
+        // protection: a keyless wrapped font is decoded only in memory for text and never
+        // written out, while any other wrapped file stays refused.
         entry == "gamepro.exe" || is_wrapped_non_font(entry)
     });
     let (data_dir, layout) = if loose {

@@ -215,7 +215,7 @@ Games packaged with **WOLF RPG Editor Pro** protection are intentionally unsuppo
 
 | Case | What EasyWolf does |
 | :--- | :--- |
-| **Wrapped commercial fonts** (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) in an otherwise unprotected game | The protected font is never read. EasyWolf substitutes an open-source fallback font, so the game stays playable. |
+| **Keyless wrapped fonts** (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) in an otherwise unprotected game | Decoded strictly in volatile RAM for typography rendering (never written to disk; validated to be an SFNT/TTC font header, with fallback if invalid or built without `default-framing`), so the game renders its intended font and stays playable. |
 | **Any other `.wolfx` file**, or a Pro-protected package or data header | Playback halts immediately with the refusal message below: before the game boots when the protection is found at open time, or when the engine first asks for the file at runtime. |
 
 ```text

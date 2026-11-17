@@ -180,7 +180,7 @@ pub(crate) fn is_wrapped_non_font(path: &str) -> bool {
 
 /// Whether the file called `name` holding `bytes` is protected data that is
 /// not a font: it begins with the `WOLFX` magic or is named `.wolfx`, and its
-/// name is not a font's (a wrapped or plain font is never read).
+/// name is not a font's (a wrapped font is not refused: it is decoded only in memory for text).
 pub(crate) fn is_protected_payload(name: &str, bytes: &[u8]) -> bool {
     let head = bytes.get(..WOLFX_HEAD_LEN).unwrap_or(bytes);
     wolfx_kind(name, head) == Some(WolfxKind::Other)
@@ -317,7 +317,8 @@ impl GameFiles for ProtectionGuard {
 /// Whether `files` holds protected data: a protect target with an indicator
 /// the free editor never writes, or a per-file protected (`.wolfx`) file that
 /// does not wrap a font. Wrapped fonts (`.ttf.wolfx`, `.otf.wolfx`,
-/// `.ttc.wolfx`) do not refuse a game; the player never reads them.
+/// `.ttc.wolfx`) do not refuse a game; they are decoded only in volatile memory for text
+/// rendering and never written to disk.
 fn has_protected_data(files: &dyn GameFiles) -> bool {
     has_protected_dat(files) || has_wolfx_file(files)
 }
@@ -485,7 +486,7 @@ mod tests {
 
         assert_eq!(guard.read("Pic/a.png"), Some(b"\x89PNG".to_vec()));
         assert_eq!(guard.read("Missing.png"), None);
-        // A font is never read by the player, so it does not trip the guard.
+        // A font does not trip the guard: a wrapped font is decoded only in memory for text.
         assert!(guard.read("Fonts/c.ttf").is_some());
         assert!(!guard.tripped());
         assert_eq!(guard.refusal(), None);
