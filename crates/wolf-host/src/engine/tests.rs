@@ -3823,6 +3823,38 @@ fn an_invisible_picture_is_not_decoded_until_it_shows() {
     assert!(host.picture_textures.contains_key("Picture/A.png"));
 }
 
+/// A load at boot (a game that keeps its settings in a save) brings back the scene the save was
+/// written in and starts a transition from the black screen. Game.exe draws that transition over
+/// the whole frame, so the pictures from 100,000, which the scene's interface and battle graphics
+/// are, fade in with it; drawn over the transition they flashed at full strength for a frame.
+#[test]
+fn a_transition_covers_the_pictures_drawn_after_the_windows() {
+    use wolf_core::transition::Transition;
+
+    let mut host = host_with_pictures();
+    show_picture(&mut host, 100_000, "Picture/B.png");
+    host.step();
+    host.render();
+    let visible = host.presentation().get_pixel(1, 1);
+
+    // The screen was black when the load froze it: the transition starts at its full strength.
+    let mut black = host.framebuffer.clone();
+    black.clear(Color::BLACK);
+    let covered = black.get_pixel(1, 1);
+    assert_ne!(visible, covered, "the picture shows before the transition");
+    host.frozen_frame = Some(black);
+    host.events
+        .world
+        .screen_transition
+        .start_map_transfer(&Transition::default(), false);
+    host.render();
+    assert_eq!(
+        host.presentation().get_pixel(1, 1),
+        covered,
+        "the transition's first frame hides the late picture"
+    );
+}
+
 #[test]
 fn a_missing_file_behind_an_invisible_picture_is_no_fault() {
     let mut host = host_with_pictures();

@@ -397,12 +397,18 @@ impl EngineHost {
     /// zoomed and toned; then the
     /// pictures, in ascending ID; then the screen flash (command 151 bit
     /// 24); then the message and choice windows, if any, on
-    /// [`Self::presentation`].
+    /// [`Self::presentation`], and the pictures from 100,000; last, the
+    /// frozen frame of a running transition, over all of it.
     pub fn render(&mut self) {
         self.sync_text_variables();
         if self.render_scene() {
             self.render_windows();
             self.render_late_pictures();
+            // Game.exe blends the frozen screen over the whole frame, windows and the pictures
+            // from 100,000 included (its draw, comes after the scene's, whose tail
+            // draws them): a load at boot fades the saved scene in from black instead of
+            // showing its interface at full strength for the first frame.
+            self.draw_transition();
             if self.extended_scene.is_some() {
                 self.composite_extended_output();
             }
@@ -729,7 +735,6 @@ impl EngineHost {
         if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
             apply_screen_flash(shown, color, alpha);
         }
-        self.draw_transition();
         true
     }
 
