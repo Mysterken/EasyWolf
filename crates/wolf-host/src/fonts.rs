@@ -141,6 +141,19 @@ const SYMBOL_FALLBACKS: [&str; 6] = [
     "Apple Symbols",
 ];
 
+/// Families that draw the Hangul Latin and Japanese fonts lack: Windows
+/// links Malgun Gothic from Segoe UI.
+const HANGUL_FALLBACKS: [&str; 9] = [
+    "Malgun Gothic",
+    "Noto Sans CJK KR",
+    "Noto Sans KR",
+    "Apple SD Gothic Neo",
+    "NanumGothic",
+    "Nanum Gothic",
+    "Gulim",
+    "Batang",
+    "Droid Sans Fallback",
+];
 /// Where a Unix host mounts the Windows fonts: WSL puts the C: drive at
 /// `/mnt/c`, MSYS-style layouts at `/c`. They give Meiryo, MS Gothic and
 /// BIZ `UDGothic`, whose glyphs would otherwise be the 8 x 8 bitmap font's.
@@ -221,7 +234,7 @@ fn load_ui_font(candidates: &[&Path]) -> Option<Arc<fontdue::Font>> {
 /// 9P bridge takes ~15 s, so [`FontLibrary::system`] reads only these and
 /// scans a folder in full when none of them is there.
 #[cfg(not(target_arch = "wasm32"))]
-const HOST_WINDOWS_FONT_FILES: [&str; 25] = [
+const HOST_WINDOWS_FONT_FILES: [&str; 27] = [
     "segoeui.ttf",
     "seguisb.ttf",
     "segoeuib.ttf",
@@ -247,6 +260,8 @@ const HOST_WINDOWS_FONT_FILES: [&str; 25] = [
     "msmincho.ttc",
     "BIZ-UDGothicR.ttc",
     "BIZ-UDGothicB.ttc",
+    "malgun.ttf",
+    "malgunbd.ttf",
 ];
 
 /// Japanese family names the editor writes, and the names fonts give
@@ -735,6 +750,19 @@ pub fn assign_fonts(
             .find_map(|family| find_weighted(family, fontdb::Weight::NORMAL))
         && engine
             .load_symbol_fallback_bytes(&face.bytes, face.index)
+            .is_ok()
+    {
+        assigned.push(FontAssignment {
+            slot: None,
+            family: face.family,
+        });
+    }
+    if !engine.covers('한')
+        && let Some(face) = HANGUL_FALLBACKS
+            .iter()
+            .find_map(|family| find_weighted(family, fontdb::Weight::NORMAL))
+        && engine
+            .load_hangul_fallback_bytes(&face.bytes, face.index)
             .is_ok()
     {
         assigned.push(FontAssignment {
