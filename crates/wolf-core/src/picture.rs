@@ -778,6 +778,41 @@ impl Pictures {
         std::mem::take(&mut self.screenshot_requests)
     }
 
+    /// What command 124 reads of picture `id`'s `field` ([`picture_info`]), with a picture
+    /// linked to the scroll read in screen coordinates: its stored map position less the
+    /// camera, for X and Y and for the free transform corners (the same "less the scroll"
+    /// Game.exe applies to them). A fog layer that tiles the map relies on it: it reads
+    /// a cloud's position, adds the camera back and wraps it at the map's size.
+    pub fn info(
+        &self,
+        id: i32,
+        field: i32,
+        metrics: Option<&dyn PictureMetrics>,
+        mouse: (i32, i32),
+    ) -> Option<i32> {
+        use picture_field::{BOTTOM_RIGHT_Y, TOP_LEFT_X, X, Y};
+        let picture = self.get(id);
+        let value = picture_info(id, picture, field, metrics, mouse)?;
+        let linked = picture.is_some_and(|p| p.link_to_scroll);
+        let corner = (TOP_LEFT_X..=BOTTOM_RIGHT_Y).contains(&field)
+            && picture.is_some_and(|p| p.look.free_transform.is_some());
+        let (camera_x, camera_y) = self.camera;
+        Some(match field {
+            X if linked => value.saturating_sub(camera_x),
+            Y if linked => value.saturating_sub(camera_y),
+            _ if linked && corner => {
+                // Corner fields alternate X, Y from field 13.
+                let camera = if field.saturating_sub(TOP_LEFT_X) % 2 == 0 {
+                    camera_x
+                } else {
+                    camera_y
+                };
+                value.saturating_sub(camera)
+            }
+            _ => value,
+        })
+    }
+
     /// Returns the picture shown under `id`, if any.
     pub fn get(&self, id: i32) -> Option<&Picture> {
         self.shown.get(&id)
@@ -903,10 +938,29 @@ impl Pictures {
                 }
             }
             PictureAction::ResetDelay => {
-                self.pending.retain(|(_, pending)| {
-                    let (a, b) = pending.ids;
-                    b.max(a) < lo || a.min(b) > hi
-                });
+                // Only the IDs inside `lo..=hi` lose their pending commands;
+                // a queued range that overlaps keeps its outside parts.
+                let queued = std::mem::take(&mut self.pending);
+                for (delay, pending) in queued {
+                    let (a, b) = (
+                        pending.ids.0.min(pending.ids.1),
+                        pending.ids.0.max(pending.ids.1),
+                    );
+                    if b < lo || a > hi {
+                        self.pending.push((delay, pending));
+                        continue;
+                    }
+                    if a < lo {
+                        let mut below = pending.clone();
+                        below.ids = (a, lo.saturating_sub(1));
+                        self.pending.push((delay, below));
+                    }
+                    if b > hi {
+                        let mut above = pending;
+                        above.ids = (hi.saturating_add(1), b);
+                        self.pending.push((delay, above));
+                    }
+                }
             }
         }
     }
@@ -997,15 +1051,22 @@ impl Pictures {
     /// `metrics`), then every motion steps, and finished erases are removed.
     /// Delays, moves and effects count down by `frame_step`, Game.exe's
     /// frame step.
+    ///
+    /// Like Game.exe (`WolfPicture::Tick`, which tests the remaining delay
+    /// before subtracting the step), a command runs only when its delay is
+    /// already `0` at the start of the tick, and the others count down. A
+    /// command queued with `delay = n` therefore counts down at the end of
+    /// the frame that queued it and runs `n` frames later, the same frame an
+    /// event's `Wait(n)` resumes on.
     pub fn tick_measured_by(&mut self, metrics: Option<&dyn PictureMetrics>, frame_step: u32) {
         let step = frame_step.max(1);
         let mut due = Vec::new();
         self.pending.retain_mut(|(remaining, command)| {
-            *remaining = remaining.saturating_sub(step);
             if *remaining == 0 {
                 due.push(command.clone());
                 false
             } else {
+                *remaining = remaining.saturating_sub(step);
                 true
             }
         });

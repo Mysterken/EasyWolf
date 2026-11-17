@@ -1193,7 +1193,7 @@ pub(super) fn apply_info_operation(
 ///   `0xa1`, `0xa2` screen point to tile, half tile and world pixel) read
 ///   the camera and zoom ([`ScreenSpace`]). A tile ID off the map or its
 ///   layers, and the other sub-modes, read nothing;
-/// - `4` picture `[id, field]`, the ID read as a reference: [`picture_info`].
+/// - `4` picture `[id, field]`, the ID read as a reference: [`Pictures::info`].
 ///
 /// `None` for the fields that need state the core does not keep (BGS, sound positions and
 /// lengths, the mouse, the main event's ID and line, memory).
@@ -1261,9 +1261,8 @@ pub(super) fn info_value(
                 _ => None,
             }
         }
-        (4, &[id, field, ..]) => picture_info(
+        (4, &[id, field, ..]) => sources.pictures.info(
             scope.get_int(id),
-            sources.pictures.get(scope.get_int(id)),
             field,
             sources.metrics,
             (scope.get_int(MOUSE_X_REF), scope.get_int(MOUSE_Y_REF)),

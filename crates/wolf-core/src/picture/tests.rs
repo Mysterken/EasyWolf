@@ -318,7 +318,10 @@ fn a_delayed_linked_show_uses_the_camera_when_it_runs() {
     command.delay = 2;
     pictures.apply(command);
     pictures.set_camera((40, 50));
+    // The first tick is the end of the frame that queued it.
     pictures.tick();
+    pictures.tick();
+    assert!(pictures.get(1).is_none(), "not yet: two frames later");
     pictures.tick();
     assert_eq!(at(&pictures, 1), (41, 52));
 }
@@ -429,10 +432,12 @@ fn moves_delays_and_effects_count_down_by_the_frame_step() {
     }
     assert_eq!(xs, [20, 40, 40], "four frames in two ticks");
     assert!(!pictures.get(1).unwrap().is_moving());
-    // A delay of 4 frames runs on the second tick, not the fourth.
+    // A delay of 4 frames counts down on the first two ticks and runs on the
+    // third, not the fifth.
     let mut delayed = erase((1, 1), 0);
     delayed.delay = 4;
     pictures.apply(delayed);
+    pictures.tick_measured_by(None, 2);
     pictures.tick_measured_by(None, 2);
     assert!(pictures.get(1).is_some());
     pictures.tick_measured_by(None, 2);
@@ -543,6 +548,7 @@ fn ranges_and_delays() {
     let mut delayed = erase((20, 20), 0);
     delayed.delay = 2;
     pictures.apply(delayed.clone());
+    pictures.tick();
     pictures.tick();
     assert!(pictures.get(20).is_some());
     pictures.tick();
@@ -670,6 +676,8 @@ fn effects_reach_shown_pictures_and_end_with_them() {
         duration: 0,
     });
     pictures.apply(shift);
+    assert_eq!(pictures.get(1).unwrap().effects.offset(), (7, 3));
+    pictures.tick();
     assert_eq!(pictures.get(1).unwrap().effects.offset(), (7, 3));
     pictures.tick();
     assert_eq!(pictures.get(1).unwrap().effects.offset(), (0, 0));
@@ -1365,6 +1373,102 @@ fn a_v3_move_still_clears_the_link_to_the_scroll() {
     pictures.apply(show_with(1, linked(0, 0)));
     pictures.apply(moved(1, PictureChange::default()));
     assert!(!pictures.get(1).unwrap().link_to_scroll);
+}
+
+#[test]
+fn command_124_reads_a_linked_pictures_position_less_the_camera() {
+    // A fog layer that tiles the map reads each cloud's X / Y, adds the
+    // camera back (system variables 104 / 105) and compares that with the map
+    // size: the read is the screen position, which the setter's stored map
+    // position less the scroll gives.
+    let mut pictures = Pictures::new();
+    pictures.set_camera((100, 10));
+    pictures.apply(show_with(1, linked(20, 5)));
+    pictures.apply(show(2, 7, 9));
+    pictures.set_camera((300, 40));
+    let read = |id, field| pictures.info(id, field, None, (0, 0));
+    // Stored (120, 15), seen from camera (300, 40).
+    assert_eq!(read(1, picture_field::X), Some(-180));
+    assert_eq!(read(1, picture_field::Y), Some(-25));
+    // An unlinked picture is in screen coordinates already.
+    assert_eq!(read(2, picture_field::X), Some(7));
+    assert_eq!(read(2, picture_field::Y), Some(9));
+    // Not a position: unchanged.
+    assert_eq!(read(1, picture_field::OPACITY), Some(255));
+    // No picture: the sentinel is not shifted.
+    assert_eq!(read(9, picture_field::X), Some(-1));
+}
+
+fn reset_delay(first: i32, last: i32) -> PictureCommand {
+    PictureCommand {
+        ids: (first, last),
+        delay: 0,
+        action: PictureAction::ResetDelay,
+    }
+}
+
+fn delayed_opacity(ids: (i32, i32), opacity: i32, delay: u32) -> PictureCommand {
+    PictureCommand {
+        ids,
+        delay,
+        action: PictureAction::Move(PictureChange {
+            opacity: Some(opacity),
+            ..PictureChange::default()
+        }),
+    }
+}
+
+#[test]
+fn reset_delay_of_one_picture_keeps_the_pending_range_commands_of_the_others() {
+    // a Wolf game's popup: the generic picture effect queues a delayed fade-in
+    // of the pictures `1..=3`; the next text picture (3) then resets its own
+    // delay before it is shown. Only picture 3 loses its pending command.
+    let mut pictures = Pictures::default();
+    for id in 1..=3 {
+        pictures.apply(show_with(
+            id,
+            PictureChange {
+                opacity: Some(0),
+                ..PictureChange::default()
+            },
+        ));
+    }
+    pictures.apply(delayed_opacity((1, 3), 255, 5));
+    pictures.apply(reset_delay(3, 3));
+    for _ in 0..6 {
+        pictures.tick();
+    }
+    assert_eq!(look(&pictures, 1).opacity, 255);
+    assert_eq!(look(&pictures, 2).opacity, 255);
+    assert_eq!(look(&pictures, 3).opacity, 0);
+}
+
+#[test]
+fn reset_delay_in_the_middle_of_a_pending_range_splits_it_in_order() {
+    let mut pictures = Pictures::default();
+    for id in 1..=5 {
+        pictures.apply(show_with(id, PictureChange::default()));
+    }
+    pictures.apply(delayed_opacity((5, 1), 40, 2));
+    pictures.apply(delayed_opacity((1, 5), 90, 2));
+    pictures.apply(reset_delay(2, 4));
+    pictures.tick();
+    pictures.tick();
+    pictures.tick();
+    // Both commands ran for the pictures outside the reset, in queue order.
+    assert_eq!(look(&pictures, 1).opacity, 90);
+    assert_eq!(look(&pictures, 5).opacity, 90);
+    assert_eq!(look(&pictures, 3).opacity, 255);
+}
+
+#[test]
+fn reset_delay_covering_a_pending_range_cancels_it() {
+    let mut pictures = Pictures::default();
+    pictures.apply(show_with(1, PictureChange::default()));
+    pictures.apply(delayed_opacity((1, 1), 0, 1));
+    pictures.apply(reset_delay(0, 9));
+    pictures.tick();
+    assert_eq!(look(&pictures, 1).opacity, 255);
 }
 
 fn effect_cmd(id: i32, effect: PictureEffect) -> PictureCommand {

@@ -58,7 +58,7 @@ use crate::parallel::NO_MAP_EVENT;
 use crate::party::Party;
 use crate::picture::{
     Anchor, BlendMode, Metrics, PictureAction, PictureChange, PictureCommand, PictureMetrics,
-    PictureSource, Pictures, SAME, picture_info,
+    PictureSource, Pictures, SAME,
 };
 use crate::picture_effect::{PatternMode, PictureEffect};
 use crate::random::{RandomSource, SeededRandom, SharedRandom};
