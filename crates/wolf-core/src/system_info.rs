@@ -25,6 +25,7 @@
 use wolf_parsers::{WolfEncoding, WolfGameDat};
 
 use crate::actor::CharacterSettings;
+use crate::compat::CompatProfile;
 use crate::contact::StepUnit;
 use crate::player::DEFAULT_SPEED_TABLE;
 use crate::save::NATIVE_MAGICS;
@@ -492,6 +493,11 @@ pub const SYSTEM_MESSAGE_SPEED: u32 = 9;
 pub const SYSTEM_MESSAGE_WAIT: u32 = 10;
 /// System variable 9's value before any event sets it.
 pub const DEFAULT_MESSAGE_SPEED: i32 = 120;
+/// System variable 37 "Distance Between Members (Steps)": the hero steps between one party
+/// member and the next. Read as a 16-bit word, clamped to at least 1.
+pub const SYSTEM_FOLLOWER_SPACING: u32 = 37;
+/// System variable 37's value at boot (Game.exe 2.x and 3.x alike).
+pub const DEFAULT_FOLLOWER_SPACING: i32 = 2;
 /// System variable 23 "Ruby Font Size" (setter,
 /// negatives stored as 0): the rubies' size before any `\fR`, taken as a
 /// message window or text opens. Game.exe writes it only through the setter, so
@@ -571,6 +577,11 @@ pub struct SystemInfo {
     /// `Game.dat` footer byte `0xC2` (2.0x data) or an adjusted version below
     /// 2.30, which is the word Game.exe compares.
     pub legacy_choice_window: bool,
+    /// The editor-era capability table derived from [`Self::adjusted_version`] and the
+    /// `Game.dat` footer byte: the single place the version gates are decided
+    /// ([`CompatProfile`]). Set by [`Self::from_game_dat`]; the subsystems read it, not the
+    /// number.
+    pub compat: CompatProfile,
     /// The target runs the confirmed executable's legacy window branch (what
     /// its runtime settings cell 35 selects, read by the
     /// window defaults and the choice window's placement):
@@ -648,6 +659,7 @@ impl Default for SystemInfo {
             // Provisional: not confirmed before Game.dat is read.
             shadows: false,
             legacy_choice_window: false,
+            compat: CompatProfile::latest(),
             legacy_windows: false,
             short_settings: false,
             line_spacing: LineSpacing::Fixed,
@@ -780,6 +792,7 @@ impl SystemInfo {
         } else {
             defaults.game_exe_version
         };
+        let compat = CompatProfile::from_adjusted_version(adjusted_version, game.footer_byte);
         Self {
             adjusted_version,
             game_exe_version,
@@ -810,8 +823,8 @@ impl SystemInfo {
                 |b| b == 1,
             ),
             shadows: setting(SETTING_SHADOWS).map_or(defaults.shadows, |b| b == 1),
-            legacy_choice_window: game.footer_byte == V2_GAME_DAT_FOOTER
-                || adjusted_version < CHOICE_MARGIN_VERSION,
+            legacy_choice_window: compat.legacy_choice_window(),
+            compat,
             short_settings: game.settings_bytes.len() < WINDOW_BRANCH_SETTINGS_LEN,
             line_spacing: LineSpacing::from_settings_for_version(
                 &game.settings_bytes,
@@ -946,7 +959,7 @@ impl SystemInfo {
                 LEGACY_WINDOW_MARGIN / self.tile_branch_divisor(),
             )
         };
-        let margin = if self.adjusted_version >= CHOICE_MARGIN_VERSION {
+        let margin = if self.compat.choice_margins_enabled {
             margin
         } else {
             i64::from(NO_CHOICE_MARGIN)
@@ -990,7 +1003,7 @@ impl SystemInfo {
     /// True if the game's choice window lets through only the keys command
     /// 126 leaves enabled for key input ([`CHOICE_KEY_INPUT_VERSION`]).
     pub fn choice_reads_key_input(&self) -> bool {
-        self.adjusted_version >= CHOICE_KEY_INPUT_VERSION
+        self.compat.choice_reads_key_input
     }
 
     /// True if the game's confirm, cancel and sub keys follow command 126's
@@ -1002,7 +1015,7 @@ impl SystemInfo {
     /// ([`CHOICE_KEY_INPUT_VERSION`]). Versions in between are unconfirmed and
     /// keep the later behaviour.
     pub fn basic_keys_follow_key_input(&self) -> bool {
-        self.legacy_choice_window
+        self.compat.basic_keys_follow_key_input
     }
 
     /// True if the message window writes system variable 12 from its open flag as sampled at the
@@ -1012,7 +1025,7 @@ impl SystemInfo {
     /// of the same sampling. Later versions are unconfirmed and keep the open flag as it is
     /// after the main event's step.
     pub fn message_showing_is_sampled(&self) -> bool {
-        self.legacy_choice_window
+        self.compat.message_showing_is_sampled
     }
 
     /// Writes [`Self::window_defaults`] into `vars`.

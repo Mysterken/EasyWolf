@@ -1,0 +1,163 @@
+//! Unit tests of the `compat` module.
+
+use super::*;
+use crate::system_info::SystemInfo;
+use pretty_assertions::assert_eq;
+use wolf_parsers::WolfGameDat;
+
+/// A `Game.dat` of `footer_byte` whose word 15 (the adjusted version) is `version`.
+fn game_dat(footer_byte: u8, version: u16) -> WolfGameDat {
+    let mut words = vec![0; 16];
+    if let Some(word) = words.get_mut(15) {
+        *word = version;
+    }
+    WolfGameDat {
+        is_utf8: true,
+        settings_bytes: vec![0; 10],
+        fps: 60,
+        base_font_size: 16,
+        tile_size: 16,
+        title: Default::default(),
+        magic_string: Default::default(),
+        decrypt_key: Vec::new(),
+        font: Default::default(),
+        sub_fonts: Default::default(),
+        default_pc_graphic: Default::default(),
+        title_plus: None,
+        strings: Vec::new(),
+        file_size: 0,
+        unknown_size: 0,
+        words,
+        resolution_width: 320,
+        resolution_height: 240,
+        int_offset1: 0,
+        int_offset2: 0,
+        payload: Vec::new(),
+        footer_byte,
+    }
+}
+
+#[test]
+fn the_default_profile_is_the_latest_with_no_legacy_workaround() {
+    let latest = CompatProfile::default();
+    assert_eq!(latest, CompatProfile::latest());
+    assert_eq!(SystemInfo::default().compat, latest);
+    assert!(latest.erase_halts_move_route);
+    assert!(latest.erase_resets_effects);
+    assert!(latest.picture_move_preserves_link);
+    assert!(latest.find_path_defaults_to_map_loop);
+    assert!(latest.choice_margins_enabled);
+    assert!(latest.choice_reads_key_input);
+    assert!(!latest.shift_v2_tile_passability_slots);
+    assert!(!latest.basic_keys_follow_key_input);
+    assert!(!latest.message_showing_is_sampled);
+    assert!(!latest.legacy_choice_window());
+}
+
+#[test]
+fn the_v2_presets_keep_every_legacy_workaround() {
+    for profile in [CompatProfile::v200(), CompatProfile::v224()] {
+        assert!(!profile.erase_halts_move_route);
+        assert!(!profile.erase_resets_effects);
+        assert!(!profile.picture_move_preserves_link);
+        assert!(!profile.find_path_defaults_to_map_loop);
+        assert!(!profile.choice_margins_enabled);
+        assert!(!profile.choice_reads_key_input);
+        assert!(profile.shift_v2_tile_passability_slots);
+        assert!(profile.basic_keys_follow_key_input);
+        assert!(profile.message_showing_is_sampled);
+        assert!(profile.legacy_choice_window());
+    }
+}
+
+#[test]
+fn the_v3_presets_open_the_gates_in_order() {
+    // 3.00: past the 2.30 gates, short of 3.30.
+    let v300 = CompatProfile::v300();
+    assert!(v300.choice_margins_enabled);
+    assert!(!v300.shift_v2_tile_passability_slots);
+    assert!(!v300.erase_resets_effects);
+    assert!(!v300.picture_move_preserves_link);
+    assert!(!v300.choice_reads_key_input);
+    assert!(!v300.basic_keys_follow_key_input);
+    // 3.30: effects reset and the link kept, the route still plays on.
+    let v330 = CompatProfile::v330();
+    assert!(v330.erase_resets_effects);
+    assert!(v330.picture_move_preserves_link);
+    assert!(!v330.choice_reads_key_input);
+    assert!(!v330.erase_halts_move_route);
+    // 3.69: the erase halts the route; the loop default comes at 3.73.
+    let v369 = CompatProfile::v369();
+    assert!(v369.choice_reads_key_input);
+    assert!(v369.erase_halts_move_route);
+    assert!(!v369.find_path_defaults_to_map_loop);
+}
+
+#[test]
+fn every_gate_flips_exactly_at_its_threshold() {
+    let at = |version| CompatProfile::from_adjusted_version(version, V230_GAME_DAT_FOOTER);
+    assert!(at(229).shift_v2_tile_passability_slots);
+    assert!(!at(230).shift_v2_tile_passability_slots);
+    assert!(!at(229).choice_margins_enabled);
+    assert!(at(230).choice_margins_enabled);
+    assert!(!at(329).erase_resets_effects);
+    assert!(at(330).erase_resets_effects);
+    assert!(!at(329).picture_move_preserves_link);
+    assert!(at(330).picture_move_preserves_link);
+    assert!(!at(362).choice_reads_key_input);
+    assert!(at(363).choice_reads_key_input);
+    assert!(!at(368).erase_halts_move_route);
+    assert!(at(369).erase_halts_move_route);
+    assert!(!at(372).find_path_defaults_to_map_loop);
+    assert!(at(373).find_path_defaults_to_map_loop);
+}
+
+#[test]
+fn the_v2_footer_keeps_the_legacy_choice_window_at_any_version() {
+    let old_footer = CompatProfile::from_adjusted_version(10_000, V2_GAME_DAT_FOOTER);
+    assert!(old_footer.legacy_choice_window());
+    assert!(old_footer.basic_keys_follow_key_input);
+    assert!(old_footer.message_showing_is_sampled);
+    assert!(!old_footer.choice_margins_enabled);
+    // Only the choice-window group follows the footer; the numeric gates do not.
+    assert!(old_footer.erase_halts_move_route);
+}
+
+#[test]
+fn a_game_dat_derives_its_profile_from_the_normalized_version() {
+    // A "Latest" word under a pre-2.20 footer is 229, below every 2.30 gate.
+    for footer in [V2_GAME_DAT_FOOTER, 0xC3] {
+        let info = SystemInfo::from_game_dat(&game_dat(footer, 10_000));
+        assert_eq!(info.adjusted_version, 229);
+        assert_eq!(
+            info.compat,
+            CompatProfile::from_adjusted_version(229, footer)
+        );
+        assert!(info.compat.shift_v2_tile_passability_slots);
+        assert!(info.compat.legacy_choice_window());
+        assert!(info.legacy_choice_window);
+    }
+    // The same word under the 2.20+ footer is "Latest".
+    let latest = SystemInfo::from_game_dat(&game_dat(V230_GAME_DAT_FOOTER, 10_000));
+    assert_eq!(latest.adjusted_version, 10_000);
+    assert_eq!(latest.compat, CompatProfile::latest());
+    assert!(!latest.legacy_choice_window);
+}
+
+#[test]
+fn the_system_info_helpers_follow_the_profile() {
+    let era = |version: u16, footer| SystemInfo::from_game_dat(&game_dat(footer, version));
+    let v224 = era(224, V230_GAME_DAT_FOOTER);
+    assert_eq!(v224.compat, CompatProfile::v224());
+    assert!(!v224.choice_reads_key_input());
+    assert!(v224.basic_keys_follow_key_input());
+    assert!(v224.message_showing_is_sampled());
+    let v369 = era(369, V230_GAME_DAT_FOOTER);
+    assert_eq!(v369.compat, CompatProfile::v369());
+    assert!(v369.choice_reads_key_input());
+    assert!(!v369.basic_keys_follow_key_input());
+    assert!(!v369.message_showing_is_sampled());
+    // 2.30 is the first version with choice margins.
+    assert_eq!(v369.window_defaults()[9..11], [(26, 7), (27, 7)]);
+    assert_eq!(v224.window_defaults()[9..11], [(26, -999), (27, -999)]);
+}

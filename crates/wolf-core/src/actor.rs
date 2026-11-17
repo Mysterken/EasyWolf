@@ -41,12 +41,12 @@ use crate::animation::{
 use crate::character_effect::CharacterEffects;
 use crate::character_path::{LARGE_BUDGET, Mover, Next, Plan, REPLAN};
 use crate::collision::{CollisionWorld, MapCollision, PassThrough};
+use crate::compat::CompatProfile;
 use crate::contact::{self, HalfPoint, StepUnit, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::find_path::{self, Entity};
 use crate::follower::Follower;
 use crate::player::Player;
-use crate::system_info::FIND_PATH_LOOP_VERSION;
 
 /// Page move type running [`WolfEventPage::route`] ("Custom").
 pub const MOVE_TYPE_CUSTOM: u8 = 1;
@@ -325,10 +325,10 @@ pub struct RouteContext<'a, C> {
     /// Whether the map wraps on its x / y axis, which approach coordinates
     /// (route command 54) go the short way round.
     pub map_loop: (bool, bool),
-    /// `Game.dat`'s adjusted version ([`crate::SystemInfo::adjusted_version`]):
-    /// below [`FIND_PATH_LOOP_VERSION`] Auto Move plans without the map's
+    /// `Game.dat`'s era capabilities ([`crate::SystemInfo::compat`]): without
+    /// [`CompatProfile::find_path_defaults_to_map_loop`] Auto Move plans without the map's
     /// loops.
-    pub adjusted_version: i32,
+    pub compat: CompatProfile,
     /// Every character as the path search's obstacle table sees it, the
     /// hero and the map events at their positions now (spec 7.5). Auto Move
     /// plans and re-plans around them.
@@ -1790,7 +1790,7 @@ impl EventActor {
             heading: self.last_direction.unwrap_or(self.body.facing).to_delta(),
             full_hitbox: self.body.full_hitbox,
             eight_directions: context.settings.directions == 8,
-            loops: if context.adjusted_version >= FIND_PATH_LOOP_VERSION {
+            loops: if context.compat.find_path_defaults_to_map_loop {
                 context.map_loop
             } else {
                 (false, false)

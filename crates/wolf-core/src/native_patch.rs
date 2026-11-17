@@ -28,6 +28,7 @@ use crate::save::{
     MapTiles, PLAY_FRAMES_PER_SECOND, SYSTEM_PLAY_TIME, SaveData, SavedEvent, StateLayout,
     global_number, numpad,
 };
+use crate::system_info::SYSTEM_FOLLOWER_SPACING;
 use crate::text_codes::expand;
 use crate::variables::{
     COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, SELF_VARIABLE_COUNT, SYSTEM_BGM_PITCH,
@@ -411,6 +412,18 @@ impl NativeStream {
                                 *word = value.to_le_bytes();
                             }
                         }
+                    }
+                    // System variable 37, the follower spacing, is a 16-bit word.
+                    if raw.name == "+0x978"
+                        && let Some(at) = raw.bytes.get_mut(..2)
+                    {
+                        #[allow(
+                            clippy::cast_possible_truncation,
+                            clippy::as_conversions,
+                            reason = "the 16-bit truncation is Game.exe's"
+                        )]
+                        let word = data.variables.system_var(SYSTEM_FOLLOWER_SPACING) as i16;
+                        at.copy_from_slice(&word.to_le_bytes());
                     }
                     let Some(tone) = &data.screen_tone else {
                         continue;
@@ -979,6 +992,40 @@ mod tests {
         let before = base.clone();
         base.patch_system(&SaveData::default(), text);
         assert_eq!(base.system, before.system);
+    }
+
+    #[test]
+    fn the_follower_spacing_is_written_into_the_0x978_word() {
+        let text = Text(WolfEncoding::ShiftJis);
+        for layout in [StateLayout::Version224, StateLayout::Version300] {
+            let mut data = SaveData::default();
+            data.variables.system.insert(SYSTEM_FOLLOWER_SPACING, -7);
+            let mut stream = NativeStream::fresh(layout, WolfEncoding::ShiftJis, None).unwrap();
+            stream.patch_system(&data, text);
+            assert_eq!(
+                stream
+                    .system
+                    .system_variables()
+                    .into_iter()
+                    .find(|&(n, _)| n == SYSTEM_FOLLOWER_SPACING),
+                Some((SYSTEM_FOLLOWER_SPACING, -7)),
+                "{layout:?}"
+            );
+            // The word is 16 bits wide: a larger value truncates.
+            data.variables
+                .system
+                .insert(SYSTEM_FOLLOWER_SPACING, 0x1_0005);
+            stream.patch_system(&data, text);
+            assert_eq!(
+                stream
+                    .system
+                    .system_variables()
+                    .into_iter()
+                    .find(|&(n, _)| n == SYSTEM_FOLLOWER_SPACING),
+                Some((SYSTEM_FOLLOWER_SPACING, 5)),
+                "{layout:?}"
+            );
+        }
     }
 
     #[test]

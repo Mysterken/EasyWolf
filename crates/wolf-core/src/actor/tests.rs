@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::collision::{Occupant, UnitOccupants};
-use crate::system_info::LATEST_ADJUSTED_VERSION;
+use crate::system_info::{LATEST_ADJUSTED_VERSION, V230_GAME_DAT_FOOTER};
 use crate::test_support::{map, test_event, tileset};
 use pretty_assertions::assert_eq;
 use wolf_parsers::WolfMap;
@@ -51,7 +51,7 @@ fn context<'a>(
         hero: HalfPoint::of_tile(leader.0, leader.1),
         settings: CharacterSettings::default(),
         map_loop: (false, false),
-        adjusted_version: LATEST_ADJUSTED_VERSION,
+        compat: CompatProfile::latest(),
         entities: &[],
         frame_step: 1,
         tile_size: 32,
@@ -215,7 +215,7 @@ fn auto_move_goes_around_a_character_in_the_way() {
         hero: HalfPoint::of_tile(8, 8),
         settings: CharacterSettings::default(),
         map_loop: (false, false),
-        adjusted_version: LATEST_ADJUSTED_VERSION,
+        compat: CompatProfile::latest(),
         entities: &entities,
         frame_step: 1,
         tile_size: 32,
@@ -317,7 +317,7 @@ fn run_blocked(
         hero: HalfPoint::of_tile(8, 8),
         settings: CharacterSettings::default(),
         map_loop: (false, false),
-        adjusted_version: LATEST_ADJUSTED_VERSION,
+        compat: CompatProfile::latest(),
         entities: &entities,
         frame_step: 1,
         tile_size: 32,
@@ -1588,7 +1588,8 @@ fn auto_move_loops_round_the_map_only_from_version_3730() {
         let tiles = MapCollision::new(&m, &t);
         let mut context = context(&tiles, (8, 8));
         context.map_loop = loops;
-        context.adjusted_version = adjusted_version;
+        context.compat =
+            CompatProfile::from_adjusted_version(adjusted_version, V230_GAME_DAT_FOOTER);
         let mut hero = hero_on(0, 4);
         hero.start_forced_route(
             forced(ROUTE_SKIP, vec![cmd(route::AUTO_MOVE_POSITION, &[8, 4])]),

@@ -70,6 +70,7 @@ mod character_path;
 pub mod choice_hit;
 pub mod collision;
 pub mod common_event;
+pub mod compat;
 pub mod contact;
 pub mod crash_context;
 pub mod database;
@@ -129,6 +130,7 @@ pub use collision::{
     CollisionWorld, MapCollision, Mover, NoClip, Occupant, UnitOccupants, is_empty_tile,
 };
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
+pub use compat::CompatProfile;
 pub use contact::{HalfPoint, StepUnit};
 pub use database::{CdbMismatch, Databases, DbCell, DbKind, NameRead, map_loop};
 pub use direction::Direction;

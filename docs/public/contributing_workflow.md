@@ -13,6 +13,7 @@ Welcome to EasyWolf development! This guide outlines how to set up your local de
     <li><strong>Subsections:</strong>
       <ul>
         <li><a href="guides/contrib_opcodes.html">Implementing VM Opcodes</a></li>
+        <li><a href="guides/contrib_versions.html">Multi-Version Compatibility</a></li>
         <li><a href="guides/contrib_regression.html">Regression Audits & Visual Golden Comparison</a></li>
         <li><a href="guides/contrib_fuzzing.html">Fuzz Targets, Diagnostics & Logging</a></li>
       </ul>

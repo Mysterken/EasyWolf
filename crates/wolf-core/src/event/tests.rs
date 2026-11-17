@@ -1520,6 +1520,7 @@ fn a_repeating_turn_route_leaves_the_follower_on_the_hero_trail() {
     let commands = vec![move_route(-3, ROUTE_SKIP | ROUTE_REPEAT, &[(26, &[])])];
     let events = [visible(test_event(3, 1, 3, TRIGGER_ACTION_KEY, commands))];
     let mut runner = EventRunner::new();
+    runner.world.variables.system.insert(37, 1);
     runner.reset_actors(&events);
     let mut player = Player::new(1, 2);
     talk(&mut runner, &mut player, &events, &world);
@@ -1599,6 +1600,24 @@ fn a_follower_route_with_command_44_sets_follower_sprite() {
 }
 
 #[test]
+fn the_runner_hands_system_variable_37_to_the_player() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = EventRunner::new();
+    let mut player = Player::new(1, 1);
+    let idle = held(None, false);
+    runner.tick(&mut player, &idle, &[], &world);
+    assert_eq!(runner.world.variables.system_var(37), 2, "boot value");
+    assert_eq!(player.follower_spacing(), 2);
+    runner.world.variables.system.insert(37, 5);
+    runner.tick(&mut player, &idle, &[], &world);
+    assert_eq!(player.follower_spacing(), 5);
+    runner.world.variables.system.insert(37, -4);
+    runner.tick(&mut player, &idle, &[], &world);
+    assert_eq!(player.follower_spacing(), 1);
+}
+
+#[test]
 fn a_hero_step_does_not_lead_a_follower_under_a_route() {
     // A repeating route that steps keeps follower 0 under route (it stays near where it started)
     // while the hero walks away; the others still trail the hero.
@@ -1612,6 +1631,7 @@ fn a_hero_step_does_not_lead_a_follower_under_a_route() {
         vec![move_route(-3, ROUTE_REPEAT, &[(1, &[]), (2, &[])])],
     )];
     let mut runner = EventRunner::new();
+    runner.world.variables.system.insert(37, 1);
     runner.reset_actors(&events);
     let mut player = Player::new(1, 4);
     let right = held(Some(Direction::Right), false);
@@ -1876,6 +1896,7 @@ fn a_key_let_go_on_the_tick_after_an_arrival_stops_the_hero_on_that_tile() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
     let mut runner = EventRunner::new();
+    runner.world.variables.system.insert(37, 1);
     let mut player = Player::new(4, 4);
     let right = held(Some(Direction::Right), false);
     for _ in 0..=DEFAULT_WALK_TICKS {
@@ -3931,7 +3952,7 @@ fn erasing_an_event_stops_its_forced_route_from_version_3692_on() {
     ];
     let walked = |adjusted_version: i32| {
         let mut runner = runner_with(&[]);
-        runner.adjusted_version = adjusted_version;
+        runner.compat = CompatProfile::from_adjusted_version(adjusted_version, 0xC4);
         runner.reset_actors(&events);
         runner.actors[1].force_route(hero_route(&[3, 3, 3, 3, 3, 3]));
         let mut player = Player::new(2, 1);
@@ -4874,7 +4895,7 @@ fn a_same_frame_erase_and_show_keeps_picture_effects_only_below_version_330() {
     let world = MapCollision::new(&map, &tileset);
     let run = |adjusted_version: i32| {
         let mut runner = runner_with(&[]);
-        runner.adjusted_version = adjusted_version;
+        runner.compat = CompatProfile::from_adjusted_version(adjusted_version, 0xC4);
         let mut player = Player::new(2, 1);
         let idle = held(None, false);
         let pictures = |runner: &mut EventRunner, action| {

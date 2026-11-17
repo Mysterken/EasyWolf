@@ -573,6 +573,46 @@ fn sample_game_exits_connect_the_maps() {
     );
 }
 
+/// The Sample Game's party trails the hero by system variable 37 steps (2 on a fresh boot), not
+/// twice that: follower 1 stands 2 half tiles (1 tile) behind a hero walking straight.
+#[test]
+fn sample_game_followers_follow_sysvar_37_spacing() {
+    use wolf_core::system_info::SYSTEM_FOLLOWER_SPACING;
+    let Some(mut host) = sample_boot_host() else {
+        return;
+    };
+    assert_eq!(
+        host.events
+            .world
+            .variables
+            .system_var(SYSTEM_FOLLOWER_SPACING),
+        2
+    );
+    assert_eq!(host.player.follower_spacing(), 2);
+    host.transfer(1, 15, 21).unwrap();
+    settle_boot(&mut host);
+    assert_eq!(host.map.events.len(), 24, "on SampleMapA");
+    // Every party slot stands on the hero, then the hero walks up a clear column.
+    host.player.warp_followers_to_leader();
+    host.player.following = true;
+    let start = host.player.position();
+    // One held press, so every step is the same half-tile length.
+    walk(&mut host, Direction::Up, 30);
+    // Let the hero and the followers finish their last step.
+    for _ in 0..u32::from(DEFAULT_WALK_TICKS) * 2 {
+        host.step();
+    }
+    assert!(!host.player.is_moving);
+    let hero = host.player.position();
+    let travelled = start.y - hero.y;
+    assert!(travelled >= 6, "the hero walked {travelled} half tiles");
+    let first = host.player.followers[0].position();
+    let second = host.player.followers[1].position();
+    assert_eq!(first.x, hero.x);
+    assert_eq!(hero.y - first.y, -2, "follower 1 trails by 2 half tiles");
+    assert_eq!(first.y - second.y, -2, "follower 2 trails by 2 more");
+}
+
 /// The Sample Game (the frozen `sample_en`, not checked in) as it boots:
 /// on its starting position, `TitleMap` (map 0) at (6, 6), before the
 /// title event's first tick; `None` without the game.
@@ -2427,12 +2467,15 @@ fn font_files_come_from_the_game_folder_by_extension() {
         ("d.fnt", b"d"),
         ("notes.txt", b"n"),
         ("Sub/e.ttf", b"e"),
+        ("f.ttf.wolfx", b"f"),
+        ("g.png.wolfx", b"g"),
     ] {
         std::fs::write(dir.join(name), bytes).unwrap();
     }
+    // A wrapped font is listed (as stored); a wrapped non-font is not.
     assert_eq!(
         font_files_in(&dir),
-        [b"b".to_vec(), b"a".to_vec(), b"c".to_vec()]
+        [b"b".to_vec(), b"a".to_vec(), b"c".to_vec(), b"f".to_vec()]
     );
     assert!(font_files_in(&dir.join("missing")).is_empty());
     std::fs::remove_dir_all(&dir).unwrap();

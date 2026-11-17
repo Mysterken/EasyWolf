@@ -400,6 +400,13 @@ render-map GAME=game MAP="3" *EXTRA:
 audit-corpus DIR=".targets/woditor_games" *EXTRA:
     cargo run -p wolf-host --profile audit --example audit_corpus -- --dir {{quote(DIR)}} {{EXTRA}}
 
+# Boots each editor release of .targets/woditor_versions and the Sample Games of .targets/fixtures, 120
+# ticks each, and checks they load, keep the era invariants and skip no opcode; absent folders are skipped.
+[group('audit')]
+[doc('Multi-era boot matrix over the reference builds')]
+test-eras:
+    cargo run -p wolf-host --example check_eras
+
 # Plays 300 ticks (title, menu, first map) of each reference game under .targets/ in a process of its
 # own and checks the heap peak and VmHWM against hard ceilings; a game that is not there is skipped.
 # Exits 1 when one is over. `mem_report` shows where a game's bytes go.

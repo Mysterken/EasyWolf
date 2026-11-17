@@ -58,7 +58,7 @@ When a player holds a movement direction across multiple tiles, the engine chain
 - The pending step is canceled.
 - The hero remains at rest on the arrived tile rather than overshooting into the next grid cell.
 - Any following party members stay in their aligned trail positions.
-- Followers trail the hero along its step history: with whole-tile steps each stands one step behind the one ahead, and with half-tile steps four steps (two tiles) behind.
+- Followers trail the hero along its step history: each stands `max(1, SysVar[37] as i16)` steps behind the one ahead (default `2` steps at boot, regardless of whole-tile or half-tile movement).
 
 ## Collision Matrix and Layer Passability
 

@@ -1024,7 +1024,7 @@ impl EngineHost {
             .system_info
             .apply_window_defaults(&mut host.events.world.variables);
         host.events.hero_full_hitbox = loaded.system_info.hero_full_hitbox;
-        host.events.adjusted_version = loaded.system_info.adjusted_version;
+        host.events.set_system_compat(&loaded.system_info);
         host.rebase_tile_passability();
         host.events.tile_size = i32::try_from(loaded.tile_size).unwrap_or(i32::MAX);
         host.events.character_settings = loaded.system_info.character_settings;

@@ -17,6 +17,7 @@ use crate::collision::{
     CollisionWorld, MapCollision, NoClip, Occupant, UnitOccupants, WithOccupants,
 };
 use crate::common_event::{CommonEventDef, Trigger};
+use crate::compat::CompatProfile;
 use crate::contact::{self, EventBody, HalfPoint, StepUnit, UNITS_PER_TILE};
 use crate::database::{Databases, DbAddress, DbCell, DbKind, map_loop};
 use crate::direction::Direction;
@@ -41,9 +42,8 @@ use crate::random::SharedRandom;
 use crate::save::SavedEvent;
 use crate::screen::{CameraSpace, follow_camera};
 use crate::system_info::{
-    ERASE_HALTS_ROUTE_VERSION, LATEST_ADJUSTED_VERSION, NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR,
-    SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y, SYSTEM_SCREEN_HEIGHT,
-    SYSTEM_SCREEN_WIDTH,
+    NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_FOLLOWER_SPACING, SYSTEM_MESSAGE_SHOWING,
+    SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y, SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
 };
 use crate::variables::{
     CommonSelves, Comparison, EventScope, HeroFields, HeroWrite, SYSTEM_HERO_MOVING, VarRef,
@@ -266,9 +266,9 @@ pub struct EventRunner {
     /// Whether the current map wraps on its x / y axis, set from the map's loop
     /// setting by [`Self::refresh_map_loop`] whenever the host loads a map.
     pub map_loop: (bool, bool),
-    /// `Game.dat`'s adjusted version ([`crate::SystemInfo::adjusted_version`]),
-    /// set by the host; the historical gates read it. Latest unless changed.
-    pub adjusted_version: i32,
+    /// The editor-era capability table of `Game.dat` ([`crate::SystemInfo::compat`]), set by the
+    /// host ([`Self::set_system_compat`]); the historical gates read it. Latest unless changed.
+    pub compat: CompatProfile,
     /// Start marks (Game.exe's), one per map event in map order:
     /// set by the hero's action-key and touch checks, cleared when the
     /// event starts as the main event.
@@ -375,7 +375,7 @@ impl Default for EventRunner {
             tile_size: DEFAULT_TILE_SIZE,
             event_speed_table: DEFAULT_SPEED_TABLE,
             map_loop: (false, false),
-            adjusted_version: LATEST_ADJUSTED_VERSION,
+            compat: CompatProfile::latest(),
             marks: Vec::new(),
             keys: KeyTracker::NONE,
             read_keys: KeyTracker::NONE,
@@ -392,6 +392,12 @@ impl EventRunner {
     /// Creates a runner with no map loaded and nothing running.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Takes the editor-era capability table of the game's `Game.dat` ([`Self::compat`]), the
+    /// one entry point the host uses when it loads a game.
+    pub fn set_system_compat(&mut self, system: &crate::SystemInfo) {
+        self.compat = system.compat;
     }
 
     /// Reads the loop setting of the current map from the system database
@@ -548,7 +554,7 @@ impl EventRunner {
     /// at once; nothing reads it before these are applied): a map event of
     /// the current map starts fading ([`EventActor::erase`]). A request for
     /// the running event's own map that is no longer shown is dropped. From
-    /// Ver 3.692 ([`ERASE_HALTS_ROUTE_VERSION`]) the erase also stops the
+    /// Ver 3.692 ([`CompatProfile::erase_halts_move_route`]) the erase also stops the
     /// event's forced route.
     fn apply_erase_requests(&mut self, events: &[WolfMapEvent]) {
         for request in std::mem::take(&mut self.world.erase_requests) {
@@ -559,7 +565,7 @@ impl EventRunner {
                 && let Some(actor) = self.actors.get_mut(index)
             {
                 actor.erase(request.frames);
-                if self.adjusted_version >= ERASE_HALTS_ROUTE_VERSION {
+                if self.compat.erase_halts_move_route {
                     actor.cancel_forced_route();
                 }
             }
@@ -820,7 +826,7 @@ impl EventRunner {
         replay_overwrites(&mut info.grid, &self.world.map_chip_overwrites);
         info.hero_full_hitbox = self.hero_full_hitbox;
         info.map_loop = self.map_loop;
-        info.adjusted_version = self.adjusted_version;
+        info.compat = self.compat;
     }
 
     /// Starts the passability flags of command 240 from `collision`'s tileset
@@ -829,7 +835,7 @@ impl EventRunner {
     fn sync_tile_passability(&mut self, collision: &MapCollision<'_>) {
         let flags = &collision.tileset.passability_flags;
         let passability = &mut self.world.tile_passability;
-        passability.set_adjusted_version(self.adjusted_version);
+        passability.set_compat(self.compat);
         if passability.needs_rebase(flags.len()) {
             passability.rebase(flags, collision.tileset.auto_tile_files.len());
         }
@@ -936,6 +942,7 @@ impl EventRunner {
     /// pass-through for its passability test; else whole tiles.
     fn apply_step_units(&mut self, player: &mut Player) {
         player.step_units = self.hero.effective_step_units(self.step_unit);
+        player.set_follower_spacing(self.world.variables.system_var(SYSTEM_FOLLOWER_SPACING));
         player.full_hitbox = self.hero_full_hitbox;
         for actor in &mut self.actors {
             actor.body.step_units = actor.effective_step_units(self.step_unit);
@@ -1417,9 +1424,9 @@ impl EventRunner {
         self.apply_step_units(player);
         self.refresh_map_info(player, events, collision);
         self.world.pictures.set_camera(self.world.variables.camera);
-        self.world.pictures.set_keep_erased_effects(
-            self.adjusted_version < crate::picture::ERASE_RESETS_EFFECTS_VERSION,
-        );
+        self.world
+            .pictures
+            .set_keep_erased_effects(!self.compat.erase_resets_effects);
         let repeat = RepeatSettings::from_system(
             |n| self.world.variables.system_var(n),
             self.world.frame_step,
@@ -2161,7 +2168,7 @@ impl EventRunner {
             hero: Self::hero_position(player),
             settings: self.character_settings,
             map_loop: self.map_loop,
-            adjusted_version: self.adjusted_version,
+            compat: self.compat,
             entities: &entities,
             frame_step: self.world.frame_step,
             tile_size: self.tile_size,
@@ -2495,7 +2502,7 @@ impl EventRunner {
             hero: Self::hero_position(player),
             settings: self.character_settings,
             map_loop: self.map_loop,
-            adjusted_version: self.adjusted_version,
+            compat: self.compat,
             entities: &entities,
             frame_step: self.world.frame_step,
             tile_size: self.tile_size,
@@ -2622,7 +2629,7 @@ impl EventRunner {
             hero: Self::hero_position(player),
             settings: self.character_settings,
             map_loop: self.map_loop,
-            adjusted_version: self.adjusted_version,
+            compat: self.compat,
             entities: &entities,
             frame_step: self.world.frame_step,
             tile_size: self.tile_size,

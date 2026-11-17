@@ -42,7 +42,7 @@ fn the_game_halts_when_it_reads_protected_data_that_is_not_a_font() {
     let mut host = EngineHost::new(game);
     let reader = host.files.clone().unwrap();
 
-    // A font that is wrapped is never read by the player, so it does not stop the game.
+    // A font that is wrapped does not stop the game: it is decoded only in memory for text.
     assert!(reader.read("Fonts/locked.ttf").is_some());
     assert!(reader.read("Fog/sky.png").is_some());
     host.step();

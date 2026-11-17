@@ -43,6 +43,7 @@ use crate::character_effect::{
 };
 use crate::choice_hit::{ChoiceHitLayout, ChoiceHitSettings};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
+use crate::compat::CompatProfile;
 use crate::contact::HalfPoint;
 use crate::database::{Databases, DbAddress, DbCell, DbKind, NameRead};
 use crate::direction::Direction;
@@ -1881,8 +1882,7 @@ impl EventInterpreter {
                     sync_hero_info(map_info, scope.vars);
                     done
                 }
-                OPCODE_PICTURE => match picture_command(command, &scope, map_info.adjusted_version)
-                {
+                OPCODE_PICTURE => match picture_command(command, &scope, map_info.compat) {
                     Some(picture) => {
                         pictures.apply_measured(picture, metrics.get());
                         true
