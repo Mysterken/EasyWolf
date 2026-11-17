@@ -61,7 +61,7 @@ If your replacement font shares the family name requested in `Game.dat` (for exa
 > [!IMPORTANT]
 > **Supported & Refused Formats:**
 > - **Supported:** TrueType (`.ttf`), OpenType (`.otf`), and TrueType Collections (`.ttc`).
-> - **Never read, substituted:** Wrapped commercial fonts (`*.ttf.wolfx`, `*.otf.wolfx`, `*.ttc.wolfx`) are left untouched. EasyWolf draws with an open-source fallback font instead, so the game stays playable. Any *other* `.wolfx` file is not a font exception: it halts playback (see [Pro Protection and `.wolfx` Files](packaging_assets.md#3-pro-protection-and-wolfx-files)).
+> - **Decoded in RAM only:** Keyless wrapped fonts (`*.ttf.wolfx`, `*.otf.wolfx`, `*.ttc.wolfx`) are decoded strictly in volatile memory (never extracted to disk) after validating an SFNT/TTC header, or fall back to an open-source font if disabled (`--no-default-features`) or invalid. Any *other* `.wolfx` file is not a font exception: it halts playback (see [Pro Protection and `.wolfx` Files](packaging_assets.md#3-pro-protection-and-wolfx-files)).
 > - **Refused:** Legacy Windows bitmap fonts (`*.fnt`) are intentionally rejected by magic header verification.
 
 ---

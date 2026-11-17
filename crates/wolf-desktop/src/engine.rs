@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use wolf_core::StepUnit;
+use wolf_host::library::font_files_in;
 use wolf_host::{DiskGameFolder, EngineHost, LoadedGame};
 
 use crate::asset_loader::game_folder;
@@ -63,32 +64,11 @@ pub fn configure_step_unit(host: &mut EngineHost, whole_tiles: bool) -> bool {
     host.events.step_unit == StepUnit::Half
 }
 
-/// The font files (`*.ttf`, `*.otf`, `*.ttc`) directly inside `dir`, with
-/// their bytes, in path order.
-fn font_files_in(dir: &Path) -> Vec<Vec<u8>> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension().is_some_and(|extension| {
-                ["ttf", "otf", "ttc"]
-                    .iter()
-                    .any(|known| extension.eq_ignore_ascii_case(known))
-            })
-        })
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .filter_map(|path| std::fs::read(path).ok())
-        .collect()
-}
-
 /// Gives `host` the fonts around the game, as Game.exe registers them: the
 /// font files in the game folder ([`game_folder`]; the `Data` folder's
-/// own are already loaded), then the installed ones for the families the
+/// own are already loaded; keyless wrapped `*.ttf.wolfx`, `*.otf.wolfx`
+/// and `*.ttc.wolfx` files are found with [`font_files_in`] and unwrapped in
+/// memory by the host), then the installed ones for the families the
 /// game names.
 pub fn load_fonts(host: &mut EngineHost, data_dir: Option<&Path>) {
     if let Some(game_dir) = data_dir.and_then(game_folder) {

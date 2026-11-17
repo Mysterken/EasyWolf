@@ -1,6 +1,7 @@
 use super::*;
 use crate::files::MemoryFiles;
 use pretty_assertions::assert_eq;
+use wolf_parsers::wolfx::test_support::{Wrap, font_with, wrap};
 use wolf_render::test_font::{
     TEST_GLYPHS, TestGlyph, synthetic_font, synthetic_font_with, synthetic_font_with_tables,
 };
@@ -57,11 +58,27 @@ fn font_files_are_found_by_extension_in_the_data_folder() {
         "b.ttc",
         "c.fnt",
         "d.ttf.wolfx",
+        "E.OTF.WOLFX",
+        "f.ttc.wolfx",
+        "g.png.wolfx",
+        "h.dat.wolfx",
+        "i.fnt.wolfx",
+        "j.wolfx",
         "readme.txt",
     ] {
         files.insert(path, Vec::new());
     }
-    assert_eq!(font_file_paths(&files), ["Fonts.TTF", "a.otf", "b.ttc"]);
+    assert_eq!(
+        font_file_paths(&files),
+        [
+            "E.OTF.WOLFX",
+            "Fonts.TTF",
+            "a.otf",
+            "b.ttc",
+            "d.ttf.wolfx",
+            "f.ttc.wolfx"
+        ]
+    );
     assert!(font_file_paths(&MemoryFiles::new()).is_empty());
 }
 
@@ -137,26 +154,91 @@ fn a_wolfx_file_is_refused_even_under_a_font_name() {
     assert!(library.find("Locked Face").is_none());
 }
 
+/// The synthetic font `family` wrapped the way a creator's keyless font file is.
+fn wrapped_font(family: &str) -> Vec<u8> {
+    wrap(&synthetic_font(family), &Wrap::keyless())
+}
+
 #[test]
-fn a_wrapped_font_is_never_listed_read_or_handed_to_the_font_database() {
-    let wrapped = b"WOLFX\x00\x01\x02".to_vec();
+fn a_keyless_wrapped_font_is_listed_and_loaded_in_memory() {
     let mut files = MemoryFiles::new();
-    for path in [
-        "a.ttf.wolfx",
-        "Fonts/b.OTF.WOLFX",
-        "Data/fonts/deep/c.ttc.wolfx",
-    ] {
-        files.insert(path, wrapped.clone());
-    }
     files.insert("Custom.ttf", synthetic_font("Custom Face"));
-    // Not one of the wrapped fonts is listed as a font file, so none is read.
+    files.insert("Wrapped One.ttf.wolfx", wrapped_font("Wrapped One"));
+    files.insert("Fonts/Wrapped Two.OTF.WOLFX", wrapped_font("Wrapped Two"));
+    files.insert(
+        "Data/fonts/deep/Wrapped Three.ttc.wolfx",
+        wrapped_font("Wrapped Three"),
+    );
+    assert_eq!(
+        font_file_paths(&files),
+        [
+            "Custom.ttf",
+            "Data/fonts/deep/Wrapped Three.ttc.wolfx",
+            "Fonts/Wrapped Two.OTF.WOLFX",
+            "Wrapped One.ttf.wolfx",
+        ]
+    );
+    let library = game_font_library(&files);
+    assert_eq!(library.len(), 4);
+    for family in ["Custom Face", "Wrapped One", "Wrapped Two", "Wrapped Three"] {
+        assert_eq!(library.find(family).unwrap().family, family);
+    }
+    // The decoded font is what the parser got: the face's bytes are a plain font.
+    let face = library.find("Wrapped One").unwrap();
+    assert_eq!(face.bytes, synthetic_font("Wrapped One"));
+}
+
+#[test]
+fn a_wrapped_file_that_is_not_a_font_is_neither_listed_nor_loaded() {
+    let mut files = MemoryFiles::new();
+    files.insert("Custom.ttf", synthetic_font("Custom Face"));
+    let image = wrap(&font_with(b"\x89PNG\r\n\x1a\n", 900), &Wrap::keyless());
+    files.insert("Portrait.png.wolfx", image.clone());
+    files.insert("Data.dat.wolfx", image.clone());
     assert_eq!(font_file_paths(&files), ["Custom.ttf"]);
     let library = game_font_library(&files);
     assert_eq!(library.len(), 1);
 
-    // Bytes that start with the magic add no face, whatever name they were found under.
+    // Wrapped bytes that are not a font add no face, whatever name they were found under.
     let mut library = FontLibrary::new();
-    library.add_font_data(wrapped);
+    library.add_font_data(image);
+    assert!(library.is_empty());
+}
+
+#[test]
+fn a_keyed_or_corrupt_wrapped_font_adds_no_face() {
+    let font = synthetic_font("Keyed Face");
+    let keyed_string = wrap(
+        &font,
+        &Wrap {
+            string_id: 5,
+            ..Wrap::keyless()
+        },
+    );
+    let keyed_number = wrap(
+        &font,
+        &Wrap {
+            number_id: 12,
+            ..Wrap::keyless()
+        },
+    );
+    let mut corrupt = wrapped_font("Keyed Face");
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0xff;
+    let mut files = MemoryFiles::new();
+    files.insert("Custom.ttf", synthetic_font("Custom Face"));
+    files.insert("a.ttf.wolfx", keyed_string.clone());
+    files.insert("b.ttf.wolfx", keyed_number);
+    files.insert("c.ttf.wolfx", corrupt);
+    files.insert("d.ttf.wolfx", b"WOLFX\x00\x01\x02".to_vec());
+    // They are font files by name, so they are read, and none of them yields a face.
+    assert_eq!(font_file_paths(&files).len(), 5);
+    let library = game_font_library(&files);
+    assert_eq!(library.len(), 1);
+    assert!(library.find("Keyed Face").is_none());
+
+    let mut library = FontLibrary::new();
+    library.add_font_data(keyed_string);
     assert!(library.is_empty());
 }
 
@@ -518,7 +600,7 @@ fn variant_markers_are_stripped_from_a_family_name() {
 
 #[test]
 fn an_arabic_font_the_host_lacks_resolves_to_a_face_with_arabic_glyphs() {
-    // The game's own "Noto Naskh Arabic Regular 2" is a `.wolfx` and never loads, and the host
+    // The game's own "Noto Naskh Arabic Regular 2" is not among its fonts, and the host
     // has no Noto Arabic either: Arial has the presentation forms, Meiryo has none.
     let mut system = FontLibrary::new();
     system.add_font_data(font_covering("Meiryo", &[]));

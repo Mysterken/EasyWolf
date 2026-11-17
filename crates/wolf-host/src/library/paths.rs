@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use wolf_parsers::protection::is_font_file_name;
+
 /// The folders a library keeps its data in. The names below the roots are the engine's, the same
 /// on every platform, so a library moved between front ends keeps working.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,8 +53,13 @@ impl LibraryPaths {
     }
 }
 
-/// The font files (`*.ttf`, `*.otf`, `*.ttc`) directly inside `dir`, with their bytes, in path
-/// order: the fonts a game ships beside its `Data` folder, which `Game.exe` registers at start.
+/// The font files directly inside `dir`, with their bytes, in path order: the fonts a game
+/// ships beside its `Data` folder, which `Game.exe` registers at start.
+///
+/// A font file is a `*.ttf`, `*.otf` or `*.ttc`, plain or wrapped (`*.ttf.wolfx`, `*.otf.wolfx`,
+/// `*.ttc.wolfx`), in any letter case ([`is_font_file_name`]); a `.wolfx` file that is not a font
+/// is never listed. The bytes are returned as stored: a wrapped font is unwrapped in memory by
+/// [`crate::fonts::FontLibrary::add_font_data`] and never written out.
 pub fn font_files_in(dir: &Path) -> Vec<Vec<u8>> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
@@ -60,11 +67,9 @@ pub fn font_files_in(dir: &Path) -> Vec<Vec<u8>> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
-            path.extension().is_some_and(|extension| {
-                ["ttf", "otf", "ttc"]
-                    .iter()
-                    .any(|known| extension.eq_ignore_ascii_case(known))
-            })
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_font_file_name)
         })
         .collect();
     paths.sort();

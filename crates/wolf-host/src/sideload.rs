@@ -22,6 +22,7 @@ use crate::refusal::{
 #[cfg(feature = "archive-7z")]
 use crate::sevenz_source::SevenZSource;
 use wolf_parsers::extract_pe_icon;
+use wolf_parsers::protection::is_font_file_name;
 
 /// A dropped game that cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +84,6 @@ const BASIC_DATA_ARCHIVE: &str = "BasicData.wolf";
 /// The image a game ships as its icon, beside its `Data` folder; an import
 /// stores the icon it finds under this name too.
 pub const ICON_PNG: &str = "icon.png";
-const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 
 /// The data root of the container holding `paths` (normalized: `/`
 /// separated, no leading `/`; see [`normalize_path`]). A `BasicData/Game.dat`
@@ -280,7 +280,7 @@ impl Layout {
         let name = file_name(path);
         let dir = self.game_dir(dir_of(path));
         let is_exe = has_extension(name, &["exe"]);
-        let is_font = has_extension(name, &FONT_EXTENSIONS);
+        let is_font = is_font_file_name(name);
         let is_ico = is_icon_ico(name);
         match strip_prefix_ci(path, &self.prefix).filter(|relative| !relative.is_empty()) {
             Some(_) if is_exe => dir.map(Role::Executable),
@@ -383,7 +383,7 @@ pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
                 let stray = kind == RootKind::Archive
                     && !relative.contains('/')
                     && !has_extension(relative, &["wolf", "sf2"])
-                    && !has_extension(relative, &FONT_EXTENSIONS);
+                    && !is_font_file_name(relative);
                 if !stray {
                     copies.push((index, format!("{data_folder}{relative}")));
                 }
