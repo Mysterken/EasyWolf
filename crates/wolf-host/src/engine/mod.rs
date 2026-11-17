@@ -87,6 +87,10 @@ pub use prepared::EnginePrep;
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
 
+/// Ticks the blank screen of a load on the first tick lasts at most: the game shows nothing of its
+/// own in all that time only when it has nothing to show.
+const BOOT_VEIL_MAX_TICKS: u64 = 90;
+
 /// Ticks the music of a load on the first tick waits for the game to set its own, half a second
 /// at 60 ticks a second: longer than the 20-frame fade and the wait a title screen makes before
 /// it starts its music.
@@ -506,9 +510,12 @@ pub struct EngineHost {
     /// The music a load on the first tick asked for, held until [`BOOT_MUSIC_HOLD_TICKS`] ticks
     /// have run: `(tick it plays at, the request)`. Another music request cancels it.
     boot_music: Option<(u64, AudioRequest)>,
-    /// The tick just run was a load on the first tick: its frame is drawn blank
-    /// ([`EngineHost::render`]), as the screen it fades in from.
+    /// A load on the first tick is fading in: frames are drawn blank until the fade ends and the
+    /// game shows more pictures than it held once the load had settled
+    /// ([`EngineHost::render`]).
     boot_veil: bool,
+    /// The pictures the game held on the tick after the load, once there was one.
+    boot_veil_pictures: Option<usize>,
     /// System variables 28 to 31 (elapsed frames, play time, frame rate).
     play_time: PlayTime,
     /// The host's monotonic clock for the play time; without one only
@@ -905,6 +912,7 @@ impl EngineHost {
             tick_count: 0,
             boot_music: None,
             boot_veil: false,
+            boot_veil_pictures: None,
             play_time: PlayTime::new(),
             clock: None,
             player_texture: loaded.player_texture,
@@ -1144,6 +1152,25 @@ impl EngineHost {
         self.halted_by.is_some()
     }
 
+    /// Keeps [`Self::boot_veil`]: on for the tick of a load on the first tick, then until the fade
+    /// has ended and the game has put up its own screen, at most [`BOOT_VEIL_MAX_TICKS`] ticks in.
+    fn update_boot_veil(&mut self, boot_load: bool) {
+        if boot_load {
+            self.boot_veil = true;
+            self.boot_veil_pictures = None;
+            return;
+        }
+        if !self.boot_veil {
+            return;
+        }
+        let pictures = self.events.world.pictures.len();
+        let settled = *self.boot_veil_pictures.get_or_insert(pictures);
+        let ended = !self.events.world.screen_transition.is_running();
+        if self.tick_count > BOOT_VEIL_MAX_TICKS || (ended && pictures > settled) {
+            self.boot_veil = false;
+        }
+    }
+
     /// One tick of the simulation, the same function whether it is the only one of a
     /// [`Self::step`] or one of a batch of a fast replay: every part of the host the game can
     /// observe runs in it (the text variables, transfers, the audio requests, the fonts and
@@ -1213,7 +1240,7 @@ impl EngineHost {
         // game sets its own.
         let boot_load =
             self.tick_count == 1 && matches!(signal, Some(InterpreterSignal::GameLoaded { .. }));
-        self.boot_veil = boot_load;
+        self.update_boot_veil(boot_load);
         match signal {
             // The interpreter started the transfer's transition;
             // the frame shown before the move is copied below.
