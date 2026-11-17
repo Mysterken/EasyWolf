@@ -897,6 +897,37 @@ fn info_reads_the_current_look() {
 }
 
 #[test]
+fn info_reads_the_color_percentages_of_fields_27_to_29() {
+    use picture_field::{COLOR_B, COLOR_G, COLOR_R};
+    assert_eq!((COLOR_R, COLOR_G, COLOR_B), (27, 28, 29));
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    // Unchanged by default.
+    let read = |pictures: &Pictures, id| [COLOR_R, COLOR_G, COLOR_B].map(|f| info(pictures, id, f));
+    assert_eq!(read(&pictures, 1), [Some(100); 3]);
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            color: Some([200, 0, 50]),
+            duration: 2,
+            ..PictureChange::default()
+        },
+    ));
+    pictures.tick();
+    // Halfway through the move: the interpolated percentages.
+    assert_eq!(read(&pictures, 1), [Some(150), Some(50), Some(75)]);
+    pictures.tick();
+    assert_eq!(read(&pictures, 1), [Some(200), Some(0), Some(50)]);
+    // No picture: -1, as for every field but "Picture in Use?".
+    assert_eq!(read(&pictures, 9), [Some(-1); 3]);
+    assert_eq!(
+        picture_info(1, None, COLOR_R, None, (0, 0)),
+        Some(-1),
+        "answered without metrics too"
+    );
+}
+
+#[test]
 fn info_sizes_cells_and_text_unscaled_and_windows_by_their_target_zoom() {
     use picture_field::{HEIGHT, WIDTH};
     let mut pictures = Pictures::new();

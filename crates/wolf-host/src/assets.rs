@@ -606,11 +606,7 @@ impl AssetLoader {
 }
 
 fn empty_texture() -> Texture {
-    Texture {
-        width: 0,
-        height: 0,
-        pixels: Vec::new(),
-    }
+    Texture::default()
 }
 
 /// The files map `map_id` may be in, best first: the system database's,
