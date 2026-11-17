@@ -506,6 +506,9 @@ pub struct EngineHost {
     /// The music a load on the first tick asked for, held until [`BOOT_MUSIC_HOLD_TICKS`] ticks
     /// have run: `(tick it plays at, the request)`. Another music request cancels it.
     boot_music: Option<(u64, AudioRequest)>,
+    /// The tick just run was a load on the first tick: its frame is drawn blank
+    /// ([`EngineHost::render`]), as the screen it fades in from.
+    boot_veil: bool,
     /// System variables 28 to 31 (elapsed frames, play time, frame rate).
     play_time: PlayTime,
     /// The host's monotonic clock for the play time; without one only
@@ -901,6 +904,7 @@ impl EngineHost {
             autotile_frame: 0,
             tick_count: 0,
             boot_music: None,
+            boot_veil: false,
             play_time: PlayTime::new(),
             clock: None,
             player_texture: loaded.player_texture,
@@ -1209,6 +1213,7 @@ impl EngineHost {
         // game sets its own.
         let boot_load =
             self.tick_count == 1 && matches!(signal, Some(InterpreterSignal::GameLoaded { .. }));
+        self.boot_veil = boot_load;
         match signal {
             // The interpreter started the transfer's transition;
             // the frame shown before the move is copied below.
