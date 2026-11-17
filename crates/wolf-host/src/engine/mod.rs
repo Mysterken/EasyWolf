@@ -86,6 +86,11 @@ pub use prepared::EnginePrep;
 
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
+
+/// Ticks the music of a load on the first tick waits for the game to set its own, half a second
+/// at 60 ticks a second: longer than the 20-frame fade and the wait a title screen makes before
+/// it starts its music.
+const BOOT_MUSIC_HOLD_TICKS: u64 = 30;
 /// Ticks the message window's continue marker stays shown, then hidden.
 pub const TICKS_PER_INDICATOR_BLINK: u64 = 30;
 /// System variable 22 "Choice Cursor Blend Mode (0: Normal / 1: Add)"
@@ -498,6 +503,9 @@ pub struct EngineHost {
     pub autotile_frame: u32,
     /// Simulation ticks run by [`EngineHost::step`], wrapping on overflow.
     pub tick_count: u64,
+    /// The music a load on the first tick asked for, held until [`BOOT_MUSIC_HOLD_TICKS`] ticks
+    /// have run: `(tick it plays at, the request)`. Another music request cancels it.
+    boot_music: Option<(u64, AudioRequest)>,
     /// System variables 28 to 31 (elapsed frames, play time, frame rate).
     play_time: PlayTime,
     /// The host's monotonic clock for the play time; without one only
@@ -892,6 +900,7 @@ impl EngineHost {
             autotile_textures: loaded.autotile_textures,
             autotile_frame: 0,
             tick_count: 0,
+            boot_music: None,
             play_time: PlayTime::new(),
             clock: None,
             player_texture: loaded.player_texture,
@@ -1195,6 +1204,11 @@ impl EngineHost {
             .events
             .tick(&mut self.player, &input, &self.map.events, &world);
         self.sync_tile_passability();
+        // A load on the first tick is a game restoring its settings (or a suspended game) before
+        // its title: the saved scene fades in from black, and its music waits to see whether the
+        // game sets its own.
+        let boot_load =
+            self.tick_count == 1 && matches!(signal, Some(InterpreterSignal::GameLoaded { .. }));
         match signal {
             // The interpreter started the transfer's transition;
             // the frame shown before the move is copied below.
@@ -1266,6 +1280,23 @@ impl EngineHost {
             self.mixer.play_sound(sound);
         }
         for request in std::mem::take(&mut self.events.world.audio_requests) {
+            if matches!(request, AudioRequest::Bgm(_)) {
+                // The game chose its music: the held one is not wanted.
+                self.boot_music = None;
+                if boot_load {
+                    self.boot_music = Some((
+                        self.tick_count.saturating_add(BOOT_MUSIC_HOLD_TICKS),
+                        request,
+                    ));
+                    continue;
+                }
+            }
+            self.mixer.request(self.audio.as_ref(), request);
+        }
+        if let Some((due, _)) = &self.boot_music
+            && self.tick_count >= *due
+            && let Some((_, request)) = self.boot_music.take()
+        {
             self.mixer.request(self.audio.as_ref(), request);
         }
         // The sound object's frame, after the events.
