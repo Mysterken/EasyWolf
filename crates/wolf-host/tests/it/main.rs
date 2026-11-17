@@ -33,6 +33,7 @@ mod split_archive_boot;
 mod support;
 mod tap_interact;
 mod tap_to_walk;
+mod tap_walk_barrier;
 mod tap_walk_bump;
 mod tap_walk_cancel;
 mod tap_walk_key_feed;

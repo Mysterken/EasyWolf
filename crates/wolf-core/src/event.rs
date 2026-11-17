@@ -1826,20 +1826,33 @@ impl EventRunner {
         // A step the hero committed on the tick it arrived, which a released key (or a key no
         // longer allowed) leaves unsteered, is taken back before it runs a tick.
         player.begin_tick(self.hero.has_forced_route() || steering.is_some());
+        // The hero's motion advances first; the forced route steps only after
+        // the player-touch check of the tile it came to rest on.
+        let mut ready = false;
         if self.hero.has_forced_route() {
-            self.tick_hero(player, events, map);
+            std::mem::swap(&mut self.hero.body, player);
+            ready = self.hero.advance_motion(self.world.frame_step);
+            std::mem::swap(&mut self.hero.body, player);
         } else {
             player.advance_step_by(self.world.frame_step);
+        }
+        let arrived = was_moving && player.position() != from;
+        let mut touched = false;
+        if arrived && !self.interpreter.is_running() {
+            let hits = self.at_hero(events, player, &[TRIGGER_PLAYER_TOUCH]);
+            touched = !hits.is_empty();
+            for index in hits {
+                self.mark(index);
+            }
+        }
+        if ready && !touched && self.hero.has_forced_route() {
+            self.step_hero(player, events, map, None);
         }
         self.tick_followers(player, events, map);
         player.tick_walking_pose_by(self.world.frame_step);
         self.hero.effects.tick();
-        let arrived = was_moving && player.position() != from;
         if self.interpreter.is_running() {
             return;
-        }
-        if arrived {
-            self.mark_at_hero(events, player, &[TRIGGER_PLAYER_TOUCH]);
         }
         // The touch check marks trigger 4 every frame the hero is on a tile.
         if !player.is_moving {
@@ -2438,14 +2451,6 @@ impl EventRunner {
         }
     }
 
-    /// Moves the hero along its forced route, blocked by the map and the
-    /// solid events.
-    fn tick_hero(&mut self, player: &mut Player, events: &[WolfMapEvent], map: &MapCollision<'_>) {
-        if self.hero.has_forced_route() {
-            self.step_hero(player, events, map, None);
-        }
-    }
-
     /// One pass of the hero's route runner: its next frame, or, with
     /// `start`, the pass command 201's setter runs on the route it installs
     /// ([`EventActor::start_forced_route`]). Steps are tested against the
@@ -2522,7 +2527,7 @@ impl EventRunner {
                 &context,
                 &mut host,
             ),
-            None => self.hero.tick_hero(&context, &mut host),
+            None => self.hero.run_forced_route(&context, &mut host),
         }
         std::mem::swap(&mut self.hero.body, player);
         // Route command 29 sets the hero's one move speed: the steps its keys take as well as its

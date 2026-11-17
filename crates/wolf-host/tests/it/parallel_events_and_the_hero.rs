@@ -66,6 +66,14 @@ fn route_command(id: u8, args: &[i32]) -> RouteCommand {
 }
 
 fn tap_walk_with_event_route(route: Vec<RouteCommand>) -> (EngineHost, (i32, i32)) {
+    let (mut host, goal) = tap_with_event_route(route);
+    assert!(host.is_tap_walking(), "the walk starts");
+    support::run(&mut host, 300);
+    (host, goal)
+}
+
+/// A parallel event gives the hero `route`, then the tap on a tile 4 to the right comes.
+fn tap_with_event_route(route: Vec<RouteCommand>) -> (EngineHost, (i32, i32)) {
     let mut host = host();
     let start = hero(&host);
     let goal = (start.0 + 4, start.1);
@@ -75,8 +83,6 @@ fn tap_walk_with_event_route(route: Vec<RouteCommand>) -> (EngineHost, (i32, i32
     );
     support::run(&mut host, 10);
     tap_tile(&mut host, goal);
-    assert!(host.is_tap_walking(), "the walk starts");
-    support::run(&mut host, 300);
     (host, goal)
 }
 
@@ -87,9 +93,12 @@ fn a_settings_route_a_game_gives_does_not_end_the_tap_walk() {
 }
 
 #[test]
-fn a_route_that_moves_the_hero_still_replaces_the_tap_walk() {
-    // One step up (route command 3), given over and over: the hero is walked off the row.
-    let (host, goal) = tap_walk_with_event_route(vec![route_command(3, &[])]);
+fn a_route_that_moves_the_hero_is_not_replaced_by_a_tap_walk() {
+    // One step up (route command 3), given over and over: the hero is walked off the row, and a
+    // tap does not take the event's route over.
+    let (mut host, goal) = tap_with_event_route(vec![route_command(3, &[])]);
+    assert!(!host.is_tap_walking(), "the tap is refused");
+    support::run(&mut host, 300);
     assert_ne!(hero(&host), goal);
 }
 
