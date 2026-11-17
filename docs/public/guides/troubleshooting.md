@@ -232,6 +232,7 @@ When diagnosing any runtime issue, press the function hotkeys in `wolf-desktop` 
 - <kbd>F7</kbd>: Opens the **Pictures** tab (active picture slots, coordinates, opacity, and blend modes).
 - <kbd>F9</kbd>: Opens the **Variables** tab (inspect live system and user variables).
 - <kbd>Tab</kbd>: Cycles through Engine → Pictures → Variables → Audio → Events.
+- The **Copy** chip in the panel's header puts the open tab on the clipboard as plain text (the Variables tab copies every variable that is set, not just the page on screen). The **Report** chip copies one block for a bug report: version and platform, all tabs, the engine's recent faults and the last lines of the log, with your home folder hidden. Where the clipboard cannot be used the text is saved as `easywolf-hud.txt` or `easywolf-hud-report.txt` beside the log files (a download in the browser; the share sheet on Android).
 - Enable verbose logging on the terminal:
   ```bash
   EASYWOLF_LOG=vm,var,xfer cargo run -p wolf-desktop -- path/to/game

@@ -626,6 +626,14 @@ impl DesktopApp {
             let status = crate::diagnostics::export_logs(Some(self.title.clone()));
             self.session.set_export_status(status);
         }
+        // The Developer HUD's Copy and Report chips: the clipboard, or a file beside the logs.
+        if let Some(clip) = self.session.take_hud_copy() {
+            let outcome = crate::diagnostics::copy_text(
+                &clip.text,
+                clip.copy == wolf_host::slint_hud::HudCopy::Report,
+            );
+            self.session.set_hud_copy_status(clip.copy, outcome.note());
+        }
         // "Quit Game" (the desktop has no launcher): the game ends and the app with it.
         // The edits are written first, whatever a held button deferred.
         if self.session.take_return_to_launcher() {

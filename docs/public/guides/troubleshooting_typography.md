@@ -57,6 +57,10 @@ Install Japanese fonts on your system, or supply a standalone font file:
 - **macOS:** Built-in `Hiragino Sans` is used automatically. Or install Noto via Homebrew: `brew install --cask font-noto-sans-cjk-jp`
 - **Zero-Config File Drop (Any Platform / Android):** Place any standard Japanese `.ttf` or `.otf` file (such as Noto Sans CJK JP) directly in your game directory or `fonts/` folder.
 
+### The window title and the developer panel
+
+The title bar is drawn by your desktop, not by EasyWolf, so a game with a Japanese title shows boxes there until the system has a Japanese font (on WSLg the title bar is drawn by Weston, which only knows the fonts installed in the distribution). Installing one of the packages above fixes it. The developer panel (<kbd>F1</kbd>) draws Japanese file names and strings with the same fonts as the game, so it needs no separate setup: if the game's own text shows, so does the panel.
+
 ## Unexpected Textbox Line Wrapping
 
 ### Symptoms

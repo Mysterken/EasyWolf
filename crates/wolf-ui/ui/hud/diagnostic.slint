@@ -5,6 +5,7 @@
 // rows from the engine's `HudSnapshot` and carries the presses back.
 
 import { HudColors, PerfPill } from "perf_pill.slint";
+import { Env } from "../palette.slint";
 
 // One run of text of a row: its tone (0 label, 1 value, 2 title, 3 warning) and, in a table, the
 // room it keeps in characters (0: as wide as its text).
@@ -12,6 +13,9 @@ export struct HudCellData {
     text: string,
     tone: int,
     width: int,
+    // Text Slint has no glyphs for (Japanese, say) comes as a white image of it, tinted by the tone.
+    art: image,
+    has-art: bool,
 }
 
 export struct HudRowData {
@@ -42,10 +46,20 @@ component RowView inherits Rectangle {
         spacing: 8px;
         alignment: start;
         for cell in root.data.cells: Rectangle {
-            width: cell.width > 0 ? cell.width * Chars.width : label.preferred-width;
+            width: cell.width > 0 ? cell.width * Chars.width : (cell.has-art ? art.width : label.preferred-width);
             height: Chars.row-height;
             clip: true;
+            art := Image {
+                visible: cell.has-art;
+                source: cell.art;
+                colorize: HudColors.tone-color(cell.tone);
+                width: self.source.width * 1px / Env.px-scale;
+                height: self.source.height * 1px / Env.px-scale;
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+            }
             label := Text {
+                visible: !cell.has-art;
                 x: 0px;
                 text: cell.text;
                 color: HudColors.tone-color(cell.tone);
@@ -142,6 +156,10 @@ export component DiagnosticPanel inherits Rectangle {
     in property <bool> show-event-ids;
     // Fast-Forward, 1 (off) to 10.
     in property <int> speed: 1;
+    // What the last copy did, a word for the Copy chip ("Copied"); empty while none is to show.
+    in property <string> copy-note;
+    // Which chip it is for: 0 Copy, 1 Report.
+    in property <int> copy-which;
     // Where the card stands in the window, for a test or a front end that aims a pointer at it.
     out property <length> card-x: card.x;
     out property <length> card-y: card.y;
@@ -153,6 +171,8 @@ export component DiagnosticPanel inherits Rectangle {
     callback next-page();
     callback tool-clicked(int);
     callback speed-step(int);
+    // 0 copies the open tab, 1 a whole bug report.
+    callback copy-clicked(int);
     property <[string]> tab-names: ["Engine", "Pictures", "Variables", "Audio", "Events"];
 
     // A press outside the card closes the panel.
@@ -190,6 +210,20 @@ export component DiagnosticPanel inherits Rectangle {
                     letter-spacing: 1px;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+                Chip {
+                    text: root.copy-which == 0 && root.copy-note != "" ? root.copy-note : "Copy";
+                    on: root.copy-which == 0 && root.copy-note != "";
+                    clicked => {
+                        root.copy-clicked(0);
+                    }
+                }
+                Chip {
+                    text: root.copy-which == 1 && root.copy-note != "" ? root.copy-note : "Report";
+                    on: root.copy-which == 1 && root.copy-note != "";
+                    clicked => {
+                        root.copy-clicked(1);
+                    }
                 }
                 Chip {
                     text: "Close";
@@ -334,7 +368,10 @@ export component DeveloperHud inherits Window {
     in property <bool> show-collision;
     in property <bool> show-event-ids;
     in property <int> speed: 1;
+    in property <string> copy-note;
+    in property <int> copy-which;
     out property <length> card-width: panel.card-width;
+    callback copy-clicked(int);
     callback tab-clicked(int);
     callback close-clicked();
     callback previous-page();
@@ -370,6 +407,11 @@ export component DeveloperHud inherits Window {
         show-collision: root.show-collision;
         show-event-ids: root.show-event-ids;
         speed: root.speed;
+        copy-note: root.copy-note;
+        copy-which: root.copy-which;
+        copy-clicked(which) => {
+            root.copy-clicked(which);
+        }
         tab-clicked(index) => {
             root.tab-clicked(index);
         }

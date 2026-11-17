@@ -497,13 +497,13 @@ struct Texts {
 }
 
 /// The characters Slint's embedded glyphs draw: printable ASCII.
-fn is_embedded_text(text: &str) -> bool {
+pub(crate) fn is_embedded_text(text: &str) -> bool {
     text.chars().all(|c| (' '..='~').contains(&c))
 }
 
 /// The cell scale that draws text about as big as a Slint font of `logical` pixels at `scale`: a
 /// character of the built-in font fills its 8-pixel cell, a face is rasterized at 12 pixels a cell.
-fn cell_scale_for(logical: f32, scale: f32, has_face: bool) -> u32 {
+pub(crate) fn cell_scale_for(logical: f32, scale: f32, has_face: bool) -> u32 {
     let wanted = logical * scale / if has_face { 12.0 } else { 8.0 };
     // A rounded small positive float.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -515,7 +515,12 @@ fn cell_scale_for(logical: f32, scale: f32, has_face: bool) -> u32 {
 const MAX_ART_WIDTH: u32 = 4096;
 
 /// `text` rasterized on one line in `color`, as a Slint image.
-fn text_art(text: &str, font: Option<&fontdue::Font>, cells: u32, color: Color) -> Image {
+pub(crate) fn text_art(
+    text: &str,
+    font: Option<&fontdue::Font>,
+    cells: u32,
+    color: Color,
+) -> Image {
     let probe = OverlayCanvas::from_slice(0, 0, &mut []).with_font(font);
     let width = probe.text_width(text, cells).clamp(1, MAX_ART_WIDTH);
     let height = 12 * cells;

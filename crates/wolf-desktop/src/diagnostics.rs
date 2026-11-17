@@ -141,5 +141,88 @@ pub fn export_logs(game: Option<String>) -> String {
     }
 }
 
+/// The name of the file a copy is saved to when the clipboard cannot be had.
+pub const COPY_FILE: &str = "easywolf-hud.txt";
+/// The name of the file a copied report is saved to.
+pub const REPORT_FILE: &str = "easywolf-hud-report.txt";
+
+/// How a copy of the Developer HUD's panel ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyOutcome {
+    /// The text is on the clipboard.
+    Copied,
+    /// The clipboard refused it and the text was saved to this file instead.
+    Saved(PathBuf),
+    /// Neither worked.
+    Failed,
+}
+
+impl CopyOutcome {
+    /// The word the chip shows.
+    pub fn note(&self) -> &'static str {
+        match self {
+            Self::Copied => "Copied",
+            Self::Saved(_) => "Saved",
+            Self::Failed => "Failed",
+        }
+    }
+}
+
+/// Delivers `text`: to the clipboard through `clip`, else to a file through `save`.
+pub fn deliver(
+    text: &str,
+    clip: impl FnOnce(&str) -> Result<(), String>,
+    save: impl FnOnce(&str) -> Result<PathBuf, String>,
+) -> CopyOutcome {
+    match clip(text) {
+        Ok(()) => CopyOutcome::Copied,
+        Err(why) => match save(text) {
+            Ok(path) => {
+                log::warn!(
+                    "clipboard not available ({why}); the copy was saved to {}",
+                    session_log::sanitize(&path.display().to_string(), &home_dirs())
+                );
+                CopyOutcome::Saved(path)
+            }
+            Err(error) => {
+                log::warn!("clipboard not available ({why}) and the copy not saved ({error})");
+                CopyOutcome::Failed
+            }
+        },
+    }
+}
+
+/// The system clipboard, kept for the life of the program: on X11 the text is served by the
+/// program that set it, so dropping the clipboard would take the text away.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+fn set_clipboard_text(text: &str) -> Result<(), String> {
+    use std::sync::Mutex;
+    static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+    let mut held = CLIPBOARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if held.is_none() {
+        *held = Some(arboard::Clipboard::new().map_err(|error| error.to_string())?);
+    }
+    let clipboard = held.as_mut().ok_or("no clipboard")?;
+    clipboard
+        .set_text(text.to_owned())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+fn set_clipboard_text(_text: &str) -> Result<(), String> {
+    Err("this platform has no clipboard".to_owned())
+}
+
+/// What the HUD's copy buttons do: puts `text` on the clipboard, or saves it as `file` beside the
+/// logs when the clipboard cannot be had.
+pub fn copy_text(text: &str, report: bool) -> CopyOutcome {
+    let file = if report { REPORT_FILE } else { COPY_FILE };
+    deliver(text, set_clipboard_text, |text| {
+        write_first(&current_folders(), file, text)
+    })
+}
+
 #[cfg(test)]
 mod tests;

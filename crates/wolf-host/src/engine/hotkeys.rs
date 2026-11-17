@@ -132,6 +132,41 @@ impl EngineHost {
         self.hud.handle_scroll(lines, extent)
     }
 
+    /// The text the panel's copy buttons put on the clipboard: the open tab, or with `report` a
+    /// whole bug report (the engine, pictures, audio, events, the variables that are set, the
+    /// faults and the newest lines of the session log). The player's folder is hidden as in
+    /// "Export Logs". `None` for the tab while no tab is open.
+    pub fn hud_copy_text(&self, report: bool) -> Option<String> {
+        let text = self.with_hud_view(|view| {
+            if report {
+                Some(DiagnosticHud::report_text(view))
+            } else {
+                self.hud.export_text(view)
+            }
+        })?;
+        let text = if report {
+            let mut full = format!(
+                "EASYWolf {} ({} {})\nTick {}\n\n{text}\n## Recent log\n",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                self.tick_count,
+            );
+            for line in crate::session_log::recent_lines(HUD_REPORT_LOG_LINES) {
+                full.push_str(&line);
+                full.push('\n');
+            }
+            full
+        } else {
+            text
+        };
+        let homes: Vec<String> = ["HOME", "USERPROFILE"]
+            .into_iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .collect();
+        Some(crate::session_log::sanitize(&text, &homes))
+    }
+
     /// Builds the panel's read-only view of the live state and hands it to `f`.
     pub(super) fn with_hud_view<R>(&self, f: impl FnOnce(&HudView<'_>) -> R) -> R {
         let memory = self.hud_memory();

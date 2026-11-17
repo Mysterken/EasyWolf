@@ -16,7 +16,9 @@ These are refused in issues and pull requests alike, whatever the reason:
   or commit messages. A player supplies a key for their own game at run time.
 - **Game data.** No game files, artwork, audio, saves or screenshots of games
   in the repository. Tests use synthetic files built by the test itself, or
-  skip when a local game is absent.
+  skip when a local game is absent. (A bug report is not the repository: the
+  bug template asks for the save and the log, and the developer panel's
+  **Report** block, so the bug can be reproduced.)
 - **Wording that describes the player as something else.** Say "plays",
   "reads games packaged by the editor".
 

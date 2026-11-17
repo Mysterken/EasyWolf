@@ -9,18 +9,22 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
 use slint::{
-    ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, SharedString, VecModel,
+    ComponentHandle, Image, LogicalPosition, Model, ModelRc, PhysicalSize, Rgba8Pixel,
+    SharedPixelBuffer, SharedString, VecModel,
 };
+use wolf_render::font_engine::GlyphPaint;
 use wolf_render::overlay::{HudBounds, HudCorner, HudMode, HudStats};
-use wolf_render::{Color, HudPanel, HudRow, HudSnapshot, HudTab, HudTone};
+use wolf_render::{Color, FontEngine, FrameBuffer, HudPanel, HudRow, HudSnapshot, HudTab, HudTone};
 
+use crate::slint_launcher::{cell_scale_for, is_embedded_text, text_art};
 use crate::slint_overlay::scale_for;
 use crate::slint_platform;
-use crate::slint_ui::{DeveloperHud, HudCellData, HudRowData};
+use crate::slint_ui::{DeveloperHud, Env, HudCellData, HudRowData};
 
 /// A quick tool of the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +52,17 @@ pub enum HudEvent {
     Tool(HudTool),
     /// The Fast-Forward stepper moved by this much.
     Speed(i32),
+    /// A copy button: the open tab, or a whole report, is wanted on the clipboard.
+    Copy(HudCopy),
+}
+
+/// What a copy button of the panel copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudCopy {
+    /// The open tab.
+    Tab,
+    /// The engine, pictures, audio, events, variables, faults and the newest log lines.
+    Report,
 }
 
 /// What the quick tools show.
@@ -106,6 +121,11 @@ pub struct SlintHud {
     rows: Vec<HudRow>,
     pinned_model: Rc<VecModel<HudRowData>>,
     rows_model: Rc<VecModel<HudRowData>>,
+    /// The face that draws the text Slint has no glyphs for when the game's fonts are not at hand.
+    font: Option<Arc<fontdue::Font>>,
+    /// The game's fonts: they carry the Japanese fallback the game itself reads with, so the
+    /// panel can show the file names and strings the game has.
+    engine_fonts: Option<Rc<RefCell<FontEngine>>>,
 }
 
 impl std::fmt::Debug for SlintHud {
@@ -165,6 +185,17 @@ impl SlintHud {
         }
         {
             let events = Rc::clone(&events);
+            ui.on_copy_clicked(move |which| {
+                let copy = if which == 1 {
+                    HudCopy::Report
+                } else {
+                    HudCopy::Tab
+                };
+                events.borrow_mut().push(HudEvent::Copy(copy));
+            });
+        }
+        {
+            let events = Rc::clone(&events);
             ui.on_speed_step(move |delta| events.borrow_mut().push(HudEvent::Speed(delta)));
         }
         let pinned_model = Rc::new(VecModel::default());
@@ -188,7 +219,59 @@ impl SlintHud {
             rows: Vec::new(),
             pinned_model,
             rows_model,
+            font: None,
+            engine_fonts: None,
         }
+    }
+
+    /// Draws the text Slint has no glyphs for (Japanese file names, strings of the game) with
+    /// `font`, a face of the device; `None` is the built-in 8 x 8 font. The rows are made again.
+    pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+        self.font = font;
+        self.rows_changed();
+    }
+
+    /// Draws the text Slint has no glyphs for with the fonts of the game being played (`None`
+    /// returns to [`Self::set_font`]'s). The rows are made again when the fonts are another set.
+    pub fn set_engine_fonts(&mut self, fonts: Option<Rc<RefCell<FontEngine>>>) {
+        let same = match (&self.engine_fonts, &fonts) {
+            (Some(held), Some(new)) => Rc::ptr_eq(held, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.engine_fonts = fonts;
+            self.rows_changed();
+        }
+    }
+
+    /// What the Copy chips say about the last copy: `note` ("Copied") on the chip of `which`, and
+    /// nothing on them for an empty `note`.
+    pub fn set_copy_note(&mut self, which: HudCopy, note: &str) {
+        let which = match which {
+            HudCopy::Tab => 0,
+            HudCopy::Report => 1,
+        };
+        if self.ui.get_copy_note().as_str() != note || self.ui.get_copy_which() != which {
+            self.ui.set_copy_which(which);
+            self.ui.set_copy_note(SharedString::from(note));
+            self.fresh = true;
+        }
+    }
+
+    /// The word on the Copy chips now (for a test).
+    #[cfg(test)]
+    pub(crate) fn ui_copy_note(&self) -> String {
+        self.ui.get_copy_note().to_string()
+    }
+
+    /// Makes the next [`Self::show_panel`] build every row again (the face or the scale changed).
+    fn rows_changed(&mut self) {
+        self.pinned.clear();
+        self.rows.clear();
+        self.pinned_model.set_vec(Vec::new());
+        self.rows_model.set_vec(Vec::new());
+        self.fresh = true;
     }
 
     /// Whether the card of a `width` x `height` window has little room across.
@@ -365,10 +448,16 @@ impl SlintHud {
             .take(VISIBLE_ROWS)
             .cloned()
             .collect();
-        if sync_rows(&self.pinned_model, &mut self.pinned, &snapshot.pinned) {
+        let engine = self.engine_fonts.as_ref().map(|fonts| fonts.borrow());
+        let art = Art {
+            font: self.font.as_deref(),
+            engine: engine.as_deref(),
+            scale: self.scale,
+        };
+        if sync_rows(&self.pinned_model, &mut self.pinned, &snapshot.pinned, &art) {
             self.fresh = true;
         }
-        if sync_rows(&self.rows_model, &mut self.rows, &rows) {
+        if sync_rows(&self.rows_model, &mut self.rows, &rows, &art) {
             self.fresh = true;
         }
     }
@@ -385,8 +474,13 @@ impl SlintHud {
         if size == self.size && same_scale && !self.buffer.is_empty() {
             return;
         }
+        let scale_changed = !same_scale;
         self.size = size;
         self.scale = scale;
+        if scale_changed {
+            self.ui.global::<Env>().set_px_scale(scale);
+            self.rows_changed();
+        }
         let count = (size.0 as usize).saturating_mul(size.1 as usize);
         self.buffer.clear();
         self.buffer.resize(count, PremultipliedRgbaColor::default());
@@ -497,19 +591,84 @@ fn pixels(value: f32) -> u32 {
     whole
 }
 
-fn cell_data(row: &HudRow) -> HudRowData {
+/// What draws a cell Slint has no glyphs for: the game's fonts or a face of the device, and the
+/// window's scale.
+struct Art<'a> {
+    font: Option<&'a fontdue::Font>,
+    engine: Option<&'a FontEngine>,
+    scale: f32,
+}
+
+impl Art<'_> {
+    /// `text` rasterized in white on one line, for the component to tint.
+    fn image(&self, text: &str) -> Image {
+        match self.engine {
+            Some(engine) => engine_art(engine, text, self.scale),
+            None => {
+                let cells = cell_scale_for(CELL_TEXT_SIZE, self.scale, self.font.is_some());
+                text_art(text, self.font, cells, Color::WHITE)
+            }
+        }
+    }
+}
+
+/// The logical size of the panel's text, as `font-size` in the component.
+const CELL_TEXT_SIZE: f32 = 12.0;
+
+/// The widest a rasterized text is, in pixels.
+const MAX_ART_WIDTH: u32 = 4096;
+
+/// `text` drawn in white by the game's fonts (its primary face, the Japanese fallback behind it)
+/// at the panel's text size, without the shadow or border the game's text may carry.
+fn engine_art(engine: &FontEngine, text: &str, scale: f32) -> Image {
+    // A small positive float, rounded.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let size = (CELL_TEXT_SIZE * scale).round().max(1.0) as i32;
+    let width = u32::try_from(engine.text_width(0, text, size))
+        .unwrap_or(1)
+        .clamp(1, MAX_ART_WIDTH);
+    // A row and a quarter: the cell's descender room.
+    let height = u32::try_from(size + size / 4).unwrap_or(1);
+    let mut frame = FrameBuffer::new(width, height);
+    let paint = GlyphPaint::new(Color::WHITE);
+    let mut pen = 0i32;
+    for c in text.chars() {
+        engine.draw_glyph_painted(&mut frame, (pen, size / 8), 0, c, size, &paint);
+        pen = pen.saturating_add(engine.advance(0, c, size));
+    }
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+    for (target, pixel) in buffer.make_mut_slice().iter_mut().zip(&frame.pixels) {
+        *target = Rgba8Pixel {
+            r: pixel.r,
+            g: pixel.g,
+            b: pixel.b,
+            a: pixel.a,
+        };
+    }
+    Image::from_rgba8(buffer)
+}
+
+fn cell_data(row: &HudRow, art: &Art<'_>) -> HudRowData {
     let cells: Vec<HudCellData> = row
         .cells
         .iter()
-        .map(|cell| HudCellData {
-            text: SharedString::from(cell.text.as_str()),
-            tone: match cell.tone {
+        .map(|cell| {
+            let tone = match cell.tone {
                 HudTone::Label => 0,
                 HudTone::Value => 1,
                 HudTone::Title => 2,
                 HudTone::Warn => 3,
-            },
-            width: i32::try_from(cell.width).unwrap_or(0),
+            };
+            // Slint draws only the glyphs it was built with; the rest is rasterized here in white
+            // and tinted by the component.
+            let image = (!is_embedded_text(&cell.text)).then(|| art.image(&cell.text));
+            HudCellData {
+                text: SharedString::from(cell.text.as_str()),
+                tone,
+                width: i32::try_from(cell.width).unwrap_or(0),
+                has_art: image.is_some(),
+                art: image.unwrap_or_else(Image::default),
+            }
         })
         .collect();
     HudRowData {
@@ -523,27 +682,35 @@ fn cell_data(row: &HudRow) -> HudRowData {
         cells: ModelRc::new(VecModel::from(cells)),
     }
 }
-
 /// Makes `model` hold `wanted`: a list of the same length changes only the rows that differ (the
 /// repeater keeps its items), another length replaces the lot. True when anything changed.
-fn sync_rows(model: &VecModel<HudRowData>, held: &mut Vec<HudRow>, wanted: &[HudRow]) -> bool {
+fn sync_rows(
+    model: &VecModel<HudRowData>,
+    held: &mut Vec<HudRow>,
+    wanted: &[HudRow],
+    art: &Art<'_>,
+) -> bool {
     if held == wanted {
         return false;
     }
     if held.len() == wanted.len() {
         for (index, (old, new)) in held.iter().zip(wanted).enumerate() {
             if old != new {
-                model.set_row_data(index, cell_data(new));
+                model.set_row_data(index, cell_data(new, art));
             }
         }
     } else {
-        model.set_vec(wanted.iter().map(cell_data).collect::<Vec<_>>());
+        model.set_vec(
+            wanted
+                .iter()
+                .map(|row| cell_data(row, art))
+                .collect::<Vec<_>>(),
+        );
     }
     held.clear();
     held.extend_from_slice(wanted);
     true
 }
-
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -814,6 +981,142 @@ mod tests {
         assert_eq!(
             press(&mut hud, card_left + 14.0 + 20.0, tools_row),
             [HudEvent::Tool(HudTool::NoClip)]
+        );
+    }
+
+    #[test]
+    fn the_copy_chips_of_the_header_ask_for_the_tab_and_for_the_report() {
+        let mut hud = SlintHud::new();
+        let window = (1280, 720);
+        hud.show_panel(window, 1.0, &snapshot(HudTab::Engine), 0, 0, tools());
+        hud.refresh();
+        let scale = scale_for(window.0, window.1, 1.0);
+        let card = hud.ui.get_card_width();
+        let card_left = (1280.0 / scale - card) / 2.0;
+        let card_top = (720.0 / scale - 900.0_f32.min(720.0 / scale - 16.0)) / 2.0;
+        // The title row: sweep it from the right and note what each press asks for.
+        let mut seen: Vec<HudEvent> = Vec::new();
+        let mut x = card_left + card - 14.0;
+        while x > card_left + card * 0.5 {
+            hud.press(
+                (x * scale) as i32,
+                ((card_top + 14.0 + 14.0) * scale) as i32,
+            );
+            for event in hud.take_events() {
+                if seen.last() != Some(&event) {
+                    seen.push(event);
+                }
+            }
+            x -= 3.0;
+        }
+        assert_eq!(
+            seen,
+            [
+                HudEvent::Close,
+                HudEvent::Copy(HudCopy::Report),
+                HudEvent::Copy(HudCopy::Tab)
+            ],
+            "Close, Report and Copy from the right"
+        );
+    }
+
+    #[test]
+    fn a_copy_chip_shows_its_word_until_it_is_cleared() {
+        let mut hud = SlintHud::new();
+        hud.show_panel((1280, 720), 1.0, &snapshot(HudTab::Engine), 0, 0, tools());
+        hud.refresh();
+        let pixels = |hud: &SlintHud| -> Vec<[u8; 4]> {
+            hud.buffer
+                .iter()
+                .map(|pixel| [pixel.red, pixel.green, pixel.blue, pixel.alpha])
+                .collect()
+        };
+        let before = pixels(&hud);
+        hud.set_copy_note(HudCopy::Tab, "Copied");
+        assert!(hud.has_fresh_frame());
+        hud.refresh();
+        assert!(pixels(&hud) != before, "the chip says Copied");
+        hud.set_copy_note(HudCopy::Tab, "");
+        hud.refresh();
+        assert!(pixels(&hud) == before, "and goes back to Copy");
+    }
+
+    #[test]
+    fn text_slint_has_no_glyphs_for_is_drawn_as_an_image_of_it() {
+        let mut hud = SlintHud::new();
+        let mut japanese = snapshot(HudTab::Pictures);
+        japanese.rows = vec![
+            row("plain.png"),
+            row("\u{65e5}\u{672c}\u{8a9e}\u{30c6}.png"),
+        ];
+        hud.show_panel((1280, 720), 1.0, &japanese, 0, 0, tools());
+        let cell = |model: &VecModel<HudRowData>, at: usize| {
+            let row = model.row_data(at).unwrap();
+            row.cells.row_data(0).unwrap()
+        };
+        let plain = cell(&hud.rows_model, 0);
+        let kanji = cell(&hud.rows_model, 1);
+        assert!(!plain.has_art, "ASCII is Slint's own text");
+        assert!(kanji.has_art, "Japanese is an image");
+        assert!(kanji.art.size().width > 0 && kanji.art.size().height > 0);
+        assert_eq!(kanji.text.as_str(), "\u{65e5}\u{672c}\u{8a9e}\u{30c6}.png");
+    }
+
+    #[test]
+    fn the_games_fonts_draw_the_japanese_of_a_row_as_wide_as_the_game_would() {
+        let mut engine = FontEngine::new();
+        engine
+            .load_font_bytes(0, &wolf_render::test_font::synthetic_font("Test"))
+            .unwrap();
+        let wanted = engine.text_width(0, "\u{3042}\u{3042}a", 12);
+        let mut hud = SlintHud::new();
+        hud.set_engine_fonts(Some(Rc::new(RefCell::new(engine))));
+        let mut japanese = snapshot(HudTab::Pictures);
+        japanese.rows = vec![row("\u{3042}\u{3042}a")];
+        hud.show_panel((1280, 720), 1.0, &japanese, 0, 0, tools());
+        let cell = hud
+            .rows_model
+            .row_data(0)
+            .unwrap()
+            .cells
+            .row_data(0)
+            .unwrap();
+        assert!(cell.has_art);
+        let size = cell.art.size();
+        assert!(
+            size.width >= u32::try_from(wanted).unwrap(),
+            "{size:?} vs {wanted}"
+        );
+        assert!(size.height >= 12);
+    }
+
+    #[test]
+    fn a_new_face_or_scale_makes_the_rows_again() {
+        let mut hud = SlintHud::new();
+        let mut japanese = snapshot(HudTab::Pictures);
+        japanese.rows = vec![row("\u{65e5}\u{672c}")];
+        hud.show_panel((1280, 720), 1.0, &japanese, 0, 0, tools());
+        let first = hud
+            .rows_model
+            .row_data(0)
+            .unwrap()
+            .cells
+            .row_data(0)
+            .unwrap();
+        // A taller window is a larger scale: the image is rasterized bigger.
+        hud.show_panel((2560, 1440), 1.0, &japanese, 0, 0, tools());
+        let second = hud
+            .rows_model
+            .row_data(0)
+            .unwrap()
+            .cells
+            .row_data(0)
+            .unwrap();
+        assert!(
+            second.art.size().height > first.art.size().height,
+            "{:?} then {:?}",
+            first.art.size(),
+            second.art.size()
         );
     }
 

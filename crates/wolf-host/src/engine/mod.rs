@@ -242,6 +242,8 @@ fn log_timestamp() -> String {
 
 /// Faults the overlay lists.
 const HUD_RECENT_FAULTS: usize = 8;
+/// How many lines of the session log the panel's bug report ends with.
+const HUD_REPORT_LOG_LINES: usize = 200;
 
 /// Why a map transfer was not carried out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

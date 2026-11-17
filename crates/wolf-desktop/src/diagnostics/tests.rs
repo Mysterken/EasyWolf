@@ -63,3 +63,45 @@ fn an_export_writes_the_log_to_the_game_folder_and_says_where() {
     set_game_folder(None);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_copy_goes_to_the_clipboard_and_touches_no_file() {
+    let outcome = deliver(
+        "hello",
+        |text| {
+            assert_eq!(text, "hello");
+            Ok(())
+        },
+        |_| panic!("nothing to save"),
+    );
+    assert_eq!(outcome, CopyOutcome::Copied);
+    assert_eq!(outcome.note(), "Copied");
+}
+
+#[test]
+fn a_copy_the_clipboard_refuses_is_saved_to_a_file() {
+    let dir = scratch("copy-saved");
+    let folders = vec![dir.clone()];
+    let outcome = deliver(
+        "V[1]=2\n",
+        |_| Err("no display".to_owned()),
+        |text| write_first(&folders, COPY_FILE, text),
+    );
+    assert_eq!(outcome, CopyOutcome::Saved(dir.join(COPY_FILE)));
+    assert_eq!(outcome.note(), "Saved");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(COPY_FILE)).unwrap(),
+        "V[1]=2\n"
+    );
+}
+
+#[test]
+fn a_copy_that_nothing_takes_says_it_failed() {
+    let outcome = deliver(
+        "x",
+        |_| Err("no display".to_owned()),
+        |_| Err("read-only".to_owned()),
+    );
+    assert_eq!(outcome, CopyOutcome::Failed);
+    assert_eq!(outcome.note(), "Failed");
+}

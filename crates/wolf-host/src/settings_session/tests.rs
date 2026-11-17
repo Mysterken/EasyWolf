@@ -1189,3 +1189,73 @@ fn the_wheel_scrolls_the_open_modal_and_nothing_while_it_is_closed() {
     session.overlay.open(SettingsTab::Display);
     assert!(session.scroll(640, 360, 0.0, -50.0, WINDOW.0, WINDOW.1));
 }
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+/// Presses along the title row of the open panel, from the right, until a copy chip answers.
+fn press_copy_chip(
+    session: &mut SettingsSession,
+    host: &mut EngineHost,
+    which: crate::slint_hud::HudCopy,
+) -> Option<HudClip> {
+    let (w, h) = (1280, 720);
+    let scale = crate::slint_overlay::scale_for(w, h, 1.0);
+    let y = ((720.0 / scale - 900.0_f32.min(720.0 / scale - 16.0)) / 2.0 + 28.0) * scale;
+    // From just left of the Close chip (56 wide, 8 apart) leftwards: Close would shut the panel.
+    let card = (1280.0 / scale - 16.0).min(760.0);
+    let mut x = ((1280.0 / scale + card) / 2.0 - 14.0 - 56.0 - 10.0) * scale;
+    while x > w as f32 / 2.0 {
+        host.hud.handle_click(x as i32, y as i32, w, h);
+        session.sync_host(host, false);
+        if let Some(clip) = session.take_hud_copy()
+            && clip.copy == which
+        {
+            return Some(clip);
+        }
+        x -= 3.0;
+    }
+    None
+}
+
+#[test]
+fn the_copy_chip_hands_the_open_tab_to_the_front_end_and_the_report_chip_all_of_it() {
+    use crate::slint_hud::HudCopy;
+    use wolf_render::HudTab;
+    let mut session = session();
+    let mut host = host();
+    host.hud.toggle(HudTab::Variables);
+    // The first sync hands the panel's drawing to Slint.
+    session.sync_host(&mut host, false);
+    session.compose_with_host(1280, 720, &HudStats::default(), Some(&host));
+
+    let tab = press_copy_chip(&mut session, &mut host, HudCopy::Tab).expect("the Copy chip");
+    assert!(
+        tab.text.starts_with("Variables that are set"),
+        "the variable tab as a list, not one page: {}",
+        tab.text
+    );
+    let report =
+        press_copy_chip(&mut session, &mut host, HudCopy::Report).expect("the Report chip");
+    assert!(report.text.starts_with("EASYWolf "), "{}", report.text);
+    for heading in ["## Engine", "## Variables", "## Faults", "## Recent log"] {
+        assert!(report.text.contains(heading), "{heading}: {}", report.text);
+    }
+    // Each press is handed over once.
+    assert_eq!(session.take_hud_copy(), None);
+}
+
+#[test]
+fn a_copy_word_shows_on_the_chip_until_the_tab_changes() {
+    use crate::slint_hud::HudCopy;
+    use wolf_render::HudTab;
+    let mut session = session();
+    let mut host = host();
+    host.hud.toggle(HudTab::Engine);
+    // The first sync hands the panel's drawing to Slint.
+    session.sync_host(&mut host, false);
+    session.compose_with_host(1280, 720, &HudStats::default(), Some(&host));
+    session.set_hud_copy_status(HudCopy::Tab, "Copied");
+    let hud = session.hud.as_ref().unwrap();
+    assert_eq!(hud.ui_copy_note(), "Copied");
+    session.set_hud_copy_status(HudCopy::Tab, "");
+    assert_eq!(session.hud.as_ref().unwrap().ui_copy_note(), "");
+}
