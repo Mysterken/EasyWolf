@@ -401,6 +401,15 @@ impl EngineHost {
     /// frozen frame of a running transition, over all of it.
     pub fn render(&mut self) {
         self.sync_text_variables();
+        if self.boot_veil {
+            // A load on the first tick restores a scene the player never saw: the screen it
+            // fades in from is blank, and the scene's pictures are not drawn over it.
+            self.framebuffer.clear(self.clear_color);
+            self.upscale_scene();
+            self.extended_scene = None;
+            self.frame_generation = self.frame_generation.wrapping_add(1);
+            return;
+        }
         if self.render_scene() {
             self.render_windows();
             self.render_late_pictures();

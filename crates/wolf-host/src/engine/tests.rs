@@ -3855,6 +3855,26 @@ fn a_transition_covers_the_pictures_drawn_after_the_windows() {
     );
 }
 
+/// The frame of a load on the first tick is blank: the scene it restores was never on screen.
+#[test]
+fn the_frame_of_a_load_at_boot_is_blank() {
+    let mut host = host_with_pictures();
+    show_picture(&mut host, 100_000, "Picture/B.png");
+    host.step();
+    host.render();
+    let shown = host.presentation().get_pixel(1, 1);
+
+    host.boot_veil = true;
+    host.render();
+    let veiled = host.presentation().get_pixel(1, 1);
+    assert_ne!(veiled, shown, "the picture does not show");
+    assert_eq!(veiled, host.presentation().get_pixel(100, 100));
+
+    host.boot_veil = false;
+    host.render();
+    assert_eq!(host.presentation().get_pixel(1, 1), shown);
+}
+
 #[test]
 fn a_missing_file_behind_an_invisible_picture_is_no_fault() {
     let mut host = host_with_pictures();
