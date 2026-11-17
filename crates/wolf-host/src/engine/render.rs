@@ -858,28 +858,6 @@ impl EngineHost {
                     look,
                 );
             }
-            if let Some(entry) = &self.text_entry {
-                let hint = if entry.is_cancellable() {
-                    "Enter: OK  Esc: Cancel"
-                } else {
-                    "Enter: OK"
-                };
-                let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
-                render_text_entry(
-                    target,
-                    &fonts,
-                    hint,
-                    entry.text(),
-                    entry.cursor(),
-                    Preedit {
-                        text: &entry.composition().text,
-                        selected: entry.composition().selected,
-                    },
-                    blink,
-                    &self.window_skin,
-                    scale,
-                );
-            }
         };
         let glyphs = if retro {
             Some(fonts.defer_glyphs(|| draw(&mut target)))

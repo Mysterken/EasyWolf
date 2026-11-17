@@ -1,7 +1,6 @@
 use super::*;
 use crate::files::MemoryFiles;
 use pretty_assertions::assert_eq;
-use wolf_core::TextInputRequest;
 use wolf_parsers::{EventCommand, WolfString};
 
 /// A 1 x 1 opaque red PNG.
@@ -3021,12 +3020,7 @@ fn set_font_replaces_a_slot_and_warns_about_bad_bytes() {
 
 #[test]
 fn the_scene_is_upscaled_and_the_ui_drawn_at_presentation_size() {
-    let mut host = EngineHost::new(AssetLoader::load_from(None));
-    host.text_entry = Some(TextEntry::new(&TextInputRequest {
-        max_chars: 8,
-        initial: None,
-        cancellable: true,
-    }));
+    let mut host = assisted_message();
     host.render();
     assert_eq!(
         host.presentation(),
@@ -3036,30 +3030,33 @@ fn the_scene_is_upscaled_and_the_ui_drawn_at_presentation_size() {
 
     host.use_high_res_ui();
     host.render();
+    let (left, top, width, height) = host.message_window_box().expect("a message is shown");
     let (scene, shown) = (&host.framebuffer, host.presentation());
     assert_eq!((scene.width, scene.height), (320, 240));
     assert_eq!((shown.width, shown.height), (640, 480));
-    // The scene is enlarged 2x, nearest neighbor, above the windows.
-    for (x, y) in [(0, 0), (160, 100), (319, 3)] {
+    let is_enlarged = |x: u32, y: u32| {
         let pixel = scene.get_pixel(x, y);
-        assert_eq!(shown.get_pixel(2 * x, 2 * y), pixel);
-        assert_eq!(shown.get_pixel(2 * x + 1, 2 * y + 1), pixel);
+        [(0, 0), (1, 0), (0, 1), (1, 1)]
+            .iter()
+            .all(|(dx, dy)| shown.get_pixel(2 * x + dx, 2 * y + dy) == pixel)
+    };
+    // Away from the message window the scene is enlarged 2x, nearest neighbor.
+    let (right, bottom) = (left + width, top + height);
+    let outside = |x: i32, y: i32| x < left || x >= right || y < top || y >= bottom;
+    for (x, y) in [(0, 0), (160, 2), (319, 3), (319, 239)] {
+        assert!(outside(x, y), "({x}, {y}) is under the window");
+        assert!(
+            is_enlarged(x.unsigned_abs(), y.unsigned_abs()),
+            "({x}, {y})"
+        );
     }
-    // The input box is at presentation resolution: the outer frame is
-    // 8 pixels in from the edges, and the scene itself has none.
-    let height = 2 * 18 + 2 * 12;
-    let top = 480 - 8 - height;
-    assert_eq!(
-        shown.get_pixel(8, top),
-        Some(wolf_render::dialog::WINDOW_OUTER)
-    );
-    assert_eq!(
-        shown.get_pixel(631, top),
-        Some(wolf_render::dialog::WINDOW_OUTER)
-    );
-    assert_ne!(
-        scene.get_pixel(4, 194),
-        Some(wolf_render::dialog::WINDOW_OUTER)
+    // The window is drawn over the enlarged scene at presentation
+    // resolution: its text is finer than 2 x 2 blocks of the scene.
+    let finer = (top..bottom)
+        .any(|y| (left..right).any(|x| !is_enlarged(x.unsigned_abs(), y.unsigned_abs())));
+    assert!(
+        finer,
+        "the message window is not drawn at presentation size"
     );
 }
 

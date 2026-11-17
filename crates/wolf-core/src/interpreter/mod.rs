@@ -239,6 +239,10 @@ pub const OPCODE_KEY_PERMISSIONS: u32 = 126;
 /// Command 125: allow or forbid moving the hero by clicking (Game.exe
 /// handler; see [`EventWorld::click_move`]).
 pub const OPCODE_CLICK_MOVE: u32 = 125;
+
+/// The key code command 125's simulated key press takes for Enter
+/// (`DIK_RETURN` 28 plus 100).
+const KEY_CODE_ENTER: i32 = 128;
 /// Command 241: change the tileset of the map shown to the one `int_args[0]`
 /// names (Game.exe, handler).
 pub const OPCODE_CHANGE_TILESET: u32 = 241;
@@ -625,6 +629,10 @@ pub struct EventWorld {
     /// marker, bit 2 clicks through events, bit 4 double-click dash), none
     /// until a game sets them. The host's click handling reads them.
     pub click_move: Option<i32>,
+    /// Command 125 with the `0x1000_0000` form pressed Enter (key code 128)
+    /// while a keyboard text input was open: the next frame's wait check
+    /// ends the input with the text typed so far. Cleared when it is used.
+    pub simulated_enter: bool,
     /// The tileset ID command 241 last asked for, which the host loads for
     /// the map shown and clears.
     pub tileset_request: Option<u32>,
@@ -1603,6 +1611,7 @@ impl EventInterpreter {
             screen_scroll,
             map_chip_overwrites,
             click_move,
+            simulated_enter,
             tileset_request,
             tile_passability,
             loaded_save,
@@ -1661,6 +1670,9 @@ impl EventInterpreter {
             variables
                 .system_strings
                 .insert(SYSTEM_STRING_KEYBOARD_INPUT, text_input.typed().to_owned());
+            if std::mem::take(simulated_enter) {
+                text_input.simulate_enter();
+            }
             let answer = text_input.take_answer()?;
             let frame = event.frames.last_mut()?;
             let mut scope = Scope {
@@ -1805,6 +1817,7 @@ impl EventInterpreter {
                         Some((wait, request)) => {
                             event.text_wait = Some(wait);
                             text_input.open(request);
+                            *simulated_enter = false;
                             // The input holds the event from this frame on.
                             return None;
                         }
@@ -1927,8 +1940,27 @@ impl EventInterpreter {
                     key_permissions.apply_with(&command.int_args, |arg| scope.get_int(arg))
                 }
                 OPCODE_CLICK_MOVE => {
-                    *click_move = command.int_args.first().copied();
-                    click_move.is_some()
+                    // Game.exe dispatches on the top nibble of the first
+                    // argument: 0 sets the click-move flags, 1 simulates a
+                    // key press (the second argument is the key code, 128
+                    // being Enter) and leaves the flags alone.
+                    match command.int_args.first().copied() {
+                        None => false,
+                        Some(flags) => {
+                            match flags.cast_unsigned() >> 28 {
+                                0 => *click_move = Some(flags),
+                                1 => {
+                                    let key = command.int_args.get(1).map(|&k| scope.get_int(k));
+                                    if key == Some(KEY_CODE_ENTER) && text_input.request().is_some()
+                                    {
+                                        *simulated_enter = true;
+                                    }
+                                }
+                                _ => {}
+                            }
+                            true
+                        }
+                    }
                 }
                 OPCODE_CHANGE_TILE_PASSABILITY => {
                     // The flags are read raw; the target resolves a variable
@@ -2353,6 +2385,7 @@ impl EventInterpreter {
                     // does; the host restarts the game.
                     if event.text_wait.is_some() {
                         text_input.close();
+                        *simulated_enter = false;
                     }
                     self.running = None;
                     return Some(InterpreterSignal::ReturnToTitle);

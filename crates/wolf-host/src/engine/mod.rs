@@ -41,11 +41,10 @@ use wolf_render::{
     ChoicePlacement, Color, ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook,
     CursorPulse, DiagnosticHud, FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages,
     MessageOrigin, OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder, PictureSlot,
-    PictureStack, Preedit, RenderEntity, Scene, SceneInsets, Shadow, SheetLayout, StreamProgress,
-    TapRing, Texture, TileMapView, WindowSkin, WindowStyle, apply_rule_transition,
-    apply_screen_flash, apply_screen_tone, apply_transition, event_entities_indexed,
-    message_window_rect, render_choices_colored, render_message, render_scene_stacked,
-    render_scene_with, render_text_entry,
+    PictureStack, RenderEntity, Scene, SceneInsets, Shadow, SheetLayout, StreamProgress, TapRing,
+    Texture, TileMapView, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
+    apply_screen_tone, apply_transition, event_entities_indexed, message_window_rect,
+    render_choices_colored, render_message, render_scene_stacked, render_scene_with,
 };
 
 use crate::assets::{
