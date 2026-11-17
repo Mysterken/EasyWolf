@@ -1331,6 +1331,45 @@ fn a_character_graphic_change_sets_the_party_leader_or_the_events_sheet() {
 }
 
 #[test]
+fn a_string_written_to_a_character_graphic_variable_changes_its_sheet() {
+    // Field 9 of the character variables (`9100009 + 10 * event`, `9180009`, `9190009`) is the
+    // graphic file: a "change character chip" common event of a game writes the sheet of a map
+    // event, found by `V = 9100009 + 10 * id`, through a string operation on the variable
+    // that holds that number (flag `0x10`).
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let write = |dest: i32, flags: i32, text: &str| EventCommand {
+        str_args: vec![WolfString::new(text)],
+        ..crate::test_support::command(122, &[dest, flags])
+    };
+    let commands = vec![
+        crate::test_support::command(121, &[2_000_001, 9_100_049, 0, 4]),
+        write(2_000_001, 0x10, "CharaChip/Bomb.png"),
+        write(9_190_009, 0, "CharaChip/Self.png"),
+        write(9_180_009, 0, "CharaChip/Mask.png"),
+    ];
+    let events = [
+        test_event(3, 4, 5, TRIGGER_AUTORUN, commands),
+        test_event(4, 6, 6, TRIGGER_ACTION_KEY, Vec::new()),
+    ];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    for _ in 0..3 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    assert_eq!(
+        runner.actors[0].sprite.as_deref(),
+        Some("CharaChip/Self.png")
+    );
+    assert_eq!(
+        runner.actors[1].sprite.as_deref(),
+        Some("CharaChip/Bomb.png")
+    );
+    assert_eq!(runner.world.party.leader(), "CharaChip/Mask.png");
+}
+
+#[test]
 fn a_hero_set_graphic_route_command_sets_the_party_leader() {
     // Route command 44 on the hero and party slot 0 are one field in
     // Game.exe: row 1 of "Character Sprites".
@@ -4797,6 +4836,9 @@ fn replaying_this_ticks_overwrites_updates_the_snapshot_without_touching_the_cac
         0,
         "the cache still mirrors the host's map"
     );
+}
+
+#[test]
 fn a_same_frame_erase_and_show_keeps_picture_effects_only_below_version_330() {
     // A parallel event fades picture 70 (`RelOpacity(-255)`), then in the
     // same frame erases 0..=3000 at once and shows it again.

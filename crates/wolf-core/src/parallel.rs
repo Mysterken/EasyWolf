@@ -77,7 +77,9 @@ impl ParallelCommonEvents {
     /// ends.
     ///
     /// Returns the first [`InterpreterSignal::MapTransfer`] requested; the
-    /// event goes on after it on the next tick. Messages of a parallel event
+    /// event goes on after it on the next tick. A [`InterpreterSignal::GameLoaded`] (command
+    /// 220 loaded a game) is returned at once and stops the events after it; the caller clears
+    /// the rest of the execution state. Messages of a parallel event
     /// wait for confirm like the main event's, but are not shown; its choice
     /// prompts are ([`Self::choosing`], [`crate::EventRunner::shown_choices`]).
     pub fn tick(
@@ -102,7 +104,7 @@ impl ParallelCommonEvents {
             let run = self
                 .runs
                 .entry(event.id)
-                .or_insert_with(EventInterpreter::parallel);
+                .or_insert_with(EventInterpreter::parallel_common);
             // A `Parallel` event whose condition fails is not run, and one
             // in flight stops where it stands (it starts over when the
             // condition holds again). `ParallelAlways` has no condition.
@@ -124,11 +126,21 @@ impl ParallelCommonEvents {
             } else {
                 input
             };
-            if let Some(
-                signal @ (InterpreterSignal::MapTransfer { .. } | InterpreterSignal::ReturnToTitle),
-            ) = run.resume(run_input, world)
-            {
-                transfer.get_or_insert(signal);
+            match run.resume(run_input, world) {
+                Some(
+                    signal @ (InterpreterSignal::MapTransfer { .. }
+                    | InterpreterSignal::ReturnToTitle),
+                ) => {
+                    transfer.get_or_insert(signal);
+                }
+                // A load stops the frame's other interpreters: the events after this one do
+                // not run, and none resumes mid-command in the game that was loaded.
+                Some(signal @ InterpreterSignal::GameLoaded { .. }) => {
+                    transfer = Some(signal);
+                    self.runs.values_mut().for_each(EventInterpreter::purge);
+                    break;
+                }
+                _ => {}
             }
         }
         events.clear();
@@ -255,7 +267,9 @@ impl ParallelMapEvents {
     /// last tick starts over, and an event with no parallel page stops.
     ///
     /// Returns the first [`InterpreterSignal::MapTransfer`] requested; the
-    /// event goes on after it on the next tick. Messages wait for confirm like
+    /// event goes on after it on the next tick. A [`InterpreterSignal::GameLoaded`] (command
+    /// 220 loaded a game) is returned at once and stops the events after it; the caller clears
+    /// the rest of the execution state. Messages wait for confirm like
     /// the main event's, but are not shown; choice prompts are
     /// ([`Self::choosing`], [`crate::EventRunner::shown_choices`]).
     pub fn tick(
@@ -636,5 +650,37 @@ mod tests {
         let mut parallel = ParallelCommonEvents::new();
         run_ticks(&mut parallel, &mut world, 3);
         assert_eq!(v(&world, 1), 1, "the wait ended and the event went on");
+    }
+
+    #[test]
+    fn a_parallel_event_that_loads_a_game_stops_the_ones_after_it() {
+        // A poison swamp (a parallel common event) calls its game over event, whose
+        // Retry loads the auto-save: the load is reported to the host, and the events after it
+        // do not run in the frame (they would run on in the game that was loaded).
+        let loader = triggered_common_event(
+            1,
+            ALWAYS,
+            2_000_000,
+            0,
+            vec![command(220, &[1, 1]), add(0, 1)],
+        );
+        let after = triggered_common_event(2, ALWAYS, 2_000_000, 0, vec![add(1, 1)]);
+        let mut world = world_with(&[loader, after]);
+        let memory = crate::save::MemorySaves::new();
+        crate::save::SaveFiles::write(
+            &memory,
+            "Save/SaveData01.sav",
+            &crate::save::SaveData::default().to_bytes(),
+        );
+        world.saves = crate::save::Saves::new(std::rc::Rc::new(memory));
+        let mut parallel = ParallelCommonEvents::new();
+        let signal = parallel.tick(ControlInput::NONE, &mut world, MAP);
+        assert!(matches!(signal, Some(InterpreterSignal::GameLoaded { .. })));
+        assert_eq!(v(&world, 0), 0, "the load ended its event");
+        assert_eq!(v(&world, 1), 0, "the later event did not run");
+        assert!(
+            parallel.take_unsupported().is_empty(),
+            "the load is not skipped"
+        );
     }
 }

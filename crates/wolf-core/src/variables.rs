@@ -30,6 +30,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::actor::RouteTarget;
 use crate::database::DbKind;
 use crate::direction::Direction;
 use crate::random::{RandomSource, SharedRandom};
@@ -406,6 +407,9 @@ pub struct VariableStore {
     /// Writes to the hero's character variables, oldest first, taken by the
     /// runner.
     hero_writes: Vec<HeroWrite>,
+    /// Graphic file names events wrote to a character's field 9 (`9100009 + 10 * e`,
+    /// `9180009`, `9190009`; command 122), oldest first, taken by the runner.
+    graphic_writes: Vec<(RouteTarget, String)>,
     /// The camera's top-left corner on the map in pixels, as system
     /// variables 104 / 105 read it; the runner sets it every frame.
     pub camera: (i32, i32),
@@ -631,6 +635,15 @@ impl VariableStore {
         std::mem::take(&mut self.hero_writes)
     }
 
+    /// Queues the graphic file name an event wrote to a character's field 9, for the runner to
+    /// apply as a graphic change ([`crate::CharacterChange::Graphic`]).
+    pub fn write_graphic(&mut self, target: RouteTarget, name: &str) {
+        self.graphic_writes.push((target, name.to_owned()));
+    }
+    /// The graphic writes made since the last call, oldest first.
+    pub fn take_graphic_writes(&mut self) -> Vec<(RouteTarget, String)> {
+        std::mem::take(&mut self.graphic_writes)
+    }
     /// The camera writes made since the last call, oldest first.
     pub fn take_camera_writes(&mut self) -> Vec<CameraWrite> {
         std::mem::take(&mut self.camera_writes)

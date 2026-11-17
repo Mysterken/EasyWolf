@@ -160,3 +160,7 @@ In the decoded payload (`NativeStream`), game state is serialized across eight s
 | **§F** | **Picture Stack** | **Picture Layers (1..9999):** Picture count (`i16`), followed by picture records: picture ID, text/window flags, asset path or text, target/start X/Y coordinates `[i32; 4]`, window size, pattern index, opacity, zoom `[i32; 4]`, rotation angle `[i32; 2]`, Command 290 color blend words, free transform matrix (`corners: [i32; 16]`), and 50 effect words. |
 | **§G** | **Record List** *(v3 only)* | Named string and 3-word entries for modern v3 extension metadata. |
 | **§H** | **Changeable DB (CDB)** | **Dynamic Game Database:** Tail marker byte `0x6F`, CDB type count (`u32`), sequential types matching `CDataBase.dat` layout (separator `0xAA_AA_AA_AA`, `index_infos`, rows), closing null byte `0x00`, and stream trailer byte `0x19`. |
+
+### Pictures beside a save
+
+The `Version200` layout keeps a picture record undecoded after its text, so the native writer cannot put the engine's pictures into it, and the engine's own snapshot format holds none. A load replaces every picture with the save's, so such a save would bring the game back without the pictures it had shown (a stage's black cover picture, for one). The engine therefore writes the pictures to `<save>.pictures` next to the save: a small file tied to the save's bytes by a fingerprint, so that a save another program rewrote never takes them. A load reads them back only when the fingerprint matches. A text picture is kept as its plain text, without its icons and layout codes.

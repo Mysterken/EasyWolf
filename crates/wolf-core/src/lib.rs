@@ -100,6 +100,7 @@ pub mod play_time;
 pub mod player;
 pub mod random;
 pub mod save;
+mod save_pictures;
 pub mod scene_manifest;
 pub mod screen;
 pub mod screen_position;
@@ -153,7 +154,8 @@ pub use map_info::{CharacterInfo, EventInfo, FollowerPlace, MapGrid, MapInfo};
 pub use panorama::{MapPanoramaSpec, PANORAMA_IMAGE_TYPE, map_panorama};
 pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{
-    Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures, RestoredPicture,
+    Anchor, BlendMode, Picture, PictureLook, PictureSource, PictureTraits, Pictures,
+    RestoredPicture,
 };
 pub use play_time::{MonotonicClock, PlayTime};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};

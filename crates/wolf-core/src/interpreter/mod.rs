@@ -990,9 +990,13 @@ pub struct EventInterpreter {
     /// Commands run so far, list ends included (Game.exe counts every pass
     /// of its loop).
     executed: u64,
-    /// Runs a parallel page or common event (Game.exe's), where
-    /// command 220 cannot load.
+    /// Runs a parallel page or common event: its key reads are of a parallel interpreter.
     parallel: bool,
+    /// Runs a parallel map event page (Game.exe flags the interpreter a trigger 2 page pushes
+    /// as such), where command 220 cannot load. A parallel common event's
+    /// interpreter loads: a poison swamp (a `ParallelAlways` common event) calls its
+    /// game over event, whose Retry loads the auto-save, and Game.exe reloads the stage.
+    map_page: bool,
     /// The frame stack of the run that ended last, emptied, so that a parallel event starting
     /// again every tick reuses its allocation. Always empty while it is idle, so it takes no
     /// part in comparisons.
@@ -1292,8 +1296,18 @@ impl EventInterpreter {
         Self::default()
     }
 
-    /// An interpreter for a parallel page or common event.
+    /// An interpreter for a parallel map event page, which cannot load a game (command 220).
     pub fn parallel() -> Self {
+        Self {
+            parallel: true,
+            map_page: true,
+            ..Self::default()
+        }
+    }
+
+    /// An interpreter for a parallel common event: it reads the keys like a parallel page, but
+    /// command 220 loads a game in it.
+    pub fn parallel_common() -> Self {
         Self {
             parallel: true,
             ..Self::default()
@@ -2190,7 +2204,7 @@ impl EventInterpreter {
                         // Game.exe returns 1 on every path.
                         true
                     }
-                    [SAVE_MODE_LOAD, _, ..] if self.parallel => {
+                    [SAVE_MODE_LOAD, _, ..] if self.map_page => {
                         // an error window; nothing loads.
                         report(&mut self.unsupported, &mut self.reported, command, location);
                         true

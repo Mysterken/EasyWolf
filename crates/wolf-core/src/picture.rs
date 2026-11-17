@@ -644,6 +644,34 @@ pub struct RestoredPicture {
     /// pictures held (0 for the first shown). It is saved in the
     /// word, which Game.exe uses as debug caller metadata and never to draw.
     pub show_order: i32,
+    /// What a Game.exe save's picture record does not give: the default
+    /// for a picture read from one, the picture's own for one the engine
+    /// kept beside its save ([`crate::save`]).
+    pub traits: PictureTraits,
+}
+
+/// How a picture is placed and composited, apart from its [`PictureLook`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureTraits {
+    /// Which point of the picture sits at its position.
+    pub anchor: Anchor,
+    /// How the picture is composited.
+    pub blend: BlendMode,
+    /// Cells across and down a file picture's image.
+    pub divisions: (u32, u32),
+    /// Drawn in map coordinates instead of screen coordinates.
+    pub link_to_scroll: bool,
+}
+
+impl Default for PictureTraits {
+    fn default() -> Self {
+        Self {
+            anchor: Anchor::default(),
+            blend: BlendMode::default(),
+            divisions: (1, 1),
+            link_to_scroll: false,
+        }
+    }
 }
 
 impl Pictures {
@@ -668,11 +696,11 @@ impl Pictures {
                 restored.id,
                 Picture {
                     source: restored.source,
-                    anchor: Anchor::default(),
-                    blend: BlendMode::default(),
-                    divisions: (1, 1),
+                    anchor: restored.traits.anchor,
+                    blend: restored.traits.blend,
+                    divisions: restored.traits.divisions,
                     pattern: restored.pattern,
-                    link_to_scroll: false,
+                    link_to_scroll: restored.traits.link_to_scroll,
                     look: restored.look,
                     effects: PictureEffects::default(),
                     z_order: restored.z_order,
@@ -709,6 +737,12 @@ impl Pictures {
                     .position(|&(_, other)| other == id)
                     .and_then(|rank| i32::try_from(rank).ok())
                     .unwrap_or(0),
+                traits: PictureTraits {
+                    anchor: picture.anchor,
+                    blend: picture.blend,
+                    divisions: picture.divisions,
+                    link_to_scroll: picture.link_to_scroll,
+                },
             })
             .collect()
     }

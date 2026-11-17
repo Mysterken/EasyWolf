@@ -617,6 +617,7 @@ fn a_load_without_saved_pictures_clears_the_shown_ones() {
         look: crate::picture::PictureLook::default(),
         z_order: 0,
         show_order: 0,
+        traits: crate::picture::PictureTraits::default(),
     }]);
     assert!(!pictures.is_empty());
     // A save whose tail does not decode holds no picture table; the
