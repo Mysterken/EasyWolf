@@ -11,7 +11,7 @@ use crate::actor::{
     CharacterSettings, EventActor, MoveRoute, RouteContext, RouteHost, RouteTarget, StepAttempt,
 };
 use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry};
-use crate::character_effect::CharacterChange;
+use crate::character_effect::{CharacterChange, CharacterChangeRequest};
 use crate::character_path::{LARGE_BUDGET, Mover as PathMover, Plan, REPLAN};
 use crate::collision::{
     CollisionWorld, MapCollision, NoClip, Occupant, UnitOccupants, WithOccupants,
@@ -1493,6 +1493,11 @@ impl EventRunner {
             self.parallel
                 .tick(read_control, &mut self.world, self.map_id)
         };
+        // A common event's parallel interpreter loaded a game (the game over event's Retry):
+        // the rest of the execution state goes like after the main event's load.
+        if matches!(common_parallel, Some(InterpreterSignal::GameLoaded { .. })) {
+            self.purge_execution_state();
+        }
         // ... or one a common event's parallel interpreter ran.
         let live_tileset = self.live_tileset(collision);
         let live_collision = live_tileset
@@ -2239,6 +2244,14 @@ impl EventRunner {
         map: &MapCollision<'_>,
     ) {
         self.apply_hero_writes(player);
+        // A graphic written to a character variable (command 122) changes the image like
+        // command 290's graphic change.
+        for (target, name) in self.world.variables.take_graphic_writes() {
+            self.world.character_changes.push(CharacterChangeRequest {
+                target,
+                change: CharacterChange::Graphic(name),
+            });
+        }
         for request in std::mem::take(&mut self.world.character_changes) {
             if let RouteTarget::Follower(k) = request.target {
                 // Route settings and the facing; the rest of command 290 is

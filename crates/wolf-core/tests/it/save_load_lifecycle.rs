@@ -426,6 +426,77 @@ fn parallel_events_cannot_load() {
     assert_eq!(interpreter.take_unsupported().len(), 1);
 }
 
+#[test]
+fn parallel_common_events_can_load() {
+    // A poison swamp can be a parallel common event whose game over event ends in a
+    // load: only a parallel map page's interpreter refuses one.
+    let memory = wolf_core::save::MemorySaves::new();
+    wolf_core::save::SaveFiles::write(
+        &memory,
+        "Save/SaveData01.sav",
+        &SaveData::default().to_bytes(),
+    );
+    let mut world = EventWorld {
+        saves: Saves::new(Rc::new(memory)),
+        ..EventWorld::default()
+    };
+    let mut interpreter = EventInterpreter::parallel_common();
+    interpreter.start(SCOPE, &[command(220, &[1, 1]), add(1, 1)]);
+    assert!(matches!(
+        interpreter.resume(NONE, &mut world),
+        Some(InterpreterSignal::GameLoaded { .. })
+    ));
+    assert!(interpreter.take_unsupported().is_empty());
+}
+
+#[test]
+fn pictures_of_a_save_that_cannot_hold_them_are_kept_beside_it() {
+    // The engine's snapshot (and a `0x7D` Game.exe save) holds no pictures; a load replaces them
+    // all, so a stage's black cover picture was gone after a Retry. They are kept in a file
+    // next to the save, which a later write of a variable (command 222, as the auto-save
+    // event does right after saving) carries on.
+    let cover = RestoredPicture {
+        id: 50_000,
+        source: PictureSource::Window {
+            file: "<SQUARE>".to_owned(),
+            width: 400,
+            height: 250,
+        },
+        pattern: 0,
+        look: PictureLook {
+            x: -10,
+            y: -10,
+            color: [0, 0, 0],
+            ..PictureLook::default()
+        },
+        z_order: 0,
+        show_order: 0,
+        traits: wolf_core::PictureTraits {
+            anchor: wolf_core::Anchor::Center,
+            ..wolf_core::PictureTraits::default()
+        },
+    };
+    let memory = Rc::new(wolf_core::save::MemorySaves::new());
+    let saves = Saves::new(memory.clone());
+    let data = SaveData {
+        camera: Some((0, 0)),
+        pictures: Some(vec![cover.clone()]),
+        ..SaveData::default()
+    };
+    assert!(saves.save(0, "Save/autosave.sav", &data));
+    let kept = |saves: &Saves| saves.load(0, "Save/autosave.sav").unwrap().pictures;
+    assert_eq!(kept(&saves), Some(vec![cover.clone()]));
+    assert!(saves.set_int(0, "Save/autosave.sav", 2_100_003, 1));
+    assert_eq!(kept(&saves), Some(vec![cover.clone()]), "after a 222");
+    // Another program's save over it does not take the pictures.
+    wolf_core::save::SaveFiles::write(
+        &*memory,
+        "Save/autosave.sav",
+        &SaveData::default().to_bytes(),
+    );
+    assert_eq!(kept(&saves), None);
+}
+
 // ---- a native load replaces the changeable database and the pictures ----
 
 /// The state of a 3.x game's first frame, on a two by two map.
@@ -673,6 +744,7 @@ fn a_loaded_native_save_puts_its_picture_back() {
         look: PictureLook::default(),
         z_order: 0,
         show_order: 0,
+        traits: wolf_core::PictureTraits::default(),
     };
     let bytes = native_save_of(&cdb, vec![black]);
     let world = load_native(world_before_load(cdb.clone()), &bytes);

@@ -374,6 +374,11 @@ impl EngineHost {
                     if let Some(tiles) = tiles {
                         tiles.apply_to(&mut self.map);
                     }
+                    // A load of the map already shown is not a transfer within it: Game.exe
+                    // builds the map again, so no event keeps what the game that ended in the
+                    // load did to it (a route's opacity, a moved sheet, an erase) and the
+                    // saved state goes over the pages' own.
+                    self.events.reset_actors(&self.map.events);
                     self.events.restore_events(&events, &self.map.events);
                 }
                 if let Some(facing) = Direction::from_numpad(direction) {
