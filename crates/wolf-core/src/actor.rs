@@ -1199,23 +1199,42 @@ impl EventActor {
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
     ) {
-        let step = context.frame_step.max(1);
+        if self.advance_motion(context.frame_step) {
+            self.run_forced(context, host);
+        }
+    }
+
+    /// The motion half of [`Self::tick_hero`]: a step under way advances,
+    /// then a jump and a wait count down. Returns whether the character is
+    /// ready for its forced route to run ([`Self::run_forced_route`]).
+    pub fn advance_motion(&mut self, frame_step: u32) -> bool {
+        let step = frame_step.max(1);
         if std::mem::take(&mut self.pushing) && self.at_rest() {
             self.update_pushing_animation(step);
         }
         if self.body.is_moving && !self.body.advance_step_by(step) {
-            return;
+            return false;
         }
         if self.jump > 0 {
             self.jump = self.jump.saturating_sub(step);
             if self.jump > 0 {
-                return;
+                return false;
             }
         }
         if self.wait > 0 {
             self.wait = self.wait.saturating_sub(step);
-            return;
+            return false;
         }
+        true
+    }
+
+    /// The forced-route half of [`Self::tick_hero`]: one frame of the
+    /// forced route, if any.
+    pub fn run_forced_route<C: CollisionWorld>(
+        &mut self,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) {
         self.run_forced(context, host);
     }
 

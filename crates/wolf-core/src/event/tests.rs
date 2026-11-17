@@ -4944,3 +4944,60 @@ fn a_same_frame_erase_and_show_keeps_picture_effects_only_below_version_330() {
     assert_eq!(run(329), Some(-255), "an old game keeps the fade");
     assert_eq!(run(330), Some(0), "a newer game resets it");
 }
+
+#[test]
+fn a_forced_route_arriving_on_a_player_touch_event_marks_it_before_the_next_step() {
+    // the player-touch check of the tile the hero came to rest on
+    // runs before the forced route steps again, so the route does not chain
+    // on to the next tile and the event's step backward leaves (4, 4) for (3, 4).
+    use crate::actor::route;
+    use wolf_parsers::{MovementRoute, RouteCommand};
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let barrier = vec![
+        move_route(-2, ROUTE_SKIP | ROUTE_WAIT, &[(route::STEP_BACKWARD, &[])]),
+        message("blocked"),
+    ];
+    let mut barrier = test_event(3, 4, 4, TRIGGER_PLAYER_TOUCH, barrier);
+    (
+        barrier.pages[0].contact_width,
+        barrier.pages[0].contact_height,
+    ) = (1, 1);
+    let events = [barrier];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(1, 4);
+    let walk = MovementRoute {
+        unknown: [0; 5],
+        flags: ROUTE_SKIP,
+        commands: vec![
+            RouteCommand {
+                id: route::AUTO_MOVE_LARGE,
+                args: vec![8, 4],
+            };
+            1
+        ],
+    };
+    runner.hero.force_host_route(walk);
+    let idle = held(None, false);
+    let mut beyond = false;
+    let mut pushed_back = false;
+    let mut shown_at = None;
+    for tick in 0..200 {
+        let signal = runner.tick(&mut player, &idle, &events, &world);
+        beyond |= player.tile_x > 4;
+        // The step backward starts from the arrived tile, not the next one.
+        if player.is_moving && player.target_x < player.tile_x {
+            pushed_back = true;
+            assert_eq!(player.tile_x, 4);
+            assert_eq!(player.target_x, 3);
+        }
+        if signal == shown("blocked") {
+            shown_at = Some(tick);
+            break;
+        }
+    }
+    assert!(shown_at.is_some(), "the barrier event ran");
+    assert!(!beyond, "the route did not chain past the barrier tile");
+    assert!(pushed_back || player.tile_x <= 4);
+}

@@ -39,6 +39,12 @@ impl EngineHost {
         {
             return false;
         }
+        // A forced route an event issued is not the walk's to overwrite.
+        if self.events.hero.forced_route().is_some()
+            && self.tap_route.as_ref() != self.events.hero.forced_route()
+        {
+            return false;
+        }
         self.tap_interaction = None;
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
         let plan = self
