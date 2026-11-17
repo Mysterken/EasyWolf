@@ -22,6 +22,7 @@
   - [Custom MIDI SoundFonts (.sf2)](guides/patches_soundfonts.md)
 - [Contributor & Debugging Workflows](contributing_workflow.md)
   - [Implementing VM Opcodes](guides/contrib_opcodes.md)
+  - [Multi-Version Compatibility](guides/contrib_versions.md)
   - [Regression & Golden Audits](guides/contrib_regression.md)
   - [Fuzz Targets & Diagnostics](guides/contrib_fuzzing.md)
 - [Troubleshooting & Common Pitfalls](guides/troubleshooting.md)

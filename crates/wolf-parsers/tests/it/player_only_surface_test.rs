@@ -360,6 +360,7 @@ fn local_game_titles(root: &Path) -> Vec<String> {
                         | "fixtures"
                         | "owner_saves"
                         | "woditor_games"
+                        | "woditor_versions"
                         | "typography_calibration"
                         | "woditor_encryption"
                 );
@@ -472,8 +473,8 @@ fn public_markdown(root: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// Phrasings that say every `.wolfx` file is passed over. The rule has two
-/// branches (a wrapped font is left unread, any other `.wolfx` stops the
-/// game), so none of them is true. Compared in lower case on [`flattened`] text.
+/// branches (a keyless wrapped font is decoded in memory, any other `.wolfx`
+/// stops the game), so none of them is true. Compared in lower case on [`flattened`] text.
 const BLANKET_WOLFX_PHRASES: [&str; 6] = [
     "individually protected .wolfx files are skipped",
     ".wolfx files are skipped",
@@ -503,7 +504,7 @@ fn the_blanket_wolfx_scan_catches_the_old_wording() {
     assert!(!blanket_wolfx_phrases("The loader skips `.wolfx` entries").is_empty());
     assert!(
         blanket_wolfx_phrases(
-            "A wrapped font (`.ttf.wolfx`) is never read; any other `.wolfx` file stops the game."
+            "A wrapped font (`.ttf.wolfx`) is decoded in memory; any other `.wolfx` file stops the game."
         )
         .is_empty()
     );
@@ -519,7 +520,7 @@ fn the_public_texts_do_not_say_wolfx_files_are_skipped() {
     }
     assert!(
         offenders.is_empty(),
-        "a `.wolfx` file is not skipped: a wrapped font is left unread, any other stops the game: {offenders:?}"
+        "a `.wolfx` file is not skipped: a keyless wrapped font is decoded in memory, any other stops the game: {offenders:?}"
     );
 }
 
@@ -532,9 +533,12 @@ fn the_legal_notes_keep_the_scenario_one_wording() {
         "WOLF RPG Editor Pro protection",
         "EasyWolf contains no Pro decryption or bypass logic",
         // The font exception.
-        "Exception for unsupported .wolfx font files:",
+        "Exception for keyless wrapped .wolfx font files:",
         ".ttf.wolfx, .otf.wolfx, .ttc.wolfx",
-        "substitutes a standard open-source fallback font",
+        "decodes it strictly in volatile memory (RAM)",
+        "without extracting or writing font files to disk",
+        "falls back to an open-source font when disabled (--no-default-features) or invalid",
+        "Any keyed .wolfx file or any other .wolfx asset remains strictly refused.",
         // The opt-out list is a list of hashes.
         "the cryptographic hash (SHA-256) of the game's identifier",
         "The developer of this game has asked that it not be played with EasyWolf.",

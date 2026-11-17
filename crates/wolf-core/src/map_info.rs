@@ -7,11 +7,11 @@ use crate::collision::{
     AUTOTILE_ID_BASE, MapCollision, NO_TILE, PassabilityFlags, UnitTiles, is_empty_tile,
     stack_fully_passable, tile_tag,
 };
+use crate::compat::CompatProfile;
 use crate::contact::HalfPoint;
 use crate::map_edit::{AUTOTILE_SLOTS, ChipOverwrite, TileGrid};
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::save::MapTileset;
-use crate::system_info::LATEST_ADJUSTED_VERSION;
 
 /// Command 124 character fields, in the editor's order ("X Position
 /// (Standard); Y Position (Standard); X Position (Precise); Y Position
@@ -264,7 +264,7 @@ pub fn raw_tile_to_slot(raw: u32) -> i32 {
 }
 
 /// The map and its characters, as command 124 reads them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MapInfo {
     /// The map shown.
     pub map_id: u32,
@@ -302,31 +302,9 @@ pub struct MapInfo {
     /// The map wraps on its x / y axis, which `FIND_PATH_DIR` follows when the
     /// command names no loop.
     pub map_loop: (bool, bool),
-    /// `Game.dat`'s adjusted version (`sys 114`), which the historical
-    /// gates read; [`LATEST_ADJUSTED_VERSION`] opens them all.
-    pub adjusted_version: i32,
-}
-
-impl Default for MapInfo {
-    fn default() -> Self {
-        Self {
-            map_id: 0,
-            size: (0, 0),
-            hero: CharacterInfo::default(),
-            followers: Vec::new(),
-            events: Vec::new(),
-            graphics: Vec::new(),
-            looks: Vec::new(),
-            pages: MapEventPages::default(),
-            tile_size: 0,
-            camera: (0, 0),
-            screen: (0, 0),
-            grid: Arc::default(),
-            hero_full_hitbox: false,
-            map_loop: (false, false),
-            adjusted_version: LATEST_ADJUSTED_VERSION,
-        }
-    }
+    /// `Game.dat`'s era capabilities ([`crate::SystemInfo::compat`]), which the historical
+    /// gates read; [`CompatProfile::latest`] opens them all.
+    pub compat: CompatProfile,
 }
 
 /// Who `id` names in command 124's character form.

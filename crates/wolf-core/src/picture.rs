@@ -25,11 +25,6 @@ pub const FULL_PERCENT: i32 = 100;
 /// erases millions of IDs) are not capped.
 const MAX_SHOW_RANGE: i64 = 100_000;
 
-/// The `adjusted_version` from which a 0-frame Erase resets a slot's effects
-/// and Z order at once (`0x14a`); below it they live on until the end of the
-/// frame, so a Show of the same ID in that frame inherits them.
-pub const ERASE_RESETS_EFFECTS_VERSION: i32 = 330;
-
 /// Where a picture's image comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PictureSource {
@@ -762,7 +757,7 @@ impl Pictures {
 
     /// Sets whether a 0-frame Erase keeps the slot's effects and Z order until
     /// the end of the frame (`adjusted_version` below
-    /// [`ERASE_RESETS_EFFECTS_VERSION`]), so a Show of the same ID in that
+    /// [`crate::compat::CompatProfile::erase_resets_effects`]), so a Show of the same ID in that
     /// frame inherits them.
     pub fn set_keep_erased_effects(&mut self, keep: bool) {
         self.keep_erased_effects = keep;

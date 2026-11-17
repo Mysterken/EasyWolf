@@ -9,7 +9,7 @@
 //! and the host copies them into the tileset it draws with.
 
 use crate::collision::BASE_TILE_SLOT_OFFSET;
-use crate::system_info::LATEST_ADJUSTED_VERSION;
+use crate::compat::CompatProfile;
 
 /// `int_args[0]` of command 240 that restores every slot to the baseline.
 pub const RESET_ALL: i32 = -1_000_000;
@@ -25,9 +25,6 @@ const LOWER_AUTOTILE_CHIPS: std::ops::RangeInclusive<i32> = -18..=-11;
 const UPPER_AUTOTILE_CHIPS: std::ops::RangeInclusive<i32> = -34..=-19;
 /// Distance in slots from a chip number's negation to its autotile slot.
 const AUTOTILE_CHIP_BIAS: usize = 3;
-/// The adjusted version below which a variable's slot from 16 up is a v2
-/// slot that is moved past the 31 autotile slots (`Game.dat` words below 230).
-pub const SLOT_SHIFT_VERSION: i32 = 230;
 
 /// The tileset's passability flags as the map has them now, and as they were
 /// when the tileset loaded.
@@ -40,8 +37,9 @@ pub struct TilePassability {
     /// Autotile slots of the tileset, the blank one included: 16 for the 15
     /// files of a v2 title, 32 for 31 (32 where the tileset names none).
     autotile_slots: usize,
-    /// `Game.dat`'s adjusted version, for the variable slots of old projects.
-    adjusted_version: i32,
+    /// The game's era capabilities, for the variable slots of old projects
+    /// ([`CompatProfile::shift_v2_tile_passability_slots`]).
+    compat: CompatProfile,
     /// A command changed the live flags since the host last took them.
     changed: bool,
 }
@@ -52,7 +50,7 @@ impl Default for TilePassability {
             baseline: Vec::new(),
             live: Vec::new(),
             autotile_slots: BASE_TILE_SLOT_OFFSET,
-            adjusted_version: LATEST_ADJUSTED_VERSION,
+            compat: CompatProfile::latest(),
             changed: false,
         }
     }
@@ -80,9 +78,9 @@ impl TilePassability {
         self.live.len() != slots
     }
 
-    /// Sets the adjusted version of `Game.dat`.
-    pub fn set_adjusted_version(&mut self, version: i32) {
-        self.adjusted_version = version;
+    /// Sets the era capabilities of `Game.dat`.
+    pub fn set_compat(&mut self, compat: CompatProfile) {
+        self.compat = compat;
     }
 
     /// The flags movement and the tile priorities read now.
@@ -158,7 +156,7 @@ impl TilePassability {
             } else {
                 Some(slot)
             }
-        } else if self.adjusted_version < SLOT_SHIFT_VERSION && slot >= V2_AUTOTILE_SLOTS {
+        } else if self.compat.shift_v2_tile_passability_slots && slot >= V2_AUTOTILE_SLOTS {
             slot.checked_add(V2_AUTOTILE_SLOTS)
         } else {
             Some(slot)
@@ -249,7 +247,7 @@ mod tests {
         let mut passability = rebased(31);
         passability.change(1_000_000, 16, 1);
         assert_eq!(passability.live()[16], 1);
-        passability.set_adjusted_version(SLOT_SHIFT_VERSION - 1);
+        passability.set_compat(CompatProfile::v224());
         passability.change(1_000_000, 16, 2);
         passability.change(1_000_000, 8, 3);
         assert_eq!(passability.live()[32], 2);

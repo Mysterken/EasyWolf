@@ -149,6 +149,7 @@ fn run_input_does_not_speed_up_steps() {
 /// Holds `Right` until the hero has arrived on tile 1 and chained the step to tile 2.
 fn hero_with_a_chained_step(world: &Grid) -> Player {
     let mut player = Player::new(0, 0);
+    player.set_follower_spacing(1);
     ticks(&mut player, hold(Direction::Right), 9, world);
     assert_eq!((player.tile_x, player.target_x), (1, 2));
     assert!(player.is_unstarted_chained_step());
@@ -187,6 +188,7 @@ fn a_step_chained_on_the_arrival_tick_is_taken_back_by_a_released_key() {
 fn a_taken_back_step_gives_the_history_its_oldest_position_back() {
     let world = open_grid();
     let mut player = Player::new(0, 0);
+    player.set_follower_spacing(1);
     // Seven steps fill the history (five followers) and push the oldest out.
     ticks(&mut player, hold(Direction::Right), 7 * 8 + 1, &world);
     assert!(player.is_unstarted_chained_step());
@@ -814,6 +816,7 @@ fn followers_start_stacked_on_the_player() {
 fn followers_trail_the_player_over_three_steps() {
     let world = open_grid();
     let mut player = Player::new(0, 0);
+    player.set_follower_spacing(1);
     let steps = |player: &mut Player| {
         player.tick(&hold(Direction::Right), &world);
         ticks(player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
@@ -891,6 +894,7 @@ fn placed_followers_resume_the_trail_from_where_they_stand() {
     // followers behind it as a walk of half-tile steps strings them.
     let world = open_grid();
     let mut player = Player::new(0, 0);
+    player.set_follower_spacing(4);
     player.step_units = Some(1);
     player.warp_to(HalfPoint { x: 12, y: 0 });
     let places: Vec<_> = [8, 4, 0, 0, 0]
@@ -920,6 +924,7 @@ fn placed_followers_resume_the_trail_from_where_they_stand() {
 fn placed_followers_in_whole_tiles_step_onto_their_predecessor() {
     let world = open_grid();
     let mut player = Player::new(4, 0);
+    player.set_follower_spacing(1);
     let places: Vec<_> = [(3, 0), (2, 0), (2, 0), (1, 0), (1, 0)]
         .into_iter()
         .map(|(x, y)| (HalfPoint::of_tile(x, y), None))
@@ -965,6 +970,7 @@ fn synchro_followers_step_with_the_hero_in_its_direction() {
 fn a_follower_under_a_route_is_not_led_by_the_hero() {
     let world = open_grid();
     let mut player = Player::new(0, 0);
+    player.set_follower_spacing(1);
     for _ in 0..2 {
         player.tick(&hold(Direction::Right), &world);
         ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
@@ -984,42 +990,93 @@ fn follower_units(player: &Player) -> Vec<i32> {
     player.followers.iter().map(|f| f.position().x).collect()
 }
 
-#[test]
-fn followers_keep_two_tiles_behind_in_half_tile_steps() {
+/// Walks `steps` half-tile steps right with system variable 37 set to `sys_var_37`.
+fn half_tile_party(sys_var_37: Option<i32>, steps: usize) -> Player {
     let world = open_grid();
     let mut player = Player::new(0, 0);
     player.step_units = Some(1);
-    let half_step = |player: &mut Player| {
+    if let Some(value) = sys_var_37 {
+        player.set_follower_spacing(value);
+    }
+    for _ in 0..steps {
         player.tick(&hold(Direction::Right), &world);
         while player.is_moving {
             player.advance_step();
         }
-    };
-
-    // Four half-tile steps: the first follower still has two tiles to the
-    // hero, so it stays.
-    for _ in 0..4 {
-        half_step(&mut player);
     }
-    assert_eq!(player.position().x, 4);
+    player
+}
+
+#[test]
+fn followers_keep_one_tile_behind_in_half_tile_steps_by_default() {
+    // System variable 37 is 2 at boot: two half-tile steps, one tile, between members.
+    let player = half_tile_party(None, 2);
+    assert_eq!(player.position().x, 2);
     assert_eq!(follower_units(&player), [0; 5]);
 
-    // From then on it trails the hero by four units, and each next one
-    // by four more.
-    half_step(&mut player);
-    assert_eq!(player.position().x, 5);
+    let player = half_tile_party(None, 3);
     assert_eq!(follower_units(&player), [1, 0, 0, 0, 0]);
-    for _ in 0..13 {
-        half_step(&mut player);
-    }
+
+    let player = half_tile_party(None, 18);
     assert_eq!(player.position().x, 18);
+    assert_eq!(follower_units(&player), [16, 14, 12, 10, 8]);
+}
+
+#[test]
+fn followers_follow_system_variable_37_in_half_tile_steps() {
+    let player = half_tile_party(Some(4), 18);
     assert_eq!(follower_units(&player), [14, 10, 6, 2, 0]);
+    let player = half_tile_party(Some(1), 18);
+    assert_eq!(follower_units(&player), [17, 16, 15, 14, 13]);
+}
+
+#[test]
+fn system_variable_37_below_one_spaces_followers_by_one_step() {
+    for value in [0, -3, i32::from(i16::MIN), 65536] {
+        let player = half_tile_party(Some(value), 18);
+        assert_eq!(
+            follower_units(&player),
+            [17, 16, 15, 14, 13],
+            "value {value}"
+        );
+    }
+    // Game.exe reads the 16-bit word: 65538 is 2.
+    let player = half_tile_party(Some(65538), 18);
+    assert_eq!(follower_units(&player), [16, 14, 12, 10, 8]);
+}
+
+#[test]
+fn whole_tile_followers_honor_system_variable_37() {
+    let world = open_grid();
+    let walk = |sys_var_37: Option<i32>| {
+        let mut player = Player::new(0, 0);
+        if let Some(value) = sys_var_37 {
+            player.set_follower_spacing(value);
+        }
+        for _ in 0..8 {
+            player.tick(&hold(Direction::Right), &world);
+            while player.is_moving {
+                player.advance_step();
+            }
+        }
+        player
+    };
+    let tiles = |player: &Player| {
+        follower_units(player)
+            .into_iter()
+            .map(|units| units / UNITS_PER_TILE)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tiles(&walk(None)), vec![6, 4, 2, 0, 0]);
+    assert_eq!(tiles(&walk(Some(1))), vec![7, 6, 5, 4, 3]);
+    assert_eq!(tiles(&walk(Some(0))), vec![7, 6, 5, 4, 3]);
 }
 
 #[test]
 fn warping_the_followers_restarts_their_half_tile_trail() {
     let world = open_grid();
     let mut player = Player::new(0, 0);
+    player.set_follower_spacing(4);
     player.step_units = Some(1);
     let half_step = |player: &mut Player| {
         player.tick(&hold(Direction::Right), &world);
@@ -1046,6 +1103,7 @@ fn warping_the_followers_restarts_their_half_tile_trail() {
 fn followers_step_in_time_with_the_player() {
     let world = open_grid();
     let mut player = Player::new(0, 0);
+    player.set_follower_spacing(1);
     for _ in 0..2 {
         player.tick(&hold(Direction::Right), &world);
         ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
@@ -1071,6 +1129,7 @@ fn followers_step_in_time_with_the_player() {
 fn followers_walk_the_same_cycle_as_the_player() {
     let world = open_grid();
     let mut player = Player::new(0, 0);
+    player.set_follower_spacing(1);
     // The first follower has nowhere to go on the hero's first step; from
     // its first step on it counts like the hero.
     let mut columns = Vec::new();
@@ -1118,6 +1177,7 @@ fn a_blocked_step_does_not_move_the_followers() {
 fn warping_stacks_the_followers_on_the_player() {
     let world = open_grid();
     let mut player = Player::new(0, 0);
+    player.set_follower_spacing(1);
     for _ in 0..4 {
         player.tick(&hold(Direction::Right), &world);
         ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);

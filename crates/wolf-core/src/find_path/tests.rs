@@ -1,6 +1,7 @@
 //! Unit tests of the `find_path` module.
 
 use super::*;
+use crate::system_info::{LATEST_ADJUSTED_VERSION, V230_GAME_DAT_FOOTER};
 use pretty_assertions::assert_eq;
 
 /// A map of whole-tile walls: a half position is open when the tile its
@@ -131,7 +132,7 @@ fn find_xy(world: &Walls, command: &str) -> (String, Option<XyPath>) {
         &[],
         None,
         (false, false),
-        LATEST_ADJUSTED_VERSION,
+        CompatProfile::latest(),
     );
     (found.answer, found.xy)
 }
@@ -255,7 +256,7 @@ fn a_command_that_does_not_parse_answers_nothing() {
 fn a_command_without_a_loop_key_follows_the_maps_loop() {
     let parse = |options: &str, map_loop| {
         let text = command("4", (0, 0), (1, 1), options);
-        Request::parse(&text, map_loop, LATEST_ADJUSTED_VERSION)
+        Request::parse(&text, map_loop, CompatProfile::latest())
             .unwrap()
             .loops
     };
@@ -272,9 +273,8 @@ fn a_command_without_a_loop_key_follows_the_maps_loop() {
 fn a_game_older_than_version_3730_never_inherits_the_maps_loop() {
     let parse = |options: &str, adjusted_version| {
         let text = command("4", (0, 0), (1, 1), options);
-        Request::parse(&text, (true, true), adjusted_version)
-            .unwrap()
-            .loops
+        let compat = CompatProfile::from_adjusted_version(adjusted_version, V230_GAME_DAT_FOOTER);
+        Request::parse(&text, (true, true), compat).unwrap().loops
     };
     assert_eq!(parse("", 372), (false, false), "below 373: NO_LOOP");
     assert_eq!(parse("", 373), (true, true), "373: the map's");

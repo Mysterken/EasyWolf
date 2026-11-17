@@ -212,7 +212,7 @@ fn text_pictures_expand_their_codes() {
 
 #[test]
 fn a_delayed_erase_fires_on_the_frame_the_same_length_wait_resumes() {
-    // a Wolf game CE 109 (the inn scene) through CE 92: a fade-out move, an
+    // A reference inn sequence, CE 109, through CE 92: a fade-out move, an
     // `Erase` with a delay of 60, `Wait 60`, then the next show of the same
     // picture. Game.exe's picture tick (the end of the frame, after the
     // interpreter) tests the remaining delay before counting down, so the
@@ -283,7 +283,7 @@ fn pictures_take_files_and_variable_arguments() {
 /// a map of `adjusted_version` with the camera at `(64, 32)`.
 fn linked_show_then_move(adjusted_version: i32) -> EventWorld {
     let mut world = EventWorld::default();
-    world.map_info.adjusted_version = adjusted_version;
+    world.map_info.compat = wolf_core::CompatProfile::from_adjusted_version(adjusted_version, 0xC4);
     world.pictures.set_camera((64, 32));
     world.variables.set_string(3_000_001, "Picture/Actor.png");
     let keep = -1_000_000;

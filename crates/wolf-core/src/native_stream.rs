@@ -22,6 +22,7 @@ use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 
 use crate::native_fresh_templates::{V200_SYSTEM, V224_SYSTEM, V300_SYSTEM, V300_UTF8_SYSTEM};
 use crate::save::{BgmLevels, StateError, StateLayout};
+use crate::system_info::SYSTEM_FOLLOWER_SPACING;
 
 /// The hero's character id in the state stream.
 const HERO_ID: i32 = -2;
@@ -537,7 +538,7 @@ enum SystemField {
 /// give the object offset, the run of §D the place in the stream.
 /// Variable 12 is a global, 13 is computed, and the rest are
 /// not in the stream.
-const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 18] = [
+const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 19] = [
     (0, WINDOW_WORDS_RUN, 8, SystemField::I32),
     (1, WINDOW_WORDS_RUN, 12, SystemField::I32),
     (2, WINDOW_WORDS_RUN, 16, SystemField::I32),
@@ -556,6 +557,7 @@ const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 18] = [
     (17, WINDOW_WORDS_RUN, 28, SystemField::I32),
     (18, WINDOW_WORDS_RUN, 32, SystemField::I32),
     (19, WINDOW_WORDS_RUN, 36, SystemField::I32),
+    (SYSTEM_FOLLOWER_SPACING, "+0x978", 0, SystemField::I16),
 ];
 
 /// The music of a `0x7D` system record: the `u16`-length text and the volume and
@@ -2808,6 +2810,30 @@ mod tests {
         };
         assert_eq!(short.system_variables(), [(0, 0)]);
         assert!(SystemBlock { parts: vec![] }.system_variables().is_empty());
+    }
+
+    #[test]
+    fn the_0x978_word_gives_the_follower_spacing_in_the_224_and_300_layouts() {
+        for layout in [StateLayout::Version224, StateLayout::Version300] {
+            let mut stream = NativeStream::fresh(layout, WolfEncoding::ShiftJis, None).unwrap();
+            let mut found = false;
+            for part in &mut stream.system.parts {
+                if let SystemPart::Raw(raw) = part
+                    && raw.name == "+0x978"
+                {
+                    raw.bytes[..2].copy_from_slice(&(-3i16).to_le_bytes());
+                    found = true;
+                }
+            }
+            assert!(found, "{layout:?}");
+            assert!(
+                stream
+                    .system
+                    .system_variables()
+                    .contains(&(SYSTEM_FOLLOWER_SPACING, -3)),
+                "{layout:?}"
+            );
+        }
     }
 
     #[test]

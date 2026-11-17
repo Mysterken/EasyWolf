@@ -17,9 +17,9 @@
 //! logs a warning instead of failing silently.
 
 use crate::collision::UnitTiles;
+use crate::compat::CompatProfile;
 use crate::interpreter::parse_leading_int;
 use crate::map_info::MapInfo;
-use crate::system_info::{FIND_PATH_LOOP_VERSION, LATEST_ADJUSTED_VERSION};
 use crate::xy_array::{XyPath, XyTarget};
 
 /// The command's name, 15 bytes.
@@ -161,7 +161,7 @@ pub fn run_find_path(
         entities,
         this_event,
         map_loop,
-        LATEST_ADJUSTED_VERSION,
+        CompatProfile::latest(),
     )
     .answer
 }
@@ -194,9 +194,9 @@ pub fn run_find_path_xy(
     entities: &[Entity],
     this_event: Option<u32>,
     map_loop: (bool, bool),
-    adjusted_version: i32,
+    compat: CompatProfile,
 ) -> FoundPath {
-    let Some(request) = Request::parse(text, map_loop, adjusted_version) else {
+    let Some(request) = Request::parse(text, map_loop, compat) else {
         return FoundPath::answer("");
     };
     request.warn_unsupported(text);
@@ -238,9 +238,9 @@ impl Request {
     /// `<<FIND_PATH_DIR{4|8}[/v2][/NO_LOOP|/LOOP_X|/LOOP_Y|/LOOP_XY]/SX=a/SY=b/EX=c/EY=d[…]>>`.
     /// `None` when the direction count is not 4 or 8 or a required key is
     /// missing. Without any of the loop keys the search follows `map_loop`
-    /// from Ver 3.730 on ([`FIND_PATH_LOOP_VERSION`]); a game adjusted to an
+    /// from Ver 3.730 on ([`CompatProfile::find_path_defaults_to_map_loop`]); a game adjusted to an
     /// older version never loops by default.
-    fn parse(text: &str, map_loop: (bool, bool), adjusted_version: i32) -> Option<Self> {
+    fn parse(text: &str, map_loop: (bool, bool), compat: CompatProfile) -> Option<Self> {
         let rest = text
             .strip_prefix(PREFIX)
             .or_else(|| text.strip_prefix(XY_PREFIX))?;
@@ -264,7 +264,7 @@ impl Request {
             (false, true)
         } else if rest.contains("/NO_LOOP") {
             (false, false)
-        } else if adjusted_version >= FIND_PATH_LOOP_VERSION {
+        } else if compat.find_path_defaults_to_map_loop {
             map_loop
         } else {
             (false, false)

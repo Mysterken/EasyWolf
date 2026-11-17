@@ -84,6 +84,8 @@ const STEP_HISTORY_CAPACITY: usize = 4 * FOLLOWER_COUNT + 1;
 /// The walk animation's frequency: a pattern change
 /// after 11 frame steps.
 const DEFAULT_ANIMATION_FREQUENCY: u8 = 2;
+/// Hero steps between party members before system variable 37 is read (its boot value).
+const DEFAULT_FOLLOWER_SPACING_STEPS: usize = 2;
 
 /// The player character on the tile grid.
 ///
@@ -154,6 +156,8 @@ pub struct Player {
     /// Where the hero started its latest steps, newest first: the step
     /// history the followers trail along.
     step_history: Vec<HalfPoint>,
+    /// Hero steps between one party member and the next (system variable 37), at least 1.
+    follower_spacing: usize,
     /// The oldest position the latest step pushed out of [`Self::step_history`], put back if
     /// that step is cancelled ([`Self::cancel_unstarted_chained_step`]).
     pushed_out: Option<HalfPoint>,
@@ -182,6 +186,7 @@ impl Player {
             half: (0, 0),
             target_half: (0, 0),
             step_units: None,
+            follower_spacing: DEFAULT_FOLLOWER_SPACING_STEPS,
             full_hitbox: false,
             pixel: (0, 0),
             walking_pose: false,
@@ -331,7 +336,7 @@ impl Player {
             .collect();
         #[allow(
             clippy::arithmetic_side_effects,
-            reason = "the operands are an i32 difference widened to i64 times a step below the spacing (1 or 4), far inside i64, and `whole` is that spacing, never 0"
+            reason = "the operands are an i32 difference widened to i64 times a step below the spacing (at most 32767), far inside i64, and `whole` is that spacing, never 0"
         )]
         let lerp = |from: i32, to: i32, step: usize| {
             let (step, whole) = (
@@ -347,7 +352,7 @@ impl Player {
         #[allow(
             clippy::arithmetic_side_effects,
             clippy::indexing_slicing,
-            reason = "`spacing` is 1 or 4 and `FOLLOWER_COUNT` 5, so the products and `j + 1` stay tiny and the divisor is never 0; `m` is at most `FOLLOWER_COUNT`, and `anchors` holds the hero and the `FOLLOWER_COUNT` followers"
+            reason = "`spacing` is at most 32767 and `FOLLOWER_COUNT` 5, so the products and `j + 1` stay far inside usize and the divisor is never 0; `m` is at most `FOLLOWER_COUNT`, and `anchors` holds the hero and the `FOLLOWER_COUNT` followers"
         )]
         for j in 0..spacing * FOLLOWER_COUNT {
             let (m, r) = ((j + 1) / spacing, (j + 1) % spacing);
@@ -367,16 +372,22 @@ impl Player {
     }
 
     /// Steps of the hero between one follower and the next (the spacing
-    /// multiplies the follower's index by): 1 in whole-tile movement, a
-    /// tile between characters. In half-tile movement Game.exe leaves two
-    /// tiles (a reference game's party stands 64 px apart at 32 px tiles), so 4
-    /// steps of half a tile. Measured on that game's screen, not confirmed in
-    /// the binary.
-    fn follower_spacing(&self) -> usize {
-        match self.step_units {
-            Some(1) => 4,
-            _ => 1,
-        }
+    /// multiplies the follower's index by): system variable 37, whatever the
+    /// movement unit.
+    pub fn follower_spacing(&self) -> usize {
+        self.follower_spacing
+    }
+
+    /// Takes system variable 37 "Distance Between Members (Steps)": Game.exe reads it as a
+    /// 16-bit word and uses at least 1.
+    pub fn set_follower_spacing(&mut self, sys_var_37: i32) {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "the 16-bit truncation is Game.exe's"
+        )]
+        let word = i32::from(sys_var_37 as i16);
+        self.follower_spacing = usize::try_from(word.max(1)).unwrap_or(1);
     }
 
     /// The hero starts a step from `from`: follower `k` (from 0) steps to
@@ -388,7 +399,7 @@ impl Player {
         self.step_history.insert(0, from);
         #[allow(
             clippy::arithmetic_side_effects,
-            reason = "`spacing` is 1 or 4 and `FOLLOWER_COUNT` 5, so the product is at most 20"
+            reason = "`spacing` is at most 32767 and `FOLLOWER_COUNT` 5, so the product is at most 163835"
         )]
         let kept = spacing * FOLLOWER_COUNT;
         self.pushed_out = self.step_history.get(kept).copied();
@@ -414,7 +425,7 @@ impl Player {
                 // The follower's place in the trail, the oldest one when the trail is shorter.
                 #[allow(
                     clippy::arithmetic_side_effects,
-                    reason = "`spacing` is 1 or 4 and `k` is below `FOLLOWER_COUNT`, so `spacing * (k + 1)` is between 1 and 20"
+                    reason = "`spacing` is at most 32767 and `k` is below `FOLLOWER_COUNT`, so `spacing * (k + 1)` is between 1 and 163835"
                 )]
                 let place = spacing * (k + 1) - 1;
                 let Some(&to) = self

@@ -58,6 +58,9 @@ just sweep-maps path/to/game
 
 # 3. Let the automated bot player explore maps and choices
 just explore path/to/game 5 3000
+
+# 4. Boot-check official Sample Game releases across editor eras (2.02a–3.736)
+just test-eras
 ```
 
 > [!TIP]

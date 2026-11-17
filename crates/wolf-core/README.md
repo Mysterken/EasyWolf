@@ -17,6 +17,7 @@ The crate contains zero OS dependencies, zero windowing, and zero file I/O. All 
 | Module | Responsibility | Key Structs & Traits |
 | :--- | :--- | :--- |
 | [`interpreter`](src/interpreter/) | Opcode dispatch, control flow, branching | `EventInterpreter`, `EventWorld`, `InterpreterSignal` |
+| [`system_info`](src/system_info.rs), [`compat`](src/compat.rs) | Editor/runtime version normalization & compatibility gates | `SystemInfo`, `CompatProfile`, `LineSpacing` |
 | [`variables`](src/variables.rs) | Variable registers (Normal, String, Self, System) | `VariableStore`, `VarRef`, `EventScope` |
 | [`collision`](src/collision.rs) | Tile passability, hitboxes, character collision | `CollisionWorld`, `MapCollision`, `Mover` |
 | [`find_path`](src/find_path.rs) | Deterministic grid pathfinding & navigation | `find_path`, `find_path_with_flags` |

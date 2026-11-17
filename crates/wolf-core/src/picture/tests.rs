@@ -1420,7 +1420,7 @@ fn delayed_opacity(ids: (i32, i32), opacity: i32, delay: u32) -> PictureCommand 
 
 #[test]
 fn reset_delay_of_one_picture_keeps_the_pending_range_commands_of_the_others() {
-    // a Wolf game's popup: the generic picture effect queues a delayed fade-in
+    // A popup: the generic picture effect queues a delayed fade-in
     // of the pictures `1..=3`; the next text picture (3) then resets its own
     // delay before it is shown. Only picture 3 loses its pending command.
     let mut pictures = Pictures::default();

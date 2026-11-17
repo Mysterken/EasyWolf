@@ -163,6 +163,7 @@ fn reads_the_sample_games_values() {
             zero_volume_is_full: true,
             shadows: true,
             legacy_choice_window: false,
+            compat: CompatProfile::latest(),
             legacy_windows: false,
             // The ten settings bytes stop short of byte 35.
             short_settings: true,
@@ -440,6 +441,7 @@ fn the_frame_step_is_60_over_the_frames_a_second() {
 fn the_choice_window_reads_key_input_from_version_3_63() {
     let at = |adjusted_version| SystemInfo {
         adjusted_version,
+        compat: CompatProfile::from_adjusted_version(adjusted_version, V230_GAME_DAT_FOOTER),
         ..SystemInfo::default()
     };
     assert!(at(10_000).choice_reads_key_input(), "the Sample Game's");
@@ -733,6 +735,7 @@ fn window_defaults_follow_the_tile_size_otherwise() {
     assert_eq!(info.choice_center(), (320, 170));
     let old = SystemInfo {
         adjusted_version: 229,
+        compat: CompatProfile::from_adjusted_version(229, V230_GAME_DAT_FOOTER),
         ..info
     };
     assert_eq!(old.window_defaults()[9..11], [(26, -999), (27, -999)]);
