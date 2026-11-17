@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Rows of `SysDataBase` type 12 that Game.exe draws a keyboard input with: the text, the input
+/// method's composition background, and the underline and cursor.
+const KEY_INPUT_TEXT_ROW: i32 = 10;
+const KEY_INPUT_IME_ROW: usize = 11;
+const KEY_INPUT_UNDERLINE_ROW: i32 = 12;
+
 impl EngineHost {
     /// Hands the layout the system variables it reads as it breaks lines:
     /// 158 "Line Spacing". (159 "Choice Separation" is read where the
@@ -831,7 +837,38 @@ impl EngineHost {
             fonts: &fonts,
             scale,
         };
+        let key_input = self.text_entry.as_ref().map(|entry| {
+            let skin = &self.window_skin;
+            let colors = EntryColors {
+                text: skin.text_color(KEY_INPUT_TEXT_ROW),
+                ime_bg: skin.text_colors.get(KEY_INPUT_IME_ROW).copied(),
+                underline: skin.text_color(KEY_INPUT_UNDERLINE_ROW),
+            };
+            let at = (
+                self.system_var(SYSTEM_KEYBOARD_INPUT_X),
+                self.system_var(SYSTEM_KEYBOARD_INPUT_Y),
+            );
+            (entry, at, colors)
+        });
         let draw = |target: &mut FrameBuffer| {
+            if let Some((entry, at, colors)) = &key_input {
+                let composition = entry.composition();
+                let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
+                render_key_input_at(
+                    target,
+                    &fonts,
+                    *at,
+                    entry.text(),
+                    entry.cursor(),
+                    Preedit {
+                        text: &composition.text,
+                        selected: composition.selected,
+                    },
+                    blink,
+                    *colors,
+                    scale,
+                );
+            }
             if let Some(message) = message {
                 // The continue icon shows while the message is alone: from a `\!` or from when all is
                 // shown, until it closes; without Text_Pause

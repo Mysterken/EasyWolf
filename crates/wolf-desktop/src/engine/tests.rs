@@ -348,14 +348,34 @@ fn keyboard_input_box_takes_typed_text() {
         "Taro",
         "system string 68 mirrors the box"
     );
-    // Game.exe draws no box for the input: the game's own UI shows the text.
+    // Game.exe draws the typed text itself at (SysVar 40, SysVar 41), with no window box.
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::system_info::SYSTEM_KEYBOARD_INPUT_X, 40);
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::system_info::SYSTEM_KEYBOARD_INPUT_Y, 41);
     host.render();
     let with_entry = host.framebuffer.clone();
     let entry = host.text_entry.take();
     host.render();
+    let without = host.framebuffer.clone();
+    let width = usize::try_from(with_entry.width).unwrap();
+    let changed: Vec<(usize, usize)> = (0..with_entry.pixels.len())
+        .filter(|&i| with_entry.pixels[i] != without.pixels[i])
+        .map(|i| (i % width, i / width))
+        .collect();
+    assert!(!changed.is_empty(), "the typed text is drawn");
     assert!(
-        host.framebuffer == with_entry,
-        "an open keyboard input draws nothing of its own"
+        changed
+            .iter()
+            .all(|&(x, y)| x >= 40 && (40..81).contains(&y)),
+        "only the text at (40, 41) changes, no box at the bottom: {:?}",
+        changed.first()
     );
     host.text_entry = entry;
     host.input = InputSnapshot::default();
@@ -2500,4 +2520,31 @@ fn sample_ja_boots_to_its_title_screen() {
         host.events.world.pictures.iter().count() > 0,
         "the title screen shows no pictures"
     );
+}
+
+#[test]
+fn the_mouse_reaches_the_game_while_the_keyboard_input_is_open() {
+    let mut host = synthetic_host();
+    host.text_entry = Some(TextEntry::new(&wolf_core::TextInputRequest {
+        max_chars: 30,
+        cancellable: false,
+        initial: None,
+    }));
+    let (px, py) = (host.player.tile_x, host.player.tile_y);
+    host.input = InputSnapshot {
+        left: true,
+        mouse: wolf_core::MouseState {
+            x: 123,
+            y: 77,
+            left: true,
+            inside: true,
+            ..wolf_core::MouseState::default()
+        },
+        ..InputSnapshot::default()
+    };
+    host.step();
+    let vars = &host.events.world.variables;
+    assert_eq!(vars.system_var(wolf_core::system_info::SYSTEM_MOUSE_X), 123);
+    assert_eq!(vars.system_var(wolf_core::system_info::SYSTEM_MOUSE_Y), 77);
+    assert_eq!((host.player.tile_x, host.player.tile_y), (px, py));
 }

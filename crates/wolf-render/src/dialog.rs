@@ -1583,6 +1583,92 @@ pub fn render_text_entry(
         size,
         DIALOG_TEXT,
     );
+    let line_y = y + padding + to_i32(line) + 1;
+    let line = EntryLine {
+        origin: (x + padding, line_y),
+        avail,
+        size,
+        colors: EntryColors {
+            text: DIALOG_TEXT,
+            ime_bg: None,
+            underline: DIALOG_TEXT,
+        },
+    };
+    draw_entry_line(dest, fonts, &line, (text, cursor), preedit, show_cursor);
+}
+
+/// The colors a typed line is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryColors {
+    /// The typed and composed characters.
+    pub text: Color,
+    /// A fill behind the composition, when the game defines one.
+    pub ime_bg: Option<Color>,
+    /// The composition's underline and the bar cursor.
+    pub underline: Color,
+}
+
+/// Where and how wide a typed line goes, and in what.
+struct EntryLine {
+    /// Top-left of the text.
+    origin: (i32, i32),
+    /// The width the text may take, in pixels.
+    avail: u32,
+    /// The glyph size, in pixels.
+    size: i32,
+    colors: EntryColors,
+}
+
+/// The typed text of a keyboard input as Game.exe draws it for command 122 source 3
+/// (`DrawKeyInputString`): no window, the text starting at (`x`, `y`) in logical pixels
+/// (times `scale`), in the game's base font size, running to the right edge of `dest`.
+/// `text` has the bar `cursor` before its `cursor`-th character when `show_cursor`; `preedit` is
+/// the input method's composition, underlined at the cursor.
+#[allow(clippy::too_many_arguments)]
+pub fn render_key_input_at(
+    dest: &mut FrameBuffer,
+    fonts: &FontEngine,
+    at: (i32, i32),
+    text: &str,
+    cursor: usize,
+    preedit: Preedit<'_>,
+    show_cursor: bool,
+    colors: EntryColors,
+    scale: u32,
+) {
+    let scale = to_i32(scale.max(1));
+    let origin = (at.0.saturating_mul(scale), at.1.saturating_mul(scale));
+    let Some(avail) = u32::try_from(to_i32(dest.width).saturating_sub(origin.0))
+        .ok()
+        .filter(|&avail| avail > 0)
+    else {
+        return;
+    };
+    let line = EntryLine {
+        origin,
+        avail,
+        size: to_i32(base_text_size_px(fonts, scale.unsigned_abs())),
+        colors,
+    };
+    draw_entry_line(dest, fonts, &line, (text, cursor), preedit, show_cursor);
+}
+
+/// Draws one typed line with its composition, underline and cursor bar, scrolled to keep the
+/// bar in view.
+fn draw_entry_line(
+    dest: &mut FrameBuffer,
+    fonts: &FontEngine,
+    line: &EntryLine,
+    (text, cursor): (&str, usize),
+    preedit: Preedit<'_>,
+    show_cursor: bool,
+) {
+    let EntryLine {
+        origin: (left, line_y),
+        avail,
+        size,
+        colors,
+    } = *line;
     // The composition sits at the cursor, among the typed characters.
     let mut chars: Vec<char> = text.chars().collect();
     let cursor = cursor.min(chars.len());
@@ -1614,9 +1700,17 @@ pub fn render_text_entry(
         .unwrap_or(bar);
     let rest: String = chars[first..].iter().collect();
     let shown = fit_width(fonts, &rest, avail, size);
-    let line_y = y + padding + to_i32(line) + 1;
-    fonts.draw_text(dest, (x + padding, line_y), &shown, size, DIALOG_TEXT);
-    let left = x + padding;
+    if let (Some(bg), true) = (colors.ime_bg, !composing.is_empty()) {
+        let start = left + to_i32(width_of(&chars[first..composed.start.max(first)]));
+        let end = (left + to_i32(width_of(&chars[first..composed.end.max(first)])))
+            .min(left + to_i32(avail));
+        for py in line_y..line_y + size {
+            for px in start..end {
+                dest.blend_pixel(px, py, bg);
+            }
+        }
+    }
+    fonts.draw_text(dest, (left, line_y), &shown, size, colors.text);
     let right = left + to_i32(avail);
     let underline = |dest: &mut FrameBuffer, span: &std::ops::Range<usize>, rows: i32| {
         let (from, to) = (span.start.max(first), span.end.max(first));
@@ -1624,7 +1718,7 @@ pub fn render_text_entry(
         let end = (left + to_i32(width_of(&chars[first..to]))).min(right);
         for row in 0..rows {
             for px in start..end {
-                dest.blend_pixel(px, line_y + size + row, DIALOG_TEXT);
+                dest.blend_pixel(px, line_y + size + row, colors.underline);
             }
         }
     };
@@ -1638,7 +1732,7 @@ pub fn render_text_entry(
     if show_cursor {
         let cursor_x = left + to_i32(width_of(&chars[first..bar.max(first)]));
         for row in -1..size + 1 {
-            dest.blend_pixel(cursor_x, line_y + row, DIALOG_TEXT);
+            dest.blend_pixel(cursor_x, line_y + row, colors.underline);
         }
     }
 }
