@@ -1263,6 +1263,7 @@ fn replace_makes_the_restored_pictures_the_whole_table() {
         },
         z_order: 4,
         show_order: 10,
+        traits: PictureTraits::default(),
     }]);
     assert_eq!(pictures.len(), 1);
     let black = pictures.get(5000).unwrap();
@@ -1313,6 +1314,7 @@ fn a_loaded_picture_keeps_the_order_its_save_gives() {
         look: PictureLook::default(),
         z_order: 0,
         show_order,
+        traits: PictureTraits::default(),
     };
     let mut pictures = Pictures::new();
     pictures.replace([restored(3, 1), restored(7, 0)]);

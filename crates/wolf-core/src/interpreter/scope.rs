@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The field of a character variable (`9100000..`) holding its graphic file name.
+const CHARACTER_GRAPHIC_FIELD: usize = 9;
+
 /// Variable access for one frame: references resolve against the store,
 /// the map event's self variables, the common self variables (the frame's
 /// own, and any common event's by `15_000_000 + 100 * id + n`), and
@@ -137,6 +140,31 @@ impl Scope<'_> {
                 .common_selves
                 .get_mut(common_event)
                 .set_string(slot, value),
+            // Field 9 of a character is its graphic file: a string written there changes the
+            // character's image (the release notes: "image change by the 9100009~ variables").
+            VarRef::MapEventCharacter {
+                event_id,
+                field: CHARACTER_GRAPHIC_FIELD,
+            } => {
+                self.vars.write_graphic(RouteTarget::Event(event_id), value);
+                true
+            }
+            VarRef::ThisEventCharacter {
+                field: CHARACTER_GRAPHIC_FIELD,
+            } => {
+                if self.event.event_id != NO_MAP_EVENT {
+                    self.vars
+                        .write_graphic(RouteTarget::Event(self.event.event_id), value);
+                }
+                true
+            }
+            VarRef::Character {
+                character: 0,
+                field: CHARACTER_GRAPHIC_FIELD,
+            } => {
+                self.vars.write_graphic(RouteTarget::Hero, value);
+                true
+            }
             _ => self.vars.set_string(raw, value),
         }
     }

@@ -4249,6 +4249,34 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
 }
 
 #[test]
+fn a_load_of_the_map_already_shown_gives_its_events_back_their_pages() {
+    let mut host = host_with_a_parallel_event();
+    let opacity = |host: &EngineHost| {
+        host.events
+            .actors
+            .iter()
+            .find(|actor| actor.event_id == Some(7))
+            .map(|actor| actor.opacity)
+    };
+    assert_eq!(opacity(&host), Some(u8::MAX));
+    // The game that ended in the load had a route fade the event out.
+    for actor in &mut host.events.actors {
+        actor.opacity = 0;
+    }
+    host.finish_transfer(
+        FollowUp::LoadedGame {
+            events: Vec::new(),
+            tiles: None,
+            direction: 2,
+            hero_opacity: None,
+            followers: Vec::new(),
+        },
+        true,
+    );
+    assert_eq!(opacity(&host), Some(u8::MAX));
+}
+
+#[test]
 fn a_loaded_game_waiting_for_its_map_gives_the_hero_her_opacity_when_it_arrives() {
     let (mut host, vfs, blank) = streamed_host();
     host.events.hero.opacity = 0;
