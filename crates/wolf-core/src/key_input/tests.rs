@@ -218,19 +218,26 @@ fn without_presses_hides_the_mouse_click_edge_but_not_the_held_button() {
 }
 
 #[test]
-fn the_mouse_position_reads_the_pointer_and_the_wheel_nothing() {
+fn the_mouse_position_reads_the_pointer_and_the_wheel_the_notches() {
     use crate::input::MouseState;
-    let at = InputSnapshot {
+    let at = |wheel| InputSnapshot {
         mouse: MouseState {
             x: 123,
             y: -4,
+            wheel,
             ..MouseState::default()
         },
         ..InputSnapshot::default()
     };
-    assert_eq!(decode(&[0, 0x301]).unwrap().code(&at), 123);
-    assert_eq!(decode(&[0, 0x302]).unwrap().code(&at), -4);
-    assert_eq!(decode(&[0, 0x303]).unwrap().code(&at), 0);
+    assert_eq!(decode(&[0, 0x301]).unwrap().code(&at(0)), 123);
+    assert_eq!(decode(&[0, 0x302]).unwrap().code(&at(0)), -4);
+    // The wheel: positive up, negative down, 0 when it did not turn.
+    let wheel = decode(&[0, 0x303]).unwrap();
+    assert_eq!(wheel.code(&at(3)), 3, "up");
+    assert_eq!(wheel.code(&at(-2)), -2, "down");
+    assert_eq!(wheel.code(&at(0)), 0, "still");
+    // The position modes ignore the wheel.
+    assert_eq!(decode(&[0, 0x301]).unwrap().code(&at(5)), 123);
 }
 
 #[test]
