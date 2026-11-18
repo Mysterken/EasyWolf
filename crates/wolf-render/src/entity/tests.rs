@@ -881,3 +881,27 @@ fn a_separated_stand_sheet_draws_one_24_pixel_body() {
     let [left, _, right, _] = plain.world_bounds(TILE);
     assert_eq!(right - left, 32.0, "as a plain sheet it is cut in six");
 }
+
+#[test]
+fn the_opacity_offset_fades_an_entity_and_is_clamped() {
+    use wolf_core::{CharacterEffect, CharacterEffects};
+    let sheet = solid_sheet(Color::RED);
+    let entity = RenderEntity::player(&Player::new(0, 0), &sheet, 16);
+    let mut effects = CharacterEffects::default();
+    assert_eq!(entity.with_effects(&effects).opacity, 255);
+    effects.apply(CharacterEffect::Opacity {
+        offset: -100,
+        frames: 0,
+    });
+    assert_eq!(entity.with_effects(&effects).opacity, 155);
+    effects.apply(CharacterEffect::Opacity {
+        offset: -255,
+        frames: 0,
+    });
+    assert_eq!(entity.with_effects(&effects).opacity, 0);
+    effects.apply(CharacterEffect::Opacity {
+        offset: 300,
+        frames: 0,
+    });
+    assert_eq!(entity.with_effects(&effects).opacity, 255);
+}

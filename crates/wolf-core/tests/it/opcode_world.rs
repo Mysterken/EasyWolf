@@ -664,8 +664,7 @@ fn character_graphic_expands_its_name_and_other_types_are_accepted() {
         graphic("CharaChip/Mask.png", -2),
         graphic("CharaChip/Npc\\v[5].png", 4),
         graphic("", -1),
-        // Types 4, 6, 17, 49, 51, 52 and 53: accepted, nothing changes.
-        command(290, &[0x41, 0, -2, 0, 0, 0, 0]),
+        // Types 6, 17, 49, 51, 52 and 53: accepted, nothing changes.
         command(290, &[0x61, 0, -2, 0, 0, 0, 0]),
         command(290, &[0x111, 0, -2, 0, 0, 0, 0]),
         command(290, &[0x311, 0, -2, 0, 0, 0, 0]),
@@ -694,7 +693,7 @@ fn character_graphic_expands_its_name_and_other_types_are_accepted() {
             CharacterChange::Graphic(String::new()),
         ),
     ];
-    expected.extend((0..7).map(no_op));
+    expected.extend((0..6).map(no_op));
     assert_eq!(changes, expected);
 }
 
@@ -798,7 +797,7 @@ fn character_effect_commands_name_their_characters() {
         // interval 0 = off) on the hero; the colour from V[4] too.
         command(290, &[33, 5, -2, 0, -40, -40, -35]),
         command(290, &[49, 0, -2, 0, -30, -30, 2_000_004]),
-        // Type 4 is accepted and changes nothing.
+        // Type 4, the opacity offset: frames 5, offset 4 (Game.exe keeps it unclamped).
         command(290, &[65, 5, -2, 0, 4, 4, 0]),
     ];
     assert_eq!(skipped_running(&mut world, &commands), []);
@@ -852,6 +851,13 @@ fn character_effect_commands_name_their_characters() {
                     color: [-30, -30, 12],
                     interval: 0,
                     auto_flash: true,
+                },
+            },
+            CharacterEffectRequest {
+                target: RouteTarget::Hero,
+                effect: CharacterEffect::Opacity {
+                    offset: 4,
+                    frames: 5,
                 },
             },
         ]
