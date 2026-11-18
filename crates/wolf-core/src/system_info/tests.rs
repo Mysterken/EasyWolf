@@ -854,14 +854,11 @@ fn latest_adjusted_version_is_229_when_the_header_is_not_utf8() {
 
 #[test]
 fn latest_adjusted_version_is_the_saving_editors_version_for_utf8_data_floored_at_330() {
-    // Game.exe 3.691 read 330 for UTF-8 data saved by 3.06 whatever the footer; the early-3.x
-    // footer (0xC3) is held back, see the next test.
-    for footer in [0xC2, 0xC4] {
-        let info = SystemInfo::from_game_dat(&latest_game(true, footer, Some(300)));
-        assert_eq!(info.adjusted_version, 330, "footer {footer:#04X}");
-    }
-    // Saved by 3.39 and by 3.73: the word 18 itself.
-    for saved in [339, 373] {
+    // Game.exe 3.691 and 3.396 read max(word 18, 330) for UTF-8 data with a footer of 0xC4:
+    // saved by 3.06 (word 18 = 300) it is 330, by 3.39 and 3.73 the word itself.
+    let info = SystemInfo::from_game_dat(&latest_game(true, 0xC4, Some(300)));
+    assert_eq!(info.adjusted_version, 330);
+    for saved in [331, 335, 338, 339, 373] {
         let info = SystemInfo::from_game_dat(&latest_game(true, 0xC4, Some(saved)));
         assert_eq!(info.adjusted_version, i32::from(saved));
     }
@@ -871,14 +868,35 @@ fn latest_adjusted_version_is_the_saving_editors_version_for_utf8_data_floored_a
 }
 
 #[test]
-fn utf8_latest_data_with_the_early_3x_footer_stays_on_229() {
-    // Era-gated: the bundled exe of a corpus game with footer 0xC3 and UTF-8 text was confirmed to
-    // read 229, which 3.691's own probe (330) contradicts. Confirmed on that one exe only; other
-    // eras unverified, so the pre-3.30 value stands for the shape.
-    for saved in [None, Some(0), Some(300), Some(319), Some(373)] {
-        let info = SystemInfo::from_game_dat(&latest_game(true, 0xC3, saved));
-        assert_eq!(info.adjusted_version, PRE_V230_ADJUSTED_VERSION);
-        assert!(!info.compat.erase_resets_effects && !info.compat.picture_move_preserves_link);
+fn word_18_is_compared_as_a_signed_16_bit_value() {
+    // Game.exe 3.396 compares with `jg` on 16-bit registers: a stored 0x8000 or more is negative
+    // and takes the floor.
+    for stored in [0x8000_u16, 0xFFFF] {
+        let mut game = latest_game(true, 0xC4, None);
+        game.words.push(stored);
+        assert_eq!(SystemInfo::from_game_dat(&game).adjusted_version, 330);
+    }
+}
+
+#[test]
+fn utf8_latest_data_with_a_footer_below_c4_gets_the_pre_3_30_value() {
+    // Executables before 3.30 (3.06, 3.17, 3.19 and one more, read statically) only normalize
+    // non-UTF-8 data, so the word stays Latest there: every gate they know is open, none of the
+    // 3.30 ones. Static evidence on those builds only; the footer standing for the shipped
+    // executable's era is an assumption.
+    for footer in [0xC2, 0xC3] {
+        for saved in [None, Some(0), Some(300), Some(319), Some(373)] {
+            let info = SystemInfo::from_game_dat(&latest_game(true, footer, saved));
+            assert_eq!(info.adjusted_version, PRE_V330_LATEST_VERSION);
+            assert_eq!(info.adjusted_version, 329);
+            // The legacy choice window of a 0xC2 footer is the footer's own rule, not this one.
+            if footer == 0xC3 {
+                assert!(!info.legacy_choice_window, "the 230 gates stay open");
+                assert!(info.compat.choice_margins_enabled);
+            }
+            assert!(!info.compat.erase_resets_effects && !info.compat.picture_move_preserves_link);
+            assert!(!info.compat.shift_v2_tile_passability_slots);
+        }
     }
 }
 
