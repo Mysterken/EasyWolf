@@ -172,7 +172,7 @@ fn survey_data_dir(folder: &Path) -> Option<PathBuf> {
 
 /// The compat flags that differ between two profiles, as `+name` (opened) or `-name` (closed).
 fn profile_diff(old: &CompatProfile, new: &CompatProfile) -> String {
-    let flags: [(&str, bool, bool); 5] = [
+    let flags: [(&str, bool, bool); 7] = [
         (
             "erase_halts",
             old.erase_halts_move_route,
@@ -197,6 +197,16 @@ fn profile_diff(old: &CompatProfile, new: &CompatProfile) -> String {
             "choice_keys",
             old.choice_reads_key_input,
             new.choice_reads_key_input,
+        ),
+        (
+            "choice_margins",
+            old.choice_margins_enabled,
+            new.choice_margins_enabled,
+        ),
+        (
+            "v2_tile_slots",
+            old.shift_v2_tile_passability_slots,
+            new.shift_v2_tile_passability_slots,
         ),
     ];
     let diff: Vec<String> = flags

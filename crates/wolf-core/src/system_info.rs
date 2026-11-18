@@ -538,11 +538,13 @@ pub const V230_GAME_DAT_FOOTER: u8 = 0xC4;
 /// not `'U'` (UTF-8), that is, for data a 2.x editor wrote.
 pub const PRE_V230_ADJUSTED_VERSION: i32 = 229;
 
-/// The `Game.dat` footer byte of data a 3.0x/3.1x editor saved (UTF-8 text, footer `0xC3`).
-/// Such data keeps the pre-3.30 adjusted version for a "Latest" word: that is what the bundled
-/// `Game.exe` of one corpus game was confirmed to do, while a probe on `Game.exe` 3.691 reads 330
-/// for the same shape. Era-gated here until the older builds are probed.
-pub const V3_EARLY_GAME_DAT_FOOTER: u8 = 0xC3;
+/// The adjusted version the engine gives UTF-8 "Latest" data whose footer is below
+/// [`V230_GAME_DAT_FOOTER`] (`0xC2`/`0xC3`: saved by an editor before 3.30). The `Game.exe` builds
+/// of that time (3.06, 3.17, 3.19 and one more, read statically) only normalize non-UTF-8 data, so
+/// the word stays "Latest" there and every gate the build knows is open, none of the 3.30 and later
+/// ones. 329 is the largest value below every gate of [`crate::CompatProfile`] above 3.29. The
+/// footer standing for the shipped executable's era is an assumption, not a confirmed fact.
+pub const PRE_V330_LATEST_VERSION: i32 = 329;
 
 /// The lowest adjusted version Game.exe gives UTF-8 "Latest" data: a file saved by an editor
 /// older than 3.30 reads as 3.30.
@@ -802,12 +804,14 @@ impl SystemInfo {
         // Game.exe 3.691 resolves a "Latest" word from the header's text-mode byte, never the
         // footer: a file that is not UTF-8 reads 229; a UTF-8 file reads the version of the
         // editor that saved it (at least 3.30). A word below "Latest" stands. Confirmed and probed
-        // on 3.691 only. UTF-8 data with the early-3.x footer (`0xC3`) stays on 229: the bundled
-        // exe of such a game was confirmed to do that, and 3.691's 330 is not verified for it.
+        // on 3.691 only. That is what a newer exe does with old data: executables before 3.30 leave
+        // a UTF-8 "Latest" word alone, so data with a footer below 0xC4 gets the pre-3.30 value.
         let raw_adjusted_version = word(WORD_ADJUSTED_VERSION, defaults.adjusted_version);
         let adjusted_version = if raw_adjusted_version < LATEST_ADJUSTED_VERSION {
             raw_adjusted_version
-        } else if game.is_utf8 && game.footer_byte != V3_EARLY_GAME_DAT_FOOTER {
+        } else if game.is_utf8 && game.footer_byte < V230_GAME_DAT_FOOTER {
+            PRE_V330_LATEST_VERSION
+        } else if game.is_utf8 {
             word(WORD_SAVED_EDITOR_VERSION, GAME_EXE_VERSION).max(UTF8_LATEST_FLOOR_VERSION)
         } else {
             PRE_V230_ADJUSTED_VERSION
