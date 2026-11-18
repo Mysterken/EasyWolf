@@ -50,7 +50,9 @@ use crate::native_stream::{
     SystemPart,
 };
 use crate::party::{PARTY_SLOTS, Party};
-use crate::picture::{Corners, PictureLook, PictureSource, PictureTraits, RestoredPicture};
+use crate::picture::{
+    Anchor, BlendMode, Corners, PictureLook, PictureSource, PictureTraits, RestoredPicture,
+};
 use crate::save_pictures;
 use crate::screen::ScreenTone;
 use crate::text_codes::expand;
@@ -1996,13 +1998,17 @@ pub struct NativePicture {
     /// opacity, zoom, angle, corners). The pairs are unverified against a
     /// moving picture; for a settled one they are equal.
     pub halves_differ: bool,
+    /// How the picture is composited.
+    pub blend: BlendMode,
+    /// Which point of the picture sits at its position.
+    pub anchor: Anchor,
 }
 
 impl NativePicture {
     /// The picture of a stream: the first of each pair of values is the
     /// target, the second the start; the pairs are unverified, so a restore
     /// takes the target and [`Self::halves_differ`] says when they disagree.
-    fn from_stream(picture: &Picture, encoding: WolfEncoding) -> Self {
+    pub(crate) fn from_stream(picture: &Picture, encoding: WolfEncoding) -> Self {
         let [x, y, x_start, y_start] = picture.position;
         let [zoom_w, zoom_h, zoom_w_start, zoom_h_start] = picture.zoom;
         // Corners: X ×4, Y ×4 target, then X ×4, Y ×4 start.
@@ -2047,6 +2053,8 @@ impl NativePicture {
                 || (zoom_w, zoom_h) != (zoom_w_start, zoom_h_start)
                 || picture.angle != picture.angle_start
                 || (transform && target != start),
+            blend: BlendMode::from_code(picture.word_1f8).unwrap_or_default(),
+            anchor: Anchor::from_code(i32::from(picture.anchor_code())).unwrap_or_default(),
         }
     }
 
@@ -2056,7 +2064,7 @@ impl NativePicture {
     }
 
     /// The picture as a load puts it back: at its target, idle, with the
-    /// default anchor, blend and color (the stream's values for those are
+    /// stream's anchor and blend and the default color (the stream's color is
     /// not decoded). A free transform only applies to a file picture.
     pub fn restored(&self) -> RestoredPicture {
         let source = if self.is_text {
@@ -2089,7 +2097,11 @@ impl NativePicture {
             },
             z_order: self.z_order,
             show_order: self.show_order,
-            traits: PictureTraits::default(),
+            traits: PictureTraits {
+                anchor: self.anchor,
+                blend: self.blend,
+                ..PictureTraits::default()
+            },
         }
     }
 }

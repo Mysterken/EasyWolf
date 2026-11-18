@@ -1506,6 +1506,22 @@ impl VariableBlock {
 const SHOW_ORDER_WORD: usize = 17;
 
 impl Picture {
+    /// The anchor code (in the `0x7D` layout): the `i16`
+    /// at bytes `2..4` of [`Self::raw_310_311_300`]; `0` if the run is short.
+    pub fn anchor_code(&self) -> i16 {
+        match self.raw_310_311_300.bytes.get(2..4) {
+            Some(&[lo, hi]) => i16::from_le_bytes([lo, hi]),
+            _ => 0,
+        }
+    }
+
+    /// Sets the anchor code, leaving the other bytes of the run as stored.
+    pub fn set_anchor_code(&mut self, code: i16) {
+        if let Some(slot) = self.raw_310_311_300.bytes.get_mut(2..4) {
+            slot.copy_from_slice(&code.to_le_bytes());
+        }
+    }
+
     /// A picture of the `0x7D` layout: what is decoded of it, and the rest of
     /// the record as it was stored.
     fn v200(

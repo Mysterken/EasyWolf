@@ -24,7 +24,7 @@ use crate::native_stream::{
     V200_WINDOW_AT, V200_WINDOW_VARIABLES, v200_follower_spacing_at, word_run_mut,
     write_system_fields,
 };
-use crate::picture::{PictureSource, RestoredPicture};
+use crate::picture::{Anchor, BlendMode, PictureSource, RestoredPicture};
 use crate::save::{
     MapTiles, PLAY_FRAMES_PER_SECOND, SYSTEM_PLAY_TIME, SaveData, SavedEvent, StateLayout,
     global_number, numpad,
@@ -870,6 +870,21 @@ fn write_picture(
         }
     }
     out.pattern = picture.pattern;
+    out.word_1f8 = match picture.traits.blend {
+        BlendMode::Normal => 0,
+        BlendMode::Add => 1,
+        BlendMode::Subtract => 2,
+        BlendMode::Multiply => 3,
+    };
+    out.set_anchor_code(match picture.traits.anchor {
+        Anchor::TopLeft => 0,
+        Anchor::Center => 1,
+        Anchor::BottomLeft => 2,
+        Anchor::TopRight => 3,
+        Anchor::BottomRight => 4,
+        Anchor::TopCenter => 5,
+        Anchor::BottomCenter => 6,
+    });
     out.position = [look.x, look.y, look.x, look.y];
     // The UTF-8 3.x game's picture on file has both opacity slots at the engine's
     // value; the owner's pictures of the other two builds, shown by command
@@ -1299,5 +1314,75 @@ mod tests {
         let reread = NativeStream::parse(&stream.write(), layout).unwrap();
         assert_eq!(reread.pictures.len(), 1);
         assert_eq!(reread.pictures[0].transform, 0);
+    }
+
+    /// Blend and anchor survive a patch and a reread in every picture layout
+    /// (`0x7D`, `0x80`, `0x9E`, `0xA0`), and a stream that holds the defaults
+    /// reads back as the defaults.
+    #[test]
+    fn the_blend_and_the_anchor_of_a_picture_survive_every_layout() {
+        use crate::save::NativePicture;
+        let encoding = WolfEncoding::ShiftJis;
+        let cases = [
+            (BlendMode::Multiply, Anchor::Center),
+            (BlendMode::Add, Anchor::BottomRight),
+            (BlendMode::Subtract, Anchor::BottomCenter),
+            (BlendMode::Normal, Anchor::TopRight),
+        ];
+        for layout in [
+            StateLayout::Version200,
+            StateLayout::Version224,
+            StateLayout::Version300Utf8,
+            StateLayout::Version300,
+        ] {
+            let pictures = cases
+                .iter()
+                .zip(1..)
+                .map(|(&(blend, anchor), id)| RestoredPicture {
+                    id,
+                    source: PictureSource::File("Picture/B.png".to_owned()),
+                    pattern: 0,
+                    look: PictureLook::default(),
+                    z_order: 0,
+                    show_order: 0,
+                    traits: PictureTraits {
+                        blend,
+                        anchor,
+                        ..PictureTraits::default()
+                    },
+                })
+                .collect();
+            let data = SaveData {
+                pictures: Some(pictures),
+                ..SaveData::default()
+            };
+            let mut stream = NativeStream::fresh(layout, encoding, None).unwrap();
+            stream.patch_pictures(&data, Text(encoding));
+            let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+            assert_eq!(reread.pictures.len(), cases.len(), "{layout:?}");
+            for (picture, &(blend, anchor)) in reread.pictures.iter().zip(&cases) {
+                let restored = NativePicture::from_stream(picture, encoding).restored();
+                assert_eq!(restored.traits.blend, blend, "{layout:?}");
+                assert_eq!(restored.traits.anchor, anchor, "{layout:?}");
+            }
+            // The run keeps its length and the two bytes before the anchor.
+            let template = owner_template(layout).unwrap();
+            for picture in &reread.pictures {
+                let (a, b) = (
+                    &picture.raw_310_311_300.bytes,
+                    &template.raw_310_311_300.bytes,
+                );
+                assert_eq!((a.len(), &a[..2]), (b.len(), &b[..2]), "{layout:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_anchor_code_edits_only_its_two_bytes() {
+        let mut picture = owner_template(StateLayout::Version224).unwrap();
+        picture.raw_310_311_300.bytes = vec![7, 8, 0, 0];
+        picture.set_anchor_code(-2);
+        assert_eq!(picture.raw_310_311_300.bytes, [7, 8, 0xFE, 0xFF]);
+        assert_eq!(picture.anchor_code(), -2);
     }
 }
