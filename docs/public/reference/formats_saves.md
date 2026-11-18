@@ -163,7 +163,7 @@ In the decoded payload (`NativeStream`), game state is serialized across eight s
 
 ### Pictures in a save
 
-Every decoded layout, `Version200` (`0x7D`) included, holds the engine's pictures in its own state stream, so the native writer puts them there and a load restores them from it. Older builds of the engine kept the `0x7D` pictures in a `<save>.pictures` file next to the save, tied to the save's bytes by a fingerprint; a load still reads such a file when its fingerprint matches, but the engine no longer writes one.
+Every decoded layout, `Version200` (`0x7D`) included, holds the engine's pictures (including their composite blend mode and placement anchor) in its own state stream, so the native writer puts them there and a load restores them from it. Older builds of the engine kept the `0x7D` pictures in a `<save>.pictures` file next to the save, tied to the save's bytes by a fingerprint; a load still reads such a file when its fingerprint matches, but the engine no longer writes one.
 
 ### Creating a save from scratch
 
