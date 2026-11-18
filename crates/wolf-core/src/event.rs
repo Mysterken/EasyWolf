@@ -827,6 +827,25 @@ impl EventRunner {
         info.hero_full_hitbox = self.hero_full_hitbox;
         info.map_loop = self.map_loop;
         info.compat = self.compat;
+        // The events' own character variables (`9190000 + f`, `9100000 + 10 * e + f`) read the
+        // same positions: a common event measuring its caller's distance to the hero needs them.
+        let fields = &mut self.world.variables.event_fields;
+        fields.clear();
+        fields.extend(self.actors.iter().zip(events).map(|(actor, event)| {
+            let position = actor.position();
+            let fields = HeroFields {
+                tile: (
+                    position.x.div_euclid(UNITS_PER_TILE),
+                    position.y.div_euclid(UNITS_PER_TILE),
+                ),
+                position: (position.x, position.y),
+                height: actor.height,
+                drawn_position: (position.x, position.y),
+                facing: i32::from(numpad_digit(actor.body.facing)),
+                pixel: (0, 0),
+            };
+            (event.id, fields)
+        }));
     }
 
     /// Starts the passability flags of command 240 from `collision`'s tileset

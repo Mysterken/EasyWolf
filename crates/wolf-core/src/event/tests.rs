@@ -2929,6 +2929,38 @@ fn character_variables_move_the_hero() {
 }
 
 #[test]
+fn an_events_own_character_variables_read_its_tile() {
+    // A common event measures its caller's distance to the hero as the hero's tile less the
+    // caller's (`9180000 - 9190000`); the caller's fields must not read 0, or an enemy far
+    // from the origin never counts as near.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = runner_with(&[]);
+    let events = [visible(test_event(
+        3,
+        4,
+        5,
+        TRIGGER_ACTION_KEY,
+        vec![
+            command(121, &[2_000_005, 9_190_000, 0, 0]),
+            command(121, &[2_000_006, 9_190_001, 0, 0]),
+            // The same event, named by its ID: field 0 of event 3.
+            command(121, &[2_000_007, 9_100_030, 0, 0]),
+            command(121, &[2_000_008, 9_180_000, 9_190_000, 0x1800]),
+        ],
+    ))];
+    let mut player = Player::new(4, 4);
+    let (none, confirm) = (held(None, false), held(None, true));
+    runner.tick(&mut player, &confirm, &events, &world);
+    for _ in 0..3 {
+        runner.tick(&mut player, &none, &events, &world);
+    }
+    assert!(!runner.is_busy());
+    assert_eq!((v(&runner, 5), v(&runner, 6), v(&runner, 7)), (4, 5, 4));
+    assert_eq!(v(&runner, 8), 0, "the hero stands in the same column");
+}
+
+#[test]
 fn indirect_position_writes_slide_the_hero_at_its_move_speed() {
     // A board game's camera move: V[10] and V[11] hold the character
     // variable numbers of the hero's tile, and the destination-indirect
