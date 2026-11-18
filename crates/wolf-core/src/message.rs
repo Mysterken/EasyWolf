@@ -572,7 +572,8 @@ fn atoi(text: &str) -> i32 {
         .bytes()
         .take_while(u8::is_ascii_digit)
         .fold(0i32, |acc, digit| {
-            acc.wrapping_mul(10).wrapping_add(i32::from(digit - b'0'))
+            acc.wrapping_mul(10)
+                .wrapping_add(i32::from(digit.wrapping_sub(b'0')))
         });
     if negative {
         magnitude.wrapping_neg()

@@ -151,6 +151,41 @@ fn shadow_number(graphic: u8) -> i32 {
     }
 }
 
+/// What the map-information fields read about one map event: its place, look and trigger.
+fn event_character_info(
+    actor: &EventActor,
+    event: &WolfMapEvent,
+    collision: &MapCollision<'_>,
+    tile_size: i32,
+    tile_px: f32,
+) -> CharacterInfo {
+    let page = actor.page.and_then(|i| event.pages.get(i));
+    let position = actor.position();
+    CharacterInfo {
+        position,
+        quarter_pixel: quarter_pixels(actor.render_position(tile_px)),
+        direction: numpad_digit(actor.body.facing),
+        event: Some(EventInfo {
+            id: event.id,
+            page: actor.page.filter(|_| page.is_some()),
+            trigger: page.map_or(0, |p| p.trigger_type),
+            range: page.map_or((0, 0), |p| (p.contact_width, p.contact_height)),
+            erased: actor.is_erased(),
+        }),
+        lift: actor.lift(tile_size),
+        pattern: if actor.body.is_moving || actor.body.walking_pose {
+            i32::try_from(actor.body.animation_column()).unwrap_or(1)
+        } else {
+            i32::from(actor.pattern)
+        },
+        moving: actor.body.is_moving,
+        move_speed: actor.move_speed,
+        shadow: page.map_or(0, |p| shadow_number(p.shadow_graphic)),
+        tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
+        solid: page.is_some_and(|p| actor.is_solid(p)) && !actor.is_erased(),
+    }
+}
+
 /// Applies the `overwrites` command 242 made this tick to `grid`, a snapshot
 /// of the host's map, which only takes them at the end of the tick.
 fn replay_overwrites(grid: &mut Arc<MapGrid>, overwrites: &[ChipOverwrite]) {
@@ -777,31 +812,7 @@ impl EventRunner {
         info.events.clear();
         info.events
             .extend(self.actors.iter().zip(events).map(|(actor, event)| {
-                let page = actor.page.and_then(|i| event.pages.get(i));
-                let position = actor.position();
-                CharacterInfo {
-                    position,
-                    quarter_pixel: quarter_pixels(actor.render_position(tile_px)),
-                    direction: numpad_digit(actor.body.facing),
-                    event: Some(EventInfo {
-                        id: event.id,
-                        page: actor.page.filter(|_| page.is_some()),
-                        trigger: page.map_or(0, |p| p.trigger_type),
-                        range: page.map_or((0, 0), |p| (p.contact_width, p.contact_height)),
-                        erased: actor.is_erased(),
-                    }),
-                    lift: actor.lift(tile_size),
-                    pattern: if actor.body.is_moving || actor.body.walking_pose {
-                        i32::try_from(actor.body.animation_column()).unwrap_or(1)
-                    } else {
-                        i32::from(actor.pattern)
-                    },
-                    moving: actor.body.is_moving,
-                    move_speed: actor.move_speed,
-                    shadow: page.map_or(0, |p| shadow_number(p.shadow_graphic)),
-                    tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
-                    solid: page.is_some_and(|p| actor.is_solid(p)) && !actor.is_erased(),
-                }
+                event_character_info(actor, event, collision, tile_size, tile_px)
             }));
         info.looks.clear();
         info.looks.extend(self.actors.iter().map(|actor| LiveEvent {
