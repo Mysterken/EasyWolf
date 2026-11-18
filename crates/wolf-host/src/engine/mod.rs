@@ -43,9 +43,9 @@ use wolf_render::{
     InlineImages, MessageOrigin, OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder,
     PictureSlot, PictureStack, Preedit, RenderEntity, Scene, SceneInsets, Shadow, SheetLayout,
     StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle, apply_rule_transition,
-    apply_screen_flash, apply_screen_tone, apply_transition, event_entities_indexed,
-    message_window_rect, render_choices_colored, render_key_input_at, render_message,
-    render_scene_stacked, render_scene_with,
+    apply_screen_flash, apply_screen_tone, apply_transition, choice_image_widths,
+    event_entities_indexed, message_window_rect, render_choices_with_images, render_key_input_at,
+    render_message, render_scene_stacked, render_scene_with,
 };
 
 use crate::assets::{

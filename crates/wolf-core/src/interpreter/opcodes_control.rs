@@ -399,7 +399,8 @@ pub(super) fn choice_prompt(
     let count = usize::try_from(header & 0x0F).unwrap_or(0);
     let initial = scope.vars.system_var(SYSTEM_INITIAL_CHOICE);
     scope.vars.system.insert(SYSTEM_INITIAL_CHOICE, 0);
-    let (mut options, mut colors, mut cases) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut options, mut colors, mut images, mut cases) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     // Per choice as written, shown or hidden.
     let mut shown = Vec::new();
     // System strings 40..49 are cleared, then take each option's expanded text, codes kept,
@@ -439,6 +440,7 @@ pub(super) fn choice_prompt(
                 _ => text,
             });
             colors.push(choice_colors(&expanded));
+            images.push(choice_images(&expanded));
             cases.push(case);
         }
     }
@@ -456,6 +458,7 @@ pub(super) fn choice_prompt(
     (!options.is_empty()).then_some(ChoicePrompt {
         options,
         colors,
+        images,
         cursor,
         cancel: ChoiceCancel::from_code((header >> 4) & 0x0F),
         cases,

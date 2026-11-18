@@ -121,10 +121,18 @@ impl EngineHost {
             self.framebuffer.width.saturating_mul(scale),
             self.framebuffer.height.saturating_mul(scale),
         );
-        ChoiceLayout::scaled(
+        let style = WindowStyle {
+            skin: &self.window_skin,
+            images: &self.inline_images,
+            fonts: &fonts,
+            scale,
+        };
+        let widths = choice_image_widths(&prompt.images, style);
+        ChoiceLayout::scaled_with_images(
             &fonts,
             screen,
             &prompt.options,
+            &widths,
             prompt.cursor,
             self.choice_placement().scaled(scale),
             scale,
@@ -901,9 +909,9 @@ impl EngineHost {
                 );
             }
             if let Some(prompt) = choices {
-                render_choices_colored(
+                render_choices_with_images(
                     target,
-                    (&prompt.options, &prompt.colors),
+                    (&prompt.options, &prompt.colors, &prompt.images),
                     prompt.cursor,
                     placement,
                     style,
