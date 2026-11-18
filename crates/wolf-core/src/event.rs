@@ -1465,6 +1465,9 @@ impl EventRunner {
         self.world
             .pictures
             .set_keep_erased_effects(!self.compat.erase_resets_effects);
+        self.world
+            .pictures
+            .set_hover_includes_far_edges(!self.compat.picture_hover_excludes_far_edges);
         let repeat = RepeatSettings::from_system(
             |n| self.world.variables.system_var(n),
             self.world.frame_step,

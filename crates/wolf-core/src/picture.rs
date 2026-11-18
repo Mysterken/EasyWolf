@@ -617,6 +617,9 @@ pub struct Pictures {
     /// The `(effects, z_order)` of the pictures a 0-frame Erase removed during
     /// the current tick, while `keep_erased_effects` is set.
     erased_in_tick: BTreeMap<i32, (PictureEffects, i32)>,
+    /// Whether command 124's mouse hover counts the right and bottom edges
+    /// ([`Self::set_hover_includes_far_edges`]).
+    hover_includes_far_edges: bool,
 }
 
 /// A picture as a loaded Game.exe save puts it back: the settled state, at
@@ -766,6 +769,14 @@ impl Pictures {
         }
     }
 
+    /// Sets whether command 124's mouse hover counts a picture's right and bottom edges as on it
+    /// (`Game.dat` version below
+    /// [`crate::compat::PICTURE_HOVER_EXCLUSIVE_VERSION`]; see
+    /// [`crate::compat::CompatProfile::picture_hover_excludes_far_edges`]).
+    pub fn set_hover_includes_far_edges(&mut self, includes: bool) {
+        self.hover_includes_far_edges = includes;
+    }
+
     /// Drains the screenshot sources (`<SCREENSHOT>`, `<MAP_SCREENSHOT>`) that
     /// a Show asked to capture again, even over a picture already showing
     /// them; each name appears once, in request order.
@@ -787,7 +798,11 @@ impl Pictures {
     ) -> Option<i32> {
         use picture_field::{BOTTOM_RIGHT_Y, TOP_LEFT_X, X, Y};
         let picture = self.get(id);
-        let value = picture_info(id, picture, field, metrics, mouse)?;
+        let view = HoverView {
+            camera: self.camera,
+            inclusive_far_edges: self.hover_includes_far_edges,
+        };
+        let value = picture_info_with(id, picture, field, metrics, mouse, view)?;
         let linked = picture.is_some_and(|p| p.link_to_scroll);
         let corner = (TOP_LEFT_X..=BOTTOM_RIGHT_Y).contains(&field)
             && picture.is_some_and(|p| p.look.free_transform.is_some());
@@ -1304,8 +1319,8 @@ pub mod picture_field {
 /// these end the command.
 ///
 /// - 8, "Mouse Pointer Hover?": 1 when `mouse` (system variables 71 / 72)
-///   lies on the picture ([`Picture::is_under`]), else 0. Provisional: the
-///   hit test is not confirmed in Game.exe.
+///   lies on the picture as drawn ([`Picture::is_under`], with the default
+///   [`HoverView`]: no camera, far edges out), else 0.
 ///
 /// `None` (not answered) for fields 24..=26 and those after 29.
 pub fn picture_info(
@@ -1314,6 +1329,18 @@ pub fn picture_info(
     field: i32,
     metrics: Option<&dyn PictureMetrics>,
     mouse: (i32, i32),
+) -> Option<i32> {
+    picture_info_with(id, picture, field, metrics, mouse, HoverView::default())
+}
+
+/// [`picture_info`] with the camera and the edge rule field 8 hit-tests with (`view`).
+pub fn picture_info_with(
+    id: i32,
+    picture: Option<&Picture>,
+    field: i32,
+    metrics: Option<&dyn PictureMetrics>,
+    mouse: (i32, i32),
+    view: HoverView,
 ) -> Option<i32> {
     use picture_field::{
         ANGLE, BOTTOM_RIGHT_Y, COLOR_B, COLOR_G, COLOR_R, HEIGHT, IN_USE, MOUSE_HOVER, OPACITY,
@@ -1366,7 +1393,7 @@ pub fn picture_info(
         COLOR_R => look.color[0],
         COLOR_G => look.color[1],
         COLOR_B => look.color[2],
-        MOUSE_HOVER => i32::from(picture.is_under(mouse, metrics)),
+        MOUSE_HOVER => i32::from(picture.is_under(mouse, metrics, view)),
         _ => return None,
     })
 }
@@ -1394,16 +1421,108 @@ fn measured(picture: &Picture, metrics: Option<&dyn PictureMetrics>) -> (i32, i3
         .unwrap_or((0, 0))
 }
 
+/// What a mouse hit test needs besides the picture: the map camera (for a picture linked to the
+/// scroll) and the edge rule of the game's era.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HoverView {
+    /// The map camera in whole pixels, subtracted from a picture linked to the scroll.
+    pub camera: (i32, i32),
+    /// The right and bottom edges of the box count as on the picture (`Game.dat` version below
+    /// 364); otherwise they are out.
+    pub inclusive_far_edges: bool,
+}
+
+/// One axis of a position `p` under a zoom of `percent` about `centre`:
+/// `(p - centre) * (percent - 100) / 100` is added. The fraction is rounded to the nearest
+/// pixel; the draw's rounding is not confirmed.
+fn spread(p: i32, centre: i32, percent: i32) -> i32 {
+    let gap = f64::from(p) - f64::from(centre);
+    let add = gap * f64::from(percent.saturating_sub(FULL_PERCENT)) / f64::from(FULL_PERCENT);
+    #[allow(clippy::cast_possible_truncation)]
+    let add = add.round() as i32;
+    p.saturating_add(add)
+}
+
 impl Picture {
-    /// Whether the screen point `mouse` is on the picture. Provisional (the
-    /// hit test is not confirmed in Game.exe; rotation is ignored): a
-    /// free-transformed picture is the quad of its current corners
-    /// (edges included); any other is its anchored box, the cell scaled by
-    /// the current zoom, with the left and top edges in and the right and
-    /// bottom edges out. A picture the host cannot measure has no box.
-    pub fn is_under(&self, mouse: (i32, i32), metrics: Option<&dyn PictureMetrics>) -> bool {
-        let look = &self.look;
-        if let Some([top_left, top_right, bottom_left, bottom_right]) = look.free_transform {
+    /// The picture's look with its effects folded in, as the draw and the hit test use it: the
+    /// auto scale added to the zoom percents, the zoom effect's percent multiplied in (the size
+    /// scale times `percent / 100`; where the position moves is [`Self::to_screen`]), the
+    /// relative zoom multiplied in, and the relative angle and opacity added. The draw sums in a
+    /// double; where those sums are cut to whole percents is not confirmed, so they are rounded to
+    /// the nearest percent here.
+    pub fn effect_look(&self) -> PictureLook {
+        let mut look = self.look;
+        let (dx, dy) = self.effects.zoom_delta();
+        if (dx, dy) != (0.0, 0.0) {
+            let add = |percent: i32, delta: f64| {
+                #[allow(clippy::cast_possible_truncation)]
+                let sum = (f64::from(percent) + delta).round() as i32;
+                sum
+            };
+            look.zoom_width = add(look.zoom_width, dx);
+            look.zoom_height = add(look.zoom_height, dy);
+        }
+        if let Some(zoom) = self.effects.zoom() {
+            let times = |percent: i32| {
+                let product =
+                    i64::from(percent) * i64::from(zoom.percent) / i64::from(FULL_PERCENT);
+                i32::try_from(product).unwrap_or(i32::MAX)
+            };
+            look.zoom_width = times(look.zoom_width);
+            look.zoom_height = times(look.zoom_height);
+        }
+        // The relative effects (types 12..=14) scale and turn the picture on its own, without
+        // spreading it about a screen point as type 4 does.
+        let (rel_x, rel_y) = self.effects.rel_zoom();
+        let scaled = |percent: i32, rel: i32| {
+            let product = i64::from(percent) * i64::from(rel) / i64::from(FULL_PERCENT);
+            i32::try_from(product).unwrap_or(i32::MAX)
+        };
+        look.zoom_width = scaled(look.zoom_width, rel_x);
+        look.zoom_height = scaled(look.zoom_height, rel_y);
+        look.angle = look.angle.saturating_add(self.effects.angle_delta());
+        look.opacity = look.opacity.saturating_add(self.effects.opacity_delta());
+        look
+    }
+
+    /// A point of the picture's coordinates (its position, a free-transform corner) on the
+    /// game's screen: moved by the effect offset (shift, shake, relative position), less the
+    /// camera `scroll` when the picture is linked to the map scroll, then spread from the zoom
+    /// effect's centre (a point of the game's screen).
+    pub fn to_screen(&self, (px, py): (i32, i32), scroll: (i32, i32)) -> (i32, i32) {
+        let (shift_x, shift_y) = self.effects.offset();
+        let (px, py) = (px.saturating_add(shift_x), py.saturating_add(shift_y));
+        let (px, py) = if self.link_to_scroll {
+            (px.saturating_sub(scroll.0), py.saturating_sub(scroll.1))
+        } else {
+            (px, py)
+        };
+        match self.effects.zoom() {
+            Some(zoom) => (
+                spread(px, zoom.centre.0, zoom.percent),
+                spread(py, zoom.centre.1, zoom.percent),
+            ),
+            None => (px, py),
+        }
+    }
+
+    /// Whether the screen point `mouse` is on the picture, in the screen coordinates it is
+    /// drawn at (Game.exe's `IsMouseOver` runs the draw without painting): the effective look
+    /// ([`Self::effect_look`]) placed by [`Self::to_screen`] with `view.camera`. Rotation is
+    /// ignored. A free-transformed picture is the quad of its corners (edges included); any
+    /// other is its anchored box, the cell scaled by the zoom, normalized when a zoom is
+    /// negative, with the left and top edges in and the right and bottom edges in or out as
+    /// `view.inclusive_far_edges` says. A picture the host cannot measure has no box.
+    pub fn is_under(
+        &self,
+        mouse: (i32, i32),
+        metrics: Option<&dyn PictureMetrics>,
+        view: HoverView,
+    ) -> bool {
+        let look = self.effect_look();
+        if let Some(corners) = look.free_transform {
+            let [top_left, top_right, bottom_left, bottom_right] =
+                corners.map(|corner| self.to_screen(corner, view.camera));
             return in_triangle(mouse, [top_left, top_right, bottom_right])
                 || in_triangle(mouse, [top_left, bottom_right, bottom_left]);
         }
@@ -1416,26 +1535,33 @@ impl Picture {
         )]
         let scale = |size: i32, percent: i32| {
             let scaled = i64::from(size) * i64::from(percent) / i64::from(FULL_PERCENT);
-            i32::try_from(scaled).unwrap_or(i32::MAX)
+            i32::try_from(scaled).unwrap_or(if scaled < 0 { i32::MIN } else { i32::MAX })
         };
+        // The sizes keep the zoom's sign: the anchor's share is taken from the signed size, so a
+        // negative zoom puts the box on the other side of the anchor point.
         let (width, height) = (
             scale(width, look.zoom_width),
             scale(height, look.zoom_height),
         );
         let (dx, dy) = self.anchor.top_left_offset(width, height);
-        let (left, top) = (look.x.saturating_add(dx), look.y.saturating_add(dy));
+        let (x, y) = self.to_screen((look.x, look.y), view.camera);
+        let (first_x, first_y) = (i64::from(x) + i64::from(dx), i64::from(y) + i64::from(dy));
         #[allow(
             clippy::arithmetic_side_effects,
             reason = "sums of two `i32`s widened to `i64` cannot overflow"
         )]
-        let (right, bottom) = (
-            i64::from(left) + i64::from(width),
-            i64::from(top) + i64::from(height),
-        );
-        mouse.0 >= left
-            && mouse.1 >= top
-            && i64::from(mouse.0) < right
-            && i64::from(mouse.1) < bottom
+        let (second_x, second_y) = (first_x + i64::from(width), first_y + i64::from(height));
+        let within = |point: i32, a: i64, b: i64| {
+            let point = i64::from(point);
+            let (low, high) = (a.min(b), a.max(b));
+            point >= low
+                && if view.inclusive_far_edges {
+                    point <= high
+                } else {
+                    point < high
+                }
+        };
+        within(mouse.0, first_x, second_x) && within(mouse.1, first_y, second_y)
     }
 
     /// The size Game.exe keeps for a file or text picture: one cell of the

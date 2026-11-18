@@ -166,3 +166,16 @@ fn the_system_info_helpers_follow_the_profile() {
     assert_eq!(v369.window_defaults()[9..11], [(26, 7), (27, 7)]);
     assert_eq!(v224.window_defaults()[9..11], [(26, -999), (27, -999)]);
 }
+
+#[test]
+fn the_picture_hover_leaves_the_far_edges_out_from_version_364() {
+    let hover = |version| {
+        CompatProfile::from_adjusted_version(version, V230_GAME_DAT_FOOTER)
+            .picture_hover_excludes_far_edges
+    };
+    assert!(!hover(363));
+    assert!(hover(PICTURE_HOVER_EXCLUSIVE_VERSION));
+    assert!(CompatProfile::latest().picture_hover_excludes_far_edges);
+    assert!(!CompatProfile::v330().picture_hover_excludes_far_edges);
+    assert!(CompatProfile::v369().picture_hover_excludes_far_edges);
+}

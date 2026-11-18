@@ -1599,3 +1599,185 @@ fn erased_effects_are_reset_at_once_from_the_version_gate() {
     assert!(picture.effects.is_idle());
     assert_eq!(picture.z_order, 0);
 }
+
+/// A 64 x 32 picture 1 shown top-left at (`x`, `y`): the box is `x..x + 64`, `y..y + 32`.
+fn box_picture(x: i32, y: i32, change: PictureChange) -> Pictures {
+    let mut pictures = Pictures::new();
+    pictures.apply_measured(
+        PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: file("Picture/A.png"),
+                change: PictureChange {
+                    x: Some(x),
+                    y: Some(y),
+                    ..change
+                },
+            },
+        },
+        Some(&FixedMetrics),
+    );
+    pictures
+}
+
+fn effect_on_1(pictures: &mut Pictures, effect: PictureEffect) {
+    pictures.apply(effect_cmd(1, effect));
+}
+
+/// Field 8 of picture 1 through [`Pictures::info`], which carries the camera and the edge rule.
+fn hovering(pictures: &Pictures, mouse: (i32, i32)) -> Option<i32> {
+    pictures.info(1, picture_field::MOUSE_HOVER, Some(&FixedMetrics), mouse)
+}
+
+#[test]
+fn hover_follows_a_shift_effect() {
+    let mut pictures = box_picture(100, 50, PictureChange::default());
+    assert_eq!(hovering(&pictures, (110, 60)), Some(1));
+    // A scrolled page: the box is drawn 30 pixels up, y 20..52.
+    effect_on_1(
+        &mut pictures,
+        PictureEffect::Shift {
+            x: 0,
+            y: -30,
+            duration: 0,
+        },
+    );
+    assert_eq!(hovering(&pictures, (110, 25)), Some(1));
+    assert_eq!(hovering(&pictures, (110, 51)), Some(1));
+    assert_eq!(hovering(&pictures, (110, 60)), Some(0));
+    assert_eq!(hovering(&pictures, (110, 19)), Some(0));
+}
+
+#[test]
+fn hover_follows_a_relative_position_effect() {
+    let mut pictures = box_picture(100, 50, PictureChange::default());
+    effect_on_1(
+        &mut pictures,
+        PictureEffect::RelPos {
+            x: 20,
+            y: 0,
+            duration: 0,
+        },
+    );
+    // The box is x 120..184.
+    assert_eq!(hovering(&pictures, (110, 60)), Some(0));
+    assert_eq!(hovering(&pictures, (170, 60)), Some(1));
+}
+
+#[test]
+fn hover_follows_a_zoom_effect_about_its_screen_centre() {
+    let mut pictures = box_picture(100, 50, PictureChange::default());
+    effect_on_1(
+        &mut pictures,
+        PictureEffect::Zoom {
+            x: 0,
+            y: 0,
+            percent: 200,
+            duration: 0,
+        },
+    );
+    // Position (100, 50) spreads to (200, 100) and the box doubles: x 200..328, y 100..164.
+    assert_eq!(hovering(&pictures, (110, 60)), Some(0));
+    assert_eq!(hovering(&pictures, (200, 100)), Some(1));
+    assert_eq!(hovering(&pictures, (327, 163)), Some(1));
+    assert_eq!(hovering(&pictures, (328, 163)), Some(0));
+    assert_eq!(hovering(&pictures, (199, 100)), Some(0));
+}
+
+#[test]
+fn hover_of_a_picture_linked_to_the_scroll_follows_the_camera() {
+    let mut pictures = Pictures::new();
+    pictures.set_camera((0, 0));
+    pictures.apply_measured(show_linked_box(100, 50), Some(&FixedMetrics));
+    assert_eq!(hovering(&pictures, (110, 60)), Some(1));
+    // The map scrolls by (30, 10): the box is drawn at x 70..134, y 40..72.
+    pictures.set_camera((30, 10));
+    assert_eq!(hovering(&pictures, (80, 45)), Some(1));
+    assert_eq!(hovering(&pictures, (140, 45)), Some(0));
+    assert_eq!(hovering(&pictures, (110, 75)), Some(0));
+}
+
+fn show_linked_box(x: i32, y: i32) -> PictureCommand {
+    PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change: PictureChange {
+                x: Some(x),
+                y: Some(y),
+                link_to_scroll: true,
+                ..PictureChange::default()
+            },
+        },
+    }
+}
+
+#[test]
+fn hover_normalizes_the_box_of_a_negative_zoom() {
+    let mirrored = |zoom_width, zoom_height| {
+        box_picture(
+            100,
+            50,
+            PictureChange {
+                zoom_width: Some(zoom_width),
+                zoom_height: Some(zoom_height),
+                ..PictureChange::default()
+            },
+        )
+    };
+    // Both axes mirrored about the top-left anchor: x 36..100, y 18..50.
+    let both = mirrored(-100, -100);
+    assert_eq!(hovering(&both, (36, 18)), Some(1));
+    assert_eq!(hovering(&both, (99, 49)), Some(1));
+    assert_eq!(hovering(&both, (100, 49)), Some(0));
+    assert_eq!(hovering(&both, (99, 50)), Some(0));
+    assert_eq!(hovering(&both, (35, 18)), Some(0));
+    assert_eq!(hovering(&both, (110, 60)), Some(0));
+    // Width only: x 36..100, y 50..82.
+    let wide = mirrored(-100, 100);
+    assert_eq!(hovering(&wide, (50, 60)), Some(1));
+    assert_eq!(hovering(&wide, (110, 60)), Some(0));
+    // Height only: x 100..164, y 18..50.
+    let tall = mirrored(100, -100);
+    assert_eq!(hovering(&tall, (110, 20)), Some(1));
+    assert_eq!(hovering(&tall, (110, 60)), Some(0));
+}
+
+#[test]
+fn hover_edges_are_inclusive_below_version_364_and_exclusive_from_it() {
+    let mut pictures = box_picture(100, 50, PictureChange::default());
+    // The box is x 100..164, y 50..82.
+    pictures.set_hover_includes_far_edges(false);
+    assert_eq!(hovering(&pictures, (100, 50)), Some(1));
+    assert_eq!(hovering(&pictures, (163, 81)), Some(1));
+    assert_eq!(hovering(&pictures, (164, 81)), Some(0));
+    assert_eq!(hovering(&pictures, (163, 82)), Some(0));
+    pictures.set_hover_includes_far_edges(true);
+    assert_eq!(hovering(&pictures, (100, 50)), Some(1));
+    assert_eq!(hovering(&pictures, (164, 82)), Some(1));
+    assert_eq!(hovering(&pictures, (165, 82)), Some(0));
+    assert_eq!(hovering(&pictures, (164, 83)), Some(0));
+    assert_eq!(hovering(&pictures, (99, 50)), Some(0));
+    assert_eq!(hovering(&pictures, (100, 49)), Some(0));
+}
+
+#[test]
+fn hover_follows_a_free_transform_as_drawn() {
+    let mut pictures = box_picture(0, 0, PictureChange::default());
+    pictures.apply_measured(
+        moved(1, free([(0, 0), (40, 0), (0, 30), (40, 30)], 0)),
+        Some(&FixedMetrics),
+    );
+    effect_on_1(
+        &mut pictures,
+        PictureEffect::Shift {
+            x: 100,
+            y: 0,
+            duration: 0,
+        },
+    );
+    assert_eq!(hovering(&pictures, (120, 15)), Some(1));
+    assert_eq!(hovering(&pictures, (20, 15)), Some(0));
+}

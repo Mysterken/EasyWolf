@@ -24,6 +24,10 @@ pub const ERASE_RESETS_EFFECTS_VERSION: i32 = 330;
 /// nor drops it ([`CompatProfile::picture_move_preserves_link`]).
 pub const PRESERVE_MOVE_LINK_VERSION: i32 = 330;
 
+/// The adjusted version (`Game.dat` version `0x16c`) from which command 124's picture mouse hover
+/// leaves the right and bottom edges out ([`CompatProfile::picture_hover_excludes_far_edges`]).
+pub const PICTURE_HOVER_EXCLUSIVE_VERSION: i32 = 364;
+
 /// Which historical `Game.exe` behaviours a game's data expects.
 ///
 /// Most fields are `true` for the newer behaviour; the three that name a legacy quirk
@@ -46,6 +50,9 @@ pub struct CompatProfile {
     /// A picture move neither reads the link nor drops it
     /// ([`PRESERVE_MOVE_LINK_VERSION`]).
     pub picture_move_preserves_link: bool,
+    /// Command 124's picture mouse hover leaves a picture's right and bottom edges out
+    /// ([`PICTURE_HOVER_EXCLUSIVE_VERSION`]); below it they are on the picture.
+    pub picture_hover_excludes_far_edges: bool,
     /// `FIND_PATH_DIR` without a loop key follows the map's loop (Ver 3.730,
     /// [`FIND_PATH_LOOP_VERSION`]); below it the plan never loops.
     pub find_path_defaults_to_map_loop: bool,
@@ -80,6 +87,7 @@ impl CompatProfile {
             erase_halts_move_route: adjusted_version >= ERASE_HALTS_ROUTE_VERSION,
             erase_resets_effects: adjusted_version >= ERASE_RESETS_EFFECTS_VERSION,
             picture_move_preserves_link: adjusted_version >= PRESERVE_MOVE_LINK_VERSION,
+            picture_hover_excludes_far_edges: adjusted_version >= PICTURE_HOVER_EXCLUSIVE_VERSION,
             find_path_defaults_to_map_loop: adjusted_version >= FIND_PATH_LOOP_VERSION,
             shift_v2_tile_passability_slots: adjusted_version < SLOT_SHIFT_VERSION,
             choice_margins_enabled: !legacy_choice_window,
