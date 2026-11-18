@@ -174,6 +174,77 @@ fn a_gameplay_save_of_the_engine_holds_its_store_after_the_state_records() {
 }
 
 #[test]
+fn a_0x7d_gameplay_save_holds_its_pictures_in_the_stream_without_a_sidecar() {
+    use crate::picture::{PictureLook, PictureSource, PictureTraits, RestoredPicture};
+    let memory = MemorySaves::new();
+    let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0x7D));
+    let look = PictureLook {
+        x: 40,
+        y: 50,
+        opacity: 200,
+        zoom_width: 120,
+        zoom_height: 80,
+        angle: 45,
+        free_transform: Some([(1, 2), (3, 4), (5, 6), (7, 8)]),
+        ..PictureLook::default()
+    };
+    let shown = |id, source| RestoredPicture {
+        id,
+        source,
+        pattern: 2,
+        look,
+        z_order: 0,
+        show_order: 0,
+        traits: PictureTraits::default(),
+    };
+    let data = SaveData {
+        camera: Some((0, 0)),
+        tiles: MapTiles::from_rows((2, 2, 3), &[0; 12]),
+        tileset: Some(MapTileset {
+            chip: "MapChip/Base.png".to_owned(),
+            autotile_chips: vec![String::new(); 15],
+            passability: vec![0],
+        }),
+        pictures: Some(vec![
+            shown(1, PictureSource::File("Picture/A.png".to_owned())),
+            shown(
+                3,
+                PictureSource::Window {
+                    file: "Picture/W.png".to_owned(),
+                    width: 48,
+                    height: 24,
+                },
+            ),
+        ]),
+        ..saved()
+    };
+    assert_eq!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::NativeRebuilt
+    );
+    assert!(
+        memory
+            .file(&save_pictures::file_of("Save/SaveData01.sav"))
+            .is_none(),
+        "no sidecar"
+    );
+    let native = NativeSave::parse(&memory.file("Save/SaveData01.sav").unwrap()).unwrap();
+    let stream = native.native_stream().unwrap();
+    assert_eq!(stream.pictures.len(), 2);
+    let file = &stream.pictures[0];
+    assert_eq!(file.id, 1);
+    assert_eq!(file.position[..2], [40, 50]);
+    assert_eq!((file.opacity, file.pattern), (200, 2));
+    assert_eq!(file.zoom[..2], [120, 80]);
+    assert_eq!(file.angle, 45);
+    assert_eq!(file.transform, 1);
+    assert_eq!(file.corners[..8], [1, 3, 5, 7, 2, 4, 6, 8]);
+    let window = &stream.pictures[1];
+    assert_eq!((window.id, window.is_window), (3, 1));
+    assert_eq!(window.window_size, (48, 24));
+}
+
+#[test]
 fn a_decoded_save_is_reused_only_while_its_file_keeps_its_bytes() {
     let memory = MemorySaves::new();
     let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0x7D));
