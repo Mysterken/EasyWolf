@@ -552,12 +552,12 @@ impl SystemField {
             Self::I16 => (2, i32::from(value as i16).to_le_bytes()),
             Self::I32 => (4, value.to_le_bytes()),
         };
-        match bytes.get_mut(at..at.saturating_add(width)) {
-            Some(slot) => {
-                slot.copy_from_slice(&le[..width]);
+        match (bytes.get_mut(at..at.saturating_add(width)), le.get(..width)) {
+            (Some(slot), Some(value)) if slot.len() == value.len() => {
+                slot.copy_from_slice(value);
                 true
             }
-            None => false,
+            _ => false,
         }
     }
 }
