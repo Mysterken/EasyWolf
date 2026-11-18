@@ -15,17 +15,18 @@ pub const SPRITE_SHEET_ROWS: u32 = 4;
 /// right; the cardinal facings stay in the left 3 columns.
 pub const SPRITE_SHEET_COLS_8DIR: u32 = 6;
 
-/// Number of frame columns in a sheet `sheet_width` wide: 6 for an
-/// 8-direction sheet, else 3.
+/// Number of frame columns of a plain sheet: 6 in an 8-direction game, else 3.
 ///
 /// Whether sheets hold the diagonal half is the game's setting, not a
 /// property of the image: Game.dat's settings byte 1 is 8
 /// (`diagonal_sprites`, `wolf_core::CharacterSettings`). Without it every
 /// sheet has 3 columns, whatever its proportions (the v2 game's 288 x 256
-/// chandelier is three 96 px frames). With it, a width that divides
-/// into 6 columns is an 8-direction sheet.
-pub fn sheet_columns(sheet_width: u32, diagonal_sprites: bool) -> u32 {
-    if diagonal_sprites && sheet_width.is_multiple_of(SPRITE_SHEET_COLS_8DIR) {
+/// chandelier is three 96 px frames). With it every sheet has 6, cut by whole
+/// pixels: a game's 256 px wide arrow sheet holds its three arrows 42 px apart,
+/// the frames of a 6-column cut (`256 / 6`, the remainder is ignored), and
+/// a width that does not divide still counts as 6 columns.
+pub fn sheet_columns(diagonal_sprites: bool) -> u32 {
+    if diagonal_sprites {
         SPRITE_SHEET_COLS_8DIR
     } else {
         SPRITE_SHEET_COLS
@@ -113,7 +114,7 @@ pub fn facing_frame_rect(
     facing: SheetFacing,
     diagonal_sprites: bool,
 ) -> Option<Rect> {
-    let columns = sheet_columns(sheet_width, diagonal_sprites);
+    let columns = sheet_columns(diagonal_sprites);
     columns_frame_rect(sheet_width, sheet_height, columns, column, facing)
 }
 
@@ -237,7 +238,7 @@ pub fn sheet_frame_rect(
     // A plain sheet whose width does not divide into the diagonal grid is
     // cut without it ([`sheet_columns`]).
     let columns = if layout == SheetLayout::Normal {
-        sheet_columns(sheet_width, diagonal_sprites)
+        sheet_columns(diagonal_sprites)
     } else {
         layout.columns(diagonal_sprites)
     };
@@ -384,28 +385,44 @@ mod tests {
 
     #[test]
     fn diagonal_sprites_setting_decides_the_columns() {
-        // Settings byte 1 == 8: a width that divides into 6 columns holds
-        // the diagonal half (sizes from the Sample Game's CharaChip).
-        for width in [84, 96, 72, 180, 240] {
-            assert_eq!(sheet_columns(width, true), 6, "width {width}");
-        }
-        // A width that does not divide stays 3 columns.
-        assert_eq!(sheet_columns(50, true), 3);
-        // Without the setting every sheet has 3 columns, whatever its
-        // proportions.
-        for width in [84, 96, 72, 180, 240, 288, 50] {
-            assert_eq!(sheet_columns(width, false), 3, "width {width}");
-        }
-        // No overflow at the extremes.
-        assert_eq!(sheet_columns(u32::MAX - 3, true), 6);
-        assert_eq!(sheet_columns(u32::MAX, true), 3);
+        // Settings byte 1 == 8: every sheet is cut into 6 columns.
+        assert_eq!(sheet_columns(true), 6);
+        // Without the setting every sheet has 3 columns, whatever its proportions.
+        assert_eq!(sheet_columns(false), 3);
+    }
+
+    #[test]
+    fn a_sheet_whose_width_does_not_divide_into_six_is_cut_in_whole_pixels() {
+        // A game's 256 x 136 arrow sheet: three arrows 42 px apart, the cardinal block of a
+        // 6-column cut (42 x 34 frames, the 4 spare pixels ignored). Cut in 3 columns it drew
+        // two arrows per frame.
+        assert_eq!(
+            frame_rect(256, 136, 0, 0, true),
+            Some(Rect::new(0, 0, 42, 34))
+        );
+        assert_eq!(
+            frame_rect(256, 136, 2, 0, true),
+            Some(Rect::new(84, 0, 42, 34))
+        );
+        assert_eq!(
+            sheet_frame_rect(
+                256,
+                136,
+                SheetLayout::Normal,
+                true,
+                SheetFacing::cardinal(0),
+                1,
+                false
+            ),
+            Some(Rect::new(42, 0, 42, 34))
+        );
     }
 
     #[test]
     fn a_wide_object_sheet_is_three_columns_without_diagonal_sprites() {
         // The v2 game's `[オブジェクト]シャンデリア.png`, 288 x 256: three 96 x 64
         // frames (it was cut into six 48 px ones, halving the chandelier).
-        assert_eq!(sheet_columns(288, false), 3);
+        assert_eq!(sheet_columns(false), 3);
         assert_eq!(
             frame_rect(288, 256, 1, 2, false),
             Some(Rect::new(96, 128, 96, 64))
@@ -468,7 +485,7 @@ mod tests {
             .flat_map(|y: u8| (0..12).map(move |x: u8| Color::rgb(x / 2, y / 2, 7)))
             .collect();
         let sheet = Texture::from_rgba(12, 8, pixels).unwrap();
-        assert_eq!(sheet_columns(12, true), 6);
+        assert_eq!(sheet_columns(true), 6);
         let mut fb = FrameBuffer::new(4, 4);
         draw_player(
             &mut fb,

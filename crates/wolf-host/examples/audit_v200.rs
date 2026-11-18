@@ -720,7 +720,7 @@ impl Audit {
                 let event = self.host.map.events.iter().find(|e| e.id == id)?;
                 let sheet = event.pages.first()?.graphic_name.as_str();
                 let texture = self.host.event_textures.get(sheet)?;
-                Some(texture.width / sheet_columns(texture.width, diagonal))
+                Some(texture.width / sheet_columns(diagonal))
             })
             .collect()
     }
