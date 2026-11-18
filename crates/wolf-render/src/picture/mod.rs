@@ -295,57 +295,6 @@ impl PictureLayer<'_> {
     }
 }
 
-/// The picture's look with its effects' zoom: the auto scale added to the
-/// zoom percents, then the zoom effect's percent multiplied in (the size
-/// scale times `percent / 100`; where the position moves is
-/// [`spread`]). The draw sums in a double; where those sums are cut to whole
-/// percents is not confirmed, so they are rounded to the nearest percent here.
-fn effect_look(picture: &Picture) -> PictureLook {
-    let mut look = picture.look;
-    let (dx, dy) = picture.effects.zoom_delta();
-    if (dx, dy) != (0.0, 0.0) {
-        let add = |percent: i32, delta: f64| {
-            #[allow(clippy::cast_possible_truncation)]
-            let sum = (f64::from(percent) + delta).round() as i32;
-            sum
-        };
-        look.zoom_width = add(look.zoom_width, dx);
-        look.zoom_height = add(look.zoom_height, dy);
-    }
-    if let Some(zoom) = picture.effects.zoom() {
-        let times = |percent: i32| {
-            let product = i64::from(percent) * i64::from(zoom.percent) / i64::from(FULL_PERCENT);
-            i32::try_from(product).unwrap_or(i32::MAX)
-        };
-        look.zoom_width = times(look.zoom_width);
-        look.zoom_height = times(look.zoom_height);
-    }
-    // The relative effects (types 12..=14) scale and turn the picture on its
-    // own, without spreading it about a screen point as type 4 does.
-    let (rel_x, rel_y) = picture.effects.rel_zoom();
-    let scaled = |percent: i32, rel: i32| {
-        let product = i64::from(percent) * i64::from(rel) / i64::from(FULL_PERCENT);
-        i32::try_from(product).unwrap_or(i32::MAX)
-    };
-    look.zoom_width = scaled(look.zoom_width, rel_x);
-    look.zoom_height = scaled(look.zoom_height, rel_y);
-    look.angle = look.angle.saturating_add(picture.effects.angle_delta());
-    look.opacity = look.opacity.saturating_add(picture.effects.opacity_delta());
-    look
-}
-
-/// One axis of a position `p` under a zoom of `percent` about `centre`:
-/// `(p - centre) * (percent - 100) / 100` is added. The
-/// fraction is rounded to the nearest pixel; the draw's rounding is not
-/// confirmed.
-fn spread(p: i32, centre: i32, percent: i32) -> i32 {
-    let gap = f64::from(p) - f64::from(centre);
-    let add = gap * f64::from(percent - FULL_PERCENT) / f64::from(FULL_PERCENT);
-    #[allow(clippy::cast_possible_truncation)]
-    let add = add.round() as i32;
-    p.saturating_add(add)
-}
-
 /// Draws one picture.
 pub fn draw_picture(
     dest: &mut FrameBuffer,
@@ -373,7 +322,7 @@ pub fn draw_picture_scaled(
     let scale = scale.max(1);
     let factor = to_i32(scale);
     let grow = |(px, py): (i32, i32)| (px.saturating_mul(factor), py.saturating_mul(factor));
-    let look = &effect_look(picture);
+    let look = &picture.effect_look();
     let opacity = u8::try_from(look.opacity.clamp(0, 255)).unwrap_or(u8::MAX);
     if opacity == 0 {
         return;
@@ -384,26 +333,10 @@ pub fn draw_picture_scaled(
         tint: picture.effects.tint(),
         blend: picture.blend,
     };
-    // From picture coordinates to the frame: the effect offset, less the
-    // camera for pictures linked to the map scroll, then spread from the
-    // zoom effect's centre (a point of the game's screen).
-    let (shift_x, shift_y) = picture.effects.offset();
-    let about = picture.effects.zoom();
-    let to_frame = |(px, py): (i32, i32)| {
-        let (px, py) = (px.saturating_add(shift_x), py.saturating_add(shift_y));
-        let (px, py) = if picture.link_to_scroll {
-            (px.saturating_sub(scroll.0), py.saturating_sub(scroll.1))
-        } else {
-            (px, py)
-        };
-        let (px, py) = match about {
-            Some(zoom) => (
-                spread(px, zoom.centre.0, zoom.percent),
-                spread(py, zoom.centre.1, zoom.percent),
-            ),
-            None => (px, py),
-        };
-        // Where the game's frame starts on the surface drawn on.
+    // From picture coordinates to the frame: the screen placement the mouse hover test shares
+    // ([`Picture::to_screen`]), then where the game's frame starts on the surface drawn on.
+    let to_frame = |point: (i32, i32)| {
+        let (px, py) = picture.to_screen(point, scroll);
         (px.saturating_add(origin.0), py.saturating_add(origin.1))
     };
     let (x, y) = to_frame((look.x, look.y));
