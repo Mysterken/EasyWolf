@@ -161,6 +161,10 @@ In the decoded payload (`NativeStream`), game state is serialized across eight s
 | **§G** | **Record List** *(v3 only)* | Named string and 3-word entries for modern v3 extension metadata. |
 | **§H** | **Changeable DB (CDB)** | **Dynamic Game Database:** Tail marker byte `0x6F`, CDB type count (`u32`), sequential types matching `CDataBase.dat` layout (separator `0xAA_AA_AA_AA`, `index_infos`, rows), closing null byte `0x00`, and stream trailer byte `0x19`. |
 
-### Pictures beside a save
+### Pictures in a save
 
-The `Version200` layout keeps a picture record undecoded after its text, so the native writer cannot put the engine's pictures into it, and the engine's own snapshot format holds none. A load replaces every picture with the save's, so such a save would bring the game back without the pictures it had shown (a stage's black cover picture, for one). The engine therefore writes the pictures to `<save>.pictures` next to the save: a small file tied to the save's bytes by a fingerprint, so that a save another program rewrote never takes them. A load reads them back only when the fingerprint matches. A text picture is kept as its plain text, without its icons and layout codes.
+Every decoded layout, `Version200` (`0x7D`) included, holds the engine's pictures in its own state stream, so the native writer puts them there and a load restores them from it. Older builds of the engine kept the `0x7D` pictures in a `<save>.pictures` file next to the save, tied to the save's bytes by a fingerprint; a load still reads such a file when its fingerprint matches, but the engine no longer writes one.
+
+### Creating a save from scratch
+
+Command 222 on a save file that does not exist yet (typically a brand-new `Save/System.sav`) starts from a fresh save, as `Game.exe` does. When the game's build is one whose layout is decoded (version magic `0x7B`, `0x7D`, `0x80`, `0x9B`, `0x9E`, `0x9F` or `0xA0`), that fresh save is a native save of that build: its header record carries the game's title and the build's own magic, its container is the one the build reads (v2 for the `0x7B`/`0x7D`/`0x80` builds, LZ4 v3 for the later ones) with fresh keys and swap bytes, and its variable banks are sized from the game's declared bank capacities when it gave any. A variable the save does not hold yet is not an error: a global string beyond the table grows it, as a full save does up to the last string set. For any other build the engine writes its own snapshot, which `Game.exe` cannot read.
