@@ -543,7 +543,9 @@ pub const PRE_V230_ADJUSTED_VERSION: i32 = 229;
 /// of that time (3.06, 3.17, 3.19 and one more, read statically) only normalize non-UTF-8 data, so
 /// the word stays "Latest" there and every gate the build knows is open, none of the 3.30 and later
 /// ones. 329 is the largest value below every gate of [`crate::CompatProfile`] above 3.29. The
-/// footer standing for the shipped executable's era is an assumption, not a confirmed fact.
+/// footer standing for the shipped executable's era is an assumption, not a confirmed fact. Such data whose
+/// saving editor (`words[18]`) is 3.30 or later (only 3.30 to 3.303 write footer 0xC3 then) reads
+/// that editor's version instead.
 pub const PRE_V330_LATEST_VERSION: i32 = 329;
 
 /// The lowest adjusted version Game.exe gives UTF-8 "Latest" data: a file saved by an editor
@@ -810,7 +812,14 @@ impl SystemInfo {
         let adjusted_version = if raw_adjusted_version < LATEST_ADJUSTED_VERSION {
             raw_adjusted_version
         } else if game.is_utf8 && game.footer_byte < V230_GAME_DAT_FOOTER {
-            PRE_V330_LATEST_VERSION
+            // Footer 0xC3 spans editors 3.00 to 3.303; the 3.30x ones know the 330 gates and
+            // still leave the word alone, so a saving editor of 3.30 or later stands as it is.
+            let saved_by = word(WORD_SAVED_EDITOR_VERSION, 0);
+            if saved_by >= UTF8_LATEST_FLOOR_VERSION {
+                saved_by
+            } else {
+                PRE_V330_LATEST_VERSION
+            }
         } else if game.is_utf8 {
             word(WORD_SAVED_EDITOR_VERSION, GAME_EXE_VERSION).max(UTF8_LATEST_FLOOR_VERSION)
         } else {

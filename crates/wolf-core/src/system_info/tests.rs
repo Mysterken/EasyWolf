@@ -885,7 +885,7 @@ fn utf8_latest_data_with_a_footer_below_c4_gets_the_pre_3_30_value() {
     // 3.30 ones. Static evidence on those builds only; the footer standing for the shipped
     // executable's era is an assumption.
     for footer in [0xC2, 0xC3] {
-        for saved in [None, Some(0), Some(300), Some(319), Some(373)] {
+        for saved in [None, Some(0), Some(300), Some(319), Some(329)] {
             let info = SystemInfo::from_game_dat(&latest_game(true, footer, saved));
             assert_eq!(info.adjusted_version, PRE_V330_LATEST_VERSION);
             assert_eq!(info.adjusted_version, 329);
@@ -898,6 +898,23 @@ fn utf8_latest_data_with_a_footer_below_c4_gets_the_pre_3_30_value() {
             assert!(!info.compat.shift_v2_tile_passability_slots);
         }
     }
+}
+
+#[test]
+fn footer_c3_data_saved_by_a_3_30x_editor_keeps_that_editors_version() {
+    // Editors 3.30 to 3.303 still write footer 0xC3 (3.311 is the first with 0xC4), and their
+    // executables know the 330 gates while leaving a UTF-8 Latest word alone: the gates open.
+    // Static evidence on 3.303 (330 gate, no Rule B) and 3.311 (first 0xC4); era reach: 3.30x.
+    for saved in [330, 331, 373] {
+        let info = SystemInfo::from_game_dat(&latest_game(true, 0xC3, Some(saved)));
+        assert_eq!(info.adjusted_version, i32::from(saved));
+        assert!(info.compat.erase_resets_effects && info.compat.picture_move_preserves_link);
+    }
+    let info = SystemInfo::from_game_dat(&latest_game(true, 0xC3, Some(330)));
+    assert!(!info.compat.choice_reads_key_input && !info.compat.erase_halts_move_route);
+    // A negative word (signed 16-bit) is not a version.
+    let info = SystemInfo::from_game_dat(&latest_game(true, 0xC3, Some(0x8001)));
+    assert_eq!(info.adjusted_version, PRE_V330_LATEST_VERSION);
 }
 
 #[test]
