@@ -343,8 +343,11 @@ fn draw_characters_and_triangles(
         tile_size,
     );
     for entity in crate::entity::sort_by_depth(visible, tile_size) {
-        // The rows above the entity's foot row are behind it.
-        let behind = u32::try_from(entity.foot_row(tile_size)).unwrap_or(0);
+        // The rows above the entity's foot row are behind it. One with the "Above Characters"
+        // option is drawn after the triangles of its own row too (a tray of bottles on a table
+        // made of ▲ tiles is seen on the table).
+        let foot_row = entity.foot_row(tile_size);
+        let behind = u32::try_from(foot_row + i32::from(entity.above_characters)).unwrap_or(0);
         triangles_to(framebuffer, behind);
         draw_entity(framebuffer, camera, entity, view.texture, tile_size);
     }
@@ -886,6 +889,11 @@ mod tests {
     /// A 1 x 3 map of green ground whose row 1 has a triangle (▲) tile (red),
     /// with the tall player at `row`.
     fn triangle_frame(row: i32) -> FrameBuffer {
+        triangle_frame_with(row, false)
+    }
+
+    /// [`triangle_frame`] with the player's "Above Characters" option as `above`.
+    fn triangle_frame_with(row: i32, above: bool) -> FrameBuffer {
         use wolf_parsers::tileset::passability::TRIANGLE_ABOVE;
         let map = test_map(1, 3, &[&[1, 1, 1], &[0, 3, 0]]);
         let mut tileset = test_tileset();
@@ -893,7 +901,9 @@ mod tests {
         let tiles = solid_tiles_texture(TILE);
         let player = Player::new(0, row);
         let sheet = tall_sheet();
-        let entities = [RenderEntity::player(&player, &sheet, TILE)];
+        let mut entity = RenderEntity::player(&player, &sheet, TILE);
+        entity.above_characters = above;
+        let entities = [entity];
         let scene = Scene {
             tilemap: TileMapView {
                 map: &map,
@@ -908,6 +918,19 @@ mod tests {
             fog: None,
         };
         stacked(&scene, (TILE, 3 * TILE), None, (0, 0)).0
+    }
+
+    #[test]
+    fn an_above_characters_entity_is_seen_over_the_triangle_tile_of_its_own_row() {
+        // A tray on a table of ▲ tiles: the option puts it over the tile that hides a plain
+        // character standing on that row.
+        let plain = triangle_frame_with(1, false);
+        assert_eq!(plain.get_pixel(2, TILE + 2), Some(Color::RED), "hidden");
+        let above = triangle_frame_with(1, true);
+        assert_eq!(above.get_pixel(2, TILE + 2), Some(PLAYER), "over the tile");
+        // A triangle on a row below the feet is still not reached.
+        let beside = triangle_frame_with(0, true);
+        assert_eq!(beside.get_pixel(2, TILE + 2), Some(Color::RED));
     }
 
     #[test]
