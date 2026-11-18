@@ -57,10 +57,10 @@ Editors often write `10_000` (*"Latest"*) into `words[15]`. `Game.exe` replaces 
 | Header byte 9 | `adjusted_version` becomes | Typical data |
 | :--- | :--- | :--- |
 | not `'U'` (not UTF-8) | `229` (`PRE_V230_ADJUSTED_VERSION`) | files a `v2.x` editor wrote |
-| `'U'` (UTF-8), footer `0xC2` or `0xC3` | `329` (`PRE_V330_LATEST_VERSION`) | data an editor before `3.30` saved, for example the `3.06` sample |
+| `'U'` (UTF-8), footer `0xC2` or `0xC3` | `329` (`PRE_V330_LATEST_VERSION`), or `words[18]` itself when that is `330` or more (editors `3.30` to `3.303`) | data an editor before `3.30` saved, for example the `3.06` sample |
 | `'U'` (UTF-8), footer `0xC4` | `max(words[18], 330)`, where `words[18]` is the version of the editor that saved the file, read as a signed 16-bit value (`369` when the file is too short to carry it) | `v3.x` data: a `3.06`-era file reads `330`, by `3.39` reads `339`, by `3.68` reads `368` |
 
-The `v3.691` rows come from a native probe, the `v3.396` code confirms the `max`. The `329` row is what the older executables do, read statically (`v3.06` and the 3.x builds that ship with games saved by an editor before `3.30`): they only normalize non-UTF-8 data, so a UTF-8 word stays *Latest* there and every gate the build knows is open while none of the `3.30` and later ones exists. Which executable a game ships with is not in `Game.dat`; the footer stands for it, which is an assumption (a game that ships a newer `Game.exe` than its data behaves like the `0xC4` row). A word below `10_000` is kept as it is. The footer is only validated by `Game.exe` (`0xC2` to `0xC4` load in `v3.691`, `0xC5` does not; older builds accept only `0xC2` and `0xC3`). System variable `115` keeps following the raw word.
+The `v3.691` rows come from a native probe, the `v3.396` code confirms the `max`. The `329` row is what the older executables do, read statically (`v3.06` and the 3.x builds that ship with games saved by an editor before `3.30`): they only normalize non-UTF-8 data, so a UTF-8 word stays *Latest* there and every gate the build knows is open while none of the `3.30` and later ones exists. Which executable a game ships with is not in `Game.dat`; the footer stands for it (`0xC2` is a `2.x` editor, `0xC3` one from `3.00` to `3.303`, `0xC4` one from `3.311`), which is an assumption (a game that ships a newer `Game.exe` than its data behaves like the `0xC4` row). A word below `10_000` is kept as it is. The footer is only validated by `Game.exe` (`0xC2` to `0xC4` load in `v3.691`, `0xC5` does not; older builds accept only `0xC2` and `0xC3`). System variable `115` keeps following the raw word.
 
 `SystemInfo::from_game_dat` performs the resolution once on load, so a game saved by an older `v3.x` editor keeps that editor's gates closed (for example data saved by `3.39` has `erase_halts_move_route`, `choice_reads_key_input` and `find_path_defaults_to_map_loop` off) instead of inheriting the newest behavior.
 
@@ -134,7 +134,7 @@ just test-changed
 # 3. Tier 2 official sample game tests (3.691 EN & 3.736 JA)
 just test-samples
 
-# 4. Multi-era boot & invariant matrix across 2.02a, 2.10, 2.24z (English), 2.2961, 3.06, and the two samples
+# 4. Multi-era boot & invariant matrix across the fetched editor builds (2.02a to 3.651, plus 2.24z English) and the two samples
 just test-eras
 
 # 5. Rustdoc and documentation portal verification
