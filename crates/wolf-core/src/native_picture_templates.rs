@@ -87,3 +87,42 @@ pub(crate) const V3_PICTURE: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
+
+/// The record of a `0x7D` picture after its text, as `Picture::ctor` of the v2.10 build leaves it
+/// (275 bytes): a 1 x 1 window, pattern 1, opacity 255, zoom 100, the two color words
+/// `0x646464`, the two 100 words, the `-1` run and the active flag 1.
+pub(crate) fn v200_picture_rest() -> [u8; 275] {
+    let mut rest = [0u8; 275];
+    let mut put = |at: usize, value: i32| {
+        if let Some(slot) = rest.get_mut(at..at.saturating_add(4)) {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
+    };
+    put(8, 1);
+    put(12, 1);
+    put(16, 1);
+    put(20, 255);
+    put(36, 100);
+    put(40, 100);
+    put(72, 0x0064_6464);
+    put(76, 0x0064_6464);
+    put(136, 100);
+    put(140, 100);
+    for at in (231..271).step_by(4) {
+        put(at, -1);
+    }
+    put(271, 1);
+    rest
+}
+
+/// A `0x7D` picture record with no text, over [`v200_picture_rest`].
+pub(crate) fn v200_picture() -> Vec<u8> {
+    let mut record = Vec::new();
+    record.extend(1i32.to_le_bytes());
+    // then `is_text`, `is_window`, and the empty text.
+    record.extend([0u8; 4]);
+    record.extend([0u8; 2]);
+    record.extend([0u8; 2]);
+    record.extend(v200_picture_rest());
+    record
+}

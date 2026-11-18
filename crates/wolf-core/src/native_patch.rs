@@ -17,7 +17,7 @@ use wolf_parsers::text::{WolfEncoding, WolfString};
 use wolf_parsers::{DbRawDataRow, DbTypeDat};
 
 use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
-use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE};
+use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE, v200_picture};
 use crate::native_stream::{
     CdbRow, CdbType, Character, EventTail, MOVE_SPEED_AT, MapEvent, NativeStream, Picture, RawText,
     SystemPart, V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN,
@@ -513,11 +513,6 @@ impl NativeStream {
         let Some(shown) = &data.pictures else {
             return;
         };
-        // A `0x7D` picture is held undecoded after its text, so the engine's look cannot be
-        // written over it: the base's pictures stand.
-        if self.layout == StateLayout::Version200 {
-            return;
-        }
         let base = std::mem::take(&mut self.pictures);
         let layout = self.layout;
         // The saved list is sorted by picture id.
@@ -818,12 +813,13 @@ fn cdb_row(
 
 /// The picture a command 150 made by hand in the layout's `Game.exe`
 /// (`native_picture_templates`), for a picture the base does not hold; `None`
-/// for the v2.1 game, which has no
-/// native stream. The owner's two pictures differ only in the rows the
+/// the `0x7D` one is the v2.10 `Picture::ctor`'s. The owner's two pictures differ only in the rows the
 /// writer sets, so one record serves any id.
 fn owner_template(layout: StateLayout) -> Option<Picture> {
     let record = match layout {
-        StateLayout::Version200 => return None,
+        StateLayout::Version200 => {
+            return Picture::from_record(&v200_picture(), layout).ok();
+        }
         StateLayout::Version224 => SAMPLE_PICTURE,
         StateLayout::Version300Utf8 => {
             // The same record as the v2.2 one, bar the flag byte the UTF-8 3.x stream lacks.
@@ -885,8 +881,11 @@ fn write_picture(
         out.opacity_start = look.opacity;
     }
     // The stream's opacity is not limited to a byte, the engine's is.
-    if template.opacity.clamp(0, 255) != look.opacity {
+    if layout == StateLayout::Version200 || template.opacity.clamp(0, 255) != look.opacity {
         out.opacity = look.opacity;
+    }
+    if layout == StateLayout::Version200 {
+        out.opacity_start = look.opacity;
     }
     out.zoom = [
         look.zoom_width,
@@ -896,7 +895,12 @@ fn write_picture(
     ];
     out.angle = look.angle;
     out.angle_start = look.angle;
-    out.frames_remaining = IDLE_FRAMES;
+    // The `0x7D` `Picture::Show` tests `frames_remaining > 0`: idle is 0 there.
+    out.frames_remaining = if layout == StateLayout::Version200 {
+        0
+    } else {
+        IDLE_FRAMES
+    };
     match look.free_transform {
         Some(corners) => {
             out.transform = out.transform.max(1);
@@ -944,7 +948,14 @@ mod tests {
             // The trailing flag is set, with its 13 words.
             assert_eq!(picture.raw_flag_37c.bytes.len(), 1 + 13 * 4, "{layout:?}");
         }
-        assert_eq!(owner_template(StateLayout::Version200), None);
+        let v200 = owner_template(StateLayout::Version200).unwrap();
+        assert_eq!(
+            Picture::from_record(
+                &v200.record(StateLayout::Version200),
+                StateLayout::Version200
+            ),
+            Ok(v200)
+        );
         // The UTF-8 3.x record is the v2.2 one without the trailing flag.
         let utf8 = owner_template(StateLayout::Version300Utf8).unwrap();
         assert!(utf8.raw_flag_37c.bytes.is_empty());
@@ -1212,5 +1223,81 @@ mod tests {
         stopped.patch_system(&SaveData::default(), text);
         assert_eq!(stopped.system.bgm().map(|b| b.0), Some(vec![0]));
         assert_eq!(stopped.system.bgm_levels(), base);
+    }
+
+    #[test]
+    fn a_0x7d_save_holds_the_pictures_the_engine_shows() {
+        let look = PictureLook {
+            x: 12,
+            y: -34,
+            opacity: 128,
+            zoom_width: 150,
+            zoom_height: 75,
+            angle: 90,
+            free_transform: Some([(1, 2), (3, 4), (5, 6), (7, 8)]),
+            ..PictureLook::default()
+        };
+        let shown = |id, source| RestoredPicture {
+            id,
+            source,
+            pattern: 3,
+            look,
+            z_order: 0,
+            show_order: 0,
+            traits: PictureTraits::default(),
+        };
+        let data = SaveData {
+            pictures: Some(vec![
+                shown(5, PictureSource::File("Picture/B.png".to_owned())),
+                shown(
+                    2,
+                    PictureSource::Window {
+                        file: "Picture/W.png".to_owned(),
+                        width: 64,
+                        height: 32,
+                    },
+                ),
+            ]),
+            ..SaveData::default()
+        };
+        let layout = StateLayout::Version200;
+        let mut stream = NativeStream::fresh(layout, WolfEncoding::ShiftJis, None).unwrap();
+        stream.patch_pictures(&data, Text(WolfEncoding::ShiftJis));
+        let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+        assert_eq!(reread.pictures.len(), 2);
+        let ids: Vec<_> = reread.pictures.iter().map(|p| p.id).collect();
+        assert_eq!(ids, [2, 5]);
+        let window = &reread.pictures[0];
+        assert_eq!((window.is_text, window.is_window), (0, 1));
+        assert_eq!(window.window_size, (64, 32));
+        assert_eq!(window.text.text(WolfEncoding::ShiftJis), "Picture/W.png");
+        let file = &reread.pictures[1];
+        assert_eq!((file.is_text, file.is_window), (0, 0));
+        assert_eq!(file.text.text(WolfEncoding::ShiftJis), "Picture/B.png");
+        for p in &reread.pictures {
+            assert_eq!(p.position[..2], [12, -34]);
+            assert_eq!((p.pattern, p.opacity, p.frames_remaining), (3, 128, 0));
+            assert_eq!(p.zoom[..2], [150, 75]);
+            assert_eq!(p.angle, 90);
+            assert_eq!(p.transform, 1);
+            assert_eq!(p.corners[..8], [1, 3, 5, 7, 2, 4, 6, 8]);
+        }
+        // A picture of a text and one without a free transform.
+        let plain = SaveData {
+            pictures: Some(vec![RestoredPicture {
+                id: 1,
+                source: PictureSource::File("Picture/C.png".to_owned()),
+                pattern: 1,
+                look: PictureLook::default(),
+                z_order: 0,
+                show_order: 0,
+                traits: PictureTraits::default(),
+            }]),
+            ..SaveData::default()
+        };
+        stream.patch_pictures(&plain, Text(WolfEncoding::ShiftJis));
+        let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+        assert_eq!(reread.pictures.len(), 1);
+        assert_eq!(reread.pictures[0].transform, 0);
     }
 }

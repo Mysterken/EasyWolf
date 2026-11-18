@@ -102,6 +102,10 @@ const V200_AUTOTILES: usize = 15;
 /// The bytes of a `0x7D` picture after its text, the same for
 /// every picture we have.
 const V200_PICTURE_REST: usize = 275;
+/// Where the `0x7D` record's two flag bytes and its transform byte lie in the run after the text.
+const V200_FLAGS_AT: usize = 144;
+/// Where its eight free-transform corner words (4 X, then 4 Y) lie there.
+const V200_CORNERS_AT: usize = 147;
 
 /// A run of the stream no field of the spec names (yet): its bytes as stored,
 /// counts and lengths of the run included, and the object offsets that name it.
@@ -936,9 +940,9 @@ pub struct Picture {
     pub raw_564: Raw,
     /// The trailing flag and its 13 words; empty in the `0x9B` layout.
     pub raw_flag_37c: Raw,
-    /// The `0x7D` layout, whose record is not decoded after its text: the
-    /// bytes from there on, with every field from [`Self::position`] on left
-    /// zero. Empty in the other layouts.
+    /// The `0x7D` layout's record after its text, as stored. The decoded fields
+    /// (position to corners) are written over it; the rest stays as read.
+    /// Empty in the other layouts.
     pub raw_7d_rest: Raw,
 }
 
@@ -1516,27 +1520,56 @@ impl Picture {
             bytes: Vec::new(),
             text: false,
         };
+        let word = |at: usize| {
+            raw_7d_rest
+                .bytes
+                .get(at..at.saturating_add(4))
+                .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                .map_or(0, i32::from_le_bytes)
+        };
+        let (x, y) = (word(0), word(4));
+        let (zoom_w, zoom_h) = (word(36), word(40));
+        let mut corners = [0; 16];
+        for (i, corner) in corners.iter_mut().take(8).enumerate() {
+            *corner = word(V200_CORNERS_AT.saturating_add(i.saturating_mul(4)));
+        }
+        let (head, tail) = corners.split_at_mut(8);
+        tail.copy_from_slice(head);
+        let raw_2fe_2ff = Raw {
+            name: "+0x2fe +0x2ff",
+            bytes: raw_7d_rest
+                .bytes
+                .get(V200_FLAGS_AT..V200_FLAGS_AT.saturating_add(2))
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default(),
+            text: false,
+        };
+        let transform = raw_7d_rest
+            .bytes
+            .get(V200_FLAGS_AT.saturating_add(2))
+            .copied()
+            .unwrap_or(0);
         Self {
             id,
             raw_310_311_300,
             is_text,
             is_window,
             text,
-            position: [0; 4],
-            window_size: (0, 0),
-            pattern: 0,
-            opacity: 0,
-            opacity_start: 0,
-            word_1f8: 0,
-            frames_remaining: 0,
-            duration: 0,
-            zoom: [0; 4],
-            angle: 0,
-            angle_start: 0,
+            position: [x, y, x, y],
+            window_size: (word(8), word(12)),
+            pattern: word(16),
+            opacity: word(20),
+            opacity_start: word(20),
+            word_1f8: word(24),
+            frames_remaining: word(28),
+            duration: word(32),
+            zoom: [zoom_w, zoom_h, zoom_w, zoom_h],
+            angle: word(44),
+            angle_start: word(44),
             raw_240_effects: none("+0x240 … +0x254, colors, command 290 state"),
-            raw_2fe_2ff: none("+0x2fe +0x2ff"),
-            transform: 0,
-            corners: [0; 16],
+            raw_2fe_2ff,
+            transform,
+            corners,
             raw_effects_50: none("+0x3f8 … +0x4d4 effect and shape words"),
             raw_4e0: none("+0x4e0 vector of vectors"),
             raw_52c_548: none("+0x52c +0x530 +0x538 +0x53c +0x540 +0x544 +0x548"),
@@ -1566,6 +1599,43 @@ impl Picture {
         }
     }
 
+    /// The `0x7D` record's bytes after the text: the stored run with the decoded fields
+    /// written over it, the rest as it was stored.
+    fn v200_rest(&self) -> Raw {
+        let mut rest = self.raw_7d_rest.clone();
+        let mut put = |at: usize, value: i32| {
+            if let Some(slot) = rest.bytes.get_mut(at..at.saturating_add(4)) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+        };
+        put(0, self.position[0]);
+        put(4, self.position[1]);
+        put(8, self.window_size.0);
+        put(12, self.window_size.1);
+        put(16, self.pattern);
+        put(20, self.opacity);
+        put(24, self.word_1f8);
+        put(28, self.frames_remaining);
+        put(32, self.duration);
+        put(36, self.zoom[0]);
+        put(40, self.zoom[1]);
+        put(44, self.angle);
+        for (i, &corner) in self.corners.iter().take(8).enumerate() {
+            put(V200_CORNERS_AT.saturating_add(i.saturating_mul(4)), corner);
+        }
+        if let Some(slot) = rest
+            .bytes
+            .get_mut(V200_FLAGS_AT..V200_FLAGS_AT.saturating_add(2))
+            && self.raw_2fe_2ff.bytes.len() == 2
+        {
+            slot.copy_from_slice(&self.raw_2fe_2ff.bytes);
+        }
+        if let Some(slot) = rest.bytes.get_mut(V200_FLAGS_AT.saturating_add(2)) {
+            *slot = self.transform;
+        }
+        rest
+    }
+
     /// The picture as the stream stores it in `layout`.
     pub fn record(&self, layout: StateLayout) -> Vec<u8> {
         let mut w = StreamWriter::new(false);
@@ -1592,7 +1662,7 @@ impl Picture {
         w.u8(self.is_window);
         if layout == StateLayout::Version200 {
             w.text16(&self.text);
-            w.raw(&self.raw_7d_rest);
+            w.raw(&self.v200_rest());
             return;
         }
         if layout == StateLayout::Version300 {

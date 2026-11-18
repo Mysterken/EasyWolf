@@ -404,8 +404,8 @@ impl Saves {
         let bytes = NativeSave::new(base.header.clone(), stream.write(), keys)
             .with_container(container)
             .to_bytes();
-        // The `0x7D` layout holds a picture undecoded: the pictures are not in the bytes.
-        Ok((bytes, report, stream.layout != StateLayout::Version200))
+        // Every layout, the `0x7D` one included, holds the pictures in its stream.
+        Ok((bytes, report, true))
     }
 
     /// The Game.exe save to write over: the one the game was loaded from, else
