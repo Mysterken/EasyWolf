@@ -14,9 +14,9 @@
 //! | `3_000_000 + n` | string variable `S[n]` (type 4) |
 //! | `9_000_000 + n` | system variable `n` (type 6, row 2 "Message Window Y" is `9000002`) |
 //! | `1_000_000_000 + r`, `1_100_000_000 + r`, `1_300_000_000 + r`, `r` below `100_000_000` | a cell of the user, variable or system database: type `r / 1_000_000`, data `r % 1_000_000 / 100`, field `r % 100` ([`DbRef`]; `Scope` resolves them against the databases) |
-//! | `9_100_000 + 10 * e + f`, `e` in `0..8_000` | field `f` of map event `e` (read as 0, not kept by the store) |
+//! | `9_100_000 + 10 * e + f`, `e` in `0..8_000` | field `f` of map event `e` (read from [`VariableStore::event_fields`]; writes are ignored) |
 //! | `9_180_000 + 10 * c + f` | field `f` of character `c` (0 the hero, 1..=5 the followers), see [`HeroFields`] |
-//! | `9_190_000 + f` | field `f` of the running map event (read as 0, not kept by the store) |
+//! | `9_190_000 + f` | field `f` of the running map event, read from [`VariableStore::event_fields`] (writes are ignored) |
 //! | `15_000_000 + 100 * y + n`, `n` in `0..100` | common self variable `C[n]` of common event `y` (`5..10` hold strings) |
 //! | `8_000_000 + x`, `x` in `0..1_000_000` | a random number in `0..=x` per read; read-only |
 //! | `9_900_000 + n` | system string `n` (`Editor.Lang.SystemString.txt`; CE 188 copies `9900033` "`RO` Playing BGM File"; `40..49` the option texts of the last choice window) |
@@ -404,6 +404,10 @@ pub struct VariableStore {
     /// The hero as the character variables read it; not saved, the runner
     /// refreshes it every tick.
     pub hero: HeroFields,
+    /// The map events as the character variables read them (`9_100_000 + 10 * e + f`
+    /// and `9_190_000 + f`), keyed by event ID; not saved, the runner refreshes
+    /// them every tick. An event not in the map reads 0.
+    pub event_fields: HashMap<u32, HeroFields>,
     /// Writes to the hero's character variables, oldest first, taken by the
     /// runner.
     hero_writes: Vec<HeroWrite>,
@@ -466,12 +470,16 @@ impl VariableStore {
             VarRef::System(n) => self.system_var(n),
             VarRef::Random(max) => self.roll_dynamic(max),
             VarRef::Character { character, field } => self.character_field(character, field),
+            VarRef::MapEventCharacter { event_id, field } => {
+                self.event_character_field(event_id, field)
+            }
+            VarRef::ThisEventCharacter { field } => {
+                self.event_character_field(scope.event_id, field)
+            }
             VarRef::String(_)
             | VarRef::SystemString(_)
             | VarRef::CommonSelf(_)
             | VarRef::OtherCommonSelf { .. }
-            | VarRef::MapEventCharacter { .. }
-            | VarRef::ThisEventCharacter { .. }
             | VarRef::Udb(_)
             | VarRef::Cdb(_)
             | VarRef::Sdb(_)
@@ -556,16 +564,29 @@ impl VariableStore {
         if character != 0 {
             return 0;
         }
-        let hero = &self.hero;
+        Self::fields_value(&self.hero, field)
+    }
+
+    /// Field `field` of map event `event_id` from the mirror the runner keeps
+    /// ([`Self::event_fields`]): the same fields as the hero's; 0 for an event
+    /// the map does not have.
+    fn event_character_field(&self, event_id: u32, field: usize) -> i32 {
+        self.event_fields
+            .get(&event_id)
+            .map_or(0, |fields| Self::fields_value(fields, field))
+    }
+
+    /// The character fields 0..=8 of `fields` (5 and 9 read 0).
+    fn fields_value(fields: &HeroFields, field: usize) -> i32 {
         match field {
-            0 => hero.tile.0,
-            1 => hero.tile.1,
-            2 => hero.position.0,
-            3 => hero.position.1,
-            4 => hero.height,
-            6 => hero.facing,
-            7 => hero.pixel.0,
-            8 => hero.pixel.1,
+            0 => fields.tile.0,
+            1 => fields.tile.1,
+            2 => fields.position.0,
+            3 => fields.position.1,
+            4 => fields.height,
+            6 => fields.facing,
+            7 => fields.pixel.0,
+            8 => fields.pixel.1,
             _ => 0,
         }
     }
@@ -891,6 +912,42 @@ impl Comparison {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn a_map_events_character_fields_read_from_the_mirror_the_runner_keeps() {
+        let mut vars = VariableStore::new();
+        vars.event_fields.insert(
+            12,
+            HeroFields {
+                tile: (7, 6),
+                position: (14, 12),
+                height: 3,
+                drawn_position: (14, 12),
+                facing: 4,
+                pixel: (0, 0),
+            },
+        );
+        let scope = EventScope {
+            map_id: 29,
+            event_id: 12,
+        };
+        // `9190000 + f` is the running event's own field, `9100000 + 10 * e + f` event `e`'s.
+        assert_eq!(
+            [0, 1, 2, 3, 4, 6].map(|field| vars.get_int(scope, 9_190_000 + field)),
+            [7, 6, 14, 12, 3, 4]
+        );
+        assert_eq!(vars.get_int(scope, 9_100_000 + 120), 7);
+        assert_eq!(vars.get_int(scope, 9_100_000 + 121), 6);
+        // Another running event, and an event the map does not have, read 0.
+        let other = EventScope {
+            event_id: 3,
+            ..scope
+        };
+        assert_eq!(vars.get_int(other, 9_190_000), 0);
+        assert_eq!(vars.get_int(scope, 9_100_000 + 10), 0);
+        // They are not written through the variables.
+        assert!(!vars.set_int(scope, 9_190_000, 1));
+    }
 
     #[test]
     fn a_cloned_common_selves_copies_a_set_only_when_written() {
