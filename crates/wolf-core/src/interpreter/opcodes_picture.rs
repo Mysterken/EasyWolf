@@ -184,13 +184,16 @@ pub(super) enum CharacterCommand {
 ///   `frames` (0 turns the blink off) and the colour `p1..p3` in
 ///   `-100..=100`. The UTF-8 3.x game map 151 event 4: `[33, 5, -2, 0, -40, -40,
 ///   -35]`, `[49, 0, -2, 0, -30, -30, -25]`;
+/// - `4` the opacity offset, `frames` long, `p1` the offset (a title map:
+///   `[65, 0, -2, 0, -255, 0, 0]` hides the hero, `[65, 50, -1, 0, 0, 0, 0]`
+///   fades an event in);
 /// - `7..=16` a [`CharacterChange`] from `p1` (and `p2`). Sample Game CE 39
 ///   "■Switch Pixel Movement": `[113, 0, -2, 0, C17, C18, 0]` (pixel
 ///   movement), `[129, 0, -3, 0, 1, 0, 0]` (walking pose on a follower),
 ///   `[193, 0, -2, 0, 1, 0, 0]` (fixed direction);
 /// - `50` the character sheet, `str_args[0]` with its value codes expanded.
 ///   The UTF-8 3.x game's map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`;
-/// - every other type is accepted and changes nothing: 4..=6, 17..=49,
+/// - every other type is accepted and changes nothing: 5, 6, 17..=49,
 ///   51, 52 (not modelled) and past 52.
 pub(super) fn character_effect_command(
     command: &EventCommand,
@@ -222,6 +225,10 @@ pub(super) fn character_effect_command(
             color: [value(4)?, value(5)?, value(6)?],
             interval: value(1)?,
             auto_flash: kind == 3,
+        }),
+        4 => CharacterCommand::Effect(CharacterEffect::Opacity {
+            offset: value(4)?,
+            frames: value(1)?,
         }),
         7 => CharacterCommand::Change(CharacterChange::PixelMove {
             x: value(4)?,

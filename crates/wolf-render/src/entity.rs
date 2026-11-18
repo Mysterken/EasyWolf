@@ -195,8 +195,8 @@ impl<'a> RenderEntity<'a> {
         }
     }
 
-    /// This entity with a character's flash and shake (command 290): moved by the shake's offset, which Game.exe adds to every
-    /// screen position it takes of the character, and tinted by the flash.
+    /// This entity with a character's flash, shake and opacity offset (command 290): moved by the shake's offset, which Game.exe adds to every
+    /// screen position it takes of the character, tinted by the flash and faded by the opacity offset.
     #[must_use]
     pub fn with_effects(self, effects: &CharacterEffects) -> Self {
         let (dx, dy) = effects.offset();
@@ -206,6 +206,14 @@ impl<'a> RenderEntity<'a> {
             world_x: self.world_x + dx,
             world_y: self.world_y + dy,
             tint: effects.flash_tint().unwrap_or([0; 3]),
+            // The opacity offset of command 290 type 4 is added to the opacity, which
+            // Game.exe keeps in `0..=255` at the draw.
+            opacity: u8::try_from(
+                i32::from(self.opacity)
+                    .saturating_add(effects.opacity_offset())
+                    .clamp(0, i32::from(u8::MAX)),
+            )
+            .unwrap_or(u8::MAX),
             ..self
         }
     }

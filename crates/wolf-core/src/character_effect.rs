@@ -21,8 +21,8 @@
 //! Blink B): the setter keeps the colour, the interval and a phase,
 //! the step advances the phase, and the draw adds the blink's
 //! offset to the flash's. Types 7..=16 change the character's settings
-//! instead ([`CharacterChange`]); types 4..=6, 17..=49 and 51..=52
-//! are not emulated. The followers (`-7..=-3`) take every type in Game.exe (their
+//! instead ([`CharacterChange`]); type 4 is an opacity offset
+//! ([`CharacterEffect::Opacity`]); types 5, 6, 17..=49 and 51..=52 are not emulated. The followers (`-7..=-3`) take every type in Game.exe (their
 //! slots); the engine has no followers, so nothing happens.
 
 use crate::actor::RouteTarget;
@@ -49,6 +49,17 @@ pub enum CharacterEffect {
         /// Per-channel tint (red, green, blue), each in `-100..=100`.
         color: [i32; 3],
         /// Frames the tint fades out over.
+        frames: i32,
+    },
+    /// Type 4 "Opacity": `[header, frames, character, _, offset]`: an offset
+    /// added to the character's opacity, eased from the one shown now to
+    /// `offset` over `frames`; `-255` hides the character and `0` shows it as
+    /// it is. Not clamped when set; the draw clamps the sum to `0..=255`.
+    /// Confirmed in Game.exe: setter, draw, step.
+    Opacity {
+        /// The offset eased to.
+        offset: i32,
+        /// Frames the change takes.
         frames: i32,
     },
     /// Type 1 "Shake": `[header, half period, character, _,
@@ -194,6 +205,12 @@ pub struct CharacterEffects {
     /// Blink B fades once per interval; A (0) goes there
     /// and back.
     blink_auto_flash: bool,
+    /// Type 4: the offset eased to, the one eased from, and the frames left
+    /// and in all.
+    opacity_to: i32,
+    opacity_from: i32,
+    opacity_remaining: i32,
+    opacity_total: i32,
 }
 
 impl Default for CharacterEffects {
@@ -212,6 +229,10 @@ impl Default for CharacterEffects {
             blink_interval: 0,
             blink_phase: 0,
             blink_auto_flash: false,
+            opacity_to: 0,
+            opacity_from: 0,
+            opacity_remaining: 0,
+            opacity_total: 0,
         }
     }
 }
@@ -238,6 +259,13 @@ impl CharacterEffects {
                 self.shake_half_period = half_period.max(1);
                 self.shake_counter = self.shake_half_period.wrapping_mul(2);
             }
+            CharacterEffect::Opacity { offset, frames } => {
+                // The offset reached so far is where the new change starts.
+                self.opacity_from = self.opacity_offset();
+                self.opacity_to = offset;
+                self.opacity_remaining = frames;
+                self.opacity_total = frames;
+            }
             CharacterEffect::Blink {
                 color,
                 interval,
@@ -260,8 +288,24 @@ impl CharacterEffects {
         if self.flash_remaining > 0 {
             self.flash_remaining = self.flash_remaining.saturating_sub(1);
         }
+        if self.opacity_remaining > 0 {
+            self.opacity_remaining = self.opacity_remaining.saturating_sub(1);
+        }
         self.tick_shake();
         self.tick_blink();
+    }
+
+    /// The offset the draw adds to the character's opacity (type 4):
+    /// `to - (to - from) × remaining / max(total, 1)`.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "the divisor is `opacity_total.max(1)`, at least 1"
+    )]
+    pub fn opacity_offset(&self) -> i32 {
+        let span = self.opacity_to.wrapping_sub(self.opacity_from);
+        self.opacity_to.wrapping_sub(
+            span.wrapping_mul(self.opacity_remaining.max(0)) / self.opacity_total.max(1),
+        )
     }
 
     /// The blink's phase (the character step): one more frame into a cycle of `2 ×
@@ -379,6 +423,8 @@ impl CharacterEffects {
     /// True when the character is drawn as it is.
     pub fn is_idle(&self) -> bool {
         self.flash_remaining <= 0
+            && self.opacity_offset() == 0
+            && self.opacity_remaining <= 0
             && self.blink_interval <= 0
             && self.shake_times <= 0
             && self.shake_offset == (0, 0)
@@ -714,5 +760,37 @@ mod tests {
         let seen = offsets(&mut effects, 10_000);
         assert_eq!(seen[9_996..], [(0, 0), (-4, 0), (0, 0), (4, 0)]);
         assert!(effects.shake_times >= ENDLESS_SHAKE - 1);
+    }
+
+    #[test]
+    fn the_opacity_offset_eases_from_where_it_is_to_the_target() {
+        // Confirmed in Game.exe: `to - (to - from) × remaining / total`, the count dropping once a step.
+        let mut effects = CharacterEffects::default();
+        assert_eq!(effects.opacity_offset(), 0);
+        effects.apply(CharacterEffect::Opacity {
+            offset: -255,
+            frames: 0,
+        });
+        assert_eq!(effects.opacity_offset(), -255, "no frames: at once");
+        effects.apply(CharacterEffect::Opacity {
+            offset: 0,
+            frames: 50,
+        });
+        assert_eq!(effects.opacity_offset(), -255);
+        for _ in 0..25 {
+            effects.tick();
+        }
+        assert_eq!(effects.opacity_offset(), -127);
+        // A change in the middle starts from the value reached.
+        effects.apply(CharacterEffect::Opacity {
+            offset: -255,
+            frames: 10,
+        });
+        assert_eq!(effects.opacity_offset(), -127);
+        for _ in 0..10 {
+            effects.tick();
+        }
+        assert_eq!(effects.opacity_offset(), -255);
+        assert!(!effects.is_idle(), "a hidden character keeps its effect");
     }
 }
