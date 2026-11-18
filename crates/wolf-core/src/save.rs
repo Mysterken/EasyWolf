@@ -362,15 +362,36 @@ impl Saves {
         if data.camera.is_none() {
             return Err(NativeSkip::NoGameState);
         }
-        let base = self.base(path, magic, data)?;
-        let mut stream = base.native_stream().map_err(|_| NativeSkip::NoBase)?;
-        let report = stream
-            .patch(data, self.encoding)
-            .map_err(|refusal| match refusal {
-                PatchRefusal::Map { .. } => NativeSkip::Map,
-                PatchRefusal::EventIds => NativeSkip::Events,
-                PatchRefusal::TileSize => NativeSkip::TileSize,
-            })?;
+        let patched = |base: &Rc<NativeSave>| {
+            let mut stream = base.native_stream().map_err(|_| NativeSkip::NoBase)?;
+            let report = stream
+                .patch(data, self.encoding)
+                .map_err(|refusal| match refusal {
+                    PatchRefusal::Map { .. } => NativeSkip::Map,
+                    PatchRefusal::EventIds => NativeSkip::Events,
+                    PatchRefusal::TileSize => NativeSkip::TileSize,
+                })?;
+            Ok::<_, NativeSkip>((stream, report))
+        };
+        // A base of another build, or of a map the engine's state does not fit, is
+        // not written over: the save is rebuilt from a fresh base.
+        // When no fresh base can be built, the reason the original base was skipped stays.
+        let rebuilt = |skip: NativeSkip| {
+            let base = self.fresh_base(magic, data).map_err(|_| skip)?;
+            let (stream, report) = patched(&base)?;
+            Ok::<_, NativeSkip>((base, stream, report))
+        };
+        let (base, stream, report) = match self.base(path, magic, data) {
+            Ok(base) => match patched(&base) {
+                Ok((stream, report)) => (base, stream, report),
+                Err(skip @ (NativeSkip::Map | NativeSkip::Events | NativeSkip::TileSize)) => {
+                    rebuilt(skip)?
+                }
+                Err(skip) => return Err(skip),
+            },
+            Err(skip @ NativeSkip::Layout) => rebuilt(skip)?,
+            Err(skip) => return Err(skip),
+        };
         let keys = [self.random(), self.random(), self.random()];
         let container = match base.container {
             NativeContainer::V2 => NativeContainer::V2,

@@ -768,3 +768,54 @@ fn a_global_number_past_the_ids_is_none() {
     assert_eq!(global_number(0, u32::MAX), Some(u32::MAX));
     assert_eq!(global_number(1, u32::MAX), None);
 }
+
+/// A running game of a decoded layout, with the tiles and tileset a rebuild needs.
+fn running_game() -> SaveData {
+    SaveData {
+        camera: Some((0, 0)),
+        map_id: 5,
+        tiles: MapTiles::from_rows((2, 2, 3), &[0; 12]),
+        tileset: Some(MapTileset {
+            chip: "MapChip/Base.png".to_owned(),
+            autotile_chips: vec![String::new(); 31],
+            passability: vec![0],
+        }),
+        ..saved()
+    }
+}
+
+#[test]
+fn a_base_of_another_build_or_map_is_replaced_by_a_fresh_base() {
+    let memory = MemorySaves::new();
+    let data = running_game();
+    // A save of the 0x9E build is in the folder; the game is the 0xA0 one.
+    let first = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0x9E));
+    assert_eq!(
+        first.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::NativeRebuilt
+    );
+    let other_build = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0xA0));
+    assert_eq!(
+        other_build.write_save(2, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::NativeRebuilt
+    );
+    let written = NativeSave::parse(&memory.file("Save/SaveData02.sav").unwrap()).unwrap();
+    assert_eq!(written.header.version_magic, 0xA0);
+
+    // Another map than the base's: the save is rebuilt, not a snapshot.
+    let mut elsewhere = data.clone();
+    elsewhere.map_id += 1;
+    let same_build = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0xA0));
+    let outcome = same_build.write_save(3, DEFAULT_SAVE_PATH, &elsewhere);
+    assert!(
+        matches!(outcome, SaveWrite::Native | SaveWrite::NativeRebuilt),
+        "{outcome:?}"
+    );
+    // Without the tiles there is nothing to rebuild from: the snapshot stays.
+    let mut bare = data;
+    bare.tiles = None;
+    assert_eq!(
+        other_build.write_save(4, DEFAULT_SAVE_PATH, &bare),
+        SaveWrite::Snapshot(NativeSkip::Map)
+    );
+}

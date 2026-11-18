@@ -818,13 +818,19 @@ fn cdb_row(
 
 /// The picture a command 150 made by hand in the layout's `Game.exe`
 /// (`native_picture_templates`), for a picture the base does not hold; `None`
-/// for the UTF-8 3.x game, which has no such record, and the v2 game, which has no
+/// for the v2.1 game, which has no
 /// native stream. The owner's two pictures differ only in the rows the
 /// writer sets, so one record serves any id.
 fn owner_template(layout: StateLayout) -> Option<Picture> {
     let record = match layout {
-        StateLayout::Version200 | StateLayout::Version300Utf8 => return None,
+        StateLayout::Version200 => return None,
         StateLayout::Version224 => SAMPLE_PICTURE,
+        StateLayout::Version300Utf8 => {
+            // The same record as the v2.2 one, bar the flag byte the UTF-8 3.x stream lacks.
+            let mut picture = Picture::from_record(SAMPLE_PICTURE, StateLayout::Version224).ok()?;
+            picture.raw_flag_37c.bytes = Vec::new();
+            return Some(picture);
+        }
         StateLayout::Version300 => V3_PICTURE,
     };
     Picture::from_record(record, layout).ok()
@@ -921,6 +927,7 @@ fn write_picture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture::{PictureLook, PictureTraits};
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -937,7 +944,43 @@ mod tests {
             // The trailing flag is set, with its 13 words.
             assert_eq!(picture.raw_flag_37c.bytes.len(), 1 + 13 * 4, "{layout:?}");
         }
-        assert_eq!(owner_template(StateLayout::Version300Utf8), None);
+        assert_eq!(owner_template(StateLayout::Version200), None);
+        // The UTF-8 3.x record is the v2.2 one without the trailing flag.
+        let utf8 = owner_template(StateLayout::Version300Utf8).unwrap();
+        assert!(utf8.raw_flag_37c.bytes.is_empty());
+        let record = utf8.record(StateLayout::Version300Utf8);
+        assert_eq!(
+            Picture::from_record(&record, StateLayout::Version300Utf8),
+            Ok(utf8)
+        );
+    }
+
+    #[test]
+    fn a_fresh_utf8_base_keeps_the_pictures_shown() {
+        let shown = |id| RestoredPicture {
+            id,
+            source: PictureSource::File(format!("Picture/P{id}.png")),
+            pattern: 0,
+            look: PictureLook::default(),
+            z_order: 0,
+            show_order: 0,
+            traits: PictureTraits::default(),
+        };
+        let data = SaveData {
+            pictures: Some(vec![shown(4), shown(2)]),
+            ..SaveData::default()
+        };
+        let layout = StateLayout::Version300Utf8;
+        let mut stream = NativeStream::fresh(layout, WolfEncoding::Utf8, None).unwrap();
+        assert!(stream.pictures.is_empty());
+        stream.patch_pictures(&data, Text(WolfEncoding::Utf8));
+        let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+        let ids: Vec<_> = reread.pictures.iter().map(|p| p.id).collect();
+        assert_eq!(ids, [2, 4]);
+        assert_eq!(
+            reread.pictures[0].text.text(WolfEncoding::Utf8),
+            "Picture/P2.png"
+        );
     }
 
     /// Word 17 is, the caller line slot that holds the rank here.
