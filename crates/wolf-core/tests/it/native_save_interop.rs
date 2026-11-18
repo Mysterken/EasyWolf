@@ -250,3 +250,75 @@ fn a_v3_save_built_in_memory_roundtrips() {
     assert_eq!((bytes[6], bytes[8], bytes[9]), (0x55, 0x03, 9));
     assert_eq!(NativeSave::parse(&bytes).unwrap(), native);
 }
+
+/// A brand-new `Save/System.sav` written by command 222 is a Game.exe save of the game's build,
+/// not the engine's snapshot: it opens, holds the variables written, and reads 1 from the
+/// save-read check. Synthetic, so it covers every decoded layout, not one confirmed build.
+#[test]
+fn a_missing_system_sav_is_created_as_a_native_save() {
+    for (magic, container_is_v3) in [(0x7D, false), (0x80, false), (0x9E, true), (0xA0, true)] {
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone()))
+            .with_native_magic(Some(magic))
+            .with_title("Game");
+        assert!(memory.file(SYSTEM_PATH).is_none());
+        assert!(saves.set_int(0, SYSTEM_PATH, 2_000_005, 42), "{magic:#x}");
+        assert!(
+            saves.set_string(0, SYSTEM_PATH, 3_000_002, "Cleared"),
+            "{magic:#x}"
+        );
+        let written = memory.file(SYSTEM_PATH).unwrap();
+        let native = NativeSave::parse(&written).unwrap_or_else(|e| panic!("{magic:#x}: {e:?}"));
+        assert_eq!(native.header.version_magic, magic);
+        assert_eq!(
+            matches!(native.container, NativeContainer::V3 { .. }),
+            container_is_v3,
+            "{magic:#x}"
+        );
+        assert_eq!(native.get_int(2_000_005), Some(42), "{magic:#x}");
+        assert_eq!(
+            native.get_string(3_000_002).as_deref(),
+            Some("Cleared"),
+            "{magic:#x}"
+        );
+        assert_eq!(saves.int(0, SYSTEM_PATH, 2_000_005), 42, "{magic:#x}");
+        assert_eq!(saves.string(0, SYSTEM_PATH, 3_000_002), "Cleared");
+        assert_eq!(
+            saves.int(0, SYSTEM_PATH, 9_000_000 + SYSTEM_SAVE_READ_CHECK as i32),
+            1,
+            "{magic:#x}"
+        );
+        // The engine's sidecar of pictures is not needed for a stream that holds them.
+        assert!(NativeSave::parse(&written).unwrap().native_stream().is_ok());
+    }
+}
+
+/// A build whose layout is not decoded, or a host that gave no magic, keeps the snapshot
+/// fallback for a missing file.
+#[test]
+fn a_missing_save_of_an_unknown_build_is_the_snapshot() {
+    for magic in [None, Some(0x01)] {
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(magic);
+        assert!(saves.set_int(0, SYSTEM_PATH, 2_000_005, 42));
+        let written = memory.file(SYSTEM_PATH).unwrap();
+        assert!(NativeSave::parse(&written).is_err());
+        assert_eq!(saves.int(0, SYSTEM_PATH, 2_000_005), 42);
+    }
+}
+
+/// The declared bank capacities size the variable store of a created save.
+#[test]
+fn a_created_save_holds_the_declared_bank_capacities() {
+    let memory = MemorySaves::new();
+    let mut banks = [10usize; 10];
+    banks[2] = 300;
+    let saves = Saves::new(Rc::new(memory.clone()))
+        .with_native_magic(Some(0x9E))
+        .with_bank_capacities(Some(banks));
+    assert!(saves.set_int(0, SYSTEM_PATH, 2_200_250, 9));
+    assert_eq!(saves.int(0, SYSTEM_PATH, 2_200_250), 9);
+    let native = NativeSave::parse(&memory.file(SYSTEM_PATH).unwrap()).unwrap();
+    assert_eq!(native.get_int(2_200_299), Some(0));
+    assert_eq!(native.get_int(2_300_010), None);
+}

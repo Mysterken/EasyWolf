@@ -117,6 +117,9 @@ pub struct Saves {
     /// The game's title, for the header record of a save written with no
     /// base to copy it from ([`NativeSave::fresh_base`]).
     title: String,
+    /// The game's declared bank capacities, for the variable store of a save
+    /// written with no base to copy it from ([`NativeSave::fresh_base`]).
+    bank_capacities: Option<[usize; 10]>,
     /// The source of the container's keys, salt and swap bytes.
     entropy: Option<SaveEntropy>,
     /// How many bytes the default source gave.
@@ -218,6 +221,7 @@ impl Saves {
             encoding: WolfEncoding::default(),
             native_magic: None,
             title: String::new(),
+            bank_capacities: None,
             entropy: None,
             drawn: Rc::default(),
             last: Rc::default(),
@@ -229,6 +233,14 @@ impl Saves {
     /// title from with `title`: the game's title.
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
+        self
+    }
+
+    /// The same saves, sizing the variable store of a save written with no
+    /// base to copy it from with the game's declared bank capacities
+    /// (`None`: the build's defaults).
+    pub fn with_bank_capacities(mut self, banks: Option<[usize; 10]>) -> Self {
+        self.bank_capacities = banks;
         self
     }
 
@@ -446,6 +458,32 @@ impl Saves {
             .map_err(|_| NativeSkip::NoBase)
     }
 
+    /// A save with the state of a game that has never been saved, in a
+    /// container of fresh keys and entropy, for a build whose layout is
+    /// decoded; `None` for any other build.
+    fn fresh_native(&self) -> Option<NativeSave> {
+        let magic = self.native_magic?;
+        let layout = StateLayout::from_magic(magic)?;
+        let banks = self.bank_capacities.as_ref().map(|banks| banks.as_slice());
+        let base = NativeSave::fresh_base(layout, &self.title, self.encoding, banks)
+            .ok()?
+            .with_version_magic(magic);
+        let keys = [self.random(), self.random(), self.random()];
+        let container = match base.container {
+            NativeContainer::V2 => NativeContainer::V2,
+            NativeContainer::V3 { .. } => NativeContainer::V3 {
+                salt: self.random(),
+                byte11: self.random(),
+                byte14: self.random(),
+            },
+        };
+        Some(
+            NativeSave::new(base.header.clone(), base.state().to_vec(), keys)
+                .with_container(container)
+                .with_encoding(self.encoding),
+        )
+    }
+
     /// The newest `SaveDataNN.sav` of `path`'s folder that is a Game.exe
     /// save: the latest modification, the highest slot among equals.
     fn newest_in_folder(&self, path: &str) -> Option<Rc<NativeSave>> {
@@ -579,6 +617,7 @@ impl Saves {
         self.update(
             slot,
             path,
+            0,
             |native| native.set_int(var, value),
             |data| data.variables.set_int(SAVE_SCOPE, var, value),
         )
@@ -589,20 +628,28 @@ impl Saves {
         if is_map_self(var) || is_common_self(var) {
             return false;
         }
+        let strings = match VarRef::decode(var) {
+            VarRef::String(n) => to_usize(n).saturating_add(1),
+            _ => 0,
+        };
         self.update(
             slot,
             path,
+            strings,
             |native| native.set_string(var, value),
             |data| data.variables.set_string(var, value),
         )
     }
 
     /// Applies a change to the save of `slot` and `path` and writes it back:
-    /// `native` for a Game.exe save, `engine` for the engine's.
+    /// `native` for a Game.exe save, `engine` for the engine's. A Game.exe
+    /// save is first grown to hold `strings` global strings, as a patch
+    /// grows the list to the last one set.
     fn update(
         &self,
         slot: i32,
         path: &str,
+        strings: usize,
         native: impl FnOnce(&mut NativeSave) -> bool,
         engine: impl FnOnce(&mut SaveData) -> bool,
     ) -> bool {
@@ -612,8 +659,15 @@ impl Saves {
         let bytes = match self.read(slot, path) {
             Some(bytes) => bytes,
             // Game.exe starts from a fresh save when it writes to a file that
-            // does not exist, and writes that file out.
+            // does not exist, and writes that file out. For a build whose
+            // layout is decoded, that is a Game.exe save.
             None => {
+                if let Some(mut fresh) = self.fresh_native() {
+                    if let Some(grown) = fresh.with_strings(strings) {
+                        fresh = grown;
+                    }
+                    return native(&mut fresh) && files.write(&file, &fresh.to_bytes());
+                }
                 let mut fresh = SaveData::default();
                 fresh.variables.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
                 if !self.save(slot, path, &fresh) {
@@ -627,6 +681,9 @@ impl Saves {
         };
         let kept = kept_pictures(files.as_ref(), &file, &bytes);
         if let Ok(mut save) = self.native(&bytes) {
+            if let Some(grown) = save.with_strings(strings) {
+                save = grown;
+            }
             if !native(&mut save) {
                 return false;
             }
@@ -1073,6 +1130,22 @@ impl NativeSave {
     pub fn with_version_magic(mut self, magic: u16) -> Self {
         self.header.version_magic = magic;
         self
+    }
+
+    /// The same save grown to hold `count` global strings, the new ones
+    /// empty; `None` when it already does or its stream does not read.
+    fn with_strings(&self, count: usize) -> Option<Self> {
+        if count == 0 || self.variable_layout().ok()?.strings.len() >= count {
+            return None;
+        }
+        let mut stream = self.native_stream().ok()?;
+        let empty = RawText::from_text("", self.encoding);
+        stream.variables.strings.resize(count, empty);
+        Some(
+            Self::new(self.header.clone(), stream.write(), self.keys)
+                .with_container(self.container)
+                .with_encoding(self.encoding),
+        )
     }
 
     /// The same save, written back as `container`.

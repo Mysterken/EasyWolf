@@ -17,6 +17,7 @@ impl EngineHost {
             .with_encoding(self.events.world.text_encoding)
             .with_native_magic(self.start.system_info.native_save_magic)
             .with_title(&self.start.title)
+            .with_bank_capacities(self.events.world.databases.bank_capacities())
     }
 
     /// Installs the game folder (the parent of `Data`; event paths read

@@ -1065,6 +1065,8 @@ impl EngineHost {
         // archives) come from the game's files.
         host.set_game_folder(Rc::new(MemoryGameFolder::new(host.files.clone())));
         host.events.world.databases = loaded.databases;
+        host.events.world.saves = std::mem::take(&mut host.events.world.saves)
+            .with_bank_capacities(host.events.world.databases.bank_capacities());
         host.events.refresh_map_loop();
         host.watch_event_sheets();
         host.events.world.common_events = loaded.common_events;
