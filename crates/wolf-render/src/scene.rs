@@ -189,8 +189,10 @@ pub fn render_scene_with(
     {
         layer.clear(Color::TRANSPARENT);
         draw(&mut layer, camera, scene);
-        zoom_layer(&mut layer, center, percent, Color::TRANSPARENT);
-        composite(framebuffer, &layer);
+        if !is_blank(&layer) {
+            zoom_layer(&mut layer, center, percent, Color::TRANSPARENT);
+            composite(framebuffer, &layer);
+        }
         if index == 0 {
             (insets.over_ground)(framebuffer);
         }
@@ -250,8 +252,11 @@ pub fn render_scene_stacked(
             (Some((center, percent)), Some(layer)) => {
                 layer.clear(Color::TRANSPARENT);
                 draw(layer, camera, scene);
-                zoom_layer(layer, center, percent, Color::TRANSPARENT);
-                composite(framebuffer, layer);
+                // A pass that drew nothing (no panorama, no character) has nothing to zoom.
+                if !is_blank(layer) {
+                    zoom_layer(layer, center, percent, Color::TRANSPARENT);
+                    composite(framebuffer, layer);
+                }
             }
             _ => draw(framebuffer, camera, scene),
         }
@@ -352,6 +357,11 @@ fn draw_characters_and_triangles(
         draw_entity(framebuffer, camera, entity, view.texture, tile_size);
     }
     triangles_to(framebuffer, rows.end);
+}
+
+/// Whether every pixel of `layer` is transparent.
+fn is_blank(layer: &FrameBuffer) -> bool {
+    layer.pixels.iter().all(|pixel| pixel.a == 0)
 }
 
 /// `layer` over `dest`, pixel by pixel.

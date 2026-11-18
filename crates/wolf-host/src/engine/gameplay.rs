@@ -806,10 +806,29 @@ impl EngineHost {
             .extend_aspect
             .filter(|_| self.events.world.map_zoom.is_neutral())
             .map(|aspect| Camera2D::extended_size(aspect, nominal.0, nominal.1));
+        let zoom = &self.events.world.map_zoom;
         match extended {
             Some(extended) => self
                 .camera
                 .update_extended(target_x, target_y, map_w, map_h, extended),
+            // A map zoomed in keeps the part of the screen the zoom shows on the map, not the
+            // whole screen (`follow_camera_zoomed`); the interpreter's camera follows it too.
+            None if zoom.percent() > 100 => {
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::as_conversions,
+                    reason = "map and screen sizes are a few thousand pixels, exact in i32"
+                )]
+                let (camera_x, camera_y) = wolf_core::screen::follow_camera_zoomed(
+                    (target_x, target_y),
+                    (nominal.0 as i32, nominal.1 as i32),
+                    (map_w as i32, map_h as i32),
+                    zoom.center(),
+                    zoom.percent(),
+                );
+                self.camera.x = camera_x;
+                self.camera.y = camera_y;
+            }
             None => self.camera.update(target_x, target_y, map_w, map_h),
         }
     }
