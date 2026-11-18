@@ -986,6 +986,18 @@ impl Pictures {
         let was_linked = self.shown.get(&id).is_some_and(|p| p.link_to_scroll);
         let shifted = change.linked_for(was_linked, self.camera);
         let change = &shifted;
+        // A picture fading out (command 150 erase with a duration) is brought back by a new show
+        // as a new picture would appear, not left to finish its erase: a save screen that fades
+        // its pictures out, saves, and shows them again a few frames later, inside the fade. It
+        // keeps its effects, drawing order and age, as a show over a shown picture does.
+        let revived = self
+            .shown
+            .get(&id)
+            .filter(|picture| picture.erasing)
+            .map(|picture| (picture.effects, picture.z_order, picture.shown_at));
+        if revived.is_some() {
+            self.shown.remove(&id);
+        }
         let mut picture = match self.shown.remove(&id) {
             Some(mut picture) => {
                 if change.free_transform.is_none() {
@@ -998,10 +1010,14 @@ impl Pictures {
                 picture
             }
             None => {
-                let (effects, z_order) = self
-                    .erased_in_tick
-                    .remove(&id)
-                    .unwrap_or((PictureEffects::default(), 0));
+                let (effects, z_order) = revived.map_or_else(
+                    || {
+                        self.erased_in_tick
+                            .remove(&id)
+                            .unwrap_or((PictureEffects::default(), 0))
+                    },
+                    |(effects, z_order, _)| (effects, z_order),
+                );
                 let mut full =
                     change.apply_to(&PictureLook::default(), change.free_transform.is_none());
                 full.free_transform = change.free_transform;
@@ -1017,9 +1033,11 @@ impl Pictures {
                     z_order,
                     motion: None,
                     erasing: false,
-                    shown_at: self.next_shown,
+                    shown_at: revived.map_or(self.next_shown, |(_, _, at)| at),
                 };
-                self.next_shown = self.next_shown.saturating_add(1);
+                if revived.is_none() {
+                    self.next_shown = self.next_shown.saturating_add(1);
+                }
                 picture.transition(full, change.duration);
                 picture
             }

@@ -925,6 +925,12 @@ impl SystemInfo {
     /// | 14 show choice window | 1 | 1 |
     /// | 26 / 27 choice margins | `min(width, height) / 30` | `14 / divisor` |
     /// | 125 font thickness | 5 | 5 |
+    /// | 40 keyboard input X | `trunc(width × 4.7 / 20)` | `trunc(tile × 4.7)` |
+    /// | 41 keyboard input Y | `trunc(height × 12.5 / 15)` | `trunc(tile × 12.5)` |
+    ///
+    /// Variables 40 and 41 are the 16-bit words the key input draw reads (v3.691); a
+    /// game that never writes them (a name entry) has its typed text drawn at
+    /// (75, 200) in a 320 x 240 game. The screen branch is divided by the multiplier like 5 and 6.
     ///
     /// The divisor is [`Self::draw_multiplier`]. Below version 2.30 the
     /// margins are -999. The Sample Game starts with 160, 68, a base font size of 12 and margins of 8.
@@ -933,14 +939,14 @@ impl SystemInfo {
         reason = "`m` and the tile branch divisor are at least 1, and the products are of two \
                   `i32` values widened to `i64`"
     )]
-    pub fn window_defaults(&self) -> [(u32, i32); 12] {
+    pub fn window_defaults(&self) -> [(u32, i32); 14] {
         let m = i64::from(self.resolution_multiplier.max(1));
         let (width, height) = (
             i64::from(self.screen_width) * m,
             i64::from(self.screen_height) * m,
         );
         let tile = i64::from(self.tile_size);
-        let (icon_x, icon_y, margin) = if !self.windows_use_tile_branch() {
+        let (icon_x, icon_y, margin, key_input) = if !self.windows_use_tile_branch() {
             #[allow(
                 clippy::cast_possible_truncation,
                 clippy::cast_precision_loss,
@@ -948,8 +954,17 @@ impl SystemInfo {
                 reason = "the game truncates a float; `height` is a screen height times the \
                           multiplier, far below the 2^53 an f64 holds exactly"
             )]
-            let icon_y = (height as f64 * 4.3 / 15.0) as i64;
-            (width / 2 / m, icon_y / m, width.min(height) / 30 / m)
+            let (icon_y, key_x, key_y) = (
+                (height as f64 * 4.3 / 15.0) as i64,
+                (width as f64 * 4.7 / 20.0) as i64,
+                (height as f64 * 12.5 / 15.0) as i64,
+            );
+            (
+                width / 2 / m,
+                icon_y / m,
+                width.min(height) / 30 / m,
+                (key_x / m, key_y / m),
+            )
         } else {
             #[allow(
                 clippy::cast_possible_truncation,
@@ -958,11 +973,16 @@ impl SystemInfo {
                 reason = "the game truncates a float; `tile` is a tile size, far below the 2^53 \
                           an f64 holds exactly"
             )]
-            let icon_y = (tile as f64 * 4.3) as i64;
+            let (icon_y, key_x, key_y) = (
+                (tile as f64 * 4.3) as i64,
+                (tile as f64 * 4.7) as i64,
+                (tile as f64 * 12.5) as i64,
+            );
             (
                 10 * tile,
                 icon_y,
                 LEGACY_WINDOW_MARGIN / self.tile_branch_divisor(),
+                (key_x, key_y),
             )
         };
         let margin = if self.compat.choice_margins_enabled {
@@ -998,6 +1018,8 @@ impl SystemInfo {
             (SYSTEM_CHOICE_MARGIN_X, int(margin)),
             (SYSTEM_CHOICE_MARGIN_Y, int(margin)),
             (SYSTEM_FONT_THICKNESS, 5),
+            (SYSTEM_KEYBOARD_INPUT_X, word(key_input.0)),
+            (SYSTEM_KEYBOARD_INPUT_Y, word(key_input.1)),
         ]
     }
 

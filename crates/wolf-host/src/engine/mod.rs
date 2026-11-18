@@ -292,13 +292,14 @@ pub struct PendingTransfer {
 #[derive(Debug)]
 enum FollowUp {
     /// Command 220 loaded a save: its tiles and actors replace the map's, and
-    /// the hero faces `direction` (a numpad digit) with the opacity the save held (`None`: an
-    /// engine save, which leaves it).
+    /// the hero faces `direction` (a numpad digit) with the opacity and the move speed the save
+    /// held (`None`: an engine save, which leaves them).
     LoadedGame {
         events: Vec<wolf_core::SavedEvent>,
         tiles: Option<wolf_core::MapTiles>,
         direction: u8,
         hero_opacity: Option<u8>,
+        hero_move_speed: Option<u8>,
         followers: Vec<wolf_core::FollowerPlace>,
     },
     /// Command 174: the start map is on screen as a new game's.
@@ -1264,6 +1265,7 @@ impl EngineHost {
                 events,
                 tiles,
                 hero_opacity,
+                hero_move_speed,
                 hero_half_tile,
                 followers,
             }) => self.transfer_waiting(
@@ -1274,6 +1276,7 @@ impl EngineHost {
                     tiles,
                     direction,
                     hero_opacity,
+                    hero_move_speed,
                     followers,
                 },
             ),

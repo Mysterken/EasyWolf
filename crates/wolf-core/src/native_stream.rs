@@ -474,6 +474,10 @@ pub struct MapRecord {
 /// Where the route instruction pointer sits in [`Character::raw_counters`], which starts: after the four words.
 pub const ROUTE_INDEX_AT: usize = 8;
 
+/// Where the move speed sits in [`Character::raw_counters`]: the second of its first four
+/// words, after the move type.
+pub const MOVE_SPEED_AT: usize = 2;
+
 /// The 11 words and the vector that close the map record of a `0x7D` stream.
 const V200_WORDS_RUN: &str = "+0x8ec … +0x914";
 const V200_VECTOR_RUN: &str = "+0x8cc vector";

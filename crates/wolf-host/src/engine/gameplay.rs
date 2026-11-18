@@ -374,6 +374,7 @@ impl EngineHost {
                 tiles,
                 direction,
                 hero_opacity,
+                hero_move_speed,
                 followers,
             } => {
                 if moved {
@@ -403,6 +404,12 @@ impl EngineHost {
                 // fades her out): she is as the save held her, not as that event left her.
                 if let Some(opacity) = hero_opacity {
                     self.events.hero.opacity = opacity;
+                }
+                // Likewise the move speed: a game-over event can leave the hero
+                // at speed 1, and Continue must not carry that into the loaded game.
+                if let Some(speed) = hero_move_speed {
+                    self.events.hero.move_speed = speed;
+                    self.player.set_move_speed(speed);
                 }
             }
             FollowUp::ReturnToTitle => self.finish_return_to_title(),
