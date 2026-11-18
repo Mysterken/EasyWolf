@@ -41,10 +41,11 @@ fn game_dat(settings: Vec<u8>, words: Vec<u16>) -> WolfGameDat {
     }
 }
 
-/// The Sample Game's `Game.dat` words and first ten settings bytes.
+/// The Sample Game's `Game.dat` words (saved by editor 3.73: word 18 is 373) and first ten
+/// settings bytes.
 fn sample_game() -> WolfGameDat {
     let words = vec![
-        0, 1, 1, 2, 2, 4, 4, 8, 8, 16, 16, 32, 32, 64, 64, 10_000, 320, 240, 369, 0, 0, 27_000,
+        0, 1, 1, 2, 2, 4, 4, 8, 8, 16, 16, 32, 32, 64, 64, 10_000, 320, 240, 373, 0, 0, 27_000,
         1_000,
     ];
     game_dat(vec![16, 8, 8, 1, 60, 1, 1, 3, 0, 1], words)
@@ -61,7 +62,9 @@ fn sys_115_follows_a_pinned_editor_version() {
     // A v3.30 game's Game.dat pins 330 and its start map compares it.
     assert_eq!(with_version(330), (330, 330));
     assert_eq!(with_version(300), (300, 300));
-    assert_eq!(with_version(10_000), (10_000, 369), "\"Latest\"");
+    // "Latest" resolves to the saving editor's version (the sample's word 18 is 373), and
+    // variable 115 keeps Game.exe's own.
+    assert_eq!(with_version(10_000), (373, 369), "\"Latest\"");
     assert_eq!(with_version(299), (299, 369), "before the v3 line");
     assert_eq!(with_version(0), (0, 369));
     let mut vars = VariableStore::new();
@@ -141,7 +144,7 @@ fn reads_the_sample_games_values() {
         SystemInfo {
             window_active: true,
             test_play: false,
-            adjusted_version: 10_000,
+            adjusted_version: 373,
             game_exe_version: 369,
             screen_width: 320,
             screen_height: 240,
@@ -822,24 +825,83 @@ fn v2_0x_games_take_the_legacy_choice_window() {
     assert!(SystemInfo::from_game_dat(&game_dat(vec![16], words)).legacy_choice_window);
 }
 
+/// A `Game.dat` whose word 15 is "Latest" (10 000), with the given header text mode, footer and
+/// word 18 (`None`: a file that stops after word 17).
+fn latest_game(utf8: bool, footer: u8, saved_editor_version: Option<u16>) -> WolfGameDat {
+    let mut words = vec![0; 18];
+    words[15] = 10_000;
+    if let Some(version) = saved_editor_version {
+        words.push(version);
+    }
+    let mut game = game_dat(vec![32], words);
+    game.is_utf8 = utf8;
+    game.footer_byte = footer;
+    game
+}
+
 #[test]
-fn latest_adjusted_version_normalizes_for_pre_v230_footers() {
-    for footer in [0xC2, 0xC3] {
-        let mut game = game_dat(vec![32], vec![0; 16]);
-        game.footer_byte = footer;
-        game.words[15] = 10_000;
-        let info = SystemInfo::from_game_dat(&game);
+fn latest_adjusted_version_is_229_when_the_header_is_not_utf8() {
+    // Probed on Game.exe 3.691: header byte 9 other than 'U' reads 229 whatever the footer.
+    for footer in [0xC2, 0xC3, 0xC4] {
+        for saved in [None, Some(222), Some(373)] {
+            let info = SystemInfo::from_game_dat(&latest_game(false, footer, saved));
+            assert_eq!(info.adjusted_version, PRE_V230_ADJUSTED_VERSION);
+            assert_eq!(info.adjusted_version, 229);
+            assert!(info.legacy_choice_window, "footer {footer:#04X}");
+        }
+    }
+}
+
+#[test]
+fn latest_adjusted_version_is_the_saving_editors_version_for_utf8_data_floored_at_330() {
+    // Game.exe 3.691 read 330 for UTF-8 data saved by 3.06 whatever the footer; the early-3.x
+    // footer (0xC3) is held back, see the next test.
+    for footer in [0xC2, 0xC4] {
+        let info = SystemInfo::from_game_dat(&latest_game(true, footer, Some(300)));
+        assert_eq!(info.adjusted_version, 330, "footer {footer:#04X}");
+    }
+    // Saved by 3.39 and by 3.73: the word 18 itself.
+    for saved in [339, 373] {
+        let info = SystemInfo::from_game_dat(&latest_game(true, 0xC4, Some(saved)));
+        assert_eq!(info.adjusted_version, i32::from(saved));
+    }
+    // A UTF-8 file that stops before word 18 keeps Game.exe's own start value (369).
+    let short = SystemInfo::from_game_dat(&latest_game(true, 0xC4, None));
+    assert_eq!(short.adjusted_version, GAME_EXE_VERSION);
+}
+
+#[test]
+fn utf8_latest_data_with_the_early_3x_footer_stays_on_229() {
+    // Era-gated: the bundled exe of a corpus game with footer 0xC3 and UTF-8 text was confirmed to
+    // read 229, which 3.691's own probe (330) contradicts. Confirmed on that one exe only; other
+    // eras unverified, so the pre-3.30 value stands for the shape.
+    for saved in [None, Some(0), Some(300), Some(319), Some(373)] {
+        let info = SystemInfo::from_game_dat(&latest_game(true, 0xC3, saved));
         assert_eq!(info.adjusted_version, PRE_V230_ADJUSTED_VERSION);
-        assert_eq!(info.adjusted_version, 229);
-        assert!(info.legacy_choice_window);
+        assert!(!info.compat.erase_resets_effects && !info.compat.picture_move_preserves_link);
+    }
+}
 
-        // A missing word defaults to "Latest" and normalizes the same.
-        let mut short = game_dat(vec![32], vec![0; 15]);
-        short.footer_byte = footer;
-        assert_eq!(SystemInfo::from_game_dat(&short).adjusted_version, 229);
+#[test]
+fn utf8_data_saved_by_editor_3_39_runs_with_the_later_gates_closed() {
+    // The gates that open after 3.39 follow the resolved version, not "Latest".
+    let old = SystemInfo::from_game_dat(&latest_game(true, 0xC4, Some(339))).compat;
+    assert!(old.erase_resets_effects && old.picture_move_preserves_link);
+    assert!(!old.choice_reads_key_input, "363");
+    assert!(!old.erase_halts_move_route, "369");
+    assert!(!old.find_path_defaults_to_map_loop, "373");
+    let new = SystemInfo::from_game_dat(&latest_game(true, 0xC4, Some(373))).compat;
+    assert_eq!(new, CompatProfile::latest());
+    // 330 keeps only the 330 gates.
+    let v306 = SystemInfo::from_game_dat(&latest_game(true, 0xC4, Some(300))).compat;
+    assert!(v306.erase_resets_effects && !v306.erase_halts_move_route);
+}
 
-        // Below "Latest" the word stands.
-        for version in [0, 300] {
+#[test]
+fn a_word_below_latest_stands_whatever_the_header() {
+    for utf8 in [false, true] {
+        let mut game = latest_game(utf8, 0xC3, Some(373));
+        for version in [0, 300, 369] {
             game.words[15] = version;
             assert_eq!(
                 SystemInfo::from_game_dat(&game).adjusted_version,
@@ -847,10 +909,15 @@ fn latest_adjusted_version_normalizes_for_pre_v230_footers() {
             );
         }
     }
-    // The v2.30+ footer keeps "Latest".
-    let info = SystemInfo::from_game_dat(&sample_game());
-    assert_eq!(info.adjusted_version, 10_000);
-    assert!(!info.legacy_choice_window);
+}
+
+#[test]
+fn variable_115_stays_on_game_exes_own_version_for_latest_data() {
+    // Not probed: only word 15 was read, so the raw word still decides variable 115.
+    for (utf8, saved) in [(false, Some(222)), (true, Some(300)), (true, Some(339))] {
+        let info = SystemInfo::from_game_dat(&latest_game(utf8, 0xC4, saved));
+        assert_eq!(info.game_exe_version, GAME_EXE_VERSION);
+    }
 }
 
 #[test]
@@ -868,7 +935,7 @@ fn events_cannot_overwrite_them() {
     for (n, value) in [
         (111, 1),
         (112, 0),
-        (114, 10_000),
+        (114, 373),
         (115, 369),
         (116, 320),
         (156, 0),

@@ -103,6 +103,10 @@ fn speed_table(words: &[u16], first: usize) -> [u16; 7] {
 
 /// `Game.dat` word holding the adjusted version (sys 114).
 const WORD_ADJUSTED_VERSION: usize = 15;
+/// `Game.dat` word holding the version of the editor that last saved the file
+/// (Game.exe 3.691 starts it at its own [`GAME_EXE_VERSION`] and a file shorter than 19 words
+/// leaves it there).
+const WORD_SAVED_EDITOR_VERSION: usize = 18;
 /// `Game.dat` words holding the screen width and height (sys 116, 117).
 const WORD_SCREEN_WIDTH: usize = 16;
 const WORD_SCREEN_HEIGHT: usize = 17;
@@ -524,15 +528,25 @@ const NO_CHOICE_MARGIN: i32 = -999;
 /// `0xC4` 2.20 and later).
 pub const V2_GAME_DAT_FOOTER: u8 = 0xC2;
 
-/// The `Game.dat` footer byte of WOLF RPG Editor 2.20 and later data (the
-/// header byte 9 `'U'` is present exactly then). Game.exe normalizes a
-/// "Latest" adjusted version only for files with another footer.
+/// The `Game.dat` footer byte of data the editor saved from version 3.30 on (3.06 data carries
+/// `0xC3`). Game.exe 3.691 only validates the footer (`0xC2..=0xC4` load, `0xC5` does not);
+/// the "Latest" adjusted version does not depend on it (see [`SystemInfo::from_game_dat`]).
 pub const V230_GAME_DAT_FOOTER: u8 = 0xC4;
 
 /// The adjusted version (`0xE5`) Game.exe substitutes for a "Latest"
-/// ([`LATEST_ADJUSTED_VERSION`]) word when the footer is not
-/// [`V230_GAME_DAT_FOOTER`].
+/// ([`LATEST_ADJUSTED_VERSION`]) word when the `Game.dat` header's text-mode byte (byte 9) is
+/// not `'U'` (UTF-8), that is, for data a 2.x editor wrote.
 pub const PRE_V230_ADJUSTED_VERSION: i32 = 229;
+
+/// The `Game.dat` footer byte of data a 3.0x/3.1x editor saved (UTF-8 text, footer `0xC3`).
+/// Such data keeps the pre-3.30 adjusted version for a "Latest" word: that is what the bundled
+/// `Game.exe` of one corpus game was confirmed to do, while a probe on `Game.exe` 3.691 reads 330
+/// for the same shape. Era-gated here until the older builds are probed.
+pub const V3_EARLY_GAME_DAT_FOOTER: u8 = 0xC3;
+
+/// The lowest adjusted version Game.exe gives UTF-8 "Latest" data: a file saved by an editor
+/// older than 3.30 reads as 3.30.
+pub const UTF8_LATEST_FLOOR_VERSION: i32 = 330;
 
 /// The values behind system variables 111..=119.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -785,16 +799,23 @@ impl SystemInfo {
         let resolution = |pixels: u32| i32::try_from(pixels).unwrap_or(i32::MAX);
         // A game built for one editor version (300..10_000) expects that
         // version in Sys[115]; "Latest" (10_000) expects Game.exe's own.
+        // Game.exe 3.691 resolves a "Latest" word from the header's text-mode byte, never the
+        // footer: a file that is not UTF-8 reads 229; a UTF-8 file reads the version of the
+        // editor that saved it (at least 3.30). A word below "Latest" stands. Confirmed and probed
+        // on 3.691 only. UTF-8 data with the early-3.x footer (`0xC3`) stays on 229: the bundled
+        // exe of such a game was confirmed to do that, and 3.691's 330 is not verified for it.
         let raw_adjusted_version = word(WORD_ADJUSTED_VERSION, defaults.adjusted_version);
-        let adjusted_version = if game.footer_byte != V230_GAME_DAT_FOOTER
-            && raw_adjusted_version >= LATEST_ADJUSTED_VERSION
-        {
-            PRE_V230_ADJUSTED_VERSION
-        } else {
+        let adjusted_version = if raw_adjusted_version < LATEST_ADJUSTED_VERSION {
             raw_adjusted_version
+        } else if game.is_utf8 && game.footer_byte != V3_EARLY_GAME_DAT_FOOTER {
+            word(WORD_SAVED_EDITOR_VERSION, GAME_EXE_VERSION).max(UTF8_LATEST_FLOOR_VERSION)
+        } else {
+            PRE_V230_ADJUSTED_VERSION
         };
-        let game_exe_version = if (300..defaults.adjusted_version).contains(&adjusted_version) {
-            adjusted_version
+        // Sys[115] keeps following the raw word: the probe read word 15, not variable 115, so a
+        // "Latest" file still reports Game.exe's own version there.
+        let game_exe_version = if (300..defaults.adjusted_version).contains(&raw_adjusted_version) {
+            raw_adjusted_version
         } else {
             defaults.game_exe_version
         };
