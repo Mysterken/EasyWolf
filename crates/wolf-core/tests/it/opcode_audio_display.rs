@@ -119,8 +119,16 @@ fn a_face_prefix_is_stripped_and_written_to_system_variable_0() {
         shown_with_face("@999999999\nx"),
         (vec!["x".to_owned()], 999_999_999)
     );
-    // Not a prefix: left in the text, system variable 0 untouched.
-    for raw in ["@\nHi", "@x\nHi", "@12 \nHi", "@1234567890\nHi", "Hi\n@5\n"] {
+    // Game.exe reads the line with atoi and checks no digit: a sign, trailing text or no
+    // number at all is still a face line.
+    assert_eq!(shown_with_face("@-1\nHi"), (vec!["Hi".to_owned()], -1));
+    assert_eq!(shown_with_face("@12 \nHi"), (vec!["Hi".to_owned()], 12));
+    for raw in ["@\nHi", "@x\nHi"] {
+        assert_eq!(shown_with_face(raw), (vec!["Hi".to_owned()], 0), "{raw:?}");
+    }
+    // Not a prefix (over 9 bytes, or not the first line): left in the text, system variable 0
+    // untouched.
+    for raw in ["@1234567890\nHi", "Hi\n@5\n"] {
         assert_eq!(shown_with_face(raw), (vec![raw.to_owned()], 7), "{raw:?}");
     }
 }
