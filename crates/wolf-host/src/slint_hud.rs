@@ -630,6 +630,9 @@ fn engine_art(engine: &FontEngine, text: &str, scale: f32) -> Image {
     // A row and a quarter: the cell's descender room.
     let height = u32::try_from(size + size / 4).unwrap_or(1);
     let mut frame = FrameBuffer::new(width, height);
+    // A new buffer is opaque black; the component tints this image by its alpha, so an opaque
+    // ground would turn the whole cell into a solid block.
+    frame.clear(Color::TRANSPARENT);
     let paint = GlyphPaint::new(Color::WHITE);
     let mut pen = 0i32;
     for c in text.chars() {
@@ -1088,6 +1091,33 @@ mod tests {
             "{size:?} vs {wanted}"
         );
         assert!(size.height >= 12);
+    }
+
+    #[test]
+    fn an_image_of_text_is_clear_around_its_glyphs_so_the_tint_does_not_fill_the_cell() {
+        let mut engine = FontEngine::new();
+        engine
+            .load_font_bytes(0, &wolf_render::test_font::synthetic_font("Test"))
+            .unwrap();
+        let mut hud = SlintHud::new();
+        hud.set_engine_fonts(Some(Rc::new(RefCell::new(engine))));
+        let mut japanese = snapshot(HudTab::Pictures);
+        japanese.rows = vec![row("\u{3042} \u{3042}")];
+        hud.show_panel((1280, 720), 1.0, &japanese, 0, 0, tools());
+        let cell = hud
+            .rows_model
+            .row_data(0)
+            .unwrap()
+            .cells
+            .row_data(0)
+            .unwrap();
+        let pixels = cell.art.to_rgba8().expect("a pixel image");
+        let clear = pixels.as_slice().iter().filter(|p| p.a == 0).count();
+        assert!(clear > 0, "an opaque ground makes a solid block");
+        assert!(
+            clear < pixels.as_slice().len(),
+            "and the glyphs must leave ink"
+        );
     }
 
     #[test]
