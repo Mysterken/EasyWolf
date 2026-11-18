@@ -530,7 +530,49 @@ enum SystemField {
     I8,
     /// A `u16` read as a signed word (`movsx`).
     I16,
+    /// A little-endian `i32`.
     I32,
+}
+
+impl SystemField {
+    /// Writes `value` at `at` of `bytes` as the getter reads it back (a narrow field keeps the
+    /// low bits, as Game.exe's setter does); false when the run is too short.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "the narrow fields truncate as Game.exe's setter does"
+    )]
+    fn write(self, bytes: &mut [u8], at: usize, value: i32) -> bool {
+        let (width, le): (usize, [u8; 4]) = match self {
+            Self::I8 => (1, i32::from(value as i8).to_le_bytes()),
+            Self::I16 => (2, i32::from(value as i16).to_le_bytes()),
+            Self::I32 => (4, value.to_le_bytes()),
+        };
+        match bytes.get_mut(at..at.saturating_add(width)) {
+            Some(slot) => {
+                slot.copy_from_slice(&le[..width]);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Writes the system variables of `variables` the run `name` holds into `bytes`, each from the
+/// value in `held` (a variable the engine never held stays as the run has it). Variable 37 is
+/// not in this table: its run is patched on its own.
+pub(crate) fn write_system_fields(
+    name: &str,
+    bytes: &mut [u8],
+    held: &std::collections::HashMap<u32, i32>,
+) {
+    for &(n, run, at, field) in &SYSTEM_FIELDS {
+        if run == name
+            && let Some(&value) = held.get(&n)
+        {
+            field.write(bytes, at, value);
+        }
+    }
 }
 
 /// The system variables the system block holds: the variable, the run and

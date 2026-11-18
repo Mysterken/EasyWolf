@@ -21,7 +21,7 @@ use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE};
 use crate::native_stream::{
     CdbRow, CdbType, Character, EventTail, MapEvent, NativeStream, Picture, RawText, SystemPart,
     V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT,
-    V200_WINDOW_VARIABLES, v200_follower_spacing_at, word_run_mut,
+    V200_WINDOW_VARIABLES, v200_follower_spacing_at, word_run_mut, write_system_fields,
 };
 use crate::picture::{PictureSource, RestoredPicture};
 use crate::save::{
@@ -413,6 +413,10 @@ impl NativeStream {
                             }
                         }
                     }
+                    // The v2.24 and v3 layouts hold the window, message and choice variables in
+                    // runs of their own: the live values go in, or a load would bring back the
+                    // base's (the message text at the base's corner, not where the game put it).
+                    write_system_fields(raw.name, &mut raw.bytes, &data.variables.system);
                     // System variable 37, the follower spacing, is a 16-bit word.
                     if raw.name == "+0x978"
                         && let Some(at) = raw.bytes.get_mut(..2)
@@ -1039,6 +1043,47 @@ mod tests {
                 "{layout:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_window_message_and_choice_variables_are_written_into_the_system_block() {
+        // A game that moves the message text (a window of pictures of its own) saves with the text
+        // where it put it: the base's corner would bring the text back outside the window.
+        let text = Text(WolfEncoding::ShiftJis);
+        let held = [
+            (1, 130),
+            (2, 386),
+            (3, -1),
+            (4, 140),
+            (5, 320),
+            (6, 137),
+            (7, 4),
+            (8, 22),
+            (14, 1),
+            (15, 9),
+            (16, 7),
+            (17, 3),
+            (18, 4),
+            (19, 5),
+        ];
+        for layout in [StateLayout::Version224, StateLayout::Version300] {
+            let mut data = SaveData::default();
+            data.variables.system.extend(held);
+            let mut stream = NativeStream::fresh(layout, WolfEncoding::ShiftJis, None).unwrap();
+            stream.patch_system(&data, text);
+            let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+            let read: std::collections::HashMap<u32, i32> =
+                reread.system.system_variables().into_iter().collect();
+            for (n, value) in held {
+                assert_eq!(read.get(&n), Some(&value), "{layout:?} variable {n}");
+            }
+        }
+        // A variable the engine never held stays as the base has it.
+        let mut base =
+            NativeStream::fresh(StateLayout::Version300, WolfEncoding::ShiftJis, None).unwrap();
+        let before = base.system.system_variables();
+        base.patch_system(&SaveData::default(), text);
+        assert_eq!(base.system.system_variables(), before);
     }
 
     #[test]
