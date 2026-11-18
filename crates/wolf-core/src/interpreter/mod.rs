@@ -81,8 +81,8 @@ use crate::system_info::{
     SYSTEM_STRING_CHOICE_COUNT, SYSTEM_STRING_FIRST_CHOICE, SYSTEM_TILE_SIZE, is_read_only_system,
 };
 use crate::text_codes::{
-    Align, ExpandedText, FormatCode, TextSpan, encode_markers, expand, expand_regex_values,
-    expand_values,
+    Align, ExpandedText, FormatCode, InlineImage, TextSpan, encode_markers, expand,
+    expand_regex_values, expand_values,
 };
 use crate::tile_passability::TilePassability;
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
@@ -888,6 +888,42 @@ fn choice_colors(text: &ExpandedText) -> Vec<ChoiceColor> {
     colors
 }
 
+/// An inline icon or image (`\i[n]`, `\img[path]`) in a choice's text: drawn before the
+/// character `at` of the visible text (counted as [`ChoiceColor::from`] is), or after the last
+/// character when `at` is the text's length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoiceImage {
+    /// Index of the character of the visible text the image comes before.
+    pub at: usize,
+    /// The icon or image.
+    pub image: InlineImage,
+}
+
+/// The icons and images of `text`, in order, with where each comes among the characters of
+/// [`ExpandedText::plain`].
+fn choice_images(text: &ExpandedText) -> Vec<ChoiceImage> {
+    let mut images = Vec::new();
+    let mut at: usize = 0;
+    for (index, line) in text.lines.iter().enumerate() {
+        if index > 0 {
+            at = at.saturating_add(1);
+        }
+        for span in &line.spans {
+            match span {
+                TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => {
+                    at = at.saturating_add(text.chars().count());
+                }
+                TextSpan::Image(image) => images.push(ChoiceImage {
+                    at,
+                    image: image.clone(),
+                }),
+                _ => {}
+            }
+        }
+    }
+    images
+}
+
 /// An open choice prompt.
 ///
 /// Its texts are resolved when it opens, as the message window's are: a variable that changes
@@ -900,6 +936,9 @@ pub struct ChoicePrompt {
     /// The `\c[n]` codes of each of [`Self::options`] ([`ChoiceColor`]); none for a row in the
     /// default color.
     pub colors: Vec<Vec<ChoiceColor>>,
+    /// The icons and images of each of [`Self::options`] ([`ChoiceImage`]); none for a row of
+    /// plain text.
+    pub images: Vec<Vec<ChoiceImage>>,
     /// Index into [`Self::options`].
     pub cursor: usize,
     /// What a cancel does for this prompt.

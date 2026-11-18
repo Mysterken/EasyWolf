@@ -1040,6 +1040,79 @@ fn a_choice_option_without_a_color_code_takes_row_zero_of_the_text_colors() {
 }
 
 #[test]
+fn a_choice_row_with_an_image_makes_room_for_it_and_draws_it_after_its_text() {
+    let marker = Color::rgb(255, 128, 0);
+    let image = InlineImage::File("Marker.png".to_owned());
+    let mut images = no_images();
+    images.insert(image.clone(), solid(10, 8, marker));
+    let skin = NO_SKIN;
+    let style = WindowStyle {
+        skin: &skin,
+        images: &images,
+        fonts: fonts(),
+        scale: 1,
+    };
+    let rows = options(&["Home", "Shop"]);
+    let on_first = vec![vec![ChoiceImage {
+        at: 4,
+        image: image.clone(),
+    }]];
+    let plain = ChoiceLayout::new(&bitmap(), (320, 240), &rows, 0, SAMPLE_PLACEMENT).unwrap();
+    let widths = choice_image_widths(&on_first, style);
+    assert_eq!(widths, [10]);
+    let layout = ChoiceLayout::scaled_with_images(
+        &bitmap(),
+        (320, 240),
+        &rows,
+        &widths,
+        0,
+        SAMPLE_PLACEMENT,
+        1,
+    )
+    .unwrap();
+    assert_eq!(
+        layout.text_width,
+        plain.text_width + 10,
+        "the window holds the image"
+    );
+    let mut fb = FrameBuffer::new(320, 240);
+    let look = ChoiceLook {
+        cursor_shown: false,
+        ..ChoiceLook::default()
+    };
+    render_choices_with_images(
+        &mut fb,
+        (&rows, &[], &on_first),
+        0,
+        SAMPLE_PLACEMENT,
+        style,
+        look,
+    );
+    let first = (
+        layout.text.1 as u32,
+        layout.text.1 as u32 + layout.text_height,
+    );
+    let second = (
+        first.0 + layout.row_pitch as u32,
+        first.1 + layout.row_pitch as u32,
+    );
+    assert_eq!(
+        pixels_of(&fb, marker, first),
+        10 * 8,
+        "the image, whole, on its row"
+    );
+    assert_eq!(pixels_of(&fb, marker, second), 0, "and on no other");
+    // It starts where the text ends.
+    let text_end = layout.text.0 + bitmap().text_width(0, "Home", layout.text_height as i32);
+    let leftmost = (first.0..first.1)
+        .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| fb.pixels[(y * fb.width + x) as usize] == marker)
+        .map(|(x, _)| x as i32)
+        .min();
+    assert_eq!(leftmost, Some(text_end));
+}
+
+#[test]
 fn a_choice_row_with_a_color_draws_its_glyphs_in_it_and_the_next_row_in_the_default() {
     let red = Color::rgb(255, 0, 0);
     let green = Color::rgb(0, 200, 0);

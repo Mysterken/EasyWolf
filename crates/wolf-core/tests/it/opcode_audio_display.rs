@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use pretty_assertions::assert_eq;
+use wolf_core::InlineImage;
 use wolf_core::system_info::SYSTEM_STRING_FIRST_CHOICE;
 
 #[test]
@@ -917,6 +918,35 @@ fn a_color_code_in_the_middle_of_a_choice_starts_at_the_next_character() {
             ChoiceColor { from: 4, row: 0 }
         ]
     );
+}
+
+#[test]
+fn a_choice_keeps_its_icons_and_images_beside_the_plain_text() {
+    // Town menus end a row with a marker made of an inline image (`\s[5]` holding
+    // `\img[..]`): the shown text is the word alone, the image stands after its last character.
+    let prompt = [
+        choices(0x03, &["Home\\img[Marker.png]", "\\i[3]Shop", "Plain"]),
+        command(499, &[]),
+    ];
+    let (mut interpreter, mut vars) = run(&prompt);
+    interpreter.resume(NONE, &mut vars);
+    let shown = interpreter.choices().unwrap();
+    assert_eq!(shown.options, ["Home", "Shop", "Plain"]);
+    assert_eq!(
+        shown.images[0],
+        [ChoiceImage {
+            at: 4,
+            image: InlineImage::File("Marker.png".to_owned()),
+        }]
+    );
+    assert_eq!(
+        shown.images[1],
+        [ChoiceImage {
+            at: 0,
+            image: InlineImage::Icon(3),
+        }]
+    );
+    assert_eq!(shown.images[2], []);
 }
 
 #[test]

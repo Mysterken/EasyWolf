@@ -26,13 +26,13 @@
 //! ([`crate::text_layout`]) once the typewriter has shown the base, in their
 //! `SysDataBase` type 12 "Text Colors" row ([`WindowSkin::text_colors`]).
 
-use wolf_core::ChoiceColor;
 use wolf_core::choice_hit::{ChoiceHitForm, ChoiceHitLayout, ChoiceHitRow};
 use wolf_core::message::Reveal;
 use wolf_core::picture::BlendMode;
 use wolf_core::text_codes::{
     Align, DialogControl, ExpandedText, FormatCode, InlineImage, LayoutCode, TextLine, TextSpan,
 };
+use wolf_core::{ChoiceColor, ChoiceImage};
 
 use crate::color::Color;
 use crate::font::GLYPH_SIZE;
@@ -1120,12 +1120,28 @@ impl ChoiceLayout {
     /// presentation metrics.
     pub fn scaled(
         fonts: &FontEngine,
-        (screen_width, screen_height): (u32, u32),
+        screen: (u32, u32),
         options: &[String],
         cursor: usize,
         placement: ChoicePlacement,
         scale: u32,
     ) -> Option<Self> {
+        Self::scaled_with_images(fonts, screen, options, &[], cursor, placement, scale)
+    }
+
+    /// [`Self::scaled`] for options that hold icons and images: `image_widths[i]` is the width in
+    /// pixels the images of option `i` take on its row, beside its text (an option past the end
+    /// has none).
+    pub fn scaled_with_images(
+        fonts: &FontEngine,
+        (screen_width, screen_height): (u32, u32),
+        options: &[String],
+        image_widths: &[u32],
+        cursor: usize,
+        placement: ChoicePlacement,
+        scale: u32,
+    ) -> Option<Self> {
+        let image_width = |option: usize| image_widths.get(option).copied().unwrap_or(0);
         let (margin_x, margin_y) = placement.margin;
         let legacy_frame = LEGACY_FRAME.saturating_mul(scale.max(1));
         let (frame_x, frame_y) = match placement.legacy_tile {
@@ -1154,7 +1170,12 @@ impl ChoiceLayout {
         let options: Vec<(Align, String)> = options.iter().map(|o| split_align(o)).collect();
         let longest = options
             .iter()
-            .map(|(_, o)| u32::try_from(fonts.text_width(0, o, to_i32(cell))).unwrap_or(0))
+            .enumerate()
+            .map(|(i, (_, o))| {
+                u32::try_from(fonts.text_width(0, o, to_i32(cell)))
+                    .unwrap_or(0)
+                    .saturating_add(image_width(i))
+            })
             .max()
             .unwrap_or(0);
         let width = longest.min(max_width);
@@ -1171,9 +1192,13 @@ impl ChoiceLayout {
         let row_places = aligns
             .into_iter()
             .zip(&rows)
-            .map(|(align, row)| {
+            .enumerate()
+            .map(|(row_index, (align, row))| {
                 let used = fonts.text_width(0, row, to_i32(cell));
-                (align, u32::try_from(used).unwrap_or(0))
+                let used = u32::try_from(used)
+                    .unwrap_or(0)
+                    .saturating_add(image_width(first.saturating_add(row_index)));
+                (align, used)
             })
             .collect();
         let height = (shown * pitch).saturating_sub(spacing);
@@ -1401,11 +1426,53 @@ pub fn render_choices_colored(
     style: WindowStyle<'_>,
     look: ChoiceLook,
 ) {
+    render_choices_with_images(dest, (options, colors, &[]), cursor, placement, style, look);
+}
+
+/// The size an inline `image` is drawn at in a choice row: its own, times the screen's scale
+/// (`None` while it is not loaded).
+fn choice_image_size(style: WindowStyle<'_>, image: &ChoiceImage) -> Option<(i32, i32)> {
+    let (width, height) = image_size(style.images, &image.image)?;
+    let scale = to_i32(style.scale.max(1));
+    Some((
+        to_i32(width).saturating_mul(scale),
+        to_i32(height).saturating_mul(scale),
+    ))
+}
+
+/// The width the images of each option take on its row ([`ChoiceLayout::scaled_with_images`]).
+pub fn choice_image_widths(images: &[Vec<ChoiceImage>], style: WindowStyle<'_>) -> Vec<u32> {
+    images
+        .iter()
+        .map(|row| {
+            row.iter()
+                .filter_map(|image| choice_image_size(style, image))
+                .fold(0u32, |sum, (width, _)| {
+                    sum.saturating_add(u32::try_from(width).unwrap_or(0))
+                })
+        })
+        .collect()
+}
+
+/// [`render_choices_colored`] with the icons and images of the options (`\i[n]`, `\img[path]`):
+/// `images[i]` are those of `options[i]` ([`wolf_core::ChoiceImage`]; an option past the end of
+/// `images` has none). An image is drawn at its own size, scaled with the screen, on the row's
+/// bottom line before the character it stands at, and moves the text after it along.
+pub fn render_choices_with_images(
+    dest: &mut FrameBuffer,
+    (options, colors, images): (&[String], &[Vec<ChoiceColor>], &[Vec<ChoiceImage>]),
+    cursor: usize,
+    placement: ChoicePlacement,
+    style: WindowStyle<'_>,
+    look: ChoiceLook,
+) {
     let fonts = style.fonts;
-    let Some(layout) = ChoiceLayout::scaled(
+    let widths = choice_image_widths(images, style);
+    let Some(layout) = ChoiceLayout::scaled_with_images(
         fonts,
         (dest.width, dest.height),
         options,
+        &widths,
         cursor,
         placement,
         style.scale,
@@ -1447,8 +1514,36 @@ pub fn render_choices_colored(
         if text_color.a > 0 {
             let size = to_i32(layout.text_height);
             let runs = colors.get(index).map_or(&[][..], Vec::as_slice);
+            let row_images = images.get(index).map_or(&[][..], Vec::as_slice);
             let mut pen = layout.row_x(row);
+            // Draws the images that come before character `at`, moving the pen past each.
+            let mut next_image = 0;
+            let mut draw_images_before = |dest: &mut FrameBuffer, pen: &mut i32, at: usize| {
+                while let Some(image) = row_images.get(next_image).filter(|i| i.at <= at) {
+                    next_image += 1;
+                    let (Some((width, height)), Some(texture)) = (
+                        choice_image_size(style, image),
+                        style.images.get(&image.image),
+                    ) else {
+                        continue;
+                    };
+                    let top = row_y.saturating_add(size).saturating_sub(height);
+                    texture.blit_rect_stretched(
+                        dest,
+                        (
+                            *pen,
+                            top,
+                            pen.saturating_add(width),
+                            top.saturating_add(height),
+                        ),
+                        Rect::new(0, 0, texture.width, texture.height),
+                        u8::MAX,
+                    );
+                    *pen = pen.saturating_add(width);
+                }
+            };
             for (at, c) in line.chars().enumerate() {
+                draw_images_before(dest, &mut pen, at);
                 // The last code at or before this character holds.
                 let color = runs
                     .iter()
@@ -1457,6 +1552,8 @@ pub fn render_choices_colored(
                 fonts.draw_glyph(dest, (pen, row_y), 0, c, size, color);
                 pen = pen.saturating_add(fonts.advance(0, c, size));
             }
+            // Those after the last character.
+            draw_images_before(dest, &mut pen, usize::MAX);
         }
     }
 }

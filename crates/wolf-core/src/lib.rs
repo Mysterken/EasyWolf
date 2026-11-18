@@ -144,8 +144,8 @@ pub use fog::{
 pub use follower::Follower;
 pub use input::{InputSnapshot, KeyboardKeys, MouseState, dik_code};
 pub use interpreter::{
-    ChoiceCancel, ChoiceColor, ChoicePrompt, ControlInput, EventInterpreter, EventWorld,
-    InterpreterSignal, UnsupportedCommand,
+    ChoiceCancel, ChoiceColor, ChoiceImage, ChoicePrompt, ControlInput, EventInterpreter,
+    EventWorld, InterpreterSignal, UnsupportedCommand,
 };
 pub use key_input::{
     BasicKeyRead, BasicKeyReads, KeyDevice, KeyInput, KeyRequirements, MouseReadMode,

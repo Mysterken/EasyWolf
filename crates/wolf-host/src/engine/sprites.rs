@@ -354,11 +354,18 @@ impl EngineHost {
                     _ => None,
                 })
         };
+        let choice_images = || {
+            self.events
+                .shown_choices()
+                .into_iter()
+                .flat_map(|prompt| prompt.images.iter().flatten().map(|choice| &choice.image))
+        };
         let all_images = || {
             message
                 .into_iter()
                 .chain(pictures())
                 .flat_map(inline_images)
+                .chain(choice_images())
         };
         // Everything loaded or given up on: nothing to collect.
         if all_images().all(|image| {
