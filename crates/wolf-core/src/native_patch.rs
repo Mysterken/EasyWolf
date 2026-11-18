@@ -608,7 +608,15 @@ fn map_selves(base: &[Vec<Vec<i32>>], variables: &VariableStore) -> Vec<Vec<Vec<
                         u32::try_from(event).unwrap_or(u32::MAX),
                     );
                     let Some(values) = variables.self_vars.get(&key) else {
-                        return stored.to_vec();
+                        // The engine holds no entry for this event: its variables read 0, as the
+                        // game it is writing does. The base may be another game's save (the
+                        // newest of the folder), whose variables must not leak into this one,
+                        // or a read bookshelf would be gone from a new game's save.
+                        return stored
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &value)| if i < SELF_VARIABLE_COUNT { 0 } else { value })
+                            .collect();
                     };
                     let used = values
                         .iter()
@@ -942,18 +950,34 @@ mod tests {
     }
 
     #[test]
-    fn a_map_the_session_never_ran_keeps_the_base_self_variables() {
-        // Map 0 event 0 and map 1 event 1 hold values in the base; only map 1
-        // event 1 ran this session.
+    fn an_event_the_session_never_ran_reads_zero_whatever_the_base_held() {
+        // Map 0 event 0 and map 1 event 1 hold values in the base (the newest save of the
+        // folder, not this game's); only map 1 event 1 ran this session.
         let base = vec![vec![vec![7, 0, 3]], vec![vec![], vec![9]]];
         let mut variables = VariableStore::new();
         let mut ran = [0; SELF_VARIABLE_COUNT];
         ran[0] = 5;
         variables.self_vars.insert((1, 1), ran);
         let patched = map_selves(&base, &variables);
-        assert_eq!(patched[0], vec![vec![7, 0, 3]], "the unvisited map is kept");
+        assert_eq!(
+            patched[0],
+            vec![vec![0, 0, 0]],
+            "the unvisited map is the session's zeros, with the base's length"
+        );
         assert_eq!(patched[1][0], Vec::<i32>::new());
         assert_eq!(patched[1][1], vec![5], "the visited event is the session's");
+    }
+
+    #[test]
+    fn the_base_keeps_the_slots_past_the_engines_own() {
+        let mut stored = vec![1; SELF_VARIABLE_COUNT + 2];
+        stored[SELF_VARIABLE_COUNT + 1] = 42;
+        let base = vec![vec![stored]];
+        let patched = map_selves(&base, &VariableStore::new());
+        let mut expected = vec![0; SELF_VARIABLE_COUNT + 2];
+        expected[SELF_VARIABLE_COUNT] = 1;
+        expected[SELF_VARIABLE_COUNT + 1] = 42;
+        assert_eq!(patched[0][0], expected);
     }
 
     #[test]
