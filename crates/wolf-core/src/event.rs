@@ -747,6 +747,7 @@ impl EventRunner {
             lift: self.hero.lift(tile_size),
             pattern: i32::try_from(player.animation_column()).unwrap_or(1),
             moving: player.is_moving,
+            move_speed: self.hero.move_speed,
             shadow: 0,
             tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
             solid: false,
@@ -796,6 +797,7 @@ impl EventRunner {
                         i32::from(actor.pattern)
                     },
                     moving: actor.body.is_moving,
+                    move_speed: actor.move_speed,
                     shadow: page.map_or(0, |p| shadow_number(p.shadow_graphic)),
                     tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
                     solid: page.is_some_and(|p| actor.is_solid(p)) && !actor.is_erased(),

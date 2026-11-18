@@ -986,6 +986,9 @@ pub enum InterpreterSignal {
         /// The opacity the save's hero block holds (`None` for an engine save), which the host
         /// gives the hero back.
         hero_opacity: Option<u8>,
+        /// The move speed the save's hero block holds (`None` for an engine save), which the host
+        /// gives the hero back.
+        hero_move_speed: Option<u8>,
         /// The hero's exact half tile, which a Game.exe save holds (`None` for an engine
         /// save: the hero then stands on the tile `x`, `y`).
         hero_half_tile: Option<HalfPoint>,
@@ -2268,6 +2271,7 @@ impl EventInterpreter {
                             screen_tone: Some(*screen_tone),
                             bank_capacities: databases.bank_capacities(),
                             hero_opacity: None,
+                            hero_move_speed: Some(map_info.hero.move_speed),
                             hero_half_tile: Some(map_info.hero.position),
                             followers: map_info.followers.clone(),
                         };
@@ -2295,6 +2299,7 @@ impl EventInterpreter {
                             events: data.events.clone(),
                             tiles: data.tiles.clone(),
                             hero_opacity: data.hero_opacity,
+                            hero_move_speed: data.hero_move_speed,
                             hero_half_tile: data.hero_half_tile,
                             followers: data.followers.clone(),
                         };

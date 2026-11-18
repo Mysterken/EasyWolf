@@ -499,6 +499,9 @@ fn window_defaults_follow_the_screen_in_the_sample_game() {
             (26, 8),
             (27, 8),
             (125, 5),
+            // Keyboard input text: trunc(320 × 4.7 / 20), trunc(240 × 12.5 / 15).
+            (40, 75),
+            (41, 200),
         ]
     );
     assert_eq!(info.choice_center(), (160, 48));
@@ -579,6 +582,8 @@ fn the_choice_center_is_170_in_the_legacy_branch_whatever_settings_byte_35_says(
     let info = screen.with_legacy_windows(true);
     assert_eq!(info.choice_center(), (160, 85));
     assert_eq!(info.window_defaults()[4..6], [(5, 160), (6, 68)]);
+    // The tile branch's keyboard input text: trunc(16 × 4.7), 16 × 12.5.
+    assert_eq!(info.window_defaults()[12..], [(40, 75), (41, 200)]);
     // The file's byte 0 changes nothing.
     game.settings_bytes[35] = 0;
     assert_eq!(SystemInfo::from_game_dat(&game).choice_center(), (160, 48));
@@ -729,7 +734,10 @@ fn window_defaults_follow_the_tile_size_otherwise() {
             (14, 1),
             (26, 14),
             (27, 14),
-            (125, 5)
+            (125, 5),
+            // The keyboard input text: trunc(32 × 4.7) = trunc(150.4), 32 × 12.5.
+            (40, 150),
+            (41, 400),
         ]
     );
     assert_eq!(info.choice_center(), (320, 170));

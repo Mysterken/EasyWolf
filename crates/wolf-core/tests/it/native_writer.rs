@@ -706,6 +706,38 @@ fn the_heros_half_tile_is_written_and_read_back() {
     });
 }
 
+/// The hero's move speed is written to the stream's hero block and a load reads it back: a route
+/// (command 29) changes it, and a game-over event can leave it at 1, which a
+/// Continue has to replace with the speed the save held.
+#[test]
+fn the_heros_move_speed_is_written_and_read_back() {
+    let all_slots = slots();
+    all_slots.iter().for_each(|slot| {
+        let (memory, saves) = saves_with(slot);
+        let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        let before = data.hero_move_speed.expect("a native load holds the speed");
+        let wanted = if before == 1 { 5 } else { 1 };
+        data.hero_move_speed = Some(wanted);
+        assert_eq!(
+            saves.write_save(2, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::Native,
+            "{}",
+            slot.name
+        );
+        let written = stream_of(&memory.file("Save/SaveData02.sav").unwrap(), slot.encoding);
+        assert_eq!(
+            written.hero_block.hero.raw_counters.bytes[2..4],
+            i16::from(wanted).to_le_bytes(),
+            "{}",
+            slot.name
+        );
+        let reloaded = saves
+            .load(2, DEFAULT_SAVE_PATH)
+            .expect("the new slot loads");
+        assert_eq!(reloaded.hero_move_speed, Some(wanted), "{}", slot.name);
+    });
+}
+
 /// E2c: a bank's length is a constant of the game. A number beyond a bank,
 /// or in a bank the base lacks, is not written (the bank keeps the base's
 /// length) and the write reports it.

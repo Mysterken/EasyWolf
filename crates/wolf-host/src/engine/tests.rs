@@ -4219,6 +4219,7 @@ fn a_loaded_game_whose_map_is_still_downloading_waits_for_it() {
             tiles: None,
             direction: 4,
             hero_opacity: None,
+            hero_move_speed: None,
             followers: Vec::new(),
         },
     );
@@ -4252,6 +4253,7 @@ fn a_loaded_game_given_up_on_still_faces_where_it_was_saved() {
             tiles: None,
             direction: 6,
             hero_opacity: None,
+            hero_move_speed: None,
             followers: Vec::new(),
         },
     );
@@ -4274,6 +4276,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
             tiles: None,
             direction: 2,
             hero_opacity: Some(u8::MAX),
+            hero_move_speed: None,
             followers: Vec::new(),
         },
     );
@@ -4290,6 +4293,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
                 tiles: None,
                 direction: 2,
                 hero_opacity: saved,
+                hero_move_speed: None,
                 followers: Vec::new(),
             },
         );
@@ -4318,6 +4322,7 @@ fn a_load_of_the_map_already_shown_gives_its_events_back_their_pages() {
             tiles: None,
             direction: 2,
             hero_opacity: None,
+            hero_move_speed: None,
             followers: Vec::new(),
         },
         true,
@@ -4337,6 +4342,7 @@ fn a_loaded_game_waiting_for_its_map_gives_the_hero_her_opacity_when_it_arrives(
             tiles: None,
             direction: 2,
             hero_opacity: Some(u8::MAX),
+            hero_move_speed: None,
             followers: Vec::new(),
         },
     );
@@ -4362,6 +4368,7 @@ fn a_loaded_game_whose_map_the_archive_lacks_is_skipped_at_once() {
             tiles: None,
             direction: 8,
             hero_opacity: None,
+            hero_move_speed: None,
             followers: Vec::new(),
         },
     );

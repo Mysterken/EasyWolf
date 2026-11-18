@@ -19,9 +19,10 @@ use wolf_parsers::{DbRawDataRow, DbTypeDat};
 use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE};
 use crate::native_stream::{
-    CdbRow, CdbType, Character, EventTail, MapEvent, NativeStream, Picture, RawText, SystemPart,
-    V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT,
-    V200_WINDOW_VARIABLES, v200_follower_spacing_at, word_run_mut, write_system_fields,
+    CdbRow, CdbType, Character, EventTail, MOVE_SPEED_AT, MapEvent, NativeStream, Picture, RawText,
+    SystemPart, V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN,
+    V200_WINDOW_AT, V200_WINDOW_VARIABLES, v200_follower_spacing_at, word_run_mut,
+    write_system_fields,
 };
 use crate::picture::{PictureSource, RestoredPicture};
 use crate::save::{
@@ -312,6 +313,15 @@ impl NativeStream {
             hero.half_tile = wanted;
         }
         hero.direction = keep_direction(data.direction, hero.direction);
+        // The hero's move speed, which a route may have changed (command 29).
+        if let Some(speed) = data.hero_move_speed
+            && let Some(word) = hero
+                .raw_counters
+                .bytes
+                .get_mut(MOVE_SPEED_AT..MOVE_SPEED_AT.saturating_add(2))
+        {
+            word.copy_from_slice(&i16::from(speed).to_le_bytes());
+        }
         text.keep(&mut hero.graphic, data.party.sprite(0));
         for (slot, follower) in self.hero_block.followers.iter_mut().enumerate() {
             text.keep(

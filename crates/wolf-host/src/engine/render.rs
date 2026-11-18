@@ -423,7 +423,7 @@ impl EngineHost {
             self.render_windows();
             self.render_late_pictures();
             // Game.exe blends the frozen screen over the whole frame, windows and the pictures
-            // from 100,000 included (its draw, comes after the scene's, whose tail
+            // from 100,000 included (its draw comes after the scene's, whose tail
             // draws them): a load at boot fades the saved scene in from black instead of
             // showing its interface at full strength for the first frame.
             self.draw_transition();

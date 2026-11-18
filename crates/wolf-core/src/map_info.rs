@@ -117,6 +117,8 @@ pub struct CharacterInfo {
     pub pattern: i32,
     /// The character is walking between tiles (field 17).
     pub moving: bool,
+    /// The move speed the character steps at: the hero's is what a save holds.
+    pub move_speed: u8,
     /// The shadow sprite number: the active page's, -1 for none (255), 0
     /// for the hero and a map event with no page.
     pub shadow: i32,

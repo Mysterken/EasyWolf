@@ -46,7 +46,8 @@ use crate::map_info::FollowerPlace;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
 use crate::native_stream::{
-    Character, NativeStream, Picture, ROUTE_INDEX_AT, RawText, StateReader, SystemPart,
+    Character, MOVE_SPEED_AT, NativeStream, Picture, ROUTE_INDEX_AT, RawText, StateReader,
+    SystemPart,
 };
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{Corners, PictureLook, PictureSource, PictureTraits, RestoredPicture};
@@ -756,6 +757,11 @@ pub struct SaveData {
     /// an engine save, which leaves the hero as she is. A load puts it back, so a hero hidden
     /// by the event that ended in the load (the game over) is seen again.
     pub hero_opacity: Option<u8>,
+    /// The move speed the hero was saved with, read from a Game.exe save's hero block and
+    /// written to one; `None` for an engine save, which leaves the hero as she is. A load puts it
+    /// back, so a hero slowed by the event that ended in the load (a game-over event sets
+    /// speed 1 before its game over) walks at the saved speed again.
+    pub hero_move_speed: Option<u8>,
     /// The hero's exact half-tile position, read from a Game.exe save or taken from the map
     /// when saving; `None` for an engine save, which keeps [`Self::position`]'s tile only. A
     /// hero that walks half tiles stands on an odd one as often as an even one.
@@ -1655,6 +1661,9 @@ pub struct NativeCharacter {
     /// The opacity (the `0x7D` layout's): the first word of the run, clamped to
     /// `0..=255`; 255 when the run is short.
     pub opacity: u8,
+    /// The move speed (the second word of the counters run): clamped to `0..=255`;
+    /// 3, "Standard", when the run is short.
+    pub move_speed: u8,
 }
 
 /// The map record of the state stream.
@@ -1745,6 +1754,14 @@ impl NativeSave {
             opacity: c.raw_48_4a.bytes.first_chunk().map_or(u8::MAX, |b| {
                 u8::try_from(i16::from_le_bytes(*b).clamp(0, 255)).unwrap_or(u8::MAX)
             }),
+            move_speed: c
+                .raw_counters
+                .bytes
+                .get(MOVE_SPEED_AT..)
+                .and_then(|b| b.first_chunk())
+                .map_or(3, |b| {
+                    u8::try_from(i16::from_le_bytes(*b).clamp(0, 255)).unwrap_or(u8::MAX)
+                }),
             route_index: {
                 let index = c
                     .raw_counters
@@ -2216,6 +2233,7 @@ impl SaveData {
         );
         self.direction = numpad(state.hero.direction);
         self.hero_opacity = Some(state.hero.opacity);
+        self.hero_move_speed = Some(state.hero.move_speed);
         self.hero_half_tile = Some(HalfPoint {
             x: state.hero.half_tile.0,
             y: state.hero.half_tile.1,
@@ -2342,6 +2360,7 @@ impl SaveData {
             native_base: NativeBase::default(),
             bank_capacities: None,
             hero_opacity: None,
+            hero_move_speed: None,
             hero_half_tile,
             followers,
         })

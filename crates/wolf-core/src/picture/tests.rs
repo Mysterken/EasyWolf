@@ -536,6 +536,24 @@ fn a_move_does_not_bring_back_a_picture_that_is_fading_out() {
 }
 
 #[test]
+fn a_show_brings_back_a_picture_that_is_fading_out() {
+    // a save screen that fades its pictures out, saves, and shows them again inside the fade.
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(erase((1, 1), 4));
+    pictures.tick();
+    pictures.apply(show(1, 10, 20));
+    for _ in 0..8 {
+        pictures.tick();
+    }
+    let picture = pictures
+        .get(1)
+        .expect("the new show is not erased by the old fade");
+    assert_eq!((picture.look.x, picture.look.y), (10, 20));
+    assert_eq!(picture.look.opacity, 255);
+}
+
+#[test]
 fn ranges_and_delays() {
     let mut pictures = Pictures::new();
     for id in [10, 11, 12, 20] {
