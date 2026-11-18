@@ -690,6 +690,33 @@ fn extend_map_clamps_the_widened_view_to_the_map() {
 }
 
 #[test]
+fn a_zoomed_in_map_is_followed_by_the_part_of_the_screen_the_zoom_keeps() {
+    let mut host = host_with_a_parallel_event();
+    host.events.world.map_zoom.change(160, 120, 300, 0);
+    host.step();
+    let tile = host.tile_size as f32;
+    let (x, y) = host.player.render_position(tile);
+    let tile_size = host.tile_size;
+    let size = |tiles: u32| (tiles * tile_size) as i32;
+    let expected = wolf_core::screen::follow_camera_zoomed(
+        (x + tile / 2.0, y + tile / 2.0),
+        (320, 240),
+        (size(host.map.width), size(host.map.height)),
+        (160, 120),
+        300,
+    );
+    assert_eq!((host.camera.x, host.camera.y), expected);
+    // Back at actual size the plain clamp is back.
+    host.events.world.map_zoom.change(160, 120, 100, 0);
+    host.step();
+    let plain = wolf_core::screen::follow_camera(
+        (x + tile / 2.0, y + tile / 2.0),
+        (320, 240),
+        (size(host.map.width), size(host.map.height)),
+    );
+    assert_eq!((host.camera.x, host.camera.y), plain);
+}
+#[test]
 fn render_composes_the_extended_frame_and_the_front_end_shows_it() {
     let mut host = host_with_a_parallel_event();
     host.clear_color = Color::RED;

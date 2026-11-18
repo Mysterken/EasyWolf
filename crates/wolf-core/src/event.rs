@@ -40,7 +40,7 @@ use crate::parallel::{
 use crate::player::{DEFAULT_SPEED_TABLE, Player};
 use crate::random::SharedRandom;
 use crate::save::SavedEvent;
-use crate::screen::{CameraSpace, follow_camera};
+use crate::screen::{CameraSpace, follow_camera_zoomed};
 use crate::system_info::{
     NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_FOLLOWER_SPACING, SYSTEM_MESSAGE_SHOWING,
     SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y, SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
@@ -922,7 +922,13 @@ impl EventRunner {
         let (x, y) = player.render_position(tile_px);
         let map = |n: u32| i32::try_from(n).unwrap_or(i32::MAX).saturating_mul(tile);
         let map_size = (map(collision.map.width), map(collision.map.height));
-        let followed = follow_camera((x + tile_px / 2.0, y + tile_px / 2.0), screen, map_size);
+        let followed = follow_camera_zoomed(
+            (x + tile_px / 2.0, y + tile_px / 2.0),
+            screen,
+            map_size,
+            self.world.map_zoom.center(),
+            self.world.map_zoom.percent(),
+        );
         let (x, y) = self.world.screen_scroll.camera(followed);
         #[allow(
             clippy::cast_possible_truncation,

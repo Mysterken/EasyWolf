@@ -770,6 +770,45 @@ pub fn follow_camera(target: (f32, f32), screen: (i32, i32), map: (i32, i32)) ->
     )
 }
 
+/// [`follow_camera`] under a map zoom of `percent` around `center` (screen pixels). A zoom above
+/// 100 % shows only the part of the screen the zoom keeps, `[c - c / z, c + (screen - c) / z]`
+/// around the center `c` at zoom `z`, so that part, not the whole screen, is what stays on the
+/// map: a map as big as the screen can still be followed by the hero while it is zoomed in, and
+/// the zoom lands on the hero's surroundings instead of the screen's middle. A map smaller than
+/// that part is centered in it. Inferred from a game whose title zooms its screen-sized map to
+/// 300 %, whose native frame shows the clearing around the hero; not confirmed in `Game.exe`. At 100 %
+/// or less it is [`follow_camera`].
+pub fn follow_camera_zoomed(
+    target: (f32, f32),
+    screen: (i32, i32),
+    map: (i32, i32),
+    center: (i32, i32),
+    percent: i32,
+) -> (f32, f32) {
+    if percent <= 100 {
+        return follow_camera(target, screen, map);
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "pixel sizes round to `f32` on purpose, as the camera math is single precision"
+    )]
+    let axis = |target: f32, screen: i32, map: i32, center: i32| {
+        let (screen, map, center) = (screen as f32, map as f32, center as f32);
+        let zoom = percent as f32 / 100.0;
+        let low = -(center - center / zoom);
+        let high = map - center - (screen - center) / zoom;
+        if high < low {
+            (low + high) / 2.0
+        } else {
+            (target - screen / 2.0).clamp(low, high)
+        }
+    };
+    (
+        axis(target.0, screen.0, map.0, center.0),
+        axis(target.1, screen.1, map.1, center.1),
+    )
+}
 /// `to - (to - from) × remaining / total`, truncated; `to` when `total` is 0.
 #[allow(
     clippy::arithmetic_side_effects,
@@ -1018,6 +1057,37 @@ mod tests {
             follow_camera((50.0, 50.0), (320, 240), (200, 100)),
             (-60.0, -70.0)
         );
+    }
+
+    #[test]
+    fn a_zoomed_in_screen_sized_map_is_followed_around_the_hero() {
+        // 300 % around the screen's middle on a map as big as the screen: the part kept is the
+        // middle third, so the camera follows the hero (216, 152) unclamped.
+        assert_eq!(
+            follow_camera_zoomed((216.0, 152.0), (1280, 720), (1280, 720), (640, 360), 300),
+            (-424.0, -208.0)
+        );
+        // A hero near the corner stops where the kept part meets the map's edge.
+        let (x, y) = follow_camera_zoomed((0.0, 0.0), (1280, 720), (1280, 720), (640, 360), 300);
+        assert!((x + 426.666_66).abs() < 0.01 && (y + 240.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_zoomed_camera_is_the_plain_one_at_actual_size_and_zoomed_out() {
+        for percent in [100, 50, 1] {
+            assert_eq!(
+                follow_camera_zoomed((100.0, 100.0), (320, 240), (640, 480), (160, 120), percent),
+                follow_camera((100.0, 100.0), (320, 240), (640, 480)),
+            );
+        }
+    }
+
+    #[test]
+    fn a_map_smaller_than_the_zoomed_part_is_centered_in_it() {
+        // 200 % around (160, 120) keeps x 80..240: a 100 px map sits in the middle of it.
+        let (x, _) = follow_camera_zoomed((50.0, 50.0), (320, 240), (100, 100), (160, 120), 200);
+        // The kept part's left edge is camera + 80, its middle camera + 160.
+        assert_eq!(x + 160.0, 50.0);
     }
 
     #[test]
