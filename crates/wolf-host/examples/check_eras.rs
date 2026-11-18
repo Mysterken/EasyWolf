@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! check_eras [ROOT]
+//! check_eras --survey GAMES_DIR
 //! ```
 //!
 //! `ROOT` is the folder holding `.targets` (default: the current directory). A folder that is
@@ -12,13 +13,21 @@
 //! pre-2.30 choice window), `sysvar_37` (the follower spacing), the ticks run and `ok`/`FAIL`.
 //! Exits 1 when a present era fails to load, skips an opcode, records a fault or breaks an
 //! invariant, 0 otherwise.
+//!
+//! `--survey GAMES_DIR` boots nothing. For every game folder under `GAMES_DIR` it reads
+//! `BasicData/Game.dat` (a `.wolf` pack is read in memory only, nothing is written) and prints the
+//! footer, the text mode, the raw words 15 and 18, the `adjusted_version` the rule before the
+//! header-byte resolution gave, the one it gives now, and the `CompatProfile` flags that differ.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use wolf_core::InputSnapshot;
 use wolf_core::system_info::SYSTEM_FOLLOWER_SPACING;
+use wolf_core::system_info::{
+    LATEST_ADJUSTED_VERSION, PRE_V230_ADJUSTED_VERSION, V230_GAME_DAT_FOOTER,
+};
+use wolf_core::{CompatProfile, InputSnapshot, SystemInfo};
 use wolf_host::{AssetLoader, EngineHost, MemoryGameFolder, open_dir_files};
 use wolf_parsers::WolfGameDat;
 
@@ -33,9 +42,9 @@ const EXPECTED_SPACING: i32 = 2;
 const ERAS: &[(&str, &str)] = &[
     ("v2.02a_ja", ".targets/woditor_versions/v2.02a_ja"),
     ("v2.10_ja", ".targets/woditor_versions/v2.10_ja"),
+    ("v2.24z_en", ".targets/wolf_game_v224z_en"),
     ("v2.2961_ja", ".targets/woditor_versions/v2.2961_ja"),
     ("v3.06_ja", ".targets/woditor_versions/v3.06_ja"),
-    ("v3.396_ja", ".targets/woditor_versions/v3.396_ja"),
     ("sample_en", ".targets/fixtures/sample_en"),
     ("sample_ja", ".targets/fixtures/sample_ja"),
 ];
@@ -127,7 +136,139 @@ fn check(data_dir: &Path) -> Row {
     }
 }
 
+/// The `adjusted_version` the footer-based rule resolved before the header byte decided it.
+fn footer_rule_version(dat: &WolfGameDat, raw: i32) -> i32 {
+    if dat.footer_byte != V230_GAME_DAT_FOOTER && raw >= LATEST_ADJUSTED_VERSION {
+        PRE_V230_ADJUSTED_VERSION
+    } else {
+        raw
+    }
+}
+
+/// The folder a game's loader is given, for the three layouts the corpus holds.
+fn survey_data_dir(folder: &Path) -> Option<PathBuf> {
+    let data = folder.join("Data");
+    let has = |dir: &Path, wanted: &str| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                name == wanted
+            })
+    };
+    if data.join("BasicData").is_dir()
+        || data.join("basicdata").is_dir()
+        || has(&data, "basicdata.wolf")
+    {
+        Some(data)
+    } else if has(folder, "data.wolf") || has(folder, "basicdata.wolf") {
+        Some(folder.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// The compat flags that differ between two profiles, as `+name` (opened) or `-name` (closed).
+fn profile_diff(old: &CompatProfile, new: &CompatProfile) -> String {
+    let flags: [(&str, bool, bool); 5] = [
+        (
+            "erase_halts",
+            old.erase_halts_move_route,
+            new.erase_halts_move_route,
+        ),
+        (
+            "erase_resets",
+            old.erase_resets_effects,
+            new.erase_resets_effects,
+        ),
+        (
+            "pic_link",
+            old.picture_move_preserves_link,
+            new.picture_move_preserves_link,
+        ),
+        (
+            "path_loop",
+            old.find_path_defaults_to_map_loop,
+            new.find_path_defaults_to_map_loop,
+        ),
+        (
+            "choice_keys",
+            old.choice_reads_key_input,
+            new.choice_reads_key_input,
+        ),
+    ];
+    let diff: Vec<String> = flags
+        .iter()
+        .filter(|(_, was, now)| was != now)
+        .map(|(name, _, now)| format!("{}{name}", if *now { '+' } else { '-' }))
+        .collect();
+    if diff.is_empty() {
+        "-".to_owned()
+    } else {
+        diff.join(" ")
+    }
+}
+
+fn survey(games_dir: &Path) -> ExitCode {
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(games_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    folders.sort();
+    println!(
+        "{:<26} {:>6} {:>5} {:>6} {:>5} {:>5} {:>5}  gates old -> new",
+        "game", "footer", "utf8", "raw15", "w18", "old", "new"
+    );
+    for folder in folders {
+        let name = folder
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let Some(data_dir) = survey_data_dir(&folder) else {
+            continue;
+        };
+        let outcome = std::panic::catch_unwind(|| {
+            let files = open_dir_files(&data_dir);
+            let bytes = ["BasicData/Game.dat", "Game.dat"]
+                .iter()
+                .find_map(|path| files.read(path))?;
+            WolfGameDat::from_bytes(&bytes).ok()
+        });
+        let Ok(Some(dat)) = outcome else {
+            println!("{name:<26} unreadable (refused, packed with a key, or no Game.dat)");
+            continue;
+        };
+        let raw = dat
+            .words
+            .get(15)
+            .map_or(LATEST_ADJUSTED_VERSION, |&w| i32::from(w));
+        let w18 = dat.words.get(18).map_or(-1, |&w| i32::from(w));
+        let old = footer_rule_version(&dat, raw);
+        let new = SystemInfo::from_game_dat(&dat).adjusted_version;
+        let diff = profile_diff(
+            &CompatProfile::from_adjusted_version(old, dat.footer_byte),
+            &CompatProfile::from_adjusted_version(new, dat.footer_byte),
+        );
+        println!(
+            "{name:<26} {:>#6X} {:>5} {raw:>6} {w18:>5} {old:>5} {new:>5}  {diff}{}",
+            dat.footer_byte,
+            dat.is_utf8,
+            if old == new { "" } else { "   <- changed" },
+        );
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let first = args.next();
+    if first.as_deref() == Some("--survey") {
+        return survey(Path::new(&args.next().unwrap_or_else(|| ".".to_owned())));
+    }
     let root = std::env::args()
         .nth(1)
         .map_or_else(|| PathBuf::from("."), PathBuf::from);

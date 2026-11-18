@@ -125,9 +125,11 @@ fn the_v2_footer_keeps_the_legacy_choice_window_at_any_version() {
 
 #[test]
 fn a_game_dat_derives_its_profile_from_the_normalized_version() {
-    // A "Latest" word under a pre-2.20 footer is 229, below every 2.30 gate.
-    for footer in [V2_GAME_DAT_FOOTER, 0xC3] {
-        let info = SystemInfo::from_game_dat(&game_dat(footer, 10_000));
+    // A "Latest" word in a header that is not UTF-8 is 229, below every 2.30 gate, whatever the footer.
+    for footer in [V2_GAME_DAT_FOOTER, 0xC3, V230_GAME_DAT_FOOTER] {
+        let mut game = game_dat(footer, 10_000);
+        game.is_utf8 = false;
+        let info = SystemInfo::from_game_dat(&game);
         assert_eq!(info.adjusted_version, 229);
         assert_eq!(
             info.compat,
@@ -137,9 +139,12 @@ fn a_game_dat_derives_its_profile_from_the_normalized_version() {
         assert!(info.compat.legacy_choice_window());
         assert!(info.legacy_choice_window);
     }
-    // The same word under the 2.20+ footer is "Latest".
-    let latest = SystemInfo::from_game_dat(&game_dat(V230_GAME_DAT_FOOTER, 10_000));
-    assert_eq!(latest.adjusted_version, 10_000);
+    // The same word in a UTF-8 header is the version of the editor that saved the file; saved by
+    // 3.73 that opens every gate.
+    let mut saved_by_373 = game_dat(V230_GAME_DAT_FOOTER, 10_000);
+    saved_by_373.words.extend([0, 0, 373]);
+    let latest = SystemInfo::from_game_dat(&saved_by_373);
+    assert_eq!(latest.adjusted_version, 373);
     assert_eq!(latest.compat, CompatProfile::latest());
     assert!(!latest.legacy_choice_window);
 }

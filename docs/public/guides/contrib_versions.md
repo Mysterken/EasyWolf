@@ -46,15 +46,23 @@ Across versions, differences fall into two layers:
 
 | Signal | Where It Comes From | What It Distinguishes |
 | :--- | :--- | :--- |
-| `adjusted_version` | `Game.dat` `words[15]` (System Variable `114`) | Editor compatibility target (`200`, `224`, `300`, `330`, `369`, `10000` for *"Latest"*). |
-| `footer_byte` | Final format marker of `Game.dat` | `0xC2` (`v2.0x`), `0xC3` (`v2.1x`), `0xC4` (`v2.20+`). |
+| `adjusted_version` | `Game.dat` `words[15]` (System Variable `114`) | Editor compatibility target (`200`, `224`, `300`, `330`, `369`). A word of `10000` (*"Latest"*) is resolved at load from the header's text-mode byte and `words[18]`, see below. |
+| `footer_byte` | Final format marker of `Game.dat` | `0xC2`, `0xC3` or `0xC4`. It is the value the editor wrote when it last saved the file, so it follows the editor that authored the data, not the `Game.exe` that runs it. In the sample data shipped with the official editors, `v2.02a` through `v2.2961` carry `0xC2`, `v3.06` carries `0xC3`, and `v3.396` and later carry `0xC4`; a game saved with a newer editor can carry a higher value than its runtime era suggests. |
 | `settings_bytes.len()` & `is_utf8` | Settings byte vector length & text mode byte | Legacy settings defaults (such as pre-`v2.30` zero-volume behavior, line spacing fallbacks, and native save magic deduction). |
 
-### Watch Out for `"Latest"` (`10_000`) in Pre-`0xC4` Games
+### How `"Latest"` (`10_000`) Is Resolved
 
-Older editors sometimes write `10_000` (*"Latest"*) into `words[15]` while still writing a pre-`v2.20` `Game.dat` footer (`0xC2` or `0xC3`). When `footer_byte != 0xC4` and `raw_adjusted_version >= 10_000`, `Game.exe` normalizes `adjusted_version` to `229` (`PRE_V230_ADJUSTED_VERSION`).
+Editors often write `10_000` (*"Latest"*) into `words[15]`. `Game.exe` replaces it at load, and the decision is made by the **header's text-mode byte** (byte 9 of `Game.dat`), not by the footer (probed on `Game.exe` v3.691, raw word `10_000` only):
 
-`SystemInfo::from_game_dat` performs this normalization once on load so downstream gates treat those builds as pre-`2.30` data rather than bleeding `v3.x` behavior into `v2.1x` games.
+| Header byte 9 | `adjusted_version` becomes | Typical data |
+| :--- | :--- | :--- |
+| not `'U'` (not UTF-8) | `229` (`PRE_V230_ADJUSTED_VERSION`) | files a `v2.x` editor wrote |
+| `'U'` (UTF-8), footer not `0xC3` | `max(words[18], 330)`, where `words[18]` is the version of the editor that saved the file (`369` when the file is too short to carry it) | `v3.x` data: a `3.06`-era file with a `0xC4` footer reads `330`, by `3.39` reads `339`, by `3.68` reads `368` |
+| `'U'` (UTF-8), footer `0xC3` | `229` | data a `3.0x`/`3.1x` editor saved |
+
+The `0xC3` row is an era gate, not a probe result: `Game.exe` v3.691 reads `330` for that shape, but the bundled exe of a corpus game with it was confirmed to read `229`, so the older value stands until those builds are probed. A word below `10_000` is kept as it is. The footer is only validated by `Game.exe` (`0xC2` to `0xC4` load, `0xC5` does not) and takes no part in this on 3.691; only the `0xC3` gate above reads it. System variable `115` keeps following the raw word.
+
+`SystemInfo::from_game_dat` performs the resolution once on load, so a game saved by an older `v3.x` editor keeps that editor's gates closed (for example data saved by `3.39` has `erase_halts_move_route`, `choice_reads_key_input` and `find_path_defaults_to_map_loop` off) instead of inheriting the newest behavior.
 
 ---
 
@@ -126,7 +134,7 @@ just test-changed
 # 3. Tier 2 official sample game tests (3.691 EN & 3.736 JA)
 just test-samples
 
-# 4. Multi-era boot & invariant matrix across 2.02a, 2.10, 2.2961, 3.06, 3.396, and samples
+# 4. Multi-era boot & invariant matrix across 2.02a, 2.10, 2.24z (English), 2.2961, 3.06, and the two samples
 just test-eras
 
 # 5. Rustdoc and documentation portal verification
@@ -135,3 +143,5 @@ python3 tools/build_docs.py --fast
 ```
 
 `just test-eras` runs `crates/wolf-host/examples/check_eras.rs` against any locally fetched editor releases under `.targets/woditor_versions/` and frozen samples under `.targets/fixtures/`, verifying `Game.dat` loading, `CompatProfile` / `SystemInfo` classification, boot System Variables, and 120 headless frames with zero skipped opcodes or engine faults.
+
+`cargo run -p wolf-host --example check_eras -- --survey <GAMES_DIR>` boots nothing: it reads each game folder's `Game.dat` (a `.wolf` pack in memory only) and prints the footer, text mode, raw words 15 and 18, the `adjusted_version` the footer-only rule gave and the one the header-byte rule gives, plus the `CompatProfile` flags that differ. Use it to see which of your own games a change to the resolution moves.
