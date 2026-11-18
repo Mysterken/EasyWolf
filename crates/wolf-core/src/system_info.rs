@@ -10,7 +10,7 @@
 //! |---|---|---|
 //! | 111 | Window Active? (1: Yes) | window state |
 //! | 112 | Test Play? (1: Yes) | global |
-//! | 114 | Adjusted Version (x100) | `Game.dat` word 15, as `i16` |
+//! | 114 | Adjusted Version (x100) | `Game.dat` word 15, as `i16`; reads 0 for data an editor before 3.50 saved |
 //! | 115 | Game.exe Version (x100) | `VS_FIXEDFILEINFO`: major * 100 + minor / 10 |
 //! | 116 | Screen Width | `Game.dat` word 16 (drawn width / multiplier) |
 //! | 117 | Screen Height | `Game.dat` word 17 (drawn height / multiplier) |
@@ -548,6 +548,11 @@ pub const PRE_V230_ADJUSTED_VERSION: i32 = 229;
 /// that editor's version instead.
 pub const PRE_V330_LATEST_VERSION: i32 = 329;
 
+/// The editor version (x100) from which system variable 114 exists: `Game.exe` builds before
+/// Ver 3.50 return 0 for it, whatever `Game.dat` holds. Confirmed statically on 3.05, 3.06, 3.113,
+/// 3.17 to 3.20 and 3.303 to 3.396; the first build that returns the word is by 3.599.
+pub const SYSTEM_114_FIRST_VERSION: i32 = 350;
+
 /// The lowest adjusted version Game.exe gives UTF-8 "Latest" data: a file saved by an editor
 /// older than 3.30 reads as 3.30.
 pub const UTF8_LATEST_FLOOR_VERSION: i32 = 330;
@@ -561,6 +566,10 @@ pub struct SystemInfo {
     pub test_play: bool,
     /// 114: the version the game data asks Game.exe to behave as (x100).
     pub adjusted_version: i32,
+    /// 114 returns [`Self::adjusted_version`]; false for data saved by an editor before
+    /// [`SYSTEM_114_FIRST_VERSION`], whose executable has no such variable and reads 0. The
+    /// resolved version still drives every gate ([`Self::compat`]).
+    pub adjusted_version_readable: bool,
     /// 115: [`GAME_EXE_VERSION`], or the version a game built for one
     /// editor version (300 up to "Latest") asks for, which it checks.
     pub game_exe_version: i32,
@@ -665,6 +674,7 @@ impl Default for SystemInfo {
             window_active: true,
             test_play: false,
             adjusted_version: LATEST_ADJUSTED_VERSION,
+            adjusted_version_readable: true,
             game_exe_version: GAME_EXE_VERSION,
             screen_width: 640,
             screen_height: 480,
@@ -833,8 +843,19 @@ impl SystemInfo {
             defaults.game_exe_version
         };
         let compat = CompatProfile::from_adjusted_version(adjusted_version, game.footer_byte);
+        // The executable of data an editor before 3.50 saved has no variable 114 (it reads 0).
+        // The saving editor stands for the shipped executable, as in the footer rules above; a
+        // file too short to carry word 18 reads as the newest only with a 0xC4 footer.
+        let saved_by_default = if game.footer_byte >= V230_GAME_DAT_FOOTER {
+            GAME_EXE_VERSION
+        } else {
+            0
+        };
+        let adjusted_version_readable =
+            word(WORD_SAVED_EDITOR_VERSION, saved_by_default) >= SYSTEM_114_FIRST_VERSION;
         Self {
             adjusted_version,
+            adjusted_version_readable,
             game_exe_version,
             screen_width: word(WORD_SCREEN_WIDTH, resolution(game.resolution_width)),
             screen_height: word(WORD_SCREEN_HEIGHT, resolution(game.resolution_height)),
@@ -884,6 +905,16 @@ impl SystemInfo {
         }
     }
 
+    /// The value of system variable 114: the adjusted version, or 0 where the executable has no
+    /// such variable ([`Self::adjusted_version_readable`]).
+    pub fn sys_114(&self) -> i32 {
+        if self.adjusted_version_readable {
+            self.adjusted_version
+        } else {
+            0
+        }
+    }
+
     /// Ticks a step of `units` half tiles takes at `move_speed` for the
     /// hero (`is_hero`) or a map event: the distance (`tile_size * 2 * units`
     /// quarter pixels) over the speed table's advance per frame, at least 1.
@@ -914,7 +945,7 @@ impl SystemInfo {
         let values = [
             (SYSTEM_WINDOW_ACTIVE, i32::from(self.window_active)),
             (112, i32::from(self.test_play)),
-            (114, self.adjusted_version),
+            (114, self.sys_114()),
             (115, self.game_exe_version),
             (SYSTEM_SCREEN_WIDTH, self.screen_width),
             (SYSTEM_SCREEN_HEIGHT, self.screen_height),
