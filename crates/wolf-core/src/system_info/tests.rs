@@ -145,6 +145,7 @@ fn reads_the_sample_games_values() {
             window_active: true,
             test_play: false,
             adjusted_version: 373,
+            adjusted_version_readable: true,
             game_exe_version: 369,
             screen_width: 320,
             screen_height: 240,
@@ -915,6 +916,41 @@ fn footer_c3_data_saved_by_a_3_30x_editor_keeps_that_editors_version() {
     // A negative word (signed 16-bit) is not a version.
     let info = SystemInfo::from_game_dat(&latest_game(true, 0xC3, Some(0x8001)));
     assert_eq!(info.adjusted_version, PRE_V330_LATEST_VERSION);
+}
+
+#[test]
+fn variable_114_reads_zero_for_data_an_editor_before_3_50_saved() {
+    // Game.exe builds before Ver 3.50 have no variable 114 (3.05 to 3.396 confirmed: the getter
+    // returns 0); the first build that returns the word is by 3.599. Static evidence, saving
+    // editor standing for the executable; the resolved version still drives the gates.
+    let read = |utf8: bool, footer: u8, saved: Option<u16>| {
+        let info = SystemInfo::from_game_dat(&latest_game(utf8, footer, saved));
+        let mut vars = VariableStore::new();
+        info.apply(&mut vars);
+        (
+            info.adjusted_version,
+            info.sys_114(),
+            vars.system.get(&114).copied(),
+        )
+    };
+    for saved in [Some(0), Some(300), Some(339), Some(349)] {
+        let (resolved, sys114, stored) = read(true, 0xC4, saved);
+        assert_eq!((sys114, stored), (0, Some(0)), "saved by {saved:?}");
+        assert!(resolved >= 330, "the gates keep the resolved version");
+    }
+    // 3.50 and later: the word.
+    assert_eq!(read(true, 0xC4, Some(350)), (350, 350, Some(350)));
+    assert_eq!(read(true, 0xC4, Some(373)), (373, 373, Some(373)));
+    // A file too short for word 18 reads as the newest with footer 0xC4, as older without.
+    assert_eq!(read(true, 0xC4, None), (369, 369, Some(369)));
+    assert_eq!(read(true, 0xC3, None).1, 0);
+    // Pre-3.30 rows and 2.x data: 0.
+    assert_eq!(read(true, 0xC3, Some(319)), (329, 0, Some(0)));
+    assert_eq!(read(false, 0xC2, None), (229, 0, Some(0)));
+    // A word below "Latest" is still hidden when the saving editor is older.
+    let mut game = latest_game(true, 0xC3, Some(319));
+    game.words[15] = 300;
+    assert_eq!(SystemInfo::from_game_dat(&game).sys_114(), 0);
 }
 
 #[test]
