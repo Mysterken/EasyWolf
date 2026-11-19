@@ -17,6 +17,8 @@ pub(super) struct Scope<'a> {
     pub(super) current_common_event: Option<u32>,
     pub(super) event: EventScope,
     pub(super) dbs: &'a mut Databases,
+    /// Where the writes are reported, if anywhere ([`crate::trace`]).
+    pub(super) trace: Option<&'a TraceHandle>,
 }
 
 /// The address of the database cell `cell` names.
@@ -62,6 +64,60 @@ impl Scope<'_> {
     /// nothing, when it is not one (a database cell that is missing or holds
     /// a string included).
     pub(super) fn set_int(&mut self, raw: i32, value: i32) -> bool {
+        let Some(trace) = self.trace.filter(|trace| trace.is_on()) else {
+            return self.store_int(raw, value);
+        };
+        let old = self.get_int(raw);
+        let stored = self.store_int(raw, value);
+        if stored && let Some((space, index)) = self.trace_address(VarRef::decode(raw)) {
+            trace.var_write(&VarWriteTrace {
+                space,
+                index,
+                old: TraceValue::Int(old),
+                new: TraceValue::Int(self.get_int(raw)),
+            });
+        }
+        stored
+    }
+
+    /// The table and entry a reference names, as a trace reports them; none for a reference
+    /// that is not confirmed (a literal, a character's field, a system string, a random value).
+    fn trace_address(&self, reference: VarRef) -> Option<(TraceSpace, TraceIndex)> {
+        let slot = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let owned = |owner: u32, n: usize| TraceIndex::Owned {
+            owner,
+            slot: slot(n),
+        };
+        if let Some((kind, cell)) = reference.database() {
+            let space = match kind {
+                DbKind::User => TraceSpace::UserDb,
+                DbKind::Variable => TraceSpace::VariableDb,
+                DbKind::System => TraceSpace::SystemDb,
+            };
+            return Some((
+                space,
+                TraceIndex::Cell {
+                    ty: cell.type_index,
+                    data: cell.data_index,
+                    field: cell.field_index,
+                },
+            ));
+        }
+        Some(match reference {
+            VarRef::SelfVar(n) => (TraceSpace::SelfVar, owned(self.event.event_id, n)),
+            VarRef::MapEventSelf { event_id, slot } => (TraceSpace::SelfVar, owned(event_id, slot)),
+            VarRef::CommonSelf(n) => (TraceSpace::CommonSelf, owned(self.current_common_event?, n)),
+            VarRef::OtherCommonSelf { common_event, slot } => {
+                (TraceSpace::CommonSelf, owned(common_event, slot))
+            }
+            VarRef::Normal(n) => (TraceSpace::Common, TraceIndex::Slot(n)),
+            VarRef::String(n) => (TraceSpace::Text, TraceIndex::Slot(n)),
+            VarRef::System(n) => (TraceSpace::System, TraceIndex::Slot(n)),
+            _ => return None,
+        })
+    }
+
+    fn store_int(&mut self, raw: i32, value: i32) -> bool {
         let reference = VarRef::decode(raw);
         if log::log_enabled!(target: "wolf_var", log::Level::Debug) {
             log::debug!(target: "wolf_var", "{reference:?} = {} -> {value}", self.get_int(raw));
@@ -124,6 +180,26 @@ impl Scope<'_> {
     }
 
     pub(super) fn set_string(&mut self, raw: i32, value: &str) -> bool {
+        let Some(trace) = self.trace.filter(|trace| trace.is_on()) else {
+            return self.store_string(raw, value);
+        };
+        let old = self.get_string(raw);
+        let stored = self.store_string(raw, value);
+        if stored
+            && let Some((space, index)) = self.trace_address(VarRef::decode(raw))
+            && let Some(new) = self.get_string(raw)
+        {
+            trace.var_write(&VarWriteTrace {
+                space,
+                index,
+                old: TraceValue::Text(old.as_deref().unwrap_or("")),
+                new: TraceValue::Text(&new),
+            });
+        }
+        stored
+    }
+
+    fn store_string(&mut self, raw: i32, value: &str) -> bool {
         let reference = VarRef::decode(raw);
         if let Some((kind, cell)) = reference.database() {
             return self

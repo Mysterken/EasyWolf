@@ -68,6 +68,7 @@ pub(super) fn return_from_frame(
     vars: &mut VariableStore,
     selves: &mut CommonSelves,
     dbs: &mut Databases,
+    trace: &TraceHandle,
 ) {
     let Some(finished) = event.frames.pop() else {
         return;
@@ -93,6 +94,7 @@ pub(super) fn return_from_frame(
         current_common_event: caller.common_event,
         event: event.scope,
         dbs,
+        trace: Some(trace),
     };
     match value {
         DbCell::Str(text) => scope.set_string(destination, &text),
