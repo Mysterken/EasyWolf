@@ -221,6 +221,11 @@ struct ExploreSummary {
     backtracks: usize,
     /// The tool crashed (a panic or a signal).
     crashed: bool,
+    /// A native save written at the end of the run (an in-memory slot) loaded back cleanly.
+    native_save_ok: bool,
+    /// Why that save fell back to the engine's own snapshot (`None`: it did not, or the explorer
+    /// did not say).
+    native_save_skip: Option<String>,
 }
 
 /// A stage that did not produce its report.
@@ -256,6 +261,8 @@ struct GameReport {
     status: Status,
     /// Why the game fails or is skipped.
     reasons: Vec<String>,
+    /// What is worth a look but fails nothing (a native save that fell back to the snapshot).
+    warnings: Vec<String>,
     static_audit: Option<StaticSummary>,
     sweep: Option<SweepSummary>,
     explore: Option<ExploreSummary>,
@@ -353,6 +360,14 @@ fn summarize_explore(report: &Value) -> ExploreSummary {
         unique_faults: count(report, "unique_faults"),
         backtracks: count(report, "backtracks"),
         crashed: false,
+        native_save_ok: report
+            .get("native_save_ok")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        native_save_skip: report
+            .get("native_save_skip")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     }
 }
 
@@ -410,6 +425,12 @@ fn judge(report: &mut GameReport, strict_static: bool) {
         Status::Fail
     };
     report.reasons = reasons;
+    report.warnings = report
+        .explore
+        .iter()
+        .filter_map(|explore| explore.native_save_skip.as_ref())
+        .map(|why| format!("native save fell back to the engine snapshot: {why}"))
+        .collect();
 }
 
 // ---------------------------------------------------------------------------
@@ -551,6 +572,7 @@ fn audit_game(settings: &Settings, game: &Game) -> GameReport {
         title: game_title(game),
         status: Status::Pass,
         reasons: Vec::new(),
+        warnings: Vec::new(),
         static_audit: None,
         sweep: None,
         explore: None,
@@ -630,8 +652,13 @@ fn explore_cell(report: &GameReport) -> String {
             if e.crashed {
                 "crashed".to_owned()
             } else {
+                let save = if e.native_save_skip.is_some() {
+                    ", save fallback"
+                } else {
+                    ""
+                };
                 format!(
-                    "{} maps, {} msgs, {:.0} FPS",
+                    "{} maps, {} msgs, {:.0} FPS{save}",
                     e.maps_visited, e.messages_read, e.fps
                 )
             }
@@ -728,7 +755,7 @@ fn render_markdown(reports: &[GameReport]) -> String {
     }
     let notable: Vec<&GameReport> = reports
         .iter()
-        .filter(|report| !report.reasons.is_empty())
+        .filter(|report| !report.reasons.is_empty() || !report.warnings.is_empty())
         .collect();
     if !notable.is_empty() {
         out.push_str("\n## Details\n\n");
@@ -741,6 +768,9 @@ fn render_markdown(reports: &[GameReport]) -> String {
             );
             for reason in &report.reasons {
                 let _ = writeln!(out, "  - {}", escape_cell(reason));
+            }
+            for warning in &report.warnings {
+                let _ = writeln!(out, "  - warning: {}", escape_cell(warning));
             }
         }
     }
@@ -934,6 +964,12 @@ fn main() -> ExitCode {
             println!("    - {reason}");
         }
     }
+    for report in reports.iter().filter(|r| !r.warnings.is_empty()) {
+        println!("  WARN {}:", report.title);
+        for warning in &report.warnings {
+            println!("    - {warning}");
+        }
+    }
     if let Some(file) = args.value("--json")
         && let Err(why) = write_json(Path::new(file), &reports)
     {
@@ -962,6 +998,7 @@ mod tests {
             title: name.to_owned(),
             status: Status::Pass,
             reasons: Vec::new(),
+            warnings: Vec::new(),
             static_audit: Some(StaticSummary::default()),
             sweep: Some(SweepSummary {
                 maps_swept: 4,

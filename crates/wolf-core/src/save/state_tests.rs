@@ -909,6 +909,7 @@ fn a_decoded_state_keeps_every_map_event_by_id_in_half_tiles() {
                 erased: false,
                 live: None,
                 route_index: Some(0),
+                move_speed: Some(3),
             },
             SavedEvent {
                 id: 0,
@@ -918,6 +919,7 @@ fn a_decoded_state_keeps_every_map_event_by_id_in_half_tiles() {
                 erased: false,
                 live: None,
                 route_index: Some(0),
+                move_speed: Some(3),
             },
         ]
     );

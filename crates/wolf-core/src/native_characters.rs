@@ -498,6 +498,7 @@ mod tests {
             erased: false,
             live: None,
             route_index: None,
+            move_speed: None,
         }
     }
 

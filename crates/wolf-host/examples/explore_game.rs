@@ -52,13 +52,17 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use wolf_core::find_path::run_find_path;
+use wolf_core::interpreter::{ControlInput, OPCODE_SAVE_LOAD};
 use wolf_core::message::ShownMessage;
+use wolf_core::save::SaveWrite;
+use wolf_core::variables::EventScope;
 use wolf_core::{
-    Direction, EventRunner, InputSnapshot, MapCollision, PictureSource, Player, SeededRandom,
-    TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH,
+    Direction, EventRunner, InputSnapshot, MapCollision, MemorySaves, PictureSource, Player,
+    SeededRandom, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH,
 };
 use wolf_host::engine::{EngineFault, FaultCategory};
 use wolf_host::{AssetLoader, EngineHost, GameFiles, open_dir_files};
+use wolf_parsers::EventCommand;
 use wolf_render::FrameBuffer;
 
 #[allow(dead_code)]
@@ -87,6 +91,11 @@ const DEFAULT_ERROR_LOG: &str = "easywolf_errors.log";
 const DEFAULT_SEED: u64 = 0x5EED_E450_F00D;
 /// Percent of the planning steps a fuzz run spends on a random detour.
 const FUZZ_DETOUR_PERCENT: u32 = 20;
+
+/// The slot the native-save probe writes and loads back.
+const PROBE_SLOT: i32 = 1;
+/// Ticks stepped after the probe's load, to see it does not fault.
+const PROBE_LOAD_TICKS: u32 = 3;
 
 const DEFAULT_MAX_TICKS: u64 = 3000;
 const DEFAULT_MAX_MAPS: usize = 5;
@@ -349,6 +358,7 @@ fn main() -> ExitCode {
     let started = Instant::now();
     let mut bot = Bot::new(options);
     let stop = bot.explore();
+    bot.probe_native_save();
     let elapsed = started.elapsed();
     bot.print(&stop, elapsed);
     if let Some(file) = &bot.options.json
@@ -470,6 +480,11 @@ struct ExploreReport {
     warnings: usize,
     fault_list: Vec<FaultReport>,
     failure: Option<String>,
+    /// The end-of-run native save (an in-memory slot) was written as a Game.exe save and loaded
+    /// back; false when it fell back to the engine's own snapshot or was not tried.
+    native_save_ok: bool,
+    /// Why the probe did not write a native save (`None` when it did).
+    native_save_skip: Option<String>,
     /// `PASS` or `FAIL`.
     status: String,
 }
@@ -558,6 +573,9 @@ struct Bot {
     /// Texts checked, and the glyph gaps found in them.
     texts_checked: usize,
     glyph_warnings: Vec<String>,
+    /// See [`ExploreReport::native_save_ok`].
+    native_save_ok: bool,
+    native_save_skip: Option<String>,
 }
 
 impl Bot {
@@ -606,6 +624,8 @@ impl Bot {
             checked_texts: HashSet::new(),
             texts_checked: 0,
             glyph_warnings: Vec::new(),
+            native_save_ok: false,
+            native_save_skip: Some("not tried".to_owned()),
         };
         bot.visit(map);
         bot
@@ -643,6 +663,67 @@ impl Bot {
                     other => other?,
                 }
             }
+        }
+    }
+
+    /// Saves the game as it stands to slot 1 of an in-memory folder (the game's own `Save/` is
+    /// never touched), loads it back and steps a few ticks. Records whether the save was a
+    /// Game.exe one and, if not, why. Skipped after a failed run, whose state is not worth saving.
+    fn probe_native_save(&mut self) {
+        if self.failure.is_some() {
+            self.native_save_skip = Some("run failed before the probe".to_owned());
+            return;
+        }
+        let saves = Rc::new(MemorySaves::new());
+        self.host.set_save_files(saves);
+        let slot_command = |mode: i32| EventCommand {
+            command_type: OPCODE_SAVE_LOAD,
+            int_args: vec![mode, PROBE_SLOT],
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        };
+        let scope = EventScope {
+            map_id: self.host.events.map_id,
+            event_id: 0,
+        };
+        self.host
+            .events
+            .interpreter
+            .start(scope, &[slot_command(0)]);
+        self.host
+            .events
+            .interpreter
+            .resume(ControlInput::NONE, &mut self.host.events.world);
+        match self.host.events.world.saves.last_write() {
+            Some((SaveWrite::Native | SaveWrite::NativeRebuilt, _)) => {
+                self.native_save_ok = true;
+                self.native_save_skip = None;
+            }
+            Some((SaveWrite::Snapshot(skip), _)) => {
+                self.native_save_ok = false;
+                self.native_save_skip = Some(format!("{skip:?}"));
+            }
+            Some((SaveWrite::Failed, _)) => {
+                self.native_save_ok = false;
+                self.native_save_skip = Some("write failed".to_owned());
+            }
+            None => {
+                self.native_save_ok = false;
+                self.native_save_skip = Some("no save command ran".to_owned());
+            }
+        }
+        // Load slot 1 back and step on: a load fault panics or records a fault.
+        let scope = EventScope {
+            map_id: self.host.events.map_id,
+            event_id: 0,
+        };
+        self.host
+            .events
+            .interpreter
+            .start(scope, &[slot_command(1)]);
+        for _ in 0..PROBE_LOAD_TICKS {
+            self.host.step();
         }
     }
 
@@ -1636,6 +1717,8 @@ impl Bot {
                 })
                 .collect(),
             failure: self.failure.clone(),
+            native_save_ok: self.native_save_ok,
+            native_save_skip: self.native_save_skip.clone(),
             status: if self.failed() { "FAIL" } else { "PASS" }.to_owned(),
         }
     }
@@ -1684,6 +1767,10 @@ impl Bot {
                 self.backtracks,
                 self.snapshots.len()
             );
+        }
+        match &self.native_save_skip {
+            None => println!("[NATIVE SAVE] written as a Game.exe save and loaded back"),
+            Some(why) => println!("[NATIVE SAVE] fell back to the engine snapshot: {why}"),
         }
         if !self.glyph_warnings.is_empty() {
             println!(

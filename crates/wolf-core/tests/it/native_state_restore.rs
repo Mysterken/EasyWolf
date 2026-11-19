@@ -68,6 +68,7 @@ fn restored_events_stand_where_the_save_had_them() {
             erased: false,
             live: None,
             route_index: None,
+            move_speed: None,
         })
         .collect();
     runner.restore_events(&saved, &map.events);

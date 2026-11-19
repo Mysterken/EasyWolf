@@ -256,6 +256,7 @@ pub(super) fn saved_events(map: &MapInfo) -> Vec<SavedEvent> {
                 erased: false,
                 live: map.looks.get(i).copied(),
                 route_index: None,
+                move_speed: None,
             })
         })
         .collect()
