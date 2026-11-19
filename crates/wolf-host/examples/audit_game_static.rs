@@ -600,13 +600,13 @@ fn is_branch_marker(opcode: u32) -> bool {
 /// operations `apply_string_operation` runs: `=`, `+=`, copy and cut the first
 /// line, cut the first and the last character, load file, save file, remove
 /// all, replace, cut up to, cut after, special command, list folder, load
-/// encrypted file, regex replace and regex extract all.
+/// encrypted file, regex replace, regex extract all, remove special characters
+/// (`0x40000`), cut source up to (`0x40300`) and regex extract one (`0x40600`).
 const STRING_OPERATION_MASK: i32 = 0x40F00;
-const STRING_OPERATIONS: [i32; 17] = [
+const STRING_OPERATIONS: [i32; 20] = [
     0x0, 0x100, 0x200, 0x300, 0x400, 0x40100, 0x500, 0x600, 0x800, 0x900, 0xA00, 0xB00, 0x40200,
-    0x700, 0xE00, 0x40400, 0x40500,
+    0x700, 0xE00, 0x40400, 0x40500, 0x4_0000, 0x4_0300, 0x4_0600,
 ];
-const STRING_REGEX_EXTRACT_ONE: i32 = 0x40600;
 /// Command 122's source 3, keyboard input: only `=` and `+=` open it.
 const STRING_SOURCE_KEYBOARD: i32 = 3;
 /// Command 123's flag bits the decoder reads (`key_input::KNOWN_FLAGS`).
@@ -688,9 +688,7 @@ fn string_issues(args: &[i32], issues: &mut Issues) {
         }
         return;
     }
-    if operation == STRING_REGEX_EXTRACT_ONE {
-        issues.skipped("string operation 0x40600 (regex extract one) is not modelled");
-    } else if !STRING_OPERATIONS.contains(&operation) {
+    if !STRING_OPERATIONS.contains(&operation) {
         issues.skipped(format!("string operation {operation:#x} is not modelled"));
     }
     match source {
@@ -732,10 +730,13 @@ fn key_input_issues(args: &[i32], issues: &mut Issues) {
             "mouse read mode {} is past buttons, x, y and wheel",
             flags & 0x0F
         ));
-    } else if device > 3 {
+    } else if device == 4 {
         issues.skipped(format!(
-            "key input device {device} (stick, touch) is not decoded"
+            "stick read mode {} is outside 1..=14",
+            flags & 0x0F
         ));
+    } else if device > 4 {
+        issues.skipped(format!("key input device {device} (touch) is not decoded"));
     } else {
         issues.skipped(format!(
             "key input direction mode {} is past the eight",
@@ -794,11 +795,10 @@ fn info_issues(args: &[i32], issues: &mut Issues) {
             }
             let field = args[3];
             if field < FIRST_REFERENCE
-                && !(picture_field::X..=picture_field::Z_ORDER).contains(&field)
-                && !(picture_field::COLOR_R..=picture_field::COLOR_B).contains(&field)
+                && !(picture_field::X..=picture_field::MAX_DELAY).contains(&field)
             {
                 issues.skipped(format!(
-                    "picture field {field} is none of the 0..=23 and 27..=29 the interpreter answers"
+                    "picture field {field} is none of the 0..=35 the interpreter answers"
                 ));
             }
         }
@@ -850,12 +850,12 @@ fn database_issues(args: &[i32], issues: &mut Issues) {
         return;
     }
     match (mode, low) {
-        (1, _) | (0, 0) => {
+        (1, _) | (0, 0 | 1) => {
             issues.lacks("database read or write", args, 5);
         }
         (0, 2) => {}
         _ => issues.skipped(format!(
-            "database mode {mode} with form {low} is none of read, write a number and write a literal string"
+            "database mode {mode} with form {low} is none of read, write a number or a variable's value and write a literal string"
         )),
     }
 }
@@ -895,8 +895,8 @@ fn effect_issues(args: &[i32], issues: &mut Issues) {
                 ));
             }
         }
-        EFFECT_TARGET_MAP if kind != 0 => issues.skipped(format!(
-            "map effect type {kind} is not modelled (only 0, the zoom)"
+        EFFECT_TARGET_MAP if kind != 0 => issues.accepted(format!(
+            "map effect type {kind} is accepted and changes nothing (only 0, the zoom, is modelled)"
         )),
         EFFECT_TARGET_MAP => {
             issues.lacks("map zoom", args, 7);
@@ -1069,7 +1069,8 @@ impl<'a> Checker<'a> {
                 ),
             );
         }
-        if combine > 9 {
+        // 15 is the editor's "no second operation" mark of the unary operators.
+        if combine > 9 && combine != 15 {
             skipped(
                 self,
                 format!(
@@ -2167,7 +2168,7 @@ mod tests {
             let found = run(&[], &[command(124, &[2_000_001, 0x4000, 1, field])]);
             assert!(found.is_empty(), "{field}: {found:?}");
         }
-        let past = run(&[], &[command(124, &[2_000_001, 0x4000, 1, 30])]);
+        let past = run(&[], &[command(124, &[2_000_001, 0x4000, 1, 36])]);
         assert_eq!(categories(&past), [UNMODELED]);
     }
 
@@ -2198,15 +2199,14 @@ mod tests {
 
     #[test]
     fn string_operations_must_be_ones_the_interpreter_runs() {
-        // = from a literal, += from a variable, regex replace, keyboard =.
-        for flags in [0, 0x101, 0x40400, 0x3] {
+        // = from a literal, += from a variable, regex replace, keyboard =, and the
+        // remove-special-characters, cut-source-up-to and regex-extract-one forms.
+        for flags in [0, 0x101, 0x40400, 0x3, 0x40000, 0x40300, 0x40600] {
             assert!(run(&[], &[command(122, &[3_000_001, flags, 3_000_002])]).is_empty());
         }
-        // Regex extract one is the known gap; 0xC00 is no operation at all.
-        for flags in [0x40600, 0xC00] {
-            let found = run(&[], &[command(122, &[3_000_001, flags])]);
-            assert_eq!(categories(&found), [UNMODELED], "{flags:#x}");
-        }
+        // 0xC00 is no operation at all.
+        let found = run(&[], &[command(122, &[3_000_001, 0xC00])]);
+        assert_eq!(categories(&found), [UNMODELED]);
         // Keyboard input only opens for = and +=; a bad source is skipped too.
         let keyboard = run(&[], &[command(122, &[3_000_001, 0x303])]);
         assert_eq!(categories(&keyboard), [UNMODELED]);
@@ -2219,14 +2219,17 @@ mod tests {
 
     #[test]
     fn key_inputs_must_decode() {
-        // Basic keys, the keyboard, the mouse wheel.
-        for flags in [0x11, 0x100, 0x1_0103, 0x303] {
+        // Basic keys, the keyboard, the mouse wheel, the analog stick's modes 1 and 14.
+        for flags in [0x11, 0x100, 0x1_0103, 0x303, 0x401, 0x40E] {
             assert!(run(&[], &[command(123, &[2_000_001, flags])]).is_empty());
         }
-        // Stick device, a read past frames held, a mouse mode past the wheel,
-        // an unread bit, a direction mode past the eight, a lone basic key.
+        // Stick modes 0 and 15, the touch device, a read past frames held, a
+        // mouse mode past the wheel, an unread bit, a direction mode past the
+        // eight, a lone basic key.
         for (args, bit) in [
-            (vec![2_000_001, 0x400], "device"),
+            (vec![2_000_001, 0x400], "stick mode 0"),
+            (vec![2_000_001, 0x40F], "stick mode 15"),
+            (vec![2_000_001, 0x500], "device"),
             (vec![2_000_001, 0x5_0000], "read"),
             (vec![2_000_001, 0x304], "mouse"),
             (vec![2_000_001, 0x20_0000], "bits"),
@@ -2241,21 +2244,24 @@ mod tests {
     #[test]
     fn information_reads_must_name_a_modelled_field() {
         // Character, system field 0, tile terrain tag, screen conversion
-        // 0x98, picture field 23: all modelled.
+        // 0x98, picture fields 23, 24, 30 and 35: all modelled.
         for args in [
             vec![2_000_001, 0x1000, 10, 4],
             vec![2_000_001, 0x3000, 0],
             vec![2_000_001, 0x2000, 3, 4],
             vec![2_000_001, 0x98_2000, 3, 4],
             vec![2_000_001, 0x4000, 1, 23],
+            vec![2_000_001, 0x4000, 1, 24],
+            vec![2_000_001, 0x4000, 1, 30],
+            vec![2_000_001, 0x4000, 1, 35],
         ] {
             assert!(run(&[], &[command(124, &args)]).is_empty(), "{args:?}");
         }
-        // Map sub-mode 0x40, picture field 24 and -1, an unread header bit
+        // Map sub-mode 0x40, picture field 36 and -1, an unread header bit
         // and an assignment operator past the thirteen.
         for args in [
             vec![2_000_001, 0x40_2000, 3, 4],
-            vec![2_000_001, 0x4000, 1, 24],
+            vec![2_000_001, 0x4000, 1, 36],
             vec![2_000_001, 0x4000, 1, -1],
             vec![2_000_001, 0x100_3000, 0],
             vec![2_000_001, 0x0D00 | 0x3000, 0],
@@ -2308,8 +2314,11 @@ mod tests {
             let found = run(&[], &[command(250, &[0, 0, 0, flags, 5])]);
             assert!(found.is_empty(), "{flags:#x}: {found:?}");
         }
+        // Writing through "Use Variable[X]" (form 1) is modelled too.
+        let indirect = run(&[], &[command(250, &[0, 0, 0, 0x0201, 5])]);
+        assert!(indirect.is_empty(), "{indirect:?}");
         // A mode past read, and a number write of another form.
-        for flags in [0x2200, 0x0201] {
+        for flags in [0x2200, 0x0203] {
             let found = run(&[], &[command(250, &[0, 0, 0, flags, 5])]);
             assert_eq!(categories(&found), [UNMODELED], "{flags:#x}");
         }
@@ -2328,8 +2337,8 @@ mod tests {
         for header in [0x00, 0x60, 0x1C0, 0x2, 0x3, 0x11] {
             assert!(run(&[], &[effect(header)]).is_empty(), "{header:#x}");
         }
-        // A picture type past 28, a map type 1, a target 4 and a short effect.
-        for header in [0x1D0, 0x12, 0x4] {
+        // A picture type past 28, a target 4 and a short effect.
+        for header in [0x1D0, 0x4] {
             assert_eq!(
                 categories(&run(&[], &[effect(header)])),
                 [UNMODELED],
@@ -2339,8 +2348,8 @@ mod tests {
         let short = run(&[], &[command(290, &[0x00, 10])]);
         assert_eq!(categories(&short), [UNMODELED]);
         // Accepted but not modelled: an extended picture type (17), a
-        // character type 5.
-        for header in [0x110, 0x51] {
+        // character type 5, and the map types other than the zoom (1, 10, 12, 16).
+        for header in [0x110, 0x51, 0x12, 0xA2, 0xC2, 0x102] {
             assert_eq!(
                 categories(&run(&[], &[effect(header)])),
                 [ACCEPTED],
@@ -2362,6 +2371,18 @@ mod tests {
             categories(&found),
             [(Severity::Warning, FindingCategory::InvalidFlag)]
         );
+    }
+
+    #[test]
+    fn the_unary_operators_mark_their_missing_second_operation_with_combine_15() {
+        // `flags = 0xF900`: assignment operator 9 (angle), combine 15 (no second operation).
+        let none = run(&[], &[command(121, &[2_000_001, 1, 1, 0xF900])]);
+        assert!(none.is_empty(), "{none:?}");
+        // 10..=14 are still past the ten calculation operators.
+        for combine in 10..=14 {
+            let found = run(&[], &[command(121, &[2_000_001, 1, 1, combine << 12])]);
+            assert_eq!(found.len(), 1, "combine {combine}");
+        }
     }
 
     #[test]

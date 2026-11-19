@@ -308,3 +308,12 @@ pub(super) fn map_zoom_command(command: &EventCommand, scope: &Scope<'_>) -> Opt
     let (x, y) = (value(4)?, value(5)?);
     Some([x, y, percent, frames])
 }
+/// Whether command 290 targets the map with an effect type other than `0` (the zoom). Game.exe
+/// accepts every such command and changes nothing, so the VM runs it as a no-op instead of
+/// skipping it.
+pub(super) fn map_effect_ignored(command: &EventCommand) -> bool {
+    command
+        .int_args
+        .first()
+        .is_some_and(|&header| header & 0x0F == EFFECT_TARGET_MAP && header & EFFECT_TYPE_MASK != 0)
+}

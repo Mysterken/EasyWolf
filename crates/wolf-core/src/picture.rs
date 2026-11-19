@@ -89,6 +89,20 @@ impl Anchor {
         })
     }
 
+    /// The code command 124's "Origin" field (24) reads: `10 * column + row`, with the column
+    /// (0 left, 1 center, 2 right) and the row (0 top, 1 center, 2 bottom) of the anchor point.
+    pub fn origin_code(self) -> i32 {
+        match self {
+            Self::TopLeft => 0,
+            Self::Center => 11,
+            Self::BottomLeft => 2,
+            Self::TopRight => 20,
+            Self::BottomRight => 22,
+            Self::TopCenter => 10,
+            Self::BottomCenter => 12,
+        }
+    }
+
     /// Offset from the anchor point to the top-left corner of a `width` x
     /// `height` box.
     pub fn top_left_offset(self, width: i32, height: i32) -> (i32, i32) {
@@ -157,6 +171,16 @@ impl BlendMode {
             3 => Self::Multiply,
             _ => return None,
         })
+    }
+
+    /// The code command 124's "Blend Mode" field (30) reads, the inverse of [`Self::from_code`].
+    pub fn code(self) -> i32 {
+        match self {
+            Self::Normal => 0,
+            Self::Add => 1,
+            Self::Subtract => 2,
+            Self::Multiply => 3,
+        }
     }
 }
 
@@ -297,6 +321,10 @@ pub struct Picture {
     /// a show over a shown picture and a move keep it (neither
     /// writes).
     pub z_order: i32,
+    /// Frames the picture's last show, move or erase was given to run (command 124 field 32).
+    /// It is kept after the transition finishes, and is 0 for a restored picture and for a
+    /// change that took no frames.
+    pub duration: u32,
     motion: Option<Motion>,
     /// Removed when its motion ends.
     erasing: bool,
@@ -421,6 +449,7 @@ impl Picture {
 
     /// Changes the look to `to` over `duration` ticks (at once for 0).
     fn transition(&mut self, to: PictureLook, duration: u32) {
+        self.duration = duration;
         if duration == 0 {
             self.look = to;
             self.motion = None;
@@ -702,6 +731,7 @@ impl Pictures {
                     look: restored.look,
                     effects: PictureEffects::default(),
                     z_order: restored.z_order,
+                    duration: 0,
                     motion: None,
                     erasing: false,
                     shown_at,
@@ -796,8 +826,26 @@ impl Pictures {
         metrics: Option<&dyn PictureMetrics>,
         mouse: (i32, i32),
     ) -> Option<i32> {
-        use picture_field::{BOTTOM_RIGHT_Y, TOP_LEFT_X, X, Y};
+        use picture_field::{BOTTOM_RIGHT_Y, MAX_DELAY, MIN_DELAY, TOP_LEFT_X, X, Y};
         let picture = self.get(id);
+        if picture.is_some() && matches!(field, MIN_DELAY | MAX_DELAY) {
+            // The pending commands that name this picture, with their delay still to run.
+            let delays = self
+                .pending
+                .iter()
+                .filter(|(remaining, command)| {
+                    *remaining >= 1
+                        && (command.ids.0.min(command.ids.1)..=command.ids.0.max(command.ids.1))
+                            .contains(&id)
+                })
+                .map(|(remaining, _)| *remaining);
+            let delay = if field == MIN_DELAY {
+                delays.min()
+            } else {
+                delays.max()
+            };
+            return Some(delay.map_or(-1, |d| i32::try_from(d).unwrap_or(i32::MAX)));
+        }
         let view = HoverView {
             camera: self.camera,
             inclusive_far_edges: self.hover_includes_far_edges,
@@ -1046,6 +1094,7 @@ impl Pictures {
                     look: PictureLook { opacity: 0, ..full },
                     effects,
                     z_order,
+                    duration: 0,
                     motion: None,
                     erasing: false,
                     shown_at: revived.map_or(self.next_shown, |(_, _, at)| at),
@@ -1287,6 +1336,12 @@ pub mod picture_field {
     pub const VIDEO_DURATION: i32 = 22;
     /// The drawing order, [`super::Picture::z_order`] (case 23).
     pub const Z_ORDER: i32 = 23;
+    /// The anchor as `10 * column + row` ([`super::Anchor::origin_code`], case 24).
+    pub const ORIGIN: i32 = 24;
+    /// The cell grid's columns (case 25; 1 for a window picture).
+    pub const DIVISIONS_X: i32 = 25;
+    /// The cell grid's rows (case 26; 1 for a window picture).
+    pub const DIVISIONS_Y: i32 = 26;
     /// The picture's red color percentage, [`super::PictureLook::color`]`[0]`
     /// (case 27, `100` unchanged).
     pub const COLOR_R: i32 = 27;
@@ -1294,6 +1349,18 @@ pub mod picture_field {
     pub const COLOR_G: i32 = 28;
     /// The picture's blue color percentage (case 29).
     pub const COLOR_B: i32 = 29;
+    /// The blend mode's code ([`super::BlendMode::code`], case 30).
+    pub const BLEND_MODE: i32 = 30;
+    /// Whether the picture scrolls with the map (case 31, 0 or 1).
+    pub const SCROLL_LINK: i32 = 31;
+    /// The frames the picture's last transition was given ([`super::Picture::duration`], case 32).
+    pub const DURATION: i32 = 32;
+    /// The frames its transition has left to run (case 33, 0 when idle).
+    pub const REMAINING_FRAMES: i32 = 33;
+    /// The shortest delay still pending on a command for the picture (case 34, `-1` for none).
+    pub const MIN_DELAY: i32 = 34;
+    /// The longest delay still pending on a command for the picture (case 35, `-1` for none).
+    pub const MAX_DELAY: i32 = 35;
 }
 
 /// What field `field` of command 124 reads from `picture` (`None`: no
@@ -1331,7 +1398,15 @@ pub mod picture_field {
 ///   lies on the picture as drawn ([`Picture::is_under`], with the default
 ///   [`HoverView`]: no camera, far edges out), else 0.
 ///
-/// `None` (not answered) for fields 24..=26 and those after 29.
+/// - 24, the anchor as `10 * column + row` ([`Anchor::origin_code`]);
+/// - 25 and 26, the cell grid's columns and rows (1 for a window picture);
+/// - 30 and 31, the blend mode's code and whether the picture scrolls with the map;
+/// - 32 and 33, the frames the last transition was given ([`Picture::duration`], kept after it
+///   ends) and the frames it has left (0 when idle);
+/// - 34 and 35, the shortest and longest delay pending on a command for the picture: `-1` here,
+///   as a lone picture knows nothing of the queue ([`Pictures::info`] answers them).
+///
+/// `None` (not answered) for fields after 35.
 pub fn picture_info(
     id: i32,
     picture: Option<&Picture>,
@@ -1352,9 +1427,10 @@ pub fn picture_info_with(
     view: HoverView,
 ) -> Option<i32> {
     use picture_field::{
-        ANGLE, BOTTOM_RIGHT_Y, COLOR_B, COLOR_G, COLOR_R, HEIGHT, IN_USE, MOUSE_HOVER, OPACITY,
-        PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH, STRING_DONE, TOP_LEFT_X, VIDEO_DURATION,
-        VIDEO_POSITION, WIDTH, X, Y, Z_ORDER,
+        ANGLE, BLEND_MODE, BOTTOM_RIGHT_Y, COLOR_B, COLOR_G, COLOR_R, DIVISIONS_X, DIVISIONS_Y,
+        DURATION, HEIGHT, IN_USE, MAX_DELAY, MIN_DELAY, MOUSE_HOVER, OPACITY, ORIGIN, PATTERN,
+        REMAINING_FRAMES, SCALE, SCALE_HEIGHT, SCALE_WIDTH, SCROLL_LINK, STRING_DONE, TOP_LEFT_X,
+        VIDEO_DURATION, VIDEO_POSITION, WIDTH, X, Y, Z_ORDER,
     };
     let Some(picture) = picture else {
         return Some(if field == IN_USE { 0 } else { -1 });
@@ -1403,6 +1479,28 @@ pub fn picture_info_with(
         COLOR_G => look.color[1],
         COLOR_B => look.color[2],
         MOUSE_HOVER => i32::from(picture.is_under(mouse, metrics, view)),
+        ORIGIN => picture.anchor.origin_code(),
+        DIVISIONS_X => {
+            if matches!(picture.source, PictureSource::Window { .. }) {
+                1
+            } else {
+                i32::try_from(picture.divisions.0).unwrap_or(1)
+            }
+        }
+        DIVISIONS_Y => {
+            if matches!(picture.source, PictureSource::Window { .. }) {
+                1
+            } else {
+                i32::try_from(picture.divisions.1).unwrap_or(1)
+            }
+        }
+        BLEND_MODE => picture.blend.code(),
+        SCROLL_LINK => i32::from(picture.link_to_scroll),
+        DURATION => i32::try_from(picture.duration).unwrap_or(i32::MAX),
+        REMAINING_FRAMES => picture.motion.map_or(0, |m| {
+            i32::try_from(m.duration.saturating_sub(m.elapsed)).unwrap_or(i32::MAX)
+        }),
+        MIN_DELAY | MAX_DELAY => -1,
         _ => return None,
     })
 }

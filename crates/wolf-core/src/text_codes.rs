@@ -497,6 +497,31 @@ fn split_alignment_tags(text: &str) -> Vec<Result<&str, Align>> {
     pieces
 }
 
+/// The compiled marker of an escaped backslash (`\\`): `0x01`, a length byte of 2, the tag.
+const BACKSLASH_MARKER: &str = "\u{1}\u{2}\u{1}";
+
+/// `text` as command 122's "Remove Special Characters" keeps it: the formatting, color, icon,
+/// image, control and alignment codes, compiled or written out, are dropped; a ruby keeps its
+/// base text and loses its reading; line breaks stay as they are (`\r` and `\n` are text here).
+/// Each backslash left in the text becomes the compiled escaped-backslash marker again, so a
+/// later value expansion does not read `\self[0]` as a value code.
+pub fn strip_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for span in parse_line(text) {
+        let kept = match &span {
+            TextSpan::Text(text) => text.as_str(),
+            TextSpan::Ruby { base, .. } => base.as_str(),
+            TextSpan::Format(_) | TextSpan::Control(_) | TextSpan::Code(_) | TextSpan::Image(_) => {
+                continue;
+            }
+        };
+        for piece in split_alignment_tags(kept).into_iter().flatten() {
+            out.push_str(&piece.replace('\\', BACKSLASH_MARKER));
+        }
+    }
+    out
+}
+
 /// `raw` with its value codes replaced by `value(name, arg)` where that
 /// returns a value; formatting codes, tags and `\\` stay as written.
 ///
@@ -1135,6 +1160,39 @@ mod tests {
         let lines: Vec<&str> = text.lines.iter().map(|line| line.text.as_str()).collect();
         assert_eq!(lines, ["line1", "line2", "line3"]);
         assert!(!text.compiled().contains('\r'));
+    }
+
+    #[test]
+    fn strip_markers_drops_codes_alignment_and_ruby_readings() {
+        // Written-out codes, tags and a ruby: only the text and the base stay.
+        assert_eq!(
+            strip_markers("\\c[2]Red\\c[0] \\i[5]<C>mid<R>\\r[base,reading]!\\.\\f[20]x"),
+            "Red midbase!x"
+        );
+        // The same, compiled to markers.
+        let compiled = encode_markers("\\c[2]Red\\c[0] \\i[5]<C>mid\\!<R>end", |_, _| None);
+        assert!(compiled.contains(MARKER_START));
+        assert_eq!(strip_markers(&compiled), "Red midend");
+    }
+
+    #[test]
+    fn strip_markers_keeps_line_breaks_verbatim() {
+        assert_eq!(
+            strip_markers("a\\c[1]b\r\nc\rd\ne"),
+            "ab\r\nc\rd\ne",
+            "`\\r` and `\\n` are text, not line breaks to normalise"
+        );
+    }
+
+    #[test]
+    fn strip_markers_encodes_a_literal_backslash_as_the_compiled_marker() {
+        // Written `\\` and the compiled marker both come out as the marker.
+        assert_eq!(strip_markers("a\\\\self[0]"), "a\u{1}\u{2}\u{1}self[0]");
+        assert_eq!(strip_markers("a\u{1}\u{2}\u{1}b"), "a\u{1}\u{2}\u{1}b");
+        // The result is not read as a value code when it is expanded again.
+        let expanded = expand_values(&strip_markers("\\\\self[0]"), |_, _| Some("X".to_owned()));
+        assert!(!expanded.contains('X'));
+        assert_eq!(strip_markers(""), "");
     }
 
     #[test]
