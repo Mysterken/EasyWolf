@@ -832,3 +832,191 @@ fn cut_first_character_takes_a_whole_marker() {
     world = run_to_end(&cut, world);
     assert_eq!(world.variables.string(1), "\u{1}");
 }
+
+// --- Command 213 (Jump to Label): the per-frame cache of resolved jumps ---
+
+fn named(opcode: u32, depth: u8, name: &str) -> EventCommand {
+    EventCommand {
+        branch_depth: depth,
+        str_args: vec![WolfString::new(name)],
+        ..command(opcode, &[])
+    }
+}
+
+fn deep(opcode: u32, depth: u8, args: &[i32]) -> EventCommand {
+    EventCommand {
+        branch_depth: depth,
+        ..command(opcode, args)
+    }
+}
+
+/// A list whose jumps leave loops, enter one, cross none, find no label or find a label twice.
+fn jumping_list() -> Vec<EventCommand> {
+    vec![
+        named(212, 0, "start"),   // 0
+        deep(170, 0, &[]),        // 1: forever
+        named(212, 1, "inner"),   // 2
+        deep(179, 1, &[3]),       // 3: counted
+        named(213, 2, "start"),   // 4: leaves both loops
+        named(213, 2, "inner"),   // 5: leaves the counted loop only
+        named(213, 2, "after"),   // 6: leaves both, forward
+        deep(498, 1, &[]),        // 7
+        deep(498, 0, &[]),        // 8
+        named(212, 0, "after"),   // 9
+        named(213, 0, "missing"), // 10: no label
+        named(213, 0, "inner"),   // 11: enters the forever loop
+        named(213, 0, "start"),   // 12: no loop on either side
+        named(212, 0, "after"),   // 13: a second label of the same name
+        named(213, 0, "after"),   // 14: the first one wins
+    ]
+}
+
+/// The loops a frame at `at` is inside, outermost first, as the interpreter had pushed them.
+fn loops_around(commands: &[EventCommand], at: usize) -> Vec<OpenLoop> {
+    commands
+        .iter()
+        .enumerate()
+        .filter_map(|(opener, command)| {
+            let remaining = match command.command_type {
+                OPCODE_LOOP => None,
+                OPCODE_LOOP_COUNT => Some(2),
+                _ => return None,
+            };
+            let end = loop_end(commands, opener)?;
+            (opener < at && at < end).then_some(OpenLoop {
+                opener,
+                end,
+                remaining,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_cached_jump_does_what_the_scan_of_the_list_does() {
+    let commands = Arc::new(jumping_list());
+    let mut world = EventWorld::default();
+    let mut selves = CommonSelves::default();
+    for at in (0..commands.len()).filter(|&at| commands[at].command_type == OPCODE_JUMP_TO_LABEL) {
+        let start = |frame: &mut Frame| {
+            frame.pc = at + 1;
+            frame.loops = loops_around(&commands, at);
+        };
+        // The way the jump was resolved before the cache: a scan of the list every time.
+        let mut expected = Frame::new(Arc::clone(&commands), None);
+        start(&mut expected);
+        let scope = Scope {
+            vars: &mut world.variables,
+            common_selves: &mut selves,
+            current_common_event: None,
+            event: SCOPE,
+            dbs: &mut world.databases,
+            trace: None,
+        };
+        if let Some(target) = find_label(&commands[at], &commands, &scope) {
+            jump_to_label(&mut expected, at, target);
+        }
+        // The first run fills the cache, the second reads it.
+        let mut frame = Frame::new(Arc::clone(&commands), None);
+        for run in 0..3 {
+            start(&mut frame);
+            run_jump(&mut frame, at, &commands[at], &scope);
+            assert_eq!(frame.pc, expected.pc, "jump {at}, run {run}");
+            assert_eq!(frame.loops, expected.loops, "jump {at}, run {run}");
+        }
+        assert!(
+            matches!(frame.jumps.0.get(&at), Some(CachedJump::Static(_))),
+            "jump {at} is cached"
+        );
+    }
+}
+
+#[test]
+fn jumps_among_plain_labels_are_resolved_once() {
+    let commands = Arc::new(jumping_list());
+    let mut world = EventWorld::default();
+    let mut selves = CommonSelves::default();
+    let scope = Scope {
+        vars: &mut world.variables,
+        common_selves: &mut selves,
+        current_common_event: None,
+        event: SCOPE,
+        dbs: &mut world.databases,
+        trace: None,
+    };
+    let mut frame = Frame::new(Arc::clone(&commands), None);
+    run_jump(&mut frame, 14, &commands[14], &scope);
+    // The first label named "after" (the command after it), not the second.
+    assert_eq!(frame.pc, 10);
+    assert_eq!(frame.jumps.0.len(), 1);
+    // No label: a silent no-op, remembered as such.
+    frame.pc = 11;
+    run_jump(&mut frame, 10, &commands[10], &scope);
+    assert_eq!(frame.pc, 11);
+    assert_eq!(frame.jumps.0.get(&10), Some(&CachedJump::Static(None)));
+    // Frames are equal whatever they have cached.
+    assert_eq!(frame, {
+        let mut other = frame.clone();
+        other.jumps = JumpCache::default();
+        other
+    });
+}
+
+#[test]
+fn a_label_name_with_a_value_code_is_resolved_on_every_jump() {
+    let commands = Arc::new(vec![
+        named(212, 0, "Spot 1"),
+        named(212, 0, "Spot 2"),
+        named(213, 0, "Spot \\v[1]"),
+    ]);
+    let mut world = EventWorld::default();
+    let mut selves = CommonSelves::default();
+    let mut frame = Frame::new(Arc::clone(&commands), None);
+    for (value, target) in [(1, 1), (2, 2), (1, 1), (7, 1)] {
+        world.variables.globals.insert(1, value);
+        let scope = Scope {
+            vars: &mut world.variables,
+            common_selves: &mut selves,
+            current_common_event: None,
+            event: SCOPE,
+            dbs: &mut world.databases,
+            trace: None,
+        };
+        frame.pc = 3;
+        run_jump(&mut frame, 2, &commands[2], &scope);
+        // "Spot 7" names no label: the jump does nothing.
+        let expected = if value == 7 { 3 } else { target };
+        assert_eq!(frame.pc, expected, "V[1] = {value}");
+    }
+    assert_eq!(frame.jumps.0.get(&2), Some(&CachedJump::Dynamic));
+}
+
+#[test]
+fn a_dynamic_label_anywhere_in_the_list_keeps_every_jump_uncached() {
+    // The jump "1" is plain text, but the label before the plain "1" is "\v[1]": it is the first
+    // of that name while V[1] is 1, and not otherwise.
+    let commands = Arc::new(vec![
+        named(212, 0, "\\v[1]"),
+        named(212, 0, "1"),
+        named(213, 0, "1"),
+    ]);
+    let mut world = EventWorld::default();
+    let mut selves = CommonSelves::default();
+    let mut frame = Frame::new(Arc::clone(&commands), None);
+    // The command after the label that is found.
+    for (value, target) in [(1, 1), (2, 2), (1, 1)] {
+        world.variables.globals.insert(1, value);
+        let scope = Scope {
+            vars: &mut world.variables,
+            common_selves: &mut selves,
+            current_common_event: None,
+            event: SCOPE,
+            dbs: &mut world.databases,
+            trace: None,
+        };
+        frame.pc = 3;
+        run_jump(&mut frame, 2, &commands[2], &scope);
+        assert_eq!(frame.pc, target, "V[1] = {value}");
+    }
+    assert_eq!(frame.jumps.0.get(&2), Some(&CachedJump::Dynamic));
+}

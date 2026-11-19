@@ -144,10 +144,19 @@ fn draw_scaled_clipped(
         let sx0 = src.x as usize + first_col;
         for dy in y0..y1 {
             let sy = src.y as usize + usize::try_from(dy - i64::from(y)).unwrap_or(0);
-            let s0 = sy * texture_width + sx0;
-            let src_slice = &texture.pixels[s0..s0 + len];
+            // Only the span of the row that holds visible pixels is blended: transparent
+            // pixels leave `dest` alone in every blend mode.
+            let (first, last) = texture.row_span(sy);
+            let lo = sx0.max(first as usize);
+            let hi = (sx0 + len).min(last as usize);
+            if lo >= hi {
+                continue;
+            }
+            let s0 = sy * texture_width + lo;
+            let src_slice = &texture.pixels[s0..s0 + (hi - lo)];
             let dy = usize::try_from(dy).unwrap_or(0);
-            let dst_slice = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
+            let d0 = dy * dest_width + x0 + (lo - sx0);
+            let dst_slice = &mut dest.pixels[d0..d0 + (hi - lo)];
             prepared.blend_unscaled_row(src_slice, dst_slice);
         }
         return;
@@ -168,22 +177,8 @@ fn draw_scaled_clipped(
     let doubled = !flip_x
         && u64::from(w) == u64::from(src.width) * 2
         && u64::from(h) == u64::from(src.height) * 2;
-    let columns: Vec<usize> = if doubled {
-        Vec::new()
-    } else {
-        (x0..x1)
-            .map(|dx| {
-                let col = u64::try_from(i64::try_from(dx).unwrap_or(0) - i64::from(x)).unwrap_or(0);
-                let col = if flip_x {
-                    u64::from(w).saturating_sub(1).saturating_sub(col)
-                } else {
-                    col
-                };
-                src.x as usize
-                    + usize::try_from(col * u64::from(src.width) / u64::from(w)).unwrap_or(0)
-            })
-            .collect()
-    };
+    // The source column of each destination column, stepped without a table.
+    let columns = SourceColumns::new(first_col, (w, src.width, src.x), flip_x);
     for dy in y0..y1 {
         let row = u64::try_from(dy - i64::from(y)).unwrap_or(0);
         let row = if flip_y {
@@ -193,14 +188,78 @@ fn draw_scaled_clipped(
         };
         let sy = src.y as usize
             + usize::try_from(row * u64::from(src.height) / u64::from(h)).unwrap_or(0);
+        // A source row without visible pixels draws nothing.
+        let (first, last) = texture.row_span(sy);
+        if first >= last {
+            continue;
+        }
         let source_row = &texture.pixels[sy * texture_width..(sy + 1) * texture_width];
         let dy = usize::try_from(dy).unwrap_or(0);
         let dest_row = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
         if doubled {
             prepared.blend_doubled_row(source_row, src.x as usize, first_col, dest_row);
         } else {
-            prepared.blend_indexed_row(source_row, &columns, dest_row);
+            prepared.blend_indexed_row(source_row, columns.clone(), dest_row);
         }
+    }
+}
+
+/// The source columns a scaled row of a destination of width `w` reads, nearest pixel:
+/// destination column `c` (mirrored to `w - 1 - c` when `flip`) reads source column
+/// `src_x + c * src_w / w`. Each step is one add and a compare, the quotient and remainder of
+/// `c * src_w / w` carried along, so no division runs and no table of columns is allocated.
+#[derive(Debug, Clone)]
+pub(super) struct SourceColumns {
+    base: i64,
+    quot: i64,
+    rem: i64,
+    step_quot: i64,
+    step_rem: i64,
+    span: i64,
+    down: bool,
+}
+
+impl SourceColumns {
+    /// The walk from destination column `first` (of the box, `0..w`) onward, the box `w` wide
+    /// over `src_w` source pixels starting at `src_x`.
+    pub(super) fn new(first: usize, (w, src_w, src_x): (u32, u32, u32), flip: bool) -> Self {
+        let (w, src_w) = (i64::from(w.max(1)), i64::from(src_w));
+        let first = i64::try_from(first).unwrap_or(0);
+        let col = if flip { (w - 1 - first).max(0) } else { first };
+        Self {
+            base: i64::from(src_x),
+            quot: col * src_w / w,
+            rem: col * src_w % w,
+            step_quot: src_w / w,
+            step_rem: src_w % w,
+            span: w,
+            down: flip,
+        }
+    }
+}
+
+impl Iterator for SourceColumns {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        let at = usize::try_from(self.base + self.quot).ok()?;
+        if self.down {
+            self.rem -= self.step_rem;
+            self.quot -= self.step_quot;
+            if self.rem < 0 {
+                self.rem += self.span;
+                self.quot -= 1;
+            }
+        } else {
+            self.rem += self.step_rem;
+            self.quot += self.step_quot;
+            if self.rem >= self.span {
+                self.rem -= self.span;
+                self.quot += 1;
+            }
+        }
+        Some(at)
     }
 }
 
@@ -279,14 +338,20 @@ pub(super) fn draw_rotated(
     let Some(bounds) = texture.content_bounds() else {
         return;
     };
-    let clear_of = |pos: u32, len: u32, from: u32, extent: u32| {
-        pos.saturating_add(len) <= from || pos >= from.saturating_add(extent)
+    // The part of `src` that holds content, in `src`-local texel units: the geometry below
+    // (pivot, scale, turn) stays that of the whole `src`, but a frame pixel that lands on a
+    // transparent margin draws nothing, so only the content's span is sampled.
+    let local_span = |pos: u32, len: u32, from: u32, extent: u32| {
+        let start = from.max(pos);
+        let end = from.saturating_add(extent).min(pos.saturating_add(len));
+        (start < end).then(|| (f64::from(start - pos), f64::from(end - pos)))
     };
-    if clear_of(src.x, src.width, bounds.x, bounds.width)
-        || clear_of(src.y, src.height, bounds.y, bounds.height)
-    {
+    let (Some(u_span), Some(v_span)) = (
+        local_span(src.x, src.width, bounds.x, bounds.width),
+        local_span(src.y, src.height, bounds.y, bounds.height),
+    ) else {
         return;
-    }
+    };
     let prepared = PreparedPaint::from_paint(paint);
     let (sin, cos) = (f64::from(angle) * RADIANS_PER_TENTH).sin_cos();
     let (w, h) = (f64::from(src.width), f64::from(src.height));
@@ -317,6 +382,7 @@ pub(super) fn draw_rotated(
     let (inv_sx, inv_sy) = (1.0 / signed_x, 1.0 / signed_y);
     let (du_dx, dv_dx) = (cos * inv_sx, -sin * inv_sy);
     let dest_width = dest.width as usize;
+    let texture_width = texture.width as usize;
     for row in rows {
         let ry = f64::from(row) + 0.5 - py;
         let Ok(uy) = usize::try_from(row) else {
@@ -327,7 +393,8 @@ pub(super) fn draw_rotated(
         };
         let u_at_0 = ((0.5 - px) * cos + ry * sin) * inv_sx + origin.0;
         let v_at_0 = (ry * cos - (0.5 - px) * sin) * inv_sy + origin.1;
-        let Some((first, end)) = active_columns(&columns, (u_at_0, du_dx, w), (v_at_0, dv_dx, h))
+        let Some((first, end)) =
+            active_columns(&columns, (u_at_0, du_dx, u_span), (v_at_0, dv_dx, v_span))
         else {
             continue;
         };
@@ -340,7 +407,7 @@ pub(super) fn draw_rotated(
         for (col, dp) in (first..end).zip(span_row) {
             let at = f64::from(col);
             let (u, v) = (u_at_0 + at * du_dx, v_at_0 + at * dv_dx);
-            if !(0.0..w).contains(&u) || !(0.0..h).contains(&v) {
+            if !(u_span.0..u_span.1).contains(&u) || !(v_span.0..v_span.1).contains(&v) {
                 continue;
             }
             let (Ok(sx), Ok(sy)) = (
@@ -349,35 +416,35 @@ pub(super) fn draw_rotated(
             ) else {
                 continue;
             };
-            let texel = texture.get_pixel(
-                src.x + sx.min(src.width - 1),
-                src.y + sy.min(src.height - 1),
-            );
-            prepared.blend_pixel(texel, dp);
+            let index = (src.y + sy.min(src.height - 1)) as usize * texture_width
+                + (src.x + sx.min(src.width - 1)) as usize;
+            if let Some(&texel) = texture.pixels.get(index) {
+                prepared.blend_pixel(texel, dp);
+            }
         }
     }
 }
 
-/// The columns of `columns` where `value + col * slope` may lie in `0.0..limit`
-/// for both `(value, slope, limit)` lines, `None` when there are none: the
+/// The columns of `columns` where `value + col * slope` may lie in `low..high`
+/// for both `(value, slope, (low, high))` lines, `None` when there are none: the
 /// half-planes of the two coordinates intersected along the scanline. The
 /// range is widened by one column each side so rounding at an edge never drops
 /// a pixel; the caller still tests every pixel it visits.
 fn active_columns(
     columns: &std::ops::Range<i32>,
-    (u0, du, u_limit): (f64, f64, f64),
-    (v0, dv, v_limit): (f64, f64, f64),
+    (u0, du, u_span): (f64, f64, (f64, f64)),
+    (v0, dv, v_span): (f64, f64, (f64, f64)),
 ) -> Option<(i32, i32)> {
     let (mut first, mut end) = (columns.start, columns.end);
-    for (value, slope, limit) in [(u0, du, u_limit), (v0, dv, v_limit)] {
+    for (value, slope, (floor, limit)) in [(u0, du, u_span), (v0, dv, v_span)] {
         let (low, high) = if slope == 0.0 {
             // Constant along the row: all of it or none.
-            if !(0.0..limit).contains(&value) {
+            if !(floor..limit).contains(&value) {
                 return None;
             }
             continue;
         } else {
-            let (a, b) = (-value / slope, (limit - value) / slope);
+            let (a, b) = ((floor - value) / slope, (limit - value) / slope);
             (a.min(b), a.max(b))
         };
         // `col >= low` and `col <= high` (the open end is kept, then tested).
@@ -546,20 +613,11 @@ impl Paint {
         }
     }
 
-    /// Draws source pixel `color` at `(x, y)`: tinted, its alpha scaled by
-    /// the opacity, then blended.
+    /// Draws source pixel `color` at `(x, y)`: tinted, its alpha scaled by the opacity, then
+    /// blended. The reference the tests hold the prepared, batched draws to.
+    #[cfg(test)]
     pub(super) fn put(&self, dest: &mut FrameBuffer, x: i32, y: i32, color: Color) {
-        if self.opacity == 0 || color.a == 0 {
-            return;
-        }
-        let (Ok(ux), Ok(uy)) = (usize::try_from(x), usize::try_from(y)) else {
-            return;
-        };
-        if ux >= dest.width as usize || uy >= dest.height as usize {
-            return;
-        }
-        let dp = &mut dest.pixels[uy * dest.width as usize + ux];
-        PreparedPaint::from_paint(*self).blend_pixel(color, dp);
+        PreparedPaint::from_paint(*self).put(dest, x, y, color);
     }
 }
 
@@ -589,6 +647,23 @@ impl PreparedPaint {
             untinted: bright == [255, 255, 255],
             blend: paint.blend,
         }
+    }
+
+    /// [`Paint::put`] with the brightness factors already worked out, for the callers that draw
+    /// many pixels with one paint.
+    #[inline]
+    pub(super) fn put(self, dest: &mut FrameBuffer, x: i32, y: i32, color: Color) {
+        if self.opacity == 0 || color.a == 0 {
+            return;
+        }
+        let (Ok(ux), Ok(uy)) = (usize::try_from(x), usize::try_from(y)) else {
+            return;
+        };
+        if ux >= dest.width as usize || uy >= dest.height as usize {
+            return;
+        }
+        let dp = &mut dest.pixels[uy * dest.width as usize + ux];
+        self.blend_pixel(color, dp);
     }
 
     #[inline]
@@ -749,11 +824,16 @@ impl PreparedPaint {
     }
 
     /// Blends an arbitrary-scale row slice using precomputed source column indices.
-    fn blend_indexed_row(self, source_row: &[Color], columns: &[usize], dst: &mut [Color]) {
+    fn blend_indexed_row(
+        self,
+        source_row: &[Color],
+        columns: impl Iterator<Item = usize>,
+        dst: &mut [Color],
+    ) {
         self.apply_indexed(
             dst.iter_mut()
                 .zip(columns)
-                .map(|(dp, &sx)| (dp, source_row[sx])),
+                .map(|(dp, sx)| (dp, source_row[sx])),
         );
     }
 
@@ -761,6 +841,16 @@ impl PreparedPaint {
     fn apply_indexed<'a>(self, pixels: impl Iterator<Item = (&'a mut Color, Color)>) {
         // Dispatch blend mode outside the pixel loop so LLVM generates a tight single-mode loop.
         match self.blend {
+            BlendMode::Normal if self.untinted && self.opacity == u8::MAX => {
+                // Nothing to prepare: transparent pixels are skipped, opaque ones copied.
+                for (dp, sp) in pixels {
+                    match sp.a {
+                        0 => {}
+                        u8::MAX => *dp = sp,
+                        _ => *dp = sp.blend_over(*dp),
+                    }
+                }
+            }
             BlendMode::Normal => {
                 for (dp, sp) in pixels {
                     if sp.a == 0 {

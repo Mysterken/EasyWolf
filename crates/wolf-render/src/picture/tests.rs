@@ -3076,3 +3076,124 @@ fn a_rotation_of_a_cell_clear_of_the_content_draws_nothing() {
     blit::draw_rotated(&mut frame, &sheet, Rect::new(0, 0, 4, 4), rotation, paint);
     assert_ne!(frame, before);
 }
+
+#[test]
+fn source_columns_walk_matches_the_division_for_every_box() {
+    for w in 1..=40_u32 {
+        for src_w in 1..=40_u32 {
+            for flip in [false, true] {
+                for first in [0_usize, 1, 5, 17] {
+                    if first >= w as usize {
+                        continue;
+                    }
+                    let len = (w as usize - first).min(64);
+                    let walked: Vec<usize> = blit::SourceColumns::new(first, (w, src_w, 7), flip)
+                        .take(len)
+                        .collect();
+                    let expected: Vec<usize> = (first..first + len)
+                        .map(|col| {
+                            let col = if flip { w as usize - 1 - col } else { col };
+                            7 + col * src_w as usize / w as usize
+                        })
+                        .collect();
+                    assert_eq!(
+                        walked, expected,
+                        "w {w} src {src_w} flip {flip} from {first}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A texture whose rows have transparent ends and empty rows, with some feathered pixels.
+fn ragged_texture(w: u32, h: u32) -> Texture {
+    let pixels = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let (lo, hi) = match y % 5 {
+                0 => (0, 0),
+                1 => (w / 3, w - w / 4),
+                2 => (0, w),
+                3 => (w - 1, w),
+                _ => (2, 3),
+            };
+            if x < lo || x >= hi {
+                Color::TRANSPARENT
+            } else if (x + 2 * y) % 4 == 0 {
+                Color::rgba(180, 40, 90, 110)
+            } else {
+                Color::rgb(
+                    u8::try_from(x * 7 % 256).unwrap(),
+                    90,
+                    u8::try_from(y * 11 % 256).unwrap(),
+                )
+            }
+        })
+        .collect();
+    Texture::from_rgba(w, h, pixels).unwrap()
+}
+
+#[test]
+fn scaled_draws_of_a_ragged_texture_equal_the_per_pixel_mapping() {
+    let texture = ragged_texture(11, 10);
+    let backdrop = varied_backdrop(40, 30);
+    let srcs = [Rect::new(0, 0, 11, 10), Rect::new(2, 1, 7, 6)];
+    for paint in every_paint() {
+        let prepared = PreparedPaint::from_paint(paint);
+        for src in srcs {
+            for size in [(11, 10), (22, 20), (17, 13), (5, 4)] {
+                for flip in [(false, false), (true, false), (false, true), (true, true)] {
+                    for at in [(3, 2), (-4, -3), (30, 24)] {
+                        let size = if src.width == 11 {
+                            size
+                        } else {
+                            (size.0 / 2 + 3, size.1 / 2 + 2)
+                        };
+                        let mut fast = backdrop.clone();
+                        draw_scaled_flipped(&mut fast, &texture, src, at, size, paint, flip);
+                        let mut slow = backdrop.clone();
+                        if paint.opacity != 0 {
+                            for dy in 0..30_i32 {
+                                for dx in 0..40_i32 {
+                                    let (col, row) = (i64::from(dx - at.0), i64::from(dy - at.1));
+                                    if col < 0
+                                        || row < 0
+                                        || col >= i64::from(size.0)
+                                        || row >= i64::from(size.1)
+                                    {
+                                        continue;
+                                    }
+                                    let col = if flip.0 {
+                                        i64::from(size.0) - 1 - col
+                                    } else {
+                                        col
+                                    };
+                                    let row = if flip.1 {
+                                        i64::from(size.1) - 1 - row
+                                    } else {
+                                        row
+                                    };
+                                    let sx = src.x
+                                        + u32::try_from(
+                                            col * i64::from(src.width) / i64::from(size.0),
+                                        )
+                                        .unwrap();
+                                    let sy = src.y
+                                        + u32::try_from(
+                                            row * i64::from(src.height) / i64::from(size.1),
+                                        )
+                                        .unwrap();
+                                    let dp =
+                                        &mut slow.pixels[usize::try_from(dy * 40 + dx).unwrap()];
+                                    prepared.blend_pixel(texture.get_pixel(sx, sy), dp);
+                                }
+                            }
+                        }
+                        assert_eq!(fast, slow, "{paint:?} {src:?} {size:?} {flip:?} {at:?}");
+                    }
+                }
+            }
+        }
+    }
+}

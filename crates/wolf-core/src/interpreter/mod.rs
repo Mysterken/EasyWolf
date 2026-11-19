@@ -1422,6 +1422,8 @@ struct Frame {
     /// The map event ID the caller ran under when this frame is a called
     /// map event's page; restored when the frame returns.
     outer_event_id: Option<u32>,
+    /// The 213 jumps of `commands` already resolved.
+    jumps: JumpCache,
 }
 
 impl Frame {
@@ -1433,6 +1435,7 @@ impl Frame {
             returns: None,
             common_event,
             outer_event_id: None,
+            jumps: JumpCache::default(),
         }
     }
 }
@@ -2615,15 +2618,10 @@ impl EventInterpreter {
                     }
                     None => false,
                 },
-                OPCODE_JUMP_TO_LABEL => match find_label(command, &commands, &scope) {
-                    Some(target) => {
-                        jump_to_label(frame, at, target);
-                        true
-                    }
-                    // Game.exe returns true without touching the loop stack
-                    // when no label matches: a silent no-op.
-                    None => true,
-                },
+                OPCODE_JUMP_TO_LABEL => {
+                    run_jump(frame, at, command, &scope);
+                    true
+                }
                 OPCODE_LOOP => {
                     open_loop(frame, at, None);
                     true

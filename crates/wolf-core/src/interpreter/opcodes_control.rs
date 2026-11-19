@@ -278,47 +278,156 @@ pub(super) fn find_label(
         .position(|c| c.command_type == OPCODE_LABEL && name(c) == wanted)
         .map(|index| index.saturating_add(1))
 }
-/// A 213 at `at` jumping to `target` (the command after its label), as
-/// Game.exe does: the loop stack pops one loop for each loop
+/// What a 213 at `at` jumping to `target` (the command after its label) does to the loop stack,
+/// as Game.exe does: the loop stack pops one loop for each loop
 /// around the jump but not the label (innermost first), then pushes each
 /// loop around the label but not the jump (outermost first). Game.exe
 /// matches loops by their place in the list, not by what ran: a loop
 /// entered this way starts afresh, forever for a 170 (count 2,000,000,000)
 /// and on its last pass for a 179 (count 0, ended by its `498`), whatever
 /// count it had when a jump left it.
-pub(super) fn jump_to_label(frame: &mut Frame, at: usize, target: usize) {
+fn jump_plan(commands: &[EventCommand], at: usize, target: usize) -> JumpPlan {
     let label = target.saturating_sub(1);
-    let commands = &frame.commands;
     let around = |opener: usize, end: usize, at: usize| opener < at && at < end;
-    let static_loops: Vec<OpenLoop> = commands
-        .iter()
-        .enumerate()
-        .take(at.max(label))
-        .filter_map(|(opener, command)| {
-            let remaining = match command.command_type {
-                OPCODE_LOOP => None,
-                OPCODE_LOOP_COUNT => Some(1),
-                _ => return None,
-            };
-            let end = loop_end(commands, opener)?;
-            (around(opener, end, at) != around(opener, end, label)).then_some(OpenLoop {
+    let mut pops = 0;
+    let mut pushes = Vec::new();
+    for (opener, command) in commands.iter().enumerate().take(at.max(label)) {
+        let remaining = match command.command_type {
+            OPCODE_LOOP => None,
+            OPCODE_LOOP_COUNT => Some(1),
+            _ => continue,
+        };
+        let Some(end) = loop_end(commands, opener) else {
+            continue;
+        };
+        let (around_jump, around_label) = (around(opener, end, at), around(opener, end, label));
+        if around_jump == around_label {
+            continue;
+        }
+        if around_jump {
+            pops += 1;
+        } else {
+            pushes.push(OpenLoop {
                 opener,
                 end,
                 remaining,
-            })
-        })
-        .collect();
-    for open in static_loops.iter().rev() {
-        if around(open.opener, open.end, at) {
-            frame.loops.pop();
+            });
         }
     }
-    frame.loops.extend(
-        static_loops
-            .into_iter()
-            .filter(|open| around(open.opener, open.end, label)),
-    );
-    frame.pc = target;
+    JumpPlan {
+        target,
+        pops,
+        pushes,
+    }
+}
+
+/// Runs a 213 at `at` jumping to `target` (see [`jump_plan`]).
+pub(super) fn jump_to_label(frame: &mut Frame, at: usize, target: usize) {
+    let plan = jump_plan(&frame.commands, at, target);
+    plan.apply(frame);
+}
+
+/// The effect of one 213 on its frame: where it lands and how it changes the loop stack. It
+/// depends on the command list alone, so it is worked out once per jump of a frame when every
+/// label name is plain text ([`JumpCache`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct JumpPlan {
+    /// The command after the label.
+    target: usize,
+    /// Loops left, innermost first.
+    pops: usize,
+    /// Loops entered, outermost first.
+    pushes: Vec<OpenLoop>,
+}
+
+impl JumpPlan {
+    fn apply(&self, frame: &mut Frame) {
+        self.apply_to(&mut frame.loops, &mut frame.pc);
+    }
+
+    fn apply_to(&self, loops: &mut Vec<OpenLoop>, pc: &mut usize) {
+        for _ in 0..self.pops {
+            loops.pop();
+        }
+        loops.extend(self.pushes.iter().copied());
+        *pc = self.target;
+    }
+}
+
+/// What a jump (by the index of its 213) was found to do in a frame whose labels are all plain
+/// text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CachedJump {
+    /// The jump or a label of the list has a name that depends on variables: the jump is
+    /// resolved every time.
+    Dynamic,
+    /// The jump's effect, or `None` when no label has its name (a silent no-op).
+    Static(Option<JumpPlan>),
+}
+
+/// The jumps of one [`Frame`] already resolved. A frame's command list does not change, and a
+/// name without text codes expands to itself, so a jump among plain names always lands on the
+/// same label: the scan of the list for the label, and for the loops the jump crosses, is
+/// done once for each jump, not each time it runs (a game's loop made of 213s runs them a
+/// thousand times a tick). Never part of what two frames are equal by.
+#[derive(Debug, Clone, Default)]
+pub(super) struct JumpCache(pub(super) std::collections::HashMap<usize, CachedJump>);
+
+impl PartialEq for JumpCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for JumpCache {}
+
+/// Whether text expands to itself: no value or format code (`\`), no compiled marker (`\u{1}`), no
+/// alignment tag (`<`) and no line break, which [`expand`] would read.
+fn is_plain_name(raw: &str) -> bool {
+    !raw.contains(['\\', '<', '\u{1}', '\r', '\n'])
+}
+
+/// The name of the label a 213 asks for, or a 212 carries.
+fn raw_name(command: &EventCommand) -> &str {
+    command.str_args.first().map_or("", |s| s.as_str())
+}
+
+/// Runs the 213 `command` at `at` of `frame`: to the label of its name, if the list has one.
+/// Game.exe returns true without touching the loop stack when no label matches: a silent
+/// no-op.
+pub(super) fn run_jump(frame: &mut Frame, at: usize, command: &EventCommand, scope: &Scope<'_>) {
+    match frame.jumps.0.get(&at) {
+        Some(CachedJump::Static(Some(plan))) => {
+            plan.apply_to(&mut frame.loops, &mut frame.pc);
+            return;
+        }
+        Some(CachedJump::Static(None)) => return,
+        Some(CachedJump::Dynamic) => {}
+        None => {
+            let commands = Arc::clone(&frame.commands);
+            let labels = commands.iter().filter(|c| c.command_type == OPCODE_LABEL);
+            if is_plain_name(raw_name(command))
+                && labels.clone().all(|c| is_plain_name(raw_name(c)))
+            {
+                let wanted = raw_name(command);
+                let target = commands
+                    .iter()
+                    .position(|c| c.command_type == OPCODE_LABEL && raw_name(c) == wanted)
+                    .map(|index| index.saturating_add(1));
+                let plan = target.map(|target| jump_plan(&commands, at, target));
+                if let Some(plan) = &plan {
+                    plan.apply(frame);
+                }
+                frame.jumps.0.insert(at, CachedJump::Static(plan));
+                return;
+            }
+            frame.jumps.0.insert(at, CachedJump::Dynamic);
+        }
+    }
+    let commands = Arc::clone(&frame.commands);
+    if let Some(target) = find_label(command, &commands, scope) {
+        jump_to_label(frame, at, target);
+    }
 }
 /// Opens the loop at `at`: forever (170, `count` `None`) or `count` times
 /// (179). Skipped when its end is missing or the count is not positive.

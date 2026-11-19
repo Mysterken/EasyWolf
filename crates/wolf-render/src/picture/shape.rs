@@ -203,7 +203,8 @@ pub(super) fn draw_shape(
     {
         return;
     }
-    let mut plot = |px: i32, py: i32| paint.put(dest, px, py, white);
+    let prepared = PreparedPaint::from_paint(paint);
+    let mut plot = |px: i32, py: i32| prepared.put(dest, px, py, white);
     match shape {
         Shape::Square { filled: true } => fill_rect(dest, x, y, size, white, paint),
         Shape::Line { width } => {
@@ -254,22 +255,39 @@ pub(super) fn draw_shape(
             fill_rect(dest, right, y, (t_w, h), white, paint);
         }
         Shape::GradientX(first, second) => {
-            // Only the strips over the frame matter.
-            let Some((x0, x1)) = clip_axis(x, w, dest.width) else {
+            // Only the strips over the frame matter. Their colors are worked out once, then
+            // each frame row blends them in one pass (the strips are independent pixels, so
+            // the order is not observable).
+            let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), size, (dest.width, dest.height))
+            else {
                 return;
             };
-            for i in strip_range(x0, x1, x) {
-                let strip = color(gradient_step(first, second, i, w));
-                fill_rect(dest, x.saturating_add(to_i32(i)), y, (1, h), strip, paint);
+            let strips: Vec<Color> = strip_range(x0, x1, x)
+                .map(|i| color(gradient_step(first, second, i, w)))
+                .collect();
+            let width = dest.width as usize;
+            for row in y0..y1 {
+                let row = usize::try_from(row).unwrap_or(0);
+                prepared.blend_unscaled_row(
+                    &strips,
+                    &mut dest.pixels[row * width + x0..row * width + x1],
+                );
             }
         }
         Shape::GradientY(first, second) => {
-            let Some((y0, y1)) = clip_axis(y, h, dest.height) else {
+            let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), size, (dest.width, dest.height))
+            else {
                 return;
             };
-            for i in strip_range(y0, y1, y) {
+            let width = dest.width as usize;
+            for i in strip_range(
+                usize::try_from(y0).unwrap_or(0),
+                usize::try_from(y1).unwrap_or(0),
+                y,
+            ) {
                 let strip = color(gradient_step(first, second, i, h));
-                fill_rect(dest, x, y.saturating_add(to_i32(i)), (w, 1), strip, paint);
+                let row = usize::try_from(i64::from(y) + i64::from(i)).unwrap_or(0);
+                prepared.fill_row(strip, &mut dest.pixels[row * width + x0..row * width + x1]);
             }
         }
     }
@@ -303,7 +321,8 @@ pub(super) fn draw_line(
     color: Color,
     paint: Paint,
 ) {
-    let mut plot = |px: i32, py: i32| paint.put(dest, px, py, color);
+    let prepared = PreparedPaint::from_paint(paint);
+    let mut plot = |px: i32, py: i32| prepared.put(dest, px, py, color);
     if width <= 1 {
         plot_line(from, to, &mut plot);
         return;
