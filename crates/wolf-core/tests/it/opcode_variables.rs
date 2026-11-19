@@ -215,6 +215,32 @@ fn string_operations_assign_literals() {
 }
 
 #[test]
+fn sys_s_text_code_expands_system_strings_with_the_default_key_names() {
+    // `\sysS[n]` reads system string `n` (confirmed on 3.714 and 3.691);
+    // strings 1..=3 are the Confirm / Cancel / Sub keyboard key names,
+    // `SPACE` / `ESC` / `S` by default. Universal: the text-code table
+    // does not depend on the build era.
+    let set = EventCommand {
+        str_args: vec![WolfString::new(
+            "A:\\sysS[1] B:\\sysS[2] C:\\sysS[3] D:\\sysS[4]",
+        )],
+        ..command(122, &[3_000_000, 0, 0])
+    };
+    let (mut interpreter, mut vars) = run(&[set]);
+    interpreter.resume(NONE, &mut vars);
+    assert_eq!(vars.variables.string(0), "A:SPACE B:ESC C:S D:");
+    // A stored binding wins over the default.
+    vars.variables.set_system_string(1, "Enter".to_owned());
+    let set = EventCommand {
+        str_args: vec![WolfString::new("\\sysS[1]")],
+        ..command(122, &[3_000_000, 0, 0])
+    };
+    interpreter.start(SCOPE, &[set]);
+    interpreter.resume(NONE, &mut vars);
+    assert_eq!(vars.variables.string(0), "Enter");
+}
+
+#[test]
 fn a_source_two_that_names_no_string_variable_writes_the_error_text() {
     // A common event's `122` on a variable that holds a number:
     // `[S0, 2, 1600023]` where 1600023 holds a number.
