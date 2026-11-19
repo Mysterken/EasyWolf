@@ -37,6 +37,7 @@
   - [Database Format (DataBase.dat)](reference/formats_database.md)
   - [Map Format (Map*.mps)](reference/formats_maps.md)
   - [Save State Format (Save*.sav)](reference/formats_saves.md)
+  - [Execution Trace Schema (*.trace.jsonl)](reference/trace_schema.md)
   - [Kaitai Struct Binary Schemas](schemas/README.md)
   - [CLI Packaging & Runtime Reference](reference/cli_tools.md)
   - [Diagnostics HUD & Telemetry](reference/diagnostics_hud.md)

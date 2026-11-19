@@ -385,6 +385,7 @@ fn extended_picture_effect_kinds_are_accepted() {
             current_common_event: None,
             event: SCOPE,
             dbs: &mut world.databases,
+            trace: None,
         };
         effect_command(&command, &scope, 1).map(|picture| picture.action)
     };
@@ -446,6 +447,7 @@ fn scope_reads_and_writes_another_common_events_self_variables() {
         current_common_event: Some(217),
         event: SCOPE,
         dbs: &mut dbs,
+        trace: None,
     };
     // CE 218's string slot 5 is unwritten: the empty string.
     assert_eq!(scope.get_string(15_021_805), Some(String::new()));
@@ -477,6 +479,7 @@ fn scope_reads_and_writes_another_common_events_self_variables() {
         current_common_event: None,
         event: SCOPE,
         dbs: &mut dbs,
+        trace: None,
     };
     assert_eq!(scope.get_int(1_600_003), 0);
     assert!(!scope.set_int(1_600_003, 1));
@@ -501,6 +504,7 @@ fn scope_expands_xy_array_codes_from_the_numbered_and_named_arrays() {
         current_common_event: None,
         event: SCOPE,
         dbs: &mut dbs,
+        trace: None,
     };
     let value = |name: &str, arg: &str| scope.value(name, arg);
     assert_eq!(value("xy", "3:2:0").as_deref(), Some("11"));
@@ -541,6 +545,7 @@ fn scope_reads_a_random_reference_and_refuses_to_write_it() {
         current_common_event: None,
         event: SCOPE,
         dbs: &mut dbs,
+        trace: None,
     };
     assert_eq!(scope.get_int(8_000_000), 0);
     assert!((0..200).all(|_| (0..=3).contains(&scope.get_int(8_000_003))));

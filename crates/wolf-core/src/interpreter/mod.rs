@@ -86,6 +86,7 @@ use crate::text_codes::{
     expand_regex_values, expand_values,
 };
 use crate::tile_passability::TilePassability;
+use crate::trace::{CommandTrace, TraceHandle, TraceIndex, TraceSpace, TraceValue, VarWriteTrace};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelves, Comparison, DbRef, EventScope, SYSTEM_BGM_PITCH,
@@ -648,6 +649,10 @@ pub struct EventWorld {
     /// which a later save is written over; none for a game that was not
     /// loaded.
     pub loaded_save: NativeBase,
+    /// The observer of the commands and variable writes, none by default
+    /// ([`crate::trace`]). It takes no part in the world's state: worlds compare equal with
+    /// or without one.
+    pub trace: TraceHandle,
 }
 
 impl EventWorld {
@@ -1147,6 +1152,9 @@ pub struct EventInterpreter {
     /// again every tick reuses its allocation. Always empty while it is idle, so it takes no
     /// part in comparisons.
     spare_frames: Vec<Frame>,
+    /// The page of the map event the next run starts for, as [`CommandTrace::page`] reports it
+    /// (0 for a common event). Only the trace reads it.
+    trace_page: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1627,6 +1635,11 @@ impl EventInterpreter {
             .is_some_and(|event| event.key_wait.is_some())
     }
 
+    /// Names the map event page the next [`Self::start`] runs, for [`CommandTrace::page`].
+    pub fn set_trace_page(&mut self, page: usize) {
+        self.trace_page = u32::try_from(page).unwrap_or(u32::MAX);
+    }
+
     /// Starts `commands` for `scope`'s event (a copy is kept, so the map may
     /// change while it runs), replacing any running event. Nothing runs until
     /// [`Self::resume`].
@@ -1646,6 +1659,7 @@ impl EventInterpreter {
     /// map event whose self variables `1100000 + n` refer to.
     pub fn start_common(&mut self, scope: EventScope, event: &CommonEventDef) {
         let frame = Frame::new(Arc::clone(&event.commands), Some(event.id));
+        self.trace_page = 0;
         self.run_frame(scope, frame);
     }
 
@@ -1754,6 +1768,7 @@ impl EventInterpreter {
             tile_passability,
             loaded_save,
             no_clip: _,
+            trace,
         } = world;
         // The generator the variables hold, for the commands that roll.
         let mut random = variables.random().share();
@@ -1796,6 +1811,7 @@ impl EventInterpreter {
                     current_common_event: frame.common_event,
                     event: event.scope,
                     dbs: databases,
+                    trace: Some(trace),
                 };
                 scope.set_int(key.dest, code);
                 event.key_wait = None;
@@ -1819,6 +1835,7 @@ impl EventInterpreter {
                 current_common_event: frame.common_event,
                 event: event.scope,
                 dbs: databases,
+                trace: Some(trace),
             };
             let value = match answer {
                 // `\x01` bytes are dropped from the typed text.
@@ -1853,7 +1870,7 @@ impl EventInterpreter {
             };
             let commands = Arc::clone(&frame.commands);
             let Some(command) = commands.get(frame.pc) else {
-                return_from_frame(event, variables, common_selves, databases);
+                return_from_frame(event, variables, common_selves, databases, trace);
                 continue;
             };
             let at = frame.pc;
@@ -1866,6 +1883,7 @@ impl EventInterpreter {
                 current_common_event: frame.common_event,
                 event: event.scope,
                 dbs: databases,
+                trace: Some(trace),
             };
             crate::crash_context::record(
                 event.scope.map_id,
@@ -1875,6 +1893,16 @@ impl EventInterpreter {
                 command.command_type,
                 depth,
             );
+            if trace.is_on() {
+                trace.command(&CommandTrace {
+                    event: event.scope.event_id,
+                    page: self.trace_page,
+                    common_event: frame.common_event,
+                    code: i32::try_from(command.command_type).unwrap_or(i32::MAX),
+                    ip: u32::try_from(at).unwrap_or(u32::MAX),
+                    args: &command.int_args,
+                });
+            }
             log::trace!(
                 target: "wolf_vm",
                 "run={} map={} evt={} ce={:?} line={} op={}",
