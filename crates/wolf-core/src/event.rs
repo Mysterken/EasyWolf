@@ -726,6 +726,9 @@ impl EventRunner {
                 Direction::from_numpad(saved.direction),
                 sprite,
             );
+            if let Some(speed) = saved.move_speed {
+                actor.move_speed = speed;
+            }
             if let Some(index) = saved.route_index {
                 actor.restore_route_index(index);
             }

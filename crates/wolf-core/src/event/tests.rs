@@ -4234,6 +4234,7 @@ fn saved_events_go_back_where_a_save_had_them_by_id() {
         erased: false,
         live: None,
         route_index: None,
+        move_speed: None,
     };
     runner.restore_events(
         &[
@@ -4269,6 +4270,7 @@ fn a_saved_event_resumes_its_route_where_the_save_had_it() {
         erased: false,
         live: None,
         route_index,
+        move_speed: None,
     };
     runner.restore_events(&[saved(3, Some(4)), saved(7, None)], &events);
     assert_eq!(runner.actors[0].route_index(), 4);
@@ -4292,6 +4294,7 @@ fn a_saved_event_keeps_the_page_graphic_and_a_facing_it_cannot_hold() {
             erased: false,
             live: None,
             route_index: None,
+            move_speed: None,
         }],
         &events,
     );
@@ -4326,6 +4329,7 @@ fn an_event_saved_erased_stays_erased_shows_no_page_and_never_starts() {
         erased,
         live: None,
         route_index: None,
+        move_speed: None,
     };
     runner.restore_events(&[saved(3, true), saved(7, true)], &events);
     assert!(runner.actors[0].is_erased() && runner.actors[1].is_erased());
@@ -4366,6 +4370,7 @@ fn an_event_saved_not_erased_runs_as_before() {
             erased: false,
             live: None,
             route_index: None,
+            move_speed: None,
         }],
         &events,
     );
@@ -4626,6 +4631,7 @@ fn a_half_tile_event_is_restored_to_its_saved_position() {
             erased: false,
             live: None,
             route_index: None,
+            move_speed: None,
         }],
         &events,
     );

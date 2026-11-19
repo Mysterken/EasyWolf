@@ -618,6 +618,15 @@ fn patch_event(character: &mut Character, saved: &SavedEvent, text: Text) {
     character.half_tile = saved.position;
     text.keep(&mut character.graphic, &saved.graphic);
     character.direction = keep_direction(saved.direction, character.direction);
+    // The move speed, which a route may have changed (command 29).
+    if let Some(speed) = saved.move_speed.or(saved.live.map(|live| live.move_speed))
+        && let Some(word) = character
+            .raw_counters
+            .bytes
+            .get_mut(MOVE_SPEED_AT..MOVE_SPEED_AT.saturating_add(2))
+    {
+        word.copy_from_slice(&i16::from(speed).to_le_bytes());
+    }
 }
 
 /// `n` as an index; a number no index holds (`usize` narrower than `u32`) reads as past every

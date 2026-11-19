@@ -1031,6 +1031,9 @@ pub struct SavedEvent {
     /// The page route's instruction pointer, read from a Game.exe save; `None` for an
     /// engine save, which holds it in [`LiveEvent::route_index`].
     pub route_index: Option<usize>,
+    /// The move speed, read from a Game.exe save; `None` for an engine save, which holds
+    /// it in [`LiveEvent::move_speed`].
+    pub move_speed: Option<u8>,
 }
 
 /// The container a [`NativeSave`] was read from and is written back to.
@@ -2449,6 +2452,7 @@ impl SaveData {
                 erased: event.erased && event.kind != 1,
                 live: None,
                 route_index: Some(usize::try_from(event.route_index).unwrap_or(0)),
+                move_speed: Some(event.move_speed),
             })
             .collect();
     }
