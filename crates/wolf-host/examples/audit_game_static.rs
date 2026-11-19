@@ -32,11 +32,12 @@ use wolf_core::interpreter::{
     OPCODE_KEY_PERMISSIONS, OPCODE_LABEL, OPCODE_LEGACY_COMMENT, OPCODE_LOOP, OPCODE_LOOP_BREAK,
     OPCODE_LOOP_CONTINUE, OPCODE_LOOP_COUNT, OPCODE_LOOP_END, OPCODE_MESSAGE, OPCODE_MOVE_ROUTE,
     OPCODE_NETWORK, OPCODE_OVERWRITE_MAP_CHIPS, OPCODE_PARTY, OPCODE_PICTURE,
-    OPCODE_PREPARE_TRANSITION, OPCODE_PRO_INIT, OPCODE_READ_SAVE, OPCODE_RESERVE_EVENT,
-    OPCODE_RESUME_NON_PIC, OPCODE_RETURN_TO_TITLE, OPCODE_SAVE_LOAD, OPCODE_SCREEN_SHAKE,
-    OPCODE_SCREEN_TONE, OPCODE_SCROLL_SCREEN, OPCODE_SOUND, OPCODE_STOP_NON_PIC, OPCODE_STRING,
-    OPCODE_STRING_CONDITION, OPCODE_TRANSFER, OPCODE_TRANSITION, OPCODE_VARIABLE,
-    OPCODE_VARIABLE_PLUS, OPCODE_WAIT, OPCODE_WAIT_ROUTES, OPCODE_WRITE_SAVE,
+    OPCODE_PREPARE_TRANSITION, OPCODE_PRO_INIT, OPCODE_PRO_SAVE_THUMBNAIL, OPCODE_PRO_SKIP_MARKER,
+    OPCODE_READ_SAVE, OPCODE_RESERVE_EVENT, OPCODE_RESUME_NON_PIC, OPCODE_RETURN_TO_TITLE,
+    OPCODE_SAVE_LOAD, OPCODE_SCREEN_SHAKE, OPCODE_SCREEN_TONE, OPCODE_SCROLL_SCREEN, OPCODE_SOUND,
+    OPCODE_STOP_NON_PIC, OPCODE_STRING, OPCODE_STRING_CONDITION, OPCODE_TRANSFER,
+    OPCODE_TRANSITION, OPCODE_VARIABLE, OPCODE_VARIABLE_PLUS, OPCODE_WAIT, OPCODE_WAIT_ROUTES,
+    OPCODE_WRITE_SAVE,
 };
 use wolf_core::key_input::KeyInput;
 use wolf_core::picture::{Anchor, BlendMode, picture_field};
@@ -160,6 +161,8 @@ fn is_known_opcode(opcode: u32) -> bool {
             | OPCODE_LOOP_END
             | OPCODE_BRANCH_END
             | OPCODE_PRO_INIT
+            | OPCODE_PRO_SAVE_THUMBNAIL
+            | OPCODE_PRO_SKIP_MARKER
     )
 }
 
@@ -792,9 +795,10 @@ fn info_issues(args: &[i32], issues: &mut Issues) {
             let field = args[3];
             if field < FIRST_REFERENCE
                 && !(picture_field::X..=picture_field::Z_ORDER).contains(&field)
+                && !(picture_field::COLOR_R..=picture_field::COLOR_B).contains(&field)
             {
                 issues.skipped(format!(
-                    "picture field {field} is past the 24 the interpreter answers"
+                    "picture field {field} is none of the 0..=23 and 27..=29 the interpreter answers"
                 ));
             }
         }
@@ -868,8 +872,8 @@ fn effect_issues(args: &[i32], issues: &mut Issues) {
         EFFECT_TARGET_PICTURE => {
             issues.lacks("picture effect", args, 7);
             match kind {
-                0..=10 | 15 | 16 | 28 => {}
-                11..=14 | 17..=27 => issues.accepted(format!(
+                0..=16 | 25 | 28 => {}
+                17..=24 | 26 | 27 => issues.accepted(format!(
                     "picture effect type {kind} is accepted without being modelled"
                 )),
                 _ => issues.skipped(format!(
@@ -881,11 +885,11 @@ fn effect_issues(args: &[i32], issues: &mut Issues) {
             let needed = match kind {
                 0..=3 => 7,
                 7 => 6,
-                8..=16 => 5,
+                4 | 8..=16 => 5,
                 _ => 3,
             };
             issues.lacks("character effect", args, needed);
-            if matches!(kind, 4..=6 | 17..=49 | 51..) {
+            if matches!(kind, 5..=6 | 17..=49 | 51..) {
                 issues.accepted(format!(
                     "character effect type {kind} is accepted and changes nothing (not modelled)"
                 ));
@@ -2149,6 +2153,44 @@ mod tests {
         assert!(run(&[], &[command(OPCODE_WAIT, &[1])]).is_empty());
     }
 
+    #[test]
+    fn the_pro_thumbnail_and_skip_marker_opcodes_are_known() {
+        for opcode in [1000, 1002] {
+            assert!(is_known_opcode(opcode), "{opcode}");
+            assert!(run(&[], &[command(opcode, &[])]).is_empty(), "{opcode}");
+        }
+    }
+
+    #[test]
+    fn the_picture_color_fields_are_modelled_reads() {
+        for field in 27..=29 {
+            let found = run(&[], &[command(124, &[2_000_001, 0x4000, 1, field])]);
+            assert!(found.is_empty(), "{field}: {found:?}");
+        }
+        let past = run(&[], &[command(124, &[2_000_001, 0x4000, 1, 30])]);
+        assert_eq!(categories(&past), [UNMODELED]);
+    }
+
+    #[test]
+    fn modelled_picture_and_character_effect_types_raise_no_finding() {
+        let effect = |header: i32| command(290, &[header, 10, 1, 1, 0, 0, 0]);
+        // Picture types 11..=14 and 25, character opacity (type 4).
+        for header in [0xB0, 0xC0, 0xD0, 0xE0, 0x190, 0x41] {
+            assert!(run(&[], &[effect(header)]).is_empty(), "{header:#x}");
+        }
+        // Picture 26 stays accepted without being modelled; so does character 5.
+        for header in [0x1A0, 0x51] {
+            assert_eq!(
+                categories(&run(&[], &[effect(header)])),
+                [ACCEPTED],
+                "{header:#x}"
+            );
+        }
+        // Character opacity needs five arguments.
+        let short = command(290, &[0x41, 10, 1, 1]);
+        assert_eq!(categories(&run(&[], &[short])), [UNMODELED]);
+    }
+
     const UNMODELED: (Severity, FindingCategory) =
         (Severity::Warning, FindingCategory::UnmodeledSubMode);
     const ACCEPTED: (Severity, FindingCategory) =
@@ -2296,9 +2338,9 @@ mod tests {
         }
         let short = run(&[], &[command(290, &[0x00, 10])]);
         assert_eq!(categories(&short), [UNMODELED]);
-        // Accepted but not modelled: an extended picture type, a character
-        // type 4.
-        for header in [0xB0, 0x41] {
+        // Accepted but not modelled: an extended picture type (17), a
+        // character type 5.
+        for header in [0x110, 0x51] {
             assert_eq!(
                 categories(&run(&[], &[effect(header)])),
                 [ACCEPTED],

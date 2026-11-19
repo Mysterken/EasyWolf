@@ -3775,6 +3775,14 @@ fn a_picture_that_is_not_a_video_and_not_there_is_still_a_fault() {
 }
 
 #[test]
+fn a_picture_with_an_empty_file_name_is_no_missing_picture_fault() {
+    let mut host = host_with_pictures();
+    show_picture(&mut host, 1, "");
+    host.step();
+    assert_eq!(host.faults(), []);
+}
+
+#[test]
 fn a_map_without_size_takes_a_transfer_to_its_origin() {
     // An event-only controller map has a size of 0 x 0 and only tile (0, 0) to stand on.
     let mut host = quiet_host();

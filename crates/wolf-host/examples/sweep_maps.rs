@@ -483,7 +483,11 @@ fn run_map(game: &Game, map_id: u32, ticks: u32, overrides: &[Assignment], resul
     }
 
     let spawn = match game.start {
-        Some((start_map, tile)) if start_map == map_id => Some(tile),
+        Some((start_map, tile))
+            if start_map == map_id && tile_on_map(host.map.width, host.map.height, tile) =>
+        {
+            Some(tile)
+        }
         _ => {
             let collision = MapCollision::new(&host.map, &host.tileset);
             let solid = host.events.solid_event_tiles(&host.map.events);
@@ -521,10 +525,11 @@ fn run_map(game: &Game, map_id: u32, ticks: u32, overrides: &[Assignment], resul
             "{} event commands ran in {ticks} ticks (limit {OPERATION_LIMIT})",
             result.operations
         );
-        if is_controller_map(host.map.width, host.map.height) {
-            // An event-only map holds the game's own controller events, which
-            // wait for the state the game's flow gives them: entered cold, an
-            // autorun event can spin. That is worth knowing, not a failure.
+        if is_cold_entry(game, map_id, host.map.width, host.map.height) {
+            // An event-only map holds the game's own controller events, and a
+            // map other than the start map is entered without the state the
+            // game's flow gives it: an autorun event can spin. That is worth
+            // knowing, not a failure.
             result.notes.push(format!("warning: {message}"));
         } else {
             result.issues.push(Issue {
@@ -547,7 +552,45 @@ fn run_map(game: &Game, map_id: u32, ticks: u32, overrides: &[Assignment], resul
         ));
     }
     for fault in host.faults() {
-        file_fault(result, fault.category, &fault.message);
+        if is_unshipped_fault(&game.index, fault.category, &fault.message) {
+            result
+                .notes
+                .push(format!("warning: {}: {}", fault.category, fault.message));
+        } else {
+            file_fault(result, fault.category, &fault.message);
+        }
+    }
+}
+
+/// Whether tile `(x, y)` lies on a `width` x `height` map; an event-only
+/// controller map has only tile (0, 0) to stand on.
+fn tile_on_map(width: u32, height: u32, (x, y): (i32, i32)) -> bool {
+    (0..i32::try_from(width).unwrap_or(0)).contains(&x)
+        && (0..i32::try_from(height).unwrap_or(0)).contains(&y)
+        || is_controller_map(width, height) && (x, y) == (0, 0)
+}
+
+/// Whether the sweep entered map `map_id` cold: an event-only controller map,
+/// or any map but the one the game starts on (`game.start` unknown means the
+/// map is judged as the start map).
+fn is_cold_entry(game: &Game, map_id: u32, width: u32, height: u32) -> bool {
+    is_controller_map(width, height) || game.start.is_some_and(|(start_map, _)| start_map != map_id)
+}
+
+/// Whether a fault only says the sweep reached something the game does not
+/// ship: a picture file absent from the game, or a map it never had. The
+/// shipped game never runs that path, so it is a note, not a failure.
+fn is_unshipped_fault(index: &FileIndex, category: FaultCategory, message: &str) -> bool {
+    match category {
+        FaultCategory::MissingPicture => {
+            let named = message
+                .split_once('"')
+                .and_then(|(_, rest)| rest.rsplit_once('"'))
+                .map(|(file, _)| file);
+            named.is_some_and(|file| file.contains("<<NotFound>>") || !index.contains(file))
+        }
+        FaultCategory::ScriptError => message.contains("MapNotFound"),
+        _ => false,
     }
 }
 
@@ -891,6 +934,56 @@ mod tests {
         );
         assert_eq!(result.issues.len(), 1);
         assert_eq!(result.notes.len(), 1);
+    }
+
+    #[test]
+    fn a_start_tile_off_the_map_is_not_used() {
+        assert!(tile_on_map(10, 8, (9, 7)));
+        assert!(!tile_on_map(10, 8, (10, 7)));
+        assert!(!tile_on_map(10, 8, (3, -1)));
+        // A controller map has only tile (0, 0).
+        assert!(tile_on_map(0, 0, (0, 0)));
+        assert!(!tile_on_map(0, 0, (1, 0)));
+    }
+
+    #[test]
+    fn a_map_but_the_start_map_is_entered_cold() {
+        let game = |start| Game {
+            index: FileIndex::from_paths([]),
+            tilesets: None,
+            loaded: AssetLoader::load_from(None),
+            files: std::rc::Rc::new(wolf_host::MemoryFiles::default()),
+            start,
+        };
+        assert!(is_cold_entry(&game(Some((1, (0, 0)))), 2, 20, 15));
+        assert!(!is_cold_entry(&game(Some((1, (0, 0)))), 1, 20, 15));
+        assert!(!is_cold_entry(&game(None), 2, 20, 15));
+        assert!(is_cold_entry(&game(None), 2, 0, 0));
+    }
+
+    #[test]
+    fn an_unshipped_picture_or_map_is_a_cold_sweep_artifact() {
+        let index = FileIndex::from_paths(["picture/here.png".to_owned()]);
+        let unshipped = |category, message| is_unshipped_fault(&index, category, message);
+        assert!(unshipped(
+            FaultCategory::MissingPicture,
+            "picture \"Picture/Gone.png\" not found"
+        ));
+        assert!(unshipped(
+            FaultCategory::MissingPicture,
+            "picture \"Picture/<<NotFound>>.png\" not found"
+        ));
+        // A file the game ships (any case) that fails to load is still a fault.
+        assert!(!unshipped(
+            FaultCategory::MissingPicture,
+            "picture \"Picture/HERE.png\" not found"
+        ));
+        assert!(unshipped(
+            FaultCategory::ScriptError,
+            "transfer failed: MapNotFound { map_id: 9 }"
+        ));
+        assert!(!unshipped(FaultCategory::ScriptError, "stack overflow"));
+        assert!(!unshipped(FaultCategory::Hang, "MapNotFound"));
     }
 
     /// ">" is code 0, ">=" 1, "==" 2, "<=" 3, "<" 4, "!=" 5, "&" 6; the low
