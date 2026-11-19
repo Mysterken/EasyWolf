@@ -64,11 +64,13 @@ impl Color {
         let inv_a = 255 - src_a;
         if bg.a == 255 {
             // An opaque background weighs exactly `255 - a_src` and `a_out` is 255, so the
-            // division by `a_out` below becomes one by the constant 255, which LLVM turns into a
-            // multiply and a shift (and vectorizes).
+            // division by `a_out` below becomes one by the constant 255, done as the exact
+            // shift-multiply `(t + (t >> 8)) >> 8` with `t = num + 128` (equal to
+            // `(num + 127) / 255` for every `num` up to `255 * 255`, see the exhaustive test).
             let channel = |src: u8, dst: u8| {
                 let num = u32::from(src) * src_a + u32::from(dst) * inv_a;
-                to_u8((num + 127) / 255)
+                let t = num + 128;
+                to_u8((t + (t >> 8)) >> 8)
             };
             return Self {
                 r: channel(self.r, bg.r),
@@ -168,6 +170,26 @@ mod tests {
             channel(src.b, bg.b),
             to_u8(out_a),
         )
+    }
+
+    #[test]
+    fn opaque_background_shift_multiply_equals_the_division_for_every_input() {
+        for src_a in 1..=254_u8 {
+            for src in 0..=255_u8 {
+                for dst in 0..=255_u8 {
+                    let top = Color::rgba(src, src, src, src_a);
+                    let got = top.blend_over(Color::rgb(dst, dst, dst));
+                    let num = u32::from(src) * u32::from(src_a)
+                        + u32::from(dst) * (255 - u32::from(src_a));
+                    let want = to_u8((num + 127) / 255);
+                    assert_eq!(
+                        (got.r, got.g, got.b, got.a),
+                        (want, want, want, 255),
+                        "src {src} dst {dst} alpha {src_a}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

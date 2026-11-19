@@ -33,8 +33,8 @@ impl Rect {
 /// A `width` x `height` row-major RGBA image.
 ///
 /// A texture records the tight box of its non-transparent pixels when it is
-/// built ([`Self::content_bounds`]), so the blits skip transparent margins.
-/// Code that edits [`Self::pixels`] in place must call
+/// built ([`Self::content_bounds`]) and the span of each row, so the blits skip
+/// transparent margins. Code that edits [`Self::pixels`] in place must call
 /// [`Self::refresh_content_bounds`] afterwards.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Texture {
@@ -47,7 +47,35 @@ pub struct Texture {
     /// The smallest rectangle holding every pixel with `a > 0`; `None` when
     /// the whole texture is transparent.
     content_bounds: Option<Rect>,
+    /// Per row, the half-open span `[start, end)` of its pixels with `a > 0`
+    /// (`(0, 0)` for a row that is fully transparent), so the blits touch
+    /// neither the empty rows nor the transparent ends of the others.
+    row_bounds: Vec<(u32, u32)>,
+    /// The visible segments of every row, row after row, left to right; [`Self::segment_index`]
+    /// says where each row's are. Everything between two segments is transparent. An untoned
+    /// blit copies an opaque segment whole, blends only a mixed one, and never reads the gaps.
+    segments: Vec<Segment>,
+    /// `segment_index[y]..segment_index[y + 1]` is the slice of [`Self::segments`] of row `y`.
+    segment_index: Vec<u32>,
 }
+
+/// A stretch `[start, end)` of one texture row that holds visible pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Segment {
+    start: u32,
+    end: u32,
+    /// Every pixel is fully opaque (otherwise some may be transparent or translucent).
+    opaque: bool,
+}
+
+/// The shortest run of opaque pixels worth a segment of its own, and the shortest transparent gap
+/// worth splitting a segment at: a cache line (16 texels), below which looking up a segment costs
+/// more than the pixels it saves.
+const MIN_RUN: usize = 16;
+
+/// The most segments recorded for a row; a busier row is one mixed segment from its first to its
+/// last visible pixel, so a noisy texture does not grow a large index.
+const MAX_ROW_SEGMENTS: usize = 32;
 
 impl Texture {
     /// Wraps `pixels`, which must hold exactly `width * height` colors.
@@ -58,12 +86,15 @@ impl Texture {
         if pixels.len() != expected {
             return Err(RenderError::InvalidDimensions { width, height });
         }
-        let content_bounds = content_bounds_of(width, &pixels);
+        let spans = Spans::of(width, &pixels);
         Ok(Self {
             width,
             height,
             pixels,
-            content_bounds,
+            content_bounds: spans.content_bounds,
+            row_bounds: spans.row_bounds,
+            segments: spans.segments,
+            segment_index: spans.segment_index,
         })
     }
 
@@ -76,7 +107,27 @@ impl Texture {
     /// Recomputes [`Self::content_bounds`] after [`Self::pixels`] was edited
     /// in place.
     pub fn refresh_content_bounds(&mut self) {
-        self.content_bounds = content_bounds_of(self.width, &self.pixels);
+        let spans = Spans::of(self.width, &self.pixels);
+        self.content_bounds = spans.content_bounds;
+        self.row_bounds = spans.row_bounds;
+        self.segments = spans.segments;
+        self.segment_index = spans.segment_index;
+    }
+
+    /// The segments of row `y` (see [`Self::segments`]); `None` for a row the index does not
+    /// cover (pixels edited without [`Self::refresh_content_bounds`]).
+    #[inline]
+    fn segments_of(&self, y: usize) -> Option<&[Segment]> {
+        let (&from, &to) = (self.segment_index.get(y)?, self.segment_index.get(y + 1)?);
+        self.segments.get(from as usize..to as usize)
+    }
+
+    /// The `[start, end)` span of the pixels with `a > 0` in row `y`, `(0, 0)`
+    /// when the row is empty. A row the bounds do not cover (pixels edited
+    /// without [`Self::refresh_content_bounds`]) is taken whole.
+    #[inline]
+    pub(crate) fn row_span(&self, y: usize) -> (u32, u32) {
+        self.row_bounds.get(y).copied().unwrap_or((0, self.width))
     }
 
     /// Decodes a PNG or JPEG, whichever the bytes hold; `DxLib` links both
@@ -181,27 +232,62 @@ impl Texture {
         let sx0 = (src.x + skip_x) as usize;
         let dx0 = start_x as usize;
         let len = copy_w as usize;
-        let rows = (0..copy_h as usize).filter_map(|row| {
-            let s0 = (src.y + skip_y) as usize * src_stride + row * src_stride + sx0;
-            let d0 = (start_y as usize + row) * dst_stride + dx0;
-            Some((self.pixels.get(s0..s0 + len)?, d0))
-        });
-        if opacity == u8::MAX && offsets == [0; 3] {
-            // Transparent pixels are skipped without touching `dest`; opaque ones replace.
-            for (src_row, d0) in rows {
-                let Some(dst_row) = dest.pixels.get_mut(d0..d0 + len) else {
-                    continue;
-                };
-                blit_row_untoned(src_row, dst_row);
-            }
-            return;
-        }
+        // Each row shrinks to the span of its visible pixels, so a transparent row is not
+        // read and a transparent end of a row is not walked.
         let lut = (offsets != [0; 3]).then(|| tone_lut(offsets));
-        for (src_row, d0) in rows {
-            let Some(dst_row) = dest.pixels.get_mut(d0..d0 + len) else {
+        let untoned = opacity == u8::MAX && offsets == [0; 3];
+        for row in 0..copy_h as usize {
+            let src_row = (src.y + skip_y) as usize + row;
+            let (first, last) = self.row_span(src_row);
+            let lo = sx0.max(first as usize);
+            let hi = (sx0 + len).min(last as usize);
+            if lo >= hi {
+                continue;
+            }
+            let s0 = src_row * src_stride;
+            let d0 = (start_y as usize + row) * dst_stride + dx0 + (lo - sx0);
+            let (Some(src_px), Some(dst_px)) = (
+                self.pixels.get(s0 + lo..s0 + hi),
+                dest.pixels.get_mut(d0..d0 + (hi - lo)),
+            ) else {
                 continue;
             };
-            blit_row_toned(src_row, dst_row, lut.as_ref(), opacity);
+            if untoned {
+                self.blit_row_segments(src_row, lo, src_px, dst_px);
+            } else {
+                blit_row_toned(src_px, dst_px, lut.as_ref(), opacity);
+            }
+        }
+    }
+
+    /// One untoned, fully opaque row piece: `src_px` is the part of row `y` from column `lo`.
+    /// The recorded segments inside it are drawn, opaque ones copied whole and mixed ones through
+    /// [`blit_row_untoned`] (transparent pixels skipped, translucent ones blended); the gaps
+    /// between them are transparent and not read.
+    fn blit_row_segments(&self, y: usize, lo: usize, src_px: &[Color], dst_px: &mut [Color]) {
+        let Some(segments) = self.segments_of(y) else {
+            blit_row_untoned(src_px, dst_px);
+            return;
+        };
+        let hi = lo + src_px.len();
+        for segment in segments {
+            let (from, to) = (
+                (segment.start as usize).max(lo),
+                (segment.end as usize).min(hi),
+            );
+            if from >= to {
+                if segment.start as usize >= hi {
+                    break;
+                }
+                continue;
+            }
+            let (src_part, dst_part) =
+                (&src_px[from - lo..to - lo], &mut dst_px[from - lo..to - lo]);
+            if segment.opaque {
+                dst_part.copy_from_slice(src_part);
+            } else {
+                blit_row_untoned(src_part, dst_part);
+            }
         }
     }
 
@@ -361,6 +447,19 @@ fn blit_row_toned(src: &[Color], dst: &mut [Color], lut: Option<&[[u8; 256]; 3]>
         if alphas == 0 {
             continue;
         }
+        if alphas == u32::MAX && lut.is_none() {
+            // Four opaque pixels, untoned: each takes the same alpha, `opacity` itself
+            // (`(255 * opacity + 127) / 255`), so the per-pixel alpha tests and the opacity
+            // rounding are skipped.
+            for (&src_px, dst_px) in s.iter().zip(d.iter_mut()) {
+                let color = Color {
+                    a: opacity,
+                    ..src_px
+                };
+                *dst_px = color.blend_over(*dst_px);
+            }
+            continue;
+        }
         for (&src_px, dst_px) in s.iter().zip(d.iter_mut()) {
             blit_pixel_toned(src_px, dst_px, lut, opacity);
         }
@@ -395,35 +494,120 @@ fn blit_pixel(src: Color, dst: &mut Color) {
     }
 }
 
-/// The tight rectangle of the pixels with `a > 0` of a `width`-wide row-major
-/// image, `None` when there is none.
-fn content_bounds_of(width: u32, pixels: &[Color]) -> Option<Rect> {
-    let stride = width as usize;
-    if stride == 0 {
-        return None;
+/// What a texture records about its pixels when it is built.
+#[derive(Default)]
+struct Spans {
+    content_bounds: Option<Rect>,
+    row_bounds: Vec<(u32, u32)>,
+    segments: Vec<Segment>,
+    segment_index: Vec<u32>,
+}
+
+impl Spans {
+    /// The tight rectangle of the pixels with `a > 0` of a `width`-wide row-major image (`None`
+    /// when there is none), each row's `[start, end)` span of them (`(0, 0)` for an empty row)
+    /// and each row's [`Segment`]s.
+    fn of(width: u32, pixels: &[Color]) -> Self {
+        let stride = width as usize;
+        if stride == 0 {
+            return Self::default();
+        }
+        let to_u32 = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        let (mut left, mut right) = (usize::MAX, 0);
+        let (mut top, mut bottom) = (usize::MAX, 0);
+        let rows = pixels.len() / stride;
+        let mut row_bounds = Vec::with_capacity(rows);
+        let mut segments = Vec::new();
+        let mut segment_index = Vec::with_capacity(rows + 1);
+        segment_index.push(0);
+        for (y, row) in pixels.chunks_exact(stride).enumerate() {
+            if let Some(first) = row.iter().position(|pixel| pixel.a != 0) {
+                let last = row.iter().rposition(|pixel| pixel.a != 0).unwrap_or(first);
+                row_bounds.push((to_u32(first), to_u32(last + 1)));
+                left = left.min(first);
+                right = right.max(last);
+                top = top.min(y);
+                bottom = y;
+                let from = segments.len();
+                row_segments(&row[..=last], first, &mut segments);
+                if segments.len() - from > MAX_ROW_SEGMENTS {
+                    segments.truncate(from);
+                    segments.push(Segment {
+                        start: to_u32(first),
+                        end: to_u32(last + 1),
+                        opaque: false,
+                    });
+                }
+            } else {
+                row_bounds.push((0, 0));
+            }
+            segment_index.push(to_u32(segments.len()));
+        }
+        let content_bounds = (top != usize::MAX).then(|| {
+            Rect::new(
+                to_u32(left),
+                to_u32(top),
+                to_u32(right - left + 1),
+                to_u32(bottom - top + 1),
+            )
+        });
+        Self {
+            content_bounds,
+            row_bounds,
+            segments,
+            segment_index,
+        }
     }
-    let (mut left, mut right) = (usize::MAX, 0);
-    let (mut top, mut bottom) = (usize::MAX, 0);
-    for (y, row) in pixels.chunks_exact(stride).enumerate() {
-        let Some(first) = row.iter().position(|pixel| pixel.a != 0) else {
-            continue;
-        };
-        let last = row.iter().rposition(|pixel| pixel.a != 0).unwrap_or(first);
-        left = left.min(first);
-        right = right.max(last);
-        top = top.min(y);
-        bottom = y;
+}
+
+/// Pushes the segments of `row[first..]` (`row` ends at its last visible pixel): stretches of
+/// visible pixels split at transparent gaps of [`MIN_RUN`] or more, with the runs of [`MIN_RUN`]
+/// or more opaque pixels inside them carved out as opaque segments.
+fn row_segments(row: &[Color], first: usize, out: &mut Vec<Segment>) {
+    let to_u32 = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+    let mut push = |start: usize, end: usize, opaque: bool| {
+        if start < end {
+            out.push(Segment {
+                start: to_u32(start),
+                end: to_u32(end),
+                opaque,
+            });
+        }
+    };
+    // `mixed` is where the pending non-opaque stretch starts; `seen` the end of its last visible
+    // pixel.
+    let (mut mixed, mut seen) = (first, first);
+    let mut x = first;
+    while x < row.len() {
+        if row[x].a == 0 {
+            let gap_end = row[x..]
+                .iter()
+                .position(|pixel| pixel.a != 0)
+                .map_or(row.len(), |n| x + n);
+            if gap_end - x >= MIN_RUN {
+                push(mixed, seen, false);
+                mixed = gap_end;
+                seen = gap_end;
+            }
+            x = gap_end;
+        } else if row[x].a == u8::MAX {
+            let end = row[x..]
+                .iter()
+                .position(|pixel| pixel.a != u8::MAX)
+                .map_or(row.len(), |n| x + n);
+            if end - x >= MIN_RUN {
+                push(mixed, x, false);
+                push(x, end, true);
+                mixed = end;
+            }
+            seen = end;
+            x = end;
+        } else {
+            x += 1;
+            seen = x;
+        }
     }
-    if top == usize::MAX {
-        return None;
-    }
-    let to_u32 = |value: usize| u32::try_from(value).ok();
-    Some(Rect::new(
-        to_u32(left)?,
-        to_u32(top)?,
-        to_u32(right - left + 1)?,
-        to_u32(bottom - top + 1)?,
-    ))
+    push(mixed, seen, false);
 }
 
 /// The overlap `[start, end)` of the span `pos..pos + len` (clipped to
@@ -589,6 +773,201 @@ mod tests {
                     assert_eq!(draw(&boxed), expected, "{src:?} at ({dx}, {dy})");
                     assert_eq!(draw(&clear).pixels, vec![backdrop; 140]);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn row_spans_trim_ragged_rows_without_changing_a_pixel() {
+        // Rows with empty, one-ended, interior-only and full spans, opaque and feathered.
+        let (w, h) = (13_u32, 6_u32);
+        let spans = [(0, 0), (3, 9), (0, 13), (12, 13), (0, 1), (5, 6)];
+        let pixels: Vec<Color> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let (lo, hi) = spans[y as usize];
+                if x < lo || x >= hi {
+                    Color::TRANSPARENT
+                } else if (x + y) % 5 == 0 {
+                    Color::rgba(200, 10, 30, 90)
+                } else {
+                    Color::rgb(
+                        u8::try_from(x * 9).unwrap(),
+                        40,
+                        u8::try_from(y * 20).unwrap(),
+                    )
+                }
+            })
+            .collect();
+        let ragged = Texture::from_rgba(w, h, pixels).unwrap();
+        assert_eq!(ragged.row_span(0), (0, 0));
+        assert_eq!(ragged.row_span(1), (3, 9));
+        assert_eq!(ragged.row_span(3), (12, 13));
+        let backdrop = Color::rgb(30, 60, 90);
+        for src in [
+            Rect::new(0, 0, 13, 6),
+            Rect::new(2, 1, 6, 4),
+            Rect::new(9, 2, 4, 3),
+        ] {
+            for (dx, dy) in [(0, 0), (-3, -1), (6, 4), (2, 2)] {
+                for (opacity, offsets) in [(255, [0; 3]), (140, [0; 3]), (90, [10, 0, -20])] {
+                    let mut got = FrameBuffer::new(16, 10);
+                    got.clear(backdrop);
+                    ragged.blit_rect_toned(&mut got, dx, dy, src, opacity, offsets);
+                    let mut want = FrameBuffer::new(16, 10);
+                    want.clear(backdrop);
+                    for sy in src.y..(src.y + src.height).min(h) {
+                        for sx in src.x..(src.x + src.width).min(w) {
+                            let one =
+                                Texture::from_rgba(1, 1, vec![ragged.get_pixel(sx, sy)]).unwrap();
+                            let to = (
+                                dx + i32::try_from(sx - src.x).unwrap(),
+                                dy + i32::try_from(sy - src.y).unwrap(),
+                            );
+                            one.blit_rect_toned(
+                                &mut want,
+                                to.0,
+                                to.1,
+                                Rect::new(0, 0, 1, 1),
+                                opacity,
+                                offsets,
+                            );
+                        }
+                    }
+                    assert_eq!(got, want, "{src:?} at ({dx}, {dy}) opacity {opacity}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rows_split_at_wide_transparent_gaps_and_carve_long_opaque_runs() {
+        let seg = |start, end, opaque| Segment { start, end, opaque };
+        let (clear, solid, half) = (Color::TRANSPARENT, Color::RED, Color::rgba(1, 2, 3, 99));
+        // Two blobs 20 pixels apart, the second ending in a long opaque run.
+        let mut row = vec![half, solid, half, clear];
+        row.extend([clear; 19]);
+        row.extend([half, clear, solid]);
+        row.extend([solid; 20]);
+        let mut out = Vec::new();
+        row_segments(&row, 0, &mut out);
+        assert_eq!(
+            out,
+            vec![seg(0, 3, false), seg(23, 25, false), seg(25, 46, true)]
+        );
+        // A gap just under the minimum does not split.
+        let mut row = vec![solid];
+        row.extend([clear; MIN_RUN - 1]);
+        row.push(solid);
+        out.clear();
+        row_segments(&row, 0, &mut out);
+        assert_eq!(
+            out,
+            vec![seg(0, u32::try_from(MIN_RUN).unwrap() + 1, false)]
+        );
+        // A row with more segments than the cap is one mixed segment.
+        let busy: Vec<Color> = (0..MAX_ROW_SEGMENTS * 2 * MIN_RUN * 2)
+            .map(|i| {
+                if (i / MIN_RUN).is_multiple_of(2) {
+                    solid
+                } else {
+                    clear
+                }
+            })
+            .collect();
+        let texture = Texture::from_rgba(u32::try_from(busy.len()).unwrap(), 1, busy).unwrap();
+        let [only] = texture.segments_of(0).unwrap() else {
+            panic!("a busy row is one segment");
+        };
+        assert!(!only.opaque);
+    }
+
+    #[test]
+    fn segments_are_drawn_exactly_among_feathered_and_empty_pixels() {
+        // Rows 70 wide: long opaque runs split by single feathered and transparent pixels, runs
+        // just under and at the minimum length, a row that is one opaque run, and an empty row.
+        let (w, h) = (70_u32, 5_u32);
+        let pixels: Vec<Color> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let opaque = Color::rgb(
+                    u8::try_from(x * 3).unwrap(),
+                    70,
+                    u8::try_from(y * 40).unwrap(),
+                );
+                match y {
+                    0 => match x {
+                        20 => Color::rgba(5, 5, 5, 60),
+                        40 | 41 => Color::TRANSPARENT,
+                        _ => opaque,
+                    },
+                    1 => {
+                        // Runs of 15 (not recorded) and 16 (recorded) opaque pixels.
+                        if x % 17 == 16 {
+                            Color::TRANSPARENT
+                        } else {
+                            opaque
+                        }
+                    }
+                    2 => opaque,
+                    3 => Color::TRANSPARENT,
+                    _ => {
+                        if !(3..=66).contains(&x) {
+                            Color::TRANSPARENT
+                        } else {
+                            opaque
+                        }
+                    }
+                }
+            })
+            .collect();
+        let wide = Texture::from_rgba(w, h, pixels).unwrap();
+        let seg = |start, end, opaque| Segment { start, end, opaque };
+        assert_eq!(
+            wide.segments_of(0),
+            Some(
+                &[
+                    seg(0, 20, true),
+                    seg(20, 21, false),
+                    seg(21, 40, true),
+                    seg(40, 42, false),
+                    seg(42, 70, true)
+                ][..]
+            )
+        );
+        assert_eq!(wide.segments_of(2), Some(&[seg(0, 70, true)][..]));
+        assert_eq!(wide.segments_of(3), Some(&[][..]));
+        assert_eq!(wide.segments_of(4), Some(&[seg(3, 67, true)][..]));
+        assert_eq!(wide.segments_of(9), None, "rows past the index are unknown");
+        let backdrop = Color::rgb(30, 60, 90);
+        for src in [
+            Rect::new(0, 0, 70, 5),
+            Rect::new(5, 1, 40, 3),
+            Rect::new(19, 0, 30, 5),
+        ] {
+            for (dx, dy) in [(0, 0), (-7, -1), (30, 2), (-100, 0)] {
+                let mut got = FrameBuffer::new(80, 8);
+                got.clear(backdrop);
+                wide.blit_rect(&mut got, dx, dy, src);
+                let mut want = FrameBuffer::new(80, 8);
+                want.clear(backdrop);
+                for sy in src.y..(src.y + src.height).min(h) {
+                    for sx in src.x..(src.x + src.width).min(w) {
+                        let (x, y) = (
+                            dx + i32::try_from(sx - src.x).unwrap(),
+                            dy + i32::try_from(sy - src.y).unwrap(),
+                        );
+                        let (Ok(ux), Ok(uy)) = (u32::try_from(x), u32::try_from(y)) else {
+                            continue;
+                        };
+                        let texel = wide.get_pixel(sx, sy);
+                        if ux < 80 && uy < 8 && texel.a != 0 {
+                            let at = &mut want.pixels[(uy * 80 + ux) as usize];
+                            *at = texel.blend_over(*at);
+                        }
+                    }
+                }
+                assert_eq!(got, want, "{src:?} at ({dx}, {dy})");
             }
         }
     }
