@@ -905,3 +905,32 @@ fn the_opacity_offset_fades_an_entity_and_is_clamped() {
     });
     assert_eq!(entity.with_effects(&effects).opacity, 255);
 }
+
+#[test]
+fn a_page_tile_id_wins_over_the_tileset_image_name_beside_it() {
+    // The editor writes the tileset image into the sheet name too; even with
+    // that image loaded, the page draws the tile, not a sliced sheet.
+    let tileset = solid_sheet(Color::RED);
+    let textures = HashMap::from([("MapChip/Base_Tileset.png".to_owned(), tileset)]);
+    let event = test_event(0, 1, 1, vec![test_page(366, "MapChip/Base_Tileset.png")]);
+    let actor = EventActor::new(&event);
+    for actor in [None, Some(&actor)] {
+        let entity =
+            RenderEntity::from_event_page(&event, &event.pages[0], actor, &textures, &[], TILE)
+                .unwrap();
+        assert!(matches!(entity.graphic, EntityGraphic::Tile(366)));
+        assert_eq!(entity.layout, SheetLayout::Normal);
+    }
+}
+
+#[test]
+fn a_live_sheet_wins_over_a_page_tile_id() {
+    let textures = HashMap::from([("CharaChip/New.png".to_owned(), solid_sheet(Color::BLUE))]);
+    let event = test_event(0, 1, 1, vec![test_page(366, "MapChip/Base_Tileset.png")]);
+    let mut actor = EventActor::new(&event);
+    actor.sprite = Some("CharaChip/New.png".to_owned());
+    let entity =
+        RenderEntity::from_event_page(&event, &event.pages[0], Some(&actor), &textures, &[], TILE)
+            .unwrap();
+    assert!(matches!(entity.graphic, EntityGraphic::Sheet { .. }));
+}

@@ -778,11 +778,17 @@ impl EventActor {
         self.options & option != 0
     }
 
-    /// The sheet drawn for `page`: route command 44's, else the page's.
+    /// The sheet drawn for `page`: route command 44's, else the page's;
+    /// `""` for a page drawn as a base tile (its tile id wins over the sheet
+    /// name the editor writes beside it).
     pub fn sprite_name<'p>(&'p self, page: &'p WolfEventPage) -> &'p str {
-        self.sprite
-            .as_deref()
-            .unwrap_or_else(|| page.graphic_name.as_str())
+        if let Some(sprite) = self.sprite.as_deref() {
+            sprite
+        } else if page.graphic_tile_id >= 0 {
+            ""
+        } else {
+            page.graphic_name.as_str()
+        }
     }
 
     /// Places the event half a tile up / left as `page` asks. The map load
