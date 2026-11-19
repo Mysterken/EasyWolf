@@ -52,7 +52,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use wolf_core::find_path::run_find_path;
-use wolf_core::interpreter::{ControlInput, OPCODE_SAVE_LOAD};
+use wolf_core::interpreter::{ControlInput, EventInterpreter, OPCODE_SAVE_LOAD};
 use wolf_core::message::ShownMessage;
 use wolf_core::save::SaveWrite;
 use wolf_core::variables::EventScope;
@@ -96,6 +96,8 @@ const FUZZ_DETOUR_PERCENT: u32 = 20;
 const PROBE_SLOT: i32 = 1;
 /// Ticks stepped after the probe's load, to see it does not fault.
 const PROBE_LOAD_TICKS: u32 = 3;
+/// Most ticks the probe waits for a hold to clear before its save command runs.
+const PROBE_SAVE_MAX_TICKS: u32 = 120;
 
 const DEFAULT_MAX_TICKS: u64 = 3000;
 const DEFAULT_MAX_MAPS: usize = 5;
@@ -687,14 +689,18 @@ impl Bot {
             map_id: self.host.events.map_id,
             event_id: 0,
         };
-        self.host
-            .events
-            .interpreter
-            .start(scope, &[slot_command(0)]);
-        self.host
-            .events
-            .interpreter
-            .resume(ControlInput::NONE, &mut self.host.events.world);
+        // A dedicated interpreter: the host's own may be parked on an active game event.
+        let mut probe = EventInterpreter::new();
+        probe.start(scope, &[slot_command(0)]);
+        probe.resume(ControlInput::NONE, &mut self.host.events.world);
+        // A transition, scroll or route hold makes `resume` return at once: tick until it clears.
+        for _ in 0..PROBE_SAVE_MAX_TICKS {
+            if self.host.events.world.saves.last_write().is_some() {
+                break;
+            }
+            self.host.step();
+            probe.resume(ControlInput::NONE, &mut self.host.events.world);
+        }
         match self.host.events.world.saves.last_write() {
             Some((SaveWrite::Native | SaveWrite::NativeRebuilt, _)) => {
                 self.native_save_ok = true;
@@ -718,10 +724,9 @@ impl Bot {
             map_id: self.host.events.map_id,
             event_id: 0,
         };
-        self.host
-            .events
-            .interpreter
-            .start(scope, &[slot_command(1)]);
+        let mut probe = EventInterpreter::new();
+        probe.start(scope, &[slot_command(1)]);
+        probe.resume(ControlInput::NONE, &mut self.host.events.world);
         for _ in 0..PROBE_LOAD_TICKS {
             self.host.step();
         }
