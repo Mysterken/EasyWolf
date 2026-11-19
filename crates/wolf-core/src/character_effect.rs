@@ -55,7 +55,7 @@ pub enum CharacterEffect {
     /// added to the character's opacity, eased from the one shown now to
     /// `offset` over `frames`; `-255` hides the character and `0` shows it as
     /// it is. Not clamped when set; the draw clamps the sum to `0..=255`.
-    /// Confirmed in Game.exe: setter, draw, step.
+    /// Confirmed in Game.exe (setter, draw and step paths).
     Opacity {
         /// The offset eased to.
         offset: i32,
