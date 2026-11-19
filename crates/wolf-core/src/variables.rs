@@ -386,6 +386,17 @@ pub const SYSTEM_HERO_MOVING: u32 = 35;
 /// latest message (command 101) that the game's own message window reads.
 pub const SYSTEM_STRING_MESSAGE_TEXT: u32 = 25;
 
+/// Default keyboard key name of system string `n` (`1..=3`: Confirm,
+/// Cancel, Sub) while no binding was stored; `""` for every other string.
+fn default_system_string(n: u32) -> &'static str {
+    match n {
+        1 => "SPACE",
+        2 => "ESC",
+        3 => "S",
+        _ => "",
+    }
+}
+
 /// Every variable table. Unset entries read as 0 (numbers) or `""`
 /// (strings), but for two system variables ([`VariableStore::system_var`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -722,8 +733,15 @@ impl VariableStore {
     }
 
     /// System string `n`.
+    ///
+    /// Strings `1..=3` are the keyboard Confirm / Cancel / Sub key names
+    /// (`pictures.md` §16); until the host stores the active binding they
+    /// read as the default bindings. The defaults are a read fallback, not
+    /// stored entries, so saves neither carry nor lose them.
     pub fn system_string(&self, n: u32) -> &str {
-        self.system_strings.get(&n).map_or("", String::as_str)
+        self.system_strings
+            .get(&n)
+            .map_or_else(|| default_system_string(n), String::as_str)
     }
 
     /// Sets system string `n` to `value`: the engine's own write to a
@@ -1560,6 +1578,18 @@ mod tests {
         assert_eq!(vars.get_int(SCOPE, 9_000_163), 0);
         assert!(vars.set_int(SCOPE, 9_000_163, 1));
         assert_eq!(vars.get_int(SCOPE, 9_000_163), 1);
+    }
+
+    #[test]
+    fn key_name_system_strings_default_without_being_stored() {
+        let mut vars = VariableStore::new();
+        assert_eq!(vars.system_string(1), "SPACE");
+        assert_eq!(vars.system_string(2), "ESC");
+        assert_eq!(vars.system_string(3), "S");
+        assert_eq!(vars.system_string(4), "");
+        assert!(vars.system_strings.is_empty(), "a read fallback only");
+        vars.set_system_string(1, "Enter".to_owned());
+        assert_eq!(vars.system_string(1), "Enter");
     }
 
     #[test]

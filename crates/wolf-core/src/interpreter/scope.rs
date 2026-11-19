@@ -379,6 +379,7 @@ impl Scope<'_> {
         match name {
             "v" => Some(self.vars.globals.get(&n).copied().unwrap_or(0).to_string()),
             "sys" => Some(self.vars.system_var(n).to_string()),
+            "sysS" => Some(self.vars.system_string(n).to_owned()),
             "self" => Some(self.vars.self_var(self.event, index).to_string()),
             "s" => Some(self.vars.string(n).to_owned()),
             "cself" => {
