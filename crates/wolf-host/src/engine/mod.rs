@@ -413,7 +413,7 @@ fn is_video_file(file: &str) -> bool {
 fn drawn_by_file(picture: &Picture) -> Option<&str> {
     match &picture.source {
         PictureSource::Window { file, .. } if wolf_render::picture::shape(file).is_some() => None,
-        source => source.file(),
+        source => source.file().filter(|file| !file.is_empty()),
     }
 }
 
