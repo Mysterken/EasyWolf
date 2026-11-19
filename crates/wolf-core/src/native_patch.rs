@@ -963,6 +963,7 @@ fn write_picture(
     ];
     out.angle = look.angle;
     out.angle_start = look.angle;
+    out.set_rgb_color(look.color);
     // The `0x7D` `Picture::Show` tests `frames_remaining > 0`: idle is 0 there.
     out.frames_remaining = if layout == StateLayout::Version200 {
         0

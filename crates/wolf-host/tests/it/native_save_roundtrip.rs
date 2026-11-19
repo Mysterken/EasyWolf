@@ -386,7 +386,7 @@ fn round_trip(omit_grid: bool) {
         if omit_grid {
             host.map.tiles.clear();
         }
-        let mut before = snapshot(&mut host, magic);
+        let before = snapshot(&mut host, magic);
         assert_eq!(before.pictures.len(), 4, "{magic:#x}: pictures shown");
         if !omit_grid {
             assert_ne!(
@@ -450,19 +450,6 @@ fn round_trip(omit_grid: bool) {
             // The grid is repopulated from the map file on load; it was cleared before saving.
             after.tiles.clear();
         }
-        // `native_stream::Picture` does not yet decode the RGB tint inside `raw_240_effects`, so
-        // a native load restores every picture's `color` as UNTINTED in all layouts (0x7D, 0x9B,
-        // 0x9E, 0xA0). The text source and the other fields must still round-trip.
-        let skip = if magic == 0x7D {
-            // The v2.00 picture record is kept as raw bytes and its tint offsets are not confirmed
-            // (the zoom is not carried either), so even the first pictures load untinted.
-            0
-        } else {
-            2
-        };
-        for picture in before.pictures.iter_mut().skip(skip) {
-            picture.color = UNTINTED;
-        }
         assert_eq!(after, before, "{magic:#x}, grid omitted: {omit_grid}");
         let picture =
             |id, link_to_scroll, blend, anchor, x, y, zoom, angle, opacity| PictureState {
@@ -517,10 +504,9 @@ fn round_trip(omit_grid: bool) {
             );
         };
         colored(1, UNTINTED, None);
-        // The RGB tint in `raw_240_effects` is not decoded in `native_stream.rs` yet: untinted
-        // is expected for every layout. The text source still round-trips.
-        colored(3, UNTINTED, Some("tinted words"));
-        colored(4, UNTINTED, None);
+        // The RGB tint round-trips natively in every layout (0x7D, 0x9B, 0x9E, 0xA0).
+        colored(3, [30, 60, 90], Some("tinted words"));
+        colored(4, [120, 10, 55], None);
         let expected: Vec<i32> = kept_windows(magic)
             .iter()
             .map(|&(_, value)| value)

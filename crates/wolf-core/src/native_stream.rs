@@ -1841,6 +1841,55 @@ impl Picture {
         }
     }
 
+    /// The six color words `[r, g, b]` start then target: `raw_240_effects[0..24]`, or
+    /// `raw_7d_rest[48..72]` in the `0x7D` layout (which keeps no `raw_240_effects`).
+    fn color_words(&self) -> Option<&[u8]> {
+        if self.raw_240_effects.bytes.is_empty() {
+            self.raw_7d_rest
+                .bytes
+                .get(V200_COLOR_AT..V200_COLOR_AT.saturating_add(COLOR_BYTES))
+        } else {
+            self.raw_240_effects.bytes.get(..COLOR_BYTES)
+        }
+    }
+
+    /// Mutable [`Self::color_words`].
+    fn color_words_mut(&mut self) -> Option<&mut [u8]> {
+        if self.raw_240_effects.bytes.is_empty() {
+            self.raw_7d_rest
+                .bytes
+                .get_mut(V200_COLOR_AT..V200_COLOR_AT.saturating_add(COLOR_BYTES))
+        } else {
+            self.raw_240_effects.bytes.get_mut(..COLOR_BYTES)
+        }
+    }
+
+    /// The picture's tint as Red, Green and Blue percentages (`0..=200`, untinted is 100),
+    /// read from the target half of the stored color pair: `trunc(stored / 2.55 + 0.5 + 100)`.
+    /// An absent or short run reads as untinted.
+    pub fn rgb_color(&self) -> [i32; 3] {
+        let mut color = [UNTINTED_PERCENT; 3];
+        if let Some(words) = self.color_words() {
+            let (chunks, _) = words.as_chunks::<4>();
+            for (percent, word) in color.iter_mut().zip(chunks.iter().skip(3)) {
+                *percent = stored_to_percent(i32::from_le_bytes(*word));
+            }
+        }
+        color
+    }
+
+    /// Sets [`Self::rgb_color`]: both the start and the target half of the stored pair are
+    /// written, as an idle picture holds them. Nothing changes when the run is absent.
+    pub fn set_rgb_color(&mut self, color: [i32; 3]) {
+        if let Some(words) = self.color_words_mut() {
+            let stored = color.map(percent_to_stored);
+            let (chunks, _) = words.as_chunks_mut::<4>();
+            for (slot, value) in chunks.iter_mut().zip(stored.into_iter().cycle()) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+
     /// The `0x7D` record's bytes after the text: the stored run with the decoded fields
     /// written over it, the rest as it was stored.
     fn v200_rest(&self) -> Raw {
@@ -1956,6 +2005,40 @@ impl CdbType {
             }
         }
     }
+}
+
+/// Game.exe's factor from a channel percent step to the `-255..=255` stored scale.
+const COLOR_SCALE: f64 = 2.55;
+/// A channel percent without tint.
+const UNTINTED_PERCENT: i32 = 100;
+/// The six color words (start then target, `[r, g, b]` each) in bytes.
+const COLOR_BYTES: usize = 24;
+/// Where the color words start in the `0x7D` record after the text.
+const V200_COLOR_AT: usize = 48;
+
+/// The percent `stored` stands for: `trunc(stored / 2.55 + 0.5 + 100)`.
+fn stored_to_percent(stored: i32) -> i32 {
+    let percent = f64::from(stored) / COLOR_SCALE + 100.5;
+    // `as` from a float truncates and saturates, which is the intent.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float-to-int `as` saturates and maps NaN to 0, which is the `cvttsd2si` truncation"
+    )]
+    let truncated = percent.trunc() as i32;
+    truncated
+}
+
+/// The stored word of an idle picture's `percent`: `round((percent - 100) × 2.55)`.
+fn percent_to_stored(percent: i32) -> i32 {
+    let steps = f64::from(percent.saturating_sub(UNTINTED_PERCENT));
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float-to-int `as` saturates and maps NaN to 0; the value is rounded already"
+    )]
+    let stored = (steps * COLOR_SCALE).round() as i32;
+    stored
 }
 
 /// The runs `write` emits, named.
