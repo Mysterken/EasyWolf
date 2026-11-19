@@ -1625,6 +1625,65 @@ fn transfers_read_maps_from_the_files() {
     );
 }
 
+fn host_with_blank_map_007() -> EngineHost {
+    let mut files = MemoryFiles::new();
+    let blank = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+    )
+    .unwrap();
+    files.insert("MapData/Map007.mps", blank);
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Rc::new(files));
+    EngineHost::new(game)
+}
+
+#[test]
+fn cross_map_transfer_drops_queued_chip_overwrites_and_tileset_request() {
+    use wolf_core::map_edit::ChipOverwrite;
+    let mut host = host_with_blank_map_007();
+    assert_ne!(host.events.map_id, 7);
+    host.events.world.map_chip_overwrites.push(ChipOverwrite {
+        layer: 1,
+        x: 1,
+        y: 1,
+        width: 1,
+        height: 1,
+        tile: 7,
+    });
+    host.events.world.tileset_request = Some(host.map.tileset_id + 5);
+    assert_eq!(host.transfer(7, 3, 4), Ok(()));
+    let before = host.map.tiles.clone();
+    let tileset = host.map.tileset_id;
+    assert!(host.events.world.map_chip_overwrites.is_empty());
+    assert_eq!(host.events.world.tileset_request, None);
+    host.step();
+    assert_eq!(host.map.tiles, before, "no stale edit on the new map");
+    assert_eq!(host.map.tileset_id, tileset);
+}
+
+#[test]
+fn same_map_transfer_keeps_queued_chip_overwrites() {
+    use wolf_core::map_edit::ChipOverwrite;
+    let mut host = host_with_blank_map_007();
+    assert_eq!(host.transfer(7, 3, 4), Ok(()));
+    host.events.world.map_chip_overwrites.push(ChipOverwrite {
+        layer: 1,
+        x: 1,
+        y: 1,
+        width: 1,
+        height: 1,
+        tile: 7,
+    });
+    assert_eq!(host.transfer(7, 5, 5), Ok(()));
+    assert_eq!(host.events.world.map_chip_overwrites.len(), 1);
+    host.step();
+    assert!(
+        host.events.world.map_chip_overwrites.is_empty(),
+        "applied on the same map"
+    );
+}
+
 #[test]
 fn fonts_of_the_data_folder_fill_the_slots_game_dat_names() {
     use crate::assets::GameFonts;

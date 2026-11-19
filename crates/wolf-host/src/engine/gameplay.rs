@@ -745,6 +745,9 @@ impl EngineHost {
         self.event_textures = event_textures;
         self.watch_event_sheets();
         self.events.map_id = map_id;
+        // Edits queued on the map left must not land on the new one.
+        self.events.world.map_chip_overwrites.clear();
+        self.events.world.tileset_request = None;
         self.events.refresh_map_loop();
         self.events.reset_actors(&self.map.events);
         self.change_bgm(map_id);
