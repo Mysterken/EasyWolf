@@ -135,6 +135,23 @@ pub(crate) fn extract(text: &str, pattern: &str) -> String {
     result
 }
 
+/// Regex Extract (Single Entry): the first capture group of the first match of `pattern` in
+/// `text`, without a trailing line feed. An empty pattern, an invalid one, a text it does not
+/// match and a pattern without a group give an empty string; a first group that took no part in
+/// the match does too.
+pub(crate) fn extract_one(text: &str, pattern: &str) -> String {
+    if pattern.is_empty() {
+        return String::new();
+    }
+    compile(pattern)
+        .and_then(|regex| {
+            regex
+                .captures(text)
+                .and_then(|found| found.get(1).map(|group| group.as_str().to_owned()))
+        })
+        .unwrap_or_default()
+}
+
 /// Regex Replace: every match of `pattern` in `text` replaced by
 /// `replacement`, read as an ECMAScript format string ([`format_match`]).
 /// An invalid pattern leaves `text` as it is.
@@ -245,6 +262,22 @@ mod tests {
             "",
             "lookahead is not available"
         );
+    }
+
+    #[test]
+    fn extract_one_takes_only_the_first_group_of_the_first_match() {
+        assert_eq!(extract_one("a=1,b=2", r"(\w)=(\d)"), "a");
+        assert_eq!(extract_one("<br2><br3>", r"<br(\d+)"), "2");
+        assert_eq!(extract_one("img=\nb.png x", r"img=([^].*) "), "\nb.png");
+    }
+
+    #[test]
+    fn extract_one_gives_nothing_without_a_pattern_a_match_a_group_or_a_valid_pattern() {
+        assert_eq!(extract_one("abc", ""), "", "empty pattern");
+        assert_eq!(extract_one("abc", r"x(\d)"), "", "no match");
+        assert_eq!(extract_one("abc", r"b"), "", "no group");
+        assert_eq!(extract_one("abc", r"(b"), "", "invalid");
+        assert_eq!(extract_one("b", r"(a)?(b)"), "", "group 1 took no part");
     }
 
     #[test]

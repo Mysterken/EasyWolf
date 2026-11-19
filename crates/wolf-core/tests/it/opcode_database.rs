@@ -275,6 +275,72 @@ fn database_operations_handle_strings_and_names() {
 }
 
 #[test]
+fn use_variable_writes_the_value_of_the_variable_a_variable_names() {
+    use wolf_core::database::DbCell::Int;
+    // "Use Variable[X]" (low nibble 1): V9 holds the number of V10, which holds 42.
+    let mut world = db_world();
+    world.variables.set_int(SCOPE, 2_000_009, 2_000_010);
+    world.variables.set_int(SCOPE, 2_000_010, 42);
+    let indirect = run_to_end(&[owned(17, 0x01, 2_000_009)], world.clone());
+    assert_eq!(quantity(&indirect, 17), Some(Int(42)));
+    // The direct form (low nibble 0) writes V9 itself, the reference's value.
+    let direct = run_to_end(&[owned(17, 0x00, 2_000_009)], world);
+    assert_eq!(quantity(&direct, 17), Some(Int(2_000_010)));
+}
+
+#[test]
+fn use_variable_writes_a_string_variable_to_a_string_cell() {
+    // S3 holds "Loaf"; V9 names S3: the cell takes the string, as a direct write of S3 would.
+    let mut world = db_world();
+    world.variables.set_string(3_000_003, "Loaf");
+    world.variables.set_int(SCOPE, 2_000_009, 3_000_003);
+    let mut write = command(250, &[1, 1, 0, 0x50201, 2_000_009]);
+    write.str_args = ["", "Items", "", "Item Name"].map(WolfString::new).to_vec();
+    let read = EventCommand {
+        str_args: write.str_args.clone(),
+        ..command(250, &[1, 1, 0, 0x51200, 3_000_000])
+    };
+    let world = run_to_end(&[write, read], world);
+    assert_eq!(world.variables.string(0), "Loaf");
+}
+
+#[test]
+fn use_variable_writes_a_made_up_type_through_the_variable_it_names() {
+    // The made-up type "Scratch" (kind 3, no database holds it).
+    let mut world = db_world();
+    world.variables.set_int(SCOPE, 2_000_009, 2_000_010);
+    world.variables.set_int(SCOPE, 2_000_010, 42);
+    world.variables.set_string(3_000_003, "Loaf");
+    world.variables.set_int(SCOPE, 2_000_011, 3_000_003);
+    let scratch = |args: &[i32], read: bool| {
+        let low = if read { 0 } else { 1 };
+        EventCommand {
+            str_args: ["", "Scratch", "", ""].map(WolfString::new).to_vec(),
+            ..command(
+                250,
+                &[
+                    args[0],
+                    args[1],
+                    args[2],
+                    db_flags(3, read, true) | low,
+                    args[3],
+                ],
+            )
+        }
+    };
+    let program = [
+        // A number cell, then a string cell, written through the variables.
+        scratch(&[3, 0, 1, 2_000_009], false),
+        scratch(&[3, 1, 1, 2_000_011], false),
+        scratch(&[3, 0, 1, 2_000_005], true),
+        scratch(&[3, 1, 1, 3_000_000], true),
+    ];
+    let world = run_to_end(&program, world);
+    assert_eq!(v(&world, 5), 42);
+    assert_eq!(world.variables.string(0), "Loaf");
+}
+
+#[test]
 fn database_string_writes_expand_value_codes_in_the_callers_scope() {
     // Sample Game CE 86 line 39 writes " \cself[7]" into a shop item's
     // string cell: the code is the caller's C[7] ("Gold") at write time,

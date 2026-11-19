@@ -1016,7 +1016,7 @@ fn info_reads_the_z_order_at_23_and_no_video_state() {
     assert_eq!(info(&pictures, 1, VIDEO_POSITION), Some(0));
     assert_eq!(info(&pictures, 1, VIDEO_DURATION), Some(0));
     // Past the table: still unanswered.
-    assert_eq!(info(&pictures, 1, 24), None);
+    assert_eq!(info(&pictures, 1, 36), None);
 }
 
 /// A host that plays the video `Picture/V.ogv` under picture 5 only.
@@ -1780,4 +1780,171 @@ fn hover_follows_a_free_transform_as_drawn() {
     );
     assert_eq!(hovering(&pictures, (120, 15)), Some(1));
     assert_eq!(hovering(&pictures, (20, 15)), Some(0));
+}
+
+/// `pictures.info` of `field` for picture `id`, with no host and the mouse at the origin.
+fn queue_info(pictures: &Pictures, id: i32, field: i32) -> Option<i32> {
+    pictures.info(id, field, None, (0, 0))
+}
+
+fn shown_with(change: PictureChange) -> Pictures {
+    let mut pictures = Pictures::new();
+    pictures.apply(show_with(1, change));
+    pictures
+}
+
+#[test]
+fn info_origin_is_ten_times_column_plus_row() {
+    for (anchor, code) in [
+        (Anchor::TopLeft, 0),
+        (Anchor::Center, 11),
+        (Anchor::BottomLeft, 2),
+        (Anchor::TopRight, 20),
+        (Anchor::BottomRight, 22),
+        (Anchor::TopCenter, 10),
+        (Anchor::BottomCenter, 12),
+    ] {
+        let pictures = shown_with(PictureChange {
+            anchor: Some(anchor),
+            ..PictureChange::default()
+        });
+        assert_eq!(info(&pictures, 1, picture_field::ORIGIN), Some(code));
+    }
+    assert_eq!(info(&Pictures::new(), 1, picture_field::ORIGIN), Some(-1));
+}
+
+#[test]
+fn info_divisions_read_the_grid_and_one_for_a_window() {
+    let pictures = shown_with(PictureChange {
+        divisions: Some((4, 3)),
+        ..PictureChange::default()
+    });
+    assert_eq!(info(&pictures, 1, picture_field::DIVISIONS_X), Some(4));
+    assert_eq!(info(&pictures, 1, picture_field::DIVISIONS_Y), Some(3));
+    // Never divided: one cell.
+    let plain = shown_with(PictureChange::default());
+    assert_eq!(info(&plain, 1, picture_field::DIVISIONS_X), Some(1));
+    assert_eq!(info(&plain, 1, picture_field::DIVISIONS_Y), Some(1));
+    // A window picture reads 1 whatever its size.
+    let mut window = Pictures::new();
+    window.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::Window {
+                file: "SystemFile/WindowBase.png".to_owned(),
+                width: 120,
+                height: 80,
+            },
+            change: PictureChange::default(),
+        },
+    });
+    assert_eq!(info(&window, 1, picture_field::DIVISIONS_X), Some(1));
+    assert_eq!(info(&window, 1, picture_field::DIVISIONS_Y), Some(1));
+    assert_eq!(
+        info(&Pictures::new(), 1, picture_field::DIVISIONS_X),
+        Some(-1)
+    );
+    assert_eq!(
+        info(&Pictures::new(), 1, picture_field::DIVISIONS_Y),
+        Some(-1)
+    );
+}
+
+#[test]
+fn info_blend_and_scroll_link_read_the_picture() {
+    for (blend, code) in [
+        (BlendMode::Normal, 0),
+        (BlendMode::Add, 1),
+        (BlendMode::Subtract, 2),
+        (BlendMode::Multiply, 3),
+    ] {
+        let pictures = shown_with(PictureChange {
+            blend: Some(blend),
+            ..PictureChange::default()
+        });
+        assert_eq!(info(&pictures, 1, picture_field::BLEND_MODE), Some(code));
+        assert_eq!(info(&pictures, 1, picture_field::SCROLL_LINK), Some(0));
+    }
+    let pictures = shown_with(linked(0, 0));
+    assert_eq!(info(&pictures, 1, picture_field::SCROLL_LINK), Some(1));
+    assert_eq!(
+        info(&Pictures::new(), 1, picture_field::BLEND_MODE),
+        Some(-1)
+    );
+    assert_eq!(
+        info(&Pictures::new(), 1, picture_field::SCROLL_LINK),
+        Some(-1)
+    );
+}
+
+#[test]
+fn info_duration_outlives_the_transition_and_remaining_counts_down() {
+    let mut pictures = shown_with(PictureChange {
+        duration: 10,
+        ..PictureChange::default()
+    });
+    assert_eq!(info(&pictures, 1, picture_field::DURATION), Some(10));
+    assert_eq!(
+        info(&pictures, 1, picture_field::REMAINING_FRAMES),
+        Some(10)
+    );
+    for _ in 0..4 {
+        pictures.tick();
+    }
+    assert_eq!(info(&pictures, 1, picture_field::DURATION), Some(10));
+    assert_eq!(info(&pictures, 1, picture_field::REMAINING_FRAMES), Some(6));
+    for _ in 0..6 {
+        pictures.tick();
+    }
+    // Finished: the duration stays, nothing remains.
+    assert!(!pictures.get(1).unwrap().is_moving());
+    assert_eq!(info(&pictures, 1, picture_field::DURATION), Some(10));
+    assert_eq!(info(&pictures, 1, picture_field::REMAINING_FRAMES), Some(0));
+    // A move of 0 frames resets the duration.
+    pictures.apply(moved(1, PictureChange::default()));
+    assert_eq!(info(&pictures, 1, picture_field::DURATION), Some(0));
+    assert_eq!(info(&Pictures::new(), 1, picture_field::DURATION), Some(-1));
+    assert_eq!(
+        info(&Pictures::new(), 1, picture_field::REMAINING_FRAMES),
+        Some(-1)
+    );
+}
+
+fn delayed_move(ids: (i32, i32), delay: u32) -> PictureCommand {
+    PictureCommand {
+        ids,
+        delay,
+        action: PictureAction::Move(PictureChange::default()),
+    }
+}
+
+#[test]
+fn info_delays_read_the_pending_commands_that_name_the_picture() {
+    let mut pictures = shown_with(PictureChange::default());
+    pictures.apply(show(2, 0, 0));
+    // Nothing queued: -1.
+    assert_eq!(queue_info(&pictures, 1, picture_field::MIN_DELAY), Some(-1));
+    assert_eq!(queue_info(&pictures, 1, picture_field::MAX_DELAY), Some(-1));
+    pictures.apply(delayed_move((1, 1), 30));
+    pictures.apply(delayed_move((1, 3), 12));
+    pictures.apply(delayed_move((2, 2), 99));
+    assert_eq!(queue_info(&pictures, 1, picture_field::MIN_DELAY), Some(12));
+    assert_eq!(queue_info(&pictures, 1, picture_field::MAX_DELAY), Some(30));
+    assert_eq!(queue_info(&pictures, 2, picture_field::MIN_DELAY), Some(12));
+    assert_eq!(queue_info(&pictures, 2, picture_field::MAX_DELAY), Some(99));
+    // The delays count down with the ticks.
+    pictures.tick();
+    assert_eq!(queue_info(&pictures, 1, picture_field::MIN_DELAY), Some(11));
+    assert_eq!(queue_info(&pictures, 1, picture_field::MAX_DELAY), Some(29));
+    // A missing picture reads -1 whatever is queued for its ID.
+    pictures.apply(delayed_move((7, 7), 5));
+    assert_eq!(queue_info(&pictures, 7, picture_field::MIN_DELAY), Some(-1));
+    // Without the queue, the picture alone answers -1.
+    assert_eq!(
+        info(&pictures, 1, picture_field::MIN_DELAY),
+        Some(-1),
+        "a lone picture has no queue"
+    );
+    assert_eq!(info(&pictures, 1, picture_field::MAX_DELAY), Some(-1));
 }

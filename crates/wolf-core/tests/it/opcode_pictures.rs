@@ -573,7 +573,7 @@ fn effects_shift_and_tint_pictures_in_a_range() {
         .iter()
         .map(|c| (c.opcode, c.index))
         .collect();
-    assert_eq!(skipped, [(290, 6)]);
+    assert_eq!(skipped, []);
 }
 
 #[test]

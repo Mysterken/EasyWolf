@@ -355,6 +355,109 @@ fn regex_replace_changes_every_match_and_expands_the_answer() {
     assert_eq!(world.variables.string(1), "x7y");
 }
 
+/// Command 122 from the string variable `S[2]` (source 1) into `S[1]`, with `flags` and the
+/// literal `strs`.
+fn string_op_from_s2(flags: i32, strs: &[&str]) -> EventCommand {
+    EventCommand {
+        str_args: strs.iter().map(|&text| WolfString::new(text)).collect(),
+        ..command(122, &[3_000_001, flags | 1, 3_000_002])
+    }
+}
+
+#[test]
+fn remove_special_characters_keeps_text_ruby_bases_and_line_breaks() {
+    // Colors, icons, alignment tags and the ruby's reading go; the ruby's base, `\r\n`
+    // and the text stay.
+    let source = "\\c[2]Red\\c[0] \\i[5]<C>mid<R>\\r[base,reading]!\r\nnext";
+    let world = run_to_end(&[string_op(0x40000, &[source])], EventWorld::default());
+    assert_eq!(world.variables.string(1), "Red midbase!\r\nnext");
+    // A literal backslash comes out as the compiled escaped-backslash marker.
+    let world = run_to_end(
+        &[string_op(0x40000, &["a\\\\self[0]"])],
+        EventWorld::default(),
+    );
+    assert_eq!(world.variables.string(1), "a\u{1}\u{2}\u{1}self[0]");
+    // It does not read the destination: the old text is replaced, not appended to.
+    let world = run_to_end(
+        &[string_op(0, &["old"]), string_op(0x40000, &["new"])],
+        EventWorld::default(),
+    );
+    assert_eq!(world.variables.string(1), "new");
+    // The source can be a string variable.
+    let mut world = EventWorld::default();
+    world.variables.set_string(3_000_002, "\\c[1]blue");
+    let world = run_to_end(&[string_op_from_s2(0x40000, &[])], world);
+    assert_eq!(world.variables.string(1), "blue");
+}
+
+#[test]
+fn cut_source_up_to_splits_the_source_at_the_delimiter() {
+    let mut world = EventWorld::default();
+    world.variables.set_string(3_000_001, "kept");
+    world.variables.set_string(3_000_002, "key=value=more");
+    let world = run_to_end(&[string_op_from_s2(0x40300, &["", "="])], world);
+    assert_eq!(
+        world.variables.string(1),
+        "key",
+        "the head replaces the destination"
+    );
+    assert_eq!(
+        world.variables.string(2),
+        "value=more",
+        "the tail stays in the source"
+    );
+    // No delimiter: `<<NotFound>>`, and the source is untouched.
+    let mut world = EventWorld::default();
+    world.variables.set_string(3_000_002, "no delimiter");
+    let world = run_to_end(&[string_op_from_s2(0x40300, &["", "#"])], world);
+    assert_eq!(world.variables.string(1), "<<NotFound>>");
+    assert_eq!(world.variables.string(2), "no delimiter");
+    // A literal source is cut too, and no variable is written back.
+    let world = run_to_end(&[string_op(0x40300, &["a,b", ","])], EventWorld::default());
+    assert_eq!(world.variables.string(1), "a");
+}
+
+#[test]
+fn regex_extract_one_takes_only_the_first_group_of_the_first_match() {
+    let world = run_to_end(
+        &[
+            string_op(0, &["a=1,b=2"]),
+            string_op(0x40600, &[r"(\w)=(\d)"]),
+        ],
+        EventWorld::default(),
+    );
+    assert_eq!(world.variables.string(1), "a");
+    // No match, and a pattern without a group: empty.
+    for pattern in [r"x(\d)", r"b"] {
+        let world = run_to_end(
+            &[string_op(0, &["abc"]), string_op(0x40600, &[pattern])],
+            EventWorld::default(),
+        );
+        assert_eq!(world.variables.string(1), "", "{pattern}");
+    }
+    // Charged like the other regex forms and not skipped.
+    let mut world = EventWorld::default();
+    let commands = [string_op(0, &["abc"]), string_op(0x40600, &[r"(b)"])];
+    assert_eq!(skipped_running(&mut world, &commands), []);
+    assert_eq!(string_operation_cost(&commands[1]), HEAVY_IO_COMMAND_COST);
+}
+
+#[test]
+fn map_effects_of_another_type_than_the_zoom_are_accepted_and_change_nothing() {
+    let mut world = EventWorld::default();
+    // Type 0 (the zoom) and the other types, `0xA2` = type 10, `0xC2` = 12, `0x102` = 16.
+    let commands: Vec<_> = [0x02, 0xA2, 0xC2, 0x102]
+        .into_iter()
+        .map(|header| command(290, &[header, 0, 0, 0, 160, 120, 100]))
+        .collect();
+    assert_eq!(skipped_running(&mut world, &commands), []);
+    // The screen target's other types stay accepted; an unknown target is still skipped.
+    assert_eq!(
+        skipped_running(&mut world, &[command(290, &[0x0D, 0, 0, 0, 0, 0, 0])]),
+        [(290, 0)]
+    );
+}
+
 /// Runs `commands` in `SCOPE` to the end; returns the skipped
 /// commands' `(opcode, index)`.
 fn skipped_running(world: &mut EventWorld, commands: &[EventCommand]) -> Vec<(u32, usize)> {

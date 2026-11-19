@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::ecma_regex;
+use crate::text_codes;
 
 /// The angle of the point `(x, y)` in tenths of a degree, `0..3600`, 0 for
 /// the origin: `(3600 - t) % 3600` for `t = atan2(y, x) / -π * 1800`.
@@ -440,10 +441,12 @@ pub(super) fn run_special(
 ///   filled in, `\d` and the like left alone): [`ecma_regex::replace_all`] puts
 ///   `str_args[1]` for every match, [`ecma_regex::extract`] answers the
 ///   capture groups line by line; the answer's value codes are expanded and it
-///   replaces the destination;
+///   replaces the destination; Regex Extract (Single Entry) `0x40600` does the same but
+///   answers only the first group of the first match ([`ecma_regex::extract_one`]);
+/// - Remove Special Characters `0x40000` and Cut Source Up To `0x40300` do not read the
+///   destination ([`string_result`]).
 ///
-/// Not modelled (the command is skipped, false): the file list and the
-/// encrypted forms, the other `0x40000` forms (`0x40600`), special commands the
+/// Not modelled (the command is skipped, false): special commands the
 /// engine does not know, and the `\` markers Game.exe puts in place before
 /// searching. Source 3 (keyboard input) is
 /// [`open_text_input`]'s.
@@ -483,6 +486,9 @@ pub(super) fn apply_string_operation(
             | STRING_LOAD_DECRYPT
             | STRING_REGEX_REPLACE
             | STRING_REGEX_EXTRACT_ALL
+            | STRING_REGEX_EXTRACT_ONE
+            | STRING_STRIP_MARKERS
+            | STRING_CUT_SOURCE_UP_TO
     ) {
         return false;
     }
@@ -496,7 +502,10 @@ pub(super) fn apply_string_operation(
         encode_markers(raw, |name, arg| scope.value(name, arg))
     };
     // The source, and the string variable it came from (for the cuts).
-    let regex_form = matches!(operation, STRING_REGEX_REPLACE | STRING_REGEX_EXTRACT_ALL);
+    let regex_form = matches!(
+        operation,
+        STRING_REGEX_REPLACE | STRING_REGEX_EXTRACT_ALL | STRING_REGEX_EXTRACT_ONE
+    );
     let (source, origin) = match flags & 0x0F {
         // The regex forms read their pattern through the expander that only
         // takes the values inside `<<..>>`, so `\d` reaches the regex.
@@ -560,6 +569,7 @@ pub(super) fn apply_string_operation(
             | STRING_CUT_AFTER
             | STRING_REGEX_REPLACE
             | STRING_REGEX_EXTRACT_ALL
+            | STRING_REGEX_EXTRACT_ONE
     );
     let current = if reads_dest {
         match scope.get_string(dest) {
@@ -632,6 +642,8 @@ pub(super) fn apply_string_operation(
         // The destination's text searched for the pattern; the answer, its
         // value codes expanded, replaces the destination.
         STRING_REGEX_EXTRACT_ALL => expanded(scope, &ecma_regex::extract(&current, &source)),
+        // Only the first group of the first match.
+        STRING_REGEX_EXTRACT_ONE => expanded(scope, &ecma_regex::extract_one(&current, &source)),
         STRING_REGEX_REPLACE => {
             // The replacement is taken as written, not value-expanded.
             let replacement = command.str_args.get(1).map_or("", |s| s.as_str());
@@ -727,7 +739,10 @@ pub(super) fn variable_named_by(scope: &Scope<'_>, raw: i32) -> i32 {
 ///   the start and then from past the text put in, becomes `replacement`
 ///   (`str_args[1]`, value codes expanded);
 /// - Cut Up To / Cut After: the text before / after
-///   the first occurrence of the source, else `<<NotFound>>`.
+///   the first occurrence of the source, else `<<NotFound>>`;
+/// - Remove Special Characters ([`crate::text_codes::strip_markers`]) of the source;
+/// - Cut Source Up To: the source before the first occurrence of `replacement` (`str_args[1]`),
+///   the source left holding what follows it; else `<<NotFound>>` and the source untouched.
 ///
 /// An empty search text leaves Remove All and Replace as they are (Game.exe
 /// would search forever); the cuts find it at the start, as `find` does.
@@ -768,6 +783,14 @@ pub(super) fn string_result(
         },
         STRING_CUT_AFTER => match current.find(&source) {
             Some(at) => (current[at.saturating_add(source.len())..].to_owned(), None),
+            None => (STRING_NOT_FOUND.to_owned(), None),
+        },
+        STRING_STRIP_MARKERS => (text_codes::strip_markers(&source), None),
+        STRING_CUT_SOURCE_UP_TO => match source.find(replacement) {
+            Some(at) => (
+                source[..at].to_owned(),
+                Some(source[at.saturating_add(replacement.len())..].to_owned()),
+            ),
             None => (STRING_NOT_FOUND.to_owned(), None),
         },
         _ => (current + &source, None),
@@ -833,7 +856,9 @@ pub(super) fn remove_all(mut text: String, part: &str) -> String {
 ///   operator to the cell);
 /// - bits 4..8: the [`assign`] operator ("between 0 and the maximum
 ///   quantity" is `6` with 0, then `7` with the maximum);
-/// - bits 0..4: `0` numbers, or `2` writing the literal `str_args[0]` to a
+/// - bits 0..4: `0` numbers, `1` the same through "Use Variable[X]" (a write's
+///   `value` is first read as a variable number, `X`, and the cell takes what
+///   variable `X` holds), or `2` writing the literal `str_args[0]` to a
 ///   string cell (`=` or `+=`);
 /// - bits 16, 17, 18: type, data, field given by name (else by index; the
 ///   indices resolve as references).
@@ -881,11 +906,13 @@ pub(super) fn apply_database_operation(command: &EventCommand, scope: &mut Scope
         // Read the cell into `value`; Game.exe does not look at the low
         // nibble of a read's flags.
         (1, _) => return read_database_cell(command, scope, kind, &address, op),
-        // Write `value` (a number, or a string reference) to the cell.
-        (0, 0) => {
+        // Write `value` (a number, or a string reference) to the cell; with the low nibble 1
+        // ("Use Variable[X]") `value` names the variable whose value names the one written.
+        (0, low @ (0 | 1)) => {
             let Some(&raw) = args.get(4) else {
                 return false;
             };
+            let raw = if low == 1 { scope.get_int(raw) } else { raw };
             let cell = match scope.dbs.get(kind, &address) {
                 Some(DbCell::Int(cell)) => assign(op, cell, scope.get_int(raw)).map(DbCell::Int),
                 Some(DbCell::Str(cell)) => scope.get_string(raw).and_then(|text| {
@@ -996,7 +1023,7 @@ fn store_name_read(scope: &mut Scope<'_>, dest: i32, op: i32, read: NameRead) ->
 const DYNAMIC_KIND: i32 = 3;
 /// Command 250 or 255 on a type of [`crate::database::DynamicTypes`]:
 /// the tuple is the operator (bits 4..8), the mode (bit 12, `1` reads) and the
-/// low nibble (`2` writes the literal `str_args[0]`). A write makes the cell,
+/// low nibble (`1` writes through "Use Variable[X]", `2` writes the literal `str_args[0]`). A write makes the cell,
 /// an operator reading a missing cell as 0 (or empty); a read of a cell
 /// never written leaves the destination; data `-2` drops the type and field
 /// `-2` empties the row.
@@ -1038,10 +1065,11 @@ fn apply_dynamic_operation(
                 None => {}
             }
         }
-        (0, 0) => {
+        (0, low @ (0 | 1)) => {
             let Some(&raw) = command.int_args.get(4) else {
                 return false;
             };
+            let raw = if low == 1 { scope.get_int(raw) } else { raw };
             let cell = match scope.get_string(raw) {
                 Some(text) => {
                     let text = expand_values(&text, |name, arg| scope.value(name, arg));

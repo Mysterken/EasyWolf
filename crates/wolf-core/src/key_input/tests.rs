@@ -33,6 +33,38 @@ fn only_device_0_reads_the_basic_keys() {
 }
 
 #[test]
+fn the_analog_stick_device_decodes_modes_1_to_14() {
+    for mode in 1..=14 {
+        let input = decode(&[1_600_010, 0x400 | mode]).unwrap();
+        assert_eq!(
+            input.device,
+            KeyDevice::Stick {
+                mode: u8::try_from(mode).unwrap()
+            }
+        );
+        // The low nibble is the mode, not a set of directions.
+        assert_eq!(input.directions, DirectionKeys::None);
+        assert!(!input.reads_basic_keys());
+        assert!(!input.reads_mouse());
+    }
+    assert!(decode(&[1_600_010, 0x400]).is_none(), "mode 0");
+    assert!(decode(&[1_600_010, 0x40F]).is_none(), "mode 15");
+}
+
+#[test]
+fn the_analog_stick_reads_a_centered_stick() {
+    let stick = decode(&[1_600_010, 0x405]).unwrap();
+    let pressed = keys(|keys| keys.action = true);
+    assert_eq!(stick.code(&pressed), 0);
+    assert_eq!(stick.code(&InputSnapshot::default()), 0);
+    assert_eq!(stick.frames_held(&HeldFrames::default()), 0);
+    // The frames-held read (read 4) gives 0 too.
+    let held = decode(&[1_600_010, 0x4_0405]).unwrap();
+    assert_eq!(held.frames_held(&HeldFrames::default()), 0);
+    assert_eq!(held.code(&pressed), 0);
+}
+
+#[test]
 fn a_wait_is_kept_over_a_poll_of_the_same_tick() {
     let mut reads = BasicKeyReads::default();
     reads.record(false, BasicKeyRead::Polled);

@@ -141,10 +141,17 @@ const STRING_SAVE_FILE: i32 = 0x600;
 const STRING_LIST_FOLDER: i32 = 0x700;
 /// Load File (Decrypt): the file's text, read without the destination.
 const STRING_LOAD_DECRYPT: i32 = 0xe00;
+/// Remove Special Characters (`0x40000`): the source without its formatting, color, icon and
+/// alignment codes and ruby readings ([`crate::text_codes::strip_markers`]); it does not read the
+/// destination.
+const STRING_STRIP_MARKERS: i32 = 0x4_0000;
+/// Cut Source Up To (`0x40300`): the part of the source before the first occurrence of
+/// `str_args[1]` goes to the destination and the part after it stays in the source variable
+/// (`<<NotFound>>` and the source untouched without one); it does not read the destination.
+const STRING_CUT_SOURCE_UP_TO: i32 = 0x4_0300;
 /// Regex Replace and the two Regex Extract forms (all matches, one match).
-/// Game.exe charges them like a file operation; the replace and the
-/// all-matches extract are modelled ([`crate::ecma_regex`]), the one-match
-/// extract (not in every build) is not.
+/// Game.exe charges them like a file operation; all three are modelled
+/// ([`crate::ecma_regex`]).
 const STRING_REGEX_REPLACE: i32 = 0x40400;
 const STRING_REGEX_EXTRACT_ALL: i32 = 0x40500;
 const STRING_REGEX_EXTRACT_ONE: i32 = 0x40600;
@@ -2080,6 +2087,9 @@ impl EventInterpreter {
                     } else if let Some([x, y, percent, frames]) = map_zoom_command(command, &scope)
                     {
                         map_zoom.change(x, y, percent, frames);
+                        true
+                    } else if map_effect_ignored(command) {
+                        // Another map effect type: accepted, nothing changes.
                         true
                     } else if let Some(found) =
                         character_effect_command(command, &scope, event.scope)
