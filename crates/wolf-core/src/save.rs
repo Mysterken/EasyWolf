@@ -2058,6 +2058,8 @@ pub struct NativePicture {
     /// (in the `0x7D` layout): the picture is drawn in map coordinates, so its
     /// position is a world position.
     pub link_to_scroll: bool,
+    /// The Red, Green and Blue tint percentages, `0..=200` (100 is untinted).
+    pub color: [i32; 3],
 }
 
 impl NativePicture {
@@ -2112,6 +2114,7 @@ impl NativePicture {
             blend: BlendMode::from_code(picture.word_1f8).unwrap_or_default(),
             anchor: Anchor::from_code(i32::from(picture.anchor_code())).unwrap_or_default(),
             link_to_scroll: picture.link_to_scroll(),
+            color: picture.rgb_color(),
         }
     }
 
@@ -2121,8 +2124,7 @@ impl NativePicture {
     }
 
     /// The picture as a load puts it back: at its target, idle, with the
-    /// stream's anchor and blend and the default color (the stream's color is
-    /// not decoded). A free transform only applies to a file picture.
+    /// stream's anchor, blend and color. A free transform only applies to a file picture.
     pub fn restored(&self) -> RestoredPicture {
         let source = if self.is_text {
             PictureSource::Text(expand(&self.text, |_, _| None))
@@ -2149,8 +2151,8 @@ impl NativePicture {
                 zoom_width: self.zoom.0,
                 zoom_height: self.zoom.1,
                 angle: self.angle,
+                color: self.color,
                 free_transform,
-                ..PictureLook::default()
             },
             z_order: self.z_order,
             show_order: self.show_order,
