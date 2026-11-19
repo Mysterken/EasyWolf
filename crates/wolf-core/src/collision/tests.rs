@@ -4,17 +4,20 @@ use super::*;
 use crate::test_support::{map, tileset};
 use wolf_parsers::WolfString;
 use wolf_parsers::tileset::passability::{
-    self, ALL_BLOCKED, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, STAR_ABOVE, UP_BLOCKED,
+    self, ALL_BLOCKED, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, RIGHT_BLOCKED, STAR_ABOVE,
+    UP_BLOCKED,
 };
 
 const FLOOR: u32 = 1;
 const WALL: u32 = 2;
 /// Blocks crossing its bottom edge only.
 const LEDGE: u32 = 3;
-/// Star tile that would be a wall if it counted.
+/// Star tile that defers to the layer below.
 const STAR: u32 = 4;
 /// "Match layer below" decoration, such as a window on a wall.
 const WINDOW: u32 = 5;
+/// Blocks up, right and down but not left, and matches the layer below.
+const BARRIER: u32 = 6;
 /// Undefined in the test tileset.
 const UNDEFINED: u32 = 99;
 
@@ -22,7 +25,11 @@ fn test_tileset() -> WolfTileSet {
     tileset(&[
         (WALL, ALL_BLOCKED),
         (LEDGE, DOWN_BLOCKED),
-        (STAR, STAR_ABOVE | ALL_BLOCKED),
+        (STAR, STAR_ABOVE | MATCH_LAYER_BELOW),
+        (
+            BARRIER,
+            MATCH_LAYER_BELOW | UP_BLOCKED | RIGHT_BLOCKED | DOWN_BLOCKED,
+        ),
         (WINDOW, MATCH_LAYER_BELOW),
     ])
 }
@@ -314,6 +321,29 @@ fn star_tiles_defer_to_the_layer_below() {
 }
 
 #[test]
+fn blocked_edges_of_a_match_layer_below_tile_count_over_a_floor() {
+    // Its own blocking flags decide before it defers to the floor below.
+    let row = map(3, 1, &[&[FLOOR, FLOOR, FLOOR], &[0, BARRIER, 0]]);
+    assert!(!passable(&row, (1, 0), Direction::Right), "right edge");
+    assert!(
+        !passable(&row, (2, 0), Direction::Left),
+        "enter by its right edge"
+    );
+    assert!(passable(&row, (1, 0), Direction::Left), "left edge is open");
+    assert!(
+        passable(&row, (0, 0), Direction::Right),
+        "enter by its left edge"
+    );
+    let column = map(1, 3, &[&[FLOOR, FLOOR, FLOOR], &[0, BARRIER, 0]]);
+    assert!(!passable(&column, (0, 1), Direction::Down), "down edge");
+    assert!(
+        !passable(&column, (0, 0), Direction::Down),
+        "enter by its up edge"
+    );
+    assert!(!passable(&column, (0, 1), Direction::Up), "up edge");
+}
+
+#[test]
 fn match_layer_below_tiles_defer_to_the_layer_below() {
     // The inn's south wall: a window over a wall stays a wall.
     let over_wall = map(2, 1, &[&[FLOOR, FLOOR], &[0, WALL], &[0, WINDOW]]);
@@ -334,7 +364,7 @@ fn landings_need_a_tile_not_blocked_on_every_edge() {
     let world = MapCollision::new(&m, &tileset);
     let lands: Vec<bool> = (-1..5).map(|x| world.can_land(x, 0)).collect();
     assert_eq!(lands, [false, true, false, false, true, false]);
-    // Stars are skipped; a "match layer below" tile defers to the wall
+    // A star defers to the floor below; a "match layer below" tile defers to the wall
     // beneath it.
     let m = map(2, 1, &[&[FLOOR, WALL], &[STAR, WINDOW]]);
     let world = MapCollision::new(&m, &tileset);

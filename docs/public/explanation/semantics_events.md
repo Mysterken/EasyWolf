@@ -48,7 +48,7 @@ flowchart TD
 
 ## Interpreter Stack and Call Depth
 
-- **Call Depth Invariant:** Subroutine invocations (`Command 210: Call Common Event`) push stack frames up to a maximum depth of `MAX_CALL_DEPTH = 64` (`crates/wolf-core/src/interpreter/mod.rs`). Calls exceeding this depth are safely **skipped** (no callee frame is pushed, and execution advances in the caller's frame) to guard against stack overflows. Aborting the command list is performed separately by opcode 172 (`OPCODE_ABORT`).
+- **Call Depth & Map Event Scope Invariant:** Subroutine invocations (`Command 210: Call Event`) push stack frames up to a maximum depth of `MAX_CALL_DEPTH = 64` (`crates/wolf-core/src/interpreter/mod.rs`). Calls exceeding this depth are safely **skipped** (no callee frame is pushed, and execution advances in the caller's frame) to guard against stack overflows. Aborting the command list is performed separately by opcode 172 (`OPCODE_ABORT`). When `Command 210` calls a map event (`< 500_000`), the child frame's active `event_id` ("This Event") is bound to the callee's map event ID (and inherited by any Common Event called from within it), restoring the caller's `event_id` on return.
 - **Variable Scoping:**
   - **Self Variables (`Self 0–9`):** Scoped exclusively to the specific map event instance.
   - **Common Self Variables (`C[0]–C[99]`):** Scoped per common event definition, shared across calls and parallel instances. Indices `C[5]..=C[9]` hold 5 string arguments (`COMMON_SELF_STRINGS = 5..10`).
