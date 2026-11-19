@@ -1,6 +1,9 @@
 //! Player entity: grid movement, sub-tile interpolation, and the walking animation cycle.
 
-use crate::animation::{DEFAULT_STEP_ACCUMULATION, WALK_CYCLE_SEQUENCE, animation_threshold};
+use crate::animation::{
+    DEFAULT_PATTERN_COUNT, DEFAULT_STEP_ACCUMULATION, WALK_CYCLE_SEQUENCE, WIDE_PATTERN_COUNT,
+    animation_threshold, idle_pattern, neutral_column, next_cycle_index,
+};
 use crate::collision::{CollisionWorld, Mover};
 use crate::contact::{HalfPoint, STEP_UNITS, UNITS_PER_TILE};
 use crate::direction::Direction;
@@ -173,6 +176,9 @@ pub struct Player {
     pub cycle_index: u8,
     /// Animation frequency picking the accumulator's threshold.
     pub animation_frequency: u8,
+    /// Patterns per facing of the character sheets, `3` or `5` (`Game.dat`
+    /// settings byte 7): sets the walk cycle's length and neutral column.
+    pub pattern_count: u8,
 }
 
 impl Player {
@@ -216,6 +222,17 @@ impl Player {
             accumulator: 0.0,
             cycle_index: 0,
             animation_frequency: DEFAULT_ANIMATION_FREQUENCY,
+            pattern_count: DEFAULT_PATTERN_COUNT,
+        }
+    }
+
+    /// Sets the patterns per facing of the hero's and every follower's
+    /// sheet ([`Self::pattern_count`]; `5`, else the standard `3`).
+    pub fn set_pattern_count(&mut self, raw: u8) {
+        let count = crate::animation::normalize_pattern_count(raw);
+        self.pattern_count = count;
+        for follower in &mut self.followers {
+            follower.pattern_count = count;
         }
     }
 
@@ -251,15 +268,20 @@ impl Player {
         !self.is_moving && !self.walking_pose
     }
 
-    /// Sprite sheet column to draw (0: left foot, 1: neutral, 2: right foot).
+    /// Sprite sheet column to draw (3 patterns: 0 left foot, 1 neutral,
+    /// 2 right foot; 5 patterns: the ping-pong `2 3 4 3 2 1 0 1` around the
+    /// neutral column 2).
     pub fn animation_column(&self) -> usize {
         if self.is_moving || self.walking_pose {
+            if self.pattern_count == WIDE_PATTERN_COUNT {
+                return idle_pattern(self.pattern_count, 2, self.cycle_index);
+            }
             WALK_CYCLE_SEQUENCE
                 .get(usize::from(self.cycle_index % 4))
                 .copied()
                 .unwrap_or(NEUTRAL_COLUMN)
         } else {
-            NEUTRAL_COLUMN
+            usize::from(neutral_column(self.pattern_count))
         }
     }
 
@@ -848,7 +870,7 @@ impl Player {
         self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
         if self.accumulator > animation_threshold(self.animation_frequency) {
             self.accumulator = 0.0;
-            self.cycle_index = self.cycle_index.wrapping_add(1) % 4;
+            self.cycle_index = next_cycle_index(self.pattern_count, self.cycle_index);
         }
     }
 

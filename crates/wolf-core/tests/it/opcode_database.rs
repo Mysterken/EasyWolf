@@ -341,6 +341,39 @@ fn use_variable_writes_a_made_up_type_through_the_variable_it_names() {
 }
 
 #[test]
+fn command_250_read_with_use_variable_stores_through_the_named_variable() {
+    // `flags = 0x51201` (mode 1, low nibble 1): `dest` is `\cself[10]`, which holds the
+    // reference `\s[11]` (3,000,011); the UDB "Items" name lands there, not in `\cself[10]`.
+    let mut read = command(250, &[2, 1, 0, 0x51201, 1_600_010]);
+    read.str_args = ["", "Items", "", "Item Name"].map(WolfString::new).to_vec();
+    let body = vec![read];
+    let events = vec![test_common_event(86, "read", 0, 0, None, body)];
+    let mut world = world_with(events);
+    world.databases = db_world().databases;
+    assert!(world.common_selves.get_mut(86).set_int(10, 3_000_011));
+    let name = world.databases.get(
+        wolf_core::database::DbKind::User,
+        &wolf_core::database::DbAddress {
+            type_name: Some("Items"),
+            type_index: 0,
+            data_name: None,
+            data_index: 1,
+            field_name: Some("Item Name"),
+            field_index: 0,
+        },
+    );
+    let Some(wolf_core::database::DbCell::Str(name)) = name else {
+        panic!("UDB Items row 1 has a name");
+    };
+    let world = run_to_end(&[command(210, &[500_086, 0])], world);
+    assert_eq!(world.variables.string(11), name);
+    assert_eq!(
+        world.common_selves.get(86).map(|c| c.int(10)),
+        Some(3_000_011)
+    );
+}
+
+#[test]
 fn database_string_writes_expand_value_codes_in_the_callers_scope() {
     // Sample Game CE 86 line 39 writes " \cself[7]" into a shop item's
     // string cell: the code is the caller's C[7] ("Gold") at write time,

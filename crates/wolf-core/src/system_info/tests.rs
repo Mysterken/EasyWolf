@@ -162,6 +162,7 @@ fn reads_the_sample_games_values() {
             character_settings: CharacterSettings {
                 diagonal_sprites: true,
                 directions: 8,
+                ..CharacterSettings::default()
             },
             // The ten settings bytes stop short of byte 39: v2 games play volume 0 at full.
             zero_volume_is_full: true,

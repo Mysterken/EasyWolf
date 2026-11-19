@@ -509,6 +509,7 @@ impl EngineHost {
         }
         let events = &self.events;
         let diagonal_sprites = events.character_settings.diagonal_sprites;
+        let pattern_count = u32::from(events.character_settings.pattern_count);
         let mut entities = event_entities_indexed(
             &self.map.events,
             &self.events.actors,
@@ -518,6 +519,9 @@ impl EngineHost {
             self.tile_size,
             diagonal_sprites,
         );
+        for entity in &mut entities {
+            entity.pattern_count = pattern_count;
+        }
         // The hero's shadow is number 0 (every character's
         // starts as one zero byte).
         let hero = &self.events.hero;
@@ -559,6 +563,7 @@ impl EngineHost {
                     RenderEntity::follower(follower, texture, self.tile_size)
                         .with_opacity(opacity)
                         .with_diagonal_sprites(diagonal_sprites)
+                        .with_pattern_count(pattern_count)
                         .with_layout(self.follower_layouts[slot])
                         .with_lift_and_shadow(0, shadow),
                 );
@@ -572,6 +577,7 @@ impl EngineHost {
                     .with_opacity(hero.opacity)
                     .with_rest_pattern(hero.pattern)
                     .with_diagonal_sprites(diagonal_sprites)
+                    .with_pattern_count(pattern_count)
                     .with_layout(self.leader_layout)
                     .with_effects(&hero.effects)
                     .with_lift_and_shadow(hero.lift(tile_size), shadow),

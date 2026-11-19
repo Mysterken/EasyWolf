@@ -8,7 +8,10 @@
 //! hero. Followers are non-solid: nothing in the
 //! collision test consults them.
 
-use crate::animation::{DEFAULT_STEP_ACCUMULATION, WALK_CYCLE_SEQUENCE, animation_threshold};
+use crate::animation::{
+    DEFAULT_PATTERN_COUNT, DEFAULT_STEP_ACCUMULATION, WALK_CYCLE_SEQUENCE, WIDE_PATTERN_COUNT,
+    animation_threshold, idle_pattern, neutral_column, next_cycle_index,
+};
 use crate::contact::{HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::player::{NEUTRAL_COLUMN, Player};
@@ -48,6 +51,9 @@ pub struct Follower {
     pub cycle_index: u8,
     /// Animation frequency picking the accumulator's threshold; 2, the hero's.
     pub animation_frequency: u8,
+    /// Patterns per facing of the sheet, as the hero's
+    /// [`crate::Player::pattern_count`].
+    pub pattern_count: u8,
     /// A forced route (command 201) moves the follower: the hero's
     /// steps do not lead it and the route advances its steps.
     pub routed: bool,
@@ -71,6 +77,7 @@ impl Follower {
             accumulator: 0.0,
             cycle_index: 0,
             animation_frequency: 2,
+            pattern_count: DEFAULT_PATTERN_COUNT,
             routed: false,
         }
     }
@@ -107,6 +114,7 @@ impl Follower {
         body.step_duration = self.step_duration;
         body.accumulator = self.accumulator;
         body.cycle_index = self.cycle_index;
+        body.pattern_count = self.pattern_count;
     }
 
     /// Takes back what a route did to `body` ([`Self::lend_to`]).
@@ -212,7 +220,7 @@ impl Follower {
         self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
         if self.accumulator > animation_threshold(self.animation_frequency) {
             self.accumulator = 0.0;
-            self.cycle_index = self.cycle_index.wrapping_add(1) % 4;
+            self.cycle_index = next_cycle_index(self.pattern_count, self.cycle_index);
         }
     }
 
@@ -222,15 +230,19 @@ impl Follower {
         self.accumulator = 0.0;
     }
 
-    /// Sprite sheet column to draw (0: left foot, 1: neutral, 2: right foot).
+    /// Sprite sheet column to draw (3 patterns: 0 left foot, 1 neutral,
+    /// 2 right foot; 5 patterns: the ping-pong around the neutral column 2).
     pub fn animation_column(&self) -> usize {
         if self.is_moving {
+            if self.pattern_count == WIDE_PATTERN_COUNT {
+                return idle_pattern(self.pattern_count, 2, self.cycle_index);
+            }
             WALK_CYCLE_SEQUENCE
                 .get(usize::from(self.cycle_index % 4))
                 .copied()
                 .unwrap_or(NEUTRAL_COLUMN)
         } else {
-            NEUTRAL_COLUMN
+            usize::from(neutral_column(self.pattern_count))
         }
     }
 

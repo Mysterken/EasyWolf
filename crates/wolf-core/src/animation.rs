@@ -23,9 +23,50 @@ pub const ANIM_THRESHOLDS: [f64; 7] = [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0];
 /// neutral, right foot, neutral, left foot.
 pub const WALK_CYCLE_SEQUENCE: [usize; 4] = [1, 2, 1, 0];
 
-/// Steps of the idle cycle: neutral, then pattern 2, neutral,
-/// pattern 0 for a base pattern of 1.
+/// Patterns per facing of a standard character sheet (`Game.dat` settings
+/// byte 7 is not 5).
+pub const DEFAULT_PATTERN_COUNT: u8 = 3;
+
+/// Patterns per facing of a 5-pattern character sheet (`Game.dat` settings
+/// byte 7 is 5).
+pub const WIDE_PATTERN_COUNT: u8 = 5;
+
+/// The pattern count a `Game.dat` settings byte 7 selects: `5` for 5-pattern
+/// sheets, the standard `3` for every other value.
+pub const fn normalize_pattern_count(raw: u8) -> u8 {
+    if raw == WIDE_PATTERN_COUNT {
+        WIDE_PATTERN_COUNT
+    } else {
+        DEFAULT_PATTERN_COUNT
+    }
+}
+
+/// The neutral (resting) sheet column of a sheet with `pattern_count`
+/// patterns per facing: the middle one (1 or 2).
+pub const fn neutral_column(pattern_count: u8) -> u8 {
+    if pattern_count == WIDE_PATTERN_COUNT {
+        2
+    } else {
+        1
+    }
+}
+
+/// Steps of the idle cycle of a 3-pattern sheet: neutral, then
+/// pattern 2, neutral, pattern 0 for a base pattern of 1.
 const IDLE_CYCLE: u8 = 4;
+
+/// Steps of the ping-pong cycle of a 5-pattern sheet: `2 -> 3 -> 4 -> 3 ->
+/// 2 -> 1 -> 0 -> 1`.
+const WIDE_IDLE_CYCLE: u8 = 8;
+
+/// Steps of the cycle of a sheet with `pattern_count` patterns.
+const fn cycle_length(pattern_count: u8) -> u8 {
+    if pattern_count == WIDE_PATTERN_COUNT {
+        WIDE_IDLE_CYCLE
+    } else {
+        IDLE_CYCLE
+    }
+}
 
 /// The accumulator value above which animation frequency `frequency`
 /// (clamped to `0..=6`) takes its next pattern.
@@ -38,25 +79,50 @@ pub fn animation_threshold(frequency: u8) -> f64 {
     ANIM_THRESHOLDS[usize::from(frequency).min(ANIM_THRESHOLDS.len() - 1)]
 }
 
-/// The idle cycle step after `cycle_index`.
-pub(crate) fn next_cycle_index(cycle_index: u8) -> u8 {
-    cycle_index.wrapping_add(1) % IDLE_CYCLE
+/// The cycle step after `cycle_index` on a sheet with `pattern_count`
+/// patterns: the cycle is 4 steps long for 3 patterns, 8 for 5.
+pub(crate) fn next_cycle_index(pattern_count: u8, cycle_index: u8) -> u8 {
+    cycle_index
+        .wrapping_add(1)
+        .checked_rem(cycle_length(pattern_count))
+        .unwrap_or(0)
 }
 
-/// The sheet column at idle cycle step `cycle_index` for a character whose
-/// base pattern is `base`: `base + step` for the first two
-/// steps, `base + 2 - step` for the others, so 1 -> 2 -> 1 -> 0 from base 1.
+/// The sheet column at cycle step `cycle_index` of a sheet with
+/// `pattern_count` patterns for a character whose base pattern (cycle
+/// anchor) is `base`.
 ///
-/// A base outside the 3-pattern sheet (`0..=2`) cycles around the neutral
-/// column 1, and the result stays on the sheet.
+/// 3 patterns: `base + step` for the first two steps, `base + 2 - step` for
+/// the others, so 1 -> 2 -> 1 -> 0 from base 1. A base outside the sheet
+/// (`0..=2`) cycles around the neutral column 1.
+///
+/// 5 patterns: the period-8 ping-pong `anchor - |2 - step| + 2` for steps
+/// `0..5` and `|6 - step| + anchor - 2` for steps `5..8`, so 2 -> 3 -> 4 ->
+/// 3 -> 2 -> 1 -> 0 -> 1 from anchor 2. An anchor outside the sheet
+/// (`0..=4`) cycles around the neutral column 2.
+///
+/// The result stays on the sheet.
 #[allow(
     clippy::arithmetic_side_effects,
-    reason = "`base` is in `0..=2` and `step` in `0..4` after the reductions above, widened to `i32`"
+    reason = "`base` is in `0..=4` and `step` in `0..8` after the reductions, widened to `i32`"
 )]
-pub(crate) fn idle_pattern(base: u8, cycle_index: u8) -> usize {
-    let base = if base > 2 { 1 } else { i32::from(base) };
-    let step = i32::from(cycle_index % IDLE_CYCLE);
-    let pattern = if step < 2 {
+pub(crate) fn idle_pattern(pattern_count: u8, base: u8, cycle_index: u8) -> usize {
+    let wide = pattern_count == WIDE_PATTERN_COUNT;
+    let last = if wide { 4 } else { 2 };
+    let neutral = i32::from(neutral_column(pattern_count));
+    let base = if i32::from(base) > last {
+        neutral
+    } else {
+        i32::from(base)
+    };
+    let step = i32::from(cycle_index % cycle_length(pattern_count));
+    let pattern = if wide {
+        if step < 5 {
+            base - (2 - step).abs() + 2
+        } else {
+            (6 - step).abs() + base - 2
+        }
+    } else if step < 2 {
         base + step
     } else {
         base + 2 - step
@@ -65,10 +131,10 @@ pub(crate) fn idle_pattern(base: u8, cycle_index: u8) -> usize {
     #[allow(
         clippy::cast_sign_loss,
         clippy::as_conversions,
-        reason = "the value is clamped to `0..=2` just above, so the sign cast is lossless"
+        reason = "the value is clamped to `0..=last` just above, so the sign cast is lossless"
     )]
     {
-        pattern.clamp(0, 2) as usize
+        pattern.clamp(0, last) as usize
     }
 }
 
@@ -93,12 +159,12 @@ mod tests {
 
     #[test]
     fn the_cycle_from_the_neutral_base_steps_to_pattern_two_first() {
-        let columns: Vec<usize> = (0..8).map(|step| idle_pattern(1, step)).collect();
+        let columns: Vec<usize> = (0..8).map(|step| idle_pattern(3, 1, step)).collect();
         assert_eq!(columns, [1, 2, 1, 0, 1, 2, 1, 0]);
         let steps: Vec<u8> = (0..5)
             .scan(0, |i, _| {
                 let now = *i;
-                *i = next_cycle_index(*i);
+                *i = next_cycle_index(3, *i);
                 Some(now)
             })
             .collect();
@@ -108,16 +174,49 @@ mod tests {
     #[test]
     fn the_cycle_index_wraps_instead_of_overflowing() {
         // A corrupt save can hold any `u8`; 255 + 1 wraps to 0.
-        assert_eq!(next_cycle_index(255), 0);
-        assert_eq!(next_cycle_index(3), 0);
+        assert_eq!(next_cycle_index(3, 255), 0);
+        assert_eq!(next_cycle_index(3, 3), 0);
     }
 
     #[test]
     fn the_cycle_stays_on_the_sheet() {
         for base in 0..=255 {
             for step in 0..4 {
-                assert!(idle_pattern(base, step) <= 2, "base {base}, step {step}");
+                assert!(idle_pattern(3, base, step) <= 2, "base {base}, step {step}");
             }
         }
+    }
+
+    #[test]
+    fn the_five_pattern_cycle_ping_pongs_around_column_two() {
+        let columns: Vec<usize> = (0..16).map(|step| idle_pattern(5, 2, step)).collect();
+        assert_eq!(columns, [2, 3, 4, 3, 2, 1, 0, 1, 2, 3, 4, 3, 2, 1, 0, 1]);
+        let steps: Vec<u8> = (0..10)
+            .scan(0, |i, _| {
+                let now = *i;
+                *i = next_cycle_index(5, *i);
+                Some(now)
+            })
+            .collect();
+        assert_eq!(steps, [0, 1, 2, 3, 4, 5, 6, 7, 0, 1]);
+        assert_eq!(next_cycle_index(5, 255), 0, "a corrupt index wraps");
+    }
+
+    #[test]
+    fn the_five_pattern_cycle_stays_on_the_sheet() {
+        for base in 0..=255 {
+            for step in 0..=255 {
+                assert!(idle_pattern(5, base, step) <= 4, "base {base}, step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_pattern_count_is_three_unless_the_setting_is_five() {
+        assert_eq!(normalize_pattern_count(5), 5);
+        for raw in [0, 1, 3, 4, 6, 255] {
+            assert_eq!(normalize_pattern_count(raw), 3);
+        }
+        assert_eq!((neutral_column(3), neutral_column(5)), (1, 2));
     }
 }

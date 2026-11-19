@@ -1528,6 +1528,7 @@ fn a_diagonal_step_faces_by_the_sprite_setting_and_the_current_side() {
         context.settings = CharacterSettings {
             diagonal_sprites,
             directions: 8,
+            ..CharacterSettings::default()
         };
         let mut hero = hero_on(2, 6);
         hero.body.facing = facing;
@@ -2085,6 +2086,7 @@ fn run_settings(
 const EIGHT: CharacterSettings = CharacterSettings {
     diagonal_sprites: true,
     directions: 8,
+    pattern_count: 3,
 };
 const V1: i32 = 2_000_001;
 const V2: i32 = 2_000_002;

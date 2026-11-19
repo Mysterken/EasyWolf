@@ -661,11 +661,13 @@ impl EventRunner {
         let map_id = self.map_id;
         let variables = &self.world.variables;
         let (speed_table, tile_size) = (self.event_speed_table, self.tile_size);
+        let pattern_count = self.character_settings.pattern_count;
         self.actors = events
             .iter()
             .map(|event| {
                 let mut actor = EventActor::new(event);
                 actor.body.speed_table = speed_table;
+                actor.body.pattern_count = pattern_count;
                 actor.body.tile_size = tile_size;
                 let page = active_page_index(event, variables, map_id)
                     .and_then(|index| event.pages.get(index));
@@ -685,10 +687,12 @@ impl EventRunner {
             self.marks = vec![false; events.len()];
         }
         let (speed_table, tile_size) = (self.event_speed_table, self.tile_size);
+        let pattern_count = self.character_settings.pattern_count;
         for (i, event) in events.iter().enumerate() {
             let index = self.shown_page_index_at(i, event);
             if let Some(actor) = self.actors.get_mut(i) {
                 actor.body.speed_table = speed_table;
+                actor.body.pattern_count = pattern_count;
                 actor.body.tile_size = tile_size;
                 actor.show_page(index, index.and_then(|i| event.pages.get(i)));
             }
@@ -2711,6 +2715,7 @@ impl EventRunner {
         actor.body.step_units = player.step_units;
         actor.body.full_hitbox = player.full_hitbox;
         actor.body.speed_table = player.speed_table;
+        actor.body.pattern_count = player.pattern_count;
         actor.body.tile_size = player.tile_size;
         // A route that never moves the follower (a repeating "face the leader") leaves it on the
         // hero's trail, which then owns its steps: the route runs only while the follower is at

@@ -798,10 +798,17 @@ pub fn follow_camera_zoomed(
         let zoom = percent as f32 / 100.0;
         let low = -(center - center / zoom);
         let high = map - center - (screen - center) / zoom;
-        if high < low {
+        let camera = if high < low {
             (low + high) / 2.0
         } else {
             (target - screen / 2.0).clamp(low, high)
+        };
+        // A map bigger than the screen never scrolls past its own bounds, zoomed or not, so
+        // `link_to_scroll` pictures stay aligned with the map.
+        if map > screen {
+            camera.clamp(0.0, map - screen)
+        } else {
+            camera
         }
     };
     (
@@ -1070,6 +1077,17 @@ mod tests {
         // A hero near the corner stops where the kept part meets the map's edge.
         let (x, y) = follow_camera_zoomed((0.0, 0.0), (1280, 720), (1280, 720), (640, 360), 300);
         assert!((x + 426.666_66).abs() < 0.01 && (y + 240.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_zoomed_camera_stays_within_a_map_bigger_than_the_screen() {
+        // 300 % on a 1200 px tall map with a 720 px screen: the hero at the bottom would put the
+        // zoomed camera past `map - screen` (480); it stops there instead.
+        let (_, y) =
+            follow_camera_zoomed((0.0, 1200.0), (1280, 720), (1280, 1200), (640, 360), 300);
+        assert_eq!(y, 480.0);
+        let (_, y) = follow_camera_zoomed((0.0, 0.0), (1280, 720), (1280, 1200), (640, 360), 300);
+        assert_eq!(y, 0.0);
     }
 
     #[test]
