@@ -1064,7 +1064,8 @@ fn load_player_sheet(
 }
 
 /// The character sheet of every distinct `graphic_name` on any page of
-/// `map`'s events (pages switch as variables change), keyed by that name.
+/// `map`'s events that is not drawn as a base tile (`graphic_tile_id` not
+/// negative: the tile wins, the name is the tileset image) (pages switch as variables change), keyed by that name.
 /// Each resolves relative to the `Data` folder, then by file name inside
 /// `CharaChip/`; sheets that load from neither are left out.
 pub fn load_event_textures(data: &dyn GameFiles, map: &WolfMap) -> HashMap<String, Texture> {
@@ -1073,6 +1074,7 @@ pub fn load_event_textures(data: &dyn GameFiles, map: &WolfMap) -> HashMap<Strin
         .events
         .iter()
         .flat_map(|event| &event.pages)
+        .filter(|page| page.graphic_tile_id < 0)
         .map(|page| page.graphic_name.as_str())
         .filter(|name| !name.is_empty() && seen.insert(*name))
         .map(|name| (name, event_sheet_paths(name)))

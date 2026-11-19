@@ -113,6 +113,7 @@ impl EngineHost {
             .events
             .iter()
             .flat_map(|event| &event.pages)
+            .filter(|page| page.graphic_tile_id < 0)
             .map(|page| page.graphic_name.as_str())
             .filter(|name| !name.is_empty() && seen.insert(*name))
             .filter(|name| !self.event_textures.contains_key(*name))
@@ -143,6 +144,7 @@ impl EngineHost {
             .events
             .iter()
             .flat_map(|event| &event.pages)
+            .filter(|page| page.graphic_tile_id < 0)
             .map(|page| page.graphic_name.as_str());
         let actors = self
             .events

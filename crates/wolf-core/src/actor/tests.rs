@@ -2740,3 +2740,21 @@ fn a_settings_only_route_does_not_replace_an_active_event_route() {
     assert_eq!(hero.move_speed, 5, "the setting applies at once");
     assert_eq!(hero.forced_route(), Some(&walk), "the walk goes on");
 }
+
+#[test]
+fn a_page_tile_id_hides_the_tileset_image_name_from_sprite_name() {
+    let (mut event, mut actor) = walker(1, 1, Vec::new(), 0);
+    let page = &mut event.pages[0];
+    page.graphic_name = wolf_parsers::WolfString::new("MapChip/Base_Tileset.png");
+    page.graphic_tile_id = 366;
+    assert_eq!(actor.sprite_name(&event.pages[0]), "");
+    // A live sheet (route command 44) still wins; a sheet page names itself.
+    actor.sprite = Some("CharaChip/New.png".to_owned());
+    assert_eq!(actor.sprite_name(&event.pages[0]), "CharaChip/New.png");
+    actor.sprite = None;
+    event.pages[0].graphic_tile_id = -1;
+    assert_eq!(
+        actor.sprite_name(&event.pages[0]),
+        "MapChip/Base_Tileset.png"
+    );
+}

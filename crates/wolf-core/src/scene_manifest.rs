@@ -119,7 +119,8 @@ pub fn extract_scene_dependencies(map: &WolfMap) -> SceneDependencies {
     let mut audio = Distinct::new();
     for page in map.events.iter().flat_map(|event| &event.pages) {
         let sheet = page.graphic_name.as_str();
-        if !sheet.is_empty() {
+        // A page with a base tile id draws that tile, not the sheet.
+        if page.graphic_tile_id < 0 && !sheet.is_empty() {
             sheets.push(sheet.to_owned());
         }
         for command in &page.commands {
@@ -211,6 +212,23 @@ mod tests {
         assert_eq!(
             extract_scene_dependencies(&map).character_sheets,
             ["CharaChip/Hero.png", "CharaChip/Chicken.png"]
+        );
+    }
+
+    #[test]
+    fn base_tile_pages_name_no_character_sheet() {
+        let mut map = map(1, 1, &[&[0]]);
+        let mut event = test_event(1, 0, 0, 0, Vec::new());
+        event.pages[0].graphic_name = WolfString::new("MapChip/Base_Tileset.png");
+        event.pages[0].graphic_tile_id = 366;
+        let mut sheet_page = event.pages[0].clone();
+        sheet_page.graphic_name = WolfString::new("CharaChip/Hero.png");
+        sheet_page.graphic_tile_id = -1;
+        event.pages.push(sheet_page);
+        map.events.push(event);
+        assert_eq!(
+            extract_scene_dependencies(&map).character_sheets,
+            ["CharaChip/Hero.png"]
         );
     }
 

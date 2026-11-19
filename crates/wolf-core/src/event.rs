@@ -712,10 +712,17 @@ impl EventRunner {
             let Some(actor) = self.actors.get_mut(index) else {
                 continue;
             };
-            let page_graphic = actor
-                .page
-                .and_then(|page| event.pages.get(page))
-                .map_or("", |page| page.graphic_name.as_str());
+            let page_graphic =
+                actor
+                    .page
+                    .and_then(|page| event.pages.get(page))
+                    .map_or("", |page| {
+                        if page.graphic_tile_id >= 0 {
+                            ""
+                        } else {
+                            page.graphic_name.as_str()
+                        }
+                    });
             let sprite = (!saved.graphic.is_empty() && saved.graphic != page_graphic)
                 .then(|| saved.graphic.clone());
             actor.restore(
@@ -807,7 +814,13 @@ impl EventRunner {
                 actor
                     .page
                     .and_then(|i| event.pages.get(i))
-                    .map_or("", |page| page.graphic_name.as_str())
+                    .map_or("", |page| {
+                        if page.graphic_tile_id >= 0 {
+                            ""
+                        } else {
+                            page.graphic_name.as_str()
+                        }
+                    })
             });
             graphic.clear();
             graphic.push_str(name);

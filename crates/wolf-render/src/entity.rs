@@ -227,9 +227,11 @@ impl<'a> RenderEntity<'a> {
     /// ([`contact::placed`]), the page's direction, [`event_sheet_column`]
     /// and the page's opacity.
     ///
-    /// A page with a sheet name draws that sheet (and nothing when the sheet
-    /// is not in `textures`); one without draws base tile `graphic_tile_id`
-    /// when it is not negative. Pages with neither show nothing: `None`.
+    /// A live sheet draws that sheet (and nothing when it is not in
+    /// `textures`). Otherwise a page with a base tile `graphic_tile_id`
+    /// (not negative) draws that tile, whatever its sheet name says (the
+    /// editor writes the tileset image there too); else a page with a sheet
+    /// name draws that sheet. Pages with neither show nothing: `None`.
     ///
     /// A sheet casts the shadow of the page's shadow number, a row of
     /// `shadows` (`0xFF`, a missing row or image: none), lifted with the
@@ -242,21 +244,41 @@ impl<'a> RenderEntity<'a> {
         shadows: &'a [Option<Texture>],
         tile_size: u32,
     ) -> Option<Self> {
-        let name = actor.map_or_else(
-            || page.graphic_name.as_str(),
-            |actor| actor.sprite_name(page),
-        );
-        let graphic = if name.is_empty() {
-            EntityGraphic::Tile(u32::try_from(page.graphic_tile_id).ok()?)
-        } else {
-            EntityGraphic::Sheet {
-                texture: textures.get(name)?,
-                column: actor.map_or_else(|| event_sheet_column(page), EventActor::sheet_column),
-                facing: actor.map_or_else(
-                    || SheetFacing::from_numpad(page.direction),
-                    |actor| actor.body.facing.into(),
-                ),
+        let column = || actor.map_or_else(|| event_sheet_column(page), EventActor::sheet_column);
+        let facing = || {
+            actor.map_or_else(
+                || SheetFacing::from_numpad(page.direction),
+                |actor| actor.body.facing.into(),
+            )
+        };
+        // A live sheet (route command 44) wins; else a page tile id wins
+        // over the sheet name the editor also writes beside it.
+        let (name, graphic) = match actor.and_then(|actor| actor.sprite.as_deref()) {
+            Some("") => return None,
+            Some(sprite) => (
+                sprite,
+                EntityGraphic::Sheet {
+                    texture: textures.get(sprite)?,
+                    column: column(),
+                    facing: facing(),
+                },
+            ),
+            None if page.graphic_tile_id >= 0 => (
+                "",
+                EntityGraphic::Tile(u32::try_from(page.graphic_tile_id).ok()?),
+            ),
+            None if !page.graphic_name.as_str().is_empty() => {
+                let sheet = page.graphic_name.as_str();
+                (
+                    sheet,
+                    EntityGraphic::Sheet {
+                        texture: textures.get(sheet)?,
+                        column: column(),
+                        facing: facing(),
+                    },
+                )
             }
+            None => return None,
         };
         let tile = tile_size as f32;
         let (world_x, world_y) = actor.map_or_else(
