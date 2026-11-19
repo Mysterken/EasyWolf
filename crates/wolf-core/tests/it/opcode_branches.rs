@@ -845,6 +845,35 @@ fn calling_a_map_event_runs_its_page_and_a_missing_one_is_a_no_op() {
 }
 
 #[test]
+fn a_called_map_event_and_its_common_events_run_as_the_callee() {
+    // `This Event` (-1) is the tile column of the event running: event 7
+    // stands at column 4, event 12 at column 2. Event 12's page reads it
+    // itself and through common event 5 it calls, and event 7 reads it
+    // again after the call returns.
+    let read = |dest: i32| command(124, &[2_000_000 + dest, 0x1000, -1, 0]);
+    let called = [
+        Vec::new(),
+        vec![read(1), command(210, &[500_005, 0]), read(3)],
+    ];
+    let mut world = EventWorld {
+        map_info: callable_map(&called),
+        common_events: wolf_core::common_event::CommonEvents::new(&[test_common_event(
+            5,
+            "Reader",
+            0,
+            0,
+            None,
+            vec![read(2)],
+        )]),
+        ..EventWorld::default()
+    };
+    let commands = [read(0), command(OPCODE_CALL, &[12, 0, 0]), read(4)];
+    assert_eq!(skipped_running(&mut world, &commands), []);
+    let columns: Vec<i32> = (0..5).map(|n| v(&world, n)).collect();
+    assert_eq!(columns, [4, 2, 2, 2, 4]);
+}
+
+#[test]
 fn network_commands_report_offline() {
     let mut world = EventWorld::default();
     world.variables.set_int(SCOPE, 2_000_004, 9);

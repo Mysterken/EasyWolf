@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use wolf_parsers::tileset::passability::{
     ALL_BLOCKED, COUNTER, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, QUARTER_TILE,
-    RIGHT_BLOCKED, STAR_ABOVE, UP_BLOCKED,
+    RIGHT_BLOCKED, UP_BLOCKED,
 };
 use wolf_parsers::tileset::{AUTOTILE_COUNT_V209, AUTOTILE_COUNT_V210};
 use wolf_parsers::{WolfMap, WolfTileSet};
@@ -121,19 +121,26 @@ pub(crate) fn tile_tag(tag_numbers: &[u8], raw: u32) -> u8 {
 }
 
 /// Whether a cell is open on all four edges, given the passability slots of
-/// its non-empty tiles from the top layer down: the first tile that is
-/// neither a star nor "match layer below" decides, and a cell with none is
+/// its non-empty tiles from the top layer down: each tile's own blocking
+/// flags are checked first, and only an unblocked tile that matches the layer
+/// below hands the decision to the next tile down. A cell with no tiles is
 /// open. A slot `flags` does not define blocks.
 pub(crate) fn stack_fully_passable(
-    mut slots: impl Iterator<Item = usize>,
+    slots: impl Iterator<Item = usize>,
     flags: PassabilityFlags<'_>,
 ) -> bool {
-    let deciding = slots.find(|&slot| {
-        flags
-            .get(slot)
-            .is_none_or(|f| f & (STAR_ABOVE | MATCH_LAYER_BELOW) == 0)
-    });
-    deciding.is_none_or(|slot| flags.get(slot).is_some_and(|f| f & ALL_BLOCKED == 0))
+    for slot in slots {
+        let Some(f) = flags.get(slot) else {
+            return false;
+        };
+        if f & ALL_BLOCKED != 0 {
+            return false;
+        }
+        if f & MATCH_LAYER_BELOW == 0 {
+            return true;
+        }
+    }
+    true
 }
 
 /// A `u32` count or ID as an index (`usize` is at least 32 bits wide on every
@@ -199,13 +206,18 @@ impl<'a> MapCollision<'a> {
         let Some(cell) = self.cell_index(x, y) else {
             return false;
         };
-        (0..self.layers())
+        for slot in (0..self.layers())
             .rev()
             .filter_map(|layer| self.slot_at(cell, layer))
-            .find(|&slot| {
-                !self.tileset.is_star_above(slot) && !self.tileset.matches_layer_below(slot)
-            })
-            .is_none_or(|slot| self.slot_open(slot, edge))
+        {
+            if !self.slot_open(slot, edge) {
+                return false;
+            }
+            if !self.tileset.matches_layer_below(slot) {
+                return true;
+            }
+        }
+        true
     }
 
     /// Whether `slot` can be crossed through its `edge` side: the slot's
@@ -497,8 +509,7 @@ impl<'a> MapCollision<'a> {
     /// character: Game.exe's tile check with direction 0 (from the
     /// step test). From the top layer down, a tile blocked on all four
     /// edges refuses, even when it matches the layer below; the first tile
-    /// that does not match the layer below accepts. Star tiles are skipped,
-    /// as for steps (provisional for landings).
+    /// that does not match the layer below accepts.
     fn landing_open(&self, x: i32, y: i32) -> bool {
         let Some(cell) = self.cell_index(x, y) else {
             return false;
@@ -506,7 +517,6 @@ impl<'a> MapCollision<'a> {
         for slot in (0..self.layers())
             .rev()
             .filter_map(|layer| self.slot_at(cell, layer))
-            .filter(|&slot| !self.tileset.is_star_above(slot))
         {
             if !Direction::CARDINAL
                 .iter()

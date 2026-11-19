@@ -1419,6 +1419,9 @@ struct Frame {
     /// The common event this frame runs, whose common self variables it
     /// uses; `None` for the map event.
     common_event: Option<u32>,
+    /// The map event ID the caller ran under when this frame is a called
+    /// map event's page; restored when the frame returns.
+    outer_event_id: Option<u32>,
 }
 
 impl Frame {
@@ -1429,6 +1432,7 @@ impl Frame {
             loops: Vec::new(),
             returns: None,
             common_event,
+            outer_event_id: None,
         }
     }
 }
@@ -2514,8 +2518,13 @@ impl EventInterpreter {
                     // A page of a map event: its commands run as a subroutine
                     // in the caller's scope. An event or page the map does
                     // not have is passed over without an error.
-                    if let Some(commands) = page {
-                        event.frames.push(Frame::new(commands, None));
+                    // Its `This Event` is the callee, and so is that of any
+                    // common event it calls, until the frame returns.
+                    if let Some((callee, commands)) = page {
+                        let mut called = Frame::new(commands, None);
+                        called.outer_event_id = Some(event.scope.event_id);
+                        event.scope.event_id = callee;
+                        event.frames.push(called);
                     }
                     true
                 }

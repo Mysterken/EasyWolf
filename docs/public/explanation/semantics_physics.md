@@ -65,8 +65,8 @@ When a player holds a movement direction across multiple tiles, the engine chain
 Passability is evaluated by combining three sources:
 1. **Tileset Passability Bitmasks:** Evaluated from top layer to bottom (`0..map.layer_count` in reverse order):
    - **Directional Blocks:** 4-bit mask (`ALL_BLOCKED = 0x0F`) for cardinal movement barriers.
-   - **Star Overhead Tiles (`STAR_ABOVE = 0x10`):** Passable; renders above characters and is excluded from collision tests.
-   - **Match Below (`MATCH_LAYER_BELOW = 0x200`):** Delegates passability resolution to the underlying tile layer.
+   - **Star Overhead Tiles (`STAR_ABOVE = 0x10`):** Renders above characters; collision still checks the tile's own blocking flags unless `MATCH_LAYER_BELOW` is also set.
+   - **Match Below (`MATCH_LAYER_BELOW = 0x200`):** Checks the tile's own blocking flags first, and if unblocked, delegates passability resolution to the underlying tile layer.
    - **Counter Flag (`COUNTER = 0x80`):** Marks low counter obstacles that allow Action Key event triggers to interact across them.
    - **Quarter-Tile Precision (`QUARTER_TILE = 0x20`):** Subdivides the tile into 8x8 sub-quadrant collision boundaries.
 2. **Terrain Tags:** Numeric bytes (`0..=255`) assigned per tile slot for game script queries (e.g. footstep sounds, damage zones, or encounter tables), separate from physical collision.

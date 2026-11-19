@@ -73,6 +73,9 @@ pub(super) fn return_from_frame(
     let Some(finished) = event.frames.pop() else {
         return;
     };
+    if let Some(outer) = finished.outer_event_id {
+        event.scope.event_id = outer;
+    }
     let (Some((index, destination)), Some(callee)) = (finished.returns, finished.common_event)
     else {
         return;
@@ -163,14 +166,14 @@ pub(super) fn named_event_exists(
 /// `None` when the target is not a map event (a common event, or an ID
 /// below -1, which are [`call_frame`]'s). `Some(None)` when the event, or
 /// its page, is not on the map: Game.exe's routine leaves with status 1,
-/// so the command is understood and does nothing. `Some(Some(commands))`
-/// when there is a page to run.
+/// so the command is understood and does nothing. `Some(Some((id, commands)))`
+/// when there is a page of event `id` to run.
 pub(super) fn map_event_call(
     command: &EventCommand,
     caller: &Scope<'_>,
     map: &MapInfo,
     this_event: Option<u32>,
-) -> Option<Option<Arc<Vec<EventCommand>>>> {
+) -> Option<Option<(u32, Arc<Vec<EventCommand>>)>> {
     let args = &command.int_args;
     let target = caller.get_int(*args.first()?);
     if target >= COMMON_EVENT_BASE {
@@ -182,11 +185,11 @@ pub(super) fn map_event_call(
     };
     let page = args.get(2).map_or(0, |&raw| caller.get_int(raw));
     let commands = id
-        .and_then(|id| map.pages.event(id))
+        .and_then(|id| map.pages.event(id).map(|record| (id, record)))
         .zip(usize::try_from(page).ok())
-        .and_then(|(record, page)| record.pages.get(page))
-        .map(|page| Arc::new(page.commands.to_vec()))
-        .filter(|commands| !commands.is_empty());
+        .and_then(|((id, record), page)| record.pages.get(page).map(|page| (id, page)))
+        .map(|(id, page)| (id, Arc::new(page.commands.to_vec())))
+        .filter(|(_, commands)| !commands.is_empty());
     Some(commands)
 }
 #[allow(
