@@ -240,14 +240,19 @@ pub(super) fn saved_events(map: &MapInfo) -> Vec<SavedEvent> {
 pub(super) fn map_tiles(map: &MapInfo) -> Option<MapTiles> {
     let grid = &*map.grid;
     let size = |n: i32| u32::try_from(n).ok();
-    MapTiles::from_rows(
-        (
-            size(grid.size.0)?,
-            size(grid.size.1)?,
-            u32::try_from(grid.layers).ok()?,
-        ),
-        &grid.tiles,
-    )
+    let dims = (
+        size(grid.size.0)?,
+        size(grid.size.1)?,
+        u32::try_from(grid.layers).ok()?,
+    );
+    if grid.tiles.is_empty() {
+        // A map file that omits its grid: the tiles stay with the map file.
+        return Some(MapTiles {
+            size: dims,
+            ids: Vec::new(),
+        });
+    }
+    MapTiles::from_rows(dims, &grid.tiles)
 }
 /// A file name from a string variable, as Game.exe cleans it: the `\`
 /// marker `01 02 01` and doubled backslashes become one backslash.

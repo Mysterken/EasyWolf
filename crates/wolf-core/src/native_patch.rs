@@ -146,7 +146,8 @@ impl NativeStream {
         let text = Text(encoding);
         if same_map && same_events {
             if let Some(tiles) = &data.tiles
-                && (tiles.size != self.map.size || tiles.ids.len() != self.map.tiles.len())
+                && (tiles.size != self.map.size
+                    || (!tiles.ids.is_empty() && tiles.ids.len() != self.map.tiles.len()))
             {
                 return Err(PatchRefusal::TileSize);
             }
@@ -253,8 +254,13 @@ impl NativeStream {
         let map = &mut self.map;
         map.id = i32::try_from(data.map_id).ok()?;
         map.size = tiles.size;
-        map.tiles.clone_from(&tiles.ids);
-        map.tiles_from_map_file = false;
+        if tiles.ids.is_empty() {
+            map.tiles.clear();
+            map.tiles_from_map_file = true;
+        } else {
+            map.tiles.clone_from(&tiles.ids);
+            map.tiles_from_map_file = false;
+        }
         map.tileset_chip = text.kept(Some(&map.tileset_chip), &tileset.chip);
         map.autotile_chips = tileset
             .autotile_chips
@@ -275,8 +281,13 @@ impl NativeStream {
             self.map.camera = camera;
         }
         if let Some(MapTiles { ids, .. }) = &data.tiles {
-            self.map.tiles.clone_from(ids);
-            self.map.tiles_from_map_file = false;
+            if ids.is_empty() {
+                self.map.tiles.clear();
+                self.map.tiles_from_map_file = true;
+            } else {
+                self.map.tiles.clone_from(ids);
+                self.map.tiles_from_map_file = false;
+            }
         }
         for (event, saved) in self.map.events.iter_mut().zip(&data.events) {
             patch_event(&mut event.character, saved, text);
