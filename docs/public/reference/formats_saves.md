@@ -163,7 +163,13 @@ In the decoded payload (`NativeStream`), game state is serialized across eight s
 
 ### Pictures in a save
 
-Every decoded layout, `Version200` (`0x7D`) included, holds the engine's pictures (including their composite blend mode and placement anchor) in its own state stream, so the native writer puts them there and a load restores them from it. Older builds of the engine kept the `0x7D` pictures in a `<save>.pictures` file next to the save, tied to the save's bytes by a fingerprint; a load still reads such a file when its fingerprint matches, but the engine no longer writes one.
+Every decoded layout, `Version200` (`0x7D`) included, holds the engine's pictures (including their composite blend mode, placement anchor and "link to scroll" flag, which keeps a picture drawn in map coordinates after a load) in its own state stream, so the native writer puts them there and a load restores them from it. Older builds of the engine kept the `0x7D` pictures in a `<save>.pictures` file next to the save, tied to the save's bytes by a fingerprint; a load still reads such a file when its fingerprint matches, but the engine no longer writes one.
+
+### Background sounds in a save
+
+A save holds the background sounds (BGS) playing when it was made, and a load stops every channel playing and starts those again, over the same 20-frame fade as the music; a save that holds none stops them. The `0x7D` record keeps channel 0 only (the second sound slot after the music: file, volume, pitch), the later layouts every active channel (the two paired channel tables of the system block: channel and number, then channel, file, volume, pitch, pan). A native write leaves both tables as they were while the sounds playing read the same as the ones stored. The engine's own snapshot holds them in a trailing section of its version 3 format; a snapshot with no sound is still written as version 2, and older snapshots load with none.
+
+A map load follows the map's "BGS Number" setting: `-2` leaves the sounds playing, any other setting stops every channel but 0, and channel 0 then stops (`-1`) or plays the list row or file the map names (without restarting one already playing). A transfer within the map changes nothing.
 
 ### Creating a save from scratch
 

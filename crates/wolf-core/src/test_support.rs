@@ -335,3 +335,30 @@ pub fn test_system_database() -> WolfDatabase {
         ],
     }
 }
+
+/// [`test_system_database`] with the background sound settings of its maps and its BGS list:
+/// map `n` has the BGS number and the "BGS Filename (Number=-3)" text of `maps[n]`, and the BGS
+/// list holds `list` as `(file, volume %, pitch %)` rows. The other maps' BGM settings are the
+/// original's.
+pub fn test_system_database_with_bgs(
+    maps: &[(i32, &str)],
+    list: &[(&str, i32, i32)],
+) -> WolfDatabase {
+    let mut database = test_system_database();
+    let fields = vec![
+        field("Map Filename", 0, DbValueIndex::String(0)),
+        field("BGM Number (From List)", 0, DbValueIndex::Int(0)),
+        field("BGS Number (From List)", 0, DbValueIndex::Int(1)),
+        field("Loop", 0, DbValueIndex::Int(2)),
+        field("Background Number", 0, DbValueIndex::Int(3)),
+        field("BGM Filename (Number=-3)", 0, DbValueIndex::String(1)),
+        field("BGS Filename (Number=-3)", 0, DbValueIndex::String(2)),
+    ];
+    let rows = maps
+        .iter()
+        .map(|&(number, spec)| row(vec![-1, number, 0, -1], &["MapData/x.mps", "", spec]))
+        .collect();
+    database.types[0] = db_type("Map Settings", fields, rows);
+    database.types[2] = sound_list("BGS List", list);
+    database
+}

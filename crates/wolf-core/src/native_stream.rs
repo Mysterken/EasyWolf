@@ -510,6 +510,11 @@ const V200_PICTURE_RUN: &str = "0x7D picture, after the text";
 
 /// The run of the system block that holds the music levels.
 const BGM_LEVELS_RUN: &str = "+0xa58 +0xa5c +0xa60 +0xd90";
+/// The run of the system block that holds the active background sound channels: the count, then
+/// (channel, number) pairs.
+const BGS_NUMBERS_RUN: &str = "+0x8e4 records (key, value)";
+/// The run that holds them again: the count, then (channel, text, four words) records.
+const BGS_SOUNDS_RUN: &str = "+0x8e4 records (key, str16, 4 words)";
 /// The run holding the message window words (§D).
 const WINDOW_WORDS_RUN: &str = "+0x0 +0x938 +0x8f0 … +0x910";
 /// The run holding the font size word (§D).
@@ -626,9 +631,25 @@ struct V200Music {
 
 impl V200Music {
     fn find(record: &[u8]) -> Option<Self> {
+        Self::find_slot(record, 0)
+    }
+
+    /// The background sound of a `0x7D` record: the second `u16`-length text with its three
+    /// words, right after the music's.
+    fn find_bgs(record: &[u8]) -> Option<Self> {
+        Self::find_slot(record, 1)
+    }
+
+    /// Slot `slot` of the two (text, three words) pairs that start at the music's text.
+    fn find_slot(record: &[u8], slot: usize) -> Option<Self> {
         let mut reader = StateReader::new(record, StateLayout::Version200);
         let (rest, _) = reader.v200_system_scan().ok()?;
-        let at = record.len().checked_sub(rest)?;
+        let mut at = record.len().checked_sub(rest)?;
+        for _ in 0..slot {
+            let len = usize::from(u16::from_le_bytes(*record.get(at..)?.first_chunk()?));
+            // The text's length word, the text, then the three words.
+            at = at.checked_add(2)?.checked_add(len)?.checked_add(12)?;
+        }
         let len = usize::from(u16::from_le_bytes(*record.get(at..)?.first_chunk()?));
         let text_at = at.checked_add(2)?;
         let words_at = text_at.checked_add(len)?;
@@ -694,6 +715,109 @@ pub(crate) fn word_run(bytes: &[u8], at: usize, count: usize) -> Option<&[[u8; 4
 pub(crate) fn word_run_mut(bytes: &mut [u8], at: usize, count: usize) -> Option<&mut [[u8; 4]]> {
     let end = count.checked_mul(4)?.checked_add(at)?;
     Some(bytes.get_mut(at..end)?.as_chunks_mut::<4>().0)
+}
+
+/// A background sound playing on one channel, as the system block stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgsChannelState {
+    /// The channel number.
+    pub channel: i32,
+    /// The sound file, in the stream's text encoding.
+    pub file: RawText,
+    /// The number kept for the channel in the first table (a list row, or the stream's -1 or
+    /// -3 for none); -1 for a layout that has no such table.
+    pub number: i32,
+    /// Percent.
+    pub volume: i32,
+    /// Percent.
+    pub pitch: i32,
+    /// -255..=255.
+    pub pan: i32,
+    /// The record's last word, not decoded.
+    pub extra: i32,
+}
+
+/// The little-endian `i32` at `at` of `bytes`.
+fn i32_at(bytes: &[u8], at: usize) -> Option<i32> {
+    Some(i32::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
+}
+
+/// The (channel, number) pairs of [`BGS_NUMBERS_RUN`]; `None` when the run is cut short.
+fn read_bgs_numbers(bytes: &[u8]) -> Option<Vec<(i32, i32)>> {
+    let count = usize::try_from(i32_at(bytes, 0)?).ok()?;
+    (0..count)
+        .map(|n| {
+            let at = n.checked_mul(8)?.checked_add(4)?;
+            Some((i32_at(bytes, at)?, i32_at(bytes, at.checked_add(4)?)?))
+        })
+        .collect()
+}
+
+/// The channels of [`BGS_SOUNDS_RUN`], their number left at -1; `None` when the run is cut short.
+fn read_bgs_sounds(bytes: &[u8]) -> Option<Vec<BgsChannelState>> {
+    let count = usize::try_from(i32_at(bytes, 0)?).ok()?;
+    let mut at = 4_usize;
+    let mut channels = Vec::new();
+    for _ in 0..count {
+        let channel = i32_at(bytes, at)?;
+        at = at.checked_add(4)?;
+        let len = usize::from(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+        at = at.checked_add(2)?;
+        let end = at.checked_add(len)?;
+        let file = RawText(bytes.get(at..end)?.to_vec());
+        at = end;
+        let word = |n: usize| i32_at(bytes, at.checked_add(n.checked_mul(4)?)?);
+        channels.push(BgsChannelState {
+            channel,
+            file,
+            number: -1,
+            volume: word(0)?,
+            pitch: word(1)?,
+            pan: word(2)?,
+            extra: word(3)?,
+        });
+        at = at.checked_add(16)?;
+    }
+    Some(channels)
+}
+
+/// [`BGS_NUMBERS_RUN`] for `channels`.
+fn write_bgs_numbers(channels: &[BgsChannelState]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(
+        &i32::try_from(channels.len())
+            .unwrap_or(i32::MAX)
+            .to_le_bytes(),
+    );
+    for channel in channels {
+        bytes.extend_from_slice(&channel.channel.to_le_bytes());
+        bytes.extend_from_slice(&channel.number.to_le_bytes());
+    }
+    bytes
+}
+
+/// [`BGS_SOUNDS_RUN`] for `channels`.
+fn write_bgs_sounds(channels: &[BgsChannelState]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(
+        &i32::try_from(channels.len())
+            .unwrap_or(i32::MAX)
+            .to_le_bytes(),
+    );
+    for channel in channels {
+        bytes.extend_from_slice(&channel.channel.to_le_bytes());
+        let file = channel
+            .file
+            .0
+            .get(..usize::from(u16::MAX))
+            .unwrap_or(&channel.file.0);
+        bytes.extend_from_slice(&u16::try_from(file.len()).unwrap_or(u16::MAX).to_le_bytes());
+        bytes.extend_from_slice(file);
+        for word in [channel.volume, channel.pitch, channel.pan, channel.extra] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    bytes
 }
 
 /// The system block (§D).
@@ -829,6 +953,76 @@ impl SystemBlock {
             {
                 raw.bytes = bytes;
                 return;
+            }
+        }
+    }
+
+    /// The background sounds playing, by channel. The layouts after `0x7D` hold two paired tables
+    /// of the active channels (channel and number;: channel, file, volume,
+    /// pitch, pan and one more word); a `0x7D` record holds channel 0 only, as the second
+    /// (text, three words) pair after the music, whose pan reads 0. A run that does not walk reads
+    /// as no sound.
+    pub fn bgs_channels(&self) -> Vec<BgsChannelState> {
+        let run = |name: &str| {
+            self.parts.iter().find_map(|part| match part {
+                SystemPart::Raw(raw) if raw.name == name => Some(raw.bytes.as_slice()),
+                _ => None,
+            })
+        };
+        if let Some(record) = run(V200_SYSTEM_RUN) {
+            return V200Music::find_bgs(record)
+                .filter(|bgs| bgs.text.0.first().is_some_and(|&byte| byte != 0))
+                .map(|bgs| BgsChannelState {
+                    channel: 0,
+                    file: bgs.text,
+                    number: -1,
+                    volume: bgs.volume,
+                    pitch: bgs.pitch,
+                    pan: 0,
+                    extra: 0,
+                })
+                .into_iter()
+                .collect();
+        }
+        let numbers = run(BGS_NUMBERS_RUN)
+            .and_then(read_bgs_numbers)
+            .unwrap_or_default();
+        run(BGS_SOUNDS_RUN)
+            .and_then(read_bgs_sounds)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut channel| {
+                channel.number = numbers
+                    .iter()
+                    .find(|&&(key, _)| key == channel.channel)
+                    .map_or(-1, |&(_, number)| number);
+                channel
+            })
+            .collect()
+    }
+
+    /// Writes the background sounds playing: both tables of the layouts after `0x7D`, from
+    /// `channels`, or channel 0 of a `0x7D` record (its levels stay as they were when it holds no
+    /// sound, and its third word always does). Does nothing for a block that holds neither.
+    pub fn set_bgs_channels(&mut self, channels: &[BgsChannelState]) {
+        for part in &mut self.parts {
+            let SystemPart::Raw(raw) = part else {
+                continue;
+            };
+            match raw.name {
+                V200_SYSTEM_RUN => {
+                    let channel = channels.iter().find(|c| c.channel == 0);
+                    if let Some(bgs) = V200Music::find_bgs(&raw.bytes) {
+                        let file = channel.map_or_else(|| RawText(vec![0]), |c| c.file.clone());
+                        let levels = channel.map(|c| (c.volume, c.pitch));
+                        if let Some(bytes) = bgs.rewritten(&raw.bytes, &file, levels) {
+                            raw.bytes = bytes;
+                        }
+                    }
+                }
+                BGS_NUMBERS_RUN => raw.bytes = write_bgs_numbers(channels),
+                BGS_SOUNDS_RUN => raw.bytes = write_bgs_sounds(channels),
+                _ => {}
             }
         }
     }
@@ -1519,6 +1713,25 @@ impl Picture {
     pub fn set_anchor_code(&mut self, code: i16) {
         if let Some(slot) = self.raw_310_311_300.bytes.get_mut(2..4) {
             slot.copy_from_slice(&code.to_le_bytes());
+        }
+    }
+
+    /// Whether the picture is drawn in map coordinates ("link to scroll"): the first byte of
+    /// [`Self::raw_2fe_2ff`] (in the `0x7D` layout). `false` if the run is
+    /// short.
+    pub fn link_to_scroll(&self) -> bool {
+        self.raw_2fe_2ff.bytes.first().copied().unwrap_or(0) != 0
+    }
+
+    /// Sets [`Self::link_to_scroll`], leaving the second byte of the run as stored. A run
+    /// shorter than two bytes is first padded with zeros.
+    pub fn set_link_to_scroll(&mut self, linked: bool) {
+        let bytes = &mut self.raw_2fe_2ff.bytes;
+        if bytes.len() < 2 {
+            bytes.resize(2, 0);
+        }
+        if let Some(flag) = bytes.first_mut() {
+            *flag = u8::from(linked);
         }
     }
 

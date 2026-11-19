@@ -748,6 +748,7 @@ impl EngineHost {
         self.events.refresh_map_loop();
         self.events.reset_actors(&self.map.events);
         self.change_bgm(map_id);
+        self.change_bgs(map_id);
         self.change_panorama(map_id);
         self.player.warp_to(at);
         self.update_camera();
@@ -789,6 +790,14 @@ impl EngineHost {
         };
         if self.mixer.bgm() != Some(&bgm) {
             self.mixer.play_bgm_now(self.audio.as_ref(), bgm);
+        }
+    }
+
+    /// Applies map `map_id`'s background sound ([`wolf_core::map_bgs`]): a map that says "no
+    /// change" leaves the channels alone, any other stops every channel but 0 and sets channel 0.
+    pub(super) fn change_bgs(&mut self, map_id: u32) {
+        for request in self.events.world.start_map_bgs(map_id) {
+            self.mixer.request(self.audio.as_ref(), request);
         }
     }
 

@@ -797,6 +797,44 @@ fn an_engine_save_keeps_the_hero_half_tile_and_the_followers_places() {
 }
 
 #[test]
+fn an_engine_save_keeps_the_background_sounds_and_an_older_one_has_none() {
+    let mut data = saved();
+    data.bgs.insert(
+        0,
+        SavedBgs {
+            file: "SE/[SE]ka.ogg".to_owned(),
+            volume: 70,
+            pitch: 90,
+            pan: -20,
+            number: None,
+        },
+    );
+    data.bgs.insert(
+        4,
+        SavedBgs {
+            file: "BGS/rain.ogg".to_owned(),
+            volume: 100,
+            pitch: 100,
+            pan: 0,
+            number: Some(3),
+        },
+    );
+    let bytes = data.snapshot();
+    assert!(bytes.starts_with(MAGIC), "version 3 holds them");
+    assert_eq!(
+        SaveData::from_bytes(&data.to_bytes(), WolfEncoding::ShiftJis),
+        Some(data.clone())
+    );
+    // Without any sound the snapshot stays a version 2 one, as older builds wrote it.
+    data.bgs.clear();
+    assert!(data.snapshot().starts_with(MAGIC_V2));
+    assert_eq!(
+        SaveData::from_bytes(&data.to_bytes(), WolfEncoding::ShiftJis),
+        Some(data)
+    );
+}
+
+#[test]
 fn a_version_1_snapshot_loads_with_no_half_tile_and_no_followers() {
     // Version 1 ended after the music: the extra fields of version 2 are the last five bytes
     // of a save that has neither (a flag byte and a count).

@@ -19,15 +19,15 @@ use wolf_parsers::{DbRawDataRow, DbTypeDat};
 use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE, v200_picture};
 use crate::native_stream::{
-    CdbRow, CdbType, Character, EventTail, MOVE_SPEED_AT, MapEvent, NativeStream, Picture, RawText,
-    SystemPart, V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN,
-    V200_WINDOW_AT, V200_WINDOW_VARIABLES, v200_follower_spacing_at, word_run_mut,
+    BgsChannelState, CdbRow, CdbType, Character, EventTail, MOVE_SPEED_AT, MapEvent, NativeStream,
+    Picture, RawText, SystemPart, V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT,
+    V200_SYSTEM_RUN, V200_WINDOW_AT, V200_WINDOW_VARIABLES, v200_follower_spacing_at, word_run_mut,
     write_system_fields,
 };
 use crate::picture::{Anchor, BlendMode, PictureSource, RestoredPicture};
 use crate::save::{
     MapTiles, PLAY_FRAMES_PER_SECOND, SYSTEM_PLAY_TIME, SaveData, SavedEvent, StateLayout,
-    global_number, numpad,
+    global_number, numpad, saved_bgs,
 };
 use crate::system_info::SYSTEM_FOLLOWER_SPACING;
 use crate::text_codes::expand;
@@ -382,6 +382,7 @@ impl NativeStream {
         if self.layout == StateLayout::Version200 {
             self.patch_v200_music(data, text);
         }
+        self.patch_bgs(data, text);
         for part in &mut self.system.parts {
             match part {
                 SystemPart::PlayTime(stored) => {
@@ -480,6 +481,35 @@ impl NativeStream {
                 }
             }
         }
+    }
+
+    /// The background sounds playing: written over the base's when they read differently, and
+    /// left as stored while they read the same (the base's number, pan and last word stay with
+    /// the sound it holds).
+    fn patch_bgs(&mut self, data: &SaveData, text: Text) {
+        let base = self.system.bgs_channels();
+        if saved_bgs(&base, text.0) == data.bgs {
+            return;
+        }
+        let channels: Vec<BgsChannelState> = data
+            .bgs
+            .iter()
+            .map(|(&channel, bgs)| {
+                let kept = base.iter().find(|c| c.channel == channel);
+                BgsChannelState {
+                    channel,
+                    file: kept
+                        .filter(|c| c.file.text(text.0) == bgs.file)
+                        .map_or_else(|| RawText::from_text(&bgs.file, text.0), |c| c.file.clone()),
+                    number: bgs.number.unwrap_or(-1),
+                    volume: bgs.volume,
+                    pitch: bgs.pitch,
+                    pan: bgs.pan,
+                    extra: kept.map_or(0, |c| c.extra),
+                }
+            })
+            .collect();
+        self.system.set_bgs_channels(&channels);
     }
 
     /// The music of a `0x7D` record: the engine's file over the base's, with the volume and the
@@ -896,6 +926,7 @@ fn write_picture(
         Anchor::TopCenter => 5,
         Anchor::BottomCenter => 6,
     });
+    out.set_link_to_scroll(picture.traits.link_to_scroll);
     out.position = [look.x, look.y, look.x, look.y];
     // The UTF-8 3.x game's picture on file has both opacity slots at the engine's
     // value; the owner's pictures of the other two builds, shown by command
@@ -1386,6 +1417,133 @@ mod tests {
                 assert_eq!((a.len(), &a[..2]), (b.len(), &b[..2]), "{layout:?}");
             }
         }
+    }
+
+    /// The background sounds playing survive a patch and a reread in every layout, are written
+    /// again byte for byte when unchanged, and clear when they stopped.
+    #[test]
+    fn the_background_sounds_playing_survive_every_layout() {
+        use crate::save::SavedBgs;
+        let encoding = WolfEncoding::ShiftJis;
+        let sound = |file: &str, volume, number| SavedBgs {
+            file: file.to_owned(),
+            volume,
+            pitch: 90,
+            pan: 0,
+            number,
+        };
+        for layout in [
+            StateLayout::Version200,
+            StateLayout::Version224,
+            StateLayout::Version300Utf8,
+            StateLayout::Version300,
+        ] {
+            let mut stream = NativeStream::fresh(layout, encoding, None).unwrap();
+            let silent = stream.write();
+            let none = SaveData::default();
+            stream.patch_system(&none, Text(encoding));
+            assert_eq!(
+                stream.write(),
+                silent,
+                "{layout:?}: nothing playing, nothing written"
+            );
+
+            // A `0x7D` record holds channel 0 only.
+            let mut bgs = std::collections::BTreeMap::from([(0, sound("SE/[SE]ka.ogg", 70, None))]);
+            if layout != StateLayout::Version200 {
+                bgs.insert(3, sound("BGS/rain.ogg", 55, Some(2)));
+            }
+            let data = SaveData {
+                bgs: bgs.clone(),
+                ..SaveData::default()
+            };
+            stream.patch_system(&data, Text(encoding));
+            let written = stream.write();
+            let reread = NativeStream::parse(&written, layout).unwrap();
+            assert_eq!(
+                saved_bgs(&reread.system.bgs_channels(), encoding),
+                bgs,
+                "{layout:?}"
+            );
+            // The same sounds again change nothing.
+            let mut again = reread;
+            again.patch_system(&data, Text(encoding));
+            assert_eq!(
+                again.write(),
+                written,
+                "{layout:?}: unchanged is byte-exact"
+            );
+
+            // Stopped: the sounds go, and the stream holds none.
+            again.patch_system(&none, Text(encoding));
+            let reread = NativeStream::parse(&again.write(), layout).unwrap();
+            assert_eq!(reread.system.bgs_channels().len(), 0, "{layout:?}");
+        }
+    }
+
+    /// "Link to scroll" survives a patch and a reread in every picture layout, set and unset,
+    /// and the byte after it in the run stays as the template holds it.
+    #[test]
+    fn the_link_to_scroll_flag_of_a_picture_survives_every_layout() {
+        use crate::save::NativePicture;
+        let encoding = WolfEncoding::ShiftJis;
+        for layout in [
+            StateLayout::Version200,
+            StateLayout::Version224,
+            StateLayout::Version300Utf8,
+            StateLayout::Version300,
+        ] {
+            let pictures = [(1, true), (2, false)]
+                .into_iter()
+                .map(|(id, link_to_scroll)| RestoredPicture {
+                    id,
+                    source: PictureSource::File("Picture/L.png".to_owned()),
+                    pattern: 0,
+                    look: PictureLook::default(),
+                    z_order: 0,
+                    show_order: 0,
+                    traits: PictureTraits {
+                        link_to_scroll,
+                        ..PictureTraits::default()
+                    },
+                })
+                .collect();
+            let data = SaveData {
+                pictures: Some(pictures),
+                ..SaveData::default()
+            };
+            let mut stream = NativeStream::fresh(layout, encoding, None).unwrap();
+            stream.patch_pictures(&data, Text(encoding));
+            let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+            let linked: Vec<_> = reread
+                .pictures
+                .iter()
+                .map(|p| NativePicture::from_stream(p, encoding).restored())
+                .map(|p| (p.id, p.traits.link_to_scroll))
+                .collect();
+            assert_eq!(linked, [(1, true), (2, false)], "{layout:?}");
+            let template = owner_template(layout).unwrap();
+            for picture in &reread.pictures {
+                assert_eq!(
+                    picture.raw_2fe_2ff.bytes.get(1),
+                    template.raw_2fe_2ff.bytes.get(1),
+                    "{layout:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_link_to_scroll_flag_edits_only_its_first_byte() {
+        let mut picture = owner_template(StateLayout::Version224).unwrap();
+        picture.raw_2fe_2ff.bytes = vec![0, 9];
+        picture.set_link_to_scroll(true);
+        assert_eq!(picture.raw_2fe_2ff.bytes, [1, 9]);
+        assert!(picture.link_to_scroll());
+        picture.raw_2fe_2ff.bytes = Vec::new();
+        assert!(!picture.link_to_scroll());
+        picture.set_link_to_scroll(false);
+        assert_eq!(picture.raw_2fe_2ff.bytes, [0, 0]);
     }
 
     #[test]

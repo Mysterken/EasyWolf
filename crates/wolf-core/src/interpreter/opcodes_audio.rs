@@ -9,8 +9,6 @@ pub(crate) const SOUND_PLAY: i32 = 0;
 pub(super) const SOUND_BGM: i32 = 0;
 pub(super) const SOUND_BGS: i32 = 1;
 pub(super) const SOUND_SE: i32 = 2;
-/// System database type listing background sounds.
-pub(super) const BGS_LIST_TYPE: i32 = 2;
 /// The row number `0xFFFF` stands for -1.
 pub(super) const SOUND_ROW_NONE: i32 = 0xFFFF;
 /// Command 140, confirmed in Game.exe; `None`

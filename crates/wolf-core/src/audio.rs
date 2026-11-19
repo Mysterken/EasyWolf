@@ -19,8 +19,18 @@ use crate::database::{Databases, DbAddress, DbCell, DbKind};
 pub const SE_LIST_TYPE: i32 = 3;
 /// System database type listing background music: file, volume %, pitch %.
 pub const BGM_LIST_TYPE: i32 = 1;
+/// System database type listing background sounds: file, volume %, pitch %.
+pub const BGS_LIST_TYPE: i32 = 2;
 /// System database type of the map settings; one row per map ID.
 pub const MAP_SETTINGS_TYPE: i32 = 0;
+/// Map settings field "BGS Number (From List)".
+const MAP_BGS_NUMBER_FIELD: i32 = 2;
+/// Map settings field "BGS Filename (Number=-3)".
+const MAP_BGS_FILE_FIELD: i32 = 6;
+/// Map settings BGS number meaning "no change": the BGS playing goes on.
+const BGS_NO_CHANGE: i32 = -2;
+/// Fade frames of the BGS a map load starts or stops.
+pub const MAP_BGS_FADE: i32 = 5;
 /// Map settings "BGM Number (From List)" value meaning "use the BGM
 /// filename field" (its name: "BGM Filename (Number=-3)").
 pub const BGM_FROM_FILENAME: i32 = -3;
@@ -629,6 +639,62 @@ pub fn map_music(databases: &Databases, map_id: u32) -> Option<MapMusic> {
     })
 }
 
+/// What a map load does to the background sound, from the map settings'
+/// "BGS Number" field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapBgs {
+    /// "No change" (-2), or settings that say nothing: the BGS playing goes on.
+    Keep,
+    /// No BGS (-1, a list row that does not exist or has no file, or an empty
+    /// file name): every BGS channel stops.
+    Stop,
+    /// Channel 0 plays this sound (the other channels stop).
+    Play(MapMusic),
+}
+
+/// The background sound map `map_id` plays: its map settings row names a
+/// row of the BGS list (`>= 0`), a file (`BGM_FROM_FILENAME`, -3: the "BGS
+/// Filename" field, split like command 140's file string), no sound (-1 and
+/// any other negative number) or no change (-2). A missing row, or a number
+/// that is no integer, is [`MapBgs::Keep`] too: a game without that data
+/// has nothing to change.
+pub fn map_bgs(databases: &Databases, map_id: u32) -> MapBgs {
+    let Ok(row) = i32::try_from(map_id) else {
+        return MapBgs::Keep;
+    };
+    let Some(DbCell::Int(number)) =
+        system_cell(databases, MAP_SETTINGS_TYPE, row, MAP_BGS_NUMBER_FIELD)
+    else {
+        return MapBgs::Keep;
+    };
+    let sound = match number {
+        BGS_NO_CHANGE => return MapBgs::Keep,
+        BGM_FROM_FILENAME => {
+            match system_cell(databases, MAP_SETTINGS_TYPE, row, MAP_BGS_FILE_FIELD) {
+                Some(DbCell::Str(spec)) => parse_audio_spec(&spec).map(|spec| {
+                    (
+                        spec.file,
+                        spec.volume.unwrap_or(100),
+                        spec.pitch.unwrap_or(100),
+                    )
+                }),
+                _ => None,
+            }
+        }
+        n if n >= 0 => list_entry(databases, BGS_LIST_TYPE, n),
+        _ => None,
+    };
+    match sound {
+        Some((file, volume, pitch)) if !file.is_empty() => MapBgs::Play(MapMusic {
+            file,
+            volume,
+            pitch,
+            number: (number >= 0).then_some(number),
+        }),
+        _ => MapBgs::Stop,
+    }
+}
+
 /// System variable 95 once new music starts at `volume` %: a volume of 0
 /// reads 100, whatever settings byte 39 says (Game.exe stores
 /// the BGM row's volume field, 0 → 100, for every file;
@@ -902,6 +968,62 @@ mod tests {
         assert_eq!(atoi("-2147483648"), i32::MIN);
         assert_eq!(atoi("- 1"), 0);
         assert_eq!(atoi(""), 0);
+    }
+
+    fn bgs_databases() -> Databases {
+        use crate::test_support::test_system_database_with_bgs;
+        Databases {
+            system: Some(test_system_database_with_bgs(
+                &[
+                    (-2, ""),
+                    (-1, ""),
+                    (1, ""),
+                    (-3, "SE/[SE]ka.ogg\r\n70\r\n90"),
+                    (-3, ""),
+                    (7, ""),
+                ],
+                &[("BGS/Rain.ogg", 80, 100), ("BGS/Wind.ogg", 0, 0)],
+            )),
+            ..Databases::default()
+        }
+    }
+
+    #[test]
+    fn a_map_load_keeps_stops_or_plays_the_background_sound() {
+        let dbs = bgs_databases();
+        // -2: no change.
+        assert_eq!(map_bgs(&dbs, 0), MapBgs::Keep);
+        // -1, or any other negative number: none.
+        assert_eq!(map_bgs(&dbs, 1), MapBgs::Stop);
+        // A list row, its 0 levels reading 100.
+        assert_eq!(
+            map_bgs(&dbs, 2),
+            MapBgs::Play(MapMusic {
+                file: "BGS/Wind.ogg".to_owned(),
+                volume: 100,
+                pitch: 100,
+                number: Some(1),
+            })
+        );
+        // -3: the file field, split like command 140's string.
+        assert_eq!(
+            map_bgs(&dbs, 3),
+            MapBgs::Play(MapMusic {
+                file: "SE/[SE]ka.ogg".to_owned(),
+                volume: 70,
+                pitch: 90,
+                number: None,
+            })
+        );
+        // An empty file field, and a row the list does not have, stop it.
+        assert_eq!(map_bgs(&dbs, 4), MapBgs::Stop);
+        assert_eq!(map_bgs(&dbs, 5), MapBgs::Stop);
+        // No row for the map, or no system database: nothing to change.
+        assert_eq!(map_bgs(&dbs, 9), MapBgs::Keep);
+        assert_eq!(map_bgs(&Databases::default(), 0), MapBgs::Keep);
+        // A game whose map settings stop short of the BGS field, as the shared test database's
+        // BGS list is empty: row 0 does not exist, so it stops.
+        assert_eq!(map_bgs(&databases(), 1), MapBgs::Stop);
     }
 
     #[test]

@@ -27,7 +27,7 @@
 //! skipped command is reported once per place it occurs
 //! ([`EventInterpreter::take_unsupported`]).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use regex::Regex;
@@ -35,8 +35,9 @@ use wolf_parsers::{EventCommand, WolfEncoding};
 
 use crate::actor::{MoveRoute, ROUTE_WAIT, RouteTarget};
 use crate::audio::{
-    AudioRequest, BGM_LIST_TYPE, BgmChange, BgmTrack, SE_LIST_TYPE, SoundEffect, bgm_pitch_percent,
-    bgm_volume_percent, list_entry, map_music, pan_factor, parse_audio_spec,
+    AudioRequest, BGM_LIST_TYPE, BGS_LIST_TYPE, BgmChange, BgmTrack, MAP_BGS_FADE, MapBgs,
+    SE_LIST_TYPE, SoundEffect, bgm_pitch_percent, bgm_volume_percent, list_entry, map_bgs,
+    map_music, pan_factor, parse_audio_spec,
 };
 use crate::character_effect::{
     CharacterChange, CharacterChangeRequest, CharacterEffect, CharacterEffectRequest,
@@ -65,7 +66,7 @@ use crate::picture_effect::{PatternMode, PictureEffect};
 use crate::random::{RandomSource, SeededRandom, SharedRandom};
 use crate::save::{
     BgmLevels, DEFAULT_SAVE_PATH, MapTiles, NativeBase, SYSTEM_CURRENT_SAVE,
-    SYSTEM_SAVE_READ_CHECK, SaveData, SavedEvent, Saves,
+    SYSTEM_SAVE_READ_CHECK, SaveData, SavedBgs, SavedEvent, Saves,
 };
 use crate::screen::{MapZoom, ScreenScroll, ScreenShake, ScreenTone};
 use crate::screen_position::{ScreenSpace, SubMode};
@@ -505,6 +506,9 @@ pub struct EventWorld {
     /// The `SysDataBase` BGM list row playing, set by the host (command 124
     /// "Playing BGM Number"); `None` reads as -1.
     pub playing_bgm: Option<i32>,
+    /// The background sounds playing, by channel: what commands 140 and the map loads started
+    /// and none stopped. A save holds them, and a load puts them back.
+    pub playing_bgs: BTreeMap<i32, SavedBgs>,
     /// Image and text sizes for command 124, measured by the host.
     pub metrics: Metrics,
     /// The screen's color tone (command 151), ticked with the pictures.
@@ -751,6 +755,65 @@ impl EventWorld {
         ))
     }
 
+    /// Applies map `map_id`'s background sound as Game.exe's map load does ([`map_bgs`]) and
+    /// returns what the host's mixer is to carry out, in order.
+    ///
+    /// A map that says "no change" asks for nothing. Any other map stops every channel but 0
+    /// (the fade is [`MAP_BGS_FADE`] frames), then channel 0 stops or plays the map's sound; a
+    /// sound already playing there on the same terms is left to play on, so a map load does
+    /// not restart it. [`Self::playing_bgs`] follows.
+    pub fn start_map_bgs(&mut self, map_id: u32) -> Vec<AudioRequest> {
+        let sound = match map_bgs(&self.databases, map_id) {
+            MapBgs::Keep => return Vec::new(),
+            MapBgs::Stop => None,
+            MapBgs::Play(sound) => Some(SavedBgs {
+                file: sound.file,
+                volume: sound.volume,
+                pitch: sound.pitch,
+                pan: 0,
+                number: sound.number,
+            }),
+        };
+        let stop = BgmChange::Stop { fade: MAP_BGS_FADE };
+        let previous = std::mem::take(&mut self.playing_bgs);
+        let mut requests: Vec<AudioRequest> = previous
+            .keys()
+            .filter(|&&channel| channel != 0)
+            .map(|&channel| AudioRequest::Bgs {
+                channel,
+                change: stop.clone(),
+            })
+            .collect();
+        let playing = previous.get(&0);
+        match &sound {
+            Some(sound)
+                if playing.is_some_and(|p| {
+                    (&p.file, p.volume, p.pitch) == (&sound.file, sound.volume, sound.pitch)
+                }) => {}
+            Some(sound) => requests.push(AudioRequest::Bgs {
+                channel: 0,
+                change: BgmChange::Play {
+                    file: sound.file.clone(),
+                    volume: sound.volume,
+                    pitch: sound.pitch,
+                    fade: MAP_BGS_FADE,
+                    start: 0,
+                    loop_start: 0,
+                    pan: sound.pan,
+                },
+            }),
+            None if playing.is_some() => requests.push(AudioRequest::Bgs {
+                channel: 0,
+                change: stop,
+            }),
+            None => {}
+        }
+        if let Some(sound) = sound {
+            self.playing_bgs.insert(0, sound);
+        }
+        requests
+    }
+
     /// The file of transition image `row`: `SysDataBase` type 11
     /// "Transition Types", field 0 "Filename (Monochrome)", as command 160
     /// loads it. `None`
@@ -798,6 +861,38 @@ fn record_bgm_levels(
     };
     variables.system.insert(SYSTEM_BGM_VOLUME, volume);
     variables.system.insert(SYSTEM_BGM_PITCH, pitch);
+}
+
+/// Notes in `playing` what a background sound request does: a play puts the sound on its
+/// channel, a stop takes the channel (-1: every channel) off. Sound effects change nothing.
+fn record_playing_bgs(playing: &mut BTreeMap<i32, SavedBgs>, request: &AudioRequest) {
+    let AudioRequest::Bgs { channel, change } = request else {
+        return;
+    };
+    match change {
+        BgmChange::Play {
+            file,
+            volume,
+            pitch,
+            pan,
+            ..
+        } => {
+            playing.insert(
+                *channel,
+                SavedBgs {
+                    file: file.clone(),
+                    volume: *volume,
+                    pitch: *pitch,
+                    pan: *pan,
+                    number: None,
+                },
+            );
+        }
+        BgmChange::Stop { .. } if *channel == -1 => playing.clear(),
+        BgmChange::Stop { .. } => {
+            playing.remove(channel);
+        }
+    }
 }
 
 /// [`EventWorld::set_playing_bgm`] on the parts of a world.
@@ -1618,6 +1713,7 @@ impl EventInterpreter {
             pictures,
             map_info,
             playing_bgm,
+            playing_bgs,
             metrics,
             screen_tone,
             map_zoom,
@@ -2131,6 +2227,7 @@ impl EventInterpreter {
                             true
                         }
                         Some(Sound::Request(request)) => {
+                            record_playing_bgs(playing_bgs, &request);
                             audio_requests.push(request);
                             true
                         }
@@ -2268,6 +2365,7 @@ impl EventInterpreter {
                                 .system_string(SYSTEM_STRING_PLAYING_BGM)
                                 .to_owned(),
                             bgm_levels: None,
+                            bgs: playing_bgs.clone(),
                             screen_tone: Some(*screen_tone),
                             bank_capacities: databases.bank_capacities(),
                             hero_opacity: None,
@@ -2305,6 +2403,8 @@ impl EventInterpreter {
                         };
                         let music = load_music(&data, databases);
                         let number = data.bgm_number;
+                        let sounds = load_bgs(&data);
+                        data.bgs.clone_into(playing_bgs);
                         loaded_save.clone_from(&data.native_base);
                         restore_save(
                             data,
@@ -2322,6 +2422,7 @@ impl EventInterpreter {
                         };
                         record_playing_bgm(playing_bgm, variables, number, &file);
                         audio_requests.push(AudioRequest::Bgm(music));
+                        audio_requests.extend(sounds);
                         // the screen freezes and a
                         // transition (162) starts; the main event's list is
                         // cleared.
