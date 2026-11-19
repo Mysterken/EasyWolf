@@ -29,7 +29,7 @@
 //!   the save's 1 along.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -40,14 +40,15 @@ use wolf_parsers::save_cipher::{
 use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shift_jis};
 use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, WolfMap};
 
+use crate::audio::bgm_pitch_percent;
 use crate::collision::NO_TILE;
 use crate::contact::HalfPoint;
 use crate::map_info::FollowerPlace;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
 use crate::native_stream::{
-    Character, MOVE_SPEED_AT, NativeStream, Picture, ROUTE_INDEX_AT, RawText, StateReader,
-    SystemPart,
+    BgsChannelState, Character, MOVE_SPEED_AT, NativeStream, Picture, ROUTE_INDEX_AT, RawText,
+    StateReader, SystemPart,
 };
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{
@@ -772,6 +773,22 @@ pub struct BgmLevels {
     pub pan: i32,
 }
 
+/// A background sound playing on one channel when a game was saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedBgs {
+    /// The sound file, relative to the `Data` directory.
+    pub file: String,
+    /// Percent, 100 by default.
+    pub volume: i32,
+    /// Percent, 100 by default.
+    pub pitch: i32,
+    /// -255..=255, 0 by default.
+    pub pan: i32,
+    /// The BGS list row it plays from, or `None` for a file named by the game; a Game.exe save
+    /// holds it too, and a write puts the row back (a file is stored as -1).
+    pub number: Option<i32>,
+}
+
 /// What a save holds (the engine's format, not Game.exe's): the variables
 /// (normal, string, system, system strings, every map event's self
 /// variables), every common event's self variables, the party's sprites,
@@ -797,6 +814,9 @@ pub struct SaveData {
     /// The volume, pitch and pan the music plays at, read from a Game.exe save; `None` for an
     /// engine save, whose music plays at 100 %.
     pub bgm_levels: Option<BgmLevels>,
+    /// The background sounds playing, by channel; empty for none (and for a save of a build whose
+    /// system block does not decode).
+    pub bgs: BTreeMap<i32, SavedBgs>,
     /// Where the map events stood and what they showed, by event ID. Kept
     /// from a Game.exe save only (an engine save leaves it empty), and
     /// applied by the host once the map is loaded.
@@ -1793,6 +1813,9 @@ pub struct NativeState {
     pub bgm_pitch: i32,
     /// The pan of the music playing, 0 when the block lacks it.
     pub bgm_pan: i32,
+    /// The background sounds playing, by channel (system block table; channel 0 of the
+    /// `0x7D` record).
+    pub bgs: BTreeMap<i32, SavedBgs>,
     /// The play time in whole seconds (system block, system variable 29).
     pub play_seconds: Option<i32>,
     /// The frames played (system block), 60 to the second.
@@ -1895,6 +1918,7 @@ impl NativeSave {
             bgm_volume: levels.map_or(100, |l| l.volume),
             bgm_pitch: levels.map_or(100, |l| l.pitch),
             bgm_pan: levels.map_or(0, |l| l.pan),
+            bgs: saved_bgs(&head.system.bgs_channels(), encoding),
             play_seconds: head.system.play_seconds(),
             play_frames: head.system.play_frames(),
             tiles: (!head.map.tiles_from_map_file).then(|| MapTiles {
@@ -1961,6 +1985,32 @@ impl NativeSave {
     }
 }
 
+/// The background sounds a system block holds, by channel, as `encoding` reads their names;
+/// a channel with no file is not playing. A pitch of 0 or less reads 100, as for the music.
+pub(crate) fn saved_bgs(
+    channels: &[BgsChannelState],
+    encoding: WolfEncoding,
+) -> BTreeMap<i32, SavedBgs> {
+    channels
+        .iter()
+        .filter_map(|channel| {
+            let file = channel.file.text(encoding);
+            (!file.is_empty()).then(|| {
+                (
+                    channel.channel,
+                    SavedBgs {
+                        file,
+                        volume: channel.volume,
+                        pitch: bgm_pitch_percent(channel.pitch),
+                        pan: channel.pan,
+                        number: (channel.number >= 0).then_some(channel.number),
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
 /// A picture of the state stream, the fields a restore uses. Positions are whole pixels
 /// (the stream truncates the doubles).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2002,6 +2052,9 @@ pub struct NativePicture {
     pub blend: BlendMode,
     /// Which point of the picture sits at its position.
     pub anchor: Anchor,
+    /// (in the `0x7D` layout): the picture is drawn in map coordinates, so its
+    /// position is a world position.
+    pub link_to_scroll: bool,
 }
 
 impl NativePicture {
@@ -2055,6 +2108,7 @@ impl NativePicture {
                 || (transform && target != start),
             blend: BlendMode::from_code(picture.word_1f8).unwrap_or_default(),
             anchor: Anchor::from_code(i32::from(picture.anchor_code())).unwrap_or_default(),
+            link_to_scroll: picture.link_to_scroll(),
         }
     }
 
@@ -2100,6 +2154,7 @@ impl NativePicture {
             traits: PictureTraits {
                 anchor: self.anchor,
                 blend: self.blend,
+                link_to_scroll: self.link_to_scroll,
                 ..PictureTraits::default()
             },
         }
@@ -2178,16 +2233,23 @@ fn decode_text(bytes: &[u8], encoding: WolfEncoding) -> String {
     }
 }
 
-/// The first bytes of an engine save, then its format version. Version 2 adds the hero's half
-/// tile and the followers' places after the music.
-const MAGIC: &[u8; 8] = b"EWSAVE\0\x02";
+/// The first bytes of an engine save that holds a background sound, then its format version.
+/// Version 3 adds the background sounds playing after the followers' places; a save with none
+/// is still written as version 2, which older builds read.
+const MAGIC: &[u8; 8] = b"EWSAVE\0\x03";
+
+/// Version 2 of the engine's save, which holds the hero's half tile and the followers' places
+/// but no background sound: a load reads it with none playing.
+const MAGIC_V2: &[u8; 8] = b"EWSAVE\0\x02";
 
 /// Version 1 of the engine's save, which holds neither: a load reads it as before.
 const MAGIC_V1: &[u8; 8] = b"EWSAVE\0\x01";
 
-/// Whether `bytes` open an engine snapshot of either version.
+/// Whether `bytes` open an engine snapshot of any version.
 fn is_snapshot(bytes: &[u8]) -> bool {
-    bytes.starts_with(MAGIC) || bytes.starts_with(MAGIC_V1)
+    [MAGIC, MAGIC_V2, MAGIC_V1]
+        .iter()
+        .any(|magic| bytes.starts_with(magic.as_slice()))
 }
 
 /// The cipher keys of the engine's saves, "EWS".
@@ -2212,7 +2274,8 @@ impl SaveData {
 
     /// The snapshot [`Self::to_bytes`] encrypts.
     fn snapshot(&self) -> Vec<u8> {
-        let mut out = Writer(MAGIC.to_vec());
+        let magic = if self.bgs.is_empty() { MAGIC_V2 } else { MAGIC };
+        let mut out = Writer(magic.to_vec());
         let vars = &self.variables;
         out.ints(&vars.globals);
         out.strings(&vars.strings);
@@ -2260,6 +2323,18 @@ impl SaveData {
             out.i32(follower.position.x);
             out.i32(follower.position.y);
             out.0.push(follower.direction);
+        }
+        if self.bgs.is_empty() {
+            return out.0;
+        }
+        out.count(self.bgs.len());
+        for (&channel, bgs) in &self.bgs {
+            out.i32(channel);
+            out.string(&bgs.file);
+            out.i32(bgs.volume);
+            out.i32(bgs.pitch);
+            out.i32(bgs.pan);
+            out.i32(bgs.number.unwrap_or(-1));
         }
         out.0
     }
@@ -2327,6 +2402,7 @@ impl SaveData {
             pitch: state.bgm_pitch,
             pan: state.bgm_pan,
         });
+        self.bgs.clone_from(&state.bgs);
         if let Some(seconds) = state.play_seconds {
             self.variables
                 .system
@@ -2386,12 +2462,14 @@ impl SaveData {
     }
 
     fn from_snapshot(bytes: &[u8]) -> Option<Self> {
-        let current = bytes.starts_with(MAGIC);
-        let mut input = Reader(
-            bytes
-                .strip_prefix(MAGIC.as_slice())
-                .or_else(|| bytes.strip_prefix(MAGIC_V1.as_slice()))?,
-        );
+        // Version 1 stops after the music, version 2 after the followers, version 3 holds the
+        // background sounds too.
+        let version = [MAGIC_V1, MAGIC_V2, MAGIC]
+            .iter()
+            .zip(1_u8..)
+            .find_map(|(magic, version)| bytes.starts_with(magic.as_slice()).then_some(version))?;
+        let current = version >= 2;
+        let mut input = Reader(bytes.get(MAGIC.len()..)?);
         let mut variables = VariableStore::new();
         variables.globals = input.ints()?;
         variables.strings = input.strings()?;
@@ -2426,25 +2504,16 @@ impl SaveData {
         let number = input.i32()?;
         let bgm_number = (input.u8()? != 0).then_some(number);
         let bgm_file = input.string()?;
-        let mut hero_half_tile = None;
-        let mut followers = Vec::new();
-        if current {
-            if input.u8()? != 0 {
-                hero_half_tile = Some(HalfPoint {
-                    x: input.i32()?,
-                    y: input.i32()?,
-                });
-            }
-            for _ in 0..input.u32()? {
-                followers.push(FollowerPlace {
-                    position: HalfPoint {
-                        x: input.i32()?,
-                        y: input.i32()?,
-                    },
-                    direction: input.u8()?,
-                });
-            }
-        }
+        let (hero_half_tile, followers) = if current {
+            input.hero_and_followers()?
+        } else {
+            (None, Vec::new())
+        };
+        let bgs = if version >= 3 {
+            input.background_sounds()?
+        } else {
+            BTreeMap::new()
+        };
         input.0.is_empty().then_some(Self {
             variables,
             common_selves,
@@ -2455,6 +2524,7 @@ impl SaveData {
             bgm_number,
             bgm_file,
             bgm_levels: None,
+            bgs,
             events: Vec::new(),
             cdb: None,
             pictures: None,
@@ -2517,6 +2587,52 @@ impl Writer {
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
+    /// The hero's half tile (a flag, then the tile) and the followers' places (a count, then
+    /// each one's half tile and facing), as a version 2 snapshot holds them.
+    fn hero_and_followers(&mut self) -> Option<(Option<HalfPoint>, Vec<FollowerPlace>)> {
+        let mut hero_half_tile = None;
+        if self.u8()? != 0 {
+            hero_half_tile = Some(HalfPoint {
+                x: self.i32()?,
+                y: self.i32()?,
+            });
+        }
+        let mut followers = Vec::new();
+        for _ in 0..self.u32()? {
+            followers.push(FollowerPlace {
+                position: HalfPoint {
+                    x: self.i32()?,
+                    y: self.i32()?,
+                },
+                direction: self.u8()?,
+            });
+        }
+        Some((hero_half_tile, followers))
+    }
+
+    /// The background sounds of a version 3 snapshot: a count, then per channel its number, file,
+    /// volume, pitch, pan and list row (-1 for none).
+    fn background_sounds(&mut self) -> Option<BTreeMap<i32, SavedBgs>> {
+        let mut bgs = BTreeMap::new();
+        for _ in 0..self.u32()? {
+            let channel = self.i32()?;
+            let file = self.string()?;
+            let (volume, pitch, pan) = (self.i32()?, self.i32()?, self.i32()?);
+            let number = self.i32()?;
+            bgs.insert(
+                channel,
+                SavedBgs {
+                    file,
+                    volume,
+                    pitch,
+                    pan,
+                    number: (number >= 0).then_some(number),
+                },
+            );
+        }
+        Some(bgs)
+    }
+
     fn take(&mut self, n: usize) -> Option<&[u8]> {
         let (head, rest) = self.0.split_at_checked(n)?;
         self.0 = rest;

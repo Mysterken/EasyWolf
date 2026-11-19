@@ -347,17 +347,24 @@ fn saves_written_read_back_and_loaded() {
     assert_eq!(world.party.leader(), "CharaChip/hero.png");
     assert!(world.screen_transition.is_running());
     assert_eq!(world.playing_bgm, Some(1));
+    // The save held no background sound: the load stops the ones playing.
     assert_eq!(
         world.audio_requests,
-        [AudioRequest::Bgm(BgmChange::Play {
-            file: "BGM/Battle.ogg".into(),
-            volume: 110,
-            pitch: 90,
-            fade: 20,
-            start: 0,
-            loop_start: 0,
-            pan: 0,
-        })]
+        [
+            AudioRequest::Bgm(BgmChange::Play {
+                file: "BGM/Battle.ogg".into(),
+                volume: 110,
+                pitch: 90,
+                fade: 20,
+                start: 0,
+                loop_start: 0,
+                pan: 0,
+            }),
+            AudioRequest::Bgs {
+                channel: -1,
+                change: BgmChange::Stop { fade: 20 },
+            },
+        ]
     );
     // A missing save loads nothing; the event goes on in the same turn.
     let (mut interpreter, mut world) = run(&[command(220, &[1, 5]), add(1, 1)]);
@@ -802,5 +809,144 @@ fn db_file_io_loads_csv_rows_into_the_type_and_reports_success() {
             ("Bow".into(), 20),
             ("Map".into(), 5)
         ]
+    );
+}
+
+/// A background sound `command 140` started, as the interpreter's `playing_bgs` and a save hold it.
+fn rain(volume: i32) -> wolf_core::SavedBgs {
+    wolf_core::SavedBgs {
+        file: "BGS/rain.ogg".to_owned(),
+        volume,
+        pitch: 100,
+        pan: 0,
+        number: None,
+    }
+}
+
+#[test]
+fn the_background_sounds_playing_are_saved_and_come_back_on_a_load() {
+    let sound = |args: &[i32], file: &str| EventCommand {
+        str_args: vec![WolfString::new(file)],
+        ..command(140, args)
+    };
+    let memory = wolf_core::save::MemorySaves::new();
+    let world = EventWorld {
+        saves: Saves::new(Rc::new(memory.clone())),
+        ..EventWorld::default()
+    };
+    let commands = [
+        // BGS files on channels 0 and 2, then channel 0 stops again.
+        sound(&[0x0200_0010, 5, 0, 0, 60, 100, 0, 0, 0], "BGS/wind.ogg"),
+        sound(&[0x0200_0010, 5, 0, 0, 80, 100, 0, 0, 2], "BGS/rain.ogg"),
+        sound(&[0x00FF_FF10, 5, 0, 0, 0, 0, 0, 0, 0], ""),
+        save_name("Save/Slot.sav"),
+        command(220, &[0, 3_000_005]),
+    ];
+    let mut world = run_to_end(&commands, world);
+    assert_eq!(world.playing_bgs.keys().copied().collect::<Vec<_>>(), [2]);
+    let saved = SaveData::from_bytes(
+        &memory.file("Save/Slot.sav").unwrap(),
+        WolfEncoding::ShiftJis,
+    )
+    .unwrap();
+    assert_eq!(saved.bgs.into_iter().collect::<Vec<_>>(), [(2, rain(80))]);
+
+    // The sounds change, then the load puts the saved ones back: every channel stops, then
+    // channel 2 plays again over the load's 20 frames.
+    world.playing_bgs.insert(1, rain(10));
+    world.audio_requests.clear();
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(
+        SCOPE,
+        &[save_name("Save/Slot.sav"), command(220, &[1, 3_000_005])],
+    );
+    assert!(matches!(
+        interpreter.resume(NONE, &mut world),
+        Some(InterpreterSignal::GameLoaded { .. })
+    ));
+    assert_eq!(
+        world.playing_bgs.into_iter().collect::<Vec<_>>(),
+        [(2, rain(80))]
+    );
+    assert_eq!(
+        world.audio_requests[1..],
+        [
+            AudioRequest::Bgs {
+                channel: -1,
+                change: BgmChange::Stop { fade: 20 },
+            },
+            AudioRequest::Bgs {
+                channel: 2,
+                change: BgmChange::Play {
+                    file: "BGS/rain.ogg".into(),
+                    volume: 80,
+                    pitch: 100,
+                    fade: 20,
+                    start: 0,
+                    loop_start: 0,
+                    pan: 0,
+                },
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_map_load_stops_the_other_channels_and_sets_channel_0() {
+    use wolf_core::audio::MAP_BGS_FADE;
+    let databases = |maps: &[(i32, &str)]| wolf_core::Databases {
+        system: Some(wolf_core::test_support::test_system_database_with_bgs(
+            maps,
+            &[("BGS/rain.ogg", 80, 100)],
+        )),
+        ..wolf_core::Databases::default()
+    };
+    let play = |file: &str, volume| AudioRequest::Bgs {
+        channel: 0,
+        change: BgmChange::Play {
+            file: file.into(),
+            volume,
+            pitch: 100,
+            fade: MAP_BGS_FADE,
+            start: 0,
+            loop_start: 0,
+            pan: 0,
+        },
+    };
+    let stop = |channel| AudioRequest::Bgs {
+        channel,
+        change: BgmChange::Stop { fade: MAP_BGS_FADE },
+    };
+    // Maps: 0 "no change", 1 none, 2 list row 0, 3 the file field.
+    let mut world = EventWorld {
+        databases: databases(&[(-2, ""), (-1, ""), (0, ""), (-3, "SE/ka.ogg\r\n70")]),
+        ..EventWorld::default()
+    };
+    world.playing_bgs.insert(0, rain(80));
+    world.playing_bgs.insert(3, rain(20));
+    assert_eq!(world.start_map_bgs(0), []);
+    assert_eq!(world.playing_bgs.len(), 2, "no change keeps both");
+    assert_eq!(
+        world.start_map_bgs(9),
+        [],
+        "a map without settings keeps them"
+    );
+    // No sound: channel 3 stops, then channel 0.
+    assert_eq!(world.start_map_bgs(1), [stop(3), stop(0)]);
+    assert!(world.playing_bgs.is_empty());
+    assert_eq!(world.start_map_bgs(1), [], "nothing is playing to stop");
+    // A list row: plays on channel 0, and a second load of the same map leaves it alone.
+    assert_eq!(world.start_map_bgs(2), [play("BGS/rain.ogg", 80)]);
+    assert_eq!(world.playing_bgs.get(&0).map(|b| b.number), Some(Some(0)));
+    assert_eq!(world.start_map_bgs(2), []);
+    // The file field replaces it.
+    assert_eq!(world.start_map_bgs(3), [play("SE/ka.ogg", 70)]);
+    assert_eq!(
+        world
+            .playing_bgs
+            .into_iter()
+            .map(|(c, b)| (c, b.file))
+            .collect::<Vec<_>>(),
+        [(0, "SE/ka.ogg".to_owned())]
     );
 }

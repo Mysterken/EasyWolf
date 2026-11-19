@@ -118,8 +118,8 @@ pub mod test_support;
 
 pub use animation::event_sheet_column;
 pub use audio::{
-    AudioEngine, AudioMixer, AudioRequest, BgmChange, BgmTrack, NullAudio, RecordingAudio,
-    SoundEffect,
+    AudioEngine, AudioMixer, AudioRequest, BgmChange, BgmTrack, MapBgs, NullAudio, RecordingAudio,
+    SoundEffect, map_bgs,
 };
 pub use character_effect::{
     CharacterChange, CharacterChangeRequest, CharacterEffect, CharacterEffectRequest,
@@ -164,8 +164,8 @@ pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
 pub use random::{RandomSource, SeededRandom, SharedRandom};
 pub use save::{
     MapTiles, MapTileset, MemorySaves, NATIVE_MAGICS, NativeBase, NativePicture, NativeSave,
-    NativeSkip, NativeTail, SaveData, SaveEntropy, SaveFileInfo, SaveFiles, SaveWrite, SavedEvent,
-    Saves,
+    NativeSkip, NativeTail, SaveData, SaveEntropy, SaveFileInfo, SaveFiles, SaveWrite, SavedBgs,
+    SavedEvent, Saves,
 };
 pub use scene_manifest::{SceneDependencies, extract_scene_dependencies};
 pub use string_command::{

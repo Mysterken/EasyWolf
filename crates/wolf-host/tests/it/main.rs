@@ -2,6 +2,7 @@
 //! and gigabytes on a shared machine. Run one file with `just t wolf-host -E 'test(<file>::)'`.
 //! Tests that need a process of their own stay beside this directory (`crash_hook`).
 
+mod bgs_map_load;
 mod choice_drag;
 mod click_move;
 mod common_event_names;

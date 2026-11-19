@@ -161,6 +161,30 @@ pub(super) fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
         },
     }
 }
+/// The background sounds a loaded save plays: every channel playing stops, then each channel the
+/// save held plays again, all with the load's music fade.
+pub(super) fn load_bgs(data: &SaveData) -> Vec<AudioRequest> {
+    let stop = AudioRequest::Bgs {
+        channel: -1,
+        change: BgmChange::Stop {
+            fade: LOAD_MUSIC_FADE,
+        },
+    };
+    std::iter::once(stop)
+        .chain(data.bgs.iter().map(|(&channel, bgs)| AudioRequest::Bgs {
+            channel,
+            change: BgmChange::Play {
+                file: bgs.file.clone(),
+                volume: bgs.volume,
+                pitch: bgs.pitch,
+                fade: LOAD_MUSIC_FADE,
+                start: 0,
+                loop_start: 0,
+                pan: bgs.pan,
+            },
+        }))
+        .collect()
+}
 /// Puts a loaded save's state into the world: its variables (the
 /// read-only system variables the host sets are kept), every common
 /// event's self variables, the party, and, from a Game.exe save, the

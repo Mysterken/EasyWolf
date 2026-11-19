@@ -1085,6 +1085,7 @@ impl EngineHost {
             host.mixer.play_bgm_now(host.audio.as_ref(), bgm);
         }
         if let Some(map_id) = loaded.map_id {
+            host.change_bgs(map_id);
             host.change_panorama(map_id);
         }
         host.update_camera();

@@ -854,6 +854,7 @@ fn state(map_id: i32) -> NativeState {
         bgm_volume: 80,
         bgm_pitch: 120,
         bgm_pan: -30,
+        bgs: std::collections::BTreeMap::new(),
         play_seconds: Some(79),
         play_frames: Some(3622),
         tiles: None,
