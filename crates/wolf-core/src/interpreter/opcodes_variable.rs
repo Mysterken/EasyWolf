@@ -903,9 +903,9 @@ pub(super) fn apply_database_operation(command: &EventCommand, scope: &mut Scope
         return reset_database(&address, kind, scope.dbs);
     }
     match (mode, flags & 0x0F) {
-        // Read the cell into `value`; Game.exe does not look at the low
-        // nibble of a read's flags.
-        (1, _) => return read_database_cell(command, scope, kind, &address, op),
+        // Read the cell into `value`; with the low nibble 1 ("Use Variable[X]")
+        // `value` is the variable whose value names the one that takes the read.
+        (1, low) => return read_database_cell(command, scope, kind, &address, (op, low)),
         // Write `value` (a number, or a string reference) to the cell; with the low nibble 1
         // ("Use Variable[X]") `value` names the variable whose value names the one written.
         (0, low @ (0 | 1)) => {
@@ -946,11 +946,21 @@ fn read_database_cell(
     scope: &mut Scope<'_>,
     kind: DbKind,
     address: &DbAddress<'_>,
-    op: i32,
+    (op, low): (i32, i32),
 ) -> bool {
     let args = &command.int_args;
     let Some(&dest) = args.get(4) else {
         return false;
+    };
+    let dest = if low == 1 {
+        let reference = scope.get_int(dest);
+        if reference < FIRST_REFERENCE {
+            reference.saturating_add(NORMAL_VARIABLE_BASE)
+        } else {
+            reference
+        }
+    } else {
+        dest
     };
     if let Some(read) = scope.dbs.name_read(kind, address)
         && store_name_read(scope, dest, op, read)

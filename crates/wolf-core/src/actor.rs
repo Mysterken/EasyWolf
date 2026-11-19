@@ -36,7 +36,7 @@ use wolf_parsers::{MovementRoute, RouteCommand};
 
 use crate::animation::{
     DEFAULT_STEP_ACCUMULATION, IDLE_ACCUMULATION, WALK_ACCUMULATION, animation_threshold,
-    idle_pattern, next_cycle_index,
+    idle_pattern, neutral_column, next_cycle_index,
 };
 use crate::character_effect::CharacterEffects;
 use crate::character_path::{LARGE_BUDGET, Mover, Next, Plan, REPLAN};
@@ -296,6 +296,10 @@ pub struct CharacterSettings {
     /// Settings byte 2, "Character Movement Direction": 8 or 4;
     /// random moves and faces do nothing with any other value.
     pub directions: u8,
+    /// Settings byte 7, patterns per facing of the character sheets: `3`
+    /// (the default) or `5`. Sets the animation cycle's length (4 or 8
+    /// steps) and the neutral column (1 or 2).
+    pub pattern_count: u8,
 }
 
 impl Default for CharacterSettings {
@@ -305,6 +309,7 @@ impl Default for CharacterSettings {
         Self {
             diagonal_sprites: false,
             directions: 4,
+            pattern_count: crate::animation::DEFAULT_PATTERN_COUNT,
         }
     }
 }
@@ -996,7 +1001,12 @@ impl EventActor {
                 return self.body.animation_column();
             }
         } else if self.has_option(page_options::IDLE_ANIMATION) {
-            return idle_pattern(1, self.body.cycle_index);
+            let pattern_count = self.body.pattern_count;
+            return idle_pattern(
+                pattern_count,
+                neutral_column(pattern_count),
+                self.body.cycle_index,
+            );
         }
         usize::from(self.pattern)
     }
@@ -1288,7 +1298,8 @@ impl EventActor {
         };
         self.body.accumulator += rate * f64::from(step);
         if self.body.accumulator > animation_threshold(self.animation_frequency) {
-            self.body.cycle_index = next_cycle_index(self.body.cycle_index);
+            self.body.cycle_index =
+                next_cycle_index(self.body.pattern_count, self.body.cycle_index);
             self.body.accumulator = 0.0;
         }
     }
@@ -1305,7 +1316,8 @@ impl EventActor {
         }
         self.body.accumulator += IDLE_ACCUMULATION * f64::from(step);
         if self.body.accumulator > animation_threshold(self.animation_frequency) {
-            self.body.cycle_index = next_cycle_index(self.body.cycle_index);
+            self.body.cycle_index =
+                next_cycle_index(self.body.pattern_count, self.body.cycle_index);
             self.body.accumulator = 0.0;
         }
     }

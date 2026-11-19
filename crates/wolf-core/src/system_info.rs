@@ -122,6 +122,9 @@ const SETTING_DEFAULT_HITBOX: usize = 9;
 /// `Game.dat` settings byte holding "Character Sprite Direction" (8:
 /// "8-Directional", read by the character constructor).
 const SETTING_SPRITE_DIRECTIONS: usize = 1;
+/// `Game.dat` settings byte holding the patterns per facing of the character
+/// sheets (5: 5-pattern sheets, any other value: the standard 3).
+const SETTING_PATTERN_COUNT: usize = 7;
 /// `Game.dat` settings byte holding "Character Movement Direction" (4 or 8;
 /// read by random moves and faces).
 const SETTING_MOVE_DIRECTIONS: usize = 2;
@@ -876,6 +879,10 @@ impl SystemInfo {
                     .map_or(defaults.character_settings.diagonal_sprites, |b| b == 8),
                 directions: setting(SETTING_MOVE_DIRECTIONS)
                     .unwrap_or(defaults.character_settings.directions),
+                pattern_count: setting(SETTING_PATTERN_COUNT).map_or(
+                    defaults.character_settings.pattern_count,
+                    crate::animation::normalize_pattern_count,
+                ),
             },
             // Settings that stop short of byte 39 (v2.0x to v2.30) predate the switch, and those
             // games' volume 0 already plays at full.

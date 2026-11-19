@@ -65,6 +65,9 @@ pub struct RenderEntity<'a> {
     /// Character sheets hold the diagonal facings in 6 columns
     /// (`sheet_columns`): Game.dat's settings byte 1 is 8.
     pub diagonal_sprites: bool,
+    /// Patterns per facing of the character sheets, `3` or `5`: Game.dat's
+    /// settings byte 7 (`sheet_frame_rect`).
+    pub pattern_count: u32,
     /// How the sheet is cut, from its file name ([`SheetLayout::from_path`]).
     pub layout: SheetLayout,
     /// The character stands: no step under way and not in the walking pose.
@@ -100,6 +103,7 @@ impl<'a> RenderEntity<'a> {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            pattern_count: 3,
             layout: SheetLayout::Normal,
             idle: player.is_idle(),
             bush: false,
@@ -123,6 +127,7 @@ impl<'a> RenderEntity<'a> {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            pattern_count: 3,
             layout: SheetLayout::Normal,
             idle: !follower.is_moving,
             bush: false,
@@ -136,6 +141,16 @@ impl<'a> RenderEntity<'a> {
     pub fn with_diagonal_sprites(self, diagonal_sprites: bool) -> Self {
         Self {
             diagonal_sprites,
+            ..self
+        }
+    }
+
+    /// This entity with its sheet cut into `pattern_count` patterns per
+    /// facing (`3` or `5`, [`Self::pattern_count`]).
+    #[must_use]
+    pub fn with_pattern_count(self, pattern_count: u32) -> Self {
+        Self {
+            pattern_count,
             ..self
         }
     }
@@ -311,6 +326,7 @@ impl<'a> RenderEntity<'a> {
             lift: 0.0,
             shadow: None,
             diagonal_sprites: false,
+            pattern_count: 3,
             layout: SheetLayout::from_path(name),
             idle: actor.is_none_or(|actor| actor.body.is_idle()),
             bush: false,
@@ -363,6 +379,7 @@ impl<'a> RenderEntity<'a> {
             facing,
             column,
             self.idle,
+            self.pattern_count,
         )
     }
 

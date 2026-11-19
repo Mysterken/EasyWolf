@@ -33,6 +33,28 @@ pub fn sheet_columns(diagonal_sprites: bool) -> u32 {
     }
 }
 
+/// The patterns per facing a `Game.dat` settings byte 7 selects: `5`, else
+/// the standard `3`.
+pub const fn normalize_pattern_count(pattern_count: u32) -> u32 {
+    if pattern_count == WIDE_WALK_PATTERNS {
+        WIDE_WALK_PATTERNS
+    } else {
+        WALK_PATTERNS
+    }
+}
+
+/// [`sheet_columns`] of a plain sheet with `pattern_count` patterns per
+/// facing (`3` or `5`, any other value counts as `3`): `P` columns, `2 * P`
+/// with the diagonal block.
+pub const fn sheet_columns_for(diagonal_sprites: bool, pattern_count: u32) -> u32 {
+    let patterns = normalize_pattern_count(pattern_count);
+    if diagonal_sprites {
+        patterns * 2
+    } else {
+        patterns
+    }
+}
+
 /// Where a facing is drawn in a character sheet: one of 4 rows, in the
 /// cardinal (left) or diagonal (right) half of an 8-direction sheet.
 ///
@@ -184,14 +206,23 @@ impl SheetLayout {
         }
     }
 
-    /// Frame columns of the sheet: the cardinal block, and with
+    /// Frame columns of a 3-pattern sheet: the cardinal block, and with
     /// `diagonal_sprites` the same again for the diagonal facings.
     pub const fn columns(self, diagonal_sprites: bool) -> u32 {
+        self.columns_for(diagonal_sprites, WALK_PATTERNS)
+    }
+
+    /// Frame columns of a sheet with `pattern_count` patterns per facing
+    /// (`3` or `5`, any other value counts as `3`): `P` for a plain sheet,
+    /// `P + 1` for `T.png`, `2 * P` for `TX.png` and `1` for `$.png`, doubled
+    /// with `diagonal_sprites` (except `$.png`).
+    pub const fn columns_for(self, diagonal_sprites: bool, pattern_count: u32) -> u32 {
+        let patterns = normalize_pattern_count(pattern_count);
         let block = match self {
             Self::SingleGraphic => return 1,
-            Self::SeparatedStand => WALK_PATTERNS + 1,
-            Self::IdleWalkAnim => WALK_PATTERNS * 2,
-            Self::Normal => WALK_PATTERNS,
+            Self::SeparatedStand => patterns + 1,
+            Self::IdleWalkAnim => patterns * 2,
+            Self::Normal => patterns,
         };
         if diagonal_sprites { block * 2 } else { block }
     }
@@ -205,23 +236,34 @@ impl SheetLayout {
     }
 }
 
-/// Walk patterns per facing.
+/// Walk patterns per facing of a standard sheet.
 const WALK_PATTERNS: u32 = SPRITE_SHEET_COLS;
+
+/// Walk patterns per facing of a 5-pattern sheet (`Game.dat` settings byte 7
+/// is 5).
+const WIDE_WALK_PATTERNS: u32 = 5;
 
 /// Source rectangle of the frame of a sheet of `layout`: `sheet_width` x
 /// `sheet_height`, cut into the layout's grid (`diagonal_sprites` adds the
-/// diagonal block on the right). `pattern` is the animation pattern `0..3`
-/// and `is_idle` says the character stands (no step, no walking pose).
+/// diagonal block on the right). `pattern` is the animation pattern
+/// `0..pattern_count` and `is_idle` says the character stands (no step, no
+/// walking pose). `pattern_count` is `P`, the patterns per facing: `3` or
+/// `5` (`Game.dat` settings byte 7; any other value counts as `3`).
 /// `None` if the sheet is too small to slice.
 ///
 /// - [`SheetLayout::Normal`]: column `pattern` (clamped to the last).
-/// - [`SheetLayout::SeparatedStand`]: column 0 standing, else `1 + pattern`.
-/// - [`SheetLayout::IdleWalkAnim`]: column `pattern` standing, else
-///   `3 + pattern`.
+/// - [`SheetLayout::SeparatedStand`]: column 0 standing, else
+///   `1 + pattern % P`.
+/// - [`SheetLayout::IdleWalkAnim`]: column `pattern % P` standing, else
+///   `P + pattern % P`.
 /// - [`SheetLayout::SingleGraphic`]: the whole image.
 ///
 /// A diagonal facing is cut from the diagonal block, and falls back to a
 /// cardinal row where the sheet has none.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the sheet's size, layout, facing, pattern and idle state are all inputs of one pure cut"
+)]
 pub fn sheet_frame_rect(
     sheet_width: u32,
     sheet_height: u32,
@@ -230,6 +272,7 @@ pub fn sheet_frame_rect(
     facing: SheetFacing,
     pattern: usize,
     is_idle: bool,
+    pattern_count: u32,
 ) -> Option<Rect> {
     if layout == SheetLayout::SingleGraphic {
         return (sheet_width > 0 && sheet_height > 0)
@@ -238,9 +281,9 @@ pub fn sheet_frame_rect(
     // A plain sheet whose width does not divide into the diagonal grid is
     // cut without it ([`sheet_columns`]).
     let columns = if layout == SheetLayout::Normal {
-        sheet_columns(diagonal_sprites)
+        sheet_columns_for(diagonal_sprites, pattern_count)
     } else {
-        layout.columns(diagonal_sprites)
+        layout.columns_for(diagonal_sprites, pattern_count)
     };
     let rows = layout.rows();
     let frame_w = sheet_width / columns;
@@ -248,13 +291,13 @@ pub fn sheet_frame_rect(
     if frame_w == 0 || frame_h == 0 {
         return None;
     }
-    let has_diagonal_block = columns == layout.columns(true);
+    let has_diagonal_block = columns == layout.columns_for(true, pattern_count);
     let (base, row) = if has_diagonal_block && facing.diagonal {
         (columns / 2, facing.row)
     } else {
         (0, facing.cardinal_row())
     };
-    let walk = WALK_PATTERNS as usize;
+    let walk = usize::try_from(normalize_pattern_count(pattern_count)).unwrap_or(3);
     let in_block = match layout {
         SheetLayout::SeparatedStand if is_idle => 0,
         SheetLayout::SeparatedStand => 1 + pattern % walk,
@@ -412,7 +455,8 @@ mod tests {
                 true,
                 SheetFacing::cardinal(0),
                 1,
-                false
+                false,
+                3
             ),
             Some(Rect::new(42, 0, 42, 34))
         );
@@ -619,6 +663,7 @@ mod tests {
                 facing,
                 pattern,
                 idle,
+                3,
             )
         };
         let down = SheetFacing::cardinal(0);
@@ -663,6 +708,7 @@ mod tests {
             down_right,
             0,
             true,
+            3,
         );
         assert_eq!(plain, Some(Rect::new(0, 48, 48, 24)));
     }
@@ -678,6 +724,7 @@ mod tests {
                 SheetFacing::cardinal(0),
                 pattern,
                 idle,
+                3,
             )
         };
         // Twelve columns of 24 px: idling 0..=2, walking 3..=5.
@@ -695,6 +742,7 @@ mod tests {
             },
             1,
             true,
+            3,
         );
         assert_eq!(diagonal, Some(Rect::new(6 * 24 + 24, 48, 24, 24)));
     }
@@ -709,6 +757,7 @@ mod tests {
             SheetFacing::cardinal(2),
             2,
             false,
+            3,
         );
         assert_eq!(rect, Some(Rect::new(0, 0, 48, 64)));
     }
@@ -727,7 +776,8 @@ mod tests {
                             diagonal,
                             facing,
                             column,
-                            column == 1
+                            column == 1,
+                            3
                         ),
                         facing_frame_rect(width, 128, column, facing, diagonal),
                         "{width} wide, diagonal {diagonal}, row {row}, column {column}"
@@ -740,7 +790,7 @@ mod tests {
             diagonal: true,
         };
         assert_eq!(
-            sheet_frame_rect(144, 128, SheetLayout::Normal, true, down_left, 2, false),
+            sheet_frame_rect(144, 128, SheetLayout::Normal, true, down_left, 2, false, 3),
             facing_frame_rect(144, 128, 2, down_left, true)
         );
     }

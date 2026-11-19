@@ -1046,6 +1046,8 @@ impl EngineHost {
         host.events.event_speed_table = loaded.system_info.event_speed_table;
         host.player.speed_table = loaded.system_info.hero_speed_table;
         host.player.tile_size = host.events.tile_size;
+        host.player
+            .set_pattern_count(loaded.system_info.character_settings.pattern_count);
         host.events.world.pictures.set_legacy_move(
             loaded.system_info.legacy_windows || loaded.system_info.short_settings,
         );

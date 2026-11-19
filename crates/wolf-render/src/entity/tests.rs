@@ -29,6 +29,7 @@ fn sheet_entity(texture: &Texture, tile_y: f32) -> RenderEntity<'_> {
         lift: 0.0,
         shadow: None,
         diagonal_sprites: false,
+        pattern_count: 3,
         layout: SheetLayout::Normal,
         idle: true,
         bush: false,
@@ -539,6 +540,7 @@ fn sheet_at<'a>(texture: &'a Texture, shadow: &'a Texture, height: i32) -> Rende
             height,
         }),
         diagonal_sprites: false,
+        pattern_count: 3,
         layout: SheetLayout::Normal,
         idle: true,
         bush: false,
@@ -869,6 +871,7 @@ fn a_separated_stand_sheet_draws_one_24_pixel_body() {
     let sheet = Texture::from_rgba(w, h, vec![Color::RED; (w * h) as usize]).unwrap();
     let entity = RenderEntity {
         diagonal_sprites: true,
+        pattern_count: 3,
         layout: SheetLayout::from_path("CharaChip/ユゥ華奢T.png"),
         ..sheet_entity(&sheet, 0.0)
     };

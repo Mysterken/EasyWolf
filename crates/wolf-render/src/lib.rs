@@ -102,7 +102,7 @@ pub use scene::{
 };
 pub use sprite::{
     SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, SheetLayout,
-    draw_player, sheet_columns, sheet_frame_rect,
+    draw_player, normalize_pattern_count, sheet_columns, sheet_columns_for, sheet_frame_rect,
 };
 pub use tap_ring::TapRing;
 pub use text_layout::{PlacedGlyph, PlacedImage, PlacedRuby, TextLayout};
