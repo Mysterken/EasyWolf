@@ -63,9 +63,21 @@ pub enum TraceIndex {
     Slot(u32),
     /// Slot `slot` of the variables another event or common event owns (a map event's ID, or a
     /// common event's ID).
-    Owned { owner: u32, slot: u32 },
+    Owned {
+        /// The owning map event's or common event's ID.
+        owner: u32,
+        /// The slot in the owner's variables.
+        slot: u32,
+    },
     /// A database cell: type, data (row) and field indices.
-    Cell { ty: u32, data: u32, field: u32 },
+    Cell {
+        /// The database type index.
+        ty: u32,
+        /// The data (row) index.
+        data: u32,
+        /// The field index.
+        field: u32,
+    },
 }
 
 impl fmt::Display for TraceIndex {
@@ -81,7 +93,9 @@ impl fmt::Display for TraceIndex {
 /// A value a variable held or was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraceValue<'a> {
+    /// A number.
     Int(i32),
+    /// A string.
     Text(&'a str),
 }
 
@@ -107,9 +121,13 @@ pub struct CommandTrace<'a> {
 /// One variable write a command made, with the entry's value before and after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VarWriteTrace<'a> {
+    /// The table written.
     pub space: TraceSpace,
+    /// The entry written.
     pub index: TraceIndex,
+    /// The value before the write.
     pub old: TraceValue<'a>,
+    /// The value after the write.
     pub new: TraceValue<'a>,
 }
 
@@ -146,9 +164,11 @@ pub struct WaitTrace {
 /// The state at the end of one update tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TickTrace<'a> {
+    /// The hero.
     pub hero: ObjectTrace,
     /// The map's events in map order.
     pub events: &'a [ObjectTrace],
+    /// What the interpreters wait for.
     pub wait: WaitTrace,
 }
 
