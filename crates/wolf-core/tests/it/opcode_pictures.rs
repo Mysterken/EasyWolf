@@ -452,6 +452,33 @@ fn info_field_8_hit_tests_the_picture_at_the_mouse_position() {
 }
 
 #[test]
+fn a_move_of_the_same_run_changes_where_the_pointer_hits_the_picture() {
+    // A text picture "1234" (24 x 12) at (40, 30), moved to (100, 80) and zoomed to 200 % in the
+    // same run: the pointer test of the next command sees the moved, scaled screen bounds
+    // (48 x 24 from the top-left anchor) and no longer the first place.
+    let hover_at = |mouse: (i32, i32)| {
+        let mut world = EventWorld {
+            metrics: Metrics::new(Rc::new(TestMetrics)),
+            ..EventWorld::default()
+        };
+        world.variables.system.insert(71, mouse.0);
+        world.variables.system.insert(72, mouse.1);
+        let commands = [
+            picture(&[0x20, 7, 0, 0, 0, 1, 255, 40, 30], "1234"),
+            picture(&[1, 7, 0, SAME, SAME, SAME, SAME, 100, 80, 200], ""),
+            command(124, &[2_000_000, 0x4000, 7, 8]),
+        ];
+        let world = run_to_end(&commands, world);
+        world.variables.get_int(SCOPE, 2_000_000)
+    };
+    assert_eq!(hover_at((100, 80)), 1, "the new corner");
+    assert_eq!(hover_at((147, 103)), 1, "the far corner at double size");
+    assert_eq!(hover_at((148, 103)), 0, "past the scaled width");
+    assert_eq!(hover_at((147, 104)), 0, "past the scaled height");
+    assert_eq!(hover_at((45, 35)), 0, "the place before the move");
+}
+
+#[test]
 fn free_transform_pictures_take_their_corners_and_read_them_back() {
     use wolf_core::picture::Corners;
     let mut world = EventWorld {

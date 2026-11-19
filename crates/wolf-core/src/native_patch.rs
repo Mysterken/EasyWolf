@@ -19,10 +19,10 @@ use wolf_parsers::{DbRawDataRow, DbTypeDat};
 use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE, v200_picture};
 use crate::native_stream::{
-    BgsChannelState, CdbRow, CdbType, Character, EventTail, MOVE_SPEED_AT, MapEvent, NativeStream,
-    Picture, RawText, SystemPart, V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT,
-    V200_SYSTEM_RUN, V200_WINDOW_AT, V200_WINDOW_VARIABLES, v200_follower_spacing_at, word_run_mut,
-    write_system_fields,
+    BGM_LEVELS_RUN, BgsChannelState, CdbRow, CdbType, Character, EventTail, MOVE_SPEED_AT,
+    MapEvent, NativeStream, Picture, RawText, SystemPart, V200_FOG_AT, V200_FOG_VARIABLES,
+    V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT, V200_WINDOW_VARIABLES,
+    v200_follower_spacing_at, word_run_mut, write_system_fields,
 };
 use crate::picture::{Anchor, BlendMode, PictureSource, RestoredPicture};
 use crate::save::{
@@ -401,6 +401,18 @@ impl NativeStream {
                 }
                 SystemPart::Bgm(bgm) => text.keep(bgm, &data.bgm_file),
                 SystemPart::Raw(raw) => {
+                    // The other layouts hold the music's volume, pitch and pan in a run of four
+                    // words after its name (the third, its position, stays as the base has it).
+                    if raw.name == BGM_LEVELS_RUN
+                        && let Some(levels) = music_levels(data)
+                        && let Some([volume, pitch, _, pan]) = word_run_mut(&mut raw.bytes, 0, 4)
+                    {
+                        *volume = levels.0.to_le_bytes();
+                        *pitch = levels.1.to_le_bytes();
+                        if let Some(set) = levels.2 {
+                            *pan = set.to_le_bytes();
+                        }
+                    }
                     // The `0x7D` record holds the seconds as a `u32` at byte 2 and no frame
                     // counter; the other bytes stay as the base has them.
                     if raw.name == V200_SYSTEM_RUN
@@ -524,17 +536,7 @@ impl NativeStream {
         } else {
             RawText::from_text(&data.bgm_file, text.0)
         };
-        let levels = match data.bgm_levels {
-            Some(levels) => Some((levels.volume, levels.pitch)),
-            None if !data.bgm_file.is_empty() => {
-                let pitch = data.variables.system_var(SYSTEM_BGM_PITCH);
-                Some((
-                    data.variables.system_var(SYSTEM_BGM_VOLUME),
-                    if pitch > 0 { pitch } else { 100 },
-                ))
-            }
-            None => None,
-        };
+        let levels = music_levels(data).map(|(volume, pitch, _)| (volume, pitch));
         self.system.set_v200_music(file, levels);
     }
 
@@ -985,6 +987,24 @@ fn write_picture(
     out
 }
 
+/// The volume, pitch and pan (when the save held them) the music of `data` plays at: the levels
+/// of the save that was loaded, or, for music the engine started, system variables 95 and 96.
+/// `None` without music or levels, so the base's words stand.
+fn music_levels(data: &SaveData) -> Option<(i32, i32, Option<i32>)> {
+    match data.bgm_levels {
+        Some(levels) => Some((levels.volume, levels.pitch, Some(levels.pan))),
+        None if !data.bgm_file.is_empty() => {
+            let pitch = data.variables.system_var(SYSTEM_BGM_PITCH);
+            Some((
+                data.variables.system_var(SYSTEM_BGM_VOLUME),
+                if pitch > 0 { pitch } else { 100 },
+                None,
+            ))
+        }
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1280,6 +1300,26 @@ mod tests {
         stopped.patch_system(&SaveData::default(), text);
         assert_eq!(stopped.system.bgm().map(|b| b.0), Some(vec![0]));
         assert_eq!(stopped.system.bgm_levels(), base);
+    }
+
+    #[test]
+    fn a_save_of_the_other_layouts_holds_the_music_levels_the_engine_plays() {
+        let text = Text(WolfEncoding::Utf8);
+        let mut data = SaveData {
+            bgm_file: "BGM/town.ogg".to_owned(),
+            ..SaveData::default()
+        };
+        data.variables.system.insert(SYSTEM_BGM_VOLUME, 90);
+        data.variables.system.insert(SYSTEM_BGM_PITCH, 110);
+        for layout in [StateLayout::Version224, StateLayout::Version300Utf8] {
+            let mut stream = NativeStream::fresh(layout, WolfEncoding::Utf8, None).unwrap();
+            let base = stream.system.bgm_levels().unwrap();
+            stream.patch_system(&data, text);
+            let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+            let levels = reread.system.bgm_levels().unwrap();
+            assert_eq!((levels.volume, levels.pitch), (90, 110), "{layout:?}");
+            assert_eq!(levels.pan, base.pan, "{layout:?}: pan untouched");
+        }
     }
 
     #[test]

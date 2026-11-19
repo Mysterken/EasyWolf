@@ -1184,6 +1184,15 @@ fn trunc_to_i32(value: f64) -> i32 {
     truncated
 }
 
+/// `value * percent / 100` in `i64`, saturated to `i32`'s bounds.
+fn percent_of(value: i32, percent: i32) -> i32 {
+    let product = i64::from(value)
+        .saturating_mul(i64::from(percent))
+        .checked_div(i64::from(FULL_PERCENT))
+        .unwrap_or(0);
+    i32::try_from(product).unwrap_or(if product < 0 { i32::MIN } else { i32::MAX })
+}
+
 /// Pixel sizes the engine cannot work out alone: the host loads the images
 /// and lays out the text.
 pub trait PictureMetrics {
@@ -1438,9 +1447,7 @@ pub struct HoverView {
 fn spread(p: i32, centre: i32, percent: i32) -> i32 {
     let gap = f64::from(p) - f64::from(centre);
     let add = gap * f64::from(percent.saturating_sub(FULL_PERCENT)) / f64::from(FULL_PERCENT);
-    #[allow(clippy::cast_possible_truncation)]
-    let add = add.round() as i32;
-    p.saturating_add(add)
+    p.saturating_add(trunc_to_i32(add.round()))
 }
 
 impl Picture {
@@ -1454,30 +1461,19 @@ impl Picture {
         let mut look = self.look;
         let (dx, dy) = self.effects.zoom_delta();
         if (dx, dy) != (0.0, 0.0) {
-            let add = |percent: i32, delta: f64| {
-                #[allow(clippy::cast_possible_truncation)]
-                let sum = (f64::from(percent) + delta).round() as i32;
-                sum
-            };
+            let add = |percent: i32, delta: f64| trunc_to_i32((f64::from(percent) + delta).round());
             look.zoom_width = add(look.zoom_width, dx);
             look.zoom_height = add(look.zoom_height, dy);
         }
         if let Some(zoom) = self.effects.zoom() {
-            let times = |percent: i32| {
-                let product =
-                    i64::from(percent) * i64::from(zoom.percent) / i64::from(FULL_PERCENT);
-                i32::try_from(product).unwrap_or(i32::MAX)
-            };
+            let times = |percent: i32| percent_of(percent, zoom.percent);
             look.zoom_width = times(look.zoom_width);
             look.zoom_height = times(look.zoom_height);
         }
         // The relative effects (types 12..=14) scale and turn the picture on its own, without
         // spreading it about a screen point as type 4 does.
         let (rel_x, rel_y) = self.effects.rel_zoom();
-        let scaled = |percent: i32, rel: i32| {
-            let product = i64::from(percent) * i64::from(rel) / i64::from(FULL_PERCENT);
-            i32::try_from(product).unwrap_or(i32::MAX)
-        };
+        let scaled = |percent: i32, rel: i32| percent_of(percent, rel);
         look.zoom_width = scaled(look.zoom_width, rel_x);
         look.zoom_height = scaled(look.zoom_height, rel_y);
         look.angle = look.angle.saturating_add(self.effects.angle_delta());
@@ -1545,12 +1541,14 @@ impl Picture {
         );
         let (dx, dy) = self.anchor.top_left_offset(width, height);
         let (x, y) = self.to_screen((look.x, look.y), view.camera);
-        let (first_x, first_y) = (i64::from(x) + i64::from(dx), i64::from(y) + i64::from(dy));
-        #[allow(
-            clippy::arithmetic_side_effects,
-            reason = "sums of two `i32`s widened to `i64` cannot overflow"
-        )]
-        let (second_x, second_y) = (first_x + i64::from(width), first_y + i64::from(height));
+        let (first_x, first_y) = (
+            i64::from(x).saturating_add(i64::from(dx)),
+            i64::from(y).saturating_add(i64::from(dy)),
+        );
+        let (second_x, second_y) = (
+            first_x.saturating_add(i64::from(width)),
+            first_y.saturating_add(i64::from(height)),
+        );
         let within = |point: i32, a: i64, b: i64| {
             let point = i64::from(point);
             let (low, high) = (a.min(b), a.max(b));

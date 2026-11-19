@@ -19,6 +19,7 @@ mod movie_stand_in_wait;
 mod multi_target_smoke;
 mod native_save_other_map;
 mod native_save_pictures;
+mod native_save_roundtrip;
 mod native_save_writer;
 mod native_tiles;
 mod other_maps_self_variables;

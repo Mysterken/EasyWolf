@@ -509,7 +509,7 @@ pub(crate) const V200_WINDOW_VARIABLES: [u32; 4] = [1, 2, 3, 4];
 const V200_PICTURE_RUN: &str = "0x7D picture, after the text";
 
 /// The run of the system block that holds the music levels.
-const BGM_LEVELS_RUN: &str = "+0xa58 +0xa5c +0xa60 +0xd90";
+pub(crate) const BGM_LEVELS_RUN: &str = "+0xa58 +0xa5c +0xa60 +0xd90";
 /// The run of the system block that holds the active background sound channels: the count, then
 /// (channel, number) pairs.
 const BGS_NUMBERS_RUN: &str = "+0x8e4 records (key, value)";
@@ -1599,7 +1599,20 @@ impl MapRecord {
         w.i32(self.camera.1);
         w.u32(self.size.0);
         w.u32(self.size.1);
-        w.words(&self.tiles);
+        if self.tiles.is_empty() {
+            // The `0x7D` record has no `-1` marker to omit the grid with: a
+            // map whose grid is read from its file keeps its length as zeros,
+            // which `v200_map` reads back as omitted.
+            let count = usize::try_from(self.size.0)
+                .unwrap_or(0)
+                .saturating_mul(usize::try_from(self.size.1).unwrap_or(0))
+                .saturating_mul(usize::try_from(V200_LAYERS).unwrap_or(0));
+            for _ in 0..count {
+                w.i32(0);
+            }
+        } else {
+            w.words(&self.tiles);
+        }
         w.text32(&self.tileset_chip);
         for chip in &self.autotile_chips {
             w.text32(chip);
@@ -2565,7 +2578,13 @@ impl<'a> StateReader<'a> {
                 area.checked_mul(usize::try_from(side).ok()?)
             })
             .ok_or(StateError::Truncated)?;
-        let tiles = self.words_vec(tile_count)?;
+        let mut tiles = self.words_vec(tile_count)?;
+        // An all-zero grid is how the writer keeps an omitted one in a record
+        // that has no marker for it.
+        let tiles_from_map_file = tile_count > 0 && tiles.iter().all(|&tile| tile == 0);
+        if tiles_from_map_file {
+            tiles.clear();
+        }
         let tileset_chip = self.text32()?;
         let mut autotile_chips = Vec::new();
         for _ in 0..V200_AUTOTILES {
@@ -2586,7 +2605,7 @@ impl<'a> StateReader<'a> {
             camera,
             size,
             tiles,
-            tiles_from_map_file: false,
+            tiles_from_map_file,
             tileset_chip,
             autotile_chips,
             tag_table,

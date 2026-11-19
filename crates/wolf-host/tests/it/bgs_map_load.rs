@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
 use wolf_core::interpreter::OPCODE_SOUND;
-use wolf_core::{BgmTrack, MemorySaves, RecordingAudio};
+use wolf_core::{BgmTrack, HalfPoint, MemorySaves, RecordingAudio};
 use wolf_host::{EngineHost, MemoryFiles};
 use wolf_parsers::{
     DbDataEntry, DbFieldSchema, DbType, DbValueIndex, EventCommand, WolfDatabase, WolfString,
@@ -214,4 +214,66 @@ fn a_stopped_sound_is_not_saved() {
     let (mut host, _) = session(support::NATIVE_MAGIC, Some(saves));
     support::load_from(&mut host, 1);
     assert_eq!(bgs(&mut host, 0), None);
+}
+
+/// Command 140 playing `file` as the BGM at `volume` %, pitch 90 %.
+fn play_bgm(file: &str, volume: i32) -> EventCommand {
+    command_with_strings(
+        OPCODE_SOUND,
+        &[0x0200_0000, 0, 0, 0, volume, 90, 0, 0, 0],
+        &[file],
+    )
+}
+
+/// The system database of [`system_database`] with `rows` as the BGM and BGS columns of map IDs
+/// 0, 1, 2, ... (-1 stops, -2 keeps).
+fn database_with_columns(rows: &[(i32, i32)]) -> WolfDatabase {
+    let mut database = system_database();
+    database.types[0].data = rows
+        .iter()
+        .map(|&(bgm, bgs)| entry(vec![bgm, bgs, 0, -1], &["", "", ""]))
+        .collect();
+    database
+}
+
+#[test]
+fn a_transfer_resets_passability_and_applies_the_maps_music_columns() {
+    let (mut host, _) = session(support::NATIVE_MAGIC, None);
+    // Map IDs 0 (unused), START, SILENT, KEEPING: (BGM, BGS) columns.
+    host.events.world.databases.system = Some(database_with_columns(&[
+        (-2, -2),
+        (-2, -2),
+        (-1, -1),
+        (-2, -2),
+    ]));
+    support::fire(&mut host, &[play_bgm(HUM, 70), play(HUM, 60, 0)]);
+    support::run(&mut host, 30);
+    let baseline = host.tileset.passability_flags.clone();
+    assert!(!baseline.is_empty());
+
+    // Command 240 rewrites a slot; the map transfer drops it and the "-2" columns keep the sound.
+    host.events.world.tile_passability.change(1, 1, 0x10);
+    support::run(&mut host, 2);
+    assert_eq!(host.tileset.passability_flags[1], 0x10);
+    host.transfer_to(KEEPING, HalfPoint::of_tile(4, 4))
+        .expect("the keeping map");
+    support::run(&mut host, 30);
+    assert_eq!(
+        host.tileset.passability_flags, baseline,
+        "reset by the load"
+    );
+    assert_eq!(host.events.world.tile_passability.live(), baseline);
+    assert_eq!(host.mixer.bgm().cloned(), Some(hum(70)), "BGM -2 keeps");
+    assert_eq!(host.mixer.bgs(0).cloned(), Some(hum(60)), "BGS -2 keeps");
+
+    // A second change, then a map whose columns are -1: the BGS stops, the BGM is kept.
+    host.events.world.tile_passability.change(1, 1, 0x10);
+    support::run(&mut host, 2);
+    host.transfer_to(SILENT, HalfPoint::of_tile(4, 4))
+        .expect("the silent map");
+    support::run(&mut host, 30);
+    assert_eq!(host.tileset.passability_flags, baseline, "reset again");
+    // A map naming no music (-1) keeps the current track; only BGS stops.
+    assert_eq!(host.mixer.bgm().cloned(), Some(hum(70)), "BGM -1 keeps");
+    assert_eq!(host.mixer.bgs(0), None, "BGS -1 stops");
 }
