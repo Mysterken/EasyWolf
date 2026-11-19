@@ -890,3 +890,25 @@ fn a_base_of_another_build_or_map_is_replaced_by_a_fresh_base() {
         SaveWrite::Snapshot(NativeSkip::Map)
     );
 }
+
+#[test]
+fn a_map_without_its_grid_in_the_file_is_still_written_as_a_native_save() {
+    // The map file omits its grid: the tiles are empty but the size is known.
+    let memory = MemorySaves::new();
+    let mut data = running_game();
+    data.tiles = Some(MapTiles {
+        size: (20, 15, 3),
+        ids: Vec::new(),
+    });
+    let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0xA0));
+    assert_eq!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::NativeRebuilt
+    );
+    // The next write patches the same map in place, with no tile refusal.
+    assert_eq!(
+        saves.write_save(2, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::Native
+    );
+    assert!(NativeSave::parse(&memory.file("Save/SaveData02.sav").unwrap()).is_ok());
+}
