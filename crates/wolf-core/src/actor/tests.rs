@@ -929,6 +929,72 @@ fn a_jump_in_place_keeps_a_half_tile_position() {
 }
 
 #[test]
+fn a_half_tile_jump_lands_on_a_half_tile_position() {
+    // Half-tile steps (48) with the body at half position (12, 13): "Jump
+    // 3, 3" adds three units each way and lands there, not on a tile.
+    let (event, mut actor) = walker(6, 6, vec![cmd(48, &[]), cmd(21, &[3, 3])], 0);
+    actor.body.warp_to(HalfPoint { x: 12, y: 13 });
+    run(&mut actor, &event, (8, 8), 40);
+    assert_eq!(actor.body.position(), HalfPoint { x: 15, y: 16 });
+    assert_eq!(actor.body.facing, Direction::Down, "a tie turns vertically");
+}
+
+#[test]
+fn a_half_tile_jump_is_tested_at_the_half_tile_landing() {
+    // The wall is tile (4, 4), units (8..=9, 8..=9). From (7, 6) "Jump 1, 2"
+    // would land on its upper-left unit; the whole-tile landing the jump
+    // used to test, (4, 5), is open.
+    let route = vec![cmd(48, &[]), cmd(2, &[]), cmd(21, &[1, 2]), cmd(3, &[])];
+    let (event, mut actor) = walker(3, 3, route, 0);
+    run(&mut actor, &event, (8, 8), 40);
+    assert_eq!(actor.body.position(), HalfPoint { x: 7, y: 6 });
+    assert_eq!(actor.jump, 0, "refused: no jump under way");
+}
+
+#[test]
+fn a_half_tile_jump_is_refused_onto_an_occupant() {
+    let route = vec![cmd(48, &[]), cmd(21, &[3, 3])];
+    let blocker = Occupant {
+        at: HalfPoint { x: 9, y: 9 },
+        full_hitbox: false,
+        has_graphic: true,
+        is_hero: false,
+    };
+    let (m, t) = floor();
+    let tiles = MapCollision::new(&m, &t);
+    let try_jump = |occupants: &[Occupant]| {
+        let (event, mut actor) = walker(3, 3, route.clone(), 0);
+        let world = UnitOccupants {
+            world: &tiles,
+            occupants,
+            mover_is_hero: false,
+            mover_has_graphic: true,
+        };
+        let context = RouteContext {
+            map: &tiles,
+            world: &world,
+            leader: (8, 8),
+            hero: HalfPoint::of_tile(8, 8),
+            settings: CharacterSettings::default(),
+            map_loop: (false, false),
+            compat: CompatProfile::latest(),
+            entities: &[],
+            frame_step: 1,
+            tile_size: 32,
+            followers: &[],
+        };
+        // Only the actor's own half-tile step (48) runs before the jump.
+        for _ in 0..4 {
+            actor.tick(&event.pages[0], &context, &mut DetachedHost, true);
+        }
+        actor.body.position()
+    };
+    // (6, 6) + (3, 3) = (9, 9) in the way: the jump stays put.
+    assert_eq!(try_jump(&[blocker]), HalfPoint { x: 6, y: 6 });
+    assert_eq!(try_jump(&[]), HalfPoint { x: 9, y: 9 });
+}
+
+#[test]
 fn jumps_lift_the_drawn_character_along_an_arc() {
     // SampleMapA event 4 "Field Guy": a 12-frame jump in place. Its
     // arc rises to 3 * 36 / (160 / 16) = 10
@@ -951,19 +1017,19 @@ fn jumps_lift_the_drawn_character_along_an_arc() {
 
 #[test]
 fn jumps_turn_toward_their_longer_axis_and_land_on_open_tiles() {
-    // 3 right and 1 up lands at once, facing right; the distance
-    // isqrt(10) = 3 gives 2 * ((3 - 3 + 15) / 2) = 14 frames.
-    let (event, mut actor) = walker(2, 4, vec![cmd(21, &[3, -1])], 0);
+    // Full-tile steps (49): 3 right and 1 up lands at once, facing right; the distance
+    // isqrt(6^2 + 2^2) = 6 units gives 2 * ((6 - 3 + 15) / 2) = 18 frames.
+    let (event, mut actor) = walker(2, 4, vec![cmd(49, &[]), cmd(21, &[3, -1])], 0);
     run(&mut actor, &event, (8, 8), 1);
     assert_eq!(
         (at(&actor), actor.body.facing, actor.jump),
-        ((5, 3), Direction::Right, 14)
+        ((5, 3), Direction::Right, 18)
     );
     assert!(!actor.body.is_moving);
     // A tie turns vertically. The wall at (4, 4) takes no landing: the
     // jump only turns, and like a blocked step it is tried again
     // (neither moving nor in the air) unless skipped.
-    let route = vec![cmd(21, &[2, 2]), cmd(3, &[])];
+    let route = vec![cmd(49, &[]), cmd(21, &[2, 2]), cmd(3, &[])];
     let (event, mut actor) = walker(2, 2, route.clone(), 0);
     run(&mut actor, &event, (8, 8), 1);
     assert_eq!(
@@ -976,11 +1042,11 @@ fn jumps_turn_toward_their_longer_axis_and_land_on_open_tiles() {
     run(&mut actor, &event, (8, 8), 2);
     assert_eq!(actor.body.target_y, 1, "skipped: the step up began");
     // Off the map: no landing either.
-    let (event, mut actor) = walker(1, 1, vec![cmd(21, &[-2, 1])], 0);
+    let (event, mut actor) = walker(1, 1, vec![cmd(49, &[]), cmd(21, &[-2, 1])], 0);
     run(&mut actor, &event, (8, 8), 1);
     assert_eq!((at(&actor), actor.body.facing), ((1, 1), Direction::Left));
     // A fixed direction lands without turning.
-    let (event, mut actor) = walker(1, 1, vec![cmd(36, &[]), cmd(21, &[0, -1])], 0);
+    let (event, mut actor) = walker(1, 1, vec![cmd(49, &[]), cmd(36, &[]), cmd(21, &[0, -1])], 0);
     run(&mut actor, &event, (8, 8), 2);
     assert_eq!((at(&actor), actor.body.facing), ((1, 0), Direction::Down));
 }

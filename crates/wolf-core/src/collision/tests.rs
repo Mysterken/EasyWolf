@@ -944,3 +944,69 @@ fn a_grid_is_stale_once_a_passability_flag_changes() {
     assert!(!changed.is_tileset_of(&grid));
     assert!(changed.is_tileset_of(&changed.grid()));
 }
+
+#[test]
+fn half_tile_landings_test_the_tiles_under_the_target() {
+    // A 4 x 3 floor with a wall at tile (2, 1): units x 4..=5, y 2..=3. A
+    // character reads its feet (row `y + 1`) in columns `x` and `x + 1`.
+    let mut ground = vec![FLOOR; 12];
+    ground[4 + 2] = WALL;
+    let map = map(4, 3, &[&ground]);
+    let tileset = test_tileset();
+    let world = MapCollision::new(&map, &tileset);
+    assert!(world.can_land_at(at(2, 2), half(false)));
+    assert!(world.can_land_at(at(3, 3), half(false)));
+    assert!(!world.can_land_at(at(4, 2), half(false)));
+    assert!(!world.can_land_at(at(5, 1), half(false)));
+    assert!(!world.can_land_at(at(3, 2), half(false)));
+    assert!(world.can_land_at(at(6, 2), half(false)));
+    assert!(world.can_land_at(at(4, 0), half(false)));
+    // Off the map: x below 2W - 1, y below 2H - 1.
+    assert!(!world.can_land_at(at(7, 0), half(false)));
+    assert!(!world.can_land_at(at(0, 5), half(false)));
+    assert!(!world.can_land_at(at(-1, 0), half(false)));
+}
+
+#[test]
+fn half_tile_landings_through_the_wrappers() {
+    let mut ground = vec![FLOOR; 12];
+    ground[4 + 2] = WALL;
+    let map = map(4, 3, &[&ground]);
+    let tileset = test_tileset();
+    let world = MapCollision::new(&map, &tileset);
+    // NoClip: the wall no longer refuses a landing, the map's edge does.
+    let clip = NoClip {
+        world: &world,
+        enabled: true,
+    };
+    assert!(clip.can_land_at(at(4, 2), half(false)));
+    assert!(!clip.can_land_at(at(8, 2), half(false)));
+    let solid = NoClip {
+        world: &world,
+        enabled: false,
+    };
+    assert!(!solid.can_land_at(at(4, 2), half(false)));
+    // An occupant within one unit of the landing in the same row refuses it.
+    let occupants = [Occupant {
+        at: at(2, 2),
+        full_hitbox: false,
+        has_graphic: true,
+        is_hero: false,
+    }];
+    let crowded = UnitOccupants {
+        world: &world,
+        occupants: &occupants,
+        mover_is_hero: false,
+        mover_has_graphic: true,
+    };
+    assert!(!crowded.can_land_at(at(3, 2), half(false)));
+    assert!(crowded.can_land_at(at(3, 0), half(false)));
+    // Solid events hold whole tiles.
+    let events = [(0, 0)];
+    let held = WithOccupants {
+        world: &world,
+        occupied: &events,
+    };
+    assert!(!held.can_land_at(at(1, 1), half(false)));
+    assert!(held.can_land_at(at(2, 0), half(false)));
+}
