@@ -71,6 +71,15 @@ pub trait CollisionWorld {
     /// there: the end of a jump (route command 21).
     fn can_land(&self, x: i32, y: i32) -> bool;
 
+    /// Whether `mover` may land at `at` (half tiles) without walking there:
+    /// the end of a jump. Worlds that do not model half tiles answer for the
+    /// tile holding `at`.
+    fn can_land_at(&self, at: HalfPoint, mover: Mover) -> bool {
+        let _ = mover;
+        let (x, y) = at.tile();
+        self.can_land(x, y)
+    }
+
     /// Whether `(x, y)` is a tile of the map: all a pass-through character
     /// is held by. Worlds without edges answer true.
     fn on_map(&self, x: i32, y: i32) -> bool {
@@ -778,6 +787,14 @@ impl CollisionWorld for MapCollision<'_> {
         self.landing_open(x, y)
     }
 
+    fn can_land_at(&self, at: HalfPoint, mover: Mover) -> bool {
+        // Game.exe `can_move_or_land(target, 0)`: on the map and both tile
+        // tests (leave with 0, enter with 10) open at the target itself.
+        self.unit_in_bounds(at.x, at.y, mover.full_hitbox)
+            && self.unit_tiles_open(at.x, at.y, 0, mover.units, mover.full_hitbox)
+            && self.unit_tiles_open(at.x, at.y, 10, mover.units, mover.full_hitbox)
+    }
+
     fn on_map(&self, x: i32, y: i32) -> bool {
         self.cell_index(x, y).is_some()
     }
@@ -876,6 +893,10 @@ impl<C: CollisionWorld> CollisionWorld for UnitOccupants<'_, C> {
         self.world.can_land(x, y) && !self.in_the_way(HalfPoint::of_tile(x, y), mover)
     }
 
+    fn can_land_at(&self, at: HalfPoint, mover: Mover) -> bool {
+        self.world.can_land_at(at, mover) && !self.in_the_way(at, mover)
+    }
+
     fn on_map(&self, x: i32, y: i32) -> bool {
         self.world.on_map(x, y)
     }
@@ -942,6 +963,11 @@ impl<C: CollisionWorld> CollisionWorld for WithOccupants<'_, C> {
         self.world.can_land(x, y) && self.is_free(x, y)
     }
 
+    fn can_land_at(&self, at: HalfPoint, mover: Mover) -> bool {
+        let (x, y) = at.tile();
+        self.world.can_land_at(at, mover) && self.is_free(x, y)
+    }
+
     fn on_map(&self, x: i32, y: i32) -> bool {
         self.world.on_map(x, y)
     }
@@ -964,6 +990,11 @@ impl<C: CollisionWorld> CollisionWorld for PassThrough<'_, C> {
     }
 
     fn can_land(&self, x: i32, y: i32) -> bool {
+        self.world.on_map(x, y)
+    }
+
+    fn can_land_at(&self, at: HalfPoint, _mover: Mover) -> bool {
+        let (x, y) = at.tile();
         self.world.on_map(x, y)
     }
 
@@ -1002,6 +1033,13 @@ impl<C: CollisionWorld> CollisionWorld for NoClip<'_, C> {
             return self.world.can_land(x, y);
         }
         PassThrough { world: self.world }.can_land(x, y)
+    }
+
+    fn can_land_at(&self, at: HalfPoint, mover: Mover) -> bool {
+        if !self.enabled {
+            return self.world.can_land_at(at, mover);
+        }
+        PassThrough { world: self.world }.can_land_at(at, mover)
     }
 
     fn on_map(&self, x: i32, y: i32) -> bool {

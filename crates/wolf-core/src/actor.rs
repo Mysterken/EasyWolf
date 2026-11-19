@@ -40,7 +40,7 @@ use crate::animation::{
 };
 use crate::character_effect::CharacterEffects;
 use crate::character_path::{LARGE_BUDGET, Mover, Next, Plan, REPLAN};
-use crate::collision::{CollisionWorld, MapCollision, PassThrough};
+use crate::collision::{CollisionWorld, MapCollision, Mover as LandMover, PassThrough};
 use crate::compat::CompatProfile;
 use crate::contact::{self, HalfPoint, StepUnit, UNITS_PER_TILE};
 use crate::direction::Direction;
@@ -1598,8 +1598,12 @@ impl EventActor {
                     dx.wrapping_mul(self.step_units),
                     dy.wrapping_mul(self.step_units),
                 );
-                let landing = (here.0.wrapping_add(dx), here.1.wrapping_add(dy));
-                moved(self.jump(units, landing, context))
+                let at = self.body.position();
+                let target = HalfPoint {
+                    x: at.x.wrapping_add(units.0),
+                    y: at.y.wrapping_add(units.1),
+                };
+                moved(self.jump(units, target, context))
             }
             route::JUMP_TO_POSITION => {
                 let (x, y) = (value(&*host, 0), value(&*host, 1));
@@ -1608,7 +1612,7 @@ impl EventActor {
                     x.wrapping_mul(UNITS_PER_TILE).wrapping_sub(at.x),
                     y.wrapping_mul(UNITS_PER_TILE).wrapping_sub(at.y),
                 );
-                moved(self.jump(units, (x, y), context))
+                moved(self.jump(units, HalfPoint::of_tile(x, y), context))
             }
             route::STEP_BACKWARD => {
                 let facing = self.body.facing;
@@ -1893,7 +1897,7 @@ impl EventActor {
     fn jump<C: CollisionWorld>(
         &mut self,
         (ux, uy): (i32, i32),
-        (x, y): (i32, i32),
+        target: HalfPoint,
         context: &RouteContext<'_, C>,
     ) -> bool {
         if ux != 0 || uy != 0 {
@@ -1909,18 +1913,17 @@ impl EventActor {
                 Direction::Down
             };
             self.face(facing);
-            if !context.world.can_land(x, y) {
+            let mover = LandMover {
+                units: self.step_units,
+                full_hitbox: self.body.full_hitbox,
+            };
+            if !context.world.can_land_at(target, mover) {
                 return false;
             }
         }
-        let moved = (x, y) != (self.body.tile_x, self.body.tile_y);
-        if ux == 0 && uy == 0 {
-            // Nowhere to go: the character lands where it stands, half-tile
-            // offset included (`warp` alone would snap it to its tile).
-            self.body.warp_to(self.body.position());
-        } else {
-            self.body.warp(x, y);
-        }
+        let moved = target != self.body.position();
+        // Half-tile offsets survive the landing (`warp` would snap to the tile).
+        self.body.warp_to(target);
         self.saved_facing = None;
         self.idle_frames = 0;
         let squared = ux.wrapping_mul(ux).wrapping_add(uy.wrapping_mul(uy));
