@@ -38,7 +38,9 @@ use wolf_core::interpreter::{
     OPCODE_STRING_CONDITION, OPCODE_TRANSFER, OPCODE_TRANSITION, OPCODE_VARIABLE,
     OPCODE_VARIABLE_PLUS, OPCODE_WAIT, OPCODE_WAIT_ROUTES, OPCODE_WRITE_SAVE,
 };
-use wolf_core::picture::{Anchor, BlendMode};
+use wolf_core::key_input::KeyInput;
+use wolf_core::picture::{Anchor, BlendMode, picture_field};
+use wolf_core::screen_position::SubMode;
 use wolf_core::{Databases, VarRef, map_panorama};
 use wolf_host::assets::{event_sheet_paths, load_databases};
 use wolf_host::files::{data_path, join};
@@ -180,6 +182,9 @@ pub enum FindingCategory {
     DanglingCall,
     DatabaseOutOfBounds,
     InvalidVariableRef,
+    /// A multi-mode command (122, 123, 124, 150, 250, 290) whose sub-mode,
+    /// field or kind the interpreter does not model.
+    UnmodeledSubMode,
     UnclosedControlFlow,
     DeadCode,
 }
@@ -584,6 +589,322 @@ fn is_branch_marker(opcode: u32) -> bool {
     )
 }
 
+// ---------------------------------------------------------------------------
+// Sub-modes of the multi-mode commands
+// ---------------------------------------------------------------------------
+
+/// Command 122's operation bits (the interpreter's `STRING_OPERATION`) and the
+/// operations `apply_string_operation` runs: `=`, `+=`, copy and cut the first
+/// line, cut the first and the last character, load file, save file, remove
+/// all, replace, cut up to, cut after, special command, list folder, load
+/// encrypted file, regex replace and regex extract all.
+const STRING_OPERATION_MASK: i32 = 0x40F00;
+const STRING_OPERATIONS: [i32; 17] = [
+    0x0, 0x100, 0x200, 0x300, 0x400, 0x40100, 0x500, 0x600, 0x800, 0x900, 0xA00, 0xB00, 0x40200,
+    0x700, 0xE00, 0x40400, 0x40500,
+];
+const STRING_REGEX_EXTRACT_ONE: i32 = 0x40600;
+/// Command 122's source 3, keyboard input: only `=` and `+=` open it.
+const STRING_SOURCE_KEYBOARD: i32 = 3;
+/// Command 123's flag bits the decoder reads (`key_input::KNOWN_FLAGS`).
+const KEY_INPUT_KNOWN_FLAGS: i32 = 0xF_1FFF;
+/// Command 124's header bits Game.exe reads (`info_flags::KNOWN`).
+const INFO_KNOWN_FLAGS: i32 = 0x00FF_FF31 | 0x40;
+/// Command 124's last assignment operator (angle, sin, cos and sqrt are 9..=12).
+const INFO_LAST_ASSIGN: i32 = 12;
+/// Command 124's map-position sub-modes that read a tile.
+const INFO_TILE_SUB_MODES: std::ops::RangeInclusive<i32> = 0..=10;
+/// Command 290's targets (header bits 0..4).
+const EFFECT_TARGET_PICTURE: i32 = 0;
+const EFFECT_TARGET_CHARACTER: i32 = 1;
+const EFFECT_TARGET_MAP: i32 = 2;
+const EFFECT_TARGET_SCREEN: i32 = 3;
+
+/// What the interpreter cannot decode of a multi-mode command.
+#[derive(Default)]
+struct Issues(Vec<(Severity, String)>);
+
+impl Issues {
+    /// A form the interpreter skips.
+    fn skipped(&mut self, message: impl std::fmt::Display) {
+        self.0.push((
+            Severity::Warning,
+            format!("{message}; the interpreter skips the command"),
+        ));
+    }
+
+    /// A form the interpreter accepts without modelling it.
+    fn accepted(&mut self, message: String) {
+        self.0.push((Severity::Info, message));
+    }
+
+    /// Whether `args` is shorter than `needed`, which the interpreter skips.
+    fn lacks(&mut self, what: &str, args: &[i32], needed: usize) -> bool {
+        let lacking = args.len() < needed;
+        if lacking {
+            self.skipped(format!(
+                "{what} has {} arguments, it needs {needed}",
+                args.len()
+            ));
+        }
+        lacking
+    }
+}
+
+/// What the literal operands of `command` show the interpreter cannot decode:
+/// the sub-mode, field or kind of 122, 123, 124, 150, 250 and 290. A
+/// reference to a variable (>= `1_000_000`) is decided at run time and passes.
+/// Mirrors the interpreter's decoders; what `check_picture` and
+/// `check_database` already report is left to them.
+fn submode_issues(command: &EventCommand) -> Vec<(Severity, String)> {
+    let args = &command.int_args;
+    let mut issues = Issues::default();
+    match command.command_type {
+        OPCODE_STRING => string_issues(args, &mut issues),
+        OPCODE_KEY_INPUT => key_input_issues(args, &mut issues),
+        OPCODE_VARIABLE_PLUS => info_issues(args, &mut issues),
+        OPCODE_PICTURE => picture_issues(args, &mut issues),
+        OPCODE_DATABASE => database_issues(args, &mut issues),
+        OPCODE_EFFECT => effect_issues(args, &mut issues),
+        _ => {}
+    }
+    issues.0
+}
+
+/// Command 122, `[dest, flags, ..]`.
+fn string_issues(args: &[i32], issues: &mut Issues) {
+    if issues.lacks("string operation", args, 2) {
+        return;
+    }
+    let (operation, source) = (args[1] & STRING_OPERATION_MASK, args[1] & 0x0F);
+    if source == STRING_SOURCE_KEYBOARD {
+        if !matches!(operation, 0 | 0x100) {
+            issues.skipped(format!(
+                "string operation {operation:#x} on keyboard input: only = and += open the input"
+            ));
+        }
+        return;
+    }
+    if operation == STRING_REGEX_EXTRACT_ONE {
+        issues.skipped("string operation 0x40600 (regex extract one) is not modelled");
+    } else if !STRING_OPERATIONS.contains(&operation) {
+        issues.skipped(format!("string operation {operation:#x} is not modelled"));
+    }
+    match source {
+        0 => {}
+        1 | 2 => {
+            issues.lacks("string operation from a variable", args, 3);
+        }
+        other => issues.skipped(format!(
+            "string source {other} is none of literal, variable, variable named by and keyboard"
+        )),
+    }
+}
+
+/// Command 123, `[dest, flags, ..]`: the decoder's refusals, told apart.
+fn key_input_issues(args: &[i32], issues: &mut Issues) {
+    if issues.lacks("key input", args, 2) {
+        return;
+    }
+    // A single key's code, which a reference gives, does not change what
+    // decodes.
+    if KeyInput::decode(args, |raw| raw).is_some() {
+        return;
+    }
+    let flags = args[1];
+    let (device, read) = ((flags >> 8) & 0x0F, (flags >> 16) & 0x0F);
+    if flags & !KEY_INPUT_KNOWN_FLAGS != 0 {
+        issues.skipped(format!(
+            "key input flags {flags:#x} carry bits the decoder does not read ({:#x})",
+            flags & !KEY_INPUT_KNOWN_FLAGS
+        ));
+    } else if read > 4 {
+        issues.skipped(format!(
+            "key input read {read} is past held, pressed, released and frames held"
+        ));
+    } else if device == 0 {
+        issues.skipped("key input of a single basic key is not decoded");
+    } else if device == 3 {
+        issues.skipped(format!(
+            "mouse read mode {} is past buttons, x, y and wheel",
+            flags & 0x0F
+        ));
+    } else if device > 3 {
+        issues.skipped(format!(
+            "key input device {device} (stick, touch) is not decoded"
+        ));
+    } else {
+        issues.skipped(format!(
+            "key input direction mode {} is past the eight",
+            flags & 0x0F
+        ));
+    }
+}
+
+/// Command 124, `[dest, header, ..]`.
+fn info_issues(args: &[i32], issues: &mut Issues) {
+    if issues.lacks("information read", args, 2) {
+        return;
+    }
+    let header = args[1];
+    if header & !INFO_KNOWN_FLAGS != 0 {
+        issues.skipped(format!(
+            "information header {header:#x} carries bits the interpreter does not read"
+        ));
+        return;
+    }
+    let source = (header >> 12) & 0x0F;
+    // Game.exe's handler writes nothing for the other sources.
+    if !(1..=4).contains(&source) {
+        return;
+    }
+    let assign = (header >> 8) & 0x0F;
+    if assign > INFO_LAST_ASSIGN {
+        issues.skipped(format!(
+            "information assignment operator {assign} is past the thirteen"
+        ));
+    }
+    // Character and system fields are all answered. The map sub-mode is in
+    // the header; a picture's field is read as written, so a reference to a
+    // variable is not a field number and is left to run time.
+    match source {
+        1 => {
+            issues.lacks("character read", args, 4);
+        }
+        3 => {
+            issues.lacks("system information read", args, 3);
+        }
+        2 => {
+            if issues.lacks("map coordinate read", args, 4) {
+                return;
+            }
+            let sub_mode = (header & 0x00FF_0000) >> 16;
+            if SubMode::from_code(sub_mode).is_none() && !INFO_TILE_SUB_MODES.contains(&sub_mode) {
+                issues.skipped(format!(
+                    "map coordinate sub-mode {sub_mode:#x} is not modelled"
+                ));
+            }
+        }
+        _ => {
+            if issues.lacks("picture read", args, 4) {
+                return;
+            }
+            let field = args[3];
+            if field < FIRST_REFERENCE
+                && !(picture_field::X..=picture_field::Z_ORDER).contains(&field)
+            {
+                issues.skipped(format!(
+                    "picture field {field} is past the 24 the interpreter answers"
+                ));
+            }
+        }
+    }
+}
+
+/// Command 150, `[header, id, ..]`: the forms `check_picture` leaves.
+fn picture_issues(args: &[i32], issues: &mut Issues) {
+    const FREE_TRANSFORM: i32 = 0x0400_0000;
+    /// A free transform reads the corners up to `int_args[24]`.
+    const CORNER_ARGS: usize = 25;
+    let Some(&header) = args.first() else {
+        return;
+    };
+    let (operation, show_type) = (header & 0x0F, (header >> 4) & 0x0F);
+    if operation > 1 {
+        return;
+    }
+    if operation == 0 {
+        if show_type > 4 {
+            issues.skipped(format!(
+                "picture show type {show_type} is past file, named file, text, window and named window"
+            ));
+        } else if matches!(show_type, 1 | 4) && args.len() < 12 {
+            issues.skipped(format!(
+                "picture show type {show_type} names its file by int_args[11], the command has {} arguments",
+                args.len()
+            ));
+        }
+    }
+    let file_show = operation == 0 && matches!(show_type, 0 | 1);
+    if header & FREE_TRANSFORM != 0 && (operation == 1 || file_show) {
+        issues.lacks("free transform picture", args, CORNER_ARGS);
+    }
+}
+
+/// Command 250, `[type, data, field, flags, value]`: the mode and form, past
+/// the database and flag checks of `check_database`.
+fn database_issues(args: &[i32], issues: &mut Issues) {
+    let Some(&flags) = args.get(3) else {
+        return;
+    };
+    if flags >> 19 != 0 || !(0..=3).contains(&((flags >> 8) & 0x0F)) {
+        return;
+    }
+    let (mode, low) = ((flags >> 12) & 0x0F, flags & 0x0F);
+    // A reset names data or field -2 as written and ends the command there.
+    if mode == 0 && [args.get(1), args.get(2)].contains(&Some(&DB_RESET)) {
+        return;
+    }
+    match (mode, low) {
+        (1, _) | (0, 0) => {
+            issues.lacks("database read or write", args, 5);
+        }
+        (0, 2) => {}
+        _ => issues.skipped(format!(
+            "database mode {mode} with form {low} is none of read, write a number and write a literal string"
+        )),
+    }
+}
+
+/// Command 290, `[header, frames, first, last, p1, p2, p3, delay]`: the target
+/// (bits 0..4) and the effect type (bits 4..12).
+fn effect_issues(args: &[i32], issues: &mut Issues) {
+    let Some(&header) = args.first() else {
+        issues.skipped("effect has no header");
+        return;
+    };
+    let (target, kind) = (header & 0x0F, (header & 0xFF0) >> 4);
+    match target {
+        EFFECT_TARGET_PICTURE => {
+            issues.lacks("picture effect", args, 7);
+            match kind {
+                0..=10 | 15 | 16 | 28 => {}
+                11..=14 | 17..=27 => issues.accepted(format!(
+                    "picture effect type {kind} is accepted without being modelled"
+                )),
+                _ => issues.skipped(format!(
+                    "picture effect type {kind} is past the 28 the interpreter decodes"
+                )),
+            }
+        }
+        EFFECT_TARGET_CHARACTER => {
+            let needed = match kind {
+                0..=3 => 7,
+                7 => 6,
+                8..=16 => 5,
+                _ => 3,
+            };
+            issues.lacks("character effect", args, needed);
+            if matches!(kind, 4..=6 | 17..=49 | 51..) {
+                issues.accepted(format!(
+                    "character effect type {kind} is accepted and changes nothing (not modelled)"
+                ));
+            }
+        }
+        EFFECT_TARGET_MAP if kind != 0 => issues.skipped(format!(
+            "map effect type {kind} is not modelled (only 0, the zoom)"
+        )),
+        EFFECT_TARGET_MAP => {
+            issues.lacks("map zoom", args, 7);
+        }
+        // Type 0 resets the effects, the others are passed over: understood.
+        EFFECT_TARGET_SCREEN => {}
+        other => issues.skipped(format!(
+            "effect target {other} is none of picture, character, map and screen"
+        )),
+    }
+}
+
 impl<'a> Checker<'a> {
     fn new(resources: &'a Resources<'a>) -> Self {
         Self {
@@ -676,6 +997,15 @@ impl<'a> Checker<'a> {
             OPCODE_DATABASE => self.check_database(command, at),
             OPCODE_TRANSFER => self.check_transfer(command, at),
             _ => {}
+        }
+        for (severity, message) in submode_issues(command) {
+            self.push_for(
+                severity,
+                FindingCategory::UnmodeledSubMode,
+                command,
+                at(),
+                message,
+            );
         }
     }
 
@@ -1817,6 +2147,164 @@ mod tests {
             [(Severity::Error, FindingCategory::UnknownOpcode)]
         );
         assert!(run(&[], &[command(OPCODE_WAIT, &[1])]).is_empty());
+    }
+
+    const UNMODELED: (Severity, FindingCategory) =
+        (Severity::Warning, FindingCategory::UnmodeledSubMode);
+    const ACCEPTED: (Severity, FindingCategory) =
+        (Severity::Info, FindingCategory::UnmodeledSubMode);
+
+    #[test]
+    fn string_operations_must_be_ones_the_interpreter_runs() {
+        // = from a literal, += from a variable, regex replace, keyboard =.
+        for flags in [0, 0x101, 0x40400, 0x3] {
+            assert!(run(&[], &[command(122, &[3_000_001, flags, 3_000_002])]).is_empty());
+        }
+        // Regex extract one is the known gap; 0xC00 is no operation at all.
+        for flags in [0x40600, 0xC00] {
+            let found = run(&[], &[command(122, &[3_000_001, flags])]);
+            assert_eq!(categories(&found), [UNMODELED], "{flags:#x}");
+        }
+        // Keyboard input only opens for = and +=; a bad source is skipped too.
+        let keyboard = run(&[], &[command(122, &[3_000_001, 0x303])]);
+        assert_eq!(categories(&keyboard), [UNMODELED]);
+        let source = run(&[], &[command(122, &[3_000_001, 0x4])]);
+        assert_eq!(categories(&source), [UNMODELED]);
+        // A variable source needs its number.
+        let lacking = run(&[], &[command(122, &[3_000_001, 0x1])]);
+        assert_eq!(categories(&lacking), [UNMODELED]);
+    }
+
+    #[test]
+    fn key_inputs_must_decode() {
+        // Basic keys, the keyboard, the mouse wheel.
+        for flags in [0x11, 0x100, 0x1_0103, 0x303] {
+            assert!(run(&[], &[command(123, &[2_000_001, flags])]).is_empty());
+        }
+        // Stick device, a read past frames held, a mouse mode past the wheel,
+        // an unread bit, a direction mode past the eight, a lone basic key.
+        for (args, bit) in [
+            (vec![2_000_001, 0x400], "device"),
+            (vec![2_000_001, 0x5_0000], "read"),
+            (vec![2_000_001, 0x304], "mouse"),
+            (vec![2_000_001, 0x20_0000], "bits"),
+            (vec![2_000_001, 0x9], "direction"),
+            (vec![2_000_001, 0x1000, 65], "single"),
+        ] {
+            let found = run(&[], &[command(123, &args)]);
+            assert_eq!(categories(&found), [UNMODELED], "{bit}");
+        }
+    }
+
+    #[test]
+    fn information_reads_must_name_a_modelled_field() {
+        // Character, system field 0, tile terrain tag, screen conversion
+        // 0x98, picture field 23: all modelled.
+        for args in [
+            vec![2_000_001, 0x1000, 10, 4],
+            vec![2_000_001, 0x3000, 0],
+            vec![2_000_001, 0x2000, 3, 4],
+            vec![2_000_001, 0x98_2000, 3, 4],
+            vec![2_000_001, 0x4000, 1, 23],
+        ] {
+            assert!(run(&[], &[command(124, &args)]).is_empty(), "{args:?}");
+        }
+        // Map sub-mode 0x40, picture field 24 and -1, an unread header bit
+        // and an assignment operator past the thirteen.
+        for args in [
+            vec![2_000_001, 0x40_2000, 3, 4],
+            vec![2_000_001, 0x4000, 1, 24],
+            vec![2_000_001, 0x4000, 1, -1],
+            vec![2_000_001, 0x100_3000, 0],
+            vec![2_000_001, 0x0D00 | 0x3000, 0],
+        ] {
+            let found = run(&[], &[command(124, &args)]);
+            assert_eq!(categories(&found), [UNMODELED], "{args:?}");
+        }
+        // A field that is a variable reference is left to run time.
+        let dynamic = command(124, &[2_000_001, 0x4000, 1, 2_000_005]);
+        assert!(run(&[], &[dynamic]).is_empty());
+    }
+
+    #[test]
+    fn picture_forms_need_their_arguments() {
+        // Show a file (type 0), text (2) and a named window (4 + args).
+        let show = |header: i32, len: usize| {
+            let mut args = vec![header, 1];
+            args.resize(len, 0);
+            command(150, &args)
+        };
+        assert!(
+            run(
+                &["picture/a.png"],
+                &[with_text(show(0x1000, 12), "Picture/A.png")]
+            )
+            .is_empty()
+        );
+        assert!(run(&[], &[with_text(show(0x1020, 12), "text")]).is_empty());
+        // Show type 5 is none of the four forms: an invalid flag, and not modelled.
+        assert_eq!(
+            categories(&run(&[], &[show(0x1050, 12)])),
+            [(Severity::Error, FindingCategory::InvalidFlag), UNMODELED]
+        );
+        // A named file with no variable, a free transform with no corners.
+        for found in [
+            run(&[], &[show(0x1010, 8)]),
+            run(
+                &["Picture/a.png"],
+                &[with_text(show(0x0400_1000, 12), "Picture/a.png")],
+            ),
+        ] {
+            assert_eq!(categories(&found), [UNMODELED]);
+        }
+    }
+
+    #[test]
+    fn database_modes_are_read_write_and_literal_write() {
+        // Read (0x1000), write a number (0), write a literal string (2).
+        for flags in [0x1200, 0x0200, 0x0202] {
+            let found = run(&[], &[command(250, &[0, 0, 0, flags, 5])]);
+            assert!(found.is_empty(), "{flags:#x}: {found:?}");
+        }
+        // A mode past read, and a number write of another form.
+        for flags in [0x2200, 0x0201] {
+            let found = run(&[], &[command(250, &[0, 0, 0, flags, 5])]);
+            assert_eq!(categories(&found), [UNMODELED], "{flags:#x}");
+        }
+        // A reset ends the command before its mode matters.
+        assert!(run(&[], &[command(250, &[0, -2, 0, 0x0203, 5])]).is_empty());
+        // A read with no destination.
+        let lacking = run(&[], &[command(250, &[0, 0, 0, 0x1200])]);
+        assert_eq!(categories(&lacking), [UNMODELED]);
+    }
+
+    #[test]
+    fn effects_need_a_decoded_target_and_type() {
+        let effect = |header: i32| command(290, &[header, 10, 1, 1, 0, 0, 0]);
+        // Picture flash (0), blink B (6), Z-order (28 << 4), the map zoom,
+        // the screen reset and a character shake.
+        for header in [0x00, 0x60, 0x1C0, 0x2, 0x3, 0x11] {
+            assert!(run(&[], &[effect(header)]).is_empty(), "{header:#x}");
+        }
+        // A picture type past 28, a map type 1, a target 4 and a short effect.
+        for header in [0x1D0, 0x12, 0x4] {
+            assert_eq!(
+                categories(&run(&[], &[effect(header)])),
+                [UNMODELED],
+                "{header:#x}"
+            );
+        }
+        let short = run(&[], &[command(290, &[0x00, 10])]);
+        assert_eq!(categories(&short), [UNMODELED]);
+        // Accepted but not modelled: an extended picture type, a character
+        // type 4.
+        for header in [0xB0, 0x41] {
+            assert_eq!(
+                categories(&run(&[], &[effect(header)])),
+                [ACCEPTED],
+                "{header:#x}"
+            );
+        }
     }
 
     #[test]
