@@ -121,7 +121,7 @@ Command codes in parentheses below are WOLF's event command numbers and are exam
 - `scope.rs`: operand resolution (`Scope`). `VarRef` and `EventScope` live in `crates/wolf-core/src/variables.rs`.
 - `opcodes_control.rs`: loops, labels, cases, common-event and map-event calls, and string conditions.
 - `opcodes_variable.rs`: variable operations (121), string operations (122), key-input helpers (123) and command 124 (reads other values, including system information, into a variable).
-- `opcodes_database.rs`: database cells (250), CSV import and export (251), dynamic rows (252), queries (255) and the lottery (257).
+- `opcodes_database.rs`: database cells (250), CSV import and export (251), dynamic rows (252), queries (255) and temporary database row/column operations (257).
 - `opcodes_display.rs`: message and choice windows, screen tone and flash, map zoom and scrolling, and condition evaluation (`evaluate_condition`).
 - `opcodes_picture.rs`: picture commands (150).
 - `opcodes_audio.rs`: sound commands (140).

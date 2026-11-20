@@ -131,7 +131,7 @@ Command execution lives in `crates/wolf-core/src/interpreter/mod.rs`. The VM eva
 - **Specialized Opcode Modules:**
   - `opcodes_control.rs`: Loops, breaks, subroutine jumps, and string condition trees.
   - `opcodes_variable.rs`: 64-bit arithmetic operations (121), string manipulation (122), and key-input buffers (123).
-  - `opcodes_database.rs`: Multi-dimensional database queries (250), CSV parsing (251), and lottery distribution (257).
+  - `opcodes_database.rs`: Multi-dimensional database queries (250), CSV parsing (251), dynamic rows (252), and temporary database row/column operations (257).
   - `opcodes_display.rs`: Message layout, choice menus, screen tones, and map zooming.
   - `opcodes_picture.rs`: Picture allocation, transformation, and 4-corner quad pinning.
   - `opcodes_audio.rs`: Sound effect playback, BGM track changes, and volume fading.
