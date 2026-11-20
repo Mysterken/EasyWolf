@@ -418,6 +418,43 @@ fn cut_source_up_to_splits_the_source_at_the_delimiter() {
 }
 
 #[test]
+fn copy_and_cut_first_line_strip_the_carriage_return_of_a_crlf_break() {
+    // (flags, source, first line, source left): `0x200` copies, `0x300` also cuts.
+    let cases = [
+        (0x200, "onEnter\r\nonLeave", "onEnter", "onEnter\r\nonLeave"),
+        (0x300, "onEnter\r\nonLeave", "onEnter", "onLeave"),
+        (0x200, "onEnter\nonLeave", "onEnter", "onEnter\nonLeave"),
+        (0x300, "onEnter\nonLeave", "onEnter", "onLeave"),
+        (0x200, "onEnter", "onEnter", "onEnter"),
+        (0x300, "onEnter", "onEnter", ""),
+        // A lone `\r` is not a line break: it stays, as does one before the last line's end.
+        (0x300, "a\rb\r\nc\r", "a\rb", "c\r"),
+        (0x300, "last\r", "last\r", ""),
+        // An empty first line, with either break.
+        (0x300, "\r\nnext", "", "next"),
+        (0x300, "\nnext", "", "next"),
+    ];
+    for (flags, source, line, left) in cases {
+        let mut world = EventWorld::default();
+        world.variables.set_string(3_000_001, "old");
+        world.variables.set_string(3_000_002, source);
+        let world = run_to_end(&[string_op_from_s2(flags, &[])], world);
+        assert_eq!(world.variables.string(1), line, "{flags:#x} {source:?}");
+        assert_eq!(
+            world.variables.string(2),
+            left,
+            "{flags:#x} {source:?} left"
+        );
+    }
+    // A literal source gives the same line.
+    let world = run_to_end(
+        &[string_op(0x300, &["onClick\r\nonUpdate"])],
+        EventWorld::default(),
+    );
+    assert_eq!(world.variables.string(1), "onClick");
+}
+
+#[test]
 fn regex_extract_one_takes_only_the_first_group_of_the_first_match() {
     let world = run_to_end(
         &[

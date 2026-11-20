@@ -638,8 +638,8 @@ fn string_operations_take_first_lines_and_characters() {
         world,
     );
     let s = |n| world.variables.string(n).to_owned();
-    // The `\r` before the break stays with the line.
-    assert_eq!(s(2), "Slime appeared!\r");
+    // The `\r` of a CRLF break does not stay with the line (event_vm.md §15.7).
+    assert_eq!(s(2), "Slime appeared!");
     // Copy reads the cut source again: its next line, uncut.
     assert_eq!(s(3), "Slime B appeared!");
     assert_eq!(s(0), "Slime B appeared!\nEnd");
