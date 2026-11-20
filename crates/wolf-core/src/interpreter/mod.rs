@@ -1733,7 +1733,8 @@ impl EventInterpreter {
     }
 
     /// [`Self::resume`], but a command 201 that queued a route ends the call right after it
-    /// ([`RouteResume::RouteStarted`]): Game.exe's setter runs the character's route before the command returns, so the commands that follow in the same tick
+    /// ([`RouteResume::RouteStarted`]): Game.exe's setter runs the character's route
+    /// (Game.exe's route runner) before the command returns, so the commands that follow in the same tick
     /// must see what the route's first pass did, and the route must see the variables as they
     /// are at the 201. The caller starts [`EventWorld::move_routes`] (the
     /// [`crate::EventRunner`] does) and calls again, until the result is

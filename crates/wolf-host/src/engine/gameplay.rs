@@ -9,9 +9,11 @@ impl EngineHost {
         self.tap_interaction
     }
 
-    /// Whether the hero is walking to a tapped tile.
+    /// Whether the hero is walking to a tapped tile: the walk's route is still the hero's forced
+    /// route. A route an event gave the hero since (or that ended) has taken the walk's place,
+    /// even if the next tick has not dropped the walk's bookkeeping yet.
     pub fn is_tap_walking(&self) -> bool {
-        self.tap_route.is_some()
+        self.tap_route.is_some() && self.tap_route.as_ref() == self.events.hero.forced_route()
     }
 
     /// Walks the hero to `target_tile` by auto-move (route command 61, the

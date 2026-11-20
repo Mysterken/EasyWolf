@@ -433,12 +433,15 @@ fn render_card(card: Card, fonts: &mut FontEngine) -> Result<FrameBuffer, String
         (CARD_SCALE, CARD_ORIGIN),
     )
     .ok_or("the card does not fit the screen")?;
-    if layout.lines.len() != lines.len() {
+    // The message window breaks only on explicit newlines, so a line too wide for the window is
+    // not wrapped any more: it is laid out wider than the window instead.
+    if layout.lines.len() != lines.len() || layout.text.width > CARD_WRAP_WIDTH {
         return Err(format!(
-            "card {card:?} lays out as {} lines for {} authored (wrapped or cut): the font is \
-             too wide for the {}px window, give a narrower one with --font",
+            "card {card:?} lays out as {} lines for {} authored, {}px wide (wrapped or cut): the \
+             font is too wide for the {}px window, give a narrower one with --font",
             layout.lines.len(),
             lines.len(),
+            layout.text.width,
             CARD_WRAP_WIDTH
         ));
     }

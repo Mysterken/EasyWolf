@@ -340,6 +340,10 @@ struct TickScratch {
     occupants: Vec<Occupant>,
     /// `(event ID, page)` of the parallel pages shown this tick.
     parallel: Vec<(u32, usize)>,
+    /// The stand-in world [`EventRunner::with_route_starter`] leaves in the runner while the
+    /// real one is out: an [`EventWorld`] holds a random generator that a default one allocates,
+    /// so one is made on the first call and kept.
+    world: Option<EventWorld>,
 }
 
 impl Clone for TickScratch {
@@ -1958,7 +1962,8 @@ impl EventRunner {
     /// Runs `run` on the runner's world with a [`RouteStarter`] that starts the routes command
     /// 201 queues in it. The caller takes the interpreters `run` resumes out of the runner
     /// first, so that the starter can borrow the runner; the world is taken out for the call
-    /// and swapped in while a route starts.
+    /// (a kept stand-in takes its place, [`TickScratch::world`]) and swapped in while a route
+    /// starts.
     fn with_route_starter<R>(
         &mut self,
         player: &mut Player,
@@ -1966,13 +1971,15 @@ impl EventRunner {
         map: &MapCollision<'_>,
         run: impl FnOnce(&mut EventWorld, RouteStarter<'_>) -> R,
     ) -> R {
-        let mut world = std::mem::take(&mut self.world);
+        let mut world = self.scratch.world.take().unwrap_or_default();
+        std::mem::swap(&mut world, &mut self.world);
         let result = run(&mut world, &mut |live: &mut EventWorld| {
             std::mem::swap(live, &mut self.world);
             self.start_routes_now(player, events, map);
             std::mem::swap(live, &mut self.world);
         });
-        self.world = world;
+        std::mem::swap(&mut world, &mut self.world);
+        self.scratch.world = Some(world);
         result
     }
 
