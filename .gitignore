@@ -24,6 +24,7 @@ claude.json
 .cursor/
 .cursorrules
 .claude/
+.codex/
 .cline/
 .agy/
 .gemini
