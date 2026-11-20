@@ -660,7 +660,7 @@ fn stationary_events_tick_without_building_the_obstacle_tables() {
     // The hero's own step builds its tables; the 150 events' must not.
     runner.scratch = TickScratch::default();
     for _ in 0..10 {
-        runner.update_map_events(&player, &events, &world, ControlInput::default());
+        runner.update_map_events(&mut player, &events, &world, ControlInput::default());
     }
     assert_eq!(runner.scratch.occupants.capacity(), 0);
     assert_eq!(runner.scratch.tiles.capacity(), 0);
@@ -1466,13 +1466,13 @@ fn a_hero_set_graphic_route_command_sets_the_party_leader() {
     runner.world.party.insert(1, "CharaChip/Old.png");
     runner.reset_actors(&events);
     let mut player = Player::new(4, 4);
-    assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+    // The route's settings apply while command 201 runs and end it there, so its wait does not
+    // hold the event: the message after it opens on the same tick.
+    assert_eq!(
+        talk(&mut runner, &mut player, &events, &world),
+        shown("done")
+    );
     let right = held(Some(Direction::Right), false);
-    for _ in 0..20 {
-        if runner.tick(&mut player, &right, &events, &world) == shown("done") {
-            break;
-        }
-    }
     assert_eq!(runner.world.party.leader(), "CharaChip/Mask.png");
     // The route's graphic is not forced on later changes of the party.
     runner.world.party.set(1, "CharaChip/Hero.png");
@@ -1496,10 +1496,11 @@ fn a_hero_set_move_speed_route_command_speeds_up_the_hero_walking_by_keys() {
     let mut player = Player::new(4, 4);
     let slow = player.step_ticks();
     assert_eq!(player.move_speed, 3);
-    assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
-    for _ in 0..4 {
-        runner.tick(&mut player, &held(None, false), &events, &world);
-    }
+    // The speed is set while command 201 runs, which then ends: the message opens the same tick.
+    assert_eq!(
+        talk(&mut runner, &mut player, &events, &world),
+        shown("done")
+    );
     assert_eq!(player.move_speed, 5, "the route's speed is the hero's");
     assert!(player.step_ticks() < slow);
 }
@@ -1661,13 +1662,12 @@ fn a_follower_route_with_command_44_sets_follower_sprite() {
         runner.follower_actor(0).and_then(|a| a.sprite.as_deref()),
         None
     );
-    assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
-    let right = held(Some(Direction::Right), false);
-    for _ in 0..20 {
-        if runner.tick(&mut player, &right, &events, &world) == shown("done") {
-            break;
-        }
-    }
+    // The route's settings apply while command 201 runs and end it there, so its wait does not
+    // hold the event: the message after it opens on the same tick.
+    assert_eq!(
+        talk(&mut runner, &mut player, &events, &world),
+        shown("done")
+    );
     // The sheet is written to party slot 2 (follower 0), taken once from the actor.
     assert_eq!(runner.world.party.sprite(1), "CharaChip/Mask.png");
     assert_eq!(runner.world.party.sprite(2), "");
@@ -5219,4 +5219,150 @@ fn a_forced_route_arriving_on_a_player_touch_event_marks_it_before_the_next_step
     assert!(shown_at.is_some(), "the barrier event ran");
     assert!(!beyond, "the route did not chain past the barrier tile");
     assert!(pushed_back || player.tile_x <= 4);
+}
+
+/// Row 1 of the test "Character Sprites" list ("CharaChip/Mask.png"), as a route command 44
+/// argument that reads `V[0]`.
+const SPRITE_FROM_V0: i32 = 2_000_000;
+
+/// Command 121 setting `V[0]` to `value`.
+fn set_v0(value: i32) -> EventCommand {
+    command(121, &[2_000_000, value, 0, 0])
+}
+
+#[test]
+fn command_201_runs_its_route_settings_before_the_next_command_changes_a_variable() {
+    // Event 0 sets V[0] = 1, gives event 1 a route whose first command takes its sheet from
+    // V[0] (row 1), clears V[0] and gives itself the same route: Game.exe's setter runs the
+    // route's first pass before it returns, so event 1 keeps row 1 and event 0 gets row 0.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let commands = vec![
+        set_v0(1),
+        move_route(1, ROUTE_SKIP, &[(44, &[SPRITE_FROM_V0])]),
+        set_v0(0),
+        move_route(-1, ROUTE_SKIP, &[(44, &[SPRITE_FROM_V0])]),
+        message("done"),
+    ];
+    let events = [
+        visible(test_event(0, 4, 5, TRIGGER_ACTION_KEY, commands)),
+        visible(test_event(1, 1, 1, 0, Vec::new())),
+    ];
+    let mut runner = EventRunner::new();
+    runner.world.databases.system = Some(crate::test_support::test_system_database());
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    assert_eq!(
+        talk(&mut runner, &mut player, &events, &world),
+        shown("done")
+    );
+    assert_eq!(
+        runner.actors[1].sprite.as_deref(),
+        Some("CharaChip/Mask.png"),
+        "the route read V[0] at the 201"
+    );
+    assert_eq!(
+        runner.actors[0].sprite.as_deref(),
+        Some("CharaChip/Hero.png")
+    );
+    assert_eq!(runner.world.move_routes, [], "nothing is left to start");
+    assert_eq!(runner.world.routes_running, []);
+}
+
+#[test]
+fn command_201_reads_a_variable_after_a_wait_when_the_wait_is_over() {
+    // The route waits, then takes its sheet from V[0]: the wait stops the first pass at the
+    // 201, so the sheet is read once the wait is over, not at the 201 (V[0] = 0 then, row 0).
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let commands = vec![
+        set_v0(0),
+        move_route(1, ROUTE_SKIP, &[(47, &[1]), (44, &[SPRITE_FROM_V0])]),
+        set_v0(1),
+        message("done"),
+    ];
+    let events = [
+        visible(test_event(0, 4, 5, TRIGGER_ACTION_KEY, commands)),
+        visible(test_event(1, 1, 1, 0, Vec::new())),
+    ];
+    let mut runner = EventRunner::new();
+    runner.world.databases.system = Some(crate::test_support::test_system_database());
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    assert_eq!(
+        talk(&mut runner, &mut player, &events, &world),
+        shown("done")
+    );
+    // The route is still waiting when the 201 returns, and it is what runs on.
+    assert_eq!(runner.actors[1].sprite, None);
+    assert_eq!(runner.world.routes_running, [RouteTarget::Event(1)]);
+    for _ in 0..10 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    assert_eq!(
+        runner.actors[1].sprite.as_deref(),
+        Some("CharaChip/Mask.png"),
+        "V[0] was 1 by the time the wait ended"
+    );
+    assert_eq!(runner.world.routes_running, []);
+}
+
+#[test]
+fn a_route_that_ends_inside_command_201_does_not_hold_commands_202_or_the_wait_flag() {
+    // A route of settings only ends in its first pass and is gone when the 201 returns: neither
+    // its "Wait for Completion" nor a 202 after it holds the event.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let commands = vec![
+        move_route(1, ROUTE_SKIP | ROUTE_WAIT, &[(29, &[5])]),
+        command(202, &[]),
+        message("done"),
+    ];
+    let events = [
+        visible(test_event(0, 4, 5, TRIGGER_ACTION_KEY, commands)),
+        visible(test_event(1, 1, 1, 0, Vec::new())),
+    ];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    assert_eq!(
+        talk(&mut runner, &mut player, &events, &world),
+        shown("done")
+    );
+    assert_eq!(runner.actors[1].move_speed, 5);
+    assert_eq!(runner.world.routes_running, []);
+}
+
+#[test]
+fn a_route_that_blocks_in_command_201_still_holds_the_wait_and_commands_202() {
+    // A walk goes on past the 201 over later ticks: the event waits for it, with the walk
+    // listed as running as soon as the 201 returns.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    for wait_flag in [ROUTE_WAIT, 0] {
+        let mut commands = vec![move_route(1, ROUTE_SKIP | wait_flag, &[(2, &[])])];
+        if wait_flag == 0 {
+            commands.push(command(202, &[]));
+        }
+        commands.push(message("done"));
+        let events = [
+            visible(test_event(0, 4, 5, TRIGGER_ACTION_KEY, commands)),
+            visible(test_event(1, 1, 1, 0, Vec::new())),
+        ];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+        assert_eq!(runner.world.routes_running, [RouteTarget::Event(1)]);
+        let mut shown_at = None;
+        for tick in 3..=40 {
+            if runner.tick(&mut player, &held(None, false), &events, &world) == shown("done") {
+                shown_at = Some(tick);
+                break;
+            }
+        }
+        assert!(shown_at.is_some(), "the message follows the walk");
+        assert_eq!(runner.world.routes_running, []);
+        assert_eq!(runner.actors[1].position().x, 2 * UNITS_PER_TILE);
+    }
 }

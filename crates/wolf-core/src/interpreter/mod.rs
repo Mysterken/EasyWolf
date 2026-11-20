@@ -1169,6 +1169,26 @@ pub struct EventInterpreter {
     /// The page of the map event the next run starts for, as [`CommandTrace::page`] reports it
     /// (0 for a common event). Only the trace reads it.
     trace_page: u32,
+    /// Set for the length of a [`Self::resume_to_route`] call: a command 201 then ends the
+    /// call once it queued its route, so that the runner can start the route before the next
+    /// command reads anything the route's first pass would read.
+    yield_routes: bool,
+    /// A command 201 ended the call in progress for the runner to start its route.
+    route_yielded: bool,
+    /// The input of the call a route start ended, with its presses spent as the call spent
+    /// them; the call that goes on reads it in place of its own.
+    carried_input: Option<ControlInput>,
+}
+
+/// How a [`EventInterpreter::resume_to_route`] call ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RouteResume {
+    /// The call ended as [`EventInterpreter::resume`] does, with this result.
+    Done(Option<InterpreterSignal>),
+    /// A command 201 queued a route ([`EventWorld::move_routes`]) and the call stopped right
+    /// after it: the runner starts the queued routes, then calls again to go on with the next
+    /// command.
+    RouteStarted,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1495,6 +1515,8 @@ impl EventInterpreter {
     pub fn purge(&mut self) {
         self.running = None;
         self.spare_frames.clear();
+        self.route_yielded = false;
+        self.carried_input = None;
     }
 
     /// Returns whether a command list is being run.
@@ -1710,6 +1732,24 @@ impl EventInterpreter {
         self.running.as_ref()?.frames.first()?.common_event
     }
 
+    /// [`Self::resume`], but a command 201 that queued a route ends the call right after it
+    /// ([`RouteResume::RouteStarted`]): Game.exe's setter runs the character's route before the command returns, so the commands that follow in the same tick
+    /// must see what the route's first pass did, and the route must see the variables as they
+    /// are at the 201. The caller starts [`EventWorld::move_routes`] (the
+    /// [`crate::EventRunner`] does) and calls again, until the result is
+    /// [`RouteResume::Done`]; the call that goes on reads the input the stopped call had left
+    /// instead of its own.
+    pub fn resume_to_route(&mut self, input: ControlInput, world: &mut EventWorld) -> RouteResume {
+        self.yield_routes = true;
+        let signal = self.resume(input, world);
+        self.yield_routes = false;
+        if std::mem::take(&mut self.route_yielded) {
+            RouteResume::RouteStarted
+        } else {
+            RouteResume::Done(signal)
+        }
+    }
+
     /// Runs commands until one needs the host: a message or choice prompt
     /// (waiting for `input` on later calls), a wait, a key wait, a transfer,
     /// the end of the event, or [`MAX_COMMANDS_PER_RESUME`] commands. While
@@ -1728,7 +1768,8 @@ impl EventInterpreter {
         input: ControlInput,
         world: &mut EventWorld,
     ) -> Option<InterpreterSignal> {
-        let mut input = input;
+        // The call a route start ended goes on with the input it had spent.
+        let mut input = self.carried_input.take().unwrap_or(input);
         let event = self.running.as_mut()?;
         // The consumed key is forgotten once it is let go.
         if event
@@ -2343,6 +2384,7 @@ impl EventInterpreter {
                                 route: route.clone(),
                                 common_event: frame.common_event,
                             });
+                            self.route_yielded = self.yield_routes;
                         }
                         // Game.exe returns 1: the event goes on, held at
                         // the next command's check by a wait.
@@ -2689,6 +2731,10 @@ impl EventInterpreter {
             };
             if !supported {
                 report(&mut self.unsupported, &mut self.reported, command, location);
+            }
+            if self.route_yielded {
+                self.carried_input = Some(input);
+                return None;
             }
         }
         None

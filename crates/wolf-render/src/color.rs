@@ -96,6 +96,54 @@ impl Color {
         }
     }
 
+    /// Composites `self` over every pixel of `row`, exactly as [`Self::blend_over`] does for
+    /// each: a screenful of one translucent color (a fade's square, a shadow) blends in
+    /// this one pass instead of a call per pixel.
+    ///
+    /// Over opaque pixels, which is nearly always, the blend needs no division by the output
+    /// alpha and the source's weighted channels are the same for every pixel, so those run as
+    /// a branch-free loop over `OPAQUE_RUN` pixels at a time that the compiler vectorizes. A run
+    /// with any translucent pixel takes [`Self::blend_over`] for each.
+    pub fn blend_over_row(self, row: &mut [Self]) {
+        match self.a {
+            255 => return row.fill(self),
+            0 => return,
+            _ => {}
+        }
+        let src_a = u32::from(self.a);
+        let inv_a = 255 - src_a;
+        let weighted = [
+            u32::from(self.r) * src_a,
+            u32::from(self.g) * src_a,
+            u32::from(self.b) * src_a,
+        ];
+        // `blend_over`'s opaque-background channel: `(num + 127) / 255` as a shift-multiply.
+        let over_opaque = |weighted: u32, dst: u8| {
+            let t = weighted + u32::from(dst) * inv_a + 128;
+            to_u8((t + (t >> 8)) >> 8)
+        };
+        let (runs, tail) = row.as_chunks_mut::<OPAQUE_RUN>();
+        for run in runs {
+            if run.iter().all(|pixel| pixel.a == 255) {
+                for pixel in run {
+                    *pixel = Self {
+                        r: over_opaque(weighted[0], pixel.r),
+                        g: over_opaque(weighted[1], pixel.g),
+                        b: over_opaque(weighted[2], pixel.b),
+                        a: 255,
+                    };
+                }
+            } else {
+                for pixel in run {
+                    *pixel = self.blend_over(*pixel);
+                }
+            }
+        }
+        for pixel in tail {
+            *pixel = self.blend_over(*pixel);
+        }
+    }
+
     /// This color with each channel multiplied by its alpha (rounded): the form a GPU blends with
     /// `One, OneMinusSrcAlpha`, and a renderer that draws coverage produces. A color with no alpha
     /// has no channels left.
@@ -146,6 +194,10 @@ impl Color {
         }
     }
 }
+
+/// How many pixels [`Color::blend_over_row`] checks for opacity at once: a few vector registers'
+/// worth, so the check costs little against the blend it lets run unbranched.
+const OPAQUE_RUN: usize = 16;
 
 fn to_u8(value: u32) -> u8 {
     u8::try_from(value).unwrap_or(u8::MAX)
@@ -200,6 +252,45 @@ mod tests {
                     let top = Color::rgba(src, 255 - src, src / 2, src_a);
                     let bg = Color::rgb(dst, 255 - dst, dst / 2);
                     assert_eq!(top.blend_over(bg), blend_over_general(top, bg));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blend_over_row_equals_blend_over_for_every_opaque_pair() {
+        // Every source alpha, channel value and opaque background value, a row of the 256 backgrounds
+        // each (the channels of the pixel differ, so a mixed-up channel shows).
+        let backgrounds: Vec<Color> = (0..=255_u8)
+            .map(|d| Color::rgb(d, d ^ 0x55, 255 - d))
+            .collect();
+        for src_a in 0..=255_u8 {
+            for v in 0..=255_u8 {
+                let top = Color::rgba(v, 255 - v, v / 2, src_a);
+                let mut row = backgrounds.clone();
+                top.blend_over_row(&mut row);
+                for (got, bg) in row.iter().zip(&backgrounds) {
+                    assert_eq!(*got, top.blend_over(*bg), "{top:?} over {bg:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blend_over_row_equals_blend_over_with_translucent_pixels_and_odd_lengths() {
+        let backgrounds: Vec<Color> = (0..=255_u32)
+            .map(|i| {
+                let k = u8::try_from(i).unwrap_or(0);
+                Color::rgba(k, k.wrapping_mul(7), 255 - k, k.wrapping_mul(13))
+            })
+            .collect();
+        for len in [0, 1, 15, 16, 17, 31, 255, 256] {
+            for src_a in [0, 1, 64, 127, 128, 200, 254, 255] {
+                let top = Color::rgba(200, 100, 50, src_a);
+                let mut row = backgrounds[..len].to_vec();
+                top.blend_over_row(&mut row);
+                for (got, bg) in row.iter().zip(&backgrounds) {
+                    assert_eq!(*got, top.blend_over(*bg), "{top:?} over {bg:?}, len {len}");
                 }
             }
         }
