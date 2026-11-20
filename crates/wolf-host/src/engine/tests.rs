@@ -1689,6 +1689,24 @@ fn cross_map_transfer_drops_queued_chip_overwrites_and_tileset_request() {
 }
 
 #[test]
+fn cross_map_transfer_resets_an_unlocked_screen_scroll_offset() {
+    use wolf_core::screen::SCROLL_INSTANT;
+    let mut host = host_with_blank_map_007();
+    host.extend_aspect = None;
+    host.framebuffer.width = 320;
+    host.framebuffer.height = 240;
+    assert_ne!(host.events.map_id, 7);
+    host.events
+        .world
+        .screen_scroll
+        .scroll_by(0, -80, SCROLL_INSTANT);
+    assert!(!host.events.world.screen_scroll.is_locked());
+    assert_eq!(host.transfer(7, 3, 4), Ok(()));
+    assert_eq!(host.events.world.screen_scroll.offset(), (0, 0));
+    assert_eq!(host.camera.y, 0.0, "no black bar above the new map");
+}
+
+#[test]
 fn same_map_transfer_keeps_queued_chip_overwrites() {
     use wolf_core::map_edit::ChipOverwrite;
     let mut host = host_with_blank_map_007();
