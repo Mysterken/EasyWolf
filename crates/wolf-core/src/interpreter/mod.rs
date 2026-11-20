@@ -2191,11 +2191,11 @@ impl EventInterpreter {
                     None => false,
                 },
                 OPCODE_DATABASE => {
-                    let done = apply_database_operation(command, &mut scope);
+                    let done = apply_database_operation(command, &mut scope, map_info.compat);
                     sync_hero_info(map_info, scope.vars);
                     done
                 }
-                OPCODE_DB_QUERY => apply_database_operation(command, &mut scope),
+                OPCODE_DB_QUERY => apply_database_operation(command, &mut scope, map_info.compat),
                 OPCODE_DB_DYNAMIC_ROW => apply_dynamic_rows(command, &mut scope),
                 OPCODE_DB_FILE_IO => apply_database_file_io(command, &mut scope, strings),
                 OPCODE_DB_TEMP_EDIT => apply_temp_db_edit(command, &mut scope),

@@ -865,7 +865,11 @@ pub(super) fn remove_all(mut text: String, part: &str) -> String {
 ///   indices resolve as references).
 ///
 /// Other forms are skipped (false).
-pub(super) fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
+pub(super) fn apply_database_operation(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    compat: CompatProfile,
+) -> bool {
     let args = &command.int_args;
     let (Some(&flags), Some(kind)) = (
         args.get(3),
@@ -932,7 +936,9 @@ pub(super) fn apply_database_operation(command: &EventCommand, scope: &mut Scope
     match (mode, flags & 0x0F) {
         // Read the cell into `value`; with the low nibble 1 ("Use Variable[X]")
         // `value` is the variable whose value names the one that takes the read.
-        (1, low) => return read_database_cell(command, scope, kind, &address, (op, low)),
+        (1, low) => {
+            return read_database_cell(command, scope, kind, &address, (op, low), compat);
+        }
         // Write `value` (a number, or a string reference) to the cell; with the low nibble 1
         // ("Use Variable[X]") `value` names the variable whose value names the one written.
         (0, low @ (0 | 1)) => {
@@ -974,6 +980,7 @@ fn read_database_cell(
     kind: DbKind,
     address: &DbAddress<'_>,
     (op, low): (i32, i32),
+    compat: CompatProfile,
 ) -> bool {
     let args = &command.int_args;
     let Some(&dest) = args.get(4) else {
@@ -989,10 +996,23 @@ fn read_database_cell(
     } else {
         dest
     };
-    if let Some(read) = scope.dbs.name_read(kind, address)
-        && store_name_read(scope, dest, op, read)
-    {
-        return true;
+    if let Some(mut read) = scope.dbs.name_read(kind, address) {
+        // Ver 3.40+: a by-name `-3` read that finds nothing gives -1 to a number.
+        let by_name = match (
+            address.data_index == DB_FIELD_NAME_DATA && address.data_name.is_none(),
+            address.field_index == DB_FIELD_NAME_DATA && address.field_name.is_none(),
+        ) {
+            (true, true) => address.type_name.is_some(),
+            (false, true) => address.data_name.is_some(),
+            (true, false) => address.field_name.is_some(),
+            (false, false) => false,
+        };
+        if matches!(read, NameRead::Missing) && compat.missing_name_reads_minus_one && by_name {
+            read = NameRead::Index(-1);
+        }
+        if store_name_read(scope, dest, op, read) {
+            return true;
+        }
     }
     match scope.dbs.get(kind, address) {
         Some(DbCell::Int(cell)) => {

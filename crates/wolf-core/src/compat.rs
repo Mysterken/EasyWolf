@@ -28,6 +28,10 @@ pub const PRESERVE_MOVE_LINK_VERSION: i32 = 330;
 /// leaves the right and bottom edges out ([`CompatProfile::picture_hover_excludes_far_edges`]).
 pub const PICTURE_HOVER_EXCLUSIVE_VERSION: i32 = 364;
 
+/// The adjusted version (Ver 3.40) from which command 250's read of a `-3` name that is missing
+/// writes `-1` to a number variable ([`CompatProfile::missing_name_reads_minus_one`]).
+pub const MISSING_NAME_READ_VERSION: i32 = 340;
+
 /// Which historical `Game.exe` behaviours a game's data expects.
 ///
 /// Most fields are `true` for the newer behaviour; the three that name a legacy quirk
@@ -72,6 +76,9 @@ pub struct CompatProfile {
     /// The message window writes system variable 12 from its open flag as sampled at the start
     /// of its update (legacy data).
     pub message_showing_is_sampled: bool,
+    /// Command 250's read of a `-3` (`DB_NAME`) index by a name no row, field or type has writes
+    /// `-1` to a number variable ([`MISSING_NAME_READ_VERSION`]); below it the variable is left.
+    pub missing_name_reads_minus_one: bool,
 }
 
 impl CompatProfile {
@@ -94,6 +101,7 @@ impl CompatProfile {
             choice_reads_key_input: adjusted_version >= CHOICE_KEY_INPUT_VERSION,
             basic_keys_follow_key_input: legacy_choice_window,
             message_showing_is_sampled: legacy_choice_window,
+            missing_name_reads_minus_one: adjusted_version >= MISSING_NAME_READ_VERSION,
         }
     }
 
