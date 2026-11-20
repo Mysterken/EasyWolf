@@ -15,21 +15,24 @@ pub fn apply_transition(dest: &mut FrameBuffer, frozen: &FrameBuffer, alpha: u8)
         return;
     }
     let a = u32::from(alpha);
+    let inv = 255 - a;
     let mix = |dst: u8, src: u8| {
-        let value = (u32::from(src) * a + u32::from(dst) * (255 - a)) / 255;
+        let value = div_255(u32::from(src) * a + u32::from(dst) * inv);
         u8::try_from(value).unwrap_or(u8::MAX)
     };
     let width = dest.width.min(frozen.width) as usize;
     let height = dest.height.min(frozen.height) as usize;
-    for y in 0..height {
-        let row = y * dest.width as usize;
-        let src_row = y * frozen.width as usize;
-        for x in 0..width {
-            let (Some(pixel), Some(&src)) =
-                (dest.pixels.get_mut(row + x), frozen.pixels.get(src_row + x))
-            else {
-                continue;
-            };
+    if width == 0 {
+        return;
+    }
+    // Row by row over slices, so the pixel loop has no index arithmetic or bounds checks.
+    let rows = dest
+        .pixels
+        .chunks_mut(dest.width as usize)
+        .zip(frozen.pixels.chunks(frozen.width as usize))
+        .take(height);
+    for (dest_row, frozen_row) in rows {
+        for (pixel, src) in dest_row.iter_mut().zip(frozen_row).take(width) {
             *pixel = Color {
                 r: mix(pixel.r, src.r),
                 g: mix(pixel.g, src.g),
@@ -38,6 +41,13 @@ pub fn apply_transition(dest: &mut FrameBuffer, frozen: &FrameBuffer, alpha: u8)
             };
         }
     }
+}
+
+/// `value / 255` for every `value` up to `255 * 255`, the largest a blend of two channels at a
+/// weight in `0..=255` makes, by a shift-multiply instead of a division
+/// (`(v + 1 + (v >> 8)) >> 8`, exact over that range: see the exhaustive test).
+const fn div_255(value: u32) -> u32 {
+    (value + 1 + (value >> 8)) >> 8
 }
 
 /// Lays `frozen` over `dest` through the rule image `rule`, the frozen
@@ -84,7 +94,7 @@ pub fn apply_rule_transition(
                 continue;
             };
             let mix = |dst: u8, src: u8| {
-                let value = (u32::from(src) * coverage + u32::from(dst) * (255 - coverage)) / 255;
+                let value = div_255(u32::from(src) * coverage + u32::from(dst) * (255 - coverage));
                 u8::try_from(value).unwrap_or(u8::MAX)
             };
             *pixel = Color {
@@ -137,6 +147,44 @@ fn rule_value(pixel: Color) -> u8 {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn the_shift_multiply_division_equals_division_by_255() {
+        for value in 0..=255 * 255 {
+            assert_eq!(div_255(value), value / 255, "{value}");
+        }
+    }
+
+    #[test]
+    fn apply_transition_matches_the_division_formula_for_every_alpha_and_channel_pair() {
+        // A scene row and a wider frozen row holding every channel value, at each alpha, against
+        // the plain formula with a division; the scene's alpha stays.
+        let scene_pixel = |v: u8| Color::rgba(v, 255 - v, v / 3, v ^ 0x3C);
+        let frozen_pixel = |v: u8| Color::rgba(255 - v, v, v ^ 0xA5, 7);
+        for alpha in 1..=255_u8 {
+            let mut scene = FrameBuffer::new(256, 1);
+            let mut frozen = FrameBuffer::new(259, 1);
+            for v in 0..=255_u8 {
+                scene.pixels[usize::from(v)] = scene_pixel(v);
+                frozen.pixels[usize::from(v)] = frozen_pixel(v);
+            }
+            apply_transition(&mut scene, &frozen, alpha);
+            let a = u32::from(alpha);
+            let mix = |d: u8, s: u8| {
+                u8::try_from((u32::from(s) * a + u32::from(d) * (255 - a)) / 255).unwrap_or(0)
+            };
+            for v in 0..=255_u8 {
+                let (dst, src) = (scene_pixel(v), frozen_pixel(v));
+                let want = Color::rgba(
+                    mix(dst.r, src.r),
+                    mix(dst.g, src.g),
+                    mix(dst.b, src.b),
+                    dst.a,
+                );
+                assert_eq!(scene.pixels[usize::from(v)], want, "alpha {alpha}, v {v}");
+            }
+        }
+    }
 
     #[test]
     fn blends_the_frozen_frame_over_the_scene() {

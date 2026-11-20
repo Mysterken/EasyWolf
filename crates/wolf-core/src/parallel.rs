@@ -18,7 +18,8 @@ use std::sync::Arc;
 use crate::audio::SoundEffect;
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::interpreter::{
-    ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
+    ControlInput, EventInterpreter, EventWorld, InterpreterSignal, MAX_COMMANDS_PER_RESUME,
+    RouteResume, UnsupportedCommand,
 };
 use crate::message::ShownMessage;
 use crate::variables::EventScope;
@@ -40,6 +41,30 @@ pub fn trigger_scope(map_id: u32) -> EventScope {
 /// is answered inside its own resume, as before, so it does not count.
 fn has_message_prompt(run: &EventInterpreter) -> bool {
     run.has_prompt() && run.choices().is_none()
+}
+
+/// What starts the routes a command 201 queued while a run resumes: gets the world the run
+/// reads and writes, with the routes in [`EventWorld::move_routes`].
+pub type RouteStarter<'a> = &'a mut dyn FnMut(&mut EventWorld);
+
+/// [`EventInterpreter::resume`] for `run`; with a `starter`, each command 201 starts its route
+/// at once ([`EventInterpreter::resume_to_route`]). Past [`MAX_COMMANDS_PER_RESUME`] starts in
+/// one call the run goes on without, as a loop of 201s must still end the tick.
+fn resume_run(
+    run: &mut EventInterpreter,
+    input: ControlInput,
+    world: &mut EventWorld,
+    starter: Option<RouteStarter<'_>>,
+) -> Option<InterpreterSignal> {
+    if let Some(start) = starter {
+        for _ in 0..MAX_COMMANDS_PER_RESUME {
+            match run.resume_to_route(input, world) {
+                RouteResume::Done(signal) => return signal,
+                RouteResume::RouteStarted => start(world),
+            }
+        }
+    }
+    run.resume(input, world)
 }
 
 /// The parallel common events ([`Trigger::Parallel`],
@@ -88,6 +113,17 @@ impl ParallelCommonEvents {
         world: &mut EventWorld,
         map_id: u32,
     ) -> Option<InterpreterSignal> {
+        self.tick_routes(input, world, map_id, None)
+    }
+
+    /// [`Self::tick`], with `starter` starting the routes of command 201 as the command runs.
+    pub fn tick_routes(
+        &mut self,
+        input: ControlInput,
+        world: &mut EventWorld,
+        map_id: u32,
+        mut starter: Option<RouteStarter<'_>>,
+    ) -> Option<InterpreterSignal> {
         let scope = trigger_scope(map_id);
         let mut events = std::mem::take(&mut self.listed);
         events.extend(
@@ -126,7 +162,15 @@ impl ParallelCommonEvents {
             } else {
                 input
             };
-            match run.resume(run_input, world) {
+            match resume_run(
+                run,
+                run_input,
+                world,
+                match &mut starter {
+                    Some(start) => Some(&mut **start),
+                    None => None,
+                },
+            ) {
                 Some(
                     signal @ (InterpreterSignal::MapTransfer { .. }
                     | InterpreterSignal::ReturnToTitle),
@@ -311,6 +355,19 @@ impl ParallelMapEvents {
         world: &mut EventWorld,
         map_id: u32,
     ) -> Option<InterpreterSignal> {
+        self.run_page_routes(page, input, world, map_id, None)
+    }
+
+    /// [`Self::run_page`], with `starter` starting the routes of command 201 as the command
+    /// runs.
+    pub fn run_page_routes(
+        &mut self,
+        page: &ParallelPage<'_>,
+        input: ControlInput,
+        world: &mut EventWorld,
+        map_id: u32,
+        starter: Option<RouteStarter<'_>>,
+    ) -> Option<InterpreterSignal> {
         let (_, run) = self
             .runs
             .entry(page.event_id)
@@ -337,7 +394,7 @@ impl ParallelMapEvents {
         } else {
             input
         };
-        match run.resume(input, world) {
+        match resume_run(run, input, world, starter) {
             signal @ Some(
                 InterpreterSignal::MapTransfer { .. } | InterpreterSignal::ReturnToTitle,
             ) => signal,

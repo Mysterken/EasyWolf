@@ -27,7 +27,8 @@ use crate::input::{
     DirectionRepeat, DirectionState, HeldFrames, InputSnapshot, RepeatSettings, WaitCodes,
 };
 use crate::interpreter::{
-    ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
+    ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,
+    MAX_COMMANDS_PER_RESUME, RouteResume, UnsupportedCommand,
 };
 use crate::key_input::BasicKeyReads;
 use crate::map_edit::ChipOverwrite;
@@ -35,7 +36,8 @@ use crate::map_info::{CharacterInfo, EventInfo, FollowerPlace, MapGrid};
 use crate::message::ShownMessage;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::parallel::{
-    NO_MAP_EVENT, ParallelCommonEvents, ParallelMapEvents, ParallelPage, trigger_scope,
+    NO_MAP_EVENT, ParallelCommonEvents, ParallelMapEvents, ParallelPage, RouteStarter,
+    trigger_scope,
 };
 use crate::player::{DEFAULT_SPEED_TABLE, Player};
 use crate::random::SharedRandom;
@@ -1319,7 +1321,7 @@ impl EventRunner {
     /// for.
     fn update_map_events(
         &mut self,
-        player: &Player,
+        player: &mut Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
         control: ControlInput,
@@ -1357,15 +1359,16 @@ impl EventRunner {
             if let Some(&(_, page_index)) = shown.iter().find(|(id, _)| *id == event.id)
                 && self.may_start(index)
                 && let Some(page) = event.pages.get(page_index)
-                && let Some(signal) = self.parallel_events.run_page(
+                && let Some(signal) = self.run_parallel_page(
                     &ParallelPage {
                         event_id: event.id,
                         page: page_index,
                         commands: &page.commands,
                     },
                     control,
-                    &mut self.world,
-                    self.map_id,
+                    player,
+                    events,
+                    map,
                 )
             {
                 transfer.get_or_insert(signal);
@@ -1376,6 +1379,25 @@ impl EventRunner {
         }
         self.scratch.parallel = shown;
         transfer
+    }
+
+    /// One frame of a parallel map event's `page` ([`ParallelMapEvents::run_page_routes`]), its
+    /// command 201 routes starting as the command runs.
+    fn run_parallel_page(
+        &mut self,
+        page: &ParallelPage<'_>,
+        control: ControlInput,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) -> Option<InterpreterSignal> {
+        let map_id = self.map_id;
+        let mut parallel_events = std::mem::take(&mut self.parallel_events);
+        let signal = self.with_route_starter(player, events, map, |world, starter| {
+            parallel_events.run_page_routes(page, control, world, map_id, Some(starter))
+        });
+        self.parallel_events = parallel_events;
+        signal
     }
 
     fn mark(&mut self, index: usize) {
@@ -1563,7 +1585,7 @@ impl EventRunner {
             control
         };
         self.apply_close_message();
-        let signal = self.run_main_event(main_control, player, events);
+        let signal = self.run_main_event(main_control, player, events, collision);
         // A command 240 the main event ran changes what the rest of the tick collides with.
         let live_tileset = self.live_tileset(collision);
         let live_collision = live_tileset
@@ -1588,8 +1610,13 @@ impl EventRunner {
         let common_parallel = if loaded {
             None
         } else {
-            self.parallel
-                .tick(read_control, &mut self.world, self.map_id)
+            let map_id = self.map_id;
+            let mut parallel = std::mem::take(&mut self.parallel);
+            let signal = self.with_route_starter(player, events, collision, |world, starter| {
+                parallel.tick_routes(read_control, world, map_id, Some(starter))
+            });
+            self.parallel = parallel;
+            signal
         };
         // A common event's parallel interpreter loaded a game (the game over event's Retry):
         // the rest of the execution state goes like after the main event's load.
@@ -1785,13 +1812,14 @@ impl EventRunner {
     fn run_main_event(
         &mut self,
         control: ControlInput,
-        player: &Player,
+        player: &mut Player,
         events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
         let first = self.interpreter.executed();
         let mut signal = if self.interpreter.is_running() {
             let scope = self.interpreter.scope();
-            let signal = self.interpreter.resume(control, &mut self.world);
+            let signal = self.resume_main_event(control, player, events, map);
             self.end_main_event(scope, events);
             signal
         } else {
@@ -1801,7 +1829,7 @@ impl EventRunner {
             && !takes_the_host(signal.as_ref())
             && self.interpreter.executed().saturating_sub(first) < self.frame_command_limit
         {
-            let Some(started) = self.start_next(control, player, events) else {
+            let Some(started) = self.start_next(control, player, events, map) else {
                 break;
             };
             signal = started.or(signal);
@@ -1828,8 +1856,9 @@ impl EventRunner {
     fn start_next(
         &mut self,
         control: ControlInput,
-        player: &Player,
+        player: &mut Player,
         events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
     ) -> Option<Option<InterpreterSignal>> {
         self.apply_erase_requests(events);
         self.apply_event_transfers(events);
@@ -1854,7 +1883,7 @@ impl EventRunner {
             let event = Arc::clone(self.world.common_events.get(id)?);
             self.interpreter
                 .start_common(trigger_scope(self.map_id), &event);
-            return Some(self.interpreter.resume(control, &mut self.world));
+            return Some(self.resume_main_event(control, player, events, map));
         }
         if let Some(index) = self.find_marked_event(events) {
             if let Some(mark) = self.marks.get_mut(index) {
@@ -1874,11 +1903,72 @@ impl EventRunner {
                 map_id: self.map_id,
                 event_id: event.id,
             };
-            let signal = self.start(event, control);
+            let signal = self.start(event, control, player, events, map);
             self.end_main_event(Some(scope), events);
             return Some(signal);
         }
-        self.start_autorun(control)
+        self.start_autorun(control, player, events, map)
+    }
+
+    /// [`EventInterpreter::resume`] for the main event, with each command 201 starting its
+    /// route before the next command runs (Game.exe's setter runs the route's first pass before
+    /// it returns): the interpreter ends its call after the command, the routes start
+    /// ([`Self::start_routes_now`]) and the call goes on.
+    fn resume_main_event(
+        &mut self,
+        control: ControlInput,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) -> Option<InterpreterSignal> {
+        // A loop of 201s must still end the tick: past the limit the rest queues as before.
+        for _ in 0..MAX_COMMANDS_PER_RESUME {
+            match self.interpreter.resume_to_route(control, &mut self.world) {
+                RouteResume::Done(signal) => return signal,
+                RouteResume::RouteStarted => self.start_routes_now(player, events, map),
+            }
+        }
+        self.interpreter.resume(control, &mut self.world)
+    }
+
+    /// Starts the routes command 201 queued ([`Self::start_move_routes`]) and refreshes the list
+    /// of the characters running one, which the 201 and 202 waits that follow read.
+    fn start_routes_now(
+        &mut self,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) {
+        // A command 240 the event ran before the 201 already changes what the route collides with.
+        let live_tileset = self.live_tileset(map);
+        let live_map = live_tileset
+            .as_ref()
+            .map(|tileset| MapCollision::new(map.map, tileset));
+        self.start_move_routes(player, events, live_map.as_ref().unwrap_or(map));
+        let mut running = std::mem::take(&mut self.world.routes_running);
+        self.routes_running_into(events, &mut running);
+        self.world.routes_running = running;
+    }
+
+    /// Runs `run` on the runner's world with a [`RouteStarter`] that starts the routes command
+    /// 201 queues in it. The caller takes the interpreters `run` resumes out of the runner
+    /// first, so that the starter can borrow the runner; the world is taken out for the call
+    /// and swapped in while a route starts.
+    fn with_route_starter<R>(
+        &mut self,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        run: impl FnOnce(&mut EventWorld, RouteStarter<'_>) -> R,
+    ) -> R {
+        let mut world = std::mem::take(&mut self.world);
+        let result = run(&mut world, &mut |live: &mut EventWorld| {
+            std::mem::swap(live, &mut self.world);
+            self.start_routes_now(player, events, map);
+            std::mem::swap(live, &mut self.world);
+        });
+        self.world = world;
+        result
     }
 
     /// The marks command 211 asked for: each named map event that shows a
@@ -2856,11 +2946,17 @@ impl EventRunner {
     /// the main event, and runs it until it first needs the host. `None` if
     /// none starts; else the signal it gave. While its condition holds it
     /// starts again each time it ends, and the player stays put.
-    fn start_autorun(&mut self, control: ControlInput) -> Option<Option<InterpreterSignal>> {
+    fn start_autorun(
+        &mut self,
+        control: ControlInput,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) -> Option<Option<InterpreterSignal>> {
         let event = self.autorun_common_event()?.clone();
         self.interpreter
             .start_common(trigger_scope(self.map_id), &event);
-        Some(self.interpreter.resume(control, &mut self.world))
+        Some(self.resume_main_event(control, player, events, map))
     }
 
     /// The first autorun common event (by ID) whose condition holds.
@@ -2882,7 +2978,14 @@ impl EventRunner {
     }
 
     /// Runs `event`'s active page until it first needs the host.
-    fn start(&mut self, event: &WolfMapEvent, control: ControlInput) -> Option<InterpreterSignal> {
+    fn start(
+        &mut self,
+        event: &WolfMapEvent,
+        control: ControlInput,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) -> Option<InterpreterSignal> {
         let commands = self
             .active_page(event)
             .map_or(&[][..], |page| &page.commands);
@@ -2891,7 +2994,7 @@ impl EventRunner {
             event_id: event.id,
         };
         self.interpreter.start(scope, commands);
-        self.interpreter.resume(control, &mut self.world)
+        self.resume_main_event(control, player, events, map)
     }
 }
 

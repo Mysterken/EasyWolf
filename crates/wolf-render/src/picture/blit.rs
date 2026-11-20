@@ -785,11 +785,7 @@ impl PreparedPaint {
         }
         match self.blend {
             BlendMode::Normal if color.a == u8::MAX => dst.fill(color),
-            BlendMode::Normal => {
-                for dp in dst {
-                    *dp = color.blend_over(*dp);
-                }
-            }
+            BlendMode::Normal => color.blend_over_row(dst),
             BlendMode::Add => {
                 for dp in dst {
                     blend_non_normal(color, dp, BlendMode::Add);
