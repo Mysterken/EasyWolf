@@ -820,36 +820,179 @@ fn db_file_io_of_a_missing_file_reports_minus_one_and_goes_on() {
     assert_eq!(v(&bare, 6), -1);
 }
 
-fn lottery(weight_field: i32) -> EventCommand {
+/// Command 257 on the made-up type "Temp": `[type, row, field, flags, count]`
+/// with the action in bits 12..16 (0 insert, 1 delete, 2 copy, 3 sort), the
+/// order in bits 20..24 and the axis (0 rows, else cells) in bits 24..28.
+fn temp_edit(args: [i32; 3], action: i32, order: i32, axis: i32) -> EventCommand {
+    let [row, field, count] = args;
+    let flags = db_flags(0, false, true) | (action << 12) | (order << 20) | (axis << 24);
     EventCommand {
-        command_type: OPCODE_DB_LOTTERY,
-        ..named_type(
-            "Owned Items",
-            &[2_000_007, weight_field, 0, db_flags(0, false, true), 1],
-        )
+        command_type: OPCODE_DB_TEMP_EDIT,
+        ..named_type("Temp", &[0, row, field, flags, count])
     }
 }
 
-#[test]
-fn db_lottery_picks_a_row_by_weight() {
-    // "Owned Items" weights are [0, 3]: only row 1 can win.
-    for seed in 0..20 {
-        let mut world = db_world();
-        world.set_random(wolf_core::random::SeededRandom::new(seed));
-        assert_eq!(skipped_running(&mut world, &[lottery(0)]), []);
-        assert_eq!(v(&world, 7), 1, "seed {seed}");
-    }
-}
-
-#[test]
-fn db_lottery_without_weight_picks_nothing() {
+fn temp_world(rows: &[&[i32]]) -> EventWorld {
     let mut world = db_world();
-    // Field 9 does not exist: every weight reads 0.
-    assert_eq!(skipped_running(&mut world, &[lottery(9)]), []);
-    assert_eq!(v(&world, 7), -1);
+    for (r, cells) in rows.iter().enumerate() {
+        for (f, &cell) in cells.iter().enumerate() {
+            let (r, f) = (i32::try_from(r).unwrap(), i32::try_from(f).unwrap());
+            assert!(world.databases.dynamic.set(
+                "Temp",
+                r,
+                f,
+                wolf_core::database::DbCell::Int(cell)
+            ));
+        }
+    }
+    world
 }
 
-/// Command 250 read of a `-3` name: `[type, data, field, 0x1000 | flags, dest]`.
+/// Field `field` of every row of "Temp" (`None`: not an integer cell).
+fn temp_column(world: &EventWorld, field: i32) -> Vec<Option<i32>> {
+    let rows = world.databases.dynamic.row_count("Temp").unwrap_or(0);
+    (0..rows)
+        .map(|r| {
+            match world
+                .databases
+                .dynamic
+                .get("Temp", i32::try_from(r).unwrap(), field)
+            {
+                Some(wolf_core::database::DbCell::Int(n)) => Some(n),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn command_257_inserts_and_deletes_rows_of_a_made_up_type() {
+    let mut world = temp_world(&[&[1], &[2], &[3]]);
+    let insert = temp_edit([1, 0, 2], 0, 0, 0);
+    assert_eq!(skipped_running(&mut world, &[insert]), []);
+    assert_eq!(
+        temp_column(&world, 0),
+        [Some(1), None, None, Some(2), Some(3)]
+    );
+    let delete = temp_edit([0, 0, 3], 1, 0, 0);
+    assert_eq!(skipped_running(&mut world, &[delete]), []);
+    assert_eq!(temp_column(&world, 0), [Some(2), Some(3)]);
+    // A delete past the end, a count of 0 and a negative row change nothing.
+    for noop in [
+        temp_edit([5, 0, 1], 1, 0, 0),
+        temp_edit([0, 0, 0], 1, 0, 0),
+        temp_edit([-1, 0, 1], 0, 0, 0),
+    ] {
+        assert_eq!(skipped_running(&mut world, &[noop]), []);
+    }
+    assert_eq!(temp_column(&world, 0), [Some(2), Some(3)]);
+    // An insert makes a type that is not there; a delete does not.
+    let mut empty = db_world();
+    let commands = [temp_edit([0, 0, 1], 1, 0, 0)];
+    assert_eq!(skipped_running(&mut empty, &commands), []);
+    assert_eq!(empty.databases.dynamic.row_count("Temp"), None);
+    let commands = [temp_edit([0, 0, 2], 0, 0, 0)];
+    assert_eq!(skipped_running(&mut empty, &commands), []);
+    assert_eq!(empty.databases.dynamic.row_count("Temp"), Some(2));
+}
+
+#[test]
+fn command_257_caps_inserted_rows_at_ten_thousand() {
+    let mut world = temp_world(&[&[1]]);
+    let insert = temp_edit([0, 0, 50_000], 0, 0, 0);
+    assert_eq!(skipped_running(&mut world, &[insert]), []);
+    assert_eq!(world.databases.dynamic.row_count("Temp"), Some(10_000));
+}
+
+#[test]
+fn command_257_copies_a_row_and_grows_the_type() {
+    let mut world = temp_world(&[&[10, 11], &[20, 21]]);
+    let copy = temp_edit([3, 0, 1], 2, 0, 0);
+    assert_eq!(skipped_running(&mut world, &[copy]), []);
+    assert_eq!(temp_column(&world, 0), [Some(10), Some(20), None, Some(20)]);
+    assert_eq!(temp_column(&world, 1), [Some(11), Some(21), None, Some(21)]);
+    // The source past the end grows the type with empty rows.
+    let copy = temp_edit([0, 0, 5], 2, 0, 0);
+    assert_eq!(skipped_running(&mut world, &[copy]), []);
+    assert_eq!(world.databases.dynamic.row_count("Temp"), Some(6));
+    assert_eq!(temp_column(&world, 0)[0], None);
+}
+
+#[test]
+fn command_257_sorts_rows_by_a_field_in_both_orders() {
+    let mut world = temp_world(&[&[9, 1], &[5, 2], &[7, 3], &[1, 4]]);
+    // Rows 1..4 by field 0, ascending; row 0 stays.
+    let up = temp_edit([1, 0, 3], 3, 0, 0);
+    assert_eq!(skipped_running(&mut world, &[up]), []);
+    assert_eq!(temp_column(&world, 1), [Some(1), Some(4), Some(2), Some(3)]);
+    let down = temp_edit([0, 0, 4], 3, 1, 0);
+    assert_eq!(skipped_running(&mut world, &[down]), []);
+    assert_eq!(temp_column(&world, 0), [Some(9), Some(7), Some(5), Some(1)]);
+    // One row sorts nothing; a longer span grows the type.
+    let one = temp_edit([0, 0, 1], 3, 0, 0);
+    assert_eq!(skipped_running(&mut world, &[one]), []);
+    assert_eq!(temp_column(&world, 0)[0], Some(9));
+    let long = temp_edit([3, 0, 3], 3, 0, 0);
+    assert_eq!(skipped_running(&mut world, &[long]), []);
+    assert_eq!(world.databases.dynamic.row_count("Temp"), Some(6));
+}
+
+#[test]
+fn command_257_edits_the_cells_of_a_row_with_axis_bits() {
+    let mut world = temp_world(&[&[4, 2, 8], &[100]]);
+    // Insert two cells at field 1 of row 0.
+    let insert = temp_edit([0, 1, 2], 0, 0, 1);
+    assert_eq!(skipped_running(&mut world, &[insert]), []);
+    let row0 = |w: &EventWorld| -> Vec<Option<i32>> {
+        (0..6)
+            .map(|f| match w.databases.dynamic.get("Temp", 0, f) {
+                Some(wolf_core::database::DbCell::Int(n)) => Some(n),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        row0(&world),
+        [Some(4), Some(0), Some(0), Some(2), Some(8), None]
+    );
+    // Sort cells 0..5 descending, then delete two from field 3.
+    let sort = temp_edit([0, 0, 5], 3, 1, 1);
+    assert_eq!(skipped_running(&mut world, &[sort]), []);
+    assert_eq!(
+        row0(&world),
+        [Some(8), Some(4), Some(2), Some(0), Some(0), None]
+    );
+    let delete = temp_edit([0, 3, 2], 1, 0, 1);
+    assert_eq!(skipped_running(&mut world, &[delete]), []);
+    assert_eq!(row0(&world), [Some(8), Some(4), Some(2), None, None, None]);
+    // Copy cell 2 over field 5; row 1 and a negative field are untouched.
+    let copy = temp_edit([0, 5, 2], 2, 0, 1);
+    assert_eq!(skipped_running(&mut world, &[copy]), []);
+    assert_eq!(row0(&world)[5], Some(2));
+    let skipped = temp_edit([0, -1, 1], 0, 0, 1);
+    assert_eq!(skipped_running(&mut world, &[skipped]), []);
+    assert_eq!(world.databases.dynamic.get("Temp", 1, 0).is_some(), true);
+}
+
+#[test]
+fn command_257_names_the_type_by_string_variable_or_number() {
+    // A string variable names the type; a number names it as text.
+    let mut world = temp_world(&[&[1]]);
+    world.variables.set_string(3_000_020, "Temp");
+    let by_variable = EventCommand {
+        command_type: OPCODE_DB_TEMP_EDIT,
+        ..command(0, &[3_000_020, 0, 0, 0, 1])
+    };
+    assert_eq!(skipped_running(&mut world, &[by_variable]), []);
+    assert_eq!(world.databases.dynamic.row_count("Temp"), Some(2));
+    let by_number = EventCommand {
+        command_type: OPCODE_DB_TEMP_EDIT,
+        ..command(0, &[7, 0, 0, 0, 1])
+    };
+    assert_eq!(skipped_running(&mut world, &[by_number]), []);
+    assert_eq!(world.databases.dynamic.row_count("7"), Some(1));
+}
+
 fn read_name(ids: [i32; 3], names: [&str; 3], flags: i32, dest: i32) -> EventCommand {
     EventCommand {
         str_args: ["", names[0], names[1], names[2]]

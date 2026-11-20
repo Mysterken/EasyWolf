@@ -243,6 +243,137 @@ impl DynamicTypes {
             cells.clear();
         }
     }
+
+    /// Number of rows of the type, `None` when it does not exist.
+    pub fn row_count(&self, name: &str) -> Option<usize> {
+        self.types.get(name).map(Vec::len)
+    }
+
+    /// Applies `edit` to the rows of the type, `at` being the row it starts
+    /// at; `key` is the field a [`DynamicEdit::Sort`] orders by (a missing
+    /// cell sorts as 0). An insert, copy or sort makes the type; a delete of a
+    /// missing type does nothing.
+    pub fn edit_rows(&mut self, name: &str, at: usize, edit: DynamicEdit, key: usize) {
+        if !edit.needs_type(self.types.contains_key(name)) {
+            return;
+        }
+        let rows = self.types.entry(name.to_owned()).or_default();
+        let cell_at = |cells: &Vec<DbCell>| cells.get(key).cloned().unwrap_or(DbCell::Int(0));
+        edit.apply(rows, at, Vec::new(), |a, b| {
+            compare_cells(&cell_at(a), &cell_at(b))
+        });
+    }
+
+    /// Applies `edit` to the cells of `row`, `at` being the field it starts
+    /// at (a [`DynamicEdit::Sort`] orders the cells by value). New cells are
+    /// `0`; an insert, copy or sort makes the type and the row.
+    pub fn edit_cells(&mut self, name: &str, row: usize, at: usize, edit: DynamicEdit) {
+        if row >= DYNAMIC_EDIT_CAP {
+            return;
+        }
+        let exists = self.types.get(name).is_some_and(|rows| row < rows.len());
+        if !edit.needs_type(exists) {
+            return;
+        }
+        let rows = self.types.entry(name.to_owned()).or_default();
+        if rows.len() <= row {
+            rows.resize_with(row.saturating_add(1), Vec::new);
+        }
+        if let Some(cells) = rows.get_mut(row) {
+            edit.apply(cells, at, DbCell::Int(0), compare_cells);
+        }
+    }
+}
+
+/// Most rows (or fields of a row) command 257 grows a [`DynamicTypes`] type to.
+pub const DYNAMIC_EDIT_CAP: usize = 10_000;
+
+/// One command 257 change to the rows of a [`DynamicTypes`] type, or to the
+/// cells of one of its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DynamicEdit {
+    /// Inserts this many empty items at the start place (appending past the
+    /// end), up to [`DYNAMIC_EDIT_CAP`] items in all.
+    Insert(usize),
+    /// Removes up to this many items from the start place.
+    Delete(usize),
+    /// Copies the item at this place over the item at the start place, the
+    /// list growing to hold both.
+    Copy(usize),
+    /// Sorts `count` items from the start place, the list growing to hold
+    /// them.
+    Sort {
+        /// How many items.
+        count: usize,
+        /// Largest first.
+        descending: bool,
+    },
+}
+
+impl DynamicEdit {
+    /// Whether the edit goes ahead: only a delete needs the list to exist.
+    fn needs_type(self, exists: bool) -> bool {
+        exists || !matches!(self, Self::Delete(_))
+    }
+
+    /// Does the edit on `items`; `fill` makes the new items.
+    fn apply<T: Clone>(
+        self,
+        items: &mut Vec<T>,
+        at: usize,
+        fill: T,
+        cmp: impl Fn(&T, &T) -> std::cmp::Ordering,
+    ) {
+        match self {
+            Self::Insert(count) => {
+                let at = at.min(items.len());
+                let room = DYNAMIC_EDIT_CAP.saturating_sub(items.len());
+                items.splice(at..at, std::iter::repeat_n(fill, count.min(room)));
+            }
+            Self::Delete(count) => {
+                let end = at.saturating_add(count).min(items.len());
+                if at < end {
+                    items.drain(at..end);
+                }
+            }
+            Self::Copy(source) => {
+                let last = at.max(source);
+                if last >= DYNAMIC_EDIT_CAP {
+                    return;
+                }
+                if items.len() <= last {
+                    items.resize(last.saturating_add(1), fill);
+                }
+                if let Some(copied) = items.get(source).cloned()
+                    && let Some(slot) = items.get_mut(at)
+                {
+                    *slot = copied;
+                }
+            }
+            Self::Sort { count, descending } => {
+                let end = at.saturating_add(count);
+                if count <= 1 || end > DYNAMIC_EDIT_CAP {
+                    return;
+                }
+                if items.len() < end {
+                    items.resize(end, fill);
+                }
+                if let Some(span) = items.get_mut(at..end) {
+                    span.sort_by(|a, b| if descending { cmp(b, a) } else { cmp(a, b) });
+                }
+            }
+        }
+    }
+}
+
+/// Numbers by value, strings by text, a number before a string.
+fn compare_cells(a: &DbCell, b: &DbCell) -> std::cmp::Ordering {
+    match (a, b) {
+        (DbCell::Int(a), DbCell::Int(b)) => a.cmp(b),
+        (DbCell::Str(a), DbCell::Str(b)) => a.cmp(b),
+        (DbCell::Int(_), DbCell::Str(_)) => std::cmp::Ordering::Less,
+        (DbCell::Str(_), DbCell::Int(_)) => std::cmp::Ordering::Greater,
+    }
 }
 
 impl Databases {

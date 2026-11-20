@@ -46,7 +46,7 @@ use crate::choice_hit::{ChoiceHitLayout, ChoiceHitSettings};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::compat::CompatProfile;
 use crate::contact::HalfPoint;
-use crate::database::{Databases, DbAddress, DbCell, DbKind, NameRead};
+use crate::database::{Databases, DbAddress, DbCell, DbKind, DynamicEdit, NameRead};
 use crate::direction::Direction;
 use crate::input::{
     DirectionCodes, DirectionState, HeldFrames, InputSnapshot, MouseState, WaitCodes,
@@ -323,8 +323,9 @@ pub const OPCODE_DB_DYNAMIC_ROW: u32 = 252;
 /// Command 255: read a database cell into a variable or write one, laid out
 /// as command 250 (`[type, data, field, flags, value]`).
 pub const OPCODE_DB_QUERY: u32 = 255;
-/// Command 257: pick a database row by weight.
-pub const OPCODE_DB_LOTTERY: u32 = 257;
+/// Command 257: insert, delete, copy or sort the rows or cells of a made-up
+/// (`TempDB`) type.
+pub const OPCODE_DB_TEMP_EDIT: u32 = 257;
 /// Command 260: a network operation (offline here).
 pub const OPCODE_NETWORK: u32 = 260;
 /// A choice option or cancel delimiter, which ends the body that ran like
@@ -2196,7 +2197,7 @@ impl EventInterpreter {
                 OPCODE_DB_QUERY => apply_database_operation(command, &mut scope),
                 OPCODE_DB_DYNAMIC_ROW => apply_dynamic_rows(command, &mut scope),
                 OPCODE_DB_FILE_IO => apply_database_file_io(command, &mut scope, strings),
-                OPCODE_DB_LOTTERY => apply_database_lottery(command, &mut scope, &mut random),
+                OPCODE_DB_TEMP_EDIT => apply_temp_db_edit(command, &mut scope),
                 OPCODE_NETWORK => {
                     // No network: the status reads 0, as when nothing was
                     // transferred.

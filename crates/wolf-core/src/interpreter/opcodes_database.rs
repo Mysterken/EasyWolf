@@ -1,20 +1,15 @@
 //! Database commands: cell assignment and lookup (250), CSV import and export (251), dynamic rows (252),
-//! queries (255) and the lottery (257).
+//! queries (255) and made-up type edits (257).
 
 use super::*;
 
-/// The database a command 255 / 257 reads: bits 8..12 of its flags, the user
-/// database when they name none of the three.
-pub(super) fn read_kind(flags: i32) -> DbKind {
-    DbKind::from_code((flags >> 8) & 0x0F).unwrap_or(DbKind::User)
-}
 /// The database a command 251 / 252 changes: bits 8..12 of its flags, the
 /// variable database (the one that changes at run time) when they name none
 /// of the three.
 pub(super) fn write_kind(flags: i32) -> DbKind {
     DbKind::from_code((flags >> 8) & 0x0F).unwrap_or(DbKind::Variable)
 }
-/// The type name of a command 251 / 252 / 255 / 257: `str_args[1] ` when bit
+/// The type name of a command 251 / 252 / 255: `str_args[1] ` when bit
 /// 16 of the flags gives the type by name.
 pub(super) fn type_name_arg(command: &EventCommand, flags: i32) -> Option<&str> {
     (flags & (1 << 16) != 0)
@@ -221,58 +216,59 @@ pub(super) fn parse_csv(text: &str) -> Vec<Vec<String>> {
     }
     records
 }
-/// Command 257: `[dest, weight_field, type, flags, count]`. Picks a row of
-/// the type with chances proportional to the number in `weight_field`
-/// (negative or missing weights count 0) and writes its index to `dest`, or
-/// -1 when no row has weight. The database is the one in bits 8..12 (the
-/// user database otherwise). `count` is not read.
-pub(super) fn apply_database_lottery(
-    command: &EventCommand,
-    scope: &mut Scope<'_>,
-    random: &mut dyn RandomSource,
-) -> bool {
-    let [dest, weight_field, type_index, flags, ..] = command.int_args.as_slice() else {
+/// Command 257: `[type, row, field, flags, count]` on a made-up (`TempDB`)
+/// type (confirmed in Game.exe 3.691 and a 3.x game's own build; other eras are
+/// unconfirmed). The type is `str_args[1]` (value codes
+/// expanded) when bit 16 of the flags is set, else the string variable
+/// `type` names, else the number `type` reads, as text. The action is
+/// `(flags >> 12) & 0x0F`: `0` inserts `count` empty rows, `1` deletes up to
+/// `count` rows, `2` copies row `count` over row `row`, `3` sorts `count`
+/// rows from `row` by the field `field` (descending when bits 20..24 are
+/// not 0). Bits 24..28 other than 0 make it act on the cells of row `row`
+/// instead, from the field `field` (a sort orders the cells by value). A
+/// negative `row` (or `field` in cell mode) changes nothing; `count` below 1
+/// makes an insert, delete or sort do nothing. Other actions are skipped
+/// (false).
+pub(super) fn apply_temp_db_edit(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
+    let [type_arg, row, field, flags, count, ..] = command.int_args.as_slice() else {
         return false;
     };
-    let kind = read_kind(*flags);
-    let type_name = type_name_arg(command, *flags);
-    let type_index = scope.get_int(*type_index);
-    let field = scope.get_int(*weight_field);
-    let rows = scope
-        .dbs
-        .type_index(kind, &indexed_address(type_name, type_index, -1, -1))
-        .and_then(|t| scope.dbs.row_count(kind, t))
-        .unwrap_or(0);
-    let weights: Vec<i64> = (0..rows)
-        .map(|row| {
-            let address = indexed_address(
-                type_name,
-                type_index,
-                i32::try_from(row).unwrap_or(-1),
-                field,
-            );
-            match scope.dbs.get(kind, &address) {
-                Some(DbCell::Int(weight)) => i64::from(weight.max(0)),
-                _ => 0,
-            }
-        })
-        .collect();
-    let total: i64 = weights.iter().sum();
-    let picked = if total > 0 {
-        let top = i32::try_from(total.saturating_sub(1)).unwrap_or(i32::MAX);
-        let mut roll = i64::from(random.range_inclusive(0, top));
-        weights
-            .iter()
-            .position(|&weight| {
-                roll = roll.saturating_sub(weight);
-                roll < 0
-            })
-            .and_then(|row| i32::try_from(row).ok())
-            .unwrap_or(-1)
+    let name = if let Some(name) = type_name_arg(command, *flags) {
+        expand_values(name, |name, arg| scope.value(name, arg))
     } else {
-        -1
+        scope
+            .get_string(*type_arg)
+            .unwrap_or_else(|| scope.get_int(*type_arg).to_string())
     };
-    scope.set_int(*dest, picked);
+    let count = scope.get_int(*count);
+    let on_cells = (*flags >> 24) & 0x0F != 0;
+    let wanted = usize::try_from(count).unwrap_or(0);
+    let edit = match (*flags >> 12) & 0x0F {
+        0 => DynamicEdit::Insert(wanted),
+        1 => DynamicEdit::Delete(wanted),
+        2 => DynamicEdit::Copy(wanted),
+        3 => DynamicEdit::Sort {
+            count: wanted,
+            descending: (*flags >> 20) & 0x0F != 0,
+        },
+        _ => return false,
+    };
+    // Counts of 0 or less do nothing (a copy's `count` is a row, held to 0).
+    if wanted == 0 && !matches!(edit, DynamicEdit::Copy(_)) {
+        return true;
+    }
+    let (Ok(row), field) = (usize::try_from(scope.get_int(*row)), scope.get_int(*field)) else {
+        return true;
+    };
+    let field = usize::try_from(field);
+    let dynamic = &mut scope.dbs.dynamic;
+    if on_cells {
+        if let Ok(field) = field {
+            dynamic.edit_cells(&name, row, field, edit);
+        }
+    } else {
+        dynamic.edit_rows(&name, row, edit, field.unwrap_or(0));
+    }
     true
 }
 /// Command 250's data or field index meaning "all" in a write.
