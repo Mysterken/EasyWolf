@@ -185,10 +185,10 @@ test-samples *ARGS:
 [doc('Run the workspace tests in parallel (nextest)')]
 test-fast:
     @if command -v cargo-nextest >/dev/null 2>&1; then \
-        {{slot}}cargo nextest run --workspace; \
+        {{slot}}cargo nextest run --workspace --lib --tests --examples; \
     else \
         echo "cargo-nextest not found, running cargo test (install: cargo install cargo-nextest --locked)"; \
-        {{slot}}cargo test --workspace; \
+        {{slot}}cargo test --workspace --lib --tests --examples; \
     fi
 
 # The parity atlas data generator, the range server and the game zipper.

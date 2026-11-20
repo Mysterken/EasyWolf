@@ -20,7 +20,7 @@ log="${TIER1_LOG:-$(mktemp)}"
 [ -n "${TIER1_LOG:-}" ] || trap 'rm -f "$log"' EXIT
 
 status=0
-EASYWOLF_FIXTURES=/nonexistent tools/cargo-slot.sh cargo test --workspace --lib --tests "$@" \
+EASYWOLF_FIXTURES=/nonexistent tools/cargo-slot.sh cargo test --workspace --lib --tests --examples "$@" \
     --no-fail-fast -- --nocapture >"$log" 2>&1 || status=$?
 
 allowed=$(tr -d '\r' <tools/samples_allowed_skips.txt | grep -vE '^[[:space:]]*(#|$)' | paste -sd'|' -)
