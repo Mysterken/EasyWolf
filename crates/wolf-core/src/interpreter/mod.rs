@@ -1874,6 +1874,7 @@ impl EventInterpreter {
                     current_common_event: frame.common_event,
                     event: event.scope,
                     dbs: databases,
+                    party,
                     trace: Some(trace),
                 };
                 scope.set_int(key.dest, code);
@@ -1898,6 +1899,7 @@ impl EventInterpreter {
                 current_common_event: frame.common_event,
                 event: event.scope,
                 dbs: databases,
+                party,
                 trace: Some(trace),
             };
             let value = match answer {
@@ -1933,7 +1935,7 @@ impl EventInterpreter {
             };
             let commands = Arc::clone(&frame.commands);
             let Some(command) = commands.get(frame.pc) else {
-                return_from_frame(event, variables, common_selves, databases, trace);
+                return_from_frame(event, variables, common_selves, databases, party, trace);
                 continue;
             };
             let at = frame.pc;
@@ -1946,6 +1948,7 @@ impl EventInterpreter {
                 current_common_event: frame.common_event,
                 event: event.scope,
                 dbs: databases,
+                party,
                 trace: Some(trace),
             };
             crate::crash_context::record(
@@ -2347,7 +2350,7 @@ impl EventInterpreter {
                     None => false,
                 },
                 // Game.exe returns 1: the event goes on.
-                OPCODE_PARTY => apply_party_command(command, &scope, party, character_changes),
+                OPCODE_PARTY => apply_party_command(command, &mut scope, character_changes),
                 OPCODE_PREPARE_TRANSITION | OPCODE_EXECUTE_TRANSITION => {
                     let started = if command.command_type == OPCODE_PREPARE_TRANSITION {
                         screen_transition.prepare()

@@ -525,6 +525,7 @@ fn extended_picture_effect_kinds_are_accepted() {
             current_common_event: None,
             event: SCOPE,
             dbs: &mut world.databases,
+            party: &mut world.party,
             trace: None,
         };
         effect_command(&command, &scope, 1).map(|picture| picture.action)
@@ -587,6 +588,7 @@ fn scope_reads_and_writes_another_common_events_self_variables() {
         current_common_event: Some(217),
         event: SCOPE,
         dbs: &mut dbs,
+        party: &mut Party::default(),
         trace: None,
     };
     // CE 218's string slot 5 is unwritten: the empty string.
@@ -619,6 +621,7 @@ fn scope_reads_and_writes_another_common_events_self_variables() {
         current_common_event: None,
         event: SCOPE,
         dbs: &mut dbs,
+        party: &mut Party::default(),
         trace: None,
     };
     assert_eq!(scope.get_int(1_600_003), 0);
@@ -644,6 +647,7 @@ fn scope_expands_xy_array_codes_from_the_numbered_and_named_arrays() {
         current_common_event: None,
         event: SCOPE,
         dbs: &mut dbs,
+        party: &mut Party::default(),
         trace: None,
     };
     let value = |name: &str, arg: &str| scope.value(name, arg);
@@ -685,12 +689,117 @@ fn scope_reads_a_random_reference_and_refuses_to_write_it() {
         current_common_event: None,
         event: SCOPE,
         dbs: &mut dbs,
+        party: &mut Party::default(),
         trace: None,
     };
     assert_eq!(scope.get_int(8_000_000), 0);
     assert!((0..200).all(|_| (0..=3).contains(&scope.get_int(8_000_003))));
     assert!(!scope.set_int(8_000_003, 9));
     assert!((0..200).all(|_| (0..=3).contains(&scope.get_int(8_000_003))));
+}
+
+#[test]
+fn system_strings_10_to_15_read_and_write_the_party_graphics() {
+    let mut vars = VariableStore::new();
+    let mut selves = CommonSelves::default();
+    let mut dbs = Databases::default();
+    let mut party = Party::default();
+    let mut scope = Scope {
+        vars: &mut vars,
+        common_selves: &mut selves,
+        current_common_event: None,
+        event: SCOPE,
+        dbs: &mut dbs,
+        party: &mut party,
+        trace: None,
+    };
+    for n in 10..=15 {
+        let raw = 9_900_000 + n;
+        assert_eq!(scope.get_string(raw), Some(String::new()), "SysStr[{n}]");
+        assert!(scope.set_string(raw, &format!("chara{n}")));
+        assert_eq!(scope.get_string(raw), Some(format!("chara{n}")));
+        assert_eq!(
+            scope.value("sysS", &n.to_string()),
+            Some(format!("chara{n}"))
+        );
+    }
+    // Empty string clears the slot.
+    assert!(scope.set_string(9_900_012, ""));
+    assert_eq!(scope.get_string(9_900_012), Some(String::new()));
+    // The neighbours are read-only system strings: the write is refused and nothing changes,
+    // and the party is not touched.
+    assert!(!scope.set_string(9_900_009, "plain"));
+    assert!(!scope.set_string(9_900_016, "plain"));
+    assert_eq!(scope.get_string(9_900_009).as_deref(), Some(""));
+    assert_eq!(scope.get_string(9_900_016).as_deref(), Some(""));
+    assert_eq!(party.sprite(0), "chara10");
+    assert_eq!(party.sprite(1), "chara11");
+    assert_eq!(party.sprite(2), "");
+    assert_eq!(party.sprite(5), "chara15");
+}
+
+#[test]
+fn system_string_10_expands_in_text_and_follows_the_party() {
+    let mut vars = VariableStore::new();
+    let mut selves = CommonSelves::default();
+    let mut dbs = Databases::default();
+    let mut party = Party::from_sprites([
+        "hero.png".to_owned(),
+        "friend.png".to_owned(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+    ]);
+    let scope = Scope {
+        vars: &mut vars,
+        common_selves: &mut selves,
+        current_common_event: None,
+        event: SCOPE,
+        dbs: &mut dbs,
+        party: &mut party,
+        trace: None,
+    };
+    assert_eq!(scope.value("sysS", "10").as_deref(), Some("hero.png"));
+    assert_eq!(scope.value("sysS", "11").as_deref(), Some("friend.png"));
+    assert_eq!(scope.value("sysS", "12").as_deref(), Some(""));
+    assert_eq!(
+        expand_values(r"\sysS[10]/\sysS[11]", |n, a| scope.value(n, a)),
+        "hero.png/friend.png"
+    );
+}
+
+#[test]
+fn party_system_strings_strip_parent_steps() {
+    let mut vars = VariableStore::new();
+    let mut selves = CommonSelves::default();
+    let mut dbs = Databases::default();
+    let mut party = Party::default();
+    let mut scope = Scope {
+        vars: &mut vars,
+        common_selves: &mut selves,
+        current_common_event: None,
+        event: SCOPE,
+        dbs: &mut dbs,
+        party: &mut party,
+        trace: None,
+    };
+    for (written, stored) in [
+        ("..", ""),
+        ("../hero.png", "hero.png"),
+        ("..\\hero.png", "hero.png"),
+        ("../../a/b.png", "a/b.png"),
+        ("a/../b.png", "a/b.png"),
+        ("Chara/hero.png", "Chara/hero.png"),
+        ("my..file.png", "my..file.png"),
+    ] {
+        assert!(scope.set_string(9_900_010, written));
+        assert_eq!(
+            scope.get_string(9_900_010).as_deref(),
+            Some(stored),
+            "{written}"
+        );
+    }
 }
 
 #[test]
@@ -988,6 +1097,7 @@ fn a_cached_jump_does_what_the_scan_of_the_list_does() {
             current_common_event: None,
             event: SCOPE,
             dbs: &mut world.databases,
+            party: &mut world.party,
             trace: None,
         };
         if let Some(target) = find_label(&commands[at], &commands, &scope) {
@@ -1019,6 +1129,7 @@ fn jumps_among_plain_labels_are_resolved_once() {
         current_common_event: None,
         event: SCOPE,
         dbs: &mut world.databases,
+        party: &mut world.party,
         trace: None,
     };
     let mut frame = Frame::new(Arc::clone(&commands), None);
@@ -1057,6 +1168,7 @@ fn a_label_name_with_a_value_code_is_resolved_on_every_jump() {
             current_common_event: None,
             event: SCOPE,
             dbs: &mut world.databases,
+            party: &mut world.party,
             trace: None,
         };
         frame.pc = 3;
@@ -1089,6 +1201,7 @@ fn a_dynamic_label_anywhere_in_the_list_keeps_every_jump_uncached() {
             current_common_event: None,
             event: SCOPE,
             dbs: &mut world.databases,
+            party: &mut world.party,
             trace: None,
         };
         frame.pc = 3;

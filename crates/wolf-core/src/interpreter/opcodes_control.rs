@@ -68,6 +68,7 @@ pub(super) fn return_from_frame(
     vars: &mut VariableStore,
     selves: &mut CommonSelves,
     dbs: &mut Databases,
+    party: &mut Party,
     trace: &TraceHandle,
 ) {
     let Some(finished) = event.frames.pop() else {
@@ -97,6 +98,7 @@ pub(super) fn return_from_frame(
         current_common_event: caller.common_event,
         event: event.scope,
         dbs,
+        party,
         trace: Some(trace),
     };
     match value {

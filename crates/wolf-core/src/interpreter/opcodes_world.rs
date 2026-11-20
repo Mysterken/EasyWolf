@@ -296,8 +296,7 @@ pub(super) fn save_path(mut path: String) -> String {
 }
 pub(super) fn apply_party_command(
     command: &EventCommand,
-    scope: &Scope<'_>,
-    party: &mut Party,
+    scope: &mut Scope<'_>,
     character_changes: &mut Vec<CharacterChangeRequest>,
 ) -> bool {
     let args = &command.int_args;
@@ -306,7 +305,7 @@ pub(super) fn apply_party_command(
     };
     // The sprite of operations 1..=3: the literal, or with bit 0x100 the
     // string `int_args[2]` refers to.
-    let sprite = || {
+    let sprite = |scope: &Scope<'_>| {
         if header & 0x100 == 0 {
             command.str_args.first().map(|s| s.as_str().to_owned())
         } else {
@@ -315,25 +314,28 @@ pub(super) fn apply_party_command(
     };
     match (header & 0x0F, (header >> 4) & 0x0F) {
         // Remove (the v2 game).
-        (0, _) => args
-            .get(1)
-            .is_some_and(|&position| party.remove(scope.get_int(position))),
+        (0, _) => args.get(1).is_some_and(|&position| {
+            let position = scope.get_int(position);
+            scope.party.remove(position)
+        }),
         (1, _) => {
             let Some(&position) = args.get(1) else {
                 return false;
             };
-            sprite().is_some_and(|file| party.insert(scope.get_int(position), &file))
+            let position = scope.get_int(position);
+            sprite(scope).is_some_and(|file| scope.party.insert(position, &file))
         }
         // Replace the sprite at a position.
         (2, _) => {
             let Some(&position) = args.get(1) else {
                 return false;
             };
-            sprite().is_some_and(|file| party.set(scope.get_int(position), &file))
+            let position = scope.get_int(position);
+            sprite(scope).is_some_and(|file| scope.party.set(position, &file))
         }
         // Remove the members with a sprite.
-        (3, _) => sprite().is_some_and(|file| {
-            party.remove_matching(&file);
+        (3, _) => sprite(scope).is_some_and(|file| {
+            scope.party.remove_matching(&file);
             true
         }),
         // Synchro on / off: the followers step with the
@@ -358,19 +360,19 @@ pub(super) fn apply_party_command(
         }
         // Save / load the party's graphics.
         (4, 7) => {
-            party.save();
+            scope.party.save();
             true
         }
         (4, 8) => {
-            party.load();
+            scope.party.load();
             true
         }
         (4, 1) => {
-            party.erase_all();
+            scope.party.erase_all();
             true
         }
         (4, 0) => {
-            party.push_to_front();
+            scope.party.push_to_front();
             true
         }
         // Warp the followers onto the hero (CE 39).
