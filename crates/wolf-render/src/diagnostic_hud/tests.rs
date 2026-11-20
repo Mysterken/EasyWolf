@@ -21,6 +21,8 @@ fn view<'a>(runner: &'a EventRunner, player: &'a Player) -> HudView<'a> {
         stream: None,
         fault_count: 0,
         recent_faults: &[],
+        warning_count: 0,
+        recent_warnings: &[],
     }
 }
 
@@ -541,6 +543,46 @@ fn the_engine_tab_counts_the_faults_and_lists_the_recent_ones() {
     assert_eq!(lines[at + 1], format!("  {}", recent[0]));
     assert_eq!(lines[at + 2], format!("  {}", recent[1]));
     assert_eq!(lines.len(), at + 3);
+}
+
+#[test]
+fn warnings_are_listed_apart_from_the_fault_count() {
+    let runner = EventRunner::new();
+    let player = Player::new(0, 0);
+    let mut shown = view(&runner, &player);
+    let warnings = [
+        "T1 Map 2 (3, 4) MissingSprite: sprite \"a.png\" not found".to_owned(),
+        "T2 Map 2 (5, 6) MissingImage: tileset \"b.png\" not found".to_owned(),
+    ];
+    shown.warning_count = 4;
+    shown.recent_warnings = &warnings;
+    let lines = engine_lines(&shown);
+    let rows = texts(&lines);
+    let at = rows
+        .iter()
+        .position(|l| l == "Faults: 0  Warnings: 4")
+        .expect("the header names the warnings");
+    assert_eq!(lines[at][1].color, VALUE, "no hard fault, so not red");
+    assert_eq!(lines[at][3].color, CAUTION);
+    assert_eq!(rows[at + 1], format!("  {}", warnings[0]));
+    assert_eq!(rows[at + 2], format!("  {}", warnings[1]));
+    assert_eq!(lines[at + 1][0].color, CAUTION);
+    assert_eq!(rows.len(), at + 3);
+
+    shown.fault_count = 1;
+    let lines = engine_lines(&shown);
+    let header = lines
+        .iter()
+        .find(|line| text_of(line) == "Faults: 1  Warnings: 4")
+        .expect("both counts");
+    assert_eq!(header[1].color, WARN);
+}
+
+#[test]
+fn the_fault_header_is_plain_without_warnings() {
+    assert_eq!(text_of(&fault_header(0, 0)), "Faults: 0");
+    assert_eq!(fault_header(0, 0).len(), 2);
+    assert_eq!(text_of(&fault_header(3, 0)), "Faults: 3");
 }
 
 #[test]
@@ -1172,6 +1214,22 @@ fn the_report_holds_every_tab_and_the_faults() {
         assert!(report.contains(heading), "{heading} missing: {report}");
     }
     assert!(report.ends_with("map 3 event 4: missing picture\n"));
+    assert!(!report.contains("## Warnings"), "{report}");
+}
+
+#[test]
+fn the_report_lists_warnings_when_there_are_any() {
+    let (runner, player) = (EventRunner::new(), Player::new(0, 0));
+    let warnings = ["map 3: sprite \"a.png\" not found".to_owned()];
+    let mut report_view = view(&runner, &player);
+    report_view.warning_count = 1;
+    report_view.recent_warnings = &warnings;
+    let report = DiagnosticHud::report_text(&report_view);
+    assert!(
+        report.contains("## Warnings (1)\nmap 3: sprite \"a.png\" not found\n"),
+        "{report}"
+    );
+    assert!(report.ends_with("## Faults (0)\n"), "{report}");
 }
 
 #[test]
