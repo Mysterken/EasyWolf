@@ -32,6 +32,7 @@ fn sheet_entity(texture: &Texture, tile_y: f32) -> RenderEntity<'_> {
         pattern_count: 3,
         layout: SheetLayout::Normal,
         idle: true,
+        walk_animation: true,
         bush: false,
         above_characters: false,
     }
@@ -543,6 +544,7 @@ fn sheet_at<'a>(texture: &'a Texture, shadow: &'a Texture, height: i32) -> Rende
         pattern_count: 3,
         layout: SheetLayout::Normal,
         idle: true,
+        walk_animation: true,
         bush: false,
         above_characters: false,
     }
@@ -936,4 +938,20 @@ fn a_live_sheet_wins_over_a_page_tile_id() {
         RenderEntity::from_event_page(&event, &event.pages[0], Some(&actor), &textures, &[], TILE)
             .unwrap();
     assert!(matches!(entity.graphic, EntityGraphic::Sheet { .. }));
+}
+
+#[test]
+fn a_walking_player_with_walk_animation_off_draws_the_pattern_it_was_left_on() {
+    // "Walk Animation" off: the hero's route commands 50 to 52 hold their column while it
+    // steps, as they do for a standing hero.
+    let sheet = solid_sheet(Color::RED);
+    let column_of = |entity: RenderEntity<'_>| match entity.graphic {
+        EntityGraphic::Sheet { column, .. } => column,
+        EntityGraphic::Tile(_) => panic!("expected a sheet graphic"),
+    };
+    let mut walking = Player::new(2, 5);
+    walking.is_moving = true;
+    walking.walk_animation = false;
+    let entity = RenderEntity::player(&walking, &sheet, 16).with_rest_pattern(0);
+    assert_eq!(column_of(entity), 0);
 }

@@ -1573,6 +1573,8 @@ impl EventRunner {
         let map_parallel = self.update_map_events(player, events, collision, read_control);
         let steering = self.hero_direction(control);
         self.move_hero(player, steering, events, collision);
+        // The main event and the parallel events read the hero as this tick's movement left it.
+        self.sync_hero_variables(player);
         self.refresh_map_info(player, events, collision);
         let mut running = std::mem::take(&mut self.world.routes_running);
         self.routes_running_into(events, &mut running);
@@ -1948,6 +1950,9 @@ impl EventRunner {
         let mut running = std::mem::take(&mut self.world.routes_running);
         self.routes_running_into(events, &mut running);
         self.world.routes_running = running;
+        // A step the route just started shows to the commands after the 201 in this very pass.
+        self.sync_hero_animation(player);
+        self.sync_hero_variables(player);
     }
 
     /// Runs `run` on the runner's world with a [`RouteStarter`] that starts the routes command
@@ -2020,6 +2025,7 @@ impl EventRunner {
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
     ) {
+        self.sync_hero_animation(player);
         let (was_moving, from) = (player.is_moving, player.position());
         // A step the hero committed on the tick it arrived, which a released key (or a key no
         // longer allowed) leaves unsteered, is taken back before it runs a tick.
@@ -2520,6 +2526,7 @@ impl EventRunner {
                     }
                     change_settings(&mut self.hero, &request.change);
                     change_body(player, &request.change);
+                    self.sync_hero_animation(player);
                 }
                 Some(index) => {
                     let Some(actor) = self.actors.get_mut(index) else {
@@ -2531,6 +2538,18 @@ impl EventRunner {
             }
         }
         self.sync_hero_variables(player);
+    }
+
+    /// Keeps the player's walk cycle switch ([`Player::walk_animation`]) equal to the hero's
+    /// "Walk Animation" option (route commands 34 and 35, command 290): turned off, a cycle under
+    /// way goes back to the neutral pattern at once.
+    fn sync_hero_animation(&self, player: &mut Player) {
+        let on = self.hero.has_option(page_options::WALK_ANIMATION);
+        if player.walk_animation && !on {
+            player.cycle_index = 0;
+            player.accumulator = 0.0;
+        }
+        player.walk_animation = on;
     }
 
     /// Shows the player's fields to the character variables
@@ -2735,6 +2754,7 @@ impl EventRunner {
             None => self.hero.run_forced_route(&context, &mut host),
         }
         std::mem::swap(&mut self.hero.body, player);
+        self.sync_hero_animation(player);
         // Route command 29 sets the hero's one move speed: the steps its keys take as well as its
         // route's (the dash common event sets it while a key is held).
         if self.hero.move_speed != speed_before {

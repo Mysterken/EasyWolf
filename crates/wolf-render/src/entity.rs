@@ -73,6 +73,9 @@ pub struct RenderEntity<'a> {
     /// The character stands: no step under way and not in the walking pose.
     /// A `T` or `TX` sheet ([`SheetLayout`]) has frames of its own for it.
     pub idle: bool,
+    /// The walk cycle runs while the character steps ([`Player::walk_animation`]); off, a stepping
+    /// character stands on the column it was left on ([`Self::with_rest_pattern`]).
+    pub walk_animation: bool,
     /// The entity stands on a square (□) tile ([`wolf_parsers::tileset::passability::SQUARE`]):
     /// a sheet graphic with no [`Self::lift`] draws its feet, half a tile
     /// up, at half opacity. Set by the host from the map.
@@ -106,6 +109,7 @@ impl<'a> RenderEntity<'a> {
             pattern_count: 3,
             layout: SheetLayout::Normal,
             idle: player.is_idle(),
+            walk_animation: player.walk_animation,
             bush: false,
             above_characters: false,
         }
@@ -130,6 +134,7 @@ impl<'a> RenderEntity<'a> {
             pattern_count: 3,
             layout: SheetLayout::Normal,
             idle: !follower.is_moving,
+            walk_animation: true,
             bush: false,
             above_characters: false,
         }
@@ -159,14 +164,15 @@ impl<'a> RenderEntity<'a> {
     /// the walking pose): the column an event's route commands 50 to 52 left it on
     /// ([`EventActor::pattern`]). [`RenderEntity::player`] stands on the neutral column; the hero's
     /// route commands change it, as a page's `frame` and the same commands change an event's
-    /// ([`EventActor::sheet_column`]). A walking entity keeps its walk cycle, and one with no sheet
-    /// graphic is left as it is.
+    /// ([`EventActor::sheet_column`]). A walking entity keeps its walk cycle (unless its
+    /// [`Self::walk_animation`] is off, when the column stays), and one with no sheet graphic is
+    /// left as it is.
     #[must_use]
     pub fn with_rest_pattern(self, pattern: u8) -> Self {
         match self.graphic {
             EntityGraphic::Sheet {
                 texture, facing, ..
-            } if self.idle => Self {
+            } if self.idle || !self.walk_animation => Self {
                 graphic: EntityGraphic::Sheet {
                     texture,
                     column: usize::from(pattern),
@@ -329,6 +335,7 @@ impl<'a> RenderEntity<'a> {
             pattern_count: 3,
             layout: SheetLayout::from_path(name),
             idle: actor.is_none_or(|actor| actor.body.is_idle()),
+            walk_animation: true,
             bush: false,
             above_characters: actor.map_or_else(
                 || page.has_option(page_options::ABOVE_CHARACTERS),
