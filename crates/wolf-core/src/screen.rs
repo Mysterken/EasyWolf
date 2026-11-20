@@ -581,20 +581,21 @@ impl ScreenScroll {
         }
     }
 
-    /// A transfer put the camera on the hero: it writes the camera itself, so a locked screen is pinned
-    /// again where `followed` is, with no shift left. Unlocked, the
-    /// following camera is what it was.
+    /// A transfer put the camera on the hero. Locked or not, the scroll's
+    /// shift, its running motion and any placed camera write are dropped, so
+    /// a shift from the map left does not leak onto the new one. A locked
+    /// screen is also pinned again where `followed` is; an unlocked one
+    /// keeps following the hero (no anchor is set).
     pub fn recenter(&mut self, followed: (f32, f32)) {
-        if !self.locked {
-            return;
+        if self.locked {
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::as_conversions,
+                reason = "a float-to-int `as` saturates and maps NaN to 0, which is the intended rounding of the camera"
+            )]
+            let anchor = (followed.0.round() as i32, followed.1.round() as i32);
+            self.anchor = Some(anchor);
         }
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::as_conversions,
-            reason = "a float-to-int `as` saturates and maps NaN to 0, which is the intended rounding of the camera"
-        )]
-        let anchor = (followed.0.round() as i32, followed.1.round() as i32);
-        self.anchor = Some(anchor);
         self.offset = (0, 0);
         self.motion = None;
         self.placed = [None; 2];
@@ -923,11 +924,33 @@ mod tests {
     }
 
     #[test]
-    fn recentring_an_unlocked_camera_changes_nothing() {
+    fn recentring_an_unlocked_camera_clears_shift_motion_and_placement() {
         let mut scroll = ScreenScroll::default();
         scroll.scroll_by(16, 8, SCROLL_INSTANT);
+        scroll.scroll_by(32, 32, 10);
+        scroll.place_camera(CameraWrite::X(50));
+        scroll.place_camera(CameraWrite::Y(60));
         scroll.recenter((144.0, 40.0));
-        assert_eq!(scroll.camera((100.0, 100.0)), (116.0, 108.0));
+        assert_eq!(scroll.offset(), (0, 0));
+        assert!(scroll.motion.is_none());
+        assert_eq!(scroll.placed, [None; 2]);
+        assert!(!scroll.is_locked());
+        assert_eq!(scroll.anchor, None, "no pin without a lock");
+        assert_eq!(scroll.camera((100.0, 100.0)), (100.0, 100.0));
+    }
+
+    #[test]
+    fn recentring_a_locked_camera_keeps_the_lock_and_moves_the_anchor() {
+        let mut scroll = ScreenScroll::default();
+        scroll.lock();
+        scroll.scroll_by(32, 32, 10);
+        scroll.place_camera(CameraWrite::X(50));
+        scroll.recenter((144.4, 40.6));
+        assert!(scroll.is_locked());
+        assert_eq!(scroll.anchor, Some((144, 41)));
+        assert_eq!(scroll.offset(), (0, 0));
+        assert!(scroll.motion.is_none());
+        assert_eq!(scroll.placed, [None; 2]);
     }
 
     #[test]

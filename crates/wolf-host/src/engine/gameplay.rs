@@ -754,7 +754,7 @@ impl EngineHost {
         self.change_bgs(map_id);
         self.change_panorama(map_id);
         self.player.warp_to(at);
-        self.update_camera();
+        self.recenter_camera();
         Ok(())
     }
 
