@@ -217,6 +217,7 @@ pub fn render_pictures_scaled(
         origin: (0, 0),
         scale,
         order: PictureOrder::AfterScene,
+        bilinear: false,
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(dest, slot);
@@ -245,6 +246,9 @@ pub struct PictureLayer<'a> {
     pub scale: u32,
     /// The order pictures are drawn in.
     pub order: PictureOrder,
+    /// Whether stretched file pictures are filtered bilinearly (the game's picture draw mode,
+    /// `DX_DRAWMODE_BILINEAR`) instead of nearest pixel.
+    pub bilinear: bool,
 }
 
 impl PictureLayer<'_> {
@@ -282,15 +286,12 @@ impl PictureLayer<'_> {
     }
 
     fn draw_one(&self, dest: &mut FrameBuffer, picture: &Picture) {
-        draw_picture_scaled(
+        draw_picture_filtered(
             dest,
-            self.fonts,
+            (self.fonts, self.images, self.textures),
             picture,
-            self.textures,
-            self.images,
-            self.scroll,
-            self.origin,
-            self.scale,
+            (self.scroll, self.origin, self.scale),
+            self.bilinear,
         );
     }
 }
@@ -318,6 +319,25 @@ pub fn draw_picture_scaled(
     scroll: (i32, i32),
     origin: (i32, i32),
     scale: u32,
+) {
+    draw_picture_filtered(
+        dest,
+        (fonts, images, textures),
+        picture,
+        (scroll, origin, scale),
+        false,
+    );
+}
+
+/// [`draw_picture_scaled`] with `bilinear` choosing the filter of stretched file pictures:
+/// bilinear (alpha-weighted, clamped to the picture's cell) or the default nearest pixel. Rotated,
+/// free-transform, window and text pictures keep the nearest-pixel path.
+fn draw_picture_filtered(
+    dest: &mut FrameBuffer,
+    (fonts, images, textures): (&FontEngine, &InlineImages, &HashMap<String, Texture>),
+    picture: &Picture,
+    (scroll, origin, scale): ((i32, i32), (i32, i32), u32),
+    bilinear: bool,
 ) {
     let scale = scale.max(1);
     let factor = to_i32(scale);
@@ -394,15 +414,16 @@ pub fn draw_picture_scaled(
             if misses_frame(dest, (at_x + dx, at_y + dy), (w, h)) {
                 return;
             }
-            draw_scaled_flipped(
-                dest,
-                texture,
-                cell,
-                (at_x + dx, at_y + dy),
-                (w, h),
-                paint,
-                flip,
-            );
+            let at = (at_x + dx, at_y + dy);
+            if bilinear && (w, h) != (cell.width, cell.height) && w > 0 && h > 0 {
+                // Resample the cell to the box once, then draw it 1:1 through the same paint
+                // (opacity, tint, blend), so the filter never changes how it is composited.
+                let resampled = texture.resampled_bilinear(cell, (w, h), flip);
+                let whole = Rect::new(0, 0, w, h);
+                draw_scaled_flipped(dest, &resampled, whole, at, (w, h), paint, (false, false));
+                return;
+            }
+            draw_scaled_flipped(dest, texture, cell, at, (w, h), paint, flip);
         }
         PictureSource::Window {
             file,

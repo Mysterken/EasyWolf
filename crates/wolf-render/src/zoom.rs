@@ -7,11 +7,12 @@
 //!
 //! Provisional: Game.exe draws each tile and sprite at the zoomed size; this
 //! scales the finished map layer instead, sampling the nearest source
-//! pixel. Zooming out shows black where the unzoomed screen ends (Game.exe
+//! pixel (or bilinearly, [`zoom_layer_filtered`]). Zooming out shows black where the unzoomed screen ends (Game.exe
 //! would draw more of the map).
 
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
+use crate::texture::mix_bilinear;
 
 /// Zoom percentage at which the map is drawn as it is.
 const ACTUAL_SIZE: i64 = 100;
@@ -26,8 +27,25 @@ pub fn apply_map_zoom(dest: &mut FrameBuffer, center: (i32, i32), percent: i32) 
 /// layer drawn on a transparent buffer and composited over others keeps
 /// them showing there.
 pub fn zoom_layer(dest: &mut FrameBuffer, center: (i32, i32), percent: i32, outside: Color) {
+    zoom_layer_filtered(dest, center, percent, outside, false);
+}
+
+/// [`zoom_layer`] sampling bilinearly (alpha-weighted, clamped to the layer) when `bilinear` is
+/// set, as a game with the bilinear draw mode (`SystemInfo::picture_bilinear`) is drawn; the
+/// nearest-pixel path is untouched when it is not.
+pub fn zoom_layer_filtered(
+    dest: &mut FrameBuffer,
+    center: (i32, i32),
+    percent: i32,
+    outside: Color,
+    bilinear: bool,
+) {
     let percent = i64::from(percent.max(1));
     if percent == ACTUAL_SIZE {
+        return;
+    }
+    if bilinear {
+        zoom_layer_bilinear(dest, center, percent, outside);
         return;
     }
     let (width, height) = (dest.width as usize, dest.height as usize);
@@ -77,6 +95,51 @@ pub fn zoom_layer(dest: &mut FrameBuffer, center: (i32, i32), percent: i32, outs
                 .zip(*column)
                 .and_then(|(source_row, sx)| source_row.get(sx).copied())
                 .unwrap_or(outside);
+        }
+    }
+}
+
+/// The two source indices and the weight (`0..=256`) of the second that destination pixel `d`
+/// blends under a zoom of `percent` around `c`, or `None` where the zoom shows past the layer's
+/// `len` pixels. The pixel's center maps to `c + (d + 0.5 - c) * 100 / percent` in source space.
+fn zoom_taps(d: usize, c: i64, len: usize, percent: i64) -> Option<(usize, usize, u32)> {
+    let d = i64::try_from(d).ok()?;
+    let len = i64::try_from(len).ok()?;
+    // The source position `p`, as `centered / (2 * percent)`.
+    let centered = 2 * c * percent + (2 * d + 1 - 2 * c) * ACTUAL_SIZE;
+    let denominator = 2 * percent;
+    if centered < 0 || centered >= len * denominator {
+        return None;
+    }
+    // Sample positions sit on pixel centers: the taps straddle `p - 0.5`.
+    let shifted = centered - percent;
+    let floor = shifted.div_euclid(denominator);
+    let weight = u32::try_from(shifted.rem_euclid(denominator) * 256 / denominator).ok()?;
+    let clamp = |value: i64| usize::try_from(value.clamp(0, len - 1)).ok();
+    Some((clamp(floor)?, clamp(floor + 1)?, weight))
+}
+
+/// [`zoom_layer`] with bilinear sampling.
+fn zoom_layer_bilinear(dest: &mut FrameBuffer, center: (i32, i32), percent: i64, outside: Color) {
+    let (width, height) = (dest.width as usize, dest.height as usize);
+    if width == 0 || height == 0 {
+        return;
+    }
+    let (cx, cy) = (i64::from(center.0), i64::from(center.1));
+    let columns: Vec<_> = (0..width)
+        .map(|x| zoom_taps(x, cx, width, percent))
+        .collect();
+    let source = dest.clone();
+    for y in 0..height {
+        let row = zoom_taps(y, cy, height, percent);
+        for (x, column) in columns.iter().enumerate() {
+            dest.pixels[y * width + x] = match (row, column) {
+                (Some((y0, y1, wy)), &Some((x0, x1, wx))) => {
+                    let at = |sx: usize, sy: usize| source.pixels[sy * width + sx];
+                    mix_bilinear([at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)], (wx, wy))
+                }
+                _ => outside,
+            };
         }
     }
 }
@@ -153,5 +216,35 @@ mod tests {
             let row: Vec<_> = (0..4).map(|x| at(&fb, x, y)).collect();
             assert_eq!(row, [(0, 0); 4]);
         }
+    }
+
+    #[test]
+    fn bilinear_zoom_blends_where_nearest_repeats() {
+        let source = grid();
+        let mut nearest = source.clone();
+        zoom_layer_filtered(&mut nearest, (0, 0), 200, Color::BLACK, false);
+        let mut smooth = source.clone();
+        zoom_layer_filtered(&mut smooth, (0, 0), 200, Color::BLACK, true);
+        // Nearest doubles every pixel; bilinear steps by halves between the centers.
+        assert_eq!(at(&nearest, 1, 0), (0, 0));
+        assert_eq!(at(&nearest, 2, 0), (1, 0));
+        assert_eq!(at(&smooth, 0, 0), (0, 0));
+        assert_eq!(at(&smooth, 1, 0), (0, 0));
+        assert_eq!(at(&smooth, 2, 0), (1, 0));
+        assert_eq!(at(&smooth, 3, 0), (1, 0));
+        let mut nearest_zoom = source.clone();
+        zoom_layer(&mut nearest_zoom, (0, 0), 200, Color::BLACK);
+        assert_eq!(nearest, nearest_zoom, "false is the unchanged nearest path");
+        // The center between two source pixels of a 3x zoom is their mean.
+        let mut third = source;
+        zoom_layer_filtered(&mut third, (0, 0), 300, Color::BLACK, true);
+        assert_eq!(at(&third, 3, 0), (1, 0));
+    }
+
+    #[test]
+    fn bilinear_zoom_shows_the_outside_color_past_the_layer() {
+        let mut fb = grid();
+        zoom_layer_filtered(&mut fb, (0, 0), 50, Color::BLACK, true);
+        assert_eq!(fb.get_pixel(3, 3), Some(Color::BLACK));
     }
 }

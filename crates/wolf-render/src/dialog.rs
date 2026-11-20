@@ -460,7 +460,9 @@ impl DialogLayout {
     /// `scale` plus the picture's inset from the left, centered while it is
     /// -1; system variable 2 times `scale` plus the inset from the top, or
     /// [`MESSAGE_TEXT_FROM_BOTTOM`] above the screen's bottom while it is
-    /// -1. It wraps at [`MESSAGE_TEXT_WIDTH`], however many lines it has.
+    /// -1. It never wraps (Game.exe's message window has its wrap flag at 0): lines break
+    /// only on explicit newlines, and the box is [`MESSAGE_TEXT_WIDTH`] wide (scaled) or as wide as
+    /// its widest line, whichever is more.
     pub fn anchored(
         fonts: &FontEngine,
         screen: (u32, u32),
@@ -472,16 +474,9 @@ impl DialogLayout {
         let scale = scale.max(1);
         let padding = DIALOG_PADDING * scale;
         let line = line_height_px(fonts, scale);
-        // A 640 wide game wraps at 584 even at scale 1.
+        // The default box is 584 wide at 640 wide screens even at scale 1; a wider line widens it.
         let width_scale = (screen_width / 320).max(scale).max(1);
-        let wanted = (MESSAGE_TEXT_WIDTH * width_scale).min(screen_width);
-        let text_x = match u32::try_from(origin.x) {
-            Ok(x) => x
-                .saturating_mul(scale)
-                .saturating_add(MESSAGE_TEXT_INSET.0 * scale),
-            Err(_) => (screen_width - wanted) / 2,
-        }
-        .max(padding);
+        let default_width = (MESSAGE_TEXT_WIDTH * width_scale).min(screen_width);
         let text_y = match u32::try_from(origin.y) {
             Ok(y) => y
                 .saturating_mul(scale)
@@ -489,12 +484,13 @@ impl DialogLayout {
             Err(_) => screen_height.saturating_sub(MESSAGE_TEXT_FROM_BOTTOM * scale),
         }
         .max(padding + 1);
-        let text_width = wanted.min(screen_width.saturating_sub(text_x));
         let max_lines = screen_height.checked_sub(text_y)? / line.max(1);
-        if text_width < base_text_size_px(fonts, scale) || max_lines == 0 {
+        if max_lines == 0 {
             return None;
         }
-        let mut lines = wrap_lines(fonts, text, text_width, &image_size, scale);
+        // Game.exe's message window never wraps on its own (its wrap flag is 0): lines break only
+        // where the text does.
+        let mut lines = wrap_lines(fonts, text, u32::MAX, &image_size, scale);
         // Every line is at least one line height tall.
         lines.truncate(max_lines as usize);
         let max_height = max_lines * line;
@@ -514,6 +510,18 @@ impl DialogLayout {
             }
             lines.pop();
         };
+        let wanted = default_width.max(laid_out.width).min(screen_width);
+        let text_x = match u32::try_from(origin.x) {
+            Ok(x) => x
+                .saturating_mul(scale)
+                .saturating_add(MESSAGE_TEXT_INSET.0 * scale),
+            Err(_) => (screen_width - wanted) / 2,
+        }
+        .max(padding);
+        let text_width = wanted.min(screen_width.saturating_sub(text_x));
+        if text_width < base_text_size_px(fonts, scale) {
+            return None;
+        }
         let height = content.clamp(MIN_LINES.min(max_lines) * line, max_height) + 2 * padding;
         Some(Self {
             x: text_x - padding,

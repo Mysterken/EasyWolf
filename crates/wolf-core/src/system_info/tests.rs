@@ -187,6 +187,7 @@ fn reads_the_sample_games_values() {
             // The ten settings bytes stop short of byte 39: v2 games play volume 0 at full.
             zero_volume_is_full: true,
             shadows: true,
+            picture_bilinear: false,
             legacy_choice_window: false,
             compat: CompatProfile::latest(),
             legacy_windows: false,
@@ -1066,4 +1067,20 @@ fn the_title_bar_template_replaces_its_tags() {
     );
     assert_eq!(title_bar("Plain", "Game", "Plus", false), "Plain");
     assert_eq!(title_bar("", "Game", "Plus", false), "");
+}
+
+#[test]
+fn settings_byte_18_selects_the_bilinear_picture_draw_mode() {
+    let mut game = sample_game();
+    game.settings_bytes = vec![0; 40];
+    assert!(!SystemInfo::from_game_dat(&game).picture_bilinear);
+    game.settings_bytes[18] = 1;
+    assert!(SystemInfo::from_game_dat(&game).picture_bilinear);
+    // Only 1 is bilinear; any other value is nearest.
+    game.settings_bytes[18] = 2;
+    assert!(!SystemInfo::from_game_dat(&game).picture_bilinear);
+    // Settings that stop short of byte 18 are nearest, as is the default.
+    game.settings_bytes = vec![1; 18];
+    assert!(!SystemInfo::from_game_dat(&game).picture_bilinear);
+    assert!(!SystemInfo::default().picture_bilinear);
 }

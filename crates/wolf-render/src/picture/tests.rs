@@ -369,6 +369,7 @@ fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
         origin: (0, 0),
         scale: 1,
         order: PictureOrder::default(),
+        bilinear: false,
     };
     let mut fb = FrameBuffer::new(8, 4);
     // The host's frame: the scene with the map-object pictures in it,
@@ -3196,4 +3197,40 @@ fn scaled_draws_of_a_ragged_texture_equal_the_per_pixel_mapping() {
             }
         }
     }
+}
+
+/// A 2 x 1 black and white picture at 200 % on a 4 x 2 frame, drawn through a layer with the
+/// given filter, as its red channel row.
+fn stretched_row(bilinear: bool) -> Vec<u8> {
+    let pixels = vec![Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)];
+    let images = textures(&[("bw.png", Texture::from_rgba(2, 1, pixels).unwrap())]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        zoom_width: Some(200),
+        zoom_height: Some(200),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, file("bw.png"), change);
+    let layer = PictureLayer {
+        fonts: &bitmap(),
+        pictures: &pictures,
+        textures: &images,
+        images: &HashMap::new(),
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::default(),
+        bilinear,
+    };
+    let mut fb = FrameBuffer::new(4, 2);
+    for slot in PictureSlot::VER2_STACK {
+        layer.draw(&mut fb, slot);
+    }
+    (0..4).map(|x| fb.get_pixel(x, 0).unwrap().r).collect()
+}
+
+#[test]
+fn a_bilinear_layer_smooths_stretched_pictures_and_nearest_stays_exact() {
+    assert_eq!(stretched_row(false), [0, 0, 255, 255]);
+    assert_eq!(stretched_row(true), [0, 64, 191, 255]);
 }

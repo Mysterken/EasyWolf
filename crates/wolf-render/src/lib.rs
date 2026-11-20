@@ -112,4 +112,4 @@ pub use tilemap::{
 };
 pub use tone::{apply_screen_flash, apply_screen_tone};
 pub use transition::{apply_rule_transition, apply_transition, rule_coverage};
-pub use zoom::apply_map_zoom;
+pub use zoom::{apply_map_zoom, zoom_layer_filtered};

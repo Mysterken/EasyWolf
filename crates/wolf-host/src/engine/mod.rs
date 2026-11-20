@@ -643,6 +643,9 @@ pub struct EngineHost {
     /// Where automatic choice windows are centered
     /// ([`SystemInfo::choice_center`]).
     choice_center: (i32, i32),
+    /// Stretched pictures and the zoomed map are filtered bilinearly
+    /// ([`SystemInfo::picture_bilinear`]).
+    picture_bilinear: bool,
     /// Data below version 2.30: the choice window is sized from the tile
     /// size ([`SystemInfo::legacy_choice_window`]).
     legacy_choice_window: bool,
@@ -985,6 +988,7 @@ impl EngineHost {
             choice_fade: ChoiceFade::default(),
             continue_icon: ContinueIconState::default(),
             choice_center: loaded.system_info.choice_center(),
+            picture_bilinear: loaded.system_info.picture_bilinear,
             legacy_choice_window: loaded.system_info.legacy_choice_window,
             // "Picture Behavior Ver 1": a v2.x game (its `Game.dat` settings stop short of byte
             // 35, which the Ver 2 stack needs) draws its negative pictures under the

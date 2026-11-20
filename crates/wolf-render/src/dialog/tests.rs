@@ -95,13 +95,10 @@ fn lays_out_at_the_bottom_of_the_screen() {
         (8, 171, 304, 42)
     );
     assert_eq!(layout.lines, vec!["Welcome!"]);
-    // 36 columns of 8 px.
+    // The message window never wraps on its own: only a newline breaks a line.
     let long = "x".repeat(80);
     let layout = DialogLayout::plain(&bitmap(), 320, 240, &long).unwrap();
-    assert_eq!(
-        layout.lines.iter().map(String::len).collect::<Vec<_>>(),
-        [36, 36, 8]
-    );
+    assert_eq!(layout.lines, [long]);
     // Taller text grows the box, down to the screen's bottom: 6 lines.
     let layout = DialogLayout::plain(&bitmap(), 320, 240, &"x\n".repeat(50)).unwrap();
     assert_eq!((layout.y, layout.height, layout.lines.len()), (171, 72, 6));
@@ -112,10 +109,10 @@ fn skips_screens_too_small_for_text() {
     // The text starts a padding in: 13 - 6 pixels fit no character.
     assert_eq!(DialogLayout::plain(&bitmap(), 13, 240, "x"), None);
     assert_eq!(DialogLayout::plain(&bitmap(), 320, 7, "x"), None);
-    // One column, one line: "xy" wraps to two lines, one of which fits.
+    // One column, one line: "xy" does not wrap, and the box is the screen's width.
     let tiny = DialogLayout::plain(&bitmap(), 21, 20, "xy").unwrap();
     assert_eq!((tiny.width, tiny.height), (27, 22));
-    assert_eq!(tiny.lines, vec!["x"]);
+    assert_eq!(tiny.lines, vec!["xy"]);
     let mut fb = FrameBuffer::new(10, 10);
     render_dialog(
         &mut fb,
@@ -348,12 +345,11 @@ fn icons_sit_in_the_message_line() {
         layout.text.glyphs.iter().map(|g| (g.c, g.x, g.y)).collect();
     assert_eq!(glyphs, [('A', 0, 0), ('B', 20, 4), ('C', 28, 4)]);
     assert_eq!(layout.lines, ["ABC"]);
-    // An icon counts its width when lines wrap: 36 characters (288
-    // pixels) and the icon (12) do not fit in 292 pixels.
+    // An icon never forces a wrap: the line stays whole.
     let raw = format!("{}\\i[2]x", "y".repeat(36));
     let layout = DialogLayout::new(&bitmap(), 320, 240, &text(&raw), size).unwrap();
-    assert_eq!(layout.lines, ["y".repeat(36), "x".to_owned()]);
-    assert_eq!(layout.text.images[0].y, 10);
+    assert_eq!(layout.lines, ["y".repeat(36) + "x"]);
+    assert_eq!(layout.text.images[0].y, 0);
     // A line raised by an icon pushes the next one down: 12 + 2.
     let layout = DialogLayout::new(&bitmap(), 320, 240, &text("\\i[2]\nz"), size).unwrap();
     assert_eq!(layout.text.glyphs[0].y, 14);
@@ -385,20 +381,17 @@ fn a_space_override_survives_the_wrapping_of_its_line() {
     let plain = DialogLayout::new(&bitmap(), 320, 240, &text(&long), |_| None).unwrap();
     let raw = format!("\\space[6]{long}\nz");
     let spaced = DialogLayout::new(&bitmap(), 320, 240, &text(&raw), |_| None).unwrap();
-    // 36 characters fit 292 pixels: the code takes none of them.
-    assert_eq!(plain.lines, ["y".repeat(36), "y".repeat(4)]);
-    assert_eq!(
-        spaced.lines,
-        ["y".repeat(36), "y".repeat(4), "z".to_owned()]
-    );
+    // The line is not wrapped, and the code takes no width.
+    assert_eq!(plain.lines, ["y".repeat(40)]);
+    assert_eq!(spaced.lines, ["y".repeat(40), "z".to_owned()]);
     let rows = |layout: &DialogLayout| {
         let mut rows: Vec<i32> = layout.text.glyphs.iter().map(|g| g.y).collect();
         rows.dedup();
         rows
     };
-    // Every break after the code adds its 6, the wrapped row's and the authored one's.
-    assert_eq!(rows(&plain), [0, 10]);
-    assert_eq!(rows(&spaced), [0, 14, 28]);
+    // The break after the code adds its 6.
+    assert_eq!(rows(&plain), [0]);
+    assert_eq!(rows(&spaced), [0, 14]);
 }
 
 #[test]
@@ -407,10 +400,10 @@ fn a_pen_move_in_a_message_reaches_the_layout_without_changing_the_wrap() {
     let glyphs: Vec<(char, i32)> = layout.text.glyphs.iter().map(|g| (g.c, g.x)).collect();
     assert_eq!(glyphs, [('a', 0), ('b', 13)]);
     assert_eq!(layout.lines, ["ab"]);
-    // The 36th character is the last that fits whatever the pen moves.
+    // The pen never changes where a line breaks: there is no automatic break.
     let raw = format!("{}\\mx[50]{}", "y".repeat(35), "zz");
     let moved = DialogLayout::new(&bitmap(), 320, 240, &text(&raw), |_| None).unwrap();
-    assert_eq!(moved.lines, ["y".repeat(35) + "z", "z".to_owned()]);
+    assert_eq!(moved.lines, ["y".repeat(35) + "zz"]);
 }
 
 #[test]
@@ -1492,25 +1485,25 @@ fn windows_scale_with_the_base_font_size() {
     assert_eq!(line_height(&fonts), 18);
     let layout = DialogLayout::plain(&fonts, 320, 240, "Welcome!").unwrap();
     assert_eq!(layout.height, 3 * 18 + 2 * DIALOG_PADDING);
-    // 292 pixels of text: 18 bitmap glyphs of 16 per row.
+    // No automatic wrap, whatever the glyph width.
     let long = "x".repeat(40);
     let layout = DialogLayout::plain(&fonts, 320, 240, &long).unwrap();
     let lengths: Vec<usize> = layout.lines.iter().map(String::len).collect();
-    assert_eq!(lengths, [18, 18, 4]);
+    assert_eq!(lengths, [40]);
 }
 
 #[test]
-fn proportional_fonts_wrap_by_width_not_by_count() {
+fn proportional_fonts_do_not_wrap() {
     let fonts = vector_fonts();
-    // 292 pixels: 22 'm' of 13 fit, 50 'i' of 5 do.
+    // Wide or narrow glyphs, the line stays whole.
     let wide = DialogLayout::plain(&fonts, 320, 240, &"m".repeat(30)).unwrap();
-    assert_eq!(wide.lines, ["m".repeat(22), "m".repeat(8)]);
+    assert_eq!(wide.lines, ["m".repeat(30)]);
     let narrow = DialogLayout::plain(&fonts, 320, 240, &"i".repeat(50)).unwrap();
     assert_eq!(narrow.lines, ["i".repeat(50)]);
 }
 
 #[test]
-fn font_size_codes_change_the_advances_the_message_wraps_by() {
+fn font_size_codes_never_make_the_message_wrap() {
     let fonts = vector_fonts();
     let wrapped = |raw: &str| {
         // From the screen's top, where tall lines fit.
@@ -1520,14 +1513,12 @@ fn font_size_codes_change_the_advances_the_message_wraps_by() {
         let sizes: Vec<i32> = layout.text.glyphs.iter().map(|g| g.size).collect();
         (layout.lines, sizes)
     };
-    // 292 pixels: 58 `i` of 5 fit at 16, 32 of 9 at 32.
     let (lines, sizes) = wrapped(&format!("\\f[32]{}", "i".repeat(40)));
-    assert_eq!(lines, ["i".repeat(32), "i".repeat(8)]);
+    assert_eq!(lines, ["i".repeat(40)]);
     assert!(sizes.iter().all(|&size| size == 32), "{sizes:?}");
     // Relative: 16 + 16, from the point it is written.
     let (lines, sizes) = wrapped(&format!("{}\\f+[16]{}", "i".repeat(10), "i".repeat(30)));
-    // 10 x 5 pixels, then the 242 left take 26 of 9.
-    assert_eq!(lines, ["i".repeat(36), "i".repeat(4)]);
+    assert_eq!(lines, ["i".repeat(40)]);
     assert_eq!((sizes[9], sizes[10]), (16, 32));
     // The size is the same in a row wrapped under it, and clamps at 4.
     let (_, sizes) = wrapped(&format!("\\f+[-99]{}", "i".repeat(3)));
@@ -1539,7 +1530,7 @@ fn style_codes_survive_wrapping_and_reach_the_drawn_glyphs() {
     let fonts = vector_fonts();
     let raw = format!("\\wE[2]\\cS[1]\\A-{}", "m".repeat(30));
     let layout = DialogLayout::new(&fonts, 320, 240, &text(&raw), |_| None).unwrap();
-    assert_eq!(layout.lines.len(), 2);
+    assert_eq!(layout.lines.len(), 1);
     let last = layout.text.glyphs.last().unwrap().style;
     assert_eq!(
         (last.border_width, last.shadow_color, last.smooth),
@@ -1584,7 +1575,7 @@ fn a_scaled_window_scales_margins_padding_and_the_font() {
     assert_eq!(wide.lines, [line]);
     let over = "a".repeat(37);
     let wrapped = DialogLayout::scaled(&fonts, 640, 480, &text(&over), |_| None, 2).unwrap();
-    assert_eq!(wrapped.lines, ["a".repeat(36), "a".to_owned()]);
+    assert_eq!(wrapped.lines, [over]);
     // Lines are the 32-pixel font and a spacing of 4 apart: three of
     // them and the padding, the text starting 124 pixels above the
     // bottom.
@@ -1593,7 +1584,7 @@ fn a_scaled_window_scales_margins_padding_and_the_font() {
         (16, 480 - 124 - 13, 608, 3 * 36 + 24)
     );
     assert!(wide.text.glyphs.iter().all(|glyph| glyph.size == 32));
-    assert_eq!(wrapped.text.glyphs[36].y, 36, "the second line");
+    assert_eq!(wrapped.text.glyphs[36].y, 0, "still the first line");
     // At scale 1 it is the layout it always was.
     let one = DialogLayout::scaled(&fonts, 320, 240, &text("a"), |_| None, 1).unwrap();
     assert_eq!(
@@ -1624,9 +1615,9 @@ fn message_text_starts_at_system_variables_1_and_2() {
 }
 
 #[test]
-fn message_text_wraps_at_the_screen_width_scale() {
-    // 292 pixels on a 320 wide screen, 584 on a
-    // 640 wide one drawn at scale 1 (the v2 game).
+fn message_text_never_wraps_at_any_screen_width() {
+    // Game.exe's message window has its wrap flag at 0: 60 characters stay on one line on a
+    // 320 wide screen and on a 640 wide one alike.
     let fonts = vector_fonts();
     let top = MessageOrigin { x: -1, y: 0 };
     let first_line = |screen: (u32, u32), scale| {
@@ -1638,12 +1629,31 @@ fn message_text_wraps_at_the_screen_width_scale() {
             (scale, top),
         )
         .unwrap();
-        layout.lines[0].chars().count()
+        (layout.lines.len(), layout.lines[0].chars().count())
     };
-    // Characters of 13 pixels: 292 / 13 = 22, 584 / 13 = 44. (Scale 2
-    // keeps its 584 pixels, see `message_text_starts_at_system_variables_1_and_2`.)
-    assert_eq!(first_line((320, 240), 1), 22);
-    assert_eq!(first_line((640, 480), 1), 44);
+    assert_eq!(first_line((320, 240), 1), (1, 60));
+    assert_eq!(first_line((640, 480), 1), (1, 60));
+}
+
+#[test]
+fn an_800_by_600_intro_line_is_not_broken_mid_word() {
+    // The 800 x 600 intro line of a game that once broke as "th" / "at..." and "sneak" / " in.":
+    // only the explicit newline breaks it.
+    let fonts = FontEngine::new();
+    let line = "Even if the government permits it...no, because of that...";
+    let anchored = |raw: &str| {
+        DialogLayout::anchored(
+            &fonts,
+            (800, 600),
+            &text(raw),
+            |_| None,
+            (1, MessageOrigin::default()),
+        )
+        .unwrap()
+    };
+    assert_eq!(anchored(line).lines, [line]);
+    let two = format!("{line}\nsneak in.");
+    assert_eq!(anchored(&two).lines, [line, "sneak in."]);
 }
 
 #[test]

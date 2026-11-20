@@ -8,7 +8,7 @@ use crate::framebuffer::FrameBuffer;
 use crate::panorama::{Panorama, render_panorama};
 use crate::picture::PictureSlot;
 use crate::tilemap::{StarFilter, TileMapView, render_layer, render_layer_rows, visible_tiles};
-use crate::zoom::{apply_map_zoom, zoom_layer};
+use crate::zoom::zoom_layer_filtered;
 
 /// Everything drawn in one frame.
 #[derive(Debug, Clone, Copy)]
@@ -154,6 +154,8 @@ pub struct SceneInsets<'a> {
     /// The map zoom, `(center, percent)`; none, or 100 %, draws the map as
     /// it is.
     pub zoom: Option<((i32, i32), i32)>,
+    /// Whether the zoom samples bilinearly (the game's picture draw mode) instead of nearest.
+    pub bilinear_zoom: bool,
 }
 
 /// [`render_scene`] in Game.exe's legacy order, with `insets` drawn at their
@@ -180,7 +182,13 @@ pub fn render_scene_with(
         draw_fog(framebuffer, scene);
         return;
     };
-    apply_map_zoom(framebuffer, center, percent);
+    zoom_layer_filtered(
+        framebuffer,
+        center,
+        percent,
+        Color::BLACK,
+        insets.bilinear_zoom,
+    );
     (insets.behind_ground)(framebuffer);
     let mut layer = FrameBuffer::new(framebuffer.width, framebuffer.height);
     for (index, draw) in [draw_ground_pass, draw_after_ground_pass]
@@ -190,7 +198,13 @@ pub fn render_scene_with(
         layer.clear(Color::TRANSPARENT);
         draw(&mut layer, camera, scene);
         if !is_blank(&layer) {
-            zoom_layer(&mut layer, center, percent, Color::TRANSPARENT);
+            zoom_layer_filtered(
+                &mut layer,
+                center,
+                percent,
+                Color::TRANSPARENT,
+                insets.bilinear_zoom,
+            );
             composite(framebuffer, &layer);
         }
         if index == 0 {
@@ -209,6 +223,8 @@ pub struct PictureStack<'a> {
     /// The map zoom, `(center, percent)`; none, or 100 %, draws the map as
     /// it is.
     pub zoom: Option<((i32, i32), i32)>,
+    /// Whether the zoom samples bilinearly (the game's picture draw mode) instead of nearest.
+    pub bilinear_zoom: bool,
 }
 
 /// One compositing pass of the scene.
@@ -237,7 +253,13 @@ pub fn render_scene_stacked(
     let zoom = stack.zoom.filter(|&(_, percent)| percent != 100);
     framebuffer.clear(clear_color);
     if let Some((center, percent)) = zoom {
-        apply_map_zoom(framebuffer, center, percent);
+        zoom_layer_filtered(
+            framebuffer,
+            center,
+            percent,
+            Color::BLACK,
+            stack.bilinear_zoom,
+        );
     }
     (stack.pictures)(framebuffer, PictureSlot::UnderneathAll);
     let passes: [(ScenePass, PictureSlot); 4] = [
@@ -254,7 +276,13 @@ pub fn render_scene_stacked(
                 draw(layer, camera, scene);
                 // A pass that drew nothing (no panorama, no character) has nothing to zoom.
                 if !is_blank(layer) {
-                    zoom_layer(layer, center, percent, Color::TRANSPARENT);
+                    zoom_layer_filtered(
+                        layer,
+                        center,
+                        percent,
+                        Color::TRANSPARENT,
+                        stack.bilinear_zoom,
+                    );
                     composite(framebuffer, layer);
                 }
             }
@@ -512,6 +540,7 @@ mod tests {
                     behind_ground: &mut nothing,
                     over_ground: &mut also_nothing,
                     zoom: None,
+                    bilinear_zoom: false,
                 },
             );
         });
@@ -532,6 +561,7 @@ mod tests {
                     behind_ground: &mut behind,
                     over_ground: &mut over,
                     zoom: None,
+                    bilinear_zoom: false,
                 },
             );
         });
@@ -555,6 +585,7 @@ mod tests {
                     behind_ground: &mut nothing,
                     over_ground: &mut also_nothing,
                     zoom: Some(((TILE as i32, TILE as i32), 200)),
+                    bilinear_zoom: false,
                 },
             );
         });
@@ -719,6 +750,7 @@ mod tests {
                 behind_ground: &mut behind,
                 over_ground: &mut over,
                 zoom,
+                bilinear_zoom: false,
             },
         );
         fb
@@ -829,6 +861,7 @@ mod tests {
             &mut PictureStack {
                 pictures: &mut pictures,
                 zoom,
+                bilinear_zoom: false,
             },
         );
         (fb, seen)
@@ -994,6 +1027,7 @@ mod tests {
                 behind_ground: &mut nothing,
                 over_ground: &mut nothing,
                 zoom: None,
+                bilinear_zoom: false,
             },
         );
         fb
@@ -1078,6 +1112,7 @@ mod tests {
             &mut PictureStack {
                 pictures: &mut pictures,
                 zoom: Some(((0, 0), 200)),
+                bilinear_zoom: false,
             },
         );
         assert_eq!(
