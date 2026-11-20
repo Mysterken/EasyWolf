@@ -389,6 +389,100 @@ impl Texture {
     }
 }
 
+impl Texture {
+    /// The `src` region resampled to `size` with bilinear filtering (`DxLib`'s
+    /// `DX_DRAWMODE_BILINEAR`), mirrored on the axes `flip` names. Sampling is clamped to `src`
+    /// and alpha-weighted, so a transparent neighbour does not bleed its color into an edge.
+    pub fn resampled_bilinear(&self, src: Rect, size: (u32, u32), flip: (bool, bool)) -> Texture {
+        let (w, h) = size;
+        if w == 0 || h == 0 || src.width == 0 || src.height == 0 {
+            return Texture::default();
+        }
+        let columns: Vec<BilinearTap> = (0..w)
+            .map(|x| BilinearTap::new(if flip.0 { w - 1 - x } else { x }, w, src.width))
+            .collect();
+        let mut pixels = Vec::with_capacity(w as usize * h as usize);
+        for y in 0..h {
+            let row = BilinearTap::new(if flip.1 { h - 1 - y } else { y }, h, src.height);
+            for column in &columns {
+                let at = |tap_x: u32, tap_y: u32| self.get_pixel(src.x + tap_x, src.y + tap_y);
+                pixels.push(mix_bilinear(
+                    [
+                        at(column.first, row.first),
+                        at(column.second, row.first),
+                        at(column.first, row.second),
+                        at(column.second, row.second),
+                    ],
+                    (column.weight, row.weight),
+                ));
+            }
+        }
+        // `pixels` holds exactly `w * h` colors, so building cannot fail.
+        Texture::from_rgba(w, h, pixels).unwrap_or_default()
+    }
+}
+
+/// The two source pixels an axis of a bilinear resample blends for one destination pixel, and the
+/// weight (`0..=256`) of the second.
+#[derive(Debug, Clone, Copy)]
+struct BilinearTap {
+    first: u32,
+    second: u32,
+    weight: u32,
+}
+
+impl BilinearTap {
+    /// The taps of destination pixel `index` of `dest` pixels over `src` source pixels: its center
+    /// maps to `(index + 0.5) * src / dest - 0.5` in source space, clamped to the source edges.
+    fn new(index: u32, dest: u32, src: u32) -> Self {
+        let dest = i64::from(dest);
+        let numerator = (2 * i64::from(index) + 1) * i64::from(src) - dest;
+        let denominator = 2 * dest;
+        let floor = numerator.div_euclid(denominator);
+        let weight = numerator.rem_euclid(denominator) * 256 / denominator;
+        let last = i64::from(src) - 1;
+        let clamp = |value: i64| u32::try_from(value.clamp(0, last)).unwrap_or(0);
+        Self {
+            first: clamp(floor),
+            second: clamp(floor + 1),
+            weight: u32::try_from(weight).unwrap_or(0),
+        }
+    }
+}
+
+/// The blend of four taps (top-left, top-right, bottom-left, bottom-right) at the weights `(x, y)`
+/// (`0..=256`). Colors are weighted by their alpha, so fully transparent taps contribute none.
+pub(crate) fn mix_bilinear(taps: [Color; 4], (wx, wy): (u32, u32)) -> Color {
+    if taps.iter().all(|&tap| tap == taps[0]) {
+        return taps[0];
+    }
+    let weights = [
+        (256 - wx) * (256 - wy),
+        wx * (256 - wy),
+        (256 - wx) * wy,
+        wx * wy,
+    ];
+    let mut alpha_sum = 0u64;
+    let mut channels = [0u64; 3];
+    for (tap, weight) in taps.iter().zip(weights) {
+        let weighted = u64::from(weight) * u64::from(tap.a);
+        alpha_sum += weighted;
+        channels[0] += weighted * u64::from(tap.r);
+        channels[1] += weighted * u64::from(tap.g);
+        channels[2] += weighted * u64::from(tap.b);
+    }
+    if alpha_sum == 0 {
+        return Color::TRANSPARENT;
+    }
+    let channel = |sum: u64| u8::try_from((sum + alpha_sum / 2) / alpha_sum).unwrap_or(u8::MAX);
+    Color {
+        r: channel(channels[0]),
+        g: channel(channels[1]),
+        b: channel(channels[2]),
+        a: u8::try_from((alpha_sum + 32768) / 65536).unwrap_or(u8::MAX),
+    }
+}
+
 /// `color` with its alpha scaled by `opacity / 255`, rounded.
 #[inline]
 fn with_opacity(color: Color, opacity: u8) -> Color {
@@ -1248,5 +1342,65 @@ mod tests {
             Texture::from_image_bytes(b"not a png"),
             Err(RenderError::ImageDecode(_))
         ));
+    }
+
+    fn two_by_one(left: Color, right: Color) -> Texture {
+        Texture::from_rgba(2, 1, vec![left, right]).unwrap()
+    }
+
+    #[test]
+    fn bilinear_resample_blends_neighbours_and_clamps_at_the_edges() {
+        let black = Color::rgb(0, 0, 0);
+        let white = Color::rgb(255, 255, 255);
+        let texture = two_by_one(black, white);
+        let src = Rect::new(0, 0, 2, 1);
+        let big = texture.resampled_bilinear(src, (4, 2), (false, false));
+        let reds: Vec<u8> = big.pixels[..4].iter().map(|p| p.r).collect();
+        // The outer pixels clamp to the source's; the middle ones blend a quarter and
+        // three quarters of the way.
+        assert_eq!(reds, [0, 64, 191, 255]);
+        assert!(big.pixels.iter().all(|p| p.a == 255));
+        let mirrored = texture.resampled_bilinear(src, (4, 1), (true, false));
+        assert_eq!(mirrored.pixels[0].r, 255);
+        assert_eq!(mirrored.pixels[3].r, 0);
+        // The same size is the source itself.
+        assert_eq!(
+            texture
+                .resampled_bilinear(src, (2, 1), (false, false))
+                .pixels,
+            texture.pixels
+        );
+    }
+
+    #[test]
+    fn bilinear_resample_does_not_bleed_transparent_color() {
+        let red = Color::rgb(200, 0, 0);
+        let clear = Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        };
+        let big = two_by_one(red, clear).resampled_bilinear(
+            Rect::new(0, 0, 2, 1),
+            (4, 1),
+            (false, false),
+        );
+        // Alpha fades, but the color of what is left stays red, never darkened by the clear one.
+        assert_eq!(big.pixels[1].r, 200);
+        assert_eq!(big.pixels[1].a, 191);
+        assert_eq!(big.pixels[3].a, 0);
+    }
+
+    #[test]
+    fn bilinear_resample_stays_inside_the_source_rect() {
+        let pixels = vec![
+            Color::rgb(255, 0, 0),
+            Color::rgb(0, 255, 0),
+            Color::rgb(0, 0, 255),
+        ];
+        let texture = Texture::from_rgba(3, 1, pixels).unwrap();
+        let cell = texture.resampled_bilinear(Rect::new(1, 0, 1, 1), (3, 3), (false, false));
+        assert!(cell.pixels.iter().all(|&p| p == Color::rgb(0, 255, 0)));
     }
 }

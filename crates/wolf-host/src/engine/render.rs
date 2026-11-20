@@ -469,6 +469,7 @@ impl EngineHost {
             origin: (0, 0),
             scale,
             order: self.picture_order,
+            bilinear: self.picture_bilinear,
         }
         .draw(shown, PictureSlot::AfterWindows);
     }
@@ -643,6 +644,7 @@ impl EngineHost {
             origin: (0, 0),
             scale,
             order: self.picture_order,
+            bilinear: self.picture_bilinear,
         };
         let zoom = &self.events.world.map_zoom;
         let nominal = (self.framebuffer.width, self.framebuffer.height);
@@ -685,6 +687,7 @@ impl EngineHost {
                     &mut PictureStack {
                         pictures: &mut pictures,
                         zoom: Some((zoom.center(), zoom.percent())),
+                        bilinear_zoom: self.picture_bilinear,
                     },
                 );
             } else {
@@ -704,6 +707,7 @@ impl EngineHost {
                         behind_ground: &mut behind,
                         over_ground: &mut over,
                         zoom: Some((zoom.center(), zoom.percent())),
+                        bilinear_zoom: self.picture_bilinear,
                     },
                 );
             }
@@ -1006,6 +1010,7 @@ pub(super) fn draw_extended_scene(
             &mut PictureStack {
                 pictures: &mut pictures,
                 zoom: None,
+                bilinear_zoom: false,
             },
         );
     } else {
@@ -1020,6 +1025,7 @@ pub(super) fn draw_extended_scene(
                 behind_ground: &mut behind,
                 over_ground: &mut over,
                 zoom: None,
+                bilinear_zoom: false,
             },
         );
     }

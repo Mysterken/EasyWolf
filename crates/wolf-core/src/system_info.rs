@@ -151,6 +151,10 @@ const SETTING_ZERO_VOLUME_IS_FULL: usize = 39;
 /// Game.dat settings byte 5, read by the character
 /// graphics: when 1, characters cast shadows
 const SETTING_SHADOWS: usize = 5;
+/// `Game.dat` settings byte 18, the picture draw method: 1 draws scaled pictures and the zoomed
+/// map with bilinear filtering (`DX_DRAWMODE_BILINEAR`); any other value, or a byte the settings
+/// stop short of, is nearest pixel. Confirmed on 3.691 and 3.736; older eras unverified.
+const SETTING_PICTURE_DRAW_MODE: usize = 18;
 /// `Game.dat` settings byte holding "Choice Separation" (sys 159): the gap
 /// between the choice window's rows. The Sample Game's
 /// is 5.
@@ -625,6 +629,9 @@ pub struct SystemInfo {
     /// Game.dat settings byte 5 is 1: characters cast the shadows of
     /// `SysDataBase` type 9 (not a system variable).
     pub shadows: bool,
+    /// Game.dat settings byte 18 is 1: stretched pictures and the zoomed map are filtered
+    /// bilinearly instead of nearest pixel (not a system variable).
+    pub picture_bilinear: bool,
     /// The choice window is the one of data below version 2.30: sized from the
     /// tile size, no margins (not a system variable). The gate is the
     /// `Game.dat` footer byte `0xC2` (2.0x data) or an adjusted version below
@@ -712,6 +719,7 @@ impl Default for SystemInfo {
             zero_volume_is_full: false,
             // Provisional: not confirmed before Game.dat is read.
             shadows: false,
+            picture_bilinear: false,
             legacy_choice_window: false,
             compat: CompatProfile::latest(),
             legacy_windows: false,
@@ -908,6 +916,7 @@ impl SystemInfo {
                 |b| b == 1,
             ),
             shadows: setting(SETTING_SHADOWS).map_or(defaults.shadows, |b| b == 1),
+            picture_bilinear: setting(SETTING_PICTURE_DRAW_MODE).is_some_and(|b| b == 1),
             legacy_choice_window: compat.legacy_choice_window(),
             compat,
             short_settings: game.settings_bytes.len() < WINDOW_BRANCH_SETTINGS_LEN,
