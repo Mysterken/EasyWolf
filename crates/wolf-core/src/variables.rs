@@ -389,6 +389,16 @@ pub const SYSTEM_HERO_MOVING: u32 = 35;
 /// latest message (command 101) that the game's own message window reads.
 pub const SYSTEM_STRING_MESSAGE_TEXT: u32 = 25;
 
+/// System string 26: `メッセージ接頭辞` (message prefix), read/write: put
+/// before the text of every message (command 101) once its face line is
+/// dropped, before the text codes are compiled.
+pub const SYSTEM_STRING_MESSAGE_PREFIX: u32 = 26;
+
+/// System string 27: `メッセージ接尾辞` (message suffix), read/write: put
+/// after the text of every message, as [`SYSTEM_STRING_MESSAGE_PREFIX`] is
+/// put before it.
+pub const SYSTEM_STRING_MESSAGE_SUFFIX: u32 = 27;
+
 /// Default keyboard key name of system string `n` (`1..=3`: Confirm,
 /// Cancel, Sub) while no binding was stored; `""` for every other string.
 fn default_system_string(n: u32) -> &'static str {
@@ -410,8 +420,9 @@ pub struct VariableStore {
     pub strings: HashMap<u32, String>,
     /// System variables.
     pub system: HashMap<u32, i32>,
-    /// System strings, set by the host; events read them but cannot write
-    /// them (which ones Game.exe lets events write is not confirmed).
+    /// System strings, set by the host; events read them and write only the
+    /// title bar override (60) and the message prefix and suffix (26, 27)
+    /// ([`Self::set_string`]).
     pub system_strings: HashMap<u32, String>,
     /// Self variables, keyed by `(map_id, event_id)`.
     pub self_vars: HashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]>,
@@ -762,10 +773,14 @@ impl VariableStore {
                 self.strings.insert(n, value.to_owned());
                 true
             }
-            // The one system string events write: the title bar override.
-            VarRef::SystemString(SYSTEM_STRING_TITLE_BAR) => {
-                self.system_strings
-                    .insert(SYSTEM_STRING_TITLE_BAR, value.to_owned());
+            // The system strings events write: the title bar override and
+            // the message prefix and suffix.
+            VarRef::SystemString(
+                n @ (SYSTEM_STRING_TITLE_BAR
+                | SYSTEM_STRING_MESSAGE_PREFIX
+                | SYSTEM_STRING_MESSAGE_SUFFIX),
+            ) => {
+                self.system_strings.insert(n, value.to_owned());
                 true
             }
             _ => false,
@@ -1616,5 +1631,22 @@ mod tests {
             "the playing BGM is read-only"
         );
         assert_eq!(vars.system_string(33), "");
+    }
+
+    #[test]
+    fn events_write_the_message_prefix_and_suffix() {
+        let mut vars = VariableStore::new();
+        assert!(vars.set_string(9_900_026, "<<"));
+        assert!(vars.set_string(9_900_027, ">>"));
+        assert_eq!(vars.system_string(SYSTEM_STRING_MESSAGE_PREFIX), "<<");
+        assert_eq!(vars.system_string(SYSTEM_STRING_MESSAGE_SUFFIX), ">>");
+        assert!(
+            !vars.set_string(9_900_025, "x"),
+            "the shown message text is read-only"
+        );
+        assert!(
+            !vars.set_string(9_900_028, "x"),
+            "only 26 and 27 of the neighbours are writable"
+        );
     }
 }

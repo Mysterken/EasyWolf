@@ -267,7 +267,17 @@ impl Scope<'_> {
             frame_step,
             open_delay: u32::try_from(self.vars.system_var(SYSTEM_MESSAGE_WAIT)).unwrap_or(0),
         };
-        let mut message = ShownMessage::new(raw, |name, arg| self.value(name, arg), typewriter);
+        // Game.exe drops the face line first, then wraps the rest in the
+        // message prefix and suffix (system strings 26 and 27) before it
+        // compiles the text codes.
+        let mut body = message_body(raw);
+        let prefix = self.vars.system_string(SYSTEM_STRING_MESSAGE_PREFIX);
+        let suffix = self.vars.system_string(SYSTEM_STRING_MESSAGE_SUFFIX);
+        if !prefix.is_empty() || !suffix.is_empty() {
+            body = format!("{prefix}{body}{suffix}");
+        }
+        let mut message =
+            ShownMessage::from_body(&body, |name, arg| self.value(name, arg), typewriter);
         message.lines.ruby_size = self.ruby_size();
         message
     }

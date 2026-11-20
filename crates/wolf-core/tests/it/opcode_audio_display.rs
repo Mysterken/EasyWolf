@@ -62,6 +62,100 @@ fn a_message_is_written_to_system_string_25() {
     );
 }
 
+/// System strings 26 and 27, the message prefix and suffix.
+const PREFIX: i32 = 9_900_026;
+const SUFFIX: i32 = 9_900_027;
+
+#[test]
+fn the_message_prefix_and_suffix_wrap_the_text_after_the_face_line() {
+    let (mut interpreter, mut vars) = run(&[message("@3\nHello"), message("Plain")]);
+    assert!(vars.variables.set_string(PREFIX, "["));
+    assert!(vars.variables.set_string(SUFFIX, "]"));
+    assert_eq!(vars.variables.system_string(26), "[");
+    assert_eq!(vars.variables.system_string(27), "]");
+    // The face line still goes to system variable 0 and is gone from the text.
+    assert_eq!(interpreter.resume(NONE, &mut vars), shown("[Hello]"));
+    assert_eq!(vars.variables.system_var(0), 3);
+    assert_eq!(
+        vars.variables.system_string(SYSTEM_STRING_MESSAGE_TEXT),
+        "[Hello]"
+    );
+    assert_eq!(
+        interpreter.resume(ControlInput::CONFIRM, &mut vars),
+        shown("[Plain]")
+    );
+    assert_eq!(
+        vars.variables.system_string(SYSTEM_STRING_MESSAGE_TEXT),
+        "[Plain]"
+    );
+    // Emptied again, they add nothing.
+    assert!(vars.variables.set_string(PREFIX, ""));
+    assert!(vars.variables.set_string(SUFFIX, ""));
+    let (mut interpreter, mut vars) = run(&[message("@3\nHello")]);
+    assert_eq!(interpreter.resume(NONE, &mut vars), shown("Hello"));
+}
+
+#[test]
+fn the_message_prefix_is_not_taken_for_a_face_line() {
+    // The face line is dropped before the wrap, so a prefix that makes the
+    // text start with `@<number>` and a line break is shown as written and
+    // leaves system variable 0 alone.
+    let (mut interpreter, mut vars) = run(&[message("Hi")]);
+    assert!(vars.variables.set_string(PREFIX, "@5\n"));
+    assert_eq!(interpreter.resume(NONE, &mut vars), shown("@5\nHi"));
+    assert_eq!(vars.variables.system_var(0), 0);
+}
+
+#[test]
+fn the_message_prefix_and_suffix_take_text_codes_and_values() {
+    // They are wrapped before the text codes are compiled: a value code in
+    // the suffix expands, and a code in the prefix applies to the body.
+    let (mut interpreter, mut vars) = run(&[message("Hi")]);
+    vars.variables.globals.insert(10, 42);
+    assert!(vars.variables.set_string(PREFIX, "\\c[2]"));
+    assert!(vars.variables.set_string(SUFFIX, " \\v[10]"));
+    assert_eq!(interpreter.resume(NONE, &mut vars), shown("Hi 42"));
+}
+
+#[test]
+fn instant_display_in_the_prefix_shows_each_message_at_once() {
+    let (mut interpreter, mut vars) = run(&[message("Hello there"), message("Next")]);
+    assert!(vars.variables.set_string(PREFIX, "\\>"));
+    assert_eq!(interpreter.resume(NONE, &mut vars), shown("Hello there"));
+    // The window's first frame shows it all, and the message waits for a key.
+    assert!(!interpreter.answer_prompt(NONE, &vars));
+    let window = interpreter.shown_message().expect("the window is open");
+    assert!(window.is_complete());
+    assert_eq!(window.reveal().chars, 11);
+    assert!(!interpreter.answer_prompt(NONE, &vars), "no key, no close");
+    assert!(interpreter.answer_prompt(ControlInput::CONFIRM, &vars));
+    assert_eq!(interpreter.resume(NONE, &mut vars), shown("Next"));
+}
+
+#[test]
+fn instant_display_and_a_caret_close_consecutive_messages_without_a_key() {
+    let (mut interpreter, mut vars) = run(&[message("A"), message("B")]);
+    assert!(vars.variables.set_string(PREFIX, "\\>"));
+    assert!(vars.variables.set_string(SUFFIX, "\\^"));
+    for text in ["A", "B"] {
+        assert_eq!(interpreter.resume(NONE, &mut vars), shown(text));
+        assert!(
+            vars.variables
+                .system_string(SYSTEM_STRING_MESSAGE_TEXT)
+                .contains(text),
+            "system string 25 holds the wrapped text"
+        );
+        // The first frame shows it all; the next closes it, with no input.
+        assert!(!interpreter.answer_prompt(NONE, &vars));
+        assert!(interpreter.shown_message().is_some_and(|m| m.is_complete()));
+        assert!(interpreter.answer_prompt(NONE, &vars));
+    }
+    assert_eq!(
+        interpreter.resume(NONE, &mut vars),
+        Some(InterpreterSignal::Completed)
+    );
+}
+
 #[test]
 fn messages_take_the_ruby_size_as_they_open() {
     // System variable 23 as the window opens,

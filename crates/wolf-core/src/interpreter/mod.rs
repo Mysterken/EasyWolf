@@ -55,7 +55,7 @@ use crate::key_input::{self, BasicKeyRead, BasicKeyReads, KeyInput};
 use crate::key_permissions::{KeyMask, KeyPermissions};
 use crate::map_edit::{ChipOverwrite, literal_chip_slot, slot_tile};
 use crate::map_info::{CharacterLookup, FollowerPlace, MapInfo};
-use crate::message::{ShownMessage, Typewriter, display_lines_with, face_id};
+use crate::message::{ShownMessage, Typewriter, display_lines_with, face_id, message_body};
 use crate::parallel::NO_MAP_EVENT;
 use crate::party::Party;
 use crate::picture::{
@@ -90,7 +90,8 @@ use crate::trace::{CommandTrace, TraceHandle, TraceIndex, TraceSpace, TraceValue
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelves, Comparison, DbRef, EventScope, SYSTEM_BGM_PITCH,
-    SYSTEM_BGM_VOLUME, SYSTEM_HERO_MOVING, SYSTEM_STRING_MESSAGE_TEXT, VarRef, VariableStore,
+    SYSTEM_BGM_VOLUME, SYSTEM_HERO_MOVING, SYSTEM_STRING_MESSAGE_PREFIX,
+    SYSTEM_STRING_MESSAGE_SUFFIX, SYSTEM_STRING_MESSAGE_TEXT, VarRef, VariableStore,
 };
 use crate::xy_array::XyTarget;
 use wolf_parsers::map::page_options;
