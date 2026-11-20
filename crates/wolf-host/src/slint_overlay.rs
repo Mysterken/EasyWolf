@@ -89,7 +89,7 @@ pub fn ui_preset() -> UiPreset {
 
 /// The scale factor of a `width` x `height` window with the player's `ui_scale` (`0.75..=1.50`)
 /// under the process's [`UiPreset`]: see [`scale_with`].
-pub(crate) fn scale_for(width: u32, height: u32, ui_scale: f32) -> f32 {
+pub fn scale_for(width: u32, height: u32, ui_scale: f32) -> f32 {
     scale_with(ui_preset(), width, height, ui_scale)
 }
 

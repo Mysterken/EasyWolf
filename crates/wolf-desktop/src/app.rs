@@ -283,6 +283,9 @@ fn next_window_scale(
 /// rate, and presents each new frame scaled to the window.
 pub struct DesktopApp {
     host: EngineHost,
+    /// Where the HUD's Copy and Report chips deliver their text (the clipboard, or a file); a
+    /// test swaps it so nothing leaves the process.
+    copy_sink: fn(&str, bool) -> crate::diagnostics::CopyOutcome,
     input_map: InputMap,
     /// The mouse and the first finger on a touch screen.
     pointer: PointerInput,
@@ -415,6 +418,7 @@ impl DesktopApp {
             modal_touches: Vec::new(),
             panel_mouse: None,
             panel_touch: None,
+            copy_sink: crate::diagnostics::copy_text,
         }
     }
 }
@@ -626,14 +630,7 @@ impl DesktopApp {
             let status = crate::diagnostics::export_logs(Some(self.title.clone()));
             self.session.set_export_status(status);
         }
-        // The Developer HUD's Copy and Report chips: the clipboard, or a file beside the logs.
-        if let Some(clip) = self.session.take_hud_copy() {
-            let outcome = crate::diagnostics::copy_text(
-                &clip.text,
-                clip.copy == wolf_host::slint_hud::HudCopy::Report,
-            );
-            self.session.set_hud_copy_status(clip.copy, outcome.note());
-        }
+        self.drain_hud_copy();
         // "Quit Game" (the desktop has no launcher): the game ends and the app with it.
         // The edits are written first, whatever a held button deferred.
         if self.session.take_return_to_launcher() {
@@ -645,6 +642,23 @@ impl DesktopApp {
         if let Some(presenter) = &self.presenter {
             presenter.window().request_redraw();
         }
+    }
+
+    /// The Developer HUD's Copy and Report chips: the clipboard, or a file beside the logs. The
+    /// chip then shows the outcome. True when a request was served.
+    fn drain_hud_copy(&mut self) -> bool {
+        let Some(clip) = self.session.take_hud_copy() else {
+            return false;
+        };
+        let outcome = (self.copy_sink)(
+            &clip.text,
+            clip.copy == wolf_host::slint_hud::HudCopy::Report,
+        );
+        self.session.set_hud_copy_status(clip.copy, outcome.note());
+        if let Some(presenter) = &self.presenter {
+            presenter.window().request_redraw();
+        }
+        true
     }
 
     /// A key for the settings modal: `F2` opens and closes it, and while it is open it takes
@@ -730,8 +744,13 @@ impl DesktopApp {
         #[allow(clippy::cast_possible_truncation)]
         let (x, y) = (position.0 as i32, position.1 as i32);
         let taken = self.host.hud.handle_click(x, y, size.0, size.1);
-        if taken && let Some(presenter) = &self.presenter {
-            presenter.window().request_redraw();
+        if taken {
+            // Slint sees the press on the next sync; serve a Copy or Report chip right away.
+            self.session.sync_host(&mut self.host, self.no_clip_held);
+            self.drain_hud_copy();
+            if let Some(presenter) = &self.presenter {
+                presenter.window().request_redraw();
+            }
         }
         taken
     }
@@ -1293,6 +1312,7 @@ impl DesktopApp {
         // still serves its own presses, which is how a backdrop press closes it.
         if self.host.hud.is_open() {
             self.session.sync_host(&mut self.host, self.no_clip_held);
+            self.drain_hud_copy();
             return;
         }
         self.session.sync_host(&mut self.host, self.no_clip_held);
@@ -1819,6 +1839,86 @@ mod tests {
         assert!(app.settings_mouse(false, WINDOW));
         assert!(!app.session.is_open());
         assert!(app.host.should_exit);
+    }
+
+    thread_local! {
+        static DELIVERED: std::cell::RefCell<Vec<(String, bool)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn fake_copy(text: &str, report: bool) -> crate::diagnostics::CopyOutcome {
+        DELIVERED.with(|log| log.borrow_mut().push((text.to_owned(), report)));
+        crate::diagnostics::CopyOutcome::Copied
+    }
+
+    /// Presses the title row of the open panel from just left of the Close chip leftwards until
+    /// a press is delivered; returns what it delivered.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn press_header_chip(app: &mut DesktopApp, report: bool) -> Option<String> {
+        let (w, h) = WINDOW;
+        let scale = wolf_host::slint_overlay::scale_for(w, h, 1.0);
+        let y = ((h as f32 / scale - 900.0_f32.min(h as f32 / scale - 16.0)) / 2.0 + 28.0) * scale;
+        let card = (w as f32 / scale - 16.0).min(760.0);
+        let mut x = ((w as f32 / scale + card) / 2.0 - 14.0 - 56.0 - 10.0) * scale;
+        while x > w as f32 / 2.0 {
+            DELIVERED.with(|log| log.borrow_mut().clear());
+            assert!(app.panel_press((f64::from(x), f64::from(y)), WINDOW));
+            let sent = DELIVERED.with(|log| log.borrow().last().cloned());
+            if let Some((text, which)) = sent
+                && which == report
+            {
+                return Some(text);
+            }
+            x -= 3.0;
+        }
+        None
+    }
+
+    #[test]
+    fn the_copy_and_report_chips_of_the_open_panel_deliver_and_show_the_outcome() {
+        let mut rig = rig("panel-copy-chips");
+        let app = &mut rig.app;
+        app.copy_sink = fake_copy;
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        serve_panel(app);
+        compose_panel(app);
+        let copied = press_header_chip(app, false).expect("the Copy chip delivered");
+        assert!(!copied.is_empty());
+        assert_eq!(app.session.take_hud_copy(), None, "served at once");
+        let report = press_header_chip(app, true).expect("the Report chip delivered");
+        assert!(report.starts_with("EASYWolf "), "{report}");
+        assert_eq!(app.session.take_hud_copy(), None, "served at once");
+        assert!(app.host.hud.is_open(), "the chips leave the panel open");
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn a_tick_serves_a_chip_press_that_was_still_pending() {
+        let mut rig = rig("panel-copy-tick");
+        let app = &mut rig.app;
+        app.copy_sink = fake_copy;
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        serve_panel(app);
+        compose_panel(app);
+        DELIVERED.with(|log| log.borrow_mut().clear());
+        // A press kept by the panel but not yet synced (as a touch or a queued click leaves it).
+        let (w, h) = WINDOW;
+        let scale = wolf_host::slint_overlay::scale_for(w, h, 1.0);
+        let y = ((h as f32 / scale - 900.0_f32.min(h as f32 / scale - 16.0)) / 2.0 + 28.0) * scale;
+        let card = (w as f32 / scale - 16.0).min(760.0);
+        let mut x = ((w as f32 / scale + card) / 2.0 - 14.0 - 56.0 - 10.0) * scale;
+        while x > w as f32 / 2.0 {
+            app.host.hud.handle_click(x as i32, y as i32, w, h);
+            app.session.sync_host(&mut app.host, false);
+            if app.session.take_hud_copy().is_some() {
+                break;
+            }
+            x -= 3.0;
+        }
+        assert!(x > w as f32 / 2.0, "a chip was found");
+        app.host.hud.handle_click(x as i32, y as i32, w, h);
+        app.run_ticks(1, Instant::now());
+        assert_eq!(DELIVERED.with(|log| log.borrow().len()), 1);
     }
 
     /// Draws the panel once and serves the press it kept, as the frames after a press do.
