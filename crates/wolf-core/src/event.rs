@@ -876,6 +876,10 @@ impl EventRunner {
                 drawn_position: (position.x, position.y),
                 facing: i32::from(numpad_digit(actor.body.facing)),
                 pixel: (0, 0),
+                shadow: actor
+                    .page
+                    .and_then(|i| event.pages.get(i))
+                    .map_or(0, |p| i32::from(p.shadow_graphic)),
             };
             (event.id, fields)
         }));
@@ -2433,6 +2437,7 @@ impl EventRunner {
             drawn_position: (drawn.x, drawn.y),
             facing: i32::from(numpad_digit(player.facing)),
             pixel: player.pixel,
+            shadow: 0,
         };
         self.world
             .variables
