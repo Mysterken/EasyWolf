@@ -1948,3 +1948,80 @@ fn info_delays_read_the_pending_commands_that_name_the_picture() {
     );
     assert_eq!(info(&pictures, 1, picture_field::MAX_DELAY), Some(-1));
 }
+
+fn delayed_show(id: i32, delay: u32) -> PictureCommand {
+    PictureCommand {
+        delay,
+        ..show(id, 0, 0)
+    }
+}
+
+fn effect_on(ids: (i32, i32), effect: PictureEffect) -> PictureCommand {
+    PictureCommand {
+        ids,
+        delay: 0,
+        action: PictureAction::Effect(effect),
+    }
+}
+
+const SHIFT_7_3: PictureEffect = PictureEffect::Shift {
+    x: 7,
+    y: 3,
+    duration: 0,
+};
+
+#[test]
+fn effects_given_while_a_show_waits_its_delay_reach_the_new_picture() {
+    let mut pictures = Pictures::new();
+    pictures.apply(delayed_show(5, 2));
+    pictures.apply(effect_on((1, 9), SHIFT_7_3));
+    pictures.apply(effect_on((5, 5), PictureEffect::ZOrder(4)));
+    assert!(pictures.get(5).is_none());
+    pictures.tick();
+    pictures.tick();
+    assert!(pictures.get(5).is_none());
+    pictures.tick();
+    let picture = pictures.get(5).expect("the delayed show ran");
+    assert_eq!(picture.effects.offset(), (7, 3));
+    assert_eq!(picture.z_order, 4);
+    // The wait is over: later effects reach the shown picture only.
+    pictures.apply(effect_on((5, 5), PictureEffect::ZOrder(8)));
+    assert_eq!(pictures.get(5).unwrap().z_order, 8);
+}
+
+#[test]
+fn a_delayed_show_after_a_zero_frame_erase_inherits_then_takes_the_shift() {
+    let mut pictures = Pictures::new();
+    pictures.set_keep_erased_effects(true);
+    pictures.apply(show(5, 0, 0));
+    pictures.apply(effect_on((5, 5), PictureEffect::ZOrder(2)));
+    pictures.apply(erase((5, 5), 0));
+    pictures.apply(delayed_show(5, 1));
+    pictures.apply(effect_on((5, 5), SHIFT_7_3));
+    pictures.tick();
+    pictures.tick();
+    pictures.tick();
+    let picture = pictures.get(5).expect("the delayed show ran");
+    assert_eq!(picture.z_order, 2);
+    assert_eq!(picture.effects.offset(), (7, 3));
+}
+
+#[test]
+fn reset_delay_drops_the_effects_waiting_for_a_cancelled_show() {
+    let mut pictures = Pictures::new();
+    pictures.apply(delayed_show(5, 3));
+    pictures.apply(delayed_show(6, 3));
+    pictures.apply(effect_on((5, 6), SHIFT_7_3));
+    pictures.apply(PictureCommand {
+        ids: (5, 5),
+        delay: 0,
+        action: PictureAction::ResetDelay,
+    });
+    // Showing 5 again without a queued show starts from a fresh slot.
+    pictures.apply(show(5, 0, 0));
+    assert!(pictures.get(5).unwrap().effects.is_idle());
+    for _ in 0..4 {
+        pictures.tick();
+    }
+    assert_eq!(pictures.get(6).unwrap().effects.offset(), (7, 3));
+}
