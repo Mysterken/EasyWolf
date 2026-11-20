@@ -492,7 +492,7 @@ fn skips_empty_cells_and_autotiles_without_an_image() {
 }
 
 #[test]
-fn omitted_grid_draws_base_tile_zero_on_the_ground_layer() {
+fn omitted_grid_draws_nothing_on_any_layer() {
     let mut map = test_map(2, 1, &[&[0, 0], &[0, 0]]);
     map.tiles.clear();
     let tileset = test_tileset();
@@ -508,9 +508,32 @@ fn omitted_grid_draws_base_tile_zero_on_the_ground_layer() {
     let camera = Camera2D::new(8, 4);
     let mut fb = FrameBuffer::new(8, 4);
     render_layer(&mut fb, &camera, &view, 1, StarFilter::NonStarOnly);
-    assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK));
     render_layer(&mut fb, &camera, &view, 0, StarFilter::NonStarOnly);
-    assert_eq!(fb.get_pixel(7, 3), Some(Color::WHITE));
+    assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
+}
+
+#[test]
+fn default_autotile_on_the_ground_layer_draws_nothing() {
+    // Base tile 0 is opaque white and autotile 1 has an image, yet the
+    // default autotile chip on layer 0 draws neither.
+    let map = test_map(1, 1, &[&[DEFAULT_AUTOTILE_ID]]);
+    let tileset = test_tileset();
+    let texture = solid_tiles_texture(4);
+    let autotiles = [Some(autotile_texture(4, 1))];
+    let view = TileMapView {
+        map: &map,
+        tileset: &tileset,
+        texture: &texture,
+        autotile_textures: &autotiles,
+        autotile_frame: 0,
+        tile_size: 4,
+    };
+    let camera = Camera2D::new(4, 4);
+    for filter in [StarFilter::NonStarOnly, StarFilter::GroundPass] {
+        let mut fb = FrameBuffer::new(4, 4);
+        render_layer(&mut fb, &camera, &view, 0, filter);
+        assert!(fb.pixels.iter().all(|&p| p == Color::BLACK), "{filter:?}");
+    }
 }
 
 #[test]
@@ -696,7 +719,7 @@ fn passes_without_their_tiles_or_layers_draw_nothing() {
     render_layer(&mut fb, &camera, &view, 0, StarFilter::NonStarOnly);
     assert_eq!(fb.get_pixel(0, 0), Some(Color::GREEN));
     assert_eq!(fb.get_pixel(4, 0), Some(Color::BLUE));
-    // A map that omits its tiles has only the ground layer: base tile 0.
+    // A map that omits its tiles draws nothing on any layer.
     let empty = WolfMap {
         tiles: Vec::new(),
         layer_count: 2,
@@ -711,5 +734,5 @@ fn passes_without_their_tiles_or_layers_draw_nothing() {
     assert_eq!(upper, FrameBuffer::new(8, 4));
     let mut ground = FrameBuffer::new(8, 4);
     render_layer(&mut ground, &camera, &view, 0, StarFilter::NonStarOnly);
-    assert_eq!(ground.get_pixel(0, 0), Some(Color::WHITE));
+    assert_eq!(ground, FrameBuffer::new(8, 4));
 }

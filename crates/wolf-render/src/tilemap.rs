@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use wolf_core::collision::{AUTOTILE_ID_BASE, NO_TILE};
+use wolf_core::collision::{AUTOTILE_ID_BASE, DEFAULT_AUTOTILE_ID, NO_TILE};
 use wolf_core::{MapCollision, is_empty_tile};
 use wolf_parsers::{WolfMap, WolfTileSet};
 
@@ -183,8 +183,9 @@ pub fn visible_tiles(
 
 /// Draws the tiles of `layer_index` that pass `filter` and intersect the viewport.
 ///
-/// Empty cells ([`is_empty_tile`]) are skipped; an omitted grid draws base
-/// tile 0 on the ground layer. Autotiles are sliced by [`render_autotile`],
+/// Empty cells ([`is_empty_tile`]) are skipped, and so is
+/// [`DEFAULT_AUTOTILE_ID`] on every layer including the ground; an omitted
+/// grid draws nothing on any layer. Autotiles are sliced by [`render_autotile`],
 /// and skipped when their image is missing. In the non-star pass of the
 /// ground layer, base tile 0 is drawn under each autotile that has an image.
 pub fn render_layer(
@@ -218,11 +219,11 @@ pub fn render_layer_rows(
         return;
     };
 
-    // Nothing to draw: an omitted grid has no tiles above the ground, and a set without star or
+    // Nothing to draw: an omitted grid has no tiles on any layer, and a set without star or
     // triangle tiles has no tile for those passes.
     let tileset = view.tileset;
     let nothing = match filter {
-        _ if layer_index > 0 && map.tiles.is_empty() => true,
+        _ if map.tiles.is_empty() => true,
         StarFilter::StarChipsOnly => !tileset.has_star_tiles(),
         StarFilter::TriangleChipsOnly => !tileset.has_triangle_tiles(),
         StarFilter::StarOnly => !tileset.has_star_tiles() && !tileset.has_triangle_tiles(),
@@ -245,7 +246,7 @@ pub fn render_layer_rows(
         for col in cols.clone() {
             let cell = row as usize * map.width as usize + col as usize;
             let raw = raw_tile(map, layer_index, layer_start + cell);
-            if is_empty_tile(raw, layer_index) {
+            if raw == DEFAULT_AUTOTILE_ID || is_empty_tile(raw, layer_index) {
                 continue;
             }
             let slot = MapCollision::tile_slot(raw);
@@ -307,10 +308,10 @@ pub fn render_layer_rows(
 }
 
 /// The raw tile at `index` (layer offset plus cell) of `layer`; an omitted
-/// grid is base tile 0 on the ground layer.
-fn raw_tile(map: &WolfMap, layer: usize, index: usize) -> u32 {
+/// grid has no tile ([`NO_TILE`]) on any layer.
+fn raw_tile(map: &WolfMap, _layer: usize, index: usize) -> u32 {
     if map.tiles.is_empty() {
-        if layer == 0 { 0 } else { NO_TILE }
+        NO_TILE
     } else {
         map.tiles.get(index).copied().unwrap_or(NO_TILE)
     }
