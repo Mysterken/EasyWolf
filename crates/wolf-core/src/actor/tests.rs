@@ -2779,3 +2779,13 @@ fn a_page_tile_id_hides_the_tileset_image_name_from_sprite_name() {
         "MapChip/Base_Tileset.png"
     );
 }
+
+#[test]
+fn the_hero_starts_with_walk_animation_on_and_idle_animation_off() {
+    // Game.exe's character constructor: walk animation on, idle animation off, animation
+    // frequency 2 (the `Player`'s own).
+    let hero = EventActor::hero();
+    assert!(hero.has_option(page_options::WALK_ANIMATION));
+    assert!(!hero.has_option(page_options::IDLE_ANIMATION));
+    assert_eq!(hero.animation_frequency, 2);
+}

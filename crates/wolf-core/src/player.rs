@@ -179,6 +179,10 @@ pub struct Player {
     /// Patterns per facing of the character sheets, `3` or `5` (`Game.dat`
     /// settings byte 7): sets the walk cycle's length and neutral column.
     pub pattern_count: u8,
+    /// Whether the walk cycle runs while the hero steps ("Walk Animation", route commands 34 and
+    /// 35); off, the steps leave the cycle where it stands. The runner keeps it equal to the
+    /// hero's option ([`crate::actor::EventActor::hero`]).
+    pub walk_animation: bool,
 }
 
 impl Player {
@@ -223,6 +227,7 @@ impl Player {
             cycle_index: 0,
             animation_frequency: DEFAULT_ANIMATION_FREQUENCY,
             pattern_count: DEFAULT_PATTERN_COUNT,
+            walk_animation: true,
         }
     }
 
@@ -270,9 +275,9 @@ impl Player {
 
     /// Sprite sheet column to draw (3 patterns: 0 left foot, 1 neutral,
     /// 2 right foot; 5 patterns: the ping-pong `2 3 4 3 2 1 0 1` around the
-    /// neutral column 2).
+    /// neutral column 2); the neutral column while [`Self::walk_animation`] is off.
     pub fn animation_column(&self) -> usize {
-        if self.is_moving || self.walking_pose {
+        if (self.is_moving || self.walking_pose) && self.walk_animation {
             if self.pattern_count == WIDE_PATTERN_COUNT {
                 return idle_pattern(self.pattern_count, 2, self.cycle_index);
             }
@@ -867,6 +872,9 @@ impl Player {
     /// the frequency's threshold the cycle moves on and the count restarts,
     /// so at frequency 2 a pattern lasts 11 frame steps.
     pub(crate) fn advance_animation(&mut self, frame_step: u32) {
+        if !self.walk_animation {
+            return;
+        }
         self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
         if self.accumulator > animation_threshold(self.animation_frequency) {
             self.accumulator = 0.0;

@@ -5366,3 +5366,70 @@ fn a_route_that_blocks_in_command_201_still_holds_the_wait_and_commands_202() {
         assert_eq!(runner.actors[1].position().x, 2 * UNITS_PER_TILE);
     }
 }
+
+#[test]
+fn a_hero_route_start_shows_the_hero_moving_to_the_next_command() {
+    // Command 201 on the hero starts its first step at once; the command after it reads
+    // "Hero Moving?" (system variable 35) as 1, not the 0 of the tick before.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let commands = vec![
+        move_route(-2, ROUTE_SKIP, &[(1, &[]), (1, &[])]),
+        command(121, &[2_000_000, 9_000_035, 0, 0x08]),
+    ];
+    let events = [visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands))];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(runner.world.variables.system_var(35), 0, "standing");
+    talk(&mut runner, &mut player, &events, &world);
+    assert!(player.is_moving);
+    let scope = trigger_scope(runner.map_id);
+    assert_eq!(runner.world.variables.get_int(scope, 2_000_000), 1);
+}
+
+/// The hero's 5-pattern sheet column on each tick of a walk of `steps` left steps started by
+/// a main event whose route is `setup` then the walk.
+fn walk_columns(setup: &[(u8, &[i32])], steps: usize) -> Vec<usize> {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let walk = vec![(1u8, &[][..]); steps];
+    let commands = vec![
+        move_route(-2, ROUTE_SKIP, setup),
+        move_route(-2, ROUTE_SKIP | ROUTE_WAIT, &walk),
+    ];
+    let events = [visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands))];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    player.set_pattern_count(5);
+    talk(&mut runner, &mut player, &events, &world);
+    let mut columns = Vec::new();
+    for _ in 0..steps * 8 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        columns.push(player.animation_column());
+    }
+    assert_eq!(
+        player.tile_x,
+        4 - i32::try_from(steps).unwrap(),
+        "the walk was taken"
+    );
+    columns
+}
+
+#[test]
+fn a_hero_with_walk_animation_off_walks_a_route_on_its_neutral_column() {
+    // Route command 35 ("Walk Animation" off) on the hero: three steps (24 ticks, past the
+    // 11-tick pattern length) never leave column 2 of a 5-pattern sheet.
+    assert!(
+        walk_columns(&[(35, &[])], 3)
+            .iter()
+            .all(|&column| column == 2)
+    );
+}
+
+#[test]
+fn a_hero_walks_a_route_through_its_walk_cycle_by_default() {
+    assert!(walk_columns(&[], 3).iter().any(|&column| column != 2));
+}

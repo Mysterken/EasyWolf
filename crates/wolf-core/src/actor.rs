@@ -521,6 +521,8 @@ impl EventActor {
         Self {
             event_id: Some(event.id),
             body: Player::new(event.x, event.y),
+            options: 0,
+            animation_frequency: 3,
             move_frequency: 3,
             ..Self::hero()
         }
@@ -528,16 +530,16 @@ impl EventActor {
 
     /// The hero's settings, for its forced routes: the
     /// [`crate::EventRunner`] swaps the player in as the body while one
-    /// runs. Provisional: move speed 3 (the hero's 8-tick walk) and move
-    /// frequency 0 (every frame); Game.exe's defaults for the hero were not
-    /// confirmed.
+    /// runs. Game.exe's character constructor gives it "Walk Animation" on, "Idle Animation"
+    /// off and animation frequency 2; move speed 3 (the hero's 8-tick walk) and move
+    /// frequency 0 (every frame) are provisional, not confirmed.
     pub fn hero() -> Self {
         Self {
             event_id: None,
             body: Player::new(0, 0),
             page: None,
-            options: 0,
-            animation_frequency: 3,
+            options: page_options::WALK_ANIMATION,
+            animation_frequency: 2,
             move_speed: 3,
             move_frequency: 0,
             opacity: OPAQUE,

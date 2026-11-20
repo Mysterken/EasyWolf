@@ -1303,3 +1303,24 @@ fn a_walk_cycle_index_at_the_top_of_its_range_wraps_to_the_first_pose() {
     assert_eq!(player.cycle_index, 0);
     assert_eq!(player.accumulator, 0.0);
 }
+
+#[test]
+fn a_player_with_walk_animation_off_walks_on_its_neutral_column() {
+    // "Walk Animation" off (route command 35, command 290): the steps leave the cycle where it
+    // stands, so a 5-pattern sheet keeps drawing its neutral column 2 while the hero walks.
+    let world = open_grid();
+    let mut player = Player::new(0, 0);
+    player.set_pattern_count(5);
+    player.walk_animation = false;
+    for _ in 0..43 {
+        player.tick(&hold(Direction::Right), &world);
+        assert!(player.is_moving || player.tile_x > 0);
+        assert_eq!(player.animation_column(), 2);
+        assert_eq!((player.cycle_index, player.accumulator), (0, 0.0));
+    }
+}
+
+#[test]
+fn a_new_player_animates_its_walk() {
+    assert!(Player::new(0, 0).walk_animation);
+}
