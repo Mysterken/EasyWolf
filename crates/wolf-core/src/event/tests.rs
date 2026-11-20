@@ -3238,6 +3238,45 @@ fn the_main_event_waiting_for_a_basic_key_is_told_until_the_wait_ends() {
 }
 
 #[test]
+fn command_125_basic_key_flags_answer_a_cancel_wait_on_the_next_tick() {
+    // Autorun while V[9] == 0: `125 [2]` simulates Cancel, then a Cancel key wait.
+    let menu = triggered_common_event(
+        1,
+        0x21,
+        2_000_009,
+        0,
+        vec![command(125, &[2]), command(123, &[2_000_000, 0xA0])],
+    );
+    let mut runner = runner_with(&[menu]);
+    let idle = held(None, false);
+    key_reads_of(&mut runner, &idle);
+    assert_eq!(runner.world.simulated_basic_keys, 2);
+    assert_eq!(v(&runner, 0), 0, "the simulated key is not held yet");
+    key_reads_of(&mut runner, &idle);
+    assert_eq!(v(&runner, 0), 11, "the wait reads Cancel pressed");
+    assert_eq!(
+        runner.world.simulated_basic_keys, 0,
+        "cleared after one tick"
+    );
+}
+
+#[test]
+fn command_125_basic_key_flags_map_to_the_buttons_and_last_one_tick() {
+    let mut runner = runner_with(&[]);
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    runner.world.simulated_basic_keys = 0xF7;
+    runner.tick(&mut Player::new(4, 4), &held(None, false), &[], &world);
+    assert_eq!(runner.world.simulated_basic_keys, 0);
+    let seen = runner.keys.previous;
+    assert!(seen.action && seen.cancel && seen.sub);
+    assert!(seen.down && seen.left && seen.right && seen.up);
+    runner.tick(&mut Player::new(4, 4), &held(None, false), &[], &world);
+    let seen = runner.keys.previous;
+    assert!(!seen.action && !seen.cancel && !seen.sub && !seen.up);
+}
+
+#[test]
 fn a_main_poll_and_a_parallel_poll_of_one_tick_are_kept_apart() {
     let main = triggered_common_event(
         1,

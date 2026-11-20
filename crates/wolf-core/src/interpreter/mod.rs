@@ -645,6 +645,11 @@ pub struct EventWorld {
     /// while a keyboard text input was open: the next frame's wait check
     /// ends the input with the text typed so far. Cleared when it is used.
     pub simulated_enter: bool,
+    /// Basic keys command 125 simulated with its `flags >> 28 == 0` form
+    /// (`flags & 0xF7`: bit 0 Confirm, 1 Cancel, 2 Sub, 4 Down, 5 Left,
+    /// 6 Right, 7 Up). The next tick ORs them into the held keys, then
+    /// clears them ([`crate::event::EventRunner::tick`]).
+    pub simulated_basic_keys: u8,
     /// The tileset ID command 241 last asked for, which the host loads for
     /// the map shown and clears.
     pub tileset_request: Option<u32>,
@@ -1778,6 +1783,7 @@ impl EventInterpreter {
             map_chip_overwrites,
             click_move,
             simulated_enter,
+            simulated_basic_keys,
             tileset_request,
             tile_passability,
             loaded_save,
@@ -2131,7 +2137,11 @@ impl EventInterpreter {
                         None => false,
                         Some(flags) => {
                             match flags.cast_unsigned() >> 28 {
-                                0 => *click_move = Some(flags),
+                                0 => {
+                                    *click_move = Some(flags);
+                                    // Low byte is the key mask; bit 3 is no key.
+                                    *simulated_basic_keys = u8::try_from(flags & 0xF7).unwrap_or(0);
+                                }
                                 1 => {
                                     let key = command.int_args.get(1).map(|&k| scope.get_int(k));
                                     if key == Some(KEY_CODE_ENTER) && text_input.request().is_some()

@@ -1472,6 +1472,21 @@ impl EventRunner {
         events: &[WolfMapEvent],
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
+        // Basic keys command 125 simulated last tick are held for this one, then cleared
+        // (Game.exe's `Input::update` ORs them into the held state).
+        let simulated = std::mem::take(&mut self.world.simulated_basic_keys);
+        let held = |mask: u8| simulated & mask != 0;
+        let injected = InputSnapshot {
+            action: input.action || held(0x01),
+            cancel: input.cancel || held(0x02),
+            sub: input.sub || held(0x04),
+            down: input.down || held(0x10),
+            left: input.left || held(0x20),
+            right: input.right || held(0x40),
+            up: input.up || held(0x80),
+            ..*input
+        };
+        let input = &injected;
         self.world.screen_scroll.begin_frame();
         // What the message window's open flag is when its update starts: a message opened this
         // tick by the main event only opens in that update, after the flag is sampled.
