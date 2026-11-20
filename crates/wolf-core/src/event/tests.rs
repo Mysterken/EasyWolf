@@ -2961,6 +2961,35 @@ fn an_events_own_character_variables_read_its_tile() {
 }
 
 #[test]
+fn an_events_character_field_5_reads_its_active_pages_shadow_graphic() {
+    // Field 5 is the page's raw shadow byte (255 stays 255), the way a ghost chase scans
+    // `9100005 + 10 * e` for shadow 2; a page-less event reads 0.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = runner_with(&[]);
+    let mut shadowed = visible(test_event(
+        3,
+        4,
+        5,
+        TRIGGER_ACTION_KEY,
+        vec![
+            command(121, &[2_000_005, 9_190_005, 0, 0]),
+            command(121, &[2_000_006, 9_100_035, 0, 0]),
+        ],
+    ));
+    shadowed.pages[0].shadow_graphic = 255;
+    let events = [shadowed];
+    let mut player = Player::new(4, 4);
+    let (none, confirm) = (held(None, false), held(None, true));
+    runner.tick(&mut player, &confirm, &events, &world);
+    for _ in 0..3 {
+        runner.tick(&mut player, &none, &events, &world);
+    }
+    assert!(!runner.is_busy());
+    assert_eq!((v(&runner, 5), v(&runner, 6)), (255, 255));
+}
+
+#[test]
 fn indirect_position_writes_slide_the_hero_at_its_move_speed() {
     // A board game's camera move: V[10] and V[11] hold the character
     // variable numbers of the hero's tile, and the destination-indirect

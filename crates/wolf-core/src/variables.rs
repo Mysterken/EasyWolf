@@ -358,6 +358,9 @@ pub struct HeroFields {
     pub facing: i32,
     /// Field 7 and 8: the sub-tile pixel offset.
     pub pixel: (i32, i32),
+    /// Field 5: the active page's `shadow_graphic` byte (`0..=255`, raw: 255
+    /// stays 255), 0 without an active page.
+    pub shadow: i32,
 }
 
 /// A character variable write for the hero, applied by the
@@ -587,7 +590,7 @@ impl VariableStore {
             .map_or(0, |fields| Self::fields_value(fields, field))
     }
 
-    /// The character fields 0..=8 of `fields` (5 and 9 read 0).
+    /// The character fields 0..=8 of `fields` (9 reads 0).
     fn fields_value(fields: &HeroFields, field: usize) -> i32 {
         match field {
             0 => fields.tile.0,
@@ -595,6 +598,7 @@ impl VariableStore {
             2 => fields.position.0,
             3 => fields.position.1,
             4 => fields.height,
+            5 => fields.shadow,
             6 => fields.facing,
             7 => fields.pixel.0,
             8 => fields.pixel.1,
@@ -943,6 +947,7 @@ mod tests {
                 drawn_position: (14, 12),
                 facing: 4,
                 pixel: (0, 0),
+                shadow: 2,
             },
         );
         let scope = EventScope {
@@ -951,11 +956,19 @@ mod tests {
         };
         // `9190000 + f` is the running event's own field, `9100000 + 10 * e + f` event `e`'s.
         assert_eq!(
-            [0, 1, 2, 3, 4, 6].map(|field| vars.get_int(scope, 9_190_000 + field)),
-            [7, 6, 14, 12, 3, 4]
+            [0, 1, 2, 3, 4, 5, 6].map(|field| vars.get_int(scope, 9_190_000 + field)),
+            [7, 6, 14, 12, 3, 2, 4]
         );
         assert_eq!(vars.get_int(scope, 9_100_000 + 120), 7);
         assert_eq!(vars.get_int(scope, 9_100_000 + 121), 6);
+        // Field 5 is the active page's shadow graphic, raw (255 stays 255).
+        assert_eq!(vars.get_int(scope, 9_100_000 + 125), 2);
+        vars.event_fields.get_mut(&12).unwrap().shadow = 255;
+        assert_eq!(vars.get_int(scope, 9_100_000 + 125), 255);
+        assert_eq!(vars.get_int(scope, 9_190_005), 255);
+        // No active page: the mirror holds 0.
+        vars.event_fields.get_mut(&12).unwrap().shadow = 0;
+        assert_eq!(vars.get_int(scope, 9_190_005), 0);
         // Another running event, and an event the map does not have, read 0.
         let other = EventScope {
             event_id: 3,
@@ -1221,6 +1234,7 @@ mod tests {
             drawn_position: (9, 11),
             facing: 8,
             pixel: (-2, 7),
+            shadow: 0,
         };
         let read = |vars: &VariableStore, field: i32| vars.get_int(SCOPE, 9_180_000 + field);
         let fields: Vec<i32> = (0..9).map(|field| read(&vars, field)).collect();
