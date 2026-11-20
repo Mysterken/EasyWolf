@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::audio::BgmChange;
-use crate::screen::ScreenTone;
+use crate::screen::{MapZoom, ScreenTone};
 use crate::test_support::command;
 use pretty_assertions::assert_eq;
 use std::rc::Rc;
@@ -781,6 +781,7 @@ fn a_load_without_saved_pictures_clears_the_shown_ones() {
         &mut Databases::new(None, None, None),
         &mut pictures,
         &mut ScreenTone::default(),
+        &mut MapZoom::default(),
     );
     assert!(pictures.is_empty());
 }
@@ -802,6 +803,7 @@ fn a_load_restores_the_saved_screen_tone_and_keeps_the_shown_one_without() {
             &mut Databases::new(None, None, None),
             &mut Pictures::new(),
             shown,
+            &mut MapZoom::default(),
         );
     };
     let saved = SaveData {
@@ -815,6 +817,36 @@ fn a_load_restores_the_saved_screen_tone_and_keeps_the_shown_one_without() {
 }
 
 #[test]
+fn a_load_restores_the_saved_map_zoom_and_keeps_the_shown_one_without() {
+    let mut zoom = MapZoom::default();
+    zoom.change(160, 120, 150, 30);
+    zoom.tick();
+    let mut shown = MapZoom::default();
+    let restore = |data: SaveData, shown: &mut MapZoom| {
+        restore_save(
+            data,
+            0,
+            &mut VariableStore::new(),
+            &mut CommonSelves::default(),
+            &mut Party::default(),
+            &mut Databases::new(None, None, None),
+            &mut Pictures::new(),
+            &mut ScreenTone::default(),
+            shown,
+        );
+    };
+    let saved = SaveData {
+        map_zoom: Some(zoom),
+        ..SaveData::default()
+    };
+    restore(saved, &mut shown);
+    assert_eq!(shown, zoom);
+    assert!(!shown.is_neutral());
+    restore(SaveData::default(), &mut shown);
+    assert_eq!(shown, zoom, "a save without a zoom keeps the shown one");
+}
+
+#[test]
 fn a_load_keeps_the_system_variables_the_save_does_not_hold() {
     // The v2.x Wolf game game over: CE 37 set variable 8 (Base Font Size) at start-up and the
     // `0x7D` layout's system record gives no variable back, so CONTINUE's load must not
@@ -822,8 +854,10 @@ fn a_load_keeps_the_system_variables_the_save_does_not_hold() {
     let mut data = SaveData::default();
     data.variables.system.insert(0, 5);
     data.variables.system.insert(84, 9);
+    // A save made before the date variables were kept holds 0 there.
+    data.variables.system.insert(77, 0);
     let mut vars = VariableStore::default();
-    for (n, value) in [(0, 1), (8, 20), (23, 6), (84, 2), (125, 4)] {
+    for (n, value) in [(0, 1), (8, 20), (23, 6), (77, 2026), (84, 2), (125, 4)] {
         vars.system.insert(n, value);
     }
     restore_save(
@@ -835,6 +869,7 @@ fn a_load_keeps_the_system_variables_the_save_does_not_hold() {
         &mut Databases::default(),
         &mut Pictures::default(),
         &mut ScreenTone::default(),
+        &mut MapZoom::default(),
     );
     let system = |n: u32| vars.system.get(&n).copied();
     assert_eq!(system(0), Some(5), "the save's own value wins");
@@ -842,6 +877,11 @@ fn a_load_keeps_the_system_variables_the_save_does_not_hold() {
     assert_eq!(system(23), Some(6), "ruby font size stays");
     assert_eq!(system(125), Some(4), "font thickness stays");
     assert_eq!(system(84), Some(2), "a read-only variable is the host's");
+    assert_eq!(
+        system(77),
+        Some(2026),
+        "the date is the clock's, not the save's"
+    );
     assert_eq!(system(SYSTEM_SAVE_READ_CHECK), Some(1), "marked as loaded");
     assert_eq!(system(SYSTEM_CURRENT_SAVE), Some(3), "the slot loaded");
 }

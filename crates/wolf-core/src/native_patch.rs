@@ -172,10 +172,10 @@ impl NativeStream {
     }
 
     /// Rebuilds the map record from the engine's map (E3): the id, camera,
-    /// size and tiles, the chip names and tag table of the tileset, and every
-    /// map event's character from its page and the engine's live values. The
-    /// header maps, the 11 words after the events and the system block stay
-    /// the base's, and so does the trailing flag block of the characters.
+    /// size and tiles, the chip names and tag table of the tileset, the map
+    /// zoom (the 11 words after the events), and every map event's character
+    /// from its page and the engine's live values. The header maps and the
+    /// system block stay the base's, and so does the trailing flag block of the characters.
     /// `None`, with the stream unchanged, when the game gave no tiles,
     /// tileset or pages for the map, or an event without a record of pages.
     pub fn rebuild_map(&mut self, data: &SaveData, encoding: WolfEncoding) -> Option<BuildNotes> {
@@ -273,12 +273,18 @@ impl NativeStream {
         if let Some(camera) = data.camera {
             map.camera = camera;
         }
+        if let Some(zoom) = &data.map_zoom {
+            map.set_map_zoom(zoom);
+        }
         Some(notes)
     }
 
     fn patch_map(&mut self, data: &SaveData, text: Text) {
         if let Some(camera) = data.camera {
             self.map.camera = camera;
+        }
+        if let Some(zoom) = &data.map_zoom {
+            self.map.set_map_zoom(zoom);
         }
         if let Some(MapTiles { ids, .. }) = &data.tiles {
             if ids.is_empty() {

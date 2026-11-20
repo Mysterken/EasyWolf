@@ -22,6 +22,7 @@ use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 
 use crate::native_fresh_templates::{V200_SYSTEM, V224_SYSTEM, V300_SYSTEM, V300_UTF8_SYSTEM};
 use crate::save::{BgmLevels, StateError, StateLayout};
+use crate::screen::MapZoom;
 use crate::system_info::SYSTEM_FOLLOWER_SPACING;
 
 /// The hero's character id in the state stream.
@@ -1590,6 +1591,30 @@ impl HeaderMaps {
 }
 
 impl MapRecord {
+    /// The map zoom the 11 words hold; `None` when the run is not 11 words (a
+    /// hand-built stream) or holds a zoom of no size (below 1 %, which command 290 never stores).
+    pub fn map_zoom(&self) -> Option<MapZoom> {
+        let mut words = [0_i32; 11];
+        let chunks = self.raw_1eb0.bytes.chunks_exact(4);
+        if chunks.len() != words.len() || !chunks.remainder().is_empty() {
+            return None;
+        }
+        for (word, chunk) in words.iter_mut().zip(chunks) {
+            *word = i32::from_le_bytes(chunk.try_into().ok()?);
+        }
+        let zoom = MapZoom::from_raw_words(words);
+        (words[5] >= 1 && words[10] >= 1).then_some(zoom)
+    }
+
+    /// Puts `zoom` in the 11 words.
+    pub fn set_map_zoom(&mut self, zoom: &MapZoom) {
+        self.raw_1eb0.bytes = zoom
+            .to_raw_words()
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+    }
+
     /// The map record of a `0x7D` stream: the width and the
     /// height, three layers of tiles with no `-1` marker, 15 auto-tile chip
     /// names, and the events as `0x7D` characters with no tail.

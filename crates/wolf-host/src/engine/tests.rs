@@ -1566,6 +1566,53 @@ fn timestamps_are_utc_dates() {
     assert_eq!(utc_timestamp(1_761_696_000 + 3_723), "2025-10-29T01:02:03Z");
 }
 
+#[test]
+fn civil_dates_split_into_the_system_variable_order() {
+    assert_eq!(civil_from_seconds(0), [1970, 1, 1, 0, 0, 0]);
+    assert_eq!(civil_from_seconds(951_782_400), [2000, 2, 29, 0, 0, 0]);
+    assert_eq!(
+        civil_from_seconds(1_761_696_000 + 3_723),
+        [2025, 10, 29, 1, 2, 3]
+    );
+}
+
+#[test]
+fn the_date_and_time_system_variables_follow_the_clock() {
+    use wolf_core::system_info::{
+        SYSTEM_DAY, SYSTEM_HOUR, SYSTEM_MINUTE, SYSTEM_MONTH, SYSTEM_SECOND, SYSTEM_YEAR,
+    };
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let read = |host: &EngineHost| {
+        [
+            SYSTEM_YEAR,
+            SYSTEM_MONTH,
+            SYSTEM_DAY,
+            SYSTEM_HOUR,
+            SYSTEM_MINUTE,
+            SYSTEM_SECOND,
+        ]
+        .map(|n| host.events.world.variables.system_var(n))
+    };
+    let valid = |[year, month, day, hour, minute, second]: [i32; 6]| {
+        year >= 2020
+            && (1..=12).contains(&month)
+            && (1..=31).contains(&day)
+            && (0..=23).contains(&hour)
+            && (0..=59).contains(&minute)
+            && (0..=59).contains(&second)
+    };
+    // Set when the host is built: a game's `Sys[77] == 0` guard must not hold.
+    let built = read(&host);
+    assert!(valid(built), "{built:?}");
+    // A stale value does not outlive the next tick.
+    for n in SYSTEM_DATE_TIME {
+        host.events.world.variables.system.insert(n, 0);
+    }
+    host.step();
+    let ticked = read(&host);
+    assert!(valid(ticked), "{ticked:?}");
+}
+
 /// A host with one event and the warnings it gives, on files holding
 /// `sheets` as `CharaChip` PNGs.
 fn host_with_sheets(sheets: &[&str]) -> (EngineHost, Rc<RefCell<Vec<String>>>) {
@@ -4761,4 +4808,29 @@ fn a_tap_walk_does_not_start_while_a_direction_key_is_switched_off() {
     assert!(host.events.world.key_permissions.apply(0x1F0));
     host.step();
     assert!(!host.is_tap_walking(), "locked mid-walk: the walk ends");
+}
+
+#[test]
+fn a_five_pattern_hero_is_drawn_on_the_neutral_column_2() {
+    // A sheet of 5 patterns stands on its middle column (2), not on column 1 of the
+    // three-pattern layout.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.events
+        .set_character_settings(wolf_core::actor::CharacterSettings {
+            pattern_count: 5,
+            ..Default::default()
+        });
+    host.player.set_pattern_count(5);
+    assert_eq!(host.events.hero.pattern, 2);
+    host.render();
+    let neutral = host.framebuffer.pixels.clone();
+    host.events.hero.pattern = 1;
+    host.render();
+    assert_ne!(
+        host.framebuffer.pixels, neutral,
+        "column 1 is not the neutral one"
+    );
+    host.events.hero.pattern = 2;
+    host.render();
+    assert_eq!(host.framebuffer.pixels, neutral);
 }
