@@ -509,6 +509,9 @@ pub struct EngineHost {
     boot_veil: bool,
     /// The pictures the game held on the tick after the load, once there was one.
     boot_veil_pictures: Option<usize>,
+    /// The veil was raised by a busy autorun event on the first tick (not a load): it also
+    /// lowers when that autorun opens a UI, transfers or ends.
+    boot_veil_autorun: bool,
     /// System variables 28 to 31 (elapsed frames, play time, frame rate).
     play_time: PlayTime,
     /// The host's monotonic clock for the play time; without one only
@@ -905,6 +908,7 @@ impl EngineHost {
             tick_count: 0,
             boot_veil: false,
             boot_veil_pictures: None,
+            boot_veil_autorun: false,
             play_time: PlayTime::new(),
             clock: None,
             player_texture: loaded.player_texture,
@@ -1151,11 +1155,29 @@ impl EngineHost {
 
     /// Keeps [`Self::boot_veil`]: on for the tick of a load on the first tick, then until the fade
     /// has ended and the game has put up its own screen, at most [`BOOT_VEIL_MAX_TICKS`] ticks in.
-    fn update_boot_veil(&mut self, boot_load: bool) {
+    ///
+    /// An autorun event still running on the first tick over an empty picture list (a title built
+    /// by the map's own autorun) also raises it, and lowers it as soon as the game shows a
+    /// picture, opens a message, choice or input box, transfers, or the autorun ends.
+    fn update_boot_veil(&mut self, boot_load: bool, transferred: bool) {
+        let ui_open = self.events.shown_message().is_some()
+            || self.events.interpreter.choices().is_some()
+            || self.text_entry.is_some();
         if boot_load {
             self.boot_veil = true;
+            self.boot_veil_autorun = false;
             self.boot_veil_pictures = None;
             return;
+        }
+        if self.tick_count == 1
+            && !transferred
+            && self.events.is_busy()
+            && self.events.world.pictures.is_empty()
+            && !ui_open
+        {
+            self.boot_veil = true;
+            self.boot_veil_autorun = true;
+            self.boot_veil_pictures = None;
         }
         if !self.boot_veil {
             return;
@@ -1163,8 +1185,12 @@ impl EngineHost {
         let pictures = self.events.world.pictures.len();
         let settled = *self.boot_veil_pictures.get_or_insert(pictures);
         let ended = !self.events.world.screen_transition.is_running();
-        if self.tick_count > BOOT_VEIL_MAX_TICKS || (ended && pictures > settled) {
+        let autorun_done =
+            self.boot_veil_autorun && (ui_open || transferred || !self.events.is_busy());
+        if self.tick_count > BOOT_VEIL_MAX_TICKS || (ended && (pictures > settled || autorun_done))
+        {
             self.boot_veil = false;
+            self.boot_veil_autorun = false;
         }
     }
 
@@ -1236,7 +1262,8 @@ impl EngineHost {
         // its title.
         let boot_load =
             self.tick_count == 1 && matches!(signal, Some(InterpreterSignal::GameLoaded { .. }));
-        self.update_boot_veil(boot_load);
+        let transferred = matches!(signal, Some(InterpreterSignal::MapTransfer { .. }));
+        self.update_boot_veil(boot_load, transferred);
         match signal {
             // The interpreter started the transfer's transition;
             // the frame shown before the move is copied below.
