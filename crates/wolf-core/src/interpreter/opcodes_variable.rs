@@ -727,9 +727,9 @@ pub(super) fn variable_named_by(scope: &Scope<'_>, raw: i32) -> i32 {
 /// source.
 ///
 /// - `=` / `+=`: `current + source`;
-/// - Copy / Cut First Line: the source up to its first `\n`
-///   (a `\r` before it stays), all of it without one; the cut leaves what
-///   follows the `\n` (nothing without one);
+/// - Copy / Cut First Line: the source up to its first `\n` without the
+///   `\r` before it (a CRLF break), all of it without a `\n`; the cut leaves
+///   what follows the `\n` (nothing without one);
 /// - Cut First Character: its first character (UTF-8: 1 to 4
 ///   bytes by the lead byte), or a whole marker of the compiled text; the cut
 ///   leaves the rest;
@@ -755,10 +755,11 @@ pub(super) fn string_result(
     match operation {
         STRING_COPY_FIRST_LINE | STRING_CUT_FIRST_LINE => {
             let (line, rest) = match source.find('\n') {
-                Some(at) => (
-                    source[..at].to_owned(),
-                    source[at.saturating_add(1)..].to_owned(),
-                ),
+                Some(at) => {
+                    let line = &source[..at];
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    (line.to_owned(), source[at.saturating_add(1)..].to_owned())
+                }
                 None => (source, String::new()),
             };
             let rest = (operation == STRING_CUT_FIRST_LINE).then_some(rest);
