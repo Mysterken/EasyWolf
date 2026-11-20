@@ -599,6 +599,32 @@ fn a_new_tileset_replaces_the_baseline_command_240_restores() {
 }
 
 #[test]
+fn the_screen_scroll_never_takes_the_camera_past_the_map() {
+    use wolf_core::screen::SCROLL_INSTANT;
+    let camera_y = |loops: (bool, bool), dy: i32, tiles: (u32, u32)| {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.extend_aspect = None;
+        host.framebuffer.width = 320;
+        host.framebuffer.height = 240;
+        host.map.width = tiles.0;
+        host.map.height = tiles.1;
+        host.events.map_loop = loops;
+        host.events
+            .world
+            .screen_scroll
+            .scroll_by(0, dy, SCROLL_INSTANT);
+        host.update_camera();
+        host.camera.y
+    };
+    // A 320x272 map under a 320x240 view: Y stays in [0, 32].
+    assert_eq!(camera_y((false, false), -80, (20, 17)), 0.0);
+    assert_eq!(camera_y((false, false), 100, (20, 17)), 32.0);
+    // A wrapping axis, and a map no bigger than the view, are left alone.
+    assert!(camera_y((false, true), -400, (20, 17)) < 0.0);
+    assert!(camera_y((false, false), -80, (20, 15)) < 0.0);
+}
+
+#[test]
 fn the_camera_follows_the_screen_scroll() {
     use wolf_core::screen::SCROLL_INSTANT;
     let mut host = EngineHost::new(AssetLoader::load_from(None));

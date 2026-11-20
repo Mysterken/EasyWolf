@@ -2352,6 +2352,25 @@ fn step_units_lengthen_jumps() {
     assert_eq!(actor.jump, 12);
 }
 
+/// Under `StepUnit::Whole` the host clears `body.step_units`, so a route jump counts whole tiles
+/// (2 half tiles each), while `HALF_TILE_STEPS` (48) brings the half-tile unit back.
+#[test]
+fn route_jump_counts_whole_tiles_when_the_body_has_no_step_units() {
+    let (event, mut actor) = walker(1, 6, vec![cmd(21, &[0, -1])], 0);
+    actor.body.step_units = None;
+    run(&mut actor, &event, (8, 8), 1);
+    assert_eq!(at(&actor), (1, 5));
+    let (event, mut actor) = walker(1, 6, vec![cmd(21, &[0, -2])], 0);
+    actor.body.step_units = None;
+    run(&mut actor, &event, (8, 8), 1);
+    assert_eq!(at(&actor), (1, 4));
+    // After 48 the unit is one half tile again: "Jump 0, -2" is one tile.
+    let (event, mut actor) = walker(1, 6, vec![cmd(48, &[]), cmd(21, &[0, -2])], 0);
+    actor.body.step_units = None;
+    run(&mut actor, &event, (8, 8), 1);
+    assert_eq!(at(&actor), (1, 5));
+}
+
 #[test]
 fn a_new_page_resets_the_route_state() {
     let (mut event, mut actor) = walker(

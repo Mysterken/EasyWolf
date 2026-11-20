@@ -609,6 +609,13 @@ impl ScreenScroll {
         }
     }
 
+    /// Whether a camera write (system variable 104 / 105) waits for the next
+    /// [`Self::camera`] on each axis. Such a position is already clamped by
+    /// [`CameraSpace`], so it is not clamped again.
+    pub fn has_placed(&self) -> (bool, bool) {
+        (self.placed[0].is_some(), self.placed[1].is_some())
+    }
+
     /// The camera's top-left corner on the map for a hero-following camera
     /// at `followed`: shifted by the offset, or by it from where the lock
     /// pinned the camera; a position the camera variables wrote replaces
@@ -816,6 +823,37 @@ pub fn follow_camera_zoomed(
         axis(target.1, screen.1, map.1, center.1),
     )
 }
+
+/// Keeps a camera moved by command 281 on the map: each axis that does not wrap (`loops`) and
+/// whose `map` is bigger than the `view` is clamped to `[margin, map - view + margin]`, where
+/// `margin` is how far the nominal view sits inside a widened one (0 without "Extend Map"). A
+/// map no bigger than the view, or a wrapping axis, is left as it is.
+pub fn clamp_scrolled_camera(
+    camera: (f32, f32),
+    view: (i32, i32),
+    map: (i32, i32),
+    loops: (bool, bool),
+    margin: (f32, f32),
+) -> (f32, f32) {
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "pixel sizes round to `f32` on purpose, as the camera math is single precision"
+    )]
+    let axis = |value: f32, view: i32, map: i32, wraps: bool, margin: f32| {
+        if wraps || map <= view {
+            return value;
+        }
+        let low = margin;
+        let high = (map as f32 - view as f32 + margin).max(low);
+        value.clamp(low, high)
+    };
+    (
+        axis(camera.0, view.0, map.0, loops.0, margin.0),
+        axis(camera.1, view.1, map.1, loops.1, margin.1),
+    )
+}
+
 /// `to - (to - from) × remaining / total`, truncated; `to` when `total` is 0.
 #[allow(
     clippy::arithmetic_side_effects,

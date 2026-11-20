@@ -849,12 +849,43 @@ impl EngineHost {
     pub(super) fn update_camera(&mut self) {
         self.follow_hero();
         // The scroll of command 281 moves it, or a lock pins it.
-        let (x, y) = self
+        let placed = self.events.world.screen_scroll.has_placed();
+        let scrolled = self
             .events
             .world
             .screen_scroll
             .camera((self.camera.x, self.camera.y));
-        self.camera.x = x;
-        self.camera.y = y;
+        let (x, y) = scrolled;
+        // The scroll never takes the view past the map's edges on an axis that does not wrap.
+        let nominal = (self.framebuffer.width, self.framebuffer.height);
+        let extended = self
+            .extend_aspect
+            .filter(|_| self.events.world.map_zoom.is_neutral())
+            .map(|aspect| Camera2D::extended_size(aspect, nominal.0, nominal.1))
+            .unwrap_or(nominal);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_possible_wrap,
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "map and screen sizes are a few thousand pixels, exact in i32 and f32"
+        )]
+        let (x, y) = {
+            let tile = self.tile_size as i32;
+            let margin = (
+                (extended.0 as f32 - nominal.0 as f32) / 2.0,
+                (extended.1 as f32 - nominal.1 as f32) / 2.0,
+            );
+            wolf_core::screen::clamp_scrolled_camera(
+                (x, y),
+                (extended.0 as i32, extended.1 as i32),
+                (self.map.width as i32 * tile, self.map.height as i32 * tile),
+                self.events.map_loop,
+                margin,
+            )
+        };
+        // A position the camera variables wrote was clamped when written.
+        self.camera.x = if placed.0 { scrolled.0 } else { x };
+        self.camera.y = if placed.1 { scrolled.1 } else { y };
     }
 }

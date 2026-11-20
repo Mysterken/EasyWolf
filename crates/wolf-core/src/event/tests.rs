@@ -3557,6 +3557,37 @@ fn big_map_runner() -> (EventRunner, WolfMap, WolfTileSet) {
     (runner, map(40, 30, &[&tiles]), tileset(&[]))
 }
 
+/// The scroll of command 281 never takes the camera past the map's edges on an axis that does
+/// not wrap, and leaves a small map and a wrapping axis alone.
+#[test]
+fn the_screen_scroll_is_clamped_to_the_map() {
+    use crate::screen::SCROLL_INSTANT;
+    let camera_after = |loops: (bool, bool), (dx, dy): (i32, i32), (w, h): (u32, u32)| {
+        let tiles = vec![0; usize::try_from(w * h).unwrap()];
+        let mut runner = runner_with(&[]);
+        runner.tile_size = 16;
+        runner.map_loop = loops;
+        runner.world.variables.system.insert(116, 320);
+        runner.world.variables.system.insert(117, 240);
+        let (big, tileset) = (map(w, h, &[&tiles]), tileset(&[]));
+        let world = MapCollision::new(&big, &tileset);
+        let mut player = Player::new(10, 8);
+        runner.world.screen_scroll.scroll_by(dx, dy, SCROLL_INSTANT);
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        runner.world.map_info.camera
+    };
+    let still = camera_after((false, false), (0, 0), (20, 17));
+    assert_eq!(still.1, 16, "centered on the hero, 16 px of slack");
+    assert_eq!(camera_after((false, false), (0, -80), (20, 17)).1, 0);
+    assert_eq!(camera_after((false, false), (0, 100), (20, 17)).1, 32);
+    assert_eq!(camera_after((false, false), (-500, 0), (24, 17)).0, 0);
+    assert_eq!(camera_after((false, false), (500, 0), (24, 17)).0, 64);
+    // A wrapping axis is not clamped.
+    assert_eq!(camera_after((false, true), (0, -80), (20, 17)).1, -64);
+    // A map no bigger than the screen keeps the scroll as it was.
+    assert_eq!(camera_after((false, false), (0, -80), (20, 15)).1, -80);
+}
+
 #[test]
 fn a_locked_camera_follows_the_camera_variables_a_loop_writes() {
     let (mut runner, big, tileset) = big_map_runner();
