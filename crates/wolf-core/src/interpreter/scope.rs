@@ -5,6 +5,25 @@ use super::*;
 /// The field of a character variable (`9100000..`) holding its graphic file name.
 const CHARACTER_GRAPHIC_FIELD: usize = 9;
 
+/// The system strings `10..=15`: the graphic file of the hero (10) and of the followers 1..=5
+/// (11..=15), the party slots 0..=5 ([`Party`]).
+const PARTY_SYSTEM_STRINGS: std::ops::RangeInclusive<u32> = 10..=15;
+
+/// The [`Party`] slot (0 the leader) system string `n` of [`PARTY_SYSTEM_STRINGS`] stands for.
+fn party_slot(n: u32) -> usize {
+    usize::try_from(n.saturating_sub(*PARTY_SYSTEM_STRINGS.start())).unwrap_or(usize::MAX)
+}
+
+/// `file` without its `..` path steps: the segments (between `/` or `\`) that read `..` are
+/// dropped with their separator, so a string written to a party graphic cannot climb out of the
+/// graphics folder. (Game.exe strips `..` and `../` from the file it stores, as the brief for
+/// this fix gives it; the exact scan is inferred, not confirmed here.)
+fn without_parent_steps(file: &str) -> String {
+    file.split_inclusive(['/', '\\'])
+        .filter(|segment| segment.trim_end_matches(['/', '\\']) != "..")
+        .collect()
+}
+
 /// Variable access for one frame: references resolve against the store,
 /// the map event's self variables, the common self variables (the frame's
 /// own, and any common event's by `15_000_000 + 100 * id + n`), and
@@ -17,6 +36,8 @@ pub(super) struct Scope<'a> {
     pub(super) current_common_event: Option<u32>,
     pub(super) event: EventScope,
     pub(super) dbs: &'a mut Databases,
+    /// The party, whose sprites system strings `10..=15` read and write.
+    pub(super) party: &'a mut Party,
     /// Where the writes are reported, if anywhere ([`crate::trace`]).
     pub(super) trace: Option<&'a TraceHandle>,
 }
@@ -154,6 +175,9 @@ impl Scope<'_> {
         }
         match reference {
             VarRef::String(n) => Some(self.vars.string(n).to_owned()),
+            VarRef::SystemString(n) if PARTY_SYSTEM_STRINGS.contains(&n) => {
+                Some(self.party.sprite(party_slot(n)).to_owned())
+            }
             VarRef::SystemString(n) => Some(self.vars.system_string(n).to_owned()),
             VarRef::CommonSelf(n) if COMMON_SELF_STRINGS.contains(&n) => {
                 let id = self.current_common_event?;
@@ -207,6 +231,12 @@ impl Scope<'_> {
                 .set(kind, &cell_address(cell), DbCell::Str(value.to_owned()));
         }
         match reference {
+            // The party's sprites, with the `..` steps stripped from the file.
+            VarRef::SystemString(n) if PARTY_SYSTEM_STRINGS.contains(&n) => {
+                let position = i32::try_from(party_slot(n).saturating_add(1)).unwrap_or(i32::MAX);
+                self.party.set(position, &without_parent_steps(value));
+                true
+            }
             VarRef::CommonSelf(n) => match self.current_common_event {
                 Some(id) => self.common_selves.get_mut(id).set_string(n, value),
                 None => false,
@@ -389,6 +419,9 @@ impl Scope<'_> {
         match name {
             "v" => Some(self.vars.globals.get(&n).copied().unwrap_or(0).to_string()),
             "sys" => Some(self.vars.system_var(n).to_string()),
+            "sysS" if PARTY_SYSTEM_STRINGS.contains(&n) => {
+                Some(self.party.sprite(party_slot(n)).to_owned())
+            }
             "sysS" => Some(self.vars.system_string(n).to_owned()),
             "self" => Some(self.vars.self_var(self.event, index).to_string()),
             "s" => Some(self.vars.string(n).to_owned()),

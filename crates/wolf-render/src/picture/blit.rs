@@ -177,8 +177,13 @@ fn draw_scaled_clipped(
     let doubled = !flip_x
         && u64::from(w) == u64::from(src.width) * 2
         && u64::from(h) == u64::from(src.height) * 2;
-    // The source column of each destination column, stepped without a table.
-    let columns = SourceColumns::new(first_col, (w, src.width, src.x), flip_x);
+    // The source column of each visible destination column, walked once for the whole draw
+    // (`src.x + col * src.width / w`, the box column mirrored under `flip_x`). The columns only
+    // ever rise (or only ever fall under `flip_x`), so the ones a row's visible span covers form
+    // one run that two binary searches find.
+    let columns: Vec<usize> = SourceColumns::new(first_col, (w, src.width, src.x), flip_x)
+        .take(x1 - x0)
+        .collect();
     for dy in y0..y1 {
         let row = u64::try_from(dy - i64::from(y)).unwrap_or(0);
         let row = if flip_y {
@@ -188,18 +193,35 @@ fn draw_scaled_clipped(
         };
         let sy = src.y as usize
             + usize::try_from(row * u64::from(src.height) / u64::from(h)).unwrap_or(0);
-        // A source row without visible pixels draws nothing.
+        // A source row without visible pixels draws nothing, and only the destination columns
+        // whose source column lies in the row's visible span are blended: transparent pixels
+        // leave `dest` alone in every blend mode.
         let (first, last) = texture.row_span(sy);
         if first >= last {
             continue;
         }
+        let (first, last) = (first as usize, last as usize);
+        let (lo, hi) = if flip_x {
+            (
+                columns.partition_point(|&sx| sx >= last),
+                columns.partition_point(|&sx| sx >= first),
+            )
+        } else {
+            (
+                columns.partition_point(|&sx| sx < first),
+                columns.partition_point(|&sx| sx < last),
+            )
+        };
+        if lo >= hi {
+            continue;
+        }
         let source_row = &texture.pixels[sy * texture_width..(sy + 1) * texture_width];
         let dy = usize::try_from(dy).unwrap_or(0);
-        let dest_row = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
+        let dest_row = &mut dest.pixels[dy * dest_width + x0 + lo..dy * dest_width + x0 + hi];
         if doubled {
-            prepared.blend_doubled_row(source_row, src.x as usize, first_col, dest_row);
+            prepared.blend_doubled_row(source_row, src.x as usize, first_col + lo, dest_row);
         } else {
-            prepared.blend_indexed_row(source_row, columns.clone(), dest_row);
+            prepared.blend_indexed_row(source_row, columns[lo..hi].iter().copied(), dest_row);
         }
     }
 }
