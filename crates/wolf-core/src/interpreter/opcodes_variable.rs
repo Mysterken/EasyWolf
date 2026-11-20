@@ -876,19 +876,45 @@ pub(super) fn apply_database_operation(command: &EventCommand, scope: &mut Scope
     if flags >> 19 != 0 {
         return false;
     }
-    let name = |mask: i32, slot: usize| {
-        (flags & mask != 0)
-            .then(|| command.str_args.get(slot).map(|s| s.as_str()))
-            .flatten()
+    // Each address slot: the literal name when its flag is set, else a string
+    // variable operand names it (index 0), else the operand is an index.
+    let slot = |mask: i32, int_slot: usize, str_slot: usize| -> (Option<String>, i32) {
+        if flags & mask != 0 {
+            let literal = command
+                .str_args
+                .get(str_slot)
+                .map(|s| s.as_str().to_owned());
+            let index = args.get(int_slot).map_or(-1, |&raw| scope.get_int(raw));
+            return (literal, index);
+        }
+        match args.get(int_slot) {
+            Some(&raw) => match scope.get_string(raw) {
+                Some(text) => (Some(text), 0),
+                None => (None, scope.get_int(raw)),
+            },
+            None => (None, -1),
+        }
     };
-    let index = |slot: usize| args.get(slot).map_or(-1, |&raw| scope.get_int(raw));
+    let (type_name, type_index) = slot(1 << 16, 0, 1);
+    // Command 255 expands value codes in a literal type name (`\cself[9]`).
+    let type_name = if command.command_type == OPCODE_DB_QUERY
+        && flags & (1 << 16) != 0
+        && let Some(name) = type_name.as_deref()
+        && name.contains('\\')
+    {
+        Some(expand_values(name, |name, arg| scope.value(name, arg)))
+    } else {
+        type_name
+    };
+    let (data_name, data_index) = slot(1 << 17, 1, 2);
+    let (field_name, field_index) = slot(1 << 18, 2, 3);
     let address = DbAddress {
-        type_name: name(1 << 16, 1),
-        type_index: index(0),
-        data_name: name(1 << 17, 2),
-        data_index: index(1),
-        field_name: name(1 << 18, 3),
-        field_index: index(2),
+        type_name: type_name.as_deref(),
+        type_index,
+        data_name: data_name.as_deref(),
+        data_index,
+        field_name: field_name.as_deref(),
+        field_index,
     };
     let op = (flags >> 4) & 0x0F;
     let mode = (flags >> 12) & 0x0F;
@@ -1035,7 +1061,7 @@ const DYNAMIC_KIND: i32 = 3;
 /// the tuple is the operator (bits 4..8), the mode (bit 12, `1` reads) and the
 /// low nibble (`1` writes through "Use Variable[X]", `2` writes the literal `str_args[0]`). A write makes the cell,
 /// an operator reading a missing cell as 0 (or empty); a read of a cell
-/// never written leaves the destination; data `-2` drops the type and field
+/// never written gives a number 0 (a string destination is left); data `-2` drops the type and field
 /// `-2` empties the row.
 fn apply_dynamic_operation(
     command: &EventCommand,
@@ -1071,6 +1097,12 @@ fn apply_dynamic_operation(
                         _ => cell,
                     };
                     scope.set_string(dest, &text);
+                }
+                // A missing cell reads as 0 into a number.
+                None if scope.get_string(dest).is_none() => {
+                    if let Some(result) = assign(op, scope.get_int(dest), 0) {
+                        scope.set_int(dest, result);
+                    }
                 }
                 None => {}
             }

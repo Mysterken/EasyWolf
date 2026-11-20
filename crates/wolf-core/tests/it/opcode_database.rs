@@ -528,12 +528,12 @@ fn kind_3_makes_up_the_types_no_database_has() {
         op(&[3, 4, 2, 2_000_002], false),
         op(&[3, 0, 1, 2_000_005], true),
         op(&[3, 4, 2, 2_000_006], true),
-        // A cell never written leaves the destination as it was.
+        // A cell never written reads as 0 into a number.
         op(&[3, 9, 9, 2_000_007], true),
     ];
     world.variables.set_int(SCOPE, 2_000_007, 5);
     assert_eq!(skipped_running(&mut world, &program), []);
-    assert_eq!((v(&world, 5), v(&world, 6), v(&world, 7)), (11, 22, 5));
+    assert_eq!((v(&world, 5), v(&world, 6), v(&world, 7)), (11, 22, 0));
     // Resetting the type (data -2) drops it, and nothing else changes.
     let before = world.databases.variable.clone();
     let reset = op(&[3, -2, 0, 0], false);
@@ -545,7 +545,7 @@ fn kind_3_makes_up_the_types_no_database_has() {
     world.variables.set_int(SCOPE, 2_000_005, 77);
     let read = op(&[3, 0, 1, 2_000_005], true);
     assert_eq!(skipped_running(&mut world, &[read]), []);
-    assert_eq!(v(&world, 5), 77, "the cell is gone");
+    assert_eq!(v(&world, 5), 0, "the cell is gone and reads as 0");
 }
 
 #[test]
@@ -917,4 +917,125 @@ fn command_250_minus_3_reads_follow_the_by_name_flags() {
         read_into(0, read_name([1, -3, 0], none, 0x10, STR)).1,
         "staleItem Name"
     );
+}
+
+/// Names `Stone` / `Herb` the rows of type 1 ("Items") in both databases.
+fn named_rows_world() -> EventWorld {
+    let mut world = db_world();
+    for kind in [
+        wolf_core::database::DbKind::Variable,
+        wolf_core::database::DbKind::User,
+    ] {
+        for (row, name) in [(0, "Stone"), (1, "Herb")] {
+            assert!(world.databases.set_data_name(kind, 1, row, name));
+        }
+    }
+    world
+}
+
+#[test]
+fn command_250_resolves_a_common_self_string_operand_by_name() {
+    // `[type, data = cself[5], -3, 0x1000 | kind << 8, V[0]]`: the string
+    // variable names the row, the flag 1 << 17 is clear.
+    let run = |flags: i32| {
+        let read = command(250, &[1, 1_600_005, -3, flags, 2_000_000]);
+        let event = test_common_event(
+            9,
+            "",
+            0,
+            0,
+            None,
+            vec![assign_string(1_600_005, "Herb"), read],
+        );
+        let events = CommonEvents::new(std::slice::from_ref(&event));
+        let mut world = EventWorld {
+            common_events: events.clone(),
+            ..named_rows_world()
+        };
+        world.variables.set_int(SCOPE, 2_000_000, 77);
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start_common(SCOPE, events.get(9).unwrap());
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        v(&world, 0)
+    };
+    assert_eq!(run(0x1000), 1, "variable database");
+    assert_eq!(run(0x1200), 1, "user database");
+}
+
+#[test]
+fn command_250_string_operands_resolve_each_slot_and_the_flags_win() {
+    const STR: i32 = 3_000_000;
+    let read = |world: EventWorld, command: EventCommand| v(&run_to_end(&[command], world), 0);
+    let with_text = |text: &str| {
+        let mut world = named_rows_world();
+        world.variables.set_int(SCOPE, 2_000_000, 77);
+        world.variables.set_string(STR, text);
+        world
+    };
+    // Data by S[0]: the row named "Herb", the cell in field 1 (Price = 8).
+    let by_data = command(250, &[1, STR, 1, 0x1000, 2_000_000]);
+    assert_eq!(read(with_text("Herb"), by_data.clone()), 8);
+    // Type by S[0], data and field by index: row 1, Price.
+    let by_type = command(250, &[STR, 1, 1, 0x1000, 2_000_000]);
+    assert_eq!(read(with_text("Items"), by_type), 8);
+    // The set 1 << 17 flag wins over a string variable in the data slot:
+    // "Stone" (row 0) is taken from str_args[2], not "Herb".
+    let literal = EventCommand {
+        str_args: ["", "", "Stone", ""].map(WolfString::new).to_vec(),
+        ..command(250, &[1, STR, 1, 0x1000 | 1 << 17, 2_000_000])
+    };
+    assert_eq!(read(with_text("Herb"), literal), 1);
+}
+
+#[test]
+fn command_255_expands_value_codes_in_a_literal_type_name() {
+    // `\cself[9]` holds the made-up table name; a write through it and a
+    // read through the literal name meet in the same cell.
+    let on = |type_name: &str, args: &[i32], read: bool| EventCommand {
+        command_type: OPCODE_DB_QUERY,
+        ..named_type(
+            type_name,
+            &[args[0], args[1], args[2], db_flags(3, read, true), args[3]],
+        )
+    };
+    let body = vec![
+        assign_string(1_600_009, "[common]Scratch"),
+        on("\\cself[9]", &[0, 0, 1, 2_000_001], false),
+        on("[common]Scratch", &[0, 0, 1, 2_000_005], true),
+    ];
+    let event = test_common_event(9, "", 0, 0, None, body);
+    let events = CommonEvents::new(std::slice::from_ref(&event));
+    let mut world = EventWorld {
+        common_events: events.clone(),
+        ..db_world()
+    };
+    world.variables.set_int(SCOPE, 2_000_001, 31);
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start_common(SCOPE, events.get(9).unwrap());
+    assert_eq!(
+        interpreter.resume(NONE, &mut world),
+        Some(InterpreterSignal::Completed)
+    );
+    assert_eq!(v(&world, 5), 31);
+}
+
+#[test]
+fn command_255_reads_a_missing_dynamic_cell_as_zero_into_a_number() {
+    let read = |op: i32, start: i32| {
+        let mut flags = db_flags(3, true, true);
+        flags |= op << 4;
+        let query = EventCommand {
+            command_type: OPCODE_DB_QUERY,
+            ..named_type("Scratch", &[0, 7, 7, flags, 2_000_005])
+        };
+        let mut world = db_world();
+        world.variables.set_int(SCOPE, 2_000_005, start);
+        assert_eq!(skipped_running(&mut world, &[query]), []);
+        v(&world, 5)
+    };
+    assert_eq!(read(0, -100_000), 0, "= overwrites with 0");
+    assert_eq!(read(1, -100_000), -100_000, "+= adds 0");
 }
