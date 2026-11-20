@@ -33,13 +33,19 @@ pub fn display_lines_with(
     raw: &str,
     substitute: impl Fn(&str, &str) -> Option<String>,
 ) -> ExpandedText {
+    expand(&message_body(raw), substitute)
+}
+
+/// `raw` with `\r\n` read as `\n` and a leading `@<digits>` face line
+/// removed: the text Game.exe wraps in the message prefix and suffix (system
+/// strings 26 and 27) before it compiles the text codes.
+pub fn message_body(raw: &str) -> String {
     let text = raw.replace("\r\n", "\n");
-    let body = match text.split_once('\n') {
-        Some((first, rest)) if is_face_line(first) => rest,
-        None if is_face_line(&text) => "",
-        _ => text.as_str(),
-    };
-    expand(body, substitute)
+    match text.split_once('\n') {
+        Some((first, rest)) if is_face_line(first) => rest.to_owned(),
+        None if is_face_line(&text) => String::new(),
+        _ => text,
+    }
 }
 
 /// How the message window's typewriter runs: system variable 9
@@ -159,6 +165,9 @@ enum Piece {
         image: bool,
         sound: Option<usize>,
         control: Option<DialogControl>,
+        /// `\>` (`Some(true)`) or `\<` (`Some(false)`): the draw shows
+        /// the pieces after it at once, or goes back to the typewriter.
+        instant: Option<bool>,
     },
     /// A ruby's `,ruby]`, after its base: plain text in the compiled
     /// string, drawn at once over the base.
@@ -224,6 +233,7 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
         image,
         sound: None,
         control,
+        instant: None,
     };
     let mut pieces = Vec::new();
     let mut sounds = Vec::new();
@@ -258,11 +268,16 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
                         }
                         _ => None,
                     };
+                    let instant = match code {
+                        FormatCode::Instant(on) => Some(*on),
+                        _ => None,
+                    };
                     pieces.push(Piece::Marker {
                         bytes,
                         image: false,
                         sound,
                         control: None,
+                        instant,
                     });
                 }
                 TextSpan::Image(InlineImage::Icon(_)) => {
@@ -349,7 +364,18 @@ impl ShownMessage {
         substitute: impl Fn(&str, &str) -> Option<String>,
         typewriter: Typewriter,
     ) -> Self {
-        let lines = display_lines_with(raw, substitute);
+        Self::from_body(&message_body(raw), substitute, typewriter)
+    }
+
+    /// Like [`Self::new`] for text whose face line is already dropped
+    /// ([`message_body`]) and that may carry the message prefix and suffix:
+    /// no second face line is looked for.
+    pub fn from_body(
+        body: &str,
+        substitute: impl Fn(&str, &str) -> Option<String>,
+        typewriter: Typewriter,
+    ) -> Self {
+        let lines = expand(body, substitute);
         let (pieces, sounds) = pieces(&lines, typewriter.encoding);
         let size = pieces.iter().map(|piece| u64::from(piece.bytes())).sum();
         let mut message = Self {
@@ -440,11 +466,14 @@ impl ShownMessage {
             clippy::as_conversions,
             reason = "a float to integer cast saturates, and the position is a plain count of units"
         )]
-        let position = self.position.trunc() as i64;
+        let mut position = self.position.trunc() as i64;
         let mut units = 0;
         let mut reached = 0;
         let mut compensated = 0_u64;
         let mut reveal = Reveal::default();
+        // `\>` shows what follows at once, `\<` goes back to the typewriter;
+        // each draw starts without it.
+        let mut instant = false;
         for (index, &piece) in self.pieces.iter().enumerate() {
             // A `\.` holds what follows it, and so
             // does a `\!`.
@@ -453,7 +482,8 @@ impl ShownMessage {
                 break;
             }
             let (needed, after) = piece.units(units);
-            if i64::try_from(needed).unwrap_or(i64::MAX) > position {
+            let needed_i = i64::try_from(needed).unwrap_or(i64::MAX);
+            if needed_i > position && !instant {
                 break;
             }
             if self.confirm && held(self.confirmed_at) {
@@ -461,6 +491,20 @@ impl ShownMessage {
             }
             units = after;
             reached = reached.max(needed);
+            if instant {
+                // The position catches up with what the draw showed, so the
+                // text counts as shown (and the typewriter resumes from here
+                // after a `\<`).
+                let after_i = i64::try_from(after).unwrap_or(i64::MAX);
+                position = position.max(after_i);
+                #[allow(
+                    clippy::cast_precision_loss,
+                    clippy::as_conversions,
+                    reason = "`after` is a count of typewriter units, far below the 2^53 an f64 holds exactly"
+                )]
+                let caught_up = after as f64;
+                self.position = self.position.max(caught_up).min(MAX_POSITION);
+            }
             compensated = compensated.saturating_add(u64::from(piece.compensated()));
             match piece {
                 Piece::Char { glyph, .. } => {
@@ -471,8 +515,12 @@ impl ShownMessage {
                     image,
                     sound,
                     control,
+                    instant: switch,
                     ..
                 } => {
+                    if let Some(on) = switch {
+                        instant = on;
+                    }
                     reveal.images = reveal.images.saturating_add(usize::from(image));
                     if let Some(index) = sound
                         && let Some(played) = self.played.get_mut(index)
@@ -856,6 +904,79 @@ mod tests {
         empty.update(false);
         assert!(empty.take_sounds().is_empty());
         assert_eq!(empty.reveal().chars, 1);
+    }
+
+    /// One unit a frame, so what `\>` shows at once stands out from the
+    /// typewriter's pace.
+    const SLOW: Typewriter = Typewriter {
+        speed: 30,
+        encoding: WolfEncoding::Utf8,
+        frame_step: 1,
+        open_delay: 0,
+    };
+
+    #[test]
+    fn instant_display_shows_what_follows_in_one_frame() {
+        // Without `\>` the typewriter types 4 units a frame.
+        let (typed, _) = chars_per_frame(&mut shown("abcdefghij", Typewriter::default()), 3);
+        assert_eq!(typed, [0, 4, 8, 10]);
+        // The `\>` marker is reached one unit in; the rest comes with it, and
+        // the position catches up so the message counts as shown.
+        let mut message = shown("\\>abcdefghij", Typewriter::default());
+        assert_eq!(message.text, "abcdefghij");
+        assert_eq!(message.reveal().chars, 0, "nothing before a frame");
+        let (chars, closed) = chars_per_frame(&mut message, 1);
+        assert_eq!((chars, closed), (vec![0, 10], None));
+        assert!(message.is_complete());
+        // The continue icon comes with the next frame, which waits for a key.
+        assert!(!message.update(false) && message.shows_continue_icon());
+    }
+
+    #[test]
+    fn instant_off_resumes_the_typewriter_from_where_it_caught_up() {
+        // One unit a frame: `\>` and "ab" come at once, the position jumps
+        // to 2, and after `\<` "c", "d" and "e" type a unit a frame.
+        let mut message = shown("\\>ab\\<cdefghij", SLOW);
+        let (chars, _) = chars_per_frame(&mut message, 4);
+        assert_eq!(chars, [0, 2, 3, 4, 5]);
+        // The flag is per draw pass: it is not left on once a `\<` ends it.
+        assert!(!message.is_complete());
+    }
+
+    #[test]
+    fn instant_display_still_stops_at_waits_and_confirms() {
+        // `\.` holds what follows for 16 frames even in instant display.
+        let mut waiting = shown("\\>ab\\.cd", SLOW);
+        let (chars, _) = chars_per_frame(&mut waiting, 16);
+        assert_eq!(chars[1..=16], [2; 16], "held for 16 frames");
+        assert!(!waiting.is_complete());
+        waiting.update(false);
+        assert_eq!(waiting.reveal().chars, 4, "the rest follows at once");
+        assert!(waiting.is_complete());
+        // `\!` holds it until the key.
+        let mut confirm = shown("\\>ab\\!cd", SLOW);
+        confirm.update(false);
+        for _ in 0..5 {
+            confirm.update(false);
+            assert_eq!(confirm.reveal().chars, 2);
+            assert!(confirm.awaits_confirm() && !confirm.is_complete());
+        }
+        confirm.update(true);
+        assert_eq!(confirm.reveal().chars, 4);
+        assert!(confirm.is_complete() && !confirm.awaits_confirm());
+    }
+
+    #[test]
+    fn instant_display_with_a_caret_closes_on_the_next_frame() {
+        let mut message = shown("\\>ab\\^", SLOW);
+        assert!(!message.update(false), "the frame shows it all");
+        assert!(message.is_complete());
+        assert_eq!(message.reveal().chars, 2);
+        assert!(message.update(false), "and the next closes it, with no key");
+        // Without `\>` the same text types out at one unit a frame.
+        let mut typed = shown("ab\\^", SLOW);
+        assert!(!typed.update(false));
+        assert!(!typed.is_complete());
     }
 
     #[test]
