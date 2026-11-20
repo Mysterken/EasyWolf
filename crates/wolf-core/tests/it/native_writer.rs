@@ -12,6 +12,7 @@ use wolf_core::save::{
     DEFAULT_SAVE_PATH, MapTiles, MapTileset, NativeSave, NativeSkip, SYSTEM_PLAY_TIME, SaveData,
     SaveFiles, SaveWrite, Saves, StateLayout,
 };
+use wolf_core::screen::MapZoom;
 use wolf_core::{FollowerPlace, HalfPoint, MemorySaves};
 use wolf_parsers::{WolfEncoding, WolfString};
 
@@ -1180,5 +1181,71 @@ fn a_v200_save_writes_and_loads_back_the_window_positions() {
             WINDOW.map(|n| loaded.variables.system.get(&n).copied()),
             window.map(Some)
         );
+    }
+}
+
+/// The map zoom is the 11 words of the map record: a save writes the zoom showing
+/// (a change under way too), a load reads it back, and a game that never zoomed saves the
+/// neutral words.
+#[test]
+fn the_map_zoom_round_trips_through_the_map_record_of_every_layout() {
+    let mut zooming = MapZoom::default();
+    zooming.change(320, 240, 200, 40);
+    for _ in 0..10 {
+        zooming.tick();
+    }
+    assert!(!zooming.is_neutral());
+    for (layout, magic, encoding) in [
+        (StateLayout::Version200, 0x7D, WolfEncoding::ShiftJis),
+        (StateLayout::Version200, 0x80, WolfEncoding::ShiftJis),
+        (StateLayout::Version224, 0x9E, WolfEncoding::Utf8),
+        (StateLayout::Version300, 0xA0, WolfEncoding::Utf8),
+    ] {
+        let name = format!("{layout:?} {magic:#x}");
+        let write = |zoom: Option<MapZoom>| {
+            let memory = MemorySaves::new();
+            let saves = Saves::new(Rc::new(memory.clone()))
+                .with_encoding(encoding)
+                .with_native_magic(Some(magic));
+            let mut data = fresh_game();
+            if layout == StateLayout::Version200 {
+                data.tileset.as_mut().unwrap().autotile_chips = vec![String::new(); 15];
+            }
+            data.map_zoom = zoom;
+            assert_eq!(
+                saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+                SaveWrite::NativeRebuilt,
+                "{name}"
+            );
+            (memory.clone(), saves)
+        };
+        // Written: the words sit in the stream and a load gives the state back.
+        let (memory, saves) = write(Some(zooming));
+        let bytes = memory.file(SLOT).expect("the slot was written");
+        let save = NativeSave::parse(&bytes).unwrap().with_encoding(encoding);
+        assert_eq!(save.map_zoom(), Some(zooming), "{name}");
+        let words = zooming.to_raw_words();
+        assert_eq!(
+            save.native_stream().unwrap().map.raw_1eb0.bytes,
+            words
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<_>>(),
+            "{name}"
+        );
+        let loaded = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        assert_eq!(loaded.map_zoom, Some(zooming), "{name}");
+        // Not given: the fresh stream's own words stand (Game.exe's reset zoom is 100 % around
+        // the screen's center in the v2.24 and v3 layouts), which show no zoom.
+        let (memory, saves) = write(None);
+        let loaded = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        assert!(loaded.map_zoom.is_some_and(|z| z.is_neutral()), "{name}");
+        let stream = NativeSave::parse(&memory.file(SLOT).unwrap())
+            .unwrap()
+            .with_encoding(encoding)
+            .native_stream()
+            .unwrap();
+        let fresh = NativeStream::fresh(layout, encoding, None).unwrap();
+        assert_eq!(stream.map.raw_1eb0, fresh.map.raw_1eb0, "{name}");
     }
 }

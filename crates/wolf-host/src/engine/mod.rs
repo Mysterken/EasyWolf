@@ -23,7 +23,9 @@ use wolf_core::system_info::{
     SYSTEM_KEYBOARD_INPUT_X, SYSTEM_KEYBOARD_INPUT_Y, SYSTEM_LINE_SPACING, SYSTEM_MESSAGE_WINDOW_X,
     SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
 };
-use wolf_core::system_info::{SYSTEM_STRING_TITLE_BAR, SYSTEM_TOUCH_TO_MOUSE, title_bar};
+use wolf_core::system_info::{
+    SYSTEM_DATE_TIME, SYSTEM_STRING_TITLE_BAR, SYSTEM_TOUCH_TO_MOUSE, title_bar,
+};
 use wolf_core::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, CollisionWorld, Direction, EventRunner,
     ExpandedText, FOG_SCREEN_DARKENING, FogBlend, FogLayer, FogLoad, HalfPoint, InlineImage,
@@ -202,8 +204,9 @@ impl EngineFault {
     }
 }
 
-/// `seconds` since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
-fn utc_timestamp(seconds: u64) -> String {
+/// `seconds` since the Unix epoch as the date and time of day in UTC: year, month (1..=12), day
+/// (1..=31), hour, minute and second, the order of system variables 77 to 82.
+fn civil_from_seconds(seconds: u64) -> [i32; 6] {
     let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX / 2);
     let rest = seconds % 86_400;
     // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
@@ -221,12 +224,38 @@ fn utc_timestamp(seconds: u64) -> String {
         shifted_month - 9
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60
-    )
+    let small = |n: i64| i32::try_from(n).unwrap_or(i32::MAX);
+    [
+        small(year),
+        small(month),
+        small(day),
+        small(i64::try_from(rest / 3_600).unwrap_or(0)),
+        small(i64::try_from(rest % 3_600 / 60).unwrap_or(0)),
+        small(i64::try_from(rest % 60).unwrap_or(0)),
+    ]
+}
+
+/// `seconds` since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
+fn utc_timestamp(seconds: u64) -> String {
+    let [year, month, day, hour, minute, second] = civil_from_seconds(seconds);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// The date and time system variables 77 to 82 read now: year, month, day, hour, minute, second
+/// (UTC: the standard library has no time zone to read).
+#[cfg(not(target_arch = "wasm32"))]
+fn current_date_time() -> [i32; 6] {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    civil_from_seconds(seconds)
+}
+
+/// The browser has no clock to read without a script: a fixed date, not the 0 that games read as
+/// "no clock".
+#[cfg(target_arch = "wasm32")]
+fn current_date_time() -> [i32; 6] {
+    [2026, 1, 1, 0, 0, 0]
 }
 
 /// The current time for the error log; the browser has no clock to read
@@ -1042,11 +1071,13 @@ impl EngineHost {
         loaded
             .system_info
             .apply_window_defaults(&mut host.events.world.variables);
+        host.sync_date_time();
         host.events.hero_full_hitbox = loaded.system_info.hero_full_hitbox;
         host.events.set_system_compat(&loaded.system_info);
         host.rebase_tile_passability();
         host.events.tile_size = i32::try_from(loaded.tile_size).unwrap_or(i32::MAX);
-        host.events.character_settings = loaded.system_info.character_settings;
+        host.events
+            .set_character_settings(loaded.system_info.character_settings);
         host.events.event_speed_table = loaded.system_info.event_speed_table;
         host.player.speed_table = loaded.system_info.hero_speed_table;
         host.player.tile_size = host.events.tile_size;
@@ -1212,6 +1243,7 @@ impl EngineHost {
         }
         let replaying = self.probe_replay.is_some() && self.replay_ticks_per_step > 1;
         self.sync_text_variables();
+        self.sync_date_time();
         self.tick_count = self.tick_count.wrapping_add(1);
         let now = self.clock.as_deref().map(MonotonicClock::now_ms);
         self.play_time.tick(now, &mut self.events.world.variables);
@@ -1438,6 +1470,15 @@ impl EngineHost {
     pub fn set_clock(&mut self, clock: Rc<dyn MonotonicClock>) {
         self.play_time.start(clock.now_ms());
         self.clock = Some(clock);
+    }
+
+    /// Sets system variables 77 to 82 (year, month, day, hour, minute, second) to the clock's
+    /// reading; events cannot write them, so a game's `Sys[77] == 0` guard never holds.
+    fn sync_date_time(&mut self) {
+        let system = &mut self.events.world.variables.system;
+        for (n, value) in SYSTEM_DATE_TIME.zip(current_date_time()) {
+            system.insert(n, value);
+        }
     }
 
     /// Sets system variable 111 "Window Active?", which events cannot write.

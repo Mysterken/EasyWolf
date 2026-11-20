@@ -14,6 +14,26 @@ fn tile_size_mode_is_read_only() {
     assert!(is_read_only_system(SYSTEM_TILE_SIZE_MODE));
 }
 
+#[test]
+fn the_date_and_time_variables_are_read_only() {
+    assert_eq!(
+        [
+            SYSTEM_YEAR,
+            SYSTEM_MONTH,
+            SYSTEM_DAY,
+            SYSTEM_HOUR,
+            SYSTEM_MINUTE,
+            SYSTEM_SECOND
+        ],
+        [77, 78, 79, 80, 81, 82]
+    );
+    for n in SYSTEM_DATE_TIME {
+        assert!(is_read_only_system(n), "variable {n}");
+    }
+    assert!(!is_read_only_system(76));
+    assert!(!is_read_only_system(83));
+}
+
 fn game_dat(settings: Vec<u8>, words: Vec<u16>) -> WolfGameDat {
     WolfGameDat {
         is_utf8: true,

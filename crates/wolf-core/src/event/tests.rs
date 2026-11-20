@@ -123,6 +123,87 @@ fn action_key_starts_the_faced_event_and_locks_movement() {
 }
 
 #[test]
+fn an_action_event_polling_the_keys_on_its_first_command_sees_the_held_keys() {
+    // An action-key event whose first command polls the sub key (command 123, flag 0x40) while
+    // the sub key is held with the press: the poll is made on the tick the event starts, which
+    // sees the keys as they are, not as released (a game's Shift + action opens its load menu).
+    const SUB: i32 = 0x40;
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [visible(test_event(
+        3,
+        4,
+        5,
+        TRIGGER_ACTION_KEY,
+        vec![command(123, &[2_000_000, SUB]), message("Hi")],
+    ))];
+    for sub_held in [true, false] {
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let press = InputSnapshot {
+            sub: sub_held,
+            ..held(None, true)
+        };
+        assert_eq!(runner.tick(&mut player, &press, &events, &world), None);
+        assert_eq!(
+            runner.tick(&mut player, &press, &events, &world),
+            shown("Hi")
+        );
+        let polled = runner
+            .world
+            .variables
+            .get_int(trigger_scope(runner.map_id), 2_000_000);
+        assert_eq!(polled != 0, sub_held, "sub held: {sub_held}");
+    }
+}
+
+fn five_pattern_settings() -> CharacterSettings {
+    CharacterSettings {
+        pattern_count: 5,
+        ..CharacterSettings::default()
+    }
+}
+
+#[test]
+fn a_five_pattern_hero_stands_on_the_neutral_column_2() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = EventRunner::new();
+    assert_eq!(runner.hero.pattern, 1, "three patterns: column 1");
+    runner.set_character_settings(five_pattern_settings());
+    assert_eq!(
+        (runner.hero.pattern, runner.hero.body.pattern_count),
+        (2, 5)
+    );
+    // A route command's column stays while the hero stands; its own step brings column 2 back.
+    runner.hero.pattern = 0;
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &[], &world);
+    assert_eq!(runner.hero.pattern, 0, "standing keeps the route's column");
+    runner.tick(
+        &mut player,
+        &held(Some(Direction::Left), false),
+        &[],
+        &world,
+    );
+    runner.tick(
+        &mut player,
+        &held(Some(Direction::Left), false),
+        &[],
+        &world,
+    );
+    assert!(player.is_moving);
+    assert_eq!(runner.hero.pattern, 2, "a step: the neutral column");
+    // Restarting the game puts a fresh hero on it too.
+    runner.hero.pattern = 4;
+    runner.reset_game();
+    assert_eq!(
+        (runner.hero.pattern, runner.hero.body.pattern_count),
+        (2, 5)
+    );
+}
+
+#[test]
 fn action_key_needs_an_event_and_a_resting_player() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);

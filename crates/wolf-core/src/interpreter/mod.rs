@@ -2423,6 +2423,7 @@ impl EventInterpreter {
                             bgm_levels: None,
                             bgs: playing_bgs.clone(),
                             screen_tone: Some(*screen_tone),
+                            map_zoom: Some(*map_zoom),
                             bank_capacities: databases.bank_capacities(),
                             hero_opacity: None,
                             hero_move_speed: Some(map_info.hero.move_speed),
@@ -2471,6 +2472,7 @@ impl EventInterpreter {
                             databases,
                             pictures,
                             screen_tone,
+                            map_zoom,
                         );
                         let (number, file) = match &music {
                             BgmChange::Play { file, .. } => (number, file.clone()),

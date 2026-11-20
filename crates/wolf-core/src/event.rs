@@ -1707,6 +1707,21 @@ impl EventRunner {
         }
     }
 
+    /// Sets the sheet settings of the characters (the host reads them from the system settings)
+    /// and brings the hero's pattern count and standing column to them.
+    pub fn set_character_settings(&mut self, settings: CharacterSettings) {
+        self.character_settings = settings;
+        self.sync_hero_pattern();
+    }
+
+    /// Puts the hero on the neutral column of a sheet with the configured pattern count (column
+    /// 1 of 3 patterns, column 2 of 5), and keeps [`EventActor::body`]'s pattern count at it.
+    pub fn sync_hero_pattern(&mut self) {
+        let count = self.character_settings.pattern_count;
+        self.hero.body.pattern_count = count;
+        self.hero.pattern = crate::animation::neutral_column(count);
+    }
+
     /// Restarts the game state (command 174): every event stops and
     /// the variables, pictures, party, screen effects and saved settings of
     /// the events return to their boot values. What the host configured (the
@@ -1717,6 +1732,7 @@ impl EventRunner {
         self.parallel = ParallelCommonEvents::new();
         self.parallel_events = ParallelMapEvents::new();
         self.hero = EventActor::hero();
+        self.sync_hero_pattern();
         self.follower_actors = std::array::from_fn(|_| EventActor::hero());
         self.actors.clear();
         self.marks.clear();
@@ -1785,7 +1801,7 @@ impl EventRunner {
             && !takes_the_host(signal.as_ref())
             && self.interpreter.executed().saturating_sub(first) < self.frame_command_limit
         {
-            let Some(started) = self.start_next(player, events) else {
+            let Some(started) = self.start_next(control, player, events) else {
                 break;
             };
             signal = started.or(signal);
@@ -1811,6 +1827,7 @@ impl EventRunner {
     /// hero first ([`EventActor::turn_on_start`]).
     fn start_next(
         &mut self,
+        control: ControlInput,
         player: &Player,
         events: &[WolfMapEvent],
     ) -> Option<Option<InterpreterSignal>> {
@@ -1837,7 +1854,7 @@ impl EventRunner {
             let event = Arc::clone(self.world.common_events.get(id)?);
             self.interpreter
                 .start_common(trigger_scope(self.map_id), &event);
-            return Some(self.interpreter.resume(ControlInput::NONE, &mut self.world));
+            return Some(self.interpreter.resume(control, &mut self.world));
         }
         if let Some(index) = self.find_marked_event(events) {
             if let Some(mark) = self.marks.get_mut(index) {
@@ -1857,11 +1874,11 @@ impl EventRunner {
                 map_id: self.map_id,
                 event_id: event.id,
             };
-            let signal = self.start(event);
+            let signal = self.start(event, control);
             self.end_main_event(Some(scope), events);
             return Some(signal);
         }
-        self.start_autorun()
+        self.start_autorun(control)
     }
 
     /// The marks command 211 asked for: each named map event that shows a
@@ -1938,6 +1955,12 @@ impl EventRunner {
         }
         if ready && !touched && self.hero.has_forced_route() {
             self.step_hero(player, events, map, None);
+        }
+        // A step of the hero's own walk brings the column a route command (50 to 52, 56, 57) left
+        // it standing on back to the sheet's neutral one; a hero that stands keeps it.
+        if player.is_moving && !self.hero.has_forced_route() {
+            self.hero.pattern =
+                crate::animation::neutral_column(self.character_settings.pattern_count);
         }
         self.tick_followers(player, events, map);
         player.tick_walking_pose_by(self.world.frame_step);
@@ -2833,11 +2856,11 @@ impl EventRunner {
     /// the main event, and runs it until it first needs the host. `None` if
     /// none starts; else the signal it gave. While its condition holds it
     /// starts again each time it ends, and the player stays put.
-    fn start_autorun(&mut self) -> Option<Option<InterpreterSignal>> {
+    fn start_autorun(&mut self, control: ControlInput) -> Option<Option<InterpreterSignal>> {
         let event = self.autorun_common_event()?.clone();
         self.interpreter
             .start_common(trigger_scope(self.map_id), &event);
-        Some(self.interpreter.resume(ControlInput::NONE, &mut self.world))
+        Some(self.interpreter.resume(control, &mut self.world))
     }
 
     /// The first autorun common event (by ID) whose condition holds.
@@ -2859,7 +2882,7 @@ impl EventRunner {
     }
 
     /// Runs `event`'s active page until it first needs the host.
-    fn start(&mut self, event: &WolfMapEvent) -> Option<InterpreterSignal> {
+    fn start(&mut self, event: &WolfMapEvent, control: ControlInput) -> Option<InterpreterSignal> {
         let commands = self
             .active_page(event)
             .map_or(&[][..], |page| &page.commands);
@@ -2868,8 +2891,7 @@ impl EventRunner {
             event_id: event.id,
         };
         self.interpreter.start(scope, commands);
-        self.interpreter
-            .resume(ControlInput::default(), &mut self.world)
+        self.interpreter.resume(control, &mut self.world)
     }
 }
 

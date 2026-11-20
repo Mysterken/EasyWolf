@@ -55,7 +55,7 @@ use crate::picture::{
     Anchor, BlendMode, Corners, PictureLook, PictureSource, PictureTraits, RestoredPicture,
 };
 use crate::save_pictures;
-use crate::screen::ScreenTone;
+use crate::screen::{MapZoom, ScreenTone};
 use crate::text_codes::expand;
 use crate::variables::{
     COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, DbRef, EventScope, SELF_VARIABLE_COUNT,
@@ -835,6 +835,10 @@ pub struct SaveData {
     /// on the screen; `None` for an engine save, or a layout whose system
     /// block does not hold one (the load then keeps the tone showing).
     pub screen_tone: Option<ScreenTone>,
+    /// The map zoom (command 290, target 2) a Game.exe save held, which a load puts back; `None`
+    /// for an engine save of a layout whose map record holds none (the load then keeps the zoom
+    /// showing). It lives in the 11 words of the map record.
+    pub map_zoom: Option<MapZoom>,
     /// The map's tiles as the engine shows them (map chip commands change
     /// them). A native write puts them in the stream, `None` leaves the base's; a native load
     /// puts the stream's in the map ([`MapTiles::apply_to`]), `None` when the stream takes them
@@ -1980,6 +1984,11 @@ impl NativeSave {
         }
     }
 
+    /// The map zoom the map record holds (the 11 words).
+    pub fn map_zoom(&self) -> Option<MapZoom> {
+        self.native_stream().ok()?.map.map_zoom()
+    }
+
     /// A reader at the start of the state stream, and the layout it follows.
     fn state_reader(&self) -> Result<(StateLayout, StateReader<'_>), StateError> {
         let magic = self.header.version_magic;
@@ -2377,6 +2386,7 @@ impl SaveData {
             data.native_base = NativeBase(Some(Rc::clone(&native)));
             data.apply_state(&state);
             data.screen_tone = native.screen_tone();
+            data.map_zoom = native.map_zoom();
             // Only a save of a map (`System.sav`'s is -1) holds a game.
             if state.map.id >= 0
                 && let Ok(tail) = native.native_tail()
@@ -2536,6 +2546,7 @@ impl SaveData {
             pictures: None,
             camera: None,
             screen_tone: None,
+            map_zoom: None,
             tiles: None,
             tileset: None,
             event_pages: MapEventPages::default(),

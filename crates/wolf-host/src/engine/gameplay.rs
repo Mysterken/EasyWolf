@@ -411,6 +411,9 @@ impl EngineHost {
                     self.events.hero.move_speed = speed;
                     self.player.set_move_speed(speed);
                 }
+                // A save holds no standing column: the hero stands on the sheet's neutral one,
+                // not on a column a route of the game that ended in the load left her on.
+                self.events.sync_hero_pattern();
             }
             FollowUp::ReturnToTitle => self.finish_return_to_title(),
         }

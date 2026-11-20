@@ -208,6 +208,7 @@ pub(super) fn restore_save(
     databases: &mut Databases,
     pictures: &mut Pictures,
     screen_tone: &mut ScreenTone,
+    map_zoom: &mut MapZoom,
 ) {
     if let Some(cdb) = &data.cdb {
         databases.restore_variable(cdb).ok();
@@ -219,6 +220,10 @@ pub(super) fn restore_save(
     // one showing.
     if let Some(tone) = data.screen_tone {
         *screen_tone = tone;
+    }
+    // Likewise a save without a zoom keeps the one showing.
+    if let Some(zoom) = data.map_zoom {
+        *map_zoom = zoom;
     }
     let mut loaded = data.variables;
     // Game.exe reads the stream into the running game's objects, so a system variable the save
