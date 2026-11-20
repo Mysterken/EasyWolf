@@ -439,12 +439,14 @@ impl AssetLoader {
     }
 
     /// The tileset and images `map` is drawn with, loaded from `data`. A
-    /// missing tileset or base image is replaced by the synthetic one (with
-    /// tiles of `tile_size` pixels), and named in `synthetic`.
+    /// missing tileset is replaced by the synthetic one and a missing base
+    /// image by an empty (0x0) texture; both are named in `synthetic`.
+    /// `_tile_size` is kept for API stability: the synthetic grid texture is
+    /// reserved for the fully synthetic game.
     pub fn load_map_assets(
         data: &dyn GameFiles,
         map: &WolfMap,
-        tile_size: u32,
+        _tile_size: u32,
         synthetic: &mut Vec<&'static str>,
     ) -> MapAssets {
         let tileset = load_tileset(data, map.tileset_id).unwrap_or_else(|| {
@@ -453,7 +455,7 @@ impl AssetLoader {
         });
         let base_texture = load_base_texture(data, &tileset).unwrap_or_else(|| {
             synthetic.push("tileset texture");
-            Self::create_synthetic_tileset_texture(tile_size)
+            empty_texture()
         });
         MapAssets {
             autotile_textures: load_autotile_textures(data, &tileset),
@@ -994,18 +996,15 @@ fn map_id_for_path_in(database: Option<&WolfDatabase>, path: &str) -> Option<u32
     u32::try_from(index).ok()
 }
 
-/// The tileset's own base image, else the first PNG in `MapChip/`.
+/// The tileset's own base image (relative to `Data`, then to `MapChip/`).
+/// An empty file name means the tileset has no base image: `None`, with no
+/// fallback to unrelated `MapChip/*.png` files.
 fn load_base_texture(data: &dyn GameFiles, tileset: &WolfTileSet) -> Option<Texture> {
     let file = tileset.base_tileset_file.as_str();
-    let named = (!file.is_empty())
-        .then(|| [data_path(file), join("MapChip", file)])
-        .into_iter()
-        .flatten();
-    first_parsed(
-        data,
-        named.chain(files_with_extension(data, "MapChip", "png")),
-        decode_image,
-    )
+    if file.is_empty() {
+        return None;
+    }
+    first_parsed(data, [data_path(file), join("MapChip", file)], decode_image)
 }
 
 /// One image per entry of `tileset.auto_tile_files`, resolved like the base
@@ -1541,6 +1540,34 @@ mod tests {
         // The map settings name MapData/SampleMap.mps as map 0.
         assert!(AssetLoader::load_map_by_id(&files, 0).is_some());
         assert!(AssetLoader::load_map_by_id(&files, 1).is_none());
+    }
+
+    /// A solid 8x8 PNG, a stand-in for an unrelated `MapChip` image.
+    fn tiny_png() -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn a_real_game_without_a_base_tileset_file_gets_an_empty_base_texture() {
+        let mut files = fixture_in_memory();
+        // An unrelated image must not stand in for the missing base image.
+        files.insert("MapChip/Other.png", tiny_png());
+        let game = AssetLoader::load_from(Some(Rc::new(files)));
+        assert_eq!(game.tileset.base_tileset_file.as_str(), "");
+        assert_eq!(game.base_texture, Texture::default());
+        assert_eq!((game.base_texture.width, game.base_texture.height), (0, 0));
+        assert!(game.synthetic.contains(&"tileset texture"));
+    }
+
+    #[test]
+    fn a_fully_synthetic_game_keeps_the_synthetic_tileset_texture() {
+        let game = AssetLoader::load_from(None);
+        assert_ne!(game.base_texture.width, 0);
+        assert_ne!(game.base_texture.height, 0);
     }
 
     #[test]
