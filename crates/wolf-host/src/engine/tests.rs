@@ -3969,6 +3969,109 @@ fn the_frame_of_a_load_at_boot_is_blank() {
     assert_eq!(host.presentation().get_pixel(1, 1), shown);
 }
 
+/// A host whose first tick runs the autorun-like event `commands`.
+fn host_running_at_boot(commands: Vec<EventCommand>) -> EngineHost {
+    let mut host = host_with_pictures();
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &commands);
+    host
+}
+
+fn boot_command(opcode: u32, int_args: Vec<i32>, text: Option<&str>) -> EventCommand {
+    EventCommand {
+        command_type: opcode,
+        int_args,
+        branch_depth: 0,
+        str_args: text.into_iter().map(WolfString::new).collect(),
+        route: None,
+    }
+}
+
+/// A busy autorun over no pictures keeps the frame blank until the game shows a picture.
+#[test]
+fn a_busy_autorun_veils_the_boot_until_a_picture_shows() {
+    let mut host = host_running_at_boot(vec![boot_command(180, vec![60], None)]);
+    host.step();
+    assert!(host.boot_veil, "tick 1 raises the veil");
+    for _ in 0..10 {
+        host.step();
+        assert!(host.boot_veil);
+    }
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    assert!(!host.boot_veil, "a new picture lowers it");
+}
+
+#[test]
+fn a_boot_autorun_opening_a_message_lowers_the_veil() {
+    let mut host = host_running_at_boot(vec![
+        boot_command(180, vec![2], None),
+        boot_command(101, Vec::new(), Some("Hello")),
+    ]);
+    host.step();
+    assert!(host.boot_veil);
+    for _ in 0..10 {
+        host.step();
+        if host.events.shown_message().is_some() {
+            break;
+        }
+    }
+    assert!(host.events.shown_message().is_some());
+    assert!(!host.boot_veil, "a message lowers it");
+}
+
+#[test]
+fn a_boot_autorun_that_ends_lowers_the_veil_early() {
+    let mut host = host_running_at_boot(vec![boot_command(180, vec![2], None)]);
+    host.step();
+    assert!(host.boot_veil);
+    for _ in 0..10 {
+        host.step();
+    }
+    assert!(host.tick_count < BOOT_VEIL_MAX_TICKS);
+    assert!(!host.events.is_busy());
+    assert!(!host.boot_veil, "the autorun ending lowers it");
+}
+
+#[test]
+fn a_boot_autorun_transfer_lowers_the_veil() {
+    let mut host = host_running_at_boot(vec![boot_command(180, vec![60], None)]);
+    host.step();
+    assert!(host.boot_veil);
+    host.tick_count += 1;
+    host.update_boot_veil(false, true);
+    assert!(!host.boot_veil);
+}
+
+#[test]
+fn no_busy_autorun_or_an_existing_picture_leaves_no_veil() {
+    let mut host = host_with_pictures();
+    host.step();
+    assert!(!host.boot_veil, "no autorun");
+
+    let mut host = host_running_at_boot(vec![boot_command(180, vec![60], None)]);
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    assert!(!host.boot_veil, "a picture was already up");
+}
+
+#[test]
+fn a_boot_load_veil_is_not_lowered_by_the_autorun_ending() {
+    let mut host = host_with_pictures();
+    host.tick_count = 1;
+    host.update_boot_veil(true, false);
+    assert!(host.boot_veil);
+    host.tick_count = 2;
+    host.update_boot_veil(false, false);
+    assert!(
+        host.boot_veil,
+        "only a new picture or the tick cap lowers it"
+    );
+}
+
 #[test]
 fn a_missing_file_behind_an_invisible_picture_is_no_fault() {
     let mut host = host_with_pictures();
