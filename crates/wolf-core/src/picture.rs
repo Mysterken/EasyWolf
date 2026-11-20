@@ -646,6 +646,10 @@ pub struct Pictures {
     /// The `(effects, z_order)` of the pictures a 0-frame Erase removed during
     /// the current tick, while `keep_erased_effects` is set.
     erased_in_tick: BTreeMap<i32, (PictureEffects, i32)>,
+    /// The `(effects, z_order)` command 290 gave an ID whose delayed Show has
+    /// not run yet: Game.exe allocates the slot when the Show is queued, so
+    /// the effects wait there and the picture takes them when the Show runs.
+    pending_effects: BTreeMap<i32, (PictureEffects, i32)>,
     /// Whether command 124's mouse hover counts the right and bottom edges
     /// ([`Self::set_hover_includes_far_edges`]).
     hover_includes_far_edges: bool,
@@ -715,6 +719,7 @@ impl Pictures {
         self.shown.clear();
         self.pending.clear();
         self.erased_in_tick.clear();
+        self.pending_effects.clear();
         self.next_shown = 0;
         for restored in pictures {
             let shown_at = i64::from(restored.show_order);
@@ -923,6 +928,25 @@ impl Pictures {
         metrics: Option<&dyn PictureMetrics>,
     ) {
         if command.delay > 0 && command.action != PictureAction::ResetDelay {
+            if matches!(command.action, PictureAction::Show { .. }) {
+                let (lo, hi) = (
+                    command.ids.0.min(command.ids.1),
+                    command.ids.0.max(command.ids.1),
+                );
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "an `i32` widened to `i64` plus the constant 100,000 cannot overflow"
+                )]
+                let shown_hi = (i64::from(lo) + MAX_SHOW_RANGE - 1).min(i64::from(hi));
+                for id in lo..=i32::try_from(shown_hi).unwrap_or(hi) {
+                    if !self.shown.contains_key(&id) {
+                        let inherited = self.erased_in_tick.get(&id).copied();
+                        self.pending_effects
+                            .entry(id)
+                            .or_insert_with(|| inherited.unwrap_or((PictureEffects::default(), 0)));
+                    }
+                }
+            }
             self.pending.push((command.delay, command));
             return;
         }
@@ -985,6 +1009,12 @@ impl Pictures {
                         _ => picture.effects.apply(effect),
                     }
                 }
+                for (effects, z_order) in self.pending_effects.range_mut(lo..=hi).map(|(_, e)| e) {
+                    match effect {
+                        PictureEffect::ZOrder(z) => *z_order = z,
+                        _ => effects.apply(effect),
+                    }
+                }
                 if self.keep_erased_effects {
                     for (effects, z_order) in self.erased_in_tick.range_mut(lo..=hi).map(|(_, e)| e)
                     {
@@ -1019,6 +1049,14 @@ impl Pictures {
                         self.pending.push((delay, above));
                     }
                 }
+                let queued = &self.pending;
+                self.pending_effects.retain(|id, _| {
+                    queued.iter().any(|(_, command)| {
+                        matches!(command.action, PictureAction::Show { .. })
+                            && (command.ids.0.min(command.ids.1)..=command.ids.0.max(command.ids.1))
+                                .contains(id)
+                    })
+                });
             }
         }
     }
@@ -1053,6 +1091,7 @@ impl Pictures {
         // as a new picture would appear, not left to finish its erase: a save screen that fades
         // its pictures out, saves, and shows them again a few frames later, inside the fade. It
         // keeps its effects, drawing order and age, as a show over a shown picture does.
+        let waiting = self.pending_effects.remove(&id);
         let revived = self
             .shown
             .get(&id)
@@ -1075,9 +1114,8 @@ impl Pictures {
             None => {
                 let (effects, z_order) = revived.map_or_else(
                     || {
-                        self.erased_in_tick
-                            .remove(&id)
-                            .unwrap_or((PictureEffects::default(), 0))
+                        let erased = self.erased_in_tick.remove(&id);
+                        waiting.or(erased).unwrap_or((PictureEffects::default(), 0))
                     },
                     |(effects, z_order, _)| (effects, z_order),
                 );
