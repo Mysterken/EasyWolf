@@ -960,7 +960,18 @@ impl EventRunner {
             self.world.map_zoom.center(),
             self.world.map_zoom.percent(),
         );
-        let (x, y) = self.world.screen_scroll.camera(followed);
+        let placed = self.world.screen_scroll.has_placed();
+        let scrolled = self.world.screen_scroll.camera(followed);
+        // A position the camera variables wrote was clamped when written (its own limits).
+        let (clamped_x, clamped_y) = crate::screen::clamp_scrolled_camera(
+            scrolled,
+            screen,
+            map_size,
+            self.map_loop,
+            (0.0, 0.0),
+        );
+        let x = if placed.0 { scrolled.0 } else { clamped_x };
+        let y = if placed.1 { scrolled.1 } else { clamped_y };
         #[allow(
             clippy::cast_possible_truncation,
             clippy::as_conversions,

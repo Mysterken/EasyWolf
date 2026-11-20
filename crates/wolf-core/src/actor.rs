@@ -1612,10 +1612,8 @@ impl EventActor {
             route::STEP_FORWARD => done(self.step(self.body.facing, flags, context)),
             route::JUMP => {
                 let (dx, dy) = (value(&*host, 0), value(&*host, 1));
-                let units = (
-                    dx.wrapping_mul(self.step_units),
-                    dy.wrapping_mul(self.step_units),
-                );
+                let step_units = self.body.step_units.unwrap_or(contact::STEP_UNITS);
+                let units = (dx.wrapping_mul(step_units), dy.wrapping_mul(step_units));
                 let at = self.body.position();
                 let target = HalfPoint {
                     x: at.x.wrapping_add(units.0),
@@ -1932,7 +1930,7 @@ impl EventActor {
             };
             self.face(facing);
             let mover = LandMover {
-                units: self.step_units,
+                units: self.body.step_units.unwrap_or(contact::STEP_UNITS),
                 full_hitbox: self.body.full_hitbox,
             };
             if !context.world.can_land_at(target, mover) {
