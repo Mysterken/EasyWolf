@@ -1035,12 +1035,12 @@ fn command_250_minus_3_reads_follow_the_by_name_flags() {
     let by_index = |op: i32| read_name([1, -3, -3], none, op << 4, STR);
     assert_eq!(read_into(0, by_index(0)).1, "Items");
     assert_eq!(read_into(0, by_index(1)).1, "staleItems");
-    // Field -3, data by name: the row's index; a missing row writes nothing.
+    // Field -3, data by name: the row's index; a missing row writes -1 (Ver 3.40+).
     let row =
         |name: &str, op: i32, dest| read_name([1, 0, -3], ["", name, ""], 0x20000 | op << 4, dest);
     assert_eq!(read_into(7, row("Herb", 0, NUM)).0, 1);
     assert_eq!(read_into(7, row("Herb", 1, NUM)).0, 8);
-    assert_eq!(read_into(7, row("Nope", 0, NUM)).0, 7);
+    assert_eq!(read_into(7, row("Nope", 0, NUM)).0, -1);
     assert_eq!(read_into(7, row("Herb", 0, STR)).1, "stale");
     // Field -3, data by index: the row's name.
     assert_eq!(read_into(0, read_name([1, 1, -3], none, 0, STR)).1, "Herb");
@@ -1048,18 +1048,52 @@ fn command_250_minus_3_reads_follow_the_by_name_flags() {
         read_into(0, read_name([1, 0, -3], none, 0x10, STR)).1,
         "staleStone"
     );
-    // Data -3, field by name: the field's index; a missing field writes nothing.
+    // Data -3, field by name: the field's index; a missing field writes -1 (Ver 3.40+).
     let field =
         |name: &str, op: i32, dest| read_name([1, -3, 0], ["", "", name], 0x40000 | op << 4, dest);
     assert_eq!(read_into(7, field("Price", 0, NUM)).0, 1);
     assert_eq!(read_into(7, field("Item Name", 1, NUM)).0, 7);
-    assert_eq!(read_into(7, field("Nope", 0, NUM)).0, 7);
+    assert_eq!(read_into(7, field("Nope", 0, NUM)).0, -1);
     // Data -3, field by index: the field's name.
     assert_eq!(read_into(0, read_name([1, -3, 1], none, 0, STR)).1, "Price");
     assert_eq!(
         read_into(0, read_name([1, -3, 0], none, 0x10, STR)).1,
         "staleItem Name"
     );
+}
+
+/// Like [`read_into`], with the profile of data adjusted to `adjusted_version`.
+fn read_into_era(adjusted_version: i32, number: i32, command: EventCommand) -> (i32, String) {
+    let mut world = db_world();
+    world.map_info.compat = wolf_core::CompatProfile::from_adjusted_version(adjusted_version, 0xC4);
+    world.variables.set_int(SCOPE, 2_000_000, number);
+    world.variables.set_string(3_000_000, "stale");
+    let world = run_to_end(&[command], world);
+    (v(&world, 0), world.variables.string(0).to_owned())
+}
+
+#[test]
+fn command_250_missing_minus_3_name_reads_minus_one_from_ver_3_40() {
+    const NUM: i32 = 2_000_000;
+    const STR: i32 = 3_000_000;
+    type Build = Box<dyn Fn(i32, i32) -> EventCommand>;
+    let builds: [Build; 3] = [
+        Box::new(|op, dest| read_name([1, 0, -3], ["", "Nope", ""], 0x20000 | op << 4, dest)),
+        Box::new(|op, dest| read_name([1, -3, 0], ["", "", "Nope"], 0x40000 | op << 4, dest)),
+        Box::new(|op, dest| read_name([-1, -3, -3], ["Nope", "", ""], 0x10000 | op << 4, dest)),
+    ];
+    for build in &builds {
+        // `=` gives -1; `+=` applies the operator to -1.
+        assert_eq!(read_into_era(340, 7, build(0, NUM)).0, -1);
+        assert_eq!(read_into_era(340, 7, build(1, NUM)).0, 6);
+        assert_eq!(read_into_era(369, 7, build(0, NUM)).0, -1);
+        // Below 3.40, and into a string variable, the destination is left.
+        assert_eq!(read_into_era(339, 7, build(0, NUM)).0, 7);
+        assert_eq!(
+            read_into_era(340, 7, build(0, STR)),
+            (7, "stale".to_owned())
+        );
+    }
 }
 
 /// Names `Stone` / `Herb` the rows of type 1 ("Items") in both databases.
