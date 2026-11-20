@@ -1113,10 +1113,14 @@ pub struct HudView<'a> {
     pub textures: Option<&'a HashMap<String, Texture>>,
     /// The background download of a streamed game; `None` for any other.
     pub stream: Option<StreamProgress>,
-    /// The engine's faults (missing assets, skipped commands, hangs) so far.
+    /// The engine's hard faults (skipped commands, hangs) so far.
     pub fault_count: usize,
-    /// The newest faults, one line each, oldest first.
+    /// The newest hard faults, one line each, oldest first.
     pub recent_faults: &'a [String],
+    /// The engine's non-fatal warnings (missing sprites or images) so far.
+    pub warning_count: usize,
+    /// The newest warnings, one line each, oldest first.
+    pub recent_warnings: &'a [String],
 }
 
 /// One run of text in one color.
@@ -1286,11 +1290,16 @@ fn engine_sections(view: &HudView<'_>) -> EngineSections {
             ),
         )]),
     ];
-    let mut diagnostics = vec![fault_header(view.fault_count)];
+    let mut diagnostics = vec![fault_header(view.fault_count, view.warning_count)];
     diagnostics.extend(
         view.recent_faults
             .iter()
             .map(|fault| vec![Span::new(WARN, format!("  {fault}"))]),
+    );
+    diagnostics.extend(
+        view.recent_warnings
+            .iter()
+            .map(|warn| vec![Span::new(CAUTION, format!("  {warn}"))]),
     );
     EngineSections {
         performance,
@@ -1347,12 +1356,21 @@ fn card(title: &str, lines: &[Line], narrow: bool) -> Vec<HudRow> {
     rows
 }
 
-/// The `Faults: <count>` line, red once there is one.
-fn fault_header(count: usize) -> Line {
-    vec![
+/// The `Faults: <count>` line, red once there is one, with `  Warnings: <count>` after it
+/// (yellow) while there are non-fatal warnings.
+fn fault_header(fault_count: usize, warning_count: usize) -> Line {
+    let mut line = vec![
         Span::new(LABEL, "Faults: "),
-        Span::new(if count == 0 { VALUE } else { WARN }, count.to_string()),
-    ]
+        Span::new(
+            if fault_count == 0 { VALUE } else { WARN },
+            fault_count.to_string(),
+        ),
+    ];
+    if warning_count > 0 {
+        line.push(Span::new(LABEL, "  Warnings: "));
+        line.push(Span::new(CAUTION, warning_count.to_string()));
+    }
+    line
 }
 
 /// The streamed game's download progress, when the game is streamed.
@@ -2098,6 +2116,13 @@ impl DiagnosticHud {
             text.push_str(&format!("## {}\n", tab.name()));
             text.push_str(&tab_text(tab, view));
             text.push('\n');
+        }
+        if view.warning_count > 0 || !view.recent_warnings.is_empty() {
+            text.push_str(&format!("## Warnings ({})\n", view.warning_count));
+            for warn in view.recent_warnings {
+                text.push_str(warn);
+                text.push('\n');
+            }
         }
         text.push_str(&format!("## Faults ({})\n", view.fault_count));
         for fault in view.recent_faults {

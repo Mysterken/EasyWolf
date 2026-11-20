@@ -170,14 +170,20 @@ impl EngineHost {
     /// Builds the panel's read-only view of the live state and hands it to `f`.
     pub(super) fn with_hud_view<R>(&self, f: impl FnOnce(&HudView<'_>) -> R) -> R {
         let memory = self.hud_memory();
-        let recent: Vec<String> = self
+        let (warnings, faults): (Vec<&EngineFault>, Vec<&EngineFault>) = self
             .faults
             .iter()
-            .rev()
-            .take(HUD_RECENT_FAULTS)
-            .rev()
-            .map(EngineFault::summary)
-            .collect();
+            .partition(|fault| fault.category.is_warning());
+        let newest = |list: &[&EngineFault]| -> Vec<String> {
+            list.iter()
+                .rev()
+                .take(HUD_RECENT_FAULTS)
+                .rev()
+                .map(|fault| fault.summary())
+                .collect()
+        };
+        let recent_faults = newest(&faults);
+        let recent_warnings = newest(&warnings);
         let view = HudView {
             runner: &self.events,
             player: &self.player,
@@ -196,8 +202,10 @@ impl EngineHost {
             },
             textures: Some(&self.picture_textures),
             stream: self.stream,
-            fault_count: self.faults.len(),
-            recent_faults: &recent,
+            fault_count: faults.len(),
+            recent_faults: &recent_faults,
+            warning_count: warnings.len(),
+            recent_warnings: &recent_warnings,
         };
         f(&view)
     }

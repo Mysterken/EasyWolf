@@ -281,7 +281,7 @@ The **Engine** tab is the primary performance, pacing, and host health monitor. 
 | **Interpreter State** | Main Fiber | `Main: Idle` | Main thread interpreter execution state (`Idle`, `Running`, `Yielded`). |
 | **Parallel Execution** | Common & Map Fibers | `Parallel Common: 2 active (38, 47)` | Active background fibers executing concurrently with main event thread. |
 | **Runaway Safety** | Execution Guard | `limit 5000000 per tick` | Automatic loop safety limit preventing frozen frames on infinite while-loops. |
-| **Runtime Diagnostics**| Fault Counter | `Faults: 0` | Subsystem assertion failures, missing asset loads, or opcode decode errors. |
+| **Runtime Diagnostics**| Fault Counter | `Faults: 0` | Hard engine faults (skipped commands, opcode decode errors, hangs). Non-fatal asset gaps (missing character sprites or tileset images) are counted apart as `Faults: 0  Warnings: 4`, with the count in yellow and the newest warnings listed beneath the header; the bug report gains a `## Warnings` section. |
 
 ---
 
