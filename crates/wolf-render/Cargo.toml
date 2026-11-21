@@ -23,7 +23,7 @@ ttf-parser = { version = "0.25", features = ["variable-fonts"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
 thiserror = "2.0"
 # `Color` is plain old data: a pixel buffer is viewed as bytes without copying.
-bytemuck = { version = "1.19", features = ["derive"] }
+bytemuck = { version = "1.19", features = ["derive", "extern_crate_alloc"] }
 
 [dev-dependencies]
 pretty_assertions = "1.4"

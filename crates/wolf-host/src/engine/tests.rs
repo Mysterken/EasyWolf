@@ -3754,6 +3754,83 @@ fn a_video_reports_its_size_and_timing_to_picture_info() {
 }
 
 #[test]
+fn a_loaded_picture_answers_its_size_without_its_file_being_read_again() {
+    let mut memory = crate::files::MemoryFiles::new();
+    let mut png = Vec::new();
+    image::RgbaImage::new(9, 3)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    memory.insert("Picture/A.png", png.clone());
+    memory.insert("Picture/B.png", png);
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(crate::files::open_memory_files(memory));
+    let mut host = EngineHost::new(game);
+    show_picture(&mut host, 1, "Picture/A.png");
+    host.step();
+    assert!(host.picture_textures.contains_key("Picture/A.png"));
+    // Recorded as it loaded: the metrics answer from it.
+    assert_eq!(
+        host.image_dimensions.borrow().get("Picture/A.png"),
+        Some(&Some((9, 3)))
+    );
+    let metrics = host.events.world.metrics.get().unwrap();
+    assert_eq!(metrics.image_size("Picture/A.png"), Some((9, 3)));
+    // Not shown: read from the header, and remembered.
+    assert_eq!(metrics.image_size("Picture/B.png"), Some((9, 3)));
+    assert_eq!(metrics.image_size("Picture/None.png"), None);
+    assert_eq!(
+        host.image_dimensions.borrow().get("Picture/None.png"),
+        Some(&None)
+    );
+}
+
+#[test]
+fn text_pictures_are_kept_while_drawn_and_let_go_when_erased() {
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+    use wolf_core::text_codes::expand;
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let show = |host: &mut EngineHost, id: i32, raw: &str| {
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::Text(expand(raw, |_, _| None)),
+                change: PictureChange {
+                    angle: Some(450),
+                    ..PictureChange::default()
+                },
+            },
+        });
+    };
+    show(&mut host, 1, "Hello");
+    show(&mut host, 2, "World");
+    // The first frame sets the windows' base font size after its pictures: the fonts' state
+    // changes once, and the pictures are laid out again on the next frame.
+    host.render();
+    host.render();
+    assert_eq!(host.text_cache.borrow().len(), 2);
+    let kept = host.framebuffer.clone();
+    host.render();
+    assert!(host.framebuffer == kept, "drawn from the kept pictures");
+    host.text_cache.borrow_mut().clear();
+    host.render();
+    assert!(host.framebuffer == kept, "laid out and drawn anew");
+    erase_picture(&mut host, 2);
+    host.render();
+    assert_eq!(host.text_cache.borrow().len(), 1);
+}
+
+#[test]
+fn the_character_list_keeps_its_allocation_between_frames() {
+    let mut kept: Vec<&'static str> = Vec::with_capacity(32);
+    kept.extend(["a", "b"]);
+    let capacity = kept.capacity();
+    let recycled: Vec<&str> = super::render::recycle(kept);
+    assert!(recycled.is_empty());
+    assert_eq!(recycled.capacity(), capacity);
+}
+
+#[test]
 fn a_loop_video_restarts_and_a_plain_one_holds_its_last_frame() {
     let mut host = host_with_videos(&["Picture/Noise_loop.ogv", "Picture/Hold.ogv"]);
     show_picture(&mut host, 1, "Picture/Noise_loop.ogv");

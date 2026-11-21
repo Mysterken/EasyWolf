@@ -209,16 +209,22 @@ impl TextLayout {
 
     /// This layout cut to what `reveal` shows ([`Self::shown`], [`Self::shown_rubies`]); `None`
     /// keeps all of it. The size stays the whole text's, so the box does not move while the
-    /// text is typed.
+    /// text is typed. [`Self::view`] is the same cut borrowed, without copying.
     pub fn revealed(&self, reveal: Option<Reveal>) -> Self {
+        self.view(reveal).to_layout()
+    }
+
+    /// What `reveal` shows of this layout, borrowed ([`Self::revealed`] without the copies): a
+    /// typewriter redrawn every frame allocates nothing for it.
+    pub fn view(&self, reveal: Option<Reveal>) -> TextView<'_> {
         let (glyphs, images) = self.shown(reveal);
-        Self {
-            glyphs: glyphs.to_vec(),
-            images: images.to_vec(),
-            rubies: self.shown_rubies(reveal).to_vec(),
+        TextView {
+            glyphs,
+            images,
+            rubies: self.shown_rubies(reveal),
             width: self.width,
             height: self.height,
-            image_spans: self.image_spans.get(..images.len()).unwrap_or(&[]).to_vec(),
+            image_spans: self.image_spans.get(..images.len()).unwrap_or(&[]),
         }
     }
 
@@ -234,6 +240,44 @@ impl TextLayout {
             }
             None => &self.rubies,
         }
+    }
+}
+
+/// Part of a [`TextLayout`], borrowed: what a typewriter shows of it ([`TextLayout::view`]). The
+/// size is the whole text's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextView<'a> {
+    /// The placed characters shown.
+    pub glyphs: &'a [PlacedGlyph],
+    /// The placed icons and images shown.
+    pub images: &'a [PlacedImage],
+    /// The placed ruby annotations shown.
+    pub rubies: &'a [PlacedRuby],
+    /// Width of the whole text, in pixels.
+    pub width: u32,
+    /// Height of the whole text, in pixels.
+    pub height: u32,
+    /// For each image shown, its place among the text's image spans.
+    pub image_spans: &'a [usize],
+}
+
+impl TextView<'_> {
+    /// This view copied into a layout of its own.
+    pub fn to_layout(&self) -> TextLayout {
+        TextLayout {
+            glyphs: self.glyphs.to_vec(),
+            images: self.images.to_vec(),
+            rubies: self.rubies.to_vec(),
+            width: self.width,
+            height: self.height,
+            image_spans: self.image_spans.to_vec(),
+        }
+    }
+}
+
+impl<'a> From<&'a TextLayout> for TextView<'a> {
+    fn from(layout: &'a TextLayout) -> Self {
+        layout.view(None)
     }
 }
 
@@ -1341,5 +1385,20 @@ mod tests {
         fonts.set_font_mode(FontMode::Retro);
         assert_eq!(added(&mut fonts, game_dat(true), 6, "a\nb", 1), 3);
         assert_eq!(added(&mut fonts, game_dat(false), 6, "a\nb", 1), 6);
+    }
+
+    #[test]
+    fn a_view_is_the_revealed_layout_borrowed() {
+        let fonts = FontEngine::new();
+        let text = expand("ab\\r[cd,x]e\\i[1]f", |_, _| None);
+        let layout = layout_with_images(&fonts, &text, |_| Some((4, 4)));
+        for chars in 0..=layout.glyphs.len() + 1 {
+            for images in 0..=2 {
+                let reveal = Some(Reveal { chars, images });
+                assert_eq!(layout.view(reveal).to_layout(), layout.revealed(reveal));
+            }
+        }
+        assert_eq!(layout.view(None).to_layout(), layout);
+        assert_eq!(TextView::from(&layout), layout.view(None));
     }
 }

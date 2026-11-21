@@ -480,16 +480,34 @@ pub fn event_entities_indexed<'a>(
     tile_size: u32,
     diagonal_sprites: bool,
 ) -> Vec<RenderEntity<'a>> {
-    events
-        .iter()
-        .enumerate()
-        .filter_map(|(index, event)| {
-            let page = event.pages.get(active_page(index, event)?)?;
-            let actor = actors.get(index);
-            RenderEntity::from_event_page(event, page, actor, textures, shadows, tile_size)
-                .map(|entity| entity.with_diagonal_sprites(diagonal_sprites))
-        })
-        .collect()
+    let mut entities = Vec::new();
+    event_entities_into(
+        &mut entities,
+        (events, actors),
+        active_page,
+        (textures, shadows),
+        tile_size,
+        diagonal_sprites,
+    );
+    entities
+}
+
+/// [`event_entities_indexed`] appended to `entities`, so a caller that keeps the list from frame
+/// to frame reuses its allocation.
+pub fn event_entities_into<'a>(
+    entities: &mut Vec<RenderEntity<'a>>,
+    (events, actors): (&[WolfMapEvent], &[EventActor]),
+    active_page: impl Fn(usize, &WolfMapEvent) -> Option<usize>,
+    (textures, shadows): (&'a HashMap<String, Texture>, &'a [Option<Texture>]),
+    tile_size: u32,
+    diagonal_sprites: bool,
+) {
+    entities.extend(events.iter().enumerate().filter_map(|(index, event)| {
+        let page = event.pages.get(active_page(index, event)?)?;
+        let actor = actors.get(index);
+        RenderEntity::from_event_page(event, page, actor, textures, shadows, tile_size)
+            .map(|entity| entity.with_diagonal_sprites(diagonal_sprites))
+    }));
 }
 
 /// `entities` in drawing order: by [`RenderEntity::bottom_y`] ascending, so

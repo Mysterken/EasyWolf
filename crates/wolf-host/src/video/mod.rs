@@ -80,8 +80,22 @@ pub struct Decoder {
     ncoeffs: Vec<u8>,
     /// The visible picture of the last decoded frame, top-down RGBA.
     rgba: Vec<u8>,
+    /// Lists a frame's decoding fills and empties, kept for their allocations.
+    scratch: Scratch,
     /// Whether `rgba` is out of date.
     rgba_stale: bool,
+}
+
+/// Lists a frame's decoding fills and empties: kept on the [`Decoder`] so the frames after the
+/// first allocate none of them. Their contents never outlive the step that fills them.
+#[derive(Debug, Default)]
+struct Scratch {
+    /// Run-length coded flags: the superblocks' partial and whole flags and the blocks' own.
+    runs: [Vec<bool>; 3],
+    /// Block indices: the coded blocks, or those of a quantizer index.
+    blocks: Vec<usize>,
+    /// The reference frame of each block.
+    refs: Vec<u8>,
 }
 
 impl Decoder {
@@ -119,6 +133,7 @@ impl Decoder {
             ncoeffs: Vec::new(),
             rgba: Vec::new(),
             rgba_stale: true,
+            scratch: Scratch::default(),
         }
     }
 

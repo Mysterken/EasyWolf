@@ -16,6 +16,7 @@
 use crate::camera::Camera2D;
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
+use crate::scratch;
 use crate::texture::{Rect, Texture, mix_bilinear};
 
 /// Zoom percentage at which the map is drawn as it is.
@@ -236,42 +237,47 @@ pub fn zoom_layer_filtered(
         usize::try_from(s).ok().filter(|&s| s < len)
     };
     // The source column of every destination column, worked out once: the same for every row.
-    let columns: Vec<Option<usize>> = (0..width).map(|x| unzoom(x, cx, width)).collect();
-    // A layer of one color (the cleared screen before the map is drawn) looks the same zoomed,
-    // unless the zoom shows past its edge.
-    let one_color = dest
-        .pixels
-        .first()
-        .is_some_and(|&first| dest.pixels.iter().all(|&pixel| pixel == first));
-    if one_color
-        && columns.iter().all(Option::is_some)
-        && (0..height).all(|y| unzoom(y, cy, height).is_some())
-    {
-        return;
-    }
-    let source = dest.clone();
-    // Rows that show the same source row are copied from the one before, not worked out again.
-    let mut previous: Option<Option<usize>> = None;
-    for y in 0..height {
-        let source_y = unzoom(y, cy, height);
-        let row = y * width..(y + 1) * width;
-        if y > 0 && previous == Some(source_y) {
-            dest.pixels
-                .copy_within((y - 1) * width..row.start, row.start);
-            continue;
+    scratch::with_vec(&scratch::ZOOM_COLUMNS, |columns| {
+        columns.extend((0..width).map(|x| unzoom(x, cx, width)));
+        // A layer of one color (the cleared screen before the map is drawn) looks the same
+        // zoomed, unless the zoom shows past its edge.
+        let one_color = dest
+            .pixels
+            .first()
+            .is_some_and(|&first| dest.pixels.iter().all(|&pixel| pixel == first));
+        if one_color
+            && columns.iter().all(Option::is_some)
+            && (0..height).all(|y| unzoom(y, cy, height).is_some())
+        {
+            return;
         }
-        previous = Some(source_y);
-        let source_row = source_y.and_then(|sy| source.pixels.get(sy * width..(sy + 1) * width));
-        let Some(dest_row) = dest.pixels.get_mut(row) else {
-            continue;
-        };
-        for (pixel, column) in dest_row.iter_mut().zip(&columns) {
-            *pixel = source_row
-                .zip(*column)
-                .and_then(|(source_row, sx)| source_row.get(sx).copied())
-                .unwrap_or(outside);
-        }
-    }
+        scratch::with_copy(dest, |dest, source| {
+            // Rows that show the same source row are copied from the one before, not worked
+            // out again.
+            let mut previous: Option<Option<usize>> = None;
+            for y in 0..height {
+                let source_y = unzoom(y, cy, height);
+                let row = y * width..(y + 1) * width;
+                if y > 0 && previous == Some(source_y) {
+                    dest.pixels
+                        .copy_within((y - 1) * width..row.start, row.start);
+                    continue;
+                }
+                previous = Some(source_y);
+                let source_row =
+                    source_y.and_then(|sy| source.pixels.get(sy * width..(sy + 1) * width));
+                let Some(dest_row) = dest.pixels.get_mut(row) else {
+                    continue;
+                };
+                for (pixel, column) in dest_row.iter_mut().zip(columns.iter()) {
+                    *pixel = source_row
+                        .zip(*column)
+                        .and_then(|(source_row, sx)| source_row.get(sx).copied())
+                        .unwrap_or(outside);
+                }
+            }
+        });
+    });
 }
 
 /// The two source indices and the weight (`0..=256`) of the second that destination pixel `d`
@@ -294,6 +300,10 @@ fn zoom_taps(d: usize, c: i64, len: usize, percent: i64) -> Option<(usize, usize
     Some((clamp(floor)?, clamp(floor + 1)?, weight))
 }
 
+/// The two source indices and the weight of the second a destination column or row of a
+/// bilinear zoom blends ([`zoom_taps`]); `None` past the layer.
+pub(crate) type ZoomTap = Option<(usize, usize, u32)>;
+
 /// [`zoom_layer`] with bilinear sampling.
 fn zoom_layer_bilinear(dest: &mut FrameBuffer, center: (i32, i32), percent: i64, outside: Color) {
     let (width, height) = (dest.width as usize, dest.height as usize);
@@ -301,12 +311,22 @@ fn zoom_layer_bilinear(dest: &mut FrameBuffer, center: (i32, i32), percent: i64,
         return;
     }
     let (cx, cy) = (i64::from(center.0), i64::from(center.1));
-    let columns: Vec<_> = (0..width)
-        .map(|x| zoom_taps(x, cx, width, percent))
-        .collect();
-    let rows: Vec<_> = (0..height)
-        .map(|y| zoom_taps(y, cy, height, percent))
-        .collect();
+    scratch::with_vec(&scratch::ZOOM_TAPS, |columns| {
+        scratch::with_vec(&scratch::ZOOM_TAPS, |rows| {
+            columns.extend((0..width).map(|x| zoom_taps(x, cx, width, percent)));
+            rows.extend((0..height).map(|y| zoom_taps(y, cy, height, percent)));
+            zoom_bilinear_with_taps(dest, (columns, rows), outside);
+        });
+    });
+}
+
+/// [`zoom_layer_bilinear`] with the taps of every destination column and row worked out.
+fn zoom_bilinear_with_taps(
+    dest: &mut FrameBuffer,
+    (columns, rows): (&[ZoomTap], &[ZoomTap]),
+    outside: Color,
+) {
+    let width = dest.width as usize;
     // A layer of one color mixes to itself wherever the zoom stays on the layer, so it is only
     // filled (no copy of the layer is made), and left alone when the zoom shows nothing past it
     // or `outside` is that color too.
@@ -317,8 +337,8 @@ fn zoom_layer_bilinear(dest: &mut FrameBuffer, center: (i32, i32), percent: i64,
         if first == outside || on_layer {
             return;
         }
-        for (dest_row, row) in dest.pixels.chunks_exact_mut(width).zip(&rows) {
-            for (pixel, column) in dest_row.iter_mut().zip(&columns) {
+        for (dest_row, row) in dest.pixels.chunks_exact_mut(width).zip(rows) {
+            for (pixel, column) in dest_row.iter_mut().zip(columns) {
                 *pixel = if row.is_some() && column.is_some() {
                     first
                 } else {
@@ -328,8 +348,20 @@ fn zoom_layer_bilinear(dest: &mut FrameBuffer, center: (i32, i32), percent: i64,
         }
         return;
     }
-    let source = dest.clone();
-    for (dest_row, row) in dest.pixels.chunks_exact_mut(width).zip(&rows) {
+    scratch::with_copy(dest, |dest, source| {
+        mix_zoomed_rows(dest, source, (columns, rows), outside);
+    });
+}
+
+/// The rows of a bilinear zoom of `source` written into `dest` (the same size).
+fn mix_zoomed_rows(
+    dest: &mut FrameBuffer,
+    source: &FrameBuffer,
+    (columns, rows): (&[ZoomTap], &[ZoomTap]),
+    outside: Color,
+) {
+    let width = dest.width as usize;
+    for (dest_row, row) in dest.pixels.chunks_exact_mut(width).zip(rows) {
         let Some((y0, y1, wy)) = *row else {
             dest_row.fill(outside);
             continue;
@@ -338,7 +370,7 @@ fn zoom_layer_bilinear(dest: &mut FrameBuffer, center: (i32, i32), percent: i64,
             &source.pixels[y0 * width..(y0 + 1) * width],
             &source.pixels[y1 * width..(y1 + 1) * width],
         );
-        for (pixel, column) in dest_row.iter_mut().zip(&columns) {
+        for (pixel, column) in dest_row.iter_mut().zip(columns) {
             *pixel = match *column {
                 Some((x0, x1, wx)) => {
                     let (t00, t10, t01, t11) = (row0[x0], row0[x1], row1[x0], row1[x1]);

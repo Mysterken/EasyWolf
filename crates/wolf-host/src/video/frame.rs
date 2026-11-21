@@ -3,7 +3,7 @@
 //! indices and coefficient tokens.
 
 use super::bits::BitReader;
-use super::{Decoder, VideoError};
+use super::{Decoder, Scratch, VideoError};
 
 /// What the frame header says.
 #[derive(Debug, Clone, Copy)]
@@ -55,10 +55,12 @@ fn read_runs(
     reader: &mut BitReader<'_>,
     count: usize,
     long: bool,
-) -> Result<Vec<bool>, VideoError> {
-    let mut out = Vec::with_capacity(count);
+    out: &mut Vec<bool>,
+) -> Result<(), VideoError> {
+    out.clear();
+    out.reserve(count);
     if count == 0 {
-        return Ok(out);
+        return Ok(());
     }
     let mut bit = reader.flag()?;
     while out.len() < count {
@@ -78,7 +80,7 @@ fn read_runs(
             !bit
         };
     }
-    Ok(out)
+    Ok(())
 }
 
 pub(super) fn long_run_length(reader: &mut BitReader<'_>) -> Result<usize, VideoError> {
@@ -193,18 +195,19 @@ impl Decoder {
             return Ok(());
         }
         let superblocks = &self.layout.superblocks;
-        let partial = read_runs(reader, superblocks.len(), true)?;
+        let [partial, whole, single] = &mut self.scratch.runs;
+        read_runs(reader, superblocks.len(), true, partial)?;
         let whole_count = partial.iter().filter(|&&flag| !flag).count();
-        let whole = read_runs(reader, whole_count, true)?;
+        read_runs(reader, whole_count, true, whole)?;
         let partial_blocks: usize = superblocks
             .iter()
-            .zip(&partial)
+            .zip(partial.iter())
             .filter(|(_, flag)| **flag)
             .map(|(&(_, len), _)| len as usize)
             .sum();
-        let single = read_runs(reader, partial_blocks, false)?;
+        read_runs(reader, partial_blocks, false, single)?;
         let (mut whole_at, mut single_at) = (0, 0);
-        for (&(_, len), &is_partial) in superblocks.iter().zip(&partial) {
+        for (&(_, len), &is_partial) in superblocks.iter().zip(partial.iter()) {
             if is_partial {
                 self.bcoded
                     .extend_from_slice(&single[single_at..single_at + len as usize]);
@@ -333,12 +336,16 @@ impl Decoder {
     ) -> Result<(), VideoError> {
         self.qiis.clear();
         self.qiis.resize(self.layout.blocks.len(), 0);
+        let Scratch { runs, blocks, .. } = &mut self.scratch;
+        let bits = &mut runs[0];
         for qii in 0..nqis.saturating_sub(1) {
-            let matching: Vec<usize> = (0..self.qiis.len())
-                .filter(|&bi| self.bcoded[bi] && usize::from(self.qiis[bi]) == qii)
-                .collect();
-            let bits = read_runs(reader, matching.len(), true)?;
-            for (bi, bit) in matching.into_iter().zip(bits) {
+            blocks.clear();
+            blocks.extend(
+                (0..self.qiis.len())
+                    .filter(|&bi| self.bcoded[bi] && usize::from(self.qiis[bi]) == qii),
+            );
+            read_runs(reader, blocks.len(), true, bits)?;
+            for (&bi, &bit) in blocks.iter().zip(bits.iter()) {
                 self.qiis[bi] += u8::from(bit);
             }
         }
@@ -357,7 +364,20 @@ impl Decoder {
         self.tis.resize(blocks, 0);
         self.ncoeffs.clear();
         self.ncoeffs.resize(blocks, 0);
-        let coded: Vec<usize> = (0..blocks).filter(|&bi| self.bcoded[bi]).collect();
+        let mut coded = std::mem::take(&mut self.scratch.blocks);
+        coded.clear();
+        coded.extend((0..blocks).filter(|&bi| self.bcoded[bi]));
+        let result = self.read_tokens(reader, &coded);
+        self.scratch.blocks = coded;
+        result
+    }
+
+    /// The token stream of [`Self::read_coefficients`], for the blocks `coded`.
+    fn read_tokens(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        coded: &[usize],
+    ) -> Result<(), VideoError> {
         let luma_blocks = self.layout.luma_blocks;
         let (mut hti_l, mut hti_c) = (0usize, 0usize);
         let mut eobs = 0usize;
@@ -373,7 +393,7 @@ impl Decoder {
                 15..=27 => 3,
                 _ => 4,
             };
-            for &bi in &coded {
+            for &bi in coded {
                 if usize::from(self.tis[bi]) != ti {
                     continue;
                 }

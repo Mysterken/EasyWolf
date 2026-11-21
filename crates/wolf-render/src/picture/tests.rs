@@ -371,6 +371,7 @@ fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
         order: PictureOrder::default(),
         bilinear: false,
         bilinear_cache: None,
+        text_cache: None,
     };
     let mut fb = FrameBuffer::new(8, 4);
     // The host's frame: the scene with the map-object pictures in it,
@@ -3223,6 +3224,7 @@ fn stretched_row(bilinear: bool) -> Vec<u8> {
         order: PictureOrder::default(),
         bilinear,
         bilinear_cache: None,
+        text_cache: None,
     };
     let mut fb = FrameBuffer::new(4, 2);
     for slot in PictureSlot::VER2_STACK {
@@ -3467,6 +3469,7 @@ fn a_bilinear_layer_leaves_the_frame_the_resampled_reference_would() {
         order: PictureOrder::default(),
         bilinear: true,
         bilinear_cache: None,
+        text_cache: None,
     };
     let mut drawn = backdrop(40, 24);
     for slot in PictureSlot::VER2_STACK {
@@ -3651,6 +3654,7 @@ fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
         order: PictureOrder::default(),
         bilinear: true,
         bilinear_cache,
+        text_cache: None,
     };
     let frame = |layer: PictureLayer| {
         let mut drawn = backdrop(40, 24);
@@ -3726,4 +3730,177 @@ fn a_text_picture_draws_only_the_characters_its_typewriter_has_shown() {
     let (_, first_right) = lit_columns(&typed_text(1, 2));
     let (_, both_right) = lit_columns(&typed_text(2, 2));
     assert!(first_right < both_right, "{first_right} < {both_right}");
+}
+
+/// A font engine with the synthetic vector font, base size 12, in `mode`.
+fn vector_fonts(mode: FontMode) -> FontEngine {
+    let mut fonts = FontEngine::new().with_base_size(12);
+    fonts
+        .load_font_bytes(0, &crate::test_support::synthetic_font("Test Sans"))
+        .unwrap();
+    fonts.set_font_mode(mode);
+    fonts.set_shadow_variable(1);
+    fonts
+}
+
+/// Picture 1 showing `raw` with `change`, drawn on a backdrop at `scale` through `cache`.
+fn text_frame(
+    (fonts, icons): (&FontEngine, &InlineImages),
+    pictures: &Pictures,
+    scale: u32,
+    cache: Option<&RefCell<TextPictureCache>>,
+) -> FrameBuffer {
+    let textures = HashMap::new();
+    let layer = PictureLayer {
+        fonts,
+        pictures,
+        textures: &textures,
+        images: icons,
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale,
+        order: PictureOrder::default(),
+        bilinear: false,
+        bilinear_cache: None,
+        text_cache: cache,
+    };
+    let mut drawn = backdrop(96 * scale, 48 * scale);
+    for slot in PictureSlot::VER2_STACK {
+        layer.draw(&mut drawn, slot);
+    }
+    if let Some(cache) = cache {
+        cache.borrow_mut().end_frame();
+    }
+    drawn
+}
+
+#[test]
+fn cached_text_pictures_draw_the_pixels_of_uncached_ones() {
+    // Plain, zoomed, turned and typed text pictures, on the surface and on the retro
+    // logical layer: the frame that builds an entry and the frames drawn from it match a
+    // frame laid out and drawn anew.
+    let looks = [
+        PictureChange::default(),
+        PictureChange {
+            zoom_width: Some(150),
+            zoom_height: Some(80),
+            ..PictureChange::default()
+        },
+        PictureChange {
+            angle: Some(450),
+            ..PictureChange::default()
+        },
+    ];
+    let raw = "\\E\\wE[2]\\cE[1]Ab\\i[2]\nc\\r[x,y]";
+    let icons = HashMap::from([(InlineImage::Icon(2), solid(4, 4, Color::RED))]);
+    for (mode, scale) in [
+        (FontMode::Smooth, 1),
+        (FontMode::Smooth, 2),
+        (FontMode::Retro, 2),
+    ] {
+        let fonts = vector_fonts(mode);
+        for look in &looks {
+            let mut pictures = Pictures::new();
+            let change = PictureChange {
+                x: Some(20),
+                y: Some(10),
+                anchor: Some(Anchor::Center),
+                ..look.clone()
+            };
+            show(
+                &mut pictures,
+                1,
+                PictureSource::Text(expand(raw, |_, _| None)),
+                change,
+            );
+            let direct = text_frame((&fonts, &icons), &pictures, scale, None);
+            assert_ne!(
+                direct,
+                backdrop(96 * scale, 48 * scale),
+                "{mode:?} {look:?}"
+            );
+            let cache = RefCell::new(TextPictureCache::new());
+            for round in 0..3 {
+                let cached = text_frame((&fonts, &icons), &pictures, scale, Some(&cache));
+                assert!(
+                    cached == direct,
+                    "{mode:?} x{scale} {look:?}, frame {round}"
+                );
+                assert_eq!(cache.borrow().len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_kept_text_picture_follows_its_text_fonts_icons_and_erasure() {
+    let mut fonts = vector_fonts(FontMode::Smooth);
+    let mut icons = HashMap::new();
+    let mut pictures = Pictures::new();
+    let rotated = |raw: &str| {
+        (
+            PictureSource::Text(expand(raw, |_, _| None)),
+            PictureChange {
+                angle: Some(300),
+                ..at(30, 20)
+            },
+        )
+    };
+    let (source, change) = rotated("Ab\\i[2]");
+    show(&mut pictures, 1, source, change);
+    let cache = RefCell::new(TextPictureCache::new());
+    let check = |fonts: &FontEngine, icons: &InlineImages, pictures: &Pictures, what: &str| {
+        let direct = text_frame((fonts, icons), pictures, 1, None);
+        let cached = text_frame((fonts, icons), pictures, 1, Some(&cache));
+        assert!(cached == direct, "{what}");
+    };
+    check(&fonts, &icons, &pictures, "first frame");
+    // The icon loads: the layout makes room for it.
+    icons.insert(InlineImage::Icon(2), solid(6, 6, Color::BLUE));
+    check(&fonts, &icons, &pictures, "icon loaded");
+    // Another text under the same ID.
+    let (source, change) = rotated("Zz");
+    show(&mut pictures, 1, source, change);
+    check(&fonts, &icons, &pictures, "new text");
+    // The fonts' shadow and thickness change.
+    fonts.set_shadow_variable(3);
+    check(&fonts, &icons, &pictures, "shadow");
+    fonts.set_thickness_variable(9);
+    check(&fonts, &icons, &pictures, "thickness");
+    // Erased: the entry goes with the frame that no longer draws it.
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Erase { duration: 0 },
+    });
+    check(&fonts, &icons, &pictures, "erased");
+    assert!(cache.borrow().is_empty());
+}
+
+#[test]
+fn mixed_z_orders_draw_by_z_order_then_id_without_a_list() {
+    // The scratch order list sorts (z_order, id) pairs; a later call reuses it.
+    let red = solid(4, 4, Color::RED);
+    let blue = solid(4, 4, Color::BLUE);
+    let images = textures(&[("r.png", red), ("b.png", blue)]);
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 1, file("r.png"), at(0, 0));
+    show(&mut pictures, 2, file("b.png"), at(0, 0));
+    effect(&mut pictures, 2, PictureEffect::ZOrder(-1));
+    for _ in 0..2 {
+        let mut fb = FrameBuffer::new(4, 4);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        assert_eq!(
+            fb.get_pixel(0, 0),
+            Some(Color::RED),
+            "picture 2 is under picture 1"
+        );
+    }
 }

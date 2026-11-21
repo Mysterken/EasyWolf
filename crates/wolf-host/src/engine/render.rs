@@ -422,6 +422,8 @@ impl EngineHost {
         if self.render_scene() {
             self.render_windows();
             self.render_late_pictures();
+            // Every picture of the frame is drawn: the text pictures it did not draw are let go.
+            self.text_cache.get_mut().end_frame();
             // Game.exe blends the frozen screen over the whole frame, windows and the pictures
             // from 100,000 included (its draw comes after the scene's, whose tail
             // draws them): a load at boot fades the saved scene in from black instead of
@@ -471,6 +473,7 @@ impl EngineHost {
             order: self.picture_order,
             bilinear: self.picture_bilinear,
             bilinear_cache: Some(&self.bilinear_cache),
+            text_cache: Some(&self.text_cache),
         }
         .draw(shown, PictureSlot::AfterWindows);
     }
@@ -512,12 +515,13 @@ impl EngineHost {
         let events = &self.events;
         let diagonal_sprites = events.character_settings.diagonal_sprites;
         let pattern_count = u32::from(events.character_settings.pattern_count);
-        let mut entities = event_entities_indexed(
-            &self.map.events,
-            &self.events.actors,
+        // Last frame's list, emptied, for its allocation.
+        let mut entities = recycle(std::mem::take(&mut self.entity_scratch));
+        event_entities_into(
+            &mut entities,
+            (&self.map.events, &self.events.actors),
             |index, event| events.shown_page_index_at(index, event),
-            &self.event_textures,
-            &self.shadow_textures,
+            (&self.event_textures, &self.shadow_textures),
             self.tile_size,
             diagonal_sprites,
         );
@@ -647,6 +651,7 @@ impl EngineHost {
             order: self.picture_order,
             bilinear: self.picture_bilinear,
             bilinear_cache: Some(&self.bilinear_cache),
+            text_cache: Some(&self.text_cache),
         };
         let zoom = &self.events.world.map_zoom;
         let nominal = (self.framebuffer.width, self.framebuffer.height);
@@ -765,6 +770,7 @@ impl EngineHost {
         if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
             apply_screen_flash(shown, color, alpha);
         }
+        self.entity_scratch = recycle(entities);
         true
     }
 
@@ -848,11 +854,17 @@ impl EngineHost {
             },
             FrameBuffer::new(0, 0),
         );
+        // The logical frame and its copy are last frame's, for their allocations.
+        let (mut logical, mut before) = std::mem::take(&mut self.retro_frames);
         let presentation = retro.then(|| {
-            let logical = target.downscale_nearest(enlargement);
-            std::mem::replace(&mut target, logical)
+            target.downscale_nearest_into(enlargement, &mut logical);
+            std::mem::replace(&mut target, std::mem::take(&mut logical))
         });
-        let drawn_over = retro.then(|| target.clone());
+        let drawn_over = retro.then(|| {
+            before.clone_from(&target);
+            before
+        });
+        let kept_glyphs = std::mem::take(&mut self.deferred_glyphs);
         // Not borrowed from `self`, which the window looks need.
         let font_engine = Rc::clone(&self.fonts);
         // The windows start their text at system variable 8, not at
@@ -932,17 +944,20 @@ impl EngineHost {
             }
         };
         let glyphs = if retro {
-            Some(fonts.defer_glyphs(|| draw(&mut target)))
+            fonts.defer_glyphs_into(kept_glyphs, || draw(&mut target))
         } else {
             draw(&mut target);
-            None
+            kept_glyphs
         };
+        let mut kept = (logical, FrameBuffer::default());
         if let (Some(mut presentation), Some(before)) = (presentation, drawn_over) {
             presentation.enlarge_changes(&before, &target, enlargement);
-            fonts.draw_enlarged(&mut presentation, &glyphs.unwrap_or_default(), enlargement);
-            target = presentation;
+            fonts.draw_enlarged(&mut presentation, &glyphs, enlargement);
+            kept = (std::mem::replace(&mut target, presentation), before);
         }
         drop(fonts);
+        self.retro_frames = kept;
+        self.deferred_glyphs = glyphs;
         *(if enlargement > 1 {
             &mut self.presentation
         } else {
@@ -1032,4 +1047,13 @@ pub(super) fn draw_extended_scene(
         );
     }
     apply_screen_tone(frame, tone);
+}
+
+/// An empty list with `items`' allocation, for items of another lifetime: the list of the
+/// characters drawn borrows the frame's textures, and is kept between frames emptied. (Collecting
+/// an emptied vector's iterator into a vector of a type of the same size and alignment reuses its
+/// allocation.)
+pub(super) fn recycle<T, U>(mut items: Vec<T>) -> Vec<U> {
+    items.clear();
+    items.into_iter().filter_map(|_| None).collect()
 }

@@ -257,6 +257,11 @@ impl EngineHost {
             match texture {
                 Some(texture) => {
                     self.bilinear_cache.get_mut().invalidate(&file);
+                    // Loaded from the file the picture metrics read: its size is the one they
+                    // would find.
+                    self.image_dimensions
+                        .borrow_mut()
+                        .insert(file.clone(), Some((texture.width, texture.height)));
                     self.picture_textures.insert(file, texture);
                 }
                 // One still downloading is asked for again next frame.
@@ -341,7 +346,7 @@ impl EngineHost {
     /// - [`MemoryPressureLevel::Moderate`] drops the pictures not shown for ten seconds (600
     ///   ticks).
     /// - [`MemoryPressureLevel::Critical`] and [`MemoryPressureLevel::Hidden`] drop every picture
-    ///   off the scene and the glyph caches.
+    ///   off the scene, the glyph caches and the text pictures kept.
     ///
     /// Returns how many pictures it dropped.
     pub fn trim_memory(&mut self, level: MemoryPressureLevel) -> usize {
@@ -355,6 +360,7 @@ impl EngineHost {
         }
         if level != MemoryPressureLevel::Moderate {
             self.fonts.borrow().trim_glyph_caches();
+            self.text_cache.get_mut().clear();
         }
         dropped
     }

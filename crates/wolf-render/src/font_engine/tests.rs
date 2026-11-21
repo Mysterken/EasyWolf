@@ -1056,3 +1056,118 @@ fn a_face_with_a_short_win_cell_is_measured_at_the_size_gdi_gives_it() {
     // The cell is not the line: the glyph still sits on the line of the size asked.
     assert_eq!(fonts_with_win_cell(702, 234).cell_height(0, 'm', 11), 11);
 }
+
+/// [`Raster::dilated`] as the disc of offsets it grows by is defined: every cell the maximum
+/// coverage of the cells within `radius` of it.
+fn dilated_by_disc(raster: &Raster, radius: u8) -> Vec<u8> {
+    let r = i32::from(radius);
+    let grow = usize::from(radius);
+    let width = raster.width + 2 * grow;
+    let mut coverage = vec![0u8; width * (raster.height + 2 * grow)];
+    for (index, &ink) in raster.coverage.iter().enumerate() {
+        let (col, row) = (index % raster.width, index / raster.width);
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dy * dy <= r * r {
+                    let x = usize::try_from(i32::try_from(col + grow).unwrap() + dx).unwrap();
+                    let y = usize::try_from(i32::try_from(row + grow).unwrap() + dy).unwrap();
+                    let slot = &mut coverage[y * width + x];
+                    *slot = (*slot).max(ink);
+                }
+            }
+        }
+    }
+    coverage
+}
+
+#[test]
+fn borders_grow_glyphs_by_the_disc_of_their_radius() {
+    // A small glyph of varied coverage, grown by every border width.
+    let coverage: Vec<u8> = (0..35u8).map(|i| i.wrapping_mul(53) % 7 * 40).collect();
+    let raster = Raster {
+        xmin: 2,
+        ymin: -3,
+        width: 5,
+        height: 7,
+        coverage,
+    };
+    for radius in 1..=MAX_BORDER_WIDTH {
+        let grown = raster.dilated(radius);
+        let r = usize::from(radius);
+        assert_eq!((grown.width, grown.height), (5 + 2 * r, 7 + 2 * r));
+        assert_eq!(
+            (grown.xmin, grown.ymin),
+            (2 - i32::from(radius), -3 - i32::from(radius))
+        );
+        assert_eq!(
+            grown.coverage,
+            dilated_by_disc(&raster, radius),
+            "radius {radius}"
+        );
+    }
+}
+
+#[test]
+fn a_full_glyph_cache_keeps_the_glyphs_still_drawn() {
+    let mut cache = GlyphCache::default();
+    let glyph = || Raster {
+        xmin: 0,
+        ymin: 0,
+        width: 0,
+        height: 0,
+        coverage: Vec::new(),
+    };
+    let key = |n: usize| (0, 'a', i32::try_from(n).unwrap(), 0);
+    let kept = cache.get_or_insert_with(key(0), glyph);
+    // Twice a generation of other glyphs, glyph 0 drawn between them all along.
+    for n in 1..=2 * GlyphCache::GENERATION {
+        cache.get_or_insert_with(key(n), glyph);
+        let again = cache.get_or_insert_with(key(0), || unreachable!("glyph 0 was dropped"));
+        assert!(Arc::ptr_eq(&kept, &again));
+        assert!(cache.len() <= CACHE_LIMIT);
+    }
+    // Glyph 1, not drawn since, aged out.
+    let mut rasterized = false;
+    cache.get_or_insert_with(key(1), || {
+        rasterized = true;
+        glyph()
+    });
+    assert!(rasterized);
+}
+
+#[test]
+fn the_generation_changes_only_when_a_setting_does() {
+    let mut fonts = FontEngine::new();
+    let start = fonts.generation();
+    fonts.set_base_size(DEFAULT_BASE_FONT_SIZE);
+    fonts.set_shadow_variable(0);
+    fonts.set_thickness_variable(DEFAULT_FONT_THICKNESS);
+    fonts.set_message_spacing(fonts.message_spacing);
+    fonts.set_font_mode(fonts.font_mode());
+    fonts.set_palette(Vec::new());
+    fonts.set_picture_text(fonts.picture_text());
+    assert_eq!(fonts.generation(), start, "the same values change nothing");
+    let mut seen = vec![start];
+    let mut changed = |fonts: &FontEngine, what: &str| {
+        assert!(!seen.contains(&fonts.generation()), "{what}");
+        seen.push(fonts.generation());
+    };
+    fonts.set_base_size(20);
+    changed(&fonts, "base size");
+    fonts.set_shadow_variable(2);
+    changed(&fonts, "shadow");
+    fonts.set_thickness_variable(8);
+    changed(&fonts, "thickness");
+    fonts.set_message_spacing(7);
+    changed(&fonts, "message spacing");
+    fonts.set_font_mode(FontMode::Retro);
+    changed(&fonts, "font mode");
+    fonts.set_palette(vec![Color::RED]);
+    changed(&fonts, "palette");
+    fonts.set_picture_text(PictureText::Vector { threshold: 1 });
+    changed(&fonts, "picture text");
+    fonts
+        .load_font_bytes(0, &synthetic_font("Test Sans"))
+        .unwrap();
+    changed(&fonts, "font");
+}
