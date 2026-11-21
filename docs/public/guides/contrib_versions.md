@@ -98,7 +98,7 @@ When an upstream trace confirms that an older (or newer) WOLF RPG Editor build i
    Define the version threshold constant, add a clearly documented `bool` field to `CompatProfile`, and derive it inside `CompatProfile::from_adjusted_version`. Keep `CompatProfile::default()` aligned with `CompatProfile::latest()`.
 
 2. **Wire the flag through existing `CompatProfile` plumbing:**
-   Consume `compat.<your_flag>` inside the owning subsystem (`event.rs`, `picture.rs`, `tile_passability.rs`, `actor.rs`, etc.). When `EngineHost` boots or transfers data, it pushes `loaded.system_info` compat state atomically into the runner.
+   Consume `compat.<your_flag>` inside the owning subsystem (`event/`, `picture/`, `tile_passability.rs`, `actor/`, etc.). When `EngineHost` boots or transfers data, it pushes `loaded.system_info` compat state atomically into the runner.
 
 3. **Write paired unit tests for both eras:**
    Use `CompatProfile`'s named presets (`v200()`, `v224()`, `v300()`, `v330()`, `v369()`, `latest()`) to prove **both** that the legacy era triggers the quirk and that `latest()` stays unchanged:

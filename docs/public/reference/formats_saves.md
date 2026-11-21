@@ -36,7 +36,7 @@ graph TD
 ```
 
 1. **Container Layer (`crates/wolf-parsers/src/save_cipher.rs`):** Strips the 20-byte header envelope, verifies checksums, unwinds MSVCRT LCG / MT19937 masks, and decompresses LZ4 blocks to payload bytes via `NativeSaveCipher`.
-2. **State Serialization Stream (`crates/wolf-core/src/native_stream.rs` and `crates/wolf-core/src/save.rs`):** Decodes the payload into the lossless `NativeStream` tree and projects it into the engine's `SaveData`.
+2. **State Serialization Stream (`crates/wolf-core/src/native_stream/` and `crates/wolf-core/src/save/`):** Decodes the payload into the lossless `NativeStream` tree and projects it into the engine's `SaveData`.
 
 ## Native Container Header & Stream Encoding
 

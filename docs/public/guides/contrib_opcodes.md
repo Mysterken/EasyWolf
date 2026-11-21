@@ -155,7 +155,7 @@ Each opcode handler receives:
 
 When implementing a new opcode or fixing a behavior discrepancy:
 
-1. **Locate the Handler:** Commands are dispatched by one `match` in `crates/wolf-core/src/interpreter/mod.rs`, with helper modules organized by functional area (`opcodes_control.rs`, `opcodes_variable.rs`, `opcodes_picture.rs`, `opcodes_audio.rs`). See the *wolf-core* section of [Codebase Architecture & Internals](../codebase_internals.md) for module mappings.
+1. **Locate the Handler:** Commands are dispatched by one `match` in `EventInterpreter::resume` (`crates/wolf-core/src/interpreter/dispatch.rs`), with helper modules organized by functional area (`opcodes_control.rs`, `opcodes_numeric.rs`, `opcodes_string.rs`, `opcodes_info.rs`, `opcodes_database.rs`, `opcodes_picture.rs`, `opcodes_audio.rs`). A new helper keeps every function under the complexity limits of `just lint-complexity`. See the *wolf-core* section of [Codebase Architecture & Internals](../codebase_internals.md) for module mappings.
 
 2. **Register the Command:** Add an `OPCODE_*` constant and a dispatch arm in `crates/wolf-core/src/interpreter/mod.rs`. A command without a dispatch arm is skipped and reported as unsupported. Also add the constant to `is_known_opcode` in `crates/wolf-host/examples/audit_game_static.rs` (the code behind `just audit-static`); otherwise the static audit reports the new command as unknown.
 

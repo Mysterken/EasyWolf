@@ -16,6 +16,7 @@
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` has no warnings.
 - [ ] `just wasm-check` passes (core, host and web still build for `wasm32`).
 - [ ] `python3 tools/lint_boundaries.py` is clean (no gameplay logic in a front end).
+- [ ] `python3 tools/lint_complexity.py` is clean (no source file over 1,200 production lines, no function over a cognitive or cyclomatic complexity of 25).
 - [ ] The commit headers are Conventional Commits (`type(scope): subject`).
 
 ## Tests
