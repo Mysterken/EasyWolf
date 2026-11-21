@@ -11,6 +11,12 @@
 //! takes another one. A pool keeps at most [`POOL_DEPTH`] buffers and drops any larger than
 //! [`MAX_KEPT_BYTES`], so it never holds more than a few screens.
 
+// Every pool below is initialized `const` already; the lint misfires on the Android target.
+#![allow(
+    clippy::missing_const_for_thread_local,
+    reason = "a false positive on the Android target: every initializer below is `const` already"
+)]
+
 use std::cell::RefCell;
 use std::thread::LocalKey;
 
@@ -89,6 +95,8 @@ thread_local! {
     pub(crate) static PICTURE_ORDER: Pool<Vec<(i32, i32)>> = const { Pool::new() };
     /// Two-tap columns of a bilinear stretch.
     pub(crate) static BILINEAR_TAPS: Pool<Vec<BilinearTap>> = const { Pool::new() };
+    /// One resampled row of a bilinear blit ([`crate::texture::blit_bilinear`]).
+    pub(crate) static COLORS: Pool<Vec<Color>> = const { Pool::new() };
     /// Two-tap columns and rows of a bilinear zoom.
     pub(crate) static ZOOM_TAPS: Pool<Vec<crate::zoom::ZoomTap>> = const { Pool::new() };
 }
