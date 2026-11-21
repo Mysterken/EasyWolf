@@ -68,7 +68,7 @@ Passability is evaluated by combining three sources:
    - **Star Overhead Tiles (`STAR_ABOVE = 0x10`):** Renders above characters; collision still checks the tile's own blocking flags unless `MATCH_LAYER_BELOW` is also set.
    - **Match Below (`MATCH_LAYER_BELOW = 0x200`):** Checks the tile's own blocking flags first, and if unblocked, delegates passability resolution to the underlying tile layer.
    - **Counter Flag (`COUNTER = 0x80`):** Marks low counter obstacles that allow Action Key event triggers to interact across them.
-   - **Quarter-Tile Precision (`QUARTER_TILE = 0x20`):** Subdivides the tile into 8x8 sub-quadrant collision boundaries.
+   - **Quarter-Tile Precision (`QUARTER_TILE = 0x20`):** Subdivides the tile into 8x8 sub-quadrant collision boundaries; each of the four low bits blocks one quarter. Half-tile movement tests the quarter under the character. Whole-tile movement (the one-tile step unit) reads the tile as a unit: with the attribute set, any blocked quarter closes the tile on all four edges, entering and leaving, and with no quarter blocked it is open.
 2. **Terrain Tags:** Numeric bytes (`0..=255`) assigned per tile slot for game script queries (e.g. footstep sounds, damage zones, or encounter tables), separate from physical collision.
 3. **Event Hitboxes:** Solid map events block player and NPC movement unless marked as `Through` (passable).
 

@@ -700,6 +700,40 @@ fn quarter_tiles_block_by_quarter() {
 }
 
 #[test]
+fn whole_tile_steps_refuse_a_quarter_tile_with_a_quarter_blocked_from_every_side() {
+    // A fence column at (1, 1): quarter attribute, top-left and bottom-left
+    // quarters blocked (0x2A). Entering it from the left edge or the right
+    // edge, or from above or below, is refused alike.
+    const FENCE: u32 = 6;
+    const OPEN_QUARTERS: u32 = 7;
+    let mut ground = [FLOOR; 9];
+    ground[3 + 1] = FENCE;
+    let map = map(3, 3, &[&ground]);
+    let tileset = tileset(&[
+        (FENCE, QUARTER_TILE | UP_BLOCKED | LEFT_BLOCKED),
+        (OPEN_QUARTERS, QUARTER_TILE),
+    ]);
+    let world = MapCollision::new(&map, &tileset);
+    assert!(!world.is_passable(0, 1, Direction::Right), "from the left");
+    assert!(!world.is_passable(2, 1, Direction::Left), "from the right");
+    assert!(!world.is_passable(1, 0, Direction::Down), "from above");
+    assert!(!world.is_passable(1, 2, Direction::Up), "from below");
+    // Leaving the fence tile is refused too.
+    assert!(!world.is_passable(1, 1, Direction::Left));
+    assert!(!world.is_passable(1, 1, Direction::Right));
+
+    // A quarter tile with no quarter blocked is open on every side.
+    let mut ground = [FLOOR; 9];
+    ground[3 + 1] = OPEN_QUARTERS;
+    let map = self::map(3, 3, &[&ground]);
+    let world = MapCollision::new(&map, &tileset);
+    assert!(world.is_passable(0, 1, Direction::Right));
+    assert!(world.is_passable(2, 1, Direction::Left));
+    assert!(world.is_passable(1, 0, Direction::Down));
+    assert!(world.is_passable(1, 2, Direction::Up));
+}
+
+#[test]
 fn counters_near_a_half_position_read_six_points() {
     // Settings byte 8 = 0: (x + {−1, 0, 1},
     // y + {0, 1}).
