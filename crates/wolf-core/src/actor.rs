@@ -108,6 +108,7 @@ struct ForcedRoute {
 /// opacity, patterns, height) and so ends the frame it runs in, with no step, wait or jump.
 fn is_settings_route(route: &MovementRoute) -> bool {
     route.flags & ROUTE_REPEAT == 0
+        && !route.commands.is_empty()
         && route.commands.iter().all(|command| {
             matches!(
                 command.id,
@@ -1994,8 +1995,12 @@ impl EventActor {
         turn_first: bool,
         context: &RouteContext<'_, C>,
     ) -> bool {
+        // Resolved once, from the facing before the step: with 4-direction sheets a diagonal
+        // step never faces a diagonal.
+        let facing =
+            direction.resolve_step_facing(self.body.facing, context.settings.diagonal_sprites);
         if turn_first {
-            self.face(direction);
+            self.face(facing);
         }
         let duration = self.step_ticks();
         // A pass-through character is held by the map's edge only.
@@ -2008,10 +2013,10 @@ impl EventActor {
             self.body.begin_step(direction, duration, context.world)
         };
         if started {
-            self.face(direction);
+            self.face(facing);
             self.idle_frames = 0;
         } else if turn_first {
-            self.face(direction);
+            self.face(facing);
             self.pushing = true;
         }
         self.record_step(direction, started);

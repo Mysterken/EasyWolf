@@ -121,6 +121,29 @@ impl Direction {
         }
     }
 
+    /// The facing a step toward `self` leaves a character that faces `current`.
+    /// With diagonal sprites the step's own direction; with 4-direction
+    /// sheets never a diagonal: the horizontal part when `current` is its
+    /// opposite, else the vertical part. A cardinal step always faces itself.
+    pub const fn resolve_step_facing(self, current: Self, diagonal_sprites: bool) -> Self {
+        if diagonal_sprites {
+            return self;
+        }
+        match self.components() {
+            Some((horizontal, vertical)) => {
+                if matches!(
+                    (current, horizontal.opposite()),
+                    (Self::Left, Self::Left) | (Self::Right, Self::Right)
+                ) {
+                    horizontal
+                } else {
+                    vertical
+                }
+            }
+            None => self,
+        }
+    }
+
     /// Row of this facing in a character sprite sheet, within its half (see
     /// [`Self::sheet_facing`]): 0 down, 1 left, 2 right, 3 up in the cardinal
     /// half; 0 down-left, 1 down-right, 2 up-left, 3 up-right in the diagonal half.

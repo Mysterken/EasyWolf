@@ -183,6 +183,10 @@ pub struct Player {
     /// 35); off, the steps leave the cycle where it stands. The runner keeps it equal to the
     /// hero's option ([`crate::actor::EventActor::hero`]).
     pub walk_animation: bool,
+    /// Whether the hero's sheet has diagonal facings (`Game.dat` settings byte 1 = 8). Off, a
+    /// diagonal step faces a cardinal direction ([`Direction::resolve_step_facing`]). The runner
+    /// keeps it equal to its character settings; a bare player defaults to on.
+    pub diagonal_sprites: bool,
 }
 
 impl Player {
@@ -228,6 +232,7 @@ impl Player {
             animation_frequency: DEFAULT_ANIMATION_FREQUENCY,
             pattern_count: DEFAULT_PATTERN_COUNT,
             walk_animation: true,
+            diagonal_sprites: true,
         }
     }
 
@@ -885,9 +890,11 @@ impl Player {
     /// Faces `direction` and starts a step if the way is open; a blocked step
     /// turns the player in place. A blocked diagonal slides along whichever
     /// of its cardinal parts is open (vertical first), still facing the
-    /// diagonal (Game.exe walks the diagonal sprite along the wall).
+    /// diagonal (Game.exe walks the diagonal sprite along the wall). The
+    /// facing follows [`Direction::resolve_step_facing`]: without diagonal
+    /// sprites it is never a diagonal.
     fn try_step<C: CollisionWorld>(&mut self, direction: Direction, collision: &C) {
-        self.facing = direction;
+        self.facing = direction.resolve_step_facing(self.facing, self.diagonal_sprites);
         let slides = direction
             .components()
             .map(|(horizontal, vertical)| [vertical, horizontal]);

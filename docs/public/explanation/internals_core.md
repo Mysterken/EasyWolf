@@ -221,7 +221,7 @@ Movement and pathing in `player.rs` and `collision.rs` follow strict half-tile g
 
 2. **8-Direction Wall Sliding:**
    - When moving diagonally (e.g. `UpLeft`) into a wall, the engine decomposes the movement vector into orthogonal axes.
-   - **Vertical Priority:** If both diagonal components cannot proceed, the vertical direction (`Up`) is tested first, followed by the horizontal direction (`Left`). Facing direction remains diagonal during the slide.
+   - **Vertical Priority:** If both diagonal components cannot proceed, the vertical direction (`Up`) is tested first, followed by the horizontal direction (`Left`). With 8-direction sheets, facing remains diagonal during the slide; with 4-direction sheets, diagonal steps resolve to a cardinal facing (`horizontal` if currently facing `horizontal.opposite()`, else `vertical`).
 
 3. **Chained-Step Cancellation:**
    - When a player reaches a tile boundary with no directional key held, any pending chained step is canceled immediately (`cancel_unstarted_chained_step`), preventing overshoot.

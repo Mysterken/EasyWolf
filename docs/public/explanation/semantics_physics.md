@@ -47,7 +47,7 @@ flowchart TD
 1. **Diagonal Test:** The engine first tests whether the diagonal destination tile is passable (both L-shaped cardinal detours must be open).
 2. **Vertical Decomposition:** If the diagonal is blocked, the engine decomposes the movement vector and attempts a **vertical slide first** along the open vertical axis.
 3. **Horizontal Fallback:** If the vertical path is also blocked, the engine attempts the horizontal cardinal step.
-4. **Facing Preservation:** While sliding along the wall, the actor retains their original diagonal facing direction.
+4. **Facing Resolution:** With 8-direction character sheets (`Game.dat` settings byte 1 = `8`), the actor retains their diagonal facing direction while sliding; with 4-direction sheets, diagonal steps resolve to a cardinal facing (`horizontal` if currently facing `horizontal.opposite()`, else `vertical`).
 5. **Diagonal Bump Reporting:** When sliding along an open wall axis, `Player::walk` reports the blocked diagonal target in `bumped`, triggering any Player Touch events positioned on the blocked obstacle even as the actor slides.
 
 *(Verified in `Player::try_step` and unit tests in `wolf-core::player::tests`; route commands also apply avoidance heuristics)*.

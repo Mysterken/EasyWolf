@@ -1130,6 +1130,33 @@ fn an_empty_route_is_cleared_at_once_even_with_repeat() {
 }
 
 #[test]
+fn an_empty_route_replaces_a_repeating_jump_route_after_the_jump_lands() {
+    let (m, t) = floor();
+    let tiles = MapCollision::new(&m, &t);
+    let context = context(&tiles, (4, 6));
+    let mut host = DetachedHost;
+    let mut hero = resting_hero();
+    let jump = forced(ROUTE_SKIP | ROUTE_REPEAT, vec![cmd(route::JUMP, &[0, 0])]);
+    hero.start_forced_route(jump, None, &context, &mut host);
+    assert!(hero.jump > 0, "the repeating route is in the air");
+    // Not a settings-only route: the empty route replaces the running one.
+    let empty = forced(ROUTE_SKIP | ROUTE_WAIT, Vec::new());
+    hero.start_forced_route(empty, None, &context, &mut host);
+    assert!(hero.has_forced_route(), "held until the jump lands");
+    assert_eq!(hero.forced_route().map(|r| r.commands.len()), Some(0));
+    for _ in 0..40 {
+        hero.tick_hero(&context, &mut host);
+        if hero.jump == 0 {
+            break;
+        }
+        assert!(hero.has_forced_route(), "still waiting in the air");
+    }
+    hero.tick_hero(&context, &mut host);
+    assert_eq!(hero.jump, 0, "the repeat never jumped again");
+    assert!(!hero.has_forced_route());
+}
+
+#[test]
 fn a_restored_route_index_resumes_the_page_route_where_it_stood() {
     // One command: move speed 1. A fresh event runs it; one restored
     // past it (a save taken at the route's end) does not.
