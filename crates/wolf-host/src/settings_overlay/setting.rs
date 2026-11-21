@@ -203,6 +203,7 @@ impl Setting {
         }
     }
 
+    // lint-complexity: allow(reason = "flat table: one arm per setting")
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::DpadStyle => "Control Type",
@@ -490,6 +491,7 @@ impl Setting {
     }
 
     /// Puts this setting back to its value in `defaults`.
+    // lint-complexity: allow(reason = "flat table: one arm per setting")
     pub(super) fn reset(self, settings: &mut PlayerSettings, defaults: &PlayerSettings) {
         match self {
             Self::DpadStyle => settings.dpad_style = defaults.dpad_style,
@@ -529,6 +531,7 @@ impl Setting {
     }
 
     /// The text a choice row shows between its arrows.
+    // lint-complexity: allow(reason = "flat table: one arm per setting and value name")
     pub(super) fn choice_text(self, settings: &PlayerSettings) -> String {
         let text = match self {
             Self::DpadStyle => match settings.dpad_style {

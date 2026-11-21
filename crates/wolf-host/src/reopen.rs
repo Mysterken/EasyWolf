@@ -186,6 +186,53 @@ pub fn supervise<S>(
     )
 }
 
+/// What the supervisor has said about the current loss: one warning for the loss (the tries
+/// after it are for a debugging session, so a flaky link cannot flood the log), and one error
+/// once the primary retries are spent.
+#[derive(Default)]
+struct RetryLog {
+    told: bool,
+    told_exhausted: bool,
+}
+
+impl RetryLog {
+    /// Announces the next try, `delay` from now, after the loss `error`.
+    fn announce(
+        &mut self,
+        backoff: &Backoff,
+        error: &impl std::fmt::Debug,
+        delay: Duration,
+        say: &mut dyn FnMut(log::Level, String),
+    ) {
+        if backoff.exhausted() {
+            if !self.told_exhausted {
+                self.told_exhausted = true;
+                say(
+                    log::Level::Error,
+                    format!(
+                        "audio output reopen exhausted primary retries; polling every {delay:?}"
+                    ),
+                );
+            }
+            return;
+        }
+        let level = if self.told {
+            log::Level::Debug
+        } else {
+            log::Level::Warn
+        };
+        self.told = true;
+        say(
+            level,
+            format!(
+                "audio stream lost ({error:?}); reopening in {delay:?} (try {} of {})",
+                backoff.attempt(),
+                backoff.tries()
+            ),
+        );
+    }
+}
+
 /// [`supervise`] with the clock (the time since some fixed start) and the log lines handed in, so
 /// the decisions about how long a stream lived and what is said about it are tested on any host.
 ///
@@ -223,8 +270,7 @@ pub fn supervise_with<S>(
         drop(stream);
         let mut lived = now().saturating_sub(opened_at);
         let mut reason = None::<String>;
-        let mut told = false;
-        let mut told_exhausted = false;
+        let mut retry_log = RetryLog::default();
         loop {
             let Some(delay) = backoff.next_delay(lived) else {
                 let why = reason.map_or_else(
@@ -241,34 +287,7 @@ pub fn supervise_with<S>(
                 );
                 return Ended::GaveUp;
             };
-            if backoff.exhausted() {
-                if !told_exhausted {
-                    told_exhausted = true;
-                    say(
-                        log::Level::Error,
-                        format!(
-                            "audio output reopen exhausted primary retries; polling every {delay:?}"
-                        ),
-                    );
-                }
-            } else {
-                // One warning for the loss; the tries after it are for a debugging session, so a
-                // flaky link cannot flood the log.
-                let level = if told {
-                    log::Level::Debug
-                } else {
-                    log::Level::Warn
-                };
-                told = true;
-                say(
-                    level,
-                    format!(
-                        "audio stream lost ({error:?}); reopening in {delay:?} (try {} of {})",
-                        backoff.attempt(),
-                        backoff.tries()
-                    ),
-                );
-            }
+            retry_log.announce(backoff, &error, delay, say);
             match wait(events, delay) {
                 Waited::Stop => return Ended::Stopped,
                 Waited::Wake => backoff.reset(),

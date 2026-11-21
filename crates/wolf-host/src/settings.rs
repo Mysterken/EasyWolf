@@ -525,130 +525,133 @@ impl PlayerSettings {
             if key.is_empty() || key.starts_with('#') {
                 continue;
             }
-            match key {
-                "pad_layout" => {
-                    settings.pad_layout =
-                        PadLayout::from_text(value).unwrap_or(defaults.pad_layout);
-                }
-                "dpad_style" => {
-                    settings.dpad_style =
-                        DpadStyle::from_text(value).unwrap_or(defaults.dpad_style);
-                }
-                "pad_opacity" => {
-                    settings.pad_opacity =
-                        parse_float(value, (PAD_OPACITY.0, PAD_OPACITY.1, base.pad_opacity))
-                }
-                "pad_scale" => {
-                    settings.pad_scale =
-                        parse_float(value, (PAD_SCALE.0, PAD_SCALE.1, base.pad_scale))
-                }
-                "left_handed" => settings.left_handed = parse_flag(value, defaults.left_handed),
-                "haptics" => settings.haptics = parse_flag(value, defaults.haptics),
-                "pad_confirm_cancel_swap" => {
-                    settings.pad_confirm_cancel_swap =
-                        parse_flag(value, defaults.pad_confirm_cancel_swap);
-                }
-                "key_confirm" => settings.key_confirm = parse_key(value, defaults.key_confirm),
-                "key_cancel" => settings.key_cancel = parse_key(value, defaults.key_cancel),
-                "key_sub" => settings.key_sub = parse_key(value, defaults.key_sub),
-                "tap_assist" => settings.tap_assist = parse_flag(value, defaults.tap_assist),
-                "tap_to_walk" => settings.tap_to_walk = parse_flag(value, defaults.tap_to_walk),
-                "tap_to_interact" => {
-                    settings.tap_to_interact = parse_flag(value, defaults.tap_to_interact);
-                }
-                "long_press_ms" => {
-                    settings.long_press_ms = parse_count(
-                        value,
-                        (LONG_PRESS_MS.0, LONG_PRESS_MS.1, base.long_press_ms),
-                    )
-                }
-                "two_finger_cancel" => {
-                    settings.two_finger_cancel = parse_flag(value, defaults.two_finger_cancel);
-                }
-                "scale_mode" => {
-                    settings.scale_mode =
-                        ScaleMode::from_text(value).unwrap_or(defaults.scale_mode);
-                }
-                "filter_mode" => {
-                    settings.filter_mode =
-                        FilterMode::from_text(value).unwrap_or(defaults.filter_mode);
-                }
-                "hud_mode" => {
-                    settings.hud_mode = HudMode::from_text(value).unwrap_or(defaults.hud_mode);
-                }
-                "hud_corner" => {
-                    settings.hud_corner =
-                        HudCorner::from_text(value).unwrap_or(defaults.hud_corner);
-                }
-                "extend_map" => settings.extend_map = parse_flag(value, defaults.extend_map),
-                "ui_scale" => {
-                    settings.ui_scale = legacy_ui_scale(value).unwrap_or_else(|| {
-                        parse_float(value, (UI_SCALE.0, UI_SCALE.1, base.ui_scale))
-                    });
-                }
-                "theme_mode" => {
-                    settings.theme_mode =
-                        ThemeMode::from_text(value).unwrap_or(defaults.theme_mode);
-                }
-                "portrait_position" => {
-                    settings.portrait_position =
-                        PortraitPosition::from_text(value).unwrap_or(defaults.portrait_position);
-                }
-                // Written by builds that had a target refresh rate: read and ignored, so an
-                // old file loads as it is.
-                "target_fps" => {}
-                "vsync_mode" => {
-                    settings.vsync_mode =
-                        VsyncMode::from_text(value).unwrap_or(defaults.vsync_mode);
-                }
-                "master_volume" => {
-                    settings.master_volume =
-                        parse_count(value, (VOLUME.0, VOLUME.1, base.master_volume));
-                }
-                "bgm_volume" => {
-                    settings.bgm_volume = parse_count(value, (VOLUME.0, VOLUME.1, base.bgm_volume));
-                }
-                "se_volume" => {
-                    settings.se_volume = parse_count(value, (VOLUME.0, VOLUME.1, base.se_volume));
-                }
-                SOUNDFONT_KEY => settings.soundfont = parse_soundfont(value),
-                "developer_options" => {
-                    settings.developer_options = parse_flag(value, defaults.developer_options);
-                }
-                "no_clip" => settings.no_clip = parse_flag(value, defaults.no_clip),
-                "fast_forward_speed" => {
-                    settings.fast_forward_speed = parse_count(
-                        value,
-                        (FAST_FORWARD.0, FAST_FORWARD.1, base.fast_forward_speed),
-                    );
-                }
-                "show_collision" => {
-                    settings.show_collision = parse_flag(value, defaults.show_collision);
-                }
-                "show_event_ids" => {
-                    settings.show_event_ids = parse_flag(value, defaults.show_event_ids);
-                }
-                SHARED_ASKED_KEY => settings.shared_folder_asked = value.trim() == "1",
-                AUTO_CHECK_KEY => {
-                    settings.auto_check_updates = parse_flag(value, defaults.auto_check_updates);
-                }
-                LAST_CHECK_KEY => {
-                    settings.last_update_check_epoch = value
-                        .trim()
-                        .parse()
-                        .unwrap_or(defaults.last_update_check_epoch);
-                }
-                FAVORITE_KEY => {
-                    settings.set_favorite(value.trim(), true);
-                }
-                GAMES_DIR_KEY => {
-                    settings.shared_games_dir =
-                        Some(value.trim().to_owned()).filter(|dir| !dir.is_empty());
-                }
-                _ => settings.unknown.push((key.to_owned(), value.to_owned())),
-            }
+            settings.apply_key(defaults, key, value);
         }
         settings
+    }
+
+    /// One `key=value` line laid over the settings (`base` gives the value of a value
+    /// that makes no sense); a key this version does not know is kept as it is.
+    // lint-complexity: allow(reason = "flat table: one arm per settings key")
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a flat one-arm-per-key table of the settings file; splitting it would only scatter the table"
+    )]
+    fn apply_key(&mut self, base: &Self, key: &str, value: &str) {
+        let (settings, defaults) = (self, base);
+        match key {
+            "pad_layout" => {
+                settings.pad_layout = PadLayout::from_text(value).unwrap_or(defaults.pad_layout);
+            }
+            "dpad_style" => {
+                settings.dpad_style = DpadStyle::from_text(value).unwrap_or(defaults.dpad_style);
+            }
+            "pad_opacity" => {
+                settings.pad_opacity =
+                    parse_float(value, (PAD_OPACITY.0, PAD_OPACITY.1, base.pad_opacity))
+            }
+            "pad_scale" => {
+                settings.pad_scale = parse_float(value, (PAD_SCALE.0, PAD_SCALE.1, base.pad_scale))
+            }
+            "left_handed" => settings.left_handed = parse_flag(value, defaults.left_handed),
+            "haptics" => settings.haptics = parse_flag(value, defaults.haptics),
+            "pad_confirm_cancel_swap" => {
+                settings.pad_confirm_cancel_swap =
+                    parse_flag(value, defaults.pad_confirm_cancel_swap);
+            }
+            "key_confirm" => settings.key_confirm = parse_key(value, defaults.key_confirm),
+            "key_cancel" => settings.key_cancel = parse_key(value, defaults.key_cancel),
+            "key_sub" => settings.key_sub = parse_key(value, defaults.key_sub),
+            "tap_assist" => settings.tap_assist = parse_flag(value, defaults.tap_assist),
+            "tap_to_walk" => settings.tap_to_walk = parse_flag(value, defaults.tap_to_walk),
+            "tap_to_interact" => {
+                settings.tap_to_interact = parse_flag(value, defaults.tap_to_interact);
+            }
+            "long_press_ms" => {
+                settings.long_press_ms = parse_count(
+                    value,
+                    (LONG_PRESS_MS.0, LONG_PRESS_MS.1, base.long_press_ms),
+                )
+            }
+            "two_finger_cancel" => {
+                settings.two_finger_cancel = parse_flag(value, defaults.two_finger_cancel);
+            }
+            "scale_mode" => {
+                settings.scale_mode = ScaleMode::from_text(value).unwrap_or(defaults.scale_mode);
+            }
+            "filter_mode" => {
+                settings.filter_mode = FilterMode::from_text(value).unwrap_or(defaults.filter_mode);
+            }
+            "hud_mode" => {
+                settings.hud_mode = HudMode::from_text(value).unwrap_or(defaults.hud_mode);
+            }
+            "hud_corner" => {
+                settings.hud_corner = HudCorner::from_text(value).unwrap_or(defaults.hud_corner);
+            }
+            "extend_map" => settings.extend_map = parse_flag(value, defaults.extend_map),
+            "ui_scale" => {
+                settings.ui_scale = legacy_ui_scale(value)
+                    .unwrap_or_else(|| parse_float(value, (UI_SCALE.0, UI_SCALE.1, base.ui_scale)));
+            }
+            "theme_mode" => {
+                settings.theme_mode = ThemeMode::from_text(value).unwrap_or(defaults.theme_mode);
+            }
+            "portrait_position" => {
+                settings.portrait_position =
+                    PortraitPosition::from_text(value).unwrap_or(defaults.portrait_position);
+            }
+            // Written by builds that had a target refresh rate: read and ignored, so an
+            // old file loads as it is.
+            "target_fps" => {}
+            "vsync_mode" => {
+                settings.vsync_mode = VsyncMode::from_text(value).unwrap_or(defaults.vsync_mode);
+            }
+            "master_volume" => {
+                settings.master_volume =
+                    parse_count(value, (VOLUME.0, VOLUME.1, base.master_volume));
+            }
+            "bgm_volume" => {
+                settings.bgm_volume = parse_count(value, (VOLUME.0, VOLUME.1, base.bgm_volume));
+            }
+            "se_volume" => {
+                settings.se_volume = parse_count(value, (VOLUME.0, VOLUME.1, base.se_volume));
+            }
+            SOUNDFONT_KEY => settings.soundfont = parse_soundfont(value),
+            "developer_options" => {
+                settings.developer_options = parse_flag(value, defaults.developer_options);
+            }
+            "no_clip" => settings.no_clip = parse_flag(value, defaults.no_clip),
+            "fast_forward_speed" => {
+                settings.fast_forward_speed = parse_count(
+                    value,
+                    (FAST_FORWARD.0, FAST_FORWARD.1, base.fast_forward_speed),
+                );
+            }
+            "show_collision" => {
+                settings.show_collision = parse_flag(value, defaults.show_collision);
+            }
+            "show_event_ids" => {
+                settings.show_event_ids = parse_flag(value, defaults.show_event_ids);
+            }
+            SHARED_ASKED_KEY => settings.shared_folder_asked = value.trim() == "1",
+            AUTO_CHECK_KEY => {
+                settings.auto_check_updates = parse_flag(value, defaults.auto_check_updates);
+            }
+            LAST_CHECK_KEY => {
+                settings.last_update_check_epoch = value
+                    .trim()
+                    .parse()
+                    .unwrap_or(defaults.last_update_check_epoch);
+            }
+            FAVORITE_KEY => {
+                settings.set_favorite(value.trim(), true);
+            }
+            GAMES_DIR_KEY => {
+                settings.shared_games_dir =
+                    Some(value.trim().to_owned()).filter(|dir| !dir.is_empty());
+            }
+            _ => settings.unknown.push((key.to_owned(), value.to_owned())),
+        }
     }
 
     /// The settings as the text of the file: every setting, then the keys this version does not

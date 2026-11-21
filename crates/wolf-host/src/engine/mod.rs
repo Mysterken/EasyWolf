@@ -935,6 +935,15 @@ struct GameStart {
     player_layout: SheetLayout,
 }
 
+/// What [`EngineHost::finish_boot`] takes of the loaded game.
+struct Boot {
+    map_id: Option<u32>,
+    system_info: SystemInfo,
+    tile_size: u32,
+    databases: wolf_core::Databases,
+    common_events: wolf_core::CommonEvents,
+}
+
 impl EngineHost {
     /// Places the player at `loaded.player_start` and aims the camera at it.
     pub fn new(loaded: LoadedGame) -> Self {
@@ -944,6 +953,10 @@ impl EngineHost {
 
     /// [`Self::new`] and [`Self::from_prepared`]: the engine of `loaded` with the skin, fonts and
     /// shadows `prep` read.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a flat struct literal, one line per field of the engine's state; the setup after it is in finish_boot"
+    )]
     fn build(loaded: LoadedGame, prep: EnginePrep) -> Self {
         let player = Player::new(loaded.player_start.0, loaded.player_start.1);
         let boot_player_texture = loaded.player_texture.clone();
@@ -1100,67 +1113,81 @@ impl EngineHost {
             mouse_was_down: false,
             event_was_running: false,
         };
-        host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
-        loaded.system_info.apply(&mut host.events.world.variables);
-        loaded
-            .system_info
-            .apply_window_defaults(&mut host.events.world.variables);
-        host.sync_date_time();
-        host.events.hero_full_hitbox = loaded.system_info.hero_full_hitbox;
-        host.events.set_system_compat(&loaded.system_info);
-        host.rebase_tile_passability();
-        host.events.tile_size = i32::try_from(loaded.tile_size).unwrap_or(i32::MAX);
-        host.events
-            .set_character_settings(loaded.system_info.character_settings);
-        host.events.event_speed_table = loaded.system_info.event_speed_table;
-        host.player.speed_table = loaded.system_info.hero_speed_table;
-        host.player.tile_size = host.events.tile_size;
-        host.player
-            .set_pattern_count(loaded.system_info.character_settings.pattern_count);
-        host.events.world.pictures.set_legacy_move(
-            loaded.system_info.legacy_windows || loaded.system_info.short_settings,
-        );
-        host.events.world.zero_volume_is_full = loaded.system_info.zero_volume_is_full;
-        host.events.world.choice_ignores_key_input = !loaded.system_info.choice_reads_key_input();
-        host.events.world.basic_keys_follow_key_input =
-            loaded.system_info.basic_keys_follow_key_input();
-        host.events.world.message_showing_is_sampled =
-            loaded.system_info.message_showing_is_sampled();
-        host.events.world.frame_step = loaded.system_info.frame_step;
-        host.events.world.text_encoding = loaded.system_info.text_encoding;
-        host.events.world.saves = std::mem::take(&mut host.events.world.saves)
-            .with_encoding(loaded.system_info.text_encoding)
-            .with_native_magic(loaded.system_info.native_save_magic);
+        host.finish_boot(Boot {
+            map_id: loaded.map_id,
+            system_info: loaded.system_info,
+            tile_size: loaded.tile_size,
+            databases: loaded.databases,
+            common_events: loaded.common_events,
+        });
+        host
+    }
+
+    /// What [`Self::build`] sets once the state stands: the system settings of the game
+    /// (variables, compatibility, speeds, pictures, saves), the game folder, the databases
+    /// and common events, the actors, the start map's music, background sound and panorama,
+    /// and the camera.
+    fn finish_boot(&mut self, boot: Boot) {
+        self.events.map_id = boot.map_id.unwrap_or(UNKNOWN_MAP_ID);
+        boot.system_info.apply(&mut self.events.world.variables);
+        boot.system_info
+            .apply_window_defaults(&mut self.events.world.variables);
+        self.sync_date_time();
+        self.events.hero_full_hitbox = boot.system_info.hero_full_hitbox;
+        self.events.set_system_compat(&boot.system_info);
+        self.rebase_tile_passability();
+        self.events.tile_size = i32::try_from(boot.tile_size).unwrap_or(i32::MAX);
+        self.events
+            .set_character_settings(boot.system_info.character_settings);
+        self.events.event_speed_table = boot.system_info.event_speed_table;
+        self.player.speed_table = boot.system_info.hero_speed_table;
+        self.player.tile_size = self.events.tile_size;
+        self.player
+            .set_pattern_count(boot.system_info.character_settings.pattern_count);
+        self.events
+            .world
+            .pictures
+            .set_legacy_move(boot.system_info.legacy_windows || boot.system_info.short_settings);
+        self.events.world.zero_volume_is_full = boot.system_info.zero_volume_is_full;
+        self.events.world.choice_ignores_key_input = !boot.system_info.choice_reads_key_input();
+        self.events.world.basic_keys_follow_key_input =
+            boot.system_info.basic_keys_follow_key_input();
+        self.events.world.message_showing_is_sampled =
+            boot.system_info.message_showing_is_sampled();
+        self.events.world.frame_step = boot.system_info.frame_step;
+        self.events.world.text_encoding = boot.system_info.text_encoding;
+        self.events.world.saves = std::mem::take(&mut self.events.world.saves)
+            .with_encoding(boot.system_info.text_encoding)
+            .with_native_magic(boot.system_info.native_save_magic);
         // Until a host installs its own folder, event files and saves live in
         // memory, and `Data/...` reads (the version files packed in the
         // archives) come from the game's files.
-        host.set_game_folder(Rc::new(MemoryGameFolder::new(host.files.clone())));
-        host.events.world.databases = loaded.databases;
-        host.events.world.saves = std::mem::take(&mut host.events.world.saves)
-            .with_bank_capacities(host.events.world.databases.bank_capacities());
-        host.events.refresh_map_loop();
-        host.watch_event_sheets();
-        host.events.world.common_events = loaded.common_events;
-        host.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
-            files: host.files.clone(),
-            fonts: Rc::clone(&host.fonts),
-            image_sizes: Rc::clone(&host.image_dimensions),
+        self.set_game_folder(Rc::new(MemoryGameFolder::new(self.files.clone())));
+        self.events.world.databases = boot.databases;
+        self.events.world.saves = std::mem::take(&mut self.events.world.saves)
+            .with_bank_capacities(self.events.world.databases.bank_capacities());
+        self.events.refresh_map_loop();
+        self.watch_event_sheets();
+        self.events.world.common_events = boot.common_events;
+        self.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
+            files: self.files.clone(),
+            fonts: Rc::clone(&self.fonts),
+            image_sizes: Rc::clone(&self.image_dimensions),
             inline_sizes: RefCell::new(HashMap::new()),
             video_metas: RefCell::new(HashMap::new()),
-            video_positions: Rc::clone(&host.videos.positions),
+            video_positions: Rc::clone(&self.videos.positions),
         }));
-        host.events.reset_actors(&host.map.events);
-        if let Some(map_id) = loaded.map_id
-            && let Some(bgm) = host.events.world.start_map_bgm(map_id)
+        self.events.reset_actors(&self.map.events);
+        if let Some(map_id) = boot.map_id
+            && let Some(bgm) = self.events.world.start_map_bgm(map_id)
         {
-            host.mixer.play_bgm_now(host.audio.as_ref(), bgm);
+            self.mixer.play_bgm_now(self.audio.as_ref(), bgm);
         }
-        if let Some(map_id) = loaded.map_id {
-            host.change_bgs(map_id);
-            host.change_panorama(map_id);
+        if let Some(map_id) = boot.map_id {
+            self.change_bgs(map_id);
+            self.change_panorama(map_id);
         }
-        host.update_camera();
-        host
+        self.update_camera();
     }
 
     /// Advances the simulation by one tick: autotile animation clock, map
@@ -1276,46 +1303,8 @@ impl EngineHost {
             return;
         }
         let replaying = self.probe_replay.is_some() && self.replay_ticks_per_step > 1;
-        self.sync_text_variables();
-        self.sync_date_time();
-        self.tick_count = self.tick_count.wrapping_add(1);
-        let now = self.clock.as_deref().map(MonotonicClock::now_ms);
-        self.play_time.tick(now, &mut self.events.world.variables);
-        // Keeping the low 32 bits is harmless: the renderer wraps the frame
-        // at each image's frame count.
-        #[allow(clippy::cast_possible_truncation)]
-        let frame = (self.tick_count / u64::from(TICKS_PER_AUTOTILE_FRAME)) as u32;
-        self.autotile_frame = frame;
-        if let Some(spec) = &self.panorama_spec {
-            self.panorama_accum.0 += spec.speed_x as f32 / PANORAMA_SPEED_UNITS;
-            self.panorama_accum.1 += spec.speed_y as f32 / PANORAMA_SPEED_UNITS;
-        }
-        self.update_fog();
-        // The input box takes the keys while it is open; the mouse still reaches the game
-        // (a click on its own OK button answers through command 125).
-        let mut input = if self.text_entry.is_some() {
-            InputSnapshot {
-                mouse: self.input.mouse,
-                ..InputSnapshot::default()
-            }
-        } else {
-            self.input
-        };
-        // The presses the tap assist made, once.
-        let (confirm, cancel) = std::mem::take(&mut self.assist_pulse);
-        input.action |= confirm;
-        input.cancel |= cancel;
-        let swipe = self.next_swipe_press();
-        match swipe {
-            Some(Swipe::Up) => input.up = true,
-            Some(Swipe::Down) => input.down = true,
-            Some(Swipe::Left) => input.left = true,
-            Some(Swipe::Right) => input.right = true,
-            None => {}
-        }
-        if input.up || input.down || input.left || input.right || input.action || input.cancel {
-            self.failed_probe_root = None;
-        }
+        self.advance_clocks();
+        let (input, swipe) = self.tick_input();
         self.update_tap_to_walk(&input);
         self.events.set_walk_key(self.tap_walk_step_key());
         self.events.world.choice_hit = self.choice_hit_layout();
@@ -1330,62 +1319,8 @@ impl EngineHost {
             self.tick_count == 1 && matches!(signal, Some(InterpreterSignal::GameLoaded { .. }));
         let transferred = matches!(signal, Some(InterpreterSignal::MapTransfer { .. }));
         self.update_boot_veil(boot_load, transferred);
-        match signal {
-            // The interpreter started the transfer's transition;
-            // the frame shown before the move is copied below.
-            Some(InterpreterSignal::MapTransfer {
-                target: TRANSFER_TARGET_HERO,
-                map_id,
-                x,
-                y,
-                direction,
-                ..
-            }) => {
-                if let Err(error) = self.transfer_to(map_id, HalfPoint { x, y }) {
-                    self.record_fault(
-                        FaultCategory::ScriptError,
-                        format!("map transfer skipped: {error:?}"),
-                    );
-                }
-                if let Some(facing) = direction.and_then(Direction::from_numpad) {
-                    self.player.facing = facing;
-                }
-            }
-            // Command 220 loaded a save: the hero goes where it was saved.
-            // The map is built from its file: the saved tiles, size included,
-            // replace the file's, then the map's actors are
-            // placed: the saved ones are put back.
-            Some(InterpreterSignal::GameLoaded {
-                map_id,
-                x,
-                y,
-                direction,
-                events,
-                tiles,
-                hero_opacity,
-                hero_move_speed,
-                hero_half_tile,
-                followers,
-            }) => self.transfer_waiting(
-                map_id,
-                hero_half_tile.unwrap_or_else(|| HalfPoint::of_tile(x, y)),
-                FollowUp::LoadedGame {
-                    events,
-                    tiles,
-                    direction,
-                    hero_opacity,
-                    hero_move_speed,
-                    followers,
-                },
-            ),
-            // Command 174: back to the title.
-            Some(InterpreterSignal::ReturnToTitle) => {
-                self.return_to_title();
-                self.record_reset(RESET_BY_TITLE_COMMAND);
-            }
-            // Command 175: Game.exe sets its termination flag.
-            Some(InterpreterSignal::ExitGame) => self.should_exit = true,
-            _ => {}
+        if let Some(signal) = signal {
+            self.handle_signal(signal);
         }
         self.advance_probe_replay(swipe.is_some());
         self.advance_touch_map();
@@ -1393,20 +1328,7 @@ impl EngineHost {
         self.apply_map_chip_overwrites();
         self.apply_tileset_request();
         self.answer_text_input();
-        for sound in self.events.take_sounds() {
-            if replaying {
-                if self.replay_sounds.contains(&sound) {
-                    continue;
-                }
-                self.replay_sounds.push(sound.clone());
-            }
-            self.mixer.play_sound(sound);
-        }
-        for request in std::mem::take(&mut self.events.world.audio_requests) {
-            self.mixer.request(self.audio.as_ref(), request);
-        }
-        // The sound object's frame, after the events.
-        self.mixer.tick(self.audio.as_ref());
+        self.play_tick_sounds(replaying);
         self.capture_frozen_frame();
         self.load_transition_image();
         self.load_leader_sprite();
@@ -1431,6 +1353,136 @@ impl EngineHost {
         self.choice_fade.step(choosing, show_window);
         self.continue_icon.step(self.window_skin.pause_frames);
         self.update_camera();
+    }
+
+    /// The clocks of a tick: the text and date variables, the tick count, the play time, the
+    /// autotile frame, the panorama's scroll and the fog.
+    fn advance_clocks(&mut self) {
+        self.sync_text_variables();
+        self.sync_date_time();
+        self.tick_count = self.tick_count.wrapping_add(1);
+        let now = self.clock.as_deref().map(MonotonicClock::now_ms);
+        self.play_time.tick(now, &mut self.events.world.variables);
+        // Keeping the low 32 bits is harmless: the renderer wraps the frame
+        // at each image's frame count.
+        #[allow(clippy::cast_possible_truncation)]
+        let frame = (self.tick_count / u64::from(TICKS_PER_AUTOTILE_FRAME)) as u32;
+        self.autotile_frame = frame;
+        if let Some(spec) = &self.panorama_spec {
+            self.panorama_accum.0 += spec.speed_x as f32 / PANORAMA_SPEED_UNITS;
+            self.panorama_accum.1 += spec.speed_y as f32 / PANORAMA_SPEED_UNITS;
+        }
+        self.update_fog();
+    }
+
+    /// The input the game sees this tick, and the swipe press it holds. The input box takes
+    /// the keys while it is open; the mouse still reaches the game (a click on its own OK
+    /// button answers through command 125). The presses the tap assist made count once.
+    fn tick_input(&mut self) -> (InputSnapshot, Option<Swipe>) {
+        let mut input = if self.text_entry.is_some() {
+            InputSnapshot {
+                mouse: self.input.mouse,
+                ..InputSnapshot::default()
+            }
+        } else {
+            self.input
+        };
+        let (confirm, cancel) = std::mem::take(&mut self.assist_pulse);
+        input.action |= confirm;
+        input.cancel |= cancel;
+        let swipe = self.next_swipe_press();
+        match swipe {
+            Some(Swipe::Up) => input.up = true,
+            Some(Swipe::Down) => input.down = true,
+            Some(Swipe::Left) => input.left = true,
+            Some(Swipe::Right) => input.right = true,
+            None => {}
+        }
+        if input.up || input.down || input.left || input.right || input.action || input.cancel {
+            self.failed_probe_root = None;
+        }
+        (input, swipe)
+    }
+
+    /// What the host does for the interpreter's `signal`: a hero transfer, a loaded game, a
+    /// return to the title, the end of the game.
+    fn handle_signal(&mut self, signal: InterpreterSignal) {
+        match signal {
+            // The interpreter started the transfer's transition;
+            // the frame shown before the move is copied below.
+            InterpreterSignal::MapTransfer {
+                target: TRANSFER_TARGET_HERO,
+                map_id,
+                x,
+                y,
+                direction,
+                ..
+            } => {
+                if let Err(error) = self.transfer_to(map_id, HalfPoint { x, y }) {
+                    self.record_fault(
+                        FaultCategory::ScriptError,
+                        format!("map transfer skipped: {error:?}"),
+                    );
+                }
+                if let Some(facing) = direction.and_then(Direction::from_numpad) {
+                    self.player.facing = facing;
+                }
+            }
+            // Command 220 loaded a save: the hero goes where it was saved.
+            // The map is built from its file: the saved tiles, size included,
+            // replace the file's, then the map's actors are
+            // placed: the saved ones are put back.
+            InterpreterSignal::GameLoaded {
+                map_id,
+                x,
+                y,
+                direction,
+                events,
+                tiles,
+                hero_opacity,
+                hero_move_speed,
+                hero_half_tile,
+                followers,
+            } => self.transfer_waiting(
+                map_id,
+                hero_half_tile.unwrap_or_else(|| HalfPoint::of_tile(x, y)),
+                FollowUp::LoadedGame {
+                    events,
+                    tiles,
+                    direction,
+                    hero_opacity,
+                    hero_move_speed,
+                    followers,
+                },
+            ),
+            // Command 174: back to the title.
+            InterpreterSignal::ReturnToTitle => {
+                self.return_to_title();
+                self.record_reset(RESET_BY_TITLE_COMMAND);
+            }
+            // Command 175: Game.exe sets its termination flag.
+            InterpreterSignal::ExitGame => self.should_exit = true,
+            _ => {}
+        }
+    }
+
+    /// The tick's sound effects (in a batched replay, an effect already played since the
+    /// replay began is not played again), the audio requests, then the sound object's frame.
+    fn play_tick_sounds(&mut self, replaying: bool) {
+        for sound in self.events.take_sounds() {
+            if replaying {
+                if self.replay_sounds.contains(&sound) {
+                    continue;
+                }
+                self.replay_sounds.push(sound.clone());
+            }
+            self.mixer.play_sound(sound);
+        }
+        for request in std::mem::take(&mut self.events.world.audio_requests) {
+            self.mixer.request(self.audio.as_ref(), request);
+        }
+        // The sound object's frame, after the events.
+        self.mixer.tick(self.audio.as_ref());
     }
 
     /// Installs `audio` and starts the current map's music on it.

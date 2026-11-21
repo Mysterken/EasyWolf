@@ -24,7 +24,7 @@
 | [`block_ring`](src/block_ring.rs) | Lock-free audio ring buffer for dedicated threads | `BlockRing` |
 | [`scaler`](src/scaler/) | Aspect ratio preservation, integer & fractional scaling | `scaler` viewport layout helpers |
 | [`preferences`](src/preferences.rs), [`settings`](src/settings.rs) | Persistent settings management (`settings.ini`) | `SettingsStore`, `PlayerSettings`, `default_settings_path` |
-| [`slint_launcher`](src/slint_launcher.rs), [`slint_overlay`](src/slint_overlay.rs), [`slint_hud`](src/slint_hud.rs) | Slint UI host bridges backed by [`wolf-ui`](../wolf-ui/) | `SlintLauncher`, `SlintOverlay`, `SlintHud` |
+| [`slint_launcher`](src/slint_launcher/mod.rs), [`slint_overlay`](src/slint_overlay.rs), [`slint_hud`](src/slint_hud.rs) | Slint UI host bridges backed by [`wolf-ui`](../wolf-ui/) | `SlintLauncher`, `SlintOverlay`, `SlintHud` |
 | [`crash_report`](src/crash_report.rs), [`refusal`](src/refusal.rs), [`opt_out`](src/opt_out.rs) | Automated diagnostics & launch policy guards | `Refusal`, `refusal_of_with`, crash context capture |
 
 ---
