@@ -52,6 +52,9 @@ fn default_text() -> String {
          left_handed=0\n\
          haptics=1\n\
          pad_confirm_cancel_swap=0\n\
+         key_confirm=144\n\
+         key_cancel=145\n\
+         key_sub=146\n\
          tap_assist=1\n\
          tap_to_walk=1\n\
          tap_to_interact=1\n\
@@ -88,6 +91,9 @@ fn everything_changed() -> PlayerSettings {
         left_handed: true,
         haptics: false,
         pad_confirm_cancel_swap: true,
+        key_confirm: 130,
+        key_cancel: 139,
+        key_sub: 168,
         tap_assist: !PlayerSettings::default().tap_assist,
         tap_to_walk: false,
         tap_to_interact: false,
@@ -120,6 +126,36 @@ fn everything_changed() -> PlayerSettings {
         shared_games_dir: Some("/storage/emulated/0/Games".into()),
         unknown: vec![("futuristic_option".into(), "super_turbo".into())],
     }
+}
+
+#[test]
+fn the_key_bindings_default_to_z_x_c() {
+    let defaults = PlayerSettings::default();
+    assert_eq!(
+        (defaults.key_confirm, defaults.key_cancel, defaults.key_sub),
+        (144, 145, 146)
+    );
+}
+
+#[test]
+fn a_key_binding_outside_100_to_355_falls_back_to_its_default() {
+    let parsed = PlayerSettings::parse("key_confirm=99\nkey_cancel=356\nkey_sub=abc\n");
+    assert_eq!(
+        (parsed.key_confirm, parsed.key_cancel, parsed.key_sub),
+        (144, 145, 146)
+    );
+    let edges = PlayerSettings::parse("key_confirm=100\nkey_cancel=355\n");
+    assert_eq!((edges.key_confirm, edges.key_cancel), (100, 355));
+    // A file written before the bindings existed reads as the defaults.
+    assert_eq!(PlayerSettings::parse("bgm_volume=50\n").key_sub, 146);
+    // The bindings are written inside their range whatever the fields hold.
+    let wild = PlayerSettings {
+        key_confirm: 7,
+        key_cancel: 9000,
+        ..PlayerSettings::default()
+    };
+    let text = wild.to_text();
+    assert!(text.contains("key_confirm=144\n") && text.contains("key_cancel=145\n"));
 }
 
 #[test]

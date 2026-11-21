@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use wolf_core::AudioEngine;
+use wolf_core::{AudioEngine, EventScope, VariableStore};
 use wolf_render::overlay::{HudBounds, HudStats, OverlayCanvas, hud_bounds, render_hud};
 use wolf_render::{AudioLevels, HudTab};
 
@@ -19,8 +19,8 @@ use crate::audio_volume::{VolumeHandle, Volumes, scaled};
 use crate::engine::EngineHost;
 use crate::overlay_layer::OverlayLayer;
 use crate::settings::{
-    FAST_FORWARD_MAX, FAST_FORWARD_MIN, LONG_PRESS_MAX_MS, LONG_PRESS_MIN_MS, PlayerSettings,
-    SoundFontChoice,
+    FAST_FORWARD_MAX, FAST_FORWARD_MIN, FilterMode, LONG_PRESS_MAX_MS, LONG_PRESS_MIN_MS,
+    PlayerSettings, SoundFontChoice,
 };
 use crate::settings_overlay::{SettingsNav, SettingsOverlay, SettingsTab};
 use crate::slint_hud::{HudCopy, HudEvent, HudTool, HudTools, MAX_SPEED, SlintHud};
@@ -28,6 +28,46 @@ use crate::slint_overlay::{
     About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,
 };
 use crate::update_check::{REPOSITORY_URL, UpdateStatus};
+
+/// The system variables the settings share with the engine.
+const SYS_KEY_CONFIRM: u32 = 52;
+const SYS_KEY_CANCEL: u32 = 53;
+const SYS_KEY_SUB: u32 = 54;
+const SYS_BGM_VOLUME: u32 = 100;
+const SYS_BGS_VOLUME: u32 = 101;
+const SYS_SE_VOLUME: u32 = 102;
+const SYS_FILTER: u32 = 140;
+/// The raw reference of system variable 0.
+const SYSTEM_RAW_BASE: i32 = 9_000_000;
+
+fn n_raw(n: u32) -> i32 {
+    i32::try_from(n).unwrap_or(0)
+}
+
+/// The value of `SysVar[140]` a filter mode stands for: 1 for the smoothed ones, else 0.
+fn filter_to_variable(mode: FilterMode) -> i32 {
+    i32::from(matches!(
+        mode,
+        FilterMode::Linear | FilterMode::SharpBilinear
+    ))
+}
+
+/// `SysVar[100..=102]`, `SysVar[52..=54]` and `SysVar[140]` as the engine holds them.
+fn read_system_variables(vars: &VariableStore) -> ((i32, i32, i32), (i32, i32, i32), i32) {
+    (
+        (
+            vars.system_var(SYS_BGM_VOLUME),
+            vars.system_var(SYS_BGS_VOLUME),
+            vars.system_var(SYS_SE_VOLUME),
+        ),
+        (
+            vars.system_var(SYS_KEY_CONFIRM),
+            vars.system_var(SYS_KEY_CANCEL),
+            vars.system_var(SYS_KEY_SUB),
+        ),
+        vars.system_var(SYS_FILTER),
+    )
+}
 
 /// How far the modal's animations move on each frame that is drawn while one runs.
 const ANIMATION_STEP: Duration = Duration::from_millis(16);
@@ -169,6 +209,12 @@ pub struct SettingsSession {
     hud_clip: Option<HudClip>,
     /// The selected row has its ring: a keyboard or a pad drove the modal last, not a finger.
     focus_visible: bool,
+    /// `SysVar[100..=102]` (BGM, BGS, SE volume) as last synced with the engine.
+    synced_sys_audio: Option<(i32, i32, i32)>,
+    /// `SysVar[52..=54]` (Confirm, Cancel, Sub key) as last synced with the engine.
+    synced_sys_keys: Option<(i32, i32, i32)>,
+    /// `SysVar[140]` (screen filter) as last synced with the engine.
+    synced_sys_filter: Option<i32>,
 }
 
 /// What a copy button of the Developer HUD's panel wants on the clipboard.
@@ -226,6 +272,9 @@ impl SettingsSession {
             hud_speed: 1,
             hud_clip: None,
             focus_visible: false,
+            synced_sys_audio: None,
+            synced_sys_keys: None,
+            synced_sys_filter: None,
         }
     }
 
@@ -422,6 +471,9 @@ impl SettingsSession {
     /// again: for a new host, or a new audio output.
     pub fn rebind(&mut self) {
         self.applied = None;
+        self.synced_sys_audio = None;
+        self.synced_sys_keys = None;
+        self.synced_sys_filter = None;
     }
 
     /// The names of the `SoundFont` files the modal offers.
@@ -813,9 +865,7 @@ impl SettingsSession {
         self.serve_hud(host);
         if self.applied != Some(self.revision) {
             self.applied = Some(self.revision);
-            if let Some(handle) = &self.volume {
-                handle.set(Volumes::from_settings(&self.settings));
-            }
+            self.push_system_variables(host);
             host.tap_to_walk = self.settings.tap_to_walk;
             host.tap_interact = self.settings.tap_to_interact;
             host.tap_assist = self.settings.tap_assist;
@@ -838,10 +888,108 @@ impl SettingsSession {
                 }),
             );
         }
+        if self.applied == Some(self.revision) {
+            self.pull_system_variables(host);
+        }
         host.events.world.no_clip = self.no_clip() || held_no_clip;
         if std::mem::take(&mut self.diagnostic_pending) && host.hud.tab() != HudTab::Engine {
             host.hud.toggle(HudTab::Engine);
         }
+    }
+
+    /// The volume handle follows the settings' master and the engine's `SysVar[100..=102]`.
+    fn apply_volumes(&self, audio: (i32, i32, i32)) {
+        if let Some(handle) = &self.volume {
+            let factor =
+                |percent: i32| f32::from(u16::try_from(percent.clamp(0, 100)).unwrap_or(0)) / 100.0;
+            let mut volumes = Volumes::from_settings(&self.settings);
+            volumes.bgm = factor(audio.0);
+            volumes.bgs = factor(audio.1);
+            volumes.se = factor(audio.2);
+            handle.set(volumes);
+        }
+    }
+
+    /// Writes the settings into the engine's system variables (volumes 100..=102, keys 52..=54,
+    /// filter 140) and records what the engine then holds.
+    fn push_system_variables(&mut self, host: &mut EngineHost) {
+        let scope = EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        let vars = &mut host.events.world.variables;
+        let bgm = i32::try_from(self.settings.bgm_volume).unwrap_or(100);
+        let se = i32::try_from(self.settings.se_volume).unwrap_or(100);
+        // The BGS slider follows the BGM one until the game moves it apart.
+        let bgs = match self.synced_sys_audio {
+            Some((previous_bgm, _, _)) if vars.system_var(SYS_BGS_VOLUME) != previous_bgm => {
+                vars.system_var(SYS_BGS_VOLUME)
+            }
+            _ => bgm,
+        };
+        for (n, value) in [
+            (SYS_BGM_VOLUME, bgm),
+            (SYS_BGS_VOLUME, bgs),
+            (SYS_SE_VOLUME, se),
+        ] {
+            vars.set_int(scope, SYSTEM_RAW_BASE + n_raw(n), value);
+        }
+        for (n, key) in [
+            (SYS_KEY_CONFIRM, self.settings.key_confirm),
+            (SYS_KEY_CANCEL, self.settings.key_cancel),
+            (SYS_KEY_SUB, self.settings.key_sub),
+        ] {
+            vars.set_int(
+                scope,
+                SYSTEM_RAW_BASE + n_raw(n),
+                i32::try_from(key).unwrap_or(0),
+            );
+        }
+        vars.set_int(
+            scope,
+            SYSTEM_RAW_BASE + n_raw(SYS_FILTER),
+            filter_to_variable(self.settings.filter_mode),
+        );
+        let (audio, keys, filter) = read_system_variables(vars);
+        self.synced_sys_audio = Some(audio);
+        self.synced_sys_keys = Some(keys);
+        self.synced_sys_filter = Some(filter);
+        self.apply_volumes(audio);
+    }
+
+    /// Carries a change the game made (its System menu, a loaded save) to the settings.
+    fn pull_system_variables(&mut self, host: &EngineHost) {
+        let (audio, keys, filter) = read_system_variables(&host.events.world.variables);
+        if self.synced_sys_audio == Some(audio)
+            && self.synced_sys_keys == Some(keys)
+            && self.synced_sys_filter == Some(filter)
+        {
+            return;
+        }
+        self.settings.bgm_volume = u32::try_from(audio.0.clamp(0, 100)).unwrap_or(0);
+        self.settings.se_volume = u32::try_from(audio.2.clamp(0, 100)).unwrap_or(0);
+        for (code, slot) in [
+            (keys.0, &mut self.settings.key_confirm),
+            (keys.1, &mut self.settings.key_cancel),
+            (keys.2, &mut self.settings.key_sub),
+        ] {
+            if let Ok(code) = u32::try_from(code)
+                && (100..=355).contains(&code)
+            {
+                *slot = code;
+            }
+        }
+        match filter {
+            0 => self.settings.filter_mode = FilterMode::Nearest,
+            1 => self.settings.filter_mode = FilterMode::Linear,
+            _ => {}
+        }
+        self.apply_volumes(audio);
+        self.synced_sys_audio = Some(audio);
+        self.synced_sys_keys = Some(keys);
+        self.synced_sys_filter = Some(filter);
+        self.edited();
+        self.applied = Some(self.revision);
     }
 
     /// Hands the panel's drawing to the Slint HUD and carries the press it took, if any, into the

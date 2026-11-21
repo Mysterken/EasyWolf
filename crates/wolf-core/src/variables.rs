@@ -33,6 +33,7 @@ use std::rc::Rc;
 use crate::actor::RouteTarget;
 use crate::database::DbKind;
 use crate::direction::Direction;
+use crate::input::dik_name;
 use crate::random::{RandomSource, SharedRandom};
 use crate::screen::{CameraSpace, CameraWrite};
 
@@ -41,11 +42,14 @@ use crate::fog::{
     SYSTEM_FOG_NUMBER, SYSTEM_FOG_OPACITY,
 };
 use crate::system_info::{
-    DEFAULT_CHOICE_SE, DEFAULT_FOLLOWER_SPACING, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT,
+    DEFAULT_CHOICE_SE, DEFAULT_FOLLOWER_SPACING, DEFAULT_KEY_CONFIG_KEYBOARD,
+    DEFAULT_KEY_CONFIG_PAD, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT,
     DEFAULT_MESSAGE_SPEED, NO_CHOICE_CURSOR, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE,
     SYSTEM_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR_SE, SYSTEM_FOLLOWER_SPACING, SYSTEM_FONT_THICKNESS,
-    SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MESSAGE_SPEED, SYSTEM_MOUSE_WHEEL,
-    SYSTEM_STRING_TITLE_BAR, SYSTEM_TOUCH_TO_MOUSE, is_read_only_system,
+    SYSTEM_KEY_CONFIG_KEYBOARD, SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_KEY_CONFIG_PAD,
+    SYSTEM_KEY_CONFIG_PAD_CODES, SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT,
+    SYSTEM_MASTER_VOLUMES, SYSTEM_MESSAGE_SPEED, SYSTEM_MOUSE_WHEEL, SYSTEM_STRING_TITLE_BAR,
+    SYSTEM_TOUCH_TO_MOUSE, SYSTEM_WINDOW_SCALING, is_read_only_system,
 };
 
 /// Self variables per map event.
@@ -410,6 +414,38 @@ fn default_system_string(n: u32) -> &'static str {
     }
 }
 
+/// The names of pad buttons 1..=20 (codes 301..=320), for system strings 4..=6.
+const PAD_NAMES: [&str; 20] = [
+    "PAD1", "PAD2", "PAD3", "PAD4", "PAD5", "PAD6", "PAD7", "PAD8", "PAD9", "PAD10", "PAD11",
+    "PAD12", "PAD13", "PAD14", "PAD15", "PAD16", "PAD17", "PAD18", "PAD19", "PAD20",
+];
+
+/// The group of key config slots (52..=54 keyboard, 55..=57 pad) system
+/// variable `n` belongs to: the slots, their valid codes and their defaults.
+fn key_config_group(
+    n: u32,
+) -> Option<(
+    std::ops::RangeInclusive<u32>,
+    std::ops::RangeInclusive<i32>,
+    [i32; 3],
+)> {
+    if SYSTEM_KEY_CONFIG_KEYBOARD.contains(&n) {
+        Some((
+            SYSTEM_KEY_CONFIG_KEYBOARD,
+            SYSTEM_KEY_CONFIG_KEYBOARD_CODES,
+            DEFAULT_KEY_CONFIG_KEYBOARD,
+        ))
+    } else if SYSTEM_KEY_CONFIG_PAD.contains(&n) {
+        Some((
+            SYSTEM_KEY_CONFIG_PAD,
+            SYSTEM_KEY_CONFIG_PAD_CODES,
+            DEFAULT_KEY_CONFIG_PAD,
+        ))
+    } else {
+        None
+    }
+}
+
 /// Every variable table. Unset entries read as 0 (numbers) or `""`
 /// (strings), but for two system variables ([`VariableStore::system_var`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -557,6 +593,14 @@ impl VariableStore {
                 // the font thickness stays in 1..=10.
                 let value = if n == SYSTEM_FONT_THICKNESS {
                     value.clamp(1, 10)
+                } else if SYSTEM_MASTER_VOLUMES.contains(&n) {
+                    // the master volumes stay at 0 or more.
+                    value.max(0)
+                } else if n == SYSTEM_WINDOW_SCALING {
+                    value.clamp(0, 1)
+                } else if let Some((slots, codes, defaults)) = key_config_group(n) {
+                    self.set_key_config(n, slots, &codes, defaults, value);
+                    return true;
                 } else if n == SYSTEM_KEY_REPEAT_FIRST || n == SYSTEM_KEY_REPEAT_NEXT {
                     // the key repeat's waits stay at 1 or more (Game.exe key repeat clamp).
                     value.max(1)
@@ -582,6 +626,38 @@ impl VariableStore {
             | VarRef::Unsupported(_) => return false,
         }
         true
+    }
+
+    /// Binds key config slot `n` (one of `slots`) to `value` when it is one of
+    /// the group's valid `codes`, an out-of-range write being ignored. A code
+    /// another slot of the group holds is swapped: that slot takes `n`'s
+    /// previous code (`defaults` are what an unset slot holds).
+    fn set_key_config(
+        &mut self,
+        n: u32,
+        slots: std::ops::RangeInclusive<u32>,
+        codes: &std::ops::RangeInclusive<i32>,
+        defaults: [i32; 3],
+        value: i32,
+    ) {
+        if !codes.contains(&value) {
+            return;
+        }
+        let current = |vars: &Self, slot: u32| {
+            let index = usize::try_from(slot.saturating_sub(*slots.start())).unwrap_or(0);
+            vars.system
+                .get(&slot)
+                .copied()
+                .or_else(|| defaults.get(index).copied())
+        };
+        let previous = current(self, n);
+        let other = slots
+            .clone()
+            .find(|&slot| slot != n && current(self, slot) == Some(value));
+        if let (Some(other), Some(previous)) = (other, previous) {
+            self.system.insert(other, previous);
+        }
+        self.system.insert(n, value);
     }
 
     /// Field `field` of character `character`. Only the hero is kept (as
@@ -756,10 +832,35 @@ impl VariableStore {
     /// (`pictures.md` §16); until the host stores the active binding they
     /// read as the default bindings. The defaults are a read fallback, not
     /// stored entries, so saves neither carry nor lose them.
+    ///
+    /// Without an explicit string, `1..=3` name the keyboard key bound in
+    /// system variables 52..=54 and `4..=6` the pad button of 55..=57
+    /// (`PAD1`..`PAD20`), once the host (or an event) set the binding.
     pub fn system_string(&self, n: u32) -> &str {
-        self.system_strings
-            .get(&n)
-            .map_or_else(|| default_system_string(n), String::as_str)
+        if let Some(text) = self.system_strings.get(&n) {
+            return text;
+        }
+        let bound = match n {
+            1..=6 => n
+                .checked_add(51)
+                .and_then(|slot| self.system.get(&slot))
+                .copied(),
+            _ => None,
+        };
+        match (n, bound) {
+            (1..=3, Some(code)) if SYSTEM_KEY_CONFIG_KEYBOARD_CODES.contains(&code) => {
+                u8::try_from(code.saturating_sub(*SYSTEM_KEY_CONFIG_KEYBOARD_CODES.start()))
+                    .map_or("", dik_name)
+            }
+            (4..=6, Some(code)) if SYSTEM_KEY_CONFIG_PAD_CODES.contains(&code) => {
+                usize::try_from(code.saturating_sub(*SYSTEM_KEY_CONFIG_PAD_CODES.start()))
+                    .ok()
+                    .and_then(|index| PAD_NAMES.get(index))
+                    .copied()
+                    .unwrap_or("")
+            }
+            _ => default_system_string(n),
+        }
     }
 
     /// Sets system string `n` to `value`: the engine's own write to a
@@ -1636,6 +1737,111 @@ mod tests {
         assert!(vars.system_strings.is_empty(), "a read fallback only");
         vars.set_system_string(1, "Enter".to_owned());
         assert_eq!(vars.system_string(1), "Enter");
+    }
+
+    #[test]
+    fn master_volumes_clamp_to_zero_or_more() {
+        let mut vars = VariableStore::new();
+        for n in 100..=102 {
+            assert!(vars.set_int(SCOPE, 9_000_000 + n, -5));
+            assert_eq!(vars.get_int(SCOPE, 9_000_000 + n), 0, "variable {n}");
+            assert!(vars.set_int(SCOPE, 9_000_000 + n, 250));
+            assert_eq!(vars.get_int(SCOPE, 9_000_000 + n), 250, "no upper clamp");
+        }
+    }
+
+    #[test]
+    fn window_scaling_mode_clamps_to_zero_or_one() {
+        let mut vars = VariableStore::new();
+        assert!(vars.set_int(SCOPE, 9_000_140, 7));
+        assert_eq!(vars.get_int(SCOPE, 9_000_140), 1);
+        assert!(vars.set_int(SCOPE, 9_000_140, -3));
+        assert_eq!(vars.get_int(SCOPE, 9_000_140), 0);
+    }
+
+    #[test]
+    fn keyboard_key_config_ignores_out_of_range_writes() {
+        let mut vars = VariableStore::new();
+        vars.system.insert(52, 144);
+        for bad in [99, 356, 0, -1, 301_000] {
+            vars.set_int(SCOPE, 9_000_052, bad);
+            assert_eq!(vars.get_int(SCOPE, 9_000_052), 144, "write of {bad}");
+        }
+        vars.set_int(SCOPE, 9_000_052, 100);
+        assert_eq!(vars.get_int(SCOPE, 9_000_052), 100);
+        vars.set_int(SCOPE, 9_000_052, 355);
+        assert_eq!(vars.get_int(SCOPE, 9_000_052), 355);
+    }
+
+    #[test]
+    fn keyboard_key_config_swaps_on_collision() {
+        let mut vars = VariableStore::new();
+        for (n, code) in [(52, 144), (53, 145), (54, 146)] {
+            vars.system.insert(n, code);
+        }
+        // Confirm takes X, which Cancel held: Cancel takes Confirm's old Z.
+        vars.set_int(SCOPE, 9_000_052, 145);
+        assert_eq!(vars.get_int(SCOPE, 9_000_052), 145);
+        assert_eq!(vars.get_int(SCOPE, 9_000_053), 144);
+        assert_eq!(vars.get_int(SCOPE, 9_000_054), 146);
+        // Rewriting a slot with its own value changes nothing.
+        vars.set_int(SCOPE, 9_000_054, 146);
+        assert_eq!(vars.get_int(SCOPE, 9_000_054), 146);
+        assert_eq!(vars.get_int(SCOPE, 9_000_052), 145);
+    }
+
+    #[test]
+    fn pad_key_config_accepts_pad_codes_and_swaps_on_collision() {
+        let mut vars = VariableStore::new();
+        for (n, code) in [(55, 301), (56, 302), (57, 303)] {
+            vars.system.insert(n, code);
+        }
+        for bad in [300, 321, 144] {
+            vars.set_int(SCOPE, 9_000_055, bad);
+            assert_eq!(vars.get_int(SCOPE, 9_000_055), 301, "write of {bad}");
+        }
+        vars.set_int(SCOPE, 9_000_055, 303);
+        assert_eq!(vars.get_int(SCOPE, 9_000_055), 303);
+        assert_eq!(vars.get_int(SCOPE, 9_000_057), 301);
+        vars.set_int(SCOPE, 9_000_056, 320);
+        assert_eq!(vars.get_int(SCOPE, 9_000_056), 320);
+    }
+
+    #[test]
+    fn key_name_system_strings_follow_the_key_config() {
+        let mut vars = VariableStore::new();
+        for (n, code) in [
+            (52, 144),
+            (53, 145),
+            (54, 146),
+            (55, 301),
+            (56, 302),
+            (57, 320),
+        ] {
+            vars.system.insert(n, code);
+        }
+        assert_eq!(vars.system_string(1), "Z");
+        assert_eq!(vars.system_string(2), "X");
+        assert_eq!(vars.system_string(3), "C");
+        assert_eq!(vars.system_string(4), "PAD1");
+        assert_eq!(vars.system_string(5), "PAD2");
+        assert_eq!(vars.system_string(6), "PAD20");
+        vars.set_int(SCOPE, 9_000_052, 100 + 0x39);
+        assert_eq!(vars.system_string(1), "SPACE");
+        vars.set_int(SCOPE, 9_000_053, 100 + 0x01);
+        assert_eq!(vars.system_string(2), "ESC");
+        // An explicit host string wins over the derived name.
+        vars.set_system_string(3, "Custom".to_owned());
+        assert_eq!(vars.system_string(3), "Custom");
+    }
+
+    #[test]
+    fn key_name_system_strings_fall_back_when_the_binding_is_invalid() {
+        let mut vars = VariableStore::new();
+        vars.system.insert(52, 5);
+        vars.system.insert(55, 5);
+        assert_eq!(vars.system_string(1), "SPACE");
+        assert_eq!(vars.system_string(4), "");
     }
 
     #[test]

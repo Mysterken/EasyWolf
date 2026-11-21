@@ -118,9 +118,15 @@ impl InputMap {
             KeyCode::ArrowDown | KeyCode::Numpad2 => (&mut s.down, &mut l.down),
             KeyCode::ArrowLeft | KeyCode::Numpad4 => (&mut s.left, &mut l.left),
             KeyCode::ArrowRight | KeyCode::Numpad6 => (&mut s.right, &mut l.right),
-            KeyCode::KeyZ | KeyCode::Enter | KeyCode::Space => (&mut s.action, &mut l.action),
-            KeyCode::KeyX | KeyCode::Escape | KeyCode::Backspace => (&mut s.cancel, &mut l.cancel),
-            KeyCode::KeyC | KeyCode::ShiftLeft | KeyCode::ShiftRight => (&mut s.sub, &mut l.sub),
+            // The fixed keys; Z, X and C are rebindable (system variables 52..=54), so they only
+            // set their `DIK_*` bit above and the core resolves them.
+            KeyCode::Enter | KeyCode::Space | KeyCode::NumpadEnter => {
+                (&mut s.action, &mut l.action)
+            }
+            KeyCode::Escape | KeyCode::Backspace | KeyCode::Numpad0 | KeyCode::Insert => {
+                (&mut s.cancel, &mut l.cancel)
+            }
+            KeyCode::ShiftLeft | KeyCode::ShiftRight => (&mut s.sub, &mut l.sub),
             _ => return,
         };
         *fields.0 = pressed;
@@ -271,7 +277,7 @@ mod tests {
 
     #[test]
     fn maps_action_cancel_and_sub() {
-        for code in [KeyCode::KeyZ, KeyCode::Enter, KeyCode::Space] {
+        for code in [KeyCode::Enter, KeyCode::Space, KeyCode::NumpadEnter] {
             let s = field_for(code);
             assert!(s.action, "{code:?}");
             assert_eq!(
@@ -279,7 +285,12 @@ mod tests {
                 InputSnapshot::default()
             );
         }
-        for code in [KeyCode::KeyX, KeyCode::Escape, KeyCode::Backspace] {
+        for code in [
+            KeyCode::Escape,
+            KeyCode::Backspace,
+            KeyCode::Numpad0,
+            KeyCode::Insert,
+        ] {
             let s = field_for(code);
             assert!(s.cancel, "{code:?}");
             assert_eq!(
@@ -287,7 +298,7 @@ mod tests {
                 InputSnapshot::default()
             );
         }
-        for code in [KeyCode::KeyC, KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+        for code in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
             let s = field_for(code);
             assert!(s.sub, "{code:?}");
             assert_eq!(InputSnapshot { sub: false, ..s }, InputSnapshot::default());
@@ -295,12 +306,27 @@ mod tests {
     }
 
     #[test]
+    fn z_x_c_only_set_their_dik_bits_for_the_core_to_bind() {
+        for (code, dik) in [
+            (KeyCode::KeyZ, 0x2C),
+            (KeyCode::KeyX, 0x2D),
+            (KeyCode::KeyC, 0x2E),
+        ] {
+            let mut map = InputMap::new();
+            press(&mut map, code);
+            assert!(map.snapshot.keys.is_held(dik), "{code:?}");
+            assert_eq!(buttons(map.snapshot), InputSnapshot::default(), "{code:?}");
+            assert!(map.sample_and_clear().keys.is_held(dik), "{code:?}");
+        }
+    }
+
+    #[test]
     fn release_clears_only_its_field() {
         let mut map = InputMap::new();
         press(&mut map, KeyCode::ShiftLeft);
-        press(&mut map, KeyCode::KeyZ);
+        press(&mut map, KeyCode::Enter);
         press(&mut map, KeyCode::ArrowRight);
-        release(&mut map, KeyCode::KeyZ);
+        release(&mut map, KeyCode::Enter);
         let s = map.snapshot;
         assert!(s.sub && s.right && !s.action);
         // Either binding releases the shared field.
@@ -359,12 +385,12 @@ mod tests {
     #[test]
     fn a_tap_between_two_samples_is_not_lost() {
         let mut map = InputMap::new();
-        press(&mut map, KeyCode::KeyX);
-        release(&mut map, KeyCode::KeyX);
+        press(&mut map, KeyCode::Escape);
+        release(&mut map, KeyCode::Escape);
         assert!(!map.snapshot.cancel, "no longer held");
         let first = map.sample_and_clear();
         assert!(first.cancel);
-        assert!(first.keys.is_held(0x2D), "the DirectInput bit latches too");
+        assert!(first.keys.is_held(0x01), "the DirectInput bit latches too");
         let second = map.sample_and_clear();
         assert!(!second.cancel);
         assert_eq!(second.keys, KeyboardKeys::NONE);
@@ -383,7 +409,7 @@ mod tests {
     #[test]
     fn release_all_drops_the_latch() {
         let mut map = InputMap::new();
-        press(&mut map, KeyCode::KeyZ);
+        press(&mut map, KeyCode::Enter);
         map.release_all();
         assert_eq!(map.sample_and_clear(), InputSnapshot::default());
     }

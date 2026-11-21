@@ -10,9 +10,13 @@
 //! | `ArrowDown` / `Numpad2`      | `down`   |
 //! | `ArrowLeft` / `Numpad4`      | `left`   |
 //! | `ArrowRight` / `Numpad6`     | `right`  |
-//! | `KeyZ` / `Enter` / `Space`   | `action` |
-//! | `KeyX` / `Escape`            | `cancel` |
-//! | `KeyC` / `ShiftLeft` / `ShiftRight` | `sub` |
+//! | `Enter` / `NumpadEnter` / `Space` | `action` |
+//! | `Escape`                     | `cancel` |
+//! | `ShiftLeft` / `ShiftRight`   | `sub`    |
+//!
+//! `KeyZ`, `KeyX` and `KeyC` are the default, rebindable Confirm / Cancel /
+//! Sub keys (system variables 52..=54): they only set their `DIK_*` bit in
+//! [`InputSnapshot::keys`] and `wolf-core` resolves the binding.
 //!
 //! The touch gamepad (`index.html`) names its buttons: `up`, `down`,
 //! `left`, `right`, `confirm` (Z), `cancel` (X), `sub` (C) and `dash`
@@ -363,9 +367,9 @@ impl KeyMap {
             "ArrowDown" | "Numpad2" => &mut s.down,
             "ArrowLeft" | "Numpad4" => &mut s.left,
             "ArrowRight" | "Numpad6" => &mut s.right,
-            "KeyZ" | "Enter" | "NumpadEnter" | "Space" => &mut s.action,
-            "KeyX" | "Escape" => &mut s.cancel,
-            "KeyC" | "ShiftLeft" | "ShiftRight" => &mut s.sub,
+            "Enter" | "NumpadEnter" | "Space" => &mut s.action,
+            "Escape" => &mut s.cancel,
+            "ShiftLeft" | "ShiftRight" => &mut s.sub,
             _ => return false,
         };
         *field = pressed;
@@ -587,7 +591,7 @@ mod tests {
 
     #[test]
     fn maps_action_cancel_and_sub() {
-        for code in ["KeyZ", "Enter", "NumpadEnter", "Space"] {
+        for code in ["Enter", "NumpadEnter", "Space"] {
             let s = field_for(code);
             assert_eq!(
                 InputSnapshot { action: false, ..s },
@@ -595,7 +599,8 @@ mod tests {
             );
             assert!(s.action, "{code}");
         }
-        for code in ["KeyX", "Escape"] {
+        {
+            let code = "Escape";
             let s = field_for(code);
             assert_eq!(
                 InputSnapshot { cancel: false, ..s },
@@ -603,10 +608,21 @@ mod tests {
             );
             assert!(s.cancel, "{code}");
         }
-        for code in ["KeyC", "ShiftLeft", "ShiftRight"] {
+        for code in ["ShiftLeft", "ShiftRight"] {
             let s = field_for(code);
             assert_eq!(InputSnapshot { sub: false, ..s }, InputSnapshot::default());
             assert!(s.sub, "{code}");
+        }
+    }
+
+    #[test]
+    fn z_x_c_only_set_their_dik_bits_for_the_core_to_bind() {
+        for (code, dik) in [("KeyZ", 0x2C), ("KeyX", 0x2D), ("KeyC", 0x2E)] {
+            let mut map = KeyMap::new();
+            assert!(!map.handle(code, true), "{code} is left to the page");
+            let s = map.snapshot();
+            assert!(s.keys.is_held(dik), "{code}");
+            assert_eq!(buttons(s), InputSnapshot::default(), "{code}");
         }
     }
 
@@ -668,7 +684,7 @@ mod tests {
         let mouse = map.snapshot().mouse;
         assert_eq!((mouse.left, mouse.right, mouse.middle), (false, true, true));
         // Moving it releases nothing else: the keys are left alone.
-        map.handle("KeyZ", true);
+        map.handle("Enter", true);
         map.set_pointer((0, 0), 0);
         map.end_frame();
         assert!(map.snapshot().action);
@@ -906,9 +922,9 @@ mod tests {
             ("down", "ArrowDown"),
             ("left", "ArrowLeft"),
             ("right", "ArrowRight"),
-            ("confirm", "KeyZ"),
-            ("cancel", "KeyX"),
-            ("sub", "KeyC"),
+            ("confirm", "Enter"),
+            ("cancel", "Escape"),
+            ("sub", "ShiftRight"),
             ("dash", "ShiftLeft"),
         ] {
             let mut map = KeyMap::new();
@@ -927,12 +943,12 @@ mod tests {
     #[test]
     fn keys_and_buttons_hold_a_game_key_independently() {
         let mut map = KeyMap::new();
-        map.handle("KeyZ", true);
+        map.handle("Enter", true);
         map.touch("confirm", true);
         map.touch("confirm", false);
         assert!(map.snapshot().action, "the key still holds it");
         map.touch("confirm", true);
-        map.handle("KeyZ", false);
+        map.handle("Enter", false);
         assert!(map.snapshot().action, "the button still holds it");
         map.touch("left", true);
         map.release_all();
@@ -950,9 +966,9 @@ mod tests {
             (13, "ArrowDown"),
             (14, "ArrowLeft"),
             (15, "ArrowRight"),
-            (0, "KeyZ"),
-            (1, "KeyX"),
-            (2, "KeyC"),
+            (0, "Enter"),
+            (1, "Escape"),
+            (2, "ShiftRight"),
             (4, "ShiftLeft"),
             (6, "ShiftLeft"),
         ] {
@@ -1008,17 +1024,17 @@ mod tests {
     fn gamepad_holds_merge_with_keys_and_touch() {
         let mut map = KeyMap::new();
         map.set_gamepad(gamepad_snapshot(&pad(&[0, 14]), &[]));
-        map.handle("KeyZ", true);
+        map.handle("Enter", true);
         map.touch("left", true);
-        map.handle("KeyZ", false);
+        map.handle("Enter", false);
         map.touch("left", false);
         let held = map.snapshot();
         assert!(held.action && held.left, "the gamepad still holds them");
-        map.handle("KeyX", true);
+        map.handle("Escape", true);
         map.set_gamepad(InputSnapshot::default());
         assert_eq!(
             buttons(map.snapshot()),
-            field_for("KeyX"),
+            field_for("Escape"),
             "the key still holds it"
         );
         map.set_gamepad(gamepad_snapshot(&pad(&[1]), &[]));

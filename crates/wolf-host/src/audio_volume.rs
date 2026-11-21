@@ -1,7 +1,8 @@
 //! The player's volume sliders in front of any [`AudioEngine`].
 //!
-//! [`scaled`] wraps a platform's audio so that sound effects play at `master x se` and music
-//! (the BGM and every BGS channel) at `master x bgm`. The wrapper knows no platform: it only
+//! [`scaled`] wraps a platform's audio so that sound effects play at `master x se`, the BGM
+//! at `master x bgm` and every BGS channel at `master x bgs` (the BGS slider follows the BGM one
+//! until system variable 101 moves it). The wrapper knows no platform: it only
 //! changes the volumes it hands down and the fade levels it forwards, so the same code serves the
 //! desktop, Android and the browser.
 //!
@@ -28,6 +29,8 @@ pub struct Volumes {
     pub master: f32,
     /// The music slider.
     pub bgm: f32,
+    /// The background sound slider (system variable 101); it starts at the music slider.
+    pub bgs: f32,
     /// The sound effects slider.
     pub se: f32,
 }
@@ -37,6 +40,7 @@ impl Volumes {
     pub const FULL: Self = Self {
         master: 1.0,
         bgm: 1.0,
+        bgs: 1.0,
         se: 1.0,
     };
 
@@ -46,13 +50,19 @@ impl Volumes {
         Self {
             master: factor(settings.master_volume),
             bgm: factor(settings.bgm_volume),
+            bgs: factor(settings.bgm_volume),
             se: factor(settings.se_volume),
         }
     }
 
-    /// What music plays at: `master x bgm`.
+    /// What the BGM plays at: `master x bgm`.
     pub fn music(self) -> f32 {
         self.master * self.bgm
+    }
+
+    /// What every BGS channel plays at: `master x bgs`.
+    pub fn bgs(self) -> f32 {
+        self.master * self.bgs
     }
 
     /// What sound effects play at: `master x se`.
@@ -122,12 +132,13 @@ impl VolumeHandle {
             return;
         }
         shared.volumes.set(volumes);
-        let scale = volumes.music();
         if let Some(playing) = shared.bgm.get() {
-            shared.inner.set_bgm_level(playing.level(scale));
+            shared.inner.set_bgm_level(playing.level(volumes.music()));
         }
         for (channel, playing) in shared.bgs.borrow().iter() {
-            shared.inner.set_bgs_level(*channel, playing.level(scale));
+            shared
+                .inner
+                .set_bgs_level(*channel, playing.level(volumes.bgs()));
         }
     }
 }
@@ -198,7 +209,7 @@ impl AudioEngine for ScaledAudio {
     }
 
     fn play_bgs(&self, channel: i32, bgs: &BgmTrack) {
-        let scale = self.shared.volumes.get().music();
+        let scale = self.shared.volumes.get().bgs();
         let playing = Playing::start(scale);
         self.shared.bgs.borrow_mut().insert(channel, playing);
         self.shared
@@ -212,7 +223,7 @@ impl AudioEngine for ScaledAudio {
     }
 
     fn set_bgs_level(&self, channel: i32, level: f32) {
-        let scale = self.shared.volumes.get().music();
+        let scale = self.shared.volumes.get().bgs();
         let mut channels = self.shared.bgs.borrow_mut();
         let playing = channels.entry(channel).or_insert(Playing::start(scale));
         playing.fade = level;
@@ -278,6 +289,7 @@ mod tests {
     fn volumes_follow_the_settings_in_percent() {
         let v = volumes(50, 80, 20);
         assert_eq!((v.master, v.bgm, v.se), (0.5, 0.8, 0.2));
+        assert_eq!(v.bgs, 0.8);
         assert_eq!(v.music(), 0.5 * 0.8);
         assert_eq!(v.effects(), 0.5 * 0.2);
         assert_eq!(
@@ -286,6 +298,54 @@ mod tests {
         );
         // A value past the range cannot make the music louder than the file.
         assert_eq!(volumes(400, 100, 100).master, 1.0);
+    }
+
+    #[test]
+    fn bgs_has_its_own_slider_that_defaults_to_the_music_one() {
+        let v = volumes(50, 80, 20);
+        assert_eq!(
+            v.bgs, v.bgm,
+            "from_settings starts the BGS at the BGM slider"
+        );
+        assert_eq!(v.bgs(), 0.5 * 0.8);
+        let split = Volumes { bgs: 0.2, ..v };
+        assert_eq!(split.music(), 0.5 * 0.8);
+        assert_eq!(split.bgs(), 0.5 * 0.2);
+        assert_eq!(Volumes::FULL.bgs, 1.0);
+    }
+
+    #[test]
+    fn bgs_plays_at_master_times_bgs_while_bgm_keeps_master_times_bgm() {
+        let split = Volumes {
+            master: 0.5,
+            bgm: 1.0,
+            bgs: 0.2,
+            se: 1.0,
+        };
+        let (audio, handle, recording) = setup(split);
+        audio.play_bgm(&track(1.0));
+        audio.play_bgs(1, &track(1.0));
+        let log = recording.log();
+        assert!((log.bgm.unwrap().volume - 0.5).abs() < 1e-6);
+        assert!((log.bgs[&1].volume - 0.1).abs() < 1e-6);
+        // Raising only the BGS slider moves the BGS channel and leaves the BGM alone.
+        handle.set(Volumes { bgs: 0.4, ..split });
+        let log = recording.log();
+        assert_eq!(
+            log.bgm_levels,
+            vec![1.0],
+            "the BGM stays at the level it was baked at"
+        );
+        assert_eq!(log.bgs_levels.len(), 1);
+        assert!(
+            (log.bgs_levels[0].1 - 2.0).abs() < 1e-6,
+            "{:?}",
+            log.bgs_levels
+        );
+        // A BGS fade is forwarded under the BGS factor.
+        audio.set_bgs_level(1, 0.5);
+        let level = recording.log().bgs_levels.last().unwrap().1;
+        assert!((level - 1.0).abs() < 1e-6, "{level}");
     }
 
     #[test]

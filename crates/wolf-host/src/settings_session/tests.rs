@@ -1259,3 +1259,88 @@ fn a_copy_word_shows_on_the_chip_until_the_tab_changes() {
     session.set_hud_copy_status(HudCopy::Tab, "");
     assert_eq!(session.hud.as_ref().unwrap().ui_copy_note(), "");
 }
+
+fn sys(host: &EngineHost, n: u32) -> i32 {
+    host.events.world.variables.system_var(n)
+}
+
+fn set_sys(host: &mut EngineHost, n: i32, value: i32) {
+    let scope = wolf_core::EventScope {
+        map_id: 0,
+        event_id: 0,
+    };
+    host.events
+        .world
+        .variables
+        .set_int(scope, 9_000_000 + n, value);
+}
+
+#[test]
+fn the_settings_reach_the_engines_system_variables() {
+    let mut session = SettingsSession::new(PlayerSettings {
+        bgm_volume: 40,
+        se_volume: 30,
+        key_confirm: 150,
+        key_cancel: 151,
+        key_sub: 152,
+        filter_mode: crate::settings::FilterMode::Linear,
+        ..PlayerSettings::default()
+    });
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    assert_eq!(
+        (sys(&host, 100), sys(&host, 101), sys(&host, 102)),
+        (40, 40, 30)
+    );
+    assert_eq!(
+        (sys(&host, 52), sys(&host, 53), sys(&host, 54)),
+        (150, 151, 152)
+    );
+    assert_eq!(sys(&host, 140), 1);
+
+    // An edit made in the modal reaches them on the next sync; the game's own BGS stays.
+    set_sys(&mut host, 101, 70);
+    session.sync_host(&mut host, false);
+    let mut edited = session.settings().clone();
+    edited.bgm_volume = 20;
+    edited.filter_mode = crate::settings::FilterMode::Nearest;
+    session.replace_settings(edited);
+    session.sync_host(&mut host, false);
+    assert_eq!(sys(&host, 100), 20);
+    assert_eq!(sys(&host, 101), 70, "the game's independent BGS stays");
+    assert_eq!(sys(&host, 140), 0);
+}
+
+#[test]
+fn the_games_system_variables_reach_the_settings_and_the_volume_handle() {
+    let mut session = session();
+    let recording = RecordingAudio::default();
+    let audio = session.wrap_audio(Box::new(recording));
+    let mut host = host();
+    host.set_audio(audio);
+    session.sync_host(&mut host, false);
+    assert!(!session.has_unsaved());
+
+    set_sys(&mut host, 100, 55);
+    set_sys(&mut host, 102, 25);
+    set_sys(&mut host, 52, 160);
+    set_sys(&mut host, 140, 1);
+    session.sync_host(&mut host, false);
+    let settings = session.settings();
+    assert_eq!((settings.bgm_volume, settings.se_volume), (55, 25));
+    assert_eq!(settings.key_confirm, 160);
+    assert_eq!(settings.filter_mode, crate::settings::FilterMode::Linear);
+    assert!(session.has_unsaved(), "the change is reported for saving");
+    assert!(session.take_save(false));
+
+    // Settled: another sync changes nothing more.
+    session.sync_host(&mut host, false);
+    assert!(!session.has_unsaved());
+
+    // A rebind pushes the settings back onto a new host.
+    session.rebind();
+    let mut next = self::host();
+    session.sync_host(&mut next, false);
+    assert_eq!(sys(&next, 100), 55);
+    assert_eq!(sys(&next, 140), 1);
+}

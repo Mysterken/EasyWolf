@@ -73,7 +73,7 @@ fn tab_names_rows_and_cycling() {
         .iter()
         .map(|tab| (tab.row_count(false), tab.row_count(true)))
         .collect();
-    assert_eq!(counts, [(6, 6), (5, 5), (6, 6), (4, 4), (1, 6)]);
+    assert_eq!(counts, [(9, 9), (5, 5), (6, 6), (4, 4), (1, 6)]);
 
     // The cycle wraps over the five tabs, locked or not.
     assert_eq!(SettingsTab::System.next(), SettingsTab::Controls);
@@ -260,8 +260,11 @@ fn choices_cycle_with_wrap_around() {
     nav(&mut overlay, &mut settings, SettingsNav::Confirm);
     assert_eq!(settings.pad_layout, PadLayout::Off);
 
-    // The control type is the Controls tab's last row, four choices that wrap both ways.
-    nav(&mut overlay, &mut settings, SettingsNav::Up);
+    // The control type is the Controls tab's row above the three key rows, four choices that
+    // wrap both ways.
+    for _ in 0..4 {
+        nav(&mut overlay, &mut settings, SettingsNav::Up);
+    }
     assert_eq!(settings.dpad_style, DpadStyle::Cross4Way);
     nav(&mut overlay, &mut settings, SettingsNav::Left);
     assert_eq!(settings.dpad_style, DpadStyle::DynamicJoystick);
@@ -1729,4 +1732,85 @@ fn gear_draws_inside_the_avoiding_bounds() {
         }
     }
     assert!(touched > 0);
+}
+
+/// The index of `setting` in the Controls tab's rows.
+fn controls_row(setting: Setting) -> usize {
+    SettingsTab::Controls
+        .rows(false)
+        .iter()
+        .position(|row| *row == setting)
+        .expect("a Controls row")
+}
+
+#[test]
+fn the_controls_tab_lists_the_three_key_bindings() {
+    for setting in [Setting::KeyConfirm, Setting::KeyCancel, Setting::KeySub] {
+        assert_eq!(setting.kind(), Kind::Choice, "{setting:?}");
+        controls_row(setting);
+    }
+    assert_eq!(Setting::KeyConfirm.label(), "Confirm Key");
+    assert_eq!(Setting::KeyCancel.label(), "Cancel Key");
+    assert_eq!(Setting::KeySub.label(), "Sub Key");
+    let settings = PlayerSettings::default();
+    assert_eq!(Setting::KeyConfirm.choice_text(&settings), "Z");
+    assert_eq!(Setting::KeyCancel.choice_text(&settings), "X");
+    assert_eq!(Setting::KeySub.choice_text(&settings), "C");
+}
+
+#[test]
+fn a_key_row_cycles_the_curated_keys_both_ways_and_wraps() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = open_on(SettingsTab::Controls);
+    for _ in 0..controls_row(Setting::KeyConfirm) {
+        nav(&mut overlay, &mut settings, SettingsNav::Down);
+    }
+    // Z is the first bindable key: back from it wraps to the last (Esc), forward is X.
+    nav(&mut overlay, &mut settings, SettingsNav::Left);
+    assert_eq!(Setting::KeyConfirm.choice_text(&settings), "ESC");
+    nav(&mut overlay, &mut settings, SettingsNav::Right);
+    assert_eq!(settings.key_confirm, 144);
+    // Cancel holds X, so a step forward onto X swaps: Cancel takes Confirm's old Z.
+    nav(&mut overlay, &mut settings, SettingsNav::Confirm);
+    assert_eq!(settings.key_confirm, 145);
+    assert_eq!(settings.key_cancel, 144);
+    assert_eq!(settings.key_sub, 146);
+}
+
+#[test]
+fn every_curated_key_is_a_valid_binding_with_a_name() {
+    let mut settings = PlayerSettings::default();
+    let mut seen = Vec::new();
+    for _ in 0..KEY_CHOICES.len() {
+        Setting::KeySub.adjust(&mut settings, &[], true);
+        assert!(
+            (100..=355).contains(&settings.key_sub),
+            "{}",
+            settings.key_sub
+        );
+        let name = Setting::KeySub.choice_text(&settings);
+        assert!(!name.is_empty());
+        seen.push(name);
+    }
+    for expected in [
+        "Z", "X", "C", "A", "S", "D", "Q", "W", "E", "R", "F", "V", "SPACE", "Enter", "LShift",
+        "LCtrl", "ESC",
+    ] {
+        assert!(seen.iter().any(|name| name == expected), "{expected}");
+    }
+}
+
+#[test]
+fn resetting_the_controls_tab_restores_the_default_keys() {
+    let mut settings = PlayerSettings {
+        key_confirm: 130,
+        key_cancel: 131,
+        key_sub: 132,
+        ..PlayerSettings::default()
+    };
+    open_on(SettingsTab::Controls).reset_current_tab(&mut settings);
+    assert_eq!(
+        (settings.key_confirm, settings.key_cancel, settings.key_sub),
+        (144, 145, 146)
+    );
 }

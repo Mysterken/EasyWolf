@@ -1607,7 +1607,7 @@ mod tests {
         let mut rig = rig("capture");
         let app = &mut rig.app;
         app.input_map
-            .handle_key(PhysicalKey::Code(KeyCode::KeyZ), ElementState::Pressed);
+            .handle_key(PhysicalKey::Code(KeyCode::Enter), ElementState::Pressed);
         assert!(app.input_map.snapshot.action);
         assert!(key(app, KeyCode::F2));
         assert!(

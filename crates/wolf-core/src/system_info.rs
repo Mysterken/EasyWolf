@@ -53,6 +53,22 @@ pub const SYSTEM_TILE_SIZE_MODE: u32 = 84;
 pub const SYSTEM_MASTER_VOLUMES: std::ops::RangeInclusive<u32> = 100..=102;
 /// What the master volumes start at.
 const MASTER_VOLUME: i32 = 100;
+/// 52..=54: the keyboard Confirm / Cancel / Sub bindings, `100 + DIK_*` (a
+/// code in [`SYSTEM_KEY_CONFIG_KEYBOARD_CODES`]).
+pub const SYSTEM_KEY_CONFIG_KEYBOARD: std::ops::RangeInclusive<u32> = 52..=54;
+/// 55..=57: the gamepad Confirm / Cancel / Sub bindings, pad button codes
+/// `301..=320` ([`SYSTEM_KEY_CONFIG_PAD_CODES`]).
+pub const SYSTEM_KEY_CONFIG_PAD: std::ops::RangeInclusive<u32> = 55..=57;
+/// The codes a keyboard binding (52..=54) accepts: `100 + DIK_*`.
+pub const SYSTEM_KEY_CONFIG_KEYBOARD_CODES: std::ops::RangeInclusive<i32> = 100..=355;
+/// The codes a pad binding (55..=57) accepts: pad buttons 1..=20.
+pub const SYSTEM_KEY_CONFIG_PAD_CODES: std::ops::RangeInclusive<i32> = 301..=320;
+/// The keyboard bindings a game starts with: Z, X and C (`100 + DIK_Z/X/C`).
+pub const DEFAULT_KEY_CONFIG_KEYBOARD: [i32; 3] = [144, 145, 146];
+/// The pad bindings a game starts with: pad buttons 1, 2 and 3.
+pub const DEFAULT_KEY_CONFIG_PAD: [i32; 3] = [301, 302, 303];
+/// 140: the window scaling mode, 0 for sharp (nearest) and 1 for smooth.
+pub const SYSTEM_WINDOW_SCALING: u32 = 140;
 
 /// System variable 125 "Font Thickness (1-10)": the
 /// `Thick` every text window hands `DxLib`, which Windows sees as a font
@@ -972,8 +988,8 @@ impl SystemInfo {
     }
 
     /// Writes the values into `vars`' system variables 111..=119 (113 is
-    /// unused and reads 0), 155, 156, 158 and 159, then 84 and the master
-    /// volumes 100..=102.
+    /// unused and reads 0), 155, 156, 158 and 159, then 84, the master
+    /// volumes 100..=102, the key config 52..=57 and the scaling mode 140.
     pub fn apply(&self, vars: &mut VariableStore) {
         let values = [
             (SYSTEM_WINDOW_ACTIVE, i32::from(self.window_active)),
@@ -1004,6 +1020,16 @@ impl SystemInfo {
         for n in SYSTEM_MASTER_VOLUMES {
             vars.system.insert(n, MASTER_VOLUME);
         }
+        let bindings = DEFAULT_KEY_CONFIG_KEYBOARD
+            .into_iter()
+            .chain(DEFAULT_KEY_CONFIG_PAD);
+        for (n, code) in SYSTEM_KEY_CONFIG_KEYBOARD
+            .chain(SYSTEM_KEY_CONFIG_PAD)
+            .zip(bindings)
+        {
+            vars.system.insert(n, code);
+        }
+        vars.system.insert(SYSTEM_WINDOW_SCALING, 0);
     }
 
     /// The values Game.exe starts the window system variables with: its
