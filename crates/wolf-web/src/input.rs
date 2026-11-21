@@ -46,7 +46,7 @@
 
 use std::time::Duration;
 
-use wolf_core::{InputSnapshot, MouseState};
+use wolf_core::InputSnapshot;
 use wolf_host::{
     EngineHost, EntryKey, MappedPoint, Pointer, PointerInput, SettingsNav, Tap, ViewRect,
 };
@@ -57,21 +57,7 @@ use wolf_render::HudKey;
 pub const CSS_PIXELS_PER_MM: f32 = 96.0 / 25.4;
 
 /// How far the left stick must lean (of 1.0) to hold a direction.
-pub const STICK_DEAD_ZONE: f64 = 0.3;
-
-/// Standard-mapping buttons ("standard" `Gamepad.mapping`).
-const PAD_A: usize = 0;
-const PAD_B: usize = 1;
-const PAD_X: usize = 2;
-const PAD_L1: usize = 4;
-const PAD_L2: usize = 6;
-const PAD_UP: usize = 12;
-const PAD_DOWN: usize = 13;
-const PAD_LEFT: usize = 14;
-const PAD_RIGHT: usize = 15;
-/// The standard buttons command 123 reads as pad buttons 1 and up: all but
-/// the D-pad (12..=15) and the home button (16).
-const PAD_NUMBERED: usize = 12;
+pub use wolf_host::gamepad::STICK_DEAD_ZONE;
 
 /// `PointerEvent.buttons` bits.
 pub use wolf_host::{POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT};
@@ -124,24 +110,7 @@ fn view_rect((left, top, width, height): (f64, f64, f64, f64)) -> ViewRect {
 /// `pressed` flags of `Gamepad.buttons`, `axes` its `axes` (left stick x,
 /// y first, -1 left / up). Missing buttons and axes are released.
 pub fn gamepad_snapshot(buttons: &[bool], axes: &[f64]) -> InputSnapshot {
-    let button = |index: usize| buttons.get(index).copied().unwrap_or(false);
-    let axis = |index: usize| axes.get(index).copied().filter(|v| v.is_finite());
-    let leans = |index: usize, sign: f64| axis(index).is_some_and(|v| v * sign > STICK_DEAD_ZONE);
-    InputSnapshot {
-        up: button(PAD_UP) || leans(1, -1.0),
-        down: button(PAD_DOWN) || leans(1, 1.0),
-        left: button(PAD_LEFT) || leans(0, -1.0),
-        right: button(PAD_RIGHT) || leans(0, 1.0),
-        action: button(PAD_A),
-        cancel: button(PAD_B),
-        run: false,
-        sub: button(PAD_X) || button(PAD_L1) || button(PAD_L2),
-        keys: wolf_core::KeyboardKeys::NONE,
-        pad_buttons: (0..PAD_NUMBERED)
-            .filter(|&index| button(index))
-            .fold(0, |bits, index| bits | 1 << index),
-        mouse: MouseState::NONE,
-    }
+    wolf_host::gamepad::standard_snapshot(buttons, axes)
 }
 
 /// The `PointerEvent.buttons` bit of DOM `MouseEvent.button` `button` (0 main, 1 auxiliary, 2
@@ -159,37 +128,12 @@ pub fn button_bit(button: i16) -> Option<u16> {
 /// Confirm (A), then Back (B), that went down in `now` and was not down in `before`. A held
 /// button repeats nothing, and one held when the modal opened is not a press.
 pub fn gamepad_settings_nav(before: &InputSnapshot, now: &InputSnapshot) -> Option<SettingsNav> {
-    [
-        (before.up, now.up, SettingsNav::Up),
-        (before.down, now.down, SettingsNav::Down),
-        (before.left, now.left, SettingsNav::Left),
-        (before.right, now.right, SettingsNav::Right),
-        (before.action, now.action, SettingsNav::Confirm),
-        (before.cancel, now.cancel, SettingsNav::Back),
-    ]
-    .into_iter()
-    .find_map(|(was, is, nav)| (is && !was).then_some(nav))
+    wolf_host::gamepad::settings_nav(before, now)
 }
 
 /// The game keys held in `a` or in `b`.
 pub fn either(a: InputSnapshot, b: InputSnapshot) -> InputSnapshot {
-    InputSnapshot {
-        up: a.up || b.up,
-        down: a.down || b.down,
-        left: a.left || b.left,
-        right: a.right || b.right,
-        action: a.action || b.action,
-        cancel: a.cancel || b.cancel,
-        run: a.run || b.run,
-        sub: a.sub || b.sub,
-        keys: a.keys.union(&b.keys),
-        pad_buttons: a.pad_buttons | b.pad_buttons,
-        mouse: if b.mouse == MouseState::NONE {
-            a.mouse
-        } else {
-            b.mouse
-        },
-    }
+    wolf_host::gamepad::either(a, b)
 }
 
 /// Tracks held game keys, from the keyboard, the touch gamepad and the
@@ -498,6 +442,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use wolf_core::Direction;
+    use wolf_core::MouseState;
 
     /// `snapshot`'s game keys alone, without the keyboard keys and pad
     /// buttons command 123 reads.

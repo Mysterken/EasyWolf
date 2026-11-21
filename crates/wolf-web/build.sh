@@ -28,6 +28,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 target_dir=${CARGO_TARGET_DIR:-$root/target}
 
+# WebAssembly SIMD (simd128), unless the caller set the wasm32 flags itself.
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS:--C target-feature=+simd128}"
 # Keep the target_features custom section so wasm-bindgen detects enabled Wasm features.
 CARGO_PROFILE_RELEASE_STRIP=false cargo build --manifest-path "$root/Cargo.toml" -p wolf-web \
     --target wasm32-unknown-unknown --release

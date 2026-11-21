@@ -282,8 +282,11 @@ jobs:
           cp "binaryen-${BINARYEN_VERSION}/bin/wasm-opt" "$HOME/tools/"
 
           echo "$HOME/tools" >> "$GITHUB_PATH"
-      # Keep the target_features custom section for wasm-bindgen (wasm-opt strips after).
+      # Keep the target_features custom section for wasm-bindgen (wasm-opt strips after); with
+      # WebAssembly SIMD.
       - run: CARGO_PROFILE_RELEASE_STRIP=false cargo build --release -p wolf-web --target wasm32-unknown-unknown
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: -C target-feature=+simd128
       - name: Assemble dist/
         run: |
           mkdir -p dist

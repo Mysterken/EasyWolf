@@ -290,6 +290,8 @@ pub struct DesktopApp {
     /// test swaps it so nothing leaves the process.
     copy_sink: fn(&str, bool) -> crate::diagnostics::CopyOutcome,
     input_map: InputMap,
+    /// The physical gamepads, read once a frame.
+    pads: crate::gamepad::PadState,
     /// The mouse and the first finger on a touch screen.
     pointer: PointerInput,
     /// Where the mouse last was, in window pixels: a button press carries no
@@ -396,6 +398,7 @@ impl DesktopApp {
         Self {
             host,
             input_map: InputMap::new(),
+            pads: crate::gamepad::PadState::new(),
             pointer: PointerInput::new(),
             cursor: None,
             title_shown: title.clone(),
@@ -885,11 +888,13 @@ impl DesktopApp {
         let typing = self.host.text_entry.is_some();
         // A finger resting on the game turns into a right click.
         self.pointer.advance(self.timestep.elapsed(ticks));
-        self.host.input = InputSnapshot {
+        let keys = InputSnapshot {
             mouse: self.pointer.mouse(),
             // Taps made and released since the last tick still count for this one.
             ..self.input_map.sample_and_clear()
         };
+        // A key is held while the keyboard or a gamepad holds it.
+        self.host.input = wolf_host::gamepad::either(keys, self.pads.held());
         self.has_stepped = true;
         let began = Instant::now();
         // The developer fast-forward runs several ticks for each one that is due.

@@ -15,6 +15,12 @@
 # The game recipes use when GAME is left out.
 game := env_var_or_default("EASYWOLF_DATA_DIR", "")
 
+# WebAssembly SIMD for every wasm32 build and check (`wasm-check`, the web player): the pixel loops
+# of wolf-render that vectorize for SSE2 and NEON vectorize for simd128 too. The web player needs
+# Chrome 91, Firefox 89 or Safari 16.4 and later. `crates/wolf-web/build.sh` and the workflows set
+# the same; `.cargo/` is per machine (git-ignored), so the flag lives here.
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS := env_var_or_default("CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS", "-C target-feature=+simd128")
+
 # This justfile, for recipes that call another one.
 self := quote(just_executable()) + " --justfile " + quote(justfile())
 

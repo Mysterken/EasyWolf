@@ -92,6 +92,8 @@ jobs:
 
       - name: Build Web Player (wasm32)
         if: steps.cache-web.outputs.cache-hit != 'true'
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: -C target-feature=+simd128
         run: |
           # Keep the target_features custom section for wasm-bindgen (wasm-opt strips after).
           CARGO_PROFILE_RELEASE_STRIP=false cargo build --release -p wolf-web --target wasm32-unknown-unknown

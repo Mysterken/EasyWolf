@@ -51,6 +51,7 @@ In addition to the Rust stable toolchain and standard build tools described in [
    ```bash
    rustup target add wasm32-unknown-unknown
    ```
+   The `justfile` (`wasm-check`, the `web` recipes), `crates/wolf-web/build.sh` and the CI workflows build it with WebAssembly SIMD (`CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128"`), so the pixel loops of `wolf-render` vectorize in the browser as they do for SSE2 and NEON. The web player therefore needs a browser with WebAssembly SIMD (Chrome 91, Firefox 89, Safari 16.4 or later). A `RUSTFLAGS` variable in the environment replaces the flag.
 
 3. **Python 3 & PyYAML:**
    Required for running the architectural boundary linter and Python CLI test suites:

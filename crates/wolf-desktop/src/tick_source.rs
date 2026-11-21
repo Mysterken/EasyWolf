@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use wolf_host::FixedTimestep;
-use wolf_host::precise_wait::{WaitClock, WaitStep, spin_until, wait_step};
+use wolf_host::precise_wait::{AdaptiveMargin, WaitClock, WaitStep, spin_until, wait_step};
 use wolf_host::vsync_steps::{VsyncPlan, VsyncSteps, plan};
 
 use crate::options::TickSource;
@@ -100,12 +100,14 @@ pub fn describe_tick_source(requested: TickSource, choice: &TickChoice) -> Strin
 
 /// The timer schedule: a [`FixedTimestep`] whose wake-ups stop sleeping `spin` short
 /// of a tick's deadline and spin the rest, so a coarse operating-system timer cannot
-/// make the tick late. With no spin it is exactly "run what is due, sleep until the
+/// make the tick late. The margin widens to what the timer was seen to oversleep by
+/// ([`AdaptiveMargin`]). With no spin it is exactly "run what is due, sleep until the
 /// next tick".
 #[derive(Debug, Clone, Copy)]
 pub struct TimerTicks {
     timestep: FixedTimestep,
     spin: Duration,
+    margin: AdaptiveMargin,
 }
 
 impl TimerTicks {
@@ -113,6 +115,7 @@ impl TimerTicks {
         Self {
             timestep: FixedTimestep::new(fps, now),
             spin,
+            margin: AdaptiveMargin::default(),
         }
     }
 
@@ -134,9 +137,14 @@ impl TimerTicks {
     /// How many ticks are due at `now`, and when to wake next. Within the spin margin
     /// of the deadline it spins on `clock` up to it and counts the ticks due then.
     pub fn due(&mut self, now: Instant, clock: &impl WaitClock) -> (u32, Instant) {
+        self.margin.woke(now);
+        let spin = self.margin.margin(self.spin);
         let deadline = self.timestep.next_tick();
-        let ticks = match wait_step(now, deadline, self.spin) {
-            WaitStep::Sleep { until } => return (0, until),
+        let ticks = match wait_step(now, deadline, spin) {
+            WaitStep::Sleep { until } => {
+                self.margin.sleeping_until(until);
+                return (0, until);
+            }
             WaitStep::Ready => self.timestep.advance(now),
             WaitStep::Spin => {
                 spin_until(clock, deadline);
@@ -144,7 +152,9 @@ impl TimerTicks {
             }
         };
         let next = self.timestep.next_tick();
-        (ticks, next.checked_sub(self.spin).unwrap_or(next))
+        let wake = next.checked_sub(spin).unwrap_or(next);
+        self.margin.sleeping_until(wake);
+        (ticks, wake)
     }
 }
 

@@ -217,8 +217,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
-      # Check and clippy the core, host and web crates in a single pass.
+      # Check and clippy the core, host and web crates in a single pass, with WebAssembly SIMD as
+      # the web player is built.
       - run: cargo clippy -p wolf-core -p wolf-host -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: -C target-feature=+simd128
 
   android-check:
     name: Android check (aarch64)

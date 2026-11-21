@@ -59,6 +59,7 @@ mod audio;
 mod cpal_out;
 mod diagnostics;
 mod engine;
+mod gamepad;
 mod icon;
 mod input_map;
 mod keys_file;
