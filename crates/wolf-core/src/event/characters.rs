@@ -44,60 +44,70 @@ impl EventRunner {
         }
         for request in std::mem::take(&mut self.world.character_changes) {
             if let RouteTarget::Follower(k) = request.target {
-                // A graphic is the party slot's sprite (as with route
-                // command 44).
-                if let CharacterChange::Graphic(name) = &request.change {
-                    if let Ok(position) = i32::try_from(k.saturating_add(2)) {
-                        self.world.party.set(position, name);
-                    }
-                    continue;
-                }
-                // Route settings and the facing; the rest of command 290 is
-                // not modelled on followers.
-                if let Some(actor) = self.follower_actors.get_mut(k) {
-                    change_settings(actor, &request.change);
-                }
-                if let (CharacterChange::Facing(facing), Some(follower)) =
-                    (&request.change, player.followers.get_mut(k))
-                {
-                    follower.facing = *facing;
-                }
-                continue;
-            }
-            let index = match request.target {
-                RouteTarget::Hero => None,
-                RouteTarget::Follower(_) => continue,
-                RouteTarget::Event(id) => match events.iter().position(|event| event.id == id) {
-                    Some(index) if index < self.actors.len() => Some(index),
-                    _ => continue,
-                },
-            };
-            if let CharacterChange::PixelMove { x, y } = request.change {
-                self.pixel_move(index, x, y, player, events, map);
-                continue;
-            }
-            match index {
-                None => {
-                    // The hero is party slot 0, so its sheet is the leader's
-                    // (as with route command 44).
-                    if let CharacterChange::Graphic(name) = &request.change {
-                        self.world.party.set(1, name);
-                        continue;
-                    }
-                    change_settings(&mut self.hero, &request.change);
-                    change_body(player, &request.change);
-                    self.sync_hero_animation(player);
-                }
-                Some(index) => {
-                    let Some(actor) = self.actors.get_mut(index) else {
-                        continue;
-                    };
-                    change_settings(actor, &request.change);
-                    change_body(&mut actor.body, &request.change);
-                }
+                self.change_follower(player, k, &request.change);
+            } else {
+                self.change_character(&request, player, events, map);
             }
         }
         self.sync_hero_variables(player);
+    }
+
+    /// A command 290 change on follower `k`: a graphic is the party slot's sprite (as with
+    /// route command 44); otherwise the route settings and the facing (the rest of command
+    /// 290 is not modelled on followers).
+    fn change_follower(&mut self, player: &mut Player, k: usize, change: &CharacterChange) {
+        if let CharacterChange::Graphic(name) = change {
+            if let Ok(position) = i32::try_from(k.saturating_add(2)) {
+                self.world.party.set(position, name);
+            }
+            return;
+        }
+        if let Some(actor) = self.follower_actors.get_mut(k) {
+            change_settings(actor, change);
+        }
+        if let (CharacterChange::Facing(facing), Some(follower)) =
+            (change, player.followers.get_mut(k))
+        {
+            follower.facing = *facing;
+        }
+    }
+
+    /// A command 290 change on the hero or a map event on the map (others take none).
+    fn change_character(
+        &mut self,
+        request: &CharacterChangeRequest,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) {
+        let index = match request.target {
+            RouteTarget::Hero => None,
+            RouteTarget::Follower(_) => return,
+            RouteTarget::Event(id) => match events.iter().position(|event| event.id == id) {
+                Some(index) if index < self.actors.len() => Some(index),
+                _ => return,
+            },
+        };
+        if let CharacterChange::PixelMove { x, y } = request.change {
+            self.pixel_move(index, x, y, player, events, map);
+            return;
+        }
+        let Some(index) = index else {
+            // The hero is party slot 0, so its sheet is the leader's (as with route
+            // command 44).
+            if let CharacterChange::Graphic(name) = &request.change {
+                self.world.party.set(1, name);
+                return;
+            }
+            change_settings(&mut self.hero, &request.change);
+            change_body(player, &request.change);
+            self.sync_hero_animation(player);
+            return;
+        };
+        if let Some(actor) = self.actors.get_mut(index) {
+            change_settings(actor, &request.change);
+            change_body(&mut actor.body, &request.change);
+        }
     }
 
     /// Keeps the player's walk cycle switch ([`Player::walk_animation`]) equal to the hero's

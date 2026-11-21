@@ -968,107 +968,125 @@ fn substitute_values(text: &str, value: &dyn Fn(&str, &str) -> Option<String>) -
 
 /// One line's text, layout codes and images; other formatting codes are
 /// dropped.
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "`index` is the offset of a one-byte backslash in `rest`, so `index + 1` is at \
-              most `rest.len()`"
-)]
 fn parse_line(line: &str) -> Vec<TextSpan> {
-    let mut spans = Vec::new();
-    let mut out = String::with_capacity(line.len());
+    let mut line_spans = LineSpans {
+        spans: Vec::new(),
+        out: String::with_capacity(line.len()),
+    };
     let mut rest = line;
     while let Some(index) = rest.find(['\\', MARKER_START]) {
-        out.push_str(&rest[..index]);
-        let after = &rest[index + 1..];
-        if rest[index..].starts_with(MARKER_START) {
-            rest = match decode_marker(&rest[index..]) {
-                Some((marker, len)) => {
-                    match marker {
-                        Marker::Backslash => out.push('\\'),
-                        Marker::Span(span) => {
-                            push_text(&mut spans, &out);
-                            out.clear();
-                            spans.push(span);
-                        }
-                        Marker::Ignored => {}
-                    }
-                    &rest[index + len..]
+        let (text, code) = rest.split_at(index);
+        line_spans.out.push_str(text);
+        rest = if code.starts_with(MARKER_START) {
+            line_spans.marker(code)
+        } else {
+            // `code` starts with the one-byte backslash.
+            line_spans.escape(code.get(1..).unwrap_or_default())
+        };
+    }
+    line_spans.out.push_str(rest);
+    push_text(&mut line_spans.spans, &line_spans.out);
+    line_spans.spans
+}
+
+/// The spans of a line being parsed ([`parse_line`]) and the text since the last one.
+struct LineSpans {
+    spans: Vec<TextSpan>,
+    out: String,
+}
+
+impl LineSpans {
+    /// Ends the text so far and adds `span`.
+    fn span(&mut self, span: TextSpan) {
+        push_text(&mut self.spans, &self.out);
+        self.out.clear();
+        self.spans.push(span);
+    }
+
+    /// The compiled marker `code` starts with; returns the text after it. Bytes that are
+    /// not a whole marker stay text.
+    fn marker<'t>(&mut self, code: &'t str) -> &'t str {
+        match decode_marker(code) {
+            Some((marker, len)) => {
+                match marker {
+                    Marker::Backslash => self.out.push('\\'),
+                    Marker::Span(span) => self.span(span),
+                    Marker::Ignored => {}
                 }
-                None => {
-                    out.push(MARKER_START);
-                    after
-                }
-            };
-            continue;
+                code.get(len..).unwrap_or_default()
+            }
+            None => {
+                self.out.push(MARKER_START);
+                code.get(MARKER_START.len_utf8()..).unwrap_or_default()
+            }
         }
-        rest = match (after.chars().next(), FormatCode::bare(after)) {
+    }
+
+    /// The escape after a backslash (`after` is the text after it); returns the text
+    /// after the escape. An escape the parser does not know keeps its backslash.
+    fn escape<'t>(&mut self, after: &'t str) -> &'t str {
+        match (after.chars().next(), FormatCode::bare(after)) {
             (Some('\\'), _) => {
-                out.push('\\');
-                &after[1..]
+                self.out.push('\\');
+                after.get(1..).unwrap_or_default()
             }
             (_, Some((code, len))) => {
-                push_text(&mut spans, &out);
-                out.clear();
-                spans.push(TextSpan::Format(code));
-                &after[len..]
+                self.span(TextSpan::Format(code));
+                after.get(len..).unwrap_or_default()
             }
             (Some(c), _) if DialogControl::from_escape(c).is_some() => {
-                push_text(&mut spans, &out);
-                out.clear();
-                spans.extend(DialogControl::from_escape(c).map(TextSpan::Control));
-                &after[c.len_utf8()..]
+                push_text(&mut self.spans, &self.out);
+                self.out.clear();
+                self.spans
+                    .extend(DialogControl::from_escape(c).map(TextSpan::Control));
+                after.get(c.len_utf8()..).unwrap_or_default()
             }
             _ if after.starts_with("f+[") || after.starts_with("fS[") => {
-                match bracketed_arg(&after[2..]) {
+                match after.get(2..).and_then(bracketed_arg) {
                     Some((arg, tail)) => {
-                        push_text(&mut spans, &out);
-                        out.clear();
-                        spans.push(TextSpan::Format(FormatCode::FontSizeUp(atoi(arg))));
+                        self.span(TextSpan::Format(FormatCode::FontSizeUp(atoi(arg))));
                         tail
                     }
                     None => {
-                        out.push('\\');
+                        self.out.push('\\');
                         after
                     }
                 }
             }
-            _ => match bracketed(after) {
-                Some((name, arg, tail)) if BRACKETED_FORMATTING.contains(&name) => {
-                    let span = LayoutCode::parse(name, arg)
-                        .map(TextSpan::Code)
-                        .or_else(|| TextSpan::image(name, arg))
-                        .or_else(|| FormatCode::parse(name, arg).map(TextSpan::Format));
-                    if let Some(span) = span {
-                        push_text(&mut spans, &out);
-                        out.clear();
-                        spans.push(span);
-                    }
-                    tail
-                }
-                Some(("r", arg, tail)) => {
-                    match arg.split_once(',') {
-                        Some((base, ruby)) => {
-                            push_text(&mut spans, &out);
-                            out.clear();
-                            spans.push(TextSpan::Ruby {
-                                base: base.to_owned(),
-                                ruby: ruby.to_owned(),
-                            });
-                        }
-                        None => out.push_str(arg),
-                    }
-                    tail
-                }
-                _ => {
-                    out.push('\\');
-                    after
-                }
-            },
-        };
+            _ => self.bracketed(after),
+        }
     }
-    out.push_str(rest);
-    push_text(&mut spans, &out);
-    spans
+
+    /// A bracketed code (`name[arg]`) after a backslash: a layout code, an image or a
+    /// format code of [`BRACKETED_FORMATTING`], or a ruby (`r[base,ruby]`).
+    fn bracketed<'t>(&mut self, after: &'t str) -> &'t str {
+        match bracketed(after) {
+            Some((name, arg, tail)) if BRACKETED_FORMATTING.contains(&name) => {
+                let span = LayoutCode::parse(name, arg)
+                    .map(TextSpan::Code)
+                    .or_else(|| TextSpan::image(name, arg))
+                    .or_else(|| FormatCode::parse(name, arg).map(TextSpan::Format));
+                if let Some(span) = span {
+                    self.span(span);
+                }
+                tail
+            }
+            Some(("r", arg, tail)) => {
+                match arg.split_once(',') {
+                    Some((base, ruby)) => self.span(TextSpan::Ruby {
+                        base: base.to_owned(),
+                        ruby: ruby.to_owned(),
+                    }),
+                    None => self.out.push_str(arg),
+                }
+                tail
+            }
+            _ => {
+                self.out.push('\\');
+                after
+            }
+        }
+    }
 }
 
 /// What a compiled marker stands for ([`decode_marker`]).
@@ -1087,6 +1105,7 @@ enum Marker {
 ///
 /// An `\img` or `\imgS` marker with no payload is followed by its path and `]`
 /// in the text (a string Game.exe compiled), which it takes.
+// lint-complexity: allow(reason = "flat table: one arm per compiled text-code marker tag")
 fn decode_marker(text: &str) -> Option<(Marker, usize)> {
     let bytes = text.as_bytes();
     let length_byte = *bytes.get(1)?;

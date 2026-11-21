@@ -420,17 +420,14 @@ impl EventInterpreter {
                         character_effect_command(command, &scope, event.scope)
                     {
                         // A character that is not there takes nothing.
-                        if let Some((target, effect)) = found {
-                            match effect {
-                                CharacterCommand::Effect(effect) => {
-                                    character_effects
-                                        .push(CharacterEffectRequest { target, effect });
-                                }
-                                CharacterCommand::Change(change) => {
-                                    character_changes
-                                        .push(CharacterChangeRequest { target, change });
-                                }
+                        match found {
+                            Some((target, CharacterCommand::Effect(effect))) => {
+                                character_effects.push(CharacterEffectRequest { target, effect });
                             }
+                            Some((target, CharacterCommand::Change(change))) => {
+                                character_changes.push(CharacterChangeRequest { target, change });
+                            }
+                            None => {}
                         }
                         true
                     } else {
@@ -445,26 +442,23 @@ impl EventInterpreter {
                     // argument: 0 sets the click-move flags, 1 simulates a
                     // key press (the second argument is the key code, 128
                     // being Enter) and leaves the flags alone.
-                    match command.int_args.first().copied() {
-                        None => false,
-                        Some(flags) => {
-                            match flags.cast_unsigned() >> 28 {
-                                0 => {
-                                    *click_move = Some(flags);
-                                    // Low byte is the key mask; bit 3 is no key.
-                                    *simulated_basic_keys = u8::try_from(flags & 0xF7).unwrap_or(0);
-                                }
-                                1 => {
-                                    let key = command.int_args.get(1).map(|&k| scope.get_int(k));
-                                    if key == Some(KEY_CODE_ENTER) && text_input.request().is_some()
-                                    {
-                                        *simulated_enter = true;
-                                    }
-                                }
-                                _ => {}
+                    if let Some(flags) = command.int_args.first().copied() {
+                        match flags.cast_unsigned() >> 28 {
+                            0 => {
+                                *click_move = Some(flags);
+                                // Low byte is the key mask; bit 3 is no key.
+                                *simulated_basic_keys = u8::try_from(flags & 0xF7).unwrap_or(0);
                             }
-                            true
+                            1 => {
+                                let key = command.int_args.get(1).map(|&k| scope.get_int(k));
+                                *simulated_enter |=
+                                    key == Some(KEY_CODE_ENTER) && text_input.request().is_some();
+                            }
+                            _ => {}
                         }
+                        true
+                    } else {
+                        false
                     }
                 }
                 OPCODE_CHANGE_TILE_PASSABILITY => {

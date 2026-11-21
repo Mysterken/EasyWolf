@@ -391,23 +391,7 @@ impl SystemBlock {
     /// it. A narrow field keeps the low bits of `value`, as Game.exe's setter does.
     pub fn set_system_variable(&mut self, n: u32, value: i32) -> bool {
         if n == SYSTEM_PLAY_TIME {
-            for part in &mut self.parts {
-                match part {
-                    SystemPart::PlayTime(seconds) => {
-                        *seconds = value;
-                        return true;
-                    }
-                    SystemPart::Raw(raw) if raw.name == V200_SYSTEM_RUN => {
-                        if let Some([word]) = word_run_mut(&mut raw.bytes, V200_PLAY_SECONDS_AT, 1)
-                        {
-                            *word = value.to_le_bytes();
-                            return true;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            return false;
+            return self.set_play_seconds(value);
         }
         let mut written = false;
         for part in &mut self.parts {
@@ -415,26 +399,7 @@ impl SystemBlock {
                 continue;
             };
             if raw.name == V200_SYSTEM_RUN {
-                let at = V200_FOG_VARIABLES
-                    .iter()
-                    .position(|&k| k == n)
-                    .and_then(|i| V200_FOG_AT.checked_add(i.checked_mul(4)?))
-                    .or_else(|| {
-                        let i = V200_WINDOW_VARIABLES.iter().position(|&k| k == n)?;
-                        V200_WINDOW_AT.checked_add(i.checked_mul(4)?)
-                    })
-                    .or(match n {
-                        SYSTEM_KEY_REPEAT_FIRST => Some(V200_KEY_REPEAT_FIRST_AT),
-                        SYSTEM_KEY_REPEAT_NEXT => Some(V200_KEY_REPEAT_NEXT_AT),
-                        _ => None,
-                    });
-                if let Some(at) = at {
-                    written |= SystemField::I32.write(&mut raw.bytes, at, value);
-                } else if n == SYSTEM_FOLLOWER_SPACING
-                    && let Some(at) = v200_follower_spacing_at(&raw.bytes)
-                {
-                    written |= SystemField::I16.write(&mut raw.bytes, at, value);
-                }
+                written |= write_v200_system_variable(&mut raw.bytes, n, value);
             }
             for &(k, name, at, field) in &SYSTEM_FIELDS {
                 if k == n && name == raw.name {
@@ -443,6 +408,27 @@ impl SystemBlock {
             }
         }
         written
+    }
+
+    /// Writes the play time in seconds: its own part, or the `u32` at byte 2 of a `0x7D`
+    /// record; false when the block holds neither.
+    fn set_play_seconds(&mut self, value: i32) -> bool {
+        for part in &mut self.parts {
+            match part {
+                SystemPart::PlayTime(seconds) => {
+                    *seconds = value;
+                    return true;
+                }
+                SystemPart::Raw(raw) if raw.name == V200_SYSTEM_RUN => {
+                    if let Some([word]) = word_run_mut(&mut raw.bytes, V200_PLAY_SECONDS_AT, 1) {
+                        *word = value.to_le_bytes();
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The music playing (in a `0x7D` record).
@@ -797,4 +783,32 @@ impl<'a> StateReader<'a> {
             keyed,
         })
     }
+}
+
+/// Writes system variable `n` into the bytes of a `0x7D` record where the record holds it
+/// (the fog, window and key repeat words, or the 16-bit follower spacing); false when it
+/// does not.
+fn write_v200_system_variable(bytes: &mut [u8], n: u32, value: i32) -> bool {
+    let at = V200_FOG_VARIABLES
+        .iter()
+        .position(|&k| k == n)
+        .and_then(|i| V200_FOG_AT.checked_add(i.checked_mul(4)?))
+        .or_else(|| {
+            let i = V200_WINDOW_VARIABLES.iter().position(|&k| k == n)?;
+            V200_WINDOW_AT.checked_add(i.checked_mul(4)?)
+        })
+        .or(match n {
+            SYSTEM_KEY_REPEAT_FIRST => Some(V200_KEY_REPEAT_FIRST_AT),
+            SYSTEM_KEY_REPEAT_NEXT => Some(V200_KEY_REPEAT_NEXT_AT),
+            _ => None,
+        });
+    if let Some(at) = at {
+        return SystemField::I32.write(bytes, at, value);
+    }
+    if n == SYSTEM_FOLLOWER_SPACING
+        && let Some(at) = v200_follower_spacing_at(bytes)
+    {
+        return SystemField::I16.write(bytes, at, value);
+    }
+    false
 }

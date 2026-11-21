@@ -2531,33 +2531,46 @@ fn a_tick_without_route_world_matches_the_full_tick() {
         for frequency in 0..=6u8 {
             for autonomous in [false, true] {
                 for frame_step in [1u32, 2] {
-                    let (event, mut actor) = mover(2, 2, move_type, frequency);
-                    actor.wait = 3;
-                    let mut skipped = 0;
-                    for _ in 0..500 {
-                        let page = event.pages.first();
-                        let mut context = context(&tiles, (6, 6));
-                        context.frame_step = frame_step;
-                        let cheap = !actor.needs_route_world(page, autonomous, frame_step);
-                        let mut light = actor.clone();
-                        if cheap {
-                            light.tick_without_world(page, autonomous, frame_step);
-                        }
-                        actor.tick(&event.pages[0], &context, &mut DetachedHost, autonomous);
-                        if cheap {
-                            skipped += 1;
-                            assert_eq!(
-                                light, actor,
-                                "type {move_type} frequency {frequency} autonomous {autonomous}"
-                            );
-                        }
-                    }
-                    if move_type == 0 || !autonomous {
-                        assert_eq!(skipped, 500, "a stationary actor never needs the world");
-                    }
+                    check_tick_without_route_world(
+                        &tiles, move_type, frequency, autonomous, frame_step,
+                    );
                 }
             }
         }
+    }
+}
+
+/// One case of [`a_tick_without_route_world_matches_the_full_tick`]: 500 ticks of a mover.
+fn check_tick_without_route_world(
+    tiles: &MapCollision<'_>,
+    move_type: u8,
+    frequency: u8,
+    autonomous: bool,
+    frame_step: u32,
+) {
+    let (event, mut actor) = mover(2, 2, move_type, frequency);
+    actor.wait = 3;
+    let mut skipped = 0;
+    for _ in 0..500 {
+        let page = event.pages.first();
+        let mut context = context(tiles, (6, 6));
+        context.frame_step = frame_step;
+        let cheap = !actor.needs_route_world(page, autonomous, frame_step);
+        let mut light = actor.clone();
+        if cheap {
+            light.tick_without_world(page, autonomous, frame_step);
+        }
+        actor.tick(&event.pages[0], &context, &mut DetachedHost, autonomous);
+        if cheap {
+            skipped += 1;
+            assert_eq!(
+                light, actor,
+                "type {move_type} frequency {frequency} autonomous {autonomous}"
+            );
+        }
+    }
+    if move_type == 0 || !autonomous {
+        assert_eq!(skipped, 500, "a stationary actor never needs the world");
     }
 }
 

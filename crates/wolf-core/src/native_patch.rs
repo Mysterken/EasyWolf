@@ -20,7 +20,7 @@ use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE, v200_picture};
 use crate::native_stream::{
     BGM_LEVELS_RUN, BgsChannelState, CdbRow, CdbType, Character, EventTail, MOVE_SPEED_AT,
-    MapEvent, NativeStream, Picture, RawText, SystemPart, V200_FOG_AT, V200_FOG_VARIABLES,
+    MapEvent, NativeStream, Picture, Raw, RawText, SystemPart, V200_FOG_AT, V200_FOG_VARIABLES,
     V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT, V200_WINDOW_VARIABLES,
     v200_follower_spacing_at, word_run_mut, write_system_fields,
 };
@@ -29,6 +29,7 @@ use crate::save::{
     MapTiles, PLAY_FRAMES_PER_SECOND, SYSTEM_PLAY_TIME, SaveData, SavedEvent, StateLayout,
     global_number, numpad, saved_bgs,
 };
+use crate::screen::ScreenTone;
 use crate::system_info::SYSTEM_FOLLOWER_SPACING;
 use crate::text_codes::expand;
 use crate::variables::{
@@ -406,97 +407,7 @@ impl NativeStream {
                     }
                 }
                 SystemPart::Bgm(bgm) => text.keep(bgm, &data.bgm_file),
-                SystemPart::Raw(raw) => {
-                    // The other layouts hold the music's volume, pitch and pan in a run of four
-                    // words after its name (the third, its position, stays as the base has it).
-                    if raw.name == BGM_LEVELS_RUN
-                        && let Some(levels) = music_levels(data)
-                        && let Some([volume, pitch, _, pan]) = word_run_mut(&mut raw.bytes, 0, 4)
-                    {
-                        *volume = levels.0.to_le_bytes();
-                        *pitch = levels.1.to_le_bytes();
-                        if let Some(set) = levels.2 {
-                            *pan = set.to_le_bytes();
-                        }
-                    }
-                    // The `0x7D` record holds the seconds as a `u32` at byte 2 and no frame
-                    // counter; the other bytes stay as the base has them.
-                    if raw.name == V200_SYSTEM_RUN
-                        && let Some(seconds) = seconds
-                        && let Some([at]) = word_run_mut(&mut raw.bytes, V200_PLAY_SECONDS_AT, 1)
-                    {
-                        *at = seconds.max(0).to_le_bytes();
-                    }
-                    // The same record holds the live fog, system variables 61 to 65, as five
-                    // `i32` from byte 110 (a variable never set reads as the start-up value
-                    // the template holds).
-                    if raw.name == V200_SYSTEM_RUN
-                        && let Some(words) =
-                            word_run_mut(&mut raw.bytes, V200_FOG_AT, V200_FOG_VARIABLES.len())
-                    {
-                        for (word, n) in words.iter_mut().zip(V200_FOG_VARIABLES) {
-                            *word = data.variables.system_var(n).to_le_bytes();
-                        }
-                    }
-                    // And the window positions, system variables 1 to 4, as the game left them:
-                    // a variable the engine never held stays as the base has it.
-                    if raw.name == V200_SYSTEM_RUN
-                        && let Some(words) = word_run_mut(
-                            &mut raw.bytes,
-                            V200_WINDOW_AT,
-                            V200_WINDOW_VARIABLES.len(),
-                        )
-                    {
-                        for (word, n) in words.iter_mut().zip(V200_WINDOW_VARIABLES) {
-                            if let Some(value) = data.variables.system.get(&n) {
-                                *word = value.to_le_bytes();
-                            }
-                        }
-                    }
-                    // The v2.24 and v3 layouts hold the window, message and choice variables in
-                    // runs of their own: the live values go in, or a load would bring back the
-                    // base's (the message text at the base's corner, not where the game put it).
-                    write_system_fields(raw.name, &mut raw.bytes, &data.variables.system);
-                    // System variable 37, the follower spacing, is a 16-bit word.
-                    if raw.name == "+0x978"
-                        && let Some(at) = raw.bytes.get_mut(..2)
-                    {
-                        #[allow(
-                            clippy::cast_possible_truncation,
-                            clippy::as_conversions,
-                            reason = "the 16-bit truncation is Game.exe's"
-                        )]
-                        let word = data.variables.system_var(SYSTEM_FOLLOWER_SPACING) as i16;
-                        at.copy_from_slice(&word.to_le_bytes());
-                    }
-                    // In a `0x7D` record the same 16-bit word sits.
-                    if raw.name == V200_SYSTEM_RUN
-                        && let Some(at) = v200_follower_spacing_at(&raw.bytes)
-                        && let Some(word_bytes) = raw.bytes.get_mut(at..at.saturating_add(2))
-                    {
-                        #[allow(
-                            clippy::cast_possible_truncation,
-                            clippy::as_conversions,
-                            reason = "the 16-bit truncation is Game.exe's"
-                        )]
-                        let word = data.variables.system_var(SYSTEM_FOLLOWER_SPACING) as i16;
-                        word_bytes.copy_from_slice(&word.to_le_bytes());
-                    }
-                    let Some(tone) = &data.screen_tone else {
-                        continue;
-                    };
-                    // The tone sits at offset 62 of the v2.00 system record and
-                    // in its own run in the v2.24 and v3 layouts.
-                    if raw.name == V200_SYSTEM_RUN
-                        && let Some(at) = raw.bytes.get_mut(62..94)
-                    {
-                        at.copy_from_slice(&tone.to_raw());
-                    } else if raw.name == "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932"
-                        && let Some(at) = raw.bytes.get_mut(..32)
-                    {
-                        at.copy_from_slice(&tone.to_raw());
-                    }
-                }
+                SystemPart::Raw(raw) => patch_system_raw(raw, data, seconds),
             }
         }
     }
@@ -1001,6 +912,108 @@ fn write_picture(
         out.set_show_order(picture.show_order);
     }
     out
+}
+
+/// The live state written into one raw run of the system block: the music levels, the
+/// `0x7D` record's words, the window, message and choice fields, the follower spacing and
+/// the screen tone, in that order. Each step reads the run's name; the others leave it.
+fn patch_system_raw(raw: &mut Raw, data: &SaveData, seconds: Option<i32>) {
+    patch_bgm_levels(raw, data);
+    if raw.name == V200_SYSTEM_RUN {
+        patch_v200_system_record(raw, data, seconds);
+    }
+    // The v2.24 and v3 layouts hold the window, message and choice variables in
+    // runs of their own: the live values go in, or a load would bring back the
+    // base's (the message text at the base's corner, not where the game put it).
+    write_system_fields(raw.name, &mut raw.bytes, &data.variables.system);
+    patch_follower_spacing(raw, data);
+    if let Some(tone) = &data.screen_tone {
+        patch_screen_tone(raw, tone);
+    }
+}
+
+/// The other layouts hold the music's volume, pitch and pan in a run of four words after
+/// its name (the third, its position, stays as the base has it).
+fn patch_bgm_levels(raw: &mut Raw, data: &SaveData) {
+    if raw.name == BGM_LEVELS_RUN
+        && let Some(levels) = music_levels(data)
+        && let Some([volume, pitch, _, pan]) = word_run_mut(&mut raw.bytes, 0, 4)
+    {
+        *volume = levels.0.to_le_bytes();
+        *pitch = levels.1.to_le_bytes();
+        if let Some(set) = levels.2 {
+            *pan = set.to_le_bytes();
+        }
+    }
+}
+
+/// The words of the `0x7D` record ([`V200_SYSTEM_RUN`]) that carry live state: the seconds,
+/// the fog and the window positions.
+fn patch_v200_system_record(raw: &mut Raw, data: &SaveData, seconds: Option<i32>) {
+    // The record holds the seconds as a `u32` at byte 2 and no frame counter; the other
+    // bytes stay as the base has them.
+    if let Some(seconds) = seconds
+        && let Some([at]) = word_run_mut(&mut raw.bytes, V200_PLAY_SECONDS_AT, 1)
+    {
+        *at = seconds.max(0).to_le_bytes();
+    }
+    // The same record holds the live fog, system variables 61 to 65, as five `i32` from
+    // byte 110 (a variable never set reads as the start-up value the template holds).
+    if let Some(words) = word_run_mut(&mut raw.bytes, V200_FOG_AT, V200_FOG_VARIABLES.len()) {
+        for (word, n) in words.iter_mut().zip(V200_FOG_VARIABLES) {
+            *word = data.variables.system_var(n).to_le_bytes();
+        }
+    }
+    // And the window positions, system variables 1 to 4, as the game left them: a variable
+    // the engine never held stays as the base has it.
+    if let Some(words) = word_run_mut(&mut raw.bytes, V200_WINDOW_AT, V200_WINDOW_VARIABLES.len()) {
+        let live = words
+            .iter_mut()
+            .zip(V200_WINDOW_VARIABLES)
+            .filter_map(|(word, n)| Some((word, data.variables.system.get(&n)?)));
+        for (word, value) in live {
+            *word = value.to_le_bytes();
+        }
+    }
+}
+
+/// System variable 37, the follower spacing, as Game.exe stores it: a 16-bit word.
+fn follower_spacing_word(data: &SaveData) -> [u8; 2] {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "the 16-bit truncation is Game.exe's"
+    )]
+    let word = data.variables.system_var(SYSTEM_FOLLOWER_SPACING) as i16;
+    word.to_le_bytes()
+}
+
+/// The follower spacing: a 16-bit word, or in a `0x7D` record.
+fn patch_follower_spacing(raw: &mut Raw, data: &SaveData) {
+    if raw.name == "+0x978"
+        && let Some(at) = raw.bytes.get_mut(..2)
+    {
+        at.copy_from_slice(&follower_spacing_word(data));
+    }
+    if raw.name == V200_SYSTEM_RUN
+        && let Some(at) = v200_follower_spacing_at(&raw.bytes)
+        && let Some(word_bytes) = raw.bytes.get_mut(at..at.saturating_add(2))
+    {
+        word_bytes.copy_from_slice(&follower_spacing_word(data));
+    }
+}
+
+/// The screen tone sits at offset 62 of the v2.00 system record and in its own run in the v2.24 and v3 layouts.
+fn patch_screen_tone(raw: &mut Raw, tone: &ScreenTone) {
+    if raw.name == V200_SYSTEM_RUN
+        && let Some(at) = raw.bytes.get_mut(62..94)
+    {
+        at.copy_from_slice(&tone.to_raw());
+    } else if raw.name == "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932"
+        && let Some(at) = raw.bytes.get_mut(..32)
+    {
+        at.copy_from_slice(&tone.to_raw());
+    }
 }
 
 /// The volume, pitch and pan (when the save held them) the music of `data` plays at: the levels

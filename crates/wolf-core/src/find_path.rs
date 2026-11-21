@@ -605,52 +605,38 @@ fn passage_mask(edge: &impl Fn(i32, i32) -> u8, x: i32, y: i32) -> u8 {
     // The flags of the tile `(dx, dy)` away.
     let near = |dx: i32, dy: i32| edge(x.wrapping_add(dx), y.wrapping_add(dy));
     let here = near(0, 0);
+    // (direction, step, the flag the next tile needs to let it in)
+    const ORTHOGONAL: [(u8, i32, i32, u8); 4] = [
+        (UP, 0, -1, DOWN),
+        (RIGHT, 1, 0, LEFT),
+        (DOWN, 0, 1, UP),
+        (LEFT, -1, 0, RIGHT),
+    ];
+    // (diagonal, its vertical half with its step and the corner's way back, its horizontal
+    // half likewise)
+    const DIAGONAL: [(u8, u8, i32, u8, u8, i32, u8); 4] = [
+        (UP_LEFT, UP, -1, DOWN, LEFT, -1, RIGHT),
+        (UP_RIGHT, UP, -1, DOWN, RIGHT, 1, LEFT),
+        (DOWN_LEFT, DOWN, 1, UP, LEFT, -1, RIGHT),
+        (DOWN_RIGHT, DOWN, 1, UP, RIGHT, 1, LEFT),
+    ];
     let mut mask = 0;
-    if here & UP != 0 && near(0, -1) & DOWN != 0 {
-        mask |= UP;
-    }
-    if here & RIGHT != 0 && near(1, 0) & LEFT != 0 {
-        mask |= RIGHT;
-    }
-    if here & DOWN != 0 && near(0, 1) & UP != 0 {
-        mask |= DOWN;
-    }
-    if here & LEFT != 0 && near(-1, 0) & RIGHT != 0 {
-        mask |= LEFT;
+    for (direction, dx, dy, back) in ORTHOGONAL {
+        if here & direction != 0 && near(dx, dy) & back != 0 {
+            mask |= direction;
+        }
     }
     let orthogonal = mask;
-    let both = |a: u8, b: u8| orthogonal & a != 0 && orthogonal & b != 0;
-    if both(UP, LEFT)
-        && near(-1, 0) & UP != 0
-        && near(-1, -1) & DOWN != 0
-        && near(0, -1) & LEFT != 0
-        && near(-1, -1) & RIGHT != 0
-    {
-        mask |= UP_LEFT;
-    }
-    if both(UP, RIGHT)
-        && near(1, 0) & UP != 0
-        && near(1, -1) & DOWN != 0
-        && near(0, -1) & RIGHT != 0
-        && near(1, -1) & LEFT != 0
-    {
-        mask |= UP_RIGHT;
-    }
-    if both(DOWN, LEFT)
-        && near(-1, 0) & DOWN != 0
-        && near(-1, 1) & UP != 0
-        && near(0, 1) & LEFT != 0
-        && near(-1, 1) & RIGHT != 0
-    {
-        mask |= DOWN_LEFT;
-    }
-    if both(DOWN, RIGHT)
-        && near(1, 0) & DOWN != 0
-        && near(1, 1) & UP != 0
-        && near(0, 1) & RIGHT != 0
-        && near(1, 1) & LEFT != 0
-    {
-        mask |= DOWN_RIGHT;
+    for (diagonal, vertical, dy, vertical_back, horizontal, dx, horizontal_back) in DIAGONAL {
+        if orthogonal & vertical != 0
+            && orthogonal & horizontal != 0
+            && near(dx, 0) & vertical != 0
+            && near(dx, dy) & vertical_back != 0
+            && near(0, dy) & horizontal != 0
+            && near(dx, dy) & horizontal_back != 0
+        {
+            mask |= diagonal;
+        }
     }
     mask
 }
@@ -748,6 +734,15 @@ impl ObstacleTable {
             cells: vec![0; node_index(width, 0, height)],
             height,
         };
+        table.claim(entities, mover, width);
+        table.free_own(entities, mover, width);
+        table.free_goal(goal, width);
+        table
+    }
+
+    /// Marks the cells of every character that blocks `mover` with its ID plus 10, or as
+    /// contested where two claim one.
+    fn claim(&mut self, entities: &[Entity], mover: i32, width: i32) {
         for entity in entities {
             let blocks = !entity.hidden
                 && !entity.pass_through
@@ -757,37 +752,45 @@ impl ObstacleTable {
             }
             let claim = entity.id.wrapping_add(10);
             for (x, y) in footprint(entity) {
-                if let Some(slot) = table.slot_mut(x, y, width) {
+                if let Some(slot) = self.slot_mut(x, y, width) {
                     *slot = if *slot == 0 { claim } else { CONTESTED };
                 }
             }
         }
-        // The mover's own cells are free.
-        if let Some(entity) = entities.iter().find(|entity| entity.id == mover) {
-            let own = entity.id.wrapping_add(10);
-            for (x, y) in footprint(entity) {
-                if let Some(slot) = table.slot_mut(x, y, width)
-                    && *slot == own
-                {
-                    *slot = 0;
-                }
+    }
+
+    /// The mover's own cells are free.
+    fn free_own(&mut self, entities: &[Entity], mover: i32, width: i32) {
+        let Some(entity) = entities.iter().find(|entity| entity.id == mover) else {
+            return;
+        };
+        let own = entity.id.wrapping_add(10);
+        for (x, y) in footprint(entity) {
+            if let Some(slot) = self.slot_mut(x, y, width)
+                && *slot == own
+            {
+                *slot = 0;
             }
         }
-        // A path may end on a tile an NPC holds: the 2x2 block at the goal
-        // loses the cells that carry the goal's own value.
-        if let Some(&held) = table.slot(goal.0, goal.1, width)
-            && held != 0
-        {
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                if let Some(slot) =
-                    table.slot_mut(goal.0.wrapping_add(dx), goal.1.wrapping_add(dy), width)
-                    && *slot == held
-                {
-                    *slot = 0;
-                }
+    }
+
+    /// A path may end on a tile an NPC holds: the 2x2 block at the goal loses the cells
+    /// that carry the goal's own value.
+    fn free_goal(&mut self, goal: (i32, i32), width: i32) {
+        let Some(&held) = self.slot(goal.0, goal.1, width) else {
+            return;
+        };
+        if held == 0 {
+            return;
+        }
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            if let Some(slot) =
+                self.slot_mut(goal.0.wrapping_add(dx), goal.1.wrapping_add(dy), width)
+                && *slot == held
+            {
+                *slot = 0;
             }
         }
-        table
     }
 
     fn cell(&self, x: i32, y: i32, width: i32) -> Option<usize> {
@@ -955,40 +958,9 @@ impl Search<'_> {
                 continue;
             };
             for &(dx, dy, bit) in directions {
-                if permissions & bit == 0 {
-                    continue;
-                }
-                #[allow(
-                    clippy::arithmetic_side_effects,
-                    reason = "node is a tile of the map (0..size, size at most i32::MAX), so one step from it stays within i32"
-                )]
-                let Some((nx, ny)) = self.neighbour(node.x + dx, node.y + dy) else {
-                    continue;
-                };
-                if let Some(table) = self.obstacles
-                    && (table.blocks(nx, ny)
-                        || (dx != 0
-                            && dy != 0
-                            && (table.blocks(nx, node.y) || table.blocks(node.x, ny))))
-                {
-                    continue;
-                }
-                let cost = if dx != 0 && dy != 0 { 101 } else { 100 };
-                // A popped node has been reached, so its cost is finite.
-                let new_g = g
-                    .get(index)
-                    .map_or(UNREACHED, |&here| here.saturating_add(cost));
-                let neighbour = node_index(nx, ny, height);
-                if let (Some(best), Some(from)) = (g.get_mut(neighbour), parent.get_mut(neighbour))
-                    && new_g < *best
-                {
-                    *best = new_g;
-                    *from = index;
-                    open.push(Entry {
-                        x: nx,
-                        y: ny,
-                        key: self.heuristic((nx, ny), goal).saturating_add(new_g),
-                    });
+                if permissions & bit != 0 {
+                    let tables = (&mut g[..], &mut parent[..], &mut *open);
+                    self.relax(tables, &node, index, (dx, dy), goal);
                 }
             }
         }
@@ -1003,6 +975,56 @@ impl Search<'_> {
             pops,
             path,
         }
+    }
+
+    /// Relaxes the neighbour of `node` (at `index`) one step `(dx, dy)` away: unless the
+    /// step leaves the map or a character blocks it, a cheaper cost (100 straight, 101
+    /// diagonal) goes in with `node` as its parent and the neighbour joins the open list.
+    fn relax(
+        &self,
+        (g, parent, open): (&mut [i64], &mut [usize], &mut Heap),
+        node: &Entry,
+        index: usize,
+        (dx, dy): (i32, i32),
+        goal: (i32, i32),
+    ) {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "node is a tile of the map (0..size, size at most i32::MAX), so one step from it stays within i32"
+        )]
+        let Some((nx, ny)) = self.neighbour(node.x + dx, node.y + dy) else {
+            return;
+        };
+        if self.step_blocked((node.x, node.y), (nx, ny), (dx, dy)) {
+            return;
+        }
+        let cost = if dx != 0 && dy != 0 { 101 } else { 100 };
+        // A popped node has been reached, so its cost is finite.
+        let new_g = g
+            .get(index)
+            .map_or(UNREACHED, |&here| here.saturating_add(cost));
+        let neighbour = node_index(nx, ny, self.size.1);
+        if let (Some(best), Some(from)) = (g.get_mut(neighbour), parent.get_mut(neighbour))
+            && new_g < *best
+        {
+            *best = new_g;
+            *from = index;
+            open.push(Entry {
+                x: nx,
+                y: ny,
+                key: self.heuristic((nx, ny), goal).saturating_add(new_g),
+            });
+        }
+    }
+
+    /// Whether a character blocks the step from `from` to `to`: on `to`, or for a diagonal
+    /// step on either tile beside it.
+    fn step_blocked(&self, from: (i32, i32), to: (i32, i32), (dx, dy): (i32, i32)) -> bool {
+        let Some(table) = self.obstacles else {
+            return false;
+        };
+        table.blocks(to.0, to.1)
+            || (dx != 0 && dy != 0 && (table.blocks(to.0, from.1) || table.blocks(from.0, to.1)))
     }
 
     /// The neighbour at raw `(x, y)`: a looping axis wraps one step, the

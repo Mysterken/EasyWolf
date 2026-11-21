@@ -436,6 +436,7 @@ impl MapInfo {
     ///   screen;
     ///
     /// `None` (not answered) for the hero's event ID.
+    // lint-complexity: allow(reason = "flat table: one arm per command 124 character field")
     pub fn character_field(&self, character: &CharacterInfo, field: i32) -> Option<i32> {
         use character_field::{
             ACTIVE_PAGE, ANIMATION_PATTERN, CHIP_COLS, CHIP_ROWS, DIRECTION, EVENT_ID, HEIGHT,
