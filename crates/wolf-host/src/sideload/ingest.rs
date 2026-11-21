@@ -1,0 +1,364 @@
+//! The import plan of a dropped set of files and the ingest that copies the needed
+//! entries into the library.
+
+use super::*;
+
+/// Where the files of a game picked from a device go when they are copied
+/// to a folder of their own, and where its icon comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportPlan {
+    /// The files to copy: the index into the listing and the destination,
+    /// relative to the new game folder, in a layout [`locate_game_dir`]
+    /// reads: the `Data` folder's files below `Data/` (a `Data.wolf` and its
+    /// siblings at the top), the fonts beside it at the top. No executable.
+    pub copies: Vec<(usize, String)>,
+    /// Where to look for the icon, best first: an `icon.png` is stored as it
+    /// is, an executable only gives the icon inside it.
+    pub icons: Vec<IconSource>,
+}
+
+/// A file that may hold the game's icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IconSource {
+    /// The index into the listing.
+    pub index: usize,
+    /// Whether the file is an executable holding the icon, not an image.
+    pub executable: bool,
+}
+
+/// What of the game among `paths` to copy and where to ([`ImportPlan`]);
+/// `None` when no WOLF game (`BasicData/Game.dat` or `Data.wolf`) is among
+/// them. The files are those [`needed_entries`] names, but the executables,
+/// which are read only for the icon.
+pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
+    let normalized: Vec<Option<String>> = paths.iter().map(|path| normalize_path(path)).collect();
+    let root = find_data_root(normalized.iter().flatten().map(String::as_str));
+    let kind = root.kind;
+    if kind == RootKind::Unknown {
+        return None;
+    }
+    let layout = Layout::new(root);
+    let data_folder = if kind == RootKind::Loose { "Data/" } else { "" };
+    let mut copies = Vec::new();
+    // Per game folder: the `icon.png`, the loose `.ico` files and the executables there.
+    let mut pngs: Vec<Vec<usize>> = vec![Vec::new(); layout.game_dirs.len()];
+    let mut icos: Vec<Vec<usize>> = vec![Vec::new(); layout.game_dirs.len()];
+    let mut executables: Vec<Vec<usize>> = vec![Vec::new(); layout.game_dirs.len()];
+    for (index, path) in normalized.iter().enumerate() {
+        let Some(path) = path.as_deref() else {
+            continue;
+        };
+        if layout.role(path).is_none() && layout.is_soundfont_beside_data(path) {
+            copies.push((index, file_name(path).to_owned()));
+            continue;
+        }
+        match layout.role(path) {
+            Some(Role::Data(relative)) => {
+                if let Some(dir) = layout.game_dir(dir_of(path)) {
+                    if file_name(path).eq_ignore_ascii_case(ICON_PNG) {
+                        pngs[dir].push(index);
+                    } else if is_icon_ico(file_name(path)) {
+                        icos[dir].push(index);
+                    }
+                }
+                // Beside a `Data.wolf` the files at the top (readmes, an ini) are not the
+                // game's: its archives, its SoundFont and the folders of loose files are.
+                let stray = kind == RootKind::Archive
+                    && !relative.contains('/')
+                    && !has_extension(relative, &["wolf", "sf2"])
+                    && !is_font_file_name(relative);
+                if !stray {
+                    copies.push((index, format!("{data_folder}{relative}")));
+                }
+            }
+            Some(Role::Font) => copies.push((index, file_name(path).to_owned())),
+            Some(Role::IconPng(dir)) => pngs[dir].push(index),
+            Some(Role::IconIco(dir)) => icos[dir].push(index),
+            Some(Role::Executable(dir)) => executables[dir].push(index),
+            None => {}
+        }
+    }
+    let mut icons = Vec::new();
+    for ((pngs, mut icos), mut executables) in pngs.into_iter().zip(icos).zip(executables) {
+        icons.extend(pngs.into_iter().take(1).map(|index| IconSource {
+            index,
+            executable: false,
+        }));
+        // The author's own `.ico` beats the icon inside the executable (often the editor's
+        // default): `Game.ico` first, then `icon.ico`.
+        icos.sort_by_key(|&index| {
+            let path = normalized[index].clone().unwrap_or_default();
+            (!file_name(&path).eq_ignore_ascii_case(GAME_ICO), path)
+        });
+        icons.extend(icos.into_iter().map(|index| IconSource {
+            index,
+            executable: false,
+        }));
+        // `Game.exe` first, then the other executables in path order.
+        let path_of = |index: usize| normalized[index].clone().unwrap_or_default();
+        executables.sort_by_key(|&index| {
+            let path = path_of(index);
+            (!file_name(&path).eq_ignore_ascii_case(GAME_EXE), path)
+        });
+        icons.extend(executables.into_iter().map(|index| IconSource {
+            index,
+            executable: true,
+        }));
+    }
+    Some(ImportPlan { copies, icons })
+}
+
+/// How many games `paths` hold: the folders with a `Game.exe` beside a data
+/// root (a `Data` and a `Data-empty` of one game folder are one game), else
+/// the data roots at the shallowest depth. A game whose folder holds all the
+/// others (samples bundled inside it) is the one game. A listing of a whole
+/// storage holds many; the player is to pick the game's own folder.
+pub fn game_count(paths: &[String]) -> usize {
+    let normalized: Vec<String> = paths
+        .iter()
+        .filter_map(|path| normalize_path(path))
+        .collect();
+    let mut candidates: Vec<&str> = Vec::new();
+    let mut executables: Vec<&str> = Vec::new();
+    for path in &normalized {
+        if let Some(prefix) = prefix_before(path, GAME_DAT)
+            .or_else(|| prefix_before(path, DATA_ARCHIVE))
+            .or_else(|| prefix_before(path, BASIC_DATA_ARCHIVE))
+        {
+            candidates.push(prefix);
+        } else if file_name(path).eq_ignore_ascii_case(GAME_EXE) {
+            executables.push(dir_of(path));
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    let mut owners: Vec<&str> = candidates
+        .iter()
+        .filter_map(|prefix| {
+            executables.iter().copied().find(|dir| {
+                dir.eq_ignore_ascii_case(prefix) || dir.eq_ignore_ascii_case(parent_dir(prefix))
+            })
+        })
+        .collect();
+    if owners.is_empty() {
+        let shallowest = candidates
+            .iter()
+            .map(|prefix| prefix.matches('/').count())
+            .min();
+        return candidates
+            .iter()
+            .filter(|prefix| Some(prefix.matches('/').count()) == shallowest)
+            .count();
+    }
+    owners.sort_unstable_by_key(|dir| dir.to_ascii_lowercase());
+    owners.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    // Games bundled inside one game's folder (an editor package's samples) are
+    // not more games; siblings, and unrelated folders, are.
+    if owners.iter().any(|outer| {
+        owners
+            .iter()
+            .all(|dir| strip_prefix_ci(dir, outer).is_some())
+    }) {
+        return 1;
+    }
+    owners.len()
+}
+
+/// Why the game among `paths` is not played, when its files say so without
+/// being read: a `GamePro.exe` beside a renamed `Data.*` file, with no `Data`
+/// folder or `Data.wolf`, is the Pro protection's own packaging, and a
+/// per-file protected (`.wolfx`) file that does not wrap a font locks the data
+/// of the game. A wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) does
+/// not refuse the game.
+pub fn refusal_for_paths(paths: &[String]) -> Option<Refusal> {
+    let normalized: Vec<String> = paths
+        .iter()
+        .filter_map(|path| normalize_path(path))
+        .collect();
+    let protected = normalized.iter().any(|path| is_wrapped_non_font(path))
+        || renamed_data_beside_gamepro(normalized.iter().map(String::as_str));
+    protected.then_some(Refusal::Protected)
+}
+
+/// The refusal of a protected file read from the container, by its magic:
+/// the `WOLFX` head of a file that is not a font.
+pub(super) fn refuse_protected_payload(name: &str, bytes: &[u8]) -> Result<(), SideloadError> {
+    if is_protected_payload(name, bytes) {
+        Err(SideloadError::new(Refusal::Protected.to_string()))
+    } else {
+        Ok(())
+    }
+}
+
+/// A container entry: its normalized path and, until read, its content.
+pub(super) struct Entry<T> {
+    pub(super) path: String,
+    pub(super) item: Option<T>,
+}
+
+/// Builds the game from the container's `items` (path and a handle on the
+/// content), reading a content only when the game needs it through `read`.
+///
+/// 1. Everything below the data root, but executables, becomes a file of
+///    the `Data` folder, named relative to the root. Files outside it are
+///    not game data.
+/// 2. The font files directly beside the `Data` folder are collected, as
+///    `Game.exe` registers those next to it.
+/// 3. The icon is the first found in the game's folders (beside the `Data`
+///    folder, then the root): their `icon.png`, else their loose `Game.ico` (or `icon.ico`),
+///    else the icon inside their `Game.exe` (any other executable after it).
+///
+/// # Errors
+///
+/// A content that `read` cannot read, or a container without files.
+pub fn ingest<T>(
+    items: impl IntoIterator<Item = (String, T)>,
+    read: impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
+) -> Result<Sideloaded, SideloadError> {
+    let mut files = MemoryFiles::new();
+    let rest = ingest_with(items, read, |relative, item, want, read| {
+        let bytes = read(item)?;
+        refuse_protected_payload(relative, &bytes)?;
+        let kept = want.then(|| bytes.clone());
+        files.insert(relative, bytes);
+        Ok(kept)
+    })?;
+    Ok(Sideloaded {
+        files,
+        fonts: rest.fonts,
+        icon: rest.icon,
+    })
+}
+
+/// What [`ingest_with`] reads besides the files of the `Data` folder.
+#[derive(Debug, Default)]
+pub(crate) struct IngestedRest {
+    pub fonts: Vec<Vec<u8>>,
+    pub icon: Option<Vec<u8>>,
+}
+
+/// What a data sink is given to read a content with.
+pub(super) type ReadItem<'a, T> = &'a mut dyn FnMut(T) -> Result<Vec<u8>, SideloadError>;
+
+/// [`ingest`] with the files of the `Data` folder left to `store`: it is called with each file's
+/// path relative to the data root, its content handle, whether the caller needs its bytes (the
+/// folder's own `icon.png` stands for the game) and the reader; it returns the bytes when asked
+/// for them. Fonts, icons and executables are read here.
+pub(crate) fn ingest_with<T>(
+    items: impl IntoIterator<Item = (String, T)>,
+    mut read: impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
+    mut store: impl FnMut(&str, T, bool, ReadItem<'_, T>) -> Result<Option<Vec<u8>>, SideloadError>,
+) -> Result<IngestedRest, SideloadError> {
+    let mut entries: Vec<Entry<T>> = items
+        .into_iter()
+        .filter_map(|(path, item)| {
+            Some(Entry {
+                path: normalize_path(&path)?,
+                item: Some(item),
+            })
+        })
+        .collect();
+    if entries.is_empty() {
+        return Err(SideloadError::new("no files were found"));
+    }
+    // Decided from the names alone: nothing of the game is read.
+    if entries.iter().any(|entry| is_wrapped_non_font(&entry.path))
+        || renamed_data_beside_gamepro(entries.iter().map(|entry| entry.path.as_str()))
+    {
+        return Err(SideloadError::new(Refusal::Protected.to_string()));
+    }
+    let layout = Layout::new(find_data_root(
+        entries.iter().map(|entry| entry.path.as_str()),
+    ));
+
+    let mut loaded = IngestedRest::default();
+    let mut png_icons: Vec<(usize, Vec<u8>)> = Vec::new();
+    // Per game folder: the loose `.ico` files, by name.
+    let mut ico_icons: Vec<(usize, String, Vec<u8>)> = Vec::new();
+    let mut executables: Vec<(usize, usize)> = Vec::new();
+    for (index, entry) in entries.iter_mut().enumerate() {
+        match layout.role(&entry.path) {
+            Some(Role::Data(relative)) => {
+                let Some(item) = entry.item.take() else {
+                    continue;
+                };
+                // The folder's own `icon.png` also stands for the game.
+                let name = file_name(&entry.path);
+                let game_dir = layout.game_dir(dir_of(&entry.path));
+                let png_dir = game_dir.filter(|_| name.eq_ignore_ascii_case(ICON_PNG));
+                let ico_dir = game_dir.filter(|_| is_icon_ico(name));
+                let wanted = png_dir.or(ico_dir);
+                let bytes = store(relative, item, wanted.is_some(), &mut read)?;
+                if let Some(bytes) = bytes {
+                    if let Some(dir) = png_dir {
+                        png_icons.push((dir, bytes));
+                    } else if let Some(dir) = ico_dir {
+                        ico_icons.push((dir, name.to_owned(), bytes));
+                    }
+                }
+            }
+            Some(Role::Font) => {
+                if let Some(item) = entry.item.take() {
+                    loaded.fonts.push(read(item)?);
+                }
+            }
+            Some(Role::IconPng(dir)) => {
+                if let Some(item) = entry.item.take() {
+                    let bytes = read(item)?;
+                    refuse_protected_payload(&entry.path, &bytes)?;
+                    png_icons.push((dir, bytes));
+                }
+            }
+            Some(Role::IconIco(dir)) => {
+                if let Some(item) = entry.item.take() {
+                    let bytes = read(item)?;
+                    refuse_protected_payload(&entry.path, &bytes)?;
+                    ico_icons.push((dir, file_name(&entry.path).to_owned(), bytes));
+                }
+            }
+            Some(Role::Executable(dir)) => executables.push((dir, index)),
+            None => {}
+        }
+    }
+
+    for dir in 0..layout.game_dirs.len() {
+        if let Some((_, png)) = png_icons.iter().find(|(at, _)| *at == dir) {
+            loaded.icon = Some(png.clone());
+            break;
+        }
+        // A loose `.ico` of the author beats the icon inside the executable: `Game.ico` first.
+        let ico = ico_icons
+            .iter()
+            .filter(|(at, _, _)| *at == dir)
+            .min_by_key(|(_, name, _)| !name.eq_ignore_ascii_case(GAME_ICO));
+        if let Some((_, _, ico)) = ico {
+            loaded.icon = Some(ico.clone());
+            break;
+        }
+        // `Game.exe` first, then the other executables in path order.
+        let mut here: Vec<usize> = executables
+            .iter()
+            .filter(|(at, _)| *at == dir)
+            .map(|&(_, index)| index)
+            .collect();
+        here.sort_by_key(|&index| {
+            let path = &entries[index].path;
+            (
+                !file_name(path).eq_ignore_ascii_case("Game.exe"),
+                path.clone(),
+            )
+        });
+        for index in here {
+            if let Some(item) = entries[index].item.take() {
+                loaded.icon = extract_pe_icon(&read(item)?);
+            }
+            if loaded.icon.is_some() {
+                break;
+            }
+        }
+        if loaded.icon.is_some() {
+            break;
+        }
+    }
+    Ok(loaded)
+}

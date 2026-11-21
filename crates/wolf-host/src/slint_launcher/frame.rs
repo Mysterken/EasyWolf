@@ -1,0 +1,250 @@
+//! The launcher's frame: resize, animation and notices, pointer dispatch, scrolling and
+//! the render, with the spot lookup the pointer uses.
+
+use super::*;
+
+impl SlintLauncher {
+    /// Sets the size of the window the launcher is drawn for, in pixels. A size it already has is
+    /// left alone; a new one draws the launcher again in full.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if (width, height) == self.size && !self.buffer.is_empty() {
+            return;
+        }
+        self.size = (width, height);
+        let count = (width as usize).saturating_mul(height as usize);
+        self.buffer.clear();
+        self.buffer.resize(count, PremultipliedRgbaColor::default());
+        let scale = scale_for(width, height, self.ui_scale);
+        self.scale = scale;
+        self.ui.global::<Env>().set_px_scale(scale);
+        // The scale first: the size is turned into logical pixels with the scale the window has.
+        self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        self.window.set_size(PhysicalSize::new(width, height));
+        self.rebuild_texts();
+        // The component is shown once it has a size.
+        let _ = self.ui.show();
+        self.fresh = true;
+    }
+
+    /// The window size the launcher was last given.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Lets Slint's animations and timers (a long press, a flick) catch up with the clock.
+    /// Natively the clock is the wall clock and `step` is not needed; on wasm, which has none, it
+    /// moves the clock by `step`.
+    pub fn advance(&mut self, step: Duration) {
+        slint_platform::advance_clock(step);
+        update_timers_and_animations();
+        self.expire_notice(slint_platform::now());
+    }
+
+    /// Takes a notice away once its time is up at `now` (an error is never taken away).
+    pub(super) fn expire_notice(&mut self, now: Duration) {
+        if self
+            .notice_expires_at
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.notice_expires_at = None;
+            if self.message_is_notice {
+                self.set_message(None, true);
+                self.fresh = true;
+            }
+        }
+    }
+
+    /// When the notice shown goes away, on the clock [`Self::expire_notice`] reads.
+    #[cfg(test)]
+    pub(super) fn notice_deadline(&self) -> Option<Duration> {
+        self.notice_expires_at
+    }
+
+    /// Whether something on the launcher is still moving (a flick, a bar), so the host should
+    /// draw again and [`Self::advance`] even without input.
+    pub fn is_animating(&self) -> bool {
+        self.window.has_active_animations()
+            || self.notice_expires_at.is_some()
+            || self.is_importing()
+    }
+
+    /// Hands a pointer at window pixel `(x, y)` to the launcher. A press, a move and a release
+    /// are what a tap, a long press and a flick are made of.
+    pub fn dispatch_pointer(&mut self, x: f32, y: f32, phase: PointerPhase) {
+        // Slint stamps an event with the time it last sampled: sample it now, so the moves of a
+        // drag do not all carry one instant (a velocity over no time).
+        update_timers_and_animations();
+        let position = LogicalPosition::new(x / self.scale, y / self.scale);
+        let button = PointerEventButton::Left;
+        let event = match phase {
+            PointerPhase::Press => {
+                self.window
+                    .dispatch_event(WindowEvent::PointerMoved { position });
+                WindowEvent::PointerPressed { position, button }
+            }
+            PointerPhase::Move => WindowEvent::PointerMoved { position },
+            PointerPhase::Release => WindowEvent::PointerReleased { position, button },
+            PointerPhase::Cancel => WindowEvent::PointerExited,
+        };
+        self.window.dispatch_event(event);
+        self.apply_search();
+    }
+
+    /// Whether the patch list of the sheet is at least as high as its viewport (its empty note is
+    /// then laid out from the top and not centered on it).
+    #[cfg(test)]
+    pub(crate) fn patch_list_fills(&self) -> bool {
+        self.ui.get_patch_list_fills()
+    }
+
+    /// A turn of the mouse wheel or a trackpad scroll over window pixel `(x, y)`, by `delta_x` and
+    /// `delta_y` pixels (a turn away from the player is positive): the list under it scrolls.
+    /// False when there is nothing to take it.
+    pub fn scroll(&mut self, x: i32, y: i32, delta_x: f32, delta_y: f32) -> bool {
+        if self.buffer.is_empty() {
+            return false;
+        }
+        update_timers_and_animations();
+        // Pixel coordinates are far below what an `f32` holds exactly.
+        #[allow(clippy::cast_precision_loss)]
+        let position = LogicalPosition::new(x as f32 / self.scale, y as f32 / self.scale);
+        // Slint scrolls what is under the pointer: it must know where that is.
+        self.window
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        self.window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: delta_x / self.scale,
+            delta_y: delta_y / self.scale,
+        });
+        true
+    }
+
+    /// Draws what changed since the last draw into the launcher's own buffer and returns whether
+    /// anything was drawn.
+    pub fn refresh(&mut self) -> bool {
+        if self.buffer.is_empty() {
+            return false;
+        }
+        self.apply_search();
+        let stride = self.size.0 as usize;
+        let buffer = &mut self.buffer;
+        let drew = self.window.draw_if_needed(|renderer| {
+            renderer.render(buffer, stride);
+        });
+        self.fresh |= drew;
+        drew
+    }
+
+    /// Whether the last frame has not been taken since it was drawn.
+    pub fn has_fresh_frame(&self) -> bool {
+        self.fresh
+    }
+
+    /// Draws the launcher if anything changed and writes the frame to `output`, row-major,
+    /// `0x00RRGGBB` per pixel, `width * height` of them (the launcher is opaque). Returns whether
+    /// anything was drawn anew; the frame in `output` is complete either way.
+    pub fn render(&mut self, output: &mut [u32], width: u32, height: u32) -> bool {
+        self.resize(width, height);
+        let drew = self.refresh();
+        self.fresh = false;
+        for (target, pixel) in output.iter_mut().zip(&self.buffer) {
+            *target =
+                u32::from(pixel.red) << 16 | u32::from(pixel.green) << 8 | u32::from(pixel.blue);
+        }
+        drew
+    }
+}
+
+impl SlintLauncher {
+    /// The window pixel at the middle of `which`.
+    pub fn spot(&self, which: LauncherSpot) -> (i32, i32) {
+        let ui = &self.ui;
+        let spot: Spot = match which {
+            LauncherSpot::Settings => ui.get_settings_spot(),
+            LauncherSpot::Add => ui.get_add_spot(),
+            LauncherSpot::EmptyAdd => ui.get_empty_add_spot(),
+            LauncherSpot::LayoutToggle => ui.get_layout_spot(),
+            LauncherSpot::SearchToggle => ui.get_search_toggle_spot(),
+            LauncherSpot::Options => ui.get_options_spot(),
+            LauncherSpot::Search => ui.get_search_spot(),
+            LauncherSpot::Sort => ui.get_sort_spot(),
+            LauncherSpot::AllChip => ui.get_all_chip_spot(),
+            LauncherSpot::FavoritesChip => ui.get_favorites_chip_spot(),
+            LauncherSpot::FavoriteRow => ui.get_favorite_row_spot(),
+            LauncherSpot::EditRow => ui.get_edit_row_spot(),
+            LauncherSpot::TitleField => ui.get_title_field_spot(),
+            LauncherSpot::VersionField => ui.get_version_field_spot(),
+            LauncherSpot::ChangeIcon => ui.get_change_icon_spot(),
+            LauncherSpot::ResetIcon => ui.get_reset_icon_spot(),
+            LauncherSpot::PackageRow => ui.get_package_row_spot(),
+            LauncherSpot::ExportTitle => ui.get_export_title_spot(),
+            LauncherSpot::ExportOut => ui.get_export_out_spot(),
+            LauncherSpot::ExportKey => ui.get_export_key_spot(),
+            LauncherSpot::ExportWindows => ui.get_export_windows_spot(),
+            LauncherSpot::ExportLinux => ui.get_export_linux_spot(),
+            LauncherSpot::ExportMacos => ui.get_export_macos_spot(),
+            LauncherSpot::ExportAndroid => ui.get_export_android_spot(),
+            LauncherSpot::ExportWeb => ui.get_export_web_spot(),
+            LauncherSpot::ExportRun => ui.get_export_run_spot(),
+            LauncherSpot::ExportCancel => ui.get_export_cancel_spot(),
+            LauncherSpot::ExportFolder => ui.get_export_folder_spot(),
+            LauncherSpot::DropPlay => ui.get_drop_play_spot(),
+            LauncherSpot::DropPackage => ui.get_drop_package_spot(),
+            LauncherSpot::SaveDetails => ui.get_save_details_spot(),
+            LauncherSpot::CancelDetails => ui.get_cancel_details_spot(),
+            LauncherSpot::Card(at) => ui.invoke_card_spot(index(at)),
+            LauncherSpot::CardMenu(at) => ui.invoke_menu_spot(index(at)),
+            LauncherSpot::Play => ui.get_play_spot(),
+            LauncherSpot::GameSettings => ui.get_game_settings_row_spot(),
+            LauncherSpot::SavesRow => ui.get_saves_row_spot(),
+            LauncherSpot::PatchesRow => ui.get_patches_row_spot(),
+            LauncherSpot::RemoveRow => ui.get_remove_row_spot(),
+            LauncherSpot::AddFolder => ui.get_add_folder_spot(),
+            LauncherSpot::AddFile => ui.get_add_file_spot(),
+            LauncherSpot::ConfirmRemove => ui.get_confirm_remove_spot(),
+            LauncherSpot::CancelRemove => ui.get_cancel_remove_spot(),
+            LauncherSpot::CancelImport => ui.get_cancel_import_spot(),
+            LauncherSpot::ExportSaves => ui.get_export_spot(),
+            LauncherSpot::ImportSaves => ui.get_import_spot(),
+            LauncherSpot::UndoSaves => ui.get_undo_spot(),
+            LauncherSpot::ImportFolder => ui.get_import_folder_spot(),
+            LauncherSpot::ImportFile => ui.get_import_file_spot(),
+            LauncherSpot::ReplaceSaves => ui.get_replace_saves_spot(),
+            LauncherSpot::KeepSaves => ui.get_keep_saves_spot(),
+            LauncherSpot::KeepArchive => ui.get_keep_archive_spot(),
+            LauncherSpot::DeleteArchive => ui.get_delete_archive_spot(),
+            LauncherSpot::AllowShared => ui.get_allow_shared_spot(),
+            LauncherSpot::SkipShared => ui.get_skip_shared_spot(),
+            LauncherSpot::AddPatch => ui.get_add_patch_spot(),
+            LauncherSpot::AddPatchFolder => ui.get_add_patch_folder_spot(),
+            LauncherSpot::AddPatchFile => ui.get_add_patch_file_spot(),
+            LauncherSpot::ResetPatches => ui.get_reset_patches_spot(),
+            LauncherSpot::PatchSwitch(at) => ui.invoke_patch_switch_spot(index(at)),
+            LauncherSpot::PatchUp(at) => ui.invoke_patch_up_spot(index(at)),
+            LauncherSpot::PatchDown(at) => ui.invoke_patch_down_spot(index(at)),
+            LauncherSpot::PatchRemove(at) => ui.invoke_patch_remove_spot(index(at)),
+            LauncherSpot::ConfirmRemovePatch => ui.get_confirm_remove_patch_spot(),
+            LauncherSpot::Option(at) => ui.invoke_option_spot(index(at)),
+            LauncherSpot::Message => ui.get_message_spot(),
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let at = |logical: f32| (logical * self.scale).round() as i32;
+        (at(spot.x), at(spot.y))
+    }
+
+    /// The cards the search selects, as the places of their games.
+    pub fn shown_games(&self) -> Vec<usize> {
+        let games = self.ui.get_games();
+        (0..slint::Model::row_count(&games))
+            .filter_map(|row| slint::Model::row_data(&games, row))
+            .filter_map(|item| place(item.id))
+            .collect()
+    }
+
+    /// The scale factor the launcher is laid out at.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+}
