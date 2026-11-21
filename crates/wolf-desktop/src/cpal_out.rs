@@ -33,6 +33,8 @@ pub struct LowLatency {
     pub mixer: Arc<DynamicMixerController<f32>>,
     /// The stream's figures, and the way to ask for a new one.
     pub link: StreamLink,
+    /// The rate the mixer runs at: the device's default rate, which MIDI is synthesized at.
+    pub rate: u32,
     /// Dropping it tells the supervisor to close the stream and end.
     _keep: Reopening,
 }
@@ -251,7 +253,7 @@ pub fn open() -> Option<LowLatency> {
                     return;
                 }
             };
-            if ready.send(Some(controller)).is_err() {
+            if ready.send(Some((controller, rate))).is_err() {
                 return;
             }
             let reopen = |generation: u64| {
@@ -272,9 +274,10 @@ pub fn open() -> Option<LowLatency> {
             supervise(&incoming, &mut Backoff::new(), stream, reopen);
         })
         .ok()?;
-    let mixer = opened.recv().ok()??;
+    let (mixer, rate) = opened.recv().ok()??;
     Some(LowLatency {
         mixer,
+        rate,
         link: StreamLink::new(telemetry, events.clone()),
         _keep: Reopening::new(events),
     })

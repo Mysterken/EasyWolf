@@ -27,6 +27,10 @@ use wolf_host::{
 };
 
 use crate::gpu::{LOCKED_GAME_FRAME_RATE_HZ, NO_FRAME_RATE_PREFERENCE_HZ};
+use wolf_host::perf_hint::PerformanceHint;
+
+/// The frames per second a game runs at: the frame its work is reported against (ADPF).
+const GAME_FRAME_RATE: u32 = 60;
 use crate::hardware_keys::{HardwareKeys, StickDirection, StickSteps, is_pad_start, merge, pad};
 use crate::importer::{
     DuplicateChoice, DuplicateMatch, ExistingGame, ImportJob, PatchJob, Placement, RemoveJob,
@@ -237,6 +241,9 @@ pub struct MobileApp {
     /// The frames the game ran and presented lately: the pacing line of the developer HUD
     /// (the present interval's p95, the late ticks and the wake-ups that caught up).
     pacing: PacingStats,
+    /// The scheduler's performance hint session for this thread (Android 13 and later): every
+    /// game frame reports its work against the 60 Hz frame.
+    adpf: crate::adpf::Adpf,
     /// The device's UI face the overlay and the library screen draw their text with.
     ui_font: Option<Arc<fontdue::Font>>,
     /// Where each finger on the screen last was: a touch that jumps to the corner of the unit
@@ -344,6 +351,7 @@ impl MobileApp {
             panel_fingers: HashMap::new(),
             epoch,
             pacing: PacingStats::new(PACING_FRAMES),
+            adpf: crate::adpf::Adpf::open(wolf_host::perf_hint::frame_target(GAME_FRAME_RATE)),
             ui_font: None,
             touch_positions: HashMap::new(),
             stick_steps: StickSteps::default(),
@@ -509,6 +517,10 @@ impl ApplicationHandler for MobileApp {
                         let presenting = Instant::now();
                         presenter.present(&self.host, &self.tracker, self.session.layer());
                         let present = presenting.elapsed();
+                        self.adpf.report_actual(wolf_host::perf_hint::frame_work(
+                            self.host.phase_times(),
+                            present,
+                        ));
                         self.pacing.end_frame(PresentTimes {
                             at: self.epoch.elapsed(),
                             acquire: Duration::ZERO,

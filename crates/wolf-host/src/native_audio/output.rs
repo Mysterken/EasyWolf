@@ -227,6 +227,8 @@ pub struct Output {
     pub opened: Opened,
     /// Timing figures and the wake-up of a supervised stream; `None` for `rodio`'s own.
     link: Option<StreamLink>,
+    /// The rate the mixer runs at, where it is known ([`Self::with_mixer_rate`]).
+    mixer_rate: Option<u32>,
     _stream: Box<dyn Any>,
 }
 
@@ -243,8 +245,23 @@ impl Output {
             mixing,
             opened,
             link,
+            mixer_rate: None,
             _stream: keep_alive,
         }
+    }
+
+    /// The output, its mixer running at `rate` Hz (the rate of the stream it was made for).
+    #[must_use]
+    pub fn with_mixer_rate(mut self, rate: u32) -> Self {
+        self.mixer_rate = Some(rate);
+        self
+    }
+
+    /// The rate the mixer runs at: the device's own rate for a stream opened at it (the native
+    /// rate of an `AAudio` stream); `None` where it is not known (`rodio`'s own stream). A source
+    /// made at this rate (MIDI synthesis) is mixed without resampling.
+    pub fn mixer_rate(&self) -> Option<u32> {
+        self.mixer_rate
     }
 
     /// What the stream reports of its timing and health, for the developer HUD.

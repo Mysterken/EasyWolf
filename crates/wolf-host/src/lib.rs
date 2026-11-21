@@ -91,6 +91,7 @@ pub mod overlay_layer;
 pub mod pacing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod patches;
+pub mod perf_hint;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod picker;
 pub mod pointer;

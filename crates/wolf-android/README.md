@@ -37,7 +37,8 @@
 | [`lib.rs`](src/lib.rs), [`app/`](src/app/) | `NativeActivity` entry (`run`), lifecycle callbacks, launcher/game loop |
 | [`launcher_scene.rs`](src/launcher_scene.rs) | Console game shelf scene, game cards, settings overlay |
 | [`gpu.rs`](src/gpu.rs), [`presenter.rs`](src/presenter.rs) | Hardware Vulkan surface presentation and WGSL shaders |
-| [`aaudio_raw.rs`](src/aaudio_raw.rs), [`audio.rs`](src/audio.rs), [`midi.rs`](src/midi.rs) | Low-latency AAudio streaming, device changes, SoundFont loading |
+| [`aaudio_raw.rs`](src/aaudio_raw.rs), [`audio.rs`](src/audio.rs), [`midi.rs`](src/midi.rs) | Low-latency AAudio streaming at the device's native rate (MIDI synthesized at it too), device changes, SoundFont loading |
+| [`adpf.rs`](src/adpf.rs) | `APerformanceHint` session (ADPF, Android 13+) reporting each game frame's work to the scheduler |
 | [`input/`](src/input/), [`haptics.rs`](src/haptics.rs), [`hardware_keys.rs`](src/hardware_keys.rs) | Multi-touch gestures, virtual controls, gamepads, vibration feedback |
 | [`files.rs`](src/files.rs), [`jni_picker.rs`](src/jni_picker.rs), [`all_files.rs`](src/all_files.rs) | Asset mounting, JNI SAF picker bridge, and shared-storage access |
 | [`preferences.rs`](src/preferences.rs) | Persistent Android user settings and audio presets |

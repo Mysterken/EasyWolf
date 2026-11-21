@@ -193,7 +193,7 @@ mod aaudio_out {
                             return;
                         }
                     };
-                if ready.send(Ok(controller)).is_err() {
+                if ready.send(Ok((controller, rate))).is_err() {
                     return;
                 }
                 let reopen = |generation: u64| {
@@ -213,7 +213,7 @@ mod aaudio_out {
                 supervise(&incoming, &mut Backoff::new(), stream, reopen);
             })
             .map_err(|error| error.to_string())?;
-        let controller = opened
+        let (controller, rate) = opened
             .recv()
             .map_err(|_| "the audio thread ended".to_owned())??;
         let link = StreamLink::new(telemetry, events.clone());
@@ -225,6 +225,7 @@ mod aaudio_out {
             Opened::LowLatency,
             Some(link),
             Box::new(Reopening::new(events)),
-        ))
+        )
+        .with_mixer_rate(rate))
     }
 }

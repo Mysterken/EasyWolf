@@ -164,6 +164,14 @@ impl AndroidAudio {
             }
         };
         let mut audio = Self::silent(files).with_soundfont(soundfont);
+        // MIDI is synthesized at the stream's native rate (48 kHz on most phones), so neither the
+        // mixer nor AudioFlinger resamples it.
+        if let Some(rate) = output
+            .as_ref()
+            .and_then(|output| output.stream.mixer_rate())
+        {
+            audio.library.set_midi_rate(rate);
+        }
         audio.output = output;
         audio
     }
