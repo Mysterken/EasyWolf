@@ -22,10 +22,10 @@ The crate contains zero OS dependencies, zero windowing, and zero file I/O. All 
 | [`variables`](src/variables.rs), [`var_table`](src/var_table.rs) | Variable registers (Normal, String, Self, System), indexed tables | `VariableStore`, `VarRef`, `EventScope`, `VarTable` |
 | [`collision`](src/collision.rs) | Tile passability, hitboxes, character collision | `CollisionWorld`, `MapCollision`, `Mover` |
 | [`find_path`](src/find_path.rs) | Deterministic grid pathfinding & navigation | `find_path`, `find_path_with_flags` |
-| [`picture`](src/picture.rs) | Picture transform hierarchy, layering, effects | `Pictures`, `Picture`, `PictureLook`, `BlendMode` |
+| [`picture`](src/picture/mod.rs) | Picture transform hierarchy, layering, effects | `Pictures`, `Picture`, `PictureLook`, `BlendMode` |
 | [`message`](src/message.rs), [`text_codes`](src/text_codes.rs) | Dialog windows, word wrapping, inline & `0x01` marker codes | `DialogControl`, `ExpandedText`, `TextSpan`, `encode_markers`, `strip_markers` |
 | [`database`](src/database.rs) | In-memory game databases (User, Changeable, System), with kept name lookups | `Databases`, `LoadedDatabase`, `DbCell`, `DbKind` |
-| [`save`](src/save.rs) | Binary save serialization & round-trip parity | `SaveData`, `SaveFiles`, `NativeSave` |
+| [`save`](src/save/mod.rs) | Binary save serialization & round-trip parity | `SaveData`, `SaveFiles`, `NativeSave` |
 | [`audio`](src/audio.rs) | Abstract audio mixer & sound effect dispatch | `AudioEngine`, `AudioMixer`, `SoundEffect` |
 | [`random`](src/random.rs) | Deterministic PRNG matching original runtime | `RandomSource`, `SeededRandom`, `SharedRandom` |
 | [`transition`](src/transition.rs), [`fog`](src/fog.rs), [`panorama`](src/panorama.rs) | Scene visual state (wipes, fogs, panoramas) | `ScreenTransition`, `FogLayer`, `MapPanoramaSpec` |
