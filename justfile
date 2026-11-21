@@ -34,11 +34,11 @@ default:
 
 [group('check')]
 [doc('Run every quality gate (fmt, clippy, rustdoc, boundaries, extra linters, tests in parallel, wasm)')]
-check: fmt-check lint doc-check lint-boundaries lint-extra test-fast test-tools wasm-check
+check: fmt-check lint doc-check lint-boundaries lint-complexity lint-extra test-fast test-tools wasm-check
 
 [group('check')]
 [doc('Fast inner loop check (fmt, clippy, boundaries, wasm, no tests)')]
-quick: fmt-check lint lint-boundaries wasm-check
+quick: fmt-check lint lint-boundaries lint-complexity wasm-check
 
 [group('check')]
 [doc('Format the workspace in place')]
@@ -83,6 +83,15 @@ machete:
 lint-boundaries:
     python3 tools/lint_boundaries.py
 
+# The gates clippy lacks, on the production code of every crate (test code left out): a source
+# file holds at most 1,200 production lines, a function a Sonar cognitive and a McCabe cyclomatic
+# complexity of at most 25. A flat one-arm-per-case table opts out with
+# `// lint-complexity: allow(reason = "...")`; `--top N` lists the most complex functions.
+[group('check')]
+[doc('Check the file sizes and the function complexity of the Rust sources')]
+lint-complexity:
+    python3 tools/lint_complexity.py
+
 # Needs cargo-deny (cargo install cargo-deny --locked). Policy: deny.toml.
 [group('check')]
 [doc('Check dependency licenses, advisories, bans and sources (cargo-deny)')]
@@ -105,23 +114,30 @@ lint-extra:
 
 # A report: it counts the warnings of the stricter lints (`unwrap`/`expect`, indexing, unchecked
 # arithmetic, `as` casts, complexity) and of the platform calls wolf-core and wolf-parsers must not
-# make (.config/clippy-strict/clippy.toml) in the library code of the two crates, per lint. The
-# lints themselves are `deny` in the lib.rs of both crates (outside tests and the test-support
-# fixtures), so the normal clippy gate already refuses a new violation; a site that is sound by
-# construction carries `#[allow(clippy::lint, reason = "...")]`. This report must stay at 0.
+# make (.config/clippy-strict/clippy.toml) in the library code of the two crates, per lint, then
+# the complexity lints (cognitive complexity, function length, nesting, large values passed or
+# put on the stack; thresholds in clippy.toml) in the library and binary code of the other
+# crates. The lints are `deny` in each crate's lib.rs / main.rs (outside tests and, for the two
+# core crates, the test-support fixtures), so the normal clippy gate already refuses a new
+# violation; a site that is sound by construction carries `#[allow(clippy::lint, reason = "...")]`.
+# wolf-ui is generated Slint code and stays outside. This report must stay at 0.
 [group('check')]
-[doc('Count the warnings of the stricter clippy lints in wolf-core and wolf-parsers (a report)')]
+[doc('Count the warnings of the stricter clippy lints, and of the complexity lints in every crate (a report)')]
 lint-strict:
     #!/usr/bin/env bash
     set -euo pipefail
-    CLIPPY_CONF_DIR=.config/clippy-strict {{slot}}cargo clippy -p wolf-core -p wolf-parsers --lib \
-        --message-format json -- \
-        -W clippy::unwrap_used -W clippy::expect_used -W clippy::indexing_slicing \
-        -W clippy::arithmetic_side_effects -W clippy::as_conversions \
-        -W clippy::dbg_macro -W clippy::todo -W clippy::unimplemented \
-        -W clippy::print_stdout -W clippy::print_stderr \
-        -W clippy::cognitive_complexity -W clippy::too_many_lines \
-        | python3 tools/clippy_strict_report.py
+    complexity="-W clippy::cognitive_complexity -W clippy::too_many_lines -W clippy::excessive_nesting -W clippy::large_types_passed_by_value -W clippy::large_stack_arrays"
+    {
+        CLIPPY_CONF_DIR=.config/clippy-strict {{slot}}cargo clippy -p wolf-core -p wolf-parsers --lib \
+            --message-format json -- \
+            -W clippy::unwrap_used -W clippy::expect_used -W clippy::indexing_slicing \
+            -W clippy::arithmetic_side_effects -W clippy::as_conversions \
+            -W clippy::dbg_macro -W clippy::todo -W clippy::unimplemented \
+            -W clippy::print_stdout -W clippy::print_stderr \
+            $complexity
+        {{slot}}cargo clippy -p wolf-render -p wolf-host -p wolf-desktop -p wolf-web -p wolf-packer \
+            -p wolf-android --lib --bins --message-format json -- $complexity
+    } | python3 tools/clippy_strict_report.py
 
 # Needs gitleaks (https://github.com/gitleaks/gitleaks, `go install` or a release binary). The same
 # scan runs on the whole history in security.yml, and on the staged files in the pre-commit hook.

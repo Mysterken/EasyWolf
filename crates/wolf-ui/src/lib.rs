@@ -23,6 +23,7 @@
 #![allow(
     clippy::all,
     clippy::pedantic,
+    clippy::cognitive_complexity,
     missing_docs,
     unsafe_code,
     unused_qualifications
