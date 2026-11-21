@@ -751,6 +751,62 @@ impl ShelfApp {
     }
 }
 
+impl ShelfApp {
+    /// The pointer moved to `spot`: a drag on the settings modal, or a move of a press on the
+    /// shelf.
+    fn cursor_moved(&mut self, spot: (f32, f32)) {
+        self.pointer = spot;
+        if self.shelf.settings_have_the_pointer() {
+            let (at, size) = self.modal_spot();
+            self.shelf.modal_drag(at, size);
+            self.redraw();
+        } else if self.pressed {
+            self.shelf
+                .screen
+                .dispatch_pointer(spot.0, spot.1, PointerPhase::Move);
+            self.redraw();
+        }
+    }
+
+    /// The left button went down (`pressed`) or up: on the settings modal when it has the
+    /// pointer, else on the shelf.
+    fn left_button(&mut self, pressed: bool) {
+        if self.shelf.settings_have_the_pointer() {
+            let (at, size) = self.modal_spot();
+            if pressed {
+                self.shelf.modal_press(at, size);
+            } else {
+                self.shelf.modal_release(at, size);
+            }
+            return;
+        }
+        let (x, y) = self.pointer;
+        self.pressed = pressed;
+        let phase = if pressed {
+            PointerPhase::Press
+        } else {
+            PointerPhase::Release
+        };
+        self.shelf.screen.dispatch_pointer(x, y, phase);
+    }
+
+    /// A turn of the wheel: the open settings modal scrolls, else the shelf under the pointer.
+    fn wheel(&mut self, delta: MouseScrollDelta) {
+        let (dx, dy) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (x * WHEEL_LINE_PIXELS, y * WHEEL_LINE_PIXELS),
+            #[allow(clippy::cast_possible_truncation)]
+            MouseScrollDelta::PixelDelta(pixels) => (pixels.x as f32, pixels.y as f32),
+        };
+        let (at, size) = self.modal_spot();
+        if self.shelf.settings_are_open() {
+            self.shelf.modal_scroll(at, (dx, dy), size);
+            self.redraw();
+        } else if self.shelf.screen.scroll(at.0, at.1, dx, dy) {
+            self.redraw();
+        }
+    }
+}
+
 impl ApplicationHandler for ShelfApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -797,18 +853,7 @@ impl ApplicationHandler for ShelfApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 #[allow(clippy::cast_possible_truncation)]
-                let spot = (position.x as f32, position.y as f32);
-                self.pointer = spot;
-                if self.shelf.settings_have_the_pointer() {
-                    let (at, size) = self.modal_spot();
-                    self.shelf.modal_drag(at, size);
-                    self.redraw();
-                } else if self.pressed {
-                    self.shelf
-                        .screen
-                        .dispatch_pointer(spot.0, spot.1, PointerPhase::Move);
-                    self.redraw();
-                }
+                self.cursor_moved((position.x as f32, position.y as f32));
             }
             WindowEvent::CursorLeft { .. } if self.shelf.settings_have_the_pointer() => {
                 self.shelf.modal_cancel();
@@ -828,43 +873,10 @@ impl ApplicationHandler for ShelfApp {
                 button: MouseButton::Left,
                 ..
             } => {
-                if self.shelf.settings_have_the_pointer() {
-                    let (at, size) = self.modal_spot();
-                    if state == ElementState::Pressed {
-                        self.shelf.modal_press(at, size);
-                    } else {
-                        self.shelf.modal_release(at, size);
-                    }
-                    self.answer(event_loop);
-                    return;
-                }
-                let (x, y) = self.pointer;
-                let phase = if state == ElementState::Pressed {
-                    self.pressed = true;
-                    PointerPhase::Press
-                } else {
-                    self.pressed = false;
-                    PointerPhase::Release
-                };
-                self.shelf.screen.dispatch_pointer(x, y, phase);
+                self.left_button(state == ElementState::Pressed);
                 self.answer(event_loop);
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        (x * WHEEL_LINE_PIXELS, y * WHEEL_LINE_PIXELS)
-                    }
-                    #[allow(clippy::cast_possible_truncation)]
-                    MouseScrollDelta::PixelDelta(pixels) => (pixels.x as f32, pixels.y as f32),
-                };
-                let (at, size) = self.modal_spot();
-                if self.shelf.settings_are_open() {
-                    self.shelf.modal_scroll(at, (dx, dy), size);
-                    self.redraw();
-                } else if self.shelf.screen.scroll(at.0, at.1, dx, dy) {
-                    self.redraw();
-                }
-            }
+            WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let taken = match event.physical_key {
                     PhysicalKey::Code(code) => self.shelf.settings_key(code, event.repeat),

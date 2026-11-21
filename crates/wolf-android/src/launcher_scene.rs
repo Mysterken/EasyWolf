@@ -629,6 +629,7 @@ impl LauncherScene {
     }
 
     /// Takes what the screen reports and turns it into events of the app.
+    // lint-complexity: allow(reason = "flat table: one arm per launcher event")
     fn pull_events(&mut self) {
         for event in self.screen.take_events() {
             let mapped = match event {

@@ -4,6 +4,27 @@
 // Release builds are a pure GUI program: no console window opens beside the
 // game. Debug builds keep the console for logging.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Complexity gates. A flat table that
+// cannot be split takes `#[allow(clippy::lint, reason = "...")]` on the function itself.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::cognitive_complexity,
+        clippy::too_many_lines,
+        clippy::excessive_nesting,
+        clippy::large_types_passed_by_value,
+        clippy::large_stack_arrays
+    )
+)]
+// Test code is outside the complexity gates, as it is outside the strict lints: the loops of a
+// test over its cases read better nested than split into helpers.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::excessive_nesting,
+        reason = "test code is outside the complexity gates"
+    )
+)]
 
 use std::ffi::OsString;
 use std::process::ExitCode;

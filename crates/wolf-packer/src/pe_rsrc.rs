@@ -543,8 +543,6 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
     resources.extend(icon_resources(&entries)?);
     let length = build_tree(&resources, 0)?.len();
 
-    let section_alignment = image.section_alignment as usize;
-    let file_alignment = image.file_alignment as usize;
     let content_end = image
         .sections
         .iter()
@@ -568,6 +566,14 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
         .get(content_end..tail_end.max(content_end))
         .unwrap_or_default();
 
+    let plan = RsrcPlan {
+        pe,
+        image: &image,
+        resources: &resources,
+        content_end,
+        tail_end,
+        tail,
+    };
     let existing = image.resource_section()?;
     let last_by_address = image
         .sections
@@ -581,142 +587,227 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
         .enumerate()
         .max_by_key(|(_, s)| s.raw_pointer)
         .map(|(i, _)| i);
-    let mut out;
-    let (rsrc_rva, rsrc_len, virtual_end);
-    let patch_section: (usize, u32, u32); // header offset, new VirtualSize, new SizeOfRawData
-    let mut new_header: Option<[u8; SECTION_HEADER_LEN]> = None;
-    let mut rename_old: Option<usize> = None;
-    let mut appended_raw = 0usize;
-
-    match existing {
+    let rewritten = match existing {
         Some(index) if Some(index) == last_by_address && Some(index) == last_in_file => {
-            // The resource section ends the image: it is resized.
-            let section = &image.sections[index];
-            let data = build_tree(&resources, section.virtual_address)?;
-            let raw_size = align_up(data.len(), file_alignment);
-            let start = section.raw_pointer as usize;
-            if start > content_end {
-                return Err(PackError::malformed(
-                    WHAT,
-                    "resource section starts after the file's content",
-                ));
-            }
-            out = pe[..start].to_vec();
-            out.extend_from_slice(&data);
-            out.resize(start + raw_size, 0);
-            out.extend_from_slice(tail);
-            rsrc_rva = section.virtual_address;
-            rsrc_len = data.len();
-            virtual_end = align_up(rsrc_rva as usize + data.len(), section_alignment);
-            patch_section = (
-                section.header_at,
-                to_u32(data.len(), "resources")?,
-                to_u32(raw_size, "resources")?,
-            );
+            plan.resize_last(index)?
         }
         Some(index)
             if length <= image.sections[index].raw_size as usize
                 && length
                     <= align_up(
                         image.sections[index].virtual_size as usize,
-                        section_alignment,
+                        plan.section_alignment(),
                     ) =>
         {
-            // The new tree fits where the old one was.
-            let section = &image.sections[index];
-            let data = build_tree(&resources, section.virtual_address)?;
-            let start = section.raw_pointer as usize;
-            let end = start + section.raw_size as usize;
-            if end > pe.len() {
-                return Err(PackError::malformed(
-                    WHAT,
-                    "resource section runs past the file",
-                ));
-            }
-            out = pe.to_vec();
-            out[start..end].fill(0);
-            out[start..start + data.len()].copy_from_slice(&data);
-            out.truncate(tail_end.max(content_end));
-            rsrc_rva = section.virtual_address;
-            rsrc_len = data.len();
-            virtual_end = 0;
-            patch_section = (
-                section.header_at,
-                to_u32(data.len(), "resources")?,
-                section.raw_size,
-            );
+            plan.rewrite_in_place(index)?
         }
-        _ => {
-            // A new section after the last one.
-            let first_raw = image
-                .sections
-                .iter()
-                .filter(|s| s.raw_size != 0)
-                .map(|s| s.raw_pointer)
-                .min()
-                .unwrap_or(image.size_of_headers);
-            let room = image.size_of_headers.min(first_raw) as usize;
-            if image.section_table_end + SECTION_HEADER_LEN > room {
-                return Err(PackError::Unsupported(
-                    "no room for a new section header: the PE header padding is exhausted".into(),
-                ));
-            }
-            let new_rva = align_up(
-                image
-                    .sections
-                    .iter()
-                    .map(|s| s.virtual_address as usize + s.extent() as usize)
-                    .max()
-                    .unwrap_or(image.size_of_headers as usize),
-                section_alignment,
-            );
-            let new_rva32 = to_u32(new_rva, "image")?;
-            let data = build_tree(&resources, new_rva32)?;
-            let raw_size = align_up(data.len(), file_alignment);
-            let raw_pointer = align_up(content_end, file_alignment);
-            out = pe[..content_end].to_vec();
-            out.resize(raw_pointer, 0);
-            out.extend_from_slice(&data);
-            out.resize(raw_pointer + raw_size, 0);
-            out.extend_from_slice(tail);
-            let mut header = [0u8; SECTION_HEADER_LEN];
-            header[..5].copy_from_slice(b".rsrc");
-            header[8..12].copy_from_slice(&to_u32(data.len(), "resources")?.to_le_bytes());
-            header[12..16].copy_from_slice(&new_rva32.to_le_bytes());
-            header[16..20].copy_from_slice(&to_u32(raw_size, "resources")?.to_le_bytes());
-            header[20..24].copy_from_slice(&to_u32(raw_pointer, "resources")?.to_le_bytes());
-            header[36..40].copy_from_slice(&RSRC_CHARACTERISTICS.to_le_bytes());
-            new_header = Some(header);
-            rename_old = existing;
-            appended_raw = raw_size;
-            rsrc_rva = new_rva32;
-            rsrc_len = data.len();
-            virtual_end = align_up(new_rva + data.len(), section_alignment);
-            patch_section = (0, 0, 0);
-        }
+        _ => plan.append_section(existing)?,
+    };
+    finish_headers(&image, rewritten)
+}
+
+/// What [`inject_icon`] rewrites: the image, its resources, where the content ends, where
+/// the tail (what follows the sections, a certificate left out) ends, and the tail.
+struct RsrcPlan<'a> {
+    pe: &'a [u8],
+    image: &'a PeImage<'a>,
+    resources: &'a [Resource],
+    content_end: usize,
+    tail_end: usize,
+    tail: &'a [u8],
+}
+
+/// The image with its new resource tree, before the headers are patched.
+struct Rewritten {
+    out: Vec<u8>,
+    rsrc_rva: u32,
+    rsrc_len: usize,
+    /// The new `SizeOfImage`, 0 to keep it.
+    virtual_end: usize,
+    headers: SectionPatch,
+}
+
+/// How the section table changes.
+enum SectionPatch {
+    /// The resource section at header offset `at` takes new sizes.
+    Resize {
+        at: usize,
+        virtual_size: u32,
+        raw_size: u32,
+    },
+    /// A new section header goes after the last one; the old resource section, if any, is
+    /// renamed `.oldrsrc`.
+    Append {
+        header: [u8; SECTION_HEADER_LEN],
+        rename_old: Option<usize>,
+        appended_raw: usize,
+    },
+}
+
+impl RsrcPlan<'_> {
+    fn section_alignment(&self) -> usize {
+        self.image.section_alignment as usize
     }
 
-    if let Some(header) = new_header {
-        let at = image.section_table_end;
-        out[at..at + SECTION_HEADER_LEN].copy_from_slice(&header);
-        let count = u16::try_from(image.sections.len() + 1)
-            .map_err(|_| PackError::Unsupported("too many sections".into()))?;
-        put_u16(&mut out, image.coff + 2, count);
-        if let Some(old) = rename_old {
-            let at = image.sections[old].header_at;
-            out[at..at + 8].copy_from_slice(b".oldrsrc");
+    fn file_alignment(&self) -> usize {
+        self.image.file_alignment as usize
+    }
+
+    /// The resource section ends the image: it is resized.
+    fn resize_last(&self, index: usize) -> Result<Rewritten> {
+        let section = &self.image.sections[index];
+        let data = build_tree(self.resources, section.virtual_address)?;
+        let raw_size = align_up(data.len(), self.file_alignment());
+        let start = section.raw_pointer as usize;
+        if start > self.content_end {
+            return Err(PackError::malformed(
+                WHAT,
+                "resource section starts after the file's content",
+            ));
         }
-        // SizeOfInitializedData grows by the new section.
-        let at = image.optional + 8;
-        let grown = image
-            .reader()
-            .u32(at)?
-            .saturating_add(to_u32(appended_raw, "resources")?);
-        put_u32(&mut out, at, grown);
-    } else {
-        let (at, virtual_size, raw_size) = patch_section;
-        put_u32(&mut out, at + 8, virtual_size);
-        put_u32(&mut out, at + 16, raw_size);
+        let mut out = self.pe[..start].to_vec();
+        out.extend_from_slice(&data);
+        out.resize(start + raw_size, 0);
+        out.extend_from_slice(self.tail);
+        let rsrc_rva = section.virtual_address;
+        Ok(Rewritten {
+            out,
+            rsrc_rva,
+            rsrc_len: data.len(),
+            virtual_end: align_up(rsrc_rva as usize + data.len(), self.section_alignment()),
+            headers: SectionPatch::Resize {
+                at: section.header_at,
+                virtual_size: to_u32(data.len(), "resources")?,
+                raw_size: to_u32(raw_size, "resources")?,
+            },
+        })
+    }
+
+    /// The new tree fits where the old one was.
+    fn rewrite_in_place(&self, index: usize) -> Result<Rewritten> {
+        let section = &self.image.sections[index];
+        let data = build_tree(self.resources, section.virtual_address)?;
+        let start = section.raw_pointer as usize;
+        let end = start + section.raw_size as usize;
+        if end > self.pe.len() {
+            return Err(PackError::malformed(
+                WHAT,
+                "resource section runs past the file",
+            ));
+        }
+        let mut out = self.pe.to_vec();
+        out[start..end].fill(0);
+        out[start..start + data.len()].copy_from_slice(&data);
+        out.truncate(self.tail_end.max(self.content_end));
+        Ok(Rewritten {
+            out,
+            rsrc_rva: section.virtual_address,
+            rsrc_len: data.len(),
+            virtual_end: 0,
+            headers: SectionPatch::Resize {
+                at: section.header_at,
+                virtual_size: to_u32(data.len(), "resources")?,
+                raw_size: section.raw_size,
+            },
+        })
+    }
+
+    /// A new section after the last one; `existing` is the old resource section.
+    fn append_section(&self, existing: Option<usize>) -> Result<Rewritten> {
+        let image = self.image;
+        let first_raw = image
+            .sections
+            .iter()
+            .filter(|s| s.raw_size != 0)
+            .map(|s| s.raw_pointer)
+            .min()
+            .unwrap_or(image.size_of_headers);
+        let room = image.size_of_headers.min(first_raw) as usize;
+        if image.section_table_end + SECTION_HEADER_LEN > room {
+            return Err(PackError::Unsupported(
+                "no room for a new section header: the PE header padding is exhausted".into(),
+            ));
+        }
+        let new_rva = align_up(
+            image
+                .sections
+                .iter()
+                .map(|s| s.virtual_address as usize + s.extent() as usize)
+                .max()
+                .unwrap_or(image.size_of_headers as usize),
+            self.section_alignment(),
+        );
+        let new_rva32 = to_u32(new_rva, "image")?;
+        let data = build_tree(self.resources, new_rva32)?;
+        let raw_size = align_up(data.len(), self.file_alignment());
+        let raw_pointer = align_up(self.content_end, self.file_alignment());
+        let mut out = self.pe[..self.content_end].to_vec();
+        out.resize(raw_pointer, 0);
+        out.extend_from_slice(&data);
+        out.resize(raw_pointer + raw_size, 0);
+        out.extend_from_slice(self.tail);
+        let mut header = [0u8; SECTION_HEADER_LEN];
+        header[..5].copy_from_slice(b".rsrc");
+        header[8..12].copy_from_slice(&to_u32(data.len(), "resources")?.to_le_bytes());
+        header[12..16].copy_from_slice(&new_rva32.to_le_bytes());
+        header[16..20].copy_from_slice(&to_u32(raw_size, "resources")?.to_le_bytes());
+        header[20..24].copy_from_slice(&to_u32(raw_pointer, "resources")?.to_le_bytes());
+        header[36..40].copy_from_slice(&RSRC_CHARACTERISTICS.to_le_bytes());
+        Ok(Rewritten {
+            out,
+            rsrc_rva: new_rva32,
+            rsrc_len: data.len(),
+            virtual_end: align_up(new_rva + data.len(), self.section_alignment()),
+            headers: SectionPatch::Append {
+                header,
+                rename_old: existing,
+                appended_raw: raw_size,
+            },
+        })
+    }
+}
+
+/// Patches the headers of the rewritten image: the section table, `SizeOfImage`, the
+/// resource directory, the certificate directory (cleared) and the checksum (when set).
+fn finish_headers(image: &PeImage<'_>, rewritten: Rewritten) -> Result<Vec<u8>> {
+    let Rewritten {
+        mut out,
+        rsrc_rva,
+        rsrc_len,
+        virtual_end,
+        headers,
+    } = rewritten;
+    match headers {
+        SectionPatch::Append {
+            header,
+            rename_old,
+            appended_raw,
+        } => {
+            let at = image.section_table_end;
+            out[at..at + SECTION_HEADER_LEN].copy_from_slice(&header);
+            let count = u16::try_from(image.sections.len() + 1)
+                .map_err(|_| PackError::Unsupported("too many sections".into()))?;
+            put_u16(&mut out, image.coff + 2, count);
+            if let Some(old) = rename_old {
+                let at = image.sections[old].header_at;
+                out[at..at + 8].copy_from_slice(b".oldrsrc");
+            }
+            // SizeOfInitializedData grows by the new section.
+            let at = image.optional + 8;
+            let grown = image
+                .reader()
+                .u32(at)?
+                .saturating_add(to_u32(appended_raw, "resources")?);
+            put_u32(&mut out, at, grown);
+        }
+        SectionPatch::Resize {
+            at,
+            virtual_size,
+            raw_size,
+        } => {
+            put_u32(&mut out, at + 8, virtual_size);
+            put_u32(&mut out, at + 16, raw_size);
+        }
     }
     if virtual_end != 0 {
         put_u32(&mut out, image.optional + 56, to_u32(virtual_end, "image")?);

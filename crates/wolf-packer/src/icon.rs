@@ -197,63 +197,124 @@ fn decode_dib(data: &[u8]) -> Result<RgbaImage> {
     let stride = (w * bits).div_ceil(32) * 4;
     let mask_at = pixels_at + stride * h;
     let mask_stride = w.div_ceil(32) * 4;
-    let have_mask = data.len() >= mask_at + mask_stride * h;
-    let px = |value: usize| u32::try_from(value).unwrap_or(0);
+    let dib = Dib {
+        bits,
+        palette_at,
+        palette_len,
+        pixels_at,
+        stride,
+        mask_at,
+        mask_stride,
+        have_mask: data.len() >= mask_at + mask_stride * h,
+        height: h,
+    };
     let mut image = RgbaImage::new(width, height);
     let mut any_alpha = false;
     for y in 0..h {
-        let row = pixels_at + stride * (h - 1 - y);
-        let mask_row = mask_at + mask_stride * (h - 1 - y);
-        for x in 0..w {
-            let (b, g, r, a) = match bits {
-                32 => {
-                    let at = row + x * 4;
-                    (
-                        reader.u8(at)?,
-                        reader.u8(at + 1)?,
-                        reader.u8(at + 2)?,
-                        reader.u8(at + 3)?,
-                    )
-                }
-                24 => {
-                    let at = row + x * 3;
-                    (reader.u8(at)?, reader.u8(at + 1)?, reader.u8(at + 2)?, 255)
-                }
-                _ => {
-                    let bit = x * bits;
-                    let byte = reader.u8(row + bit / 8)?;
-                    let shift = 8 - bits - (bit % 8);
-                    let index = usize::from(byte >> shift) & ((1 << bits) - 1);
-                    if index >= palette_len {
-                        (0, 0, 0, 255)
-                    } else {
-                        let at = palette_at + index * 4;
-                        (reader.u8(at)?, reader.u8(at + 1)?, reader.u8(at + 2)?, 255)
-                    }
-                }
-            };
-            any_alpha |= bits == 32 && a != 0;
-            image.put_pixel(px(x), px(y), Rgba([r, g, b, a]));
-        }
-        if have_mask && bits != 32 {
-            for x in 0..w {
-                if reader.u8(mask_row + x / 8)? >> (7 - x % 8) & 1 == 1 {
-                    image.get_pixel_mut(px(x), px(y)).0[3] = 0;
-                }
-            }
+        any_alpha |= dib.decode_row(&reader, &mut image, y)?;
+        if dib.have_mask && bits != 32 {
+            dib.mask_row(&reader, &mut image, y)?;
         }
     }
     if bits == 32 && !any_alpha {
         // A 32-bit bitmap with no alpha at all: the mask decides what is see-through.
-        for y in 0..h {
-            let mask_row = mask_at + mask_stride * (h - 1 - y);
-            for x in 0..w {
-                let opaque = !have_mask || reader.u8(mask_row + x / 8)? >> (7 - x % 8) & 1 == 0;
+        dib.alpha_from_mask(&reader, &mut image)?;
+    }
+    Ok(image)
+}
+
+/// `value` as a pixel coordinate of an image (at most 1024 here).
+fn px(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(0)
+}
+
+/// Where the parts of an icon's DIB lie: the palette, the pixel rows (bottom-up, `stride`
+/// bytes each) and the 1-bit mask rows.
+struct Dib {
+    bits: usize,
+    palette_at: usize,
+    palette_len: usize,
+    pixels_at: usize,
+    stride: usize,
+    mask_at: usize,
+    mask_stride: usize,
+    have_mask: bool,
+    height: usize,
+}
+
+impl Dib {
+    /// The `(b, g, r, a)` of pixel `(x, y)` (top-down): read as it is at 32 and 24 bits,
+    /// through the palette below (an index past it is opaque black).
+    fn pixel(&self, reader: &Reader<'_>, x: usize, y: usize) -> Result<(u8, u8, u8, u8)> {
+        let row = self.pixels_at + self.stride * (self.height - 1 - y);
+        let bits = self.bits;
+        Ok(match bits {
+            32 => {
+                let at = row + x * 4;
+                (
+                    reader.u8(at)?,
+                    reader.u8(at + 1)?,
+                    reader.u8(at + 2)?,
+                    reader.u8(at + 3)?,
+                )
+            }
+            24 => {
+                let at = row + x * 3;
+                (reader.u8(at)?, reader.u8(at + 1)?, reader.u8(at + 2)?, 255)
+            }
+            _ => {
+                let bit = x * bits;
+                let byte = reader.u8(row + bit / 8)?;
+                let shift = 8 - bits - (bit % 8);
+                let index = usize::from(byte >> shift) & ((1 << bits) - 1);
+                if index >= self.palette_len {
+                    (0, 0, 0, 255)
+                } else {
+                    let at = self.palette_at + index * 4;
+                    (reader.u8(at)?, reader.u8(at + 1)?, reader.u8(at + 2)?, 255)
+                }
+            }
+        })
+    }
+
+    /// Decodes row `y` (top-down) into `image`; whether a 32-bit pixel of it has alpha.
+    fn decode_row(&self, reader: &Reader<'_>, image: &mut RgbaImage, y: usize) -> Result<bool> {
+        let mut any_alpha = false;
+        for x in 0..image.width() as usize {
+            let (b, g, r, a) = self.pixel(reader, x, y)?;
+            any_alpha |= self.bits == 32 && a != 0;
+            image.put_pixel(px(x), px(y), Rgba([r, g, b, a]));
+        }
+        Ok(any_alpha)
+    }
+
+    /// Clears the alpha of the pixels of row `y` the mask marks see-through.
+    fn mask_row(&self, reader: &Reader<'_>, image: &mut RgbaImage, y: usize) -> Result<()> {
+        for x in 0..image.width() as usize {
+            if self.masked(reader, x, y)? {
+                image.get_pixel_mut(px(x), px(y)).0[3] = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// The alpha of every pixel from the mask: opaque unless it marks the pixel (all opaque
+    /// without a mask).
+    fn alpha_from_mask(&self, reader: &Reader<'_>, image: &mut RgbaImage) -> Result<()> {
+        for y in 0..self.height {
+            for x in 0..image.width() as usize {
+                let opaque = !self.have_mask || !self.masked(reader, x, y)?;
                 image.get_pixel_mut(px(x), px(y)).0[3] = if opaque { 255 } else { 0 };
             }
         }
+        Ok(())
     }
-    Ok(image)
+
+    /// Whether the mask marks pixel `(x, y)` (top-down) see-through.
+    fn masked(&self, reader: &Reader<'_>, x: usize, y: usize) -> Result<bool> {
+        let mask_row = self.mask_at + self.mask_stride * (self.height - 1 - y);
+        Ok(reader.u8(mask_row + x / 8)? >> (7 - x % 8) & 1 == 1)
+    }
 }
 
 /// The largest image of `entries` as PNG bytes (a PNG payload is returned as it is).

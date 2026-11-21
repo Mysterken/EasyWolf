@@ -659,23 +659,7 @@ pub fn patch_manifest(bytes: &[u8], patch: &ManifestPatch<'_>) -> Result<(Vec<u8
     let mut nodes = std::mem::take(&mut doc.nodes);
 
     // The old package first: relative component names depend on it.
-    for node in &nodes {
-        if let Node::StartElement {
-            name, attributes, ..
-        } = node
-            && doc.string(*name) == "manifest"
-        {
-            if let Some(attribute) = attributes
-                .iter()
-                .find(|a| a.namespace.is_none() && doc.string(a.name) == "package")
-            {
-                report.old_package = doc
-                    .string(attribute.raw.unwrap_or(attribute.data))
-                    .to_string();
-            }
-            break;
-        }
-    }
+    report.old_package = old_package(&doc, &nodes);
     if report.old_package.is_empty() {
         doc.nodes = nodes;
         return Err(PackError::malformed(
@@ -683,16 +667,12 @@ pub fn patch_manifest(bytes: &[u8], patch: &ManifestPatch<'_>) -> Result<(Vec<u8
             "no <manifest package=...> element",
         ));
     }
-
-    let is_android = |attribute: &Attribute, name: &str, doc: &Axml| {
-        doc.string(attribute.name) == name
-            && match (attribute.namespace, android) {
-                (Some(ns), Some(android)) => ns == android,
-                (None, _) => false,
-                (Some(ns), None) => doc.string(ns) == ANDROID_NS,
-            }
+    let context = PatchContext {
+        patch,
+        android,
+        package_string,
+        label_string,
     };
-
     let mut kept = Vec::with_capacity(nodes.len());
     let mut skipping = 0usize;
     for mut node in nodes.drain(..) {
@@ -709,71 +689,128 @@ pub fn patch_manifest(bytes: &[u8], patch: &ManifestPatch<'_>) -> Result<(Vec<u8
         } = &mut node
         {
             let element = doc.string(*name).to_string();
-            let removable = matches!(
-                element.as_str(),
-                "uses-permission" | "uses-permission-sdk-23"
-            ) && attributes.iter().any(|a| {
-                is_android(a, "name", &doc)
-                    && patch
-                        .remove_permissions
-                        .contains(&doc.string(a.raw.unwrap_or(a.data)))
-            });
-            if removable {
+            if removable_permission(&doc, &element, attributes, &context) {
                 report.permissions_removed += 1;
                 skipping = 1;
                 continue;
             }
             for attribute in attributes.iter_mut() {
-                let attribute_name = doc.string(attribute.name).to_string();
-                if element == "manifest"
-                    && attribute.namespace.is_none()
-                    && attribute_name == "package"
-                {
-                    *attribute = string_attribute(attribute, package_string);
-                } else if matches!(element.as_str(), "application" | "activity")
-                    && is_android(attribute, "label", &doc)
-                {
-                    *attribute = string_attribute(attribute, label_string);
-                    report.labels_set += 1;
-                } else if element == "activity" && is_android(attribute, "screenOrientation", &doc)
-                {
-                    if let Some(orientation) = patch.orientation {
-                        attribute.raw = None;
-                        attribute.data_type = TYPE_INT_DEC;
-                        attribute.data = orientation;
-                        report.orientations_set += 1;
-                    }
-                } else if element == "provider" && is_android(attribute, "authorities", &doc) {
-                    let current = doc
-                        .string(attribute.raw.unwrap_or(attribute.data))
-                        .to_string();
-                    let rewritten =
-                        rewrite_authorities(&current, &report.old_package, patch.package);
-                    if rewritten != current {
-                        let index = doc.intern(&rewritten)?;
-                        *attribute = string_attribute(attribute, index);
-                        report.authorities_rewritten += 1;
-                    }
-                } else if COMPONENTS.contains(&element.as_str())
-                    && is_android(attribute, "name", &doc)
-                    && attribute.data_type == TYPE_STRING
-                {
-                    let current = doc
-                        .string(attribute.raw.unwrap_or(attribute.data))
-                        .to_string();
-                    let full = qualify(&current, &report.old_package);
-                    if full != current {
-                        let index = doc.intern(&full)?;
-                        *attribute = string_attribute(attribute, index);
-                        report.names_qualified += 1;
-                    }
-                }
+                patch_attribute(&mut doc, &element, attribute, &context, &mut report)?;
             }
         }
         kept.push(node);
     }
     doc.nodes = kept;
     Ok((doc.to_bytes()?, report))
+}
+
+/// What [`patch_manifest`] writes, with the string indices of the new package and label and
+/// the index of the Android namespace (when the pool holds it).
+struct PatchContext<'p> {
+    patch: &'p ManifestPatch<'p>,
+    android: Option<u32>,
+    package_string: u32,
+    label_string: u32,
+}
+
+/// The `package` of the `<manifest>` element, empty when there is none.
+fn old_package(doc: &Axml, nodes: &[Node]) -> String {
+    for node in nodes {
+        if let Node::StartElement {
+            name, attributes, ..
+        } = node
+            && doc.string(*name) == "manifest"
+        {
+            return attributes
+                .iter()
+                .find(|a| a.namespace.is_none() && doc.string(a.name) == "package")
+                .map(|attribute| {
+                    doc.string(attribute.raw.unwrap_or(attribute.data))
+                        .to_string()
+                })
+                .unwrap_or_default();
+        }
+    }
+    String::new()
+}
+
+/// Whether `attribute` is `android:name` (in the Android namespace).
+fn is_android(attribute: &Attribute, name: &str, doc: &Axml, android: Option<u32>) -> bool {
+    doc.string(attribute.name) == name
+        && match (attribute.namespace, android) {
+            (Some(ns), Some(android)) => ns == android,
+            (None, _) => false,
+            (Some(ns), None) => doc.string(ns) == ANDROID_NS,
+        }
+}
+
+/// Whether `element` is a `<uses-permission>` the patch removes.
+fn removable_permission(
+    doc: &Axml,
+    element: &str,
+    attributes: &[Attribute],
+    context: &PatchContext<'_>,
+) -> bool {
+    matches!(element, "uses-permission" | "uses-permission-sdk-23")
+        && attributes.iter().any(|a| {
+            is_android(a, "name", doc, context.android)
+                && context
+                    .patch
+                    .remove_permissions
+                    .contains(&doc.string(a.raw.unwrap_or(a.data)))
+        })
+}
+
+/// Patches one attribute of `element`: the package, the labels, the activity orientation,
+/// the provider authorities, and the component names written out in full.
+fn patch_attribute(
+    doc: &mut Axml,
+    element: &str,
+    attribute: &mut Attribute,
+    context: &PatchContext<'_>,
+    report: &mut PatchReport,
+) -> Result<()> {
+    let android = context.android;
+    let attribute_name = doc.string(attribute.name).to_string();
+    if element == "manifest" && attribute.namespace.is_none() && attribute_name == "package" {
+        *attribute = string_attribute(attribute, context.package_string);
+    } else if matches!(element, "application" | "activity")
+        && is_android(attribute, "label", doc, android)
+    {
+        *attribute = string_attribute(attribute, context.label_string);
+        report.labels_set += 1;
+    } else if element == "activity" && is_android(attribute, "screenOrientation", doc, android) {
+        if let Some(orientation) = context.patch.orientation {
+            attribute.raw = None;
+            attribute.data_type = TYPE_INT_DEC;
+            attribute.data = orientation;
+            report.orientations_set += 1;
+        }
+    } else if element == "provider" && is_android(attribute, "authorities", doc, android) {
+        let current = doc
+            .string(attribute.raw.unwrap_or(attribute.data))
+            .to_string();
+        let rewritten = rewrite_authorities(&current, &report.old_package, context.patch.package);
+        if rewritten != current {
+            let index = doc.intern(&rewritten)?;
+            *attribute = string_attribute(attribute, index);
+            report.authorities_rewritten += 1;
+        }
+    } else if COMPONENTS.contains(&element)
+        && is_android(attribute, "name", doc, android)
+        && attribute.data_type == TYPE_STRING
+    {
+        let current = doc
+            .string(attribute.raw.unwrap_or(attribute.data))
+            .to_string();
+        let full = qualify(&current, &report.old_package);
+        if full != current {
+            let index = doc.intern(&full)?;
+            *attribute = string_attribute(attribute, index);
+            report.names_qualified += 1;
+        }
+    }
+    Ok(())
 }
 
 fn string_attribute(old: &Attribute, index: u32) -> Attribute {
