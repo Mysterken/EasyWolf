@@ -21,7 +21,7 @@ use wolf_parsers::database::{
 use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 
 use crate::native_fresh_templates::{V200_SYSTEM, V224_SYSTEM, V300_SYSTEM, V300_UTF8_SYSTEM};
-use crate::save::{BgmLevels, StateError, StateLayout};
+use crate::save::{BgmLevels, SYSTEM_PLAY_TIME, StateError, StateLayout};
 use crate::screen::MapZoom;
 use crate::system_info::{
     SYSTEM_FOLLOWER_SPACING, SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT,
@@ -532,6 +532,10 @@ const FONT_WORDS_RUN: &str = "+0x93c … +0x95c";
 const MESSAGE_WORDS_RUN: &str =
     "+0x970 +0x960 +0x964 +0x968 +0x972 +0x974 +0x980 +0x982 +0x988 +0x98c +0x990 +0x994";
 
+/// The run holding the three master volume words (system variables 100
+/// to 102).
+const MASTER_VOLUMES_RUN: &str = "+0xa34 +0xa38 +0xa3c";
+
 /// One run of the system block, in stream order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemPart {
@@ -602,7 +606,7 @@ pub(crate) fn write_system_fields(
 /// give the object offset, the run of §D the place in the stream.
 /// Variable 12 is a global, 13 is computed, and the rest are
 /// not in the stream.
-const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 19] = [
+const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 22] = [
     (0, WINDOW_WORDS_RUN, 8, SystemField::I32),
     (1, WINDOW_WORDS_RUN, 12, SystemField::I32),
     (2, WINDOW_WORDS_RUN, 16, SystemField::I32),
@@ -622,6 +626,9 @@ const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 19] = [
     (18, WINDOW_WORDS_RUN, 32, SystemField::I32),
     (19, WINDOW_WORDS_RUN, 36, SystemField::I32),
     (SYSTEM_FOLLOWER_SPACING, "+0x978", 0, SystemField::I16),
+    (100, MASTER_VOLUMES_RUN, 0, SystemField::I32),
+    (101, MASTER_VOLUMES_RUN, 4, SystemField::I32),
+    (102, MASTER_VOLUMES_RUN, 8, SystemField::I32),
 ];
 
 /// The music of a `0x7D` system record: the `u16`-length text and the volume and
@@ -921,6 +928,66 @@ impl SystemBlock {
             }
         }
         variables
+    }
+
+    /// Writes system variable `n` where the block holds it (the table of
+    /// [`Self::system_variables`], the play time, and the fog, window, key repeat and follower
+    /// spacing words of a `0x7D` record); false, changing nothing, when the block does not hold
+    /// it. A narrow field keeps the low bits of `value`, as Game.exe's setter does.
+    pub fn set_system_variable(&mut self, n: u32, value: i32) -> bool {
+        if n == SYSTEM_PLAY_TIME {
+            for part in &mut self.parts {
+                match part {
+                    SystemPart::PlayTime(seconds) => {
+                        *seconds = value;
+                        return true;
+                    }
+                    SystemPart::Raw(raw) if raw.name == V200_SYSTEM_RUN => {
+                        if let Some([word]) = word_run_mut(&mut raw.bytes, V200_PLAY_SECONDS_AT, 1)
+                        {
+                            *word = value.to_le_bytes();
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return false;
+        }
+        let mut written = false;
+        for part in &mut self.parts {
+            let SystemPart::Raw(raw) = part else {
+                continue;
+            };
+            if raw.name == V200_SYSTEM_RUN {
+                let at = V200_FOG_VARIABLES
+                    .iter()
+                    .position(|&k| k == n)
+                    .and_then(|i| V200_FOG_AT.checked_add(i.checked_mul(4)?))
+                    .or_else(|| {
+                        let i = V200_WINDOW_VARIABLES.iter().position(|&k| k == n)?;
+                        V200_WINDOW_AT.checked_add(i.checked_mul(4)?)
+                    })
+                    .or(match n {
+                        SYSTEM_KEY_REPEAT_FIRST => Some(V200_KEY_REPEAT_FIRST_AT),
+                        SYSTEM_KEY_REPEAT_NEXT => Some(V200_KEY_REPEAT_NEXT_AT),
+                        _ => None,
+                    });
+                if let Some(at) = at {
+                    written |= SystemField::I32.write(&mut raw.bytes, at, value);
+                } else if n == SYSTEM_FOLLOWER_SPACING
+                    && let Some(at) = v200_follower_spacing_at(&raw.bytes)
+                {
+                    written |= SystemField::I16.write(&mut raw.bytes, at, value);
+                }
+            }
+            for &(k, name, at, field) in &SYSTEM_FIELDS {
+                if k == n && name == raw.name {
+                    written |= field.write(&mut raw.bytes, at, value);
+                }
+            }
+        }
+        written
     }
 
     /// The music playing (in a `0x7D` record).
@@ -2895,7 +2962,7 @@ impl<'a> StateReader<'a> {
         walk!("+0xa04", true, Self::skip_text16);
         walk!("+0xa1c", true, Self::skip_text16);
         parts.push(SystemPart::PlayFrames(self.i32()?));
-        raw!("+0xa34 +0xa38 +0xa3c", 3 * 4);
+        raw!(MASTER_VOLUMES_RUN, 3 * 4);
         parts.push(SystemPart::Bgm(self.text16()?));
         raw!(BGM_LEVELS_RUN, 4 * 4);
         walk!("+0x8e4 records (key, str16, 4 words)", true, |r| {
@@ -3353,6 +3420,68 @@ mod tests {
         };
         assert_eq!(short.system_variables(), [(0, 0)]);
         assert!(SystemBlock { parts: vec![] }.system_variables().is_empty());
+    }
+
+    #[test]
+    fn the_master_volume_words_are_system_variables_100_to_102() {
+        let mut stream =
+            NativeStream::fresh(StateLayout::Version300, WolfEncoding::ShiftJis, None).unwrap();
+        let held = |stream: &NativeStream| -> std::collections::BTreeMap<u32, i32> {
+            stream.system.system_variables().into_iter().collect()
+        };
+        for (n, value) in [(100, 90), (101, -5), (102, 123_456)] {
+            assert!(stream.system.set_system_variable(n, value), "{n}");
+        }
+        let reread = NativeStream::parse(&stream.write(), StateLayout::Version300).unwrap();
+        let values = held(&reread);
+        assert_eq!(
+            [100, 101, 102].map(|n| values.get(&n).copied()),
+            [Some(90), Some(-5), Some(123_456)]
+        );
+        // Patching one variable changes only its four bytes of the stream.
+        let before = stream.write();
+        assert!(stream.system.set_system_variable(101, 7));
+        let after = stream.write();
+        assert_eq!(before.len(), after.len());
+        let changed: Vec<usize> = (0..before.len())
+            .filter(|&i| before[i] != after[i])
+            .collect();
+        assert!(!changed.is_empty() && changed.len() <= 4, "{changed:?}");
+        assert_eq!(
+            held(&NativeStream::parse(&after, StateLayout::Version300).unwrap())[&101],
+            7
+        );
+        // A variable the block does not hold is refused.
+        assert!(!stream.system.set_system_variable(13, 1));
+        assert_eq!(stream.write(), after);
+    }
+
+    #[test]
+    fn a_0x7d_record_takes_its_fog_window_key_repeat_and_play_time_words() {
+        let mut stream =
+            NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None).unwrap();
+        let written = [
+            (61, 3),
+            (65, 200),
+            (1, 11),
+            (4, 44),
+            (15, 9),
+            (16, 8),
+            (29, 99),
+            (37, -2),
+        ];
+        for (n, value) in written {
+            assert!(stream.system.set_system_variable(n, value), "{n}");
+        }
+        let reread = NativeStream::parse(&stream.write(), StateLayout::Version200).unwrap();
+        let values: std::collections::BTreeMap<u32, i32> =
+            reread.system.system_variables().into_iter().collect();
+        for (n, value) in written.into_iter().filter(|&(n, _)| n != 29) {
+            assert_eq!(values.get(&n), Some(&value), "{n}");
+        }
+        assert_eq!(reread.system.play_seconds(), Some(99));
+        // The volumes are not in a `0x7D` record.
+        assert!(!stream.system.set_system_variable(100, 1));
     }
 
     #[test]

@@ -995,3 +995,103 @@ fn a_0x7d_save_reads_back_the_key_repeat_waits_through_command_221() {
     assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_015), 24);
     assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_016), 7);
 }
+
+/// A rebuilt `0xA0` (v3) native save in `memory` slot 1, and the `Saves` over it.
+fn rebuilt_v3_save(data: &SaveData) -> (MemorySaves, Saves) {
+    let memory = MemorySaves::new();
+    let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0xA0));
+    let data = SaveData {
+        variables: data.variables.clone(),
+        ..running_game()
+    };
+    assert_eq!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::NativeRebuilt
+    );
+    (memory, saves)
+}
+
+/// The master volumes (system variables 100 to 102) of a v3 save are read
+/// through command 221 and restored with the variable store.
+#[test]
+fn a_v3_save_reads_back_the_master_volumes_through_command_221_and_the_load() {
+    let mut data = saved();
+    for (n, value) in [(100, 80), (101, 60), (102, 40)] {
+        data.variables.system.insert(n, value);
+    }
+    let (memory, saves) = rebuilt_v3_save(&data);
+    for (n, value) in [(100, 80), (101, 60), (102, 40)] {
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_000 + n), value);
+    }
+    let native = NativeSave::parse(&memory.file("Save/SaveData01.sav").unwrap()).unwrap();
+    assert_eq!(native.get_int(9_000_101), Some(60));
+    let (variables, _) = native.parse_variables().unwrap();
+    for (n, value) in [(100, 80), (101, 60), (102, 40)] {
+        assert_eq!(variables.system.get(&n), Some(&value));
+    }
+}
+
+/// Command 222 on a system variable patches the system block in place: the audio volumes, the key
+/// repeat wait and the play time read back through command 221, the rest of the stream stays.
+#[test]
+fn command_222_writes_system_variables_into_a_v3_save() {
+    let (memory, saves) = rebuilt_v3_save(&saved());
+    let file = "Save/SaveData01.sav";
+    let before = NativeSave::parse(&memory.file(file).unwrap()).unwrap();
+    let before_stream = before.native_stream().unwrap();
+    let before_variables = before.parse_variables().unwrap().0;
+
+    for (n, value) in [(100, 70), (101, 55), (102, 33), (15, 21), (29, 4321)] {
+        assert!(
+            saves.set_int(1, DEFAULT_SAVE_PATH, 9_000_000 + n, value),
+            "{n}"
+        );
+    }
+    for (n, value) in [(100, 70), (101, 55), (102, 33), (15, 21), (29, 4321)] {
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_000 + n), value, "{n}");
+    }
+
+    let after = NativeSave::parse(&memory.file(file).unwrap()).unwrap();
+    // The variable record and the other system variables are untouched.
+    let after_variables = after.parse_variables().unwrap().0;
+    assert_eq!(after_variables.globals, before_variables.globals);
+    assert_eq!(after_variables.strings, before_variables.strings);
+    for (n, value) in &before_variables.system {
+        if ![100, 101, 102, 15].contains(n) {
+            assert_eq!(after_variables.system.get(n), Some(value), "{n}");
+        }
+    }
+    let mut stream = after.native_stream().unwrap();
+    // Putting the old values back gives the old stream bytes.
+    for (n, value) in before_stream.system.system_variables() {
+        assert!(stream.system.set_system_variable(n, value));
+    }
+    assert!(
+        stream
+            .system
+            .set_system_variable(29, before_stream.system.play_seconds().unwrap())
+    );
+    assert_eq!(stream.write(), before_stream.write());
+}
+
+/// `NativeSave::set_int` writes a system variable its block holds and refuses (changing nothing)
+/// one it does not; a normal variable is written as before.
+#[test]
+fn native_save_set_int_refuses_a_system_variable_the_stream_does_not_hold() {
+    let (memory, saves) = rebuilt_v3_save(&saved());
+    let file = "Save/SaveData01.sav";
+    let mut native = NativeSave::parse(&memory.file(file).unwrap()).unwrap();
+    let state = native.to_bytes();
+    // Variable 13 is computed and 12 is a global: neither is in the stream.
+    assert!(!native.set_int(9_000_013, 5));
+    assert!(!native.set_int(9_000_999, 5));
+    assert_eq!(native.to_bytes(), state);
+
+    assert!(native.set_int(9_000_100, -7));
+    assert_eq!(native.get_int(9_000_100), Some(-7));
+    assert!(native.set_int(2_000_000, 9));
+    assert_eq!(native.get_int(2_000_000), Some(9));
+    assert_eq!(native.get_int(9_000_100), Some(-7));
+    // The file's slot is untouched until the save is written back.
+    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 2_000_000), 4);
+}
