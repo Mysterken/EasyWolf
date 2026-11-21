@@ -174,11 +174,18 @@ impl WolfTileSet {
         self.tag_numbers.get(tile_id).copied()
     }
 
-    /// True if the tile exists and none of the `blocked` bits are set.
+    /// True if the tile exists and none of the `blocked` bits are set. A
+    /// quarter tile ([`passability::QUARTER_TILE`]) is read by whole-tile
+    /// movement as a whole: any of its four quarter bits closes every edge
+    /// (Game.exe's whole-step test), and with none set it is open.
     fn is_open(&self, tile_id: usize, blocked: u32) -> bool {
-        self.passability_flags
-            .get(tile_id)
-            .is_some_and(|&flags| flags & blocked == 0)
+        self.passability_flags.get(tile_id).is_some_and(|&flags| {
+            if flags & passability::QUARTER_TILE != 0 {
+                flags & passability::ALL_BLOCKED == 0
+            } else {
+                flags & blocked == 0
+            }
+        })
     }
 
     /// True if the tile exists and has any of the `attribute` bits set.
@@ -580,6 +587,34 @@ mod tests {
         assert!(!t.is_star_above(5) && !t.is_counter(5));
         assert_eq!(t.tag_number(4), Some(4));
         assert_eq!(t.tag_number(5), None);
+    }
+
+    #[test]
+    fn a_quarter_tile_with_any_quarter_blocked_is_closed_on_every_edge() {
+        // 0x2A: quarter-tile attribute with the top-left and bottom-left
+        // quarters blocked (a fence). Whole-tile movement refuses it from
+        // every side, not only the left edge. 0x20: quarter attribute with no
+        // quarter blocked stays open. 0x01 without the attribute still
+        // blocks the down edge alone.
+        let t = WolfTileSet {
+            name: WolfString::default(),
+            base_tileset_file: WolfString::default(),
+            auto_tile_files: Vec::new(),
+            tag_numbers: Vec::new(),
+            passability_flags: vec![0x002A, 0x0020, 0x0001, 0x0022 | 0x0004],
+        };
+        let dirs = |id| {
+            [
+                t.is_passable_down(id),
+                t.is_passable_left(id),
+                t.is_passable_right(id),
+                t.is_passable_up(id),
+            ]
+        };
+        assert_eq!(dirs(0), [false; 4]);
+        assert_eq!(dirs(1), [true; 4]);
+        assert_eq!(dirs(2), [false, true, true, true]);
+        assert_eq!(dirs(3), [false; 4]);
     }
 
     #[test]
