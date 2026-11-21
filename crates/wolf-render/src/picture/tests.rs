@@ -3667,3 +3667,63 @@ fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
         assert_eq!(cache.borrow().len(), cached, "frame {round}");
     }
 }
+
+/// "II" as a text picture typed at 30 characters a second, `ticks` frames after it was shown,
+/// drawn at `scale` on a black 60 x 40 frame.
+fn typed_text(ticks: u32, scale: u32) -> FrameBuffer {
+    use wolf_core::message::Typewriter;
+    let mut pictures = Pictures::new();
+    pictures.set_text_typewriter(Typewriter {
+        speed: 30,
+        ..Typewriter::default()
+    });
+    show(
+        &mut pictures,
+        1,
+        PictureSource::Text(expand("II", |_, _| None)),
+        at(0, 0),
+    );
+    for _ in 0..ticks {
+        pictures.tick();
+    }
+    let mut fb = FrameBuffer::new(60, 40);
+    fb.clear(Color::BLACK);
+    render_pictures_scaled(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+        scale,
+    );
+    fb
+}
+
+fn lit_columns(fb: &FrameBuffer) -> (u32, u32) {
+    let (left, _, right, _) = drawn_box(fb);
+    (left, right)
+}
+
+#[test]
+fn a_text_picture_draws_only_the_characters_its_typewriter_has_shown() {
+    let nothing = typed_text(0, 1);
+    let first = typed_text(1, 1);
+    let both = typed_text(2, 1);
+    // Nothing is lit before the first character, one glyph after one frame, two after two.
+    assert_eq!(nothing, {
+        let mut fb = FrameBuffer::new(60, 40);
+        fb.clear(Color::BLACK);
+        fb
+    });
+    assert_ne!(first, both);
+    let (_, first_right) = lit_columns(&first);
+    let (_, both_right) = lit_columns(&both);
+    assert!(first_right < both_right, "{first_right} < {both_right}");
+    // The finished text is the picture shown at once.
+    assert_eq!(typed_text(9, 1), both);
+    // The logical layer cuts the same way.
+    let (_, first_right) = lit_columns(&typed_text(1, 2));
+    let (_, both_right) = lit_columns(&typed_text(2, 2));
+    assert!(first_right < both_right, "{first_right} < {both_right}");
+}

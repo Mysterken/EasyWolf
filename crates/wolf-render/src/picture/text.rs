@@ -165,7 +165,9 @@ pub(super) fn draw_logical_text(
     (paint, scale): (Paint, u32),
 ) {
     let (laid_out, layers) = fonts.on_logical_layer(|| {
-        let laid_out = layout_with_images(fonts, text, |image| image_size(images, image));
+        // Only what the picture's typewriter has typed shows; the box is the whole text's.
+        let laid_out = layout_with_images(fonts, text, |image| image_size(images, image))
+            .revealed(picture.text_reveal());
         let layers = (laid_out.width > 0 && laid_out.height > 0).then(|| {
             [TextPass::LogicalShadows, TextPass::LogicalFaces]
                 .map(|pass| text_texture(&laid_out, fonts, images, pass))

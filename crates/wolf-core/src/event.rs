@@ -33,7 +33,7 @@ use crate::interpreter::{
 use crate::key_input::BasicKeyReads;
 use crate::map_edit::ChipOverwrite;
 use crate::map_info::{CharacterInfo, EventInfo, FollowerPlace, MapGrid};
-use crate::message::ShownMessage;
+use crate::message::{ShownMessage, Typewriter};
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::parallel::{
     NO_MAP_EVENT, ParallelCommonEvents, ParallelMapEvents, ParallelPage, RouteStarter,
@@ -46,7 +46,7 @@ use crate::screen::{CameraSpace, follow_camera_zoomed};
 use crate::system_info::{
     DEFAULT_KEY_CONFIG_KEYBOARD, NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_FOLLOWER_SPACING,
     SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y,
-    SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
+    SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
 };
 use crate::variables::{
     CommonSelves, Comparison, EventScope, HeroFields, HeroWrite, SYSTEM_HERO_MOVING, VarRef,
@@ -1692,6 +1692,13 @@ impl EventRunner {
             .system
             .insert(SYSTEM_CHOICE_CURSOR, cursor);
         let frame_step = self.world.frame_step.max(1);
+        // A delayed text picture takes system variable 11 as its delay ends.
+        self.world.pictures.set_text_typewriter(Typewriter {
+            speed: self.world.variables.system_var(SYSTEM_PICTURE_TEXT_SPEED),
+            encoding: self.world.text_encoding,
+            frame_step,
+            open_delay: 0,
+        });
         self.world
             .pictures
             .tick_measured_by(self.world.metrics.get(), frame_step);

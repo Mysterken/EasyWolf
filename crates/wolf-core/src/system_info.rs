@@ -543,6 +543,11 @@ pub const SYSTEM_MESSAGE_SPEED: u32 = 9;
 pub const SYSTEM_MESSAGE_WAIT: u32 = 10;
 /// System variable 9's value before any event sets it.
 pub const DEFAULT_MESSAGE_SPEED: i32 = 120;
+/// 11 "Picture Text Display Speed (X chars/s)": the typewriter speed a text
+/// picture captures when it is shown ([`crate::picture::Pictures::set_text_typewriter`]).
+pub const SYSTEM_PICTURE_TEXT_SPEED: u32 = 11;
+/// System variable 11's value at boot: fast enough to show every text picture at once.
+pub const DEFAULT_PICTURE_TEXT_SPEED: i32 = 1_000_000;
 /// System variable 37 "Distance Between Members (Steps)": the hero steps between one party
 /// member and the next. Read as a 16-bit word, clamped to at least 1.
 pub const SYSTEM_FOLLOWER_SPACING: u32 = 37;

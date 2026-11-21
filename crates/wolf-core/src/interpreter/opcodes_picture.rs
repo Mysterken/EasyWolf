@@ -12,10 +12,10 @@ pub(super) const PICTURE_FREE_TRANSFORM: i32 = 0x0400_0000;
 /// Header bits 20..24 of a show or move: the zoom mode.
 pub(super) const ZOOM_SEPARATE: i32 = 3;
 pub(super) const ZOOM_SAME: i32 = 4;
-/// `int_args[12]` bits 24..32: keep the picture's color.
-pub(super) const COLOR_SAME: i32 = 1;
-/// `int_args[12]` bits 24..32: explicit colors in `int_args[15..18]`.
-pub(super) const COLORS_GIVEN: i32 = 2;
+/// `int_args[12]` bit 24: keep the picture's color.
+pub(super) const COLOR_SAME: i32 = 0x0100_0000;
+/// `int_args[12]` bit 25: explicit colors in `int_args[15..18]`.
+pub(super) const COLORS_GIVEN: i32 = 0x0200_0000;
 /// Command 290 on pictures, resolved in `scope`: `None` for the forms not
 /// decoded. Confirmed in Game.exe (handler, per-picture setter).
 ///
@@ -385,10 +385,14 @@ pub(super) fn picture_command(
             };
             let percent = |i: usize| keep(i).unwrap_or(crate::picture::FULL_PERCENT);
             // Without color flags the color is white again: only `COLOR_SAME` keeps the picture's.
-            let color = match args.get(12).map(|flags| flags >> 24) {
-                Some(COLOR_SAME) => None,
-                Some(COLORS_GIVEN) => Some([percent(15), percent(16), percent(17)]),
-                _ => Some([crate::picture::FULL_PERCENT; 3]),
+            // A flag byte of 0 is the legacy packed `0x00RRGGBB` (Game.exe passes the word through).
+            let color = match args.get(12) {
+                Some(&raw) if raw & COLORS_GIVEN != 0 => {
+                    Some([percent(15), percent(16), percent(17)])
+                }
+                Some(&raw) if raw & COLOR_SAME != 0 => None,
+                Some(&raw) => Some([16, 8, 0].map(|shift| ((raw >> shift) & 0xFF).clamp(0, 200))),
+                None => Some([crate::picture::FULL_PERCENT; 3]),
             };
             let size = |i: usize| keep(i).map(|n| u32::try_from(n.max(1)).unwrap_or(1));
             let change = PictureChange {
