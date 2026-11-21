@@ -38,21 +38,22 @@ use wolf_core::{
 use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
 use wolf_render::debug_overlay;
+use wolf_render::font_engine::DeferredGlyph;
 use wolf_render::{
     AudioLevels, AudioStatus, AudioTelemetry, BilinearCache, Camera2D, ChoiceFade, ChoiceLayout,
     ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement, ContinueIconState, ContinueLook,
     CursorLook, CursorPulse, DiagnosticHud, EntryColors, FONT_SLOTS, Fog, FontEngine, FrameBuffer,
     HudView, InlineImages, MessageOrigin, OverlayCanvas, Panorama, PerfStats, PictureLayer,
     PictureOrder, PictureSlot, PictureStack, Preedit, RenderEntity, Scene, SceneInsets, Shadow,
-    SheetLayout, StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle,
-    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition,
-    choice_image_widths, event_entities_indexed, message_window_rect, render_choices_with_images,
+    SheetLayout, StreamProgress, TapRing, TextPictureCache, Texture, TileMapView, WindowSkin,
+    WindowStyle, apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition,
+    choice_image_widths, event_entities_into, message_window_rect, render_choices_with_images,
     render_key_input_at, render_message, render_scene_stacked, render_scene_with,
 };
 
 use crate::assets::{
-    AssetLoader, LoadedGame, MapAssets, event_sheet_paths, load_event_texture, load_inline_image,
-    load_picture_texture, load_textures,
+    AssetLoader, LoadedGame, MapAssets, event_sheet_paths, inline_image_size, load_event_texture,
+    load_inline_image, load_picture_texture, load_textures, picture_image_size,
 };
 use crate::files::{GameFiles, MemoryGameFolder, data_path};
 use crate::fonts::{FontFace, FontLibrary, assign_fonts, primary_face};
@@ -337,10 +338,15 @@ enum FollowUp {
 
 /// Picture sizes for command 124: images read from the game's `Data`
 /// folder (once each), text laid out as the renderer draws it.
+/// The size of each picture file asked about or loaded, by file name (`None`: not an image
+/// that loads), shared by the host and its picture metrics.
+type ImageSizes = Rc<RefCell<HashMap<String, Option<(u32, u32)>>>>;
+
 struct FileMetrics {
     files: Option<Rc<dyn GameFiles>>,
     fonts: Rc<RefCell<FontEngine>>,
-    image_sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
+    /// Shared with [`EngineHost::image_dimensions`], which records the pictures it loads.
+    image_sizes: ImageSizes,
     inline_sizes: RefCell<HashMap<InlineImage, Option<(u32, u32)>>>,
     /// The size and length of each video file asked about, read once.
     video_metas: RefCell<HashMap<String, Option<VideoMeta>>>,
@@ -371,8 +377,7 @@ impl FileMetrics {
         let size = self
             .files
             .as_deref()
-            .and_then(|files| load_inline_image(files, image))
-            .map(|texture| (texture.width, texture.height));
+            .and_then(|files| inline_image_size(files, image));
         self.inline_sizes.borrow_mut().insert(image.clone(), size);
         size
     }
@@ -389,8 +394,7 @@ impl PictureMetrics for FileMetrics {
         let size = self
             .files
             .as_deref()
-            .and_then(|files| load_picture_texture(files, file))
-            .map(|texture| (texture.width, texture.height));
+            .and_then(|files| picture_image_size(files, file));
         self.image_sizes.borrow_mut().insert(file.to_owned(), size);
         size
     }
@@ -630,6 +634,22 @@ pub struct EngineHost {
     /// again every frame. Holds nothing for a file whose [`Self::picture_textures`] entry was
     /// replaced or dropped.
     pub(super) bilinear_cache: RefCell<BilinearCache>,
+    /// The text pictures laid out and drawn in earlier frames, drawn from while their text, the
+    /// fonts and their icons stay the same; the entries of pictures a frame did not draw are
+    /// dropped at its end.
+    pub(super) text_cache: RefCell<TextPictureCache>,
+    /// The size of every picture file asked about or loaded, by file name, shared with the
+    /// picture metrics (command 124 and the mouse hit test): a loaded picture's size is known
+    /// without reading its file again.
+    image_dimensions: ImageSizes,
+    /// The list of the characters drawn, empty between frames, kept for its allocation
+    /// ([`recycle`]).
+    entity_scratch: Vec<RenderEntity<'static>>,
+    /// The logical frame and its copy that retro windows are drawn on and compared with, kept
+    /// between frames for their allocations.
+    retro_frames: (FrameBuffer, FrameBuffer),
+    /// The retro windows' glyphs of the last frame, kept for the allocation.
+    deferred_glyphs: Vec<DeferredGlyph>,
     /// How many bytes of [`Self::picture_textures`] are kept, and which are dropped first.
     picture_budget: PictureBudget,
     /// Picture files that failed to load, so they are tried once.
@@ -985,6 +1005,11 @@ impl EngineHost {
             mixer: AudioMixer::new(),
             picture_textures: HashMap::new(),
             bilinear_cache: RefCell::new(BilinearCache::default()),
+            text_cache: RefCell::new(TextPictureCache::new()),
+            image_dimensions: Rc::new(RefCell::new(HashMap::new())),
+            entity_scratch: Vec::new(),
+            retro_frames: (FrameBuffer::default(), FrameBuffer::default()),
+            deferred_glyphs: Vec::new(),
             picture_budget: PictureBudget::default(),
             missing_pictures: HashSet::new(),
             videos: Videos::default(),
@@ -1119,7 +1144,7 @@ impl EngineHost {
         host.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
             files: host.files.clone(),
             fonts: Rc::clone(&host.fonts),
-            image_sizes: RefCell::new(HashMap::new()),
+            image_sizes: Rc::clone(&host.image_dimensions),
             inline_sizes: RefCell::new(HashMap::new()),
             video_metas: RefCell::new(HashMap::new()),
             video_positions: Rc::clone(&host.videos.positions),

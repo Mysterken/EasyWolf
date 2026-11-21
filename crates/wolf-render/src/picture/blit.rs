@@ -1,6 +1,7 @@
 //! Texture blitting: scaled, flipped, rotated and free-transform copies, and the [`Paint`] they apply.
 
 use super::*;
+use crate::scratch;
 use crate::texture::{BilinearTap, mix_bilinear, with_opacity};
 
 /// Angles (tenths of a degree) that are whole turns take Game.exe's
@@ -128,45 +129,46 @@ pub(super) fn draw_scaled_bilinear(
     let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), size, (dest.width, dest.height)) else {
         return;
     };
-    let columns = bilinear_columns(x0..x1, x, size.0, src.width, flip.0);
     let dest_width = dest.width as usize;
-    for dy in y0..y1 {
-        let row_tap = bilinear_row(dy, y, size.1, src.height, flip.1);
-        let dy = usize::try_from(dy).unwrap_or(0);
-        let dest_row = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
-        for (column, dp) in columns.iter().zip(dest_row) {
-            let at = |tap_x: u32, tap_y: u32| texture.get_pixel(src.x + tap_x, src.y + tap_y);
-            let mixed = mix_bilinear(
-                [
-                    at(column.first, row_tap.first),
-                    at(column.second, row_tap.first),
-                    at(column.first, row_tap.second),
-                    at(column.second, row_tap.second),
-                ],
-                (column.weight, row_tap.weight),
-            );
-            prepared.blend_pixel(mixed, dp);
+    scratch::with_vec(&scratch::BILINEAR_TAPS, |columns| {
+        bilinear_columns(columns, x0..x1, x, size.0, src.width, flip.0);
+        for dy in y0..y1 {
+            let row_tap = bilinear_row(dy, y, size.1, src.height, flip.1);
+            let dy = usize::try_from(dy).unwrap_or(0);
+            let dest_row = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
+            for (column, dp) in columns.iter().zip(dest_row) {
+                let at = |tap_x: u32, tap_y: u32| texture.get_pixel(src.x + tap_x, src.y + tap_y);
+                let mixed = mix_bilinear(
+                    [
+                        at(column.first, row_tap.first),
+                        at(column.second, row_tap.first),
+                        at(column.first, row_tap.second),
+                        at(column.second, row_tap.second),
+                    ],
+                    (column.weight, row_tap.weight),
+                );
+                prepared.blend_pixel(mixed, dp);
+            }
         }
-    }
+    });
 }
 
 /// The horizontal taps of the destination columns `visible` of a box starting at column `origin`
 /// and `width` wide over `src_width` source columns, mirrored under `flip`.
 fn bilinear_columns(
+    columns: &mut Vec<BilinearTap>,
     visible: std::ops::Range<usize>,
     origin: i32,
     width: u32,
     src_width: u32,
     flip: bool,
-) -> Vec<BilinearTap> {
-    visible
-        .map(|dx| {
-            let col = u32::try_from(i64::try_from(dx).unwrap_or(0) - i64::from(origin))
-                .unwrap_or(0)
-                .min(width - 1);
-            BilinearTap::new(if flip { width - 1 - col } else { col }, width, src_width)
-        })
-        .collect()
+) {
+    columns.extend(visible.map(|dx| {
+        let col = u32::try_from(i64::try_from(dx).unwrap_or(0) - i64::from(origin))
+            .unwrap_or(0)
+            .min(width - 1);
+        BilinearTap::new(if flip { width - 1 - col } else { col }, width, src_width)
+    }));
 }
 
 /// The vertical taps of destination row `dy` of a box starting at row `origin` and `height` high
@@ -200,7 +202,32 @@ fn draw_scaled_bilinear_clipped(
     let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), (w, h), (dest.width, dest.height)) else {
         return;
     };
-    let columns = bilinear_columns(x0..x1, x, w, src.width, flip_x);
+    scratch::with_vec(&scratch::BILINEAR_TAPS, |columns| {
+        bilinear_columns(columns, x0..x1, x, w, src.width, flip_x);
+        blend_bilinear_rows(
+            dest,
+            texture,
+            src,
+            (x0, (y, h), y0..y1),
+            columns,
+            prepared,
+            (flip_x, flip_y),
+        );
+    });
+}
+
+/// The rows `rows` of [`draw_scaled_bilinear_clipped`], the visible columns from `x0` having the
+/// taps `columns`.
+fn blend_bilinear_rows(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    (x0, (y, h), rows): (usize, (i32, u32), std::ops::Range<i64>),
+    columns: &[BilinearTap],
+    prepared: PreparedPaint,
+    (flip_x, flip_y): (bool, bool),
+) {
+    let (y0, y1) = (rows.start, rows.end);
     let dest_width = dest.width as usize;
     let texture_width = texture.width as usize;
     let (src_x, src_end) = (src.x, src.x + src.width);
@@ -338,9 +365,34 @@ fn draw_scaled_clipped(
     // (`src.x + col * src.width / w`, the box column mirrored under `flip_x`). The columns only
     // ever rise (or only ever fall under `flip_x`), so the ones a row's visible span covers form
     // one run that two binary searches find.
-    let columns: Vec<usize> = SourceColumns::new(first_col, (w, src.width, src.x), flip_x)
-        .take(x1 - x0)
-        .collect();
+    scratch::with_vec(&scratch::COLUMNS, |columns| {
+        columns.extend(SourceColumns::new(first_col, (w, src.width, src.x), flip_x).take(x1 - x0));
+        blend_scaled_rows(
+            dest,
+            texture,
+            src,
+            ((x0, first_col), (y, h), y0..y1),
+            columns,
+            prepared,
+            (flip_x, flip_y, doubled),
+        );
+    });
+}
+
+/// The rows `rows` of [`draw_scaled_clipped`] stretched, the visible columns from `x0` (column
+/// `first_col` of the box) reading the source columns `columns`.
+fn blend_scaled_rows(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    ((x0, first_col), (y, h), rows): ((usize, usize), (i32, u32), std::ops::Range<i64>),
+    columns: &[usize],
+    prepared: PreparedPaint,
+    (flip_x, flip_y, doubled): (bool, bool, bool),
+) {
+    let dest_width = dest.width as usize;
+    let texture_width = texture.width as usize;
+    let (y0, y1) = (rows.start, rows.end);
     for dy in y0..y1 {
         let row = u64::try_from(dy - i64::from(y)).unwrap_or(0);
         let row = if flip_y {

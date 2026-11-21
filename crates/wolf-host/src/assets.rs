@@ -1236,6 +1236,25 @@ pub fn load_inline_image(data: &dyn GameFiles, image: &InlineImage) -> Option<Te
     Texture::from_rgba(width, height, pixels).ok()
 }
 
+/// The `(width, height)` of picture file `file`, as [`load_picture_texture`] would load it, read
+/// from the image's header without decoding its pixels; `None` when it is missing or not a PNG
+/// or JPEG.
+pub fn picture_image_size(data: &dyn GameFiles, file: &str) -> Option<(u32, u32)> {
+    data.read(&data_path(file))
+        .and_then(|bytes| Texture::image_dimensions(&bytes))
+}
+
+/// The `(width, height)` of an icon's or inline image's image, as [`load_inline_image`] would
+/// load it (the cell or rectangle a `<DIV/..>` or `<CUT/..>` tag selects), from its file's
+/// header alone.
+pub fn inline_image_size(data: &dyn GameFiles, image: &InlineImage) -> Option<(u32, u32)> {
+    let (width, height) = picture_image_size(data, &image.file())?;
+    match image.crop() {
+        None => Some((width, height)),
+        Some(crop) => crop.rect(width, height).map(|(_, _, w, h)| (w, h)),
+    }
+}
+
 /// Where a new game starts: the map ID and tile of the system database's
 /// "Starting Position" (type 7 "Position List", row 0), as Game.exe's
 /// new-game setup reads them (the map ID, X and Y
@@ -1688,6 +1707,38 @@ mod tests {
         assert!(load("<CUT/X8-9/Y0-2>CharaChip/sheet.png").is_none());
         // The file the tag names must exist.
         assert!(load("<DIV/X3/Y2/2>CharaChip/none.png").is_none());
+    }
+
+    #[test]
+    fn header_sizes_are_the_sizes_of_the_images_loaded() {
+        // Command 124 and the mouse hit test read a picture's size from its header: the size
+        // of what loading the file (and cutting it by its tag) would give, or nothing alike.
+        let mut files = MemoryFiles::new();
+        files.insert("CharaChip/sheet.png", coordinate_png());
+        files.insert("BasicData/icon002.png", png_bytes(7, 5));
+        files.insert("Picture/broken.png", b"not an image".to_vec());
+        for path in [
+            "CharaChip/sheet.png",
+            "<DIV/X3/Y2/2>CharaChip/sheet.png",
+            "<DIV/X3/Y2/7>CharaChip/sheet.png",
+            "<CUT/X1-4/Y1-3>CharaChip/sheet.png",
+            "<CUT/X4-99/Y0-99>CharaChip/sheet.png",
+            "<CUT/X8-9/Y0-2>CharaChip/sheet.png",
+            "<DIV/X3/Y2/2>CharaChip/none.png",
+            "Picture/broken.png",
+        ] {
+            let image = InlineImage::File(path.to_owned());
+            let loaded = load_inline_image(&files, &image).map(|t| (t.width, t.height));
+            assert_eq!(inline_image_size(&files, &image), loaded, "{path}");
+        }
+        let icon = InlineImage::Icon(2);
+        assert_eq!(inline_image_size(&files, &icon), Some((7, 5)));
+        assert_eq!(
+            picture_image_size(&files, "CharaChip/sheet.png"),
+            Some((6, 4))
+        );
+        assert_eq!(picture_image_size(&files, "Picture/missing.png"), None);
+        assert_eq!(picture_image_size(&files, "Picture/broken.png"), None);
     }
 
     #[test]

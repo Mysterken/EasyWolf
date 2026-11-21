@@ -44,6 +44,7 @@ pub mod overlay;
 pub mod panorama;
 pub mod picture;
 pub mod scene;
+mod scratch;
 pub mod sprite;
 pub mod tap_ring;
 pub mod text_layout;
@@ -78,6 +79,7 @@ pub use dialog::{
 };
 pub use entity::{
     EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, event_entities_indexed,
+    event_entities_into,
 };
 pub use error::RenderError;
 pub use fog::{Fog, render_fog};
@@ -94,8 +96,8 @@ pub use overlay::{
 };
 pub use panorama::{Panorama, render_panorama};
 pub use picture::{
-    BilinearCache, InlineImages, PictureLayer, PictureOrder, PictureSlot, render_pictures,
-    render_pictures_scaled, text_size,
+    BilinearCache, InlineImages, PictureLayer, PictureOrder, PictureSlot, TextPictureCache,
+    render_pictures, render_pictures_scaled, text_size,
 };
 pub use scene::{
     PictureStack, Scene, SceneInsets, render_scene, render_scene_stacked, render_scene_with,
@@ -105,7 +107,7 @@ pub use sprite::{
     draw_player, normalize_pattern_count, sheet_columns, sheet_columns_for, sheet_frame_rect,
 };
 pub use tap_ring::TapRing;
-pub use text_layout::{PlacedGlyph, PlacedImage, PlacedRuby, TextLayout};
+pub use text_layout::{PlacedGlyph, PlacedImage, PlacedRuby, TextLayout, TextView};
 pub use texture::{Rect, Texture};
 pub use tilemap::{
     AUTOTILE_ROWS, BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_autotile, render_layer,

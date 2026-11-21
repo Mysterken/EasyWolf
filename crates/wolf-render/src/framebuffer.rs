@@ -3,7 +3,7 @@
 use crate::color::Color;
 
 /// A `width` x `height` row-major pixel surface. Writes outside it are clipped.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct FrameBuffer {
     /// Width in pixels.
     pub width: u32,
@@ -11,6 +11,31 @@ pub struct FrameBuffer {
     pub height: u32,
     /// Row-major pixels, `width * height` of them.
     pub pixels: Vec<Color>,
+}
+
+/// An empty buffer, `0 x 0`.
+impl Default for FrameBuffer {
+    fn default() -> Self {
+        Self::new(0, 0)
+    }
+}
+
+impl Clone for FrameBuffer {
+    fn clone(&self) -> Self {
+        Self {
+            width: self.width,
+            height: self.height,
+            pixels: self.pixels.clone(),
+        }
+    }
+
+    /// Copies `source` into this buffer, reusing its allocation when it is large enough (a scratch
+    /// copy made every frame allocates once).
+    fn clone_from(&mut self, source: &Self) {
+        self.width = source.width;
+        self.height = source.height;
+        self.pixels.clone_from(&source.pixels);
+    }
 }
 
 impl FrameBuffer {
@@ -22,6 +47,16 @@ impl FrameBuffer {
             height,
             pixels: vec![Color::BLACK; size],
         }
+    }
+
+    /// Makes this buffer `width` x `height`, every pixel `color`, keeping its allocation when it
+    /// is large enough: a scratch buffer reused from frame to frame allocates once.
+    pub fn reset(&mut self, width: u32, height: u32, color: Color) {
+        let size = (width as usize).saturating_mul(height as usize);
+        self.width = width;
+        self.height = height;
+        self.pixels.clear();
+        self.pixels.resize(size, color);
     }
 
     /// Sets every pixel to `color`.
@@ -222,17 +257,31 @@ impl FrameBuffer {
     /// Every `factor`-th pixel of every `factor`-th row: the frame this one
     /// is an enlargement of (`factor` 0 counts as 1).
     pub fn downscale_nearest(&self, factor: u32) -> FrameBuffer {
+        let mut small = FrameBuffer::new(0, 0);
+        self.downscale_nearest_into(factor, &mut small);
+        small
+    }
+
+    /// [`Self::downscale_nearest`] into `small`, resized to fit and reusing its allocation.
+    pub fn downscale_nearest_into(&self, factor: u32, small: &mut FrameBuffer) {
         let factor = factor.max(1);
         let (width, height) = (self.width / factor, self.height / factor);
-        let mut small = FrameBuffer::new(width, height);
-        for y in 0..height {
-            for x in 0..width {
-                if let Some(color) = self.get_pixel(x * factor, y * factor) {
-                    small.set_pixel(x as i32, y as i32, color);
-                }
+        small.reset(width, height, Color::BLACK);
+        let step = factor as usize;
+        for (y, row) in small
+            .pixels
+            .chunks_exact_mut(width.max(1) as usize)
+            .take(height as usize)
+            .enumerate()
+        {
+            let start = y * step * self.width as usize;
+            let Some(source) = self.pixels.get(start..start + self.width as usize) else {
+                continue;
+            };
+            for (pixel, &color) in row.iter_mut().zip(source.iter().step_by(step)) {
+                *pixel = color;
             }
         }
-        small
     }
 
     /// Writes into this frame, which `before` and `after` are `factor`
@@ -497,5 +546,36 @@ mod tests {
         fb.set_pixel(1, 0, Color::WHITE);
         assert_eq!(fb.to_argb_u32_vec(), vec![0x0401_0203, 0xFFFF_FFFF]);
         assert_eq!(fb.to_rgba_bytes(), vec![1, 2, 3, 4, 255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn downscaling_into_a_kept_buffer_matches_a_new_one() {
+        let mut big = FrameBuffer::new(7, 5);
+        for (i, pixel) in big.pixels.iter_mut().enumerate() {
+            let v = u8::try_from(i).unwrap();
+            *pixel = Color::rgba(v, v.wrapping_mul(3), 0, 255);
+        }
+        let mut kept = FrameBuffer::new(40, 40);
+        for factor in [0, 1, 2, 3, 8] {
+            let fresh = big.downscale_nearest(factor);
+            big.downscale_nearest_into(factor, &mut kept);
+            assert_eq!(kept, fresh, "factor {factor}");
+            let f = factor.max(1);
+            for y in 0..fresh.height {
+                for x in 0..fresh.width {
+                    assert_eq!(fresh.get_pixel(x, y), big.get_pixel(x * f, y * f));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clone_from_reuses_the_pixels() {
+        let source = FrameBuffer::new(2, 2);
+        let mut copy = FrameBuffer::new(8, 8);
+        let before = copy.pixels.as_ptr();
+        copy.clone_from(&source);
+        assert_eq!(copy, source);
+        assert_eq!(copy.pixels.as_ptr(), before);
     }
 }

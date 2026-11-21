@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::font_engine::MAX_BORDER_WIDTH;
+use crate::scratch;
 
 /// The loaded images of texts' icons (`\i[n]`) and images (`\img[path]`).
 pub type InlineImages = HashMap<InlineImage, Texture>;
@@ -45,14 +46,14 @@ pub(super) enum TextPass {
 /// logical layer every glyph is drawn without smoothing, whatever its `\A`.
 pub(super) fn draw_text_box(
     dest: &mut FrameBuffer,
-    laid_out: &TextLayout,
+    laid_out: TextView<'_>,
     fonts: &FontEngine,
     images: &InlineImages,
     (x, y): (i32, i32),
     (paint, pass): (Paint, TextPass),
 ) {
     if pass != TextPass::LogicalShadows {
-        for icon in &laid_out.images {
+        for icon in laid_out.images {
             if let Some(texture) = images.get(&icon.image) {
                 let whole = Rect::new(0, 0, texture.width, texture.height);
                 let at = (x.saturating_add(icon.x), y.saturating_add(icon.y));
@@ -80,7 +81,7 @@ pub(super) fn draw_text_box(
         a: u8::try_from((u32::from(shadow.a) * u32::from(face.a) + 127) / 255).unwrap_or(u8::MAX),
         ..shadow
     };
-    for glyph in &laid_out.glyphs {
+    for glyph in laid_out.glyphs {
         let at = (x.saturating_add(glyph.x), y.saturating_add(glyph.y));
         let face = if glyph.style.font_color == 0 {
             color
@@ -122,7 +123,7 @@ pub(super) fn draw_text_box(
         };
         fonts.draw_glyph_painted(dest, at, glyph.font, glyph.c, glyph.size, &painted);
     }
-    for ruby in &laid_out.rubies {
+    for ruby in laid_out.rubies {
         for (c, gx, gy) in ruby.glyphs() {
             let at = (x.saturating_add(gx), y.saturating_add(gy));
             let shadow = fonts.text_shadow().then_some(Color::BLACK);
@@ -157,29 +158,20 @@ pub(super) fn draw_text_box(
 /// presentation pixel down and right of the enlarged face
 /// ([`logical_blocks`]). `(x, y)` is the picture's logical position; the
 /// box, its anchor and zoom are all worked out in logical pixels first.
+/// `text` is the picture's text laid out on the logical layer
+/// ([`TextMode::Logical`]).
 pub(super) fn draw_logical_text(
     dest: &mut FrameBuffer,
-    (fonts, images, text): (&FontEngine, &InlineImages, &ExpandedText),
+    (fonts, images, text): (&FontEngine, &InlineImages, &mut TextEntry),
     (picture, look): (&Picture, &PictureLook),
     (x, y): (i32, i32),
     (paint, scale): (Paint, u32),
 ) {
-    let (laid_out, layers) = fonts.on_logical_layer(|| {
-        // Only what the picture's typewriter has typed shows; the box is the whole text's.
-        let laid_out = layout_with_images(fonts, text, |image| image_size(images, image))
-            .revealed(picture.text_reveal());
-        let layers = (laid_out.width > 0 && laid_out.height > 0).then(|| {
-            [TextPass::LogicalShadows, TextPass::LogicalFaces]
-                .map(|pass| text_texture(&laid_out, fonts, images, pass))
-        });
-        (laid_out, layers)
-    });
-    let (w, h) = (laid_out.width, laid_out.height);
-    let Some([shadows, faces]) = layers else {
+    let (w, h) = (text.layout.width, text.layout.height);
+    // Only what the picture's typewriter has typed shows; the box is the whole text's.
+    let Some(texture) = text.logical_texture(picture.text_reveal(), fonts, images, scale) else {
         return;
     };
-    let distance = u32::try_from(fonts.shadow_distance()).unwrap_or(1);
-    let texture = logical_blocks(&shadows, &faces, scale, distance);
     let whole = Rect::new(0, 0, texture.width, texture.height);
     let factor = to_i32(scale);
     let grow = |(px, py): (i32, i32)| (px.saturating_mul(factor), py.saturating_mul(factor));
@@ -192,7 +184,7 @@ pub(super) fn draw_logical_text(
             flip: (false, false),
             angle: look.angle,
         };
-        draw_rotated(dest, &texture, whole, turn, paint);
+        draw_rotated(dest, texture, whole, turn, paint);
         return;
     }
     let part = |size: u32, percent: i32| {
@@ -212,7 +204,7 @@ pub(super) fn draw_logical_text(
     let (at_x, at_y) = grow((x, y));
     draw_scaled(
         dest,
-        &texture,
+        texture,
         whole,
         at_x.saturating_add(dx),
         at_y.saturating_add(dy),
@@ -262,7 +254,7 @@ pub(super) fn logical_blocks(
 /// turning (`pictures.md` §12): tint, opacity and blend apply when it is
 /// drawn.
 pub(super) fn text_texture(
-    laid_out: &TextLayout,
+    laid_out: TextView<'_>,
     fonts: &FontEngine,
     images: &InlineImages,
     pass: TextPass,
@@ -283,7 +275,7 @@ pub(super) fn text_texture(
 /// a glyph's size (a large glyph's outline rises above or hangs below the
 /// line, and the box is only as tall as the line), plus the widest border
 /// and the shadow's offset.
-fn overhang_bound(laid_out: &TextLayout, fonts: &FontEngine) -> u32 {
+fn overhang_bound(laid_out: TextView<'_>, fonts: &FontEngine) -> u32 {
     let size = |size: i32| u32::try_from(size).unwrap_or(0);
     let em = laid_out
         .glyphs
@@ -315,57 +307,62 @@ fn overhang_bound(laid_out: &TextLayout, fonts: &FontEngine) -> u32 {
 /// holds every drawn pixel, `(0, 0)` for text that stays inside its box:
 /// the texture is then [`text_texture`]'s.
 pub(super) fn padded_text_texture(
-    laid_out: &TextLayout,
+    laid_out: TextView<'_>,
     fonts: &FontEngine,
     images: &InlineImages,
     pass: TextPass,
 ) -> (Texture, (u32, u32)) {
     let reach = overhang_bound(laid_out, fonts);
     let (w, h) = (laid_out.width, laid_out.height);
-    let mut canvas = FrameBuffer::new(
+    let size = (
         w.saturating_add(reach.saturating_mul(2)),
         h.saturating_add(reach.saturating_mul(2)),
     );
-    canvas.clear(Color::TRANSPARENT);
-    let paint = Paint {
-        opacity: u8::MAX,
-        color: [FULL_PERCENT; 3],
-        tint: [0; 3],
-        blend: BlendMode::Normal,
-    };
-    let origin = to_i32(reach);
-    draw_text_box(
-        &mut canvas,
-        laid_out,
-        fonts,
-        images,
-        (origin, origin),
-        (paint, pass),
-    );
-    // How far the drawn pixels leave the box on each side; the box itself
-    // counts as drawn, so the margin is never negative.
-    let (mut left, mut top, mut right, mut bottom) = (reach, reach, reach + w, reach + h);
-    for (y, row) in (0..canvas.height).zip(canvas.pixels.chunks(canvas.width.max(1) as usize)) {
-        for (x, pixel) in (0..canvas.width).zip(row) {
-            if pixel.a != 0 {
-                left = left.min(x);
-                top = top.min(y);
-                right = right.max(x + 1);
-                bottom = bottom.max(y + 1);
+    let (pixels, (width, height), margin) =
+        scratch::with_frame(size, Color::TRANSPARENT, |canvas| {
+            let paint = Paint {
+                opacity: u8::MAX,
+                color: [FULL_PERCENT; 3],
+                tint: [0; 3],
+                blend: BlendMode::Normal,
+            };
+            let origin = to_i32(reach);
+            draw_text_box(
+                canvas,
+                laid_out,
+                fonts,
+                images,
+                (origin, origin),
+                (paint, pass),
+            );
+            // How far the drawn pixels leave the box on each side; the box itself
+            // counts as drawn, so the margin is never negative.
+            let (mut left, mut top, mut right, mut bottom) = (reach, reach, reach + w, reach + h);
+            for (y, row) in
+                (0..canvas.height).zip(canvas.pixels.chunks(canvas.width.max(1) as usize))
+            {
+                for (x, pixel) in (0..canvas.width).zip(row) {
+                    if pixel.a != 0 {
+                        left = left.min(x);
+                        top = top.min(y);
+                        right = right.max(x + 1);
+                        bottom = bottom.max(y + 1);
+                    }
+                }
             }
-        }
-    }
-    let margin = (
-        (reach - left).max(right - (reach + w)),
-        (reach - top).max(bottom - (reach + h)),
-    );
-    let (x0, y0) = (reach - margin.0, reach - margin.1);
-    let (width, height) = (w + 2 * margin.0, h + 2 * margin.1);
-    let mut pixels = Vec::with_capacity(width as usize * height as usize);
-    for y in y0..y0 + height {
-        let start = (y * canvas.width + x0) as usize;
-        pixels.extend_from_slice(&canvas.pixels[start..start + width as usize]);
-    }
+            let margin = (
+                (reach - left).max(right - (reach + w)),
+                (reach - top).max(bottom - (reach + h)),
+            );
+            let (x0, y0) = (reach - margin.0, reach - margin.1);
+            let (width, height) = (w + 2 * margin.0, h + 2 * margin.1);
+            let mut pixels = Vec::with_capacity(width as usize * height as usize);
+            for y in y0..y0 + height {
+                let start = (y * canvas.width + x0) as usize;
+                pixels.extend_from_slice(&canvas.pixels[start..start + width as usize]);
+            }
+            (pixels, (width, height), margin)
+        });
     (
         Texture::from_rgba(width, height, pixels).unwrap_or_default(),
         margin,

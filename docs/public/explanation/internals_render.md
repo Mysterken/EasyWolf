@@ -133,7 +133,16 @@ The typography subsystem (`FontEngine`, `text_layout.rs`) delivers pixel-accurat
 - **Pure-Rust Rasterization:** TrueType and OpenType glyph rasterization via `fontdue` and `ttf-parser`, supporting CFF2 variable fonts and bitmap strike fallback (`bitmap_strike.rs`) with zero C dependencies.
 - **GDI-Proportional Advances:** Calibrated font metrics emulate Windows GDI proportional character spacing and bold weight simulation (`lfWeight = 500`).
 - **Rich Text Extensions:** Supports ruby furigana text layout (`PlacedRuby`), inline icon codes (`\i[n]`), font size overrides (`\s[n]`), color codes (`\c[n]`), and font face changes (`\f[face]`).
-- **Multi-Slot Font Architecture:** Manages 4 game font configuration slots (`Game.dat` primary font 0 and sub-fonts 1–3) plus 2 fixed fallback slots (`TOTAL_SLOTS = 6`). Rasterized glyph bitmaps (`Raster`) are cached in a capacity-bounded table (`CACHE_LIMIT = 4096`) that flushes completely upon reaching capacity.
+- **Multi-Slot Font Architecture:** Manages 4 game font configuration slots (`Game.dat` primary font 0 and sub-fonts 1–3) plus 2 fixed fallback slots (`TOTAL_SLOTS = 6`). Rasterized glyph bitmaps (`Raster`) are cached in a capacity-bounded table (`CACHE_LIMIT = 4096`) of two generations: when the current generation fills (2,048 glyphs) it becomes the previous one and the older glyphs are dropped, while a glyph drawn again moves back into the current generation, so the text on screen is never rasterized again all at once. Border outlines (`\E`) grow a glyph by a disc read from a constant table of row half-widths, allocating nothing per glyph.
+
+- **Text Picture Cache (`TextPictureCache`):** A text picture's layout, and for turned, zoomed or retro (logical-layer) text the image of its glyphs, are kept by picture ID across frames. An entry is rebuilt when the picture's text, the font engine's state (`FontEngine::generation`, which changes only when a font, size, spacing, shadow, thickness or text-color setting actually changes), the surface scale, or the size of an icon or `\img` it shows changes; the image is redrawn as a typewriter reveals more of it. Entries of pictures a frame did not draw (erased or hidden) are dropped at the frame's end. Opacity, tint and blend are applied at draw time, so the cached and uncached paths produce the same pixels.
+
+## Frame-to-Frame Buffer Reuse
+
+Steady frames reuse their working buffers instead of allocating them again:
+- **Scratch pools (`scratch.rs`):** The full-frame layers of a zoomed map, the copy a zoom pass reads from, the source-column tables of stretched pictures, and the `(z_order, id)` order of a picture slot come from small per-thread pools (at most 4 buffers each, none larger than a 4K frame), reset in place on each use.
+- **Borrowed typewriter views (`TextLayout::view`):** A typewriter's partial text is drawn from slices of the full layout (`TextView`) rather than copied.
+- **Host-held buffers:** The host keeps the character list, the retro windows' logical frame and its comparison copy, and the deferred retro glyph list between frames, emptying them for reuse.
 
 ## Dialog & Window Skin System
 

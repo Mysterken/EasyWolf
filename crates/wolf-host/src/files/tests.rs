@@ -1139,3 +1139,37 @@ fn the_tables_of_a_folders_archives_are_read_once_and_mounted_again() {
     drop(first);
     assert_eq!(again.read("SE/step.OGG"), Some(b"step".to_vec()));
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_path_found_ignoring_case_is_remembered_while_it_is_there() {
+    let folder = Scratch::new("resolved");
+    folder.write("Picture/Face.PNG", b"first");
+    let files = DirFiles::new(&folder.0);
+    assert_eq!(
+        files.read("picture/face.png").as_deref(),
+        Some(&b"first"[..])
+    );
+    assert_eq!(
+        files.resolved.lock().unwrap().get("picture/face.png"),
+        Some(&folder.0.join("Picture/Face.PNG"))
+    );
+    // Read again from the remembered path.
+    assert_eq!(
+        files.read("picture/face.png").as_deref(),
+        Some(&b"first"[..])
+    );
+    // The file renamed: the remembered path is gone, and the walk finds the new one.
+    std::fs::rename(
+        folder.0.join("Picture/Face.PNG"),
+        folder.0.join("Picture/FACE.png"),
+    )
+    .unwrap();
+    assert_eq!(
+        files.read("picture/face.png").as_deref(),
+        Some(&b"first"[..])
+    );
+    // Removed: nothing.
+    std::fs::remove_file(folder.0.join("Picture/FACE.png")).unwrap();
+    assert_eq!(files.read("picture/face.png"), None);
+}

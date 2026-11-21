@@ -142,12 +142,15 @@ fn vector_offsets(component: i32, divisor: i32) -> (i32, i32) {
 impl Decoder {
     /// Adds the predicted DC value to every coded block's residual DC.
     pub(super) fn undo_dc_prediction(&mut self) {
-        let refs: Vec<u8> = self
-            .layout
-            .mb_of
-            .iter()
-            .map(|&mb| reference_of(self.modes[mb as usize]))
-            .collect();
+        let refs = &mut self.scratch.refs;
+        refs.clear();
+        refs.extend(
+            self.layout
+                .mb_of
+                .iter()
+                .map(|&mb| reference_of(self.modes[mb as usize])),
+        );
+        let refs = &self.scratch.refs;
         for plane in &self.layout.planes {
             let mut last_dc = [0i32; 3];
             let (bw, bh) = (plane.bw as usize, plane.bh as usize);

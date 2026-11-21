@@ -36,7 +36,8 @@ use crate::color::Color;
 use crate::dialog::WindowSkin;
 use crate::font_engine::{FontEngine, GlyphPaint};
 use crate::framebuffer::FrameBuffer;
-use crate::text_layout::{TextLayout, layout_with_images, layout_with_images_scaled};
+use crate::scratch;
+use crate::text_layout::{TextLayout, TextView, layout_with_images, layout_with_images_scaled};
 use crate::texture::{Rect, Texture};
 
 mod blit;
@@ -45,6 +46,7 @@ mod shape;
 #[cfg(test)]
 mod tests;
 mod text;
+mod text_cache;
 mod window;
 
 use blit::*;
@@ -53,6 +55,8 @@ use shape::*;
 pub use shape::{SQUARE, Shape, TriangleDirection, shape};
 use text::*;
 pub use text::{InlineImages, image_size, text_size};
+pub use text_cache::TextPictureCache;
+use text_cache::{TextEntry, TextMode};
 pub(crate) use window::draw_window_image;
 use window::*;
 
@@ -222,6 +226,7 @@ pub fn render_pictures_scaled(
         order: PictureOrder::AfterScene,
         bilinear: false,
         bilinear_cache: None,
+        text_cache: None,
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(dest, slot);
@@ -257,6 +262,10 @@ pub struct PictureLayer<'a> {
     /// mixed again each frame; the owner of `textures` invalidates a file's entries when its
     /// texture changes. `None` mixes every stretch directly (the pixels are the same).
     pub bilinear_cache: Option<&'a RefCell<BilinearCache>>,
+    /// The text pictures laid out and drawn in earlier frames ([`TextPictureCache`]), drawn
+    /// from while their text, fonts and images stay the same. `None` lays out and draws every
+    /// text picture anew (the pixels are the same).
+    pub text_cache: Option<&'a RefCell<TextPictureCache>>,
 }
 
 impl PictureLayer<'_> {
@@ -281,25 +290,38 @@ impl PictureLayer<'_> {
         let z_order = first.z_order;
         if slot_pictures.all(|(_, picture)| picture.z_order == z_order) {
             // One Z-order: the IDs' ascending order is the drawing order.
-            for (_, picture) in self.pictures.range(bounds) {
-                self.draw_one(dest, picture);
+            for (id, picture) in self.pictures.range(bounds) {
+                self.draw_one(dest, id, picture);
             }
             return;
         }
-        let mut ordered: Vec<(i32, &Picture)> = self.pictures.range(bounds).collect();
-        ordered.sort_by_key(|&(id, picture)| (picture.z_order, id));
-        for (_, picture) in ordered {
-            self.draw_one(dest, picture);
-        }
+        // The pairs are distinct (the IDs are), so the unstable sort orders them as a stable one.
+        scratch::with_vec(&scratch::PICTURE_ORDER, |ordered| {
+            ordered.extend(
+                self.pictures
+                    .range(bounds)
+                    .map(|(id, picture)| (picture.z_order, id)),
+            );
+            ordered.sort_unstable();
+            for &(_, id) in ordered.iter() {
+                if let Some(picture) = self.pictures.get(id) {
+                    self.draw_one(dest, id, picture);
+                }
+            }
+        });
     }
 
-    fn draw_one(&self, dest: &mut FrameBuffer, picture: &Picture) {
+    fn draw_one(&self, dest: &mut FrameBuffer, id: i32, picture: &Picture) {
         draw_picture_filtered(
             dest,
             (self.fonts, self.images, self.textures),
             picture,
             (self.scroll, self.origin, self.scale),
-            (self.bilinear, self.bilinear_cache),
+            Caches {
+                bilinear: self.bilinear,
+                bilinear_cache: self.bilinear_cache,
+                text: self.text_cache.map(|cache| (cache, id)),
+            },
         );
     }
 }
@@ -333,8 +355,20 @@ pub fn draw_picture_scaled(
         (fonts, images, textures),
         picture,
         (scroll, origin, scale),
-        (false, None),
+        Caches::default(),
     );
+}
+
+/// What a picture is drawn with besides itself: the filter of stretched file pictures and the
+/// caches of earlier frames.
+#[derive(Clone, Copy, Default)]
+struct Caches<'a> {
+    /// Whether stretched file pictures are filtered bilinearly ([`PictureLayer::bilinear`]).
+    bilinear: bool,
+    /// [`PictureLayer::bilinear_cache`].
+    bilinear_cache: Option<&'a RefCell<BilinearCache>>,
+    /// [`PictureLayer::text_cache`] and the picture's ID in it.
+    text: Option<(&'a RefCell<TextPictureCache>, i32)>,
 }
 
 /// [`draw_picture_scaled`] with `bilinear` choosing the filter of stretched file pictures:
@@ -345,8 +379,9 @@ fn draw_picture_filtered(
     (fonts, images, textures): (&FontEngine, &InlineImages, &HashMap<String, Texture>),
     picture: &Picture,
     (scroll, origin, scale): ((i32, i32), (i32, i32), u32),
-    (bilinear, cache): (bool, Option<&RefCell<BilinearCache>>),
+    caches: Caches<'_>,
 ) {
+    let (bilinear, cache) = (caches.bilinear, caches.bilinear_cache);
     let scale = scale.max(1);
     let factor = to_i32(scale);
     let grow = |(px, py): (i32, i32)| (px.saturating_mul(factor), py.saturating_mul(factor));
@@ -461,81 +496,119 @@ fn draw_picture_filtered(
                 draw_window(dest, texture, (left, top), size, (paint, scale));
             }
         }
-        PictureSource::Text(text) if scale > 1 && fonts.font_mode() == FontMode::Retro => {
-            draw_logical_text(
-                dest,
-                (fonts, images, text),
-                (picture, look),
-                (x, y),
-                (paint, scale),
-            );
-        }
         PictureSource::Text(text) => {
-            // Only what the picture's typewriter has typed shows; the box is the whole text's.
-            let laid_out =
-                layout_with_images_scaled(fonts, text, |image| image_size(images, image), scale)
-                    .revealed(picture.text_reveal());
-            let (w, h) = (laid_out.width, laid_out.height);
-            // The box is laid out at the surface's size already: the zoom
-            // is a plain percentage of it.
-            let zoomed = (look.zoom_width, look.zoom_height);
-            let percent = |percent: i32| f64::from(percent.max(0)) * 0.01;
-            if look.angle % FULL_TURN != 0 && w > 0 && h > 0 {
-                let turn = Rotation {
-                    pivot: rotation_pivot(picture.anchor, (at_x, at_y), (w, h), zoomed),
-                    scale: (percent(zoomed.0), percent(zoomed.1)),
-                    flip: (false, false),
-                    angle: look.angle,
-                };
-                // Strokes outside the layout box turn with it: the padded
-                // texture's middle pixel is the box's, so the pivot holds.
-                let (texture, _) = padded_text_texture(&laid_out, fonts, images, TextPass::Whole);
-                let whole = Rect::new(0, 0, texture.width, texture.height);
-                draw_rotated(dest, &texture, whole, turn, paint);
-                return;
-            }
-            if zoomed != (FULL_PERCENT, FULL_PERCENT) {
-                let part = |size: u32, percent: i32| {
-                    let scaled = i64::from(size) * i64::from(percent.max(0)) / 100;
-                    u32::try_from(scaled).unwrap_or(0)
-                };
-                let size = (part(w, zoomed.0), part(h, zoomed.1));
-                if size.0 > 0 && size.1 > 0 && w > 0 && h > 0 {
-                    let (dx, dy) = picture
-                        .anchor
-                        .top_left_offset(to_i32(size.0), to_i32(size.1));
-                    // What the glyphs, borders and shadows draw outside the
-                    // layout box is stretched with it, so the box itself
-                    // stays where the anchor puts it.
-                    let (texture, margin) =
-                        padded_text_texture(&laid_out, fonts, images, TextPass::Whole);
-                    let (pad_x, pad_y) = (part(margin.0, zoomed.0), part(margin.1, zoomed.1));
-                    draw_scaled(
-                        dest,
-                        &texture,
-                        Rect::new(0, 0, texture.width, texture.height),
-                        at_x + dx - to_i32(pad_x),
-                        at_y + dy - to_i32(pad_y),
-                        (
-                            size.0.saturating_add(pad_x.saturating_mul(2)),
-                            size.1.saturating_add(pad_y.saturating_mul(2)),
-                        ),
-                        paint,
-                    );
+            let mode = if scale > 1 && fonts.font_mode() == FontMode::Retro {
+                TextMode::Logical(scale)
+            } else {
+                TextMode::Surface(scale)
+            };
+            // The kept entry, or one built for this draw alone when there is no cache (or it is
+            // in use): the pixels are the same either way.
+            let mut kept;
+            let mut built;
+            let entry: &mut TextEntry = match caches
+                .text
+                .and_then(|(cache, id)| Some((cache.try_borrow_mut().ok()?, id)))
+            {
+                Some((cache, id)) => {
+                    kept = cache;
+                    kept.entry(id, text, mode, fonts, images)
                 }
-                return;
+                None => {
+                    built = TextEntry::build(text, mode, fonts, images);
+                    &mut built
+                }
+            };
+            if let TextMode::Logical(scale) = mode {
+                draw_logical_text(
+                    dest,
+                    (fonts, images, entry),
+                    (picture, look),
+                    (x, y),
+                    (paint, scale),
+                );
+            } else {
+                draw_surface_text(
+                    dest,
+                    (fonts, images, entry),
+                    (picture, look),
+                    (at_x, at_y),
+                    paint,
+                );
             }
-            let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
-            draw_text_box(
-                dest,
-                &laid_out,
-                fonts,
-                images,
-                (at_x + dx, at_y + dy),
-                (paint, TextPass::Whole),
-            );
         }
     }
+}
+
+/// Draws a text picture laid out at the surface's size, its anchor point at `(at_x, at_y)` of
+/// the surface.
+fn draw_surface_text(
+    dest: &mut FrameBuffer,
+    (fonts, images, entry): (&FontEngine, &InlineImages, &mut TextEntry),
+    (picture, look): (&Picture, &PictureLook),
+    (at_x, at_y): (i32, i32),
+    paint: Paint,
+) {
+    // Only what the picture's typewriter has typed shows; the box is the whole text's.
+    let reveal = picture.text_reveal();
+    let (w, h) = (entry.layout.width, entry.layout.height);
+    // The box is laid out at the surface's size already: the zoom
+    // is a plain percentage of it.
+    let zoomed = (look.zoom_width, look.zoom_height);
+    let percent = |percent: i32| f64::from(percent.max(0)) * 0.01;
+    if look.angle % FULL_TURN != 0 && w > 0 && h > 0 {
+        let turn = Rotation {
+            pivot: rotation_pivot(picture.anchor, (at_x, at_y), (w, h), zoomed),
+            scale: (percent(zoomed.0), percent(zoomed.1)),
+            flip: (false, false),
+            angle: look.angle,
+        };
+        // Strokes outside the layout box turn with it: the padded
+        // texture's middle pixel is the box's, so the pivot holds.
+        let (texture, _) = entry.padded_texture(reveal, fonts, images);
+        let whole = Rect::new(0, 0, texture.width, texture.height);
+        draw_rotated(dest, texture, whole, turn, paint);
+        return;
+    }
+    if zoomed != (FULL_PERCENT, FULL_PERCENT) {
+        let part = |size: u32, percent: i32| {
+            let scaled = i64::from(size) * i64::from(percent.max(0)) / 100;
+            u32::try_from(scaled).unwrap_or(0)
+        };
+        let size = (part(w, zoomed.0), part(h, zoomed.1));
+        if size.0 > 0 && size.1 > 0 && w > 0 && h > 0 {
+            let (dx, dy) = picture
+                .anchor
+                .top_left_offset(to_i32(size.0), to_i32(size.1));
+            // What the glyphs, borders and shadows draw outside the
+            // layout box is stretched with it, so the box itself
+            // stays where the anchor puts it.
+            let (texture, margin) = entry.padded_texture(reveal, fonts, images);
+            let (pad_x, pad_y) = (part(margin.0, zoomed.0), part(margin.1, zoomed.1));
+            draw_scaled(
+                dest,
+                texture,
+                Rect::new(0, 0, texture.width, texture.height),
+                at_x + dx - to_i32(pad_x),
+                at_y + dy - to_i32(pad_y),
+                (
+                    size.0.saturating_add(pad_x.saturating_mul(2)),
+                    size.1.saturating_add(pad_y.saturating_mul(2)),
+                ),
+                paint,
+            );
+        }
+        return;
+    }
+    let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
+    draw_text_box(
+        dest,
+        entry.view(reveal),
+        fonts,
+        images,
+        (at_x + dx, at_y + dy),
+        (paint, TextPass::Whole),
+    );
 }
 
 /// Whether a `size` box with its top-left at `at` shares no pixel with

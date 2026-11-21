@@ -59,6 +59,14 @@ pub struct Texture {
     segment_index: Vec<u32>,
 }
 
+/// RGBA bytes (four per pixel) as colors: the same allocation when it casts ([`Color`] is four
+/// bytes of alignment 1), else one copy.
+fn rgba_bytes_to_colors(bytes: Vec<u8>) -> Vec<Color> {
+    bytemuck::allocation::try_cast_vec(bytes).unwrap_or_else(|(_, bytes)| {
+        bytemuck::cast_slice::<u8, Color>(&bytes[..bytes.len() / 4 * 4]).to_vec()
+    })
+}
+
 /// A stretch `[start, end)` of one texture row that holds visible pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Segment {
@@ -133,15 +141,23 @@ impl Texture {
     /// Decodes a PNG or JPEG, whichever the bytes hold; `DxLib` links both
     /// decoders.
     pub fn from_image_bytes(bytes: &[u8]) -> Result<Self, RenderError> {
+        // An RGBA image is moved, not copied, out of the decoder; others are converted once.
         let image = image::load_from_memory(bytes)
             .map_err(|e| RenderError::ImageDecode(e.to_string()))?
-            .to_rgba8();
+            .into_rgba8();
         let (width, height) = image.dimensions();
-        let pixels = image
-            .pixels()
-            .map(|&image::Rgba([r, g, b, a])| Color::rgba(r, g, b, a))
-            .collect();
-        Self::from_rgba(width, height, pixels)
+        Self::from_rgba(width, height, rgba_bytes_to_colors(image.into_raw()))
+    }
+
+    /// The `(width, height)` of the PNG or JPEG in `bytes`, read from its header without
+    /// decoding its pixels; `None` when the bytes are not an image [`Self::from_image_bytes`]
+    /// reads.
+    pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+        image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()
     }
 
     /// Decodes PNG bytes into a texture; equivalent to [`Self::from_image_bytes`].
@@ -1423,6 +1439,45 @@ mod tests {
             assert!(c.r.abs_diff(200) <= 4 && c.g.abs_diff(40) <= 4 && c.b.abs_diff(40) <= 4);
             assert_eq!(c.a, 255);
         }
+    }
+
+    #[test]
+    fn gray_and_rgb_pngs_widen_to_opaque_colors() {
+        // Images that are not RGBA are converted once into colors.
+        let mut gray = Vec::new();
+        PngEncoder::new(&mut gray)
+            .write_image(&[0, 128, 255], 3, 1, image::ExtendedColorType::L8)
+            .unwrap();
+        let texture = Texture::from_image_bytes(&gray).unwrap();
+        assert_eq!(
+            texture.pixels,
+            [0, 128, 255].map(|v| Color::rgba(v, v, v, 255)).to_vec()
+        );
+        let mut rgb = Vec::new();
+        PngEncoder::new(&mut rgb)
+            .write_image(&[1, 2, 3, 4, 5, 6], 1, 2, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let texture = Texture::from_image_bytes(&rgb).unwrap();
+        assert_eq!(
+            texture.pixels,
+            vec![Color::rgba(1, 2, 3, 255), Color::rgba(4, 5, 6, 255)]
+        );
+    }
+
+    #[test]
+    fn image_dimensions_read_the_header_only() {
+        let rgba = [7u8; 5 * 3 * 4];
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&rgba, 5, 3, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        assert_eq!(Texture::image_dimensions(&png), Some((5, 3)));
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 90)
+            .write_image(&[9u8; 6 * 4 * 3], 6, 4, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        assert_eq!(Texture::image_dimensions(&jpeg), Some((6, 4)));
+        assert_eq!(Texture::image_dimensions(b"not a png"), None);
     }
 
     #[test]

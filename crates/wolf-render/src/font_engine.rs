@@ -40,7 +40,7 @@ pub const DEFAULT_BASE_FONT_SIZE: u32 = 16;
 pub const FONT_SIZES: std::ops::RangeInclusive<i32> = 4..=128;
 /// The smallest size the bitmap font draws: one glyph.
 const BITMAP_SIZE: i32 = 8;
-/// Rasterized glyphs kept; the cache starts over when it fills.
+/// Rasterized glyphs kept, at most: two generations of half as many ([`GlyphCache`]).
 const CACHE_LIMIT: usize = 4096;
 
 /// The fallback font's place in [`FontEngine::fonts`], after the slots.
@@ -93,26 +93,26 @@ impl Raster {
     /// strongest coverage within `radius` of it (a disc), which is the
     /// outline `\E` draws under the face.
     fn dilated(&self, radius: u8) -> Self {
+        let radius = radius.min(MAX_BORDER_WIDTH);
         let r = i32::from(radius);
         let grow = usize::from(radius);
         let (width, height) = (self.width + 2 * grow, self.height + 2 * grow);
         let mut coverage = vec![0u8; width * height];
-        let disc: Vec<(i32, i32)> = (-r..=r)
-            .flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)))
-            .filter(|&(dx, dy)| dx * dx + dy * dy <= r * r)
-            .collect();
+        // The disc's rows, top to bottom: row `dy` (of `0..=2 * grow`, the disc's middle at
+        // `grow`) spans `half` cells either side of the middle column.
+        let halves = &DISC_HALF_WIDTHS[grow];
         for (index, &ink) in self.coverage.iter().enumerate() {
             if ink == 0 {
                 continue;
             }
             let (col, row) = (index % self.width, index / self.width);
-            for &(dx, dy) in &disc {
-                // The disc is within `radius`, so the offset cell is inside
-                // the grown bitmap.
-                let x = col + grow.saturating_add_signed(isize::try_from(dx).unwrap_or(0));
-                let y = row + grow.saturating_add_signed(isize::try_from(dy).unwrap_or(0));
-                let slot = &mut coverage[y * width + x];
-                *slot = (*slot).max(ink);
+            for dy in 0..=2 * grow {
+                let half = usize::from(halves[dy.abs_diff(grow)]);
+                // The disc is within `radius`, so its cells are inside the grown bitmap.
+                let start = (row + dy) * width + col + grow - half;
+                for slot in &mut coverage[start..=start + 2 * half] {
+                    *slot = (*slot).max(ink);
+                }
             }
         }
         Self {
@@ -171,6 +171,32 @@ impl Raster {
     }
 }
 
+/// The half-widths of the discs [`Raster::dilated`] grows a glyph by, for every radius up to
+/// [`MAX_BORDER_WIDTH`]: `DISC_HALF_WIDTHS[r][|dy|]` is how far row `dy` of the disc of radius `r`
+/// reaches either side of its middle, the largest `dx` with `dx² + dy² <= r²`.
+const DISC_HALF_WIDTHS: [[u8; DISC_SIZE]; DISC_SIZE] = disc_half_widths();
+
+/// Radii `0..=MAX_BORDER_WIDTH`.
+const DISC_SIZE: usize = MAX_BORDER_WIDTH as usize + 1;
+
+const fn disc_half_widths() -> [[u8; DISC_SIZE]; DISC_SIZE] {
+    let mut table = [[0u8; DISC_SIZE]; DISC_SIZE];
+    let mut r = 0;
+    while r < DISC_SIZE {
+        let mut dy = 0;
+        while dy <= r {
+            let mut half: u8 = 0;
+            while (half as usize + 1) * (half as usize + 1) + dy * dy <= r * r {
+                half += 1;
+            }
+            table[r][dy] = half;
+            dy += 1;
+        }
+        r += 1;
+    }
+    table
+}
+
 /// `delta` pixels (clamped to 0..=1) in 256ths.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn dilation_weight(delta: f32) -> u32 {
@@ -187,6 +213,63 @@ fn dilation_in(table: &[f32; 10], thickness: i32) -> f32 {
 /// Which font drew a glyph, which character, how large, and the radius it
 /// is grown by (0: the glyph itself).
 type GlyphKey = (usize, char, i32, u8);
+
+/// The rasterized glyphs kept, in two generations of at most half of [`CACHE_LIMIT`] each: new
+/// glyphs go into the current one, and when it is full it becomes the previous one (whose
+/// glyphs are dropped). A glyph found in the previous generation moves to the current one, so
+/// the glyphs a screen keeps drawing stay while the ones it stopped drawing age out, without the
+/// whole cache being dropped (and every glyph of the screen rasterized again) at once.
+#[derive(Default)]
+struct GlyphCache {
+    current: HashMap<GlyphKey, Arc<Raster>>,
+    previous: HashMap<GlyphKey, Arc<Raster>>,
+}
+
+impl GlyphCache {
+    /// Glyphs in one generation.
+    const GENERATION: usize = CACHE_LIMIT / 2;
+
+    /// The glyph of `key`, rasterized by `raster` when it is not kept.
+    fn get_or_insert_with(
+        &mut self,
+        key: GlyphKey,
+        raster: impl FnOnce() -> Raster,
+    ) -> Arc<Raster> {
+        if let Some(found) = self.current.get(&key) {
+            return Arc::clone(found);
+        }
+        let glyph = self
+            .previous
+            .remove(&key)
+            .unwrap_or_else(|| Arc::new(raster()));
+        if self.current.len() >= Self::GENERATION {
+            // The previous generation's map is emptied and reused as the current one.
+            std::mem::swap(&mut self.current, &mut self.previous);
+            self.current.clear();
+        }
+        self.current.insert(key, Arc::clone(&glyph));
+        glyph
+    }
+
+    fn clear(&mut self) {
+        self.current.clear();
+        self.previous.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.current.len() + self.previous.len()
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.current.is_empty() && self.previous.is_empty()
+    }
+
+    #[cfg_attr(not(feature = "mem-stats"), allow(dead_code))]
+    fn values(&self) -> impl Iterator<Item = &Arc<Raster>> {
+        self.current.values().chain(self.previous.values())
+    }
+}
 
 /// How a glyph is painted: its face, the border under it
 /// (`\E`, `\wE`, `\cE`), the drop shadow under that (`\sh+`, `\cS`), and
@@ -288,7 +371,10 @@ pub struct FontEngine {
     /// `SysDataBase` type 12 "Text Colors", by row: what `\cE` and `\cS`
     /// name.
     palette: Vec<Color>,
-    cache: RefCell<HashMap<GlyphKey, Arc<Raster>>>,
+    cache: RefCell<GlyphCache>,
+    /// Bumped whenever a setting that changes how text is laid out or drawn changes
+    /// ([`Self::generation`]).
+    generation: Cell<u64>,
     /// The embedded bitmap strikes of each font, where it has any.
     strikes: [Option<Arc<BitmapStrikes>>; TOTAL_SLOTS],
     /// How text on the logical layer (picture text) is rasterised.
@@ -428,7 +514,8 @@ impl FontEngine {
             thickness: DEFAULT_FONT_THICKNESS,
             stem_dilation: STEM_DILATION_LOOKUP,
             palette: Vec::new(),
-            cache: RefCell::new(HashMap::new()),
+            cache: RefCell::new(GlyphCache::default()),
+            generation: Cell::new(0),
             strikes: [None, None, None, None, None, None, None],
             picture_text: Cell::new(PictureText::default()),
             on_logical_layer: Cell::new(false),
@@ -454,7 +541,24 @@ impl FontEngine {
 
     /// Sets the base font size, kept within Game.exe's sizes.
     pub fn set_base_size(&mut self, size: u32) {
-        self.base_size = to_i32(size).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+        let size = to_i32(size).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+        if self.base_size != size {
+            self.base_size = size;
+            self.touch();
+        }
+    }
+
+    /// A number that changes whenever a setting that changes how text is laid out or drawn
+    /// does (a font loaded, the base size, the font mode, the line spacing, the shadow, the
+    /// thickness, the text colors, how picture text is rasterised): text laid out or drawn
+    /// under one generation looks the same while it holds, so a caller may keep it
+    /// ([`crate::picture::TextPictureCache`]). Setting a value it already has changes nothing.
+    pub fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+
+    fn touch(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
     }
 
     /// Loads the font in `bytes` (TrueType or OpenType) into `slot`,
@@ -525,6 +629,7 @@ impl FontEngine {
         self.sources[place] = Some(source);
         self.cache.borrow_mut().clear();
         self.strike_cache.borrow_mut().clear();
+        self.touch();
         Ok(())
     }
 
@@ -621,19 +726,28 @@ impl FontEngine {
     /// [`FontMode::Smooth`], and [`FontMode::Retro`] draws picture text on the
     /// logical layer.
     pub fn set_font_mode(&mut self, mode: FontMode) {
-        self.font_mode = mode;
+        if self.font_mode != mode {
+            self.font_mode = mode;
+            self.touch();
+        }
     }
 
     /// Sets where the gap between text lines comes from
     /// ([`SystemInfo::line_spacing`](wolf_core::system_info::SystemInfo)).
     pub fn set_line_spacing(&mut self, rule: LineSpacing) {
-        self.line_spacing = rule;
+        if self.line_spacing != rule {
+            self.line_spacing = rule;
+            self.touch();
+        }
     }
 
     /// Sets the spacing of message text from system variable 158 "Line
     /// Spacing", which the layout reads as it breaks a line.
     pub fn set_message_spacing(&mut self, units: i32) {
-        self.message_spacing = units;
+        if self.message_spacing != units {
+            self.message_spacing = units;
+            self.touch();
+        }
     }
 
     /// The default spacing of message text in units, for
@@ -665,8 +779,11 @@ impl FontEngine {
 
     /// Sets how picture text is rasterised on the logical layer.
     pub fn set_picture_text(&self, mode: PictureText) {
-        self.picture_text.set(mode);
-        self.strike_cache.borrow_mut().clear();
+        if self.picture_text.get() != mode {
+            self.picture_text.set(mode);
+            self.strike_cache.borrow_mut().clear();
+            self.touch();
+        }
     }
 
     /// How picture text is rasterised on the logical layer.
@@ -686,7 +803,18 @@ impl FontEngine {
     /// Runs `draw`, which lays out and draws text on the logical layer, and
     /// returns its glyphs unpainted, for [`Self::draw_enlarged`].
     pub fn defer_glyphs(&self, draw: impl FnOnce()) -> Vec<DeferredGlyph> {
-        let before = self.deferred.replace(Some(Vec::new()));
+        self.defer_glyphs_into(Vec::new(), draw)
+    }
+
+    /// [`Self::defer_glyphs`] keeping the glyphs in `kept` (emptied first), so a caller that
+    /// hands back the list of the frame before reuses its allocation.
+    pub fn defer_glyphs_into(
+        &self,
+        mut kept: Vec<DeferredGlyph>,
+        draw: impl FnOnce(),
+    ) -> Vec<DeferredGlyph> {
+        kept.clear();
+        let before = self.deferred.replace(Some(kept));
         self.on_logical_layer(draw);
         self.deferred.replace(before).unwrap_or_default()
     }
@@ -835,7 +963,10 @@ impl FontEngine {
 
     /// Sets system variable 21 "Text Shadow?".
     pub fn set_shadow_variable(&mut self, value: i32) {
-        self.shadow = value;
+        if self.shadow != value {
+            self.shadow = value;
+            self.touch();
+        }
     }
 
     /// Sets system variable 125 "Font Thickness": the rasterized glyphs are thickened by
@@ -845,6 +976,7 @@ impl FontEngine {
         if self.thickness != value {
             self.thickness = value;
             self.cache.borrow_mut().clear();
+            self.touch();
         }
     }
 
@@ -855,7 +987,10 @@ impl FontEngine {
 
     /// Sets the colors `\cE` and `\cS` choose from (type 12 "Text Colors").
     pub fn set_palette(&mut self, colors: Vec<Color>) {
-        self.palette = colors;
+        if self.palette != colors {
+            self.palette = colors;
+            self.touch();
+        }
     }
 
     /// The color of row `row` of the game's "Text Colors", `None` for a row it lacks.
@@ -1189,24 +1324,22 @@ impl FontEngine {
     /// `c` rasterized at `size` by font `used` and grown by `grow` pixels,
     /// kept for the next frame.
     fn raster(&self, used: usize, font: &Font, c: char, size: i32, grow: u8) -> Arc<Raster> {
-        let mut cache = self.cache.borrow_mut();
-        if cache.len() >= CACHE_LIMIT {
-            cache.clear();
-        }
-        Arc::clone(cache.entry((used, c, size, grow)).or_insert_with(|| {
-            // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
-            let (metrics, coverage) = font.rasterize(c, self.em_px(used, size));
-            let mut plain = Raster::new(metrics, coverage);
-            let dilation = self.thickness_dilation();
-            if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
-                plain = plain.thickened(dilation);
-            }
-            Arc::new(if grow == 0 {
-                plain
-            } else {
-                plain.dilated(grow)
+        self.cache
+            .borrow_mut()
+            .get_or_insert_with((used, c, size, grow), || {
+                // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
+                let (metrics, coverage) = font.rasterize(c, self.em_px(used, size));
+                let mut plain = Raster::new(metrics, coverage);
+                let dilation = self.thickness_dilation();
+                if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
+                    plain = plain.thickened(dilation);
+                }
+                if grow == 0 {
+                    plain
+                } else {
+                    plain.dilated(grow)
+                }
             })
-        }))
     }
 
     /// Draws `text` on one line in the primary font at `size`, its top-left

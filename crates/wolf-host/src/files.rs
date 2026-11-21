@@ -761,21 +761,21 @@ impl LayeredFiles {
         Self { layers, spellings }
     }
 
-    /// How layer `at` spells `path`, when a listing of it showed that spelling.
-    fn spelling(&self, at: usize, path: &str) -> Option<String> {
-        self.spellings
-            .borrow()
-            .get(at)?
-            .get(&path.to_lowercase())
-            .cloned()
+    /// How layer `at` spells the path whose lower case is `lower`, when a listing of it showed
+    /// that spelling.
+    fn spelling(&self, at: usize, lower: &str) -> Option<String> {
+        self.spellings.borrow().get(at)?.get(lower).cloned()
     }
 }
 
 impl GameFiles for LayeredFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
+        // Lowered once, at the first layer that misses the path as asked.
+        let mut lower: Option<String> = None;
         self.layers.iter().enumerate().find_map(|(at, layer)| {
             layer.read(path).or_else(|| {
-                let own = self.spelling(at, path).filter(|own| own != path)?;
+                let lower = lower.get_or_insert_with(|| path.to_lowercase());
+                let own = self.spelling(at, lower).filter(|own| own != path)?;
                 layer.read(&own)
             })
         })
@@ -934,6 +934,10 @@ pub(crate) fn layer_archives(
 pub struct DirFiles {
     root: PathBuf,
     folders: Mutex<HashMap<PathBuf, FolderIndex>>,
+    /// The paths [`Self::resolve`] found ignoring case, by the relative path asked for: while a
+    /// found file is still there it is the answer, without the walk's look at every folder on
+    /// the way.
+    resolved: Mutex<HashMap<String, PathBuf>>,
 }
 
 /// A copy of the loose files has its own memory of the folders.
@@ -958,6 +962,10 @@ impl Eq for DirFiles {}
 /// How many folders a [`DirFiles`] remembers.
 #[cfg(not(target_arch = "wasm32"))]
 const FOLDER_INDEX_MAX: usize = 64;
+
+/// The most paths found ignoring case a [`DirFiles`] remembers; past it, it starts over.
+#[cfg(not(target_arch = "wasm32"))]
+const RESOLVED_MAX: usize = 4096;
 
 /// How long a folder must have been left alone before its listing can be trusted: a change in
 /// the same tick of the file system's clock as the listing (a FAT volume ticks every two
@@ -1015,6 +1023,7 @@ impl DirFiles {
         Self {
             root: root.to_path_buf(),
             folders: Mutex::new(HashMap::new()),
+            resolved: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1064,6 +1073,26 @@ impl DirFiles {
     /// [`resolve_ignoring_case`] finds it, without listing a folder that was listed already and
     /// has not changed since.
     fn resolve(&self, relative: &str) -> Option<PathBuf> {
+        let remembered = self
+            .resolved
+            .lock()
+            .ok()
+            .and_then(|resolved| resolved.get(relative).cloned());
+        if let Some(found) = remembered.filter(|found| found.exists()) {
+            return Some(found);
+        }
+        let found = self.walk(relative)?;
+        if let Ok(mut resolved) = self.resolved.lock() {
+            if resolved.len() >= RESOLVED_MAX {
+                resolved.clear();
+            }
+            resolved.insert(relative.to_owned(), found.clone());
+        }
+        Some(found)
+    }
+
+    /// [`Self::resolve`] by walking the path a folder at a time.
+    fn walk(&self, relative: &str) -> Option<PathBuf> {
         let mut found = self.root.clone();
         for name in relative.split('/').filter(|part| !part.is_empty()) {
             if name == ".." || name.contains(':') {

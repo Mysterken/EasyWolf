@@ -9,6 +9,7 @@ use crate::fog::{Fog, render_fog};
 use crate::framebuffer::FrameBuffer;
 use crate::panorama::{Panorama, render_panorama, render_panorama_zoomed};
 use crate::picture::PictureSlot;
+use crate::scratch;
 use crate::tilemap::{StarFilter, TileMapView, render_layer_rows_zoomed, visible_tiles};
 use crate::zoom::{ZoomedDraw, zoom_layer_filtered};
 
@@ -221,27 +222,29 @@ pub fn render_scene_with(
         insets.bilinear_zoom,
     );
     (insets.behind_ground)(framebuffer);
-    let mut layer = FrameBuffer::new(framebuffer.width, framebuffer.height);
-    for (index, draw) in [draw_ground_pass, draw_after_ground_pass]
-        .into_iter()
-        .enumerate()
-    {
-        layer.clear(Color::TRANSPARENT);
-        draw(&mut layer, camera, scene, None);
-        if !is_blank(&layer) {
-            zoom_layer_filtered(
-                &mut layer,
-                center,
-                percent,
-                Color::TRANSPARENT,
-                insets.bilinear_zoom,
-            );
-            composite(framebuffer, &layer);
+    let size = (framebuffer.width, framebuffer.height);
+    scratch::with_frame(size, Color::TRANSPARENT, |layer| {
+        for (index, draw) in [draw_ground_pass, draw_after_ground_pass]
+            .into_iter()
+            .enumerate()
+        {
+            layer.clear(Color::TRANSPARENT);
+            draw(layer, camera, scene, None);
+            if !is_blank(layer) {
+                zoom_layer_filtered(
+                    layer,
+                    center,
+                    percent,
+                    Color::TRANSPARENT,
+                    insets.bilinear_zoom,
+                );
+                composite(framebuffer, layer);
+            }
+            if index == 0 {
+                (insets.over_ground)(framebuffer);
+            }
         }
-        if index == 0 {
-            (insets.over_ground)(framebuffer);
-        }
-    }
+    });
     draw_fog(framebuffer, scene);
 }
 
@@ -305,14 +308,18 @@ pub fn render_scene_stacked(
         (draw_characters_and_triangles, PictureSlot::AboveCharacters),
         (draw_star_tiles, PictureSlot::AboveStars),
     ];
-    let mut layer = zoom.map(|_| FrameBuffer::new(framebuffer.width, framebuffer.height));
-    for (draw, slot) in passes {
-        match (zoom, layer.as_mut()) {
-            (Some((center, percent)), Some(layer)) => {
-                if pass_draws_nothing(slot, scene) {
-                    (stack.pictures)(framebuffer, slot);
-                    continue;
-                }
+    let Some((center, percent)) = zoom else {
+        for (draw, slot) in passes {
+            draw(framebuffer, camera, scene, direct.as_ref());
+            (stack.pictures)(framebuffer, slot);
+        }
+        draw_fog(framebuffer, scene);
+        return;
+    };
+    let size = (framebuffer.width, framebuffer.height);
+    scratch::with_frame(size, Color::TRANSPARENT, |layer| {
+        for (draw, slot) in passes {
+            if !pass_draws_nothing(slot, scene) {
                 layer.clear(Color::TRANSPARENT);
                 draw(layer, camera, scene, None);
                 // A pass that drew nothing (no panorama, no character) has nothing to zoom.
@@ -327,10 +334,9 @@ pub fn render_scene_stacked(
                     composite(framebuffer, layer);
                 }
             }
-            _ => draw(framebuffer, camera, scene, direct.as_ref()),
+            (stack.pictures)(framebuffer, slot);
         }
-        (stack.pictures)(framebuffer, slot);
-    }
+    });
     draw_fog(framebuffer, scene);
 }
 
