@@ -1595,12 +1595,12 @@ impl MapRecord {
     /// hand-built stream) or holds a zoom of no size (below 1 %, which command 290 never stores).
     pub fn map_zoom(&self) -> Option<MapZoom> {
         let mut words = [0_i32; 11];
-        let chunks = self.raw_1eb0.bytes.chunks_exact(4);
-        if chunks.len() != words.len() || !chunks.remainder().is_empty() {
+        let (chunks, remainder) = self.raw_1eb0.bytes.as_chunks::<4>();
+        if chunks.len() != words.len() || !remainder.is_empty() {
             return None;
         }
         for (word, chunk) in words.iter_mut().zip(chunks) {
-            *word = i32::from_le_bytes(chunk.try_into().ok()?);
+            *word = i32::from_le_bytes(*chunk);
         }
         let zoom = MapZoom::from_raw_words(words);
         (words[5] >= 1 && words[10] >= 1).then_some(zoom)

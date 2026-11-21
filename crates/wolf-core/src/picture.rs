@@ -922,6 +922,7 @@ impl Pictures {
 
     /// Runs `command` now, or queues it for its delay. `metrics` sizes the
     /// box a picture starts a free transform from.
+    #[allow(clippy::too_many_lines)]
     pub fn apply_measured(
         &mut self,
         command: PictureCommand,
