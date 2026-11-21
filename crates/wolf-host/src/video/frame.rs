@@ -410,48 +410,62 @@ impl Decoder {
                     .get(table)
                     .ok_or(VideoError::Malformed("Huffman table"))?
                     .decode(reader)?;
-                match token {
-                    0..=6 => {
-                        let run = match token {
-                            0 => 1,
-                            1 => 2,
-                            2 => 3,
-                            3 => 4 + reader.index(2)?,
-                            4 => 8 + reader.index(3)?,
-                            5 => 16 + reader.index(4)?,
-                            _ => match reader.index(12)? {
-                                0 => coded.iter().filter(|&&bj| self.tis[bj] < 64).count(),
-                                n => n,
-                            },
-                        };
-                        self.tis[bi] = 64;
-                        eobs = run.saturating_sub(1);
-                    }
-                    7 | 8 => {
-                        let run = 1 + if token == 7 {
-                            reader.index(3)?
-                        } else {
-                            reader.index(6)?
-                        };
-                        if ti + run > 64 {
-                            return Err(VideoError::Malformed("zero run"));
-                        }
-                        self.tis[bi] = small(ti + run);
-                    }
-                    _ => {
-                        let (run, value) = read_value_token(reader, token)?;
-                        let at = ti + run;
-                        if at >= 64 {
-                            return Err(VideoError::Malformed("coefficient index"));
-                        }
-                        self.coeffs[bi][at] = value;
-                        self.tis[bi] = small(at + 1);
-                        self.ncoeffs[bi] = small(at + 1);
-                    }
-                }
+                eobs = self.apply_token(reader, coded, (bi, ti), token)?;
             }
         }
         Ok(())
+    }
+
+    /// Applies `token` to block `bi` at token index `ti`: an end-of-block run (it returns how
+    /// many of the blocks after this one the run also ends), a zero run, or a coefficient.
+    fn apply_token(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        coded: &[usize],
+        (bi, ti): (usize, usize),
+        token: u8,
+    ) -> Result<usize, VideoError> {
+        match token {
+            0..=6 => {
+                let run = match token {
+                    0 => 1,
+                    1 => 2,
+                    2 => 3,
+                    3 => 4 + reader.index(2)?,
+                    4 => 8 + reader.index(3)?,
+                    5 => 16 + reader.index(4)?,
+                    _ => match reader.index(12)? {
+                        0 => coded.iter().filter(|&&bj| self.tis[bj] < 64).count(),
+                        n => n,
+                    },
+                };
+                self.tis[bi] = 64;
+                Ok(run.saturating_sub(1))
+            }
+            7 | 8 => {
+                let run = 1 + if token == 7 {
+                    reader.index(3)?
+                } else {
+                    reader.index(6)?
+                };
+                if ti + run > 64 {
+                    return Err(VideoError::Malformed("zero run"));
+                }
+                self.tis[bi] = small(ti + run);
+                Ok(0)
+            }
+            _ => {
+                let (run, value) = read_value_token(reader, token)?;
+                let at = ti + run;
+                if at >= 64 {
+                    return Err(VideoError::Malformed("coefficient index"));
+                }
+                self.coeffs[bi][at] = value;
+                self.tis[bi] = small(at + 1);
+                self.ncoeffs[bi] = small(at + 1);
+                Ok(0)
+            }
+        }
     }
 }
 

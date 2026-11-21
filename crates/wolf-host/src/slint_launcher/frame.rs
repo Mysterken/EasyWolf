@@ -159,6 +159,7 @@ impl SlintLauncher {
 
 impl SlintLauncher {
     /// The window pixel at the middle of `which`.
+    // lint-complexity: allow(reason = "flat table: one arm per launcher spot")
     pub fn spot(&self, which: LauncherSpot) -> (i32, i32) {
         let ui = &self.ui;
         let spot: Spot = match which {

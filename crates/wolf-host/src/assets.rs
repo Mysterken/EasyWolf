@@ -334,67 +334,16 @@ impl AssetLoader {
         // The system database is read and parsed once, for the start position, the map's file and
         // ID, and the databases the events use.
         let system = data.and_then(load_system_database);
-        let start = data.and_then(|data| {
-            let (id, at) = start_position_in(system.as_ref())?;
-            Some((load_map_in(data, system.as_ref(), id)?, id, at))
-        });
-        let player_start = start.as_ref().map(|&(_, _, at)| at);
-        let real_map = data.and_then(|data| {
-            let loaded = match start {
-                Some((map, id, _)) => (map, Some(id)),
-                None => {
-                    let (map, path) = load_map(data)?;
-                    (map, map_id_for_path_in(system.as_ref(), &path))
-                }
-            };
-            Some((data, loaded))
-        });
-        let mut map_id = None;
-        let (map, assets) = match real_map {
-            Some((data, (map, id))) => {
-                map_id = id;
-                let assets = Self::load_map_assets(data, &map, tile_size, &mut synthetic);
-                (map, assets)
-            }
-            None => {
-                synthetic.extend(["map", "tileset", "tileset texture"]);
-                let tileset = Self::create_synthetic_tileset();
-                let assets = MapAssets {
-                    autotile_textures: vec![None; tileset.auto_tile_files.len()],
-                    tileset,
-                    base_texture: Self::create_synthetic_tileset_texture(tile_size),
-                    event_textures: HashMap::new(),
-                };
-                (Self::create_synthetic_map(20, 15), assets)
-            }
-        };
+        let (map, map_id, player_start, assets) =
+            Self::load_start_map(data, system.as_ref(), tile_size, &mut synthetic);
         let MapAssets {
             tileset,
             base_texture,
             autotile_textures,
             event_textures,
         } = assets;
-
-        // `Game.dat`'s empty default PC graphic is no graphic at all: no
-        // stock sheet or stand-in is drawn in its place.
-        let hero_has_no_graphic = data.is_some()
-            && game
-                .as_ref()
-                .is_some_and(|game| game.default_pc_graphic.as_str().is_empty());
-        let (player_texture, player_layout) = if hero_has_no_graphic {
-            (None, SheetLayout::Normal)
-        } else {
-            let (texture, layout) = data
-                .and_then(|data| load_player_sheet(data, game.as_ref()))
-                .unwrap_or_else(|| {
-                    synthetic.push("player sprite");
-                    (
-                        Self::create_synthetic_player_texture(24, 32),
-                        SheetLayout::Normal,
-                    )
-                });
-            (Some(texture), layout)
-        };
+        let (player_texture, player_layout) =
+            Self::load_player(data, game.as_ref(), &mut synthetic);
 
         let player_start = player_start.unwrap_or_else(|| map_center(&map));
 
@@ -436,6 +385,79 @@ impl AssetLoader {
                 .unwrap_or_default(),
             refusal,
         }
+    }
+
+    /// The map a new game starts on, its ID, the player's start and the map's assets: where
+    /// the system database says; else the first map found, at its center (no start given);
+    /// else the synthetic map with its own tileset and texture.
+    fn load_start_map(
+        data: Option<&dyn GameFiles>,
+        system: Option<&WolfDatabase>,
+        tile_size: u32,
+        synthetic: &mut Vec<&'static str>,
+    ) -> (WolfMap, Option<u32>, Option<(i32, i32)>, MapAssets) {
+        let start = data.and_then(|data| {
+            let (id, at) = start_position_in(system)?;
+            Some((load_map_in(data, system, id)?, id, at))
+        });
+        let player_start = start.as_ref().map(|&(_, _, at)| at);
+        let real_map = data.and_then(|data| {
+            let loaded = match start {
+                Some((map, id, _)) => (map, Some(id)),
+                None => {
+                    let (map, path) = load_map(data)?;
+                    (map, map_id_for_path_in(system, &path))
+                }
+            };
+            Some((data, loaded))
+        });
+        match real_map {
+            Some((data, (map, id))) => {
+                let assets = Self::load_map_assets(data, &map, tile_size, synthetic);
+                (map, id, player_start, assets)
+            }
+            None => {
+                synthetic.extend(["map", "tileset", "tileset texture"]);
+                let tileset = Self::create_synthetic_tileset();
+                let assets = MapAssets {
+                    autotile_textures: vec![None; tileset.auto_tile_files.len()],
+                    tileset,
+                    base_texture: Self::create_synthetic_tileset_texture(tile_size),
+                    event_textures: HashMap::new(),
+                };
+                (
+                    Self::create_synthetic_map(20, 15),
+                    None,
+                    player_start,
+                    assets,
+                )
+            }
+        }
+    }
+
+    /// The hero's sheet: `Game.dat`'s empty default PC graphic is no graphic at all (no stock
+    /// sheet or stand-in is drawn in its place); a sheet that does not load is the synthetic
+    /// one.
+    fn load_player(
+        data: Option<&dyn GameFiles>,
+        game: Option<&WolfGameDat>,
+        synthetic: &mut Vec<&'static str>,
+    ) -> (Option<Texture>, SheetLayout) {
+        let hero_has_no_graphic =
+            data.is_some() && game.is_some_and(|game| game.default_pc_graphic.as_str().is_empty());
+        if hero_has_no_graphic {
+            return (None, SheetLayout::Normal);
+        }
+        let (texture, layout) = data
+            .and_then(|data| load_player_sheet(data, game))
+            .unwrap_or_else(|| {
+                synthetic.push("player sprite");
+                (
+                    Self::create_synthetic_player_texture(24, 32),
+                    SheetLayout::Normal,
+                )
+            });
+        (Some(texture), layout)
     }
 
     /// The tileset and images `map` is drawn with, loaded from `data`. A

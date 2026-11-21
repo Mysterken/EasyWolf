@@ -644,6 +644,10 @@ impl Values {
 
     /// Writes into the component what differs from `shown`, the values it already holds: a
     /// property that is left alone keeps a drag on it going.
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "a flat table: one `put!` line per settings field of the modal"
+    )]
     fn show_in(&self, shown: &Self, ui: &SettingsModal) {
         macro_rules! put {
             ($field:ident, $set:ident) => {
@@ -690,6 +694,10 @@ impl Values {
 
     /// Carries into `settings` what the player changed in the component since `loaded` was
     /// written: only those fields, and a slider lands on the step nearest to where it was left.
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "a flat table: one line per settings field of the modal"
+    )]
     fn edit(&self, loaded: &Self, names: &[String], settings: &mut PlayerSettings) {
         macro_rules! flag {
             ($field:ident, $setting:expr) => {

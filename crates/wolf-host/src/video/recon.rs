@@ -4,6 +4,7 @@
 
 use super::Decoder;
 use super::frame::{FrameHeader, reference_of};
+use super::layout::PlaneLayout;
 
 /// Natural (row-major) position of each zigzag index.
 const INV_ZIGZAG: [usize; 64] = [
@@ -139,6 +140,103 @@ fn vector_offsets(component: i32, divisor: i32) -> (i32, i32) {
     (first, second)
 }
 
+/// The DC values of the left, lower-left, lower and lower-right neighbours of block
+/// `(bx, by)` of `plane`, and which of them count: coded (`coded.0`) from the same reference
+/// frame `rfi` (`coded.1`).
+fn neighbour_dcs(
+    plane: &PlaneLayout,
+    (bcoded, refs): (&[bool], &[u8]),
+    coeffs: &[[i16; 64]],
+    (bx, by): (usize, usize),
+    rfi: u8,
+) -> ([bool; 4], [i32; 4]) {
+    let bw = plane.bw as usize;
+    let mut available = [false; 4];
+    let mut neighbour_dc = [0i32; 4];
+    let positions = [
+        (bx > 0).then(|| (bx.wrapping_sub(1), by)),
+        (bx > 0 && by > 0).then(|| (bx.wrapping_sub(1), by.wrapping_sub(1))),
+        (by > 0).then(|| (bx, by.wrapping_sub(1))),
+        (bx + 1 < bw && by > 0).then(|| (bx + 1, by.wrapping_sub(1))),
+    ];
+    for (k, position) in positions.into_iter().enumerate() {
+        if let Some((nx, ny)) = position {
+            let bj = plane.raster[ny * bw + nx] as usize;
+            if bcoded[bj] && refs[bj] == rfi {
+                available[k] = true;
+                neighbour_dc[k] = i32::from(coeffs[bj][0]);
+            }
+        }
+    }
+    (available, neighbour_dc)
+}
+
+/// The DC predicted from the neighbours that count: weighted, then, when the left,
+/// lower-left and lower neighbours all count, pulled back to the first of the lower, left
+/// and lower-left DCs it strays more than 128 from. `None` when none counts.
+fn predict_dc(available: [bool; 4], neighbour_dc: [i32; 4]) -> Option<i32> {
+    if !available.iter().any(|&a| a) {
+        return None;
+    }
+    let (weights, divisor) = dc_weights(available);
+    let sum: i32 = (0..4)
+        .filter(|&k| available[k])
+        .map(|k| weights[k] * neighbour_dc[k])
+        .sum();
+    let mut pred = sum / divisor;
+    if available[0] && available[1] && available[2] {
+        if (pred - neighbour_dc[2]).abs() > 128 {
+            pred = neighbour_dc[2];
+        } else if (pred - neighbour_dc[0]).abs() > 128 {
+            pred = neighbour_dc[0];
+        } else if (pred - neighbour_dc[1]).abs() > 128 {
+            pred = neighbour_dc[1];
+        }
+    }
+    Some(pred)
+}
+
+/// Writes the 8x8 block at `(x0, y0)` of a plane `width` pixels wide: the prediction plus the
+/// residual, clamped to a byte.
+fn store_block(
+    target: &mut [u8],
+    width: usize,
+    (x0, y0): (usize, usize),
+    pred: &[u8; 64],
+    residual: &[i32; 64],
+) {
+    for r in 0..8 {
+        for c in 0..8 {
+            let value = i32::from(pred[r * 8 + c]) + residual[r * 8 + c];
+            target[(y0 + r) * width + x0 + c] = u8::try_from(value.clamp(0, 255)).unwrap_or(0);
+        }
+    }
+}
+
+/// Filters the edges of coded block `(bx, by)`: its left and bottom edges when it has a
+/// block there, its right and top edges when the block there is not coded (`open`).
+fn filter_block(
+    pixels: &mut [u8],
+    width: usize,
+    (bx, by): (usize, usize),
+    (open_right, open_up): (bool, bool),
+    limit: i32,
+) {
+    let (x0, y0) = (bx * 8, by * 8);
+    if bx > 0 {
+        filter_rows(pixels, width, x0 - 2, y0, limit);
+    }
+    if by > 0 {
+        filter_columns(pixels, width, x0, y0 - 2, limit);
+    }
+    if open_right {
+        filter_rows(pixels, width, x0 + 6, y0, limit);
+    }
+    if open_up {
+        filter_columns(pixels, width, x0, y0 + 6, limit);
+    }
+}
+
 impl Decoder {
     /// Adds the predicted DC value to every coded block's residual DC.
     pub(super) fn undo_dc_prediction(&mut self) {
@@ -161,43 +259,11 @@ impl Decoder {
                         continue;
                     }
                     let rfi = refs[bi];
-                    let mut available = [false; 4];
-                    let mut neighbour_dc = [0i32; 4];
-                    let positions = [
-                        (bx > 0).then(|| (bx.wrapping_sub(1), by)),
-                        (bx > 0 && by > 0).then(|| (bx.wrapping_sub(1), by.wrapping_sub(1))),
-                        (by > 0).then(|| (bx, by.wrapping_sub(1))),
-                        (bx + 1 < bw && by > 0).then(|| (bx + 1, by.wrapping_sub(1))),
-                    ];
-                    for (k, position) in positions.into_iter().enumerate() {
-                        if let Some((nx, ny)) = position {
-                            let bj = plane.raster[ny * bw + nx] as usize;
-                            if self.bcoded[bj] && refs[bj] == rfi {
-                                available[k] = true;
-                                neighbour_dc[k] = i32::from(self.coeffs[bj][0]);
-                            }
-                        }
-                    }
-                    let predicted = if available.iter().any(|&a| a) {
-                        let (weights, divisor) = dc_weights(available);
-                        let sum: i32 = (0..4)
-                            .filter(|&k| available[k])
-                            .map(|k| weights[k] * neighbour_dc[k])
-                            .sum();
-                        let mut pred = sum / divisor;
-                        if available[0] && available[1] && available[2] {
-                            if (pred - neighbour_dc[2]).abs() > 128 {
-                                pred = neighbour_dc[2];
-                            } else if (pred - neighbour_dc[0]).abs() > 128 {
-                                pred = neighbour_dc[0];
-                            } else if (pred - neighbour_dc[1]).abs() > 128 {
-                                pred = neighbour_dc[1];
-                            }
-                        }
-                        pred
-                    } else {
-                        last_dc[usize::from(rfi)]
-                    };
+                    let coded = (self.bcoded.as_slice(), refs.as_slice());
+                    let (available, neighbour_dc) =
+                        neighbour_dcs(plane, coded, &self.coeffs, (bx, by), rfi);
+                    let predicted =
+                        predict_dc(available, neighbour_dc).unwrap_or(last_dc[usize::from(rfi)]);
                     let dc =
                         i32::try_from(wrap16(i64::from(self.coeffs[bi][0]) + i64::from(predicted)))
                             .unwrap_or(0);
@@ -215,49 +281,57 @@ impl Decoder {
                 self.rec[plane].copy_from_slice(&self.prev[plane]);
             }
         }
-        let (halved_x, halved_y) = (self.info.chroma_halved_x(), self.info.chroma_halved_y());
         for bi in 0..self.layout.blocks.len() {
             if !self.bcoded[bi] {
                 continue;
             }
             let block = self.layout.blocks[bi];
             let plane = block.plane;
-            let layout = &self.layout.planes[plane];
-            let (width, height) = (layout.width, layout.height);
+            let width = self.layout.planes[plane].width;
             let mode = self.modes[self.layout.mb_of[bi] as usize];
             let rfi = reference_of(mode);
             let inter = rfi != 0;
             let residual = self.block_residual(bi, plane, inter, header);
             let (x0, y0) = (block.bx as usize * 8, block.by as usize * 8);
-            let mut pred = [128u8; 64];
-            if inter {
-                let reference = if rfi == 1 {
-                    &self.prev[plane]
-                } else {
-                    &self.gold[plane]
-                };
-                let (mx, my) = self.mvs[bi];
-                let sx = if plane > 0 && halved_x { 4 } else { 2 };
-                let sy = if plane > 0 && halved_y { 4 } else { 2 };
-                predict(
-                    reference,
-                    width,
-                    height,
-                    (x0, y0),
-                    (mx, my),
-                    (sx, sy),
-                    &mut pred,
-                );
-            }
-            let target = &mut self.rec[plane];
-            for r in 0..8 {
-                for c in 0..8 {
-                    let value = i32::from(pred[r * 8 + c]) + residual[r * 8 + c];
-                    target[(y0 + r) * width + x0 + c] =
-                        u8::try_from(value.clamp(0, 255)).unwrap_or(0);
-                }
-            }
+            let pred = if inter {
+                self.inter_prediction(bi, plane, rfi, (x0, y0))
+            } else {
+                [128u8; 64]
+            };
+            store_block(&mut self.rec[plane], width, (x0, y0), &pred, &residual);
         }
+    }
+
+    /// The motion-compensated prediction of block `bi` at `(x0, y0)` of `plane`, from the
+    /// previous frame (`rfi` 1) or the golden one.
+    fn inter_prediction(
+        &self,
+        bi: usize,
+        plane: usize,
+        rfi: u8,
+        (x0, y0): (usize, usize),
+    ) -> [u8; 64] {
+        let (halved_x, halved_y) = (self.info.chroma_halved_x(), self.info.chroma_halved_y());
+        let layout = &self.layout.planes[plane];
+        let reference = if rfi == 1 {
+            &self.prev[plane]
+        } else {
+            &self.gold[plane]
+        };
+        let (mx, my) = self.mvs[bi];
+        let sx = if plane > 0 && halved_x { 4 } else { 2 };
+        let sy = if plane > 0 && halved_y { 4 } else { 2 };
+        let mut pred = [128u8; 64];
+        predict(
+            reference,
+            layout.width,
+            layout.height,
+            (x0, y0),
+            (mx, my),
+            (sx, sy),
+            &mut pred,
+        );
+        pred
     }
 
     /// The 8x8 residual of block `bi`.
@@ -299,21 +373,12 @@ impl Decoder {
             let coded = |bx: usize, by: usize| self.bcoded[layout.raster[by * bw + bx] as usize];
             for by in 0..bh {
                 for bx in 0..bw {
-                    if !coded(bx, by) {
-                        continue;
-                    }
-                    let (x0, y0) = (bx * 8, by * 8);
-                    if bx > 0 {
-                        filter_rows(pixels, width, x0 - 2, y0, limit);
-                    }
-                    if by > 0 {
-                        filter_columns(pixels, width, x0, y0 - 2, limit);
-                    }
-                    if bx + 1 < bw && !coded(bx + 1, by) {
-                        filter_rows(pixels, width, x0 + 6, y0, limit);
-                    }
-                    if by + 1 < bh && !coded(bx, by + 1) {
-                        filter_columns(pixels, width, x0, y0 + 6, limit);
+                    if coded(bx, by) {
+                        let open = (
+                            bx + 1 < bw && !coded(bx + 1, by),
+                            by + 1 < bh && !coded(bx, by + 1),
+                        );
+                        filter_block(pixels, width, (bx, by), open, limit);
                     }
                 }
             }

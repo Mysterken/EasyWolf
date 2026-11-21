@@ -2330,22 +2330,7 @@ fn print_map_events(map: &wolf_parsers::WolfMap) {
                     strings
                 );
                 if let Some(route) = &command.route {
-                    let mut speed = i32::from(page.move_speed());
-                    println!("        route flags {:#x}:", route.flags);
-                    for step in &route.commands {
-                        let note = match step.id {
-                            29 => {
-                                speed = step.args.first().copied().unwrap_or(0);
-                                String::new()
-                            }
-                            0..=7 => {
-                                let level = usize::try_from(speed.clamp(0, 6)).unwrap_or(0);
-                                format!(" (speed {speed}: {} ticks per step)", STEP_TICKS[level])
-                            }
-                            _ => String::new(),
-                        };
-                        println!("          {} {:?}{note}", step.id, step.args);
-                    }
+                    print_route(route, i32::from(page.move_speed()));
                 }
             }
         }
@@ -4356,6 +4341,26 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Prints a move route's commands, each move with the ticks a step takes at the speed the
+/// route has set by then (from `speed`, the page's).
+fn print_route(route: &wolf_parsers::command::MovementRoute, mut speed: i32) {
+    println!("        route flags {:#x}:", route.flags);
+    for step in &route.commands {
+        let note = match step.id {
+            29 => {
+                speed = step.args.first().copied().unwrap_or(0);
+                String::new()
+            }
+            0..=7 => {
+                let level = usize::try_from(speed.clamp(0, 6)).unwrap_or(0);
+                format!(" (speed {speed}: {} ticks per step)", STEP_TICKS[level])
+            }
+            _ => String::new(),
+        };
+        println!("          {} {:?}{note}", step.id, step.args);
     }
 }
 

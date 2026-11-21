@@ -113,14 +113,7 @@ impl Layout {
             for sby in 0..bh.div_ceil(4) {
                 for sbx in 0..bw.div_ceil(4) {
                     let first = u32::try_from(blocks.len()).unwrap_or(u32::MAX);
-                    for (dx, dy) in HILBERT {
-                        let (bx, by) = (sbx * 4 + dx, sby * 4 + dy);
-                        if bx < bw && by < bh {
-                            raster[(by * bw + bx) as usize] =
-                                u32::try_from(blocks.len()).unwrap_or(u32::MAX);
-                            blocks.push(Block { plane, bx, by });
-                        }
-                    }
+                    push_superblock(&mut blocks, &mut raster, (plane, bw, bh), (sbx, sby));
                     let count = u32::try_from(blocks.len()).unwrap_or(u32::MAX) - first;
                     superblocks.push((first, count));
                 }
@@ -149,45 +142,72 @@ impl Layout {
     fn build_macroblocks(&mut self, info: &Info) {
         let (hs, vs) = (info.chroma_halved_x(), info.chroma_halved_y());
         let (mbw, mbh) = (info.mb_width, info.mb_height);
+        let chroma_step = (if hs { 1 } else { 2 }, if vs { 1 } else { 2 });
         for sby in 0..mbh.div_ceil(2) {
             for sbx in 0..mbw.div_ceil(2) {
                 for (ox, oy) in MB_ORDER {
                     let (mx, my) = (sbx * 2 + ox, sby * 2 + oy);
-                    if mx >= mbw || my >= mbh {
-                        continue;
+                    if mx < mbw && my < mbh {
+                        let mb = self.macroblock((mx, my), chroma_step);
+                        self.claim(&mb);
+                        self.macroblocks.push(mb);
                     }
-                    let at = |plane: usize, bx: u32, by: u32| {
-                        let layout = &self.planes[plane];
-                        layout.raster[(by * layout.bw + bx) as usize]
-                    };
-                    let mut mb = MbBlocks::default();
-                    for (k, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                        mb.luma[k] = at(0, mx * 2 + dx, my * 2 + dy);
-                    }
-                    let xs = if hs { 1 } else { 2 };
-                    let ys = if vs { 1 } else { 2 };
-                    for plane in 1..3 {
-                        let mut count = 0;
-                        for cy in 0..ys {
-                            for cx in 0..xs {
-                                mb.chroma[plane - 1][count] = at(plane, mx * xs + cx, my * ys + cy);
-                                count += 1;
-                            }
-                        }
-                        mb.chroma_count = count;
-                    }
-                    let mbi = u32::try_from(self.macroblocks.len()).unwrap_or(u32::MAX);
-                    for &bi in &mb.luma {
-                        self.mb_of[bi as usize] = mbi;
-                    }
-                    for plane in &mb.chroma {
-                        for &bi in &plane[..mb.chroma_count] {
-                            self.mb_of[bi as usize] = mbi;
-                        }
-                    }
-                    self.macroblocks.push(mb);
                 }
             }
+        }
+    }
+
+    /// The blocks of macroblock `(mx, my)`: its four luma blocks, and `xs` × `ys` blocks of
+    /// each chroma plane (`chroma_step`).
+    fn macroblock(&self, (mx, my): (u32, u32), (xs, ys): (u32, u32)) -> MbBlocks {
+        let at = |plane: usize, bx: u32, by: u32| {
+            let layout = &self.planes[plane];
+            layout.raster[(by * layout.bw + bx) as usize]
+        };
+        let mut mb = MbBlocks::default();
+        for (k, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+            mb.luma[k] = at(0, mx * 2 + dx, my * 2 + dy);
+        }
+        for plane in 1..3 {
+            let mut count = 0;
+            for cy in 0..ys {
+                for cx in 0..xs {
+                    mb.chroma[plane - 1][count] = at(plane, mx * xs + cx, my * ys + cy);
+                    count += 1;
+                }
+            }
+            mb.chroma_count = count;
+        }
+        mb
+    }
+
+    /// Marks the blocks of `mb` as those of the next macroblock.
+    fn claim(&mut self, mb: &MbBlocks) {
+        let mbi = u32::try_from(self.macroblocks.len()).unwrap_or(u32::MAX);
+        for &bi in &mb.luma {
+            self.mb_of[bi as usize] = mbi;
+        }
+        for plane in &mb.chroma {
+            for &bi in &plane[..mb.chroma_count] {
+                self.mb_of[bi as usize] = mbi;
+            }
+        }
+    }
+}
+
+/// Pushes the blocks of superblock `(sbx, sby)` of `plane` (`bw` × `bh` blocks) in Hilbert
+/// order, noting each one's index in the plane's raster.
+fn push_superblock(
+    blocks: &mut Vec<Block>,
+    raster: &mut [u32],
+    (plane, bw, bh): (usize, u32, u32),
+    (sbx, sby): (u32, u32),
+) {
+    for (dx, dy) in HILBERT {
+        let (bx, by) = (sbx * 4 + dx, sby * 4 + dy);
+        if bx < bw && by < bh {
+            raster[(by * bw + bx) as usize] = u32::try_from(blocks.len()).unwrap_or(u32::MAX);
+            blocks.push(Block { plane, bx, by });
         }
     }
 }

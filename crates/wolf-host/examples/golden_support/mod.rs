@@ -563,22 +563,27 @@ impl Judge {
         let mut sums = Vec::with_capacity(self.tolerance.len());
         for by in (0..self.height).step_by(block) {
             for bx in (0..width).step_by(block) {
-                let mut sum = [0i32; 3];
-                for y in by..(by + block).min(self.height) {
-                    for x in bx..(bx + block).min(width) {
-                        let i = y * width + x;
-                        if !self.volatile[i] {
-                            let pixel = &raw[i * 4..i * 4 + 3];
-                            sum[0] += i32::from(pixel[0]);
-                            sum[1] += i32::from(pixel[1]);
-                            sum[2] += i32::from(pixel[2]);
-                        }
-                    }
-                }
-                sums.push(sum);
+                sums.push(self.block_sum(raw, (bx, by)));
             }
         }
         sums
+    }
+
+    /// The colour sum of the judged pixels of the block at `(bx, by)` of `raw` (RGBA).
+    fn block_sum(&self, raw: &[u8], (bx, by): (usize, usize)) -> [i32; 3] {
+        let (width, block) = (self.width, BLOCK as usize);
+        let mut sum = [0i32; 3];
+        for y in by..(by + block).min(self.height) {
+            for i in (bx..(bx + block).min(width)).map(|x| y * width + x) {
+                if !self.volatile[i] {
+                    let pixel = &raw[i * 4..i * 4 + 3];
+                    sum[0] += i32::from(pixel[0]);
+                    sum[1] += i32::from(pixel[1]);
+                    sum[2] += i32::from(pixel[2]);
+                }
+            }
+        }
+        sum
     }
 
     /// The misses of `engine` against `native` (the [`Score::misses`] of [`score_with`]), or `None`
@@ -1265,19 +1270,13 @@ mod tests {
         let golden = solid(100, 100, BLACK);
         let mut engine = golden.clone();
         // Whole 4 x 4 white blocks (16 px each, mean 255), so nothing is forgiven.
-        let mut left = misses;
-        'fill: for by in (0..100).step_by(4) {
-            for bx in (0..100).step_by(4) {
-                for y in by..by + 4 {
-                    for x in bx..bx + 4 {
-                        if left == 0 {
-                            break 'fill;
-                        }
-                        engine.put_pixel(x, y, WHITE);
-                        left -= 1;
-                    }
-                }
-            }
+        let blocks = (0..100u32)
+            .step_by(4)
+            .flat_map(|by| (0..100u32).step_by(4).map(move |bx| (bx, by)));
+        let pixels = blocks
+            .flat_map(|(bx, by)| (by..by + 4).flat_map(move |y| (bx..bx + 4).map(move |x| (x, y))));
+        for (x, y) in pixels.take(misses as usize) {
+            engine.put_pixel(x, y, WHITE);
         }
         (engine, golden)
     }

@@ -492,7 +492,20 @@ impl EngineHost {
     /// nothing is to be drawn over it: a frozen screen, or a transition's
     /// first run.
     pub(super) fn render_scene(&mut self) -> bool {
-        // A frozen screen is not drawn: the frame kept shows.
+        if self.render_held_frame() {
+            return false;
+        }
+        let (shaken, extended_camera) = self.draw_world();
+        self.draw_scene_overlays(&shaken, extended_camera.as_ref());
+        self.draw_screen_pictures();
+        true
+    }
+
+    /// Shows what stands in for the scene, `true` when it does: a frozen screen is not drawn
+    /// (the frame kept shows), and command 130 mode 2's first run shows nothing but the
+    /// transition, over the cleared screen (the engine's clear color; provisional, Game.exe's
+    /// clear was not confirmed).
+    fn render_held_frame(&mut self) -> bool {
         if self.events.world.screen_transition.frozen
             && let Some(frozen) = &self.frozen_frame
         {
@@ -501,100 +514,42 @@ impl EngineHost {
             } else {
                 self.framebuffer.clone_from(frozen);
             }
-            return false;
+            return true;
         }
-        // Command 130 mode 2's first run: nothing but the
-        // transition, over the cleared screen (the engine's clear color;
-        // provisional, Game.exe's clear was not confirmed).
         if self.events.world.screen_transition.hides_scene() {
             self.framebuffer.clear(self.clear_color);
             self.upscale_scene();
             self.draw_transition();
-            return false;
+            return true;
         }
-        let events = &self.events;
-        let diagonal_sprites = events.character_settings.diagonal_sprites;
-        let pattern_count = u32::from(events.character_settings.pattern_count);
+        false
+    }
+
+    /// Draws the map, its characters and the pictures inside the scene, toned, into the game's
+    /// frame (or the wide scene of "Extend Map"). Returns the shaken camera and the wide one.
+    fn draw_world(&mut self) -> (Camera2D, Option<Camera2D>) {
+        let (shaken, extended_camera) = self.scene_cameras();
         // Last frame's list, emptied, for its allocation.
         let mut entities = recycle(std::mem::take(&mut self.entity_scratch));
-        event_entities_into(
+        collect_characters(
             &mut entities,
-            (&self.map.events, &self.events.actors),
-            |index, event| events.shown_page_index_at(index, event),
-            (&self.event_textures, &self.shadow_textures),
-            self.tile_size,
-            diagonal_sprites,
+            &CharacterSprites {
+                map: &self.map,
+                tileset: &self.tileset,
+                events: &self.events,
+                event_textures: &self.event_textures,
+                player: &self.player,
+                player_texture: self.player_texture.as_ref(),
+                leader_layout: self.leader_layout,
+                followers: (
+                    &self.follower_sprites,
+                    &self.follower_textures,
+                    &self.follower_layouts,
+                ),
+                shadow_textures: &self.shadow_textures,
+                tile_size: self.tile_size,
+            },
         );
-        for entity in &mut entities {
-            entity.pattern_count = pattern_count;
-        }
-        // The hero's shadow is number 0 (every character's
-        // starts as one zero byte).
-        let hero = &self.events.hero;
-        let shadow = self
-            .shadow_textures
-            .first()
-            .and_then(Option::as_ref)
-            .map(|texture| Shadow {
-                texture,
-                height: hero.height,
-            });
-        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
-        // The followers are drawn while the hero is, among the other
-        // characters by depth, with the hero's shadow image. Game.exe draws them
-        // from the last slot to the first, then the hero (ids -7 to -2), so on a
-        // shared feet row each is over the one behind it in the party; the list
-        // order is that order, which the stable depth sort keeps.
-        if hero.opacity > 0 {
-            for (slot, follower) in self.player.followers.iter().enumerate().rev() {
-                if self.follower_sprites[slot].is_empty() {
-                    continue;
-                }
-                let Some(texture) = self.follower_textures[slot].as_ref() else {
-                    continue;
-                };
-                let opacity = self
-                    .events
-                    .follower_actor(slot)
-                    .map_or(hero.opacity, |actor| actor.opacity);
-                if opacity == 0 {
-                    continue;
-                }
-                let shadow = self
-                    .shadow_textures
-                    .first()
-                    .and_then(Option::as_ref)
-                    .map(|texture| Shadow { texture, height: 0 });
-                entities.push(
-                    RenderEntity::follower(follower, texture, self.tile_size)
-                        .with_opacity(opacity)
-                        .with_diagonal_sprites(diagonal_sprites)
-                        .with_pattern_count(pattern_count)
-                        .with_layout(self.follower_layouts[slot])
-                        .with_lift_and_shadow(0, shadow),
-                );
-            }
-        }
-        // No graphic or no opacity: neither the hero nor its shadow. Last of the
-        // characters, so on a feet row it shares the hero is in front.
-        if let Some(texture) = self.player_texture.as_ref().filter(|_| hero.opacity > 0) {
-            entities.push(
-                RenderEntity::player(&self.player, texture, self.tile_size)
-                    .with_opacity(hero.opacity)
-                    .with_rest_pattern(hero.pattern)
-                    .with_diagonal_sprites(diagonal_sprites)
-                    .with_pattern_count(pattern_count)
-                    .with_layout(self.leader_layout)
-                    .with_effects(&hero.effects)
-                    .with_lift_and_shadow(hero.lift(tile_size), shadow),
-            );
-        }
-        // A character on a square (□) tile wades: its feet draw half see-through.
-        let ground = MapCollision::new(&self.map, &self.tileset);
-        for entity in &mut entities {
-            let (x, y) = entity.tile(self.tile_size);
-            entity.bush = ground.has_square(x, y);
-        }
         let (fog_blend, fog_alpha_value) = self.fog_blend();
         let scene = Scene {
             tilemap: TileMapView {
@@ -626,21 +581,131 @@ impl EngineHost {
                     alpha: fog_alpha_value,
                 }),
         };
-        // The screen shake moves the map and its characters.
+        self.set_font_variables();
+        // Not borrowed from `self`, which the drawing needs.
+        let font_engine = Rc::clone(&self.fonts);
+        let fonts = font_engine.borrow();
+        let scroll = self.picture_scroll();
+        // Field by field, not through `&self`: the frames are written while it is held.
+        let inside = PictureLayer {
+            fonts: &fonts,
+            pictures: &self.events.world.pictures,
+            textures: &self.picture_textures,
+            images: &self.inline_images,
+            scroll,
+            origin: (0, 0),
+            scale: 1,
+            order: self.picture_order,
+            bilinear: self.picture_bilinear,
+            bilinear_cache: Some(&self.bilinear_cache),
+            text_cache: Some(&self.text_cache),
+        };
+        let zoom = &self.events.world.map_zoom;
+        let nominal = (self.framebuffer.width, self.framebuffer.height);
+        draw_scene_frame(
+            (&mut self.framebuffer, &mut self.extended_scene),
+            &scene,
+            inside,
+            &SceneFrame {
+                shaken: &shaken,
+                wide: extended_camera.as_ref(),
+                nominal,
+                clear_color: self.clear_color,
+                tone: self.events.world.screen_tone.offsets(),
+                order: self.picture_order,
+                zoom: (zoom.center(), zoom.percent()),
+                bilinear: self.picture_bilinear,
+            },
+        );
+        self.entity_scratch = recycle(entities);
+        (shaken, extended_camera)
+    }
+
+    /// The cameras the scene is drawn with: the camera moved by the screen shake (which moves
+    /// the map and its characters), and the wide camera of "Extend Map" around it (none while
+    /// the map is zoomed).
+    fn scene_cameras(&self) -> (Camera2D, Option<Camera2D>) {
+        let zoom = &self.events.world.map_zoom;
+        let nominal = (self.framebuffer.width, self.framebuffer.height);
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
-        let shake = self.events.world.screen_shake.offset(tile_size);
+        let shaken = self
+            .camera
+            .shifted(self.events.world.screen_shake.offset(tile_size));
+        let extended = extended_view(
+            self.extend_aspect.filter(|_| zoom.is_neutral()),
+            nominal,
+            &shaken,
+        );
+        (shaken, extended)
+    }
+
+    /// The map scroll the pictures linked to it follow: the camera, in whole pixels.
+    fn picture_scroll(&self) -> (i32, i32) {
+        #[allow(clippy::cast_possible_truncation)]
+        let scroll = (self.camera.x as i32, self.camera.y as i32);
+        scroll
+    }
+
+    /// The text shadow and the font thickness the fonts read from their system variables.
+    fn set_font_variables(&self) {
         self.fonts
             .borrow_mut()
             .set_shadow_variable(self.system_var(SYSTEM_TEXT_SHADOW));
         self.fonts
             .borrow_mut()
             .set_thickness_variable(self.system_var(SYSTEM_FONT_THICKNESS));
-        // Not borrowed from `self`, which the transition drawing needs.
+    }
+
+    /// Over the drawn scene: the tap's pulse (over the map, under the pictures and windows),
+    /// the developer overlays, then the game's frame cut from the wide scene.
+    fn draw_scene_overlays(&mut self, shaken: &Camera2D, wide: Option<&Camera2D>) {
+        let nominal = (self.framebuffer.width, self.framebuffer.height);
+        if let Some(ring) = &self.tap_ring {
+            let zoom = &self.events.world.map_zoom;
+            let zoom = (zoom.center(), zoom.percent());
+            match (self.extended_scene.as_mut(), wide) {
+                (Some(frame), Some(camera)) => ring.draw(frame, camera, zoom),
+                _ => ring.draw(&mut self.framebuffer, shaken, zoom),
+            }
+        }
+        if self.show_collision || self.show_event_ids {
+            match (self.extended_scene.take(), wide) {
+                (Some(mut frame), Some(camera)) => {
+                    self.draw_debug_overlays(&mut frame, camera);
+                    self.extended_scene = Some(frame);
+                }
+                _ => {
+                    let mut frame =
+                        std::mem::replace(&mut self.framebuffer, FrameBuffer::new(0, 0));
+                    self.draw_debug_overlays(&mut frame, shaken);
+                    self.framebuffer = frame;
+                }
+            }
+        }
+        if let (Some(wide), Some(frame)) = (wide, self.extended_scene.as_ref()) {
+            // The game's frame is the middle of the wide scene, which is all of it drawn.
+            let (left, top) = extended_inset(wide, nominal);
+            self.framebuffer.copy_region_from(
+                frame,
+                u32::try_from(left).unwrap_or(0),
+                u32::try_from(top).unwrap_or(0),
+            );
+        }
+    }
+
+    /// The screen-space pictures (from ID 0) and the flash, on the frame shown. Game.exe draws
+    /// the pictures on its presentation surface: their text is rasterized at its size there.
+    fn draw_screen_pictures(&mut self) {
+        // Not `upscale_scene`: the layer borrows the pictures.
+        if self.ui_scale > 1 {
+            self.framebuffer
+                .upscale_into(self.ui_scale, &mut self.presentation);
+        }
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
-        #[allow(clippy::cast_possible_truncation)]
-        let scroll = (self.camera.x as i32, self.camera.y as i32);
-        let layer = |scale| PictureLayer {
+        let scroll = self.picture_scroll();
+        let scale = self.ui_scale;
+        let layer = PictureLayer {
             fonts: &fonts,
             pictures: &self.events.world.pictures,
             textures: &self.picture_textures,
@@ -653,125 +718,15 @@ impl EngineHost {
             bilinear_cache: Some(&self.bilinear_cache),
             text_cache: Some(&self.text_cache),
         };
-        let zoom = &self.events.world.map_zoom;
-        let nominal = (self.framebuffer.width, self.framebuffer.height);
-        let shaken = self.camera.shifted(shake);
-        let tone = self.events.world.screen_tone.offsets();
-        let extended_camera = extended_view(
-            self.extend_aspect.filter(|_| zoom.is_neutral()),
-            nominal,
-            &shaken,
-        );
-        // With "Extend Map" the wide scene is drawn once, pictures inside it included, and toned
-        // once; its middle is the game's frame. Without it the frame itself is drawn.
-        if let Some(wide) = &extended_camera {
-            let inset = extended_inset(wide, nominal);
-            let inside = layer(1).with_origin(inset);
-            draw_extended_scene(
-                &mut self.extended_scene,
-                wide,
-                inset,
-                &shaken,
-                &scene,
-                self.clear_color,
-                &inside,
-                tone,
-            );
-        } else {
-            self.extended_scene = None;
-            if self.picture_order == PictureOrder::AfterScene {
-                // Ver 2: the seven picture layers are drawn inside the scene,
-                // at the scene's own resolution, and the zoom scales the map
-                // around them. The screen tone reaches them with the map.
-                let inside = layer(1);
-                let mut pictures =
-                    |dest: &mut FrameBuffer, slot: PictureSlot| inside.draw(dest, slot);
-                render_scene_stacked(
-                    &mut self.framebuffer,
-                    &shaken,
-                    &scene,
-                    self.clear_color,
-                    &mut PictureStack {
-                        pictures: &mut pictures,
-                        zoom: Some((zoom.center(), zoom.percent())),
-                        bilinear_zoom: self.picture_bilinear,
-                    },
-                );
-            } else {
-                // The pictures inside the scene are drawn at the scene's own
-                // resolution, which Game.exe's screen buffer is; the zoom
-                // scales the map around them.
-                let inside = layer(1);
-                let mut behind =
-                    |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::BehindGround);
-                let mut over = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::OverGround);
-                render_scene_with(
-                    &mut self.framebuffer,
-                    &shaken,
-                    &scene,
-                    self.clear_color,
-                    &mut SceneInsets {
-                        behind_ground: &mut behind,
-                        over_ground: &mut over,
-                        zoom: Some((zoom.center(), zoom.percent())),
-                        bilinear_zoom: self.picture_bilinear,
-                    },
-                );
-            }
-            // The scene, its map-object pictures (negative IDs) included, is
-            // tinted; the screen-space pictures (from 0, drawn below) are not.
-            apply_screen_tone(&mut self.framebuffer, tone);
-        }
-        // The tap's pulse is over the map, under the pictures and windows.
-        if let Some(ring) = &self.tap_ring {
-            let zoom = (zoom.center(), zoom.percent());
-            match (self.extended_scene.as_mut(), &extended_camera) {
-                (Some(frame), Some(camera)) => ring.draw(frame, camera, zoom),
-                _ => ring.draw(&mut self.framebuffer, &shaken, zoom),
-            }
-        }
-        if self.show_collision || self.show_event_ids {
-            match (self.extended_scene.take(), &extended_camera) {
-                (Some(mut frame), Some(camera)) => {
-                    self.draw_debug_overlays(&mut frame, camera);
-                    self.extended_scene = Some(frame);
-                }
-                _ => {
-                    let mut frame =
-                        std::mem::replace(&mut self.framebuffer, FrameBuffer::new(0, 0));
-                    self.draw_debug_overlays(&mut frame, &shaken);
-                    self.framebuffer = frame;
-                }
-            }
-        }
-        if let (Some(wide), Some(frame)) = (&extended_camera, self.extended_scene.as_ref()) {
-            // The game's frame is the middle of the wide scene, which is all of it drawn.
-            let (left, top) = extended_inset(wide, nominal);
-            self.framebuffer.copy_region_from(
-                frame,
-                u32::try_from(left).unwrap_or(0),
-                u32::try_from(top).unwrap_or(0),
-            );
-        }
-        // Game.exe draws the pictures on its presentation surface:
-        // their text is rasterized at its size there.
-        // Not `upscale_scene`: `layer` borrows the pictures.
-        if self.ui_scale > 1 {
-            self.framebuffer
-                .upscale_into(self.ui_scale, &mut self.presentation);
-        }
-        let scale = self.ui_scale;
         let shown = if scale > 1 {
             &mut self.presentation
         } else {
             &mut self.framebuffer
         };
-        layer(scale).draw(shown, PictureSlot::AfterScene);
+        layer.draw(shown, PictureSlot::AfterScene);
         if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
             apply_screen_flash(shown, color, alpha);
         }
-        self.entity_scratch = recycle(entities);
-        true
     }
 
     /// The developer overlays over a scene drawn with `camera` into `frame`: the tiles the hero
@@ -836,6 +791,33 @@ impl EngineHost {
         }
     }
 
+    /// The frame the windows are drawn on: the presentation when it is enlarged, else the
+    /// game's frame.
+    fn shown_frame_mut(&mut self) -> &mut FrameBuffer {
+        if self.ui_scale > 1 {
+            &mut self.presentation
+        } else {
+            &mut self.framebuffer
+        }
+    }
+
+    /// The open text input box: its entry, its place (system variables of the keyboard
+    /// input's position) and its colors from the window skin.
+    fn key_input_view(&self) -> Option<(&TextEntry, (i32, i32), EntryColors)> {
+        let entry = self.text_entry.as_ref()?;
+        let skin = &self.window_skin;
+        let colors = EntryColors {
+            text: skin.text_color(KEY_INPUT_TEXT_ROW),
+            ime_bg: skin.text_colors.get(KEY_INPUT_IME_ROW).copied(),
+            underline: skin.text_color(KEY_INPUT_UNDERLINE_ROW),
+        };
+        let at = (
+            self.system_var(SYSTEM_KEYBOARD_INPUT_X),
+            self.system_var(SYSTEM_KEYBOARD_INPUT_Y),
+        );
+        Some((entry, at, colors))
+    }
+
     /// The message and choice windows and the input box, over the frame
     /// shown.
     pub(super) fn render_windows(&mut self) {
@@ -846,14 +828,7 @@ impl EngineHost {
         let retro = self.ui_scale > 1 && self.fonts.borrow().font_mode() == FontMode::Retro;
         let enlargement = self.ui_scale;
         let scale = if retro { 1 } else { enlargement };
-        let mut target = std::mem::replace(
-            if enlargement > 1 {
-                &mut self.presentation
-            } else {
-                &mut self.framebuffer
-            },
-            FrameBuffer::new(0, 0),
-        );
+        let mut target = std::mem::replace(self.shown_frame_mut(), FrameBuffer::new(0, 0));
         // The logical frame and its copy are last frame's, for their allocations.
         let (mut logical, mut before) = std::mem::take(&mut self.retro_frames);
         let presentation = retro.then(|| {
@@ -884,19 +859,7 @@ impl EngineHost {
             fonts: &fonts,
             scale,
         };
-        let key_input = self.text_entry.as_ref().map(|entry| {
-            let skin = &self.window_skin;
-            let colors = EntryColors {
-                text: skin.text_color(KEY_INPUT_TEXT_ROW),
-                ime_bg: skin.text_colors.get(KEY_INPUT_IME_ROW).copied(),
-                underline: skin.text_color(KEY_INPUT_UNDERLINE_ROW),
-            };
-            let at = (
-                self.system_var(SYSTEM_KEYBOARD_INPUT_X),
-                self.system_var(SYSTEM_KEYBOARD_INPUT_Y),
-            );
-            (entry, at, colors)
-        });
+        let key_input = self.key_input_view();
         let draw = |target: &mut FrameBuffer| {
             if let Some((entry, at, colors)) = &key_input {
                 let composition = entry.composition();
@@ -958,11 +921,7 @@ impl EngineHost {
         drop(fonts);
         self.retro_frames = kept;
         self.deferred_glyphs = glyphs;
-        *(if enlargement > 1 {
-            &mut self.presentation
-        } else {
-            &mut self.framebuffer
-        }) = target;
+        *self.shown_frame_mut() = target;
     }
 }
 
@@ -988,6 +947,191 @@ pub(super) fn extended_inset(wide: &Camera2D, nominal: (u32, u32)) -> (i32, i32)
         half(wide.viewport_width, nominal.0),
         half(wide.viewport_height, nominal.1),
     )
+}
+
+/// The characters as the scene draws them: the map's events (their pages and sheets), the
+/// hero, the followers (their sprites, sheets and layouts) and the shadow images.
+struct CharacterSprites<'a> {
+    map: &'a WolfMap,
+    tileset: &'a WolfTileSet,
+    events: &'a EventRunner,
+    event_textures: &'a HashMap<String, Texture>,
+    player: &'a Player,
+    player_texture: Option<&'a Texture>,
+    leader_layout: SheetLayout,
+    followers: (
+        &'a [String; FOLLOWER_COUNT],
+        &'a [Option<Texture>; FOLLOWER_COUNT],
+        &'a [SheetLayout; FOLLOWER_COUNT],
+    ),
+    shadow_textures: &'a [Option<Texture>],
+    tile_size: u32,
+}
+
+/// The scene's characters: the events with a page shown, then the party. Every character
+/// takes the pattern count, and one on a square (□) tile wades: its feet draw half
+/// see-through.
+fn collect_characters<'a>(entities: &mut Vec<RenderEntity<'a>>, sprites: &CharacterSprites<'a>) {
+    let events = sprites.events;
+    let diagonal_sprites = events.character_settings.diagonal_sprites;
+    let pattern_count = u32::from(events.character_settings.pattern_count);
+    event_entities_into(
+        entities,
+        (&sprites.map.events, &events.actors),
+        |index, event| events.shown_page_index_at(index, event),
+        (sprites.event_textures, sprites.shadow_textures),
+        sprites.tile_size,
+        diagonal_sprites,
+    );
+    push_party(entities, sprites, (diagonal_sprites, pattern_count));
+    let ground = MapCollision::new(sprites.map, sprites.tileset);
+    for entity in entities.iter_mut() {
+        entity.pattern_count = pattern_count;
+        let (x, y) = entity.tile(sprites.tile_size);
+        entity.bush = ground.has_square(x, y);
+    }
+}
+
+/// Adds the party to the scene's characters. The followers are drawn while the hero is,
+/// among the other characters by depth, with the hero's shadow image. Game.exe draws them
+/// from the last slot to the first, then the hero (ids -7 to -2), so on a shared feet row
+/// each is over the one behind it in the party; the list order is that order, which the
+/// stable depth sort keeps. No graphic or no opacity: neither the hero nor its shadow. The
+/// tuple is the looks every character shares (diagonal sprites, pattern count).
+fn push_party<'a>(
+    entities: &mut Vec<RenderEntity<'a>>,
+    party: &CharacterSprites<'a>,
+    (diagonal_sprites, pattern_count): (bool, u32),
+) {
+    let hero = &party.events.hero;
+    let (sprites, textures, layouts) = party.followers;
+    // The hero's shadow is number 0 (every character's starts as one zero
+    // byte).
+    let shadow_of = |height: i32| {
+        party
+            .shadow_textures
+            .first()
+            .and_then(Option::as_ref)
+            .map(|texture| Shadow { texture, height })
+    };
+    if hero.opacity > 0 {
+        for (slot, follower) in party.player.followers.iter().enumerate().rev() {
+            if sprites[slot].is_empty() {
+                continue;
+            }
+            let Some(texture) = textures[slot].as_ref() else {
+                continue;
+            };
+            let opacity = party
+                .events
+                .follower_actor(slot)
+                .map_or(hero.opacity, |actor| actor.opacity);
+            if opacity == 0 {
+                continue;
+            }
+            entities.push(
+                RenderEntity::follower(follower, texture, party.tile_size)
+                    .with_opacity(opacity)
+                    .with_diagonal_sprites(diagonal_sprites)
+                    .with_pattern_count(pattern_count)
+                    .with_layout(layouts[slot])
+                    .with_lift_and_shadow(0, shadow_of(0)),
+            );
+        }
+    }
+    // Last of the characters, so on a feet row it shares the hero is in front.
+    if let Some(texture) = party.player_texture.filter(|_| hero.opacity > 0) {
+        let tile_size = i32::try_from(party.tile_size).unwrap_or(i32::MAX);
+        entities.push(
+            RenderEntity::player(party.player, texture, party.tile_size)
+                .with_opacity(hero.opacity)
+                .with_rest_pattern(hero.pattern)
+                .with_diagonal_sprites(diagonal_sprites)
+                .with_pattern_count(pattern_count)
+                .with_layout(party.leader_layout)
+                .with_effects(&hero.effects)
+                .with_lift_and_shadow(hero.lift(tile_size), shadow_of(hero.height)),
+        );
+    }
+}
+
+/// How the scene is drawn this frame: the shaken camera and the wide one of "Extend Map",
+/// the game's frame size, the clear color, the screen tone, the picture order, the map zoom
+/// and whether stretched pictures are filtered.
+struct SceneFrame<'a> {
+    shaken: &'a Camera2D,
+    wide: Option<&'a Camera2D>,
+    nominal: (u32, u32),
+    clear_color: Color,
+    tone: [i32; 3],
+    order: PictureOrder,
+    zoom: ((i32, i32), i32),
+    bilinear: bool,
+}
+
+/// Draws `scene` with the pictures inside it (`inside`) and tones it. With "Extend Map"
+/// the wide scene is drawn once, pictures inside it included, and toned once; its middle is
+/// the game's frame. Without it the frame itself is drawn.
+fn draw_scene_frame(
+    (framebuffer, extended): (&mut FrameBuffer, &mut Option<FrameBuffer>),
+    scene: &Scene<'_>,
+    inside: PictureLayer<'_>,
+    frame: &SceneFrame<'_>,
+) {
+    if let Some(wide) = frame.wide {
+        let inset = extended_inset(wide, frame.nominal);
+        let inside = inside.with_origin(inset);
+        draw_extended_scene(
+            extended,
+            wide,
+            inset,
+            frame.shaken,
+            scene,
+            frame.clear_color,
+            &inside,
+            frame.tone,
+        );
+        return;
+    }
+    *extended = None;
+    if frame.order == PictureOrder::AfterScene {
+        // Ver 2: the seven picture layers are drawn inside the scene,
+        // at the scene's own resolution, and the zoom scales the map
+        // around them. The screen tone reaches them with the map.
+        let mut pictures = |dest: &mut FrameBuffer, slot: PictureSlot| inside.draw(dest, slot);
+        render_scene_stacked(
+            framebuffer,
+            frame.shaken,
+            scene,
+            frame.clear_color,
+            &mut PictureStack {
+                pictures: &mut pictures,
+                zoom: Some(frame.zoom),
+                bilinear_zoom: frame.bilinear,
+            },
+        );
+    } else {
+        // The pictures inside the scene are drawn at the scene's own
+        // resolution, which Game.exe's screen buffer is; the zoom
+        // scales the map around them.
+        let mut behind = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::BehindGround);
+        let mut over = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::OverGround);
+        render_scene_with(
+            framebuffer,
+            frame.shaken,
+            scene,
+            frame.clear_color,
+            &mut SceneInsets {
+                behind_ground: &mut behind,
+                over_ground: &mut over,
+                zoom: Some(frame.zoom),
+                bilinear_zoom: frame.bilinear,
+            },
+        );
+    }
+    // The scene, its map-object pictures (negative IDs) included, is
+    // tinted; the screen-space pictures (from 0, drawn below) are not.
+    apply_screen_tone(framebuffer, frame.tone);
 }
 
 /// Draws the map scene past the game's frame for [`EngineHost::extended_frame`] into `slot` with

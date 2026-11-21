@@ -272,10 +272,7 @@ pub(crate) fn ingest_with<T>(
     ));
 
     let mut loaded = IngestedRest::default();
-    let mut png_icons: Vec<(usize, Vec<u8>)> = Vec::new();
-    // Per game folder: the loose `.ico` files, by name.
-    let mut ico_icons: Vec<(usize, String, Vec<u8>)> = Vec::new();
-    let mut executables: Vec<(usize, usize)> = Vec::new();
+    let mut found = FoundIcons::default();
     for (index, entry) in entries.iter_mut().enumerate() {
         match layout.role(&entry.path) {
             Some(Role::Data(relative)) => {
@@ -283,18 +280,10 @@ pub(crate) fn ingest_with<T>(
                     continue;
                 };
                 // The folder's own `icon.png` also stands for the game.
-                let name = file_name(&entry.path);
-                let game_dir = layout.game_dir(dir_of(&entry.path));
-                let png_dir = game_dir.filter(|_| name.eq_ignore_ascii_case(ICON_PNG));
-                let ico_dir = game_dir.filter(|_| is_icon_ico(name));
-                let wanted = png_dir.or(ico_dir);
-                let bytes = store(relative, item, wanted.is_some(), &mut read)?;
+                let icon = DataIcon::of(&layout, &entry.path);
+                let bytes = store(relative, item, icon.is_wanted(), &mut read)?;
                 if let Some(bytes) = bytes {
-                    if let Some(dir) = png_dir {
-                        png_icons.push((dir, bytes));
-                    } else if let Some(dir) = ico_dir {
-                        ico_icons.push((dir, name.to_owned(), bytes));
-                    }
+                    found.keep(icon, bytes);
                 }
             }
             Some(Role::Font) => {
@@ -306,37 +295,64 @@ pub(crate) fn ingest_with<T>(
                 if let Some(item) = entry.item.take() {
                     let bytes = read(item)?;
                     refuse_protected_payload(&entry.path, &bytes)?;
-                    png_icons.push((dir, bytes));
+                    found.png.push((dir, bytes));
                 }
             }
             Some(Role::IconIco(dir)) => {
                 if let Some(item) = entry.item.take() {
                     let bytes = read(item)?;
                     refuse_protected_payload(&entry.path, &bytes)?;
-                    ico_icons.push((dir, file_name(&entry.path).to_owned(), bytes));
+                    found
+                        .ico
+                        .push((dir, file_name(&entry.path).to_owned(), bytes));
                 }
             }
-            Some(Role::Executable(dir)) => executables.push((dir, index)),
+            Some(Role::Executable(dir)) => found.executables.push((dir, index)),
             None => {}
         }
     }
 
     for dir in 0..layout.game_dirs.len() {
-        if let Some((_, png)) = png_icons.iter().find(|(at, _)| *at == dir) {
-            loaded.icon = Some(png.clone());
+        loaded.icon = found.icon_of(dir, &mut entries, &mut read)?;
+        if loaded.icon.is_some() {
             break;
         }
-        // A loose `.ico` of the author beats the icon inside the executable: `Game.ico` first.
-        let ico = ico_icons
+    }
+    Ok(loaded)
+}
+
+/// The icons met while ingesting, per game folder: the `.png` icons, the loose `.ico` files
+/// (by name) and the executables (by entry index).
+#[derive(Default)]
+struct FoundIcons {
+    png: Vec<(usize, Vec<u8>)>,
+    ico: Vec<(usize, String, Vec<u8>)>,
+    executables: Vec<(usize, usize)>,
+}
+
+impl FoundIcons {
+    /// The icon of game folder `dir`: its `.png`; else a loose `.ico` of the author, which
+    /// beats the icon inside the executable (`Game.ico` first); else the icon of an
+    /// executable, `Game.exe` first, then the others in path order.
+    fn icon_of<T>(
+        &self,
+        dir: usize,
+        entries: &mut [Entry<T>],
+        read: &mut impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
+    ) -> Result<Option<Vec<u8>>, SideloadError> {
+        if let Some((_, png)) = self.png.iter().find(|(at, _)| *at == dir) {
+            return Ok(Some(png.clone()));
+        }
+        let ico = self
+            .ico
             .iter()
             .filter(|(at, _, _)| *at == dir)
             .min_by_key(|(_, name, _)| !name.eq_ignore_ascii_case(GAME_ICO));
         if let Some((_, _, ico)) = ico {
-            loaded.icon = Some(ico.clone());
-            break;
+            return Ok(Some(ico.clone()));
         }
-        // `Game.exe` first, then the other executables in path order.
-        let mut here: Vec<usize> = executables
+        let mut here: Vec<usize> = self
+            .executables
             .iter()
             .filter(|(at, _)| *at == dir)
             .map(|&(_, index)| index)
@@ -348,17 +364,50 @@ pub(crate) fn ingest_with<T>(
                 path.clone(),
             )
         });
+        let mut icon = None;
         for index in here {
             if let Some(item) = entries[index].item.take() {
-                loaded.icon = extract_pe_icon(&read(item)?);
+                icon = extract_pe_icon(&read(item)?);
             }
-            if loaded.icon.is_some() {
+            if icon.is_some() {
                 break;
             }
         }
-        if loaded.icon.is_some() {
-            break;
+        Ok(icon)
+    }
+}
+
+/// What a file of the `Data` folder is as an icon: the folder's own `icon.png`, or a loose
+/// `.ico` (with its name), each of game folder `dir`; or neither.
+enum DataIcon<'p> {
+    Png(usize),
+    Ico(usize, &'p str),
+    None,
+}
+
+impl<'p> DataIcon<'p> {
+    fn of(layout: &Layout, path: &'p str) -> Self {
+        let name = file_name(path);
+        match layout.game_dir(dir_of(path)) {
+            Some(dir) if name.eq_ignore_ascii_case(ICON_PNG) => Self::Png(dir),
+            Some(dir) if is_icon_ico(name) => Self::Ico(dir, name),
+            _ => Self::None,
         }
     }
-    Ok(loaded)
+
+    /// Whether the caller needs the file's bytes.
+    fn is_wanted(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+impl FoundIcons {
+    /// Keeps the bytes of a `Data` file that is an icon.
+    fn keep(&mut self, icon: DataIcon<'_>, bytes: Vec<u8>) {
+        match icon {
+            DataIcon::Png(dir) => self.png.push((dir, bytes)),
+            DataIcon::Ico(dir, name) => self.ico.push((dir, name.to_owned(), bytes)),
+            DataIcon::None => {}
+        }
+    }
 }

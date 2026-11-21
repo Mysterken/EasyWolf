@@ -284,42 +284,8 @@ impl EngineHost {
                 self.tap_ring = None;
             }
         }
-        if let Some(route) = &self.tap_route {
-            if input.up || input.down || input.left || input.right || input.cancel {
-                self.cancel_tap_to_walk();
-            } else {
-                // The step the walk tried last is the hero's own while the slot holds the walk's
-                // route, or nothing (the route ended with it): the walk ran into a blocked tile or
-                // a solid event and ends, so it bumps what a held key would.
-                let hero_route = self.events.hero.forced_route();
-                let ours = hero_route.is_none() || hero_route == Some(route);
-                let kept = hero_route == Some(route);
-                if ours {
-                    let world = MapCollision::new(&self.map, &self.tileset);
-                    self.events.bump_refused_hero_step(&self.map.events, &world);
-                }
-                if !kept {
-                    // The route ended, or an event gave the hero its own.
-                    self.tap_route = None;
-                    if !ours {
-                        self.tap_interaction = None;
-                    }
-                }
-            }
-        }
-        // The walk to an event is over: once the hero has come to rest, it talks (or, if the
-        // event has gone, does nothing). A key or an event ends the wait.
-        if self.tap_route.is_none()
-            && let Some(plan) = self.tap_interaction
-        {
-            let keyed = input.up || input.down || input.left || input.right || input.cancel;
-            if keyed || self.events.is_busy() {
-                self.tap_interaction = None;
-            } else if !self.player.is_moving {
-                self.tap_interaction = None;
-                self.press_for(plan);
-            }
-        }
+        self.follow_tap_route(input);
+        self.finish_tap_interaction(input);
         let pressed = input.mouse.left && !self.mouse_was_down;
         self.mouse_was_down = input.mouse.left;
         // A game that reads the mouse has its own click handling, for a while after its last read
@@ -340,6 +306,52 @@ impl EngineHost {
         let world_x = input.mouse.x.saturating_add(camera.0);
         let world_y = input.mouse.y.saturating_add(camera.1);
         self.start_tap_to_walk((world_x.div_euclid(tile_size), world_y.div_euclid(tile_size)));
+    }
+
+    /// The tap walk under way: a key ends it; otherwise, the step the walk tried last is the
+    /// hero's own while the slot holds the walk's route, or nothing (the route ended with it):
+    /// the walk ran into a blocked tile or a solid event and ends, so it bumps what a held key
+    /// would.
+    fn follow_tap_route(&mut self, input: &InputSnapshot) {
+        let Some(route) = &self.tap_route else {
+            return;
+        };
+        if input.up || input.down || input.left || input.right || input.cancel {
+            self.cancel_tap_to_walk();
+            return;
+        }
+        let hero_route = self.events.hero.forced_route();
+        let ours = hero_route.is_none() || hero_route == Some(route);
+        let kept = hero_route == Some(route);
+        if ours {
+            let world = MapCollision::new(&self.map, &self.tileset);
+            self.events.bump_refused_hero_step(&self.map.events, &world);
+        }
+        if !kept {
+            // The route ended, or an event gave the hero its own.
+            self.tap_route = None;
+            if !ours {
+                self.tap_interaction = None;
+            }
+        }
+    }
+
+    /// The walk to an event is over: once the hero has come to rest, it talks (or, if the
+    /// event has gone, does nothing). A key or an event ends the wait.
+    fn finish_tap_interaction(&mut self, input: &InputSnapshot) {
+        if self.tap_route.is_some() {
+            return;
+        }
+        let Some(plan) = self.tap_interaction else {
+            return;
+        };
+        let keyed = input.up || input.down || input.left || input.right || input.cancel;
+        if keyed || self.events.is_busy() {
+            self.tap_interaction = None;
+        } else if !self.player.is_moving {
+            self.tap_interaction = None;
+            self.press_for(plan);
+        }
     }
 
     /// Transfers the hero to `at` on map `map_id` and then does `follow_up`.

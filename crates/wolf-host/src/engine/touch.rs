@@ -66,24 +66,30 @@ impl EngineHost {
         }
         match tap {
             Tap::Two => self.assist_pulse.1 = true,
-            Tap::One(at) => {
-                if self.events.shown_choices().is_some() {
-                    if !self.message_awaits_confirm() {
-                        let settings = ChoiceHitSettings::of(&self.events.world.variables);
-                        let row = self
-                            .choice_hit_layout()
-                            .and_then(|layout| layout.option_at(at, settings));
-                        match row {
-                            Some(option) if self.events.set_choice_cursor(option) => {}
-                            _ => return false,
-                        }
-                    }
-                } else if self.events.shown_message().is_none() {
-                    return false;
-                }
-                self.assist_pulse.0 = true;
-            }
+            Tap::One(at) => return self.confirm_tap(at),
         }
+        true
+    }
+
+    /// A one-finger tap on a window: on a choice row it puts the cursor there (any tap while
+    /// a `\!` holds the message above the choices), on a message anywhere; then it presses
+    /// Confirm. `false` when the tap is not the windows'.
+    fn confirm_tap(&mut self, at: (i32, i32)) -> bool {
+        if self.events.shown_choices().is_some() {
+            if !self.message_awaits_confirm() {
+                let settings = ChoiceHitSettings::of(&self.events.world.variables);
+                let row = self
+                    .choice_hit_layout()
+                    .and_then(|layout| layout.option_at(at, settings));
+                match row {
+                    Some(option) if self.events.set_choice_cursor(option) => {}
+                    _ => return false,
+                }
+            }
+        } else if self.events.shown_message().is_none() {
+            return false;
+        }
+        self.assist_pulse.0 = true;
         true
     }
 
