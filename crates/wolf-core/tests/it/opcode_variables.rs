@@ -1583,12 +1583,13 @@ fn info_reads_system_information() {
 #[test]
 fn info_reads_audio_positions_and_untraced_fields_as_zero() {
     // Map 120's CE 392 reads the BGM position (field 3); the BGS
-    // position and the lengths, and the table's other cases, read 0.
+    // position and the table's other cases read 0; the lengths read -1 with
+    // nothing playing.
     let read = |i: i32, field| command(124, &[2_000_000 + i, 0x3000, field]);
     let fields = [3, 4, 5, 6, 8, 35];
     let commands: Vec<_> = (0..).zip(fields).map(|(i, field)| read(i, field)).collect();
     let (values, skipped) = read_info(&commands, 6);
-    assert_eq!(values, [0; 6]);
+    assert_eq!(values, [0, 0, -1, -1, 0, 0]);
     assert_eq!(skipped, []);
 }
 

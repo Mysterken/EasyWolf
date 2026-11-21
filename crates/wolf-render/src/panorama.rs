@@ -4,6 +4,7 @@
 use crate::camera::{Camera2D, round_to_i32};
 use crate::framebuffer::FrameBuffer;
 use crate::texture::{Rect, Texture};
+use crate::zoom::ZoomedDraw;
 
 /// The panorama a frame is drawn over: its image, auto-scroll accumulator
 /// (pixels) and camera coupling.
@@ -78,6 +79,47 @@ pub fn render_panorama(
         (round_to_i32(start_x), round_to_i32(start_y)),
         |x, y| texture.blit_rect(dest, x, y, full),
     );
+}
+
+/// [`render_panorama`] under a map zoom out: the image is tiled over the unzoomed view the zoomed
+/// screen shows ([`ZoomedDraw::unzoomed_view`]), on the same lattice as the unzoomed panorama,
+/// and each copy is drawn between its zoomed edges. It covers the whole frame instead of
+/// stopping at the unzoomed screen's edge.
+pub(crate) fn render_panorama_zoomed(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    camera: (f32, f32),
+    accum: (f32, f32),
+    scroll_flag: i32,
+    zoom: &ZoomedDraw,
+) {
+    if texture.width == 0 || texture.height == 0 {
+        return;
+    }
+    let (base_x, base_y) = scroll_base(scroll_flag, camera.0, camera.1);
+    let (tex_w, tex_h) = (texture.width as f32, texture.height as f32);
+    // The corner of a copy of the lattice, in the unzoomed view.
+    let origin_x = round_to_i32((-(base_x + accum.0)).rem_euclid(tex_w) - tex_w);
+    let origin_y = round_to_i32((-(base_y + accum.1)).rem_euclid(tex_h) - tex_h);
+    let (left, top, right, bottom) = zoom.unzoomed_view();
+    let step = |size: u32| i32::try_from(size.max(1)).unwrap_or(i32::MAX);
+    let (step_x, step_y) = (step(texture.width), step(texture.height));
+    // The first copy whose right / bottom edge is past the view's corner.
+    let first = |origin: i32, low: i32, step: i32| {
+        origin + (low - origin).div_euclid(step).saturating_mul(step)
+    };
+    let full = Rect::new(0, 0, texture.width, texture.height);
+    let size = (texture.width, texture.height);
+    let mut y = first(origin_y, top, step_y);
+    while y < bottom {
+        let mut x = first(origin_x, left, step_x);
+        while x < right {
+            let rect = zoom.tile_rect((x, y), size);
+            zoom.blit(dest, texture, full, rect, u8::MAX);
+            x = x.saturating_add(step_x);
+        }
+        y = y.saturating_add(step_y);
+    }
 }
 
 /// Calls `draw` with the top-left corner of every tile of a `texture`-sized

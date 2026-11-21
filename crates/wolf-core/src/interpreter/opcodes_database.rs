@@ -309,8 +309,11 @@ pub(super) enum Sound {
     /// A BGM change, with the BGM list row now playing (`None`: not a
     /// list row).
     Music(BgmChange, Option<i32>),
-    /// A BGS change or a stop of sound effects.
+    /// A sound-effect stop.
     Request(AudioRequest),
+    /// A BGS change, with the BGS list row now playing on its channel
+    /// (`None`: a stop, or a file named by the game).
+    Background(AudioRequest, Option<i32>),
     /// Nothing the engine does: preloading (action 1), freeing (2, 3), a
     /// row below -1.
     Nothing,

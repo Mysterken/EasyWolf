@@ -1178,6 +1178,9 @@ pub(super) struct InfoSources<'a> {
     /// The common event the command is in.
     pub(super) common_event: Option<u32>,
     pub(super) playing_bgm: Option<i32>,
+    /// The background sounds playing, by channel (fields 2 and 6 read
+    /// channel 0).
+    pub(super) playing_bgs: &'a BTreeMap<i32, SavedBgs>,
     pub(super) pictures: &'a Pictures,
     pub(super) metrics: Option<&'a dyn PictureMetrics>,
     /// The camera, tile size and zoom the screen conversions read.
@@ -1368,14 +1371,37 @@ fn system_info(field: i32, scope: &Scope<'_>, sources: &InfoSources<'_>) -> Opti
     match field {
         system_field::MAP_ID => i32::try_from(map.map_id).ok(),
         system_field::PLAYING_BGM => Some(sources.playing_bgm.unwrap_or(-1)),
-        // No sound is played in the engine's headless runs, nor is a
-        // position or length known (Game.exe leaves 0 when nothing
+        // The row of channel 0's list sound if it still names a row.
+        system_field::PLAYING_BGS => Some(
+            sources
+                .playing_bgs
+                .get(&0)
+                .and_then(|bgs| bgs.number)
+                .filter(|&row| list_entry(scope.databases(), BGS_LIST_TYPE, row).is_some())
+                .unwrap_or(-1),
+        ),
+        // No playback position is known (Game.exe leaves 0 when nothing
         // plays).
-        system_field::PLAYING_BGS => Some(-1),
-        system_field::BGM_POSITION
-        | system_field::BGS_POSITION
-        | system_field::BGM_LENGTH
-        | system_field::BGS_LENGTH => Some(0),
+        system_field::BGM_POSITION | system_field::BGS_POSITION => Some(0),
+        // The track's real length is not known to the core: any sound
+        // playing, by list row or by file name, reads a positive
+        // placeholder, a stopped channel -1 (games test `>= 1`).
+        system_field::BGM_LENGTH => {
+            let playing = sources.playing_bgm.is_some()
+                || !scope
+                    .vars
+                    .system_string(SYSTEM_STRING_PLAYING_BGM)
+                    .is_empty();
+            Some(if playing { PLAYING_LENGTH_MS } else { -1 })
+        }
+        system_field::BGS_LENGTH => Some(if sources.playing_bgs.contains_key(&0) {
+            PLAYING_LENGTH_MS
+        } else {
+            -1
+        }),
+        system_field::MAP_ZOOM_PERCENT => Some(sources.screen.zoom_percent),
+        system_field::MAP_ZOOM_X => Some(sources.screen.zoom_center.0),
+        system_field::MAP_ZOOM_Y => Some(sources.screen.zoom_center.1),
         system_field::THIS_EVENT => or_none(sources.this_event),
         system_field::MAP_WIDTH => Some(map.size.0),
         system_field::MAP_HEIGHT => Some(map.size.1),
@@ -1504,7 +1530,14 @@ mod system_field {
     pub const MOUSE_Y: i32 = 21;
     /// 1 while the pointer is over the game's window.
     pub const MOUSE_INSIDE: i32 = 29;
+    /// The map zoom's percent and center.
+    pub const MAP_ZOOM_PERCENT: i32 = 31;
+    pub const MAP_ZOOM_X: i32 = 32;
+    pub const MAP_ZOOM_Y: i32 = 33;
 }
+/// What fields 5 and 6 read for a sound that is playing: the engine does not
+/// know the track's length, and games only test it against 1.
+const PLAYING_LENGTH_MS: i32 = 1000;
 /// Command 130's arguments: target, x, y, map ID, flags. Checked on the
 /// Sample Game's hero transfers, each of which lands next to the destination
 /// map's way back (for example `[-1, 12, 24, 2, 16]` into `SampleMapB`, whose
